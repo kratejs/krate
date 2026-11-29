@@ -435,11 +435,11 @@ func portNextAuthSource(src, label string) (string, nextAuthResult) {
 		if placed {
 			out = strings.Replace(out, placeholder, line, 1)
 		} else {
-			out = line + out
+			out = insertImportAfterDirective(out, line)
 		}
 	}
 	if len(typeNames) > 0 {
-		out = "import type { " + strings.Join(typeNames, ", ") + " } from " + quote + "@krate/auth" + quote + ";\n" + out
+		out = insertImportAfterDirective(out, "import type { "+strings.Join(typeNames, ", ")+" } from "+quote+"@krate/auth"+quote+";\n")
 	}
 	return out, res
 }
