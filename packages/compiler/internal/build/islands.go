@@ -868,7 +868,7 @@ func (b *Builder) buildIslandBundle(src, resolveDir string, ssr bool, plugin *ap
 		LogLevel:        api.LogLevelSilent,
 		Define:          b.clientEnvDefines(),
 		Alias:           islandAlias(b.Root, ssr),
-		Plugins:         []api.Plugin{preactIslandActionPlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), purePrunePlugin(b.Root), guard.plugin(), islandCSSPlugin(sink), islandJSXPlugin(b.Root, b.Cfg.BaseURLPath()), islandTagsPlugin(b.Root, ssr), reconcilerGuardPlugin(), reactDOMHintsPlugin(b.Root), reactCompatPluginFor(b.Root, ssr), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin()},
+		Plugins:         []api.Plugin{preactIslandActionPlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), purePrunePlugin(b.Root), guard.plugin(), islandCSSPlugin(sink), islandJSXPlugin(b.Root, b.Cfg.BaseURLPath()), islandTagsPlugin(b.Root), reconcilerGuardPlugin(), reactDOMHintsPlugin(b.Root), reactCompatPluginFor(b.Root, ssr), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin()},
 	}
 	if prov != nil {
 		opts.Plugins = append(opts.Plugins, islandEntryPlugin(nil, prov.virtualModules()))
@@ -1184,6 +1184,10 @@ func routerHooksPlugin(root string) api.Plugin {
 				return api.OnResolveResult{Path: "@krate/runtime", Namespace: ns}, nil
 			})
 			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: ns}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
+				if args.Path == "krate-boundary-tags" {
+					contents := boundaryLinkShim
+					return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: root}, nil
+				}
 				names := []string{"usePathname", "useSearchParams", "useParams", "useRouter", "useSelectedLayoutSegment", "useSelectedLayoutSegments"}
 				contents := "export * from \"@krate/runtime\";\n" +
 					"import { useSyncExternalStore as __uses } from \"react\";\n" +
@@ -1192,7 +1196,13 @@ func routerHooksPlugin(root string) api.Plugin {
 				for _, n := range names {
 					contents += "export const " + n + " = __h." + n + ";\n"
 				}
+				// The runtime's own tags build DOM nodes, not Preact elements,
+				// and need a document; Preact code gets the boundary versions.
+				contents += "export { Head, Image, Link } from \"krate-boundary-tags\";\n"
 				return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: root}, nil
+			})
+			pb.OnResolve(api.OnResolveOptions{Filter: `^krate-boundary-tags$`}, func(api.OnResolveArgs) (api.OnResolveResult, error) {
+				return api.OnResolveResult{Path: "krate-boundary-tags", Namespace: ns}, nil
 			})
 		},
 	}
@@ -1410,24 +1420,22 @@ func injectIslandTagsFrom(src, spec string) string {
 	return "import { " + strings.Join(names, ", ") + " } from \"" + spec + "\"; " + src
 }
 
-// islandTagsPlugin serves the module injectIslandTags imports. In the client
-// bundle <Head> renders nothing: its content is lifted into the document head
-// at build time. In the server render it wraps its children in <krate-head>,
-// which liftIslandHead removes from the markup.
-func islandTagsPlugin(root string, ssr bool) api.Plugin {
+// islandTagsPlugin serves the module injectIslandTags imports. On the server
+// <Head> wraps its children in <krate-head>, which liftIslandHead moves into
+// the document head; in the browser it renders nothing in place and applies
+// its title and meta tags.
+func islandTagsPlugin(root string) api.Plugin {
 	const ns = "krate-island-tags"
-	head := "() => null"
-	if ssr {
-		head = "(p) => h(\"krate-head\", null, p.children)"
-	}
+	// Head and Image are the boundary versions, which a client component's
+	// server render module also uses (see boundaryLinkShim), so both renders
+	// agree.
 	contents := `import { h, Fragment } from "preact";
 const none = () => null;
-export const Head = ` + head + `;
+export { Head, Image } from "krate-boundary-tags";
 export const Script = none, Style = none, Icon = none;
 export const Suspense = (p) => h(Fragment, null, p.children);
 export const SyntaxHighlight = (p) => h("pre", null, h("code", null, p.children));
 export const Link = (p) => { const { children, prefetch, replace, scroll, ...rest } = p; return h("a", rest, children); };
-export const Image = (p) => h("img", p);
 `
 	return api.Plugin{
 		Name: "krate-island-tags",
@@ -1435,7 +1443,14 @@ export const Image = (p) => h("img", p);
 			pb.OnResolve(api.OnResolveOptions{Filter: `^krate-island-tags$`}, func(api.OnResolveArgs) (api.OnResolveResult, error) {
 				return api.OnResolveResult{Path: "krate-island-tags", Namespace: ns}, nil
 			})
-			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: ns}, func(api.OnLoadArgs) (api.OnLoadResult, error) {
+			pb.OnResolve(api.OnResolveOptions{Filter: `^krate-boundary-tags$`, Namespace: ns}, func(api.OnResolveArgs) (api.OnResolveResult, error) {
+				return api.OnResolveResult{Path: "krate-boundary-tags", Namespace: ns}, nil
+			})
+			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: ns}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
+				if args.Path == "krate-boundary-tags" {
+					shim := boundaryLinkShim
+					return api.OnLoadResult{Contents: &shim, Loader: api.LoaderJS, ResolveDir: root}, nil
+				}
 				return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: root}, nil
 			})
 		},

@@ -1001,11 +1001,14 @@ type splitChunkFacts struct {
 
 var statefulHookRe = regexp.MustCompile(`\buse(State|Reducer|Effect|LayoutEffect|InsertionEffect|SyncExternalStore|ImperativeHandle|Transition|Optimistic|ActionState|DeferredValue)\b|\b(Pure)?Component\b`)
 
-// boundaryLinkShim is the global <Link> of a page, for components that run on
-// Preact: client modules and the server render of package boundaries have no
-// Krate runtime, so a bare `Link` would be a ReferenceError there. It renders
-// the same anchor as the server renderer, which the router picks up.
-const boundaryLinkShim = `import { h } from "preact";
+// boundaryLinkShim holds the global <Link>, <Head> and <Image> of a page, for
+// components that run on Preact: client modules and the server render of
+// package boundaries have no Krate runtime, so a bare `Link` would be a
+// ReferenceError there. Link renders the same anchor as the server renderer,
+// which the router picks up. On the server Head wraps its children in
+// <krate-head>, which the render lifts into the document head; in the
+// browser it applies the title and meta tags after each render.
+const boundaryLinkShim = `import { h, Fragment } from "preact";
 function basePath() {
   var c = globalThis.__KRATE_CFG__;
   if (!c && typeof document !== "undefined") {
@@ -1039,6 +1042,60 @@ export function Link(props) {
   if (props.target === "_blank" && props.rel === undefined) out.rel = "noopener noreferrer";
   if (props.className) out.class = props.className;
   return h("a", out, props.children);
+}
+function headList(c, out) {
+  if (c == null || typeof c === "boolean") return out;
+  if (Array.isArray(c)) { for (var i = 0; i < c.length; i++) headList(c[i], out); return out; }
+  if (typeof c === "object" && c.type === Fragment) return headList(c.props && c.props.children, out);
+  if (typeof c === "object" && typeof c.type === "string") out.push(c);
+  return out;
+}
+function headText(c) {
+  if (c == null || typeof c === "boolean") return "";
+  if (Array.isArray(c)) return c.map(headText).join("");
+  if (typeof c === "object") return headText(c.props && c.props.children);
+  return String(c);
+}
+var headKeys = { meta: ["name", "property", "http-equiv", "charset"], link: ["rel"] };
+function headApply(children) {
+  var list = headList(children, []);
+  for (var i = 0; i < list.length; i++) {
+    var v = list[i], p = v.props || {};
+    if (v.type === "title") { document.title = headText(p.children); continue; }
+    var keys = headKeys[v.type];
+    if (!keys) continue;
+    var el = null;
+    for (var k = 0; k < keys.length && !el; k++) {
+      var key = keys[k], want = p[key];
+      if (want == null || (key === "rel" && want !== "canonical")) continue;
+      var found = document.head.querySelectorAll(v.type);
+      for (var j = 0; j < found.length; j++) if (found[j].getAttribute(key) === String(want)) { el = found[j]; break; }
+    }
+    if (!el) { el = document.createElement(v.type); document.head.appendChild(el); }
+    for (var a in p) {
+      if (a === "children" || p[a] == null || p[a] === false) continue;
+      el.setAttribute(a === "className" ? "class" : a === "httpEquiv" ? "http-equiv" : a, p[a] === true ? "" : String(p[a]));
+    }
+  }
+}
+export function Head(props) {
+  if (typeof document === "undefined") return h("krate-head", null, props.children);
+  // Applied after the render commits. No hook, so a component that only
+  // renders tags still counts as stateless.
+  var children = props.children;
+  Promise.resolve().then(function () { headApply(children); });
+  return null;
+}
+export function Image(props) {
+  var out = {};
+  for (var k in props) {
+    if (k !== "priority" && k !== "fill" && k !== "placeholder" && k !== "blurDataURL" && k !== "quality" && k !== "loader" && k !== "unoptimized" && k !== "overrideSrc") out[k] = props[k];
+  }
+  if (props.priority) { out.fetchpriority = "high"; if (out.loading === undefined) out.loading = "eager"; }
+  else if (out.loading === undefined) out.loading = "lazy";
+  if (out.decoding === undefined) out.decoding = "async";
+  if (props.fill) out.style = Object.assign({ position: "absolute", inset: 0, width: "100%", height: "100%" }, props.style);
+  return h("img", out);
 }
 `
 
@@ -1859,7 +1916,9 @@ export function __krate_render(C, props, _children, fwd, capture, ids) {
   try {
     var tree = __krateProvide(h, h(C, __krateRevive(props, h, __krateServerAction, __krateComp)), fwd);
     if (ids && tree && typeof tree === "object") tree.__m = [ids, 0];
-    return __krateRawHTML(renderToString(tree));
+    // <Head> content (see boundaryLinkShim) goes between the markers the
+    // request-time renderer moves into the document head.
+    return __krateRawHTML(renderToString(tree)).replace(/<krate-head>/g, "<!--krate-head-->").replace(/<\/krate-head>/g, "<!--/krate-head-->");
   } finally {
     __krateCapture = null;
     __krateRaw = null;
