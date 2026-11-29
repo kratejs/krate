@@ -28,6 +28,7 @@ type vendorImport struct {
 	Kind     string // "default", "namespace" or "named"
 	Imported string // exported name for Kind "named"
 	Local    string // binding name in the importing module
+	Builtin  bool   // a Node built-in (node:fs, or a bare fs no package shadows)
 	Dir      string // directory of the importing module (resolution base)
 	File     string // importing module, for diagnostics
 	Pos      ast.Pos
@@ -60,13 +61,16 @@ func collectVendorImports(bundle *bundler.Bundle) []vendorImport {
 				src == "server-only" || src == "client-only" {
 				continue
 			}
-			if !strings.HasPrefix(src, "node:") {
+			builtin := strings.HasPrefix(src, "node:")
+			if !builtin {
 				resolved := bundle.Resolver.Resolve(m.Path, src)
-				if resolved == "" || !resolver.IsCompiledDependency(resolved) || isStylePath(resolved) {
+				if resolved == "" && resolver.IsNodeBuiltin(src) {
+					builtin = true
+				} else if resolved == "" || !resolver.IsCompiledDependency(resolved) || isStylePath(resolved) {
 					continue
 				}
 			}
-			base := vendorImport{Source: src, Dir: filepath.Dir(m.Path), File: m.Path, Pos: imp.Position}
+			base := vendorImport{Source: src, Dir: filepath.Dir(m.Path), File: m.Path, Pos: imp.Position, Builtin: builtin}
 			if imp.Default != "" {
 				v := base
 				v.Kind, v.Local = "default", imp.Default
@@ -127,7 +131,7 @@ func (b *Builder) withVendorImports(js string, candidates []vendorImport, island
 			continue
 		}
 		seen[c.Local] = true
-		if strings.HasPrefix(c.Source, "node:") {
+		if c.Builtin {
 			return "", diag.Diagnostic{
 				File: c.File, Line: c.Pos.Line, Col: c.Pos.Col,
 				Message: "`" + c.Local + "` from \"" + c.Source + "\" is used by client code, but Node built-ins do not exist in the browser",
