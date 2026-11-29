@@ -155,6 +155,13 @@ cannot be computed at build time (a browser global, a service that is down); the
 page still builds. Fix the cause, or render the page per request so
 `generateMetadata` runs with the request.
 
+Build-time evaluation loads only the metadata exports and what they use: a segment
+that exports no metadata is not loaded, so the imports of its component (a
+`"use server"` module that reaches a native addon such as `bcrypt`) never reach the
+evaluation. When a module has to run whole and a `"use server"` module it imports
+cannot be bundled, its actions are replaced by stubs for the evaluation; calling one
+from metadata reports KR7122.
+
 `notFound()`, `forbidden()`, `unauthorized()` and `redirect()` called from
 `generateMetadata` answer the request as they do from the page (404, 403, 401, a
 redirect) on a request-time page.
