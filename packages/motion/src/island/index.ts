@@ -55,7 +55,7 @@ import {
 } from '@krate/motion/engine';
 import { gestureFeatures } from '@krate/motion/engine/gestures';
 import { createDragControls, dragFeatures, type DragControls } from '@krate/motion/engine/drag';
-import { layoutDidUpdate, layoutFeatures, layoutWillUpdate } from '@krate/motion/engine/layout';
+import { layoutFeatures } from '@krate/motion/engine/layout';
 import type { AnimatePresenceProps, LayoutGroupProps, MotionConfigProps, MotionProps } from '../types.js';
 
 export type * from '../types.js';
@@ -98,22 +98,10 @@ export const LayoutGroupContext = createContext<{ id?: string; forceRender?: () 
 export const LazyContext = createContext<LazyContextValue>({ strict: false });
 
 // Layout updates: Preact changes the DOM while it renders a queued update,
-// so every layout element is measured before the queue runs and after it.
-const g = globalThis as { __krateMotionIsland?: boolean };
-if (typeof document !== 'undefined' && !g.__krateMotionIsland) {
-  g.__krateMotionIsland = true;
-  const prev = options.debounceRendering;
-  const defer = (cb: () => void): void => {
-    if (prev) prev(cb);
-    else void Promise.resolve().then(cb);
-  };
-  options.debounceRendering = (cb: () => void) =>
-    defer(() => {
-      layoutWillUpdate();
-      cb();
-      layoutDidUpdate();
-    });
-}
+// so the layout feature measures every layout element before the queue runs
+// and after it. It wraps Preact's render queue when a layout element first
+// mounts (engine/layout.ts), so islands without layout props keep none of it.
+(globalThis as { __krateMotionPreactOptions?: unknown }).__krateMotionPreactOptions = options;
 
 const unitless = new Set(['animationIterationCount', 'aspectRatio', 'columnCount', 'flex', 'flexGrow', 'flexShrink', 'fontWeight', 'lineClamp', 'lineHeight', 'opacity', 'order', 'orphans', 'tabSize', 'widows', 'zIndex', 'zoom', 'fillOpacity', 'floodOpacity', 'stopOpacity', 'strokeDasharray', 'strokeDashoffset', 'strokeMiterlimit', 'strokeOpacity', 'strokeWidth', 'scale']);
 
@@ -129,7 +117,9 @@ function filterProps(props: AnyProps, isDom: boolean, forwardMotionProps: boolea
   return out;
 }
 
-const allFeatures: Features = { ...gestureFeatures, ...dragFeatures, ...layoutFeatures };
+const allFeatures: Features = /*@__PURE__*/ (() => {
+  return { ...gestureFeatures, ...dragFeatures, ...layoutFeatures };
+})();
 
 function useLayoutId(props: AnyProps): string | undefined {
   const groupId = useContext(LayoutGroupContext).id;
@@ -244,7 +234,7 @@ function createMotionComponent(Component: any, { forwardMotionProps = false }: {
     const context = useMemo(() => ({ node }), [node]);
     return createElement(MotionContext.Provider, { value: context }, createElement(Component, domProps));
   }
-  return forwardRef(MotionComponent as any);
+  return /*@__PURE__*/ forwardRef(MotionComponent as any);
 }
 
 type MotionNamespace = { [tag: string]: any } & {
@@ -282,7 +272,9 @@ export const domAnimation: FeatureBundle = { __features: gestureFeatures };
 /** Animations only. */
 export const domMin: FeatureBundle = { __features: {} };
 /** Animations, gestures, drag and layout. */
-export const domMax: FeatureBundle = { __features: allFeatures };
+export const domMax: FeatureBundle = /*@__PURE__*/ (() => {
+  return { __features: allFeatures };
+})();
 
 export function LazyMotion({ children, features, strict = false }: { children?: ComponentChildren; features: FeatureBundle | (() => Promise<FeatureBundle | { default: FeatureBundle }>); strict?: boolean }) {
   const [loaded, setLoaded] = useState<Features | undefined>(typeof features === 'function' ? undefined : features.__features);
@@ -481,7 +473,9 @@ function ReorderItem({ children, style = {}, value, as = 'li', onDrag, layout = 
   );
 }
 
-export const Reorder = { Group: forwardRef(ReorderGroup as any) as any, Item: forwardRef(ReorderItem as any) as any };
+export const Reorder = /*@__PURE__*/ (() => {
+  return { Group: forwardRef(ReorderGroup as any) as any, Item: forwardRef(ReorderItem as any) as any };
+})();
 
 // Hooks
 

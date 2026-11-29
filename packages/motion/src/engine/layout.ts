@@ -104,6 +104,21 @@ export function layoutDidUpdate(): void {
 function installHooks(): void {
   if (hooksInstalled) return;
   hooksInstalled = true;
+  // In a Preact island the DOM changes while Preact renders its queue.
+  const preact = (globalThis as { __krateMotionPreactOptions?: { debounceRendering?: (cb: () => void) => void } }).__krateMotionPreactOptions;
+  if (preact) {
+    const prev = preact.debounceRendering;
+    const defer = (cb: () => void): void => {
+      if (prev) prev(cb);
+      else void Promise.resolve().then(cb);
+    };
+    preact.debounceRendering = (cb: () => void) =>
+      defer(() => {
+        layoutWillUpdate();
+        cb();
+        layoutDidUpdate();
+      });
+  }
   if (typeof (globalThis as any).krateOnBeforeFlush === 'function' && typeof (globalThis as any).krateOnAfterFlush === 'function') {
     (globalThis as any).krateOnBeforeFlush(layoutWillUpdate);
     (globalThis as any).krateOnAfterFlush(layoutDidUpdate);
