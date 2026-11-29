@@ -156,3 +156,24 @@ func TestIsMotionProp(t *testing.T) {
 		}
 	}
 }
+
+// An async component is a server component: its motion elements and
+// providers read no context and hoist nothing, so the component body stays
+// as written and the element renders its initial state.
+func TestRewriteAsyncServerComponent(t *testing.T) {
+	out, changed := rewrite(t, `import { motion, AnimatePresence } from "@krate/motion";
+export default async function Page() {
+  const data = await load();
+  return <AnimatePresence initial={false}><motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>{data.title}</motion.div></AnimatePresence>;
+}
+export const Card = async () => <motion.p initial={{ y: 10 }} animate={{ y: 0 }} />;`)
+	if !changed {
+		t.Fatal("expected a rewrite")
+	}
+	mustContain(t, out,
+		`<div ref={__kmRef(`,
+		`__kmTarget({ opacity: 0 }, { opacity: 1 }`,
+		`<p ref={__kmRef(`,
+	)
+	mustNotContain(t, out, "__kmCtx", "__KmScope", "__kmS1", "motion.div", "motion.p")
+}

@@ -119,6 +119,7 @@ type rewriter struct {
 }
 
 type fnCtx struct {
+	server   bool
 	body     *[]ast.Stmt
 	hoisted  []ast.Stmt
 	needsCtx bool
@@ -270,11 +271,11 @@ func memberName(e ast.Expr) string {
 func (r *rewriter) walkTopStmt(stmt ast.Stmt, module *fnCtx) {
 	switch s := stmt.(type) {
 	case *ast.FnDecl:
-		r.walkFunction(s.Params, &s.Body)
+		r.walkFunction(s.Params, &s.Body, s.Async)
 		return
 	case *ast.ExportStmt:
 		if fn, ok := s.Declaration.(*ast.FnDecl); ok {
-			r.walkFunction(fn.Params, &fn.Body)
+			r.walkFunction(fn.Params, &fn.Body, fn.Async)
 			return
 		}
 		if vs, ok := s.Declaration.(*ast.VarStmt); ok {
@@ -294,13 +295,13 @@ func (r *rewriter) walkTopVar(vs *ast.VarStmt, module *fnCtx) {
 			continue
 		}
 		if fn, ok := d.Init.(*ast.ArrowFn); ok && !fn.Expression {
-			r.walkFunction(fn.Params, &fn.Body)
+			r.walkFunction(fn.Params, &fn.Body, fn.Async)
 			continue
 		}
 		if fn, ok := d.Init.(*ast.ArrowFn); ok && fn.Expression && len(fn.Body) == 1 {
 			// `const C = () => <motion.div/>`: turn the body into a block so
 			// a provider scope can be created before the return.
-			r.walkFunction(fn.Params, &fn.Body)
+			r.walkFunction(fn.Params, &fn.Body, fn.Async)
 			if len(fn.Body) > 1 {
 				fn.Expression = false
 			}
@@ -310,8 +311,10 @@ func (r *rewriter) walkTopVar(vs *ast.VarStmt, module *fnCtx) {
 	}
 }
 
-func (r *rewriter) walkFunction(params []*ast.Param, body *[]ast.Stmt) {
-	fc := &fnCtx{body: body, letRefs: map[string]bool{}, topNames: map[string]bool{}}
+// An async component is a server component: it has no context to read and
+// no browser code, so its motion elements only render their initial state.
+func (r *rewriter) walkFunction(params []*ast.Param, body *[]ast.Stmt, async bool) {
+	fc := &fnCtx{body: body, letRefs: map[string]bool{}, topNames: map[string]bool{}, server: async}
 	for _, p := range params {
 		if p == nil {
 			continue
@@ -575,7 +578,7 @@ func (r *rewriter) scopeExpr(lex lexCtx) ast.Expr {
 	if lex.scope != nil {
 		return lex.scope
 	}
-	if lex.fn == nil || lex.fn.body == nil {
+	if lex.fn == nil || lex.fn.body == nil || lex.fn.server {
 		return undefinedExpr()
 	}
 	lex.fn.needsCtx = true
@@ -585,7 +588,7 @@ func (r *rewriter) scopeExpr(lex lexCtx) ast.Expr {
 // hoistable reports whether every name expr reads is declared where the
 // component body starts (or at module level), so it can be read from there.
 func hoistable(lex lexCtx, exprs []ast.Expr) bool {
-	if lex.inCallback || lex.fn == nil || lex.fn.body == nil {
+	if lex.inCallback || lex.fn == nil || lex.fn.body == nil || lex.fn.server {
 		return false
 	}
 	ok := true
