@@ -105,7 +105,7 @@ func TestJSXInspectAndEdit(t *testing.T) {
 	}
 
 	// extractComponent writes a second file in the same transaction.
-	sc, text, isErr = jsxCall(t, svc, "jsx_edit", map[string]any{"file": "src/pages/index.tsx", "line": 6, "col": 7, "apply": true,
+	_, text, isErr = jsxCall(t, svc, "jsx_edit", map[string]any{"file": "src/pages/index.tsx", "line": 6, "col": 7, "apply": true,
 		"ops": []any{map[string]any{"op": "extractComponent", "name": "Title", "path": "src/components/Title.tsx"}}})
 	if isErr {
 		t.Fatal(text)

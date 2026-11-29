@@ -836,13 +836,12 @@ func (b *Builder) buildIslandBundle(src, resolveDir string, ssr bool, plugin *ap
 	return result.OutputFiles[0].Contents, nil
 }
 
-// islandJSXPlugin compiles the project's own JSX modules for Preact. The
-// project tsconfig usually says `jsxImportSource: "@krate/runtime"`, which
-// esbuild applies to every module under it, so the JSX options are given per
-// module instead. A module's own `@jsxImportSource` pragma still wins.
-func islandJSXPlugin() api.Plugin { return islandJSXPluginFor("preact", "") }
-
-// islandJSX is islandJSXPluginFor with this build's dev source locations.
+// islandJSX compiles the project's own JSX modules for importSource
+// ("preact", or "react" for real-React islands). The project tsconfig usually
+// says `jsxImportSource: "@krate/runtime"`, which esbuild applies to every
+// module under it, so the JSX options are given per module instead. A
+// module's own `@jsxImportSource` pragma still wins. It writes this build's
+// dev source locations into them.
 func (b *Builder) islandJSX(importSource string) api.Plugin {
 	srcRoot := ""
 	if b.sourceLocations() {

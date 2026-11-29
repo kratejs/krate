@@ -518,13 +518,8 @@ func (f *File) objectMembers(s, e int) []Prop {
 		}
 		p := Prop{Name: name}
 		k := j + 1
-		if k < e && (toks[k].Kind == lexer.QUEST || toks[k].Kind == lexer.QUESTION_DOT) {
+		if k < e && toks[k].Kind == lexer.QUEST {
 			p.Optional = true
-			if toks[k].Kind == lexer.QUESTION_DOT {
-				// `a?.` never occurs in a type; treat as `?`.
-				k++
-				continue
-			}
 			k++
 		}
 		end := f.memberEnd(k, e)

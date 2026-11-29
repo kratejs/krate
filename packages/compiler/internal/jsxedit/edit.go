@@ -952,14 +952,12 @@ func (f *File) newImportAt(existing []Import) (int, string, string) {
 		end := existing[len(existing)-1].Range.End.Offset
 		return end, eol, ""
 	}
-	for _, st := range f.Prog.Body {
-		if es, ok := st.(*ast.ExprStmt); ok {
+	if len(f.Prog.Body) > 0 {
+		if es, ok := f.Prog.Body[0].(*ast.ExprStmt); ok {
 			if lit, ok := es.Expression.(*ast.Literal); ok && lit.Kind == ast.StringLit {
-				end := f.lineEnd(es.Position.Offset)
-				return end, eol, ""
+				return f.lineEnd(es.Position.Offset), eol, ""
 			}
 		}
-		break
 	}
 	return 0, "", eol
 }
