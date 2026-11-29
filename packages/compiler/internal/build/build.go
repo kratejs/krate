@@ -2154,7 +2154,7 @@ func (b *Builder) processCSSDirectives(cssText string, ctx *css.TailwindDirectiv
 		b.warnOnce("Tailwind @apply: could not expand " + strings.Join(unresolved, ", ") + " (not a known utility; check the spelling, or define it with @utility)")
 	}
 	if strings.Contains(out, "@variant") {
-		b.warnOnce("Tailwind @variant inside rules is not supported and was left in the CSS; use the variant:utility class form instead")
+		b.warnOnce("Tailwind @variant blocks that apply a variant to authored CSS are not supported and were left in the CSS; use the variant:utility class form (to define a variant, use `@custom-variant name (&:selector);`)")
 	}
 	// The shared Tailwind sheet is linked on every page, so it carries the
 	// keyframes instead of each page sheet repeating them.

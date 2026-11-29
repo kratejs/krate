@@ -18,6 +18,9 @@ func customVariant(name string, theme TailwindTheme) (variant, bool) {
 	}
 	tmpl = strings.TrimSpace(tmpl)
 	rank := fmt.Sprintf("%02d:custom:%s", arbitraryVariantOrder-1, name)
+	if strings.Contains(tmpl, variantChainSep) {
+		return chainVariant(strings.Split(tmpl, variantChainSep), rank)
+	}
 	switch {
 	case strings.HasPrefix(tmpl, "@media"), strings.HasPrefix(tmpl, "@supports"), strings.HasPrefix(tmpl, "@container"):
 		return variant{ats: []string{tmpl}, rank: rank, comp: compAt}, true
@@ -27,6 +30,29 @@ func customVariant(name string, theme TailwindTheme) (variant, bool) {
 		return variant{sel: tmpl, rank: rank, comp: compSel}, true
 	}
 	return variant{}, false
+}
+
+// chainVariant builds a variant from nested block heads, outermost first:
+// at-rules wrap the rule and each selector head nests into the one before it.
+func chainVariant(heads []string, rank string) (variant, bool) {
+	v := variant{rank: rank}
+	sel := "&"
+	for _, h := range heads {
+		switch {
+		case strings.HasPrefix(h, "@"):
+			v.ats = append(v.ats, h)
+			v.comp |= compAt
+		case strings.Count(h, "&") == 1:
+			sel = strings.Replace(h, "&", sel, 1)
+			v.comp |= compSel
+		default:
+			return variant{}, false
+		}
+	}
+	if sel != "&" {
+		v.sel = sel
+	}
+	return v, true
 }
 
 // Custom utilities (`@utility`).

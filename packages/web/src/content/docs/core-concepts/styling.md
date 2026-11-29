@@ -175,11 +175,15 @@ configure the generator, and **removes them from the shipped CSS**:
   variable). Output is checked against Tailwind v4 in
   `internal/css/testdata/tailwind_utility_golden.json`.
   `@custom-variant` supports the `(selector)` form, `@media`/`@supports`, and the
-  single `selector { @slot; }` block form.
+  block form with a chain of single nested rules ending in `@slot;`
+  (`@media (hover: hover) { &:hover { @slot; } }`). A top-level
+  `@variant name (selector);` or `@variant name { ... @slot; ... }` is the
+  legacy spelling and is read as `@custom-variant`, like Tailwind v4 does.
 - `@config` and `@plugin` are **not supported**: they are removed and reported
   as a warning (Krate reads `tailwind.config.{ts,js,mjs}` from the project root
-  itself; JS plugins are never executed). `@variant` inside rules is reported
-  and left in place.
+  itself; JS plugins are never executed). A `@variant` block that applies a
+  variant to authored CSS (inside a rule, or top level without `@slot`) is
+  reported and left in place.
 - Warnings are printed once per build.
 
 ### Layering
