@@ -442,6 +442,17 @@ type Builder struct {
 	// its hydration chunk, built once per build (clientboundary.go).
 	clientChunkMu sync.Mutex
 	clientChunks  map[string]clientChunkInfo
+	// chunkDisk keeps the client chunk checks of production builds across
+	// runs (see clientChunkDisk); one per build.
+	chunkDisk     *clientChunkDisk
+	chunkDiskOnce sync.Once
+	// chunkTextRead holds the chunk URLs whose check text a page scanned this
+	// build (under clientChunkMu): only those texts are kept on disk.
+	chunkTextRead map[string]bool
+	// chunkSigs holds, per chunk key, every request of it this build made
+	// (under clientChunkMu), so the next build finds the check whichever
+	// request comes first.
+	chunkSigs map[string]map[string]bool
 	// clientChunkText is the standalone build of each boundary chunk, by URL,
 	// for the CSS pass that scans client code.
 	clientChunkText map[string]string
@@ -1756,11 +1767,15 @@ func (b *Builder) BuildAll() error {
 	// The static assets are written: precompress them while the server side
 	// is built. The pass at the end only encodes what changes after this.
 	var earlyPrecompress chan struct{}
+	var pcCache *precompressCache
+	if !b.DevMode && b.shouldPrecompress() && b.diskCache != nil && b.diskCache.enabled {
+		pcCache = newPrecompressCache(filepath.Join(b.Root, ".krate", "cache", "precompress"))
+	}
 	if !b.DevMode && b.shouldPrecompress() {
 		earlyPrecompress = make(chan struct{})
 		go func() {
 			defer close(earlyPrecompress)
-			_, _ = PrecompressOutput(b.Cfg.OutDir, b.Cfg.Compress.BrotliOn(), b.Cfg.Compress.GzipOn())
+			_, _ = precompressOutput(b.Cfg.OutDir, b.Cfg.Compress.BrotliOn(), b.Cfg.Compress.GzipOn(), pcCache)
 		}()
 		// Never return with the pass still writing into the output.
 		defer func() { <-earlyPrecompress }()
@@ -1981,8 +1996,12 @@ func (b *Builder) BuildAll() error {
 			failureErrs = append(failureErrs, err)
 		}
 	}
+	b.saveClientChunks()
 	if b.diskCache != nil && b.diskCache.enabled && (b.Prof.Enabled() || b.Verbose) {
 		fmt.Fprintf(b.stderr(), "  build cache: %s\n", b.diskCache.string())
+		if c := b.chunkDisk; c != nil {
+			fmt.Fprintf(b.stderr(), "  client chunk cache: %d hit / %d miss\n", c.hits.Load(), c.misses.Load())
+		}
 	}
 	if b.Prof.Enabled() {
 		b.Prof.setEsbuild(esbuildStatsSince(esbuild0))
@@ -2002,11 +2021,14 @@ func (b *Builder) BuildAll() error {
 	// them for production delivery.
 	if !b.DevMode && b.shouldPrecompress() {
 		stopPC := b.phase("build:precompress")
-		n, err := PrecompressOutput(b.Cfg.OutDir, b.Cfg.Compress.BrotliOn(), b.Cfg.Compress.GzipOn())
+		n, err := precompressOutput(b.Cfg.OutDir, b.Cfg.Compress.BrotliOn(), b.Cfg.Compress.GzipOn(), pcCache)
 		stopPC()
 		if err != nil {
 			fmt.Fprintf(b.stderr(), "  %sWarning: precompression failed:%s %v\n", cYellow, cReset, err)
-		} else if n > 0 {
+		} else {
+			pcCache.prune()
+		}
+		if err == nil && n > 0 {
 			printf("  %s*%s Precompressed %d assets\n", cCyan, cReset, n)
 		}
 	}
@@ -3408,7 +3430,9 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 	}
 	// Client-side JS scanned by CSS DCE for classes applied after hydration.
 	dceJS := append(lazyChunkSources(emitResult.LazyChunks), islandJS)
-	dceJS = append(dceJS, b.clientChunkSources(clientBoundaries, bundle.CSSModules)...)
+	if b.pageCSSPrunable(renderMode, bundle) {
+		dceJS = append(dceJS, b.clientChunkSources(clientBoundaries, bundle.CSSModules)...)
+	}
 	var sharedScopes []renderer.SharedScope
 	if needsHydrate {
 		emitResult.TrackSources = b.hydrationMaps()
@@ -3916,6 +3940,12 @@ func (b *Builder) resetBuildCaches() {
 	if !b.DevMode {
 		b.dropClientChunks()
 	}
+	b.chunkDisk = nil
+	b.chunkDiskOnce = sync.Once{}
+	b.clientChunkMu.Lock()
+	b.chunkTextRead = nil
+	b.chunkSigs = nil
+	b.clientChunkMu.Unlock()
 	// Filesystem-existence and import-resolution memos are per-build: a file
 	// added/removed between dev rebuilds must not be served from a stale entry.
 	// The parse cache is keyed by mtime+size, so it stays valid and is kept.

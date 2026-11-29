@@ -546,6 +546,13 @@ host code runs in the native process. Names and options may change between relea
 
 ### Changed
 
+- Faster production rebuilds of apps with server components. `krate build` keeps the check build of
+  each `"use client"` component in `.krate/cache/build/chunks` and replays it while none of the files it
+  read changed, and keeps precompressed `.br`/`.gz` files by content in `.krate/cache/precompress`. A
+  page that names no metadata export no longer runs its module to resolve its layouts' metadata, and
+  request-time pages no longer fetch client chunk texts that only the CSS pruning of static pages reads.
+  On a 115-page app: cold build 118 s to 97 s, a rebuild after a one-word edit 118 s to 63 s, with the
+  served files unchanged.
 - Node memory: the API sidecar is one process by default (`ssr.nodeWorkers` was `min(NumCPU, 8)`).
   Every worker held its own copy of the routes, their packages and their connection pools, so an idle
   sidecar sat at several hundred MB. Set `ssr.nodeWorkers` to cluster CPU-bound routes.
