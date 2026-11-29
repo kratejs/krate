@@ -626,7 +626,11 @@ describe('request tab', () => {
   });
 
   it('does not list its own report again when the dev server echoes it with a mapped stack', async () => {
-    const calls = await start({}, { ...API, '/broken/index.abc.js.map': { version: 3, sources: ['src/components/Thrower.tsx'], mappings: 'AAMI' } });
+    const calls = await start({}, {
+      ...API,
+      '/broken/index.abc.js': () => new Response('explode();\n//# sourceMappingURL=index.abc.js.map\n'),
+      '/broken/index.abc.js.map': { version: 3, sources: ['src/components/Thrower.tsx'], mappings: 'AAMI' },
+    });
     const err = new TypeError('boom');
     err.stack = 'TypeError: boom\n    at explode (http://localhost:3000/broken/index.abc.js:1:5)';
     window.dispatchEvent(new ErrorEvent('error', { error: err, message: 'Uncaught TypeError: boom' }));
@@ -638,6 +642,16 @@ describe('request tab', () => {
     await flush();
     expect(app!.visibleIssues()).toHaveLength(1);
     expect(app!.visibleIssues()[0].file).toBe('src/components/Thrower.tsx');
+  });
+
+  it('fetches no source map for a chunk that does not advertise one', async () => {
+    const calls = await start({}, { ...API, '/chunks/island_abc.js': () => new Response('export function mount() { boom(); }\n') });
+    const err = new TypeError('boom');
+    err.stack = 'TypeError: boom\n    at mount (http://localhost:3000/chunks/island_abc.js:1:27)';
+    window.dispatchEvent(new ErrorEvent('error', { error: err, message: 'Uncaught TypeError: boom' }));
+    await flush(12);
+    expect(calls.some((c) => c.url.endsWith('/chunks/island_abc.js'))).toBe(true);
+    expect(calls.some((c) => c.url.endsWith('.map'))).toBe(false);
   });
 
   it('has no Requests tab without failed requests', async () => {

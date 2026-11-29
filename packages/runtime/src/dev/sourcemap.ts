@@ -1,6 +1,8 @@
 // Source-map symbolication. When the build enables source maps the overlay
 // decodes them so runtime stack traces point at real source locations instead
-// of bundle offsets. Fetches fail silently when maps are absent.
+// of bundle offsets. Only a map the script advertises (a sourceMappingURL
+// comment or a SourceMap header) is fetched: guessing <script>.map for chunks
+// that ship none logs a 404 in the console for every frame.
 
 import { rawFetch } from './requests.js';
 
@@ -73,6 +75,26 @@ export function decodeMappings(mappings: string): MapSegment[][] {
 
 const mapCache = new Map<string, Promise<DecodedMap | null>>();
 
+/**
+ * The source map URL a script advertises: its SourceMap (or X-SourceMap)
+ * header, else the last sourceMappingURL comment. Null when it has none.
+ */
+export function advertisedMapURL(scriptURL: string, source: string, headers?: Headers): string | null {
+  const header = headers?.get('SourceMap') || headers?.get('X-SourceMap');
+  let ref = header ? header.trim() : '';
+  if (!ref) {
+    const re = /\/[/*][#@]\s*sourceMappingURL=([^\s'"*]+)/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(source))) ref = m[1];
+  }
+  if (!ref) return null;
+  try {
+    return new URL(ref, scriptURL).href;
+  } catch {
+    return null;
+  }
+}
+
 async function loadSourceMap(url: string): Promise<DecodedMap | null> {
   const cached = mapCache.get(url);
   if (cached) return cached;
@@ -80,7 +102,14 @@ async function loadSourceMap(url: string): Promise<DecodedMap | null> {
     try {
       const u = new URL(url, location.href);
       if (u.protocol !== location.protocol || u.host !== location.host) return null;
-      const res = await rawFetch(url + '.map');
+      // The script already ran, so this is normally a cache hit.
+      const script = await rawFetch(u.href);
+      if (!script.ok) return null;
+      const mapURL = advertisedMapURL(u.href, await script.text(), script.headers);
+      if (!mapURL) return null;
+      const mu = new URL(mapURL);
+      if (mu.protocol !== 'data:' && (mu.protocol !== location.protocol || mu.host !== location.host)) return null;
+      const res = await rawFetch(mapURL);
       if (!res.ok) return null;
       const json = await res.json();
       if (!json || typeof json.mappings !== 'string') return null;
