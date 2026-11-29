@@ -19,7 +19,6 @@ import (
 
 var (
 	metadataExportRe   = regexp.MustCompile(`(?m)^\s*export\s+(?:const|let|var)\s+(?:metadata|viewport)\b`)
-	viewportExportRe   = regexp.MustCompile(`(?m)^\s*export\s+(?:const|let|var)\s+viewport\b`)
 	generateMetadataRe = regexp.MustCompile(`(?m)^\s*export\s+(?:async\s+)?function\s*\*?\s*generateMetadata\b|^\s*export\s+(?:const|let|var)\s+generateMetadata\b`)
 	metadataListRe     = regexp.MustCompile(`(?m)^\s*export\s*\{[^}]*\b(metadata|generateMetadata)\b[^}]*\}`)
 )

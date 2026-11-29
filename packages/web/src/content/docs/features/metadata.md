@@ -94,8 +94,10 @@ rules are Next.js's:
   page's resolved title (after `title.template`), as in Next.js; `twitter` takes
   `openGraph`'s title and description first. The page `description` is not copied into
   them, so set `openGraph.description` to get `og:description`.
-- `metadataBase` resolves relative URLs in `alternates`, `openGraph`, `twitter`,
-  `icons` and `manifest`; its path is a prefix.
+- `metadataBase` resolves relative URLs in `alternates`, `openGraph`, `twitter` and
+  `manifest`; its path is a prefix. A segment inherits it from the layouts above.
+  `icons` keep the URL as written, as in Next.js (a relative icon is served from the
+  site itself).
 - An explicit `<Head>` on the page still wins over its metadata for the same tag, and
   metadata wins over a layout's own head markup and the site-wide `head` config.
 
@@ -137,8 +139,11 @@ see the tag without it. Compute it from plain values, pass it as a prop, or use
 `assets`, `bookmarks` and `other`.
 
 A static `export const viewport = { width, initialScale, themeColor, colorScheme, ... }`
-is read too (the page's viewport meta replaces the default one). `generateViewport`
-is not supported.
+is read too. As in Next.js, it sets only the keys it names, merged over the layouts'
+viewport and the defaults `width=device-width, initial-scale=1`: a root layout with
+`{ maximumScale: 1 }` gives `width=device-width, initial-scale=1, maximum-scale=1`.
+A viewport export with only `themeColor`/`colorScheme` keeps Krate's default viewport
+meta. `generateViewport` is not supported.
 
 ## Errors
 

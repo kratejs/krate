@@ -294,3 +294,45 @@ export default function Item() { return <main><h1>Item page</h1>{badge}</main>; 
 		})
 	}
 }
+
+// A page's literal metadata resolves like a layout's: icons keep their URL,
+// og:image resolves against metadataBase (inherited from a layout too), the
+// apple-touch-icon is kept, and a partial viewport merges onto the defaults.
+func TestPageAndLayoutMetadataResolveAlike(t *testing.T) {
+	t.Parallel()
+	const md = `metadataBase: new URL("https://x.example"), icons: { icon: "/favicon.ico", apple: "/apple.png" }, openGraph: { images: "/og.jpg" }`
+	b, root := hooksProject(t, map[string]string{
+		"src/pages/index.tsx": `export const metadata = { title: "Home", ` + md + ` };
+export const viewport = { maximumScale: 1 };
+export default function Home() { return <p>home</p>; }`,
+		"src/pages/docs/_layout.tsx": `export const metadata = { title: "Docs", ` + md + ` };
+export default function L({ children }: any) { return <div>{children}</div>; }`,
+		"src/pages/docs/index.tsx": `export default function Docs() { return <p>docs</p>; }`,
+		"src/pages/docs/guide.tsx": `export const metadata = { title: "Guide", openGraph: { images: "/guide.jpg" } };
+export default function Guide() { return <p>guide</p>; }`,
+	})
+	if err := b.BuildAll(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"<link rel=icon href=/favicon.ico>",
+		"<link rel=apple-touch-icon href=/apple.png>",
+		"<meta property=og:image content=https://x.example/og.jpg>",
+	}
+	for _, rel := range []string{"index.html", "docs/index.html"} {
+		head := headOf(readMetaDist(t, root, rel))
+		for _, w := range want {
+			if !strings.Contains(head, w) {
+				t.Errorf("%s head lacks %q:\n%s", rel, w, head)
+			}
+		}
+	}
+	home := headOf(readMetaDist(t, root, "index.html"))
+	if !strings.Contains(home, "<meta name=viewport content=width=device-width, initial-scale=1, maximum-scale=1>") || strings.Count(home, "name=viewport") != 1 {
+		t.Errorf("partial viewport must merge onto the defaults:\n%s", home)
+	}
+	guide := headOf(readMetaDist(t, root, "docs/guide/index.html"))
+	if !strings.Contains(guide, "og:image content=https://x.example/guide.jpg") || !strings.Contains(guide, "rel=apple-touch-icon") {
+		t.Errorf("page metadata must merge over the layout's, with its metadataBase:\n%s", guide)
+	}
+}

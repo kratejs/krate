@@ -416,12 +416,6 @@ func (b *Builder) pageMetadataHeadFor(page, source string, requestTime bool, par
 	if requestTime && chainFn {
 		return ""
 	}
-	// A page-only literal, with nothing to merge, reads without running code.
-	if !chainFn && len(segs) == 0 && pageFiles == "" && !viewportExportRe.MatchString(source) {
-		if tags, declared := pageMetadataLiteral(page, source); tags != "" || !declared {
-			return tags
-		}
-	}
 	res, ok := b.metadataCache.Load(metadataKey{page, paramsKey(params)})
 	var r metadataResult
 	if ok {

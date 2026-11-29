@@ -50,3 +50,47 @@ describe('openGraph and twitter inheritance', () => {
     expect(out).not.toContain('twitter:');
   });
 });
+
+describe('viewport', () => {
+  async function viewportHead(chain: Array<Record<string, unknown>>): Promise<string> {
+    const r = await resolveMetadata(chain.map((viewport) => ({ mod: { viewport } })) as never, { params: {}, searchParams: {} } as never);
+    return renderMetadataTags(r.metadata, r.templates);
+  }
+
+  it('merges a partial viewport onto the defaults', async () => {
+    expect(await viewportHead([{ maximumScale: 1 }])).toContain('<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">');
+  });
+
+  it('merges a page viewport over the layout one key by key', async () => {
+    const out = await viewportHead([{ maximumScale: 1 }, { userScalable: false, width: 600 }]);
+    expect(out).toContain('content="width=600, initial-scale=1, maximum-scale=1, user-scalable=no"');
+  });
+
+  it('leaves the viewport meta to the default when only themeColor is set', async () => {
+    const out = await viewportHead([{ themeColor: '#000' }]);
+    expect(out).toContain('name="theme-color"');
+    expect(out).not.toContain('name="viewport"');
+  });
+});
+
+describe('metadataBase', () => {
+  const md = {
+    metadataBase: new URL('https://example.com'),
+    icons: { icon: '/favicon.ico', apple: '/apple-touch-icon.png' },
+    openGraph: { images: '/og.jpg' },
+    twitter: { images: ['/tw.jpg'] },
+  };
+
+  it('resolves og and twitter images but keeps icons as written', async () => {
+    const out = await head([md]);
+    expect(out).toContain('<link rel="icon" href="/favicon.ico">');
+    expect(out).toContain('<link rel="apple-touch-icon" href="/apple-touch-icon.png">');
+    expect(out).toContain('og:image" content="https://example.com/og.jpg"');
+    expect(out).toContain('twitter:image" content="https://example.com/tw.jpg"');
+  });
+
+  it('inherits metadataBase from a layout and gives the same tags', async () => {
+    const { metadataBase, ...page } = md;
+    expect(await head([{ metadataBase }, page])).toBe(await head([md]));
+  });
+});
