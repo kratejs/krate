@@ -292,14 +292,14 @@ func (b *Builder) vendorPreamble(used []vendorImport) (string, error) {
 				// engine linked from a workspace) resolves where the page's
 				// own import does, not from the importer's real location.
 				pb.OnResolve(api.OnResolveOptions{Filter: `^[@\w]`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-					if args.PluginData == vendorDedupeMark || strings.HasPrefix(args.Path, "krate-vendor:") {
+					if resolvedBy(args.PluginData, vendorDedupeMark) || strings.HasPrefix(args.Path, "krate-vendor:") {
 						return api.OnResolveResult{}, nil
 					}
 					dir, ok := sharedDirs[vendorPackageName(args.Path)]
 					if !ok {
 						return api.OnResolveResult{}, nil
 					}
-					r := pb.Resolve(args.Path, api.ResolveOptions{ResolveDir: dir, Kind: args.Kind, Importer: args.Importer, PluginData: vendorDedupeMark})
+					r := pb.Resolve(args.Path, api.ResolveOptions{ResolveDir: dir, Kind: args.Kind, Importer: args.Importer, PluginData: innerResolveBy(args.PluginData, vendorDedupeMark)})
 					if len(r.Errors) > 0 {
 						return api.OnResolveResult{}, nil
 					}
@@ -347,7 +347,8 @@ func (b *Builder) vendorPreamble(used []vendorImport) (string, error) {
 	return out, nil
 }
 
-// vendorDedupeMark tags the nested resolve of a shared package.
+// vendorDedupeMark names the vendor plugin in the mark of the nested resolve
+// of a shared package (see innerResolve).
 const vendorDedupeMark = "krate-vendor-dedupe"
 
 // vendorPackageName returns the package of a bare specifier

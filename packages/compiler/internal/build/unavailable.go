@@ -83,19 +83,19 @@ func (g *unavailableGuard) rel(path string) string {
 }
 
 func (g *unavailableGuard) plugin() api.Plugin {
-	const mark = "krate-unavailable-check"
+	const name = "krate-unavailable"
 	return api.Plugin{
-		Name: "krate-unavailable",
+		Name: name,
 		Setup: func(pb api.PluginBuild) {
 			pb.OnResolve(api.OnResolveOptions{Filter: nodeBuiltinRe.String()}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-				if g.nodeRuntime || args.PluginData == mark {
+				if g.nodeRuntime || resolvedBy(args.PluginData, name) {
 					return api.OnResolveResult{}, nil
 				}
 				if !strings.HasPrefix(args.Path, "node:") {
 					// A bare name can be an npm package (events, buffer).
 					r := pb.Resolve(args.Path, api.ResolveOptions{
 						Importer: args.Importer, Namespace: args.Namespace, ResolveDir: args.ResolveDir,
-						Kind: args.Kind, PluginData: mark,
+						Kind: args.Kind, PluginData: innerResolveBy(args.PluginData, name),
 					})
 					if len(r.Errors) == 0 {
 						return api.OnResolveResult{}, nil

@@ -27,7 +27,7 @@ func TestPurePruneMemoAcrossPasses(t *testing.T) {
 	var inner atomic.Int64
 	counter := api.Plugin{Name: "count-inner", Setup: func(pb api.PluginBuild) {
 		pb.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-			if _, ok := args.PluginData.(pureModuleMark); ok {
+			if resolvedBy(args.PluginData, pureModulePlugin) {
 				inner.Add(1)
 			}
 			return api.OnResolveResult{}, nil

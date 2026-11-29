@@ -79,19 +79,19 @@ type islandStyles struct {
 // resolved files so they can be built through the normal CSS path. A CSS
 // Module import yields its Krate class mapping.
 func islandCSSPlugin(sink *islandCSSSink) api.Plugin {
-	const skip = "krate-island-css-skip"
+	const name = "krate-island-css"
 	return api.Plugin{
-		Name: "krate-island-css",
+		Name: name,
 		Setup: func(pb api.PluginBuild) {
 			pb.OnResolve(api.OnResolveOptions{Filter: `\.css$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-				if args.PluginData == skip {
+				if resolvedBy(args.PluginData, name) {
 					return api.OnResolveResult{}, nil
 				}
 				res := pb.Resolve(args.Path, api.ResolveOptions{
 					Kind:       args.Kind,
 					ResolveDir: args.ResolveDir,
 					Importer:   args.Importer,
-					PluginData: skip,
+					PluginData: innerResolveBy(args.PluginData, name),
 				})
 				if len(res.Errors) > 0 {
 					return api.OnResolveResult{}, fmt.Errorf("%s", res.Errors[0].Text)
@@ -131,16 +131,16 @@ var svgDefaultImport = regexp.MustCompile(`import\s+([A-Za-z_$][\w$]*)\s+from\s+
 // server module the file's hashed URL under base, as it is in pages. record,
 // when set, collects the file for the build to copy.
 func registerAssetImports(pb api.PluginBuild, base string, record func(path, url string)) {
-	const skip = "krate-island-asset-skip"
+	const name = "krate-island-asset"
 	pb.OnResolve(api.OnResolveOptions{Filter: islandAssetFilter}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-		if args.PluginData == skip || (args.Namespace != "file" && args.Namespace != "") {
+		if resolvedBy(args.PluginData, name) || (args.Namespace != "file" && args.Namespace != "") {
 			return api.OnResolveResult{}, nil
 		}
 		spec := strings.TrimSuffix(args.Path, "?url")
 		if !bundler.IsAssetFile(spec) {
 			return api.OnResolveResult{}, nil
 		}
-		res := pb.Resolve(spec, api.ResolveOptions{Kind: args.Kind, ResolveDir: args.ResolveDir, Importer: args.Importer, PluginData: skip})
+		res := pb.Resolve(spec, api.ResolveOptions{Kind: args.Kind, ResolveDir: args.ResolveDir, Importer: args.Importer, PluginData: innerResolveBy(args.PluginData, name)})
 		if len(res.Errors) > 0 || res.External {
 			return api.OnResolveResult{}, nil
 		}
