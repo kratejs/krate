@@ -351,7 +351,7 @@ func builtinLink(prog *ast.Program) bool {
 	for _, st := range prog.Body {
 		switch v := st.(type) {
 		case *ast.ImportStmt:
-			if v.Source == "@krate/runtime" || v.Source == "@krate/core" {
+			if src := strings.Trim(v.Source, "\"'`"); src == "@krate/runtime" || src == "@krate/core" {
 				continue
 			}
 			if v.Default == "Link" || v.Namespace == "Link" {
