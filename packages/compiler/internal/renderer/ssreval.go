@@ -35,6 +35,11 @@ type SSREval struct {
 	devSeq   int
 
 	in *jsvalue.Interp
+	// sources maps component names to their source files; files is the stack
+	// of the files of the components being rendered, so a diagnostic names the
+	// file its position is in.
+	sources map[string]string
+	files   []string
 	// module holds module-level bindings (constants evaluated lazily from
 	// moduleInits, and module functions). Component frames are child scopes
 	// of module, so a component never sees its caller's locals.
@@ -433,7 +438,7 @@ func (e *SSREval) Errors() []error {
 
 // addDiag records a source-located diagnostic.
 func (e *SSREval) addDiag(pos ast.Pos, msg, hint string) {
-	e.errs = append(e.errs, diag.Diagnostic{Line: pos.Line, Col: pos.Col, Message: msg, Hint: hint})
+	e.errs = append(e.errs, e.located(diag.Diagnostic{Line: pos.Line, Col: pos.Col, Message: msg, Hint: hint}))
 }
 
 // reportUnknown records why a value needed for output is not known at build
@@ -452,10 +457,10 @@ func (e *SSREval) reportUnknown(expr ast.Expr, v jsvalue.Value, context string) 
 		return
 	}
 	if v.IsUnsupported() && v.Reason() == jsvalue.AwaitReason {
-		e.errs = append(e.errs, diag.Diagnostic{Line: pos.Line, Col: pos.Col,
+		e.errs = append(e.errs, e.located(diag.Diagnostic{Line: pos.Line, Col: pos.Col,
 			Message: v.Reason() + " (in " + context + " `" + src + "`)",
 			Hint:    "only async components (server components) can await; mark the component `async` so it renders per request, or compute the value without awaiting",
-			Code:    diag.CodeBuildTimeAwait})
+			Code:    diag.CodeBuildTimeAwait}))
 		return
 	}
 	if v.IsUnsupported() {
@@ -464,10 +469,10 @@ func (e *SSREval) reportUnknown(expr ast.Expr, v jsvalue.Value, context string) 
 		return
 	}
 	if strings.HasPrefix(v.Reason(), irtree.ModuleBlockedPrefix) {
-		e.errs = append(e.errs, diag.Diagnostic{Line: pos.Line, Col: pos.Col,
+		e.errs = append(e.errs, e.located(diag.Diagnostic{Line: pos.Line, Col: pos.Col,
 			Message: "cannot evaluate `" + src + "` at build time: " + v.Reason() + " (in " + context + ")",
 			Hint:    "top-level code changes this value in a way the build cannot run, and this component is rendered at build time; make the code plain (an assignment, a loop or a call to a function of this module), compute the value in one expression, or render it in a component with client state",
-			Code:    diag.CodeModuleValueUnknown})
+			Code:    diag.CodeModuleValueUnknown}))
 		return
 	}
 	hint := "signal-less components are rendered to static HTML at build time, so every value they render must be a prop, a local, or a module constant; " +
@@ -477,9 +482,9 @@ func (e *SSREval) reportUnknown(expr ast.Expr, v jsvalue.Value, context string) 
 			"Import it, declare it in the component or the module, or pass it as a prop; " +
 			"a component that holds state (createSignal or useState) is not rendered this way, so check that `" + name + "` is not a signal or hook of another component"
 	}
-	e.errs = append(e.errs, diag.Diagnostic{Line: pos.Line, Col: pos.Col,
+	e.errs = append(e.errs, e.located(diag.Diagnostic{Line: pos.Line, Col: pos.Col,
 		Message: "cannot evaluate `" + src + "` at build time: " + v.Reason() + " (in " + context + ")",
-		Hint:    hint, Code: diag.CodeBuildTimeUnknown})
+		Hint:    hint, Code: diag.CodeBuildTimeUnknown}))
 }
 
 // Value evaluation
@@ -908,8 +913,24 @@ func (e *SSREval) EvalComponentBody(fn *ast.FnDecl) string {
 	if fn == nil {
 		return ""
 	}
+	if file := e.sources[fn.Name]; file != "" {
+		e.files = append(e.files, file)
+		defer func() { e.files = e.files[:len(e.files)-1] }()
+	}
 	html, _ := e.evalBranchReturns(fn.Body)
 	return html
+}
+
+// SetComponentSources sets the source file of each component, for the file
+// of the diagnostics.
+func (e *SSREval) SetComponentSources(sources map[string]string) { e.sources = sources }
+
+// located sets the file of d to that of the component being rendered.
+func (e *SSREval) located(d diag.Diagnostic) diag.Diagnostic {
+	if d.File == "" && d.Line > 0 && len(e.files) > 0 {
+		d.File = e.files[len(e.files)-1]
+	}
+	return d
 }
 
 // evalBranchReturns runs a component body and renders its return value.
@@ -1608,10 +1629,10 @@ func (e *SSREval) evalJSX(el *ast.JSXElement) string {
 			if html, handled := e.iconEmit(iconName, el.Opening.Attributes); handled {
 				return html
 			}
-			e.errs = append(e.errs, diag.Diagnostic{Line: el.Position.Line, Col: el.Position.Col,
+			e.errs = append(e.errs, e.located(diag.Diagnostic{Line: el.Position.Line, Col: el.Position.Col,
 				Message: "icon " + iconName + " could not be resolved at build time",
 				Hint:    "check the icon name (set:name) and network access to api.iconify.design, or pre-populate .krate/cache/icons",
-				Code:    diag.CodeIconUnresolved})
+				Code:    diag.CodeIconUnresolved}))
 			return ""
 		}
 	}
@@ -1665,17 +1686,17 @@ func (e *SSREval) evalJSX(el *ast.JSXElement) string {
 		}
 		if strings.Contains(name, ".") {
 			shown := irtree.TagDisplayName(name)
-			e.errs = append(e.errs, diag.Diagnostic{Line: el.Position.Line, Col: el.Position.Col,
+			e.errs = append(e.errs, e.located(diag.Diagnostic{Line: el.Position.Line, Col: el.Position.Col,
 				Message: "<" + shown + "> does not resolve to a component",
 				Hint:    "check that the module exports `" + shown[strings.LastIndexByte(shown, '.')+1:] + "` as a function component (a namespace import follows `export { X } from` and `export *` barrels), or import it by name",
-				Code:    diag.CodeUnresolvedMemberTag})
+				Code:    diag.CodeUnresolvedMemberTag}))
 			return ""
 		}
 		if _, bound := e.in.Scope.Lookup(name); bound || e.moduleInits[name] != nil {
-			e.errs = append(e.errs, diag.Diagnostic{Line: el.Position.Line, Col: el.Position.Col,
+			e.errs = append(e.errs, e.located(diag.Diagnostic{Line: el.Position.Line, Col: el.Position.Col,
 				Message: "<" + name + "> is an element type held in a variable the build cannot resolve to one tag",
 				Hint:    "pass the tag as a string the build can see (a const, a prop or its default), or render each case as its own element",
-				Code:    diag.CodeDynamicTag})
+				Code:    diag.CodeDynamicTag}))
 			return ""
 		}
 		e.addDiag(el.Position, "unknown component <"+name+"> in a build-time rendered component",

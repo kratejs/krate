@@ -564,6 +564,7 @@ func (e *Emitter) emitSSREvaluated(node *irtree.ComponentNode) SlotOutput {
 		return SlotOutput{}
 	}
 	eval := NewSSREval(e.functions)
+	eval.SetComponentSources(e.componentSources)
 	eval.SetUseIDBase("krate-" + strings.ReplaceAll(string(node.ID), ".", "-"))
 	eval.SetUseIDs(node.UseIDs)
 	if e.EvalJS != nil {
@@ -1755,6 +1756,7 @@ func externalIslandKey(local string, offset int) string {
 // signals or locals) cannot be rendered here; hydration fills that slot.
 func (e *Emitter) renderPropJSX(expr ast.Expr, caller map[string]jsvalue.Value, slots []irtree.SlotNode) (string, bool) {
 	eval := NewSSREval(e.functions)
+	eval.SetComponentSources(e.componentSources)
 	if len(slots) > 0 {
 		// A component that holds state renders its initial state from its
 		// slot; its hydration is not registered, the client re-creates the

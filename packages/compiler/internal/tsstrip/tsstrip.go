@@ -533,6 +533,13 @@ func Parse(path, src string, opts Options) (*ast.Program, []error) {
 
 func parseSource(path, src string, opts Options) (*ast.Program, []error) {
 	if !Applies(path) {
+		// A JavaScript module that reads the environment goes through esbuild
+		// too, so Define inlines its public values as it does in TypeScript.
+		if definesEnv(src, opts) {
+			if prog, errs, ok := parseStripped(path, src, opts); ok {
+				return prog, errs
+			}
+		}
 		p := parser.New(lexer.ForFile(path, src).Tokenize())
 		p.Filename = path
 		p.SetSource(src)
@@ -564,6 +571,34 @@ func parseSource(path, src string, opts Options) (*ast.Program, []error) {
 		elideTypeOnlyImports(prog, path, src, refs)
 	}
 	return prog, errs
+}
+
+// definesEnv reports whether src reads an environment root that opts.Define
+// replaces.
+func definesEnv(src string, opts Options) bool {
+	if len(opts.Define) == 0 {
+		return false
+	}
+	return strings.Contains(src, "process.env") || strings.Contains(src, "import.meta.env")
+}
+
+// parseStripped parses a JavaScript source after esbuild applied Define. ok is
+// false when esbuild or the parser rejects the output, and the caller parses
+// the source as written instead.
+func parseStripped(path, src string, opts Options) (*ast.Program, []error, bool) {
+	res, err := Strip(path, src, opts)
+	if err != nil {
+		return nil, nil, false
+	}
+	p := parser.New(lexer.ForFile(path, res.Code).Tokenize())
+	p.Filename = path
+	p.SetSource(res.Code)
+	prog := p.ParseProgram()
+	if len(p.Errors()) > 0 {
+		return nil, nil, false
+	}
+	res.RemapProgram(prog)
+	return prog, nil, true
 }
 
 func usesDecorators(errs []error) bool {

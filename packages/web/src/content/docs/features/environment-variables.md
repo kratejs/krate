@@ -126,11 +126,14 @@ were built with the old value; the build cache does not replay them. These build
 no prefix: `import.meta.env.MODE` (the environment mode), `DEV`, `PROD`,
 `BASE_URL` (the base path with a trailing slash) and `SSR` (always `false` in
 client and static code); `process.env.NODE_ENV` is `"development"` or
-`"production"`.
+`"production"`. This applies to every module a page imports, `.js`/`.mjs`
+files and precompiled package code included, not only `.ts`/`.tsx` sources.
 
 Reading any other `process.env.X` or `import.meta.env.X` in a client component
 or a statically rendered page is not possible: the value is never written to
-output and the read is `undefined`. Krate reports it as warning
+output and the read is `undefined`, also while the page is rendered at build
+time (so `` `${process.env.BASE_PATH || ""}/logo.png` `` in an imported module
+renders `/logo.png`). Krate reports it as warning
 [KR8310](/docs/reference/diagnostics/) with the file, line and column. Its hint
 says why: the variable is public but not set (and which `.env` files Krate
 reads), a variable with another public prefix is set under the same name, or the

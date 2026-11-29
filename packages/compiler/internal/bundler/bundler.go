@@ -1007,6 +1007,7 @@ func (b *Bundler) resolveTSXModule(path, abs string, mtime time.Time, size int64
 		mod.Diagnostics = append(mod.Diagnostics, b.envReadDiags(path, src, prog, mod.ComponentClass)...)
 		reactDiags = mod.Diagnostics
 	}
+	stubUnexposedEnv(src, prog, mod.ComponentClass)
 	b.collectImports(prog, mod)
 	// Modules a rewrite pass may mutate are parsed fresh per bundle (never
 	// shared), since those rewrites are not idempotent.
