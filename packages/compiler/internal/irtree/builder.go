@@ -162,6 +162,7 @@ func newBuilder(prog *ast.Program, ann *Annotations, opts BuildOptions) *builder
 		codeTheme = syntaxhighlight.DefaultTheme
 	}
 	moduleConsts, moduleConstInits, moduleRun := mergedModuleConstants(prog, opts)
+	typedConsts, constReasons := typedModuleConstsReasons(moduleConstInits, moduleConsts, moduleRun)
 	b := &builder{
 		functions:         normalizeComponentFns(ann.Functions),
 		ann:               ann,
@@ -170,7 +171,8 @@ func newBuilder(prog *ast.Program, ann *Annotations, opts BuildOptions) *builder
 		elementCounts:     make(map[string]int),
 		slotIDMap:         make(map[string]SlotID),
 		slotCounts:        make(map[string]int),
-		moduleConsts:      typedModuleConsts(moduleConstInits, moduleConsts, moduleRun),
+		moduleConsts:      typedConsts,
+		moduleConstWhy:    constReasons,
 		moduleRun:         moduleRun,
 		moduleConstInits:  moduleConstInits,
 		moduleStmts:       append(append([]ast.Stmt(nil), opts.ModuleStmts...), collectModuleStmts(prog)...),
@@ -463,6 +465,7 @@ type builder struct {
 	elementCounts     map[string]int
 	signalMemo        signalMemo          // object/array signal initials, one value per signal
 	moduleConsts      valueMap            // module-level const values (name -> folded value)
+	moduleConstWhy    map[string]string   // why a module const has no build-time value
 	moduleRun         *ModuleRun          // outcome of module-level statements that change bindings
 	routeHooks        valueMap            // router hooks folded to the page's route (see routehooks.go)
 	pageParams        map[string]string   // entry page dynamic-route params

@@ -202,7 +202,16 @@ func (b *builder) constInterp(props valueMap) *jsvalue.Interp {
 			return v, true
 		}
 		if _, shadowed := props[name]; !shadowed {
-			return b.moduleCallable(in, name, callables)
+			if v, ok := b.moduleCallable(in, name, callables); ok {
+				return v, true
+			}
+			// A module constant the build could not compute reports why,
+			// rather than reading as an unresolved name.
+			if why, ok := b.moduleConstWhy[name]; ok {
+				if _, local := in.Scope.Lookup(name); !local {
+					return jsvalue.Dynamic(ModuleConstUnknownPrefix + name + " is not known at build time: " + why), true
+				}
+			}
 		}
 		return jsvalue.Value{}, false
 	}

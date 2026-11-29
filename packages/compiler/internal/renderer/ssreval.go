@@ -481,7 +481,11 @@ func (e *SSREval) reportUnknown(expr ast.Expr, v jsvalue.Value, context string) 
 	}
 	hint := "signal-less components are rendered to static HTML at build time, so every value they render must be a prop, a local, or a module constant; " +
 		"if it changes after load, give the component state (createSignal or useState) so it hydrates, or use a *.runtime.tsx component for a per-request value"
-	if name, ok := strings.CutPrefix(v.Reason(), "unresolved identifier "); ok {
+	if rest, ok := strings.CutPrefix(v.Reason(), irtree.ModuleConstUnknownPrefix); ok {
+		name, _, _ := strings.Cut(rest, " ")
+		hint = "the initializer of `" + name + "` uses something the build cannot run (named after the colon), so none of its fields are known at build time; " +
+			"compute that field with plain values, move it out of the object, or read it in a component with client state"
+	} else if name, ok := strings.CutPrefix(v.Reason(), "unresolved identifier "); ok {
 		hint = "`" + name + "` is not a prop, a local or a module constant where this component is rendered at build time. " +
 			"Import it, declare it in the component or the module, or pass it as a prop; " +
 			"a component that holds state (createSignal or useState) is not rendered this way, so check that `" + name + "` is not a signal or hook of another component"
