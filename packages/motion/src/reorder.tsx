@@ -7,6 +7,7 @@ import { __kmRef, isMotionValue, motionValue, transformMotionValue } from '@krat
 import { createReorderGroup, type ReorderContext } from '@krate/motion/engine';
 import { dragFeatures } from '@krate/motion/engine/drag';
 import { layoutFeatures } from '@krate/motion/engine/layout';
+import { gestureFeatures } from '@krate/motion/engine/gestures';
 import { MotionScope } from './context.js';
 import type { MotionProps } from './types.js';
 
@@ -58,7 +59,7 @@ export function Group<T>(props: ReorderGroupProps<T>) {
       tabIndex={props.tabIndex}
       aria-label={props['aria-label']}
       data-testid={props['data-testid']}
-      ref={__kmRef(() => motionPropsOf(props as any), props.ref, scope, props.as ?? 'ul')}
+      ref={__kmRef(() => motionPropsOf(props as any), props.ref, scope, props.as ?? 'ul', [gestureFeatures])}
     >
       <ReorderCtx.Provider value={ctx}>{props.children}</ReorderCtx.Provider>
     </Tag>
@@ -102,7 +103,7 @@ export function Item<T>(props: ReorderItemProps<T>) {
       tabIndex={props.tabIndex}
       aria-label={props['aria-label']}
       data-testid={props['data-testid']}
-      ref={__kmRef(getProps, props.ref, scope, props.as ?? 'li', [layoutFeatures, dragFeatures])}
+      ref={__kmRef(getProps, props.ref, scope, props.as ?? 'li', [layoutFeatures, dragFeatures, gestureFeatures])}
       style={untrack(() => (typeof style === 'string' ? style : undefined))}
     >
       {props.children}

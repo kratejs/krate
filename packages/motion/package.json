@@ -30,6 +30,7 @@
     "./island": "./src/island/index.ts",
     "./engine": "./src/engine/index.ts",
     "./engine/drag": "./src/engine/drag.ts",
+    "./engine/gestures": "./src/engine/gesture-features.ts",
     "./engine/layout": "./src/engine/layout.ts",
     "./package.json": "./package.json"
   },

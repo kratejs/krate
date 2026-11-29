@@ -5,6 +5,7 @@
 
 import { __kmRef } from './krate.js';
 import { isValidMotionProp } from './node.js';
+import { gestureFeatures } from './gesture-features.js';
 
 type AnyProps = Record<string, any>;
 
@@ -18,7 +19,7 @@ function component(tag: any, strict: boolean): (props: AnyProps) => unknown {
   return (props: AnyProps) => {
     const h = (globalThis as unknown as { h?: (tag: any, props: AnyProps | null, ...children: unknown[]) => unknown }).h;
     if (typeof h !== 'function') return null;
-    const ref = __kmRef(() => props, props.ref, undefined, typeof tag === 'string' ? tag : 'div', [], strict);
+    const ref = __kmRef(() => props, props.ref, undefined, typeof tag === 'string' ? tag : 'div', [gestureFeatures], strict);
     return h(tag, { ...domProps(props), ref }, props.children);
   };
 }

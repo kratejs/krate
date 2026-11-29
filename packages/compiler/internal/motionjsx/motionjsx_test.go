@@ -56,7 +56,8 @@ export default function Page() {
 		`<div id="box"`,
 		`onClick=`,
 		`ref={__kmRef(() => ({ initial: { opacity: 0 }, animate: { x: open() ? 100 : 0 }, whileHover: { scale: 1.1 }, style: { color: "red" } })`,
-		`"div", [], true)}`,
+		`"div", [__kmGestures], true)}`,
+		`import { gestureFeatures as __kmGestures } from "@krate/motion/engine/gestures"`,
 		`style={untrack(() => __kmStyle({ color: "red" }, __kmTarget({ opacity: 0 }, { x: open() ? 100 : 0 }, undefined, undefined, undefined, undefined, undefined, undefined), false))}`,
 		`</div>`,
 		`import { __kmRef } from "@krate/motion/engine"`,
@@ -119,7 +120,7 @@ const MotionButton = motion.create(Button);
 export default function Page() {
   return <MotionButton label="go" whileTap={{ scale: 0.9 }} />;
 }`)
-	mustContain(t, out, `<Button label="go" ref={__kmRef(() => ({ whileTap: { scale: 0.9 } })`, `"Button")`)
+	mustContain(t, out, `<Button label="go" ref={__kmRef(() => ({ whileTap: { scale: 0.9 } })`, `"Button", [__kmGestures])`)
 	mustNotContain(t, out, "motion.create", "MotionButton")
 }
 

@@ -37,6 +37,7 @@ const (
 	Module       = "@krate/motion"
 	EngineModule = "@krate/motion/engine"
 	DragModule   = "@krate/motion/engine/drag"
+	GestureMod   = "@krate/motion/engine/gestures"
 	LayoutModule = "@krate/motion/engine/layout"
 	RuntimeMod   = "@krate/runtime"
 )
@@ -79,6 +80,16 @@ func IsMotionProp(name string) bool {
 		motionPropNames[name]
 }
 
+// isGestureProp reports whether a prop needs the hover, tap, focus or
+// in-view feature.
+func isGestureProp(name string) bool {
+	switch name {
+	case "whileHover", "onHoverStart", "onHoverEnd", "whileTap", "onTap", "onTapStart", "onTapCancel", "whileFocus", "whileInView", "onViewportEnter", "onViewportLeave":
+		return true
+	}
+	return false
+}
+
 func isSVGTag(tag string) bool {
 	if strings.Contains(tag, "-") {
 		return false
@@ -95,15 +106,16 @@ type created struct {
 }
 
 type rewriter struct {
-	motion     map[string]bool // local name of motion / m -> strict (motion) or not (m)
-	providers  map[string]string
-	created    map[string]created
-	changed    bool
-	usedDrag   bool
-	usedLayout bool
-	usedCtx    bool
-	usedScope  bool
-	scopeSeq   int
+	motion      map[string]bool // local name of motion / m -> strict (motion) or not (m)
+	providers   map[string]string
+	created     map[string]created
+	changed     bool
+	usedDrag    bool
+	usedLayout  bool
+	usedGesture bool
+	usedCtx     bool
+	usedScope   bool
+	scopeSeq    int
 }
 
 type fnCtx struct {
@@ -505,6 +517,7 @@ const (
 	scopeName    = "__kmScope"
 	dragName     = "__kmDrag"
 	layoutName   = "__kmLayout"
+	gestureName  = "__kmGestures"
 	untrackName  = "untrack"
 )
 
@@ -706,7 +719,7 @@ func (r *rewriter) motionElement(el *ast.JSXElement, tag string, comp ast.Expr, 
 	motionProps := &ast.ObjectExpr{}
 	var styleExpr, refExpr ast.Expr
 	values := map[string]ast.Expr{}
-	drag, layout := false, false
+	drag, layout, gesture := false, false, false
 	for _, a := range attrs {
 		if a.Spread {
 			dom = append(dom, &ast.JSXAttr{Position: a.Position, Spread: true, Value: &ast.CallExpr{Callee: ident("__kmDom"), Args: []ast.Expr{a.Value}}})
@@ -731,6 +744,9 @@ func (r *rewriter) motionElement(el *ast.JSXElement, tag string, comp ast.Expr, 
 		}
 		if a.Name == "layout" || a.Name == "layoutId" {
 			layout = true
+		}
+		if isGestureProp(a.Name) {
+			gesture = true
 		}
 	}
 	for _, p := range motionProps.Properties {
@@ -779,6 +795,10 @@ func (r *rewriter) motionElement(el *ast.JSXElement, tag string, comp ast.Expr, 
 	if drag {
 		features = append(features, ident(dragName))
 		r.usedDrag = true
+	}
+	if gesture {
+		features = append(features, ident(gestureName))
+		r.usedGesture = true
 	}
 	if len(features) > 0 || strict {
 		refArgs = append(refArgs, &ast.ArrayExpr{Elements: features})
@@ -844,6 +864,9 @@ func (r *rewriter) finish(prog *ast.Program) {
 	}
 	if r.usedLayout {
 		imports = append(imports, &ast.ImportStmt{Source: `"` + LayoutModule + `"`, Named: []ast.NamedImport{{Local: layoutName, Remote: "layoutFeatures"}}})
+	}
+	if r.usedGesture {
+		imports = append(imports, &ast.ImportStmt{Source: `"` + GestureMod + `"`, Named: []ast.NamedImport{{Local: gestureName, Remote: "gestureFeatures"}}})
 	}
 	if !importsName(prog, RuntimeMod, untrackName) {
 		imports = append(imports, &ast.ImportStmt{Source: `"` + RuntimeMod + `"`, Named: []ast.NamedImport{{Local: untrackName, Remote: untrackName}}})
