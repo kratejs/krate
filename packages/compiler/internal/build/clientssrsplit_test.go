@@ -169,7 +169,9 @@ func distOutsideSSRModules(t *testing.T, root string) map[string]string {
 		}
 		data, err := os.ReadFile(p)
 		rel, _ := filepath.Rel(dist, p)
-		out[filepath.ToSlash(rel)] = string(data)
+		if rel = filepath.ToSlash(rel); rel != ".krate/changes.json" {
+			out[rel] = string(data)
+		}
 		return err
 	})
 	if err != nil {

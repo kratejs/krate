@@ -446,6 +446,10 @@ type Builder struct {
 	// runs (see clientChunkDisk); one per build.
 	chunkDisk     *clientChunkDisk
 	chunkDiskOnce sync.Once
+	// esbuildDisk keeps server-side and whole-site esbuild builds across
+	// production builds (see esbuildcache.go).
+	esbuildDisk     *esbuildDisk
+	esbuildDiskOnce sync.Once
 	// chunkTextRead holds the chunk URLs whose check text a page scanned this
 	// build (under clientChunkMu): only those texts are kept on disk.
 	chunkTextRead map[string]bool
@@ -1370,8 +1374,11 @@ func (b *Builder) BuildAll() error {
 		b.cacheContentHash = ch
 	}
 	if b.diskCache != nil {
+		b.diskCache.perBuild = b.OneShot && !b.DevMode
+		b.diskCache.built.Clear()
 		b.diskCache.setContentHash(ch)
 		b.diskCache.setEnvHash(b.envFingerprint())
+		b.diskCache.setResolution(b.Root)
 	}
 	for _, w := range cres.Warnings {
 		fmt.Fprintf(b.stderr(), "  %sWarning: content:%s %v\n", cYellow, cReset, w)
@@ -1609,6 +1616,7 @@ func (b *Builder) BuildAll() error {
 	impls := newClientSSRImpls(b.importResolver(), results, b.Root, b.Cfg.OutDir, actionMods, basePath)
 	impls.separate, impls.shareless = b.noCombinedSSR, b.noSharedServerWork
 	impls.link = !b.DevMode && !b.noLinkedServerBundles
+	impls.esb = b.esbuildCache()
 	if b.DevMode {
 		b.recordDevBoundaries(impls.boundaries, true)
 	}
@@ -1617,7 +1625,10 @@ func (b *Builder) BuildAll() error {
 		defer close(implsDone)
 		func() {
 			defer b.phase("parallel:ssr-modules")()
-			impls.buildAll(impls.boundaries)
+			// The first boundary of a module builds it. The pages finish in
+			// any order, so they are put in one: the build of each module
+			// is then the same from build to build.
+			impls.buildAll(sortedBoundaries(impls.boundaries))
 		}()
 		defer b.phase("parallel:server-bundles")()
 		serverBundles, serverBundleErrs = compileServerBundlesWith(impls, results, b.Root, b.Cfg.OutDir, b.Cfg.Sourcemap, actionMods, basePath, nil, authBanner(b.Cfg))
@@ -1999,6 +2010,9 @@ func (b *Builder) BuildAll() error {
 	b.saveClientChunks()
 	if b.diskCache != nil && b.diskCache.enabled && (b.Prof.Enabled() || b.Verbose) {
 		fmt.Fprintf(b.stderr(), "  build cache: %s\n", b.diskCache.string())
+		if c := b.esbuildDisk; c != nil {
+			fmt.Fprintf(b.stderr(), "  esbuild cache: %s\n", c.string())
+		}
 		if c := b.chunkDisk; c != nil {
 			fmt.Fprintf(b.stderr(), "  client chunk cache: %d hit / %d miss\n", c.hits.Load(), c.misses.Load())
 		}
@@ -2014,6 +2028,12 @@ func (b *Builder) BuildAll() error {
 			summary: fmt.Sprintf("build failed: %d error(s):\n%s", countLeafErrors(failureErrs), strings.Join(failureMessages, "\n")),
 			errs:    failureErrs,
 		}
+	}
+
+	// Every kept build of a successful full build was asked for; the others
+	// belong to inputs that are gone.
+	if c := b.esbuildDisk; c != nil {
+		c.prune()
 	}
 
 	// Build-time precompression: emit .br/.gz siblings for compressible assets.
@@ -2033,6 +2053,7 @@ func (b *Builder) BuildAll() error {
 		}
 	}
 
+	b.writeChangeReport()
 	return nil
 }
 
@@ -2770,7 +2791,13 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 	if err != nil {
 		return nil, "", err
 	}
-	if pr, css, ok := b.tryDiskReplay(page); ok {
+	// An error page is built in variants (see buildErrorPage); each has an
+	// entry of its own.
+	cacheID := page
+	if v, ok := segmentVariants.Load(page); ok {
+		cacheID = page + "\x00variant=" + v.(string)
+	}
+	if pr, css, ok := b.tryDiskReplayFor(cacheID, page, page); ok {
 		return pr, css, nil
 	}
 	pl.Lap("entry")
@@ -3179,6 +3206,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 	// Until then ScriptHTML only grows at the end, so the offset holds.
 	loaderAt := len(emitResult.ScriptHTML)
 	finished := false
+	wroteLoader := false
 	// finishBoundaries ends the profile step before it as before, and times
 	// the wait as a step of its own.
 	finishBoundaries := func(before string) error {
@@ -3203,6 +3231,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 				return lerr
 			}
 			emitResult.ScriptHTML = emitResult.ScriptHTML[:loaderAt] + loader + emitResult.ScriptHTML[loaderAt:]
+			wroteLoader = true
 		}
 		return nil
 	}
@@ -3434,6 +3463,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		dceJS = append(dceJS, b.clientChunkSources(clientBoundaries, bundle.CSSModules)...)
 	}
 	var sharedScopes []renderer.SharedScope
+	var lazyFiles map[string]string
 	if needsHydrate {
 		emitResult.TrackSources = b.hydrationMaps()
 		// npm functions called by client code are bundled into the script.
@@ -3460,7 +3490,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		b.warnShippedCollections(page, entryModule.Program, joinJS(rawJS, sharedJS), 1)
 		dceJS = append(dceJS, rawJS, sharedJS)
 		var lazyErr error
-		if rawJS, lazyErr = b.writeLazyChunks(rawJS, emitResult.LazyChunks, pageDir, outName); lazyErr != nil {
+		if rawJS, lazyFiles, lazyErr = b.writeLazyChunkFiles(rawJS, emitResult.LazyChunks, pageDir, outName); lazyErr != nil {
 			return nil, "", lazyErr
 		}
 		if islandJS != "" {
@@ -3615,24 +3645,31 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 	if renderMode != RenderSSG {
 		result.IslandStubs = newIslandServerStubs(entryModule.Program, tree.ExternalComponents, islandSSR)
 	}
-	b.maybeStoreDiskPage(page, result, deps, bundle, jsBytes, devMap)
+	if !hasGSP {
+		// A template generateStaticParams expands records what its concrete
+		// pages read (see markTemplateCoverage), so it is always built.
+		b.maybeStoreDiskPage(page, result, deps, bundle, jsBytes, devMap, diskPageExtras{
+			id:              cacheID,
+			owner:           page,
+			chunkBoundaries: pageChunkBoundaries(pend.groups, clientBoundaries),
+			lazyFiles:       lazyFiles,
+			islandLoader:    wroteLoader,
+		})
+	}
 	return result, bundle.CSS, nil
 }
 
-// tryDiskReplay returns a cached PageResult for page when every input file is
-// unchanged since it was written, replaying the page's disk side effects
-// (hydration JS, asset copies, worker/chunk registration, dep graph).
-func (b *Builder) tryDiskReplay(page string) (*PageResult, string, bool) {
+// tryDiskReplayFor returns the cached PageResult of the entry id (page, or
+// one variant or params expansion of it) when every input file is unchanged
+// since it was written, replaying the page's disk side effects (hydration JS,
+// asset copies, chunk checks, worker/chunk registration, dep graph). Its
+// island entries are registered under owner.
+func (b *Builder) tryDiskReplayFor(id, page, owner string) (*PageResult, string, bool) {
 	c := b.diskCache
 	if c == nil || !c.enabled {
 		return nil, "", false
 	}
-	// Dynamic-route templates bake param placeholders and are cheap; keep them
-	// off the cache to avoid replaying placeholder injection.
-	if isDynamicRoute(page, b.Cfg.PagesDir) {
-		return nil, "", false
-	}
-	e, ok := c.load(page)
+	e, ok := c.load(id)
 	if !ok || e.Key == "" {
 		c.markMiss()
 		return nil, "", false
@@ -3664,15 +3701,33 @@ func (b *Builder) tryDiskReplay(page string) (*PageResult, string, bool) {
 			}
 		}
 	}
+	for name, code := range e.LazyFiles {
+		if err := writeOutput(filepath.Join(pageDir, name), []byte(code)); err != nil {
+			c.markMiss()
+			return nil, "", false
+		}
+	}
 	if len(e.AssetFiles) > 0 {
 		if err := b.writeAssetFiles(e.AssetFiles); err != nil {
 			c.markMiss()
 			return nil, "", false
 		}
 	}
+	// The chunk checks of the page's boundaries register their island
+	// entries; asking for them again replays them from the chunk cache.
+	if err := b.replayChunkBoundaries(e.ChunkBoundaries); err != nil {
+		c.markMiss()
+		return nil, "", false
+	}
+	if e.IslandLoader {
+		if _, err := b.islandLoaderHTML(); err != nil {
+			c.markMiss()
+			return nil, "", false
+		}
+	}
 	b.registerWorkers(e.WorkerFiles, trueSet(e.WorkerEsm))
 	b.registerDynamicChunks(referencedDynamicChunks(e.DynImports, string(e.JSBytes)))
-	b.setIslandEntries(page, e.IslandEntries)
+	b.setIslandEntries(owner, e.IslandEntries)
 	b.recordDeps(page, e.Deps)
 	c.markHit()
 	// A replayed page reports the warnings its cold build did (once per build).
@@ -3707,20 +3762,43 @@ func (b *Builder) tryDiskReplay(page string) (*PageResult, string, bool) {
 		IsDynamicTemplate: e.IsDynamicTemplate,
 		Warnings:          e.Warnings,
 		// Program stays nil; checks re-parse the source (attachPrograms).
+
+		Regions:           e.Regions,
+		GoBaked:           e.GoBaked,
+		ServerPage:        e.ServerPage,
+		Prerender:         e.Prerender,
+		PrerenderRequired: e.PrerenderRequired,
+		PrerenderSeedISR:  e.PrerenderSeedISR,
+		ServerExports:     e.ServerExports,
+		MetadataSegments:  e.MetadataSegments,
+		MetadataPageFiles: e.MetadataPageFiles,
+		ClientBoundaries:  e.ClientBoundaries,
+		ServerActions:     e.ServerActions,
+		ComposedLayouts:   e.ComposedLayouts,
+		IslandStubs:       e.IslandStubs,
+		Params:            e.Params,
 	}, e.CSS, true
 }
 
+// diskPageExtras is what a page build did besides its result that a replay
+// has to do again.
+type diskPageExtras struct {
+	// id and owner name the entry and the island owner when they are not
+	// the page (see tryDiskReplayFor).
+	id, owner       string
+	chunkBoundaries []ClientBoundary
+	lazyFiles       map[string]string
+	islandLoader    bool
+}
+
 // maybeStoreDiskPage persists a freshly built page result when caching is
-// enabled and the page is a plain SSG page.
-func (b *Builder) maybeStoreDiskPage(page string, r *PageResult, deps []string, bundle *bundler.Bundle, jsBytes, mapBytes []byte) {
+// enabled.
+func (b *Builder) maybeStoreDiskPage(page string, r *PageResult, deps []string, bundle *bundler.Bundle, jsBytes, mapBytes []byte, extra diskPageExtras) {
 	c := b.diskCache
 	if c == nil || !c.enabled || bundle == nil {
 		return
 	}
-	if r.Mode != RenderSSG || len(r.Regions) > 0 || r.Program == nil {
-		return
-	}
-	if isDynamicRoute(page, b.Cfg.PagesDir) {
+	if r.Program == nil {
 		return
 	}
 	absDeps := make([]string, 0, len(deps)+1)
@@ -3730,11 +3808,15 @@ func (b *Builder) maybeStoreDiskPage(page string, r *PageResult, deps []string, 
 		}
 		absDeps = append(absDeps, filepath.Clean(d))
 	}
-	key, sorted, hashes, ok := c.computeKey(absDeps, b.routeSignature(page))
+	key, sorted, _, ok := c.computeKey(c.keyDeps(absDeps), b.routeSignature(page))
 	if !ok {
 		return
 	}
-	c.save(page, &diskPageEntry{
+	id, owner := page, page
+	if extra.id != "" {
+		id, owner = extra.id, extra.owner
+	}
+	c.save(id, &diskPageEntry{
 		Key:           key,
 		OutName:       r.OutName,
 		HTML:          r.HTML,
@@ -3766,13 +3848,30 @@ func (b *Builder) maybeStoreDiskPage(page string, r *PageResult, deps []string, 
 
 		Warnings:    r.Warnings,
 		Deps:        sorted,
-		DepHashes:   hashes,
 		AssetFiles:  bundle.AssetFiles,
 		WorkerFiles: bundle.WorkerFiles,
 		WorkerEsm:   sliceFromSet(bundle.WorkerEsm),
 		DynImports:  bundle.DynImportFiles,
 
-		IslandEntries: b.islandEntriesOf(page),
+		IslandEntries: b.islandEntriesOf(owner),
+		Params:        r.Params,
+
+		Regions:           r.Regions,
+		GoBaked:           r.GoBaked,
+		ServerPage:        r.ServerPage,
+		Prerender:         r.Prerender,
+		PrerenderRequired: r.PrerenderRequired,
+		PrerenderSeedISR:  r.PrerenderSeedISR,
+		ServerExports:     r.ServerExports,
+		MetadataSegments:  r.MetadataSegments,
+		MetadataPageFiles: r.MetadataPageFiles,
+		ClientBoundaries:  r.ClientBoundaries,
+		ServerActions:     r.ServerActions,
+		ComposedLayouts:   r.ComposedLayouts,
+		IslandStubs:       r.IslandStubs,
+		ChunkBoundaries:   extra.chunkBoundaries,
+		LazyFiles:         extra.lazyFiles,
+		IslandLoader:      extra.islandLoader,
 	})
 }
 
@@ -3942,6 +4041,8 @@ func (b *Builder) resetBuildCaches() {
 	}
 	b.chunkDisk = nil
 	b.chunkDiskOnce = sync.Once{}
+	b.esbuildDisk = nil
+	b.esbuildDiskOnce = sync.Once{}
 	b.clientChunkMu.Lock()
 	b.chunkTextRead = nil
 	b.chunkSigs = nil

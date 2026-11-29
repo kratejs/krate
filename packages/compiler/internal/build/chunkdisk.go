@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -37,6 +39,11 @@ type clientChunkDisk struct {
 	hashes map[string]string
 	// replayed holds the keys replayed this build (their entries are current).
 	replayed map[string]bool
+	// loaded holds the entries read this build, by request (*chunkLoad).
+	loaded sync.Map
+	// installed reports a root-relative path that is a file of an installed
+	// package pinned by a lockfile; nil checks every file.
+	installed func(rel string) bool
 
 	hits, misses atomic.Int64
 }
@@ -93,6 +100,15 @@ func (b *Builder) clientChunkCache() *clientChunkDisk {
 			hashes:   map[string]string{},
 			replayed: map[string]bool{},
 		}
+		if dc := b.diskCache; dc.locked {
+			root := b.Root
+			b.chunkDisk.installed = func(rel string) bool {
+				if !strings.Contains(rel, "node_modules/") {
+					return false
+				}
+				return len(dc.keyDeps([]string{filepath.Join(root, filepath.FromSlash(rel))})) == 0
+			}
+		}
 	})
 	return b.chunkDisk
 }
@@ -140,13 +156,29 @@ func (b *Builder) clientChunkNamespace() string {
 			write(n + "=" + acts[p][n])
 		}
 	}
-	// What resolves an import without being a module the build loads: the
-	// installed packages (their lockfile) and the TypeScript path aliases.
-	for dir := b.Root; ; {
-		for _, name := range []string{"pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lock", "bun.lockb", "tsconfig.json", "jsconfig.json", "package.json"} {
+	stamp, _ := projectResolutionStamp(b.Root)
+	write(stamp)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// lockfileNames are the files that pin the installed packages.
+var lockfileNames = []string{"pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lock", "bun.lockb"}
+
+// projectResolutionStamp hashes what resolves an import without being a
+// module the build loads: the installed packages (their lockfile) and the
+// TypeScript path aliases, in root and every directory above it. locked
+// reports whether a lockfile was found.
+func projectResolutionStamp(root string) (stamp string, locked bool) {
+	h := sha256.New()
+	for dir := root; ; {
+		for _, name := range append(append([]string(nil), lockfileNames...), "tsconfig.json", "jsconfig.json", "package.json") {
 			if data, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
 				sum := sha256.Sum256(data)
-				write(name + ":" + hex.EncodeToString(sum[:]))
+				h.Write([]byte(name + ":" + hex.EncodeToString(sum[:])))
+				h.Write([]byte{0})
+				if slices.Contains(lockfileNames, name) {
+					locked = true
+				}
 			}
 		}
 		parent := filepath.Dir(dir)
@@ -155,7 +187,7 @@ func (b *Builder) clientChunkNamespace() string {
 		}
 		dir = parent
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return hex.EncodeToString(h.Sum(nil)), locked
 }
 
 func (c *clientChunkDisk) path(sig string) string {
@@ -168,6 +200,11 @@ func (c *clientChunkDisk) path(sig string) string {
 func (c *clientChunkDisk) digest(root string, read []string) (string, bool) {
 	h := sha256.New()
 	for _, rel := range read {
+		// The namespace holds the lockfile, which stands for the files of
+		// the installed packages (see buildDiskCache.keyDeps).
+		if c.installed != nil && c.installed(rel) {
+			continue
+		}
 		fh, ok := c.hash(filepath.Join(root, filepath.FromSlash(rel)))
 		if !ok {
 			return "", false
@@ -201,19 +238,39 @@ func (c *clientChunkDisk) hash(path string) (string, bool) {
 
 // load returns the stored check of r when it is still current.
 func (c *clientChunkDisk) load(root string, r clientChunkReq) (*diskChunk, bool) {
-	e, ok := readGzipJSON[diskChunk](c.path(clientChunkSig(r)))
-	if !ok || e.NS != c.ns || e.Key != r.key || e.ForSig != clientChunkSig(r) || len(e.Read) == 0 {
+	// The pages of a build ask for the same chunks: each entry is read and
+	// checked once.
+	sig := clientChunkSig(r)
+	v, _ := c.loaded.LoadOrStore(sig, &chunkLoad{})
+	l := v.(*chunkLoad)
+	l.once.Do(func() { l.e, l.ok = c.loadOnce(root, r, sig) })
+	if !l.ok {
 		c.misses.Add(1)
 		return nil, false
 	}
-	if d, ok := c.digest(root, e.Read); !ok || d != e.Digest {
-		c.misses.Add(1)
-		return nil, false
-	}
+	e := l.e
 	c.hits.Add(1)
 	c.mu.Lock()
 	c.replayed[r.key] = true
 	c.mu.Unlock()
+	return e, true
+}
+
+// chunkLoad is the outcome of reading and checking one entry.
+type chunkLoad struct {
+	once sync.Once
+	e    *diskChunk
+	ok   bool
+}
+
+func (c *clientChunkDisk) loadOnce(root string, r clientChunkReq, sig string) (*diskChunk, bool) {
+	e, ok := readGzipJSON[diskChunk](c.path(sig))
+	if !ok || e.NS != c.ns || e.Key != r.key || e.ForSig != sig || len(e.Read) == 0 {
+		return nil, false
+	}
+	if d, ok := c.digest(root, e.Read); !ok || d != e.Digest {
+		return nil, false
+	}
 	return e, true
 }
 

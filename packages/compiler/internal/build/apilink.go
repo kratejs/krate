@@ -63,7 +63,9 @@ func (b *Builder) linkNodeRoutes(apiSrcDir string, routes map[string]apiRouteMet
 	o.Metafile = false
 	var mixed atomic.Bool
 	o.Plugins = append(append([]api.Plugin(nil), o.Plugins...), externalNodeModulesPluginDirs(dirs, nil, &mixed))
-	res := esbuildBuild(o)
+	// Kept across production builds: the plugins depend on the output
+	// directories alone, and a build marked mixed is not kept.
+	res := cachedEsbuild(b.esbuildCache(), strings.Join(dirs, "\x00"), o, func(api.BuildResult) bool { return !mixed.Load() })
 	if len(res.Errors) > 0 || mixed.Load() {
 		b.Prof.Add("api-node-link-skipped", 0)
 		return

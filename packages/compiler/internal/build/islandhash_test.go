@@ -174,8 +174,11 @@ func checkEntryRefs(t *testing.T, outDir string) {
 		if err != nil || d.IsDir() || !renameTextExts[filepath.Ext(p)] {
 			return nil
 		}
-		data, _ := os.ReadFile(p)
 		rel, _ := filepath.Rel(outDir, p)
+		if filepath.ToSlash(rel) == ".krate/changes.json" {
+			return nil // lists the files of the previous build too
+		}
+		data, _ := os.ReadFile(p)
 		if m := stableEntryRe.Find(data); m != nil {
 			t.Errorf("%s names the island entry %s by its source name", rel, m)
 		}
