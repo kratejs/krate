@@ -1,6 +1,7 @@
 package build
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -295,7 +296,24 @@ func (b *Builder) runGSPBundle(abs, target string, bnd *bundler.Bundler, virtual
 	if err != nil {
 		return nil, err
 	}
-	return run.Stdout, nil
+	return gspResult(run.Stdout), nil
+}
+
+// gspResultMarker starts the line the bootstrap prints its result on, so
+// what the page's own code logs while it runs is not read as the result.
+const gspResultMarker = "\x00krate-gsp-result:"
+
+// gspResult is the result line of the bootstrap's output. What the page
+// printed before it is passed on to the build log, as Next.js shows it.
+func gspResult(out []byte) []byte {
+	i := bytes.LastIndex(out, []byte(gspResultMarker))
+	if i < 0 {
+		return out
+	}
+	if logged := bytes.TrimSpace(out[:i]); len(logged) > 0 {
+		fmt.Fprintf(os.Stderr, "%s\n", logged)
+	}
+	return bytes.TrimSpace(out[i+len(gspResultMarker):])
 }
 
 // gspEmbedded evaluates the page's generateStaticParams on the embedded
@@ -360,10 +378,11 @@ if (typeof fn !== 'function') {
   process.exit(1);
 }
 (async () => {
-  console.log(JSON.stringify(await fn()));
+  const result = JSON.stringify(await fn());
+  process.stdout.write('\n' + %q + result + '\n');
 })().catch((err) => { console.error(err); process.exit(1); });
 `,
-		importPath,
+		importPath, gspResultMarker,
 	)
 }
 
