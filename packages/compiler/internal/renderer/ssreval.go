@@ -1140,6 +1140,54 @@ func (e *SSREval) childrenHTML() string {
 	return ""
 }
 
+// forwardedChildrenHTML renders the frame's children for an element that
+// receives them through a spread: markup as is, and a text or number child
+// (`<Link href={h}>{title}</Link>` forwarded by `<a {...rest}/>`) as escaped
+// text.
+func (e *SSREval) forwardedChildrenHTML(spread *jsvalue.Value) string {
+	if spread != nil {
+		return e.childValueHTML(*spread)
+	}
+	if html := e.childrenHTML(); html != "" {
+		return html
+	}
+	v, ok := e.in.Scope.Lookup("children")
+	if !ok {
+		props, found := e.in.Scope.Lookup("props")
+		if !found || !props.IsObject() {
+			return ""
+		}
+		if v, ok = props.Get("children"); !ok {
+			return ""
+		}
+	}
+	return e.childValueHTML(v)
+}
+
+// rawChildText is the unescaped text of a children value, for raw contexts.
+func rawChildText(v jsvalue.Value) string {
+	if v.IsJSX() {
+		return v.HTML()
+	}
+	if v.ContainsUnknown() {
+		return ""
+	}
+	return jsvalue.RenderRawChild(v)
+}
+
+// childValueHTML renders a forwarded children value, or "" when it has no
+// build-time markup.
+func (e *SSREval) childValueHTML(v jsvalue.Value) string {
+	if v.ContainsUnknown() || v.IsObject() {
+		return ""
+	}
+	html, err := jsvalue.RenderChild(e.renderJSXNodes(v))
+	if err != nil {
+		return ""
+	}
+	return html
+}
+
 // mergeSlotChildrenHTML merges the Slot's attributes (explicit and spread)
 // into the opening tag of already-rendered children HTML (the forwarded
 // `children` binding case). The child's own attributes win; classes join with
@@ -1328,10 +1376,20 @@ func expandSlotSpread(attrs []*ast.JSXAttr) []*ast.JSXAttr {
 // an unresolved one is kept and skipped by the emitter. The second result
 // reports whether a spread forwards `children`.
 func (e *SSREval) expandSSRSpreadAttrs(attrs []*ast.JSXAttr) ([]*ast.JSXAttr, bool) {
-	return irtree.MergeSpreadAttrs(attrs, func(attr *ast.JSXAttr) irtree.SpreadExpansion {
+	out, forwards, _ := e.expandSSRSpreadAttrsChildren(attrs)
+	return out, forwards
+}
+
+// expandSSRSpreadAttrsChildren is expandSSRSpreadAttrs that also returns the
+// `children` value of the last object spread that carries one (nil when the
+// children come from a rest parameter, which forwards the frame's children).
+func (e *SSREval) expandSSRSpreadAttrsChildren(attrs []*ast.JSXAttr) ([]*ast.JSXAttr, bool, *jsvalue.Value) {
+	var spreadChildren *jsvalue.Value
+	out, forwards := irtree.MergeSpreadAttrs(attrs, func(attr *ast.JSXAttr) irtree.SpreadExpansion {
 		if id, ok := attr.Value.(*ast.Identifier); ok && e.restProps != nil {
 			if rest, ok := e.restProps[id.Name]; ok {
 				exp := irtree.SpreadExpansion{Resolved: true, ForwardsChildren: true}
+				spreadChildren = nil
 				names := make([]string, 0, len(rest))
 				for name := range rest {
 					names = append(names, name)
@@ -1354,6 +1412,9 @@ func (e *SSREval) expandSSRSpreadAttrs(attrs []*ast.JSXAttr) ([]*ast.JSXAttr, bo
 		for _, k := range v.Keys() {
 			if k == "children" {
 				exp.ForwardsChildren = true
+				if ch, ok := v.Get(k); ok {
+					spreadChildren = &ch
+				}
 				continue
 			}
 			exp.Attrs = append(exp.Attrs, &ast.JSXAttr{Position: attr.Position, Name: k, Value: &ast.MemberExpr{
@@ -1365,6 +1426,7 @@ func (e *SSREval) expandSSRSpreadAttrs(attrs []*ast.JSXAttr) ([]*ast.JSXAttr, bo
 		}
 		return exp
 	})
+	return out, forwards, spreadChildren
 }
 
 // JSX
@@ -1845,6 +1907,38 @@ func (e *SSREval) evalGoComponent(el *ast.JSXElement, ref irtree.GoComponentRef)
 	return e.goEnqueue(callID, ref.Func, goPropsJSON(props, childHTML))
 }
 
+// spreadRestProps copies what the evaluated component's rest parameter
+// collects (its call-site attrs and children) into props for a `{...rest}`
+// spread on a component call, and reports whether expr names that parameter.
+func (e *SSREval) spreadRestProps(props jsvalue.Value, expr ast.Expr) bool {
+	id, ok := expr.(*ast.Identifier)
+	if !ok || e.restProps == nil {
+		return false
+	}
+	rest, ok := e.restProps[id.Name]
+	if !ok {
+		return false
+	}
+	names := make([]string, 0, len(rest))
+	for name := range rest {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if rest[name] == nil {
+			props.Set(name, jsvalue.Bool(true))
+			continue
+		}
+		props.Set(name, e.value(rest[name]))
+	}
+	if _, has := rest["children"]; !has {
+		if ch, ok := e.in.Scope.Lookup("children"); ok && !ch.IsNullish() {
+			props.Set("children", ch)
+		}
+	}
+	return true
+}
+
 // callSiteProps evaluates a component element's attributes (in the caller's
 // scope) into a props object, plus its rendered children.
 func (e *SSREval) callSiteProps(el *ast.JSXElement) (props jsvalue.Value, childrenRaw string, hasChildren bool) {
@@ -1854,6 +1948,9 @@ func (e *SSREval) callSiteProps(el *ast.JSXElement) (props jsvalue.Value, childr
 			continue
 		}
 		if attr.Spread {
+			if e.spreadRestProps(props, attr.Value) {
+				continue
+			}
 			src := e.value(attr.Value)
 			switch {
 			case src.IsObject():
@@ -1964,6 +2061,14 @@ func (e *SSREval) evalComponentFn(fn *ast.FnDecl, el *ast.JSXElement) string {
 			return ""
 		}
 	}
+	// Children forwarded through a spread (`<Inner {...rest}/>`) count as the
+	// call's children, as in React's props object.
+	if !hasChildren {
+		if ch, ok := props.Get("children"); ok && !ch.IsNullish() {
+			hasChildren = true
+			raw = rawChildText(ch)
+		}
+	}
 	// Expose `children` for `{children}` reads in a `props` component.
 	if hasChildren {
 		if _, ok := scope.Lookup("children"); !ok {
@@ -1981,10 +2086,15 @@ func (e *SSREval) evalComponentFn(fn *ast.FnDecl, el *ast.JSXElement) string {
 	}
 	savedAliases := e.tagAliases
 	e.tagAliases = map[string]ast.Expr{}
+	// The rest-parameter attrs belong to the outer component; this frame's own
+	// rest parameter is bound in its scope like any other value.
+	savedRest := e.restProps
+	e.restProps = nil
 	defer func() {
 		e.in.Scope = savedScope
 		e.childrenRawText = savedRaw
 		e.tagAliases = savedAliases
+		e.restProps = savedRest
 	}()
 	if e.devMark == nil {
 		return e.EvalComponentBody(fn)

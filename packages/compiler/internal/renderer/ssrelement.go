@@ -22,7 +22,7 @@ func (e *SSREval) renderElement(el *ast.JSXElement, name string) string {
 
 	// dangerouslySetInnerHTML={{__html: "..."}} injects raw, pre-rendered HTML
 	// (e.g. build-time markdown). It is never emitted as an attribute.
-	attrs, expanded := e.expandSSRSpreadAttrs(el.Opening.Attributes)
+	attrs, expanded, spreadChildren := e.expandSSRSpreadAttrsChildren(el.Opening.Attributes)
 	var rawInnerHTML string
 	hasRawInnerHTML := false
 	for _, attr := range attrs {
@@ -102,7 +102,7 @@ func (e *SSREval) renderElement(el *ast.JSXElement, name string) string {
 		// they are present.
 		content := ""
 		if expanded {
-			content = e.childrenHTML()
+			content = e.forwardedChildrenHTML(spreadChildren)
 		}
 		if name == "textarea" {
 			if v, ok := irtree.TextareaValue(&ast.JSXElement{Opening: &ast.JSXOpening{Attributes: attrs}}, e.attrValue); ok {
@@ -129,7 +129,7 @@ func (e *SSREval) renderElement(el *ast.JSXElement, name string) string {
 		// children but a rest spread was expanded, inject the component
 		// frame's children binding.
 		if len(children) == 0 && expanded {
-			if ch := e.childrenHTML(); ch != "" {
+			if ch := e.forwardedChildrenHTML(spreadChildren); ch != "" {
 				b.WriteString(ch)
 				b.WriteString("</")
 				b.WriteString(name)
