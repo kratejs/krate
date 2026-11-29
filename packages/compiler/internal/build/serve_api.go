@@ -412,11 +412,11 @@ func (g *middlewareGate) wrap(next http.Handler) http.Handler {
 			return
 		}
 		if g.rt != nil {
-			mwURL, mwPath := g.middlewareView(r)
 			if !g.rt.HasMatcher() && g.skipsMiddleware(p) {
 				next.ServeHTTP(w, r)
 				return
 			}
+			mwURL, mwPath := g.middlewareView(r)
 			res := g.rt.ExecuteContext(r.Context(), jsruntime.MiddlewareRequest{
 				URL:        mwURL,
 				Method:     r.Method,
@@ -586,6 +586,7 @@ func applyRequestOverrides(r *http.Request, pairs [][2]string) [][2]string {
 		case strings.HasPrefix(k, mwRequestPrefix):
 			vals[strings.TrimPrefix(k, mwRequestPrefix)] = p[1]
 		case isMiddlewareProtocolHeader(k):
+			// the rest of the protocol (x-middleware-next, ...) is dropped
 		default:
 			out = append(out, p)
 		}
