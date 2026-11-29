@@ -151,6 +151,89 @@ func entryLocalImports(prog *ast.Program) []irtree.ExternalImport {
 	return out
 }
 
+// entryIslandImports is entryLocalImports plus the server actions the entry
+// imports. The bundler has already replaced those imports with proxy
+// constants, so an island subtree that passes an action as a prop
+// (<Form action={save} />) imports it again from the "use server" module; the
+// island bundle resolves that import to the same proxy.
+func (b *Builder) entryIslandImports(prog *ast.Program) []irtree.ExternalImport {
+	out := entryLocalImports(prog)
+	return append(out, actionProxyImports(prog, b.actionModules())...)
+}
+
+// actionProxyImports maps the action proxy constants the bundler wrote in
+// place of "use server" imports (const save = __krateAction("id")) back to
+// imports of the action module.
+func actionProxyImports(prog *ast.Program, modules map[string]map[string]string) []irtree.ExternalImport {
+	if prog == nil || len(modules) == 0 {
+		return nil
+	}
+	type export struct{ path, name string }
+	byID := map[string]export{}
+	for path, exports := range modules {
+		for name, id := range exports {
+			byID[id] = export{path, name}
+		}
+	}
+	proxied := func(e ast.Expr) (export, bool) {
+		call, ok := e.(*ast.CallExpr)
+		if !ok || len(call.Args) != 1 {
+			return export{}, false
+		}
+		if id, ok := call.Callee.(*ast.Identifier); !ok || id.Name != "__krateAction" {
+			return export{}, false
+		}
+		lit, ok := call.Args[0].(*ast.Literal)
+		if !ok || lit.Kind != ast.StringLit {
+			return export{}, false
+		}
+		ex, ok := byID[lit.Value]
+		return ex, ok
+	}
+	var out []irtree.ExternalImport
+	for _, stmt := range prog.Body {
+		vs, ok := stmt.(*ast.VarStmt)
+		if !ok || vs.Kind != ast.VarConst {
+			continue
+		}
+		for _, d := range vs.Decls {
+			if d == nil || d.Name == "" || d.Init == nil {
+				continue
+			}
+			if ex, ok := proxied(d.Init); ok {
+				if ex.name == "default" {
+					out = append(out, irtree.ExternalImport{Source: ex.path, Local: d.Name, Default: true})
+				} else {
+					out = append(out, irtree.ExternalImport{Source: ex.path, Local: d.Name, Remote: ex.name})
+				}
+				continue
+			}
+			// import * as actions: an object of proxies of one module.
+			obj, ok := d.Init.(*ast.ObjectExpr)
+			if !ok || len(obj.Properties) == 0 {
+				continue
+			}
+			path := ""
+			for _, p := range obj.Properties {
+				if p == nil {
+					path = ""
+					break
+				}
+				ex, ok := proxied(p.Value)
+				if !ok || (path != "" && ex.path != path) {
+					path = ""
+					break
+				}
+				path = ex.path
+			}
+			if path != "" {
+				out = append(out, irtree.ExternalImport{Source: path, Local: d.Name, Namespace: true})
+			}
+		}
+	}
+	return out
+}
+
 func isStyleAsset(src string) bool {
 	switch strings.ToLower(filepath.Ext(src)) {
 	case ".css", ".scss", ".sass", ".less", ".styl", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif":
@@ -785,7 +868,7 @@ func (b *Builder) buildIslandBundle(src, resolveDir string, ssr bool, plugin *ap
 		LogLevel:        api.LogLevelSilent,
 		Define:          b.clientEnvDefines(),
 		Alias:           islandAlias(b.Root, ssr),
-		Plugins:         []api.Plugin{purePrunePlugin(b.Root), guard.plugin(), islandCSSPlugin(sink), islandJSXPlugin(), islandTagsPlugin(b.Root, ssr), reconcilerGuardPlugin(), reactDOMHintsPlugin(b.Root), reactCompatPluginFor(b.Root, ssr), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin()},
+		Plugins:         []api.Plugin{preactIslandActionPlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), purePrunePlugin(b.Root), guard.plugin(), islandCSSPlugin(sink), islandJSXPlugin(b.Root, b.Cfg.BaseURLPath()), islandTagsPlugin(b.Root, ssr), reconcilerGuardPlugin(), reactDOMHintsPlugin(b.Root), reactCompatPluginFor(b.Root, ssr), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin()},
 	}
 	if prov != nil {
 		opts.Plugins = append(opts.Plugins, islandEntryPlugin(nil, prov.virtualModules()))
@@ -835,14 +918,25 @@ func (b *Builder) buildIslandBundle(src, resolveDir string, ssr bool, plugin *ap
 // project tsconfig usually says `jsxImportSource: "@krate/runtime"`, which
 // esbuild applies to every module under it, so the JSX options are given per
 // module instead. A module's own `@jsxImportSource` pragma still wins.
-func islandJSXPlugin() api.Plugin { return islandJSXPluginFor("preact") }
+// It also replaces inline server actions with action proxies (see
+// hoistIslandInlineActions).
+func islandJSXPlugin(root, basePath string) api.Plugin {
+	return islandJSXPluginFor("preact", root, basePath)
+}
 
 // islandJSXPluginFor is islandJSXPlugin for another JSX runtime package
 // ("react" for real-React islands).
-func islandJSXPluginFor(importSource string) api.Plugin {
+func islandJSXPluginFor(importSource, root, basePath string) api.Plugin {
 	return api.Plugin{
 		Name: "krate-island-jsx",
 		Setup: func(pb api.PluginBuild) {
+			pb.OnResolve(api.OnResolveOptions{Filter: `^` + islandActionModule + `$`}, func(api.OnResolveArgs) (api.OnResolveResult, error) {
+				return api.OnResolveResult{Path: islandActionModule, Namespace: "krate-island-action"}, nil
+			})
+			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: "krate-island-action"}, func(api.OnLoadArgs) (api.OnLoadResult, error) {
+				src := islandActionHelperSource(basePath, importSource == "preact")
+				return api.OnLoadResult{Contents: &src, Loader: api.LoaderJS}, nil
+			})
 			pb.OnLoad(api.OnLoadOptions{Filter: `\.[jt]sx$`, Namespace: "file"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 				if strings.Contains(filepath.ToSlash(args.Path), "/node_modules/") {
 					return api.OnLoadResult{}, nil
@@ -855,7 +949,10 @@ func islandJSXPluginFor(importSource string) api.Plugin {
 				if strings.HasSuffix(args.Path, ".jsx") {
 					loader = api.LoaderJSX
 				}
-				source := string(data)
+				source, err := hoistIslandInlineActions(root, args.Path, string(data))
+				if err != nil {
+					return api.OnLoadResult{}, err
+				}
 				if importSource == "preact" {
 					source = injectIslandTags(source)
 				} else if importSource == "react" {

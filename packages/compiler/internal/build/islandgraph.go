@@ -294,7 +294,9 @@ func (b *Builder) preactIslandFlavour(entries []islandEntry, chunksDir string) (
 	guard := b.newUnavailableGuard()
 	// One resolve memo for every build made from these options (see
 	// buildIslandFlavours).
-	plugins := []api.Plugin{purePrunePluginMemo(b.Root, &resolveMemo{}), guard.plugin(), islandEntryPlugin(entries, virtual), islandCSSPlugin(sink), islandJSXPlugin(), islandTagsPlugin(b.Root, false), islandRequirePlugin(), reconcilerGuardPlugin(), reactDOMHintsPlugin(b.Root), reactCompatPlugin(b.Root), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin()}
+	// Every island imports a "use server" module through its action proxy,
+	// never its source: an island bundles project modules for the browser.
+	plugins := []api.Plugin{preactIslandActionPlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), purePrunePluginMemo(b.Root, &resolveMemo{}), guard.plugin(), islandEntryPlugin(entries, virtual), islandCSSPlugin(sink), islandJSXPlugin(b.Root, b.Cfg.BaseURLPath()), islandTagsPlugin(b.Root, false), islandRequirePlugin(), reconcilerGuardPlugin(), reactDOMHintsPlugin(b.Root), reactCompatPlugin(b.Root), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin()}
 	var injects []string
 	for _, e := range entries {
 		if !e.Boundary {
@@ -305,7 +307,7 @@ func (b *Builder) preactIslandFlavour(entries []islandEntry, chunksDir string) (
 			return nil, err
 		}
 		injects = []string{shim}
-		plugins = append(plugins, clientOnlyMarkersPlugin(false), actionServerBundlePlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()))
+		plugins = append(plugins, clientOnlyMarkersPlugin(false))
 		break
 	}
 	opts := api.BuildOptions{

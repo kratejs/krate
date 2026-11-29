@@ -314,6 +314,12 @@ different action, is rejected with `400`.
   the same place, so it is not hoisted like a plain function declaration.
 - Inline actions are invalid in a module that starts with `"use client"`, as in
   Next.js ([`KR7001`](#diagnostics)).
+- A sync component that renders a React package component (an icon, a Radix
+  primitive) runs as a Preact island. Its inline actions are still hoisted: the
+  island calls them through the action endpoint, and their bodies stay on the
+  server. An island has no per-request server render to seal values, so such an
+  action must close over nothing ([`KR7001`](#diagnostics)); pass values as
+  form fields or move the action into a `"use server"` module.
 - The captured values are encrypted with `KRATE_ACTION_SECRET` (at least 16
   characters) when it is set. For local `krate dev`, `krate serve` and
   `krate start`, Krate otherwise creates a key in `.krate/action-key` and copies

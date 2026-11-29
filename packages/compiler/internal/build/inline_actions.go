@@ -11,6 +11,7 @@ import (
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/kratejs/krate/packages/compiler/internal/bundler"
+	"github.com/kratejs/krate/packages/compiler/internal/diag"
 	"github.com/kratejs/krate/packages/compiler/internal/inlineaction"
 )
 
@@ -194,6 +195,59 @@ func inlineActionPlugin(root, basePath string) api.Plugin {
 			})
 		},
 	}
+}
+
+// islandActionModule serves the action proxy factory to inline actions
+// hoisted out of a module that an island bundles for the browser.
+const islandActionModule = "krate:island-action"
+
+// hoistIslandInlineActions replaces the inline actions of a project module that
+// an island bundles (a server component that renders a React package
+// component) with action proxies, so their bodies and the imports only they
+// use stay on the server. The ids match the server-side hoisting of the same
+// file. An action that closes over component values has no server render to
+// seal them, so it is an error. src is returned unchanged when the module has
+// no inline action.
+func hoistIslandInlineActions(root, path, src string) (string, error) {
+	if !inlineaction.Has(src) || strings.Contains(filepath.ToSlash(path), "/node_modules/") {
+		return src, nil
+	}
+	var captureErr error
+	rel := inlineActionRel(root, path)
+	res, err := inlineaction.Hoist(src, inlineaction.Options{
+		Path:   path,
+		Rel:    rel,
+		Dir:    filepath.Dir(path),
+		Client: bundler.HasUseClientDirective(src),
+		Call: func(a *inlineaction.Action) string {
+			if len(a.Captures) > 0 && captureErr == nil {
+				captureErr = diag.New(path, a.Pos.Line, a.Pos.Col,
+					fmt.Sprintf("this inline server action uses %s from the component, but the component runs in a client island (it renders a React package component), so the value cannot be sealed on the server", strings.Join(a.Captures, ", ")),
+					"move the action into a module whose first statement is \"use server\" and pass the values as form fields, or keep the React package component in its own \"use client\" module", sourceLineAt(path, a.Pos.Line)).WithCode(diag.CodeInlineUseServer)
+			}
+			id, _ := json.Marshal(a.ID)
+			return "__krateIslandAction(" + string(id) + ")"
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	if captureErr != nil {
+		return "", captureErr
+	}
+	if res == nil {
+		return src, nil
+	}
+	return `import { __krateActionProxy as __krateIslandAction } from "` + islandActionModule + `"; ` + res.Source, nil
+}
+
+// islandActionHelperSource is the module behind islandActionModule.
+func islandActionHelperSource(basePath string, preact bool) string {
+	src := actionProxyModule(nil, basePath) + "export { __krateActionProxy };\n"
+	if preact {
+		src = preactActionFormsJS + src
+	}
+	return src
 }
 
 // inlineActionHelperSource is the server-side module behind

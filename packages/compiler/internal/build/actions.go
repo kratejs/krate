@@ -601,6 +601,38 @@ func (b *Builder) actionModules() map[string]map[string]string {
 // Imports of a `"use server"` module resolve to a small proxy that renders as
 // the action URL during SSR and is never executed on the server.
 func actionServerBundlePlugin(res *bundler.ImportResolver, modules map[string]map[string]string, basePath string) api.Plugin {
+	return actionProxyPlugin(res, modules, basePath, "")
+}
+
+// preactIslandActionPlugin is actionServerBundlePlugin for Preact island
+// bundles: the proxies also render as form actions (preactActionFormsJS).
+func preactIslandActionPlugin(res *bundler.ImportResolver, modules map[string]map[string]string, basePath string) api.Plugin {
+	return actionProxyPlugin(res, modules, basePath, preactActionFormsJS)
+}
+
+// preactActionFormsJS makes Preact render a server action proxy passed as a
+// form's action the way Krate's server renderer does: the action endpoint,
+// method post, and the attribute the runtime's submit listener looks for. The
+// island's server render then posts without JavaScript, and in the browser the
+// form posts to the action instead of navigating with a GET. A bound proxy has
+// arguments the URL does not carry, so it is left to the React compat layer.
+const preactActionFormsJS = `import { options as __krateOpts } from "preact";
+if (!__krateOpts.__krateActionForms) {
+  __krateOpts.__krateActionForms = true;
+  var __krateVnode = __krateOpts.vnode;
+  __krateOpts.vnode = function (v) {
+    var p = v.props, f = p && v.type === "form" ? p.action : null;
+    if (typeof f === "function" && typeof f.$$krateAction === "string" && typeof f.actionUrl === "string" && !(f.$$krateBound && f.$$krateBound.length)) {
+      p.action = f.actionUrl;
+      if (p.method == null) p.method = "post";
+      p["data-krate-action"] = "";
+    }
+    if (__krateVnode) __krateVnode(v);
+  };
+}
+`
+
+func actionProxyPlugin(res *bundler.ImportResolver, modules map[string]map[string]string, basePath, extra string) api.Plugin {
 	if len(modules) == 0 {
 		return api.Plugin{Name: "krate-actions-empty", Setup: func(api.PluginBuild) {}}
 	}
@@ -625,6 +657,13 @@ func actionServerBundlePlugin(res *bundler.ImportResolver, modules map[string]ma
 				if args.Path == "" {
 					return api.OnResolveResult{}, nil
 				}
+				// An island entry imports an action module by its absolute
+				// path (see actionProxyImports).
+				if filepath.IsAbs(args.Path) {
+					if key, ok := lookup(args.Path); ok {
+						return api.OnResolveResult{Path: key, Namespace: "krate-action"}, nil
+					}
+				}
 				importer := filepath.Join(args.ResolveDir, "__krate_server__.tsx")
 				target := res.Resolve(importer, args.Path)
 				if target == "" {
@@ -641,7 +680,7 @@ func actionServerBundlePlugin(res *bundler.ImportResolver, modules map[string]ma
 				if exports == nil {
 					return api.OnLoadResult{}, nil
 				}
-				source := actionProxyModule(exports, basePath)
+				source := extra + actionProxyModule(exports, basePath)
 				return api.OnLoadResult{Contents: &source, Loader: api.LoaderJS}, nil
 			})
 		},

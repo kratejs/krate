@@ -968,7 +968,7 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 		spp.PagePath+"\x00"+spp.OutPath,
 		pageIslands,
 		externalImports,
-		entryLocalImports(entryModule.Program),
+		b.entryIslandImports(entryModule.Program),
 		filepath.Dir(entryModule.Path),
 		pageProviders,
 	)

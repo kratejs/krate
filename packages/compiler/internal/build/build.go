@@ -3376,7 +3376,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		page,
 		pageIslands,
 		externalImports,
-		entryLocalImports(entryModule.Program),
+		b.entryIslandImports(entryModule.Program),
 		filepath.Dir(entryModule.Path),
 		pageProviders,
 	)
