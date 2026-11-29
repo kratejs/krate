@@ -148,8 +148,12 @@ func init() {
 				"`useState(() => value)` or `useMemo(() => value, [])` with no setter in use. A prop that reads the " +
 				"layout's `params`, a signal or a state setter cannot be lifted. Build the value from constants, or " +
 				"wrap the island's own module in the provider. A provider whose props call server-only code (a " +
-				"database query) cannot be bundled for the browser at all: the layout then renders its children " +
-				"without it, and the warning names the import. Fetch such data in the page or an API route.",
+				"database query) cannot be bundled for the browser at all: prerendered pages then render the layout's " +
+				"children without it, and the warning names the import. Pages rendered per request (an async page, " +
+				"or `dynamic = \"force-dynamic\"`) render the layout with the provider, as Next.js does, and a " +
+				"Promise in its props (SWR's `fallback: { key: getUser() }`) is awaited and reaches the client " +
+				"settled, as React Server Components send it. When the pages below need the provider, render them " +
+				"per request; otherwise fetch such data in the page or an API route.",
 		},
 		CodeInfo{
 			Code:  CodeProviderDOM,

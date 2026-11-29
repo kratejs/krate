@@ -146,8 +146,8 @@ func (b *Builder) verifyProviderChain(lp *layoutProviders) (why *diag.Diagnostic
 		hint := "check the provider's imports"
 		if len(lp.PropImports) > 0 {
 			msg = "the props of " + strings.Join(lp.Tags, ", ") + " in this layout use " + strings.Join(lp.PropImports, ", ") +
-				", which cannot run in the browser, so the layout renders its children without the provider: " + err.Error()
-			hint = "a layout provider runs in the browser, where server-only code (a database client) cannot: fetch the data in the page or an API route, or build the provider's props from browser-safe imports"
+				", which cannot run in the browser, so prerendered pages render the layout's children without the provider (pages rendered per request, such as async pages, keep it, with Promise props awaited): " + err.Error()
+			hint = "if the pages below need the provider (their components call its hooks), render them per request: make the layout async or export `dynamic = \"force-dynamic\"` from the pages; otherwise fetch the data in the page or an API route, or build the provider's props from browser-safe imports"
 		}
 		d := diag.Diagnostic{File: lp.Layout, Line: lp.Line, Col: lp.Col, Message: msg, Hint: hint, Severity: diag.SeverityWarning}.WithCode(diag.CodeLayoutProvider)
 		return &d, markup

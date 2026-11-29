@@ -8,7 +8,7 @@ import { sealBoundArgs } from './action-seal.js';
 import { accessDeniedStatus, isDynamicUsageError, isNotFoundSignal, redirectTarget } from './request-context.js';
 import { sha256Hex } from './sha256.js';
 import { currentRenderScope, markErrorCaught } from './cache-scope.js';
-import { encodeProp } from './flight-props.js';
+import { encodeProp, settleThenables } from './flight-props.js';
 
 export { getActionContext, headers, cookies, redirect } from './action-context.js';
 export type { ActionContext, ActionCookies, ActionCookieOptions } from './action-context.js';
@@ -875,6 +875,7 @@ async function clientProps(props: Record<string, unknown>, ctx: FlightCtx, tree:
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(props)) {
     if (k === "key" || k === "children") continue;
+    if (!isSlotValue(v)) await settleThenables(v);
     const sv = isSlotValue(v) ? await slotProp(v, ctx, tree) : serializeClientProp(v, k, ctx.component, ctx.pkg);
     if (sv !== undefined) out[k] = sv;
   }

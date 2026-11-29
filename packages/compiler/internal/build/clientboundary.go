@@ -224,6 +224,10 @@ function __krateTagged(v, h, call, comp) {
     case "V": return new DataView(__krateBytes(v.v).buffer);
     case "T": { var u = __krateBytes(v.v.b); return new globalThis[v.v.n](u.buffer, 0, u.length / globalThis[v.v.n].BYTES_PER_ELEMENT); }
     case "O": { var o = {}; for (var k in v.v) o[k] = r(v.v[k]); return o; }
+    // A Promise prop the server awaited: settled, with the status fields
+    // use() and React-style libraries (SWR's fallback) read synchronously.
+    case "P": { var x = r(v.v), p = Promise.resolve(x); p.status = "fulfilled"; p.value = x; return p; }
+    case "PX": { var e = new Error(v.v), q = Promise.reject(e); q.catch(function () {}); q.status = "rejected"; q.reason = e; return q; }
   }
   return v;
 }

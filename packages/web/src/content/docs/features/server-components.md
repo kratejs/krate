@@ -137,6 +137,9 @@ export default async function Home() {
   `bigint`, `Date`, `Map`, `Set`, typed arrays, `ArrayBuffer`, `DataView`,
   `Symbol.for` symbols, plain objects and arrays. They arrive in the client
   component as the same types, so a database row can be passed as it is.
+  A Promise (also nested, as in SWR's `fallback: { "/api/user": getUser() }`)
+  is awaited on the server and arrives settled: a Promise whose `status` and
+  `value` are already set, so `use()` and SWR read it without suspending.
   Server actions may be passed and stay callable. A function, class instance
   or unregistered symbol fails the build when it is written inline (`[KR7111]`)
   and fails the request with the prop name otherwise.
