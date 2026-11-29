@@ -4119,6 +4119,7 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	b.applyClientModuleStmts(&opts, layoutBundle, layoutModule)
 	opts.GoComponents = b.collectGoComponents(layoutBundle, b.Root)
 	opts.ActionURLs = layoutBundle.ActionImports
+	hostedImports = append(hostedImports, uncompilablePackageImports(layoutModule.Program, ann, hostedImports)...)
 	if len(hostedImports) > 0 {
 		opts.ExternalImports = map[string]irtree.ExternalImport{}
 		for _, imp := range hostedImports {

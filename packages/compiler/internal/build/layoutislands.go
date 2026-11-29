@@ -131,3 +131,52 @@ func checkLayoutIslands(exts []irtree.ExternalComponent) error {
 	}
 	return nil
 }
+
+// uncompilablePackageImports lists the package components a layout renders
+// that Krate cannot compile, such as lucide-react icons made by a factory
+// (createLucideIcon). A page runs every package component as an island; a
+// layout compiles them where it can and runs the rest as islands too, so the
+// same component renders in both.
+func uncompilablePackageImports(prog *ast.Program, ann *irtree.Annotations, have []irtree.ExternalImport) []irtree.ExternalImport {
+	if prog == nil || ann == nil || len(ann.UnresolvedHOCs) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, imp := range have {
+		seen[imp.Local] = true
+	}
+	tags := map[string]bool{}
+	for _, t := range irtree.JSXElementNames(prog.Body) {
+		root, _, _ := strings.Cut(t, ".")
+		tags[root] = true
+	}
+	var out []irtree.ExternalImport
+	for _, st := range prog.Body {
+		imp, ok := st.(*ast.ImportStmt)
+		if !ok {
+			continue
+		}
+		src := strings.Trim(imp.Source, "\"'")
+		if !isBarePackageImport(src) || isCompatAliased(src) {
+			continue
+		}
+		for _, n := range imp.Named {
+			local, remote := n.Local, n.Remote
+			if local == "" {
+				local = remote
+			}
+			if remote == "" {
+				remote = local
+			}
+			if !tags[local] || seen[local] {
+				continue
+			}
+			if _, bad := ann.UnresolvedHOCs[bundler.OriginalName(remote)]; !bad {
+				continue
+			}
+			seen[local] = true
+			out = append(out, irtree.ExternalImport{Source: src, Local: local, Remote: remote})
+		}
+	}
+	return out
+}
