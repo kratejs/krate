@@ -161,12 +161,46 @@ async function finish(ctx: RequestContext, amb: Ambient, response: Response, red
   throw redirectSignal(target, external);
 }
 
-export async function serverSignIn(config: ResolvedConfig, providerId?: string, options: SignInOptions = {}, authorizationParams?: Record<string, string>): Promise<string | undefined> {
+// FormData (or URLSearchParams) from a form action, as Auth.js accepts it:
+// its string fields, the same as a plain object.
+function signInFields(options: SignInOptions | FormData | URLSearchParams | undefined): SignInOptions {
+  if (!options) return {};
+  const form = options as { entries?: unknown; get?: unknown };
+  if (typeof form.entries === "function" && typeof form.get === "function") {
+    const out: SignInOptions = {};
+    for (const [k, v] of (options as FormData).entries()) if (typeof v === "string" && !(k in out)) out[k] = v;
+    return out;
+  }
+  return options as SignInOptions;
+}
+
+// The error page target of a failed flow, as an AuthError: server-side signIn()
+// throws it like Auth.js instead of redirecting to the error page.
+function flowError(ctx: RequestContext, response: Response): AuthError | null {
+  const location = response.headers.get("location");
+  if (!location) return null;
+  try {
+    const u = new URL(location, ctx.baseUrl);
+    const page = new URL(pagePath(ctx, ctx.config.pages.error, "/error"));
+    const code = u.searchParams.get("error");
+    if (code && u.origin === page.origin && u.pathname === page.pathname) return new AuthError(code, `sign-in failed: ${code}`, 401);
+  } catch {
+    // not a URL: no error page
+  }
+  return null;
+}
+
+export async function serverSignIn(
+  config: ResolvedConfig,
+  providerId?: string,
+  options?: SignInOptions | FormData | URLSearchParams,
+  authorizationParams?: Record<string, string>,
+): Promise<string | undefined> {
   const amb = requireScope("signIn", true);
   const ctx = createContext(config, scopeRequest(amb));
-  const { redirectTo, callbackUrl, redirect, ...fields } = options;
-  const wanted = await resolveCallbackUrl(ctx, redirectTo ?? callbackUrl);
-  const doRedirect = redirect !== false;
+  const { redirectTo, callbackUrl, redirect, ...fields } = signInFields(options);
+  const wanted = await resolveCallbackUrl(ctx, (redirectTo ?? callbackUrl) as string | undefined);
+  const doRedirect = redirect !== false && (redirect as unknown) !== "false";
 
   const provider = providerId ? config.providers.find((p) => p.id === providerId) : undefined;
   if (!providerId) {
@@ -190,6 +224,8 @@ export async function serverSignIn(config: ResolvedConfig, providerId?: string, 
   } else {
     throw new AuthError("Configuration", `${provider.type} sign-in needs the browser: use the client signIn()`, 500);
   }
+  const failed = flowError(ctx, response);
+  if (failed) throw failed;
   return finish(ctx, amb, response, doRedirect);
 }
 

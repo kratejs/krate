@@ -14,8 +14,12 @@ export interface AuthInstance {
     (): Promise<Session | null>;
     (request: Request): Promise<Session | null>;
   };
-  /** Server-side sign-in for server actions and route handlers; redirects like the form POST. */
-  signIn: (provider?: string, options?: SignInOptions, authorizationParams?: Record<string, string>) => Promise<string | undefined>;
+  /**
+   * Server-side sign-in for server actions and route handlers; redirects like the form POST.
+   * Takes the fields as an object or as the FormData of a form action. A failed sign-in
+   * throws an AuthError (`error.type === "CredentialsSignin"` for bad credentials).
+   */
+  signIn: (provider?: string, options?: SignInOptions | FormData, authorizationParams?: Record<string, string>) => Promise<string | undefined>;
   /** Server-side sign-out for server actions and route handlers. */
   signOut: (options?: SignOutOptions) => Promise<string | undefined>;
   middleware: AuthMiddleware;

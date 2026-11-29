@@ -157,6 +157,11 @@ export async function finalizeSignIn(ctx: RequestContext, jar: ResponseCookies, 
   }
 }
 
+/**
+ * Credentials sign-in. `direct` is the server-side signIn(): its fields skip the
+ * CSRF check, and a failed sign-in throws an AuthError (`CredentialsSignin`, or
+ * the AuthError authorize() threw) instead of redirecting to the error page.
+ */
 export async function handleCredentials(ctx: RequestContext, provider: CredentialsConfig, direct?: Record<string, string>): Promise<Response> {
   const body = direct ?? (await parseBody(ctx.request));
   if (!direct) assertCsrf(ctx, body.csrfToken);
@@ -170,9 +175,13 @@ export async function handleCredentials(ctx: RequestContext, provider: Credentia
     user = await provider.authorize(submitted, ctx.request);
   } catch (err) {
     ctx.config.logger.error("AuthorizeError", err);
+    if (direct) throw err instanceof AuthError ? err : new AuthError("CredentialsSignin", "authorize() failed", 401);
+    return errorRedirect(ctx, err instanceof AuthError ? err.code : "CredentialsSignin", undefined, { provider: provider.id });
+  }
+  if (!user) {
+    if (direct) throw new AuthError("CredentialsSignin", "invalid credentials", 401);
     return errorRedirect(ctx, "CredentialsSignin", undefined, { provider: provider.id });
   }
-  if (!user) return errorRedirect(ctx, "CredentialsSignin", undefined, { provider: provider.id });
   const account: Account = { type: "credentials", provider: provider.id, providerAccountId: String(user.id ?? "") };
   return completeSignIn(ctx, { user, account, method: "pwd", callbackUrl: body.callbackUrl, credentials: submitted });
 }

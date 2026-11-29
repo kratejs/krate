@@ -371,8 +371,30 @@ function SignOutButton() {
 - Both throw Krate's redirect signal, so code after the `await` does not run.
   Pass `redirect: false` to get the target URL back instead.
 - `signIn()` also takes the credentials or email fields
-  (`signIn("credentials", { email, password, redirectTo })`) and, as a third
+  (`signIn("credentials", { email, password, redirectTo })`), or the `FormData`
+  of a form action as Auth.js does (`signIn("credentials", formData)`, with
+  `redirectTo` and `redirect` read from its fields too), and, as a third
   argument, extra authorization parameters (`{ prompt: "consent" }`).
+- A failed sign-in throws an `AuthError` instead of redirecting to the error
+  page: `error.type` (the same value as `error.code`) is `"CredentialsSignin"`
+  when `authorize()` returns `null` or throws, or the error page code, such as
+  `"AccessDenied"` when `callbacks.signIn` denies it:
+
+  ```typescript
+  import { AuthError } from "@krate/auth";
+
+  export async function authenticate(_state: string | undefined, formData: FormData) {
+    "use server";
+    try {
+      await signIn("credentials", formData);
+    } catch (error) {
+      if (error instanceof AuthError) {
+        return error.type === "CredentialsSignin" ? "Invalid credentials." : "Something went wrong.";
+      }
+      throw error; // the redirect signal of a successful sign-in
+    }
+  }
+  ```
 - A call with no provider redirects to `pages.signIn`.
 - They need the request scope Krate sets up for server actions and route
   handlers on the Node and embedded runtimes; a server component can only read
