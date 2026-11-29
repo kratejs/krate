@@ -59,7 +59,7 @@ export const circInOut: Easing = /*@__PURE__*/ mirrorEasing(circIn);
 export const backOut: Easing = /*@__PURE__*/ cubicBezier(0.33, 1.53, 0.69, 0.99);
 export const backIn: Easing = /*@__PURE__*/ reverseEasing(backOut);
 export const backInOut: Easing = /*@__PURE__*/ mirrorEasing(backIn);
-export const anticipate: Easing = (p) => ((p *= 2) < 1 ? 0.5 * backIn(p) : 0.5 * (2 - Math.pow(2, -10 * (p - 1))));
+export const anticipate: Easing = (p) => ((p *= 2) < 1 ? 0.5 * backIn(p) : 0.5 * (2 - 2 ** (-10 * (p - 1))));
 
 /** A stepped easing, like CSS `steps(n, direction)`. */
 export function steps(numSteps: number, direction: 'start' | 'end' = 'end'): Easing {

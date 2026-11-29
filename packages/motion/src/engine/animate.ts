@@ -130,7 +130,7 @@ export function createAnimationsFromSequence(
       labels.set(segment.name, calcNextTime(currentTime, segment.at, prevTime, labels));
       continue;
     }
-    let [subject, keyframes, transition = {}] = segment as [any, any, any];
+    const [subject, keyframes, transition = {}] = segment as [any, any, any];
     if (transition.at !== undefined) currentTime = calcNextTime(currentTime, transition.at, prevTime, labels);
     let maxDuration = 0;
     const resolveValue = (valueKeyframes: any, valueTransition: any, valueSeq: ValueKeyframe[], index = 0, count = 0): void => {
@@ -157,7 +157,7 @@ export function createAnimationsFromSequence(
       if (list.length === 1) list.unshift(null);
       if (repeat) {
         if (repeat >= 20) throw new Error('@krate/motion: repeat count too high, must be less than 20');
-        duration = duration * (repeat + 1);
+        duration *= (repeat + 1);
         const origFrames = [...list];
         const origTimes = [...t];
         ease = Array.isArray(ease) ? [...ease] : [ease];
@@ -169,7 +169,7 @@ export function createAnimationsFromSequence(
             ease.push(k === 0 ? 'linear' : getEasingForSegment(origEase, k - 1));
           }
         }
-        for (let k = 0; k < t.length; k++) t[k] = t[k] / (repeat + 1);
+        for (let k = 0; k < t.length; k++) t[k] /= repeat + 1;
       }
       const target = startTime + duration;
       addKeyframes(valueSeq, list, ease, t, startTime, target);
@@ -237,10 +237,13 @@ class GroupAnimationWithThen extends GroupAnimation {}
 
 const isSequence = (v: unknown): v is AnimationSequence => Array.isArray(v) && v.some(Array.isArray);
 
+/** animate() options: a transition, per-value transitions, and a stagger() delay for several elements. */
+export type DOMAnimationOptions = Omit<Transition, 'delay'> & { delay?: number | ((i: number, total: number) => number); [key: string]: any };
+
 export type AnimateFunction = {
   (sequence: AnimationSequence, options?: any): GroupAnimation;
-  (value: MotionValue<any> | number | string, keyframes: any, options?: Transition): GroupAnimation;
-  (subject: ElementOrSelector | object, keyframes: DOMKeyframesDefinition, options?: Transition & Record<string, any>): GroupAnimation;
+  (value: MotionValue<any> | number | string, keyframes: any, options?: DOMAnimationOptions): GroupAnimation;
+  (subject: ElementOrSelector | object, keyframes: DOMKeyframesDefinition, options?: DOMAnimationOptions): GroupAnimation;
 };
 
 /** Creates `animate`, optionally scoped to an element (useAnimate). */

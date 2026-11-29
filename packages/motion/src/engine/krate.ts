@@ -132,8 +132,12 @@ function bindProps(h: Host, config: Record<string, any>): void {
       first = false;
       untrack(() => {
         const presence = presenceFor(h, true);
+        const parent = parentNodeOf(h.el);
         const node = new MotionNode({
-          parent: parentNodeOf(h.el),
+          parent,
+          // Elements mounted together start like a React render: the parent
+          // runs the variant animations of its children.
+          manuallyAnimateOnMount: !!parent && parent.mountBatch !== batches.current,
           props,
           presence,
           config,
@@ -142,6 +146,7 @@ function bindProps(h: Host, config: Record<string, any>): void {
           features: h.features,
         });
         h.node = node;
+        node.mountBatch = batches.current;
         h.style = styleObject(props.style);
         node.mount(h.el);
         node.render();

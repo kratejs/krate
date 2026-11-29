@@ -155,8 +155,8 @@ export function findSpring({ duration = springDefaults.duration, bounce = spring
       const decay = f * ratio;
       const delta = decay * dur;
       const d = delta * velocity + velocity;
-      const e = Math.pow(ratio, 2) * Math.pow(f, 2) * dur;
-      const g = calcAngularFreq(Math.pow(f, 2), ratio);
+      const e = ratio ** 2 * f ** 2 * dur;
+      const g = calcAngularFreq(f ** 2, ratio);
       const factor = -envelope(f) + safeMin > 0 ? -1 : 1;
       return (factor * ((d - e) * Math.exp(-delta))) / g;
     };
@@ -165,10 +165,10 @@ export function findSpring({ duration = springDefaults.duration, bounce = spring
     derivative = (f) => Math.exp(-f * dur) * ((velocity - f) * (dur * dur));
   }
   let f = 5 / dur;
-  for (let i = 1; i < 12; i++) f = f - envelope(f) / derivative(f);
+  for (let i = 1; i < 12; i++) f -= envelope(f) / derivative(f);
   const ms = secondsToMilliseconds(dur);
   if (isNaN(f)) return { stiffness: springDefaults.stiffness, damping: springDefaults.damping, duration: ms };
-  const stiffness = Math.pow(f, 2) * mass;
+  const stiffness = f ** 2 * mass;
   return { stiffness, damping: ratio * 2 * Math.sqrt(mass * stiffness), duration: ms };
 }
 

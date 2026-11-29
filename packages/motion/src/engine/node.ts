@@ -226,8 +226,8 @@ function shouldBlockAnimation({ protectedKeys, needsAnimating }: TypeState, key:
 }
 
 export function animateTarget(node: MotionNode, targetAndTransition: TargetAndTransition, { delay = 0, transitionOverride, type }: AnimateOptions = {}): AnimationPlaybackControls[] {
-  let { transition = node.getDefaultTransition(), transitionEnd, ...target } = targetAndTransition;
-  if (transitionOverride) transition = transitionOverride;
+  const { transition: own = node.getDefaultTransition(), transitionEnd, ...target } = targetAndTransition;
+  const transition = transitionOverride || own;
   const animations: AnimationPlaybackControls[] = [];
   const typeState = type && node.animationState && node.animationState.getState()[type];
   for (const key in target) {
@@ -531,6 +531,11 @@ export interface MotionNodeOptions {
   latestValues?: Record<string, any>;
   /** Extra features for this node (drag, layout) on top of the shared ones. */
   features?: Record<string, FeatureDefinition | undefined>;
+  /**
+   * Whether the node runs its own initial animation (its parent was mounted
+   * before it). By default: the parent already has an element.
+   */
+  manuallyAnimateOnMount?: boolean;
 }
 
 export class MotionNode {
@@ -562,17 +567,19 @@ export class MotionNode {
   projection?: any;
   /** The LayoutGroup scope layoutId is namespaced by. */
   layoutScope: any = null;
+  /** The mount batch of a compiled element (see engine/krate.ts). */
+  mountBatch = -1;
   removeFromVariantTree?: () => void;
   private valueSubscriptions = new Map<string, () => void>();
   private prevMotionValues: Record<string, any> = {};
   private events: Record<string, SubscriptionManager> = {};
   private propEventSubscriptions: Record<string, () => void> = {};
-  private renderScheduledAt = 0;
+  private renderScheduledAt = -1;
   private childSubscription?: () => void;
   private reducedMotionOff?: () => void;
   private extraFeatures?: Record<string, FeatureDefinition | undefined>;
 
-  constructor({ parent = null, props, presence = null, config = null, blockInitialAnimation, svg, tag, latestValues, features }: MotionNodeOptions) {
+  constructor({ parent = null, props, presence = null, config = null, blockInitialAnimation, svg, tag, latestValues, features, manuallyAnimateOnMount }: MotionNodeOptions) {
     this.extraFeatures = features;
     this.type = (svg ?? isSVGComponent(tag)) ? 'svg' : 'html';
     this.parent = parent;
@@ -584,7 +591,7 @@ export class MotionNode {
     this.isControllingVariants = isControllingVariants(props);
     this.isVariantNode = isVariantNode(props);
     if (this.isVariantNode) this.variantChildren = new Set();
-    this.manuallyAnimateOnMount = Boolean(parent && parent.current);
+    this.manuallyAnimateOnMount = manuallyAnimateOnMount ?? Boolean(parent && parent.current);
     const scraped = this.scrapeMotionValues(props, {});
     this.latestValues = latestValues || makeLatestValues(props, childVariantContext(parent), presence, scraped);
     this.baseTarget = { ...this.latestValues };
@@ -834,6 +841,7 @@ export class MotionNode {
       this.bindToMotionValue(key, value);
       this.values.set(key, value);
       this.latestValues[key] = value.get();
+      if (this.current) this.scheduleRender();
     }
   }
 
@@ -917,7 +925,7 @@ export function styleObject(style: unknown): Record<string, any> | undefined {
   const out: Record<string, any> = {};
   for (const part of style.split(';')) {
     const i = part.indexOf(':');
-    if (i < 0) continue;
+    if (i === -1) continue;
     const name = part.slice(0, i).trim();
     if (!name) continue;
     const key = name.startsWith('--') ? name : name.replace(/-([a-z])/g, (_m, c: string) => c.toUpperCase());

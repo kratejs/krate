@@ -39,12 +39,12 @@ export function isObject(v: unknown): v is Record<string, any> {
 }
 
 export function addUniqueItem<T>(arr: T[], item: T): void {
-  if (arr.indexOf(item) === -1) arr.push(item);
+  if (!arr.includes(item)) arr.push(item);
 }
 
 export function removeItem<T>(arr: T[], item: T): void {
   const i = arr.indexOf(item);
-  if (i > -1) arr.splice(i, 1);
+  if (i !== -1) arr.splice(i, 1);
 }
 
 export function moveItem<T>([...arr]: T[], from: number, to: number): T[] {

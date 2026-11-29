@@ -34,7 +34,7 @@ export function checkReorder<T>(order: ItemData<T>[], value: T, offset: number, 
 
 /** The context a Reorder.Group gives its items. `getProps` returns its live props. */
 export function createReorderGroup<T>(getProps: () => { axis?: 'x' | 'y'; values: T[]; onReorder: (values: T[]) => void }): ReorderContext<T> {
-  let order: ItemData<T>[] = [];
+  const order: ItemData<T>[] = [];
   let reordered = false;
   const ctx: ReorderContext<T> = {
     get axis() {
@@ -54,7 +54,7 @@ export function createReorderGroup<T>(getProps: () => { axis?: 'x' | 'y'; values
       if (order !== next) {
         reordered = true;
         const { values, onReorder } = getProps();
-        onReorder(next.map((e) => e.value).filter((v) => values.indexOf(v) !== -1));
+        onReorder(next.map((e) => e.value).filter((v) => values.includes(v)));
         queueMicrotask(() => {
           reordered = false;
         });

@@ -9,3 +9,7 @@ import * as context from '../runtime/src/context.ts';
 import * as slots from '../runtime/src/slots.ts';
 
 Object.assign(globalThis, signal, effects, dom, list, context, slots);
+
+// Animations run on the JS frame loop in the tests; a test that checks the
+// Web Animations path installs its own Element.prototype.animate.
+delete (Element.prototype as { animate?: unknown }).animate;

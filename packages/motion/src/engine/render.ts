@@ -218,7 +218,7 @@ export const lowercaseSVGElements = [
 /** Whether a tag name renders an SVG element (and gets attributes instead of styles). */
 export function isSVGComponent(tag: unknown): boolean {
   if (typeof tag !== 'string' || tag.includes('-')) return false;
-  return lowercaseSVGElements.indexOf(tag) > -1 || /[A-Z]/u.test(tag);
+  return lowercaseSVGElements.includes(tag) || /[A-Z]/u.test(tag);
 }
 
 const radToDeg = (rad: number): number => (rad * 180) / Math.PI;

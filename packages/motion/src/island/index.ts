@@ -379,9 +379,28 @@ export function AnimatePresence({ children, custom, initial = true, onExitComple
   const isInitialRender = useRef(true);
   const pending = useRef(present);
   const exitComplete = useRef(new Map<string, boolean>()).current;
-  const [diffed, setDiffed] = useState(present);
-  const [rendered, setRendered] = useState(present);
+  // Preact commits a render that returns null (React discards it when the
+  // render also sets state), so the children are diffed into refs here.
+  const diffed = useRef(present);
+  const renderedRef = useRef(present);
+  const [, force] = useState(0);
   const { forceRender } = useContext(LayoutGroupContext);
+  if (present !== diffed.current) {
+    let next = [...present];
+    const exiting: VNode[] = [];
+    const prev = renderedRef.current;
+    for (let i = 0; i < prev.length; i++) {
+      const child = prev[i];
+      if (!presentKeys.includes(keyOf(child))) {
+        next.splice(i, 0, child);
+        exiting.push(child);
+      }
+    }
+    if (mode === 'wait' && exiting.length) next = exiting;
+    renderedRef.current = onlyElements(next);
+    diffed.current = present;
+  }
+  const rendered = renderedRef.current;
   useLayoutEffect(() => {
     isInitialRender.current = false;
     pending.current = present;
@@ -394,21 +413,6 @@ export function AnimatePresence({ children, custom, initial = true, onExitComple
       }
     }
   }, [rendered, presentKeys.length, presentKeys.join('-')]);
-  if (present !== diffed) {
-    let next = [...present];
-    const exiting: VNode[] = [];
-    for (let i = 0; i < rendered.length; i++) {
-      const child = rendered[i];
-      if (!presentKeys.includes(keyOf(child))) {
-        next.splice(i, 0, child);
-        exiting.push(child);
-      }
-    }
-    if (mode === 'wait' && exiting.length) next = exiting;
-    setRendered(onlyElements(next));
-    setDiffed(present);
-    return null;
-  }
   return createElement(
     Fragment,
     null,
@@ -420,7 +424,9 @@ export function AnimatePresence({ children, custom, initial = true, onExitComple
         exitComplete.set(key, true);
         for (const done of exitComplete.values()) if (!done) return;
         forceRender?.();
-        setRendered(pending.current);
+        renderedRef.current = pending.current;
+        diffed.current = pending.current;
+        force((n) => n + 1);
         if (propagate && parentPresence) parentPresence.onExitComplete?.(parentPresence.id);
         onExitComplete?.();
       };

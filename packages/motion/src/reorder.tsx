@@ -3,8 +3,7 @@
 // (this module writes what the compiler writes for <motion.ul>).
 
 import { createContext, untrack } from '@krate/runtime';
-import { __kmRef, isMotionValue, motionValue, transformMotionValue } from '@krate/motion/engine';
-import { createReorderGroup, type ReorderContext } from '@krate/motion/engine';
+import { __kmRef, isMotionValue, motionValue, transformMotionValue,createReorderGroup,type ReorderContext } from '@krate/motion/engine';
 import { dragFeatures } from '@krate/motion/engine/drag';
 import { layoutFeatures } from '@krate/motion/engine/layout';
 import { gestureFeatures } from '@krate/motion/engine/gestures';
@@ -24,6 +23,7 @@ type Attrs = {
   'aria-label'?: string;
   'data-testid'?: string;
   ref?: unknown;
+  key?: string | number;
   children?: any;
 };
 

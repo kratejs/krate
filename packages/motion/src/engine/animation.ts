@@ -335,7 +335,7 @@ export function animateValue(options: AnimationOptions): JSAnimation {
 
 // WAAPI
 
-export const supportsWaapi = memo(() => typeof Element !== 'undefined' && Object.hasOwnProperty.call(Element.prototype, 'animate'));
+export const supportsWaapi = (): boolean => typeof Element !== 'undefined' && Object.hasOwnProperty.call(Element.prototype, 'animate');
 
 export const supportsLinearEasing = memo(() => {
   try {
@@ -783,7 +783,7 @@ export const animateMotionValue =
     const valueTransition: Transition = getValueTransition(transition, name) || {};
     const delay = valueTransition.delay || transition.delay || 0;
     let { elapsed = 0 } = transition;
-    elapsed = elapsed - secondsToMilliseconds(delay);
+    elapsed -= secondsToMilliseconds(delay);
     const options: AnimationOptions = {
       keyframes: Array.isArray(target) ? target : [null, target],
       ease: 'easeOut',

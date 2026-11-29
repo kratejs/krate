@@ -152,7 +152,7 @@ export function hslaToRgba({ hue, saturation, lightness, alpha: a }: HSLA): RGBA
 const NUMBER = 'number';
 const COLOR = 'color';
 const VAR = 'var';
-const SPLIT = '${}';
+const SPLIT = '$' + '{}';
 const complexRegex =
   /var\s*\(\s*--(?:[\w-]+\s*|[\w-]+\s*,(?:\s*[^)(\s]|\s*\((?:[^)(]|\([^)(]*\))*\))+\s*)\)|#[\da-f]{3,8}|(?:rgb|hsl)a?\((?:-?[\d.]+%?[,\s]+){2}-?[\d.]+%?\s*(?:[,/]\s*)?(?:\b\d+(?:\.\d+)?|\.\d+)?%?\)|-?(?:\d+(?:\.\d+)?|\.\d+)/giu;
 

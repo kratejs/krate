@@ -29,7 +29,7 @@ export function setDragLock(axis: boolean | 'x' | 'y' | 'lockDirection' | undefi
 }
 
 export function resolveElements(target: ElementOrSelector | EventTarget, scope?: { current: Element | null }, cache?: Record<string, NodeListOf<Element>>): Element[] {
-  if (typeof EventTarget !== 'undefined' && target instanceof EventTarget) return [target as Element];
+  if ((typeof EventTarget !== 'undefined' && target instanceof EventTarget) || typeof (target as EventTarget).addEventListener === 'function') return [target as Element];
   if (typeof target === 'string') {
     const root: ParentNode = scope && scope.current ? scope.current : document;
     const els = cache?.[target] ?? root.querySelectorAll(target);
@@ -44,7 +44,12 @@ export const isPrimaryPointer = (e: PointerEvent | MouseEvent): boolean => {
 };
 
 export function extractEventInfo(e: PointerEvent | MouseEvent): EventInfo {
-  return { point: { x: e.pageX, y: e.pageY } };
+  // Page coordinates; environments without pageX (DOM emulations) derive them.
+  const sx = typeof window !== 'undefined' ? window.scrollX || 0 : 0;
+  const sy = typeof window !== 'undefined' ? window.scrollY || 0 : 0;
+  const x = e.pageX || (e.clientX ? e.clientX + sx : 0);
+  const y = e.pageY || (e.clientY ? e.clientY + sy : 0);
+  return { point: { x, y } };
 }
 
 export function addDomEvent(target: EventTarget, name: string, handler: EventListener, options: AddEventListenerOptions = { passive: true }): () => void {

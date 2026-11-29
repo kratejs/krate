@@ -13,7 +13,6 @@ import {
   createScopedAnimate,
   createScrollMotionValues,
   inView,
-  isMotionValue,
   motionTemplate,
   motionValue,
   onReducedMotionChange,
@@ -243,4 +242,3 @@ export function signalMotionValue<V>(read: () => V): MotionValue<V> {
   return value;
 }
 
-export { isMotionValue };
