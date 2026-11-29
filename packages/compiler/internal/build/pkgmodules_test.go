@@ -69,8 +69,9 @@ export default function Page() {
 
 // A dependency's module constants fold at build time only: the page script
 // gets them from the bundled package. Declaring its own copy for a handler or
-// a top-level setup call (three's extend({ OrbitControls })) shadowed the import with an object whose members (package functions) are
-// not in scope, so three.js pages failed with "generateUUID is not defined".
+// a top-level setup call (three's extend({ OrbitControls })) shadowed the
+// import with an object whose members (package functions) are not in scope,
+// so three.js pages failed with "generateUUID is not defined".
 func TestPackageModuleConstantsStayInPackage(t *testing.T) {
 	t.Parallel()
 	files := map[string]string{
@@ -109,5 +110,45 @@ export default function Page() {
 		if strings.Contains(page, bad) {
 			t.Errorf("page script declares the package binding (%q), shadowing the bundled package:\n%s", bad, js)
 		}
+	}
+}
+
+// A component's own bindings are not a package's: radix's focus-guards
+// module has `var count = 0`, and a page component with `const [count,
+// setCount] = useState(0)` got a `var count=0` beside it, a SyntaxError that
+// stopped every island on the page from hydrating.
+func TestPackageModuleConstantsDoNotCollideWithComponentLocals(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{
+		"node_modules/fake-guards/package.json": `{"name":"fake-guards","version":"1.0.0","type":"module","main":"./index.js"}`,
+		"node_modules/fake-guards/index.js": `"use client";
+var count = 0;
+function nextLabel(given) { count++; return given || "w" + count; }
+export { nextLabel };
+`,
+		"src/pages/index.tsx": `import { nextLabel } from "fake-guards";
+import { useState } from "react";
+export default function Page() {
+  const [count, setCount] = useState(0);
+  return <main><button onClick={() => setCount(count + 1)}>{count}</button><i>{nextLabel("x")}</i></main>;
+}
+`,
+	}
+	b, root := scProject(t, files)
+	b.Cfg.Minify = false
+	out, err := captureBuild(b)
+	if err != nil {
+		t.Fatalf("BuildAll failed: %v\n%s", err, out)
+	}
+	js := builtPageJS(t, filepath.Join(root, "dist"), "")
+	at := strings.Index(js, `__krateVendor["nextLabel"]`)
+	if at < 0 {
+		t.Fatalf("page script does not import nextLabel from the vendor bundle:\n%s", js)
+	}
+	if strings.Contains(js[at:], "var count") {
+		t.Errorf("page script declares the package's count beside the component's signal:\n%s", js)
+	}
+	if !strings.Contains(js, "createSignal(0") {
+		t.Errorf("page script lacks the component's count signal:\n%s", js)
 	}
 }
