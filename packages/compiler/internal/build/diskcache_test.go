@@ -64,8 +64,8 @@ export default function Page() {
 		t.Fatalf("file count differs: fresh=%d cached=%d", len(fresh), len(cached))
 	}
 	for name, want := range fresh {
-		if name == "sitemap.xml" {
-			continue // lastmod is build-timestamped
+		if name == "sitemap.xml" || name == ".krate/changes.json" {
+			continue // lastmod is build-timestamped; the report compares builds
 		}
 		got, ok := cached[name]
 		if !ok {

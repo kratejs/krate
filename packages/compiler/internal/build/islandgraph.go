@@ -171,9 +171,6 @@ const islandVirtualPrefix = "krate-island-module:"
 // modules it already evaluated.
 func (b *Builder) writeIslandBundles() error {
 	all := b.allIslandEntries()
-	if path := os.Getenv("KRATE_DEBUG_ISLAND_ENTRIES"); path != "" {
-		b.dumpIslandEntries(path)
-	}
 	// A dev rebuild whose entries and files are the ones of the last build
 	// finds its chunks already written (see devmemo.go).
 	sig := ""
@@ -520,19 +517,4 @@ func (b *Builder) replayIslandStage(all []islandEntry, chunksDir string, e *esbu
 	pruneIslandFiles(chunksDir, keep, b.retiredChunksDir())
 	b.setIslandGraph(st.Graph)
 	return true, nil
-}
-
-// dumpIslandEntries writes the registered island entries by owner (debug).
-func (b *Builder) dumpIslandEntries(path string) {
-	b.islandMu.Lock()
-	var lines []string
-	for owner, list := range b.islandEntries {
-		for _, e := range list {
-			sum := sha256.Sum256([]byte(e.Source))
-			lines = append(lines, strings.ReplaceAll(owner, "\x00", " ")+" | "+e.Name+" | "+e.ResolveDir+" | "+hex.EncodeToString(sum[:6]))
-		}
-	}
-	b.islandMu.Unlock()
-	sort.Strings(lines)
-	_ = os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
 }

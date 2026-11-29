@@ -181,10 +181,10 @@ export default function Help() { return <main><Card title="Help"><p class="font-
 			t.Fatal(err)
 		}
 
-		for _, d := range diffOutputs(incOut, cleanOut) {
+		for _, d := range diffTrees(incOut, cleanOut) {
 			t.Errorf("%s: served file %s", st.name, d)
 		}
-		for _, d := range diffOutputs(incServer, cleanServer) {
+		for _, d := range diffTrees(incServer, cleanServer) {
 			t.Errorf("%s: server file %s", st.name, d)
 		}
 	}
@@ -214,9 +214,9 @@ func serverOutputFiles(t *testing.T, dist string) map[string][]byte {
 	return out
 }
 
-// diffOutputs lists the files only one side has and the files whose bytes
+// diffTrees lists the files only one side has and the files whose bytes
 // differ.
-func diffOutputs(got, want map[string][]byte) []string {
+func diffTrees(got, want map[string][]byte) []string {
 	var out []string
 	for name, data := range want {
 		g, ok := got[name]
