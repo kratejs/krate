@@ -86,8 +86,10 @@ func (b *Builder) preparePackageBoundaries(mods []*bundler.Module, resolve func(
 	}
 	names := make([]string, 0, len(specs))
 	for s, sp := range specs {
-		// A package the tree only calls functions of is no boundary.
-		if len(sp.exports) == 0 && !sp.whole {
+		// A package the tree only calls functions of still gets a stub: its
+		// render module bundles the package with Preact, so the functions run
+		// without the real react and react-dom.
+		if len(sp.exports) == 0 && !sp.whole && len(sp.pass) == 0 {
 			continue
 		}
 		names = append(names, s)
