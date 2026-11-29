@@ -28,7 +28,7 @@ describe('useActionState and a redirecting action', () => {
     vi.stubGlobal('navigate', vi.fn());
     const sets: unknown[] = [];
     const refs: { current: unknown }[] = [];
-    let ri = 0;
+    const ri = 0;
     const c: any = {
       useState: (v: unknown) => [v, (next: unknown) => sets.push(next)],
       useRef: () => (refs[ri] ??= { current: null }),
