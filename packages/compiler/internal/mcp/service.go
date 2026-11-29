@@ -36,6 +36,11 @@ type Options struct {
 	Cfg        *config.Config
 	Env        map[string]string
 	Verbose    bool
+	// AllowTasks enables gated tasks (dev, browser, typecheck, format, test)
+	// on top of the policy file, e.g. from krate mcp --allow-tasks.
+	AllowTasks []string
+	// Tools selects the tool profile: "core" (default) or "all".
+	Tools string
 	// Reload re-reads the project config. When set, the service reloads it
 	// after krate.config.* or tsconfig.json changes on disk.
 	Reload func() (*config.Config, error)
@@ -72,7 +77,10 @@ type Service struct {
 	cfgMu    sync.RWMutex
 	reload   func() (*config.Config, error)
 	cfgStamp string
-	cfgErr   error
+	// extraTasks and toolsOption come from the command line.
+	extraTasks  []string
+	toolsOption string
+	cfgErr      error
 
 	// runMu serializes write operations and build/check (which swap os.Stdout
 	// during stdout capture) so concurrent requests never race.
@@ -115,6 +123,8 @@ func NewService(opts Options) *Service {
 		roots:                   roots,
 		index:                   newWorkspaceIndex(),
 		reload:                  opts.Reload,
+		extraTasks:              opts.AllowTasks,
+		toolsOption:             opts.Tools,
 		cfgStamp:                configStamp(opts.Root, opts.Cfg),
 	}
 }
@@ -157,7 +167,68 @@ func (s *Service) resolveWorkspacePath(target string) (abs, rel, root string, er
 		}
 	}
 	abs, rel, err = s.resolveProjectPath(target)
+	if err != nil {
+		if la, lr, ok := s.linkedPackagePath(target); ok {
+			return la, lr, "", nil
+		}
+	}
 	return abs, rel, "", err
+}
+
+// linkedPackagePath allows reading inside a package that node_modules links
+// to from outside the project (pnpm workspaces, npm link), so an agent can
+// read a dependency's types and README. Only node_modules/<pkg> or
+// node_modules/@scope/<pkg> links to a directory with a package.json qualify,
+// the path keeps its lexical node_modules/... form for the policy checks, and
+// writes never use this (resolveEditTarget does not call it).
+func (s *Service) linkedPackagePath(target string) (abs, rel string, ok bool) {
+	clean := normalizeRel(filepath.ToSlash(target))
+	if filepath.IsAbs(target) || strings.Contains(clean, "\x00") {
+		return "", "", false
+	}
+	parts := strings.Split(clean, "/")
+	for _, part := range parts {
+		if part == ".." || part == "" {
+			return "", "", false
+		}
+	}
+	if len(parts) < 2 || parts[0] != "node_modules" {
+		return "", "", false
+	}
+	pkgLen := 2
+	if strings.HasPrefix(parts[1], "@") {
+		pkgLen = 3
+	}
+	if len(parts) < pkgLen {
+		return "", "", false
+	}
+	pkgDir := filepath.Join(s.root, filepath.FromSlash(strings.Join(parts[:pkgLen], "/")))
+	info, err := os.Lstat(pkgDir)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return "", "", false
+	}
+	real, err := filepath.EvalSymlinks(pkgDir)
+	if err != nil {
+		return "", "", false
+	}
+	if st, err := os.Stat(filepath.Join(real, "package.json")); err != nil || st.IsDir() {
+		return "", "", false
+	}
+	// Inside the package, links must not lead out of it.
+	full := filepath.Join(real, filepath.FromSlash(strings.Join(parts[pkgLen:], "/")))
+	if resolved, ok := evalDeepest(full); !ok || !withinDir(real, resolved) {
+		return "", "", false
+	}
+	if s.policy != nil && s.policy.deniedLexical(clean) {
+		return "", "", false
+	}
+	return filepath.Join(s.root, filepath.FromSlash(clean)), clean, true
+}
+
+// withinDir reports whether p is dir or below it.
+func withinDir(dir, p string) bool {
+	back, err := filepath.Rel(dir, p)
+	return err == nil && back != ".." && !strings.HasPrefix(back, ".."+string(filepath.Separator))
 }
 
 func resolveWithinRoot(root, target string) (abs, rel string, err error) {
@@ -286,7 +357,7 @@ func (s *Service) Register(srv *Server) {
 	})
 	s.reg(srv, Tool{
 		Name:        "get_diagnostics",
-		Description: "Run a build and quality checks, returning structured diagnostics with file, line/column, code, severity, and hint.",
+		Description: "Run a build and then the quality checks, returning structured diagnostics with file, line/column, code, severity, hint and source: \"build\" for compile errors that fail the build, \"check\" for a11y/SEO/perf findings on the built pages. Pass check:false for build errors only.",
 		InputSchema: objSchema(map[string]any{
 			"check": boolSchema("Also run quality checks (default true)"),
 			"route": strSchema("Optional route filter for check findings"),
@@ -333,6 +404,16 @@ func (s *Service) Register(srv *Server) {
 		Handler:     s.toolImpact,
 	})
 	s.reg(srv, Tool{
+		Name:        "git_diff",
+		Description: "What changed in the working tree since the last commit: branch, HEAD, every modified, added, deleted and untracked file, and a unified diff against HEAD (bounded by maxBytes). Use it for 'what did I just change' and 'my last change broke X'. Files the policy protects are named but never diffed. Outside a git repository it lists the MCP edit history instead.",
+		InputSchema: objSchema(map[string]any{
+			"path":     strSchema("Limit to one project-relative file or directory"),
+			"maxBytes": numSchema("Maximum diff bytes (default 20000)"),
+		}),
+		Annotations: readOnlyAnnotations("Git Diff"),
+		Handler:     s.toolGitDiff,
+	})
+	s.reg(srv, Tool{
 		Name:        "list_changes",
 		Description: "List recent MCP transactions, including their IDs, files, timestamps, and undone state.",
 		InputSchema: objSchema(map[string]any{
@@ -374,7 +455,8 @@ func (s *Service) Register(srv *Server) {
 		Name:        "edit_file",
 		Description: "Edit any project file directly (pages, components, CSS, API routes, content, docs): provide content for a full-file replace, or find+replace for a targeted edit. Returns a unified diff unless apply=true. Editable JS/TS source is re-parsed and the edit is refused if it would not parse.",
 		InputSchema: objSchema(map[string]any{
-			"route":          strSchema("Route path (e.g. /about) or a project-relative path (e.g. src/pages/about.tsx, src/styles/main.css, src/content/blog/hello.md)"),
+			"path":           strSchema("Project-relative file path (e.g. src/pages/about.tsx, src/styles/main.css, src/content/blog/hello.md)"),
+			"route":          strSchema("A page route (e.g. /about) instead of path; a project-relative path also works here"),
 			"content":        strSchema("Full new file content (full replace; creates the file when it does not exist)"),
 			"find":           strSchema("Exact text to replace; must match once unless replaceAll is true"),
 			"replace":        strSchema("Replacement text for find"),
@@ -382,8 +464,8 @@ func (s *Service) Register(srv *Server) {
 			"expectedSha256": strSchema("Optional SHA-256 of the content the caller read; refuses stale edits"),
 			"expectedMtime":  numSchema("Optional file mtime (Unix seconds); refuses stale edits"),
 			"apply":          boolSchema("Write the file (default false: dry-run)"),
-		}, "route"),
-		Annotations: destructiveToolAnnotations("Edit Page Source"),
+		}),
+		Annotations: destructiveToolAnnotations("Edit File"),
 		Handler:     s.toolEditFile,
 	})
 	s.reg(srv, Tool{
@@ -640,6 +722,11 @@ func (s *Service) Register(srv *Server) {
 	srv.RegisterPrompt(s.promptScaffoldComponent())
 	srv.RegisterPrompt(s.promptExplore())
 	s.registerInsightPrompts(srv)
+	profile, gated := s.hiddenTools()
+	for _, name := range append(profile, gated...) {
+		srv.HideTool(name)
+	}
+	srv.SetInstructions(s.instructions())
 
 	// completions
 	srv.RegisterCompletion("ref/resource", "krate://page/{route}", "route", s.completeRoutes)
@@ -649,6 +736,7 @@ func (s *Service) Register(srv *Server) {
 	srv.RegisterCompletion("ref/prompt", "add-page", "route", s.completeRoutes)
 	srv.RegisterCompletion("ref/prompt", "publish-content", "collection", s.completeCollections)
 	srv.RegisterCompletion("ref/tool", "edit_file", "route", s.completeRoutes)
+	srv.RegisterCompletion("ref/tool", "edit_file", "path", s.completeRoutes)
 	srv.RegisterCompletion("ref/tool", "read_page", "route", s.completeRoutes)
 	srv.RegisterCompletion("ref/tool", "explain", "route", s.completeRoutes)
 	srv.RegisterCompletion("ref/tool", "read_content", "collection", s.completeCollections)
@@ -1233,9 +1321,12 @@ func (s *Service) renderContentEntry(col string, m map[string]any) (rel, content
 // Two modes: a full-file replace via content, or a targeted find+replace. The
 // edited source is re-parsed before writing so broken files are never written.
 func (s *Service) toolEditFile(ctx context.Context, args map[string]any) (ToolResult, *rpcError) {
-	target := argString(args, "route")
+	target := argString(args, "path")
 	if target == "" {
-		return ErrorResult("provide route (a page route like /about or a project-relative path like src/pages/about.tsx)"), nil
+		target = argString(args, "route")
+	}
+	if target == "" {
+		return ErrorResult("provide path (a project-relative file like src/pages/about.tsx) or route (a page route like /about)"), nil
 	}
 	content := argString(args, "content")
 	find := argString(args, "find")

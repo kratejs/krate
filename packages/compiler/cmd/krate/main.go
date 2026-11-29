@@ -80,6 +80,8 @@ type cliFlags struct {
 	Host            string
 	Token           string
 	Roots           []string
+	AllowTasks      []string
+	MCPTools        string
 	CPUProfile      string
 	MemProfile      string
 	NativeOut       string
@@ -326,6 +328,8 @@ func printCommandUsage(w io.Writer, cmd string) {
 		fmt.Fprintf(w, "  --port N      HTTP port (default 7331)\n")
 		fmt.Fprintf(w, "  --token T     Bearer token (or KRATE_MCP_TOKEN)\n")
 		fmt.Fprintf(w, "  --root N=P    Add a read/index workspace root (repeatable; paths use N:path)\n")
+		fmt.Fprintf(w, "  --allow-tasks L  Enable tools that run project code: dev, browser, typecheck, format, test (comma list; adds to allowTasks in .krate/mcp.json)\n")
+		fmt.Fprintf(w, "  --tools P     Tool profile to list: core (default) or all\n")
 	default:
 		printUsage(w)
 	}
@@ -396,7 +400,7 @@ func parseFlags(args []string) (cliFlags, []string) {
 // valuedFlags take a value, as `--flag value` or `--flag=value`.
 var valuedFlags = map[string]bool{
 	"--config": true, "--out-dir": true, "--target": true, "--mode": true,
-	"--report": true, "--token": true, "--root": true, "--cpuprofile": true,
+	"--report": true, "--token": true, "--root": true, "--allow-tasks": true, "--tools": true, "--cpuprofile": true,
 	"--memprofile": true, "--host": true, "--port": true, "--out": true, "--shell": true, "--layout": true,
 	"--scriptc-fail-on": true, "--idle": true, "--grep": true, "--workers": true, "--debug-addr": true, "--debug-config": true,
 }
@@ -470,6 +474,17 @@ func parseFlagsChecked(args []string) (cliFlags, []string, error) {
 				flags.Token = val
 			case "--root":
 				flags.Roots = append(flags.Roots, val)
+			case "--allow-tasks":
+				for _, t := range strings.Split(val, ",") {
+					if t = strings.TrimSpace(t); t != "" {
+						flags.AllowTasks = append(flags.AllowTasks, t)
+					}
+				}
+			case "--tools":
+				if val != "core" && val != "all" {
+					return flags, nil, fmt.Errorf("--tools must be core or all, got %q", val)
+				}
+				flags.MCPTools = val
 			case "--cpuprofile":
 				flags.CPUProfile = val
 			case "--memprofile":
@@ -1399,6 +1414,8 @@ func runMCP(flags cliFlags, args []string) {
 		Cfg:        cfg,
 		Env:        env,
 		Verbose:    flags.Verbose,
+		AllowTasks: flags.AllowTasks,
+		Tools:      flags.MCPTools,
 		Reload: func() (*config.Config, error) {
 			_, c, err := loadConfig(flags, args)
 			return c, err

@@ -41,6 +41,9 @@ type Policy struct {
 	ReadOnlyMode bool `json:"readOnlyMode,omitempty"`
 	// AllowTasks gates run_task.
 	AllowTasks []string `json:"allowTasks,omitempty"`
+	// Tools selects the tool profile listed to clients: "core" (default) or
+	// "all".
+	Tools string `json:"tools,omitempty"`
 	// AuditLog is the project-relative JSONL audit log path. Empty uses
 	// .krate/mcp-audit.jsonl; "off" disables audit logging.
 	AuditLog string `json:"auditLog,omitempty"`

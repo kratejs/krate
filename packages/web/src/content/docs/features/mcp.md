@@ -80,9 +80,34 @@ inspection. Applied edits are transactional and reversible with `undo`.
 
 ## Tools
 
-Krate ships 60 tools. They fall into groups, and each tool has a JSON
+Krate ships 61 tools. They fall into groups, and each tool has a JSON
 input schema, a description written for model tool selection, and bounded output
 (`limit` and `cursor` on every list).
+
+### Tool profiles
+
+Every listed tool costs the agent context on every request, so by default the
+server lists the **core** profile and leaves out:
+
+- tools another tool covers: `get_history` (alias of `list_changes`),
+  `list_changes` (use `git_diff`; `undo` still reverts MCP edits), `explain`
+  (use `explain_page` and `impact`) and `apply_fix` (use `edit_file`);
+- one-off migrations: `upgrade` and `migrate_nextjs`;
+- tools that run project code and are not enabled in `allowTasks`:
+  `dev_server`, `page_check`, `browser_eval`, `typecheck` and `format_file`.
+
+The server's `instructions` name every unlisted tool and how to get it, so an
+agent can tell you when a task needs one. List everything with
+`krate mcp --tools all` or `"tools": "all"` in `.krate/mcp.json`, and enable the
+gated tools for a session with `--allow-tasks`:
+
+```json
+{
+  "mcpServers": {
+    "krate": { "command": "krate", "args": ["mcp", "--allow-tasks", "dev,browser,typecheck"] }
+  }
+}
+```
 
 ### Live app (the running `krate dev`)
 
@@ -150,7 +175,8 @@ input schema, a description written for model tool selection, and bounded output
 | `find_references` | Semantic references to a symbol from the incremental workspace index |
 | `workspace_symbols` | Search declarations across the primary and extra workspace roots |
 | `impact` | Show routes affected by a file, or a route's dependencies/dependents |
-| `list_changes` / `get_history` | Recent MCP transactions for audit and undo |
+| `git_diff` | Working-tree changes since the last commit: changed and untracked files plus a bounded diff against HEAD; protected files are named but never diffed |
+| `list_changes` / `get_history` | Recent MCP transactions for audit and undo (`--tools all`) |
 
 ### Editing
 
@@ -348,9 +374,13 @@ size.
 
 `read_files` is the batch form of `read_file`, with per-file byte caps.
 
-`get_diagnostics` runs a build (and optionally `check`) and returns structured
-entries: code, severity, file, line/column, route, message, and hint. It also
-includes the build output and whether the build succeeded. A `codemods` array
+`get_diagnostics` runs a build (and, unless `check: false`, the quality checks)
+and returns structured entries: code, severity, file, line/column, route,
+message, hint, and `source` - `build` for compile errors that fail the build,
+`check` for a11y/SEO/performance findings on the built pages. A `summary` and
+`counts` keep the two apart, so an agent fixing a broken build does not wander
+into unrelated warnings. It also includes the build output and whether the
+build succeeded. A `codemods` array
 lists conservative safe rewrites with their exact location and from/to text.
 Pass `codes` and/or `paths` to `apply_safe_fixes` to apply only that subset
 (dry-run unless `apply: true`).
@@ -367,6 +397,12 @@ location; `find_references` returns reference/definition/import kinds plus a
 dependencies and dependents for a route. Both index queries accept a `root`
 filter; multi-root result paths use `root:path`. The primary build/write root is
 unchanged by extra roots.
+
+`git_diff` answers "what did I just change": branch, HEAD, each modified, added,
+deleted or untracked file, and a unified diff against HEAD capped at `maxBytes`
+(default 20000; `path` narrows it to one file or directory). Files the policy
+protects, such as `.env`, are listed under `withheld` and never diffed. Outside
+a git repository it returns the MCP transaction history instead.
 
 `list_changes` and `get_history` expose recent MCP transactions, including file
 lists, timestamps, and undone state.
@@ -424,6 +460,7 @@ file itself. Those require an explicit `allow` entry. A committed policy at
   "allowBinary": false,
   "readOnlyMode": false,
   "allowTasks": ["build", "check", "test", "typecheck", "dev", "browser"],
+  "tools": "core",
   "auditLog": ".krate/mcp-audit.jsonl",
   "rateLimit": { "requests": 120, "windowSeconds": 60 },
   "allowedHosts": [],
@@ -444,8 +481,11 @@ file itself. Those require an explicit `allow` entry. A committed policy at
 - **`allowTasks`** gates `run_task` and the tools that run project code:
   `dev` enables `dev_server`, `typecheck` enables the `typecheck` tool, and
   `browser` enables `page_check` and `browser_eval`. The default is `build` and
-  `check`. Generated/output trees (`node_modules`, `dist`, `.krate`, `build`) are
-  never writable.
+  `check`. `krate mcp --allow-tasks dev,browser` adds tasks for one session on
+  top of this list. A gated tool that is not enabled is left out of
+  `tools/list`, and calling it returns what to enable. Generated/output trees
+  (`node_modules`, `dist`, `.krate`, `build`) are never writable.
+- **`tools`** selects the listed tool profile: `core` (default) or `all`.
 - **`auditLog`** writes redacted JSONL tool-call records. It defaults to
   `.krate/mcp-audit.jsonl`; set it to `"off"` to disable audit logging.
 - **`rateLimit`** bounds HTTP requests per client address (default 120 per 60
@@ -454,6 +494,12 @@ file itself. Those require an explicit `allow` entry. A committed policy at
   Loopback hosts are always accepted; other `Host` headers are rejected.
 - **`redact`** lists extra literal values to mask in tool output and audit logs,
   in addition to environment values with secret-like names.
+
+Read tools may follow a `node_modules/<pkg>` (or `node_modules/@scope/<pkg>`)
+symlink to a package outside the project, as pnpm workspaces and `npm link`
+create, so an agent can read a dependency's types and README. The link must
+point to a directory with a `package.json`, links inside the package may not
+lead out of it, and writes never follow it.
 
 Every write also rejects absolute paths and traversal outside the project root,
 resolving symlinks so a symlinked directory cannot redirect a write elsewhere.
@@ -500,8 +546,9 @@ Hosted health and metrics endpoints are available alongside `/mcp`:
 - **`undo`** restores the most recent applied transaction, or a transaction by
   ID. It refuses if affected files changed afterward unless `force: true`.
 - **`format_file`** runs the project's own prettier or biome. Krate has no formatter of its own. It loads project config, so it needs `"format"` in `allowTasks`.
-- **`edit_file`** edits the actual file. It takes a `route` (a page route like
-  `/about`, or a project-relative path) plus one of two modes:
+- **`edit_file`** edits the actual file. It takes a `path` (project-relative,
+  like `read_file`) or a `route` (a page route like `/about`) plus one of two
+  modes:
   - `content` - replace the entire file (creates the file when it does not
     exist).
   - `find` + `replace` - a targeted in-place edit. `find` must match exactly

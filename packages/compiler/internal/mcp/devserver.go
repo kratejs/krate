@@ -493,7 +493,7 @@ func (s *Service) toolDevServer(ctx context.Context, args map[string]any) (ToolR
 		return *r, nil
 	}
 	if !s.taskAllowed("dev") {
-		return ErrorResult(`dev_server runs project code (krate.config, API routes, middleware); add "dev" to allowTasks in .krate/mcp.json to enable it`), nil
+		return ErrorResult(gatedRefusal("dev_server", "dev", "runs project code (krate.config, API routes, middleware)")), nil
 	}
 	apply := argBool(args, "apply", false)
 	exe, cmdArgs, err := devCommand(s.root)

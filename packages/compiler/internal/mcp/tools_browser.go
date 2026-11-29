@@ -195,7 +195,7 @@ func (s *Service) browserTool(ctx context.Context, args map[string]any, needExpr
 		return *r, nil
 	}
 	if !s.taskAllowed("browser") {
-		return ErrorResult(`the browser tools load your app in a real browser and run page scripts; add "browser" to allowTasks in .krate/mcp.json to enable them`), nil
+		return ErrorResult(gatedRefusal("The browser tools (page_check, browser_eval)", "browser", "loads your app in a real browser and runs its page scripts")), nil
 	}
 	run := s.browserArgs(args)
 	if needExpression && run.Expression == "" {

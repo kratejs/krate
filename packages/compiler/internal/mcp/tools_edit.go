@@ -343,7 +343,7 @@ func (s *Service) runProjectFormatter(ctx context.Context, rel, text string) (st
 		return "", "no formatter found for this project: install prettier or @biomejs/biome, then retry. Krate does not format source itself."
 	}
 	if !s.allowedTasks()["format"] {
-		return "", `format_file runs the project's formatter, which loads project config; add "format" to allowTasks in .krate/mcp.json to enable it`
+		return "", gatedRefusal("format_file", "format", "runs the project's formatter, which loads project config")
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

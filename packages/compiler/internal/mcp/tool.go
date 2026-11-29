@@ -23,6 +23,8 @@ type Tool struct {
 	// idempotentHint/openWorldHint, protocol 2025-03-26+).
 	Annotations map[string]any
 	Handler     func(ctx context.Context, args map[string]any) (ToolResult, *rpcError)
+	// Hidden tools are callable but not listed in tools/list.
+	Hidden bool
 }
 
 // ToolResult is the MCP tool-call payload. Content is a list of content blocks;

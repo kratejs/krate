@@ -549,7 +549,17 @@ agents (tools, resources, and structured diagnostics).
 ```sh
 krate mcp
 krate mcp ./my-site
+krate mcp --allow-tasks dev,browser     # enable dev_server, page_check, browser_eval
+krate mcp --tools all                   # list every tool, not just the core profile
 ```
+
+| Flag | Description |
+|------|-------------|
+| `--http` | Serve Streamable HTTP at `/mcp` instead of stdio |
+| `--host`, `--port`, `--token` | HTTP bind address, port (default 7331) and bearer token |
+| `--root N=P` | Add a read/index workspace root (repeatable) |
+| `--allow-tasks L` | Enable tools that run project code (`dev`, `browser`, `typecheck`, `format`, `test`); adds to `allowTasks` in `.krate/mcp.json` |
+| `--tools P` | Tool profile: `core` (default) or `all` |
 
 See [MCP Server](/docs/features/mcp/) for client setup and the tool/resource
 reference.
