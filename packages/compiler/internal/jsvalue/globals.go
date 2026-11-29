@@ -69,6 +69,8 @@ func globalValue(in *Interp, name string) (Value, bool) {
 		return regexpCtor(), true
 	case "URL":
 		return urlCtor(), true
+	case "URLSearchParams":
+		return urlSearchParamsCtor(), true
 	case "encodeURIComponent":
 		return uriFunc("encodeURIComponent", func(s string) (string, bool) { return encodeURIChars(s, uriUnreserved), true }), true
 	case "encodeURI":

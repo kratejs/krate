@@ -108,25 +108,8 @@ func urlObject(u *url.URL) Value {
 	o.Set("hash", String(hash))
 	o.Set("toString", Func("toString", func([]Value) Value { return String(href) }))
 	o.Set("toJSON", Func("toJSON", func([]Value) Value { return String(href) }))
-	params := NewObject()
-	q := u.Query()
-	params.Set("get", Func("get", func(args []Value) Value {
-		if a := arg(args, 0); a.IsUnknown() {
-			return a
-		}
-		vals, ok := q[arg(args, 0).ToString()]
-		if !ok || len(vals) == 0 {
-			return Null()
-		}
-		return String(vals[0])
-	}))
-	params.Set("has", Func("has", func(args []Value) Value {
-		if a := arg(args, 0); a.IsUnknown() {
-			return a
-		}
-		_, ok := q[arg(args, 0).ToString()]
-		return Bool(ok)
-	}))
-	o.Set("searchParams", params)
+	params := &uspPairs{}
+	parseFormURLEncoded(u.RawQuery, params)
+	o.Set("searchParams", urlSearchParamsObject(params))
 	return o
 }
