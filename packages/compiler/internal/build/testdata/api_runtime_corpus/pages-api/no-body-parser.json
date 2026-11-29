@@ -1,0 +1,6 @@
+{
+  "description": "config.api.bodyParser = false leaves req.body unset and the body readable as a stream.",
+  "requests": [
+    { "method": "POST", "headers": { "Content-Type": "application/json" }, "body": "{\"a\":1}" }
+  ]
+}

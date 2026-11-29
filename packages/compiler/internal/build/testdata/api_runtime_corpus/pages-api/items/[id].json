@@ -1,0 +1,7 @@
+{
+  "description": "req.query of a Pages Router handler holds the dynamic route segment next to the search parameters.",
+  "requests": [
+    { "method": "GET", "path": "/api/pages-api/items/42", "query": "?y=2" },
+    { "method": "GET", "path": "/api/pages-api/items/7", "query": "?id=ignored" }
+  ]
+}

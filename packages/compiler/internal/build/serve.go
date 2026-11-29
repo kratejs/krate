@@ -166,6 +166,37 @@ function resolveDynamicFile(dir, segments, exts) {
   return null;
 }
 
+// krateNextAPIRequest gives a handler(req, res) route the Next.js Pages Router
+// request and response helpers: req.query (with the route params),
+// req.cookies, req.body parsed by content type unless the route exports
+// config.api.bodyParser = false, and res.status/json/send/redirect. It answers
+// 413/400 itself and returns false for a body that cannot be read.
+async function krateNextAPIRequest(req, res, mod, params, file) {
+  const N = globalThis.__krateNextAPI;
+  req.query = N.query(req.url, params, file);
+  req.cookies = N.parseCookies(req.headers.cookie);
+  N.decorateResponse(res);
+  const cfg = N.bodyConfig(mod);
+  if (!cfg.parse) return true;
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > cfg.limit) {
+      N.reject(res, 413, 'Body exceeded ' + cfg.limit + ' bytes limit');
+      return false;
+    }
+    chunks.push(chunk);
+  }
+  try {
+    req.body = N.parseBody(Buffer.concat(chunks).toString('utf8'), req.headers['content-type']);
+  } catch (e) {
+    N.reject(res, e.krateStatus || 400, e.message);
+    return false;
+  }
+  return true;
+}
+
 const server = http.createServer((req, res) => krateInRequest(req.method, req.url, () => krateHandle(req, res)));
 async function krateHandle(req, res) {
   try {
@@ -419,7 +450,9 @@ async function krateHandle(req, res) {
           );
           return res;
         };
-        await REVALIDATE_STORE.run(revalidateScope, () => methodHandler(req, res));
+        if (await krateNextAPIRequest(req, res, routeModule, routeParamsValue, targetFile)) {
+          await REVALIDATE_STORE.run(revalidateScope, () => methodHandler(req, res));
+        }
       }
     }
   } catch (err) {
@@ -616,7 +649,8 @@ async function toResponse(out) {
   return new Response(null, { status: 204 });
 }
 
-async function legacyInvoke(fn, req, url) {
+async function legacyInvoke(fn, req, url, mod, params, file) {
+  const N = globalThis.__krateNextAPI;
   const headers = {};
   for (const [k, v] of req.headers.entries()) headers[k] = v;
   let bodyStr = '';
@@ -624,23 +658,50 @@ async function legacyInvoke(fn, req, url) {
   return await new Promise((resolve) => {
     let finished = false;
     const outHeaders = {};
-    let outBody = '';
-    const nodeReq = { url: url.href, method: req.method, headers, body: bodyStr, socket: { remoteAddress: '127.0.0.1' } };
+    const chunks = [];
+    let binary = false;
+    const listeners = {};
+    const nodeReq = {
+      url: url.pathname + url.search, method: req.method, headers, body: bodyStr, socket: { remoteAddress: '127.0.0.1' },
+      on(ev, cb) { (listeners[ev] = listeners[ev] || []).push(cb); return nodeReq; },
+      once(ev, cb) { return nodeReq.on(ev, cb); },
+      setEncoding() { return nodeReq; },
+    };
+    nodeReq.query = N.query(nodeReq.url, params, file);
+    nodeReq.cookies = N.parseCookies(headers.cookie);
+    const done = () => {
+      const data = chunks.length ? Buffer.concat(chunks) : null;
+      resolve(new Response(data && !binary ? data.toString('utf8') : data, { status: res.statusCode || 200, headers: outHeaders }));
+    };
     const res = {
       statusCode: 200,
-      setHeader(k, v) { outHeaders[k] = Array.isArray(v) ? v.map(String).join(', ') : String(v); },
-      getHeader(k) { return outHeaders[k]; },
-      removeHeader(k) { delete outHeaders[k]; },
-      write(c) { outBody += c; },
-      end(c) { if (c) outBody += c; finished = true; resolve(new Response(outBody, { status: res.statusCode || 200, headers: outHeaders })); },
-      on() {},
+      setHeader(k, v) { outHeaders[String(k).toLowerCase()] = Array.isArray(v) ? v.map(String).join(', ') : String(v); return res; },
+      getHeader(k) { return outHeaders[String(k).toLowerCase()]; },
+      hasHeader(k) { return String(k).toLowerCase() in outHeaders; },
+      removeHeader(k) { delete outHeaders[String(k).toLowerCase()]; },
+      writeHead(status, h) { res.statusCode = status; if (h && typeof h === 'object') for (const k of Object.keys(h)) res.setHeader(k, h[k]); return res; },
+      write(c) { if (c !== undefined && c !== null) { if (typeof c !== 'string') binary = true; chunks.push(Buffer.from(c)); } return true; },
+      end(c) { if (finished) return res; if (c !== undefined && c !== null && c !== '') res.write(c); finished = true; done(); return res; },
+      on() { return res; },
     };
+    N.decorateResponse(res);
+    const cfg = N.bodyConfig(mod);
+    if (cfg.parse) {
+      if (Buffer.byteLength(bodyStr) > cfg.limit) return N.reject(res, 413, 'Body exceeded ' + cfg.limit + ' bytes limit');
+      try { nodeReq.body = N.parseBody(bodyStr, headers['content-type']); } catch (e) { return N.reject(res, e.krateStatus || 400, e.message); }
+    } else nodeReq.body = undefined;
+    // Deliver the body to stream-style readers once the handler subscribed.
+    Promise.resolve().then(() => {
+      if (listeners.data && bodyStr) listeners.data.forEach((cb) => cb(Buffer.from(bodyStr)));
+      if (listeners.end) listeners.end.forEach((cb) => cb());
+    });
     try {
       const out = fn(nodeReq, res);
       if (out && typeof out.then === 'function') {
-        out.then(() => { if (!finished) resolve(new Response(outBody, { status: res.statusCode || 200, headers: outHeaders })); });
-      } else if (!finished) {
-        resolve(new Response(outBody, { status: res.statusCode || 200, headers: outHeaders }));
+        out.then(() => { if (!finished) done(); }, (e) => { if (!finished) { finished = true; resolve(json({ error: e.message }, 500)); } });
+      } else if (!finished && !listeners.data && !listeners.end) {
+        // A handler reading the body as a stream answers from its listeners.
+        done();
       }
     } catch (e) { resolve(json({ error: e.message }, 500)); }
   });
@@ -774,7 +835,7 @@ async function krateBunFetch(req) {
       const request = (fn.length >= 2 && !namedHandler) ? krateAttach(req) : krateAttach(new Request(req, { signal: AbortSignal.any([req.signal, ac.signal]) }));
       // revalidatePath/revalidateTag calls are applied before responding.
       const out = await krateWithBudget(krateRouteBudgetMs(API_DIR, file), ac, async () => {
-        const r = await REVALIDATE_STORE.run(revalidateScope, async () => ((fn.length >= 2 && !namedHandler) ? legacyInvoke(fn, req, url) : krateRunRoute(request, async () => toResponse(await fn(request, { params: routeParamsValue })))));
+        const r = await REVALIDATE_STORE.run(revalidateScope, async () => ((fn.length >= 2 && !namedHandler) ? legacyInvoke(fn, req, url, mod, routeParamsValue, file) : krateRunRoute(request, async () => toResponse(await fn(request, { params: routeParamsValue })))));
         await flushRevalidate(revalidateScope);
         return r;
       });

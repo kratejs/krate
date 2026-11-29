@@ -262,6 +262,24 @@ export default function handler(req, res) {
 }
 ```
 
+The handler gets the Next.js Pages Router helpers on the embedded runtime and
+on the Node and Bun sidecars alike:
+
+- `req.query`: the search parameters plus the dynamic route segments
+  (`src/api/items/[id].ts` gives `{ id: '42', y: '2' }` for `/api/items/42?y=2`).
+  A repeated key and a catch-all segment are arrays.
+- `req.cookies`: the request cookies as an object.
+- `req.body`: parsed by content type: JSON (`{}` when empty) and
+  `application/x-www-form-urlencoded` become objects, anything else is the
+  text. An invalid JSON body is answered `400`, and a body over the limit
+  (1 MB by default) `413`.
+- `res.status(code)`, `res.json(value)`, `res.send(value)` and
+  `res.redirect([status,] url)` (307 by default).
+
+`export const config = { api: { bodyParser: false } }` leaves `req.body`
+unset so the handler reads the raw body as a stream (`req.on('data')`), and
+`{ api: { bodyParser: { sizeLimit: '4mb' } } }` raises the limit.
+
 ## Build-time (static) route handlers
 
 A GET-only route handler can run at build time and write its response directly

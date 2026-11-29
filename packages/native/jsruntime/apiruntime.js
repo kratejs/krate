@@ -199,8 +199,10 @@
     } catch (e) { fail(e); }
   }
 
-  // Node-style handler(req, res), kept for default exports with two params.
-  function runLegacy(fn, raw) {
+  // Node-style handler(req, res), kept for default exports with two params,
+  // with the Next.js Pages Router helpers (see nextapi.js).
+  function runLegacy(fn, raw, ns) {
+    var N = G.__krateNextAPI;
     var headers = {};
     raw.headers.forEach(function (p) {
       var k = p[0];
@@ -209,8 +211,10 @@
     });
     var bodyText = raw.hasBody ? __go_body_text() : '';
     var listeners = {};
+    var path = raw.url.replace(/^[a-z]+:\/\/[^/]+/i, '');
     var req = {
-      url: raw.url.replace(/^[a-z]+:\/\/[^/]+/i, ''), method: raw.method, headers: headers, body: bodyText,
+      url: path, method: raw.method, headers: headers, body: bodyText,
+      query: N.query(path, raw.params, raw.route), cookies: N.parseCookies(headers.cookie),
       socket: { remoteAddress: raw.remoteAddr || '127.0.0.1' },
       on: function (ev, cb) { (listeners[ev] = listeners[ev] || []).push(cb); return req; },
       once: function (ev, cb) { return req.on(ev, cb); },
@@ -231,16 +235,11 @@
         return res;
       },
       flushHeaders: function () {},
-      status: function (n) { res.statusCode = n; return res; },
       write: function (c) { if (c !== undefined && c !== null) chunks.push(typeof c === 'string' ? W.utf8Encode(c) : W.toBytes(c) || W.utf8Encode(String(c))); return true; },
       end: function (c) { if (finished) return res; if (c) res.write(c); finished = true; finish(); return res; },
-      json: function (o) { if (!res.hasHeader('content-type')) res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify(o)); },
-      send: function (o) {
-        if (o !== null && typeof o === 'object' && !W.toBytes(o)) return res.json(o);
-        return res.end(o === undefined ? '' : o);
-      },
       on: function () { return res; }, once: function () { return res; }, emit: function () { return false; }
     };
+    N.decorateResponse(res);
     function finish() {
       if (S.phase !== 'pending') return;
       var pairs = [];
@@ -250,6 +249,11 @@
       });
       setHead(res.statusCode, res.statusMessage, pairs, { bytes: W.concatBytes(chunks) });
     }
+    var cfg = N.bodyConfig(ns);
+    if (cfg.parse) {
+      if (W.utf8Encode(bodyText).length > cfg.limit) return N.reject(res, 413, 'Body exceeded ' + cfg.limit + ' bytes limit');
+      try { req.body = N.parseBody(bodyText, headers['content-type']); } catch (e) { return N.reject(res, e.krateStatus || 400, e.message); }
+    } else req.body = undefined;
     var result = fn(req, res);
     var after = function (v) {
       if (finished || S.phase !== 'pending') return;
@@ -315,7 +319,7 @@
     try {
       if (!named && fn.length >= 2) {
         S.legacy = true;
-        runLegacy(fn, raw);
+        runLegacy(fn, raw, ns);
         return '';
       }
       var request = G.__krate_make_request(raw);
