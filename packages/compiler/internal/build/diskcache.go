@@ -334,3 +334,35 @@ func (c *buildDiskCache) string() string {
 	h, m := c.stats()
 	return fmt.Sprintf("%d hit / %d miss", h, m)
 }
+
+// loadJSON reads the entry id of a cached step other than a page into v.
+func (c *buildDiskCache) loadJSON(id string, v any) bool {
+	if !c.enabled {
+		return false
+	}
+	data, err := os.ReadFile(c.entryPath(id))
+	if err != nil {
+		return false
+	}
+	return json.Unmarshal(data, v) == nil
+}
+
+// saveJSON writes v as the entry id.
+func (c *buildDiskCache) saveJSON(id string, v any) {
+	if !c.enabled {
+		return
+	}
+	p := c.entryPath(id)
+	c.dirOnce.Do(func() {
+		_ = os.MkdirAll(c.pagesDir, 0755)
+		writeCacheStamp(c.dir)
+	})
+	data, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	tmp := p + ".tmp"
+	if os.WriteFile(tmp, data, 0644) == nil {
+		_ = os.Rename(tmp, p)
+	}
+}

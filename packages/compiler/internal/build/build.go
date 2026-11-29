@@ -3654,16 +3654,11 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 	return result, bundle.CSS, nil
 }
 
-// tryDiskReplay returns a cached PageResult for page when every input file is
-// unchanged since it was written, replaying the page's disk side effects
-// (hydration JS, asset copies, worker/chunk registration, dep graph).
-func (b *Builder) tryDiskReplay(page string) (*PageResult, string, bool) {
-	return b.tryDiskReplayFor(page, page, page)
-}
-
-// tryDiskReplayFor is tryDiskReplay for the cache entry id of page, whose
-// island entries are registered under owner (a generateStaticParams page is
-// one entry of its template per params).
+// tryDiskReplayFor returns the cached PageResult of the entry id (page, or
+// one variant or params expansion of it) when every input file is unchanged
+// since it was written, replaying the page's disk side effects (hydration JS,
+// asset copies, chunk checks, worker/chunk registration, dep graph). Its
+// island entries are registered under owner.
 func (b *Builder) tryDiskReplayFor(id, page, owner string) (*PageResult, string, bool) {
 	c := b.diskCache
 	if c == nil || !c.enabled {

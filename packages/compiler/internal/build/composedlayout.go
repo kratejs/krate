@@ -141,7 +141,10 @@ func (b *Builder) prepareLayoutCut(page string) (*layoutCut, error) {
 // layoutCutPart is what one request-time layout adds to the layout cut of
 // every page under it.
 type layoutCutPart struct {
-	deps       []string
+	deps []string
+	// keyDeps are the files the part was made from: deps and the files its
+	// CSS was built from.
+	keyDeps    []string
 	actions    bool
 	css        string
 	cssModules map[string]*bundler.CSSModuleInfo
@@ -191,7 +194,7 @@ func (b *Builder) layoutCutPartFor(layoutPath string) (*layoutCutPart, error) {
 		rounds := b.rounds
 		func() {
 			defer rounds.finish(j)
-			part, err := b.layoutCutPart(layoutPath)
+			part, err := b.layoutCutPartCached(layoutPath)
 			j.output = &layoutCutMemo{part: part, err: err}
 		}()
 	} else {
@@ -215,6 +218,7 @@ func (b *Builder) layoutCutPart(layoutPath string) (*layoutCutPart, error) {
 	}
 	part := &layoutCutPart{
 		deps:       layoutDepPaths(layoutPath, bundle),
+		keyDeps:    append(layoutDepPaths(layoutPath, bundle), bundle.CSSDeps...),
 		actions:    bundleHasActions(bundle),
 		css:        bundle.CSS,
 		cssModules: bundle.CSSModules,
@@ -346,4 +350,88 @@ func layoutCutLayouts(cut *layoutCut) []string {
 		return nil
 	}
 	return cut.Layouts
+}
+
+// diskLayoutPart is a kept layout part (see layoutCutPartCached).
+type diskLayoutPart struct {
+	Key        string
+	KeyDeps    []string
+	Deps       []string
+	Actions    bool
+	CSS        string
+	CSSModules map[string]*bundler.CSSModuleInfo
+	Boundaries []ClientBoundary
+}
+
+// layoutCutPartCached is layoutCutPart kept across production builds in the
+// page cache: an async layout is bundled with its whole module graph, and
+// every page under it waits for that. A kept part asks for the chunk checks
+// of its boundaries again (replayed from the chunk cache), as preparing it
+// does, and the pages wait for them as before.
+func (b *Builder) layoutCutPartCached(layoutPath string) (*layoutCutPart, error) {
+	c := b.diskCache
+	if c == nil || !c.enabled || b.DevMode {
+		return b.layoutCutPart(layoutPath)
+	}
+	id := "layout-cut\x00" + layoutPath
+	var e diskLayoutPart
+	if c.loadJSON(id, &e) && e.Key != "" {
+		if key, _, _, ok := c.computeKey(e.KeyDeps, b.routeSignature(layoutPath)); ok && key == e.Key {
+			if part, err := b.replayLayoutPart(&e); err == nil {
+				return part, nil
+			}
+		}
+	}
+	part, err := b.layoutCutPart(layoutPath)
+	if err != nil {
+		return part, err
+	}
+	key, sorted, _, ok := c.computeKey(part.keyDeps, b.routeSignature(layoutPath))
+	if ok {
+		stored := make([]ClientBoundary, len(part.boundaries))
+		for i, cb := range part.boundaries {
+			cb.pending = nil
+			stored[i] = cb
+		}
+		c.saveJSON(id, &diskLayoutPart{Key: key, KeyDeps: sorted, Deps: part.deps, Actions: part.actions, CSS: part.css, CSSModules: part.cssModules, Boundaries: stored})
+	}
+	return part, nil
+}
+
+// replayLayoutPart rebuilds a part from its entry, queueing the checks of its
+// boundaries without waiting for them.
+func (b *Builder) replayLayoutPart(e *diskLayoutPart) (*layoutCutPart, error) {
+	part := &layoutCutPart{deps: e.Deps, keyDeps: e.KeyDeps, actions: e.Actions, css: e.CSS, cssModules: e.CSSModules}
+	var out []ClientBoundary
+	var reqs []clientChunkReq
+	var reqAt []int
+	for _, cb := range e.Boundaries {
+		if cb.Real {
+			cb.ChunkURL = b.registerRealBoundary(cb)
+			// A module boundary renders its hints at build time; a package
+			// boundary has none (see serverTreeBoundariesDeferred).
+			if cb.Spec == "" {
+				cb.Hints = nil
+				if jobs := b.realBoundaryHintsJobs(cb); len(jobs) > 0 {
+					cb.pending = &boundaryJobs{hints: jobs}
+				}
+			}
+			out = append(out, cb)
+			continue
+		}
+		r := clientChunkReq{key: cb.SourcePath, resolveDir: filepath.Dir(cb.SourcePath), entry: clientChunkEntry(cb.SourcePath)}
+		if cb.Spec != "" {
+			r = clientChunkReq{key: cb.ModuleID, resolveDir: cb.ResolveDir, entry: cb.Entry}
+			cb.Hydrate = false
+		}
+		cb.ChunkURL = ""
+		reqs = append(reqs, r)
+		reqAt = append(reqAt, len(out))
+		out = append(out, cb)
+	}
+	if err := b.queueClientChunks(out, reqs, reqAt); err != nil {
+		return nil, err
+	}
+	part.boundaries = out
+	return part, nil
 }

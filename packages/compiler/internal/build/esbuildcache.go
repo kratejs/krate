@@ -12,7 +12,6 @@ import (
 	"slices"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -123,13 +122,16 @@ func (c *esbuildDisk) key(site, sig string, opts api.BuildOptions) (string, bool
 	for i, p := range opts.Plugins {
 		names[i] = p.Name
 	}
-	opts.Plugins = nil
-	data, err := json.Marshal(opts)
+	// The plugins are Go closures: they are named, and sig stands for them.
+	data, err := json.Marshal(struct {
+		api.BuildOptions
+		Plugins []string
+	}{opts, names})
 	if err != nil {
 		return "", false
 	}
 	h := sha256.New()
-	for _, s := range []string{c.ns, site, sig, strings.Join(names, ","), string(data)} {
+	for _, s := range []string{c.ns, site, sig, string(data)} {
 		h.Write([]byte(s))
 		h.Write([]byte{0})
 	}
