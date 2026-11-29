@@ -36,6 +36,8 @@ signals.
 | `notFound()`, `forbidden()`, `unauthorized()`, `redirect()` | the same names from `@krate/runtime/server`; `forbidden.tsx` / `unauthorized.tsx` become `403.tsx` / `401.tsx` |
 | `next/image` | global `<Image>` |
 | `next/head` | global `<Head>` |
+| `next/router` (Pages Router `useRouter`, `Router`, `withRouter`) | the generated `src/migrated/next-router.ts`; see [next/router](#nextrouter) |
+| `next/error` | the generated `src/migrated/next-error.tsx` |
 | API routes `app/api/x/route.ts` | `src/api/x.ts` (JS) or `src/api/x.go` (Go) |
 | `"use server"` actions | `"use server"` module; see [Server Actions](/docs/guides/server-actions/) |
 
@@ -470,6 +472,27 @@ file calls them; a hook called from a shared component counts from the root.
 
 Client components rendered inside async server components hydrate with Preact:
 the package update adds it (with `--no-update-package`, install `preact`).
+
+### next/router
+
+Pages Router code that imports `next/router` is pointed at a generated
+`src/migrated/next-router.ts`, built on Krate's navigation hooks and router:
+
+- `useRouter()` returns `pathname`, `asPath`, `query` (route params plus the
+  query string), `push`/`replace` (a string or a `{ pathname, query, hash }`
+  object, with `as`), `back`, `forward`, `reload`, `prefetch` and `events`.
+- The default `Router` export becomes the named import `{ Router }` of the
+  helper; `Router.events.on("routeChangeStart" | "routeChangeComplete" |
+  "routeChangeError", fn)` listens to the `krate:navigate-start`, `-end` and
+  `-error` window events.
+- `router.pathname` is the URL path, not the route pattern (`/posts/[id]`);
+  `locale`, `isFallback` and `beforePopState` are placeholders.
+- `withRouter(Component)` renders the component with a `router` prop and is
+  listed for review; other names (`SingletonRouter`, a namespace import) stay on
+  `next/router` and are listed as manual work.
+
+The default `Error` component of `next/error` becomes a generated
+`src/migrated/next-error.tsx` that renders the status code and message.
 
 ## Steps
 

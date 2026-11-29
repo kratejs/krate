@@ -221,3 +221,44 @@ func TestCatchAllParamJoinIsDropped(t *testing.T) {
 		t.Errorf("a plain param was reported: %q", manual)
 	}
 }
+
+func TestNextRouterUsesTheGeneratedHelper(t *testing.T) {
+	rep := scanGaps(t, map[string]string{
+		"pages/index.tsx": "import Router, { useRouter, type NextRouter } from 'next/router';\nimport ErrorPage from 'next/error';\nexport default function Home() {\n  const router: NextRouter = useRouter();\n  if (!router.query.id) return <ErrorPage statusCode={404} />;\n  return <button onClick={() => Router.push('/about')}>{router.asPath}</button>;\n}\n",
+		"pages/about.tsx": "import { withRouter, SingletonRouter } from \"next/router\";\nfunction About({ router }) { return <p>{router.pathname}</p>; }\nexport default withRouter(About);\n",
+		"pages/ns/a.tsx":  "import * as R from 'next/router';\nexport default function A() { return <p>{R.default.asPath}</p>; }\n",
+	})
+	home := findPlan(rep, "src/pages/index.tsx")
+	if home == nil {
+		t.Fatalf("index not planned: %+v", rep.Files)
+	}
+	body := string(home.Content)
+	for _, want := range []string{
+		"import { Router, useRouter } from '../migrated/next-router';",
+		"import type { NextRouter } from '../migrated/next-router';",
+		"import ErrorPage from '../migrated/next-error';",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("index lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "next/") {
+		t.Errorf("next import left:\n%s", body)
+	}
+	if h := findPlan(rep, nextRouterHelper); h == nil || !strings.Contains(string(h.Content), "export function useRouter()") {
+		t.Errorf("router helper not planned: %+v", h)
+	}
+	if findPlan(rep, nextErrorHelper) == nil {
+		t.Error("error helper not planned")
+	}
+	about := findPlan(rep, "src/pages/about.tsx")
+	if about == nil || !strings.Contains(string(about.Content), `import { withRouter } from "../migrated/next-router";`) || !strings.Contains(string(about.Content), `import { SingletonRouter } from "next/router";`) {
+		t.Errorf("about not rewritten: %s", about.Content)
+	}
+	if !hasManualReason(rep, "pages/about.tsx", "SingletonRouter from next/router has no Krate equivalent") || !hasManualReason(rep, "pages/about.tsx", "withRouter") {
+		t.Errorf("about manual items missing: %+v", rep.Manual)
+	}
+	if !hasManualReason(rep, "pages/ns/a.tsx", "namespace") {
+		t.Errorf("namespace import not reported: %+v", rep.Manual)
+	}
+}
