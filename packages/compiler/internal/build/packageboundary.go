@@ -112,7 +112,13 @@ func (b *Builder) preparePackageBoundaries(mods []*bundler.Module, resolve func(
 			}
 		}
 		sort.Strings(exports)
-		id := "c" + hashContent([]byte(sp.spec+"\x00"+strings.Join(exports, "\x00")))
+		idSrc := sp.spec + "\x00" + strings.Join(exports, "\x00")
+		if sp.resolveDir != b.Root {
+			// Another package of a workspace resolves the specifier on its
+			// own: its boundary is another one.
+			idSrc += "\x00" + b.relPath(sp.resolveDir)
+		}
+		id := "c" + hashContent([]byte(idSrc))
 		entry := packageBoundaryEntry(sp.spec, exports, sp.whole)
 		if sp.real {
 			cb := ClientBoundary{ModuleID: id, SourcePath: id, Spec: sp.spec, Exports: exports, Entry: entry, ResolveDir: sp.resolveDir, Real: true}
@@ -237,7 +243,7 @@ func (b *Builder) collectPackageComponents(m *bundler.Module, resolve func(impor
 	add := func(src, export string) {
 		sp := specs[src]
 		if sp == nil {
-			sp = &pkgBoundarySpec{spec: src, resolveDir: filepath.Dir(m.Path), exports: map[string]bool{}, real: b.isRealReactPackage(packageNameOf(src))}
+			sp = &pkgBoundarySpec{spec: src, resolveDir: b.packageResolveDir(filepath.Dir(m.Path)), exports: map[string]bool{}, real: b.isRealReactPackage(packageNameOf(src))}
 			specs[src] = sp
 		}
 		if export != "" {
@@ -501,4 +507,26 @@ func (b *Builder) packageExportNames(spec, resolveDir string) ([]string, error) 
 	}
 	sort.Strings(names)
 	return names, nil
+}
+
+// packageResolveDir is the directory a package boundary of a module in dir
+// resolves its specifier from: the nearest directory, from dir up, that
+// holds a node_modules directory, a package.json or a tsconfig.json or
+// jsconfig.json. A bare specifier or path alias resolves from it as from
+// dir, since nothing between them takes part in the lookup. Every module of
+// one package then names the same boundary chunk, whichever page asks for
+// it first.
+func (b *Builder) packageResolveDir(dir string) string {
+	for d := filepath.Clean(dir); ; {
+		for _, name := range []string{"node_modules", "package.json", "tsconfig.json", "jsconfig.json"} {
+			if resolver.StatPath(filepath.Join(d, name)).Exists {
+				return d
+			}
+		}
+		parent := filepath.Dir(d)
+		if parent == d {
+			return filepath.Clean(dir)
+		}
+		d = parent
+	}
 }

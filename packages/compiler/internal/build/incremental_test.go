@@ -36,6 +36,20 @@ export default async function AppLayout({ children }: any) {
   return <div class="app min-h-screen"><header class="flex gap-2">signed in as {user}</header>{children}</div>;
 }
 `,
+		// A React-bound package whose components two pages in different
+		// directories render (the second from the "second importer" step
+		// on): one package boundary chunk, whichever page asks for it first.
+		// The kept check names the first page's directory, while a clean
+		// build asks from the page that builds first.
+		"node_modules/@acme/widgets/package.json": `{"name":"@acme/widgets","version":"1.0.0","type":"module","main":"index.js","peerDependencies":{"react":"*"}}`,
+		"node_modules/@acme/widgets/index.js": `"use client";
+import { h } from "preact";
+import { useState } from "preact/hooks";
+import "./register.js";
+export function Alpha() { const [n] = useState(1); return h("button", { class: "alpha" }, "alpha " + n); }
+`,
+		"node_modules/@acme/widgets/register.js": `globalThis.__acmeWidgets = (globalThis.__acmeWidgets || 0) + 1;
+`,
 		"src/pages/(app)/dashboard.tsx": `import Card from "../../components/Card";
 import Counter from "../../components/Counter";
 import { save } from "../../server/actions";
@@ -51,9 +65,10 @@ export default function Settings() {
 }
 `,
 		"src/pages/(app)/items/[id].tsx": `import Card from "../../../components/Card";
+import { Alpha } from "@acme/widgets";
 export default async function Item({ params }: any) {
   const id = await Promise.resolve(params.id);
-  return <main><Card title={"Item " + id}><p class="italic">item page</p></Card></main>;
+  return <main><Card title={"Item " + id}><p class="italic">item page</p><Alpha /></Card></main>;
 }
 `,
 		"src/pages/(app)/error.tsx": `"use client";
@@ -149,6 +164,18 @@ export default function Help() { return <main><Card title="Help"><p class="font-
 				t.Fatal(err)
 			}
 		}, "dashboard"},
+		{"second importer of a package", func() {
+			edit("src/pages/(app)/dashboard.tsx", `import { save }`, `import { Alpha } from "@acme/widgets";
+import { save }`)()
+			edit("src/pages/(app)/dashboard.tsx", `</Counter></Card>`, `</Counter><Alpha /></Card>`)()
+		}, "index"},
+		{"css value", edit("src/styles.css", "border: 1px solid #ccc", "border: 1px solid #cdcdcd"), ""},
+		{"rollback", func() {
+			_ = os.Remove(filepath.Join(root, "src", "pages", "(app)", "help.tsx"))
+			for rel, src := range incrementalFiles() {
+				writeProjectFile(t, root, rel, src)
+			}
+		}, ""},
 	}
 	for _, st := range steps {
 		st.do()
@@ -277,5 +304,42 @@ export default async function Home() { const n = await Promise.resolve("ada"); r
 	writeProjectFile(t, root, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n# fmt-name 1.0.1\n")
 	if hits, _ := build().diskCache.stats(); hits != 0 {
 		t.Error("a lockfile edit replayed the page")
+	}
+}
+
+// A package boundary's chunk is named by the directory its specifier
+// resolves from. Pages in different directories of one package resolve it
+// alike, so the chunk is named from the package's root, not from the page
+// that asked first: otherwise the name, the order of the island entries and
+// the shared chunks would follow the order pages are built in, which a build
+// that replays some pages changes.
+func TestPackageBoundaryChunkResolvesFromPackageRoot(t *testing.T) {
+	t.Parallel()
+	files := incrementalFiles()
+	files["src/pages/(app)/dashboard.tsx"] = strings.Replace(strings.Replace(files["src/pages/(app)/dashboard.tsx"],
+		`import { save }`, "import { Alpha } from \"@acme/widgets\";\nimport { save }", 1), `</Counter></Card>`, `</Counter><Alpha /></Card>`, 1)
+	b, root := scProject(t, files)
+	withPreact(t, root)
+	b.OneShot = true
+	b.warnOut = &bytes.Buffer{}
+	if err := b.BuildAll(); err != nil {
+		t.Fatalf("BuildAll: %v", err)
+	}
+	var found []islandEntry
+	for _, e := range b.allIslandEntries() {
+		if e.Boundary && strings.Contains(e.Source, "@acme/widgets") {
+			found = append(found, e)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("want one boundary chunk for the package, got %d: %+v", len(found), found)
+	}
+	if found[0].ResolveDir != root {
+		t.Errorf("the package boundary resolves from %s, want the package root %s", found[0].ResolveDir, root)
+	}
+	for _, dir := range []string{filepath.Join(root, "src", "pages", "(app)"), filepath.Join(root, "src", "pages", "(app)", "items"), root} {
+		if got := b.packageResolveDir(dir); got != root {
+			t.Errorf("packageResolveDir(%s) = %s, want %s", dir, got, root)
+		}
 	}
 }
