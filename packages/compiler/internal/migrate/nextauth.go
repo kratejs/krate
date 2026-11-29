@@ -92,6 +92,7 @@ func migrateNextAuth(rep *Report, root string) {
 	handled := map[string]bool{}
 	found := false
 	ported := false
+	var refs []authConfigRef
 	for i := range rep.Files {
 		f := &rep.Files[i]
 		if len(f.Content) == 0 || f.Kind == KindPublic || f.Kind == KindPackage || f.Kind == KindConfig {
@@ -112,6 +113,7 @@ func migrateNextAuth(rep *Report, root string) {
 		if nextAuthSpecifier.MatchString(src) {
 			found = true
 		}
+		refs = append(refs, res.configRefs...)
 		ported = ported || res.ported
 		if out != src {
 			f.Content = []byte(out)
@@ -133,6 +135,7 @@ func migrateNextAuth(rep *Report, root string) {
 			}
 			src := string(data)
 			out, res := portNextAuthSource(src, rel)
+			refs = append(refs, res.configRefs...)
 			ported = ported || res.ported
 			rep.Manual = append(rep.Manual, res.manual...)
 			rep.Warnings = append(rep.Warnings, res.warnings...)
@@ -142,6 +145,7 @@ func migrateNextAuth(rep *Report, root string) {
 			rep.Files = append(rep.Files, PlannedFile{Kind: KindModule, Source: rel, Target: rel, Content: []byte(out), orig: data, Rewrites: res.rewrites})
 		}
 	}
+	resolveAuthConfigRefs(rep, root, refs)
 	if pkgHas && !ported && !found {
 		rep.Manual = append(rep.Manual, ManualItem{
 			Source: "package.json",
@@ -266,17 +270,16 @@ func findNextAuthFiles(root string, rep *Report, handled map[string]bool) []stri
 }
 
 type nextAuthResult struct {
-	rewrites []string
-	manual   []ManualItem
-	warnings []string
-	ported   bool
+	rewrites   []string
+	manual     []ManualItem
+	warnings   []string
+	ported     bool
+	configRefs []authConfigRef
 }
 
 // authWrapperCall matches auth((req) => ...) and auth(req => ...), the Auth.js
 // middleware/route wrapper, and `export { auth as middleware }`.
 var authWrapperCall = regexp.MustCompile(`(?m)(?:\bauth\s*\(\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|export\s*\{[^}]*\bauth\s+as\s+(?:middleware|proxy|default)\b|export\s+default\s+auth\b)`)
-
-var authImportFromAuthModule = regexp.MustCompile(`(?s)import\s*\{[^}]*\bauth\b[^}]*\}\s*from\s*["'](?:[^"']*/)?auth(?:\.[a-z]+)?["']`)
 
 // portNextAuthSource rewrites one file. It returns src unchanged when nothing
 // in it needs porting.
@@ -288,11 +291,6 @@ func portNextAuthSource(src, label string) (string, nextAuthResult) {
 	}
 	manual := func(reason, hint string) {
 		res.manual = append(res.manual, ManualItem{Source: label, Reason: reason, Hint: hint})
-	}
-
-	if authImportFromAuthModule.MatchString(src) && authWrapperCall.MatchString(src) {
-		manual("auth(handler) wraps a middleware or route handler (the Auth.js wrapper form); @krate/auth has no wrapper",
-			"call `await auth()` (or `await auth(request)`) inside the handler, or export the instance and use `defineAuth(...).middleware` for route protection ("+authDocs+")")
 	}
 
 	var krateNames []string // names for the combined @krate/auth import
@@ -325,6 +323,18 @@ func portNextAuthSource(src, label string) (string, nextAuthResult) {
 			}
 			var keep []string
 			for _, n := range named {
+				if n.imported == "AuthError" {
+					if n.local == "AuthError" {
+						addName("AuthError")
+					} else {
+						addName("AuthError as " + n.local)
+					}
+					if !placed {
+						placed = true
+						prefix = placeholder
+					}
+					continue
+				}
 				if k, ok := authTypeExports[n.imported]; ok && (typeOnly || n.typ) {
 					if k == n.local {
 						typeNames = append(typeNames, k)
@@ -336,6 +346,9 @@ func portNextAuthSource(src, label string) (string, nextAuthResult) {
 				keep = append(keep, n.text)
 				if typeOnly || n.typ {
 					res.warnings = append(res.warnings, label+": type "+n.imported+" is still imported from next-auth; the import is erased at build, but typecheck needs next-auth installed")
+				} else if n.imported == "CredentialsSignin" {
+					manual("imports CredentialsSignin from next-auth; @krate/auth has no subclass for it",
+						"throw `new AuthError(\"CredentialsSignin\")` from authorize() instead (AuthError is exported by @krate/auth; error.type and error.code are both \"CredentialsSignin\", which a failed server-side signIn() also throws)")
 				} else {
 					manual("imports "+n.imported+" from next-auth, which has no @krate/auth equivalent", "see "+authDocs)
 				}
@@ -408,6 +421,10 @@ func portNextAuthSource(src, label string) (string, nextAuthResult) {
 			manual("NextAuth("+") could not be found to port", "replace it with defineAuth(...) from @krate/auth ("+authDocs+")")
 		}
 	}
+
+	var mwRewrites []string
+	out, mwRewrites = portAuthMiddlewareExports(out, label)
+	res.rewrites = append(res.rewrites, mwRewrites...)
 
 	if len(krateNames) > 0 || placed {
 		line := ""
@@ -489,9 +506,19 @@ func portNextAuthCall(src, local, quote, label string, res *nextAuthResult) (str
 	argStart, argEnd := open+1, closeIdx
 	arg := strings.TrimSpace(src[argStart:argEnd])
 	objOpen, objClose := -1, -1
+	pendingRef := false
 	switch {
 	case strings.HasPrefix(arg, "{"):
 		objOpen = argStart + strings.Index(src[argStart:argEnd], "{")
+	case jsIdent.MatchString(arg):
+		// NextAuth(authConfig): the object is shared with other instances (the
+		// middleware), so cookies.prefix goes there, not into one call.
+		if at := localObjectDecl(src, arg); at >= 0 {
+			objOpen = at
+		} else if spec, name, ok := importedBinding(src, arg); ok {
+			res.configRefs = append(res.configRefs, authConfigRef{from: label, spec: spec, name: name})
+			pendingRef = true
+		}
 	default:
 		if m := authConfigFunction.FindStringSubmatchIndex(src[argStart:argEnd]); m != nil {
 			params := strings.TrimSpace(strings.Trim(strings.TrimSpace(src[argStart+m[2]:argStart+m[3]]), "()"))
@@ -511,10 +538,15 @@ func portNextAuthCall(src, local, quote, label string, res *nextAuthResult) (str
 	}
 
 	insert, insertAt := "", -1
-	if objOpen < 0 {
-		manual("the NextAuth config is not an inline object, so cookies.prefix was not added",
-			"add `cookies: { prefix: \"authjs\" }` to the defineAuth options so existing Auth.js cookies and sessions keep working ("+authDocs+")")
-	} else {
+	switch {
+	case objOpen >= 0:
+	case pendingRef:
+		// The shared config object is patched by resolveAuthConfigRefs.
+	default:
+		manual("the NextAuth config is not an inline object or a config object the migrator could find, so cookies.prefix was not added",
+			"add `cookies: { prefix: \"authjs\" }` to the config object every defineAuth instance uses (auth.ts and the middleware) so they agree on the cookie names and existing Auth.js cookies and sessions keep working ("+authDocs+")")
+	}
+	if objOpen >= 0 {
 		keys := objectProps(src, objOpen, objClose)
 		hasSpread := false
 		for _, p := range keys {
@@ -555,34 +587,10 @@ func portNextAuthCall(src, local, quote, label string, res *nextAuthResult) (str
 		checkNested("callbacks", authCallbackKeys)
 		checkNested("events", authEventKeys)
 
-		if c, ok := byKey["cookies"]; ok {
-			handled := false
-			if c.valueStart >= 0 && c.valueStart < len(src) && src[c.valueStart] == '{' {
-				if end, ok := matchBracket(src, c.valueStart); ok {
-					hasPrefix, override := false, ""
-					for _, np := range objectProps(src, c.valueStart, end) {
-						if np.key == "prefix" {
-							hasPrefix = true
-						}
-						if authCookieOverrides[np.key] {
-							override = np.key
-						}
-					}
-					switch {
-					case override != "":
-						manual("NextAuth cookies."+override+" overrides a cookie name; @krate/auth only has cookies.prefix, secure, sameSite and domain",
-							"if the names are the Auth.js defaults set cookies.prefix to \"authjs\"; otherwise rename the cookie in the other places that read it")
-					case !hasPrefix:
-						insert, insertAt = authPrefixInsert(src, c.valueStart, "prefix: "+quote+"authjs"+quote+","), c.valueStart+1
-					}
-					handled = true
-				}
-			}
-			if !handled {
-				manual("NextAuth cookies is not an inline object, so cookies.prefix was not added", "set cookies.prefix to \"authjs\" so existing Auth.js cookies keep working")
-			}
-		} else {
-			insert, insertAt = authPrefixInsert(src, objOpen, "cookies: { prefix: "+quote+"authjs"+quote+" },"), objOpen+1
+		var reason, hint string
+		insert, insertAt, reason, hint = authCookiePrefixEdit(src, objOpen, objClose, quote)
+		if reason != "" {
+			manual(reason, hint)
 		}
 
 		_, hasAdapter := byKey["adapter"]
@@ -596,12 +604,49 @@ func portNextAuthCall(src, local, quote, label string, res *nextAuthResult) (str
 	}
 
 	res.rewrites = append(res.rewrites, "NextAuth(...) became defineAuth(...) from @krate/auth; handlers, auth, signIn and signOut keep their names, and cookies.prefix \"authjs\" keeps the Auth.js cookie names")
-	rest := src[nameStart+len(local):]
 	if insertAt >= 0 {
-		cut := insertAt - (nameStart + len(local))
-		rest = rest[:cut] + insert + rest[cut:]
+		src = src[:insertAt] + insert + src[insertAt:]
+		if insertAt <= nameStart {
+			nameStart += len(insert)
+		}
 	}
-	return src[:nameStart] + "defineAuth" + rest, true
+	return src[:nameStart] + "defineAuth" + src[nameStart+len(local):], true
+}
+
+// authCookiePrefixEdit returns the text that sets cookies.prefix "authjs" in
+// the config object at objOpen..objClose and where it goes (at < 0: nothing to
+// add), or the manual item when the object overrides cookie names.
+func authCookiePrefixEdit(src string, objOpen, objClose int, quote string) (insert string, at int, reason, hint string) {
+	for _, p := range objectProps(src, objOpen, objClose) {
+		if p.key != "cookies" || p.spread {
+			continue
+		}
+		if p.valueStart < 0 || p.valueStart >= len(src) || src[p.valueStart] != '{' {
+			return "", -1, "NextAuth cookies is not an inline object, so cookies.prefix was not added", "set cookies.prefix to \"authjs\" so existing Auth.js cookies keep working"
+		}
+		end, ok := matchBracket(src, p.valueStart)
+		if !ok {
+			return "", -1, "NextAuth cookies is not an inline object, so cookies.prefix was not added", "set cookies.prefix to \"authjs\" so existing Auth.js cookies keep working"
+		}
+		hasPrefix, override := false, ""
+		for _, np := range objectProps(src, p.valueStart, end) {
+			if np.key == "prefix" {
+				hasPrefix = true
+			}
+			if authCookieOverrides[np.key] {
+				override = np.key
+			}
+		}
+		switch {
+		case override != "":
+			return "", -1, "NextAuth cookies." + override + " overrides a cookie name; @krate/auth only has cookies.prefix, secure, sameSite and domain",
+				"if the names are the Auth.js defaults set cookies.prefix to \"authjs\"; otherwise rename the cookie in the other places that read it"
+		case hasPrefix:
+			return "", -1, "", ""
+		}
+		return authPrefixInsert(src, p.valueStart, "prefix: "+quote+"authjs"+quote+","), p.valueStart + 1, "", ""
+	}
+	return authPrefixInsert(src, objOpen, "cookies: { prefix: "+quote+"authjs"+quote+" },"), objOpen + 1, "", ""
 }
 
 // authConfigFunction matches the head of `() => ({`, `(req) => ({`, `async () => ({`.

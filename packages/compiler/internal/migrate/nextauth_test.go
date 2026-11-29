@@ -119,7 +119,6 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
 		{"src/auth.ts", "cookies.sessionToken"},
 		{"src/auth.ts", "callbacks.nope"},
 		{"src/auth.ts", "next-auth/jwt"},
-		{"src/middleware.ts", "auth(handler)"},
 		{"src/types/next-auth.d.ts", "augment next-auth"},
 		{"package.json", "next-auth is still listed"},
 	} {
@@ -130,6 +129,105 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
 	// The sessionToken override keeps cookies.prefix out of the config.
 	if cfg := findPlan(rep, "src/auth.ts"); cfg == nil || strings.Contains(string(cfg.Content), "prefix: \"authjs\"") || !strings.Contains(string(cfg.Content), "defineAuth({") {
 		t.Errorf("config was not ported as expected: %+v", cfg)
+	}
+}
+
+// The Auth.js split config: auth.config.ts holds the shared options, auth.ts
+// spreads them, and the middleware is `NextAuth(authConfig).auth`. The
+// middleware must become the @krate/auth middleware (it runs the authorized
+// callback), and the shared object gets cookies.prefix so both instances read
+// the same cookies.
+func TestNextAuthSplitConfigMiddleware(t *testing.T) {
+	root := gapsProject(t, map[string]string{
+		"package.json": `{"dependencies":{"next":"16.0.0","next-auth":"5.0.0-beta.32"}}`,
+		"auth.config.ts": `import type { NextAuthConfig } from 'next-auth';
+
+export const shellConfig = {
+  pages: { signIn: '/login' },
+  providers: [],
+  callbacks: {
+    authorized({ auth, request: { nextUrl } }) {
+      return nextUrl.pathname.startsWith('/panel') ? !!auth?.user : true;
+    },
+  },
+} satisfies NextAuthConfig;
+`,
+		"auth.ts": `import NextAuth, { AuthError } from 'next-auth';
+import Credentials from 'next-auth/providers/credentials';
+import { shellConfig } from './auth.config';
+
+export { AuthError };
+export const { auth, signIn, signOut } = NextAuth({
+  ...shellConfig,
+  providers: [Credentials({ async authorize() { return null; } })],
+});
+`,
+		"middleware.ts": `import NextAuth from 'next-auth';
+import { shellConfig } from './auth.config';
+
+export default NextAuth(shellConfig).auth;
+
+export const config = { matcher: ['/((?!api|_next/static|_next/image|.*\\.png$).*)'] };
+`,
+		"app/layout.tsx": `export default function L({ children }) { return <html><body>{children}</body></html>; }`,
+		"app/page.tsx":   "export default function P() { return <p>x</p>; }\n",
+	})
+	rep, err := ScanNextWithOptions(root, ScanOptions{NoUpdatePackage: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mw, shared, inst *PlannedFile
+	for i := range rep.Files {
+		switch rep.Files[i].Source {
+		case "middleware.ts":
+			mw = &rep.Files[i]
+		case "auth.config.ts":
+			shared = &rep.Files[i]
+		case "auth.ts":
+			inst = &rep.Files[i]
+		}
+	}
+	if mw == nil || shared == nil || inst == nil {
+		t.Fatalf("missing plans: mw=%v shared=%v auth=%v", mw != nil, shared != nil, inst != nil)
+	}
+	if body := string(mw.Content); !strings.Contains(body, "export default defineAuth(shellConfig).middleware;") || strings.Contains(body, "next-auth") {
+		t.Errorf("middleware not ported to the @krate/auth middleware:\n%s", body)
+	}
+	if body := string(shared.Content); !strings.Contains(body, "cookies: { prefix: 'authjs' },") {
+		t.Errorf("shared config lacks cookies.prefix:\n%s", body)
+	}
+	if body := string(inst.Content); !regexp.MustCompile(`import \{[^}]*\bAuthError\b[^}]*\} from '@krate/auth';`).MatchString(body) || strings.Contains(body, "from 'next-auth'") {
+		t.Errorf("AuthError was not moved to @krate/auth:\n%s", body)
+	}
+	for _, m := range rep.Manual {
+		if strings.Contains(m.Reason, "AuthError") || strings.Contains(m.Reason, "cookies.prefix was not added") {
+			t.Errorf("unexpected manual item: %+v", m)
+		}
+	}
+}
+
+// export { auth as middleware } and export default auth hand Auth.js's auth to
+// Next as the middleware; under @krate/auth that is auth.middleware.
+func TestNextAuthMiddlewareExportForms(t *testing.T) {
+	cases := map[string]struct{ src, want string }{
+		"reexport":       {"export { auth as middleware } from './auth';\n", "import { auth } from './auth';\nexport const middleware = auth.middleware;"},
+		"reexport proxy": {"export { auth as proxy } from \"@/auth\";\n", "import { auth } from \"@/auth\";\nexport const middleware = auth.middleware;"},
+		"default":        {"import { auth } from './auth';\n\nexport default auth;\n", "export default auth.middleware;"},
+		"as default":     {"export { auth as default } from './auth';\n", "import { auth } from './auth';\nexport default auth.middleware;"},
+		"wrapper":        {"import { auth } from './auth';\n\nexport default auth((req) => {\n  if (!req.auth) return Response.redirect(new URL('/login', req.url));\n});\n", "export default auth((req) => {"},
+	}
+	for name, c := range cases {
+		out, res := portNextAuthSource(c.src, "src/middleware.ts")
+		if !strings.Contains(out, c.want) {
+			t.Errorf("%s: got\n%s\nwant %q", name, out, c.want)
+		}
+		if len(res.manual) != 0 || len(res.rewrites) == 0 {
+			t.Errorf("%s: manual=%+v rewrites=%v", name, res.manual, res.rewrites)
+		}
+	}
+	// Outside middleware, the session getter keeps its meaning.
+	if out, _ := portNextAuthSource("import { auth } from './auth';\nexport default auth;\n", "src/lib/session.ts"); strings.Contains(out, ".middleware") {
+		t.Errorf("non-middleware file rewritten:\n%s", out)
 	}
 }
 
