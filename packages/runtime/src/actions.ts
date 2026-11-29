@@ -67,8 +67,13 @@ export function isServerAction(value: unknown): value is ServerActionProxy {
 }
 
 // Counts redirects the client followed, so useActionState can tell that an
-// action navigated away instead of producing a next state.
-let redirectsFollowed = 0;
+// action navigated away instead of producing a next state. It lives on
+// globalThis: island bundles carry their own copy of this module, and the
+// compat useActionState (react-compat.ts) reads it too.
+const REDIRECTS = '__krateActionRedirects';
+function redirectsFollowed(): number {
+  return ((globalThis as Record<string, unknown>)[REDIRECTS] as number) || 0;
+}
 
 function navigateTo(url: string): void {
   const safe = safeRedirect(url);
@@ -152,7 +157,7 @@ export async function callServerAction(url: string, args: unknown[]): Promise<un
   }
   if (payload.revalidated) dispatchRevalidate(payload.revalidation);
   if (typeof payload.redirect === 'string' && payload.redirect) {
-    redirectsFollowed++;
+    (globalThis as Record<string, unknown>)[REDIRECTS] = redirectsFollowed() + 1;
     if (payload.external) navigateExternal(payload.redirect);
     else navigateTo(payload.redirect);
   }
@@ -653,10 +658,10 @@ export function __krateActionState<S>(
       const item = queue.shift() as QueuedAction;
       let ok = false;
       try {
-        const before = redirectsFollowed;
+        const before = redirectsFollowed();
         const next = await runActionTransition(() => action(getState(), item.payload));
         // A redirecting action has no next state: the page is being replaced.
-        if (redirectsFollowed === before) krateTransitionWrites(() => setState(next as S));
+        if (redirectsFollowed() === before) krateTransitionWrites(() => setState(next as S));
         ok = true;
       } catch (err) {
         const cancelled = queue.splice(0);

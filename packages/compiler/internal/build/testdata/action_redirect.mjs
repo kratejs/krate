@@ -31,6 +31,28 @@ try {
   await page.click("#login");
   await page.waitForFunction(() => document.querySelector("#page")?.textContent === "account", null, { timeout: 8000 });
   result.actionState = { path: new URL(page.url()).pathname, page: await text() };
+
+  // redirect() to an absolute URL on the site's origin navigates too.
+  await page.goto(base + "/absolute");
+  await page.waitForSelector("#abs");
+  await page.waitForTimeout(500);
+  await page.fill("#origin", new URL(base).origin);
+  await page.click("#abs");
+  await page.waitForFunction(() => document.querySelector("#page")?.textContent === "about", null, { timeout: 8000 });
+  result.absolute = { path: new URL(page.url()).pathname, page: await text() };
+
+  // A client component's useActionState keeps its state while the redirect
+  // replaces the page (state.error is read unguarded).
+  await page.goto(base + "/client");
+  await page.waitForSelector("#client-login");
+  await page.waitForTimeout(500);
+  await page.click("#client-login");
+  await page.waitForFunction(() => document.querySelector("#client-error")?.textContent === "user is required", null, { timeout: 8000 });
+  await page.fill("#client-user", "ada");
+  await page.click("#client-login");
+  await page.waitForFunction(() => document.querySelector("#page")?.textContent === "account", null, { timeout: 8000 });
+  await page.waitForTimeout(300);
+  result.clientState = { path: new URL(page.url()).pathname, page: await text() };
   result.errors = errors;
   console.log(JSON.stringify(result));
 } catch (e) {

@@ -309,7 +309,14 @@ async function __krateCallAction(url, args) {
   }
   if (typeof payload.redirect === "string" && payload.redirect) {
     var to = payload.redirect;
-    if (to.charAt(0) === "/" && to.charAt(1) !== "/" && to.indexOf("\\") === -1 && !/[\x00-\x1f\x7f]/.test(to)) location.assign(to);
+    var go = payload.external ? /^https?:\/\//i.test(to) : to.charAt(0) === "/" && to.charAt(1) !== "/" && to.indexOf("\\") === -1 && !/[\x00-\x1f\x7f]/.test(to);
+    if (go) {
+      // The page is being replaced: like Next's redirect(), the call never
+      // settles, so no useActionState renders a next state before it goes.
+      globalThis.__krateActionRedirects = (globalThis.__krateActionRedirects || 0) + 1;
+      location.assign(to);
+      return new Promise(function () {});
+    }
   }
   return payload.result;
 }

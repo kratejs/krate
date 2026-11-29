@@ -43,6 +43,11 @@ function reportError(err: unknown): void {
 
 const SHARED = '__krateReactCompat';
 
+// The redirects server actions followed (see actions.ts).
+function redirectCount(): number {
+  return ((globalThis as Record<string, unknown>).__krateActionRedirects as number) || 0;
+}
+
 /**
  * Builds the additions once per Preact instance: the `react` and `react-dom`
  * modules of a bundle (and of every island chunk) share one action scope and
@@ -234,7 +239,11 @@ function build(c: any, options: any): ReactCompatExtras {
       const end = begin();
       const run = l.chain.then(async () => {
         if (l.cancelled) return;
+        const before = redirectCount();
         const next = await l.action(l.state, payload);
+        // A redirecting action has no next state (Next throws there): the
+        // page is being replaced, so the island keeps its state.
+        if (redirectCount() !== before) return;
         l.state = next;
         setState(() => next);
       });

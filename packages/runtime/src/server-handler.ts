@@ -1987,6 +1987,25 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     }
   }
 
+  // What Next's redirect() takes: a path or an absolute URL. A URL on the
+  // request's host becomes its path; another origin is followed with a full
+  // navigation, but only when redirect() itself named it (thrown).
+  function actionRedirectTarget(value: unknown, host: string | null, thrown: boolean): { to: string; external: boolean } {
+    const none = { to: "", external: false };
+    if (typeof value !== "string") return none;
+    const v = value.trim();
+    if (!/^https?:\/\//i.test(v)) return { to: safeActionRedirect(v), external: false };
+    let u: URL;
+    try {
+      u = new URL(v);
+    } catch {
+      return none;
+    }
+    const own = String(host || "").split(",")[0].trim().toLowerCase();
+    if (own && u.host.toLowerCase() === own) return { to: safeActionRedirect(u.pathname + u.search + u.hash), external: false };
+    return thrown ? { to: safeExternalRedirect(v), external: true } : none;
+  }
+
   function sanitizeActionReturn(value: string, rs: ReqState): string {
     value = value.trim();
     if (!value) return "";
@@ -2170,6 +2189,7 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     let result: any;
     let redirect = "";
     let external = false;
+    let thrown = false;
     let failure: any = null;
     let fallback: 401 | 403 | 404 | 0 = 0;
     try {
@@ -2178,6 +2198,7 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
       if (e && typeof e.__krateRedirect === "string") {
         redirect = e.__krateRedirect;
         external = e.__krateRedirectExternal === true;
+        thrown = true;
       } else if ((fallback = httpFallbackStatus(e))) failure = null;
       else failure = e === undefined ? new Error("undefined") : e;
     }
@@ -2188,7 +2209,8 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
       if (!failure) failure = e;
     }
     if (!redirect && result && typeof result === "object" && typeof result.redirect === "string") redirect = result.redirect;
-    redirect = external ? safeExternalRedirect(redirect) : safeActionRedirect(redirect);
+    if (external) redirect = safeExternalRedirect(redirect);
+    else ({ to: redirect, external } = actionRedirectTarget(redirect, reqHeaders.get("x-forwarded-host") || reqHeaders.get("host"), thrown));
     if (fallback && !failure) return withHeaders(rs, actionFallback(rs, fallback, fetchMode, ctx.setCookies, reqHeaders.get("x-krate-return") || ""));
     let body = "";
     if (!failure && fetchMode) {

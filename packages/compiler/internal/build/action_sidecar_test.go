@@ -31,6 +31,7 @@ export async function go() { const e = new Error('r'); e.__krateRedirect = '/aft
 export async function back() { return { redirect: '/r' }; }
 export async function ext() { const e = new Error('r'); e.__krateRedirect = 'https://provider.example/authorize?s=1'; e.__krateRedirectExternal = true; throw e; }
 export async function extBad() { return { redirect: 'https://evil.example/' }; }
+export async function abs(to) { const e = new Error('r'); e.__krateRedirect = to; throw e; }
 export async function ctx() {
   const c = globalThis[Symbol.for('krate.action.store')].getStore();
   c.cookies.set('seen', 'yes');
@@ -57,7 +58,7 @@ func startActionSidecar(t *testing.T, runtime string, hot bool) *httptest.Server
 		t.Fatal(err)
 	}
 	var entries []actionEntry
-	for _, name := range []string{"echo", "step", "boom", "go", "back", "ctx", "ext", "extBad"} {
+	for _, name := range []string{"echo", "step", "boom", "go", "back", "ctx", "ext", "extBad", "abs"} {
 		entries = append(entries, actionEntry{ID: "a" + name, Export: name, File: "test.mjs", Source: "src/actions/test.ts"})
 	}
 	manifest, _ := json.Marshal(actionManifest{Actions: entries})
@@ -276,6 +277,19 @@ func TestActionSidecarTransport(t *testing.T) {
 			r = doAction(t, actionRequest(t, srv, "/__krate/action/aextBad", "application/json", `{"args":[]}`, true))
 			if r.body["redirect"] != nil || r.body["external"] != nil {
 				t.Fatalf("a returned off-site redirect must be dropped: %s", r.raw)
+			}
+
+			// redirect() takes an absolute URL like Next: on the request's host it
+			// becomes the path, another origin is a full navigation.
+			req = actionRequest(t, srv, "/__krate/action/aabs", "application/json", `{"args":["http://site.example/done?x=1#h"]}`, true)
+			req.Host = "site.example"
+			r = doAction(t, req)
+			if r.body["redirect"] != "/done?x=1#h" || r.body["external"] != nil {
+				t.Fatalf("same-origin absolute redirect: %s", r.raw)
+			}
+			r = doAction(t, actionRequest(t, srv, "/__krate/action/aabs", "application/json", `{"args":["https://other.example/x"]}`, true))
+			if r.body["redirect"] != "https://other.example/x" || r.body["external"] != true {
+				t.Fatalf("cross-origin redirect: %s", r.raw)
 			}
 
 			// Request context: headers, cookies, Set-Cookie.

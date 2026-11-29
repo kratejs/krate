@@ -35,7 +35,7 @@ function data(extra: Partial<KrateServerData> = {}): KrateServerData {
     html404: "<h1>custom 404</h1>",
     html500: "",
     apiRoutes: ["hello", "items/[id]", "items/[id]/download", "scope", "who", "jar"],
-    actions: [{ id: "act1", export: "add", file: "acts" }, { id: "act2", export: "oauth", file: "acts" }],
+    actions: [{ id: "act1", export: "add", file: "acts" }, { id: "act2", export: "oauth", file: "acts" }, { id: "act3", export: "to", file: "acts" }],
     hasMiddleware: true,
     ...extra,
   };
@@ -63,6 +63,9 @@ const modules = {
       add: (a: number, b: number) => ({ sum: a + b }),
       oauth: () => {
         throw Object.assign(new Error("r"), { __krateRedirect: "https://provider.example/auth", __krateRedirectExternal: true });
+      },
+      to: (url: string) => {
+        throw Object.assign(new Error("r"), { __krateRedirect: url });
       },
     },
   },
@@ -152,6 +155,14 @@ describe("createKrateHandler", () => {
     const headers = { "content-type": "application/json", "x-krate-action": "fetch", "sec-fetch-site": "same-origin" };
     const act = await (await get("/__krate/action/act2", { method: "POST", headers, body: '{"args":[]}' })).json();
     expect(act).toMatchObject({ ok: true, redirect: "https://provider.example/auth", external: true });
+  });
+
+  it("redirect() in an action takes absolute URLs like Next", async () => {
+    const headers = { "content-type": "application/json", "x-krate-action": "fetch", "sec-fetch-site": "same-origin" };
+    const call = async (url: string) => (await get("/__krate/action/act3", { method: "POST", headers, body: JSON.stringify({ args: [url] }) })).json();
+    expect(await call("http://localhost/done?x=1")).toEqual({ ok: true, result: null, redirect: "/done?x=1" });
+    expect(await call("https://other.example/x")).toEqual({ ok: true, result: null, redirect: "https://other.example/x", external: true });
+    expect(await call("/plain")).toEqual({ ok: true, result: null, redirect: "/plain" });
   });
 
   it("runs server actions and rejects cross-site posts", async () => {
