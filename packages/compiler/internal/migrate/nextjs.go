@@ -285,6 +285,9 @@ func ScanNextWithOptions(root string, opts ScanOptions) (*Report, error) {
 	injectMiddlewareRedirects(abs, rep, nextCfg.MiddlewareRedirects)
 	planInstrumentation(abs, rep)
 	linkRelativeImports(rep)
+	if hasPages && !hasApp {
+		markPagesRouterClientModules(rep)
+	}
 	migrateNextFonts(rep, abs)
 	rewriteNextModuleImports(rep, abs)
 	migrateNextRouter(rep)

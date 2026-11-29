@@ -113,6 +113,11 @@ The first pass:
   providers, wrappers, effects and global CSS imports stay. An `_app` it cannot
   translate (a class `_app`, `getInitialProps`, `Component.getLayout`, `pageProps`
   read elsewhere) is copied to `src/migrated/pages/` and listed as manual work;
+- in a Pages Router app (no `app/`), adds `"use client"` to the component
+  modules its pages import that call React hooks or use class state, since
+  Next.js renders every Pages Router page on the client; without it such a
+  component under an async page fails with KR7110. The plan says how many
+  modules it marked;
 - copies app-local relative imports under `src/migrated/` and rewrites the
   migrated route imports to point at them. Private folders (`app/x/_components`,
   any directory whose name starts with `_`) are ordinary modules: every file in
