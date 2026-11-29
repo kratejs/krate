@@ -1378,6 +1378,7 @@ func (b *Builder) BuildAll() error {
 		b.diskCache.built.Clear()
 		b.diskCache.setContentHash(ch)
 		b.diskCache.setEnvHash(b.envFingerprint())
+		b.diskCache.setResolution(b.Root)
 	}
 	for _, w := range cres.Warnings {
 		fmt.Fprintf(b.stderr(), "  %sWarning: content:%s %v\n", cYellow, cReset, w)
@@ -3807,7 +3808,7 @@ func (b *Builder) maybeStoreDiskPage(page string, r *PageResult, deps []string, 
 		}
 		absDeps = append(absDeps, filepath.Clean(d))
 	}
-	key, sorted, hashes, ok := c.computeKey(absDeps, b.routeSignature(page))
+	key, sorted, _, ok := c.computeKey(c.keyDeps(absDeps), b.routeSignature(page))
 	if !ok {
 		return
 	}
@@ -3847,7 +3848,6 @@ func (b *Builder) maybeStoreDiskPage(page string, r *PageResult, deps []string, 
 
 		Warnings:    r.Warnings,
 		Deps:        sorted,
-		DepHashes:   hashes,
 		AssetFiles:  bundle.AssetFiles,
 		WorkerFiles: bundle.WorkerFiles,
 		WorkerEsm:   sliceFromSet(bundle.WorkerEsm),

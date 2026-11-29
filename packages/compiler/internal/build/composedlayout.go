@@ -386,7 +386,7 @@ func (b *Builder) layoutCutPartCached(layoutPath string) (*layoutCutPart, error)
 	if err != nil {
 		return part, err
 	}
-	key, sorted, _, ok := c.computeKey(part.keyDeps, b.routeSignature(layoutPath))
+	key, sorted, _, ok := c.computeKey(c.keyDeps(part.keyDeps), b.routeSignature(layoutPath))
 	if ok {
 		stored := make([]ClientBoundary, len(part.boundaries))
 		for i, cb := range part.boundaries {

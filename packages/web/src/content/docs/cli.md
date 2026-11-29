@@ -149,7 +149,10 @@ what it depends on and every file it read are unchanged:
   by the content they encode.
 
 So an edit rebuilds only the pages that import the edited file, and the
-site-wide steps that read it. To keep the cache between CI or Docker builds,
+site-wide steps that read it. Installed packages are covered by the lockfile
+(`pnpm-lock.yaml`, `package-lock.json`, `yarn.lock` or `bun.lock`) rather than
+by their files, so after editing a file under `node_modules` by hand, run
+`krate clean --cache` or build with `KRATE_NO_BUILD_CACHE=1`. To keep the cache between CI or Docker builds,
 persist `.krate/cache` (for example as a BuildKit cache mount). Environment
 values reach the keys only as hashes, but the cache holds copies of build
 output, server bundles included: protect it as you would `dist`.

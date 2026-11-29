@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -35,6 +36,11 @@ type buildDiskCache struct {
 	envHash     string
 	fingerprint string
 	enabled     bool
+	// resolution is projectResolutionStamp; locked reports a lockfile, which
+	// stands for every installed package file (see keyDeps).
+	resolution string
+	locked     bool
+	realPaths  sync.Map
 
 	// perBuild trusts a file's hash for the rest of the build once taken:
 	// a one-shot build reads its inputs while nothing edits them, and the
@@ -102,7 +108,6 @@ type diskPageEntry struct {
 	Warnings []diag.Diagnostic
 
 	Deps        []string
-	DepHashes   []string
 	AssetFiles  map[string]string
 	WorkerFiles map[string]string
 	WorkerEsm   []string
@@ -175,6 +180,43 @@ func (c *buildDiskCache) setContentHash(contentHash string) {
 	c.mu.Unlock()
 }
 
+// setResolution folds the lockfiles, package.json and tsconfig files into the
+// fingerprint.
+func (c *buildDiskCache) setResolution(root string) {
+	stamp, locked := projectResolutionStamp(root)
+	c.mu.Lock()
+	c.resolution, c.locked = stamp, locked
+	c.fingerprint = c.fingerprintFor(c.contentHash)
+	c.mu.Unlock()
+}
+
+// keyDeps drops from deps the files of installed packages when a lockfile
+// pins them: the lockfile is in the fingerprint, and a page's module graph
+// holds thousands of them. A workspace package or a linked one resolves
+// outside node_modules and stays a dependency.
+func (c *buildDiskCache) keyDeps(deps []string) []string {
+	if !c.locked {
+		return deps
+	}
+	out := make([]string, 0, len(deps))
+	for _, d := range deps {
+		real, ok := c.realPaths.Load(d)
+		if !ok {
+			r, err := filepath.EvalSymlinks(d)
+			if err != nil {
+				r = d
+			}
+			c.realPaths.Store(d, r)
+			real = r
+		}
+		if strings.Contains(filepath.ToSlash(real.(string)), "/node_modules/") {
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
 // setEnvHash folds the environment values that are baked into pages (the
 // KRATE_PUBLIC_ values, the mode and the .env files) into the fingerprint, so
 // changing one rebuilds the pages instead of replaying output built with the
@@ -189,7 +231,7 @@ func (c *buildDiskCache) setEnvHash(envHash string) {
 // diskCacheSchema is bumped whenever the shape or the semantics of cached page
 // output change (e.g. new emit passes such as DCE or source maps) so entries
 // written by an older pipeline can never be replayed.
-var diskCacheSchema = "8"
+var diskCacheSchema = "9"
 
 var (
 	buildStampOnce  sync.Once
@@ -227,7 +269,7 @@ func (c *buildDiskCache) fingerprintFor(contentHash string) string {
 	if t, ok := jsvalue.SourceDateEpoch(); ok {
 		epoch = strconv.FormatInt(t.Unix(), 10)
 	}
-	sum := sha256.Sum256([]byte(compilerBuildStamp() + "\x00" + diskCacheSchema + "\x00" + c.cfgHash + "\x00" + contentHash + "\x00" + epoch + "\x00" + c.envHash))
+	sum := sha256.Sum256([]byte(compilerBuildStamp() + "\x00" + diskCacheSchema + "\x00" + c.cfgHash + "\x00" + contentHash + "\x00" + epoch + "\x00" + c.envHash + "\x00" + c.resolution))
 	return hex.EncodeToString(sum[:])
 }
 

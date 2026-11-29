@@ -235,3 +235,47 @@ func diffTrees(got, want map[string][]byte) []string {
 	sort.Strings(out)
 	return out
 }
+
+// With a lockfile, a page's cache key names the lockfile instead of every
+// installed package file it imports: an edit of the lockfile rebuilds the
+// page, and the entry lists project files only.
+func TestPageCacheKeysInstalledPackagesByLockfile(t *testing.T) {
+	t.Parallel()
+	b0, root := scProject(t, map[string]string{
+		"package.json":                       `{"name":"app","dependencies":{"fmt-name":"1.0.0"}}`,
+		"pnpm-lock.yaml":                     "lockfileVersion: '9.0'\n",
+		"node_modules/fmt-name/package.json": `{"name":"fmt-name","version":"1.0.0","main":"index.js"}`,
+		"node_modules/fmt-name/index.js":     "export function fmtName(n) { return n.toUpperCase(); }\n",
+		"src/pages/index.tsx": `import { fmtName } from "fmt-name";
+export default async function Home() { const n = await Promise.resolve("ada"); return <main>{fmtName(n)}</main>; }
+`,
+	})
+	cfg := b0.Cfg
+	build := func() *Builder {
+		t.Helper()
+		b := New(root, cfg)
+		b.OneShot = true
+		b.warnOut = &bytes.Buffer{}
+		if err := b.BuildAll(); err != nil {
+			t.Fatalf("BuildAll: %v", err)
+		}
+		return b
+	}
+	first := build()
+	e, ok := first.diskCache.load(filepath.Join(root, "src", "pages", "index.tsx"))
+	if !ok {
+		t.Fatal("the page was not cached")
+	}
+	for _, d := range e.Deps {
+		if strings.Contains(filepath.ToSlash(d), "/node_modules/") {
+			t.Errorf("the entry lists the installed file %s", d)
+		}
+	}
+	if hits, _ := build().diskCache.stats(); hits != 1 {
+		t.Fatalf("an unchanged build replayed %d pages, want 1", hits)
+	}
+	writeProjectFile(t, root, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n# fmt-name 1.0.1\n")
+	if hits, _ := build().diskCache.stats(); hits != 0 {
+		t.Error("a lockfile edit replayed the page")
+	}
+}

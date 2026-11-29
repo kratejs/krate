@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -142,13 +143,29 @@ func (b *Builder) clientChunkNamespace() string {
 			write(n + "=" + acts[p][n])
 		}
 	}
-	// What resolves an import without being a module the build loads: the
-	// installed packages (their lockfile) and the TypeScript path aliases.
-	for dir := b.Root; ; {
-		for _, name := range []string{"pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lock", "bun.lockb", "tsconfig.json", "jsconfig.json", "package.json"} {
+	stamp, _ := projectResolutionStamp(b.Root)
+	write(stamp)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// lockfileNames are the files that pin the installed packages.
+var lockfileNames = []string{"pnpm-lock.yaml", "package-lock.json", "yarn.lock", "bun.lock", "bun.lockb"}
+
+// projectResolutionStamp hashes what resolves an import without being a
+// module the build loads: the installed packages (their lockfile) and the
+// TypeScript path aliases, in root and every directory above it. locked
+// reports whether a lockfile was found.
+func projectResolutionStamp(root string) (stamp string, locked bool) {
+	h := sha256.New()
+	for dir := root; ; {
+		for _, name := range append(append([]string(nil), lockfileNames...), "tsconfig.json", "jsconfig.json", "package.json") {
 			if data, err := os.ReadFile(filepath.Join(dir, name)); err == nil {
 				sum := sha256.Sum256(data)
-				write(name + ":" + hex.EncodeToString(sum[:]))
+				h.Write([]byte(name + ":" + hex.EncodeToString(sum[:])))
+				h.Write([]byte{0})
+				if slices.Contains(lockfileNames, name) {
+					locked = true
+				}
 			}
 		}
 		parent := filepath.Dir(dir)
@@ -157,7 +174,7 @@ func (b *Builder) clientChunkNamespace() string {
 		}
 		dir = parent
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return hex.EncodeToString(h.Sum(nil)), locked
 }
 
 func (c *clientChunkDisk) path(sig string) string {
