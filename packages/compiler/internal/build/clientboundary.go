@@ -2024,6 +2024,10 @@ func writeClientBoundaryExports(sb *strings.Builder, cb ClientBoundary, implRel,
 			seen[name] = true
 		}
 		wrapped := fmt.Sprintf("__krateCB(%s, %s, %s, __m%s[%s], __r%s, %t)", strconv.Quote(cb.ModuleID), strconv.Quote(name), strconv.Quote(cb.ChunkURL), suffix, strconv.Quote(name), suffix, cb.hydrates())
+		if cb.Spec != "" {
+			// A package component: errors name the package (see clientBoundary).
+			wrapped = wrapped[:len(wrapped)-1] + ", false, " + strconv.Quote(cb.Spec) + ")"
+		}
 		if name == "default" {
 			fmt.Fprintf(sb, "export default %s;\n", wrapped)
 		} else {

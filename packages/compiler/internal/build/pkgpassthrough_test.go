@@ -73,7 +73,7 @@ func TestPackageBoundaryStubPassthrough(t *testing.T) {
 	var sb strings.Builder
 	writeClientBoundaryExports(&sb, cb, "./c1.ssr.mjs", "0", map[string]bool{})
 	out := sb.String()
-	if !strings.Contains(out, `export const Badge = __krateCB(`) || !strings.Contains(out, `export { sortRows } from "./c1.ssr.mjs";`) || !strings.Contains(clientSSRSource(cb), `export { sortRows } from "row-kit";`) {
+	if !strings.Contains(out, `export const Badge = __krateCB(`) || !strings.Contains(out, `, false, "row-kit")`) || !strings.Contains(out, `export { sortRows } from "./c1.ssr.mjs";`) || !strings.Contains(clientSSRSource(cb), `export { sortRows } from "row-kit";`) {
 		t.Fatalf("stub:\n%s", out)
 	}
 	u := newBoundaryExports()

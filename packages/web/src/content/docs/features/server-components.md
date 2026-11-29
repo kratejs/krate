@@ -290,6 +290,13 @@ export default async function Settings() {
 - Props follow the `"use client"` rules: serializable values (see above) and server
   actions, no inline functions (`[KR7111]`). Put handlers in a `"use client"`
   wrapper, as in Next.js.
+- This holds even for a package component without `"use client"` that React
+  Server Components would run on the server, such as an MDX renderer that only
+  calls `useMemo` (pliny's `MDXLayoutRenderer`): a `components={{ Image }}` map
+  of your own components cannot be passed to it, and the request fails with an
+  error naming the package. Copy the component into your project, where Krate
+  compiles it as a server component, or render it from a `"use client"` module
+  that imports the components itself.
 - Only the package's components cross the boundary. A function or value the
   server tree imports from the same package (pliny's `sortPosts`, next-intl's
   `getTranslations`) is the package's own, so the server can call it.

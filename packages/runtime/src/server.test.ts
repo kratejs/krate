@@ -77,6 +77,16 @@ describe('clientBoundary', () => {
     expect(html).toBe('<i>{"size":4}</i>');
   });
 
+  it('names the package and the fix when a package component gets a function prop', async () => {
+    const Renderer = clientBoundary('m9', 'Renderer', '/c.js', function Renderer() { return null; }, render, false, false, 'doc-kit') as any;
+    const Note = () => null;
+    await expect(renderToStringAsync(jsx(Renderer, { components: { Note } }))).rejects.toThrow(
+      /Prop `components\.Note` passed to <Renderer> from the package "doc-kit" is a function.*Copy <Renderer> into your project/s,
+    );
+    const Plain = clientBoundary('m10', 'Plain', '/c.js', function Plain() { return null; }, render, false) as any;
+    await expect(renderToStringAsync(jsx(Plain, { onPick: Note }))).rejects.toThrow(/passed to client component <Plain> is a function/);
+  });
+
   it('puts a stateful component between island comments with its props, with no element of its own', async () => {
     const Box = clientBoundary('m2', 'Box', '/c.js', function Box() { return null; }, render) as any;
     const html = await renderToStringAsync(jsx(Box, { id: 'x' }));
