@@ -357,7 +357,7 @@ func (r *serverBundleRun) newPageLink(set []pageLinkSpec, sharedFrom map[string]
 	plugins := append(islands, composed...)
 	plugins = append(plugins,
 		reactServerShimPlugin(),
-		serverCSSPlugin(r.root, r.impls.res),
+		serverCSSPlugin(r.root, r.actionBasePath, r.impls.res),
 		linkedBoundaryPlugin(boundaries, pkgs, r.files),
 		unusedClientModulePlugin(r.files),
 		serverExportPlugin(exports, "", r.files),

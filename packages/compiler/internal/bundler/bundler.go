@@ -328,6 +328,19 @@ var assetExtensions = map[string]bool{
 	".woff": true, ".woff2": true, ".ttf": true, ".otf": true, ".eot": true,
 }
 
+// IsAssetFile reports whether an import of path is a copied asset whose
+// import value is its hashed URL.
+func IsAssetFile(path string) bool {
+	return assetExtensions[strings.ToLower(filepath.Ext(path))]
+}
+
+// AssetURL is the site URL (without a base path) a page bundle gives the asset
+// file named base with contents data.
+func AssetURL(base string, data []byte) string {
+	ext := filepath.Ext(base)
+	return "/assets/" + strings.TrimSuffix(base, ext) + "-" + hashBytes(data) + ext
+}
+
 // pathAlias is an internal representation of a TypeScript path alias.
 type pathAlias struct {
 	prefix  string
@@ -900,10 +913,7 @@ func (b *Bundler) resolveAssetModule(path, abs string, mtime time.Time, size int
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", path, err)
 	}
-	base := filepath.Base(path)
-	ext := filepath.Ext(base)
-	name := strings.TrimSuffix(base, ext)
-	url := "/assets/" + name + "-" + hashBytes(data) + ext
+	url := AssetURL(filepath.Base(path), data)
 	b.assets[abs] = url
 	if statOK {
 		b.cache.putAsset(abs, &assetEntry{mtime: mtime, size: size, url: url})

@@ -25,7 +25,7 @@ func TestServerCSSPluginResolvesPathAlias(t *testing.T) {
 		Bundle:        true,
 		Write:         false,
 		Outdir:        filepath.Join(root, "out"),
-		Plugins:       []api.Plugin{serverCSSPlugin(root, res)},
+		Plugins:       []api.Plugin{serverCSSPlugin(root, "", res)},
 		LogLevel:      api.LogLevelSilent,
 	})
 	if len(result.Errors) > 0 {

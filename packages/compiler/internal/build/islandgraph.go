@@ -289,7 +289,7 @@ func (b *Builder) preactIslandFlavour(entries []islandEntry, chunksDir string) (
 		}
 		points = append(points, api.EntryPoint{InputPath: "krate-island-entry:" + e.Name, OutputPath: e.Name})
 	}
-	sink := &islandCSSSink{root: b.Root}
+	sink := b.newIslandSink()
 	minify := b.shouldMinifyJS()
 	guard := b.newUnavailableGuard()
 	// One resolve memo for every build made from these options (see

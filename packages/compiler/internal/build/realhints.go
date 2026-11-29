@@ -176,7 +176,7 @@ func (b *Builder) realHintsSetup() (opts api.BuildOptions, prelude, server strin
 	if server == "" {
 		return api.BuildOptions{}, "", "", false
 	}
-	sink := &islandCSSSink{root: b.Root}
+	sink := b.newIslandSink()
 	opts, err := b.realReactOptions(sink, b.newUnavailableGuard(), nil)
 	if err != nil {
 		return api.BuildOptions{}, "", "", false

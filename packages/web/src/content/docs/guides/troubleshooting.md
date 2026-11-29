@@ -127,6 +127,11 @@ Editors cache declarations - reload the TS server if types look stale.
   a string) and `import logo from "./logo.svg?url"` (the hashed asset URL) are
   inlined as constants, so they render in static HTML and are available to
   client code. Invalid JSON is reported with its file, line and column.
+- **Images, fonts and other assets** - `import logo from "./logo.svg"` is the
+  file's hashed URL (`/assets/logo-<hash>.svg`) in pages, client components
+  and React islands alike; render it with `<img src={logo} alt="" />`. An SVG
+  is not a component as with SVGR in Next.js: `<Logo />` on an SVG import is
+  reported at build time. Paste the markup into a component instead.
 - **npm packages in client code** - functions imported from an npm package
   (`import { format } from "date-fns"`) and called from handlers, effects or
   expressions are bundled for the browser into the page script, tree-shaken and

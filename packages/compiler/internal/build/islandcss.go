@@ -2,19 +2,26 @@ package build
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/kratejs/krate/packages/compiler/internal/bundler"
+	"github.com/kratejs/krate/packages/compiler/internal/sitepath"
 )
 
 // islandCSSSink collects the stylesheets a compiled package island imports.
 type islandCSSSink struct {
 	root  string
+	base  string // site base path for asset URLs
 	mu    sync.Mutex
 	files []string
 	seen  map[string]bool
+	// assets maps the asset files the islands import to their hashed URLs.
+	assets map[string]string
 	// classes are the scoped classes of the CSS modules the islands import.
 	classes map[string]bool
 }
@@ -30,6 +37,19 @@ func (s *islandCSSSink) addClasses(mapping map[string]string) {
 			s.classes[cls] = true
 		}
 	}
+}
+
+func (b *Builder) newIslandSink() *islandCSSSink {
+	return &islandCSSSink{root: b.Root, base: b.Cfg.BaseURLPath()}
+}
+
+func (s *islandCSSSink) addAsset(path, url string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.assets == nil {
+		s.assets = map[string]string{}
+	}
+	s.assets[path] = url
 }
 
 func (s *islandCSSSink) add(path string) {
@@ -82,6 +102,7 @@ func islandCSSPlugin(sink *islandCSSSink) api.Plugin {
 				sink.add(res.Path)
 				return api.OnResolveResult{Path: res.Path, Namespace: "krate-island-css"}, nil
 			})
+			registerAssetImports(pb, sink.base, sink.addAsset)
 			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: "krate-island-css"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 				contents := "export default {};\n"
 				if strings.HasSuffix(args.Path, ".module.css") {
@@ -98,12 +119,80 @@ func islandCSSPlugin(sink *islandCSSSink) api.Plugin {
 	}
 }
 
+// islandAssetFilter matches the asset imports page bundles turn into URLs
+// (see bundler.IsAssetFile), with an optional ?url query.
+var islandAssetFilter = `\.(?i:png|jpe?g|gif|webp|avif|svg|ico|bmp|wasm|glb|gltf|obj|mtl|bin|hdr|exr|mp4|webm|ogv|mp3|wav|ogg|flac|woff2?|ttf|otf|eot)(\?url)?$`
+
+// svgDefaultImport finds an SVG default import rendered as a JSX element
+// (`import Logo from "./logo.svg"` then `<Logo />`), the SVGR convention.
+var svgDefaultImport = regexp.MustCompile(`import\s+([A-Za-z_$][\w$]*)\s+from\s+["']([^"']+\.svg)["']`)
+
+// registerAssetImports makes an asset import in an esbuild-built client or
+// server module the file's hashed URL under base, as it is in pages. record,
+// when set, collects the file for the build to copy.
+func registerAssetImports(pb api.PluginBuild, base string, record func(path, url string)) {
+	const skip = "krate-island-asset-skip"
+	pb.OnResolve(api.OnResolveOptions{Filter: islandAssetFilter}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
+		if args.PluginData == skip || (args.Namespace != "file" && args.Namespace != "") {
+			return api.OnResolveResult{}, nil
+		}
+		spec := strings.TrimSuffix(args.Path, "?url")
+		if !bundler.IsAssetFile(spec) {
+			return api.OnResolveResult{}, nil
+		}
+		res := pb.Resolve(spec, api.ResolveOptions{Kind: args.Kind, ResolveDir: args.ResolveDir, Importer: args.Importer, PluginData: skip})
+		if len(res.Errors) > 0 || res.External {
+			return api.OnResolveResult{}, nil
+		}
+		if strings.EqualFold(filepath.Ext(spec), ".svg") && !strings.HasSuffix(args.Path, "?url") {
+			if err := svgComponentError(args.Importer, args.Path); err != nil {
+				return api.OnResolveResult{}, err
+			}
+		}
+		data, err := os.ReadFile(res.Path)
+		if err != nil {
+			return api.OnResolveResult{}, err
+		}
+		url := bundler.AssetURL(filepath.Base(res.Path), data)
+		if record != nil {
+			record(res.Path, url)
+		}
+		return api.OnResolveResult{Path: res.Path, Namespace: "krate-island-asset", PluginData: sitepath.Join(base, url)}, nil
+	})
+	pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: "krate-island-asset"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
+		url, _ := args.PluginData.(string)
+		contents := "export default " + jsString(url) + ";\n"
+		return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS}, nil
+	})
+}
+
+// svgComponentError reports an SVG import that importer renders as a
+// component: Krate gives the file URL, so <Logo /> would not render.
+func svgComponentError(importer, spec string) error {
+	src, err := os.ReadFile(importer)
+	if err != nil {
+		return nil
+	}
+	for _, m := range svgDefaultImport.FindAllStringSubmatch(string(src), -1) {
+		if m[2] != spec {
+			continue
+		}
+		if regexp.MustCompile(`<` + regexp.QuoteMeta(m[1]) + `[\s/>]`).Match(src) {
+			return fmt.Errorf("%s from %q is rendered as a component (<%s />), but an SVG import is the file URL in Krate (Next.js gets a component from SVGR). Render it with <img src={%s} alt=\"\" />, or paste the SVG markup into a component", m[1], spec, m[1], m[1])
+		}
+	}
+	return nil
+}
+
 // buildIslandStyles builds the collected stylesheets with the page pipeline.
 func (b *Builder) buildIslandStyles(sink *islandCSSSink) (*islandStyles, error) {
-	if len(sink.files) == 0 {
+	if len(sink.files) == 0 && len(sink.assets) == 0 {
 		return nil, nil
 	}
 	out := &islandStyles{Assets: map[string]string{}, Classes: sink.classes}
+	for src, url := range sink.assets {
+		out.Assets[src] = url
+	}
 	var sb strings.Builder
 	for _, file := range sink.files {
 		res, err := bundler.BuildStylesheet(b.Root, file)

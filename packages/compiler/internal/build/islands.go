@@ -302,7 +302,7 @@ func (b *Builder) buildIslands(owner string, exts []irtree.ExternalComponent, im
 	var boot strings.Builder
 	var importsJS strings.Builder
 	ssrHTML := map[string]string{}
-	sink := &islandCSSSink{root: b.Root}
+	sink := b.newIslandSink()
 	allImports := append(append([]irtree.ExternalImport(nil), imports...), localImports...)
 
 	var entries []islandEntry

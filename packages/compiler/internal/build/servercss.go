@@ -54,11 +54,14 @@ func moduleMappingJS(mapping map[string]string) string {
 // esbuild's own CSS handling would name module classes differently from
 // Krate's scoper and write a stray .css file, so a `*.module.css` import
 // becomes the Krate class mapping and any other stylesheet import becomes an
-// empty module (the page links its CSS separately).
-func serverCSSPlugin(root string, res *bundler.ImportResolver) api.Plugin {
+// empty module (the page links its CSS separately). Asset imports (an image,
+// a font) become their hashed URL under base, as in pages.
+func serverCSSPlugin(root, base string, res *bundler.ImportResolver) api.Plugin {
 	return api.Plugin{
 		Name: "krate-server-css",
 		Setup: func(pb api.PluginBuild) {
+			// The page bundle and the client builds copy the files.
+			registerAssetImports(pb, base, nil)
 			pb.OnResolve(api.OnResolveOptions{Filter: `\.css$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				path := args.Path
 				switch {
