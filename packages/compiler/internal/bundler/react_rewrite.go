@@ -365,9 +365,7 @@ func rewriteReactDiag(prog *ast.Program, file, src string, reactSource func(spec
 		rewriteRadixSlotImport(prog)
 	}
 	renameMemberTagImports(prog)
-	if !inNodeModules(file) {
-		normalizePropsParam(prog)
-	}
+	normalizePropsParam(prog, inNodeModules(file))
 	ctx := &reactCtx{imports: map[string]string{}, fragmentNames: map[string]bool{}, jsxCall: map[string]string{}, compat: map[string]bool{}, file: file, src: src, susp: newSuspenseState()}
 	ctx.fnNames = functionNames(prog.Body)
 	if !inNodeModules(file) {

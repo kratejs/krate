@@ -134,6 +134,10 @@ type Interp struct {
 	LoopCap int
 	// ctlLabel is the label of the break or continue being propagated.
 	ctlLabel string
+	// fresh holds the objects this interpreter built from object literals.
+	// No other code can see them, so `delete` may change them without
+	// InPlace (omit() copies with Object.assign({}, obj) then deletes).
+	fresh map[*Object]struct{}
 	// ownLabels are the labels written directly before the loop about to run.
 	ownLabels []string
 }
@@ -358,14 +362,14 @@ func (in *Interp) unary(e *ast.UnaryExpr) Value {
 	case "...":
 		return Unsupported("spread outside an array literal or call")
 	case "delete":
-		if !in.InPlace {
-			return Unsupported("delete")
-		}
 		m, ok := e.Arg.(*ast.MemberExpr)
 		if !ok {
 			return Unsupported("delete")
 		}
 		obj := in.Eval(m.Object)
+		if !in.InPlace && !in.isFresh(obj) {
+			return unknownOr(obj, "delete on a value the build may share between pages")
+		}
 		key, ok := in.propertyKey(m)
 		if !ok {
 			return Unsupported("computed member delete")
@@ -560,6 +564,7 @@ func (in *Interp) object(e *ast.ObjectExpr) Value {
 		return v
 	}
 	obj := NewObject()
+	in.markFresh(obj.obj)
 	for _, p := range e.Properties {
 		if p == nil {
 			continue

@@ -1865,7 +1865,8 @@ func (e *SSREval) renderMetaElement(el *ast.JSXElement, tag string) string {
 	var b strings.Builder
 	b.WriteByte('<')
 	b.WriteString(tag)
-	for _, attr := range el.Opening.Attributes {
+	attrs, _ := e.expandSSRSpreadAttrs(el.Opening.Attributes)
+	for _, attr := range attrs {
 		if attr.Spread || attr.Name == "dangerouslySetInnerHTML" {
 			continue
 		}

@@ -1267,7 +1267,10 @@ func (b *builder) buildMetaOpeningTag(el *ast.JSXElement, tag string) string {
 	var buf strings.Builder
 	buf.WriteByte('<')
 	buf.WriteString(tag)
-	for _, attr := range el.Opening.Attributes {
+	// A spread the build can resolve (`{...dataAttributes}`) becomes
+	// attributes; one it cannot is still skipped.
+	attrs, _ := b.expandSpreadAttrs(el.Opening.Attributes)
+	for _, attr := range attrs {
 		if attr.Spread || attr.Name == "dangerouslySetInnerHTML" {
 			continue
 		}
