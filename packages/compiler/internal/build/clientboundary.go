@@ -1838,13 +1838,18 @@ func (c *clientSSRImpls) buildCombined(claimed []claimedImpl) error {
 		// Name each entry module in the output comments as its own Stdin
 		// build does, not by its batch path.
 		cwd := esbuildCwd(opts, res.Metafile, batchModulePath(0, entries[0]))
+		// One pass over each file for every entry's comment.
+		pairs := make([]string, 0, 2*len(entries))
 		for i := range entries {
-			from := []byte("// " + relSlash(cwd, batchModulePath(i, entries[i])) + "\n")
-			to := []byte("// " + stdinPrettyPath(cwd, entries[i]) + "\n")
-			for k, f := range res.OutputFiles {
-				if bytes.Contains(f.Contents, from) {
-					res.OutputFiles[k].Contents = bytes.ReplaceAll(f.Contents, from, to)
-				}
+			pairs = append(pairs, "// "+relSlash(cwd, batchModulePath(i, entries[i]))+"\n", "// "+stdinPrettyPath(cwd, entries[i])+"\n")
+		}
+		names := strings.NewReplacer(pairs...)
+		for k, f := range res.OutputFiles {
+			if !bytes.Contains(f.Contents, []byte("// ")) {
+				continue
+			}
+			if out := names.Replace(string(f.Contents)); out != string(f.Contents) {
+				res.OutputFiles[k].Contents = []byte(out)
 			}
 		}
 	}

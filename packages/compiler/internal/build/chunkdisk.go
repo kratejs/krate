@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -40,6 +41,9 @@ type clientChunkDisk struct {
 	replayed map[string]bool
 	// loaded holds the entries read this build, by request (*chunkLoad).
 	loaded sync.Map
+	// installed reports a root-relative path that is a file of an installed
+	// package pinned by a lockfile; nil checks every file.
+	installed func(rel string) bool
 
 	hits, misses atomic.Int64
 }
@@ -95,6 +99,15 @@ func (b *Builder) clientChunkCache() *clientChunkDisk {
 			ns:       b.clientChunkNamespace(),
 			hashes:   map[string]string{},
 			replayed: map[string]bool{},
+		}
+		if dc := b.diskCache; dc.locked {
+			root := b.Root
+			b.chunkDisk.installed = func(rel string) bool {
+				if !strings.Contains(rel, "node_modules/") {
+					return false
+				}
+				return len(dc.keyDeps([]string{filepath.Join(root, filepath.FromSlash(rel))})) == 0
+			}
 		}
 	})
 	return b.chunkDisk
@@ -187,6 +200,11 @@ func (c *clientChunkDisk) path(sig string) string {
 func (c *clientChunkDisk) digest(root string, read []string) (string, bool) {
 	h := sha256.New()
 	for _, rel := range read {
+		// The namespace holds the lockfile, which stands for the files of
+		// the installed packages (see buildDiskCache.keyDeps).
+		if c.installed != nil && c.installed(rel) {
+			continue
+		}
 		fh, ok := c.hash(filepath.Join(root, filepath.FromSlash(rel)))
 		if !ok {
 			return "", false
