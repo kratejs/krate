@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/kratejs/krate/packages/compiler/ast"
+	"github.com/kratejs/krate/packages/compiler/internal/astprint"
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
 )
 
@@ -124,5 +125,27 @@ func TestExportCollisionWarnsOncePerBuild(t *testing.T) {
 	}
 	if w := warnings("p2.tsx"); len(w) != 0 {
 		t.Errorf("the same clash must not warn again on the next page, got %v", w)
+	}
+}
+
+// A private binding of a helper module moves when a component of another
+// module declares a local of the same name, since both end up in the
+// component's hydration scope.
+func TestPrivateNameMovesAwayFromOtherModulesLocals(t *testing.T) {
+	dir := writeModules(t, map[string]string{
+		"fmt.ts":   "const prefix = 'item-';\nexport function label(n: number) { return prefix + n; }\n",
+		"comp.tsx": "import { label } from './fmt';\nexport function Comp() { const prefix = 'count:'; return <p>{prefix}{label(1)}</p>; }\n",
+		"page.tsx": "import { Comp } from './comp';\nexport default function P() { return <Comp />; }\n",
+	})
+	bundle, err := New(dir).Bundle(filepath.Join(dir, "page.tsx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := topNames(moduleNamed(t, bundle, "fmt.ts").Program)
+	if names["prefix"] {
+		t.Errorf("fmt.ts keeps `prefix` next to the component local: %v", names)
+	}
+	if comp := astprint.Print(moduleNamed(t, bundle, "comp.tsx").Program); !strings.Contains(comp, "const prefix = ") {
+		t.Errorf("the component local moved:\n%s", comp)
 	}
 }

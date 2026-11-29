@@ -24,7 +24,9 @@ import (
 // isolatePrivateNames renames such a binding in all modules but the first. A
 // default export can move too: importers ask for "the default", and one that
 // binds it under the old name follows the rename. A name only changes when two
-// modules really declare it, so generated code stays readable.
+// modules really declare it (at the top or, for another module, inside a
+// function: helpers are emitted next to the locals of the components that
+// call them), so generated code stays readable.
 //
 // Named exports move too, by rewriting the modules that import them: the
 // importing specifier asks for the new name, and the local binding follows when
@@ -184,11 +186,43 @@ func (b *Bundler) isolatePrivateNames() {
 		})
 	}
 
+	// Helpers and module constants are emitted into the hydration scope of the
+	// components that use them, next to the components' own locals, so a
+	// private binding also moves when another module declares the name inside
+	// a function (`const prefix = ...` in a component that calls a helper
+	// reading the helper module's `prefix`).
+	inner := map[string]map[string]bool{}
+	for _, mod := range mods {
+		top := map[string]bool{}
+		for _, stmt := range mod.Program.Body {
+			if exp, ok := stmt.(*ast.ExportStmt); ok {
+				stmt = exp.Declaration
+			}
+			for _, name := range declaredNames(stmt) {
+				top[name] = true
+			}
+		}
+		for name := range renamableNames(mod.Program, func(name string) bool { return !top[name] }) {
+			if inner[name] == nil {
+				inner[name] = map[string]bool{}
+			}
+			inner[name][mod.Path] = true
+		}
+	}
+	localElsewhere := func(name, path string) bool {
+		for owner := range inner[name] {
+			if owner != path {
+				return true
+			}
+		}
+		return false
+	}
+
 	renames := make(map[string]map[string]string, len(mods))
 	for _, mod := range mods {
 		n := names[mod.Path]
 		for name := range n.private {
-			if !mod.IsEntry && used[name] {
+			if !mod.IsEntry && (used[name] || localElsewhere(name, mod.Path)) {
 				if renames[mod.Path] == nil {
 					renames[mod.Path] = map[string]string{}
 				}
