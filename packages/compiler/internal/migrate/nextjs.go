@@ -694,6 +694,12 @@ func planned(root, source, target string, kind FileKind, ext string, rep *Report
 		return f
 	}
 	body, rewrites, manual := rewriteNextSource(string(data), kind)
+	if kind == KindPage || kind == KindLayout {
+		var r, m []string
+		body, r, m = rewriteCatchAllParams(body, target)
+		rewrites = append(rewrites, r...)
+		manual = append(manual, m...)
+	}
 	if kind == KindAPI || kind == KindStaticRoute {
 		var apiRewrites, apiManual []string
 		body, apiRewrites, apiManual = rewriteAPIServerSource(body)

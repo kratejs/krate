@@ -157,3 +157,67 @@ func TestStringMiddlewareMatcherIsStatic(t *testing.T) {
 		}
 	}
 }
+
+func TestImageSizesIsReported(t *testing.T) {
+	rep := scanGaps(t, map[string]string{
+		"next.config.js": "module.exports = { images: { deviceSizes: [640, 1080], imageSizes: [16, 32], minimumCacheTTL: 60 } };\n",
+		"app/page.tsx":   `export default function P() { return <main/>; }`,
+	})
+	if !hasWarning(rep, "images.imageSizes was not translated") || !hasWarning(rep, "images.minimumCacheTTL has no Krate equivalent") {
+		t.Errorf("left-out image keys not listed: %q", rep.Warnings)
+	}
+}
+
+func TestBarePublicEnvPrefixIsNotAVariable(t *testing.T) {
+	rep := scanGaps(t, map[string]string{
+		"app/page.tsx": "// reads process.env.NEXT_PUBLIC_* at build time\nexport default function P() { return <main>{process.env.NEXT_PUBLIC_SITE}</main>; }\n",
+	})
+	for _, line := range rep.Info {
+		if strings.Contains(line, "public env vars") && strings.Contains(line, "NEXT_PUBLIC_,") || strings.HasSuffix(line, " NEXT_PUBLIC_") {
+			t.Errorf("bare prefix listed: %q", line)
+		}
+	}
+	if !hasInfo(rep, "NEXT_PUBLIC_SITE") {
+		t.Errorf("real variable not listed: %q", rep.Info)
+	}
+}
+
+func TestRootScriptPathsIntoTheAppTreeFollowTheMove(t *testing.T) {
+	rep := scanGaps(t, map[string]string{
+		"app/page.tsx":           "import tags from './tag-data.json';\nexport default function P() { return <main>{Object.keys(tags).length}</main>; }\n",
+		"app/tag-data.json":      `{"a":1}`,
+		"app/layout.tsx":         "export default function L({ children }) { return <html><body>{children}</body></html>; }\n",
+		"contentlayer.config.ts": "import { writeFileSync } from 'fs';\nexport function onSuccess() {\n  writeFileSync('./app/tag-data.json', '{}');\n  writeFileSync('app/search.json', '[]');\n}\n",
+	})
+	f := findPlan(rep, "contentlayer.config.ts")
+	if f == nil {
+		t.Fatalf("contentlayer.config.ts not planned: %+v", rep.Manual)
+	}
+	asset := ""
+	for _, p := range rep.Files {
+		if p.Source == "app/tag-data.json" {
+			asset = p.Target
+		}
+	}
+	if asset == "" || !strings.Contains(string(f.Content), "writeFileSync('./"+asset+"'") {
+		t.Errorf("path not repointed at %q:\n%s", asset, f.Content)
+	}
+	if !hasManualReason(rep, "contentlayer.config.ts", `"app/search.json"`) {
+		t.Errorf("unplanned path into the moved tree not reported: %+v", rep.Manual)
+	}
+}
+
+func TestCatchAllParamJoinIsDropped(t *testing.T) {
+	out, rewrites, manual := rewriteCatchAllParams("export default async function P({ params }) {\n  const slug = decodeURI((await params).slug.join('/'));\n  return <p>{slug}</p>;\n}\n", "src/pages/blog/[...slug].tsx")
+	if !strings.Contains(out, "decodeURI((await params).slug)") || len(rewrites) != 1 || len(manual) != 0 {
+		t.Errorf("join not dropped: %q %q\n%s", rewrites, manual, out)
+	}
+	_, _, manual = rewriteCatchAllParams("export default function P({ params }) { return <p>{params.parts.map((p) => p).length}{params.parts[0]}</p>; }\n", "src/pages/[[...parts]].tsx")
+	if len(manual) != 1 || !strings.Contains(manual[0], "parts.split(\"/\")") {
+		t.Errorf("array use not reported: %q", manual)
+	}
+	_, _, manual = rewriteCatchAllParams("export default function P({ params }) { return <p>{params.id.length}</p>; }\n", "src/pages/[id].tsx")
+	if len(manual) != 0 {
+		t.Errorf("a plain param was reported: %q", manual)
+	}
+}

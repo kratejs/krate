@@ -392,7 +392,11 @@ The first pass:
   migrated file is written inside it. Copied test files (`*.test.*`, `*.spec.*`,
   `__tests__`) are kept in `src/migrated/` next to their modules, and their
   relative imports of migrated routes (`./page`) are re-pointed at
-  `src/pages/`; with the originals moved aside each test runs once;
+  `src/pages/`; with the originals moved aside each test runs once. A project
+  script that stays in place (a `contentlayer.config.ts`, a build script) and
+  names a file path inside a moved tree (`writeFileSync("./app/tag-data.json")`)
+  gets the path of the migrated copy, or a manual item when the file is not
+  copied;
 - ports next-auth v5 to [`@krate/auth`](/docs/features/authentication/#coming-from-nextauth)
   when it finds a `NextAuth({...})` config (an object, or a function returning one): the
   import becomes `defineAuth` from `@krate/auth`, `next-auth/providers/*` imports become the
@@ -539,7 +543,9 @@ aid, not a full React runtime - see
   (`export const config = { ssr: true }`, or Next-style `export const dynamic` /
   `revalidate`) and async server components.
 - Catch-all params (`[...slug]`) are a `/`-joined string in the page's `params`
-  prop, not `string[]`. `useParams()` returns the array, like Next.js.
+  prop, not `string[]`. `useParams()` returns the array, like Next.js. The
+  migrator drops a `slug.join("/")` on such a param and lists any other array use
+  (`slug.map`, `slug[0]`) as manual work.
 - `usePathname()` never has a trailing slash (`/` stays), whatever URL the
   server canonicalizes to.
 - Layouts are built once and cannot call `forbidden()` or `unauthorized()` (see
