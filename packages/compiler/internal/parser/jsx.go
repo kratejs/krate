@@ -23,6 +23,7 @@ func (p *Parser) parseJSXElement() ast.Expr {
 			}
 			p.expect(lexer.GT)
 		}
+		frag.End = p.prevEnd()
 		return frag
 	}
 	name, ok := p.parseJSXName()
@@ -30,22 +31,26 @@ func (p *Parser) parseJSXElement() ast.Expr {
 		p.errWithMsg("expected a JSX tag name, got "+describe(p.tok()), "")
 		return nil
 	}
+	nameEnd := p.prevEnd()
 	if p.kind() == lexer.LT && !p.tok().JSX {
 		// TypeScript type arguments on a component: `<Select<string> ...>`.
 		if c, ok := p.scanTypeArgs(p.cursor()); ok {
 			p.applyCursor(c)
 			p.droppedTypes++
+			nameEnd = p.tok().Offset
 		}
 	}
-	opening := &ast.JSXOpening{Name: name}
+	opening := &ast.JSXOpening{Name: name, NameEnd: nameEnd}
 	el := &ast.JSXElement{Position: tokPos(lt), Opening: opening}
 	for {
 		t := p.tok()
 		switch t.Kind {
 		case lexer.GT:
 			p.next()
+			opening.End = p.prevEnd()
 			el.Children = p.parseJSXChildren(name)
 			if p.kind() == lexer.LT_SLASH {
+				closeAt := p.tok().Offset
 				p.next()
 				closeTok := p.tok()
 				closing, ok := "", true
@@ -55,13 +60,16 @@ func (p *Parser) parseJSXElement() ast.Expr {
 				if !ok || closing != name {
 					p.errorAt(closeTok, "expected corresponding JSX closing tag for <"+name+">", "close the element with </"+name+">")
 				}
-				el.Closing = &ast.JSXClosing{Name: closing}
+				el.Closing = &ast.JSXClosing{Name: closing, Offset: closeAt}
 				p.expect(lexer.GT)
 			}
+			el.End = p.prevEnd()
 			return el
 		case lexer.SLASH_GT:
 			p.next()
 			opening.SelfClosing = true
+			opening.End = p.prevEnd()
+			el.End = opening.End
 			return el
 		case lexer.EOF:
 			p.errWithMsg("unterminated JSX opening tag", "the tag <"+name+"> is missing its closing `>`")
@@ -78,6 +86,14 @@ func (p *Parser) parseJSXElement() ast.Expr {
 		}
 		opening.Attributes = append(opening.Attributes, attr)
 	}
+}
+
+// prevEnd is the byte offset just past the last consumed token.
+func (p *Parser) prevEnd() int {
+	if p.pos == 0 {
+		return 0
+	}
+	return p.tokens[p.pos-1].End
 }
 
 // parseJSXName parses a tag name: `div`, `my-element`, `svg:rect` or
@@ -102,6 +118,14 @@ func (p *Parser) parseJSXName() (string, bool) {
 }
 
 func (p *Parser) parseJSXAttr() *ast.JSXAttr {
+	attr := p.parseJSXAttrValue()
+	if attr != nil {
+		attr.End = p.prevEnd()
+	}
+	return attr
+}
+
+func (p *Parser) parseJSXAttrValue() *ast.JSXAttr {
 	t := p.tok()
 	pos := tokPos(t)
 	if t.Kind == lexer.LBRACE {
@@ -185,10 +209,10 @@ func (p *Parser) parseJSXChildren(parent string) []ast.JSXChild {
 				p.errorAt(t, "unexpected `>` in JSX text", "write it as {'>'} or &gt;")
 			}
 			if text := normalizeJSXText(decodeJSXEntities(t.Value)); text != "" {
-				children = append(children, &ast.JSXText{Value: text})
+				children = append(children, &ast.JSXText{Value: text, Start: t.Offset, End: t.End})
 			}
 		case lexer.LBRACE:
-			p.next()
+			open := p.next()
 			if p.kind() == lexer.RBRACE {
 				// `{}` or `{/* comment */}`: an empty container renders nothing.
 				p.next()
@@ -198,7 +222,7 @@ func (p *Parser) parseJSXChildren(parent string) []ast.JSXChild {
 				st := p.next()
 				e := p.parseAssignAllowIn()
 				p.expect(lexer.RBRACE)
-				children = append(children, &ast.JSXExprContainer{Expression: &ast.UnaryExpr{Position: tokPos(st), Op: "...", Arg: e}})
+				children = append(children, &ast.JSXExprContainer{Expression: &ast.UnaryExpr{Position: tokPos(st), Op: "...", Arg: e}, Start: open.Offset, End: p.prevEnd()})
 				continue
 			}
 			e := p.parseAssignAllowIn()
@@ -211,11 +235,11 @@ func (p *Parser) parseJSXChildren(parent string) []ast.JSXChild {
 				p.skipTo(lexer.RBRACE)
 			}
 			p.expect(lexer.RBRACE)
-			children = append(children, &ast.JSXExprContainer{Expression: e})
+			children = append(children, &ast.JSXExprContainer{Expression: e, Start: open.Offset, End: p.prevEnd()})
 		case lexer.LT:
 			if !t.JSX {
 				p.next()
-				children = append(children, &ast.JSXText{Value: "<"})
+				children = append(children, &ast.JSXText{Value: "<", Start: t.Offset, End: t.End})
 				continue
 			}
 			switch e := p.parseJSXElement().(type) {
@@ -227,7 +251,7 @@ func (p *Parser) parseJSXChildren(parent string) []ast.JSXChild {
 		default:
 			// Anything else inside children is a lexer desync; keep the text.
 			p.next()
-			children = append(children, &ast.JSXText{Value: t.Value})
+			children = append(children, &ast.JSXText{Value: t.Value, Start: t.Offset, End: t.End})
 		}
 	}
 }

@@ -200,6 +200,12 @@ type JSXElement struct {
 	Opening  *JSXOpening
 	Children []JSXChild
 	Closing  *JSXClosing
+	// End is the byte offset just past the element (after its closing tag,
+	// or after `/>` when self-closing).
+	End int
+	// Src is the element's dev source location ("path:line:col"), set only
+	// when dev source locations are on (see internal/jsxsrc).
+	Src string
 }
 
 func (j *JSXElement) node()    {}
@@ -209,6 +215,8 @@ func (j *JSXElement) Pos() Pos { return j.Position }
 type JSXFragment struct {
 	Position Pos
 	Children []JSXChild
+	// End is the byte offset just past the closing `</>`.
+	End int
 	// Key is the React key of a lowered `<Fragment key={...}>`; nil for the
 	// `<>...</>` shorthand, which cannot carry a key.
 	Key Expr
@@ -222,10 +230,16 @@ type JSXOpening struct {
 	Name        string
 	Attributes  []*JSXAttr
 	SelfClosing bool
+	// NameEnd is the byte offset just past the tag name (and its type
+	// arguments, if any); End is the offset just past the tag's `>` or `/>`.
+	NameEnd int
+	End     int
 }
 
 type JSXClosing struct {
 	Name string
+	// Offset is the byte offset of the closing tag's `</`.
+	Offset int
 }
 
 type JSXChild interface {
@@ -234,12 +248,16 @@ type JSXChild interface {
 
 type JSXText struct {
 	Value string
+	// Start and End are the byte offsets [Start, End) of the raw text.
+	Start, End int
 }
 
 func (j *JSXText) jsxChild() {}
 
 type JSXExprContainer struct {
 	Expression Expr
+	// Start and End are the byte offsets [Start, End) of the braces.
+	Start, End int
 }
 
 func (j *JSXExprContainer) jsxChild() {}
@@ -261,6 +279,8 @@ type JSXAttr struct {
 	Name     string
 	Value    Expr
 	Spread   bool
+	// End is the byte offset just past the attribute.
+	End int
 }
 
 func (j *JSXAttr) Pos() Pos { return j.Position }
