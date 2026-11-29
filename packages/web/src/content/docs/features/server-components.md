@@ -290,6 +290,9 @@ export default async function Settings() {
 - Props follow the `"use client"` rules: serializable values (see above) and server
   actions, no inline functions (`[KR7111]`). Put handlers in a `"use client"`
   wrapper, as in Next.js.
+- Only the package's components cross the boundary. A function or value the
+  server tree imports from the same package (pliny's `sortPosts`, next-intl's
+  `getTranslations`) is the package's own, so the server can call it.
 - A local module that renders such components needs no directive unless it
   uses hooks or event handlers. Calling a hook of an npm React library
   (zustand, react-hook-form, swr, ...) outside a `"use client"` module is
