@@ -169,9 +169,19 @@ func (b *builder) actionStateURL(name string) (string, bool) {
 	return base + "?" + q.Encode(), true
 }
 
-// renderActionAttr renders a resolved server-action URL as the element's
+// ActionEndpoint reports a server-action endpoint URL: the value an action
+// import or a forwarded action prop folds to at build time.
+func ActionEndpoint(v jsvalue.Value) (string, bool) {
+	if v.Kind() != jsvalue.KindString {
+		return "", false
+	}
+	s := v.StringValue()
+	return s, strings.Contains(s, "/__krate/action/")
+}
+
+// RenderActionAttr renders a resolved server-action URL as the element's
 // native action attribute plus the enhancement marker.
-func renderActionAttr(tag, attrName, actionURL string) string {
+func RenderActionAttr(tag, attrName, actionURL string) string {
 	name := "action"
 	if tag != "form" || attrName != "action" {
 		name = "formaction"

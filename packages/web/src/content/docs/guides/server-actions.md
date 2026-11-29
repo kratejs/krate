@@ -44,7 +44,10 @@ export default function FeedbackPage() {
   bundles contain server code and are never written to `dist/`.
 - Imports in pages are replaced with small client proxies. A proxy has an
   `actionUrl` and `toString()` that returns it, so SSR renders the endpoint --
-  including through a component prop -- without executing the action.
+  including through a component prop -- without executing the action. This
+  holds on static, ISR and async pages, in layouts, and in components without
+  state: an action imported into a component, or passed down through several
+  components, renders `<form action="/__krate/action/<id>" method="post">`.
   `action.bind(null, id)` returns another proxy with `id` as its first argument.
   When such an action is passed as a prop to a `"use client"` component, the bound
   values travel sealed (AES-256-GCM, tied to the action id, with the same key as

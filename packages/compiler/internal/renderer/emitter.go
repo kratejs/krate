@@ -1757,6 +1757,7 @@ func externalIslandKey(local string, offset int) string {
 func (e *Emitter) renderPropJSX(expr ast.Expr, caller map[string]jsvalue.Value, slots []irtree.SlotNode) (string, bool) {
 	eval := NewSSREval(e.functions)
 	eval.SetComponentSources(e.componentSources)
+	eval.basePath = e.BasePath
 	if len(slots) > 0 {
 		// A component that holds state renders its initial state from its
 		// slot; its hydration is not registered, the client re-creates the

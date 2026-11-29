@@ -43,9 +43,34 @@ func (e *SSREval) renderElement(el *ast.JSXElement, name string) string {
 	}
 	inSelect := name == "option" && len(e.selectStack) > 0 && e.selectStack[len(e.selectStack)-1] != nil
 
+	// A server action (imported here or passed down as a prop) renders as its
+	// native POST target, as on a page: the form submits without JavaScript
+	// and the runtime's submit listener enhances it.
+	hasMethod, hasFormMethod := false, false
+	for _, attr := range attrs {
+		switch attr.Name {
+		case "method":
+			hasMethod = !attr.Spread
+		case "formMethod", "formmethod":
+			hasFormMethod = !attr.Spread
+		}
+	}
+	postForm, postButton := false, false
+
 	for _, attr := range attrs {
 		if attr.Spread || htmlspec.IsReservedProp(attr.Name) || isEventAttr(attr.Name) {
 			continue
+		}
+		if (attr.Name == "action" || attr.Name == "formAction" || attr.Name == "formaction") && attr.Value != nil {
+			if u, ok := irtree.ActionEndpoint(e.value(attr.Value)); ok {
+				b.WriteString(irtree.RenderActionAttr(name, attr.Name, u))
+				if name == "form" && attr.Name == "action" {
+					postForm = true
+				} else {
+					postButton = true
+				}
+				continue
+			}
 		}
 		if htmlspec.ContentValue(name, attr.Name) || htmlspec.SelectValueProp(name, attr.Name) {
 			continue
@@ -54,6 +79,12 @@ func (e *SSREval) renderElement(el *ast.JSXElement, name string) string {
 			continue
 		}
 		b.WriteString(irtree.RenderAttr(name, attr, e.attrValue, nil))
+	}
+	if postForm && !hasMethod {
+		b.WriteString(` method="post"`)
+	}
+	if postButton && !hasFormMethod {
+		b.WriteString(` formmethod="post"`)
 	}
 	if inSelect && irtree.OptionSelected(e.selectStack[len(e.selectStack)-1], irtree.OptionValue(el, e.attrValue)) {
 		b.WriteString(" selected")

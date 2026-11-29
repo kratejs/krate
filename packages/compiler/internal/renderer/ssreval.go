@@ -616,6 +616,13 @@ func (e *SSREval) interceptCall(call *ast.CallExpr) (jsvalue.Value, bool) {
 		if callee.Name == "__krate_useId" {
 			return jsvalue.String(e.nextUseID()), true
 		}
+		// The bundler replaces a "use server" import with
+		// __krateAction("<id>"); at build time the action is its endpoint.
+		if callee.Name == "__krateAction" && len(call.Args) == 1 {
+			if lit, ok := call.Args[0].(*ast.Literal); ok && lit.Kind == ast.StringLit {
+				return jsvalue.String(e.basePath + "/__krate/action/" + lit.Value), true
+			}
+		}
 		if callee.Name == "cn" || callee.Name == "clsx" {
 			if v, ok := e.foldClassCall(call.Args); ok {
 				return jsvalue.String(v), true

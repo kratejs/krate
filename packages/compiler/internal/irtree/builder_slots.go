@@ -1578,7 +1578,7 @@ func (b *builder) buildElementOpening(el *ast.JSXElement, handlers []HandlerDecl
 			continue
 		}
 		if u, ok := actionAttrs[attr]; ok {
-			buf.WriteString(renderActionAttr(name, attr.Name, u))
+			buf.WriteString(RenderActionAttr(name, attr.Name, u))
 			continue
 		}
 		if isFormActionAttr(attr.Name) && attr.Value != nil && b.isFunctionAction(attr.Value) {
@@ -1643,8 +1643,14 @@ func (b *builder) buildElementOpening(el *ast.JSXElement, handlers []HandlerDecl
 func (b *builder) actionAttrURL(expr ast.Expr) (string, bool) {
 	switch e := expr.(type) {
 	case *ast.Identifier:
-		u, ok := b.actionURLs[e.Name]
-		return u, ok
+		if u, ok := b.actionURLs[e.Name]; ok {
+			return u, true
+		}
+		// A destructured action prop (function Form({ action })) folds to
+		// the endpoint the parent passed.
+		if raw, ok := b.localProps[e.Name]; ok && !b.isSignalName(e.Name) {
+			return ActionEndpoint(raw)
+		}
 	case *ast.MemberExpr:
 		if id, ok := e.Object.(*ast.Identifier); ok && id.Name == "props" && !e.Computed {
 			if prop, ok := e.Property.(*ast.Identifier); ok {
