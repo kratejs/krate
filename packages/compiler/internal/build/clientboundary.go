@@ -966,6 +966,13 @@ type clientChunkInfo struct {
 	// split is set for a chunk checked in a code-split batch: stateful,
 	// inputs and the chunk text are then upper bounds of a separate build's.
 	split *splitChunkFacts
+	// req and read are what a production build keeps the check by across
+	// builds (see clientChunkDisk): its request and every file it read.
+	req  clientChunkReq
+	read []string
+	// textless marks a check replayed without its chunk text; a page that
+	// scans the text gets it from an exact check (see clientChunkSources).
+	textless bool
 }
 
 // splitChunkFacts are what a code-split check batch knows for certain about
@@ -1089,10 +1096,49 @@ func (b *Builder) clientChunkJobs(reqs []clientChunkReq) ([]clientChunkInfo, []*
 	infos := make([]clientChunkInfo, len(reqs))
 	jobs := make([]*roundJob, len(reqs))
 	first := -1
+	// A check an earlier production build made is replayed when nothing it
+	// read changed. The files are hashed before the lock is taken.
+	var stored map[int]*diskChunk
+	if disk := b.clientChunkCache(); disk != nil {
+		b.clientChunkMu.Lock()
+		var want []int
+		for i, r := range reqs {
+			if _, ok := b.clientChunks[r.key]; !ok {
+				want = append(want, i)
+			}
+		}
+		b.clientChunkMu.Unlock()
+		for _, i := range want {
+			if e, ok := disk.load(b.Root, reqs[i]); ok {
+				if stored == nil {
+					stored = map[int]*diskChunk{}
+				}
+				stored[i] = e
+			}
+		}
+	}
 	b.clientChunkMu.Lock()
+	if b.chunkDisk != nil {
+		if b.chunkSigs == nil {
+			b.chunkSigs = map[string]map[string]bool{}
+		}
+		for _, r := range reqs {
+			if b.chunkSigs[r.key] == nil {
+				b.chunkSigs[r.key] = map[string]bool{}
+			}
+			b.chunkSigs[r.key][clientChunkSig(r)] = true
+		}
+	}
 	for i, r := range reqs {
-		if info, ok := b.clientChunks[r.key]; ok && b.clientChunkReusable(info, r) {
+		if info, ok := b.clientChunks[r.key]; ok && (b.clientChunkReusable(info, r) || b.chunkDisk.wasReplayed(r.key)) {
 			infos[i] = info
+			continue
+		}
+		// A key is checked once per build, as the first page to ask has it
+		// (the job of the key gives every later page its result): a stored
+		// check is replayed only while no job of the key exists.
+		if e := stored[i]; e != nil && !b.roundJobs.has("client-chunk", r.key) {
+			infos[i] = b.replayClientChunkLocked(r, e)
 			continue
 		}
 		jobs[i] = b.roundJobs.job("client-chunk", r.key, r, b.runClientChunkJobs)
@@ -1493,7 +1539,25 @@ func (b *Builder) recordClientChunkFacts(r clientChunkReq, src string, out []byt
 	// the browser: sonner's toast() reaches the Toaster of another chunk.
 	name := b.islandEntryName(src, r.resolveDir)
 	b.setIslandEntries("client-boundary\x00"+r.key, []islandEntry{{Name: name, Source: src, ResolveDir: r.resolveDir, Boundary: true}})
-	info := clientChunkInfo{url: b.islandEntryURL(name), stateful: statefulHookRe.Match(out), inputs: metafileInputs(b.Root, metafile), split: split}
+	info := clientChunkInfo{url: b.islandEntryURL(name), stateful: statefulHookRe.Match(out), inputs: metafileInputs(b.Root, metafile), split: split, req: r}
+	if b.clientChunkCache() != nil {
+		read := inputs
+		if read == nil {
+			read = metafileAllInputs(b.Root, metafile)
+		}
+		// The files the build writes itself (the injected shims, named by
+		// their content) are not inputs an edit can change, and the entry
+		// served from memory and plugin modules are not files (the request
+		// and the namespace cover them).
+		for _, p := range read {
+			if isWithin(p, b.Cfg.OutDir) {
+				continue
+			}
+			if s := resolver.StatPath(p); s.Exists && !s.IsDir {
+				info.read = append(info.read, p)
+			}
+		}
+	}
 	if b.DevMode {
 		info.sig = clientChunkSig(r)
 		if inputs == nil {

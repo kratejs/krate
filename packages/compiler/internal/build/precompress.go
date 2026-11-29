@@ -3,11 +3,14 @@ package build
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -58,6 +61,12 @@ func brotliLevelFor(path string) int {
 // kept, so dev/watch rebuilds only recompress changed files. Returns the number
 // of siblings written.
 func PrecompressOutput(outDir string, brotliOn, gzipOn bool) (int, error) {
+	return precompressOutput(outDir, brotliOn, gzipOn, nil)
+}
+
+// precompressOutput is PrecompressOutput with a cache of encoded files (nil
+// for none).
+func precompressOutput(outDir string, brotliOn, gzipOn bool, cache *precompressCache) (int, error) {
 	if !brotliOn && !gzipOn {
 		return 0, nil
 	}
@@ -115,7 +124,7 @@ func PrecompressOutput(outDir string, brotliOn, gzipOn bool) (int, error) {
 		go func() {
 			defer wg.Done()
 			for j := range ch {
-				n, err := precompressFile(j.path, j.mod, brotliOn, gzipOn)
+				n, err := precompressFile(j.path, j.mod, brotliOn, gzipOn, cache)
 				mu.Lock()
 				written += n
 				if err != nil && firstErr == nil {
@@ -135,14 +144,15 @@ func PrecompressOutput(outDir string, brotliOn, gzipOn bool) (int, error) {
 }
 
 // precompressFile writes the compressed siblings for one file.
-func precompressFile(path string, srcMod time.Time, brotliOn, gzipOn bool) (int, error) {
+func precompressFile(path string, srcMod time.Time, brotliOn, gzipOn bool, cache *precompressCache) (int, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return 0, err
 	}
 	written := 0
 	if brotliOn {
-		ok, err := writePrecompressedSibling(path+".br", data, srcMod, func(b []byte) ([]byte, error) { return brotliCompressFor(path, b) })
+		enc := func(b []byte) ([]byte, error) { return brotliCompressFor(path, b) }
+		ok, err := writePrecompressedSibling(path+".br", data, srcMod, cache.encoder(brotliTag(path), enc))
 		if err != nil {
 			return written, err
 		}
@@ -151,7 +161,7 @@ func precompressFile(path string, srcMod time.Time, brotliOn, gzipOn bool) (int,
 		}
 	}
 	if gzipOn {
-		ok, err := writePrecompressedSibling(path+".gz", data, srcMod, gzipCompress)
+		ok, err := writePrecompressedSibling(path+".gz", data, srcMod, cache.encoder("gz9", gzipCompress))
 		if err != nil {
 			return written, err
 		}
@@ -241,4 +251,101 @@ func gzipCompress(data []byte) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// brotliTag names the brotli settings brotliCompressFor uses for path.
+func brotliTag(path string) string {
+	tag := "br" + strconv.Itoa(brotliLevelFor(path))
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".js", ".mjs", ".cjs", ".css":
+		tag += "f" + strconv.Itoa(brotliFallbackLevel)
+	}
+	return tag
+}
+
+// precompressCache keeps encoded files across production builds
+// (.krate/cache/precompress), by the content they encode and the encoder
+// settings: a build rewrites every output file, so without it each build
+// encodes every asset again at the slow brotli levels, though most of them
+// did not change. The entries a build did not use are removed (prune).
+type precompressCache struct {
+	dir string
+
+	mu   sync.Mutex
+	used map[string]bool
+}
+
+func newPrecompressCache(dir string) *precompressCache {
+	return &precompressCache{dir: dir, used: map[string]bool{}}
+}
+
+// noShrink is stored for a file the encoder does not shrink.
+var noShrink = []byte("krate:no-shrink")
+
+// encoder wraps encode with the cache. An entry is the encoded bytes, or
+// noShrink when the encoding was not smaller (the caller then skips it).
+func (c *precompressCache) encoder(tag string, encode func([]byte) ([]byte, error)) func([]byte) ([]byte, error) {
+	if c == nil {
+		return encode
+	}
+	return func(data []byte) ([]byte, error) {
+		sum := sha256.Sum256(data)
+		name := hex.EncodeToString(sum[:]) + "." + tag
+		p := filepath.Join(c.dir, name[:2], name)
+		c.mu.Lock()
+		c.used[name] = true
+		c.mu.Unlock()
+		if out, err := os.ReadFile(p); err == nil {
+			if bytes.Equal(out, noShrink) {
+				return data, nil
+			}
+			return out, nil
+		}
+		out, err := encode(data)
+		if err != nil {
+			return nil, err
+		}
+		keep := out
+		if len(out) >= len(data) {
+			keep = noShrink
+		}
+		if os.MkdirAll(filepath.Dir(p), 0755) == nil {
+			_ = fsutil.WriteFileAtomic(p, keep, 0644)
+		}
+		return out, nil
+	}
+}
+
+// prune removes the entries this build did not use.
+func (c *precompressCache) prune() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	dirs, err := os.ReadDir(c.dir)
+	if err != nil {
+		return
+	}
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
+		}
+		sub := filepath.Join(c.dir, d.Name())
+		files, err := os.ReadDir(sub)
+		if err != nil {
+			continue
+		}
+		left := 0
+		for _, f := range files {
+			if c.used[f.Name()] {
+				left++
+				continue
+			}
+			_ = os.Remove(filepath.Join(sub, f.Name()))
+		}
+		if left == 0 {
+			_ = os.Remove(sub)
+		}
+	}
 }

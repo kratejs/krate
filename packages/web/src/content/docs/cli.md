@@ -131,6 +131,19 @@ any page whose inputs (source, imports, layouts, generated content, and config)
 are byte-for-byte unchanged is replayed from the cache - bundling, compilation
 and emit are skipped - which makes repeat and CI builds dramatically faster.
 
+Pages that render at request time are built again, but the slowest shared work
+under them is cached too:
+
+- the check build of every `"use client"` component (`.krate/cache/build/chunks/`):
+  it bundles the component with its whole import graph, and it is replayed when
+  none of the files it read changed;
+- the `.br` and `.gz` siblings of precompressed assets (`.krate/cache/precompress/`),
+  by the content they encode.
+
+To keep the cache between CI or Docker builds, persist `.krate/cache` (for
+example as a BuildKit cache mount). It holds no secrets: environment values reach
+it only as hashes.
+
 The cache is transparent and always produces identical output. It is disabled
 automatically when a page can't be faithfully replayed:
 

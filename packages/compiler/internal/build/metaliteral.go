@@ -138,6 +138,11 @@ func (b *Builder) readLiteralPage(c *litCache, abs string, bnd *bundler.Bundler)
 	if err != nil {
 		return "", false
 	}
+	if !mayExportMetadata(string(data)) {
+		// Nothing for the chain: running the page module would only
+		// evaluate its imports (all of a server page's code).
+		return `{"o":[]}`, true
+	}
 	if hasMeta, fn := moduleMetadataExports(string(data)); !hasMeta || fn {
 		return "", false
 	}
@@ -180,6 +185,14 @@ func (b *Builder) readLiteralPage(c *litCache, abs string, bnd *bundler.Bundler)
 	}
 	sb.WriteString("]}")
 	return sb.String(), true
+}
+
+// mayExportMetadata reports whether a page module can export metadata: it
+// names metadata, viewport or generateMetadata, or re-exports another module.
+var metadataNameRe = regexp.MustCompile(`\b(metadata|viewport|generateMetadata)\b|\bexport\s*\*`)
+
+func mayExportMetadata(src string) bool {
+	return metadataNameRe.MatchString(src)
 }
 
 // parseLitModule parses src and indexes its bindings; nil when it does not

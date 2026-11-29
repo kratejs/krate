@@ -30,6 +30,13 @@ func (b *Builder) dceCSSEnabled() bool {
 	return true
 }
 
+// pageCSSPrunable reports whether pageCSSAfterDCE can prune the page's CSS, so
+// the client chunk texts it scans are worth getting: reading them can start
+// the exact check of a chunk.
+func (b *Builder) pageCSSPrunable(renderMode RenderMode, bundle *bundler.Bundle) bool {
+	return b.dceCSSEnabled() && renderMode == RenderSSG && bundle != nil && bundle.CSS != "" && len(moduleClassSet(bundle.CSSModules)) > 0
+}
+
 // pageCSSAfterDCE prunes unused CSS-module rules from a page's own CSS. It is a
 // no-op unless DCE is enabled and the page is statically rendered (SSR/ISR pages
 // are left untouched). clientClasses are the scoped classes of CSS modules
@@ -76,7 +83,21 @@ func (b *Builder) clientChunkSources(boundaries []ClientBoundary, modules map[st
 		b.clientChunkMu.Lock()
 		text, ok := b.clientChunkText[cb.ChunkURL]
 		info, measured := b.clientChunks[cb.SourcePath]
+		if ok {
+			if b.chunkTextRead == nil {
+				b.chunkTextRead = map[string]bool{}
+			}
+			b.chunkTextRead[cb.ChunkURL] = true
+		}
 		b.clientChunkMu.Unlock()
+		if ok && measured && info.textless && info.url == cb.ChunkURL {
+			// A check replayed without its text: the page gets the text a
+			// separate build gives (the stored check had no page read it).
+			if _, exact, err := b.exactChunk(info); err == nil {
+				out = append(out, exact)
+			}
+			continue
+		}
 		if ok {
 			if f := info.split; measured && f != nil && info.url == cb.ChunkURL && b.dceCSSEnabled() {
 				// The text of a split batch also holds code only other

@@ -202,6 +202,12 @@ func (js *roundJobs) job(kind, key string, input any, run func([]*roundJob)) *ro
 	return v.(*roundJob)
 }
 
+// has reports whether the build made the job of kind and key.
+func (js *roundJobs) has(kind, key string) bool {
+	_, ok := js.m.Load(kind + "\x00" + key)
+	return ok
+}
+
 // own returns the build's job of kind and key, and whether the caller owns
 // it: the owner computes the job itself (not in a round) and ends it with
 // buildRounds.finish; everyone else waits for it with buildRounds.wait, which
