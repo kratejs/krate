@@ -137,6 +137,7 @@ func isExternalModulePath(p string) bool {
 // statements, and `import * as ns` objects.
 func applyModuleBindings(opts *irtree.BuildOptions, entryPath string, entry *ast.Program, extra []annotator.ModuleSource) {
 	opts.ModuleConsts, opts.ModuleConstInits, opts.ModuleRun = mergeModuleConstants(entry, extra)
+	bindDefaultImports(opts.ModuleConsts, opts.ModuleConstInits, annotator.ResolverOf(extra), entryPath, entry, extra)
 	declOnly := map[string]bool{}
 	var stmts []ast.Stmt
 	for i := len(extra) - 1; i >= 0; i-- {
@@ -154,6 +155,96 @@ func applyModuleBindings(opts *irtree.BuildOptions, entryPath string, entry *ast
 	}
 	opts.ModuleStmts = stmts
 	opts.ModuleNamespaces = moduleNamespaces(annotator.ResolverOf(extra), entryPath, entry, extra)
+}
+
+// bindDefaultImports binds the local name of a default import of a project
+// module (`import cfg from "./config"`) to the value the module exports as
+// default: a reference to the exported binding (`export default settings`,
+// so both names share one value), or the exported expression itself
+// (`export default { step: 2 }`). Imports whose local name is already a
+// module binding are left alone.
+func bindDefaultImports(consts map[string]string, inits map[string]ast.Expr, res *bundler.ImportResolver, entryPath string, entry *ast.Program, extra []annotator.ModuleSource) {
+	if consts == nil || inits == nil {
+		return
+	}
+	byPath := map[string]*ast.Program{}
+	for _, m := range extra {
+		if m.Program != nil && !isExternalModulePath(m.Path) {
+			byPath[filepath.Clean(m.Path)] = m.Program
+		}
+	}
+	bind := func(path string, prog *ast.Program) {
+		if prog == nil {
+			return
+		}
+		for _, stmt := range prog.Body {
+			imp, ok := stmt.(*ast.ImportStmt)
+			if !ok || imp.Default == "" || imp.Source == "" {
+				continue
+			}
+			if _, taken := inits[imp.Default]; taken {
+				continue
+			}
+			target := byPath[filepath.Clean(res.Resolve(path, strings.Trim(imp.Source, "\"'")))]
+			if target == nil {
+				continue
+			}
+			local, expr := defaultExportValue(target)
+			switch {
+			case local != "" && local != imp.Default:
+				if _, ok := inits[local]; !ok {
+					continue
+				}
+				inits[imp.Default] = &ast.Identifier{Name: local}
+				if v, ok := consts[local]; ok {
+					consts[imp.Default] = v
+				}
+			case expr != nil:
+				inits[imp.Default] = expr
+				decl := &ast.VarStmt{Kind: ast.VarConst, Decls: []*ast.VarDecl{{Name: imp.Default, Init: expr}}}
+				if c, _ := irtree.CollectModuleConstants(&ast.Program{Body: []ast.Stmt{decl}}); c[imp.Default] != "" {
+					consts[imp.Default] = c[imp.Default]
+				}
+			}
+		}
+	}
+	bind(entryPath, entry)
+	for _, m := range extra {
+		if !isExternalModulePath(m.Path) {
+			bind(m.Path, m.Program)
+		}
+	}
+}
+
+// defaultExportValue returns the binding a module exports as default, or the
+// exported expression when the default export is not a binding. Functions and
+// classes are bound as components and helpers elsewhere.
+func defaultExportValue(prog *ast.Program) (string, ast.Expr) {
+	for _, stmt := range prog.Body {
+		exp, ok := stmt.(*ast.ExportStmt)
+		if !ok {
+			continue
+		}
+		if exp.Default {
+			if exp.Local != "" {
+				return exp.Local, nil
+			}
+			if es, ok := exp.Declaration.(*ast.ExprStmt); ok {
+				switch es.Expression.(type) {
+				case *ast.ArrowFn, *ast.ClassExpr:
+					return "", nil
+				}
+				return "", es.Expression
+			}
+			return "", nil
+		}
+		for _, n := range exp.Named {
+			if n.Remote == "default" && n.Local != "" && exp.ReexportSource == "" {
+				return n.Local, nil
+			}
+		}
+	}
+	return "", nil
 }
 
 // moduleNamespaces maps each namespace-import binding (`import * as ns from`,
