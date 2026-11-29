@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import { forwardSignals, signalExitCode, FORWARDED_SIGNALS } from '../src/binary.js';
 
@@ -10,6 +9,28 @@ for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { process.s
 process.stdout.write('ready');
 setInterval(() => {}, 1000);
 `;
+
+// A stand-in for process: just enough of on/removeListener/emit.
+function fakeProcess() {
+  const handlers = new Map<string, Set<() => void>>();
+  return {
+    on(sig: string, fn: () => void) {
+      if (!handlers.has(sig)) handlers.set(sig, new Set());
+      handlers.get(sig)!.add(fn);
+      return this;
+    },
+    removeListener(sig: string, fn: () => void) {
+      handlers.get(sig)?.delete(fn);
+      return this;
+    },
+    emit(sig: string) {
+      for (const fn of handlers.get(sig) ?? []) fn();
+    },
+    listenerCount(sig: string) {
+      return handlers.get(sig)?.size ?? 0;
+    },
+  };
+}
 
 function startTrap() {
   const child = spawn(process.execPath, ['-e', TRAP], { stdio: ['ignore', 'pipe', 'inherit'] });
@@ -27,7 +48,7 @@ function startTrap() {
 describe.skipIf(process.platform === 'win32')('forwardSignals', () => {
   for (const sig of FORWARDED_SIGNALS) {
     it(`passes ${sig} sent to the wrapper on to the compiler`, async () => {
-      const target = new EventEmitter();
+      const target = fakeProcess();
       const t = startTrap();
       const unforward = forwardSignals(t.child, 'linux', target);
       await t.ready;
@@ -40,7 +61,7 @@ describe.skipIf(process.platform === 'win32')('forwardSignals', () => {
   }
 
   it('only keeps the wrapper waiting on Windows', async () => {
-    const target = new EventEmitter();
+    const target = fakeProcess();
     const t = startTrap();
     const unforward = forwardSignals(t.child, 'win32', target);
     await t.ready;
