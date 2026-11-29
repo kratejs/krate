@@ -22,6 +22,10 @@ import (
 func boundaryExportSig(cb ClientBoundary, name string) string {
 	one := cb
 	one.Exports = []string{name}
+	one.Passthrough = nil
+	if isPassthrough(cb, name) {
+		one.Exports, one.Passthrough = nil, []string{name}
+	}
 	var sb strings.Builder
 	if cb.Real {
 		realBoundaryExports(&sb, one, nil)
@@ -29,6 +33,17 @@ func boundaryExportSig(cb ClientBoundary, name string) string {
 		writeClientBoundaryExports(&sb, one, "", "", nil)
 	}
 	return sb.String()
+}
+
+// isPassthrough reports whether a package boundary re-exports name from the
+// package instead of wrapping it.
+func isPassthrough(cb ClientBoundary, name string) bool {
+	for _, n := range cb.Passthrough {
+		if n == name {
+			return true
+		}
+	}
+	return false
 }
 
 // boundaryExports maps the export names of one stub to the boundaries that
@@ -46,7 +61,7 @@ func newBoundaryExports() *boundaryExports {
 // add adds the names of cb that are not taken yet (the first boundary wins a
 // name, as in packageBoundaryStub).
 func (u *boundaryExports) add(cb ClientBoundary) {
-	for _, name := range cb.Exports {
+	for _, name := range append(append([]string(nil), cb.Exports...), cb.Passthrough...) {
 		if _, ok := u.sig[name]; ok {
 			continue
 		}
@@ -93,9 +108,14 @@ func (u *boundaryExports) boundaries() []ClientBoundary {
 			at[key] = i
 			g := cb
 			g.Exports = nil
+			g.Passthrough = nil
 			g.Hints = nil
 			g.pending = nil
 			out = append(out, g)
+		}
+		if isPassthrough(cb, name) {
+			out[i].Passthrough = append(out[i].Passthrough, name)
+			continue
 		}
 		out[i].Exports = append(out[i].Exports, name)
 		if tags, ok := cb.Hints[name]; ok {
@@ -196,7 +216,8 @@ func (lp *linkedPackages) setup(pb api.PluginBuild) {
 		specs = append(specs, spec)
 	}
 	pb.OnResolve(api.OnResolveOptions{Filter: exactSpecFilter(specs)}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-		if strings.Contains(filepath.ToSlash(args.Importer), "/node_modules/") {
+		// A stub's own re-exports (Passthrough) reach the package.
+		if strings.Contains(filepath.ToSlash(args.Importer), "/node_modules/") || strings.HasPrefix(args.Namespace, linkedPkgNamespace) {
 			return api.OnResolveResult{}, nil
 		}
 		if i, ok := lp.entryOf[args.Importer]; ok {

@@ -40,6 +40,10 @@ type pkgBoundarySpec struct {
 	// whole is set when a module uses the package as a namespace value
 	// (`Icons[name]`, `Object.keys(Icons)`): every export is then a boundary export.
 	whole bool
+	// pass are the imported names that are not components (`sortPosts`,
+	// `getTranslations`): the stub re-exports them from the package, so the
+	// server calls the real functions.
+	pass map[string]bool
 }
 
 // packageBoundaryEntry is the JS preamble that defines `__m`, an object of
@@ -81,8 +85,15 @@ func (b *Builder) preparePackageBoundaries(mods []*bundler.Module, resolve func(
 		return nil, nil
 	}
 	names := make([]string, 0, len(specs))
-	for s := range specs {
+	for s, sp := range specs {
+		// A package the tree only calls functions of is no boundary.
+		if len(sp.exports) == 0 && !sp.whole {
+			continue
+		}
 		names = append(names, s)
+	}
+	if len(names) == 0 {
+		return nil, nil
 	}
 	sort.Strings(names)
 	var out []ClientBoundary
@@ -112,10 +123,24 @@ func (b *Builder) preparePackageBoundaries(mods []*bundler.Module, resolve func(
 			}
 		}
 		sort.Strings(exports)
-		id := "c" + hashContent([]byte(sp.spec+"\x00"+strings.Join(exports, "\x00")))
+		var pass []string
+		if !sp.whole {
+			for n := range sp.pass {
+				if !sp.exports[n] {
+					pass = append(pass, n)
+				}
+			}
+			sort.Strings(pass)
+		}
+		key := sp.spec + "\x00" + strings.Join(exports, "\x00")
+		if len(pass) > 0 {
+			// The render module re-exports these too (clientSSRPassthrough).
+			key += "\x01" + strings.Join(pass, "\x00")
+		}
+		id := "c" + hashContent([]byte(key))
 		entry := packageBoundaryEntry(sp.spec, exports, sp.whole)
 		if sp.real {
-			cb := ClientBoundary{ModuleID: id, SourcePath: id, Spec: sp.spec, Exports: exports, Entry: entry, ResolveDir: sp.resolveDir, Real: true}
+			cb := ClientBoundary{ModuleID: id, SourcePath: id, Spec: sp.spec, Exports: exports, Passthrough: pass, Entry: entry, ResolveDir: sp.resolveDir, Real: true}
 			cb.ChunkURL = b.registerRealBoundary(cb)
 			out = append(out, cb)
 			continue
@@ -123,7 +148,7 @@ func (b *Builder) preparePackageBoundaries(mods []*bundler.Module, resolve func(
 		reqs = append(reqs, clientChunkReq{key: id, resolveDir: sp.resolveDir, entry: entry})
 		reqAt = append(reqAt, len(out))
 		out = append(out, ClientBoundary{
-			ModuleID: id, SourcePath: id, Spec: sp.spec, Exports: exports,
+			ModuleID: id, SourcePath: id, Spec: sp.spec, Exports: exports, Passthrough: pass,
 			Entry: entry, ResolveDir: sp.resolveDir,
 		})
 	}
@@ -244,6 +269,16 @@ func (b *Builder) collectPackageComponents(m *bundler.Module, resolve func(impor
 			sp.exports[export] = true
 		}
 	}
+	addPass := func(src, export string) {
+		if specs[src] == nil {
+			add(src, "")
+		}
+		sp := specs[src]
+		if sp.pass == nil {
+			sp.pass = map[string]bool{}
+		}
+		sp.pass[export] = true
+	}
 	for _, imp := range imports {
 		src := strings.Trim(imp.Source, "\"'")
 		if !reactSpec(src) {
@@ -264,16 +299,30 @@ func (b *Builder) collectPackageComponents(m *bundler.Module, resolve func(impor
 				add(src, member)
 			}
 		}
-		// Every named import is an export of the boundary: the page's bundle
-		// imports the specifier's boundary module, so a name used other than
-		// as a tag (`Icon.displayName`, `Icon()`, `typeof Icon`) must exist too.
+		// The page's bundle imports the specifier's boundary module, so every
+		// named import must exist there. A capitalized name is a component even
+		// when it is used other than as a tag (`Icon.displayName`, `typeof
+		// Icon`). Any other name that is not rendered (a utility such as
+		// `sortPosts`, `getTranslations`) is no client reference: the stub
+		// re-exports the package's own, as Next.js does for a module without
+		// "use client".
 		for _, n := range imp.Named {
 			remote := n.Remote
 			if remote == "" {
 				remote = n.Local
 			}
-			if remote != "" {
-				add(src, bundler.OriginalName(remote))
+			if remote == "" {
+				continue
+			}
+			local := n.Local
+			if local == "" {
+				local = remote
+			}
+			name := bundler.OriginalName(remote)
+			if isComponent(local) || (local[0] >= 'A' && local[0] <= 'Z') {
+				add(src, name)
+			} else {
+				addPass(src, name)
 			}
 		}
 	}

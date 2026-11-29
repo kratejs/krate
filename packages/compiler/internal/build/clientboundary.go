@@ -51,6 +51,9 @@ type ClientBoundary struct {
 	Entry      string
 	ResolveDir string
 	Hydrate    bool
+	// Passthrough are names a package boundary's stub re-exports from the
+	// package itself: imported functions and values that are not components.
+	Passthrough []string
 	// Real marks a boundary that runs on real react and react-dom: a React
 	// reconciler library or a module that imports one. The server emits a
 	// fallback placeholder instead of rendering it (see realreact.go).
@@ -1815,6 +1818,22 @@ func writeBuilt(path string, data []byte) error {
 }
 
 // clientSSRSource is the entry module of a boundary's server render module.
+// clientSSRPassthrough re-exports the non-component names of a package
+// boundary from the render module, so the server calls the package's own
+// functions, bundled like its components.
+func clientSSRPassthrough(cb ClientBoundary) string {
+	var names []string
+	for _, n := range cb.Passthrough {
+		if n != "default" {
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 || cb.Spec == "" {
+		return ""
+	}
+	return "export { " + strings.Join(names, ", ") + " } from " + strconv.Quote(cb.Spec) + ";\n"
+}
+
 func clientSSRSource(cb ClientBoundary) string {
 	return "import { h } from \"preact\";\nimport renderToString from \"preact-render-to-string\";\n" + cb.entrySource() +
 		clientReviveJS + ssrSlotJS + `
@@ -1829,7 +1848,7 @@ function __krateComp(m, e) {
   return hit && hit.impl;
 }
 export const __krate_module = __m;
-// fwd holds the context values of the slot this component renders in; capture
+` + clientSSRPassthrough(cb) + `// fwd holds the context values of the slot this component renders in; capture
 // receives the values in scope at each of its own slots, by slot token.
 // ids is the island's useId() prefix (see islandIdPrefix in the runtime): Preact
 // numbers useId() from the nearest vnode that holds a mask, and the browser
@@ -1951,6 +1970,26 @@ func writeClientBoundaryExports(sb *strings.Builder, cb ClientBoundary, implRel,
 		} else {
 			fmt.Fprintf(sb, "export const %s = %s;\n", name, wrapped)
 		}
+	}
+	writePassthroughExports(sb, cb, implRel, seen)
+}
+
+// writePassthroughExports re-exports the non-component names of a package
+// boundary from from (its server render module, which bundles the package
+// with Preact, or the package itself), skipping names already in seen.
+func writePassthroughExports(sb *strings.Builder, cb ClientBoundary, from string, seen map[string]bool) {
+	var names []string
+	for _, name := range cb.Passthrough {
+		if seen[name] || name == "default" {
+			continue
+		}
+		if seen != nil {
+			seen[name] = true
+		}
+		names = append(names, name)
+	}
+	if len(names) > 0 && cb.Spec != "" {
+		fmt.Fprintf(sb, "export { %s } from %s;\n", strings.Join(names, ", "), strconv.Quote(from))
 	}
 }
 
@@ -2093,7 +2132,8 @@ func setupPackageBoundaries(pb api.PluginBuild, pkgs []ClientBoundary, outPath s
 	}
 	const ns = "krate-pkg-boundary"
 	pb.OnResolve(api.OnResolveOptions{Filter: "^(" + strings.Join(specs, "|") + ")$"}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-		if strings.Contains(filepath.ToSlash(args.Importer), "/node_modules/") {
+		// A stub's own re-exports (Passthrough) reach the package.
+		if strings.Contains(filepath.ToSlash(args.Importer), "/node_modules/") || args.Namespace == ns {
 			return api.OnResolveResult{}, nil
 		}
 		return api.OnResolveResult{Path: args.Path, Namespace: ns}, nil

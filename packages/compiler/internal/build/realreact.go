@@ -462,6 +462,7 @@ func realBoundaryExports(sb *strings.Builder, cb ClientBoundary, seen map[string
 			fmt.Fprintf(sb, "export const %s = %s;\n", name, wrapped)
 		}
 	}
+	writePassthroughExports(sb, cb, cb.Spec, seen)
 }
 
 // stubFuncName is a valid function name for an export (the name shows up in
