@@ -5,6 +5,7 @@ import (
 	"hash/fnv"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -580,24 +581,56 @@ func contextSite(root, path string) string {
 // arguments) to `__krateKeyContext(site, n, createContext)(...)`. Strings,
 // comments and declarations are left alone. The inserted text has no quotes
 // and balanced parentheses, so a miss can never break the module's syntax.
+//
+// A module that imports it under another name (`import { createContext as e }
+// from "react"`, as minified packages such as use-intl do) has its calls of
+// that name keyed too, at the top level of the module only, where contexts
+// are created: a short alias is often reused as a parameter inside functions.
 func keyContextCalls(site, src string) (string, bool) {
 	const name = "createContext"
 	if !strings.Contains(src, name) {
 		return src, false
 	}
+	aliases := map[string]bool{}
+	for _, m := range createContextAliasRe.FindAllStringSubmatch(src, -1) {
+		if m[1] != name {
+			aliases[m[1]] = true
+		}
+	}
+	identAt := func(i int, id string) bool {
+		return strings.HasPrefix(src[i:], id) && (i == 0 || !isIdentByte(src[i-1])) && (i+len(id) >= len(src) || !isIdentByte(src[i+len(id)]))
+	}
 	var out strings.Builder
-	last, n := 0, 0
+	last, n, depth := 0, 0, 0
 	s := jsScanner{src: src}
 	for s.next() {
 		i := s.pos
-		if !strings.HasPrefix(src[i:], name) || (i > 0 && isIdentByte(src[i-1])) || (i+len(name) < len(src) && isIdentByte(src[i+len(name)])) {
+		switch src[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+		}
+		matched := ""
+		if identAt(i, name) {
+			matched = name
+		} else if depth == 0 && len(aliases) > 0 && isIdentByte(src[i]) && (i == 0 || !isIdentByte(src[i-1])) {
+			k := i
+			for k < len(src) && isIdentByte(src[k]) {
+				k++
+			}
+			if aliases[src[i:k]] {
+				matched = src[i:k]
+			}
+		}
+		if matched == "" {
 			s.pos++
 			continue
 		}
-		end := i + len(name)
+		end := i + len(matched)
 		s.pos = end
 		start, ok := calleeStart(src, i)
-		if !ok {
+		if !ok || (matched != name && start != i) {
 			continue
 		}
 		after := end
@@ -633,6 +666,9 @@ func keyContextCalls(site, src string) (string, bool) {
 	out.WriteString(src[last:])
 	return out.String(), true
 }
+
+// createContextAliasRe finds a renamed import of createContext.
+var createContextAliasRe = regexp.MustCompile(`\bcreateContext\s+as\s+([A-Za-z_$][\w$]*)`)
 
 // calleeStart returns where the callee expression ending in the identifier at
 // i begins: the identifier itself, or the start of a member chain before it.

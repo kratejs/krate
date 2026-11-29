@@ -2,15 +2,16 @@ package build
 
 import (
 	"fmt"
-	"github.com/kratejs/krate/packages/compiler/internal/bundler"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/kratejs/krate/packages/compiler/internal/annotator"
+	"github.com/kratejs/krate/packages/compiler/internal/bundler"
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
 	"github.com/kratejs/krate/packages/compiler/internal/tsstrip"
 )
@@ -65,13 +66,66 @@ func (b *Builder) layoutIsAsync(path string) bool {
 	return async
 }
 
+var providerLayoutMemo sync.Map // layout path -> bool, cleared per build
+
+// providerHookRe finds hook calls, which a layout rendered as a server
+// component cannot make.
+var providerHookRe = regexp.MustCompile(`\buse[A-Z]\w*\s*\(`)
+
+// layoutWrapsChildrenInProvider reports whether a synchronous server layout
+// wraps {children} in a component that runs in the browser: a component of
+// an npm package (next-themes' ThemeProvider, NextIntlClientProvider) or of
+// a "use client" module of the project (a Providers component).
+func (b *Builder) layoutWrapsChildrenInProvider(path string) bool {
+	if v, ok := providerLayoutMemo.Load(path); ok {
+		return v.(bool)
+	}
+	hit := false
+	if data, err := os.ReadFile(path); err == nil {
+		src := string(data)
+		if !bundler.HasUseClientDirective(src) && !providerHookRe.MatchString(src) {
+			if prog, errs := tsstrip.Parse(path, src, tsstrip.Options{}); prog != nil && len(errs) == 0 {
+				if holder := layoutChildrenHolder(src); holder != "" {
+					if imp := importBinding(prog, tagRoot(holder)); imp != nil {
+						spec := strings.Trim(imp.Source, "\"'")
+						switch {
+						case isBarePackageImport(spec) && !strings.HasPrefix(spec, "@/") && !strings.HasPrefix(spec, "~/"):
+							hit = !isCompatAliased(spec) && !isKrateStateSource(spec)
+						default:
+							if target := b.newBundler().Resolve(path, spec); target != "" {
+								if data, err := os.ReadFile(target); err == nil {
+									hit = bundler.HasUseClientDirective(string(data))
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	providerLayoutMemo.Store(path, hit)
+	return hit
+}
+
 // asyncLayoutCut finds the outermost async layout of a page's route stack. It
 // returns nil when no layout above the page is async.
 func (b *Builder) asyncLayoutCut(page string) (*layoutCut, error) {
 	stack := b.routeStack(page)
 	cut := -1
+	pageAsync := false
+	if kind, ok := segmentKindOfFile(page); !ok || kind != SegmentError {
+		pageAsync = b.layoutIsAsync(page)
+	}
 	for i, rb := range stack {
-		if rb.Kind == "layout" && b.layoutIsAsync(rb.Path) {
+		if rb.Kind != "layout" {
+			continue
+		}
+		// The islands of a page rendered per request are client boundaries,
+		// which a provider lifted out of a baked layout cannot reach. The
+		// layout renders per request with the page instead, as in Next.js:
+		// its provider is then a boundary whose children are the page, and
+		// the boundaries inside it see its context.
+		if b.layoutIsAsync(rb.Path) || (pageAsync && b.layoutWrapsChildrenInProvider(rb.Path)) {
 			cut = i
 		}
 	}

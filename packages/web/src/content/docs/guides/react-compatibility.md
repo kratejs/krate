@@ -1348,6 +1348,13 @@ context, and the island hydrates onto it.
   the same way in a synchronous layout, without its state and event handlers,
   and `KR8016` says so. Make the layout `async`: an async layout renders client
   components as islands that receive the page as their children, as in Next.js.
+- **Async pages.** The client components of an `async` page are rendered per
+  request as client boundaries, which a lifted provider cannot reach. Under
+  such a page, a synchronous layout that wraps `{children}` in a provider (of
+  an npm package, or a `"use client"` `Providers` module of the project)
+  renders per request with the page instead, as an async layout does: the
+  provider is a client boundary whose children are the page, and the client
+  components inside it see its context on the server and in the browser.
 - **Layout components stay Krate's.** Krate components in the layout still
   cannot read the provider's context, and a hook of a React library called
   inside the layout is still `KR8013`.

@@ -3887,6 +3887,7 @@ func (b *Builder) resetBuildCaches() {
 	loadingEmitCache.Clear()
 	layoutCache.Clear()
 	asyncLayoutMemo.Clear()
+	providerLayoutMemo.Clear()
 	routeDirSigCache.Clear()
 	interceptCache.Clear()
 	slotCache.Clear()
