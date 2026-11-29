@@ -505,6 +505,27 @@ Pages Router code that imports `next/router` is pointed at a generated
 The default `Error` component of `next/error` becomes a generated
 `src/migrated/next-error.tsx` that renders the status code and message.
 
+### next-intl
+
+next-intl's server APIs (`getTranslations`, `getLocale`, `getMessages` from
+`next-intl/server`) read the request config (`src/i18n/request.ts`) through the
+alias its `next.config` plugin adds, and the locale from a header its
+middleware sets. Krate has neither, so these calls fail at request time even
+though the build succeeds. The migrator lists each place as manual work:
+
+- in the `[locale]` layout, read the locale from `(await params).locale`, load
+  the messages (``(await import(`../messages/${locale}.json`)).default``) and pass
+  both to `<NextIntlClientProvider locale={locale} messages={messages}>`;
+- in server components, replace `getTranslations(namespace)` with
+  `createTranslator({ locale, messages, namespace })` from `next-intl`;
+- `next/root-params` has no equivalent: use the page or layout `params`;
+- `createMiddleware` from `next-intl/middleware` and `createNavigation` from
+  `next-intl/navigation` run on `next/server`, `next/link` and
+  `next/navigation`: write the locale redirect as Krate middleware and use
+  `<Link>` and the `@krate/runtime` hooks with the locale prefix.
+
+Client components that call `useTranslations` or `useLocale` need `"use client"`.
+
 ## Steps
 
 1. **Scaffold & install**

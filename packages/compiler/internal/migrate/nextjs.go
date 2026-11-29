@@ -288,6 +288,7 @@ func ScanNextWithOptions(root string, opts ScanOptions) (*Report, error) {
 	migrateNextFonts(rep, abs)
 	rewriteNextModuleImports(rep, abs)
 	migrateNextRouter(rep)
+	flagNextIntl(abs, rep)
 	migrateReactKonva(rep, abs)
 	migrateReactThree(rep, abs)
 	migrateNextAuth(rep, abs)

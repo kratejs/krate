@@ -343,3 +343,31 @@ func TestUseClientLayoutWithPackagesIsSplit(t *testing.T) {
 		t.Errorf("a client layout without packages must stay as written: %+v", p)
 	}
 }
+
+func TestNextIntlSetupIsReported(t *testing.T) {
+	rep := scanGaps(t, map[string]string{
+		"package.json":                `{"dependencies":{"next":"16.0.0","next-intl":"4.0.0"}}`,
+		"next.config.ts":              "import createNextIntlPlugin from 'next-intl/plugin';\nconst withNextIntl = createNextIntlPlugin();\nexport default withNextIntl({});\n",
+		"src/i18n/request.ts":         "import * as rootParams from 'next/root-params';\nimport { getRequestConfig } from 'next-intl/server';\nexport default getRequestConfig(async () => ({ locale: await rootParams.locale(), messages: {} }));\n",
+		"src/app/[locale]/layout.tsx": "import { NextIntlClientProvider } from 'next-intl';\nimport { getLocale } from 'next-intl/server';\nexport default async function L({ children }) { const l = await getLocale(); return <html lang={l}><body><NextIntlClientProvider>{children}</NextIntlClientProvider></body></html>; }\n",
+		"src/app/[locale]/page.tsx":   "import { getTranslations } from 'next-intl/server';\nexport default async function P() { const t = await getTranslations('home'); return <h1>{t('title')}</h1>; }\n",
+		"src/proxy.ts":                "import createMiddleware from 'next-intl/middleware';\nexport default createMiddleware({ locales: ['en'], defaultLocale: 'en' });\nexport const config = { matcher: '/((?!api|_next|.*\\\\..*).*)' };\n",
+	})
+	for source, want := range map[string]string{
+		"next.config.ts":              "createNextIntlPlugin",
+		"src/i18n/request.ts":         "getRequestConfig",
+		"src/app/[locale]/layout.tsx": "without locale and messages",
+		"src/app/[locale]/page.tsx":   "getTranslations from next-intl/server",
+		"src/proxy.ts":                "next-intl/middleware",
+	} {
+		if !hasManualReason(rep, source, want) {
+			t.Errorf("%s: no manual item with %q: %+v", source, want, rep.Manual)
+		}
+	}
+	if !hasManualReason(rep, "src/i18n/request.ts", "next/root-params") {
+		t.Errorf("next/root-params not reported: %+v", rep.Manual)
+	}
+	if anyManualReason(rep, "not a static array") {
+		t.Errorf("string matcher reported: %+v", rep.Manual)
+	}
+}
