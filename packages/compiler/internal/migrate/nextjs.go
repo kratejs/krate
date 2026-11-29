@@ -506,7 +506,7 @@ func scanNextApp(root, appDir, prefix string, staticExport bool, rep *Report) er
 			}
 			rep.Files = append(rep.Files, planned(root, source, target, KindPage, ext, rep))
 		case "layout":
-			rep.Files = append(rep.Files, planned(root, source, layoutFile("src/pages", fsRoute, ext), KindLayout, ext, rep))
+			planLayout(root, source, layoutFile("src/pages", fsRoute, ext), ext, prefix, rep)
 		case "route":
 			apiPath := strings.TrimPrefix(route, "api/")
 			raw, _ := os.ReadFile(path)

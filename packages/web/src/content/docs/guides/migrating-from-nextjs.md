@@ -101,6 +101,12 @@ The first pass:
   `src/api/`, keeping
   route groups, `@slot` directories, slot `default.tsx` files and intercepting
   `(.)x` segments in place (the Krate file router understands them);
+- copies a `"use client"` layout that imports component packages (an icon set,
+  a UI kit) to `src/migrated/` and writes an async `_layout.tsx` that renders it
+  around the page, as Next.js runs it: the package components then see the
+  layout's state (in a layout Krate compiles itself, they run as islands that
+  cannot, KR8013). Pages below such a layout render per request. A
+  `"use client"` layout without packages is kept as written;
 - turns Pages Router `_app` into the root `_layout.tsx`: the page element
   `<Component {...pageProps} />` becomes `{children}`, the
   `({ Component, pageProps }: AppProps)` parameter becomes `({ children })`, and

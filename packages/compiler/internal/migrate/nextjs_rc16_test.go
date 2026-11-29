@@ -318,3 +318,28 @@ func TestUntranslatablePagesAppIsReported(t *testing.T) {
 		t.Errorf("false relative import item: %+v", rep.Manual)
 	}
 }
+
+func TestUseClientLayoutWithPackagesIsSplit(t *testing.T) {
+	rep := scanGaps(t, map[string]string{
+		"app/layout.tsx":       "export default function L({ children }) { return <html><body>{children}</body></html>; }\n",
+		"app/dash/layout.tsx":  "'use client';\nimport { useState } from 'react';\nimport { Menu } from 'lucide-react';\nimport { Nav } from './nav';\nexport default function DashLayout({ children }: { children: React.ReactNode }) {\n  const [open, setOpen] = useState(false);\n  return <div><button onClick={() => setOpen(!open)}><Menu className={open ? 'a' : 'b'} /></button><Nav />{children}</div>;\n}\n",
+		"app/dash/nav.tsx":     "export function Nav() { return <nav/>; }\n",
+		"app/dash/page.tsx":    "export default function P() { return <h1>dash</h1>; }\n",
+		"app/plain/layout.tsx": "'use client';\nimport { useState } from 'react';\nexport default function L({ children }) { const [n] = useState(0); return <div>{n}{children}</div>; }\n",
+		"app/plain/page.tsx":   "export default function P() { return <h1>plain</h1>; }\n",
+	})
+	layout := findPlan(rep, "src/pages/dash/_layout.tsx")
+	shell := findPlan(rep, "src/migrated/app/dash/layout.tsx")
+	if layout == nil || shell == nil {
+		t.Fatalf("split not planned: %+v", rep.Files)
+	}
+	if !strings.Contains(string(layout.Content), `import ClientLayout from "../../migrated/app/dash/layout";`) || !strings.Contains(string(layout.Content), "export default async function Layout") {
+		t.Errorf("wrapper layout:\n%s", layout.Content)
+	}
+	if !strings.HasPrefix(string(shell.Content), "'use client';") || !strings.Contains(string(shell.Content), "from './nav'") {
+		t.Errorf("shell:\n%s", shell.Content)
+	}
+	if p := findPlan(rep, "src/pages/plain/_layout.tsx"); p == nil || !strings.HasPrefix(string(p.Content), "'use client'") {
+		t.Errorf("a client layout without packages must stay as written: %+v", p)
+	}
+}
