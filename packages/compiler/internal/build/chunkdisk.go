@@ -37,6 +37,8 @@ type clientChunkDisk struct {
 	hashes map[string]string
 	// replayed holds the keys replayed this build (their entries are current).
 	replayed map[string]bool
+	// loaded holds the entries read this build, by request (*chunkLoad).
+	loaded sync.Map
 
 	hits, misses atomic.Int64
 }
@@ -201,19 +203,39 @@ func (c *clientChunkDisk) hash(path string) (string, bool) {
 
 // load returns the stored check of r when it is still current.
 func (c *clientChunkDisk) load(root string, r clientChunkReq) (*diskChunk, bool) {
-	e, ok := readGzipJSON[diskChunk](c.path(clientChunkSig(r)))
-	if !ok || e.NS != c.ns || e.Key != r.key || e.ForSig != clientChunkSig(r) || len(e.Read) == 0 {
+	// The pages of a build ask for the same chunks: each entry is read and
+	// checked once.
+	sig := clientChunkSig(r)
+	v, _ := c.loaded.LoadOrStore(sig, &chunkLoad{})
+	l := v.(*chunkLoad)
+	l.once.Do(func() { l.e, l.ok = c.loadOnce(root, r, sig) })
+	if !l.ok {
 		c.misses.Add(1)
 		return nil, false
 	}
-	if d, ok := c.digest(root, e.Read); !ok || d != e.Digest {
-		c.misses.Add(1)
-		return nil, false
-	}
+	e := l.e
 	c.hits.Add(1)
 	c.mu.Lock()
 	c.replayed[r.key] = true
 	c.mu.Unlock()
+	return e, true
+}
+
+// chunkLoad is the outcome of reading and checking one entry.
+type chunkLoad struct {
+	once sync.Once
+	e    *diskChunk
+	ok   bool
+}
+
+func (c *clientChunkDisk) loadOnce(root string, r clientChunkReq, sig string) (*diskChunk, bool) {
+	e, ok := readGzipJSON[diskChunk](c.path(sig))
+	if !ok || e.NS != c.ns || e.Key != r.key || e.ForSig != sig || len(e.Read) == 0 {
+		return nil, false
+	}
+	if d, ok := c.digest(root, e.Read); !ok || d != e.Digest {
+		return nil, false
+	}
 	return e, true
 }
 

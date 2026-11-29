@@ -2355,3 +2355,20 @@ func (b *Builder) replayChunkBoundaries(boundaries []ClientBoundary) error {
 	}
 	return b.awaitBoundaries(out)
 }
+
+// sortedBoundaries returns boundaries in a fixed order: by module, then by the
+// directory their entry resolves from.
+func sortedBoundaries(boundaries []ClientBoundary) []ClientBoundary {
+	out := append([]ClientBoundary(nil), boundaries...)
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.SourcePath != b.SourcePath {
+			return a.SourcePath < b.SourcePath
+		}
+		if a.resolveDir() != b.resolveDir() {
+			return a.resolveDir() < b.resolveDir()
+		}
+		return a.entrySource() < b.entrySource()
+	})
+	return out
+}

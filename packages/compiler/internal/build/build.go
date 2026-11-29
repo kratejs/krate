@@ -1623,7 +1623,10 @@ func (b *Builder) BuildAll() error {
 		defer close(implsDone)
 		func() {
 			defer b.phase("parallel:ssr-modules")()
-			impls.buildAll(impls.boundaries)
+			// The first boundary of a module builds it. The pages finish in
+			// any order, so they are put in one: the build of each module
+			// is then the same from build to build.
+			impls.buildAll(sortedBoundaries(impls.boundaries))
 		}()
 		defer b.phase("parallel:server-bundles")()
 		serverBundles, serverBundleErrs = compileServerBundlesWith(impls, results, b.Root, b.Cfg.OutDir, b.Cfg.Sourcemap, actionMods, basePath, nil, authBanner(b.Cfg))

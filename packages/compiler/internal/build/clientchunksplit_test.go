@@ -447,7 +447,9 @@ export default async function IconPage() {
 			}
 			rel, _ := filepath.Rel(dist, p)
 			data, _ := os.ReadFile(p)
-			out[filepath.ToSlash(rel)] = string(data)
+			if rel = filepath.ToSlash(rel); rel != ".krate/changes.json" {
+				out[rel] = string(data)
+			}
 			return nil
 		})
 		return out, nb
