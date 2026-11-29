@@ -207,7 +207,7 @@ func runtimeImportAliases(prog *ast.Program) runtimeAliases {
 			continue
 		}
 		for _, n := range imp.Named {
-			if n.Local == "" || n.Remote == "" || n.Local == n.Remote || n.Remote == "default" || builtinComponentName(n.Remote) {
+			if n.Local == "" || n.Remote == "" || n.Local == n.Remote || n.Remote == "default" {
 				continue
 			}
 			out.local[n.Local] = n.Remote

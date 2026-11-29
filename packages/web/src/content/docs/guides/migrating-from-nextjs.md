@@ -114,7 +114,13 @@ The first pass:
   are listed as manual items;
 - keeps `"use client"` (client boundary inside server component trees) and strips
   default imports from `next/link`, `next/image`, and `next/head` (Krate exposes
-  those as globals);
+  those as globals). A default import under another name
+  (`import NextImage from "next/image"`) becomes
+  `import { Image as NextImage } from "@krate/runtime"`, and `ImageProps` /
+  `LinkProps` become `import type` from `@krate/runtime`. Krate's `<Image>`
+  optimises images during the build, so an `<Image src={...}>` whose src is only
+  known at run time (a prop, a field) is listed as manual work: render `<img>`
+  there;
 - translates static `next.config.*` redirects, rewrites, headers, `basePath`, and
   image breakpoints/formats/remote patterns into the generated config (also when
   `redirects()`, `rewrites()` or `headers()` is an `async` function that returns a

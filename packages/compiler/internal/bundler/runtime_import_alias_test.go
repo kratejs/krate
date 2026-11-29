@@ -42,3 +42,24 @@ func TestProjectBindingNamedLikeRuntimeHookIsRenamed(t *testing.T) {
 		}
 	}
 }
+
+// An aliased built-in tag (`import { Image as NextImage }`) is bound under the
+// tag name, so <NextImage> is lowered as the built-in; a project component
+// named like the tag is renamed out of the way.
+func TestRuntimeBuiltinTagAliasUsesTagName(t *testing.T) {
+	prog := parseProg(t, `
+		import { Image as NextImage } from '@krate/runtime';
+		const Image = (props) => <NextImage src="/a.png" {...props} />;
+		export default Image;
+	`)
+	renameReservedBindings(prog)
+	out := astprint.Print(prog)
+	for _, want := range []string{"<Image src=", "const Image$u =", "import { Image } from"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "NextImage") {
+		t.Errorf("alias left in place:\n%s", out)
+	}
+}

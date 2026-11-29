@@ -54,3 +54,52 @@ func TestInsertImportAfterDirective(t *testing.T) {
 		}
 	}
 }
+
+func TestNextImageDefaultAndNamedImports(t *testing.T) {
+	src := "import NextImage, { ImageProps } from 'next/image'\nconst Image = ({ src, ...rest }: ImageProps) => <NextImage src={src} {...rest} />\nexport default Image\n"
+	out, rewrites, manual := rewriteNextGlobalImports(src)
+	for _, want := range []string{`import { Image as NextImage } from '@krate/runtime';`, `import type { ImageProps } from '@krate/runtime';`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "next/image") || len(rewrites) == 0 {
+		t.Errorf("next/image import left in place:\n%s", out)
+	}
+	if len(manual) != 1 || !strings.Contains(manual[0], "KR8803") {
+		t.Errorf("a run-time src must be reported: %q", manual)
+	}
+
+	out, _, manual = rewriteNextGlobalImports("import Image from \"next/image\";\nimport Link, { type LinkProps } from \"next/link\";\nimport { StaticImageData } from \"next/image\";\nconst hero = \"/hero.png\";\nexport const A = (p: LinkProps) => <Link {...p}><Image src={hero} alt=\"\" /><Image src=\"/b.png\" alt=\"\" /></Link>;\n")
+	if strings.Contains(out, "import Image") || strings.Contains(out, "import Link") || !strings.Contains(out, `import type { LinkProps } from "@krate/runtime";`) {
+		t.Errorf("globals not rewritten:\n%s", out)
+	}
+	if !strings.Contains(out, `import { StaticImageData } from "next/image";`) || len(manual) != 1 || !strings.Contains(manual[0], "StaticImageData") {
+		t.Errorf("StaticImageData must stay and be reported: %q\n%s", manual, out)
+	}
+}
+
+func TestNextHeadersIsNotNextHead(t *testing.T) {
+	_, rewrites, manual := rewriteNextSource("import { cookies } from 'next/headers';\nexport default async function P() { return <p>{(await cookies()).get('a')?.value}</p>; }\n", KindPage)
+	for _, r := range append(rewrites, manual...) {
+		if strings.Contains(r, "next/head") {
+			t.Errorf("next/headers reported as next/head: %q", r)
+		}
+	}
+}
+
+func TestSharedNextImageWrapperIsRewritten(t *testing.T) {
+	rep := scanGaps(t, map[string]string{
+		"tsconfig.json":        `{"compilerOptions":{"paths":{"@/*":["./*"]}}}`,
+		"components/Image.tsx": "import NextImage, { ImageProps } from 'next/image'\nconst Image = ({ src, ...rest }: ImageProps) => <NextImage src={src} {...rest} />\nexport default Image\n",
+		"app/layout.tsx":       "export default function L({ children }) { return <html><body>{children}</body></html>; }\n",
+		"app/page.tsx":         "import Image from '@/components/Image'\nexport default function P() { return <Image src=\"/a.png\" alt=\"\" />; }\n",
+	})
+	f := findPlan(rep, "components/Image.tsx")
+	if f == nil || strings.Contains(string(f.Content), "next/image") {
+		t.Fatalf("components/Image.tsx not rewritten: %+v", f)
+	}
+	if !hasManualReason(rep, "components/Image.tsx", "KR8803") {
+		t.Errorf("run-time src not reported: %+v", rep.Manual)
+	}
+}

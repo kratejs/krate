@@ -68,4 +68,8 @@ import './jsx-types.js';
 // The compiler provides these tags as globals. The values here make
 // `import { Head } from "@krate/runtime"` a real export; see builtin-tags.ts.
 export { Link, Head, Icon, Image, Script, Style, Suspense, SyntaxHighlight } from './builtin-tags.js';
+/** Props of the built-in <Image> (the next/image ImageProps counterpart). */
+export type ImageProps = JSX.ImageProps;
+/** Props of the built-in <Link> (the next/link LinkProps counterpart). */
+export type LinkProps = JSX.LinkProps;
 import './css-modules.js';

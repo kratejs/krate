@@ -759,8 +759,6 @@ var (
 	useCacheDirective   = regexp.MustCompile(`(?m)^\s*["']use cache(?::[a-z-]+)?["']`)
 )
 
-var simpleNextImport = regexp.MustCompile(`(?m)^[ \t]*import[ \t]+[A-Za-z_$][\w$]*[ \t]+from[ \t]+["']next/(?:link|image|head)["'][ \t]*;?[ \t]*\r?\n?`)
-
 // rewriteNextSource performs only safe source changes: drop default imports
 // for Next globals Krate provides itself and unwrap the root document shell.
 // The "use client" directive is kept: Krate honors it as a client boundary
@@ -776,16 +774,9 @@ func rewriteNextSource(src string, kind FileKind) (string, []string, []string) {
 			manual = append(manual, "root layout document shell could not be rewritten automatically")
 		}
 	}
-	before := src
-	src = simpleNextImport.ReplaceAllString(src, "")
-	if src != before {
-		rewrites = append(rewrites, "removed next/link, next/image, or next/head default import (Krate global)")
-	}
-	for _, module := range []string{"next/link", "next/image", "next/head"} {
-		if strings.Contains(src, module) {
-			rewrites = append(rewrites, "kept a non-default "+module+" import for manual review")
-		}
-	}
+	src, globalRewrites, globalManual := rewriteNextGlobalImports(src)
+	rewrites = append(rewrites, globalRewrites...)
+	manual = append(manual, globalManual...)
 	src, dropped := dropSegmentConfig(src, kind)
 	rewrites = append(rewrites, dropped...)
 	manual = append(manual, applyManual(src, kind)...)
