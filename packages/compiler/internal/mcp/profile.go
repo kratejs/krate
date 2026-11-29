@@ -24,6 +24,11 @@ var outsideCore = map[string]string{
 	"apply_fix":      "edit_file makes the same find/replace edit",
 	"upgrade":        "one-time 0.4 to 0.5 upgrade",
 	"migrate_nextjs": "one-time Next.js migration plan",
+	// Visual editors (Krate Studio) call these by source location; agents
+	// edit code with edit_file.
+	"jsx_inspect":     "visual editor tool: one element at a data-krate-src location",
+	"jsx_edit":        "visual editor tool: edit_file makes code edits",
+	"list_components": "visual editor tool: workspace_symbols finds components",
 }
 
 // gatedTools are tools that run project code and need an allowTasks entry.

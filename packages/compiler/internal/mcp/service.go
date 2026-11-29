@@ -652,6 +652,7 @@ func (s *Service) Register(srv *Server) {
 	})
 
 	s.registerInsightTools(srv)
+	s.registerJSXTools(srv)
 
 	// resources
 	srv.RegisterResource(Resource{
