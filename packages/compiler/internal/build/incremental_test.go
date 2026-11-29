@@ -1,0 +1,237 @@
+package build
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// incrementalFiles is a small app with the parts a production build keeps
+// across runs: request-time pages under an async layout, a dynamic route,
+// a static page, client components (island chunks and server render
+// modules), a shared server component, a server action, Tailwind classes and
+// an API route.
+func incrementalFiles() map[string]string {
+	return map[string]string{
+		"src/components/Counter.tsx": counterClientSrc,
+		"src/components/Badge.tsx": `"use client";
+export default function Badge({ text }: { text: string }) { return <span class="badge px-2 text-sm">{text}</span>; }
+`,
+		"src/components/Card.tsx": `export default function Card({ title, children }: any) {
+  return <section class="card rounded p-4"><h2 class="font-bold">{title}</h2>{children}</section>;
+}
+`,
+		"src/server/actions.ts": `"use server";
+export async function save(value: string) { return value.length; }
+`,
+		"src/styles.css": `@import "tailwindcss";
+.card { border: 1px solid #ccc; }
+`,
+		"src/pages/(app)/_layout.tsx": `import "../../styles.css";
+export default async function AppLayout({ children }: any) {
+  const user = await Promise.resolve("guest");
+  return <div class="app min-h-screen"><header class="flex gap-2">signed in as {user}</header>{children}</div>;
+}
+`,
+		"src/pages/(app)/dashboard.tsx": `import Card from "../../components/Card";
+import Counter from "../../components/Counter";
+import { save } from "../../server/actions";
+export default async function Dashboard() {
+  const n = await Promise.resolve(3);
+  return <main><Card title="Dashboard"><Counter start={n} label="clicks"><b>kids</b></Counter></Card><form action={save}><button>save</button></form></main>;
+}
+`,
+		"src/pages/(app)/settings.tsx": `import Card from "../../components/Card";
+import Badge from "../../components/Badge";
+export default function Settings() {
+  return <main><Card title="Settings"><Badge text="beta" /><p class="text-gray-600">Change your settings here.</p></Card></main>;
+}
+`,
+		"src/pages/(app)/items/[id].tsx": `import Card from "../../../components/Card";
+export default async function Item({ params }: any) {
+  const id = await Promise.resolve(params.id);
+  return <main><Card title={"Item " + id}><p class="italic">item page</p></Card></main>;
+}
+`,
+		"src/pages/(app)/error.tsx": `"use client";
+import { useState } from "react";
+export default function Failed({ error }: any) {
+  const [n, setN] = useState(0);
+  return <div class="error-box"><p>{error.message}</p><button onClick={() => setN(n + 1)}>retry {n}</button></div>;
+}
+`,
+		"src/pages/index.tsx": `export default function Home() {
+  return <main class="home text-center"><h1>Welcome home</h1><a href="/dashboard">dashboard</a></main>;
+}
+`,
+		"src/pages/docs/[topic].tsx": `import Card from "../../components/Card";
+import Badge from "../../components/Badge";
+export async function generateStaticParams() { return [{ topic: "intro" }, { topic: "setup" }]; }
+export default function Topic({ params }: any) {
+  return <main><Card title={"Topic " + params.topic}><Badge text={params.topic} /><p class="leading-7">topic body</p></Card></main>;
+}
+`,
+		"src/api/hello.ts": `export async function GET(req: Request) {
+  return new Response("hello " + new URL(req.url).searchParams.get("name"));
+}
+`,
+	}
+}
+
+// A production build replays what an earlier build made for inputs that did
+// not change. After every kind of edit, the served output of that
+// incremental build must be the output a clean build of the edited sources
+// writes.
+func TestIncrementalBuildMatchesCleanBuild(t *testing.T) {
+	t.Parallel()
+	b0, root := scProject(t, incrementalFiles())
+	withPreact(t, root)
+	b0.Cfg.Tailwind.Enabled = true
+	b0.Cfg.Tailwind.EnabledSet = true
+	cfg := b0.Cfg
+	dist := filepath.Join(root, "dist")
+	cache := filepath.Join(root, ".krate", "cache")
+
+	build := func(label string, cached bool) *Builder {
+		t.Helper()
+		b := New(root, cfg)
+		// The reference build keeps nothing across runs and replays nothing
+		// within one.
+		b.diskCache.enabled = cached
+		b.OneShot = true
+		b.Prof = NewProfiler(true)
+		b.warnOut = &bytes.Buffer{}
+		if err := b.BuildAll(); err != nil {
+			t.Fatalf("%s: BuildAll: %v", label, err)
+		}
+		return b
+	}
+	edit := func(rel, from, to string) func() {
+		return func() {
+			data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(data), from) {
+				t.Fatalf("%s does not contain %q", rel, from)
+			}
+			writeProjectFile(t, root, rel, strings.Replace(string(data), from, to, 1))
+		}
+	}
+
+	build("cold", true)
+	steps := []struct {
+		name string
+		do   func()
+		// replayed is a page whose cached result the incremental build must
+		// use (the edit does not reach it); "" checks nothing.
+		replayed string
+	}{
+		{"unchanged", func() {}, "dashboard"},
+		{"page text", edit("src/pages/(app)/settings.tsx", "Change your settings here.", "Change your account settings here."), "dashboard"},
+		{"shared server component", edit("src/components/Card.tsx", `<h2 class="font-bold">`, `<h2 class="font-bold title">`), "index"},
+		{"client component", edit("src/components/Counter.tsx", `class="counter"`, `class="counter wide"`), "settings"},
+		{"new tailwind class", edit("src/pages/index.tsx", `class="home text-center"`, `class="home text-center underline"`), "dashboard"},
+		{"async layout", edit("src/pages/(app)/_layout.tsx", "signed in as", "logged in as"), "index"},
+		{"server action", edit("src/server/actions.ts", "return value.length;", "return value.trim().length;"), ""},
+		{"static params page", edit("src/pages/docs/[topic].tsx", "topic body", "topic text"), "dashboard"},
+		{"api route", edit("src/api/hello.ts", `"hello "`, `"hi "`), "dashboard"},
+		{"new page", func() {
+			writeProjectFile(t, root, "src/pages/(app)/help.tsx", `import Card from "../../components/Card";
+export default function Help() { return <main><Card title="Help"><p class="font-mono">read the docs</p></Card></main>; }
+`)
+		}, "dashboard"},
+		{"removed page", func() {
+			if err := os.Remove(filepath.Join(root, "src", "pages", "(app)", "settings.tsx")); err != nil {
+				t.Fatal(err)
+			}
+		}, "dashboard"},
+	}
+	for _, st := range steps {
+		st.do()
+		inc := build(st.name+": incremental", true)
+		if hits, _ := inc.diskCache.stats(); st.replayed != "" && hits == 0 {
+			t.Errorf("%s: the incremental build replayed no page", st.name)
+		}
+		ph, pm := inc.diskCache.stats()
+		eh, em := int64(0), int64(0)
+		if inc.esbuildDisk != nil {
+			eh, em = inc.esbuildDisk.hits.Load(), inc.esbuildDisk.misses.Load()
+		}
+		t.Logf("%s: pages %d hit / %d miss, esbuild %d hit / %d miss", st.name, ph, pm, eh, em)
+		incOut := outputFiles(t, dist)
+		incServer := serverOutputFiles(t, dist)
+
+		// A clean build of the same sources with every cache off, with the
+		// incremental chain's cache set aside for the next step.
+		aside := cache + ".incremental"
+		if err := os.Rename(cache, aside); err != nil {
+			t.Fatal(err)
+		}
+		build(st.name+": clean", false)
+		cleanOut := outputFiles(t, dist)
+		cleanServer := serverOutputFiles(t, dist)
+		if err := os.RemoveAll(cache); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(aside, cache); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, d := range diffOutputs(incOut, cleanOut) {
+			t.Errorf("%s: served file %s", st.name, d)
+		}
+		for _, d := range diffOutputs(incServer, cleanServer) {
+			t.Errorf("%s: server file %s", st.name, d)
+		}
+	}
+}
+
+// serverOutputFiles reads the server side of the build output (.krate),
+// without the cache-like files a build keeps for itself.
+func serverOutputFiles(t *testing.T, dist string) map[string][]byte {
+	t.Helper()
+	out := map[string][]byte{}
+	dir := filepath.Join(dist, ".krate")
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(dir, p)
+		if rel == "changes.json" {
+			return nil
+		}
+		out[filepath.ToSlash(rel)] = data
+		return nil
+	})
+	return out
+}
+
+// diffOutputs lists the files only one side has and the files whose bytes
+// differ.
+func diffOutputs(got, want map[string][]byte) []string {
+	var out []string
+	for name, data := range want {
+		g, ok := got[name]
+		switch {
+		case !ok:
+			out = append(out, name+" is missing from the incremental build")
+		case !bytes.Equal(g, data):
+			out = append(out, name+" differs from the clean build")
+		}
+	}
+	for name := range got {
+		if _, ok := want[name]; !ok {
+			out = append(out, name+" is only in the incremental build")
+		}
+	}
+	sort.Strings(out)
+	return out
+}

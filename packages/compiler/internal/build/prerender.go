@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -98,6 +101,32 @@ func (b *Builder) prerenderAsyncPages(results []*PageResult, serverBundles map[s
 	}
 
 	staged := stageServerRenderer(b.stderr(), b.Root, b.Cfg.OutDir)
+	// A page an earlier build found needs request-time rendering, with the
+	// same server code, is not rendered again (see prerenderCacheKey).
+	var keys map[*PageResult]string
+	if esb := b.esbuildCache(); esb != nil && staged != "" {
+		keys = map[*PageResult]string{}
+		closures := &bundleClosures{outDir: b.Cfg.OutDir, hashes: map[string]string{}}
+		rendererHash, _ := closures.fileHash(staged)
+		left := ready[:0:0]
+		for _, r := range ready {
+			key, ok := b.prerenderCacheKey(esb, closures, rendererHash, r, serverBundles[r.SourcePath])
+			if !ok {
+				left = append(left, r)
+				continue
+			}
+			keys[r] = key
+			if e, hit := esb.loadStage(key); hit && e.Metafile != "" && !r.PrerenderRequired {
+				printf("  %s*%s %s uses %s during prerender -> %s\n", cCyan, cReset, routeFromOutName(r.OutName), e.Metafile, r.Mode.String())
+				continue
+			}
+			left = append(left, r)
+		}
+		ready = left
+		if len(ready) == 0 {
+			return errs
+		}
+	}
 	if staged == "" {
 		hasRequired := false
 		for _, r := range ready {
@@ -215,6 +244,9 @@ func (b *Builder) prerenderAsyncPages(results []*PageResult, serverBundles map[s
 					return
 				}
 				printf("  %s*%s %s uses %s during prerender -> %s\n", cCyan, cReset, route, reason, r.Mode.String())
+				if key := keys[r]; key != "" {
+					b.esbuildCache().storeStage(key, nil, nil, reason)
+				}
 				return
 			}
 
@@ -405,4 +437,82 @@ func randomHex(n int) string {
 		return fmt.Sprintf("%x", time.Now().UnixNano())
 	}
 	return hex.EncodeToString(buf)
+}
+
+// prerenderCacheKey names the prerender of r: its route and params and the
+// content of the server code that renders it (its bundle and every bundle
+// file that imports, transitively, and the staged renderer), in the build's
+// namespace (compiler, config, environment, lockfiles). Only an outcome that
+// sends the page to request-time rendering is kept under it: that follows
+// from the code, while rendered HTML may follow from data read at build time.
+func (b *Builder) prerenderCacheKey(esb *esbuildDisk, closures *bundleClosures, rendererHash string, r *PageResult, bundleRel string) (string, bool) {
+	if bundleRel == "" || rendererHash == "" {
+		return "", false
+	}
+	code, ok := closures.closureHash(filepath.Join(b.Cfg.OutDir, bundleRel))
+	if !ok {
+		return "", false
+	}
+	params, _ := json.Marshal(r.Params)
+	return esb.stageKey("prerender", strings.Join([]string{routeFromOutName(r.OutName), r.SourcePath, string(params), r.Mode.String(), code, rendererHash}, "\x00")), true
+}
+
+// bundleClosures hashes server bundle files with the files they import.
+type bundleClosures struct {
+	outDir string
+	hashes map[string]string
+}
+
+var bundleImportRe = regexp.MustCompile(`(?:\bfrom|\bimport)\s*\(?\s*["'](\.{1,2}/[^"']+)["']`)
+
+func (c *bundleClosures) fileHash(path string) (string, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", false
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), true
+}
+
+// closureHash hashes path and every relative import it reaches.
+func (c *bundleClosures) closureHash(path string) (string, bool) {
+	seen := map[string]bool{}
+	var files []string
+	var visit func(p string) bool
+	visit = func(p string) bool {
+		p = filepath.Clean(p)
+		if seen[p] {
+			return true
+		}
+		seen[p] = true
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return false
+		}
+		if _, ok := c.hashes[p]; !ok {
+			sum := sha256.Sum256(data)
+			c.hashes[p] = hex.EncodeToString(sum[:])
+		}
+		files = append(files, p)
+		for _, m := range bundleImportRe.FindAllSubmatch(data, -1) {
+			spec := string(m[1])
+			if i := strings.IndexAny(spec, "?#"); i >= 0 {
+				spec = spec[:i]
+			}
+			if !visit(filepath.Join(filepath.Dir(p), filepath.FromSlash(spec))) {
+				return false
+			}
+		}
+		return true
+	}
+	if !visit(path) {
+		return "", false
+	}
+	sort.Strings(files)
+	h := sha256.New()
+	for _, f := range files {
+		rel, _ := filepath.Rel(c.outDir, f)
+		h.Write([]byte(filepath.ToSlash(rel) + "\x00" + c.hashes[f] + "\x00"))
+	}
+	return hex.EncodeToString(h.Sum(nil)), true
 }

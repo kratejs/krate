@@ -3,6 +3,7 @@ package build
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -170,6 +171,9 @@ const islandVirtualPrefix = "krate-island-module:"
 // modules it already evaluated.
 func (b *Builder) writeIslandBundles() error {
 	all := b.allIslandEntries()
+	if path := os.Getenv("KRATE_DEBUG_ISLAND_ENTRIES"); path != "" {
+		b.dumpIslandEntries(path)
+	}
 	// A dev rebuild whose entries and files are the ones of the last build
 	// finds its chunks already written (see devmemo.go).
 	sig := ""
@@ -182,6 +186,18 @@ func (b *Builder) writeIslandBundles() error {
 		b.islandMemo = nil
 	}
 	chunksDir := filepath.Join(b.Cfg.OutDir, "chunks")
+	// A production build replays the island chunks of an earlier one when
+	// the entries and every file the builds read are unchanged.
+	esb := b.esbuildCache()
+	stageKey := ""
+	if esb != nil {
+		stageKey = esb.stageKey("islands", b.islandBuildSig(all))
+		if e, ok := esb.loadStage(stageKey); ok {
+			if done, err := b.replayIslandStage(all, chunksDir, e); done {
+				return err
+			}
+		}
+	}
 	keep := map[string]bool{}
 	var entries, realEntries []islandEntry
 	for _, e := range all {
@@ -241,6 +257,13 @@ func (b *Builder) writeIslandBundles() error {
 		}
 	}
 	b.setIslandGraph(graph)
+	if stageKey != "" {
+		var inputs []string
+		for _, m := range append([]string{shared.Metafile}, flavourMetafiles(flavours)...) {
+			inputs = append(inputs, metafileAllInputs(b.Root, m)...)
+		}
+		b.storeIslandStage(esb, stageKey, inputs, chunksDir, keep, graph)
+	}
 	if b.DevMode {
 		var inputs []string
 		for _, m := range append([]string{shared.Metafile}, flavourMetafiles(flavours)...) {
@@ -439,4 +462,77 @@ func pruneIslandFiles(chunksDir string, keep map[string]bool, retired string) {
 			retireChunk(retired, filepath.Join(chunksDir, name))
 		}
 	}
+}
+
+// islandStage is what a replay of the island chunk build restores besides
+// the chunk files: the chunk graph pages preload from.
+type islandStage struct {
+	Graph islandModuleGraph
+	Keep  []string
+}
+
+func (b *Builder) storeIslandStage(esb *esbuildDisk, key string, inputs []string, chunksDir string, keep map[string]bool, graph islandModuleGraph) {
+	st := islandStage{Graph: graph}
+	var outs []esbuildOutput
+	for name := range keep {
+		data, err := os.ReadFile(filepath.Join(chunksDir, name))
+		if err != nil {
+			return
+		}
+		st.Keep = append(st.Keep, name)
+		outs = append(outs, esbuildOutput{Path: name, Contents: data})
+	}
+	sort.Strings(st.Keep)
+	sort.Slice(outs, func(i, j int) bool { return outs[i].Path < outs[j].Path })
+	data, err := json.Marshal(st)
+	if err != nil {
+		return
+	}
+	esb.storeStage(key, inputs, outs, string(data))
+}
+
+// replayIslandStage writes the kept island chunks; done is false when the
+// entry cannot be used and the chunks must be built.
+func (b *Builder) replayIslandStage(all []islandEntry, chunksDir string, e *esbuildEntry) (done bool, err error) {
+	var st islandStage
+	if json.Unmarshal([]byte(e.Metafile), &st) != nil {
+		return false, nil
+	}
+	for _, ie := range all {
+		if !ie.Real {
+			// The import-mapped Preact chunks the island chunks import.
+			if _, err := b.ensurePreactShared(); err != nil {
+				return true, fmt.Errorf("island runtime could not be built: %w", err)
+			}
+			break
+		}
+	}
+	if err := os.MkdirAll(chunksDir, 0755); err != nil {
+		return true, fmt.Errorf("creating chunks dir: %w", err)
+	}
+	keep := map[string]bool{}
+	for _, o := range e.Outputs {
+		keep[o.Path] = true
+		if err := fsutil.WriteFileIfChanged(filepath.Join(chunksDir, o.Path), o.Contents, 0644); err != nil {
+			return true, fmt.Errorf("writing island chunk: %w", err)
+		}
+	}
+	pruneIslandFiles(chunksDir, keep, b.retiredChunksDir())
+	b.setIslandGraph(st.Graph)
+	return true, nil
+}
+
+// dumpIslandEntries writes the registered island entries by owner (debug).
+func (b *Builder) dumpIslandEntries(path string) {
+	b.islandMu.Lock()
+	var lines []string
+	for owner, list := range b.islandEntries {
+		for _, e := range list {
+			sum := sha256.Sum256([]byte(e.Source))
+			lines = append(lines, strings.ReplaceAll(owner, "\x00", " ")+" | "+e.Name+" | "+e.ResolveDir+" | "+hex.EncodeToString(sum[:6]))
+		}
+	}
+	b.islandMu.Unlock()
+	sort.Strings(lines)
+	_ = os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
 }

@@ -1665,6 +1665,8 @@ type clientSSRImpls struct {
 	// combinedInputs lists the files the combined build read, set when it
 	// succeeded (see devmemo.go).
 	combinedInputs []string
+	// esb keeps the builds across production builds (nil: not kept).
+	esb *esbuildDisk
 }
 
 // clientSSRImpl is the build of one module's server render module. Its
@@ -1807,7 +1809,23 @@ func (c *clientSSRImpls) buildCombined(claimed []claimedImpl) error {
 	opts.ChunkNames = ssrChunkNames
 	opts.OutExtension = map[string]string{".js": ".mjs"}
 	opts.Write = false
-	res := esbuildBuildFrom(opts, 2, "")
+	cbs := make([]ClientBoundary, len(claimed))
+	for i, ci := range claimed {
+		cbs[i] = ci.cb
+	}
+	parts := ssrBoundarySigs(cbs)
+	keys := make([]string, 0, len(parts))
+	for k := range parts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	sig := fmt.Sprintf("%v|%s|%s", c.actions, c.basePath, c.bundleDir)
+	for _, k := range keys {
+		sig += "\x00" + parts[k]
+	}
+	// The guard collects what it saw while the build ran; a replay runs no
+	// plugins, so only a build it found nothing in is kept.
+	res := cachedEsbuild(c.esb, sig, opts, func(r api.BuildResult) bool { return len(guard.errors(r.OutputFiles)) == 0 })
 	if len(res.Errors) > 0 {
 		return fmt.Errorf("combined server render build: %s", res.Errors[0].Text)
 	}
@@ -2287,4 +2305,53 @@ func keepClientDynImports(bundle *bundler.Bundle, boundaries []ClientBoundary, e
 		}
 	}
 	bundle.DynImportFiles = kept
+}
+
+// pageChunkBoundaries lists the boundaries of groups and own once each, in
+// order: every boundary whose chunk check a page waited for.
+func pageChunkBoundaries(groups [][]ClientBoundary, own []ClientBoundary) []ClientBoundary {
+	seen := map[string]bool{}
+	var out []ClientBoundary
+	add := func(list []ClientBoundary) {
+		for _, cb := range list {
+			k := cb.ModuleID + "\x00" + cb.SourcePath + "\x00" + cb.ResolveDir + "\x00" + cb.Entry
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			cb.pending = nil
+			out = append(out, cb)
+		}
+	}
+	for _, g := range groups {
+		add(g)
+	}
+	add(own)
+	return out
+}
+
+// replayChunkBoundaries asks for the chunks of boundaries a cached page
+// waited for, as preparing them did: the checks (replayed from the chunk
+// cache when nothing they read changed) register the island entries.
+func (b *Builder) replayChunkBoundaries(boundaries []ClientBoundary) error {
+	var out []ClientBoundary
+	var reqs []clientChunkReq
+	var reqAt []int
+	for _, cb := range boundaries {
+		if cb.Real {
+			b.registerRealBoundary(cb)
+			continue
+		}
+		r := clientChunkReq{key: cb.SourcePath, resolveDir: filepath.Dir(cb.SourcePath), entry: clientChunkEntry(cb.SourcePath)}
+		if cb.Spec != "" {
+			r = clientChunkReq{key: cb.ModuleID, resolveDir: cb.ResolveDir, entry: cb.Entry}
+		}
+		reqs = append(reqs, r)
+		reqAt = append(reqAt, len(out))
+		out = append(out, ClientBoundary{ModuleID: cb.ModuleID, SourcePath: cb.SourcePath, Spec: cb.Spec, Entry: cb.Entry, ResolveDir: cb.ResolveDir})
+	}
+	if err := b.queueClientChunks(out, reqs, reqAt); err != nil {
+		return err
+	}
+	return b.awaitBoundaries(out)
 }

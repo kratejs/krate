@@ -89,7 +89,9 @@ func (r *serverBundleRun) linkPageBundles() {
 	var sharedFrom map[string]map[string]bool
 	for round := 0; round < pageLinkMaxRounds && len(set) >= 2; round++ {
 		l := r.newPageLink(set, sharedFrom)
-		res := esbuildBuild(l.opts)
+		// A plugin marks the build mixed while it runs; a replay runs none,
+		// so only an unmixed build is kept.
+		res := cachedEsbuild(r.impls.esb, r.linkSig(set, sharedFrom), l.opts, func(api.BuildResult) bool { return !l.mixed.Load() })
 		if len(res.Errors) > 0 && !l.mixed.Load() {
 			// A module that imports a name the shared stub of a package
 			// lacks belongs to a page without boundaries for the package

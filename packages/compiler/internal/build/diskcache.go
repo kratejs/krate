@@ -36,6 +36,11 @@ type buildDiskCache struct {
 	fingerprint string
 	enabled     bool
 
+	// perBuild trusts a file's hash for the rest of the build once taken:
+	// a one-shot build reads its inputs while nothing edits them, and the
+	// pages share most of their files.
+	perBuild bool
+
 	dirOnce sync.Once
 	mu      sync.Mutex
 	memo    map[string]cachedFileHash
@@ -101,6 +106,33 @@ type diskPageEntry struct {
 	// IslandEntries are the island chunk entries of the page; a replay
 	// registers them so the site-wide island bundle still contains them.
 	IslandEntries []islandEntry
+
+	// What a request-time page hands the server bundle, prerender and
+	// manifest passes.
+	Regions           []Region
+	GoBaked           map[string]string
+	ServerPage        bool
+	Prerender         bool
+	PrerenderRequired bool
+	PrerenderSeedISR  bool
+	ServerExports     []ServerExport
+	MetadataSegments  []metaSegment
+	MetadataPageFiles string
+	ClientBoundaries  []ClientBoundary
+	ServerActions     bool
+	ComposedLayouts   []string
+	IslandStubs       *islandServerStubs
+	// ChunkBoundaries are every boundary whose chunk check the page waited
+	// for (its own and its layouts'). A replay asks for their chunks again,
+	// which registers their island entries the way the build did.
+	ChunkBoundaries []ClientBoundary
+	// LazyFiles are the lazy chunk files written next to the page script,
+	// by name.
+	LazyFiles map[string]string
+	// IslandLoader records that the page wrote the island loader chunk.
+	IslandLoader bool
+	// Params are the params of a generateStaticParams page.
+	Params map[string]string
 }
 
 // diskCacheEnabled reports whether the cross-run page cache is active. It is
@@ -153,7 +185,7 @@ func (c *buildDiskCache) setEnvHash(envHash string) {
 // diskCacheSchema is bumped whenever the shape or the semantics of cached page
 // output change (e.g. new emit passes such as DCE or source maps) so entries
 // written by an older pipeline can never be replayed.
-var diskCacheSchema = "7"
+var diskCacheSchema = "8"
 
 var (
 	buildStampOnce  sync.Once
@@ -207,7 +239,7 @@ func (c *buildDiskCache) hashFile(path string) (string, bool) {
 	}
 	mtime, size := s.Mtime.UnixNano(), s.Size
 	c.mu.Lock()
-	if h, ok := c.memo[path]; ok && h.mtime == mtime && h.size == size && size > diskCacheVerifyLimit {
+	if h, ok := c.memo[path]; ok && h.mtime == mtime && h.size == size && (c.perBuild || size > diskCacheVerifyLimit) {
 		c.mu.Unlock()
 		return h.hash, true
 	}
