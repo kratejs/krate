@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -108,9 +107,6 @@ func cachedEsbuild(c *esbuildDisk, sig string, opts api.BuildOptions, keep func(
 	if res, ok := c.replay(key, opts.Write); ok {
 		return res
 	}
-	if os.Getenv("KRATE_DEBUG_ESBUILD_CACHE") != "" {
-		fmt.Fprintf(os.Stderr, "esbuild cache miss: %s %s\n", callerSite(2), key[:12])
-	}
 	wantMeta := opts.Metafile
 	opts.Metafile = true
 	res := esbuildBuildFrom(opts, 3, "")
@@ -176,14 +172,6 @@ func (c *esbuildDisk) replay(key string, write bool) (api.BuildResult, bool) {
 		return api.BuildResult{}, false
 	}
 	if d, ok := c.digest(e.Inputs); !ok || d != e.Digest || !c.generatedFresh(e) {
-		if os.Getenv("KRATE_DEBUG_ESBUILD_CACHE") != "" {
-			for _, in := range e.Inputs {
-				if _, ok := c.hash(in); !ok {
-					fmt.Fprintf(os.Stderr, "esbuild cache: input gone: %s\n", in)
-				}
-			}
-			fmt.Fprintf(os.Stderr, "esbuild cache: digest differs (%d inputs)\n", len(e.Inputs))
-		}
 		c.misses.Add(1)
 		return api.BuildResult{}, false
 	}
