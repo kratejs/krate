@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/kratejs/krate/packages/compiler/internal/kratedocs"
 )
 
 // MCP requires structuredContent to be a JSON object; Claude Code rejects the
@@ -46,6 +48,9 @@ func TestStructuredContentIsAlwaysAnObject(t *testing.T) {
 }
 
 func TestSearchDocsFullIsBoundedAndSlugReadsAPage(t *testing.T) {
+	if kratedocs.Count() == 0 {
+		t.Skip("framework docs not synced (run node scripts/sync-krate-docs.mjs)")
+	}
 	svc := newTestService(t, nil)
 	out, res := invoke(t, svc, "search_docs", map[string]any{"query": "server actions use server form", "full": true, "limit": 8})
 	if res.IsError {
