@@ -1,6 +1,7 @@
 package irtree
 
 import (
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -491,6 +492,7 @@ func (b *builder) discoverReturnSlots(childFn *ast.FnDecl, childID SlotID, attrs
 	b.liveProps, b.livePropsParam = nil, ""
 	b.localFnBody = childFn.Body
 	b.localJSXInits = nil
+	b.buildTimeNames = withBuildTimeNames(b.buildTimeNames, childFn)
 	b.locateOnly++
 	slots := b.buildSlotNodes(ret, string(childID))
 	b.locateOnly--
@@ -498,6 +500,28 @@ func (b *builder) discoverReturnSlots(childFn *ast.FnDecl, childID SlotID, attrs
 	b.popComponentCtx()
 	b.pendingPropsRegs = regs
 	return slots
+}
+
+// withBuildTimeNames returns names extended with the params, rest param and
+// body bindings of fn, a component rendered at build time only.
+func withBuildTimeNames(names map[string]bool, fn *ast.FnDecl) map[string]bool {
+	out := maps.Clone(names)
+	if out == nil {
+		out = make(map[string]bool)
+	}
+	add := func(n string) {
+		if n != "" && n != "children" {
+			out[n] = true
+		}
+	}
+	for _, n := range extractParamNames(fn) {
+		add(n)
+	}
+	add(fnRestParamName(fn))
+	for _, n := range blockBindingNames(fn.Body) {
+		add(n)
+	}
+	return out
 }
 
 // buildClientComponentSlot builds a component through buildComponentNode with

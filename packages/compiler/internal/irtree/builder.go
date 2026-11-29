@@ -358,8 +358,12 @@ type componentCtx struct {
 	localSignals    map[string]ast.Expr // component-local signal context (name -> initial expr)
 	signalSetters   map[string]bool     // component-local signal setter names
 	localParamNames map[string]bool     // component parameter names (destructured or not) for undefined folding
-	refObjectVars   map[string]bool     // component-local names bound to a useRef {current:...} object
-	refCallbackVars map[string]bool     // component-local names bound to a function (callback-ref targets)
+	// buildTimeNames holds the params and locals of the build-time-rendered
+	// (SSREval) components whose return is being built. They have no binding
+	// in the hydration scope a child's props registration runs in.
+	buildTimeNames  map[string]bool
+	refObjectVars   map[string]bool // component-local names bound to a useRef {current:...} object
+	refCallbackVars map[string]bool // component-local names bound to a function (callback-ref targets)
 	// shadow is the chain of nested lexical scopes active during an expression
 	// walk. Names it declares shadow component-level signals and locals.
 	shadow *bindingScope
@@ -430,6 +434,8 @@ type builder struct {
 	// client components and are never emitted (a build-time evaluated
 	// component's own return JSX); warnings about rendered output are skipped.
 	locateOnly int
+	// warnedBuildTimeProps dedupes KR8357 by registration id and prop name.
+	warnedBuildTimeProps map[string]bool
 	// propExprSlots collects the slots of the client component being built
 	// that read a JSX prop, to attach the prop's component slots afterwards.
 	propExprSlots []*ExprSlot

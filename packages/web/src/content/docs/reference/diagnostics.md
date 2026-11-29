@@ -1210,6 +1210,12 @@ The `source` of a redirect, rewrite or header rule, or the `value` of one of its
 
 The build runs the statements of a component body that build up a value (loops, `switch`, `try`, labelled blocks, `push`, `splice`, `sort`, `Map.set` and so on) so the result is rendered into the page. This statement uses a construct the build cannot run, or ran past the limit of 100000 loop iterations per component, so the value it builds is left to the browser (the markup is empty until the page hydrates, or the build reports KR8352 for a component without state). The message names the statement and the reason. Rewrite the statement with plain loops, array methods, `Map` and `Set` over props, locals and module constants, or compute the value in one expression. A value that depends on state, such as a signal, is expected to be computed in the browser and does not produce this warning.
 
+### KR8357
+
+**Client component prop reads a build-time-only value**
+
+A component without state (no `"use client"`, no signals or handlers) is rendered at build time and sends no code to the browser. When it renders a client component, the props it passes are written into the page's hydration script, so they must be values the build can determine, such as literals, module constants, or its own props when the caller passes literal values. This prop reads one of that component's params or locals whose value the build could not determine, so the client component receives `undefined` for it after hydration (the server-rendered markup is unaffected). Pass a value known at build time, or mark the component that computes the value `"use client"` so the computation runs in the browser too.
+
 ### KR8360
 
 **Component state resets when the condition flips**

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/kratejs/krate/packages/compiler/ast"
+	"github.com/kratejs/krate/packages/compiler/internal/diag"
 	"github.com/kratejs/krate/packages/compiler/internal/escape"
 	"github.com/kratejs/krate/packages/compiler/internal/jsvalue"
 	"github.com/kratejs/krate/packages/compiler/internal/resolver"
@@ -1147,6 +1148,9 @@ func (b *builder) childPropsReg(id string, props map[string]ast.Expr) PropsReg {
 			// grandchild sees updates.
 			val = generateExprJS(expr, b.sigMap())
 		}
+		if b.readsBuildTimeName(val) && !b.referencesSignal(expr) {
+			val = b.buildTimePropValue(id, name, expr)
+		}
 		if val == "" {
 			val = "undefined"
 		}
@@ -1175,6 +1179,48 @@ func (b *builder) serverPropValue(expr ast.Expr) (string, bool) {
 	}
 	js := generateExprJS(lit, nil)
 	return js, js != ""
+}
+
+// readsBuildTimeName reports whether a rendered prop value reads a param or
+// local of a build-time-rendered component (see buildTimeNames).
+func (b *builder) readsBuildTimeName(js string) bool {
+	if len(b.buildTimeNames) == 0 || js == "" {
+		return false
+	}
+	found := false
+	scanJSIdents(js, func(name string) {
+		if b.buildTimeNames[name] {
+			found = true
+		}
+	})
+	return found
+}
+
+// buildTimePropValue folds a prop value that reads a build-time-only binding
+// to a literal, since the registration runs where that binding does not
+// exist. A value with no literal form is reported (KR8353) and registered as
+// undefined instead of throwing a ReferenceError during hydration.
+func (b *builder) buildTimePropValue(id, name string, expr ast.Expr) string {
+	v := b.evalValue(expr)
+	if !v.ContainsUnknown() && !v.IsFunction() && !v.IsJSX() && !v.ContainsJSXNode() {
+		if lit := jsvalue.ToAST(v); lit != nil {
+			if js := generateExprJS(lit, nil); js != "" {
+				return js
+			}
+		}
+	}
+	key := id + "\x00" + name
+	if !b.warnedBuildTimeProps[key] {
+		if b.warnedBuildTimeProps == nil {
+			b.warnedBuildTimeProps = make(map[string]bool)
+		}
+		b.warnedBuildTimeProps[key] = true
+		d := b.diagAt(expr.Pos(), diag.SeverityWarning,
+			"prop "+name+"={"+generateExprJS(expr, nil)+"} passed to a client component reads a value of a component rendered at build time; the build cannot determine it, so the client component gets undefined after hydration",
+			"pass a value known at build time (a literal, a module constant or a prop with a literal value), or mark the component that computes the value \"use client\" so it exists in the browser")
+		b.warnings = append(b.warnings, d.WithCode(diag.CodeBuildTimePropUnknown))
+	}
+	return "undefined"
 }
 
 // isSignalDerivedProp reports whether a call-site prop value reads one of the
