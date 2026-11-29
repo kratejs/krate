@@ -80,7 +80,7 @@ inspection. Applied edits are transactional and reversible with `undo`.
 
 ## Tools
 
-Krate ships 61 tools. They fall into groups, and each tool has a JSON
+Krate ships 64 tools. They fall into groups, and each tool has a JSON
 input schema, a description written for model tool selection, and bounded output
 (`limit` and `cursor` on every list).
 
@@ -93,6 +93,9 @@ server lists the **core** profile and leaves out:
   `list_changes` (use `git_diff`; `undo` still reverts MCP edits), `explain`
   (use `explain_page` and `impact`) and `apply_fix` (use `edit_file`);
 - one-off migrations: `upgrade` and `migrate_nextjs`;
+- the visual editing tools `jsx_inspect`, `jsx_edit` and `list_components`,
+  which editors such as Krate Studio call by name (agents edit code with
+  `edit_file`);
 - tools that run project code and are not enabled in `allowTasks`:
   `dev_server`, `page_check`, `browser_eval`, `typecheck` and `format_file`.
 
@@ -198,6 +201,14 @@ gated tools for a session with `--allow-tasks`:
 | `create_component` | Scaffold a component (`client`/`static`/`server`, optional CSS); returns a diff |
 | `create_content` | Create an entry in a content collection, validated against its schema; returns a diff |
 | `edit_content` | Edit a content entry (full replace, frontmatter rewrite, or find+replace); schema-checked |
+
+### Visual editing (`--tools all`)
+
+| Tool | Description |
+|------|-------------|
+| `jsx_inspect` | Describe the JSX element at a source location: attributes, class tokens, style entries, children, `.map`/conditional context, enclosing component, imports |
+| `jsx_edit` | Edit that element with structured ops (attributes, classes, style, text, move, remove, insert with imports, extract component); returns a diff |
+| `list_components` | The components the project exports, with props read from their TypeScript types and their JSX usage counts |
 
 Every tool advertises [annotations](https://modelcontextprotocol.io/specification/2025-06-18/basic/tools#tool-annotations)
 (read-only, additive, destructive) so clients know what to auto-approve and
@@ -431,7 +442,7 @@ The file tools let the agent discover and manage arbitrary project files
 
 `create_page`, `edit_file`, `apply_patch`, `batch_edit`, `create_file`,
 `delete_file`, `move_file`, `create_component`, `create_content`,
-`edit_content`, `apply_fix`, and `apply_safe_fixes` **default to a dry-run** that returns a unified diff. Pass
+`edit_content`, `apply_fix`, `apply_safe_fixes` and `jsx_edit` **default to a dry-run** that returns a unified diff. Pass
 `"apply": true` to write. This gives the agent (and you) an approval step before
 anything changes on disk.
 
@@ -439,6 +450,55 @@ All writes go through one transaction layer: edits are validated before commit,
 multi-file operations are rolled back on failure, and applied transactions can
 be reversed with `undo`. `apply_patch` accepts unified diffs; `batch_edit`
 accepts structured operations; both support per-file `expectedSha256` checks.
+
+### Visual editing tools
+
+These tools work on one JSX element at a **source location**: the
+`file:line:col` of its opening tag's `<` (1-based line, column in UTF-16
+units), the value `data-krate-src` carries in `krate dev` with
+[dev source locations](/docs/features/source-locations/) on. They parse with the
+compiler's own parser, so a location taken from the page is the element the
+tool reads. A file the Krate parser rejects (for example one with a TypeScript
+`enum`) is refused.
+
+`jsx_inspect {file, line, col}` returns the element's `tag`, `intrinsic`,
+`selfClosing`, `range` and `openingRange`, its `attributes`
+(`{name, kind: "string" | "expression" | "spread" | "boolean", text, value | expression, range}`),
+`className` (`tokens` of a string literal, editable; of a template literal, the
+static whole words; of a `cn`/`clsx`/`cx`/`classnames`/`twMerge` call, its string
+arguments), `style` (the entries of a literal style object),
+`children` (`{index, kind: "element" | "fragment" | "text" | "expression", tag, text, range, loc}`),
+`inMap`, `inConditional`, `dyn`, `movable`, `parent`, `siblings`, the enclosing
+`component` (`{name, exported, default, file, range}`), the file's `imports`,
+the element's `source` and the file's `sha256`. Every range is
+`{start: {line, col, offset}, end: {line, col, offset}}` with byte offsets.
+
+`jsx_edit {file, line, col, ops, apply, expectedSha256}` runs `ops` in order and
+all or nothing, re-parses the result and only rewrites the spans that change
+(the rest of the file stays byte-identical, CRLF files keep CRLF). Locations in
+ops refer to the file before the edit. The result names the element's new
+location.
+
+| Op | Arguments | Notes |
+|----|-----------|-------|
+| `setAttr` | `name`, `value: {string}` or `{expression}` | Replaces the attribute or appends it (on its own line when the attributes are one per line) |
+| `removeAttr` | `name` | |
+| `setClass` | `add[]`, `remove[]` | String-literal `className`/`class` only (created when absent); a template literal or `cn()` call is refused |
+| `setStyle` | `set: {camelCase: value}`, `remove[]` | Merges into a literal `style={{...}}`, creating it when absent; values are written as strings, `--custom` properties are quoted |
+| `setText` | `index`, `text` | Replaces a static text child (see `children`); `& < > { }` are escaped |
+| `move` | `before` or `after: {line, col}` | Moves the element, re-indented, before or after a sibling of the same parent; refused across parents and for `.map` rows |
+| `remove` | | Removes a child element (whole lines when it is alone on them); a component's root is refused |
+| `insert` | `position: firstChild \| lastChild \| before \| after`, `jsx`, `imports: [{from, names[], default}]` | Inserts parsed JSX, indented to its place; imports merge into an existing declaration of the module without duplicates |
+| `extractComponent` | `name`, `path` | Moves the subtree into `export function Name()` in a new `.tsx`/`.jsx` file, copying the imports it uses, replaces it with `<Name />` and imports it; refused when the subtree uses local variables (they are listed) |
+
+`list_components {query, pages}` lists the components the project's `.tsx`
+and `.jsx` files export: `name`, `export` (`"default"` or the name), `file`,
+`loc`, `propsType`, `props` (`{name, type, optional, options}`, `options` for a
+union of string literals, read from an inline type, an interface or a type
+alias of the same file, following `extends` and `&`), `unresolved` (parts of
+the props type it could not read, such as imported types) and `usages` (JSX
+uses across the project). Pages and layouts are left out unless `pages` is
+true.
 
 ### Permissions (`.krate/mcp.json`)
 
