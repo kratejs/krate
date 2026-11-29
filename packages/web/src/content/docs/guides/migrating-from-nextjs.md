@@ -135,8 +135,9 @@ The first pass:
   `import { Image as NextImage } from "@krate/runtime"`, and `ImageProps` /
   `LinkProps` become `import type` from `@krate/runtime`. Krate's `<Image>`
   optimises images during the build, so an `<Image src={...}>` whose src is only
-  known at run time (a prop, a field) is listed as manual work: render `<img>`
-  there;
+  known at run time (a field of fetched data, state) is listed as manual work:
+  render `<img>` there. A wrapper that passes its own `src` prop on is not
+  listed; the build resolves it per call site;
 - translates static `next.config.*` redirects, rewrites, headers, `basePath`, and
   image breakpoints/formats/remote patterns into the generated config (also when
   `redirects()`, `rewrites()` or `headers()` is an `async` function that returns a

@@ -177,6 +177,11 @@ type Emitter struct {
 	// nil, dynamic-name icons are left as unknown components.
 	IconResolver func(name string, attrs []*ast.JSXAttr) (string, bool)
 
+	// ImageLowerer compiles an <Image> whose props a build-time component
+	// passes through (`<Image {...props}/>`) once SSR evaluation has resolved
+	// them for the call site. When nil, such an <Image> is an unknown component.
+	ImageLowerer func(*ast.JSXElement) (*ast.JSXElement, []irtree.HookDiag)
+
 	// EvalJS is wired by the build to the embedded QuickJS engine. It evaluates
 	// self-contained JS expressions with full built-ins (Date, Math, String,
 	// Number, ...) so server-component SSR computes globals like Date.now()
@@ -627,6 +632,7 @@ func (e *Emitter) emitSSREvaluated(node *irtree.ComponentNode) SlotOutput {
 		}
 	}
 	eval.SetCallerValues(node.SSREvalCaller)
+	eval.imageLower = e.ImageLowerer
 	if e.IconResolver != nil {
 		eval.iconEmit = func(name string, attrs []*ast.JSXAttr) (string, bool) {
 			return e.IconResolver(name, attrs)
@@ -1160,6 +1166,7 @@ func (e *Emitter) emitSlotsParallel(slots []irtree.SlotNode) SlotOutput {
 		sub := NewEmitter()
 		sub.functions = e.functions
 		sub.IconResolver = e.IconResolver
+		sub.ImageLowerer = e.ImageLowerer
 		sub.EvalJS = e.EvalJS
 		sub.BasePath = e.BasePath
 		sub.GoComponents = e.GoComponents

@@ -136,6 +136,10 @@ func dynamicImageSrc(src, tag string) bool {
 			continue
 		case isIdent(v) && moduleConstOrImport(src, v):
 			continue
+		case propPassthrough(src, v):
+			// A wrapper passing its own src prop on: the build resolves it per
+			// call site, and reports a call site whose value is dynamic.
+			continue
 		}
 		return true
 	}
@@ -153,6 +157,20 @@ func isIdent(s string) bool {
 		return false
 	}
 	return true
+}
+
+// propPassthrough reports whether v reads a component's own prop: a name
+// destructured in a parameter list (`({ src, ...rest }) =>`) or `p.name` of a
+// parameter p.
+func propPassthrough(src, v string) bool {
+	if isIdent(v) {
+		return regexp.MustCompile(`\(\s*\{[^()]*\b` + regexp.QuoteMeta(v) + `\b[^()]*\}`).MatchString(src)
+	}
+	obj, prop, ok := strings.Cut(v, ".")
+	if !ok || !isIdent(obj) || !isIdent(prop) {
+		return false
+	}
+	return regexp.MustCompile(`(?:function\s*\w*\s*\(|\(|\b)\s*` + regexp.QuoteMeta(obj) + `\s*(?::[^)]*)?\)\s*(?:=>|\{)`).MatchString(src)
 }
 
 func moduleConstOrImport(src, name string) bool {

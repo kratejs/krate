@@ -40,7 +40,9 @@ func init() {
 			Title: "Image prop must be known at build time",
 			Explanation: "An `<Image>` generates its variants during the build, so src, width, height, quality and priority " +
 				"must be literals (or consts initialised with literals) by the time the page is rendered. A value " +
-				"that only exists in the browser cannot be used. alt, sizes and className may be expressions.",
+				"that only exists in the browser (state, fetched data) cannot be used; render a plain <img> for it. " +
+				"An imported image works, and so does a wrapper component that passes these props through to <Image> " +
+				"(`<Image {...props}/>`) when each call site passes a build-time value. alt, sizes and className may be expressions.",
 		},
 		CodeInfo{
 			Code:  CodeImageAlt,

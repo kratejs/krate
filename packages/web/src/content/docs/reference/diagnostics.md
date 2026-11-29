@@ -1274,7 +1274,7 @@ A remote `<Image src="https://...">` is only passed through when its host matche
 
 **Image prop must be known at build time**
 
-An `<Image>` generates its variants during the build, so src, width, height, quality and priority must be literals (or consts initialised with literals) by the time the page is rendered. A value that only exists in the browser cannot be used. alt, sizes and className may be expressions.
+An `<Image>` generates its variants during the build, so src, width, height, quality and priority must be literals (or consts initialised with literals) by the time the page is rendered. A value that only exists in the browser (state, fetched data) cannot be used; render a plain &lt;img&gt; for it. An imported image works, and so does a wrapper component that passes these props through to &lt;Image&gt; (`<Image {...props}/>`) when each call site passes a build-time value. alt, sizes and className may be expressions.
 
 ### KR8804
 

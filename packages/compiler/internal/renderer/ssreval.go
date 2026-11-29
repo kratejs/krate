@@ -90,6 +90,10 @@ type SSREval struct {
 	// resolved so the default path applies.
 	iconEmit func(name string, attrs []*ast.JSXAttr) (html string, handled bool)
 
+	// imageLower lowers an <Image> to <picture> once its props are resolved
+	// for the call site (see Emitter.ImageLowerer).
+	imageLower func(*ast.JSXElement) (*ast.JSXElement, []irtree.HookDiag)
+
 	// childrenRawText holds the unescaped text of the current component frame's
 	// call-site children (text + evaluated expressions, no HTML escaping). It
 	// lets compile-time processors like <SyntaxHighlight> chroma-highlighting
@@ -1431,6 +1435,45 @@ func (e *SSREval) expandSSRSpreadAttrsChildren(attrs []*ast.JSXAttr) ([]*ast.JSX
 
 // JSX
 
+// evalImage lowers an <Image> left in a build-time component because its
+// props come from the component's own props (`<Image {...props}/>`,
+// `src={src}`): spreads expand and each known scalar value becomes a literal
+// for this call site, then the image hook compiles it.
+func (e *SSREval) evalImage(el *ast.JSXElement) string {
+	attrs, _ := e.expandSSRSpreadAttrs(el.Opening.Attributes)
+	resolved := make([]*ast.JSXAttr, 0, len(attrs))
+	for _, a := range attrs {
+		if a != nil && !a.Spread && a.Value != nil {
+			if _, isLit := a.Value.(*ast.Literal); !isLit {
+				if lit := irtree.ScalarLiteral(e.value(a.Value), a.Value.Pos()); lit != nil {
+					cp := *a
+					cp.Value = lit
+					a = &cp
+				}
+			}
+		}
+		resolved = append(resolved, a)
+	}
+	cp := *el
+	opening := *el.Opening
+	opening.Attributes = resolved
+	cp.Opening = &opening
+	out, ds := e.imageLower(&cp)
+	for _, d := range ds {
+		if d.Warning {
+			continue
+		}
+		e.errs = append(e.errs, e.located(diag.Diagnostic{Line: el.Position.Line, Col: el.Position.Col, Message: d.Msg, Hint: d.Hint, Code: d.Code}))
+	}
+	if out == nil || out == &cp {
+		if len(ds) == 0 {
+			e.addDiag(el.Position, "<Image> could not be lowered at build time", "Pass src as a string known at build time.")
+		}
+		return ""
+	}
+	return e.evalJSX(out)
+}
+
 // resolveIconName evaluates the `name` attribute of an <Icon> element.
 func (e *SSREval) resolveIconName(el *ast.JSXElement) string {
 	for _, attr := range el.Opening.Attributes {
@@ -1704,6 +1747,10 @@ func (e *SSREval) evalJSX(el *ast.JSXElement) string {
 				Code:    diag.CodeIconUnresolved}))
 			return ""
 		}
+	}
+
+	if name == "Image" && e.imageLower != nil {
+		return e.evalImage(el)
 	}
 
 	if name == "SyntaxHighlight" {

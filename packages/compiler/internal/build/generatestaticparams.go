@@ -684,6 +684,7 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 	if err != nil {
 		return nil, "", err
 	}
+	b.noteAssetSources(bundle.AssetFiles)
 
 	entryModule := findEntryModule(bundle.Modules)
 	if entryModule == nil || entryModule.Program == nil {
@@ -855,6 +856,7 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 		emitter := renderer.NewEmitter()
 		emitter.DevInspect = b.DevMode
 		emitter.IconResolver = b.iconResolver
+		emitter.ImageLowerer = b.lowerImageLate
 		emitter.EvalJS = b.jsExprEvaluator()
 		emitter.BasePath = b.Cfg.BaseURLPath()
 		emitter.CodeTheme = b.Cfg.Markdown.CodeTheme

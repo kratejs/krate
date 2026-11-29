@@ -66,8 +66,22 @@ func TestNextImageDefaultAndNamedImports(t *testing.T) {
 	if strings.Contains(out, "next/image") || len(rewrites) == 0 {
 		t.Errorf("next/image import left in place:\n%s", out)
 	}
-	if len(manual) != 1 || !strings.Contains(manual[0], "KR8803") {
-		t.Errorf("a run-time src must be reported: %q", manual)
+	if len(manual) != 0 {
+		t.Errorf("a wrapper passing its src prop on resolves per call site, nothing to report: %q", manual)
+	}
+	for _, c := range []struct {
+		src     string
+		dynamic bool
+	}{
+		{"function Img(props) { return <NextImage src={props.src} alt='' /> }", false},
+		{"const Img = (p: ImageProps) => <NextImage src={p.src} alt='' />", false},
+		{"export function Avatar({ user }) { return <NextImage src={user.avatar} alt='' /> }", true},
+		{"export function Shot() { const [s] = useState('/a.png'); return <NextImage src={s} alt='' /> }", true},
+	} {
+		_, _, manual = rewriteNextGlobalImports("import NextImage from 'next/image'\n" + c.src + "\n")
+		if got := len(manual) == 1 && strings.Contains(manual[0], "KR8803"); got != c.dynamic {
+			t.Errorf("%s: reported=%v, want %v (%q)", c.src, got, c.dynamic, manual)
+		}
 	}
 
 	out, _, manual = rewriteNextGlobalImports("import Image from \"next/image\";\nimport Link, { type LinkProps } from \"next/link\";\nimport { StaticImageData } from \"next/image\";\nconst hero = \"/hero.png\";\nexport const A = (p: LinkProps) => <Link {...p}><Image src={hero} alt=\"\" /><Image src=\"/b.png\" alt=\"\" /></Link>;\n")
@@ -99,8 +113,8 @@ func TestSharedNextImageWrapperIsRewritten(t *testing.T) {
 	if f == nil || strings.Contains(string(f.Content), "next/image") {
 		t.Fatalf("components/Image.tsx not rewritten: %+v", f)
 	}
-	if !hasManualReason(rep, "components/Image.tsx", "KR8803") {
-		t.Errorf("run-time src not reported: %+v", rep.Manual)
+	if hasManualReason(rep, "components/Image.tsx", "KR8803") {
+		t.Errorf("a src prop passed through is resolved per call site, not a manual item: %+v", rep.Manual)
 	}
 }
 

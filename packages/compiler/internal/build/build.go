@@ -205,6 +205,10 @@ type Builder struct {
 	// metadataCache holds evaluated metadata results (metadataKey ->
 	// metadataResult).
 	metadataCache sync.Map
+
+	// assetSources maps the hashed URL of an imported asset (/assets/...) to
+	// its source file, so <Image src={importedAsset}> can read the image.
+	assetSources sync.Map
 	// warned holds the warnings this builder printed in its current build.
 	warned warningSet
 	// devWarnings are the warnings of each page's latest dev build, for the
@@ -2758,6 +2762,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 	if err != nil {
 		return nil, "", fmt.Errorf("bundling page %s: %w", page, err)
 	}
+	b.noteAssetSources(bundle.AssetFiles)
 	if err := b.contextErr(); err != nil {
 		return nil, "", err
 	}
@@ -3107,6 +3112,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		emitter.DevInspect = b.DevMode
 		emitter.CodeTheme = b.Cfg.Markdown.CodeTheme
 		emitter.IconResolver = b.iconResolver
+		emitter.ImageLowerer = b.lowerImageLate
 		emitter.EvalJS = b.jsExprEvaluator()
 		emitter.BasePath = b.Cfg.BaseURLPath()
 		emitter.GoComponents = pageOpts.GoComponents
@@ -3120,6 +3126,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 			em.DevInspect = b.DevMode
 			em.CodeTheme = b.Cfg.Markdown.CodeTheme
 			em.IconResolver = b.iconResolver
+			em.ImageLowerer = b.lowerImageLate
 			em.EvalJS = b.jsExprEvaluator()
 			em.BasePath = b.Cfg.BaseURLPath()
 			em.GoComponents = opts.GoComponents
@@ -4014,6 +4021,7 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	if err != nil {
 		return nil, "", nil, false, fmt.Errorf("bundling layout %s: %w", layoutPath, err)
 	}
+	b.noteAssetSources(layoutBundle.AssetFiles)
 	if err := layoutBundle.SyncActionError(); err != nil {
 		return nil, "", nil, false, fmt.Errorf("bundling layout %s: %w", layoutPath, err)
 	}
@@ -4161,6 +4169,7 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	emitter.DevInspect = b.DevMode
 	emitter.CodeTheme = b.Cfg.Markdown.CodeTheme
 	emitter.IconResolver = b.iconResolver
+	emitter.ImageLowerer = b.lowerImageLate
 	emitter.EvalJS = b.jsExprEvaluator()
 	emitter.BasePath = b.Cfg.BaseURLPath()
 	emitter.GoComponents = opts.GoComponents
@@ -5338,6 +5347,22 @@ func substituteImportMetaURL(hydrationJS, outName, jsFile, basePath string) stri
 	// new URL() requires an absolute base, so a bare root-relative path would
 	// throw for the very idiom this exists to support.
 	return strings.ReplaceAll(hydrationJS, "import.meta.url", "(location.origin+"+strconv.Quote(pageScriptSrc(outName, jsFile, basePath))+")")
+}
+
+// noteAssetSources records the source file of each imported asset URL.
+func (b *Builder) noteAssetSources(assets map[string]string) {
+	for src, url := range assets {
+		b.assetSources.Store(url, src)
+	}
+}
+
+// assetSource returns the source file of an imported asset URL.
+func (b *Builder) assetSource(url string) (string, bool) {
+	v, ok := b.assetSources.Load(url)
+	if !ok {
+		return "", false
+	}
+	return v.(string), true
 }
 
 // writeAssetFiles copies every registered asset into the output directory at
