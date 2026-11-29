@@ -92,7 +92,7 @@ export default function Counter() {
 | `Suspense` | a real boundary: fallback while anything inside is pending |
 | `<Fragment>` / `<React.Fragment>` | a JSX fragment |
 | `react/jsx-runtime`, `jsx`, `jsxs`, `jsxDEV` | lowered to Krate JSX |
-| `react-dom` / `react-dom/client` | `createPortal` and `flushSync` map to the compat runtime; `useFormStatus` and `requestFormReset` are supported; `findDOMNode`, `render`, `hydrate` and `unmountComponentAtNode` (removed in React 19) report KR8001 |
+| `react-dom` / `react-dom/client` | `createPortal` and `flushSync` map to the compat runtime (in server code a portal renders nothing, as in React's server HTML); `useFormStatus` and `requestFormReset` are supported; `findDOMNode`, `render`, `hydrate` and `unmountComponentAtNode` (removed in React 19) report KR8001: at build time in your code, and as the error of the call when a package imports them |
 | `Children.only` / `toArray` / `count` | folded at build time on literal input, otherwise compat shim |
 | `Children.map` | folded at build time for a literal list and inline arrow, including `props.children` of a call site written with literal elements (Tabs / RadioGroup); otherwise compat shim |
 | `cloneElement` | folded at build time on a literal element and props, otherwise compat shim |

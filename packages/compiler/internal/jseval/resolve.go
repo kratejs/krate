@@ -32,7 +32,7 @@ func resolveForwarder(fn func(importer, spec string) (string, bool)) api.Plugin 
 					if reactDefaultSpecs[args.Path] {
 						// Libraries do `import React from "react"`; the compat
 						// runtime only has named exports.
-						return api.OnResolveResult{Path: path, Namespace: reactDefaultNS}, nil
+						return api.OnResolveResult{Path: path, Namespace: reactDefaultNS, PluginData: args.Path}, nil
 					}
 					return api.OnResolveResult{Path: path, Namespace: "file"}, nil
 				}
@@ -40,7 +40,18 @@ func resolveForwarder(fn func(importer, spec string) (string, bool)) api.Plugin 
 			})
 			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: reactDefaultNS}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 				target := strconv.Quote(filepath.ToSlash(args.Path))
-				contents := "export * from " + target + ";\nimport * as ns from " + target + ";\nexport default ns;\n"
+				contents := "export * from " + target + ";\nimport * as ns from " + target + ";\n"
+				spec, _ := args.PluginData.(string)
+				hints := filepath.Join(filepath.Dir(args.Path), "hints.js")
+				if st, err := os.Stat(hints); err == nil && !st.IsDir() && strings.HasPrefix(spec, "react-dom") {
+					// The react-dom APIs React 19 removed import fine from a
+					// package and fail with KR8001 when called, as in server
+					// bundles (the runtime's hints module).
+					names := "findDOMNode, render, hydrate, unmountComponentAtNode"
+					contents += "import { " + names + " } from " + strconv.Quote(filepath.ToSlash(hints)) + ";\nexport { " + names + " };\nexport default { ...ns, " + names + " };\n"
+				} else {
+					contents += "export default ns;\n"
+				}
 				return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: filepath.Dir(args.Path)}, nil
 			})
 		},

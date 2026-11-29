@@ -57,3 +57,13 @@ describe('resource hints in the browser', () => {
     expect(document.head.children).toHaveLength(0);
   });
 });
+
+describe('react-dom server stand-ins', () => {
+  it('renders a portal as nothing and reports the removed APIs with KR8001 when called', async () => {
+    const dom = await import('./hints.js');
+    expect(dom.createPortal('x', null)).toBeNull();
+    expect(dom.unstable_batchedUpdates((n: number) => n + 1, 1)).toBe(2);
+    expect(() => dom.findDOMNode(null)).toThrow(/KR8001.*findDOMNode/);
+    expect(() => dom.default.render()).toThrow(/KR8001/);
+  });
+});
