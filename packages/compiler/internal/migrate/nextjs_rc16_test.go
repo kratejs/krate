@@ -138,3 +138,22 @@ func TestNextScriptsBehindEnvPrefixes(t *testing.T) {
 		t.Error("next lint keeps next installed")
 	}
 }
+
+func TestStringMiddlewareMatcherIsStatic(t *testing.T) {
+	for _, cfg := range []string{
+		"export const config = { matcher: '/((?!api|_next/static|favicon.ico).*)' };\n",
+		"const m = \"/((?!api).*)\";\nexport const config = { matcher: m };\n",
+	} {
+		rep := scanGaps(t, map[string]string{
+			"src/app/page.tsx": `export default function P() { return <main/>; }`,
+			"src/proxy.ts":     "export function proxy(request: Request) { return new Response('x'); }\n" + cfg,
+		})
+		if anyManualReason(rep, "matcher") {
+			t.Errorf("a string matcher was reported: %+v", rep.Manual)
+		}
+		mw := findPlan(rep, "src/middleware.ts")
+		if mw == nil || !strings.Contains(string(mw.Content), "__krateMatcher") {
+			t.Errorf("string matcher not translated: %+v", mw)
+		}
+	}
+}

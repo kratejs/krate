@@ -195,6 +195,10 @@ func middlewareMatchers(src string) ([]string, bool, string) {
 			if !ok {
 				return nil, false, "middleware config is not a static object"
 			}
+			if s, ok := stringValue(resolveMatcherString(prop(obj, "matcher"), prog)); ok {
+				// A single matcher string is the one-entry array.
+				return []string{s}, true, ""
+			}
 			arr, ok := resolveMatcherArray(prop(obj, "matcher"), prog, map[string]bool{})
 			if !ok {
 				return nil, false, "middleware matcher is not a static array"
@@ -237,6 +241,36 @@ func resolveMatcherArray(e ast.Expr, prog *ast.Program, seen map[string]bool) (*
 		}
 	}
 	return nil, false
+}
+
+// resolveMatcherString follows a parenthesised or const-bound matcher to its
+// value, so a string matcher can be read like an array one.
+func resolveMatcherString(e ast.Expr, prog *ast.Program) ast.Expr {
+	for depth := 0; depth < 8; depth++ {
+		switch v := e.(type) {
+		case *ast.ParenExpr:
+			e = v.Expr
+			continue
+		case *ast.Identifier:
+			var next ast.Expr
+			for _, stmt := range prog.Body {
+				if vs, ok := stmt.(*ast.VarStmt); ok {
+					for _, d := range vs.Decls {
+						if d.Name == v.Name {
+							next = d.Init
+						}
+					}
+				}
+			}
+			if next == nil {
+				return e
+			}
+			e = next
+			continue
+		}
+		return e
+	}
+	return e
 }
 
 var configExport = regexp.MustCompile(`(?s)export\s+const\s+config\s*(?::[^=]+)?=\s*\{`)
