@@ -10,6 +10,7 @@ import { frame } from './frameloop.js';
 import { isForcedMotionValue, MotionNode, nodeStore, styleObject, type FeatureDefinition, type PresenceContext } from './node.js';
 import { isMotionValue } from './motion-value.js';
 import { setStyle } from './render.js';
+import { warnOnce } from './utils.js';
 import { effect, installExitHook, setRef, untrack } from './runtime.js';
 import { batches, configFromScope, createScope, findScope, resolveScope, type Scope, type ScopeKind } from './scope.js';
 
@@ -147,6 +148,7 @@ function bindProps(h: Host, config: Record<string, any>): void {
         });
         h.node = node;
         node.mountBatch = batches.current;
+        warnMissingFeatures(props, h.features);
         h.style = styleObject(props.style);
         node.mount(h.el);
         node.render();
@@ -184,6 +186,22 @@ function applyStyle(h: Host, style: unknown, node: MotionNode): void {
     if (next[key] === undefined && !isMotionValue(prev[key]) && !isForcedMotionValue(key, node.props) && !node.hasValue(key)) setStyle(el, key, '');
   }
   h.style = next;
+}
+
+const featureProps: Array<[string, string, (p: Record<string, any>) => boolean]> = [
+  ['drag', 'drag', (p) => !!(p.drag || p.dragControls || p.onPan || p.onPanStart || p.onPanEnd)],
+  ['layout', 'layout', (p) => !!(p.layout || p.layoutId !== undefined)],
+  ['hover', 'gesture', (p) => !!(p.whileHover || p.whileTap || p.whileFocus || p.whileInView || p.onHoverStart || p.onTap || p.onViewportEnter)],
+];
+
+// The compiler loads a feature for the props it sees on the element; one that
+// only arrives through a spread ({...props}) has no feature to run it.
+function warnMissingFeatures(props: Record<string, any>, features: Record<string, unknown> | undefined): void {
+  for (const [key, name, uses] of featureProps) {
+    if (uses(props) && !(features && features[key])) {
+      warnOnce(false, `a motion element received ${name} props through a spread, so the compiler did not load the ${name} feature for it. Write one of those props on the element itself.`);
+    }
+  }
 }
 
 function start(h: Host): void {
