@@ -82,7 +82,7 @@ func TestMergeModuleConstantsEntryWins(t *testing.T) {
 	other := parse("other.ts", `const inner = "other-inner"; export { inner as otherAlias };`)
 	entry := parse("page.tsx", `export const label = "from-entry"; export default function P() { return <p>{label}</p>; }`)
 
-	consts, _, _ := mergeModuleConstants(entry, []annotator.ModuleSource{
+	consts, _, _, _ := mergeModuleConstants(entry, []annotator.ModuleSource{
 		{Program: dep, Path: "src/dep.ts"},
 		{Program: other, Path: "src/other.ts"},
 	})

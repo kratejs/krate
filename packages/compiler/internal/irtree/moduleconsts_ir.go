@@ -458,6 +458,9 @@ func localCodeModule(source string) bool {
 // isModuleBinding reports whether name is a module-level value the hydration
 // scope can declare.
 func (b *builder) isModuleBinding(name string) bool {
+	if b.moduleBuildOnly[name] {
+		return false
+	}
 	if _, ok := b.moduleConstInits[name]; ok {
 		return true
 	}

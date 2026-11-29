@@ -17,9 +17,12 @@ import (
 // entry page and its imported modules. Imported modules are visited first and
 // the entry module overwrites on name collisions, and every module's
 // `export { local as remote }` aliases are added (covering re-export barrels).
-func mergeModuleConstants(entry *ast.Program, extra []annotator.ModuleSource) (map[string]string, map[string]ast.Expr, *irtree.ModuleRun) {
-	consts := make(map[string]string)
-	inits := make(map[string]ast.Expr)
+// buildOnly names the bindings only a compiled dependency declares: they fold
+// at build time, but the browser gets them from the bundled package, so the
+// page script must never declare its own copy.
+func mergeModuleConstants(entry *ast.Program, extra []annotator.ModuleSource) (consts map[string]string, inits map[string]ast.Expr, run *irtree.ModuleRun, buildOnly map[string]bool) {
+	consts = make(map[string]string)
+	inits = make(map[string]ast.Expr)
 	add := func(prog *ast.Program, overwrite bool) {
 		if prog == nil {
 			return
@@ -77,9 +80,27 @@ func mergeModuleConstants(entry *ast.Program, extra []annotator.ModuleSource) (m
 	// process.env.NODE_ENV === "production"`, `var omit = (o, k) => ...`.
 	// They come last, so a name the project binds is never shadowed by a
 	// dependency's.
+	own := make(map[string]bool, len(inits)+len(consts))
+	for k := range consts {
+		own[k] = true
+	}
+	for k := range inits {
+		own[k] = true
+	}
 	for _, m := range extra {
 		if isExternalModulePath(m.Path) {
 			add(m.Program, false)
+		}
+	}
+	buildOnly = map[string]bool{}
+	for k := range consts {
+		if !own[k] {
+			buildOnly[k] = true
+		}
+	}
+	for k := range inits {
+		if !own[k] {
+			buildOnly[k] = true
 		}
 	}
 
@@ -91,7 +112,7 @@ func mergeModuleConstants(entry *ast.Program, extra []annotator.ModuleSource) (m
 			runs = append(runs, irtree.RunModule(m.Program, inits))
 		}
 	}
-	run := irtree.MergeModuleRuns(runs...)
+	run = irtree.MergeModuleRuns(runs...)
 
 	// Import aliases (`import { upper as shout }`) bind the local name to the
 	// exported constant's value: the entry's first, then those of the imported
@@ -117,11 +138,13 @@ func mergeModuleConstants(entry *ast.Program, extra []annotator.ModuleSource) (m
 				if v, ok := consts[n.Remote]; ok {
 					if _, taken := consts[local]; overwrite || !taken {
 						consts[local] = v
+						buildOnly[local] = buildOnly[n.Remote]
 					}
 				}
 				if e, ok := inits[n.Remote]; ok {
 					if _, taken := inits[local]; overwrite || !taken {
 						inits[local] = e
+						buildOnly[local] = buildOnly[n.Remote]
 					}
 				}
 			}
@@ -133,7 +156,12 @@ func mergeModuleConstants(entry *ast.Program, extra []annotator.ModuleSource) (m
 			bindAliases(m.Program, false)
 		}
 	}
-	return consts, inits, run
+	for k, v := range buildOnly {
+		if !v {
+			delete(buildOnly, k)
+		}
+	}
+	return consts, inits, run, buildOnly
 }
 
 // isExternalModulePath reports whether a module is a compiled dependency under
@@ -148,7 +176,7 @@ func isExternalModulePath(p string) bool {
 // constants and classes, namespace-merged vars, the imported modules' top-level
 // statements, and `import * as ns` objects.
 func applyModuleBindings(opts *irtree.BuildOptions, root, entryPath string, entry *ast.Program, extra []annotator.ModuleSource) {
-	opts.ModuleConsts, opts.ModuleConstInits, opts.ModuleRun = mergeModuleConstants(entry, extra)
+	opts.ModuleConsts, opts.ModuleConstInits, opts.ModuleRun, opts.ModuleBuildOnly = mergeModuleConstants(entry, extra)
 	bindDefaultImports(opts.ModuleConsts, opts.ModuleConstInits, annotator.ResolverOf(extra), root, entryPath, entry, extra)
 	declOnly := map[string]bool{}
 	var stmts []ast.Stmt

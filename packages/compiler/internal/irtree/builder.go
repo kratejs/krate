@@ -94,6 +94,10 @@ type BuildOptions struct {
 	// the final values of bindings it changes, and the bindings it leaves
 	// unknown (see modulerun.go).
 	ModuleRun *ModuleRun
+	// ModuleBuildOnly names module constants only a compiled dependency
+	// declares. They fold at build time, but the page script never declares
+	// them: the browser reads them from the bundled package.
+	ModuleBuildOnly map[string]bool
 	// ModuleDeclOnly names imported `var X;` bindings that only a module
 	// statement initializes (a lowered TS namespace). ModuleNamespaces maps a
 	// namespace-import binding (`import * as ns`) to its exports (name ->
@@ -178,6 +182,7 @@ func newBuilder(prog *ast.Program, ann *Annotations, opts BuildOptions) *builder
 		moduleStmts:       append(append([]ast.Stmt(nil), opts.ModuleStmts...), collectModuleStmts(prog)...),
 		moduleLets:        collectModuleLets(prog),
 		moduleDeclOnly:    mergeDeclOnly(prog, opts),
+		moduleBuildOnly:   opts.ModuleBuildOnly,
 		moduleNS:          opts.ModuleNamespaces,
 		clientStmts:       opts.ClientModuleStmts,
 		clientStmtKeys:    clientStmtKeys(opts.ClientModuleStmts),
@@ -478,6 +483,7 @@ type builder struct {
 	vendorLocals      map[string]bool
 	moduleLets        map[string]bool // module-level let/var bindings (mutable, so shared)
 	moduleDeclOnly    map[string]bool // `var X;` bindings initialized by module statements
+	moduleBuildOnly   map[string]bool // dependency constants the page script never declares
 	moduleNS          map[string]map[string]string
 	nsUse             map[string]map[string]bool
 	sharedModuleVars  []string // hoisted declarations for moduleLets and their dependencies

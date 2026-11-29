@@ -28,7 +28,7 @@ func TestMergeModuleConstantsImportAliases(t *testing.T) {
 	lib := parse("lib.ts", `export const Layer = "Layer"; export const upper = "UP";`)
 	editor := parse("editor.tsx", `import { Layer as KLayer, upper } from "./lib"; export function Editor() { return <KLayer />; }`)
 	entry := parse("page.tsx", `import { upper as shout } from "./lib"; import { Editor } from "./editor"; export default function P() { return <Editor />; }`)
-	consts, inits, _ := mergeModuleConstants(entry, []annotator.ModuleSource{
+	consts, inits, _, _ := mergeModuleConstants(entry, []annotator.ModuleSource{
 		{Program: lib, Path: "src/lib.ts"},
 		{Program: editor, Path: "src/editor.tsx"},
 	})
@@ -73,7 +73,7 @@ func TestBindDefaultImports(t *testing.T) {
 		}
 	}
 	entry := parse("page.tsx", files["page.tsx"])
-	consts, inits, _ := mergeModuleConstants(entry, extra)
+	consts, inits, _, _ := mergeModuleConstants(entry, extra)
 	bindDefaultImports(consts, inits, annotator.ResolverOf(extra), dir, filepath.Join(dir, "page.tsx"), entry, extra)
 	if id, ok := inits["S"].(*ast.Identifier); !ok || id.Name != "settings" {
 		t.Errorf("S should refer to settings, got %#v", inits["S"])

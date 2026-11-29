@@ -66,3 +66,48 @@ export default function Page() {
 		}
 	}
 }
+
+// A dependency's module constants fold at build time only: the page script
+// gets them from the bundled package. Declaring its own copy for a handler or
+// a top-level setup call (three's extend({ OrbitControls })) shadowed the import with an object whose members (package functions) are
+// not in scope, so three.js pages failed with "generateUUID is not defined".
+func TestPackageModuleConstantsStayInPackage(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{
+		"node_modules/fake-math/package.json": `{"name":"fake-math","version":"1.0.0","type":"module","main":"./index.js"}`,
+		"node_modules/fake-math/index.js": `function makeId() { return "id-" + Math.floor(Math.random() * 1e6); }
+var DEG = Math.PI / 180;
+var MathKit = { DEG, makeId };
+class Widget { constructor() { this.id = makeId(); } }
+var registry = {};
+function register(items) { Object.assign(registry, items); }
+export { MathKit, Widget, makeId, register };
+`,
+		"src/pages/index.tsx": `import { MathKit, Widget, register } from "fake-math";
+import { useState } from "react";
+register({ MathKit, Widget });
+export default function Page() {
+  const [id, setId] = useState("none");
+  return <main><button onClick={() => setId(MathKit.makeId() + new Widget().id + MathKit.DEG)}>{id}</button></main>;
+}
+`,
+	}
+	b, root := scProject(t, files)
+	b.Cfg.Minify = false
+	out, err := captureBuild(b)
+	if err != nil {
+		t.Fatalf("BuildAll failed: %v\n%s", err, out)
+	}
+	js := builtPageJS(t, filepath.Join(root, "dist"), "")
+	// The page's own code starts where it binds the vendored imports.
+	at := strings.Index(js, `__krateVendor["MathKit"]`)
+	if at < 0 {
+		t.Fatalf("page script does not import MathKit from the vendor bundle:\n%s", js)
+	}
+	page := js[at:]
+	for _, bad := range []string{"var MathKit", "var Widget", "var DEG"} {
+		if strings.Contains(page, bad) {
+			t.Errorf("page script declares the package binding (%q), shadowing the bundled package:\n%s", bad, js)
+		}
+	}
+}
