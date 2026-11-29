@@ -1,6 +1,6 @@
 import { createContext, readDeclarative, resolveConfig, type ResolvedConfig } from "./config.js";
 import { handleAuth } from "./handler.js";
-import { createMiddleware, type AuthMiddleware } from "./middleware.js";
+import { createMiddleware, wrapHandler, type AuthMiddleware, type AuthWrappedHandler } from "./middleware.js";
 import { scopedSession, serverSignIn, serverSignOut, type SignInOptions, type SignOutOptions } from "./server.js";
 import { readSession } from "./session.js";
 import type { AuthOptions, Session } from "./types.js";
@@ -13,6 +13,13 @@ export interface AuthInstance {
   auth: {
     (): Promise<Session | null>;
     (request: Request): Promise<Session | null>;
+    /**
+     * The Auth.js wrapper form, `export default auth((req) => ...)`: runs the
+     * authorized callback, then the handler with the session on `req.auth`.
+     */
+    (handler: AuthWrappedHandler): (request: Request, ...rest: any[]) => Promise<Response | undefined>;
+    /** The same middleware as the instance's, so a destructured `auth` can protect routes too. */
+    readonly middleware: AuthMiddleware;
   };
   /**
    * Server-side sign-in for server actions and route handlers; redirects like the form POST.
@@ -31,27 +38,33 @@ export function defineAuth(options: AuthOptions | (() => AuthOptions) = {}): Aut
   let resolved: ResolvedConfig | null = null;
   const config = () => (resolved ??= resolveConfig(typeof options === "function" ? options() : options, readDeclarative()));
   const handle = (request: Request) => handleAuth(request, config());
-  const instance: AuthInstance = {
-    handlers: { GET: handle, POST: handle },
-    GET: handle,
-    POST: handle,
-    auth: (async (request?: Request) => {
+  const middleware = createMiddleware(() => instance.config());
+  const authFn = (request?: Request | AuthWrappedHandler): any => {
+    if (typeof request === "function") return wrapHandler(() => instance.config(), request);
+    return (async () => {
       const cfg = config();
       if (!request) return scopedSession(cfg);
       const ctx = createContext(cfg, request);
       const state = await readSession(ctx);
       return state.session;
-    }) as AuthInstance["auth"],
+    })();
+  };
+  Object.defineProperty(authFn, "middleware", { value: middleware, enumerable: false });
+  const instance: AuthInstance = {
+    handlers: { GET: handle, POST: handle },
+    GET: handle,
+    POST: handle,
+    auth: authFn as AuthInstance["auth"],
     signIn: (provider, signInOptions, authorizationParams) => serverSignIn(config(), provider, signInOptions, authorizationParams),
     signOut: (signOutOptions) => serverSignOut(config(), signOutOptions),
-    middleware: createMiddleware(() => instance.config()),
+    middleware,
     config,
   };
   return instance;
 }
 
 export { AuthError } from "./config.js";
-export { createMiddleware, type AuthMiddleware } from "./middleware.js";
+export { createMiddleware, type AuthMiddleware, type AuthRequest, type AuthWrappedHandler } from "./middleware.js";
 export type { SignInOptions, SignOutOptions } from "./server.js";
 export { matchesPath } from "./match.js";
 export { MemoryAdapter, createMemoryStore } from "./adapters/memory.js";

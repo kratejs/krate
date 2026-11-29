@@ -6,6 +6,25 @@ import type { ProtectRule, Session } from "./types.js";
 
 export type AuthMiddleware = (request: Request) => Promise<Response | undefined>;
 
+/** The request an `auth((req) => ...)` handler receives: the session is on `req.auth`. */
+export type AuthRequest = Request & { auth: Session | null; nextUrl: URL };
+export type AuthWrappedHandler = (request: AuthRequest, ...rest: any[]) => Response | undefined | void | Promise<Response | undefined | void>;
+
+// Auth.js callbacks read request.nextUrl (NextRequest). Krate's server already
+// adds it to middleware and route requests; a plain Request gets a URL.
+function withNextUrl(request: Request): Request {
+  if (!("nextUrl" in request)) {
+    try {
+      const url = new URL(request.url) as URL & { clone?: () => URL };
+      url.clone = () => new URL(url.href);
+      Object.defineProperty(request, "nextUrl", { value: url, enumerable: false, configurable: true });
+    } catch {
+      // a request whose URL cannot be parsed has no nextUrl
+    }
+  }
+  return request;
+}
+
 function wantsJson(request: Request, pathname: string): boolean {
   return pathname.startsWith("/api/") || (request.headers.get("accept") ?? "").includes("application/json");
 }
@@ -34,8 +53,63 @@ function passThrough(jar: ResponseCookies): Response | undefined {
   return new Response(null, { headers });
 }
 
+function isSignInPage(config: ResolvedConfig, url: URL): boolean {
+  const page = config.pages.signIn ?? `${config.basePath}/signin`;
+  try {
+    return new URL(page, url.origin).pathname === url.pathname;
+  } catch {
+    return false;
+  }
+}
+
+// The wrapper form of Auth.js middleware and route handlers,
+// `auth((req) => ...)`: the session is read and the authorized callback runs;
+// a Response from the callback answers the request, otherwise the handler runs
+// with the session on req.auth (as in Auth.js, a false from the callback does
+// not redirect here: the handler decides).
+export function wrapHandler(getConfig: () => ResolvedConfig, handler: AuthWrappedHandler) {
+  return async (request: Request, ...rest: any[]): Promise<Response | undefined> => {
+    const config = getConfig();
+    withNextUrl(request);
+    const jar = new ResponseCookies();
+    let session: Session | null = null;
+    if (config.enabled) {
+      try {
+        session = (await readSession(createContext(config, request), jar)).session;
+      } catch (err) {
+        config.logger.error("MiddlewareSessionError", err);
+        return deny(request, new URL(request.url), 503, "authentication unavailable");
+      }
+      const authorized = config.callbacks.authorized;
+      if (authorized) {
+        const decision = await authorized({ request, auth: session });
+        if (decision instanceof Response) return withCookies(decision, jar);
+      }
+    }
+    Object.defineProperty(request, "auth", { value: session, enumerable: false, configurable: true });
+    const out = await handler(request as AuthRequest, ...rest);
+    if (out instanceof Response) return withCookies(out, jar);
+    return passThrough(jar);
+  };
+}
+
+// Adds the refreshed session cookies to a response the app built.
+function withCookies(response: Response, jar: ResponseCookies): Response {
+  if (jar.list().length === 0) return response;
+  try {
+    jar.apply(response.headers);
+    return response;
+  } catch {
+    // immutable headers (Response.redirect): copy the response
+    const copy = new Response(response.body, response);
+    jar.apply(copy.headers);
+    return copy;
+  }
+}
+
 export function createMiddleware(getConfig: () => ResolvedConfig): AuthMiddleware {
   return async (request: Request): Promise<Response | undefined> => {
+    withNextUrl(request);
     const config = getConfig();
     if (!config.enabled) return undefined;
     const url = new URL(request.url);
@@ -68,7 +142,8 @@ export function createMiddleware(getConfig: () => ResolvedConfig): AuthMiddlewar
         config.logger.error("AuthorizedCallbackError", err);
         return deny(request, url, 503, "authentication unavailable");
       }
-      if (decision instanceof Response) return decision;
+      if (decision instanceof Response) return withCookies(decision, jar);
+      if (decision === false && !rule && isSignInPage(config, url)) return passThrough(jar);
       if (decision === false) return rule?.redirect || !wantsJson(request, url.pathname) ? signInRedirect(config, request, url, rule?.redirect) : deny(request, url, rule?.status ?? 401, "unauthorized");
     }
 
