@@ -2978,7 +2978,18 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 	// nil (exit 0); a second signal forces an immediate exit.
 	sigCh := make(chan os.Signal, 4)
 	signal.Notify(sigCh, shutdownSignals...)
-	defer signal.Stop(sigCh)
+	var firstSignal time.Time // zero until a signal starts the shutdown
+	defer func() {
+		// Keep catching signals until the duplicate window of the first one
+		// closes: a forwarded copy that lands after a fast shutdown would
+		// otherwise hit the default action and kill the process (SIGHUP).
+		if !firstSignal.IsZero() {
+			if wait := duplicateSignalWindow - time.Since(firstSignal); wait > 0 {
+				time.Sleep(wait)
+			}
+		}
+		signal.Stop(sigCh)
+	}()
 
 	httpServer := newHTTPServer(rootHandler)
 	serveErr := make(chan error, 1)
@@ -3030,7 +3041,6 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 	if hub != nil {
 		restartCh = hub.RestartRequested()
 	}
-	var firstSignal time.Time // zero until a signal starts the shutdown
 	select {
 	case err := <-serveErr:
 		// The listener failed on its own (not a shutdown).
