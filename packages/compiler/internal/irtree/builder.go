@@ -361,7 +361,9 @@ type componentCtx struct {
 	// buildTimeNames holds the params and locals of the build-time-rendered
 	// (SSREval) components whose return is being built. They have no binding
 	// in the hydration scope a child's props registration runs in.
-	buildTimeNames  map[string]bool
+	buildTimeNames map[string]bool
+	// buildTimeFn is the innermost of those components, for diagnostics.
+	buildTimeFn     string
 	refObjectVars   map[string]bool // component-local names bound to a useRef {current:...} object
 	refCallbackVars map[string]bool // component-local names bound to a function (callback-ref targets)
 	// shadow is the chain of nested lexical scopes active during an expression

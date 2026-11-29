@@ -235,3 +235,35 @@ func TestBrowserRuntimeHookAliases(t *testing.T) {
 		t.Errorf("export alias: %+v", shadow)
 	}
 }
+
+// TestBuildTimePropUnknownIsReported checks that a client component prop the
+// build cannot determine is reported (KR8357) at its source line and
+// registered as undefined instead of a read of a missing binding.
+func TestBuildTimePropUnknownIsReported(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{}
+	for k, v := range hydrationScopeFiles {
+		files[k] = v
+	}
+	files["src/components/card.tsx"] = `import Link from './fancy-link';
+import Badge from './badge';
+export default function Card({ title, href }: { title: string; href: string }) {
+  const stamp = new Date().getTime();
+  return <div class="card"><Link href={href} aria-label={title + stamp}><Badge label={title} /></Link></div>;
+}`
+	b, root := scProject(t, files)
+	if err := linkRuntimePackage(t, filepath.Join(root, "node_modules", "@krate")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := captureBuild(b)
+	if err != nil {
+		t.Fatalf("BuildAll: %v\n%s", err, out)
+	}
+	if strings.Count(out, "KR8357") != 1 || !strings.Contains(out, "card.tsx:5:") {
+		t.Errorf("want one KR8357 warning at card.tsx:5:\n%s", out)
+	}
+	home := hydrationScript(t, root, "index.html")
+	if strings.Contains(home, "stamp") || !strings.Contains(home, `"aria-label":void 0`) {
+		t.Errorf("registration should hold undefined for the unknown prop:\n%s", home)
+	}
+}

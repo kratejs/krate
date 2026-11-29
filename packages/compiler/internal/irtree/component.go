@@ -113,7 +113,7 @@ func (b *builder) buildComponentScoped(fn *ast.FnDecl, node *ComponentNode, isPa
 	b.scopeHandles = make(map[string]scopeRef)
 	b.currentNode = node
 	// This component's hydration scope binds its own params and locals.
-	b.buildTimeNames = nil
+	b.buildTimeNames, b.buildTimeFn = nil, ""
 	if b.ann.UseClient[fn.Name] {
 		b.useClientDepth++
 		defer func() { b.useClientDepth-- }()

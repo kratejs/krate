@@ -1149,7 +1149,7 @@ func (b *builder) childPropsReg(id string, props map[string]ast.Expr) PropsReg {
 			val = generateExprJS(expr, b.sigMap())
 		}
 		if b.readsBuildTimeName(val) && !b.referencesSignal(expr) {
-			val = b.buildTimePropValue(id, name, expr)
+			val = b.buildTimePropValue(name, expr)
 		}
 		if val == "" {
 			val = "undefined"
@@ -1200,7 +1200,7 @@ func (b *builder) readsBuildTimeName(js string) bool {
 // to a literal, since the registration runs where that binding does not
 // exist. A value with no literal form is reported (KR8353) and registered as
 // undefined instead of throwing a ReferenceError during hydration.
-func (b *builder) buildTimePropValue(id, name string, expr ast.Expr) string {
+func (b *builder) buildTimePropValue(name string, expr ast.Expr) string {
 	v := b.evalValue(expr)
 	if !v.ContainsUnknown() && !v.IsFunction() && !v.IsJSX() && !v.ContainsJSXNode() {
 		if lit := jsvalue.ToAST(v); lit != nil {
@@ -1209,15 +1209,25 @@ func (b *builder) buildTimePropValue(id, name string, expr ast.Expr) string {
 			}
 		}
 	}
-	key := id + "\x00" + name
+	file, raw := "", ""
+	if b.ann != nil {
+		file, raw = b.ann.ComponentSources[b.buildTimeFn], b.ann.ComponentRaw[b.buildTimeFn]
+		if file == "" {
+			file = b.ann.SourceFile
+		}
+	}
+	pos := expr.Pos()
+	key := file + "\x00" + strconv.Itoa(pos.Line) + ":" + strconv.Itoa(pos.Col) + "\x00" + name
 	if !b.warnedBuildTimeProps[key] {
 		if b.warnedBuildTimeProps == nil {
 			b.warnedBuildTimeProps = make(map[string]bool)
 		}
 		b.warnedBuildTimeProps[key] = true
-		d := b.diagAt(expr.Pos(), diag.SeverityWarning,
+		d := diag.New(file, pos.Line, pos.Col,
 			"prop "+name+"={"+generateExprJS(expr, nil)+"} passed to a client component reads a value of a component rendered at build time; the build cannot determine it, so the client component gets undefined after hydration",
-			"pass a value known at build time (a literal, a module constant or a prop with a literal value), or mark the component that computes the value \"use client\" so it exists in the browser")
+			"pass a value known at build time (a literal, a module constant or a prop with a literal value), or mark the component that computes the value \"use client\" so it exists in the browser",
+			sourceLine(raw, pos.Line))
+		d.Severity = diag.SeverityWarning
 		b.warnings = append(b.warnings, d.WithCode(diag.CodeBuildTimePropUnknown))
 	}
 	return "undefined"

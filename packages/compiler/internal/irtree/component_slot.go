@@ -492,7 +492,7 @@ func (b *builder) discoverReturnSlots(childFn *ast.FnDecl, childID SlotID, attrs
 	b.liveProps, b.livePropsParam = nil, ""
 	b.localFnBody = childFn.Body
 	b.localJSXInits = nil
-	b.buildTimeNames = withBuildTimeNames(b.buildTimeNames, childFn)
+	b.buildTimeNames, b.buildTimeFn = withBuildTimeNames(b.buildTimeNames, childFn), childFn.Name
 	b.locateOnly++
 	slots := b.buildSlotNodes(ret, string(childID))
 	b.locateOnly--
