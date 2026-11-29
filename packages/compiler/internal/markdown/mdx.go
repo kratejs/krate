@@ -32,6 +32,11 @@ type Options struct {
 	// MDX enables inline JSX, {expressions} and MDX ESM semantics. Plain
 	// markdown (.md) only recognises component tags at the start of a line.
 	MDX bool
+	// SourcePath, when set, marks the rendered blocks (headings, paragraphs,
+	// lists, list items, tables) with
+	// data-krate-src="<SourcePath>:<line>:1", the line of the block in the
+	// original document (dev source locations).
+	SourcePath string
 }
 
 // Diagnostic is a located problem found while compiling a document. Line and
@@ -366,7 +371,11 @@ func Compile(src string, cfg Config, opts Options) *Result {
 	}
 	flush()
 
-	d := newDocTokens(proc.String(), cfg, opts.MDX, tt)
+	var srcLine func(off int) int
+	if opts.SourcePath != "" {
+		srcLine = sourceLineMap(proc.String(), outLine, lineOff)
+	}
+	d := newDocLines(proc.String(), cfg, opts.MDX, tt, opts.SourcePath, srcLine)
 
 	var segs []MDXSegment
 	var htmlBuf strings.Builder
@@ -468,9 +477,31 @@ func Compile(src string, cfg Config, opts Options) *Result {
 	return res
 }
 
-var emptyParaRe = regexp.MustCompile(`<p>\s*</p>\n?`)
+var emptyParaRe = regexp.MustCompile(`<p(?: data-krate-src="[^"]*")?>\s*</p>\n?`)
 
-var flowParaRe = regexp.MustCompile(`(?s)<p>(KRMDXF\d+X.*?)</p>\n?`)
+var flowParaRe = regexp.MustCompile(`(?s)<p(?: data-krate-src="[^"]*")?>(KRMDXF\d+X.*?)</p>\n?`)
+
+// sourceLineMap maps a byte offset of the text the markdown parser reads to
+// its 1-based line in the original document, or returns nil when the text no
+// longer lines up with the source (a protected token spanning lines).
+func sourceLineMap(text string, outLine []int, lineOff int) func(off int) int {
+	if strings.Count(text, "\n")+1 != len(outLine) {
+		return nil
+	}
+	starts := []int{0}
+	for i := 0; i < len(text); i++ {
+		if text[i] == '\n' {
+			starts = append(starts, i+1)
+		}
+	}
+	return func(off int) int {
+		ln := sort.SearchInts(starts, off+1) - 1
+		if ln < 0 || ln >= len(outLine) {
+			return 0
+		}
+		return outLine[ln] + lineOff
+	}
+}
 
 func markerIndex(s string) (int, bool) {
 	s = strings.TrimSpace(s)

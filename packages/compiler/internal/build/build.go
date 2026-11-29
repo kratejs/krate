@@ -246,7 +246,12 @@ type Builder struct {
 	Root    string
 	Cfg     *config.Config
 	DevMode bool
-	Verbose bool
+	// SourceLocations marks rendered elements with their JSX source for
+	// visual editors (data-krate-src, see internal/jsxsrc). `krate dev` sets
+	// it from devServer.sourceLocations or KRATE_DEV_SOURCE_LOCATIONS; it only
+	// applies with DevMode and never to native builds.
+	SourceLocations bool
+	Verbose         bool
 	// OneShot tells BuildAll that no build follows on this Builder (no dev or
 	// watch rebuilds), so it frees the caches only a later build would reuse
 	// as soon as the pages are built.
@@ -2717,11 +2722,18 @@ func (b *Builder) newBundler() *bundler.Bundler {
 		bnd.SetSourceOverlays(b.nativeOverlays)
 	}
 	bnd.SetDevMode(b.DevMode)
+	bnd.SetSourceLocations(b.sourceLocations())
 	bnd.SetTailwindImports(css.TailwindKeep)
 	bnd.SetMarkdownConfig(b.Cfg.Markdown)
 	bnd.SetMarkdownBasePath(b.Cfg.BaseURLPath())
 	bnd.SetURLBasePath(b.Cfg.BaseURLPath())
 	return bnd
+}
+
+// sourceLocations reports whether this build marks elements with their JSX
+// source: dev builds that asked for it, never production or native builds.
+func (b *Builder) sourceLocations() bool {
+	return b.SourceLocations && b.DevMode && !b.NativeTarget
 }
 
 func (b *Builder) buildPage(page string) (*PageResult, string, error) {

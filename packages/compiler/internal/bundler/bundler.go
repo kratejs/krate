@@ -18,6 +18,7 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/css"
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
 	"github.com/kratejs/krate/packages/compiler/internal/escape"
+	"github.com/kratejs/krate/packages/compiler/internal/jsxsrc"
 	"github.com/kratejs/krate/packages/compiler/internal/lexer"
 	"github.com/kratejs/krate/packages/compiler/internal/markdown"
 	"github.com/kratejs/krate/packages/compiler/internal/parser"
@@ -111,6 +112,7 @@ func (b *Bundle) SyncActionError() error {
 
 type Bundler struct {
 	root              string
+	srcLocs           bool
 	seen              map[string]bool
 	order             []*Module
 	css               []string
@@ -292,6 +294,10 @@ func (b *Bundler) markdownConfig() markdown.Config {
 // SetDevMode picks the development or production package.json export
 // conditions used to resolve npm packages.
 func (b *Bundler) SetDevMode(dev bool) { b.dev = dev }
+
+// SetSourceLocations turns dev source locations on: the project's own JSX
+// is annotated with data-krate-src (see internal/jsxsrc). Dev builds only.
+func (b *Bundler) SetSourceLocations(on bool) { b.srcLocs = on }
 
 func (b *Bundler) conditions() resolver.Conditions { return resolver.ClientConditions(b.dev) }
 
@@ -818,7 +824,7 @@ func (b *Bundler) resolveJSONModule(path, abs string, mtime time.Time, size int6
 
 func (b *Bundler) resolveMarkdownModule(path, abs string, mtime time.Time, size int64, statOK bool, isEntry bool) error {
 	if statOK {
-		if e, ok := b.cache.getProgram(abs, mtime, size); ok {
+		if e, ok := b.cache.getProgram(abs, mtime, size); ok && e.srcLocs == b.srcLocs {
 			if len(e.frontmatter) > 0 {
 				b.frontmatter = e.frontmatter
 			}
@@ -844,7 +850,11 @@ func (b *Bundler) resolveMarkdownModule(path, abs string, mtime time.Time, size 
 		mdImages++
 	})
 	mcfg.LinkURL = markdown.RootLinkResolver(b.mdBase)
-	compiled := markdown.Compile(src, mcfg, markdown.Options{MDX: strings.HasSuffix(abs, ".mdx")})
+	mdOpts := markdown.Options{MDX: strings.HasSuffix(abs, ".mdx")}
+	if b.srcLocs {
+		mdOpts.SourcePath, _ = jsxsrc.RelPath(b.root, abs)
+	}
+	compiled := markdown.Compile(src, mcfg, mdOpts)
 	for _, d := range compiled.Diags {
 		if !d.Warning {
 			return fmt.Errorf("%s:%d:%d: %s (hint: %s)", path, d.Line, d.Col, d.Msg, d.Hint)
@@ -883,6 +893,7 @@ func (b *Bundler) resolveMarkdownModule(path, abs string, mtime time.Time, size 
 		b.cache.putProgram(abs, &programEntry{
 			mtime: mtime, size: size, program: prog,
 			imports: append([]string(nil), mod.Imports...), frontmatter: result.Frontmatter,
+			srcLocs: b.srcLocs,
 		})
 	}
 	return b.resolveModuleImports(mod)
@@ -927,7 +938,7 @@ func (b *Bundler) resolveTSXModule(path, abs string, mtime time.Time, size int64
 	// once parse a shared module once instead of once each.
 	endParse := func() {}
 	for cacheable {
-		if e, ok := b.cache.getProgram(abs, mtime, size); ok {
+		if e, ok := b.cache.getProgram(abs, mtime, size); ok && e.srcLocs == b.srcLocs {
 			mod := &Module{Path: path, Program: e.program, IsEntry: isEntry, SourceCode: e.source, ComponentClass: e.compClass, Diagnostics: e.diags}
 			mod.Imports = append([]string(nil), e.imports...)
 			b.order = append(b.order, mod)
@@ -942,7 +953,7 @@ func (b *Bundler) resolveTSXModule(path, abs string, mtime time.Time, size int64
 		if end := b.cache.beginParse(abs); end != nil {
 			// Another bundle can have parsed abs and ended its claim between
 			// the lookup above and this claim: look again before parsing.
-			if _, ok := b.cache.getProgram(abs, mtime, size); ok {
+			if e, ok := b.cache.getProgram(abs, mtime, size); ok && e.srcLocs == b.srcLocs {
 				end()
 				continue
 			}
@@ -1007,6 +1018,11 @@ func (b *Bundler) resolveTSXModule(path, abs string, mtime time.Time, size int64
 		mod.Diagnostics = append(mod.Diagnostics, b.envReadDiags(path, src, prog, mod.ComponentClass)...)
 		reactDiags = mod.Diagnostics
 	}
+	if b.srcLocs && inApp {
+		if rel, ok := jsxsrc.RelPath(b.root, abs); ok {
+			jsxsrc.Annotate(prog, rel)
+		}
+	}
 	b.collectImports(prog, mod)
 	// Modules a rewrite pass may mutate are parsed fresh per bundle (never
 	// shared), since those rewrites are not idempotent.
@@ -1016,7 +1032,7 @@ func (b *Bundler) resolveTSXModule(path, abs string, mtime time.Time, size int64
 		b.cache.putProgram(abs, &programEntry{
 			mtime: mtime, size: size, program: prog, source: src,
 			imports: append([]string(nil), mod.Imports...), compClass: mod.ComponentClass,
-			diags: reactDiags,
+			diags: reactDiags, srcLocs: b.srcLocs,
 		})
 	}
 	// The imports may lead back here: release the claim before them.

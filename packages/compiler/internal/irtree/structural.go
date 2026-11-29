@@ -335,7 +335,7 @@ func transformStmt(stmt ast.Stmt, names map[string]ast.Expr, shadowed map[string
 }
 
 func transformJSXElement(el *ast.JSXElement, names map[string]ast.Expr, shadowed map[string]bool) *ast.JSXElement {
-	out := &ast.JSXElement{Position: el.Position, Children: transformJSXChildren(el.Children, names, shadowed)}
+	out := &ast.JSXElement{Position: el.Position, Children: transformJSXChildren(el.Children, names, shadowed), End: el.End, Src: el.Src}
 	if el.Opening != nil {
 		opening := *el.Opening
 		opening.Attributes = make([]*ast.JSXAttr, len(el.Opening.Attributes))

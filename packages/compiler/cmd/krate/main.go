@@ -24,6 +24,7 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/environ"
 	"github.com/kratejs/krate/packages/compiler/internal/fix"
 	"github.com/kratejs/krate/packages/compiler/internal/gohost"
+	"github.com/kratejs/krate/packages/compiler/internal/jsxsrc"
 	"github.com/kratejs/krate/packages/compiler/internal/mcp"
 	"github.com/kratejs/krate/packages/compiler/internal/plugin"
 	"github.com/kratejs/krate/packages/compiler/internal/typecheck"
@@ -916,6 +917,7 @@ func runDevOnce(flags cliFlags, args []string, first bool) bool {
 	builder := build.New(root, cfg)
 	builder.Verbose = flags.Verbose
 	builder.DevMode = true
+	builder.SourceLocations = cfg.DevServer.SourceLocations || jsxsrc.EnvEnabled()
 	builder.Env = env
 
 	hub := build.NewDevHub()
