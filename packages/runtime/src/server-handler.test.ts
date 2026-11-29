@@ -161,6 +161,15 @@ describe("createKrateHandler", () => {
     const bad = await get("/__krate/action/act1", { method: "POST", headers: { ...headers, "sec-fetch-site": "cross-site" }, body: "{}" });
     expect(bad.status).toBe(403);
   });
+
+  it("middleware sees the page a server action was posted from", async () => {
+    const headers = { "content-type": "application/json", "x-krate-action": "fetch", "sec-fetch-site": "same-origin" };
+    const blocked = await get("/__krate/action/act1", { method: "POST", headers: { ...headers, "x-krate-return": "/blocked" }, body: '{"args":[1,1]}' });
+    expect(blocked.status).toBe(403);
+    const live = await get("/__krate/action/act1", { method: "POST", headers: { ...headers, "x-krate-return": "/live" }, body: '{"args":[1,1]}' });
+    expect(await live.json()).toEqual({ ok: true, result: { sum: 2 } });
+    expect(live.headers.get("x-mw")).toBe("1");
+  });
 });
 
 describe("static files", () => {
@@ -177,6 +186,19 @@ describe("static files", () => {
     expect(ruled.status).toBe(200);
     expect(ruled.headers.get("cache-control")).toBe("public, max-age=86400");
     expect((await h(new Request("http://localhost/other.png"))).headers.get("cache-control")).toBe("no-cache");
+  });
+
+  it("middleware never runs for build output, whatever its matcher", async () => {
+    const staticLayer = {
+      exists: (p: string) => p === "/chunks/runtime.abc123.js" || p === "/styles.abc123.css",
+      isAsset: () => true,
+      serve: async () => new Response("asset"),
+    };
+    const mods = { ...modules, middleware: { middleware: () => new Response("login", { status: 401 }), config: { matcher: ["/((?!_next/static).*)"] } } };
+    const h = createKrateHandler({ target: "node", data: data({ hashedAssets: ["/styles.abc123.css"] }), modules: mods, static: staticLayer });
+    expect((await h(new Request("http://localhost/chunks/runtime.abc123.js"))).status).toBe(200);
+    expect((await h(new Request("http://localhost/styles.abc123.css"))).status).toBe(200);
+    expect((await h(new Request("http://localhost/live"))).status).toBe(401);
   });
 });
 

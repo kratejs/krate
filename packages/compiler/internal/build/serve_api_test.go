@@ -152,3 +152,69 @@ func TestSplitSetCookieList(t *testing.T) {
 		}
 	}
 }
+
+// A matcher copied from Next excludes _next/static, not Krate's output, so the
+// gate itself keeps middleware off build assets.
+func TestMiddlewareSkipsBuildAssets(t *testing.T) {
+	t.Parallel()
+	g := newGate(t, `
+export function middleware(request) { return Response.redirect(new URL("/login", request.url), 307); }
+export const config = { matcher: ["/((?!api|_next/static|_next/image|favicon.ico).*)"] };
+`, false)
+	g.staticExists = func(p string) bool {
+		return p == "/chunks/runtime.abc123.js" || p == "/styles.abc123.css" || p == "/assets/report.pdf"
+	}
+	g.buildAsset = func(p string) bool {
+		return (p == "/styles.abc123.css" || isFrameworkOutputURL(p)) && g.staticExists(p)
+	}
+	h := g.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "file") }))
+	for path, want := range map[string]int{"/chunks/runtime.abc123.js": 200, "/styles.abc123.css": 200, "/chunks/missing.js": 307, "/assets/report.pdf": 307, "/dashboard": 307} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "http://example.com"+path, nil))
+		if rec.Code != want {
+			t.Errorf("%s: status %d, want %d", path, rec.Code, want)
+		}
+	}
+}
+
+// Next posts a server action to the page URL, so middleware sees the page path.
+// Krate posts to /__krate/action/<id>; middleware is shown the page it came from.
+func TestMiddlewareSeesActionPagePath(t *testing.T) {
+	t.Parallel()
+	g := newGate(t, `
+export function middleware(request) {
+  const u = new URL(request.url);
+  if (u.pathname.startsWith("/dashboard")) return new Response("seen " + u.pathname + u.search, { status: 401 });
+  return new Response(null, { headers: { "x-middleware-rewrite": "/elsewhere" } });
+}
+export const config = { matcher: ["/dashboard/:path*", "/login"] };
+`, false)
+	g.basePath = "/app"
+	var ran string
+	h := g.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { ran = r.URL.Path }))
+	post := func(set func(r *http.Request)) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "http://example.com/__krate/action/abc", nil)
+		set(r)
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+	rec := post(func(r *http.Request) { r.Header.Set("X-Krate-Return", "/app/dashboard/invoices?page=2") })
+	if rec.Code != 401 || rec.Body.String() != "seen /dashboard/invoices?page=2" {
+		t.Errorf("X-Krate-Return: %d %q", rec.Code, rec.Body)
+	}
+	rec = post(func(r *http.Request) { r.Header.Set("Referer", "http://example.com/app/dashboard") })
+	if rec.Code != 401 {
+		t.Errorf("Referer: %d %q", rec.Code, rec.Body)
+	}
+	ran = ""
+	rec = post(func(r *http.Request) { r.Header.Set("Referer", "https://evil.example/app/dashboard") })
+	if rec.Code != 200 || ran != "/__krate/action/abc" {
+		t.Errorf("cross-origin Referer must not pick the page: %d %q ran=%q", rec.Code, rec.Body, ran)
+	}
+	ran = ""
+	rec = post(func(r *http.Request) { r.Header.Set("X-Krate-Return", "/app/login") })
+	if rec.Code != 200 || ran != "/__krate/action/abc" {
+		t.Errorf("a page rewrite must not move the action: %d ran=%q", rec.Code, ran)
+	}
+}

@@ -666,6 +666,41 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     return !!(await staticLayer.exists(p));
   }
 
+  /** Files the build generated: middleware never runs for them, as Next apps exclude _next/static. */
+  async function isBuildAsset(p: string): Promise<boolean> {
+    if (!staticLayer || !(hashed.has(p) || /^\/(?:chunks|workers|_krate)\//.test(p))) return false;
+    return !!(await staticLayer.exists(p));
+  }
+
+  /**
+   * The URL and path middleware sees. A server action POST shows the page it
+   * was posted from, as Next posts actions to the page URL; the action still
+   * runs at its own endpoint.
+   */
+  function middlewareView(rs: ReqState): { url: string; path: string } {
+    const own = { url: fullURL(rs), path: rs.path };
+    if (rs.method !== "POST" || !rs.path.startsWith("/__krate/action/")) return own;
+    let ret = sanitizeActionReturn(new URLSearchParams(rs.search).get("__krate_return") || "", rs);
+    if (!ret) ret = sanitizeActionReturn(rs.headers.get("x-krate-return") || "", rs);
+    if (!ret) ret = sanitizeActionReturn(rs.headers.get("referer") || "", rs);
+    if (!ret) return own;
+    let u: URL;
+    try {
+      u = new URL(ret, rs.origin);
+    } catch {
+      return own;
+    }
+    let path = u.pathname;
+    if (basePath && (path === basePath || path.startsWith(basePath + "/"))) path = path.slice(basePath.length) || "/";
+    let decoded = path;
+    try {
+      decoded = decodeURIComponent(path);
+    } catch {
+      // keep the escaped form
+    }
+    return { url: rs.origin + path + u.search, path: decoded };
+  }
+
   /** Runs middleware; a Response ends the request, null continues (headers/rewrite already applied). */
   async function runMiddleware(rs: ReqState): Promise<Response | null> {
     const p = rs.path;
@@ -684,11 +719,13 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     } catch (e: any) {
       return middlewareFailed(rs, e);
     }
+    if (await isBuildAsset(p)) return null;
     if (!matchers && (await skipsMiddleware(p))) return null;
-    if (matchers && !matchers.some((re) => re.test(p))) return null;
+    const view = middlewareView(rs);
+    if (matchers && !matchers.some((re) => re.test(view.path))) return null;
     let result: any;
     try {
-      const request = attachCookies(new Request(fullURL(rs), { method: rs.method, headers: new Headers(rs.request.headers) }), basePath);
+      const request = attachCookies(new Request(view.url, { method: rs.method, headers: new Headers(rs.request.headers) }), basePath);
       result = await handler(request);
     } catch (e) {
       return middlewareFailed(rs, e);
@@ -713,7 +750,8 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
       if (keep) overrideRequestHeaders(rs, keep, vals);
       if (setCookies.length > 0) mergeMiddlewareCookies(rs, setCookies);
       writeHeaderPairs(rs.res, hdrs);
-      if (rewrite) applyRewrite(rs, rewrite);
+      // A server action runs where it was posted, whatever its page rewrites to.
+      if (rewrite && !p.startsWith("/__krate/action/")) applyRewrite(rs, rewrite);
       return null;
     }
     const body = result.status === 204 ? "" : await result.text();

@@ -1883,9 +1883,11 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 	// Middleware (matcher-scoped) runs in front of pages, API routes and
 	// server actions alike.
 	staticFS := newStaticFS(absOut)
+	builtAssets := loadHashedAssets(absOut)
 	gate := &middlewareGate{
 		rt:           middlewareRT,
 		dev:          hub != nil,
+		basePath:     cfg.BaseURLPath(),
 		sidecarURL:   fmt.Sprintf("http://127.0.0.1:%d/__krate/middleware", apiPort),
 		file:         middlewarePath,
 		required:     middlewareRequired,
@@ -1903,6 +1905,13 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 			fi, err := f.Stat()
 			return err == nil && !fi.IsDir()
 		},
+	}
+	gate.buildAsset = func(urlPath string) bool {
+		// Dev rebuilds rename hashed files, so it goes by the name pattern.
+		if builtAssets[urlPath] || (hub != nil && isHashedAsset(urlPath)) || isFrameworkOutputURL(urlPath) {
+			return gate.staticExists(urlPath)
+		}
+		return false
 	}
 
 	// Segment pages: the nearest 404/500 page for a request (see segments.go).
