@@ -994,7 +994,7 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 	dceJS = append(dceJS, b.clientChunkSources(clientBoundaries, bundle.CSSModules)...)
 	var sharedScopes []renderer.SharedScope
 	if needsHydrate {
-		vendor := collectVendorImports(bundle)
+		vendor := collectVendorImports(bundle, b.Root)
 		for _, rb := range b.routeStack(spp.PagePath) {
 			if lv, ok := layoutVendorImports.Load(rb.Path); ok {
 				vendor = append(vendor, lv.([]vendorImport)...)

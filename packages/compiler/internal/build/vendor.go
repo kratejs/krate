@@ -32,6 +32,65 @@ type vendorImport struct {
 	Dir      string // directory of the importing module (resolution base)
 	File     string // importing module, for diagnostics
 	Pos      ast.Pos
+	// Chain is the import chain from the bundle's entry to File, for
+	// diagnostics ("" when File is the entry).
+	Chain func() string
+}
+
+// importChainOf returns a function that names the modules from the bundle's
+// entry to a module (`src/pages/_layout.tsx > lib/queries.ts`), computed on
+// first use.
+func importChainOf(bundle *bundler.Bundle, root string) func(path string) string {
+	var parent map[string]string
+	var once sync.Once
+	return func(path string) string {
+		once.Do(func() {
+			parent = map[string]string{}
+			byPath := map[string]*bundler.Module{}
+			var queue []string
+			for _, m := range bundle.Modules {
+				if m == nil {
+					continue
+				}
+				byPath[m.Path] = m
+				if m.IsEntry {
+					parent[m.Path] = ""
+					queue = append(queue, m.Path)
+				}
+			}
+			for len(queue) > 0 {
+				cur := queue[0]
+				queue = queue[1:]
+				m := byPath[cur]
+				if m == nil || bundle.Resolver == nil {
+					continue
+				}
+				for _, spec := range m.Imports {
+					next := bundle.Resolver.Resolve(cur, spec)
+					if _, seen := parent[next]; next == "" || seen || byPath[next] == nil {
+						continue
+					}
+					parent[next] = cur
+					queue = append(queue, next)
+				}
+			}
+		})
+		var names []string
+		for p, ok := path, true; ok && p != ""; p, ok = parent[p] {
+			rel := p
+			if r, err := filepath.Rel(root, rel); err == nil && !strings.HasPrefix(r, "..") {
+				rel = filepath.ToSlash(r)
+			}
+			names = append([]string{rel}, names...)
+			if len(names) > 32 {
+				break
+			}
+		}
+		if len(names) < 2 {
+			return ""
+		}
+		return strings.Join(names, " > ")
+	}
 }
 
 // layoutVendorImports remembers each layout's npm bindings across builds, next
@@ -42,8 +101,9 @@ var layoutVendorImports sync.Map // layout path -> []vendorImport
 // Compat runtime specifiers, Krate packages, Node built-ins and packages that
 // are Krate source (workspace links) are not vendor code, except the files a
 // package lists under `krate.vendor`.
-func collectVendorImports(bundle *bundler.Bundle) []vendorImport {
+func collectVendorImports(bundle *bundler.Bundle, root string) []vendorImport {
 	var out []vendorImport
+	chain := importChainOf(bundle, root)
 	for _, m := range bundle.Modules {
 		if m == nil || m.Program == nil || m.IsExternal || resolver.IsCompiledDependency(m.Path) {
 			continue
@@ -70,7 +130,8 @@ func collectVendorImports(bundle *bundler.Bundle) []vendorImport {
 					continue
 				}
 			}
-			base := vendorImport{Source: src, Dir: filepath.Dir(m.Path), File: m.Path, Pos: imp.Position, Builtin: builtin}
+			path := m.Path
+			base := vendorImport{Source: src, Dir: filepath.Dir(m.Path), File: m.Path, Pos: imp.Position, Builtin: builtin, Chain: func() string { return chain(path) }}
 			if imp.Default != "" {
 				v := base
 				v.Kind, v.Local = "default", imp.Default
@@ -265,6 +326,11 @@ func (b *Builder) vendorPreamble(used []vendorImport) (string, error) {
 			if strings.Contains(msg, c.Source) {
 				u = c
 				break
+			}
+		}
+		if u.Chain != nil {
+			if c := u.Chain(); c != "" {
+				msg += " (imported through " + c + " > " + u.Source + ")"
 			}
 		}
 		return "", diag.Diagnostic{

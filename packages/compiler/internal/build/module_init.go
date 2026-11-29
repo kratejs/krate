@@ -207,7 +207,7 @@ func (b *Builder) applyClientModuleStmts(opts *irtree.BuildOptions, bundle *bund
 		return
 	}
 	opts.ClientModuleStmts = stmts
-	opts.VendorLocals = vendorLocalNames(collectVendorImports(bundle))
+	opts.VendorLocals = vendorLocalNames(collectVendorImports(bundle, b.Root))
 }
 
 // packageImportNames returns the bindings m imports from packages (bare

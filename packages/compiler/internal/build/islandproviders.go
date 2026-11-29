@@ -32,6 +32,13 @@ type layoutProviders struct {
 	Module islandVirtualModule
 	Layout string
 	Tags   []string
+	// PropImports name the project bindings the wrappers' props use.
+	PropImports []string
+	// ProjectTags are the wrappers that are client components of the project
+	// rather than package providers.
+	ProjectTags []string
+	// Line and Col locate the outermost wrapper in the layout.
+	Line, Col int
 	// Notes are warnings about wrappers that could not be lifted.
 	Notes []diag.Diagnostic
 }
@@ -119,11 +126,14 @@ var providerScriptRe = regexp.MustCompile(`(?s)<script\b[^>]*>.*?</script>`)
 // own: Krate renders the page content, so a wrapper that adds markup around
 // its children cannot move into the islands. It returns a warning when the
 // chain must stay in the layout.
-func (b *Builder) verifyProviderChain(lp *layoutProviders) *diag.Diagnostic {
+//
+// When the chain stays out of the islands, markup is what it renders around
+// its children at build time, split at the children (empty when unknown).
+func (b *Builder) verifyProviderChain(lp *layoutProviders) (why *diag.Diagnostic, markup [2]string) {
 	if _, err := b.ensurePreactShared(); err != nil {
 		// Without Preact there are no islands to give a provider to.
 		d := diag.Diagnostic{File: lp.Layout, Message: "providers in this layout were left in place: " + err.Error(), Severity: diag.SeverityWarning}.WithCode(diag.CodeLayoutProvider)
-		return &d
+		return &d, markup
 	}
 	prov := &islandProviders{chain: []*layoutProviders{lp}}
 	src := "import { h } from \"preact\";\nimport renderToString from \"preact-render-to-string\";\n" + prov.importLines() +
@@ -132,27 +142,63 @@ func (b *Builder) verifyProviderChain(lp *layoutProviders) *diag.Diagnostic {
 	html, err := b.buildIslandSSR(src, lp.Module.ResolveDir, b.newIslandSink(), prov)
 	var be *bundleError
 	if errors.As(err, &be) {
-		d := diag.Diagnostic{
-			File: lp.Layout, Message: "the providers of this layout (" + strings.Join(lp.Tags, ", ") + ") could not be bundled for the islands: " + err.Error(),
-			Hint: "check the provider's imports", Severity: diag.SeverityWarning,
-		}.WithCode(diag.CodeLayoutProvider)
-		return &d
+		msg := "the providers of this layout (" + strings.Join(lp.Tags, ", ") + ") could not be bundled for the islands, so the layout renders its children without them: " + err.Error()
+		hint := "check the provider's imports"
+		if len(lp.PropImports) > 0 {
+			msg = "the props of " + strings.Join(lp.Tags, ", ") + " in this layout use " + strings.Join(lp.PropImports, ", ") +
+				", which cannot run in the browser, so the layout renders its children without the provider: " + err.Error()
+			hint = "a layout provider runs in the browser, where server-only code (a database client) cannot: fetch the data in the page or an API route, or build the provider's props from browser-safe imports"
+		}
+		d := diag.Diagnostic{File: lp.Layout, Line: lp.Line, Col: lp.Col, Message: msg, Hint: hint, Severity: diag.SeverityWarning}.WithCode(diag.CodeLayoutProvider)
+		return &d, markup
 	}
 	if err != nil {
 		// The provider needs the browser to render; islands inside it are
 		// client-only, which the island build reports.
-		return nil
+		return nil, markup
 	}
 	// A provider may add scripts next to its children (next-themes sets the
 	// theme class before first paint): they travel with the islands.
-	if providerScriptRe.ReplaceAllString(html, "") == "<krate-slot></krate-slot>" {
-		return nil
+	if providerScriptRe.ReplaceAllString(html, "") == providerSlotTag {
+		return nil, markup
+	}
+	if strings.Count(html, providerSlotTag) == 1 {
+		before, after, _ := strings.Cut(html, providerSlotTag)
+		markup = [2]string{before, after}
 	}
 	d := diag.Diagnostic{
-		File: lp.Layout, Message: "the provider " + strings.Join(lp.Tags, " > ") + " in this layout renders markup around its children, so it stays in the layout and the islands of its pages do not see its context",
+		File: lp.Layout, Line: lp.Line, Col: lp.Col, Message: "the provider " + strings.Join(lp.Tags, " > ") + " in this layout renders markup around its children, so Krate renders that markup into the layout at build time and the provider's context does not reach the islands of its pages",
 		Hint: "use a provider that renders only its children, or wrap the island's own module in it", Severity: diag.SeverityWarning,
 	}.WithCode(diag.CodeProviderDOM)
-	return &d
+	if len(lp.ProjectTags) > 0 {
+		// A client component of the project (a "use client" shell with state)
+		// would lose its state and event handlers.
+		d.Message = "<" + strings.Join(lp.ProjectTags, ">, <") + "> in this synchronous layout is a client component that renders markup around {children}: Krate renders that markup around the page at build time, so its state, event handlers and context do not run"
+		d.Hint = "make the layout async (`export default async function Layout`): an async layout renders client components as islands that receive the page as their children, as in Next.js"
+	}
+	return &d, markup
+}
+
+const providerSlotTag = "<krate-slot></krate-slot>"
+
+// Marker elements an unlifted provider chain leaves around its children in the
+// layout; applyProviderMarkup swaps them for the chain's build-time markup.
+const (
+	providerOpenTag  = "krate-provider-open"
+	providerCloseTag = "krate-provider-close"
+)
+
+var providerMarkerRe = regexp.MustCompile(`<(` + providerOpenTag + `|` + providerCloseTag + `)\b[^>]*>(?:</(?:` + providerOpenTag + `|` + providerCloseTag + `)>)?`)
+
+// applyProviderMarkup puts the markup of an unlifted provider chain around the
+// children of the layout, or drops the markers when there is none.
+func applyProviderMarkup(html string, markup [2]string) string {
+	return providerMarkerRe.ReplaceAllStringFunc(html, func(m string) string {
+		if strings.HasPrefix(m, "<"+providerOpenTag) {
+			return markup[0]
+		}
+		return markup[1]
+	})
 }
 
 // providerPlan is the result of lifting the providers out of a layout.
@@ -160,6 +206,12 @@ type providerPlan struct {
 	providers *layoutProviders
 	// module is the layout without the lifted wrappers, for the Krate side.
 	module *bundler.Module
+	// static returns the layout for a chain that stays out of the islands:
+	// the wrappers are gone and the children stay. With markers, marker
+	// elements surround what the chain wrapped (see applyProviderMarkup);
+	// marked is false when the wrappers are not nested directly in one
+	// another, so no single markup fits around the children.
+	static func(markers bool) (m *bundler.Module, marked bool)
 }
 
 // layoutShape is what the planner finds out about a layout component.
@@ -493,8 +545,14 @@ func (b *Builder) planLayoutProviders(layoutPath string, layout *bundler.Module,
 	}
 	first := wrappers[0]
 	tags := make([]string, len(wrappers))
+	var projectTags []string
 	for i, el := range wrappers {
 		tags[i] = el.Opening.Name
+		if imp := importBinding(prog, tagRoot(el.Opening.Name)); imp != nil {
+			if src := strings.Trim(imp.Source, "\"'"); !isBarePackageImport(src) || strings.HasPrefix(src, "@/") || strings.HasPrefix(src, "~/") {
+				projectTags = append(projectTags, el.Opening.Name)
+			}
+		}
 	}
 	decline := func(msg, hint string) (*providerPlan, []diag.Diagnostic) {
 		return nil, []diag.Diagnostic{note(first, msg, hint)}
@@ -681,19 +739,73 @@ func (b *Builder) planLayoutProviders(layoutPath string, layout *bundler.Module,
 	body := src.String()
 	sum := sha256.Sum256([]byte(layoutPath + "\x00" + body))
 	lp := &layoutProviders{
-		Spec:   islandVirtualPrefix + "providers-" + hex.EncodeToString(sum[:])[:12],
-		Module: islandVirtualModule{Source: body, ResolveDir: filepath.Dir(layoutPath)},
-		Layout: layoutPath,
-		Tags:   tags,
+		Spec:        islandVirtualPrefix + "providers-" + hex.EncodeToString(sum[:])[:12],
+		Module:      islandVirtualModule{Source: body, ResolveDir: filepath.Dir(layoutPath)},
+		Layout:      layoutPath,
+		Tags:        tags,
+		PropImports: projectPropImports(imps, usedImports),
+		ProjectTags: projectTags,
+		Line:        first.Position.Line,
+		Col:         first.Position.Col,
 	}
 
 	// The wrappers are in the lifted module now; the layout keeps their
 	// children.
-	rewritten, why := liftWrappers(layout, shape, wrappers, usedImports, keptModule, hoistedSeen, bodyDecls, bodyStmt)
+	rewritten, why := liftWrappers(layout, shape, wrappers, usedImports, keptModule, hoistedSeen, bodyDecls, bodyStmt, false)
 	if why != "" {
 		return decline("the provider `"+first.Opening.Name+"` in this layout cannot be made available to islands: "+why, "keep the provider in a module the islands import")
 	}
-	return &providerPlan{providers: lp, module: rewritten}, nil
+	nested := wrappersNested(wrappers)
+	static := func(markers bool) (*bundler.Module, bool) {
+		marked := markers && nested
+		m, why := liftWrappers(layout, shape, wrappers, usedImports, keptModule, hoistedSeen, bodyDecls, bodyStmt, marked)
+		if why != "" {
+			return nil, false
+		}
+		return m, marked
+	}
+	return &providerPlan{providers: lp, module: rewritten, static: static}, nil
+}
+
+// wrappersNested reports whether each wrapper but the innermost has the next
+// one as its only child, so the chain's markup is one prefix and one suffix
+// around what the innermost wraps.
+func wrappersNested(wrappers []*ast.JSXElement) bool {
+	for i := 0; i+1 < len(wrappers); i++ {
+		var only *ast.JSXElement
+		n := 0
+		for _, c := range wrappers[i].Children {
+			switch v := c.(type) {
+			case *ast.JSXText:
+				if strings.TrimSpace(v.Value) == "" {
+					continue
+				}
+			case *ast.JSXElementChild:
+				only = v.Element
+			}
+			n++
+		}
+		if n != 1 || only != wrappers[i+1] {
+			return false
+		}
+	}
+	return true
+}
+
+// projectPropImports names the bindings the wrappers' props take from the
+// project's own modules (`getUser from "@/lib/queries"`), for diagnostics.
+func projectPropImports(imps []*ast.ImportStmt, used map[*ast.ImportStmt]map[string]bool) []string {
+	var out []string
+	for _, imp := range imps {
+		src := strings.Trim(imp.Source, "\"'")
+		if isBarePackageImport(src) && !strings.HasPrefix(src, "@/") && !strings.HasPrefix(src, "~/") {
+			continue
+		}
+		for _, n := range sortedKeys(used[imp]) {
+			out = append(out, "`"+n+"` from \""+src+"\"")
+		}
+	}
+	return out
 }
 
 func layoutBase(p string) string { return filepath.Base(p) }
@@ -814,7 +926,7 @@ func hoistBodyDecl(d *ast.VarDecl, stmt *ast.VarStmt, prog *ast.Program, shape *
 
 // liftWrappers returns the layout module with the wrapper elements replaced by
 // their children, and without the declarations only they used.
-func liftWrappers(layout *bundler.Module, shape *layoutShape, wrappers []*ast.JSXElement, usedImports map[*ast.ImportStmt]map[string]bool, keptModule map[ast.Stmt]bool, hoisted map[*ast.VarDecl]bool, bodyDecls map[string]*ast.VarDecl, bodyStmt map[string]*ast.VarStmt) (*bundler.Module, string) {
+func liftWrappers(layout *bundler.Module, shape *layoutShape, wrappers []*ast.JSXElement, usedImports map[*ast.ImportStmt]map[string]bool, keptModule map[ast.Stmt]bool, hoisted map[*ast.VarDecl]bool, bodyDecls map[string]*ast.VarDecl, bodyStmt map[string]*ast.VarStmt, markers bool) (*bundler.Module, string) {
 	// The same elements in the module's own (possibly transformed) program are
 	// found by position.
 	targets := map[int]string{}
@@ -831,6 +943,12 @@ func liftWrappers(layout *bundler.Module, shape *layoutShape, wrappers []*ast.JS
 		if name, ok := targets[el.Position.Offset]; ok && el.Opening != nil && el.Opening.Name == name {
 			replaced++
 			kids := rewriteChildren(el.Children)
+			if markers && el.Position.Offset == wrappers[0].Position.Offset {
+				marker := func(tag string) ast.JSXChild {
+					return &ast.JSXElementChild{Element: &ast.JSXElement{Position: el.Position, Opening: &ast.JSXOpening{Name: tag}, Closing: &ast.JSXClosing{Name: tag}}}
+				}
+				kids = append(append([]ast.JSXChild{marker(providerOpenTag)}, kids...), marker(providerCloseTag))
+			}
 			return &ast.JSXFragmentChild{Fragment: &ast.JSXFragment{Position: el.Position, Children: kids}}
 		}
 		c := *el
@@ -1121,4 +1239,30 @@ func withoutBindings(imp *ast.ImportStmt, drop map[string]bool) *ast.ImportStmt 
 		return nil
 	}
 	return &out
+}
+
+// layoutChildrenHolder names the component a layout passes {children} to
+// (`SWRConfig` for `<SWRConfig>{children}</SWRConfig>`), or "".
+func layoutChildrenHolder(source string) string {
+	if !strings.Contains(source, "children") {
+		return ""
+	}
+	prog, errs, _ := astprint.Parse(source)
+	if prog == nil || len(errs) > 0 {
+		return ""
+	}
+	shape := findLayoutShape(prog)
+	if shape == nil {
+		return ""
+	}
+	path, ok := shape.childrenPath()
+	if !ok {
+		return ""
+	}
+	for i := len(path) - 1; i >= 0; i-- {
+		if path[i].Opening != nil && isComponentTag(path[i].Opening.Name) {
+			return path[i].Opening.Name
+		}
+	}
+	return ""
 }

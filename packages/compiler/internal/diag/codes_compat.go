@@ -147,17 +147,23 @@ func init() {
 				"props can be computed without the layout's own state: constants, imports, module-level values, and " +
 				"`useState(() => value)` or `useMemo(() => value, [])` with no setter in use. A prop that reads the " +
 				"layout's `params`, a signal or a state setter cannot be lifted. Build the value from constants, or " +
-				"wrap the island's own module in the provider.",
+				"wrap the island's own module in the provider. A provider whose props call server-only code (a " +
+				"database query) cannot be bundled for the browser at all: the layout then renders its children " +
+				"without it, and the warning names the import. Fetch such data in the page or an API route.",
 		},
 		CodeInfo{
 			Code:  CodeProviderDOM,
 			Title: "Layout provider renders markup around its children",
 			Explanation: "A component a layout wraps around `{children}` renders elements of its own, so it is not a " +
 				"context provider that can be moved into the islands: Krate renders the page content, and an island " +
-				"cannot sit inside markup that belongs to the layout. The layout keeps the component as it was and " +
-				"the islands of its pages do not see its context. Split the component into a provider that renders " +
-				"only its children and the markup, or put the provider inside the island's own module. A provider that adds " +
-				"only `<script>` elements next to its children (next-themes) is lifted.",
+				"cannot sit inside markup that belongs to the layout. Krate renders the component's markup at build " +
+				"time and puts the page inside it, as Next.js does, but the component does not run in the browser: " +
+				"the islands of its pages do not see its context, and a client component of the project (a " +
+				"\"use client\" shell with state) has no state or event handlers. Split the component into a " +
+				"provider that renders only its children and the markup, or put the provider inside the island's own " +
+				"module. For a client shell, make the layout async: an async layout renders client components as " +
+				"islands that receive the page as their children. A provider that adds only `<script>` elements " +
+				"next to its children (next-themes) is lifted.",
 		},
 		CodeInfo{
 			Code:  CodeIslandModuleDuplicated,

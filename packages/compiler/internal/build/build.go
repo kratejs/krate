@@ -3413,7 +3413,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 	if needsHydrate {
 		emitResult.TrackSources = b.hydrationMaps()
 		// npm functions called by client code are bundled into the script.
-		vendor := collectVendorImports(bundle)
+		vendor := collectVendorImports(bundle, b.Root)
 		for _, rb := range b.routeStack(page) {
 			if lv, ok := layoutVendorImports.Load(rb.Path); ok {
 				vendor = append(vendor, lv.([]vendorImport)...)
@@ -4020,12 +4020,30 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	// lifted out below, invalidates it when edited.
 	allLayoutDeps := layoutDepPaths(layoutPath, layoutBundle)
 	var lifted *layoutProviders
+	// providerMarkup is what a provider chain that stays out of the islands
+	// renders around the children (see applyProviderMarkup).
+	var providerMarkup [2]string
 	if isLayoutFile(layoutPath) {
 		if lm := findEntryModule(layoutBundle.Modules); lm != nil {
 			plan, notes := b.planLayoutProviders(layoutPath, lm, layoutBundle.Modules, bnd.Resolve)
 			if plan != nil {
-				if why := b.verifyProviderChain(plan.providers); why != nil {
+				if why, markup := b.verifyProviderChain(plan.providers); why != nil {
 					notes = append(notes, *why)
+					// The page still renders inside the layout: the wrappers
+					// give way to their children (and the markup they render,
+					// when known), as a package component Krate cannot render
+					// would otherwise drop the page.
+					if m, marked := plan.static(markup != [2]string{}); m != nil {
+						for i, mod := range layoutBundle.Modules {
+							if mod == lm {
+								layoutBundle.Modules[i] = m
+							}
+						}
+						layoutBundle.Modules = krateSideModules(layoutBundle.Modules, m, nil, bnd.Resolve)
+						if marked {
+							providerMarkup = markup
+						}
+					}
 				} else {
 					for i, m := range layoutBundle.Modules {
 						if m == lm {
@@ -4057,7 +4075,7 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	} else {
 		hostedImports = layoutIslandImports(layoutBundle.Modules, nil, bnd.Resolve)
 	}
-	layoutVendorImports.Store(layoutPath, collectVendorImports(layoutBundle))
+	layoutVendorImports.Store(layoutPath, collectVendorImports(layoutBundle, b.Root))
 	b.printModuleWarnings(layoutBundle.Modules)
 
 	b.modCSS.store(layoutPath, layoutBundle.CSSModules)
@@ -4159,6 +4177,7 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	if len(emitResult.Errors) > 0 {
 		return nil, "", nil, false, renderErrors(layoutPath, emitResult.Errors)
 	}
+	emitResult.HTML = applyProviderMarkup(emitResult.HTML, providerMarkup)
 
 	// Compile-time reactive dependency validation. Surfaced as warnings so
 	// dead signals / circular effects are caught before hydration ships.
@@ -4648,12 +4667,21 @@ func (b *Builder) applyLayoutStack(page string, emitResult *renderer.EmitResult,
 		}
 		switch n := strings.Count(layoutRes.HTML, open); {
 		case n == 0:
-			b.printRouteWarning(diag.Diagnostic{
+			d := diag.Diagnostic{
 				File:     rb.src(),
 				Message:  fmt.Sprintf("%s %s does not render {children}; the page content of %s is dropped", rb.Kind, relPath, filepath.Base(page)),
 				Hint:     "render {children} (or props.children) where the page should appear",
 				Severity: diag.SeverityWarning,
-			})
+			}
+			if src, rerr := os.ReadFile(rb.src()); rerr == nil {
+				if holder := layoutChildrenHolder(string(src)); holder != "" {
+					// The layout does render {children}, inside a component
+					// that rendered nothing of them at build time.
+					d.Message = fmt.Sprintf("%s %s passes {children} to <%s>, which did not render them at build time, so the page content of %s is dropped", rb.Kind, relPath, holder, filepath.Base(page))
+					d.Hint = "see the warnings above about <" + holder + ">; a component Krate cannot render in a layout drops what it wraps, so render {children} outside it or make the " + rb.Kind + " async"
+				}
+			}
+			b.printRouteWarning(d)
 			entry.Why = "the " + rb.Kind + " does not render {children}"
 		case n > 1:
 			entry.Why = "the " + rb.Kind + " renders {children} more than once"

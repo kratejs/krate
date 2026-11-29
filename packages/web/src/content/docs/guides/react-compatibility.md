@@ -1330,13 +1330,24 @@ context, and the island hydrates onto it.
   `useState(() => value)` with no setter in use, or `useMemo(() => value, [])`.
   Computing a prop from the layout's own `params`, from a signal, or from a
   state setter cannot work, because the islands would not see it change: the
-  build reports `KR8015` with the reason.
+  build reports `KR8015` with the reason. A prop that calls server-only code
+  (`value={{ fallback: { '/api/user': getUser() } }}` with a database query)
+  cannot reach the browser at all: the layout renders its children without the
+  provider and `KR8015` names the import. Fetch that data in the page or an API
+  route.
 - **No markup of its own.** A lifted wrapper must render only its children. One
-  that adds elements (a `<div>` around them) cannot move into the islands, since
-  Krate renders the page content; the wrapper then stays in the layout and the
-  build reports `KR8016`. Scripts are the exception: a provider that adds a
+  that adds elements (a `<div>` around them, as react-aria's `OverlayProvider`
+  does) cannot move into the islands, since Krate renders the page content: the
+  build renders the wrapper's markup at build time, puts the page inside it and
+  reports `KR8016`. The wrapper does not run in the browser, so the islands do
+  not see its context. Scripts are the exception: a provider that adds a
   `<script>` next to its children (next-themes' anti-flash script) is lifted,
   and the script is part of every island's server markup.
+- **Client shells.** A `"use client"` component of the project with state
+  around `{children}` (a dashboard shell with a sidebar toggle) is rendered
+  the same way in a synchronous layout, without its state and event handlers,
+  and `KR8016` says so. Make the layout `async`: an async layout renders client
+  components as islands that receive the page as their children, as in Next.js.
 - **Layout components stay Krate's.** Krate components in the layout still
   cannot read the provider's context, and a hook of a React library called
   inside the layout is still `KR8013`.
@@ -1346,8 +1357,10 @@ context, and the island hydrates onto it.
 A static layout can render islands itself: a component of a client module of
 the project (a `"use client"` wrapper around a library's component), or the
 component of a package whose module-level state is shared with plain function
-calls (sonner's and react-hot-toast's `<Toaster />`). The layout emits a
-placeholder for each, and the pages under it build the island chunks together
+calls (sonner's and react-hot-toast's `<Toaster />`). A package component
+Krate cannot compile into the layout's HTML, such as a lucide-react icon made
+by its `createLucideIcon` factory, is an island too, so it renders in a layout
+as it does in a page. The layout emits a placeholder for each, and the pages under it build the island chunks together
 with their own, so the layout's island and the islands of the page use one
 copy of the library:
 
