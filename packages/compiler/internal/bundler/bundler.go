@@ -151,6 +151,10 @@ type Bundler struct {
 	// so shared modules are parsed once instead of once per page. May be nil.
 	cache *ModuleCache
 
+	// reactModules memoizes, per bundle, which project modules are lowered
+	// like React source (hook_modules.go).
+	reactModules   map[string]reactHookModule
+	reactModulesMu sync.Mutex
 	// tsOpts are the tsconfig options used when stripping TypeScript.
 	tsOpts tsstrip.Options
 
@@ -614,6 +618,7 @@ func (b *Bundler) Bundle(entry string) (*Bundle, error) {
 	b.actionImports = make(map[string]string)
 	b.actionErr = nil
 	b.syncActionErrs = nil
+	b.reactModules = nil
 
 	err := b.resolveModule(entry, true)
 	if err != nil {
@@ -981,7 +986,8 @@ func (b *Bundler) resolveTSXModule(path, abs string, mtime time.Time, size int64
 		return &parseError{summary: parser.FormatDiagnostics(errs), errs: errs}
 	}
 	isolateDecoratorTemps(prog, src)
-	reactDiags, err := splitReactDiags(RewriteReactDiag(prog, path, src))
+	hookDeps := map[string]bool{}
+	reactDiags, err := splitReactDiags(rewriteReactDiag(prog, path, src, b.reactSourceLookup(path, hookDeps)))
 	if err != nil {
 		return err
 	}
@@ -1027,7 +1033,7 @@ func (b *Bundler) resolveTSXModule(path, abs string, mtime time.Time, size int64
 		b.cache.putProgram(abs, &programEntry{
 			mtime: mtime, size: size, program: prog, source: src,
 			imports: append([]string(nil), mod.Imports...), compClass: mod.ComponentClass,
-			diags: reactDiags,
+			diags: reactDiags, deps: snapshotCSSDeps(hookDeps),
 		})
 	}
 	// The imports may lead back here: release the claim before them.

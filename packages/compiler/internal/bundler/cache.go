@@ -317,6 +317,9 @@ type programEntry struct {
 	compClass   ComponentClass
 	frontmatter map[string]any
 	diags       []diag.Diagnostic
+	// deps are other files the rewrite read (the modules of imported hooks,
+	// see hook_modules.go); the entry is stale when one of them changed.
+	deps []cssDep
 }
 
 type cssEntry struct {
@@ -363,7 +366,7 @@ func (c *ModuleCache) getProgram(abs string, mtime time.Time, size int64) (*prog
 	c.mu.Lock()
 	e, ok := c.programs[abs]
 	c.mu.Unlock()
-	if !ok || !e.mtime.Equal(mtime) || e.size != size || !c.matches(abs, mtime, size, e.hash) {
+	if !ok || !e.mtime.Equal(mtime) || e.size != size || !c.matches(abs, mtime, size, e.hash) || !cssDepsCurrent(e.deps) {
 		return nil, false
 	}
 	return e, true

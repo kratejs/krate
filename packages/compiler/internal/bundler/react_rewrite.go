@@ -347,6 +347,18 @@ func RewriteReact(prog *ast.Program) {
 // React patterns whose Krate semantics differ (see internal/diag
 // codes_effects.go). file and src position the diagnostics.
 func RewriteReactDiag(prog *ast.Program, file, src string) []diag.Diagnostic {
+	return rewriteReactDiag(prog, file, src, nil)
+}
+
+// rewriteReactDiag is RewriteReactDiag with a lookup that reports whether the
+// module an import specifier names is lowered like React source. A module
+// that calls a hook of such a module reads the hook's result as a derived
+// getter, so it is lowered like React source too (see reactHookSources).
+func rewriteReactDiag(prog *ast.Program, file, src string, reactSource func(spec string) bool) []diag.Diagnostic {
+	var hookSources []string
+	if reactSource != nil && !inNodeModules(file) {
+		hookSources = projectHookSources(prog)
+	}
 	renameReservedBindings(prog)
 	if !inNodeModules(file) {
 		rewriteRadixSlotImport(prog)
@@ -484,6 +496,12 @@ func RewriteReactDiag(prog *ast.Program, file, src string) []diag.Diagnostic {
 		ctx.fragmentNames[ctx.alias] = true
 	}
 	ctx.react = len(ctx.imports) > 0 || ctx.alias != "" || ctx.domAlias != "" || ctx.routerHooks
+	for _, spec := range hookSources {
+		if ctx.react {
+			break
+		}
+		ctx.react = reactSource(spec)
+	}
 
 	for i := len(toRemove) - 1; i >= 0; i-- {
 		idx := toRemove[i]

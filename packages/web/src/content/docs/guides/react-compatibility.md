@@ -364,6 +364,11 @@ function useToggle(initial: boolean) {
 const [open, toggleOpen] = useToggle(false); // open is current, toggleOpen works
 ```
 
+A module that imports neither React nor a router hook but calls a project
+hook from a module that does (a page calling `useLegacyRouter()` built on
+`usePathname` and `useSearchParams`) is compiled the same way, so it reads the
+hook's result as the object or array the hook returns.
+
 A project custom hook (declared in the module or imported from a relative
 path) called with an argument that reads state or props gets that argument as
 a live getter; the hook's plain parameters read through it, so
