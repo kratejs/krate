@@ -990,7 +990,13 @@ func reactDOMHintsPlugin(root string) api.Plugin {
 				if args.Kind == api.ResolveJSRequireCall {
 					return api.OnResolveResult{}, nil
 				}
-				return api.OnResolveResult{Path: "react-dom", Namespace: "krate-react-dom", PluginData: mentions(args.Importer, reactDOMExtraRe)}, nil
+				// One module per path: an importer that needs the extras gets
+				// its own, or the first importer would decide for all.
+				path := "react-dom"
+				if mentions(args.Importer, reactDOMExtraRe) {
+					path = "react-dom+extras"
+				}
+				return api.OnResolveResult{Path: path, Namespace: "krate-react-dom"}, nil
 			})
 			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: "krate-react-dom"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 				names := []string{"preload", "preinit", "preconnect", "prefetchDNS", "preloadModule", "preinitModule"}
@@ -1004,7 +1010,7 @@ func reactDOMHintsPlugin(root string) api.Plugin {
 					}
 				}
 				extra := ""
-				if withExtras, _ := args.PluginData.(bool); withExtras {
+				if args.Path == "react-dom+extras" {
 					extra = reactCompatDOMExtras(root, &contents)
 				}
 				contents += "export default { ...__compat, " + list + extra + " };\n"

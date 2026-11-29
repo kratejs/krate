@@ -13,6 +13,12 @@ import (
 
 const reactDefaultNS = "krate-react-default"
 
+// reactDOMDefaultNS is reactDefaultNS for react-dom. Both resolve to the same
+// compat module; esbuild keeps one module per path and namespace, so a shared
+// namespace gave every react-dom import the react facade when react was
+// resolved first.
+const reactDOMDefaultNS = "krate-react-dom-default"
+
 // reactDefaultSpecs are the React specifiers a library may import by default.
 var reactDefaultSpecs = map[string]bool{"react": true, "react-dom": true, "react-dom/client": true}
 
@@ -32,18 +38,21 @@ func resolveForwarder(fn func(importer, spec string) (string, bool)) api.Plugin 
 					if reactDefaultSpecs[args.Path] {
 						// Libraries do `import React from "react"`; the compat
 						// runtime only has named exports.
-						return api.OnResolveResult{Path: path, Namespace: reactDefaultNS, PluginData: args.Path}, nil
+						ns := reactDefaultNS
+						if strings.HasPrefix(args.Path, "react-dom") {
+							ns = reactDOMDefaultNS
+						}
+						return api.OnResolveResult{Path: path, Namespace: ns}, nil
 					}
 					return api.OnResolveResult{Path: path, Namespace: "file"}, nil
 				}
 				return api.OnResolveResult{}, nil
 			})
-			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: reactDefaultNS}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
+			load := func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 				target := strconv.Quote(filepath.ToSlash(args.Path))
 				contents := "export * from " + target + ";\nimport * as ns from " + target + ";\n"
-				spec, _ := args.PluginData.(string)
 				hints := filepath.Join(filepath.Dir(args.Path), "hints.js")
-				if st, err := os.Stat(hints); err == nil && !st.IsDir() && strings.HasPrefix(spec, "react-dom") {
+				if st, err := os.Stat(hints); err == nil && !st.IsDir() && args.Namespace == reactDOMDefaultNS {
 					// The react-dom APIs React 19 removed import fine from a
 					// package and fail with KR8001 when called, as in server
 					// bundles (the runtime's hints module).
@@ -53,7 +62,9 @@ func resolveForwarder(fn func(importer, spec string) (string, bool)) api.Plugin 
 					contents += "export default ns;\n"
 				}
 				return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: filepath.Dir(args.Path)}, nil
-			})
+			}
+			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: reactDefaultNS}, load)
+			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: reactDOMDefaultNS}, load)
 		},
 	}
 }
