@@ -3,6 +3,8 @@ package build
 import (
 	"os"
 	"path/filepath"
+
+	"github.com/kratejs/krate/packages/compiler/internal/fsutil"
 )
 
 // serverOutDir is the directory under the output dir that holds server-only
@@ -13,6 +15,25 @@ const serverOutDir = ".krate"
 // ServerOutPath joins parts under <outDir>/.krate.
 func ServerOutPath(outDir string, parts ...string) string {
 	return filepath.Join(append([]string{outDir, serverOutDir}, parts...)...)
+}
+
+// esmScopePackageJSON marks a generated directory as an ES module scope. Node
+// loads the .js bundles Krate writes there (.krate/middleware.js, the
+// api-node routes) as ESM; without it a project package.json with no "type"
+// makes Node sniff each one and print MODULE_TYPELESS_PACKAGE_JSON.
+const esmScopePackageJSON = "{\"type\":\"module\"}\n"
+
+// writeESMScope writes dir/package.json with esmScopePackageJSON unless it is
+// already there.
+func writeESMScope(dir string) error {
+	p := filepath.Join(dir, "package.json")
+	if data, err := os.ReadFile(p); err == nil && string(data) == esmScopePackageJSON {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(p, []byte(esmScopePackageJSON), 0o644)
 }
 
 // ManifestPath returns where the full build manifest is written.

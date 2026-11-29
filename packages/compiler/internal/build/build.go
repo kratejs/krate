@@ -4961,6 +4961,9 @@ func (b *Builder) BuildMiddleware() error {
 	if err := fsutil.WriteFileAtomic(outPath, result.OutputFiles[0].Contents, 0644); err != nil {
 		return fmt.Errorf("writing middleware: %w", err)
 	}
+	if err := writeESMScope(outDir); err != nil {
+		return fmt.Errorf("writing middleware: %w", err)
+	}
 	if nodeOnly {
 		b.setRuntimeCompatWarnings("middleware", nil)
 		return writeMiddlewareMeta(b.Root, nil, true)
@@ -5990,6 +5993,9 @@ func (b *Builder) compileSingleRoute(file string, apiSrcDir string, fam *apiRout
 	nodeOpts.Plugins = append(nodeOpts.Plugins, externalNodeModulesPluginMemo(nodePath, &fam.node))
 	buildNode := func() (api.BuildResult, error) {
 		if err := os.MkdirAll(filepath.Dir(nodePath), 0755); err != nil {
+			return api.BuildResult{}, err
+		}
+		if err := writeESMScope(ServerOutPath(b.Cfg.OutDir)); err != nil {
 			return api.BuildResult{}, err
 		}
 		if out := plan.node; out != nil {
