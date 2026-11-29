@@ -46,7 +46,7 @@ var nextMetadataTypeNames = map[string]bool{
 
 // rewriteMetadataTypes points the `Metadata` and `ResolvingMetadata` type
 // imports of `next` at @krate/runtime/server, where the Metadata API now
-// lives. metadata and generateMetadata exports themselves need no rewrite:
+// lives, as `import type`. metadata and generateMetadata exports themselves need no rewrite:
 // pages and layouts run them natively. Imports of anything else from "next"
 // are left alone and reported by the generic next.* checks.
 func rewriteMetadataTypes(rep *Report) {
@@ -67,17 +67,25 @@ func rewriteMetadataTypes(rep *Report) {
 			if open < 0 || end < open {
 				return stmt
 			}
+			var specs []string
 			for _, spec := range strings.Split(stmt[open+1:end], ",") {
-				name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(spec), "type "))
+				spec = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(spec), "type "))
+				name := spec
 				if i := strings.Index(name, " as "); i >= 0 {
 					name = strings.TrimSpace(name[:i])
 				}
 				if name != "" && !nextMetadataTypeNames[name] {
 					return stmt
 				}
+				if spec != "" {
+					specs = append(specs, spec)
+				}
 			}
 			changed = true
-			return m[1] + m[2] + "@krate/runtime/server" + m[2]
+			// Every name is a type, so the import is `import type`: it is
+			// erased before the build looks for runtime exports.
+			indent := m[1][:len(m[1])-len(strings.TrimLeft(m[1], " \t"))]
+			return indent + "import type { " + strings.Join(specs, ", ") + " } from " + m[2] + "@krate/runtime/server" + m[2]
 		})
 		if changed {
 			f.Content = []byte(out)
