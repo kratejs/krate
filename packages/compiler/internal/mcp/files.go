@@ -68,20 +68,30 @@ func (s *Service) toolListFiles(ctx context.Context, args map[string]any) (ToolR
 		if truncated {
 			break
 		}
-		walkErr := filepath.WalkDir(target.base, func(p string, d os.DirEntry, err error) error {
+		// A linked package directory (node_modules/<pkg> -> elsewhere) is
+		// walked at its real location and reported under its project path.
+		walkBase := target.base
+		if real, err := filepath.EvalSymlinks(target.base); err == nil {
+			walkBase = real
+		}
+		walkErr := filepath.WalkDir(walkBase, func(p string, d os.DirEntry, err error) error {
 			if err != nil {
 				return nil
 			}
 			if d.IsDir() {
-				if p != target.base && listIgnoreDirs[d.Name()] {
+				if p != walkBase && listIgnoreDirs[d.Name()] {
 					return filepath.SkipDir
 				}
-				if !recursive && p != target.base {
+				if !recursive && p != walkBase {
 					return filepath.SkipDir
 				}
 				return nil
 			}
-			rel, relErr := filepath.Rel(target.root.Path, p)
+			inBase, relErr := filepath.Rel(walkBase, p)
+			if relErr != nil {
+				return nil
+			}
+			rel, relErr := filepath.Rel(target.root.Path, filepath.Join(target.base, inBase))
 			if relErr != nil {
 				return nil
 			}

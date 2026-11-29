@@ -482,7 +482,9 @@ func (s *Service) toolWhyHydrated(ctx context.Context, args map[string]any) (Too
 				}
 			}
 			if !hasDirective {
-				tips = append(tips, fmt.Sprintf("Render %s with client:visible or client:idle to defer its hydration until it is needed.", o.File))
+				// client:* directives only defer compiled package islands
+				// (KR8012); on a Krate component they do nothing.
+				tips = append(tips, fmt.Sprintf("%s hydrates with the page; client:visible and client:idle do not defer Krate components (KR8012). To ship less JavaScript, keep static parts in a component without state or handlers, or use a native element that needs none (for example <details> for a disclosure).", o.File))
 			}
 		}
 		if onlyHandlers && len(o.Reasons) == 1 {
@@ -783,7 +785,7 @@ func (s *Service) registerPageTools(srv *Server) {
 	})
 	s.reg(srv, Tool{
 		Name:        "why_hydrated",
-		Description: "Answer 'why does this page ship JavaScript?' with file:line evidence: every client module that hydrates (hooks and signals, DOM event handlers, client:* directives), the import chain from the page to it, and concrete suggestions (client:visible, splitting the page, native elements). Also tells apart component hydration from shared runtime scripts.",
+		Description: "Answer 'why does this page ship JavaScript?' with file:line evidence: every client module that hydrates (hooks and signals, DOM event handlers, client:* directives), the import chain from the page to it, and concrete suggestions (splitting the page, native elements, deferring package islands). Also tells apart component hydration from shared runtime scripts.",
 		InputSchema: objSchema(routeSchema("Route or concrete path")),
 		Annotations: readOnlyAnnotations("Why Hydrated"),
 		Handler:     s.toolWhyHydrated,

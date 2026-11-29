@@ -187,6 +187,14 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Breaking
 
+- MCP: `krate mcp` lists the **core** tool profile by default: 50 tools instead of 61. Aliases and
+  tools another tool covers (`get_history`, `list_changes`, `explain`, `apply_fix`), one-off migrations
+  (`upgrade`, `migrate_nextjs`) and gated tools the project has not enabled (`dev_server`, `page_check`,
+  `browser_eval`, `typecheck`, `format_file`) stay callable but are not listed, and the server
+  instructions name them. `krate mcp --tools all` or `"tools": "all"` in `.krate/mcp.json` lists every
+  tool. `list_routes` returns `{ count, routes }` and `search_docs` returns `{ query, results }`
+  instead of bare arrays.
+
 - `ssr.apiRuntime` is validated: a value other than `"quickjs"`, `"node"`, `"bun"`, `"deno"` or
   `"scriptc"` (case-insensitive) is now a config error. Before, any other value ran the API routes on the
   Node API sidecar without saying so. Use `"node"` for that, or remove the key for the embedded runtime.
@@ -249,6 +257,14 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
   `window.__KRATE_CFG__` must read the block.
 
 ### Added
+
+- MCP: `git_diff` shows working-tree changes against HEAD (protected files are named, never diffed);
+  `krate mcp --allow-tasks dev,browser,...` enables gated tools for a session; `search_docs` reads one
+  page by `slug` (with `offset`), for clients without MCP resource support; `edit_file` takes `path`
+  like the other file tools; `get_diagnostics` labels each entry `source: "build"` or `"check"` with a
+  summary and counts; read tools follow `node_modules` links to packages outside the project (pnpm
+  workspaces, `npm link`). Server instructions now carry the core Krate API facts agents otherwise
+  guess.
 
 - Build-time (static) route handlers: GET-only route handlers under `src/pages/**/route.{ts,tsx,js,jsx}`
   (mapped directly to their public URL, route groups stripped) and `src/api/**` routes under
@@ -707,6 +723,15 @@ host code runs in the native process. Names and options may change between relea
   the JSON report has an `info` list.
 
 ### Fixed
+
+- MCP: tool results always send `structuredContent` as an object. `list_routes` and `search_docs` sent
+  arrays, which Claude Code rejects, so both tools failed on every call there. `krate.config.*`,
+  `tsconfig.json` and relative `extends` files are reloaded after they change, so `build`, `check` and
+  `get_config` no longer use the config from when the server started; a config that fails to load
+  keeps the last good one and says so. `search_docs` with `full: true` is bounded (it could return
+  over 100K characters). `batch_edit` applies several edits to one file in order instead of refusing.
+  `why_hydrated` no longer suggests `client:visible` for Krate components, which it does not defer
+  (KR8012).
 
 - `krate dev` no longer grows by about 100 MB with every full rebuild. The per-program state of the
   build (transform locks, deferred content inlining, `<Icon>` and `<Image>` diagnostics) kept every AST

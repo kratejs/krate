@@ -29,6 +29,12 @@ func (s *Service) allowedTasks() map[string]bool {
 			}
 		}
 	}
+	// Tasks enabled on the command line add to the policy's list.
+	for _, t := range s.extraTasks {
+		if t = strings.TrimSpace(t); t != "" {
+			allowed[t] = true
+		}
+	}
 	return allowed
 }
 

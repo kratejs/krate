@@ -100,6 +100,29 @@ func (t *fileTransaction) stageWrite(abs, rel, content, expected string) error {
 	return nil
 }
 
+// staged returns the pending new content of a file already written by this
+// transaction, so a later edit to the same file builds on it.
+func (t *fileTransaction) staged(rel string) (string, bool) {
+	f, ok := t.files[normalizeRel(rel)]
+	if !ok || f.Delete {
+		return "", false
+	}
+	return f.New, true
+}
+
+// restage replaces the pending content of a file staged by stageWrite.
+func (t *fileTransaction) restage(rel, content string) error {
+	f, ok := t.files[normalizeRel(rel)]
+	if !ok || f.Delete {
+		return fmt.Errorf("%s is not staged for writing", rel)
+	}
+	if int64(len(content)) > t.maxFileBytes() {
+		return fmt.Errorf("%s is larger than the %d-byte limit", rel, t.maxFileBytes())
+	}
+	f.New = content
+	return nil
+}
+
 func (t *fileTransaction) stageDelete(abs, rel, expected string) error {
 	rel = normalizeRel(rel)
 	if _, exists := t.files[rel]; exists {

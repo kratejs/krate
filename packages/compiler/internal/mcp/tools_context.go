@@ -357,8 +357,11 @@ func (s *Service) toolReadFiles(ctx context.Context, args map[string]any) (ToolR
 }
 
 type diagnosticView struct {
-	ID       string `json:"id"`
-	Code     string `json:"code"`
+	ID   string `json:"id"`
+	Code string `json:"code"`
+	// Source is "build" for compile errors (the build fails) or "check" for
+	// quality-gate findings on the built pages.
+	Source   string `json:"source"`
 	Severity string `json:"severity"`
 	File     string `json:"file,omitempty"`
 	Line     int    `json:"line,omitempty"`
@@ -407,7 +410,7 @@ func (s *Service) toolGetDiagnostics(ctx context.Context, args map[string]any) (
 		}
 		add(diagnosticView{
 			ID:   code + ":" + file + ":" + fmt.Sprint(d.Line) + ":" + fmt.Sprint(d.Col),
-			Code: code, Severity: "error", File: file, Line: d.Line, Col: d.Col, Message: d.Message, Hint: d.Hint,
+			Code: code, Source: "build", Severity: "error", File: file, Line: d.Line, Col: d.Col, Message: d.Message, Hint: d.Hint,
 		})
 	}
 
@@ -431,7 +434,7 @@ func (s *Service) toolGetDiagnostics(ctx context.Context, args map[string]any) (
 		})
 		s.runMu.Unlock()
 		if err != nil {
-			add(diagnosticView{ID: "check:error", Code: "check", Severity: "error", Message: "running checks: " + err.Error()})
+			add(diagnosticView{ID: "check:error", Code: "check", Source: "check", Severity: "error", Message: "running checks: " + err.Error()})
 		}
 		_ = cfg
 		locate := s.newFindingLocator()
@@ -446,7 +449,7 @@ func (s *Service) toolGetDiagnostics(ctx context.Context, args map[string]any) (
 			}
 			add(diagnosticView{
 				ID:   f.Rule + ":" + file + ":" + fmt.Sprint(line) + ":" + fmt.Sprint(col),
-				Code: f.Rule, Severity: f.Severity.String(), File: file, Line: line, Col: col, Approximate: approx,
+				Code: f.Rule, Source: "check", Severity: f.Severity.String(), File: file, Line: line, Col: col, Approximate: approx,
 				Route: f.Route, Message: f.Message, Hint: f.Hint,
 			})
 		}
@@ -478,8 +481,27 @@ func (s *Service) toolGetDiagnostics(ctx context.Context, args map[string]any) (
 		}
 	}
 	reportProgress(ctx, 1, 1, "diagnostics complete")
+	counts := map[string]int{"buildErrors": 0, "checkErrors": 0, "checkWarnings": 0}
+	for _, v := range views {
+		switch {
+		case v.Source == "build":
+			counts["buildErrors"]++
+		case v.Severity == "error":
+			counts["checkErrors"]++
+		default:
+			counts["checkWarnings"]++
+		}
+	}
+	summary := "The build passes."
+	if buildErr != nil {
+		summary = fmt.Sprintf("The build fails with %d error(s) (source \"build\"); quality checks did not run.", counts["buildErrors"])
+	} else if checkEnabled {
+		summary = fmt.Sprintf("The build passes. Quality checks (source \"check\": a11y, SEO, performance) report %d error(s) and %d warning(s); they are separate from the build and only matter if the task is about them or check must pass.", counts["checkErrors"], counts["checkWarnings"])
+	}
 	return JSONResult(map[string]any{
 		"ok":          buildErr == nil,
+		"summary":     summary,
+		"counts":      counts,
 		"diagnostics": views,
 		"count":       len(views),
 		"codemods":    codemods,

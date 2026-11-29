@@ -143,7 +143,13 @@ func (s *Service) denyIfReadOnly(tool string) *ToolResult {
 func (s *Service) reg(srv *Server, t Tool) {
 	inner := t.Handler
 	t.Handler = func(ctx context.Context, args map[string]any) (ToolResult, *rpcError) {
+		s.refreshConfig()
+		s.cfgMu.RLock()
 		res, rerr := inner(ctx, args)
+		if w := s.configWarning(); w != "" && rerr == nil && len(res.Content) > 0 {
+			res.Content[0].Text = w + res.Content[0].Text
+		}
+		s.cfgMu.RUnlock()
 		if rerr != nil {
 			rerr.Message = s.scrubRoot(rerr.Message)
 			return res, rerr
