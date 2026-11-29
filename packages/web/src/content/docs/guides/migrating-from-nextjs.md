@@ -273,7 +273,12 @@ The first pass:
   from `@krate/runtime/server` (from `@krate/runtime` in a `"use client"` file).
   No helper file is generated. Names with no equivalent (`RedirectType`,
   `unstable_rethrow`, `useServerInsertedHTML`) stay on `next/navigation` and are
-  listed as manual work. `next/headers` and `next/cache` map to
+  listed as manual work. A package written for Next.js (a search or comments
+  widget) that imports `next/navigation` itself, rendered from a client
+  component, gets the same runtime hooks at build time, with no-op
+  `useServerInsertedHTML` and `unstable_rethrow`; its other `next/*` imports
+  load the installed `next` package, so a package that needs the Pages Router
+  (`next/router`) fails when it renders. `next/headers` and `next/cache` map to
   `@krate/runtime/server`, rewrites common `next/server` API helpers, and maps
   `next/dynamic` loaders to React `lazy()`. Next accepts a loader that resolves
   to a module or straight to a component, but `lazy()` needs `{ default }`, so

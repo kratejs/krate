@@ -1171,7 +1171,8 @@ func reactCompatPluginFor(root string, server bool) api.Plugin {
 // @krate/runtime return getters for Krate-compiled components; a React-model
 // component reads usePathname() as a string and useSearchParams() as a
 // URLSearchParams, and must re-render when the URL changes. The bundle's own
-// React supplies useSyncExternalStore.
+// React supplies useSyncExternalStore. next/navigation, imported by a package
+// written for Next.js, resolves to the same module.
 func routerHooksPlugin(root string) api.Plugin {
 	const ns = "krate-router-hooks"
 	return api.Plugin{
@@ -1189,9 +1190,23 @@ func routerHooksPlugin(root string) api.Plugin {
 				}
 				return api.OnResolveResult{Path: "@krate/runtime", Namespace: ns}, nil
 			})
+			// A package written for Next.js imports next/navigation itself
+			// (the migrator rewrites only the project's imports). Next's hooks
+			// need its App Router mounted and throw "invariant expected app
+			// router to be mounted" here; the runtime has the same hooks.
+			pb.OnResolve(api.OnResolveOptions{Filter: `^next/navigation(\.js)?$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
+				if args.Kind == api.ResolveJSRequireCall || factoryOnce() == "" {
+					return api.OnResolveResult{}, nil
+				}
+				return api.OnResolveResult{Path: "next/navigation", Namespace: ns}, nil
+			})
 			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: ns}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 				if args.Path == "krate-boundary-tags" {
 					contents := boundaryLinkShim
+					return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: root}, nil
+				}
+				if args.Path == "next/navigation" {
+					contents := nextNavigationShim
 					return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: root}, nil
 				}
 				names := []string{"usePathname", "useSearchParams", "useParams", "useRouter", "useSelectedLayoutSegment", "useSelectedLayoutSegments"}
@@ -1213,6 +1228,18 @@ func routerHooksPlugin(root string) api.Plugin {
 		},
 	}
 }
+
+// nextNavigationShim is next/navigation for a package in a React-model
+// bundle: the runtime's hooks and navigation errors, plus the Next.js names
+// the runtime has no use for, so a package importing them still builds.
+const nextNavigationShim = `export { usePathname, useSearchParams, useParams, useRouter, useSelectedLayoutSegment, useSelectedLayoutSegments, redirect, permanentRedirect, notFound, forbidden, unauthorized } from "@krate/runtime";
+export const ReadonlyURLSearchParams = URLSearchParams;
+export const RedirectType = { push: "push", replace: "replace" };
+// Krate renders a page's head itself; styles a package collects this way are
+// inserted by its own client code.
+export function useServerInsertedHTML() {}
+export function unstable_rethrow() {}
+`
 
 // islandRequirePlugin lets CommonJS code (swr's use-sync-external-store shim,
 // older hook libraries) `require("react")`. The shared Preact modules are
