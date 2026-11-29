@@ -1,6 +1,6 @@
 ---
 title: Animations with Motion
-description: Animate with @krate/motion, which has the Framer Motion (motion/react) API - motion elements, variants, gestures, drag, layout and exit animations - compiled for Krate's signals with no React.
+description: Animate with @krate/motion, the Framer Motion API (variants, gestures, drag, layout, exits) compiled for Krate signals, with no React.
 order: 21
 ---
 
