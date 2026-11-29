@@ -683,3 +683,6 @@ export {
   createScopedAnimate,
 } from '@krate/motion/engine';
 export { DragControls } from '@krate/motion/engine/drag';
+export type { AnimationPlaybackControls, AnimationScope, Easing, EasingDefinition, ScrollInfo, ScrollOffset, SpringOptions, LegacyAnimationControls, Transition } from '@krate/motion/engine';
+export type { PanInfo, Point } from '@krate/motion/engine/drag';
+export type { EventInfo } from '@krate/motion/engine';
