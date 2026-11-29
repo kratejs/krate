@@ -178,3 +178,37 @@ export function middleware() {
 		t.Errorf("a serverExternalPackages package was bundled")
 	}
 }
+
+// A middleware whose dependency reads __dirname unguarded would throw when the
+// embedded engine loads it, so the build targets the Node sidecar instead.
+func TestBuildMiddlewareWithNodeGlobalInDependencyTargetsTheSidecar(t *testing.T) {
+	t.Parallel()
+	b, root := compatProject(t, map[string]string{
+		"middleware.ts": `import { assetBase } from "fake-ua";
+export function middleware() {
+  return new Response(assetBase);
+}
+`,
+		"node_modules/fake-ua/package.json": `{"name":"fake-ua","version":"1.0.0","main":"index.js"}`,
+		"node_modules/fake-ua/index.js":     "exports.assetBase = __dirname + \"/\";\n",
+	}, nil)
+	if err := b.BuildMiddleware(); err != nil {
+		t.Fatal(err)
+	}
+	if !readMiddlewareNodeOnly(root) {
+		t.Error("middleware.json does not record nodeOnly for a dependency reading __dirname")
+	}
+
+	// Asking for the embedded runtime by name keeps it there.
+	b2, root2 := compatProject(t, map[string]string{
+		"middleware.ts":                     `import { assetBase } from "fake-ua"; export function middleware() { return new Response(assetBase); }`,
+		"node_modules/fake-ua/package.json": `{"name":"fake-ua","version":"1.0.0","main":"index.js"}`,
+		"node_modules/fake-ua/index.js":     "exports.assetBase = __dirname + \"/\";\n",
+	}, func(c *config.Config) { c.SSR.MiddlewareRuntime = "quickjs" })
+	if err := b2.BuildMiddleware(); err != nil {
+		t.Fatal(err)
+	}
+	if readMiddlewareNodeOnly(root2) {
+		t.Error("an explicit quickjs middleware runtime moved to Node")
+	}
+}

@@ -1572,7 +1572,7 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 			// A middleware that cannot load must stop startup: serving
 			// without it would skip auth and maintenance gates.
 			if middlewareRT, err = jsruntime.LoadMiddlewareRuntime(root); err != nil {
-				return fmt.Errorf("middleware failed to load: %w\n  hint: set ssr.middlewareRuntime to \"node\" in krate.config.ts if it imports Node built-ins or a database driver", err)
+				return fmt.Errorf("middleware failed to load: %w\n  hint: set ssr.middlewareRuntime to \"node\" in krate.config.ts if it (or a package it imports) uses Node globals such as __dirname, Node built-ins or a database driver, then rebuild", err)
 			}
 		}
 		if middlewareRT != nil {

@@ -4948,6 +4948,15 @@ func (b *Builder) BuildMiddleware() error {
 			jseval.ApplyNodeESM(&mwOpts)
 			withSourceMeta(&mwOpts, sourceRootFor(b.Root), "")
 			result = buildMW()
+		} else if ref, rel, ok := b.middlewareNeedsNode(result.Metafile); ok {
+			// As for API routes: an unguarded reference to a Node global the
+			// embedded engine lacks (__dirname, process.cwd, ...) would throw
+			// when krate start loads the middleware.
+			nodeOnly = true
+			printf("  %s> Middleware%s uses %s at %s:%d, so it runs in the Node sidecar (set ssr.middlewareRuntime to \"node\" to silence this)\n", cYellow, cReset, ref.API, rel, ref.Line)
+			jseval.ApplyNodeESM(&mwOpts)
+			withSourceMeta(&mwOpts, sourceRootFor(b.Root), "")
+			result = buildMW()
 		}
 	}
 

@@ -170,8 +170,10 @@ action as well, as the Next.js docs advise.
   runtime has the same Web APIs as [API routes](/docs/reference/api-runtime-compat/),
   and the build warns with [`KR7160`](/docs/reference/diagnostics/#kr7160) when
   middleware uses one it lacks. A middleware that imports a Node built-in or a
-  database driver cannot run there at all: the build then compiles it for the
-  Node sidecar on its own, and `krate migrate nextjs` writes
+  database driver, or whose code (or a package it imports) uses a Node global
+  such as `__dirname` or `process.cwd()` without a feature check, cannot run
+  there: the build then compiles it for the Node sidecar on its own (unless
+  `ssr.middlewareRuntime` is `"quickjs"` by name), and `krate migrate nextjs` writes
   `ssr.middlewareRuntime: "node"` for such a middleware. If a middleware fails
   to load, `krate start` refuses to start (the Node sidecar and the serverless
   handler answer 503) instead of serving without it.
