@@ -162,3 +162,76 @@ func runProbes(t *testing.T, browser, url string, clicks ...string) probeResult 
 	}
 	return res
 }
+
+// runtimeAliasFiles imports runtime hooks under an alias, and exports a
+// project hook under a runtime hook's name while calling that runtime hook.
+var runtimeAliasFiles = map[string]string{
+	"src/lib/nav.ts": `import { useRouter as useAppRouter, usePathname } from '@krate/runtime';
+export function useNav() {
+  const r = useAppRouter();
+  const pathname = usePathname();
+  return { pathname, go: (href: string) => r.push(href) };
+}`,
+	"src/lib/nav2.ts": `import { useRouter, usePathname } from '@krate/runtime';
+function useNavImpl() {
+  const r = useRouter();
+  const pathname = usePathname();
+  return { pathname, go: (href: string) => r.push(href) };
+}
+export { useNavImpl as useRouter };`,
+	"src/pages/index.tsx": `'use client';
+import { useState } from 'react';
+import { useNav } from '../lib/nav';
+export default function Home() {
+  const nav = useNav();
+  const [n, setN] = useState(0);
+  return <main><p data-probe="path">{nav.pathname}</p><button id="inc" data-probe="count" onClick={() => setN(n + 1)}>{n}</button><button id="go" onClick={() => nav.go('/about')}>go</button></main>;
+}`,
+	"src/pages/shadow.tsx": `'use client';
+import { useState } from 'react';
+import { useRouter } from '../lib/nav2';
+export default function Shadow() {
+  const nav = useRouter();
+  const [n, setN] = useState(0);
+  return <main><p data-probe="path">{nav.pathname}</p><button id="inc" data-probe="count" onClick={() => setN(n + 1)}>{n}</button></main>;
+}`,
+	"src/pages/about.tsx": `export default function About() { return <h1 data-probe="about">about</h1>; }`,
+}
+
+// TestBrowserRuntimeHookAliases checks that aliased runtime hook imports keep
+// their binding in the browser and that a project hook exported under a
+// runtime hook's name does not call itself.
+func TestBrowserRuntimeHookAliases(t *testing.T) {
+	t.Parallel()
+	browser := strings.ToLower(strings.TrimSpace(os.Getenv("KRATE_BROWSER")))
+	if browser == "" {
+		t.Skip("set KRATE_BROWSER=chromium|firefox|webkit to run browser checks")
+	}
+	ensureRuntimeDist(t)
+	if err := exec.Command("node", "-e", "require.resolve('playwright')").Run(); err != nil {
+		requireE2E(t, "playwright is not installed (run pnpm install)")
+	}
+	b, root := scProject(t, runtimeAliasFiles)
+	if err := linkRuntimePackage(t, filepath.Join(root, "node_modules", "@krate")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := captureBuild(b); err != nil {
+		t.Fatalf("BuildAll: %v\n%s", err, out)
+	}
+	base, err := startKrateServer(t, root, b.Cfg)
+	if err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	home := runProbes(t, browser, base+"/", "#inc")
+	if home.Before["path"] != "/" || home.After["count"] != "1" || len(home.Errors) > 0 {
+		t.Errorf("aliased import: %+v", home)
+	}
+	nav := runProbes(t, browser, base+"/", "#go")
+	if nav.After["about"] != "about" || len(nav.Errors) > 0 {
+		t.Errorf("navigating through the aliased router: %+v", nav)
+	}
+	shadow := runProbes(t, browser, base+"/shadow/", "#inc")
+	if shadow.Before["path"] != "/shadow/" && shadow.Before["path"] != "/shadow" || shadow.After["count"] != "1" || len(shadow.Errors) > 0 {
+		t.Errorf("export alias: %+v", shadow)
+	}
+}

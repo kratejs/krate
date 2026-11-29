@@ -94,7 +94,14 @@ func isolateDecoratorTemps(prog *ast.Program, src string) {
 // keeps the name it asks for while its local binding is renamed
 // (`import { h as h$u }`).
 func renameReservedBindings(prog *ast.Program) {
-	declared := renamableNames(prog, reservedBindingName)
+	aliases := runtimeImportAliases(prog)
+	// Hydration code reads runtime hooks and aliased runtime imports by their
+	// runtime name, so a project binding of that name would capture them.
+	reserved := func(name string) bool {
+		return reservedBindingName(name) || routerHooks[name] || aliases.targets[name]
+	}
+	defer canonicalizeRuntimeImports(prog, aliases)
+	declared := renamableNames(prog, reserved)
 	if _, isAction := isUseServerDirective(prog.Body); isAction {
 		// Actions are addressed by export name and run no hydration code.
 		for _, stmt := range prog.Body {
@@ -108,7 +115,7 @@ func renameReservedBindings(prog *ast.Program) {
 			}
 		}
 	}
-	imported := reservedImportLocals(prog)
+	imported := reservedImportLocals(prog, reserved)
 	if len(declared) == 0 && len(imported) == 0 {
 		return
 	}
@@ -185,10 +192,56 @@ func renameReservedBindings(prog *ast.Program) {
 	}
 }
 
+// runtimeAliases maps the local names of aliased @krate/runtime imports
+// (`import { useRouter as useAppRouter }`) to the runtime names.
+type runtimeAliases struct {
+	local   map[string]string
+	targets map[string]bool
+}
+
+func runtimeImportAliases(prog *ast.Program) runtimeAliases {
+	out := runtimeAliases{local: map[string]string{}, targets: map[string]bool{}}
+	for _, stmt := range prog.Body {
+		imp, ok := stmt.(*ast.ImportStmt)
+		if !ok || strings.Trim(imp.Source, "\"'`") != "@krate/runtime" {
+			continue
+		}
+		for _, n := range imp.Named {
+			if n.Local == "" || n.Remote == "" || n.Local == n.Remote || n.Remote == "default" || builtinComponentName(n.Remote) {
+				continue
+			}
+			out.local[n.Local] = n.Remote
+			out.targets[n.Remote] = true
+		}
+	}
+	return out
+}
+
+// canonicalizeRuntimeImports binds aliased runtime imports under their
+// runtime names. The runtime is a set of globals, so the client code of the
+// module reads them by that name; an alias would be an unbound identifier.
+func canonicalizeRuntimeImports(prog *ast.Program, aliases runtimeAliases) {
+	if len(aliases.local) == 0 {
+		return
+	}
+	applyRenames(prog, aliases.local)
+	for _, stmt := range prog.Body {
+		imp, ok := stmt.(*ast.ImportStmt)
+		if !ok || strings.Trim(imp.Source, "\"'`") != "@krate/runtime" {
+			continue
+		}
+		for i, n := range imp.Named {
+			if to, ok := aliases.local[n.Local]; ok && to == n.Remote {
+				imp.Named[i].Local = n.Remote
+			}
+		}
+	}
+}
+
 // reservedImportLocals returns the reserved-name bindings the module imports
 // from files of the project (relative or alias paths). Runtime and package
 // imports are not included: they are the runtime globals themselves.
-func reservedImportLocals(prog *ast.Program) map[string]bool {
+func reservedImportLocals(prog *ast.Program, reserved func(string) bool) map[string]bool {
 	out := map[string]bool{}
 	for _, stmt := range prog.Body {
 		imp, ok := stmt.(*ast.ImportStmt)
@@ -196,7 +249,7 @@ func reservedImportLocals(prog *ast.Program) map[string]bool {
 			continue
 		}
 		add := func(name string) {
-			if name != "" && reservedBindingName(name) {
+			if name != "" && reserved(name) {
 				out[name] = true
 			}
 		}
