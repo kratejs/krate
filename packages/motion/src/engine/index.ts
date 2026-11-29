@@ -19,3 +19,4 @@ export { __kmRef, __kmScope, flushMotionMounts, motionExitHook } from './krate.j
 export { rt, effect, setRef, installExitHook, type ExitHook } from './runtime.js';
 export { motionNamespace, mNamespace } from './fallback.js';
 export { createReorderGroup, checkReorder, type ReorderContext } from './reorder.js';
+export { useInView, useCycle, createReducedMotion, motionValueSignal, type UseInViewOptions } from './signals.js';

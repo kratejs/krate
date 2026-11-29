@@ -4,7 +4,6 @@
 // (`@krate/motion/engine`, bundled like an npm dependency); the components
 // and hooks below run in Krate components.
 
-import { mNamespace, motionNamespace } from '@krate/motion/engine';
 import type { MotionNamespace } from './motion-types.js';
 
 /** `<motion.div>`, `<motion.svg>`, ... for every HTML and SVG element; `motion.create(Component)`. */
@@ -18,6 +17,63 @@ export { MotionScope } from './context.js';
 export * from './hooks.js';
 export type * from './types.js';
 export type { MotionNamespace, HTMLMotionProps, SVGMotionProps, MotionComponent } from './motion-types.js';
+
+// Engine bindings are imported, then exported: the build bundles the npm
+// (vendor) bindings a page's code reads from the imports of Krate-source
+// modules, so a binding only re-exported would not reach the page.
+import {
+  animate,
+  stagger,
+  scroll,
+  scrollInfo,
+  inView,
+  hover,
+  press,
+  motionValue,
+  MotionValue,
+  isMotionValue,
+  transform,
+  interpolate,
+  mix,
+  wrap,
+  clamp,
+  progress,
+  frame,
+  cancelFrame,
+  frameData,
+  frameSteps,
+  time,
+  spring,
+  inertia,
+  keyframes,
+  animationControls,
+  easeIn,
+  easeOut,
+  easeInOut,
+  circIn,
+  circOut,
+  circInOut,
+  backIn,
+  backOut,
+  backInOut,
+  anticipate,
+  cubicBezier,
+  steps,
+  linear,
+  mirrorEasing,
+  reverseEasing,
+  animateValue,
+  MotionGlobalConfig,
+  createScopedAnimate,
+  transformValue as transformMotionValueFromFn,
+  useInView,
+  useCycle,
+  createReducedMotion,
+  motionValueSignal,
+  mNamespace,
+  motionNamespace,
+} from '@krate/motion/engine';
+import { DragControls } from '@krate/motion/engine/drag';
 
 export {
   animate,
@@ -63,7 +119,11 @@ export {
   animateValue,
   MotionGlobalConfig,
   createScopedAnimate,
-  transformValue as transformMotionValueFromFn,
-} from '@krate/motion/engine';
-export { DragControls } from '@krate/motion/engine/drag';
+  transformMotionValueFromFn,
+  useInView,
+  useCycle,
+  createReducedMotion,
+  motionValueSignal,
+  DragControls,
+};
 export type { AnimationPlaybackControls, AnimationScope, Easing, EasingDefinition, ScrollInfo, ScrollOffset, SpringOptions } from '@krate/motion/engine';

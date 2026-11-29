@@ -495,6 +495,54 @@ func (r *rewriter) motionTag(name string) (tag string, comp ast.Expr, strict boo
 
 func ident(name string) *ast.Identifier { return &ast.Identifier{Name: name} }
 
+// clone deep-copies an expression that is written in a second place: later
+// passes rewrite expressions in place (auto-calling a hook result, renaming
+// bindings), and a node shared by two places would be rewritten twice.
+func clone(e ast.Expr) ast.Expr {
+	if e == nil {
+		return nil
+	}
+	return cloneValue(reflect.ValueOf(e)).Interface().(ast.Expr)
+}
+
+func cloneValue(v reflect.Value) reflect.Value {
+	switch v.Kind() {
+	case reflect.Interface:
+		if v.IsNil() {
+			return v
+		}
+		out := reflect.New(v.Type()).Elem()
+		out.Set(cloneValue(v.Elem()))
+		return out
+	case reflect.Pointer:
+		if v.IsNil() {
+			return v
+		}
+		out := reflect.New(v.Type().Elem())
+		out.Elem().Set(cloneValue(v.Elem()))
+		return out
+	case reflect.Slice:
+		if v.IsNil() {
+			return v
+		}
+		out := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+		for i := 0; i < v.Len(); i++ {
+			out.Index(i).Set(cloneValue(v.Index(i)))
+		}
+		return out
+	case reflect.Struct:
+		out := reflect.New(v.Type()).Elem()
+		out.Set(v)
+		for i := 0; i < v.NumField(); i++ {
+			if f := out.Field(i); f.CanSet() && v.Type().Field(i).Name != "Ref" {
+				f.Set(cloneValue(v.Field(i)))
+			}
+		}
+		return out
+	}
+	return v
+}
+
 func strLit(s string) *ast.Literal { return &ast.Literal{Kind: ast.StringLit, Value: s} }
 
 func undefinedExpr() ast.Expr { return ident("undefined") }
@@ -650,13 +698,13 @@ func propsObject(attrs []*ast.JSXAttr, skip func(string) bool) *ast.ObjectExpr {
 	obj := &ast.ObjectExpr{}
 	for _, a := range attrs {
 		if a.Spread {
-			obj.Properties = append(obj.Properties, &ast.ObjectProp{Spread: true, Value: a.Value})
+			obj.Properties = append(obj.Properties, &ast.ObjectProp{Spread: true, Value: clone(a.Value)})
 			continue
 		}
 		if skip != nil && skip(a.Name) {
 			continue
 		}
-		obj.Properties = append(obj.Properties, &ast.ObjectProp{Key: a.Name, Value: attrValue(a), KeyQuoted: !isIdentName(a.Name)})
+		obj.Properties = append(obj.Properties, &ast.ObjectProp{Key: a.Name, Value: clone(attrValue(a)), KeyQuoted: !isIdentName(a.Name)})
 	}
 	return obj
 }
@@ -722,7 +770,7 @@ func (r *rewriter) motionElement(el *ast.JSXElement, tag string, comp ast.Expr, 
 	drag, layout, gesture := false, false, false
 	for _, a := range attrs {
 		if a.Spread {
-			dom = append(dom, &ast.JSXAttr{Position: a.Position, Spread: true, Value: &ast.CallExpr{Callee: ident("__kmDom"), Args: []ast.Expr{a.Value}}})
+			dom = append(dom, &ast.JSXAttr{Position: a.Position, Spread: true, Value: &ast.CallExpr{Callee: ident("__kmDom"), Args: []ast.Expr{clone(a.Value)}}})
 			motionProps.Properties = append(motionProps.Properties, &ast.ObjectProp{Spread: true, Value: a.Value})
 			continue
 		}
@@ -758,20 +806,20 @@ func (r *rewriter) motionElement(el *ast.JSXElement, tag string, comp ast.Expr, 
 	scope := r.scopeExpr(lex)
 	val := func(name string) ast.Expr {
 		if v, ok := values[name]; ok {
-			return v
+			return clone(v)
 		}
 		return undefinedExpr()
 	}
 	var inherited, inheritedAnimate ast.Expr = undefinedExpr(), undefinedExpr()
 	if lex.parent != nil {
 		if lex.parent.initial != nil {
-			inherited = lex.parent.initial
+			inherited = clone(lex.parent.initial)
 		}
 		if lex.parent.animate != nil {
-			inheritedAnimate = lex.parent.animate
+			inheritedAnimate = clone(lex.parent.animate)
 		}
 	}
-	presenceInitial := lex.presenceInitial
+	presenceInitial := clone(lex.presenceInitial)
 	if presenceInitial == nil {
 		presenceInitial = undefinedExpr()
 	}
@@ -781,6 +829,8 @@ func (r *rewriter) motionElement(el *ast.JSXElement, tag string, comp ast.Expr, 
 	svg := comp == nil && isSVGTag(tag)
 	if styleExpr == nil {
 		styleExpr = undefinedExpr()
+	} else {
+		styleExpr = clone(styleExpr)
 	}
 	styleCall := &ast.CallExpr{Callee: ident(untrackName), Args: []ast.Expr{getter(&ast.CallExpr{
 		Callee: ident("__kmStyle"),
@@ -809,7 +859,7 @@ func (r *rewriter) motionElement(el *ast.JSXElement, tag string, comp ast.Expr, 
 	out := append(dom, &ast.JSXAttr{Position: el.Position, Name: "ref", Value: &ast.CallExpr{Callee: ident(refName), Args: refArgs}})
 	out = append(out, &ast.JSXAttr{Position: el.Position, Name: "style", Value: styleCall})
 	if svg {
-		attrsTarget := &ast.CallExpr{Callee: target.Callee, Args: target.Args}
+		attrsTarget := clone(target)
 		out = append(out, &ast.JSXAttr{Position: el.Position, Spread: true, Value: &ast.CallExpr{Callee: ident(untrackName), Args: []ast.Expr{getter(&ast.CallExpr{
 			Callee: ident("__kmAttrs"),
 			Args:   []ast.Expr{attrsTarget, &ast.Literal{Kind: ast.BoolLit, Value: strconv.FormatBool(tag == "svg")}},

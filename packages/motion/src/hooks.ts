@@ -6,16 +6,14 @@
 // here; createMotionValue / motionValueSignal / signalMotionValue bridge
 // signals and motion values.
 
-import { createEffect, createSignal, onCleanup, onMount, untrack } from '@krate/runtime';
+import { createEffect, onCleanup, onMount, untrack } from '@krate/runtime';
 import {
   animationControls,
   animationFrame,
   createScopedAnimate,
   createScrollMotionValues,
-  inView,
   motionTemplate,
   motionValue,
-  onReducedMotionChange,
   prefersReducedMotion,
   initPrefersReducedMotion,
   hasReducedMotionListener,
@@ -25,7 +23,6 @@ import {
   transformMotionValue,
   velocityMotionValue,
   WillChangeMotionValue,
-  wrap,
   type AnimateFunction,
   type AnimationScope,
   type InterpolateOptions,
@@ -37,6 +34,8 @@ import {
   type SpringOptions,
 } from '@krate/motion/engine';
 import { createDragControls, type DragControls } from '@krate/motion/engine/drag';
+
+export type { UseInViewOptions } from '@krate/motion/engine';
 
 type RefLike<T = Element> = { current: T | null } | (() => T | null | undefined) | T | null | undefined;
 
@@ -125,33 +124,6 @@ export function useScroll({ container, target, ...options }: UseScrollOptions = 
   return values;
 }
 
-export interface UseInViewOptions {
-  root?: RefLike;
-  margin?: string;
-  amount?: 'some' | 'all' | number;
-  once?: boolean;
-  initial?: boolean;
-}
-
-/** Whether `ref`'s element is in the viewport, as a signal getter. */
-export function useInView(ref: RefLike, { root, margin, amount, once = false, initial = false }: UseInViewOptions = {}): () => boolean {
-  const [isInView, setInView] = createSignal(initial);
-  onMount(() => {
-    const el = resolveRef(ref) as Element | null | undefined;
-    if (!el) return;
-    const stop = inView(
-      el,
-      () => {
-        setInView(true);
-        return once ? undefined : () => setInView(false);
-      },
-      { root: (resolveRef(root) as Element) || undefined, margin, amount },
-    );
-    onCleanup(stop);
-  });
-  return isInView;
-}
-
 /** `useAnimate()`: a scope ref and `animate` limited to it (selectors match inside the scope). */
 export function useAnimate<T extends Element = any>(): [AnimationScope<T>, AnimateFunction] {
   const scope = { current: null as unknown as T, animations: [] as any[] };
@@ -179,28 +151,10 @@ export function useDragControls(): DragControls {
   return createDragControls();
 }
 
-/** Cycles through `items`: `const [x, cycleX] = useCycle(0, 50, 100)`, with `x()` the current item. */
-export function useCycle<T>(...items: T[]): [() => T, (next?: number) => void] {
-  let index = 0;
-  const [item, setItem] = createSignal<T>(items[0]);
-  const cycle = (next?: number): void => {
-    index = typeof next !== 'number' ? wrap(0, items.length, index + 1) : next;
-    setItem(() => items[index]);
-  };
-  return [item, cycle];
-}
-
 /** Whether the device asks for reduced motion (null on the server). */
 export function useReducedMotion(): boolean | null {
   if (!hasReducedMotionListener.current) initPrefersReducedMotion();
   return prefersReducedMotion.current;
-}
-
-/** The device's reduced-motion setting as a signal getter that follows changes. */
-export function createReducedMotion(): () => boolean | null {
-  const [reduced, setReduced] = createSignal(useReducedMotion());
-  onCleanup(onReducedMotionChange((v) => setReduced(v)));
-  return reduced;
 }
 
 /** A will-change motion value for `style={{ willChange }}`: "transform" once a transform animates. */
@@ -219,13 +173,6 @@ export function useIsPresent(): boolean {
 /** `[isPresent, safeToRemove]`; see useIsPresent. */
 export function usePresence(): [boolean, () => void] {
   return [true, () => {}];
-}
-
-/** A signal getter that follows a motion value (updated once per frame at most). */
-export function motionValueSignal<V>(value: MotionValue<V>): () => V {
-  const [get, set] = createSignal<V>(value.get());
-  onCleanup(value.on('change', (v) => set(() => v)));
-  return get;
 }
 
 /** A motion value that follows a signal getter (or any expression reading signals). */
