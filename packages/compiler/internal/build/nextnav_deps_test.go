@@ -32,7 +32,7 @@ export function SearchShell(props) {
   useServerInsertedHTML(() => null);
   return React.createElement("p", { id: "shell", "data-push": typeof router.push, "data-ro": typeof ReadonlyURLSearchParams }, "at " + pathname + (props.open ? " open" : ""));
 }`,
-		"node_modules/next/package.json": `{"name":"next","version":"15.0.0","exports":{"./navigation":"./navigation.js","./navigation.js":"./navigation.js"}}`,
+		"node_modules/next/package.json":  `{"name":"next","version":"15.0.0","exports":{"./navigation":"./navigation.js","./navigation.js":"./navigation.js"}}`,
 		"node_modules/next/navigation.js": `throw new Error("invariant expected app router to be mounted");`,
 	})
 	withPreact(t, root)
