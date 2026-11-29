@@ -2048,6 +2048,7 @@ func (b *Builder) BuildAll() error {
 		}
 	}
 
+	b.writeChangeReport()
 	return nil
 }
 
