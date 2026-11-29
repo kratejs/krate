@@ -3075,7 +3075,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 			// so its slot ids are namespaced like a layout's.
 			pageOpts.IDPrefix = b.layoutIDPrefix(page)
 		}
-		applyModuleBindings(&pageOpts, entryModule.Path, entryModule.Program, extraPrograms)
+		applyModuleBindings(&pageOpts, b.Root, entryModule.Path, entryModule.Program, extraPrograms)
 		b.applyClientModuleStmts(&pageOpts, bundle, entryModule)
 		pageOpts.ExternalImports = externalByLocal
 		pageOpts.LocalComponentImports = localImports
@@ -4142,7 +4142,7 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	b.printAccessDeniedWarning(warnStaticAccessDenied(layoutPath, layoutModule.Program, layoutModule.SourceCode, "layout"))
 	opts := b.irBuildOptions()
 	opts.IDPrefix = b.layoutIDPrefix(layoutPath)
-	applyModuleBindings(&opts, layoutModule.Path, layoutModule.Program, extraLayoutPrograms)
+	applyModuleBindings(&opts, b.Root, layoutModule.Path, layoutModule.Program, extraLayoutPrograms)
 	b.applyClientModuleStmts(&opts, layoutBundle, layoutModule)
 	opts.GoComponents = b.collectGoComponents(layoutBundle, b.Root)
 	opts.ActionURLs = layoutBundle.ActionImports
@@ -4436,7 +4436,7 @@ func (b *Builder) renderLoadingComponent(pagePath string) string {
 	annotator.MergeImportAliases(ann, extraPrograms, annotator.ModuleSource{Program: entryModule.Program, Path: entryModule.Path, RawSource: entryModule.SourceCode, Resolver: bundle.Resolver})
 	opts := b.irBuildOptions()
 	opts.ModuleConsts, opts.ModuleConstInits, opts.ModuleRun = mergeModuleConstants(entryModule.Program, extraPrograms)
-	bindDefaultImports(opts.ModuleConsts, opts.ModuleConstInits, annotator.ResolverOf(extraPrograms), entryModule.Path, entryModule.Program, extraPrograms)
+	bindDefaultImports(opts.ModuleConsts, opts.ModuleConstInits, annotator.ResolverOf(extraPrograms), b.Root, entryModule.Path, entryModule.Program, extraPrograms)
 	tree := b.buildTree(entryModule.Program, ann, opts)
 	if len(tree.Errors) > 0 {
 		for _, e := range tree.Errors {

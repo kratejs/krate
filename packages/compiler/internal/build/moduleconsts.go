@@ -1,6 +1,8 @@
 package build
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"path/filepath"
 	"strings"
 
@@ -135,9 +137,9 @@ func isExternalModulePath(p string) bool {
 // applyModuleBindings fills the module-level binding options of the IR build:
 // constants and classes, namespace-merged vars, the imported modules' top-level
 // statements, and `import * as ns` objects.
-func applyModuleBindings(opts *irtree.BuildOptions, entryPath string, entry *ast.Program, extra []annotator.ModuleSource) {
+func applyModuleBindings(opts *irtree.BuildOptions, root, entryPath string, entry *ast.Program, extra []annotator.ModuleSource) {
 	opts.ModuleConsts, opts.ModuleConstInits, opts.ModuleRun = mergeModuleConstants(entry, extra)
-	bindDefaultImports(opts.ModuleConsts, opts.ModuleConstInits, annotator.ResolverOf(extra), entryPath, entry, extra)
+	bindDefaultImports(opts.ModuleConsts, opts.ModuleConstInits, annotator.ResolverOf(extra), root, entryPath, entry, extra)
 	declOnly := map[string]bool{}
 	var stmts []ast.Stmt
 	for i := len(extra) - 1; i >= 0; i-- {
@@ -154,7 +156,7 @@ func applyModuleBindings(opts *irtree.BuildOptions, entryPath string, entry *ast
 		opts.ModuleDeclOnly = declOnly
 	}
 	opts.ModuleStmts = stmts
-	opts.ModuleNamespaces = moduleNamespaces(annotator.ResolverOf(extra), entryPath, entry, extra)
+	opts.ModuleNamespaces = moduleNamespaces(annotator.ResolverOf(extra), root, entryPath, entry, extra)
 }
 
 // bindDefaultImports binds the local name of a default import of a project
@@ -163,7 +165,7 @@ func applyModuleBindings(opts *irtree.BuildOptions, entryPath string, entry *ast
 // so both names share one value), or the exported expression itself
 // (`export default { step: 2 }`). Imports whose local name is already a
 // module binding are left alone.
-func bindDefaultImports(consts map[string]string, inits map[string]ast.Expr, res *bundler.ImportResolver, entryPath string, entry *ast.Program, extra []annotator.ModuleSource) {
+func bindDefaultImports(consts map[string]string, inits map[string]ast.Expr, res *bundler.ImportResolver, root, entryPath string, entry *ast.Program, extra []annotator.ModuleSource) {
 	if consts == nil || inits == nil {
 		return
 	}
@@ -172,6 +174,31 @@ func bindDefaultImports(consts map[string]string, inits map[string]ast.Expr, res
 		if m.Program != nil && !isExternalModulePath(m.Path) {
 			byPath[filepath.Clean(m.Path)] = m.Program
 		}
+	}
+	// One binding per exporting module holds a default-exported expression,
+	// so every importer shares its single evaluation (`export default
+	// createStore()` imported under two names is one store).
+	hoisted := map[string]string{}
+	hoist := func(target string, expr ast.Expr) string {
+		if name, ok := hoisted[target]; ok {
+			return name
+		}
+		// Named after the module's root-relative path, so the browser's
+		// once-per-page module registry keeps one value per module across
+		// client navigations.
+		rel, err := filepath.Rel(root, target)
+		if err != nil {
+			rel = target
+		}
+		sum := sha256.Sum256([]byte(filepath.ToSlash(rel)))
+		name := "__krate_default_" + hex.EncodeToString(sum[:4])
+		hoisted[target] = name
+		inits[name] = expr
+		decl := &ast.VarStmt{Kind: ast.VarConst, Decls: []*ast.VarDecl{{Name: name, Init: expr}}}
+		if c, _ := irtree.CollectModuleConstants(&ast.Program{Body: []ast.Stmt{decl}}); c[name] != "" {
+			consts[name] = c[name]
+		}
+		return name
 	}
 	bind := func(path string, prog *ast.Program) {
 		if prog == nil {
@@ -185,7 +212,8 @@ func bindDefaultImports(consts map[string]string, inits map[string]ast.Expr, res
 			if _, taken := inits[imp.Default]; taken {
 				continue
 			}
-			target := byPath[filepath.Clean(res.Resolve(path, strings.Trim(imp.Source, "\"'")))]
+			targetPath := filepath.Clean(res.Resolve(path, strings.Trim(imp.Source, "\"'")))
+			target := byPath[targetPath]
 			if target == nil {
 				continue
 			}
@@ -200,10 +228,10 @@ func bindDefaultImports(consts map[string]string, inits map[string]ast.Expr, res
 					consts[imp.Default] = v
 				}
 			case expr != nil:
-				inits[imp.Default] = expr
-				decl := &ast.VarStmt{Kind: ast.VarConst, Decls: []*ast.VarDecl{{Name: imp.Default, Init: expr}}}
-				if c, _ := irtree.CollectModuleConstants(&ast.Program{Body: []ast.Stmt{decl}}); c[imp.Default] != "" {
-					consts[imp.Default] = c[imp.Default]
+				name := hoist(targetPath, expr)
+				inits[imp.Default] = &ast.Identifier{Name: name}
+				if v, ok := consts[name]; ok {
+					consts[imp.Default] = v
 				}
 			}
 		}
@@ -249,7 +277,7 @@ func defaultExportValue(prog *ast.Program) (string, ast.Expr) {
 
 // moduleNamespaces maps each namespace-import binding (`import * as ns from`,
 // `export * as ns from`) to the export names of the module it names.
-func moduleNamespaces(res *bundler.ImportResolver, entryPath string, entry *ast.Program, extra []annotator.ModuleSource) map[string]map[string]string {
+func moduleNamespaces(res *bundler.ImportResolver, root, entryPath string, entry *ast.Program, extra []annotator.ModuleSource) map[string]map[string]string {
 	byPath := map[string]*ast.Program{}
 	for _, m := range extra {
 		if m.Program != nil && !isExternalModulePath(m.Path) {
