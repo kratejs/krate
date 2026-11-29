@@ -474,7 +474,7 @@ A `sitemap.ts`, `robots.ts` or `manifest.ts` that exports `dynamic = "force-dyna
 
 **Static route handler failed or needs request-time execution**
 
-A build-time route handler (`src/pages/**/route.ts`, or a `src/api/**` route under `output: "static"` or with `export const dynamic = "force-static"` or `generateStaticParams`) runs at build time and writes its GET response to `dist/`. It must export `GET` only (no POST, PUT, PATCH, DELETE or default handler), provide `generateStaticParams` for any dynamic segment, return a 2xx Response or ImageResponse, and avoid reading request-only APIs (`headers()`, `cookies()`, `request.headers`, `request.cookies`, `searchParams`). For request-time handlers, place the file in `src/api/` without `output: "static"` or `dynamic = "force-static"`.
+A build-time route handler (`src/pages/**/route.ts`, or a `src/api/**` route under `output: "static"` or with `export const dynamic = "force-static"` or `generateStaticParams`) runs at build time and writes its GET response to `dist/`. Under `output: "static"` and in `src/pages/**/route.ts` it must export `GET` only (no POST, PUT, PATCH, DELETE or default handler); a `src/api` route with `dynamic = "force-static"` may also export POST, PUT, PATCH or DELETE, which are served at request time while GET is prerendered, as in Next.js. It must provide `generateStaticParams` for any dynamic segment, return a 2xx Response or ImageResponse, and avoid reading request-only APIs (`headers()`, `cookies()`, `request.headers`, `request.cookies`, `searchParams`). For request-time handlers, place the file in `src/api/` without `output: "static"` or `dynamic = "force-static"`.
 
 ### KR7140
 

@@ -5842,12 +5842,18 @@ func (b *Builder) buildJSAPIWithStatic() ([]staticRouteSource, error) {
 			if perr != nil {
 				return nil, perr
 			}
+			// Without output: "static" a sidecar serves the methods that
+			// cannot be prerendered, as Next.js does for force-static.
+			alsoDynamic := !staticOutput && exportsNonGetMethod(r)
 			staticRoutes = append(staticRoutes, staticRouteSource{
-				Path:       r,
-				URLPattern: pat,
-				FromAPI:    true,
+				Path:        r,
+				URLPattern:  pat,
+				FromAPI:     true,
+				AlsoDynamic: alsoDynamic,
 			})
-			continue
+			if !alsoDynamic {
+				continue
+			}
 		}
 		dynamicRoutes = append(dynamicRoutes, r)
 	}
