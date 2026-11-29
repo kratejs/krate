@@ -68,6 +68,21 @@ func JSONResult(v any) (ToolResult, *rpcError) {
 	return ToolResult{Content: []Content{TextContent(string(data))}, Structured: v}, nil
 }
 
+// structuredObject returns v as MCP structuredContent, which the spec requires
+// to be a JSON object. Clients such as Claude Code reject the whole tool result
+// when it is an array or a scalar, so those are wrapped as {"result": v}.
+func structuredObject(v any) any {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return map[string]any{"result": v}
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		return v
+	}
+	return map[string]any{"result": v}
+}
+
 // marshalJSON encodes indented JSON with HTML escaping disabled so page source,
 // JSX, and diffs stay readable in tool output.
 func marshalJSON(v any) ([]byte, error) {
@@ -293,7 +308,7 @@ func (s *Server) callTool(raw json.RawMessage, op *pendingOp) (any, *rpcError) {
 		"isError": result.IsError,
 	}
 	if result.Structured != nil {
-		out["structuredContent"] = result.Structured
+		out["structuredContent"] = structuredObject(result.Structured)
 	}
 	return out, nil
 }

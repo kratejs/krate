@@ -1399,6 +1399,10 @@ func runMCP(flags cliFlags, args []string) {
 		Cfg:        cfg,
 		Env:        env,
 		Verbose:    flags.Verbose,
+		Reload: func() (*config.Config, error) {
+			_, c, err := loadConfig(flags, args)
+			return c, err
+		},
 	})
 	defer svc.Close()
 	if flags.HTTP {

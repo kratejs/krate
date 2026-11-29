@@ -317,11 +317,27 @@ are ranked, and each hit carries a short `excerpt`, a `slug`, and a `resource`
 - `limit` caps the number of hits (default 8).
 - `maxChars` sizes the `excerpt` window (default 240); it only affects the
   excerpt, never the full text.
-- `full: true` adds a `content` field with the hit's complete cleaned text
-  (plain text with newlines).
+- `full: true` adds a `content` field with up to 6000 characters of each hit's
+  cleaned text (24000 across all hits); a cut page is marked
+  `contentTruncated`.
+- `slug` (from a hit) returns that one page's cleaned text in 12000-character
+  chunks; pass the returned `nextOffset` as `offset` for the next chunk. This
+  reads a whole page in clients that cannot read MCP resources.
+
+Results are JSON objects (`{ query, results }`; `list_routes` returns
+`{ count, routes }`), so clients that validate `structuredContent` accept them.
 
 It does **not** scan the current project's content; use
 `read_content`/`krate://content` for that.
+
+### Config changes
+
+Tools read the resolved config loaded when the server started. After
+`krate.config.*`, `tsconfig.json` or a relative `extends` file changes on disk,
+the next tool call reloads it, so `build`, `check` and `get_config` see an edit
+made with `edit_file` (or any editor) without restarting the server. If the
+edited config does not load, tools keep the last config that loaded and say so
+at the top of their output.
 
 ### Context tools
 

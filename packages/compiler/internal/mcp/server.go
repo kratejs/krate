@@ -472,7 +472,15 @@ func (s *Server) initializeResult(raw json.RawMessage) map[string]any {
 			"search_docs searches Krate's own framework documentation (embedded in the compiler, not the current project) and returns slugs; read a full page with the krate://docs/{slug} resource, or pass full:true to include full text. " +
 			"Write tools (create_page, edit_file, apply_patch, batch_edit, create_content, edit_content) default to a dry-run unified diff; pass apply:true to write. " +
 			"create_content validates frontmatter against a collection's schema and refuses existing entries; edit_content re-parses the result and refuses schema violations. " +
-			"Krate conventions: pages under <pagesDir>, root layout in _layout.tsx, directed content via getCollection from 'krate/content'. " +
+			"Krate conventions: pages under <pagesDir>, root layout in _layout.tsx, content via getCollection from 'krate/content'. " +
+			"Krate API essentials (check search_docs before guessing any other API): " +
+			"state is createSignal from '@krate/runtime' (const [n, setN] = createSignal(0); read n()); " +
+			"a page sets <title>/description with export const metadata = { title, description } or a <Head> element (no import); " +
+			"pages are static by default, export const config = { ssr: true } renders per request and { isr: true, revalidate: 300 } caches and regenerates; " +
+			"dynamic routes ([slug].tsx) export generateStaticParams(); client:visible/client:idle only defer npm package islands, a Krate component with state hydrates with its page (KR8012); " +
+			"a module whose first statement is \"use server\" exports server actions used as <form action={fn}>; " +
+			"API routes are src/api/<name>.ts exporting GET/POST(request) that return a Response; middleware.ts exports middleware and config.matcher; " +
+			"site-wide SEO defaults (url, name, description, image) live under site: in krate.config.ts. " +
 			"Content collections come from content: in krate.config.ts plus plugin-contributed ones (e.g. the docs collection). " +
 			"Debug the running app with dev_server_status, get_errors (build, browser and server errors from the live dev server, with KR codes), get_logs and dev_server (start/stop, needs allowTasks dev); explain a KR code with explain_diagnostic. " +
 			"Understand a page with explain_page (mode, tiers, islands, exact bytes), why_hydrated, why_in_bundle, list_islands, get_page_metadata, get_rendered_html and render_preview. " +

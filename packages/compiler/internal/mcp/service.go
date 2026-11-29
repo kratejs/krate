@@ -36,6 +36,9 @@ type Options struct {
 	Cfg        *config.Config
 	Env        map[string]string
 	Verbose    bool
+	// Reload re-reads the project config. When set, the service reloads it
+	// after krate.config.* or tsconfig.json changes on disk.
+	Reload func() (*config.Config, error)
 }
 
 // WorkspaceRoot is an additional multi-root workspace entry.
@@ -63,6 +66,13 @@ type Service struct {
 	index                   *workspaceIndex
 	dev                     devManager
 	ins                     insightState
+
+	// cfgMu guards cfg and builder, which refreshConfig swaps after the
+	// config files change. Tool calls hold it for reading.
+	cfgMu    sync.RWMutex
+	reload   func() (*config.Config, error)
+	cfgStamp string
+	cfgErr   error
 
 	// runMu serializes write operations and build/check (which swap os.Stdout
 	// during stdout capture) so concurrent requests never race.
@@ -104,6 +114,8 @@ func NewService(opts Options) *Service {
 		policyLiteralRedactions: append([]string(nil), policy.Redact...),
 		roots:                   roots,
 		index:                   newWorkspaceIndex(),
+		reload:                  opts.Reload,
+		cfgStamp:                configStamp(opts.Root, opts.Cfg),
 	}
 }
 
@@ -200,13 +212,15 @@ func (s *Service) Register(srv *Server) {
 	})
 	s.reg(srv, Tool{
 		Name:        "search_docs",
-		Description: "Search Krate's own framework documentation (embedded in the compiler) for a query, returning ranked pages with short excerpts. Searches Krate usage - not the current project's content. Read the full page with the krate://docs/{slug} resource, or pass full:true to include each hit's cleaned full text.",
+		Description: "Search Krate's own framework documentation (embedded in the compiler) for a query, returning ranked pages with short excerpts. Searches Krate usage - not the current project's content. Pass slug (from a result) to read that whole page in chunks, or full:true to include the start of each hit's text.",
 		InputSchema: objSchema(map[string]any{
-			"query":    strSchema("Search query"),
+			"query":    strSchema("Search query (required unless slug is given)"),
+			"slug":     strSchema("Read one docs page by slug from an earlier result, e.g. features/server-actions"),
+			"offset":   numSchema("Character offset when reading a page by slug (use nextOffset)"),
 			"limit":    numSchema("Maximum results (default 8)"),
-			"full":     boolSchema("Include each hit's full cleaned text in a content field (default false)"),
+			"full":     boolSchema("Include up to 6000 characters of each hit's cleaned text (24000 in total; default false)"),
 			"maxChars": numSchema("Excerpt window size in characters (default 240; only affects excerpt, not full)"),
-		}, "query"),
+		}),
 		Annotations: readOnlyAnnotations("Search Docs"),
 		Handler:     s.toolSearchDocs,
 	})
@@ -672,7 +686,7 @@ func (s *Service) toolListRoutes(ctx context.Context, _ map[string]any) (ToolRes
 	if err != nil {
 		return ErrorResult("listing routes: " + err.Error()), nil
 	}
-	return JSONResult(routes)
+	return JSONResult(map[string]any{"count": len(routes), "routes": routes})
 }
 
 func (s *Service) toolReadPage(ctx context.Context, args map[string]any) (ToolResult, *rpcError) {
@@ -737,10 +751,21 @@ func (s *Service) looksLikeSourcePath(target string) bool {
 	return false
 }
 
+// Bounds for docs text returned by search_docs, so a result stays well under
+// the tool-output limits of MCP clients.
+const (
+	docsPageChunk  = 12000
+	docsFullPerHit = 6000
+	docsFullBudget = 24000
+)
+
 func (s *Service) toolSearchDocs(ctx context.Context, args map[string]any) (ToolResult, *rpcError) {
-	query, rerr := requireString(args, "query")
-	if rerr != nil {
-		return ToolResult{}, rerr
+	if slug := strings.TrimSpace(argString(args, "slug")); slug != "" {
+		return readDocsPage(slug, argInt(args, "offset", 0))
+	}
+	query := strings.TrimSpace(argString(args, "query"))
+	if query == "" {
+		return ErrorResult("provide query (words to search for) or slug (a page from an earlier result)"), nil
 	}
 	limit := 8
 	if v, ok := args["limit"].(float64); ok && v > 0 {
@@ -763,7 +788,7 @@ func (s *Service) toolSearchDocs(ctx context.Context, args map[string]any) (Tool
 
 	pages := kratedocs.Pages()
 	if len(pages) == 0 {
-		return JSONResult([]any{})
+		return JSONResult(map[string]any{"query": query, "results": []any{}})
 	}
 	results, err := docfind.Search(ctx, docs.BuildSearchDocuments(pages), query, limit)
 	if err != nil {
@@ -784,10 +809,13 @@ func (s *Service) toolSearchDocs(ctx context.Context, args map[string]any) (Tool
 		Resource   string   `json:"resource"`
 		Excerpt    string   `json:"excerpt"`
 		Content    string   `json:"content,omitempty"`
+		Truncated  bool     `json:"contentTruncated,omitempty"`
 		Tags       []string `json:"tags,omitempty"`
 		Categories []string `json:"categories,omitempty"`
 	}
 	hits := make([]hit, 0, len(results))
+	budget := docsFullBudget
+	truncated := false
 	for _, r := range results {
 		h := hit{Title: r.Title, Path: r.Href}
 		if d, ok := byHref[r.Href]; ok {
@@ -795,20 +823,31 @@ func (s *Service) toolSearchDocs(ctx context.Context, args map[string]any) (Tool
 			h.Slug = d.Slug
 			h.Resource = "krate://docs/" + d.Slug
 			h.Excerpt = excerpt(body, query, maxChars)
-			if full {
-				h.Content = body
+			if full && budget > 0 {
+				h.Content, h.Truncated = clipRunes(body, min(docsFullPerHit, budget))
+				budget -= len([]rune(h.Content))
+				truncated = truncated || h.Truncated
+			} else if full {
+				h.Truncated = true
+				truncated = true
 			}
 			h.Tags = d.Page.Tags
 			h.Categories = d.Page.Categories
 		} else {
 			h.Excerpt = excerpt(r.Body, query, maxChars)
-			if full {
-				h.Content = html.UnescapeString(r.Body)
+			if full && budget > 0 {
+				h.Content, h.Truncated = clipRunes(html.UnescapeString(r.Body), min(docsFullPerHit, budget))
+				budget -= len([]rune(h.Content))
+				truncated = truncated || h.Truncated
 			}
 		}
 		hits = append(hits, h)
 	}
-	return JSONResult(hits)
+	out := map[string]any{"query": query, "results": hits}
+	if truncated {
+		out["hint"] = "Long pages are cut; read one whole page with search_docs {slug, offset}."
+	}
+	return JSONResult(out)
 }
 
 func (s *Service) toolBuild(ctx context.Context, _ map[string]any) (ToolResult, *rpcError) {
@@ -2360,6 +2399,42 @@ func isSpaceByte(b byte) bool {
 
 // cleanDocBody returns a framework doc's plain text: rendered HTML stripped and
 // unescaped, with a leading H1 that merely repeats the title removed.
+// readDocsPage returns one framework docs page by slug, in chunks.
+func readDocsPage(slug string, offset int) (ToolResult, *rpcError) {
+	slug = strings.Trim(strings.TrimPrefix(slug, "krate://docs/"), "/")
+	for _, d := range kratedocs.Docs() {
+		if d.Slug != slug {
+			continue
+		}
+		body := []rune(cleanDocBody(d))
+		if offset < 0 || offset > len(body) {
+			offset = 0
+		}
+		end := min(offset+docsPageChunk, len(body))
+		out := map[string]any{
+			"slug":       d.Slug,
+			"title":      d.Page.Title,
+			"offset":     offset,
+			"totalChars": len(body),
+			"content":    string(body[offset:end]),
+		}
+		if end < len(body) {
+			out["nextOffset"] = end
+		}
+		return JSONResult(out)
+	}
+	return ErrorResult(fmt.Sprintf("no docs page with slug %q; search with query to find one", slug)), nil
+}
+
+// clipRunes cuts s to at most n runes and reports whether it was cut.
+func clipRunes(s string, n int) (string, bool) {
+	r := []rune(s)
+	if len(r) <= n {
+		return s, false
+	}
+	return string(r[:n]), true
+}
+
 func cleanDocBody(d kratedocs.Doc) string {
 	text := html.UnescapeString(docs.StripHTMLTags(d.Page.Content))
 	return stripLeadingTitle(text, d.Page.Title)

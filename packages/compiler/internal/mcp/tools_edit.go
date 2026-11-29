@@ -189,6 +189,21 @@ func (s *Service) toolBatchEdit(ctx context.Context, args map[string]any) (ToolR
 		if err != nil {
 			return ErrorResult(err.Error()), nil
 		}
+		// A second edit to a file earlier in this batch applies on top of
+		// the first instead of failing.
+		if prev, ok := tx.staged(rel); ok && op != "create" {
+			out, msg := batchEditContent(m, prev, rel, i)
+			if msg != "" {
+				return ErrorResult(msg), nil
+			}
+			if err := validateGoSource(rel, out); err != nil {
+				return ErrorResult(err.Error()), nil
+			}
+			if err := tx.restage(rel, out); err != nil {
+				return ErrorResult(err.Error()), nil
+			}
+			continue
+		}
 		var original string
 		data, readErr := os.ReadFile(abs)
 		if readErr == nil {
@@ -199,23 +214,9 @@ func (s *Service) toolBatchEdit(ctx context.Context, args map[string]any) (ToolR
 		} else if !os.IsNotExist(readErr) {
 			return ErrorResult("reading " + rel + ": " + readErr.Error()), nil
 		}
-		content := argString(m, "content")
-		find := argString(m, "find")
-		replace := argString(m, "replace")
-		var out string
-		if content != "" {
-			out = content
-		} else if find != "" {
-			matches := strings.Count(original, find)
-			if matches == 0 {
-				return ErrorResult("find text not found in " + rel), nil
-			}
-			if matches > 1 && !argBool(m, "replaceAll", false) {
-				return ErrorResult(fmt.Sprintf("%q matches %d places in %s; pass replaceAll: true or narrow the find text", find, matches, rel)), nil
-			}
-			out = strings.ReplaceAll(original, find, replace)
-		} else {
-			return ErrorResult(fmt.Sprintf("edits[%d] needs content or find+replace", i)), nil
+		out, msg := batchEditContent(m, original, rel, i)
+		if msg != "" {
+			return ErrorResult(msg), nil
 		}
 		if strings.Contains(original, "\r\n") && out != original {
 			out = strings.ReplaceAll(out, "\n", "\r\n")
@@ -228,6 +229,26 @@ func (s *Service) toolBatchEdit(ctx context.Context, args map[string]any) (ToolR
 		}
 	}
 	return s.finishTransaction(tx, apply, "batch edit")
+}
+
+// batchEditContent applies one batch_edit operation (full content or
+// find+replace) to original. A non-empty message is the error to report.
+func batchEditContent(m map[string]any, original, rel string, i int) (string, string) {
+	if content := argString(m, "content"); content != "" {
+		return content, ""
+	}
+	find := argString(m, "find")
+	if find == "" {
+		return "", fmt.Sprintf("edits[%d] needs content or find+replace", i)
+	}
+	matches := strings.Count(original, find)
+	if matches == 0 {
+		return "", "find text not found in " + rel
+	}
+	if matches > 1 && !argBool(m, "replaceAll", false) {
+		return "", fmt.Sprintf("%q matches %d places in %s; pass replaceAll: true or narrow the find text", find, matches, rel)
+	}
+	return strings.ReplaceAll(original, find, argString(m, "replace")), ""
 }
 
 func (s *Service) finishTransaction(tx *fileTransaction, apply bool, label string) (ToolResult, *rpcError) {
