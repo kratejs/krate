@@ -3386,6 +3386,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		b.entryIslandImports(entryModule.Program),
 		filepath.Dir(entryModule.Path),
 		pageProviders,
+		islandPrerenderNav(page, b.Cfg.PagesDir, nil),
 	)
 	pl.Lap("islands")
 	if islandErr != nil {

@@ -276,7 +276,7 @@ func isBarePackageImport(src string) bool {
 //
 // resolveDir is the page module directory: relative local imports used inside
 // an island resolve from there, not from the project root.
-func (b *Builder) buildIslands(owner string, exts []irtree.ExternalComponent, imports, localImports []irtree.ExternalImport, resolveDir string, prov *islandProviders) (string, string, map[string]string, *islandStyles, error) {
+func (b *Builder) buildIslands(owner string, exts []irtree.ExternalComponent, imports, localImports []irtree.ExternalImport, resolveDir string, prov *islandProviders, nav string) (string, string, map[string]string, *islandStyles, error) {
 	if len(exts) == 0 {
 		b.setIslandEntries(owner, nil)
 		return "", "", nil, nil, nil
@@ -390,7 +390,7 @@ func (b *Builder) buildIslands(owner string, exts []irtree.ExternalComponent, im
 		}
 		ssrSrc := b.islandSSRSource(e, used, prov)
 		stop := b.phase("islands:ssr")
-		html, err := b.buildIslandSSR(ssrSrc, resolveDir, sink, prov)
+		html, err := b.buildIslandSSR(ssrSrc, resolveDir, sink, prov, nav)
 		stop()
 		if err != nil {
 			hint := "fix the browser-only dependency or keep the island client-only intentionally"
@@ -679,7 +679,11 @@ func islandMountBlock(e irtree.ExternalComponent, prov *islandProviders) string 
 	src.WriteString("      var __boundary=h(KrateIslandBoundary,{onError:function(err){console.error(\"krate external island:\",String((err&&(err.name?err.name+\": \":\"\"))+(err&&err.message||err)||err));el.setAttribute(\"data-krate-island-error\",\"\");}},__vnode);\n")
 	fmt.Fprintf(&src, "      el.__krateIds=%q;\n", e.ID)
 	src.WriteString("      var __start=typeof performance!==\"undefined\"?performance.now():0;\n")
-	src.WriteString("      if (el.childNodes && el.childNodes.length) hydrate(__boundary,el); else render(__boundary,el);\n")
+	// A render over markup made without the page's path patches it (see
+	// islandRerenderMarker).
+	src.WriteString("      var __re=el.firstChild&&el.firstChild.nodeName===\"TEMPLATE\"&&el.firstChild.hasAttribute(\"data-krate-rerender\");\n")
+	src.WriteString("      if (__re) el.removeChild(el.firstChild);\n")
+	src.WriteString("      if (!__re && el.childNodes && el.childNodes.length) hydrate(__boundary,el); else render(__boundary,el);\n")
 	src.WriteString("      var __end=typeof performance!==\"undefined\"?performance.now():0;\n")
 	fmt.Fprintf(&src, "      (globalThis.__krate_island_hydration ||= {})[%q]={start:__start,end:__end,ms:__end-__start};\n", e.ID)
 	src.WriteString("      el.setAttribute(\"data-krate-island-hydrated\",\"\");\n")
@@ -1277,10 +1281,15 @@ func islandRequirePlugin() api.Plugin {
 	}
 }
 
-func (b *Builder) buildIslandSSR(src, resolveDir string, sink *islandCSSSink, prov *islandProviders) (string, error) {
+func (b *Builder) buildIslandSSR(src, resolveDir string, sink *islandCSSSink, prov *islandProviders, nav string) (string, error) {
 	out, err := b.buildIslandBundle(src, resolveDir, true, islandRenderToStringPlugin(resolveDir), sink, prov)
 	if err != nil {
 		return "", err
+	}
+	// The page the render is for: the router hooks have no location here.
+	// It is set at run time, so the bundle stays shared by every page.
+	if nav != "" {
+		out = append([]byte(nav), out...)
 	}
 	if res, ok := b.workerScript("islands-ssr", string(out), islandSSRReads); ok {
 		if res.Threw {
@@ -1290,7 +1299,7 @@ func (b *Builder) buildIslandSSR(src, resolveDir string, sink *islandCSSSink, pr
 			return "", errors.New(v.S)
 		}
 		if v := res.Reads[1]; v.IsString {
-			return v.S, nil
+			return markNavUnknown(v.S, res.Reads[2].Set && res.Reads[2].S == "true"), nil
 		}
 		return "", fmt.Errorf("island server render did not produce HTML")
 	}
@@ -1314,11 +1323,51 @@ func (b *Builder) buildIslandSSR(src, resolveDir string, sink *islandCSSSink, pr
 	if !ok {
 		return "", fmt.Errorf("island server render did not produce HTML")
 	}
-	return html, nil
+	unknown, _ := rt.GetGlobal("__KRATE_PRERENDER_NAV_UNKNOWN__")
+	return markNavUnknown(html, unknown == true), nil
 }
 
-// islandSSRReads read an island server render's error and markup.
-var islandSSRReads = []string{"globalThis.__krate_island_ssr_error", "globalThis.__krate_island_html"}
+// islandRerenderMarker leads the server markup of an island whose router
+// hooks did not know the page (a page rendered per request). The island then
+// renders over the markup instead of hydrating it: Preact's hydrate keeps the
+// server's attributes, so an active link class rendered for "/" would stay.
+const islandRerenderMarker = `<template data-krate-rerender></template>`
+
+func markNavUnknown(html string, unknown bool) string {
+	if !unknown || html == "" {
+		return html
+	}
+	return islandRerenderMarker + html
+}
+
+// islandPrerenderNav is the script that tells the router hooks of an island
+// server render which page it renders (globalThis.__KRATE_PRERENDER__ in
+// @krate/runtime's navigation), so usePathname() returns the page's path
+// instead of "/". params fill a dynamic page's segments.
+func islandPrerenderNav(page, pagesDir string, params map[string]string) string {
+	dynamic := isDynamicRoute(page, pagesDir)
+	if dynamic && params == nil {
+		// Rendered per request, or a template without its params.
+		return ""
+	}
+	path := routePathFor(page, pagesDir, params)
+	if path == "" {
+		return ""
+	}
+	nav := map[string]string{"pathname": path}
+	if dynamic {
+		nav["route"] = routeFromOutName(pageToOutput(page, pagesDir))
+	}
+	data, err := json.Marshal(nav)
+	if err != nil {
+		return ""
+	}
+	return "globalThis.__KRATE_PRERENDER__ = " + string(data) + ";\n"
+}
+
+// islandSSRReads read an island server render's error and markup, and
+// whether its router hooks ran without the page's path.
+var islandSSRReads = []string{"globalThis.__krate_island_ssr_error", "globalThis.__krate_island_html", "globalThis.__KRATE_PRERENDER_NAV_UNKNOWN__"}
 
 func islandRenderToStringPlugin(resolveDir string) *api.Plugin {
 	return &api.Plugin{

@@ -992,6 +992,7 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 		b.entryIslandImports(entryModule.Program),
 		filepath.Dir(entryModule.Path),
 		pageProviders,
+		islandPrerenderNav(spp.PagePath, b.Cfg.PagesDir, spp.Params),
 	)
 	if islandErr != nil {
 		return nil, "", islandErr

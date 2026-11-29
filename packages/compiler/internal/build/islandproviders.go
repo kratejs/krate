@@ -139,7 +139,7 @@ func (b *Builder) verifyProviderChain(lp *layoutProviders) (why *diag.Diagnostic
 	src := "import { h } from \"preact\";\nimport renderToString from \"preact-render-to-string\";\n" + prov.importLines() +
 		"globalThis.__krate_island_html = \"\";\nglobalThis.__krate_island_ssr_error = \"\";\n" +
 		"try { globalThis.__krate_island_html = renderToString(" + prov.wrapExprJS(`h("krate-slot", null)`) + "); } catch (e) { globalThis.__krate_island_ssr_error = String((e && e.message) || e); }\n"
-	html, err := b.buildIslandSSR(src, lp.Module.ResolveDir, b.newIslandSink(), prov)
+	html, err := b.buildIslandSSR(src, lp.Module.ResolveDir, b.newIslandSink(), prov, "")
 	var be *bundleError
 	if errors.As(err, &be) {
 		msg := "the providers of this layout (" + strings.Join(lp.Tags, ", ") + ") could not be bundled for the islands, so the layout renders its children without them: " + err.Error()

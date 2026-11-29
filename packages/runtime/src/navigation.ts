@@ -39,8 +39,33 @@ function cleanPath(pathname: string): string {
   return pathname.length > 1 && pathname.endsWith('/') ? pathname.replace(/\/+$/, '') || '/' : pathname;
 }
 
+/**
+ * The page a build-time render outside the browser is for: the compiler sets
+ * __KRATE_PRERENDER__ before it server renders an island, so the router hooks
+ * see the page's path instead of "/".
+ */
+function prerenderSnapshot(): RouteSnapshot {
+  const nav = (globalThis as { __KRATE_PRERENDER__?: { pathname?: unknown; route?: unknown } }).__KRATE_PRERENDER__;
+  if (nav && typeof nav.pathname === 'string') {
+    return { pathname: cleanPath(nav.pathname), search: '', route: typeof nav.route === 'string' ? nav.route : '' };
+  }
+  krateMarkPrerenderUnknown();
+  return { pathname: '/', search: '', route: '' };
+}
+
+/**
+ * Records that a build-time render read a route value it cannot know (the
+ * path of a page rendered per request, or the query): the compiler then has
+ * the island render over its server markup in the browser instead of
+ * hydrating it, so attributes made from that value are patched.
+ */
+export function krateMarkPrerenderUnknown(): void {
+  if (typeof location !== 'undefined') return;
+  (globalThis as { __KRATE_PRERENDER_NAV_UNKNOWN__?: boolean }).__KRATE_PRERENDER_NAV_UNKNOWN__ = true;
+}
+
 function snapshot(): RouteSnapshot {
-  if (typeof location === 'undefined') return { pathname: '/', search: '', route: '' };
+  if (typeof location === 'undefined') return prerenderSnapshot();
   const { pathname, search } = getNavigationState();
   return { pathname: cleanPath(pathname), search, route: documentRoute() };
 }
@@ -127,6 +152,7 @@ export function usePathname(): string {
 /** The query string as a URLSearchParams (read-only in Next.js). */
 export function useSearchParams(): URLSearchParams {
   if (getRequestContext()) return serverNav.useSearchParams();
+  krateMarkPrerenderUnknown();
   const read = routeState();
   const derived = krateDerived(() => new URLSearchParams(read().search));
   return describe(derived, () => read().search) as unknown as URLSearchParams;
