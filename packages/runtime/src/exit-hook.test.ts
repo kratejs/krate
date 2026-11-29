@@ -102,3 +102,12 @@ describe('exit hook', () => {
     parent.remove();
   });
 });
+
+describe('krateWithContexts', () => {
+  it('skips an entry whose context is not declared', async () => {
+    const { createContext, krateWithContexts } = await import('./context.js');
+    const Ctx = createContext('a');
+    const seen = krateWithContexts([[undefined as any, () => 'x'], [Ctx, () => 'b']], () => Ctx.useContext());
+    expect(seen).toBe('b');
+  });
+});

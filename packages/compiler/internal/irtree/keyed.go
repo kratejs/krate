@@ -899,14 +899,61 @@ func (b *builder) rowContextEntries() string {
 // browser, where its useContext reads the provider stack, so the providers
 // whose value is a build-time constant are passed to such rows too.
 func (b *builder) wrapRowContext(render string) string {
-	if strings.Contains(render, "h(") {
-		return b.wrapRendererContext(render)
+	if rowRendersComponent(render) {
+		return b.wrapRendererContextGuarded(render)
 	}
 	entries := b.rowContextEntries()
 	if entries == "" {
 		return render
 	}
 	return "krateContextRows(" + entries + "," + render + ")"
+}
+
+// rowRendersComponent reports whether a row's render code calls a component
+// with h() (its first argument is not a tag string).
+func rowRendersComponent(render string) bool {
+	for i := strings.Index(render, "h("); i >= 0; {
+		if i == 0 || !isIdentByte(render[i-1]) && render[i-1] != '.' {
+			rest := strings.TrimLeft(render[i+2:], " \t\n")
+			if rest != "" && rest[0] != '"' && rest[0] != '\'' && rest[0] != '`' {
+				return true
+			}
+		}
+		j := strings.Index(render[i+2:], "h(")
+		if j < 0 {
+			break
+		}
+		i += 2 + j
+	}
+	return false
+}
+
+// wrapRendererContextGuarded is wrapRendererContext for list rows: a
+// constant provider's context is read with typeof, since the row script
+// may not declare every context the build saw around the list (one of a
+// compiled package's modules); krateContextRows skips an undefined one.
+func (b *builder) wrapRendererContextGuarded(render string) string {
+	var parts []string
+	if dyn := b.rowContextEntries(); dyn != "" {
+		parts = append(parts, strings.TrimSuffix(strings.TrimPrefix(dyn, "["), "]"))
+	}
+	markers := b.activeContextMarkers()
+	ctxs := make([]string, 0, len(markers))
+	for ctx := range markers {
+		if _, dyn := b.contextValues[ctx]; !dyn {
+			ctxs = append(ctxs, ctx)
+		}
+	}
+	sort.Strings(ctxs)
+	for _, ctx := range ctxs {
+		if js, ok := jsvalue.JSSource(markers[ctx]); ok {
+			parts = append(parts, "[typeof "+ctx+"<\"u\"?"+ctx+":void 0,()=>("+js+")]")
+		}
+	}
+	if len(parts) == 0 {
+		return render
+	}
+	return "krateContextRows([" + strings.Join(parts, ",") + "]," + render + ")"
 }
 
 // wrapRendererContext makes every active provider visible to the children of
