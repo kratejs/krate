@@ -381,9 +381,10 @@ is not set; `krate migrate nextjs` folds `=== "nodejs"` to `true` and `=== "edge
 
 ## Signals, shutdown and health
 
-- **Shutdown.** `SIGTERM` and `SIGINT` stop accepting connections, let in-flight
+- **Shutdown.** `SIGTERM` and `SIGINT` (and `SIGHUP` on `krate start`) stop accepting connections, let in-flight
   requests finish for `server.shutdownTimeout` seconds (default 15), then exit
-  `0` (`krate start` also stops its sidecars first). A second signal exits
+  `0` (`krate start` also stops its sidecars first). The npm `krate` launcher
+  forwards these signals to the native binary. A second signal exits
   immediately. This holds for `krate start` and for `server.mjs`.
 - **Health.** `GET /healthz` is liveness and returns `200 ok`. `GET /readyz` is
   readiness: on `krate start` it returns `503` while an expected SSR renderer is

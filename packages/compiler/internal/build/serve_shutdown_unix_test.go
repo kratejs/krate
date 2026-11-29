@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/signal"
 	"syscall"
 	"testing"
 	"time"
@@ -68,5 +69,48 @@ func TestServeGracefulShutdownDrains(t *testing.T) {
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("Serve did not return after shutdown")
+	}
+}
+
+// TestServeHangupWithDuplicateIsGraceful sends SIGHUP twice in quick
+// succession, as a terminal plus the npm wrapper forwarding it do. Serve must
+// treat that as one request and shut down cleanly: SIGHUP used to kill the
+// process outright and a duplicate used to force os.Exit, both skipping the
+// sidecar shutdown.
+func TestServeHangupWithDuplicateIsGraceful(t *testing.T) {
+	e2eEnv(t)
+	b, root := buildW5(t)
+	port := freePort(t)
+	b.Cfg.Server.Port = port
+	errCh := make(chan error, 1)
+	go func() { errCh <- Serve(root, b.Cfg, time.Now()) }()
+	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		resp, err := http.Get(base + "/healthz")
+		if err == nil {
+			resp.Body.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("server did not start")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	// Keep SIGHUP caught after Serve stops listening, so a duplicate that
+	// lands after a fast shutdown does not kill the test binary.
+	keep := make(chan os.Signal, 4)
+	signal.Notify(keep, syscall.SIGHUP)
+	defer signal.Stop(keep)
+	_ = syscall.Kill(os.Getpid(), syscall.SIGHUP)
+	time.Sleep(20 * time.Millisecond)
+	_ = syscall.Kill(os.Getpid(), syscall.SIGHUP)
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("Serve returned %v after SIGHUP, want nil", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("Serve did not return after SIGHUP")
 	}
 }

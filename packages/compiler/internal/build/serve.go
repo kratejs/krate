@@ -2976,8 +2976,8 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 	// listener, let in-flight requests finish within the grace period, and only
 	// then stop the sidecars they may still be using. A clean shutdown returns
 	// nil (exit 0); a second signal forces an immediate exit.
-	sigCh := make(chan os.Signal, 2)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	sigCh := make(chan os.Signal, 4)
+	signal.Notify(sigCh, shutdownSignals...)
 	defer signal.Stop(sigCh)
 
 	httpServer := newHTTPServer(rootHandler)
@@ -3030,7 +3030,7 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 	if hub != nil {
 		restartCh = hub.RestartRequested()
 	}
-	signals := 0 // SIGINT/SIGTERM received
+	var firstSignal time.Time // zero until a signal starts the shutdown
 	select {
 	case err := <-serveErr:
 		// The listener failed on its own (not a shutdown).
@@ -3062,7 +3062,7 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 		stopSidecars()
 		return ErrDevRestart
 	case <-sigCh:
-		signals = 1
+		firstSignal = time.Now()
 	case <-stopCtx.Done():
 	}
 
@@ -3073,13 +3073,8 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 	// had none yet: its first signal is the one that starts a graceful
 	// shutdown, which is already under way.
 	go func() {
-		for signals < 2 {
-			select {
-			case <-sigCh:
-				signals++
-			case <-shutDown:
-				return
-			}
+		if !awaitForcedExit(sigCh, shutDown, firstSignal) {
+			return
 		}
 		fmt.Fprintf(os.Stderr, "  %s! second signal, exiting immediately%s\n", cYellow, cReset)
 		os.Exit(130)
@@ -3097,6 +3092,38 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 	}
 	stopSidecars()
 	return nil
+}
+
+// shutdownSignals stop the server gracefully. SIGHUP (terminal closed, or a
+// supervisor) would otherwise kill the process without stopping its sidecars.
+var shutdownSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
+
+// duplicateSignalWindow folds signals that arrive right after the first one
+// into it. A Ctrl+C under the npm wrapper reaches the compiler twice (from the
+// terminal and forwarded by the wrapper); that must not count as the second
+// signal that skips the graceful shutdown.
+const duplicateSignalWindow = 500 * time.Millisecond
+
+// awaitForcedExit reports whether a second shutdown signal arrived before done
+// closed. first is when the signal that started the shutdown arrived, or zero
+// when the shutdown did not start from a signal.
+func awaitForcedExit(sigCh <-chan os.Signal, done <-chan struct{}, first time.Time) bool {
+	for {
+		select {
+		case <-done:
+			return false
+		case <-sigCh:
+			now := time.Now()
+			if first.IsZero() {
+				first = now
+				continue
+			}
+			if now.Sub(first) < duplicateSignalWindow {
+				continue
+			}
+			return true
+		}
+	}
 }
 
 // serverShutdownGrace is how long in-flight requests get to finish after a

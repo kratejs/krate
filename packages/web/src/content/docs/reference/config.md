@@ -1280,9 +1280,10 @@ set means "what the platform guarantees", `true` adds the forwarded headers of a
 proxy of yours, `false` trusts none. See
 [Proxy trust on the serverless targets](/docs/guides/deployment/#proxy-trust-on-the-serverless-targets).
 
-On `SIGINT`/`SIGTERM` the server stops accepting connections, lets in-flight
+On `SIGINT`/`SIGTERM`/`SIGHUP` the server stops accepting connections, lets in-flight
 requests finish for `shutdownTimeout` seconds (default 15), then stops its
-sidecars and exits with status 0. A second signal exits immediately.
+sidecars and exits with status 0. A second signal (more than half a second
+after the first) exits immediately.
 
 ## Server packages, traced files and env directory
 

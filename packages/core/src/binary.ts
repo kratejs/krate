@@ -1,7 +1,8 @@
 import { accessSync, chmodSync, constants, existsSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { constants as osConstants } from 'node:os';
 import { createRequire } from 'node:module';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -138,6 +139,66 @@ export function spawnFailure(err: NodeJS.ErrnoException, bin: string, pkg: strin
   return message;
 }
 
+/** Signals the wrapper passes on to the native compiler. */
+export const FORWARDED_SIGNALS: readonly NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+
+/**
+ * Pass SIGINT/SIGTERM/SIGHUP sent to the wrapper on to the compiler, so `kill`
+ * on the wrapper pid stops `krate start`/`dev` and its sidecars instead of
+ * orphaning them on the port. While a handler is installed the wrapper stays
+ * alive until the child exits and then reports its status.
+ *
+ * On Windows ChildProcess.kill terminates the process outright, which would
+ * skip the compiler's graceful shutdown. There the console delivers Ctrl+C to
+ * the child itself, so the handlers only keep the wrapper waiting for it.
+ * Returns a function that removes the handlers.
+ */
+export function forwardSignals(
+  child: Pick<ChildProcess, 'kill' | 'exitCode' | 'signalCode'>,
+  platform: NodeJS.Platform = process.platform,
+  target: Pick<NodeJS.EventEmitter, 'on' | 'removeListener'> = process,
+): () => void {
+  const installed = FORWARDED_SIGNALS.map((sig) => {
+    const handler = () => {
+      if (platform === 'win32' || child.exitCode !== null || child.signalCode !== null) return;
+      try {
+        child.kill(sig);
+      } catch {
+        // Already gone.
+      }
+    };
+    target.on(sig, handler);
+    return [sig, handler] as const;
+  });
+  return () => {
+    for (const [sig, handler] of installed) target.removeListener(sig, handler);
+  };
+}
+
+/** The shell-style exit code for a child that died from a signal (SIGTERM -> 143). */
+export function signalExitCode(signal: NodeJS.Signals): number {
+  const n = (osConstants.signals as Record<string, number | undefined>)[signal];
+  return n ? 128 + n : 1;
+}
+
+export type ExitError = Error & { exitCode?: number; signal?: NodeJS.Signals };
+
+/**
+ * Exit the wrapper the way the compiler exited. A child killed by a signal is
+ * re-raised on the wrapper (handlers are gone by now), so the caller's shell or
+ * supervisor sees the same signal, with 128+n as the fallback code.
+ */
+export function exitLikeChild(err: ExitError): never {
+  if (err.signal && process.platform !== 'win32') {
+    try {
+      process.kill(process.pid, err.signal);
+    } catch {
+      // Fall through to the numeric code.
+    }
+  }
+  process.exit(err.exitCode || 1);
+}
+
 export function execBinary(args: string[], cwd?: string, packageVersion?: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const bin = resolveBinary();
@@ -147,15 +208,23 @@ export function execBinary(args: string[], cwd?: string, packageVersion?: string
       stdio: 'inherit',
       cwd: cwd || process.cwd(),
     });
-    proc.on('close', (code) => {
+    const unforward = forwardSignals(proc);
+    proc.on('close', (code, signal) => {
+      unforward();
       if (code === 0) resolve();
-      else {
-        const err = new Error(`krate exited with code ${code}`) as Error & { exitCode?: number };
+      else if (signal) {
+        const err: ExitError = new Error(`krate was stopped by ${signal}`);
+        err.signal = signal;
+        err.exitCode = signalExitCode(signal);
+        reject(err);
+      } else {
+        const err: ExitError = new Error(`krate exited with code ${code}`);
         err.exitCode = code ?? 1;
         reject(err);
       }
     });
     proc.on('error', (err) => {
+      unforward();
       reject(new Error(spawnFailure(err, bin)));
     });
   });
