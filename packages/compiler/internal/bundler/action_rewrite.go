@@ -2,7 +2,9 @@ package bundler
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 
 	"github.com/kratejs/krate/packages/compiler/ast"
@@ -105,7 +107,7 @@ func (b *Bundler) rewriteActionImports(prog *ast.Program, abs string) (map[strin
 			if !ok {
 				_ = b.setActionError(diag.New(abs, imp.Position.Line, imp.Position.Col,
 					fmt.Sprintf("imports %q from the server action module %s, but it is not exported", remote, src),
-					fmt.Sprintf("export an async function named %q from that file", remote), "").WithCode(diag.CodeActionImportMissing))
+					actionImportMissingHint(target, remote), "").WithCode(diag.CodeActionImportMissing))
 				return handled, changed
 			}
 			if err := b.noteActionImport(local, actionURL(b.actionBasePath, id)); err != nil {
@@ -206,4 +208,17 @@ func trimImportSource(source string) string {
 		}
 	}
 	return source
+}
+
+// actionImportMissingHint words the KR7006 hint for a name a "use server"
+// module does not export as an action. A type the module exports has no
+// runtime value, so the import must say so.
+func actionImportMissingHint(target, name string) string {
+	if data, err := os.ReadFile(target); err == nil {
+		re := regexp.MustCompile(`\bexport\s+(?:declare\s+)?(?:type|interface)\s+` + regexp.QuoteMeta(name) + `\b`)
+		if re.Match(data) {
+			return fmt.Sprintf("%q is a type: import it with `import type { %s }` (or `import { type %s, ... }`), so the import is erased instead of looking for a server action", name, name, name)
+		}
+	}
+	return fmt.Sprintf("export an async function named %q from that file", name)
 }

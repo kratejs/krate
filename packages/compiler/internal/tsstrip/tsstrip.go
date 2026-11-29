@@ -548,12 +548,22 @@ func parseSource(path, src string, opts Options) (*ast.Program, []error) {
 		}
 		return nil, []error{err}
 	}
-	p := parser.New(lexer.ForFile(path, res.Code).Tokenize())
+	toks := lexer.ForFile(path, res.Code).Tokenize()
+	// The parser filters toks in place, so value references are read first.
+	var refs *nameRefs
+	if Applies(path) && strings.Contains(res.Code, "import") {
+		refs = referencedNames(toks)
+	}
+	p := parser.New(toks)
 	p.Filename = path
 	p.SetSource(res.Code)
 	prog := p.ParseProgram()
 	res.RemapProgram(prog)
-	return prog, res.RemapErrors(p.Errors())
+	errs := res.RemapErrors(p.Errors())
+	if refs != nil && len(errs) == 0 {
+		elideTypeOnlyImports(prog, path, src, refs)
+	}
+	return prog, errs
 }
 
 func usesDecorators(errs []error) bool {

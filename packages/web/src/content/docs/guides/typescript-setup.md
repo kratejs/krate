@@ -170,9 +170,13 @@ accepts is supported, including:
 - nested and conditional generics (`Map<string, Set<string>>`), generic
   arrows (`<T,>(x: T) => x`), `satisfies` and `as const`
 
-Imports follow `verbatimModuleSyntax`: `import type` and inline `type`
-specifiers are removed, every other import is kept. Use `import type` for
-type-only imports from modules that have no runtime export of that name.
+Imports are elided the way `tsc` and esbuild do: `import type` and inline
+`type` specifiers are removed, and so is a named, default or namespace import
+that the module only uses in type positions (`import { Metadata } from
+"@krate/runtime/server"` used as `const metadata: Metadata`), with its whole
+declaration when no binding is left. An import the module never mentions is
+kept as written, for its side effects. `import type` remains the clearest way
+to write a type-only import.
 
 From your `tsconfig.json`, Krate honours `experimentalDecorators` and
 `useDefineForClassFields`. TypeScript syntax errors fail the build with the
