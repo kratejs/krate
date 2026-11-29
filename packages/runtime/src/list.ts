@@ -29,6 +29,7 @@ import {
   appendChild,
   disposeNode,
   insertAt,
+  krateRemoveNode,
   removeRest,
   trackEffect,
   withDOM,
@@ -188,8 +189,12 @@ function disposeRange(start: Node, end: Node, markers: boolean): void {
   let n = start.nextSibling;
   while (n && n !== end) {
     const next = n.nextSibling;
-    disposeNode(n);
-    parent.removeChild(n);
+    // A removed row's element may stay for its exit animation (see krateSetExitHook).
+    if (markers) krateRemoveNode(parent, n);
+    else {
+      disposeNode(n);
+      parent.removeChild(n);
+    }
     n = next;
   }
   if (markers) {
