@@ -101,7 +101,12 @@ The first pass:
   `src/api/`, keeping
   route groups, `@slot` directories, slot `default.tsx` files and intercepting
   `(.)x` segments in place (the Krate file router understands them);
-- copies Pages Router `_app` and wraps it as the root `_layout.tsx` shell;
+- turns Pages Router `_app` into the root `_layout.tsx`: the page element
+  `<Component {...pageProps} />` becomes `{children}`, the
+  `({ Component, pageProps }: AppProps)` parameter becomes `({ children })`, and
+  providers, wrappers, effects and global CSS imports stay. An `_app` it cannot
+  translate (a class `_app`, `getInitialProps`, `Component.getLayout`, `pageProps`
+  read elsewhere) is copied to `src/migrated/pages/` and listed as manual work;
 - copies app-local relative imports under `src/migrated/` and rewrites the
   migrated route imports to point at them. Private folders (`app/x/_components`,
   any directory whose name starts with `_`) are ordinary modules: every file in

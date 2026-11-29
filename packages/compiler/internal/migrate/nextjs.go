@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -656,11 +655,9 @@ func scanNextPages(root, pagesDir, prefix string, rep *Report) error {
 		}
 		switch base {
 		case "_app":
-			assetTarget := "src/migrated/pages/" + rel
-			rep.Files = append(rep.Files, planned(root, source, assetTarget, KindAsset, ext, rep))
 			layoutTarget := "src/pages/_layout" + ext
 			if fileExists(filepath.Join(root, filepath.FromSlash(layoutTarget))) {
-				rep.Manual = append(rep.Manual, ManualItem{Source: source, Reason: "Pages Router _app was copied but an existing _layout.tsx must be merged manually", Hint: "wrap the page tree with the _app provider"})
+				rep.Manual = append(rep.Manual, ManualItem{Source: source, Reason: "Pages Router _app was not migrated: an existing _layout.tsx must be merged with it by hand", Hint: "wrap the page tree with the _app providers in src/pages/_layout"})
 				return nil
 			}
 			for _, f := range rep.Files {
@@ -668,10 +665,21 @@ func scanNextPages(root, pagesDir, prefix string, rep *Report) error {
 					return nil
 				}
 			}
-			mod := relativeModulePath(layoutTarget, assetTarget)
-			body := "import AppShell from " + strconv.Quote(mod) + ";\n\nexport default function Layout(props: any) {\n  const Component = () => props.children;\n  return <AppShell Component={Component} pageProps={{}} />;\n}\n"
-			rep.Files = append(rep.Files, PlannedFile{Kind: KindLayout, Source: source, Target: layoutTarget, Content: []byte(body), Rewrites: []string{"wrapped Pages Router _app as the root layout"}, Dependencies: []string{assetTarget}})
-			rep.Warnings = append(rep.Warnings, source+": copied _app and generated src/pages/_layout; verify providers and pageProps usage")
+			f := planned(root, source, layoutTarget, KindLayout, ext, rep)
+			body, notes, reason := pagesAppToLayout(string(f.Content))
+			if reason != "" {
+				assetTarget := "src/migrated/pages/" + rel
+				f.Kind, f.Target = KindAsset, assetTarget
+				rep.Files = append(rep.Files, f)
+				rep.Manual = append(rep.Manual, ManualItem{Source: source, Reason: "Pages Router _app was copied to " + assetTarget + " but not turned into a layout: " + reason, Hint: "write src/pages/_layout" + ext + " by hand: render the _app providers around {children}"})
+				return nil
+			}
+			f.Content = []byte(body)
+			f.Rewrites = append(f.Rewrites, "turned the Pages Router _app into the root layout: <Component {...pageProps} /> became {children}")
+			rep.Files = append(rep.Files, f)
+			for _, n := range notes {
+				rep.Manual = append(rep.Manual, ManualItem{Source: source, Reason: n, Hint: "a Krate layout receives only children; read per-page data in the page"})
+			}
 			return nil
 		case "_document":
 			rep.Manual = append(rep.Manual, ManualItem{Source: source, Reason: "Pages Router _document is not migrated", Hint: "set document metadata in site config or a layout"})

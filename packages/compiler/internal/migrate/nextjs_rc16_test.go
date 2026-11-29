@@ -262,3 +262,59 @@ func TestNextRouterUsesTheGeneratedHelper(t *testing.T) {
 		t.Errorf("namespace import not reported: %+v", rep.Manual)
 	}
 }
+
+func TestPagesAppBecomesTheRootLayout(t *testing.T) {
+	rep := scanGaps(t, map[string]string{
+		"pages/_app.tsx":       "import type { AppProps } from 'next/app';\nimport { useEffect } from 'react';\nimport '../styles/global.css';\nimport { Shell } from '../components/shell';\n\nexport default function App({ Component, pageProps }: AppProps) {\n  useEffect(() => { document.body.classList.remove('loading'); }, []);\n  return (\n    <Shell>\n      <main>\n        <Component {...pageProps} />\n      </main>\n    </Shell>\n  );\n}\n",
+		"pages/index.tsx":      "export default function Home() { return <h1>Home</h1>; }\n",
+		"styles/global.css":    "body { margin: 0 }\n",
+		"components/shell.tsx": "export function Shell({ children }) { return <div>{children}</div>; }\n",
+	})
+	f := findPlan(rep, "src/pages/_layout.tsx")
+	if f == nil || f.Kind != KindLayout {
+		t.Fatalf("layout not planned: %+v", rep.Files)
+	}
+	body := string(f.Content)
+	for _, want := range []string{"export default function App({ children }: { children?: any })", "<main>\n        {children}\n      </main>", "useEffect(", "'../../styles/global.css'"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("layout lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "next/app") || strings.Contains(body, "Component") {
+		t.Errorf("Next _app parts left:\n%s", body)
+	}
+	for _, m := range rep.Manual {
+		if m.Source == "pages/_app.tsx" {
+			t.Errorf("unexpected manual item: %+v", m)
+		}
+	}
+
+	out, notes, reason := pagesAppToLayout("const MyApp = ({ Component, pageProps, router }) => <Providers><Component {...pageProps} /></Providers>;\nexport default MyApp;\n")
+	if reason != "" || !strings.Contains(out, "({ children }: { children?: any }) => <Providers>{children}</Providers>") || len(notes) != 1 || !strings.Contains(notes[0], "router") {
+		t.Errorf("arrow _app: %q %q\n%s", reason, notes, out)
+	}
+	out, _, reason = pagesAppToLayout("function MyApp(props: AppProps) {\n  const { Component, pageProps } = props;\n  return <Component {...pageProps} />;\n}\nexport default MyApp;\n")
+	if reason != "" || !strings.Contains(out, "return <>{children}</>;") || strings.Contains(out, "props;") {
+		t.Errorf("props _app: %q\n%s", reason, out)
+	}
+	_, _, reason = pagesAppToLayout("export default function App({ Component, pageProps }) {\n  const getLayout = Component.getLayout ?? ((p) => p);\n  return getLayout(<Component {...pageProps} />);\n}\n")
+	if reason == "" {
+		t.Error("getLayout must not be translated")
+	}
+}
+
+func TestUntranslatablePagesAppIsReported(t *testing.T) {
+	rep := scanGaps(t, map[string]string{
+		"pages/_app.tsx":  "import App from 'next/app';\nexport default class MyApp extends App { render() { const { Component, pageProps } = this.props; return <Component {...pageProps} />; } }\n",
+		"pages/index.tsx": "export default function Home() { return <h1>Home</h1>; }\n",
+	})
+	if findPlan(rep, "src/pages/_layout.tsx") != nil {
+		t.Error("a layout was generated for a class _app")
+	}
+	if !hasManualReason(rep, "pages/_app.tsx", "not turned into a layout") {
+		t.Errorf("class _app not reported: %+v", rep.Manual)
+	}
+	if anyManualReason(rep, "has no copied target") {
+		t.Errorf("false relative import item: %+v", rep.Manual)
+	}
+}
