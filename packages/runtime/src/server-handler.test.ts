@@ -34,7 +34,7 @@ function data(extra: Partial<KrateServerData> = {}): KrateServerData {
     hashedAssets: [],
     html404: "<h1>custom 404</h1>",
     html500: "",
-    apiRoutes: ["hello", "items/[id]", "items/[id]/download", "scope", "who"],
+    apiRoutes: ["hello", "items/[id]", "items/[id]/download", "scope", "who", "jar"],
     actions: [{ id: "act1", export: "add", file: "acts" }, { id: "act2", export: "oauth", file: "acts" }],
     hasMiddleware: true,
     ...extra,
@@ -49,6 +49,7 @@ const modules = {
     "items/[id]": { GET: (_r: Request, ctx: any) => Response.json(ctx.params) },
     "items/[id]/download": { GET: (_r: Request, ctx: any) => Response.json({ download: ctx.params.id }) },
     who: { GET: (r: Request) => Response.json({ url: r.headers.get("x-dd-url"), dropped: r.headers.get("x-drop") }) },
+    jar: { GET: (r: Request) => Response.json({ cookie: r.headers.get("cookie") }) },
     scope: {
       GET: () => {
         const store = (globalThis as Record<symbol, any>)[Symbol.for("krate.action.store")].getStore();
@@ -71,6 +72,16 @@ const modules = {
       if (new URL(req.url).pathname === "/api/who") {
         return new Response(null, {
           headers: { "x-middleware-next": "1", "x-middleware-override-headers": "x-dd-url", "x-middleware-request-x-dd-url": "/api/who?a=1" },
+        });
+      }
+      if (new URL(req.url).pathname === "/api/jar") {
+        return new Response(null, {
+          headers: [
+            ["x-middleware-next", "1"],
+            ["set-cookie", "theme=dark; Path=/"],
+            ["x-middleware-set-cookie", "theme=dark; Path=/"],
+            ["x-middleware-other", "internal"],
+          ],
         });
       }
       return new Response(null, { headers: { "x-middleware-next": "1", "x-mw": "1" } });
@@ -111,6 +122,14 @@ describe("createKrateHandler", () => {
     expect(await r.json()).toEqual({ url: "/api/who?a=1", dropped: null });
     expect(r.headers.get("x-middleware-override-headers")).toBeNull();
     expect(r.headers.get("x-middleware-request-x-dd-url")).toBeNull();
+  });
+
+  it("x-middleware-set-cookie joins the request cookies and never reaches the client", async () => {
+    const r = await get("/api/jar", { headers: { cookie: "a=1; theme=light" } });
+    expect(await r.json()).toEqual({ cookie: "a=1; theme=dark" });
+    expect(r.headers.get("set-cookie")).toBe("theme=dark; Path=/");
+    expect(r.headers.get("x-middleware-set-cookie")).toBeNull();
+    expect(r.headers.get("x-middleware-other")).toBeNull();
   });
 
   it("routes API requests with 404, 405 and params", async () => {

@@ -476,7 +476,7 @@ func (g *middlewareGate) apply(w http.ResponseWriter, r *http.Request, next http
 		if g.dev {
 			clearServerCrash("Middleware")
 		}
-		writeHeaderPairs(w.Header(), res.Headers)
+		writeHeaderPairs(w.Header(), stripMiddlewareHeaders(res.Headers))
 		status := res.Status
 		if status < 100 || status > 999 {
 			status = http.StatusInternalServerError
@@ -508,15 +508,20 @@ const (
 // applyRequestOverrides applies Next's request-header override protocol that
 // NextResponse.next({ request: { headers } }) produces: the override list
 // names the headers the downstream request keeps, and each value comes from an
-// x-middleware-request-<name> header. It returns the response headers without
-// the protocol headers, which never reach the client.
+// x-middleware-request-<name> header. Cookies set through NextResponse
+// (x-middleware-set-cookie) join the request cookies. It returns the response
+// headers without the x-middleware-* protocol headers, which never reach the
+// client.
 func applyRequestOverrides(r *http.Request, pairs [][2]string) [][2]string {
 	var keep map[string]bool
 	vals := map[string]string{}
+	var setCookies []string
 	out := make([][2]string, 0, len(pairs))
 	for _, p := range pairs {
 		k := strings.ToLower(p[0])
 		switch {
+		case k == mwSetCookie:
+			setCookies = append(setCookies, p[1])
 		case k == mwOverrideHeaders:
 			keep = map[string]bool{}
 			for _, n := range strings.Split(p[1], ",") {
@@ -526,10 +531,12 @@ func applyRequestOverrides(r *http.Request, pairs [][2]string) [][2]string {
 			}
 		case strings.HasPrefix(k, mwRequestPrefix):
 			vals[strings.TrimPrefix(k, mwRequestPrefix)] = p[1]
+		case isMiddlewareProtocolHeader(k):
 		default:
 			out = append(out, p)
 		}
 	}
+	defer mergeMiddlewareCookies(r, setCookies)
 	if keep == nil {
 		return out
 	}

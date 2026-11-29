@@ -88,3 +88,67 @@ export function middleware(request) {
 		t.Fatalf("a trailing BigInt expression must not break loading the middleware: %d %q", rec.Code, rec.Body)
 	}
 }
+
+// NextResponse.next() with cookies.set() carries x-middleware-set-cookie: the
+// client must not see it, and the forwarded request must carry the cookie.
+func TestMiddlewareSetCookieJoinsRequestCookies(t *testing.T) {
+	t.Parallel()
+	g := newGate(t, `
+export function middleware(request) {
+  const line = "theme=dark; Path=/; SameSite=lax";
+  const gone = "old=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT";
+  return new Response(null, { headers: [
+    ["x-middleware-next", "1"],
+    ["set-cookie", line],
+    ["x-middleware-set-cookie", line + "," + gone],
+    ["x-middleware-custom", "internal"],
+    ["x-visible", "yes"],
+  ] });
+}
+`, false)
+	var cookie string
+	h := g.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie = r.Header.Get("Cookie")
+		_, _ = io.WriteString(w, "page")
+	}))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "http://example.com/x", nil)
+	req.Header.Set("Cookie", "keep=1; theme=light; old=2")
+	h.ServeHTTP(rec, req)
+	if cookie != "keep=1; theme=dark" {
+		t.Errorf("forwarded Cookie = %q, want keep=1; theme=dark", cookie)
+	}
+	for name := range rec.Header() {
+		if isMiddlewareProtocolHeader(name) {
+			t.Errorf("client response leaks %s", name)
+		}
+	}
+	if rec.Header().Get("Set-Cookie") != "theme=dark; Path=/; SameSite=lax" || rec.Header().Get("X-Visible") != "yes" {
+		t.Errorf("response headers = %v", rec.Header())
+	}
+
+	g = newGate(t, `
+export function middleware(request) {
+  return new Response("no", { status: 403, headers: { "x-middleware-set-cookie": "a=1", "x-ok": "1" } });
+}
+`, false)
+	rec = httptest.NewRecorder()
+	g.wrap(http.NotFoundHandler()).ServeHTTP(rec, httptest.NewRequest("GET", "http://example.com/x", nil))
+	if rec.Code != 403 || rec.Header().Get("X-Middleware-Set-Cookie") != "" || rec.Header().Get("X-Ok") != "1" {
+		t.Errorf("response: %d %v", rec.Code, rec.Header())
+	}
+}
+
+func TestSplitSetCookieList(t *testing.T) {
+	t.Parallel()
+	got := splitSetCookieList("a=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT, b=2; Path=/,c=3")
+	want := []string{"a=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT", "b=2; Path=/", "c=3"}
+	if len(got) != len(want) {
+		t.Fatalf("got %q", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}

@@ -60,6 +60,7 @@ import {
   staticCacheControl,
 } from "./handler-routing.js";
 import { attachCookies } from "./request-extras.js";
+import { mergeCookieHeader } from "./middleware-cookies.js";
 import { buildDestination, compileMatcher as compileRuleMatcher, mergeRequestQuery, type RouteCondition, type RouteMatcher } from "./route-source.js";
 import {
   lookupSegmentPage,
@@ -698,15 +699,19 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     const hdrs: Array<[string, string]> = [];
     let keep: Set<string> | null = null;
     const vals = new Map<string, string>();
+    const setCookies: string[] = [];
     for (const [k, v] of headerPairs(result.headers)) {
       if (k === "x-middleware-next") next = true;
       else if (k === "x-middleware-rewrite") rewrite = v;
       else if (k === "x-middleware-override-headers") keep = new Set(v.split(",").map((n) => n.trim().toLowerCase()).filter(Boolean));
       else if (k.startsWith("x-middleware-request-")) vals.set(k.slice("x-middleware-request-".length), v);
-      else hdrs.push([k, v]);
+      else if (k === "x-middleware-set-cookie") setCookies.push(v);
+      // The rest of Next's x-middleware-* protocol never reaches the client.
+      else if (!k.startsWith("x-middleware-")) hdrs.push([k, v]);
     }
     if (next || rewrite) {
       if (keep) overrideRequestHeaders(rs, keep, vals);
+      if (setCookies.length > 0) mergeMiddlewareCookies(rs, setCookies);
       writeHeaderPairs(rs.res, hdrs);
       if (rewrite) applyRewrite(rs, rewrite);
       return null;
@@ -726,6 +731,19 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
         if (keep.has(k.toLowerCase())) out.set(k, v);
       });
       for (const [k, v] of vals) if (keep.has(k) && k !== "host") out.set(k, v);
+      return out;
+    };
+    const shared = rs.headers === rs.request.headers;
+    rs.request = new Request(rs.request, { headers: edit(rs.request.headers) });
+    rs.headers = shared ? rs.request.headers : edit(rs.headers);
+  }
+
+  /** x-middleware-set-cookie: cookies middleware set join the request cookies, so cookies() sees them. */
+  function mergeMiddlewareCookies(rs: ReqState, lines: string[]): void {
+    const edit = (h: Headers): Headers => {
+      const out = new Headers(h);
+      out.set("cookie", mergeCookieHeader(h.get("cookie") ?? "", lines));
+      if (out.get("cookie") === "") out.delete("cookie");
       return out;
     };
     const shared = rs.headers === rs.request.headers;
