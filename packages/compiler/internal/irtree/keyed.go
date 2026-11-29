@@ -894,7 +894,14 @@ func (b *builder) rowContextEntries() string {
 
 // wrapRowContext makes the active dynamic providers visible to the rows a
 // list binding renders later.
+//
+// A row that renders a component with h() runs that component's body in the
+// browser, where its useContext reads the provider stack, so the providers
+// whose value is a build-time constant are passed to such rows too.
 func (b *builder) wrapRowContext(render string) string {
+	if strings.Contains(render, "h(") {
+		return b.wrapRendererContext(render)
+	}
 	entries := b.rowContextEntries()
 	if entries == "" {
 		return render

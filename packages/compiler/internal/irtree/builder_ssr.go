@@ -709,7 +709,9 @@ func restProps(fn *ast.FnDecl, attrs map[string]ast.Expr) map[string]ast.Expr {
 	bound := boundParamSet(fn)
 	rest := make(map[string]ast.Expr)
 	for name, expr := range attrs {
-		if !bound[name] {
+		// Context values the compiler passes along with the props are not
+		// props of the component, so they never reach its rest object.
+		if !bound[name] && !strings.HasPrefix(name, contextPropPrefix) {
 			rest[name] = expr
 		}
 	}

@@ -157,6 +157,11 @@ func newConstInterpMemo(signals map[string]ast.Expr, props valueMap, memo signal
 					v, _ := signalInitial(callee.Name)
 					return v, true
 				}
+				if callee.Name == "untrack" {
+					if body := UntrackBody(c); body != nil {
+						return in.Eval(body), true
+					}
+				}
 				if callee.Name == "cn" || callee.Name == "clsx" {
 					if _, isProp := props[callee.Name]; !isProp {
 						return foldClassValues(in, c.Args, callee.Name == "cn"), true
@@ -387,4 +392,21 @@ func arrayHasJSX(arr *ast.ArrayExpr) bool {
 		}
 	}
 	return false
+}
+
+// UntrackBody returns expr for `untrack(() => expr)`, or nil. untrack only
+// changes what the browser subscribes to, so the build reads it as expr.
+func UntrackBody(c *ast.CallExpr) ast.Expr {
+	id, ok := c.Callee.(*ast.Identifier)
+	if !ok || id.Name != "untrack" || len(c.Args) != 1 {
+		return nil
+	}
+	fn, ok := c.Args[0].(*ast.ArrowFn)
+	if !ok || len(fn.Params) > 0 || !fn.Expression || fn.Async || fn.Generator || len(fn.Body) != 1 {
+		return nil
+	}
+	if ret, ok := fn.Body[0].(*ast.ReturnStmt); ok {
+		return ret.Value
+	}
+	return nil
 }
