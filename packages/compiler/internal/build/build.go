@@ -1375,6 +1375,7 @@ func (b *Builder) BuildAll() error {
 	}
 	if b.diskCache != nil {
 		b.diskCache.perBuild = b.OneShot && !b.DevMode
+		b.diskCache.built.Clear()
 		b.diskCache.setContentHash(ch)
 		b.diskCache.setEnvHash(b.envFingerprint())
 	}

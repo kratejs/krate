@@ -40,6 +40,7 @@ type esbuildDisk struct {
 	hash   func(string) (string, bool)
 
 	used         sync.Map // entry file names this build read or wrote
+	usedBlobs    sync.Map // blob names this build read or wrote
 	hits, misses atomic.Int64
 }
 
@@ -58,13 +59,20 @@ type esbuildEntry struct {
 	Warnings  []api.Message
 }
 
+// esbuildOutput is one output file. Its contents are kept as a blob of
+// their own (blobs/<sha256>), shared by every entry that wrote them.
 type esbuildOutput struct {
 	Path     string
-	Contents []byte
+	Blob     string
+	Contents []byte `json:"-"`
 }
 
+// blobTmpSeq names the temporary file of each blob write, so builds that
+// write the same blob at once do not share one.
+var blobTmpSeq atomic.Int64
+
 // esbuildDiskSchema is bumped when an entry's shape or meaning changes.
-const esbuildDiskSchema = "1"
+const esbuildDiskSchema = "2"
 
 // esbuildCache returns the build's esbuild memo, or nil when builds are not
 // kept across runs (dev builds, the page cache off).
@@ -162,7 +170,7 @@ func (c *esbuildDisk) digest(paths []string) (string, bool) {
 func (c *esbuildDisk) replay(key string, write bool) (api.BuildResult, bool) {
 	p := c.path(key)
 	c.used.Store(filepath.Base(p), true)
-	e, ok := readEsbuildEntry(p)
+	e, ok := c.readEntry(p)
 	if !ok || e.Key != key {
 		c.misses.Add(1)
 		return api.BuildResult{}, false
@@ -181,8 +189,7 @@ func (c *esbuildDisk) replay(key string, write bool) (api.BuildResult, bool) {
 	}
 	res := api.BuildResult{Metafile: e.Metafile, Warnings: e.Warnings}
 	for _, o := range e.Outputs {
-		sum := sha256.Sum256(o.Contents)
-		res.OutputFiles = append(res.OutputFiles, api.OutputFile{Path: o.Path, Contents: o.Contents, Hash: hex.EncodeToString(sum[:8])})
+		res.OutputFiles = append(res.OutputFiles, api.OutputFile{Path: o.Path, Contents: o.Contents, Hash: o.Blob[:16]})
 		if write {
 			if err := writeBuilt(o.Path, o.Contents); err != nil {
 				c.misses.Add(1)
@@ -215,6 +222,24 @@ func (c *esbuildDisk) store(key, cwd string, res api.BuildResult) {
 	c.write(key, &e)
 }
 
+// readEntry reads the entry at p with the contents of its outputs.
+func (c *esbuildDisk) readEntry(p string) (*esbuildEntry, bool) {
+	e, ok := readEsbuildEntry(p)
+	if !ok {
+		return nil, false
+	}
+	for i := range e.Outputs {
+		o := &e.Outputs[i]
+		data, err := os.ReadFile(filepath.Join(c.dir, "blobs", o.Blob))
+		if err != nil || len(o.Blob) < 16 {
+			return nil, false
+		}
+		c.usedBlobs.Store(o.Blob, true)
+		o.Contents = data
+	}
+	return e, true
+}
+
 func readEsbuildEntry(p string) (*esbuildEntry, bool) {
 	f, err := os.Open(p)
 	if err != nil {
@@ -240,8 +265,17 @@ func (c *esbuildDisk) prune() {
 		return
 	}
 	for _, de := range ents {
+		if de.IsDir() {
+			continue
+		}
 		if _, ok := c.used.Load(de.Name()); !ok {
 			_ = os.Remove(filepath.Join(c.dir, de.Name()))
+		}
+	}
+	blobs, _ := os.ReadDir(filepath.Join(c.dir, "blobs"))
+	for _, de := range blobs {
+		if _, ok := c.usedBlobs.Load(de.Name()); !ok {
+			_ = os.Remove(filepath.Join(c.dir, "blobs", de.Name()))
 		}
 	}
 }
@@ -266,7 +300,7 @@ func (c *esbuildDisk) stageKey(name, sig string) string {
 func (c *esbuildDisk) loadStage(key string) (*esbuildEntry, bool) {
 	p := c.path(key)
 	c.used.Store(filepath.Base(p), true)
-	e, ok := readEsbuildEntry(p)
+	e, ok := c.readEntry(p)
 	if !ok || e.Key != key {
 		c.misses.Add(1)
 		return nil, false
@@ -294,6 +328,24 @@ func (c *esbuildDisk) storeStage(key string, inputs []string, outputs []esbuildO
 }
 
 func (c *esbuildDisk) write(key string, e *esbuildEntry) {
+	if os.MkdirAll(filepath.Join(c.dir, "blobs"), 0o755) != nil {
+		return
+	}
+	for i := range e.Outputs {
+		o := &e.Outputs[i]
+		sum := sha256.Sum256(o.Contents)
+		o.Blob = hex.EncodeToString(sum[:])
+		c.usedBlobs.Store(o.Blob, true)
+		bp := filepath.Join(c.dir, "blobs", o.Blob)
+		if _, err := os.Stat(bp); err == nil {
+			continue
+		}
+		tmp := bp + ".tmp" + strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(blobTmpSeq.Add(1), 10)
+		if os.WriteFile(tmp, o.Contents, 0o644) != nil || os.Rename(tmp, bp) != nil {
+			_ = os.Remove(tmp)
+			return
+		}
+	}
 	var buf bytes.Buffer
 	zw, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
 	if json.NewEncoder(zw).Encode(e) != nil || zw.Close() != nil {

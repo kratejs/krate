@@ -40,6 +40,10 @@ type buildDiskCache struct {
 	// a one-shot build reads its inputs while nothing edits them, and the
 	// pages share most of their files.
 	perBuild bool
+	// built holds the hashes taken this build when perBuild is set ("" for
+	// a file that is missing), read without a lock: every page asks for
+	// most of them.
+	built sync.Map
 
 	dirOnce sync.Once
 	mu      sync.Mutex
@@ -233,6 +237,19 @@ func (c *buildDiskCache) fingerprintFor(contentHash string) string {
 const diskCacheVerifyLimit = 512 << 10
 
 func (c *buildDiskCache) hashFile(path string) (string, bool) {
+	if c.perBuild {
+		if v, ok := c.built.Load(path); ok {
+			h := v.(string)
+			return h, h != ""
+		}
+		h, ok := c.hashFileChecked(path)
+		c.built.Store(path, h)
+		return h, ok
+	}
+	return c.hashFileChecked(path)
+}
+
+func (c *buildDiskCache) hashFileChecked(path string) (string, bool) {
 	s := resolver.StatPath(path)
 	if !s.Exists || s.IsDir {
 		return "", false
