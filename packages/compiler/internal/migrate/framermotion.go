@@ -41,7 +41,8 @@ var krateMotionNames = setOf(
 	"transform", "interpolate", "mix", "wrap", "clamp", "progress", "frame", "cancelFrame", "frameData", "frameSteps",
 	"spring", "inertia", "keyframes", "animationControls", "easeIn", "easeOut", "easeInOut", "circIn", "circOut",
 	"circInOut", "backIn", "backOut", "backInOut", "anticipate", "cubicBezier", "steps", "linear", "mirrorEasing",
-	"reverseEasing", "animateValue", "MotionGlobalConfig", "DragControls",
+	"reverseEasing", "animateValue", "MotionGlobalConfig", "DragControls", "transformValue", "delay", "distance",
+	"distance2D", "pipe", "noop", "isValidMotionProp", "isDragActive",
 	// types
 	"Variants", "Variant", "Transition", "TargetAndTransition", "MotionProps", "MotionStyle", "HTMLMotionProps",
 	"SVGMotionProps", "PanInfo", "AnimationPlaybackControls", "AnimationScope", "Easing", "EasingDefinition",

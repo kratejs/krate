@@ -22,6 +22,12 @@ export const wrap = (min: number, max: number, v: number): number => {
 };
 
 /** Composes functions left to right. */
+export const distance = (a: number, b: number): number => Math.abs(a - b);
+
+export function distance2D(a: { x: number; y: number }, b: { x: number; y: number }): number {
+  return Math.sqrt(distance(a.x, b.x) ** 2 + distance(a.y, b.y) ** 2);
+}
+
 export const pipe = (...fns: Array<(v: any) => any>): ((v: any) => any) => fns.reduce((a, b) => (v: any) => b(a(v)));
 
 export const secondsToMilliseconds = (s: number): number => s * 1000;

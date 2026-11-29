@@ -160,3 +160,20 @@ export function flushFrame(timestamp?: number): void {
   }
   loop.processBatch();
 }
+
+/**
+ * Calls `callback` on the frame loop once `timeout` milliseconds have passed,
+ * with the overshoot in milliseconds. Returns a function that cancels it.
+ */
+export function delay(callback: (overshoot: number) => void, timeout: number): () => void {
+  const start = time.now();
+  const check: Process = ({ timestamp }) => {
+    const elapsed = timestamp - start;
+    if (elapsed >= timeout) {
+      cancelFrame(check);
+      callback(elapsed - timeout);
+    }
+  };
+  frame.setup(check, true);
+  return () => cancelFrame(check);
+}

@@ -16,12 +16,12 @@ import {
   reverseEasing,
   steps,
 } from './easing.js';
-import { cancelFrame, flushFrame, frame, frameData } from './frameloop.js';
+import { cancelFrame, delay, flushFrame, frame, frameData } from './frameloop.js';
 import { calcGeneratorDuration, generateLinearEasing, inertia, keyframes, spring } from './generators.js';
 import { motionValue } from './motion-value.js';
 import { animate, stagger } from './animate.js';
 import { interpolate, mix, mixColor, mixComplex, transform } from './values.js';
-import { clamp, MotionGlobalConfig, wrap } from './utils.js';
+import { clamp, distance, distance2D, MotionGlobalConfig, pipe, wrap } from './utils.js';
 import { buildTransform, buildHTMLStyles, buildSVGAttrs, createRenderState } from './render.js';
 import { springMotionValue, transformMotionValue, velocityMotionValue, motionTemplate } from './factories.js';
 
@@ -324,5 +324,27 @@ describe('stagger', () => {
     expect(stagger(0.1, { from: 'center' })(0, 3)).toBeCloseTo(0.1, 6);
     expect(stagger(0.1, { startDelay: 1 })(1, 3)).toBeCloseTo(1.1, 6);
     expect(stagger(0.1, { ease: 'easeIn' })(1, 3)).toBeLessThan(0.1);
+  });
+});
+
+describe('utilities', () => {
+  it('distance, distance2D and pipe', () => {
+    expect(distance(-2, 3)).toBe(5);
+    expect(distance2D({ x: 0, y: 0 }, { x: 3, y: 4 })).toBe(5);
+    expect(pipe((v: number) => v + 1, (v: number) => v * 2)(1)).toBe(4);
+  });
+
+  it('delay calls back on the frame loop after the timeout, once, and can be cancelled', () => {
+    const calls: number[] = [];
+    delay((overshoot) => calls.push(overshoot), 100);
+    const cancel = delay(() => calls.push(-1), 100);
+    cancel();
+    advance(50);
+    expect(calls).toEqual([]);
+    advance(100);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toBeGreaterThanOrEqual(0);
+    advance(200);
+    expect(calls).toHaveLength(1);
   });
 });

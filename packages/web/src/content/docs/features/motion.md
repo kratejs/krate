@@ -149,8 +149,10 @@ elements, selectors, objects and timelines (sequences with `at` and labels)
 and returns playback controls (`then`, `stop`, `cancel`, `complete`, `pause`,
 `play`, `time`, `speed`). Also exported: `stagger`, `scroll`, `inView`,
 `hover`, `press`, `motionValue`, `MotionValue`, `transform`, `mix`,
-`interpolate`, `wrap`, `clamp`, `frame`, `cancelFrame`, `frameData`, `spring`
-and the easings (`easeIn`, `easeOut`, `easeInOut`, `circIn/Out/InOut`,
+`interpolate`, `wrap`, `clamp`, `progress`, `pipe`, `distance`, `distance2D`,
+`delay`, `transformValue`, `frame`, `cancelFrame`, `frameData`, `time`,
+`spring`, `inertia`, `keyframes`, `isMotionValue`, `isValidMotionProp`,
+`isDragActive` and the easings (`easeIn`, `easeOut`, `easeInOut`, `circIn/Out/InOut`,
 `backIn/Out/InOut`, `anticipate`, `cubicBezier`, `steps`, `linear`,
 `mirrorEasing`, `reverseEasing`).
 
@@ -220,6 +222,13 @@ returns the setting.
   `data-testid` to their element.
 - A motion value used as a child (`<motion.span>{count}</motion.span>`) is
   rendered by islands only.
+- Not provided: `useDomEvent`, `useInstantLayoutTransition`,
+  `useResetProjection`, `animateMini` / `useAnimateMini` (use `animate`),
+  `AnimateSharedLayout` (use `LayoutGroup`), the deprecated
+  `useViewportScroll` / `useElementScroll` (use `useScroll`) and the
+  visual-element and projection internals. The React contexts
+  (`MotionConfigContext`, `PresenceContext`, ...), `usePresenceData` and
+  `useReducedMotionConfig` exist in islands only.
 
 ## Migrating
 

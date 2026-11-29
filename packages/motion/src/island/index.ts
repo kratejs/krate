@@ -681,6 +681,14 @@ export {
   animateValue,
   MotionGlobalConfig,
   createScopedAnimate,
+  transformValue,
+  delay,
+  distance,
+  distance2D,
+  pipe,
+  noop,
+  isValidMotionProp,
+  isDragActive,
 } from '@krate/motion/engine';
 export { DragControls } from '@krate/motion/engine/drag';
 export type { AnimationPlaybackControls, AnimationScope, Easing, EasingDefinition, ScrollInfo, ScrollOffset, SpringOptions, LegacyAnimationControls, Transition } from '@krate/motion/engine';
