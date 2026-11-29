@@ -72,6 +72,16 @@ func mergeModuleConstants(entry *ast.Program, extra []annotator.ModuleSource) (m
 		add(m.Program, false)
 	}
 	add(entry, true)
+	// A package component the build renders (one its functions were merged
+	// for) reads its own module's constants: `var isProduction =
+	// process.env.NODE_ENV === "production"`, `var omit = (o, k) => ...`.
+	// They come last, so a name the project binds is never shadowed by a
+	// dependency's.
+	for _, m := range extra {
+		if isExternalModulePath(m.Path) {
+			add(m.Program, false)
+		}
+	}
 
 	// Top-level statements of the imported modules that change their bindings
 	// (the entry module's are run by the IR builder, which decides first).

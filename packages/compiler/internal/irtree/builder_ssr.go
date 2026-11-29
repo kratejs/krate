@@ -2,7 +2,6 @@ package irtree
 
 import (
 	"hash/fnv"
-	"path/filepath"
 	"reflect"
 	"sort"
 	"strconv"
@@ -12,7 +11,6 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
 	"github.com/kratejs/krate/packages/compiler/internal/escape"
 	"github.com/kratejs/krate/packages/compiler/internal/jsvalue"
-	"github.com/kratejs/krate/packages/compiler/internal/resolver"
 )
 
 // SSR expression helpers
@@ -1414,11 +1412,9 @@ func (b *builder) moduleCallable(in *jsvalue.Interp, name string, cache map[stri
 	var body []ast.Stmt
 	switch fn := b.functions[name]; {
 	case fn != nil && !fn.Async && !fn.Generator && !fnReturnsJSX(fn.Body):
-		// An import alias maps the local name to the declaration, whose own
-		// name keys its source file.
-		if resolver.IsCompiledDependency(filepath.ToSlash(b.ann.ComponentSources[fn.Name])) {
-			return jsvalue.Value{}, false
-		}
+		// A package helper (pliny's coreContent, a formatter) folds too: the
+		// server renders it in Next.js, and the interpreter leaves what it
+		// cannot model unknown, as for the project's own helpers.
 		params, body = fn.Params, fn.Body
 	default:
 		arrow, ok := b.moduleConstInits[name].(*ast.ArrowFn)
