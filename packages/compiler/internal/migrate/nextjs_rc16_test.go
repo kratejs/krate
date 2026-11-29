@@ -103,3 +103,38 @@ func TestSharedNextImageWrapperIsRewritten(t *testing.T) {
 		t.Errorf("run-time src not reported: %+v", rep.Manual)
 	}
 }
+
+func TestNextScriptsBehindEnvPrefixes(t *testing.T) {
+	scripts := map[string]any{
+		"dev":   "cross-env INIT_CWD=$PWD next dev",
+		"build": "cross-env NODE_OPTIONS='--max-old-space-size=4096' next build && node ./scripts/postbuild.mjs",
+		"b2":    "dotenv -e .env.local -- next build",
+		"start": "NODE_ENV=production next start -p 4000",
+		"bare":  "next",
+		"flags": "next --turbo -p 3001",
+		"seq":   "rimraf .next; next build",
+		"lint":  "next lint",
+		"other": "node next.js",
+	}
+	rep := &Report{}
+	var rewrites []string
+	stays := rewriteNextScripts(scripts, nodeDeploy{}, rep, &rewrites)
+	for name, want := range map[string]string{
+		"dev":   "cross-env INIT_CWD=$PWD krate dev",
+		"build": "cross-env NODE_OPTIONS='--max-old-space-size=4096' krate build && node ./scripts/postbuild.mjs",
+		"b2":    "dotenv -e .env.local -- krate build",
+		"start": "NODE_ENV=production krate start --port 4000",
+		"bare":  "krate dev",
+		"flags": "krate dev --port 3001",
+		"seq":   "rimraf .next; krate build",
+		"lint":  "next lint",
+		"other": "node next.js",
+	} {
+		if scripts[name] != want {
+			t.Errorf("scripts.%s = %q, want %q", name, scripts[name], want)
+		}
+	}
+	if !stays {
+		t.Error("next lint keeps next installed")
+	}
+}

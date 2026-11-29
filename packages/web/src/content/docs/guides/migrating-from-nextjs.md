@@ -68,7 +68,10 @@ and `--update-package` is still accepted). The plan lists each change:
   `node dist/.krate/server/.../server.mjs` for `output: 'standalone'`). Other
   scripts keep their text with `next <command>` rewritten the same way:
   `next typegen` becomes `krate types`, and a `next lint` or other command Krate has no
-  equivalent for stays, with an info line, and keeps `next` installed. A `start`
+  equivalent for stays, with an info line, and keeps `next` installed. Every
+  command of a list (`&&`, `||`, `;`) is rewritten, also after environment
+  prefixes (`NODE_ENV=production next start`, `cross-env FOO=1 next dev`,
+  `dotenv -- next build`), which are kept; a bare `next` is `next dev`. A `start`
   script that only serves the static export (`serve out`, `npx serve ./out`,
   optionally with `-s` and `-l <port>`) becomes `krate serve`, with an info line
   in the report; other `serve` scripts are left alone.
