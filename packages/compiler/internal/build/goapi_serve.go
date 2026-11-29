@@ -310,7 +310,7 @@ type goAPISupervisor struct {
 // route manifest.
 func newGoAPISupervisor(binPath, manifestPath string, port int) *goAPISupervisor {
 	target, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
-	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy := newForwardingProxy(target, nil)
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		fmt.Fprintf(os.Stderr, "  %sGo API proxy error%s %s %s: %v\n", cRed, cReset, r.Method, r.URL.Path, err)
 		w.Header().Set("Content-Type", "application/json")

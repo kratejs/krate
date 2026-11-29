@@ -724,6 +724,11 @@ host code runs in the native process. Names and options may change between relea
 
 ### Fixed
 
+- API routes served by a sidecar (Node, Go, scriptc, `api.sidecar`) and `devServer.proxy` backends no
+  longer see the proxy address twice at the end of `X-Forwarded-For`. The server appended the peer, and
+  the sidecar proxy appended it again, so behind one trusted proxy a handler that read the entry one
+  hop from the right (as `server.trustedProxies` describes) got the proxy instead of the client, and
+  every visitor looked like one address to per-IP rate limits.
 - MCP: tool results always send `structuredContent` as an object. `list_routes` and `search_docs` sent
   arrays, which Claude Code rejects, so both tools failed on every call there. `krate.config.*`,
   `tsconfig.json` and relative `extends` files are reloaded after they change, so `build`, `check` and

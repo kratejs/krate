@@ -538,7 +538,10 @@ Behind a load balancer or reverse proxy that terminates TLS or rewrites `Host`,
 set `server: { trustProxy: true }` so middleware, API routes and the
 server-action origin check see the original scheme, host and client address.
 The client address is the `X-Forwarded-For` entry `server.trustedProxies` hops
-from the right (default 1), never an entry the client put at the front.
+from the right (default 1), never an entry the client put at the front. Krate
+appends the address of the proxy that connected to it once, and pages, middleware,
+and Node, Go and scriptc API routes all see that same header: behind one proxy, a
+handler reads the client as the second entry from the right.
 
 ### Proxy trust on the serverless targets
 

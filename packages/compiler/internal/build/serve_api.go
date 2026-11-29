@@ -9,6 +9,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path"
 	"strings"
@@ -145,6 +147,35 @@ func forwardedHeadersMiddleware(trust bool, hops int, next http.Handler) http.Ha
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// forwardedNames are the headers forwardedHeadersMiddleware writes.
+var forwardedNames = []string{"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"}
+
+// newForwardingProxy is httputil.NewSingleHostReverseProxy without its own
+// X-Forwarded-For append. forwardedHeadersMiddleware has written the
+// X-Forwarded-* headers the app reads: the peer appended once behind a
+// trusted proxy, or the peer alone. A Director-based proxy appends the peer
+// again, so a handler that counts trustedProxies hops from the right (as
+// clientIP does) read the proxy's address instead of the client's. The
+// headers pass on as they are; rewrite (nil for none) adjusts the request
+// further.
+func newForwardingProxy(target *url.URL, rewrite func(*httputil.ProxyRequest)) *httputil.ReverseProxy {
+	return &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
+		pr.SetURL(target)
+		// SetURL points Host at the target; the app sees the host it was
+		// asked for, as with NewSingleHostReverseProxy.
+		pr.Out.Host = pr.In.Host
+		// Rewrite starts without the inbound X-Forwarded-* headers.
+		for _, name := range forwardedNames {
+			if v, ok := pr.In.Header[name]; ok {
+				pr.Out.Header[name] = append([]string(nil), v...)
+			}
+		}
+		if rewrite != nil {
+			rewrite(pr)
+		}
+	}}
 }
 
 // requestHeaders returns the request headers for a JS handler, including the
