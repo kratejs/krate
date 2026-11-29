@@ -106,7 +106,7 @@ type created struct {
 }
 
 type rewriter struct {
-	motion      map[string]bool // local name of motion / m -> strict (motion) or not (m)
+	motion      map[string]bool // local name of motion or m: true for motion (strict), false for m
 	providers   map[string]string
 	created     map[string]created
 	changed     bool
