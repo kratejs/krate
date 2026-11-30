@@ -1802,6 +1802,12 @@ func (e *SSREval) evalJSX(el *ast.JSXElement) string {
 		}
 		// A component held in a local or prop (e.g. `const Comp = props.as`).
 		if v, ok := e.in.Scope.Lookup(name); ok && v.IsFunction() {
+			// A module-level component renders like its tag.
+			if decl, ok := v.Decl().(*ast.FnDecl); ok {
+				if fn := e.functions[decl.Name]; fn != nil {
+					return e.evalComponentFn(fn, el)
+				}
+			}
 			return e.evalComponentValue(v, el)
 		}
 		if strings.Contains(name, ".") {

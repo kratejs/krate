@@ -921,6 +921,11 @@ host code runs in the native process. Names and options may change between relea
 - A component that passes its `{props.children}` two components deep (`<Box><Box>{props.children}</Box></Box>`,
   or into `<Dialog><Dialog.Content>`) renders them; they were dropped, or left a `<!--__children__-->` comment
   in the page.
+- Values written inline in a prop render at build time like the same values in a module constant: an array
+  holding JSX passed to an interactive component (`groups={[{ items: [{ icon: <FileIcon /> }] }]}`) rendered
+  an empty list slot; a component in such an array rendered from a local (`const Glyph = it.glyph; <Glyph />`)
+  failed with KR8352; and an inline function prop called in an attribute (`href={(page) => "/p/" + page}`)
+  left the attribute to hydration, with no `href` in the HTML.
 - Windows: npm packages installed by pnpm failed to bundle with `Could not resolve` for their own
   dependencies. pnpm links `node_modules` with NTFS junctions, and since Go 1.23 `os.Lstat` no longer reports
   a junction as a symlink and `filepath.EvalSymlinks` no longer follows it, so esbuild and Krate's resolver

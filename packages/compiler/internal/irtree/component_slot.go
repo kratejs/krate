@@ -684,7 +684,17 @@ func (b *builder) installCallSiteInputs(el *ast.JSXElement, childFn *ast.FnDecl,
 			funcProps[name] = true
 			// Function props have no const value; keep them absent from the
 			// child's localProps so a `var X = props.<fn>` alias isn't folded
-			// to a function-name string.
+			// to a function-name string. An inline arrow that reads no state
+			// can still be called at build time (`href={(p) => "/p/" + p}`).
+			if arrow, ok := expr.(*ast.ArrowFn); ok && !arrow.Async && !arrow.Generator && !b.referencesSignal(expr) {
+				child := b.localProps
+				b.localProps = parentProps
+				v := b.evalValue(expr)
+				b.localProps = child
+				if v.IsFunction() {
+					b.localProps[name] = v
+				}
+			}
 			continue
 		}
 		b.localProps[name] = b.resolveBindingValue(expr, parentProps)

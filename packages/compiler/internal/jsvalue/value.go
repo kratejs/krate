@@ -238,6 +238,15 @@ func (v Value) WithDecl(decl any) Value {
 	return v
 }
 
+// Decl returns the declaration a module-level function value was made from,
+// or nil.
+func (v Value) Decl() any {
+	if v.kind != KindFunction || v.fn == nil {
+		return nil
+	}
+	return v.fn.Decl
+}
+
 // Dynamic returns an Unknown value for something only known at runtime.
 func Dynamic(reason string) Value { return Value{kind: KindUnknown, s: reason} }
 
