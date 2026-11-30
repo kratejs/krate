@@ -605,6 +605,10 @@ type ComponentNode struct {
 	// <Code>{`...`}</Code>). SSREval uses it so <SyntaxHighlight> can chroma-
 	// highlight the original code instead of already-rendered HTML.
 	CallSiteChildrenText string
+	// CallSiteChildrenIsString is set when the call site passes a single text
+	// child (`<T>Hello</T>` or `<T>{"Hello"}</T>`), which React passes as a
+	// string: props.children is CallSiteChildrenText, not markup.
+	CallSiteChildrenIsString bool
 
 	// ReturnSlots stores the tree-processed slots of the component's own
 	// return-statement JSX. Used by SSREval components so interactive client

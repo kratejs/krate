@@ -302,6 +302,7 @@ func (b *builder) buildSSREvalComponentSlot(el *ast.JSXElement, childFn *ast.FnD
 	// <SyntaxHighlight> content.
 	if text, ok := b.resolveCallSiteChildrenText(); ok {
 		childNode.CallSiteChildrenText = text
+		childNode.CallSiteChildrenIsString = singleTextChild(el.Children)
 	}
 	restoreExpansion := b.callerExpansion()
 	restoreCSS := b.enterCSSChildren(childFn)
@@ -1252,4 +1253,25 @@ func markCallSiteRoot(el *ast.JSXElement, token string) {
 		return
 	}
 	el.Opening.Attributes = append(el.Opening.Attributes, &ast.JSXAttr{Name: jsxsrc.AttrComp, Value: &ast.Literal{Kind: ast.StringLit, Value: token}})
+}
+
+// singleTextChild reports whether children are one text node or one
+// expression container (whitespace-only text aside), the shape React passes
+// as a single value rather than an array.
+func singleTextChild(children []ast.JSXChild) bool {
+	n := 0
+	for _, child := range children {
+		switch c := child.(type) {
+		case *ast.JSXText:
+			if c.Value == "" {
+				continue
+			}
+		case *ast.JSXExprContainer:
+			if c.Expression == nil {
+				continue
+			}
+		}
+		n++
+	}
+	return n == 1
 }

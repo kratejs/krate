@@ -788,6 +788,10 @@ host code runs in the native process. Names and options may change between relea
 
 ### Fixed
 
+- A component rendered at build time received a single text child (`<T>Save changes</T>`) as an object, so
+  `typeof props.children === "string"` was false and the text could not become an attribute. As in React, a single
+  text child is now a string.
+
 - A boolean attribute set to the empty string (`inert=""`, or `{...{ inert: "" }}` for an attribute TSX does not
   type) was left out of the HTML with no diagnostic. As in React 19 an empty string is false for these, so the
   output is unchanged, but the build now warns with KR8361 and suggests `inert` or `inert={true}`.
