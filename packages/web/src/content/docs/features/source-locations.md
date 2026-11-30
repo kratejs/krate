@@ -6,7 +6,7 @@ order: 22
 
 # Dev Source Locations
 
-Visual editors (such as Krate Studio's design mode) need to know which line of
+Visual editors need to know which line of
 JSX produced an element on the page. With source locations on, `krate dev`
 writes that into the rendered HTML and into the DOM the runtime creates. It is
 off by default, dev only, and costs nothing when off: production builds,

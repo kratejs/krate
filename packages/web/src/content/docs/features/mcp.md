@@ -94,7 +94,7 @@ server lists the **core** profile and leaves out:
   (use `explain_page` and `impact`) and `apply_fix` (use `edit_file`);
 - one-off migrations: `upgrade` and `migrate_nextjs`;
 - the visual editing tools `jsx_inspect`, `jsx_edit` and `list_components`,
-  which editors such as Krate Studio call by name (agents edit code with
+  which visual editors call by name (agents edit code with
   `edit_file`);
 - tools that run project code and are not enabled in `allowTasks`:
   `dev_server`, `page_check`, `browser_eval`, `typecheck` and `format_file`.
