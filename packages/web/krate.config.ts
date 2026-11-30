@@ -27,7 +27,7 @@ export default defineConfig({
   site: {
     url: "https://krate.js.org",
     name: "Krate",
-    description: "A Go-native static site generator with signal-based reactivity.",
+    description: "A Go-native, static-first web framework with signal-based reactivity.",
     image: "https://krate.js.org/og.png",
     titleTemplate: "%s | Krate",
     twitter: "kratejs",

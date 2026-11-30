@@ -146,7 +146,7 @@ function GroupDemo() {
     <div class="sig-row">
       <button class="sig-acc" onClick={() => setOpen('q1')}>What is Krate?</button>
       <div class="sig-panel" showIf={open() === 'q1'}>
-        A Go-native static site generator with signal-based reactivity.
+        A Go-native, static-first web framework with signal-based reactivity.
       </div>
 
       <button class="sig-acc" onClick={() => setOpen('q2')}>Are the CSS primitives zero-JS?</button>

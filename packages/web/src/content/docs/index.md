@@ -1,14 +1,14 @@
 ---
 title: Welcome to Krate
 order: 1
-description: Krate is a Go-native static site generator with signal-based reactivity. Compiles TSX/JSX to static HTML in milliseconds with a small client hydration bundle.
+description: Krate is a Go-native, static-first web framework. Pages pre-render to static HTML by default; SSR, streaming, API routes and server actions when needed.
 sidebar:
   label: Overview
   order: 1
 template: hero
 hero:
   title: Krate
-  tagline: A Go-native static site generator with signal-based reactivity. Compiles TSX/JSX to static HTML in milliseconds, with no external bundler or Node build step.
+  tagline: A Go-native, static-first web framework with signal-based reactivity. Pages pre-render to static HTML by default; add SSR, streaming, API routes and server actions where you need them.
   actions:
     - link: /docs/getting-started/
       text: Get started
@@ -27,11 +27,15 @@ Krate is under **active development** and is not yet stable. APIs, generated
 output, and configuration may change between releases.
 :::
 
-**Krate** compiles TSX/JSX pages into static HTML at build time and generates a
-small hydration bundle (about 21 KB gzipped for a counter page) that makes
-pages interactive on the client. Builds run in
-milliseconds on a single Go binary with no bundler subprocess, and a static
-site needs no Node.js to build (Node is used by the npm wrapper,
+**Krate** is a static-first web framework, not a static-only one. It compiles
+TSX/JSX pages into static HTML at build time and generates a small hydration
+bundle (about 21 KB gzipped for a counter page) that makes pages interactive on
+the client. When a route needs a server, the same pages take SSR, ISR,
+streaming, API routes and server actions, so one project can be a marketing
+site, a dynamic app, or both.
+
+Builds run in milliseconds on a single Go binary with no bundler subprocess,
+and a static site needs no Node.js to build (Node is used by the npm wrapper,
 `generateStaticParams`, and the SSR and API-route sidecars).
 
 ## Highlights

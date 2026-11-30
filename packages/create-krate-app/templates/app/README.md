@@ -3,9 +3,10 @@
 A [Krate](https://github.com/kratejs/krate) app scaffolded with
 [`create-krate-app`](https://www.npmjs.com/package/create-krate-app).
 
-Krate is a Go-native static site generator with signal-based reactivity. It
-compiles TSX/JSX pages into static HTML at build time and ships a tiny
-hydration bundle that makes pages interactive on the client.
+Krate is a Go-native, static-first web framework with signal-based reactivity.
+It compiles TSX/JSX pages into static HTML at build time and ships a tiny
+hydration bundle that makes pages interactive on the client. Routes that need a
+server can use SSR, streaming, API routes and server actions.
 
 ## Getting started
 

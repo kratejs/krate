@@ -6,9 +6,11 @@ description: Choose between static (SSG), incremental (ISR), per-request (SSR), 
 
 # Rendering Modes
 
-Krate is **SSG-first**: every page is pre-rendered to static HTML at build
-time. On top of that base, pages can opt into ISR, SSR, or Streaming via a small
-per-page config or by using the components that imply them.
+Krate is **static-first, not static-only**: every page is pre-rendered to
+static HTML at build time unless it asks for more. On top of that base, pages
+can opt into ISR, SSR, or Streaming via a small per-page config or by using the
+components that imply them, and any project can add API routes and server
+actions.
 
 The architecture is **static-first**: the Go compiler bakes as much as possible
 into a static shell (layout, `<head>`, server components, resolved suspense

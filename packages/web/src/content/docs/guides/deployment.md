@@ -6,7 +6,10 @@ order: 3
 
 # Deployment
 
-Because Krate is **SSG-first**, most sites are just a folder of static files.
+Because Krate is **static-first**, a site with no SSR, API routes or server
+actions is just a folder of static files. Sites that use them deploy a server
+as well: see the server targets below and
+[Self-hosting](/docs/guides/self-hosting/).
 
 ## Static hosts (Netlify, Vercel, GitHub Pages, S3, ...)
 
