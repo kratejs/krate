@@ -203,3 +203,57 @@ func TestStarReexportedExportsKeepTheirOwnBinding(t *testing.T) {
 		t.Errorf("the clash is resolved, no warning expected:\n%s", logged)
 	}
 }
+
+// A module that wraps the library Dialog under the library's own name, through
+// an aliased import: <KDialog> and <KDialog.Trigger> are the library's.
+func TestAliasedImportInsideSameNamedWrapper(t *testing.T) {
+	pages, err := componentsProject(t, map[string]string{
+		"src/lib/dialog.tsx": `import { Dialog as KDialog } from '@krate/components';
+export function Dialog(props: any) {
+  return <section class="wrapper"><KDialog><KDialog.Trigger>Open</KDialog.Trigger><KDialog.Content>body</KDialog.Content></KDialog></section>;
+}
+`,
+		"src/pages/index.tsx": `import { Dialog } from '../lib/dialog';
+export default function P() { return <main><Dialog /></main>; }
+`,
+	}, "")
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	html := pages[""]
+	if !strings.Contains(html, "class=wrapper") || !strings.Contains(html, "krate-dialog-trigger") {
+		t.Errorf("want the wrapper around the library dialog:\n%s", html)
+	}
+	checkTriggersWired(t, html)
+}
+
+// A page-level aliased import: the parts answer to the alias, and the trigger
+// labels point at the instance's radios.
+func TestAliasedImportMemberParts(t *testing.T) {
+	pages, err := componentsProject(t, map[string]string{
+		"src/pages/index.tsx": `import { Tabs as KTabs } from '@krate/components';
+export default function P() {
+  return <main><KTabs defaultValue="a"><KTabs.List><KTabs.Trigger value="a">A</KTabs.Trigger></KTabs.List><KTabs.Content value="a">pa</KTabs.Content></KTabs></main>;
+}
+`,
+	}, "")
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	checkTriggersWired(t, pages[""])
+}
+
+// `import * as K` of a subpath, then a part of a compound component.
+func TestNamespaceImportCompoundMember(t *testing.T) {
+	pages, err := componentsProject(t, map[string]string{
+		"src/pages/index.tsx": `import * as K from '@krate/components/tooltip';
+export default function P() { return <main><K.Tooltip content="tip"><K.Tooltip.Trigger>t</K.Tooltip.Trigger></K.Tooltip></main>; }
+`,
+	}, "")
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if !strings.Contains(pages[""], "krate-tooltip-trigger") {
+		t.Errorf("tooltip trigger not rendered:\n%s", pages[""])
+	}
+}

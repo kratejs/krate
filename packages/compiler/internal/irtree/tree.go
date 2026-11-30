@@ -270,6 +270,21 @@ type ListItem struct {
 type ComponentSlot struct {
 	ID        SlotID
 	Component *ComponentNode
+	// Tag is the JSX tag the slot was built from. It differs from the
+	// component's name when the tag is an import alias (`<KDialog>` for
+	// `import { Dialog as KDialog }`) or a member of one.
+	Tag string
+}
+
+// SlotTag is the tag a build-time evaluator meets for the slot.
+func (s *ComponentSlot) SlotTag() string {
+	if s.Tag != "" {
+		return s.Tag
+	}
+	if s.Component != nil {
+		return s.Component.Name
+	}
+	return ""
 }
 
 func (s *ComponentSlot) slotNode()     {}
