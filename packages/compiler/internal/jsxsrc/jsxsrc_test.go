@@ -89,17 +89,21 @@ func TestInjectSource(t *testing.T) {
 
 func TestRelPath(t *testing.T) {
 	t.Parallel()
+	// Absolute paths come from the OS (a drive letter on Windows).
+	base := t.TempDir()
+	root := filepath.Join(base, "p")
+	abs := func(parts ...string) string { return filepath.Join(append([]string{base}, parts...)...) }
 	for _, c := range []struct {
 		abs, want string
 		ok        bool
 	}{
-		{"/p/src/a.tsx", "src/a.tsx", true},
+		{abs("p", "src", "a.tsx"), "src/a.tsx", true},
 		{"src/b.tsx", "src/b.tsx", true},
-		{"/p/node_modules/x/a.tsx", "", false},
-		{"/p/packages/ui/node_modules/x/a.tsx", "", false},
-		{"/q/a.tsx", "", false},
+		{abs("p", "node_modules", "x", "a.tsx"), "", false},
+		{abs("p", "packages", "ui", "node_modules", "x", "a.tsx"), "", false},
+		{abs("q", "a.tsx"), "", false},
 	} {
-		got, ok := RelPath("/p", c.abs)
+		got, ok := RelPath(root, c.abs)
 		if got != c.want || ok != c.ok {
 			t.Errorf("%s: %q %v", c.abs, got, ok)
 		}
