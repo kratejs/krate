@@ -529,7 +529,10 @@ type ComponentNode struct {
 
 	// SSR-evaluated components: prop-driven with no signals.
 	// The emitter uses SSREval to render these at build time.
-	IsSSREval       bool
+	IsSSREval bool
+	// SlotRootAttrs is attribute text a <Slot> parent sets on the instance's
+	// root element (see MergeRootAttrs).
+	SlotRootAttrs   string
 	SSREvalBindings map[string]jsvalue.Value
 	// UseIDs are the useId() values of the component's own body, in call
 	// order, as the local fold resolved them. SSREval hands out the same

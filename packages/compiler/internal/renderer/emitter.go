@@ -469,11 +469,11 @@ func (e *Emitter) emitNode(node *irtree.ComponentNode) SlotOutput {
 // emitNodeMarked emits node with the component inspector's markers.
 func (e *Emitter) emitNodeMarked(node *irtree.ComponentNode) SlotOutput {
 	if !e.DevInspect {
-		return e.emitNodeTier(node)
+		return e.emitNodeSlotted(node)
 	}
 	c := e.devNode(node)
 	e.devStack = append(e.devStack, c.Key)
-	out := e.emitNodeTier(node)
+	out := e.emitNodeSlotted(node)
 	e.devStack = e.devStack[:len(e.devStack)-1]
 	if node.Tier == irtree.TierRuntime && !node.IsSSREval {
 		// A region has no element at build time; it renders per request.
@@ -482,6 +482,16 @@ func (e *Emitter) emitNodeMarked(node *irtree.ComponentNode) SlotOutput {
 		return out
 	}
 	return e.devMark(out, c)
+}
+
+// emitNodeSlotted emits node and merges the attributes of a <Slot> parent
+// onto its root element.
+func (e *Emitter) emitNodeSlotted(node *irtree.ComponentNode) SlotOutput {
+	out := e.emitNodeTier(node)
+	if node.SlotRootAttrs != "" {
+		out.HTML = irtree.MergeRootAttrs(out.HTML, node.SlotRootAttrs)
+	}
+	return out
 }
 
 // emitNodeTier emits node by its tier.

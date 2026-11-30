@@ -15,7 +15,42 @@ func (b *builder) buildSlotSlots(el *ast.JSXElement, parentID string) []SlotNode
 	if child == nil {
 		return b.buildFragmentSlots(&ast.JSXFragment{Position: el.Position, Children: el.Children}, parentID)
 	}
-	return b.buildSlotNodes(b.mergeSlotElement(el, child), parentID)
+	nodes := b.buildSlotNodes(b.mergeSlotElement(el, child), parentID)
+	if !isIntrinsicTag(child) && len(nodes) > 0 {
+		// A component child gets the Slot's props, but one that does not
+		// forward them would drop them; the client Slot sets them on the
+		// child's root element, so the static root gets the missing ones too.
+		if attrs := b.slotRootAttrs(el); attrs != "" {
+			switch n := nodes[0].(type) {
+			case *ComponentSlot:
+				n.Component.SlotRootAttrs += attrs
+			case *StaticHTML:
+				nodes[0] = &StaticHTML{HTML: MergeRootAttrs(n.HTML, attrs)}
+			}
+		}
+	}
+	return nodes
+}
+
+// slotRootAttrs renders the Slot's own attributes that are known at build
+// time, as attribute text for MergeRootAttrs.
+func (b *builder) slotRootAttrs(slot *ast.JSXElement) string {
+	attrs, _ := b.expandSpreadAttrs(slot.Opening.Attributes)
+	var out strings.Builder
+	for _, attr := range attrs {
+		if attr == nil || attr.Spread || attr.Name == "" || isOnEvent(attr.Name) {
+			continue
+		}
+		switch attr.Name {
+		case "key", "ref", "children", "asChild", "dangerouslySetInnerHTML", "suppressHydrationWarning":
+			continue
+		}
+		if attr.Value != nil && b.evalAttrConst(attr.Value).ContainsUnknown() {
+			continue
+		}
+		out.WriteString(RenderAttr("div", attr, b.evalAttrConst, nil))
+	}
+	return out.String()
 }
 
 func (b *builder) slotChildElement(el *ast.JSXElement) *ast.JSXElement {
