@@ -252,10 +252,82 @@ func (b *Bundler) isolatePrivateNames() {
 	}
 	// Importers of a renamed export ask for its new name.
 	rewrites := plan.importerRewrites(b, mods)
+	b.builtinImportRewrites(mods, rewrites, imports)
 	unlock()
 	for _, mod := range mods {
 		if len(renames[mod.Path]) > 0 || len(imports[mod.Path]) > 0 || len(plan.renames[mod.Path]) > 0 || !rewrites[mod.Path].empty() {
 			b.applyPrivateRenames(mod, renames[mod.Path], imports[mod.Path], plan.renames[mod.Path], rewrites[mod.Path])
+		}
+	}
+}
+
+// builtinImportRewrites renames the local binding of a component imported
+// from a package under a built-in tag name (`import { Link } from "@acme/ui"`).
+// renameReservedBindings does this for project imports, by specifier alone;
+// a package import is renamed only when it resolves to a module of the bundle,
+// so `import { Link } from "@krate/runtime"` stays the built-in.
+func (b *Bundler) builtinImportRewrites(mods []*Module, rewrites map[string]moduleRewrites, imports map[string]map[string]string) {
+	byPath := make(map[string]*Module, len(mods))
+	for _, mod := range mods {
+		byPath[mod.Path] = mod
+	}
+	bundled := func(target, name string) bool {
+		origin, local := b.reexportOrigin(byPath, target, name, 0)
+		mod := byPath[origin]
+		if mod == nil || resolver.IsCompiledDependency(origin) {
+			return false
+		}
+		if local == "default" {
+			for _, stmt := range mod.Program.Body {
+				if exp, ok := stmt.(*ast.ExportStmt); ok && exp.Default {
+					return true
+				}
+			}
+			return false
+		}
+		return exportsOwnName(mod.Program, local)
+	}
+	for _, mod := range mods {
+		for _, stmt := range mod.Program.Body {
+			imp, ok := stmt.(*ast.ImportStmt)
+			if !ok {
+				continue
+			}
+			src := strings.Trim(imp.Source, "\"'`")
+			if isProjectSpecifier(src) {
+				continue
+			}
+			target := b.resolveImportForModule(mod.Path, src)
+			if imp.Default != "" && builtinComponentName(imp.Default) && bundled(target, "default") {
+				if imports[mod.Path] == nil {
+					imports[mod.Path] = map[string]string{}
+				}
+				if _, ok := imports[mod.Path][imp.Default]; !ok {
+					imports[mod.Path][imp.Default] = imp.Default + reservedSuffix
+				}
+			}
+			for _, spec := range imp.Named {
+				local := spec.Local
+				if local == "" {
+					local = spec.Remote
+				}
+				if !builtinComponentName(local) || !bundled(target, spec.Remote) {
+					continue
+				}
+				rw := rewrites[mod.Path]
+				key := importKey{target, spec.Remote}
+				if _, ok := rw.named[key]; ok {
+					continue
+				}
+				if _, ok := rw.via[key]; ok {
+					continue
+				}
+				if rw.via == nil {
+					rw.via = map[importKey]string{}
+				}
+				rw.via[key] = local + reservedSuffix
+				rewrites[mod.Path] = rw
+			}
 		}
 	}
 }

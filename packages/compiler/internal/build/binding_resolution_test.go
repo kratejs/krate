@@ -310,3 +310,19 @@ export default function P() { return <main><Menu id="page"><Menu.Trigger>Open</M
 		t.Errorf("each trigger must read its provider:\n%s", html)
 	}
 }
+
+// A package component named like a built-in tag is the package's component.
+func TestPackageComponentNamedLikeBuiltinLink(t *testing.T) {
+	html, _ := buildPlain(t, map[string]string{
+		"node_modules/@acme/ui/package.json": `{"name":"@acme/ui","type":"module","main":"src/index.ts"}`,
+		"node_modules/@acme/ui/src/index.ts": "export * from './link';\n",
+		"node_modules/@acme/ui/src/link.tsx": `export function Link(props: any) { return <a class="acme-link" href={props.href}>{props.children}</a>; }
+`,
+		"src/pages/index.tsx": `import { Link } from '@acme/ui';
+export default function P() { return <p><Link href="#docs">docs</Link></p>; }
+`,
+	})
+	if !strings.Contains(html, `<a class=acme-link href=#docs>docs</a>`) {
+		t.Errorf("want the package Link:\n%s", html)
+	}
+}

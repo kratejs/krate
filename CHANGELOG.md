@@ -852,6 +852,9 @@ host code runs in the native process. Names and options may change between relea
   page that used one rendered an empty slot and shipped the runtime to fill it in. They now fold like
   `Math.sqrt`.
 
+- A component imported from a package under a built-in tag name (`import { Link } from "@acme/ui"`) renders
+  the package's component instead of Krate's `<Link>`. A project import already did; `Link`, `Image`, `Icon`
+  and the other built-ins imported from `@krate/runtime` stay built-ins.
 - A `createContext` provider rendered by a component of a module that is not the page passes its value to
   the parts placed inside it: `<Menu id="a"><Menu.Trigger/></Menu>` in a helper no longer gives the trigger
   the context's default.
