@@ -36,6 +36,7 @@ var (
 )
 
 const (
+	smCxIcon       = 11
 	smCxSmIcon     = 49
 	idiApplication = 32512
 	tpmRightButton = 0x0002
@@ -85,18 +86,20 @@ func (a *App) SetTray(icon *caps.TrayIcon) (err error) {
 }
 
 // trayIconSize is the small-icon size of the primary monitor.
-func trayIconSize() int {
+func trayIconSize() int { return iconMetric(smCxSmIcon) }
+
+// iconMetric is the system icon size SM_CXICON or SM_CXSMICON at the system
+// DPI.
+func iconMetric(sm uintptr) int {
 	var r uintptr
+	dpi := systemDPI()
 	if pGetSystemMetricsForDpi.Find() == nil {
-		r, _, _ = pGetSystemMetricsForDpi.Call(smCxSmIcon, uintptr(systemDPI()))
+		r, _, _ = pGetSystemMetricsForDpi.Call(sm, uintptr(dpi))
 	}
 	if r == 0 {
-		r, _, _ = pGetSystemMetrics.Call(smCxSmIcon)
+		r, _, _ = pGetSystemMetrics.Call(sm)
 	}
-	if r == 0 {
-		return 16
-	}
-	return int(r)
+	return iconSizeFor(int(r), sm == smCxSmIcon, dpi)
 }
 
 // createHIcon makes an HICON from PNG bytes. It first lets Windows decode the
@@ -108,7 +111,16 @@ func createHIcon(png []byte) (h uintptr, owned bool, err error) {
 		h, _, _ = pLoadIconW.Call(0, idiApplication)
 		return h, false, nil
 	}
-	size := uintptr(trayIconSize())
+	return createHIconSized(png, trayIconSize())
+}
+
+// createHIconSized makes an icon of size x size pixels from PNG bytes. The
+// caller destroys it.
+func createHIconSized(png []byte, px int) (h uintptr, owned bool, err error) {
+	if len(png) == 0 {
+		return 0, false, errors.New("windows: empty icon image")
+	}
+	size := uintptr(px)
 	h, _, _ = pCreateIconFromResourceEx.Call(uintptr(unsafe.Pointer(&png[0])), uintptr(len(png)),
 		1, 0x00030000, size, size, 0)
 	if h != 0 {
@@ -128,7 +140,7 @@ func createHIcon(png []byte) (h uintptr, owned bool, err error) {
 				_, _, _ = pDeleteObject.Call(o)
 			}
 		}
-		return 0, false, errors.New("windows: creating the tray icon bitmap failed")
+		return 0, false, errors.New("windows: creating the icon bitmap failed")
 	}
 	ii := iconInfo{icon: 1, mask: mask, color: color}
 	h, _, _ = pCreateIconIndirect.Call(uintptr(unsafe.Pointer(&ii)))

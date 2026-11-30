@@ -29,6 +29,14 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Krate Native
 
+- The app icon (`native.icons`) now shows on the app's windows. Windows registered the window class
+  without an icon, so the title bar, the taskbar button and Alt+Tab showed the generic one even in a
+  release build that embeds the icon resource; and `krate native dev` never gave the icon to the shell
+  on any OS. The build now writes a 256 pixel `icon.png` to the app directory (app.json `icon`, a
+  relative path checked to stay inside it), and the shell uses it: on Windows the class icon comes from
+  the executable's icon resource at the system icon sizes, or from the PNG when there is none; on Linux
+  it is the default icon of every GTK window (X11); on macOS it becomes the dock icon unless the app
+  runs from a bundle with an icon of its own.
 - Windows: a maximized window with `titleBar: "hidden"` or `"none"` showed the system caption (icon,
   title and buttons) above the page, because the client area kept the caption inset the default
   frame calculation adds. Maximized, only the resize frame that hangs off the screen is left out now.

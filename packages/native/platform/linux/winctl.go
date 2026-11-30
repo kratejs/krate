@@ -5,6 +5,7 @@ package linux
 import (
 	"unsafe"
 
+	"github.com/kratejs/krate/packages/native/krate"
 	"github.com/kratejs/krate/packages/native/platform/caps"
 )
 
@@ -231,4 +232,21 @@ func RequestClose(app any, ref caps.WindowRef) bool {
 		}
 	})
 	return true
+}
+
+// setDefaultIcon makes png the icon of every window without one of its own,
+// open or not yet created. X11 shows it in the title bar and the task
+// switcher; Wayland compositors take the icon from the desktop entry of the
+// app id instead. Main thread.
+func (a *App) setDefaultIcon(png []byte) error {
+	if a.x.gtkWindowDefIcon == nil {
+		return krate.ErrUnsupported
+	}
+	pb, err := a.pixbufFromPNG(png)
+	if err != nil {
+		return err
+	}
+	a.x.gtkWindowDefIcon(pb)
+	a.api.gObjectUnref(pb)
+	return nil
 }

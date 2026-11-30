@@ -129,3 +129,25 @@ func TestAllowedFrameNavigation(t *testing.T) {
 		}
 	}
 }
+
+func TestIconSizeFor(t *testing.T) {
+	for _, c := range []struct {
+		metric int
+		small  bool
+		dpi    int
+		want   int
+	}{
+		{24, true, 144, 24},  // the system's answer wins
+		{48, false, 144, 48}, // large icon at 150%
+		{0, true, 96, 16},
+		{0, false, 96, 32},
+		{0, true, 144, 24},
+		{0, false, 192, 64},
+		{0, true, 120, 20},
+		{0, false, 0, 32}, // unknown DPI is 96
+	} {
+		if got := iconSizeFor(c.metric, c.small, c.dpi); got != c.want {
+			t.Errorf("iconSizeFor(%d, %v, %d) = %d, want %d", c.metric, c.small, c.dpi, got, c.want)
+		}
+	}
+}

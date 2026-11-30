@@ -554,9 +554,14 @@ func (a *app) runNative() error {
 	if autoOn && man.Automation != nil {
 		remote = caps.RemoteDebug{Enabled: true, Port: man.Automation.Port}
 	}
+	icon, err := man.ReadIcon(a.fsys)
+	if err != nil {
+		a.logf("%v; the windows keep the default icon", err)
+	}
 	platApp, err := platform.New(platform.Options{
 		AppID:   man.AppID,
 		AppName: man.ProductName,
+		Icon:    icon,
 		Handler: a.handler,
 		Debug:   a.opts.Dev || man.Debug,
 		Memory:  platformMemory(man),

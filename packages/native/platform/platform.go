@@ -22,6 +22,11 @@ type Options struct {
 	// IconPath is an optional PNG or ICO file the Windows backend uses as the
 	// default toast icon.
 	IconPath string
+	// Icon is the app icon as PNG bytes, nil for the default. Windows and
+	// Linux (X11) show it on every window unless the Windows executable
+	// carries an icon resource; macOS sets it as the dock icon unless the
+	// app runs from a bundle with an icon of its own.
+	Icon []byte
 	// Handler serves every request on the app origin. Responses must be
 	// streamed to the webview as they are written (Flush is honored).
 	Handler http.Handler

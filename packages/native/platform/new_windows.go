@@ -17,6 +17,7 @@ func New(opts Options) (App, error) {
 		AppID:      opts.AppID,
 		AppName:    opts.AppName,
 		IconPath:   opts.IconPath,
+		Icon:       opts.Icon,
 		Handler:    opts.Handler,
 		Debug:      opts.Debug,
 		KeepAlive:  opts.KeepAlive,

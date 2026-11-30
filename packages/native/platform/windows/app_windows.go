@@ -41,6 +41,9 @@ type Config struct {
 	AppName string
 	// IconPath is an optional PNG or ICO file used as the default toast icon.
 	IconPath string
+	// Icon is the app icon as PNG bytes. The window class uses the icon
+	// resource of the executable when it has one, and this otherwise.
+	Icon []byte
 	// Memory is the memory profile from app.json "memory": "balanced"
 	// (default), "minimal" or "performance". See memory.go.
 	Memory string
@@ -220,6 +223,7 @@ func New(cfg Config) (*App, error) {
 func (a *App) registerClasses() error {
 	classOne.Do(func() {
 		cursor, _, _ := pLoadCursorW.Call(0, idcArrow)
+		big, small := a.classIcons()
 		wc := wndClassEx{
 			// No class background and no CS_HREDRAW/CS_VREDRAW: the window
 			// paints its own themed background and dividers (Window.paint)
@@ -229,6 +233,8 @@ func (a *App) registerClasses() error {
 			wndProc:   wndProcPtr(),
 			instance:  a.hInst,
 			cursor:    cursor,
+			icon:      big,
+			iconSm:    small,
 			className: wstr(appClassName),
 		}
 		if r, _, e := pRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc))); r == 0 {
