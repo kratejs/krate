@@ -12,6 +12,7 @@
 
 import { krateRefsEnter, krateRefsLeave } from './refs.js';
 import { krateMountFields } from './events.js';
+import { krateKeepForExit, krateRestoreKept } from './dom.js';
 import { kratePortalsEnter, kratePortalsIn, kratePortalsLeave } from './portal.js';
 
 export * from './portal.js';
@@ -93,11 +94,15 @@ export function krateCondSwap(start: Comment, show: boolean, tpl: HTMLTemplateEl
   if (!parent) return;
   if (!st.end || st.end.parentNode !== parent) st.end = findCondEnd(start);
   const end = st.end;
+  // Elements of the branch coming back that are still running their exit
+  // return to their places first, so they are not swapped out again.
+  if (st.other) krateRestoreKept(st.other);
   const out = document.createDocumentFragment();
   let n = start.nextSibling;
   while (n && n !== end) {
     const next = n.nextSibling;
-    out.appendChild(n);
+    // An element kept for its exit animation stays until it has finished.
+    if (n.nodeType !== 1 || !krateKeepForExit(n as Element, out)) out.appendChild(n);
     n = next;
   }
   // React order: refs of the outgoing branch detach before the incoming

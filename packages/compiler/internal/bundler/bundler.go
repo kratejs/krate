@@ -20,6 +20,7 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/escape"
 	"github.com/kratejs/krate/packages/compiler/internal/lexer"
 	"github.com/kratejs/krate/packages/compiler/internal/markdown"
+	"github.com/kratejs/krate/packages/compiler/internal/motionjsx"
 	"github.com/kratejs/krate/packages/compiler/internal/parser"
 	"github.com/kratejs/krate/packages/compiler/internal/resolver"
 	"github.com/kratejs/krate/packages/compiler/internal/scene3d"
@@ -971,6 +972,9 @@ func (b *Bundler) resolveTSXModule(path, abs string, mtime time.Time, size int64
 		return &parseError{summary: parser.FormatDiagnostics(errs), errs: errs}
 	}
 	isolateDecoratorTemps(prog, src)
+	if motionjsx.Mentions(src) {
+		motionjsx.Rewrite(prog)
+	}
 	reactDiags, err := splitReactDiags(RewriteReactDiag(prog, path, src))
 	if err != nil {
 		return err

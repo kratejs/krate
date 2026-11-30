@@ -78,6 +78,10 @@ type PageResult struct {
 	// SharedJSFiles the shared chunks holding them (see sharedchunks.go).
 	SharedScopes  []renderer.SharedScope
 	SharedJSFiles []string
+	// VendorEntries are the shared vendor entries the page script reads
+	// bindings from (see vendorchunks.go); their chunks come first in
+	// SharedJSFiles.
+	VendorEntries []vendorEntryRef
 	// CSSFiles are the page's stylesheets in cascade order (see writePageCSS).
 	CSSFiles       []string
 	CSSModernFiles []string // modern-only stylesheets for the UA sibling (hybrid+userAgent)
@@ -1003,7 +1007,7 @@ func (b *Builder) BuildPages(pages []string) ([]*PageResult, error) {
 	pool := newWorkerPool(devPageWorkers(len(pages) + len(concrete)))
 	rounds := newBuildRounds(len(pages)+len(concrete), pool)
 	b.rounds = rounds
-	b.prefetchLayoutCuts(pages, pool)
+	b.prefetchLayoutCuts(pages, pool, &wg)
 	b.beginEarlyBundles()
 
 	for _, page := range pages {
@@ -1436,7 +1440,7 @@ func (b *Builder) BuildAll() error {
 	// Pages batch the esbuild work they share (see buildRounds).
 	rounds := newBuildRounds(totalPages, pool)
 	b.rounds = rounds
-	b.prefetchLayoutCuts(pages, pool)
+	b.prefetchLayoutCuts(pages, pool, &wg)
 
 	for _, page := range pages {
 		wg.Add(1)
@@ -3463,6 +3467,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		dceJS = append(dceJS, b.clientChunkSources(clientBoundaries, bundle.CSSModules)...)
 	}
 	var sharedScopes []renderer.SharedScope
+	var vendorEntries []vendorEntryRef
 	var lazyFiles map[string]string
 	if needsHydrate {
 		emitResult.TrackSources = b.hydrationMaps()
@@ -3499,8 +3504,13 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		if rawJS != "" {
 			rawJS = neutralizeClientEnv(rawJS)
 			var verr error
-			if rawJS, verr = b.withVendorImports(rawJS, vendor, tree.ExternalComponents); verr != nil {
+			if rawJS, vendorEntries, verr = b.withVendorImports(rawJS, vendor, tree.ExternalComponents, b.vendorChunksOn(renderMode)); verr != nil {
 				return nil, "", verr
+			}
+			if len(vendorEntries) > 0 {
+				vendorJS := vendorChunksJS(b, vendorEntries)
+				sharedJS = joinJS(sharedJS, vendorJS)
+				dceJS = append(dceJS, vendorJS)
 			}
 			hasJS = true
 			// Source markers become a map from the generated code back to the
@@ -3611,6 +3621,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		HasJS:         hasJS,
 		JSFile:        jsFile,
 		SharedScopes:  sharedScopes,
+		VendorEntries: vendorEntries,
 		HasCSS:        pageCSS != "",
 		HasCSSSignals: tree.HasCSSSignals || layoutHasSignals,
 		IsErrorPage:   isSegment,
@@ -3745,6 +3756,7 @@ func (b *Builder) tryDiskReplayFor(id, page, owner string) (*PageResult, string,
 		HasJS:         e.HasJS,
 		JSFile:        e.JSFile,
 		SharedScopes:  e.SharedScopes,
+		VendorEntries: e.VendorEntries,
 		HasCSS:        e.HasCSS,
 		HasCSSSignals: e.HasCSSSignals,
 		IsErrorPage:   e.IsErrorPage,
@@ -3829,6 +3841,7 @@ func (b *Builder) maybeStoreDiskPage(page string, r *PageResult, deps []string, 
 		JSBytes:       jsBytes,
 		MapBytes:      mapBytes,
 		SharedScopes:  r.SharedScopes,
+		VendorEntries: r.VendorEntries,
 		CSS:           r.CSS,
 		HasJS:         r.HasJS,
 		HasCSS:        r.HasCSS,

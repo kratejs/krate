@@ -125,8 +125,8 @@ type sharedChunk struct {
 	page  *PageResult
 }
 
-// writeSharedChunks writes the shared chunks for the built pages and sets
-// each page's SharedJSFiles.
+// writeSharedChunks writes the shared chunks for the built pages (the vendor
+// chunks first) and sets each page's SharedJSFiles.
 func (b *Builder) writeSharedChunks(results []*PageResult) error {
 	type tpl struct {
 		sc    renderer.SharedScope
@@ -141,6 +141,14 @@ func (b *Builder) writeSharedChunks(results []*PageResult) error {
 			continue
 		}
 		r.SharedJSFiles = nil
+	}
+	if err := b.writeVendorChunks(results); err != nil {
+		return err
+	}
+	for _, r := range results {
+		if r == nil {
+			continue
+		}
 		for _, sc := range r.SharedScopes {
 			t := tpls[sc.ID]
 			if t == nil {

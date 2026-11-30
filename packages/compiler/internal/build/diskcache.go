@@ -84,9 +84,12 @@ type diskPageEntry struct {
 	// SharedScopes are the component templates the page script calls; the
 	// shared chunks are rebuilt from them on every build.
 	SharedScopes []renderer.SharedScope
-	CSS          string
-	HasJS        bool
-	HasCSS       bool
+	// VendorEntries are the shared vendor entries the page script reads;
+	// their chunks are rebuilt on every build too.
+	VendorEntries []vendorEntryRef
+	CSS           string
+	HasJS         bool
+	HasCSS        bool
 	// HasCSSSignals records whether the page emitted CSS-signal rules. It drives
 	// the per-variant stylesheet split and the UA sibling documents, so a cache
 	// replay without it would silently skip them.

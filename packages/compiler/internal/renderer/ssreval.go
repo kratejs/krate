@@ -605,6 +605,13 @@ func (e *SSREval) resolveIdent(name string) (jsvalue.Value, bool) {
 func (e *SSREval) interceptCall(call *ast.CallExpr) (jsvalue.Value, bool) {
 	switch callee := call.Callee.(type) {
 	case *ast.Identifier:
+		// untrack(() => expr) only changes what the browser subscribes to:
+		// on the server it is the value of expr.
+		if callee.Name == "untrack" && len(call.Args) == 1 && !e.isUserFunction(callee.Name) {
+			if body := irtree.UntrackBody(call); body != nil {
+				return e.in.Eval(body), true
+			}
+		}
 		if e.isBound(callee.Name) {
 			break
 		}
@@ -641,6 +648,13 @@ func (e *SSREval) interceptCall(call *ast.CallExpr) (jsvalue.Value, bool) {
 
 func (e *SSREval) interceptNew(n *ast.NewExpr) (jsvalue.Value, bool) {
 	return e.maybeDelegate(n, n.Callee)
+}
+
+// isUserFunction reports whether name is bound to a function of the
+// program (not an import the evaluator cannot run).
+func (e *SSREval) isUserFunction(name string) bool {
+	v, ok := e.in.Scope.Lookup(name)
+	return ok && v.IsFunction()
 }
 
 func (e *SSREval) isBound(name string) bool {
