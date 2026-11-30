@@ -64,9 +64,6 @@ type chromeState struct {
 	backdrop      string
 	overlay       *caps.TitleBarOverlay
 	nativeRegions bool
-	// bgSet: the webview background was made transparent at some point, so
-	// leaving glass must put it back.
-	bgSet bool
 
 	// Taskbar thumbnail buttons, see taskbar_windows.go.
 	thumbs       []caps.ThumbButton
@@ -340,9 +337,11 @@ func (w *Window) ChromeState() (st caps.ChromeState) {
 		if backdropSupported(windowsBuild()) {
 			st.Features = append(st.Features, caps.FeatureBackdrop)
 		}
-		if c.titleBar == caps.TitleBarHidden {
-			st.Features = append(st.Features, caps.FeatureTitleBarOverlay)
-		}
+		// No FeatureTitleBarOverlay: DWM draws the caption buttons of a
+		// hidden title bar in the frame under the client area, and the
+		// WebView2 controllers (child windows) cover them and take their
+		// clicks. The app draws its own buttons (minimize, toggleMaximize,
+		// close) until Krate draws them itself.
 	})
 	return
 }
@@ -397,6 +396,7 @@ func (w *Window) setBackdrop(name string) error {
 	for _, v := range w.allViews() {
 		v.applyChromeToController()
 	}
+	_, _, _ = pInvalidateRect.Call(w.hwnd, 0, 0) // glass paints black, see paint
 	return nil
 }
 
@@ -505,30 +505,17 @@ func (w *Window) ToggleMaximize() error {
 	return nil
 }
 
-// applyChromeToController sets the WebView2 side of the chrome on a view: a
-// transparent background when the window is glass, and the engine's own
-// handling of app-region for windows without a native title bar.
+// applyChromeToController sets the WebView2 side of the chrome on a view: the
+// default background (transparent when the window is glass, else the theme's,
+// see applyBackground), and the engine's own handling of app-region for
+// windows without a native title bar.
 func (v *view) applyChromeToController() {
 	w := v.w
 	c := &w.chrome
-	if v.controller == nil || !(c.glass() || c.bgSet || customFrame(c.titleBar)) {
+	if v.controller == nil {
 		return
 	}
-	if c.glass() {
-		c.bgSet = true
-	}
-	if c2 := queryInterface(v.controller, iidWebView2Controller2); c2 != nil {
-		col := caps.RGBA{R: 255, G: 255, B: 255, A: 255}
-		if c.glass() {
-			col = caps.RGBA{}
-		}
-		if hr := vcall(c2, c2PutDefaultBackground, uintptr(webviewColor(col))); failed(hr) {
-			logOnce("defaultbg", "chrome: put_DefaultBackgroundColor failed: 0x%08x", uint32(hr))
-		}
-		comRelease(c2)
-	} else {
-		logOnce("c2", "chrome: ICoreWebView2Controller2 not available (older WebView2 runtime); the page background stays opaque")
-	}
+	v.applyBackground()
 	if !customFrame(c.titleBar) || v.webview == nil {
 		return
 	}

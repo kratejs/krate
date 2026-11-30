@@ -16,7 +16,8 @@ import (
 // The compiler's TestNativeE2EViewsGUI runs it in CI on macos-latest.
 //
 // The layout tree and its arithmetic come from caps (pure Go, unit-tested).
-// NSSplitView draws the dividers and handles the drag. Minimum pane sizes are
+// NSSplitView draws the dividers and handles the drag; a split with a
+// fixed-size half is a plain NSView with constraints instead (buildFixed). Minimum pane sizes are
 // Auto Layout constraints on each web view (width and height at least the
 // minimum, at priority 999 so that a window smaller than the minimums does not
 // break the layout). All web views share the one WKProcessPool (see
@@ -508,6 +509,9 @@ func (w *Window) build(n *caps.LayoutNode, path string, inSplit bool) objc.ID {
 		v.web.Send(sel("setTranslatesAutoresizingMaskIntoConstraints:"), !inSplit)
 		return v.web
 	}
+	if half, size := caps.FixedHalf(n); half != 0 {
+		return w.buildFixed(n, path, half, size)
+	}
 	sv := cls("NSSplitView").Send(sel("new"))
 	sv.Send(sel("setVertical:"), n.Axis == caps.Horizontal) // vertical dividers: panes side by side
 	sv.Send(sel("setDividerStyle:"), nsSplitViewDividerStyleThin)
@@ -522,6 +526,56 @@ func (w *Window) build(n *caps.LayoutNode, path string, inSplit bool) objc.ID {
 	}
 	w.splits = append(w.splits, &splitState{sv: sv, path: path, axis: n.Axis, node: n, first: first, second: second})
 	return sv
+}
+
+// buildFixed makes the view of a split with a fixed-size half: a plain
+// NSView whose two subviews are pinned edge to edge by Auto Layout, with the
+// fixed one held at its size. It has no divider to drag and no gap. The size
+// constraint is just below required, like the minimum sizes, so a window
+// smaller than the fixed size squeezes it instead of breaking the layout.
+// Returns a reference the caller owns.
+func (w *Window) buildFixed(n *caps.LayoutNode, path string, half, size int) objc.ID {
+	box := cls("NSView").Send(sel("new"))
+	first, second := w.build(n.First, path+"0", true), w.build(n.Second, path+"1", true)
+	for _, c := range []objc.ID{first, second} {
+		c.Send(sel("setTranslatesAutoresizingMaskIntoConstraints:"), false)
+		box.Send(sel("addSubview:"), c)
+	}
+	if !n.First.IsLeaf() {
+		release(first)
+	}
+	if !n.Second.IsLeaf() {
+		release(second)
+	}
+	pin := func(a objc.ID, aAnchor string, b objc.ID, bAnchor string) {
+		c := a.Send(sel(aAnchor)).Send(sel("constraintEqualToAnchor:"), b.Send(sel(bAnchor)))
+		if c != 0 {
+			c.Send(sel("setActive:"), true)
+		}
+	}
+	lead, trail, sizeAnchor := "topAnchor", "bottomAnchor", "heightAnchor"
+	across := [][2]string{{"leadingAnchor", "leadingAnchor"}, {"trailingAnchor", "trailingAnchor"}}
+	if n.Axis == caps.Horizontal {
+		lead, trail, sizeAnchor = "leadingAnchor", "trailingAnchor", "widthAnchor"
+		across = [][2]string{{"topAnchor", "topAnchor"}, {"bottomAnchor", "bottomAnchor"}}
+	}
+	for _, c := range []objc.ID{first, second} {
+		for _, a := range across {
+			pin(c, a[0], box, a[1])
+		}
+	}
+	pin(first, lead, box, lead)
+	pin(second, lead, first, trail)
+	pin(second, trail, box, trail)
+	fixed := first
+	if half == 2 {
+		fixed = second
+	}
+	if c := fixed.Send(sel(sizeAnchor)).Send(sel("constraintEqualToConstant:"), float64(size)); c != 0 {
+		c.Send(sel("setPriority:"), float32(nsLayoutPriorityNearRequired))
+		c.Send(sel("setActive:"), true)
+	}
+	return box
 }
 
 // applyRatios positions every divider from the ratios in the tree, outer

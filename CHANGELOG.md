@@ -29,6 +29,29 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Krate Native
 
+- Windows: `chrome:titleBarOverlay` is no longer reported as supported. With `titleBar: "hidden"` DWM
+  draws the caption buttons in the frame under the client area, and the webviews, which are child windows,
+  cover them and take their clicks, so the buttons were invisible and could not be clicked. Apps draw
+  their own buttons and call `minimize()`, `toggleMaximize()` and `close()`; `setTitleBarOverlay` still
+  sets the caption colors and the frame height. The docs no longer promise the system buttons on Windows.
+- Windows: the gaps between the views of a window, and the window behind them, were white
+  (`COLOR_WINDOW`) in a dark app, including the gap under a custom title bar view. The window now paints
+  its own background and a thin, low-contrast line in each divider in colors that follow its effective
+  theme (the system's, or one forced with `setTheme`), and changes with it. The webviews' default
+  background follows the theme too (dark in dark mode; glass windows stay transparent), so a resize no
+  longer flashes white before the page repaints.
+- Windows: dragging a divider and resizing a window with several views are smoother. A layout pass only
+  calls `put_Bounds` on the webviews whose rectangle changed (a drag of one divider used to resize every
+  view, each a page relayout), repaints the divider gaps only when they moved and paints the moved line in
+  the same frame, and the window class no longer erases the whole client area to white on every size
+  change (`CS_HREDRAW`/`CS_VREDRAW` and the class brush are gone; `WM_ERASEBKGND` is a no-op).
+- Views: fixed-size panes. `pane(view, { height: 40 })` in a vertical split (or `width` in a horizontal
+  one) keeps that pane at exactly that many CSS pixels when the window resizes, with no divider to drag
+  and no gap next to it; the other half takes the rest. An app with a custom title bar view no longer has
+  to re-set the split ratio from the page on every resize. `setLayout` rejects a size that does not match
+  the split's direction or a split with two fixed halves. Linux uses a `GtkBox` for such a split, macOS a
+  view with Auto Layout constraints, Windows the shared layout arithmetic. `examples/native-views` has a
+  fixed toolbar, checked by the views end-to-end test.
 - Migration guides: Migrating from Electron and Migrating from Tauri (docs native/from-electron and
   native/from-tauri) with concept maps, full API tables, security, packaging, update, testing and
   debugging comparisons, and an honest list of what has no equivalent. `examples/native-from-electron`
@@ -762,6 +785,18 @@ host code runs in the native process. Names and options may change between relea
 
 ### Fixed
 
+- Windows: npm packages installed by pnpm failed to bundle with `Could not resolve` for their own
+  dependencies. pnpm links `node_modules` with NTFS junctions, and since Go 1.23 `os.Lstat` no longer reports
+  a junction as a symlink and `filepath.EvalSymlinks` no longer follows it, so esbuild and Krate's resolver
+  looked for a package's dependencies in the app's top-level `node_modules`. The compiler and the native
+  shell modules set `godebug winsymlink=0` (and `winreadlinkvolume=0`) in `go.mod`, and every main package
+  Krate generates (Go host, release shell, dev shell with plugins) carries the same `//go:debug` lines. The
+  native `fs` scope now also follows a junction when checking that a path stays inside an allowed root.
+- A client package that could not be bundled for the browser because one of its own dependencies was
+  missing was reported under the page's first package import. The error now names the package and file
+  holding the failing import (`cannot bundle "@codemirror/language" ... Could not resolve "@lezer/common"
+  (imported by node_modules/@codemirror/language/dist/index.js)`) and points at the page import of that
+  package.
 - A cleanup registered from `onMount` in a layout ran on every soft navigation that kept the layout
   mounted: the mount callback ran after the layout's route scope had closed. The scope is now captured
   when `onMount` is called.

@@ -3,6 +3,7 @@
 package linux
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"testing"
@@ -34,6 +35,10 @@ func registerViewHandlers(s *testServer) {
 	// The page reports itself and forges the window header on its own call.
 	s.mux.HandleFunc("/pane", html(`<!doctype html><title>pane</title><body style="margin:0">pane<script>
 fetch("/ping?name="+encodeURIComponent(location.search),{headers:{"x-krate-window":"forged"}});
+</script></body>`))
+	// Content much taller than the pane it is shown in.
+	s.mux.HandleFunc("/tallpane", html(`<!doctype html><title>tall</title><body style="margin:0"><div style="height:900px">tall</div><script>
+fetch("/ping?name="+encodeURIComponent(location.search));
 </script></body>`))
 	s.mux.HandleFunc("/closer", html(`<!doctype html><title>closer</title><body>closer<script>
 fetch("/ping?name=closer").then(function(){setTimeout(function(){window.close()},100)});
@@ -147,4 +152,59 @@ func TestGUIViewIdentity(t *testing.T) {
 	if _, ok := guiApp.WindowOfView(extra); ok {
 		t.Error("a closed window's view is still known")
 	}
+}
+
+// TestGUIFixedPane: a pane with a fixed height in a vertical split (a custom
+// title bar) keeps exactly that height as the window resizes, whatever its
+// content's height, and the content pane fills the rest with no gap.
+func TestGUIFixedPane(t *testing.T) {
+	needGUI(t)
+	w := viewWindow(t, "/pane?fixed-main")
+	waitPing(t, "?fixed-main")
+	bar, err := w.AddView(caps.ViewOptions{Path: "/tallpane?bar", Axis: caps.Vertical, NewFirst: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitPing(t, "?bar")
+	side, err := w.AddView(caps.ViewOptions{Path: "/pane?side"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitPing(t, "?side")
+	layout := &caps.LayoutNode{Axis: caps.Vertical,
+		First: &caps.LayoutNode{View: bar, Height: 40},
+		Second: &caps.LayoutNode{Axis: caps.Horizontal, Ratio: 0.3,
+			First: caps.Leaf(side), Second: caps.Leaf(w.PrimaryView())}}
+	if err := w.SetLayout(layout); err != nil {
+		t.Fatal(err)
+	}
+	heights := func() string {
+		return fmt.Sprintf("%s/%s/%s", evalIn(t, w, bar, "String(innerHeight)"),
+			evalIn(t, w, side, "String(innerHeight)"), evalIn(t, w, w.PrimaryView(), "String(innerHeight)"))
+	}
+	for _, size := range [][2]int{{400, 300}, {700, 500}, {500, 260}} {
+		w.SetSize(size[0], size[1])
+		want := fmt.Sprintf("40/%d/%d", size[1]-40, size[1]-40)
+		var got string
+		deadline := time.Now().Add(10 * time.Second)
+		for got = heights(); got != want && time.Now().Before(deadline); got = heights() {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if got != want {
+			t.Errorf("window %dx%d: pane heights %s, want %s", size[0], size[1], got, want)
+		}
+	}
+	// The fixed split has no divider; the inner one still drags.
+	if err := DragDivider(guiApp, w.Ref(), "", 100); err == nil {
+		t.Error("the split of the fixed pane has a divider to drag")
+	}
+	if err := DragDivider(guiApp, w.Ref(), "1", 150); err != nil {
+		t.Errorf("dragging the inner divider: %v", err)
+	}
+	back := w.Layout()
+	if back.First == nil || back.First.Height != 40 || back.First.View != bar {
+		t.Errorf("Layout() lost the fixed height: %+v", back.First)
+	}
+	w.Close()
+	waitFor(t, "window closed", func() bool { return !w.alive })
 }

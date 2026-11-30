@@ -189,9 +189,33 @@ export interface ViewInfo {
 // A layout tree. A pane shows a view; a split puts two layouts side by side
 // ("horizontal": first on the left) or one above the other ("vertical": first
 // on top). "ratio" is the share of the space "first" gets, default 0.5.
-export type Layout =
-  | { view: string | View; minWidth?: number; minHeight?: number }
-  | { direction: "horizontal" | "vertical"; ratio?: number; first: Layout; second: Layout };
+// "width" (in a horizontal split) or "height" (in a vertical one) fixes a
+// pane's size in CSS pixels: it keeps that size when the window resizes, and
+// its split has no divider to drag. Only one half of a split can be fixed.
+export type Layout = PaneLayout | SplitLayout;
+
+export interface PaneLayout {
+  view: string | View;
+  minWidth?: number;
+  minHeight?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface SplitLayout {
+  direction: "horizontal" | "vertical";
+  ratio?: number;
+  first: Layout;
+  second: Layout;
+}
+
+// Size options of a pane: minimums, or a fixed width or height.
+export interface PaneSize {
+  minWidth?: number;
+  minHeight?: number;
+  width?: number;
+  height?: number;
+}
 
 // "added": a view was created; "navigated": a page finished loading in it;
 // "removed": remove() took it out; "closed": its page called window.close() or
@@ -216,12 +240,19 @@ function layoutToWire(l: Layout): unknown {
   if ("direction" in l) {
     return clean({ direction: l.direction, ratio: l.ratio, first: layoutToWire(l.first), second: layoutToWire(l.second) });
   }
-  return clean({ view: typeof l.view === "string" ? l.view : l.view.id, minWidth: l.minWidth, minHeight: l.minHeight });
+  return clean({
+    view: typeof l.view === "string" ? l.view : l.view.id,
+    minWidth: l.minWidth,
+    minHeight: l.minHeight,
+    width: l.width,
+    height: l.height,
+  });
 }
 
-// A pane of a layout showing a view.
-export function pane(view: string | View, min: { minWidth?: number; minHeight?: number } = {}): Layout {
-  return { view, ...min };
+// A pane of a layout showing a view. pane(bar, { height: 40 }) is a pane that
+// stays 40 pixels tall in a vertical split.
+export function pane(view: string | View, size: PaneSize = {}): Layout {
+  return { view, ...size };
 }
 
 // A split of two layouts.

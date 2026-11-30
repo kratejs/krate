@@ -26,6 +26,11 @@ type LayoutNode struct {
 	View ViewRef
 	// MinWidth and MinHeight are the smallest size of a leaf's pane in pixels.
 	MinWidth, MinHeight int
+	// Width and Height fix the size of a leaf's pane in pixels along the split
+	// it is a half of: Width in a horizontal split, Height in a vertical one.
+	// The pane keeps that size when the window resizes, and the split has no
+	// divider: nothing to drag and no gap. Zero means not fixed.
+	Width, Height int
 
 	// Axis, Ratio, First and Second describe a split. Ratio is the share of
 	// the space (without the divider) that First gets, in (0,1); zero means
@@ -78,8 +83,8 @@ func (n *LayoutNode) Validate(views []ViewRef) error {
 		want[v] = true
 	}
 	seen := map[ViewRef]bool{}
-	var walk func(n *LayoutNode, depth int) error
-	walk = func(n *LayoutNode, depth int) error {
+	var walk func(n *LayoutNode, depth int, parent Axis) error
+	walk = func(n *LayoutNode, depth int, parent Axis) error {
 		if n == nil {
 			return errors.New("layout: missing node")
 		}
@@ -89,9 +94,18 @@ func (n *LayoutNode) Validate(views []ViewRef) error {
 		if n.MinWidth < 0 || n.MinHeight < 0 {
 			return errors.New("layout: negative minimum size")
 		}
+		if n.Width < 0 || n.Height < 0 {
+			return errors.New("layout: negative fixed size")
+		}
 		if n.IsLeaf() {
 			if n.View == 0 {
 				return errors.New("layout: a leaf needs a view")
+			}
+			if n.Width > 0 && parent != Horizontal {
+				return fmt.Errorf("layout: width fixes a pane's size in a horizontal split; view %d is not a half of one", n.View)
+			}
+			if n.Height > 0 && parent != Vertical {
+				return fmt.Errorf("layout: height fixes a pane's size in a vertical split; view %d is not a half of one", n.View)
 			}
 			if !want[n.View] {
 				return fmt.Errorf("layout: view %d is not in this window", n.View)
@@ -105,6 +119,9 @@ func (n *LayoutNode) Validate(views []ViewRef) error {
 		if n.View != 0 {
 			return errors.New("layout: a split cannot also show a view")
 		}
+		if n.Width != 0 || n.Height != 0 {
+			return errors.New("layout: width and height fix the size of a pane, not of a split")
+		}
 		if n.First == nil || n.Second == nil {
 			return errors.New("layout: a split needs two halves")
 		}
@@ -114,12 +131,15 @@ func (n *LayoutNode) Validate(views []ViewRef) error {
 		if math.IsNaN(n.Ratio) || n.Ratio < 0 || n.Ratio >= 1 {
 			return fmt.Errorf("layout: ratio %v must be between 0 and 1", n.Ratio)
 		}
-		if err := walk(n.First, depth+1); err != nil {
+		if fixedAlong(n.First, n.Axis) > 0 && fixedAlong(n.Second, n.Axis) > 0 {
+			return errors.New("layout: only one half of a split can have a fixed size")
+		}
+		if err := walk(n.First, depth+1, n.Axis); err != nil {
 			return err
 		}
-		return walk(n.Second, depth+1)
+		return walk(n.Second, depth+1, n.Axis)
 	}
-	if err := walk(n, 0); err != nil {
+	if err := walk(n, 0, ""); err != nil {
 		return err
 	}
 	for _, v := range views {
@@ -148,17 +168,49 @@ func ratioOf(n *LayoutNode) float64 {
 	return n.Ratio
 }
 
+// fixedAlong is the fixed size of n along axis, 0 when n is not a leaf with
+// one.
+func fixedAlong(n *LayoutNode, axis Axis) int {
+	if !n.IsLeaf() {
+		return 0
+	}
+	if axis == Horizontal {
+		return n.Width
+	}
+	return n.Height
+}
+
+// FixedHalf says which half of the split n has a fixed size along the split's
+// axis (0 for none, 1 for First, 2 for Second) and that size. Such a split
+// has no divider.
+func FixedHalf(n *LayoutNode) (half, size int) {
+	if n == nil || n.IsLeaf() {
+		return 0, 0
+	}
+	if s := fixedAlong(n.First, n.Axis); s > 0 {
+		return 1, s
+	}
+	if s := fixedAlong(n.Second, n.Axis); s > 0 {
+		return 2, s
+	}
+	return 0, 0
+}
+
 // MinSize is the smallest size the subtree can be laid out in, with dividers
-// of the given thickness.
+// of the given thickness. A fixed-size pane needs its fixed size, and a split
+// with a fixed half has no divider.
 func MinSize(n *LayoutNode, divider int) (w, h int) {
 	if n == nil {
 		return 0, 0
 	}
 	if n.IsLeaf() {
-		return n.MinWidth, n.MinHeight
+		return max(n.MinWidth, n.Width), max(n.MinHeight, n.Height)
 	}
 	fw, fh := MinSize(n.First, divider)
 	sw, sh := MinSize(n.Second, divider)
+	if half, _ := FixedHalf(n); half != 0 {
+		divider = 0
+	}
 	if n.Axis == Horizontal {
 		return fw + divider + sw, max(fh, sh)
 	}
@@ -208,7 +260,42 @@ type Arrangement struct {
 	Dividers []Divider
 }
 
+// splitRects divides r between the halves of the split n: the rectangles of
+// First and Second, and of the divider between them. A split with a fixed
+// half gives that half its size (as far as r allows), the other half the
+// rest, and has no divider (ok is false).
+func splitRects(n *LayoutNode, r Rect, divider int) (first, second, div Rect, ok bool) {
+	horiz := n.Axis == Horizontal
+	total := r.H
+	if horiz {
+		total = r.W
+	}
+	var a, b int
+	if half, size := FixedHalf(n); half != 0 {
+		size = max(0, min(size, total))
+		a, b = size, total-size
+		if half == 2 {
+			a, b = total-size, size
+		}
+		divider = 0
+	} else {
+		fw, fh := MinSize(n.First, divider)
+		sw, sh := MinSize(n.Second, divider)
+		if horiz {
+			a, b = SplitSizes(total, divider, ratioOf(n), fw, sw)
+		} else {
+			a, b = SplitSizes(total, divider, ratioOf(n), fh, sh)
+		}
+		ok = true
+	}
+	if horiz {
+		return Rect{r.X, r.Y, a, r.H}, Rect{r.X + a + divider, r.Y, b, r.H}, Rect{r.X + a, r.Y, min(divider, r.W), r.H}, ok
+	}
+	return Rect{r.X, r.Y, r.W, a}, Rect{r.X, r.Y + a + divider, r.W, b}, Rect{r.X, r.Y + a, r.W, min(divider, r.H)}, ok
+}
+
 // Arrange resolves the tree inside bounds. Dividers are divider pixels thick.
+// A split with a fixed-size half has no divider.
 func Arrange(root *LayoutNode, bounds Rect, divider int) Arrangement {
 	var out Arrangement
 	var walk func(n *LayoutNode, r Rect, path string)
@@ -220,19 +307,12 @@ func Arrange(root *LayoutNode, bounds Rect, divider int) Arrangement {
 			out.Panes = append(out.Panes, Pane{n.View, r})
 			return
 		}
-		fw, fh := MinSize(n.First, divider)
-		sw, sh := MinSize(n.Second, divider)
-		if n.Axis == Horizontal {
-			a, b := SplitSizes(r.W, divider, ratioOf(n), fw, sw)
-			out.Dividers = append(out.Dividers, Divider{path, n.Axis, Rect{r.X + a, r.Y, min(divider, r.W), r.H}})
-			walk(n.First, Rect{r.X, r.Y, a, r.H}, path+"0")
-			walk(n.Second, Rect{r.X + a + divider, r.Y, b, r.H}, path+"1")
-			return
+		a, b, d, ok := splitRects(n, r, divider)
+		if ok {
+			out.Dividers = append(out.Dividers, Divider{path, n.Axis, d})
 		}
-		a, b := SplitSizes(r.H, divider, ratioOf(n), fh, sh)
-		out.Dividers = append(out.Dividers, Divider{path, n.Axis, Rect{r.X, r.Y + a, r.W, min(divider, r.H)}})
-		walk(n.First, Rect{r.X, r.Y, r.W, a}, path+"0")
-		walk(n.Second, Rect{r.X, r.Y + a + divider, r.W, b}, path+"1")
+		walk(n.First, a, path+"0")
+		walk(n.Second, b, path+"1")
 	}
 	walk(root, bounds, "")
 	return out
@@ -275,30 +355,12 @@ func regionOf(root *LayoutNode, bounds Rect, divider int, path string) (Rect, bo
 		if n == nil || n.IsLeaf() {
 			return Rect{}, false
 		}
-		fw, fh := MinSize(n.First, divider)
-		sw, sh := MinSize(n.Second, divider)
-		var a, b int
-		horiz := n.Axis == Horizontal
-		if horiz {
-			a, b = SplitSizes(r.W, divider, ratioOf(n), fw, sw)
-		} else {
-			a, b = SplitSizes(r.H, divider, ratioOf(n), fh, sh)
-		}
+		a, b, _, _ := splitRects(n, r, divider)
 		switch c {
 		case '0':
-			n = n.First
-			if horiz {
-				r = Rect{r.X, r.Y, a, r.H}
-			} else {
-				r = Rect{r.X, r.Y, r.W, a}
-			}
+			n, r = n.First, a
 		case '1':
-			n = n.Second
-			if horiz {
-				r = Rect{r.X + a + divider, r.Y, b, r.H}
-			} else {
-				r = Rect{r.X, r.Y + a + divider, r.W, b}
-			}
+			n, r = n.Second, b
 		default:
 			return Rect{}, false
 		}
@@ -314,6 +376,9 @@ func DragTo(root *LayoutNode, bounds Rect, divider int, path string, pos int) (f
 	n := root.At(path)
 	if n == nil || n.IsLeaf() {
 		return 0, fmt.Errorf("layout: no split at %q", path)
+	}
+	if half, _ := FixedHalf(n); half != 0 {
+		return 0, fmt.Errorf("layout: the split at %q has a fixed-size half and no divider", path)
 	}
 	r, ok := regionOf(root, bounds, divider, path)
 	if !ok {
@@ -409,7 +474,37 @@ func SplitLeaf(root *LayoutNode, beside, nv ViewRef, o ViewOptions) (*LayoutNode
 	if d := depthOf(out); d > MaxLayoutDepth {
 		return nil, fmt.Errorf("layout: deeper than %d splits", MaxLayoutDepth)
 	}
+	dropStrayFixed(out, "")
 	return out, nil
+}
+
+// dropStrayFixed clears the fixed sizes that no longer apply after a leaf
+// moved (a split was added or removed around it): a width outside a
+// horizontal split, a height outside a vertical one, and the second fixed
+// half of a split.
+func dropStrayFixed(n *LayoutNode, parent Axis) {
+	if n == nil {
+		return
+	}
+	if n.IsLeaf() {
+		if parent != Horizontal {
+			n.Width = 0
+		}
+		if parent != Vertical {
+			n.Height = 0
+		}
+		return
+	}
+	n.Width, n.Height = 0, 0
+	dropStrayFixed(n.First, n.Axis)
+	dropStrayFixed(n.Second, n.Axis)
+	if fixedAlong(n.First, n.Axis) > 0 && fixedAlong(n.Second, n.Axis) > 0 {
+		if n.Axis == Horizontal {
+			n.Second.Width = 0
+		} else {
+			n.Second.Height = 0
+		}
+	}
 }
 
 func depthOf(n *LayoutNode) int {
@@ -448,6 +543,7 @@ func RemoveLeaf(root *LayoutNode, v ViewRef) (*LayoutNode, error) {
 	if !found {
 		return nil, fmt.Errorf("layout: view %d is not in the layout", v)
 	}
+	dropStrayFixed(out, "")
 	return out, nil
 }
 

@@ -93,7 +93,8 @@ contents](https://krate.js.org/docs/native/webcontents/).
 `@krate/app/window` also splits a window into several webviews: `main().addView({ path,
 side, size, minWidth, permissions })` returns a `View` (`remove`, `focus`, `navigate`,
 `post`), `window.setLayout(split(...))` and `window.layout()` set and read the pane
-tree, `onViewEvent` reports added, navigated, removed and closed views, and
+tree (`pane(view, { height: 40 })` keeps a pane at a fixed size, for a custom title
+bar), `onViewEvent` reports added, navigated, removed and closed views, and
 `onViewMessage` receives what another view `post`ed. See [Views and split panes](https://krate.js.org/docs/native/views/).
 
 `@krate/app/media` (camera, microphone, screen and location permission policy and

@@ -319,6 +319,7 @@ func (b *Builder) vendorPreamble(used []vendorImport) (string, error) {
 	}
 	res := esbuildBuild(api.BuildOptions{
 		Alias:             alias,
+		AbsWorkingDir:     b.Root,
 		Stdin:             &api.StdinOptions{Contents: src.String(), ResolveDir: b.Root, Sourcefile: "krate-vendor.js", Loader: api.LoaderJS},
 		Bundle:            true,
 		Write:             false,
@@ -370,14 +371,7 @@ func (b *Builder) vendorPreamble(used []vendorImport) (string, error) {
 		}},
 	})
 	if len(res.Errors) > 0 {
-		u := used[0]
-		msg := res.Errors[0].Text
-		for _, c := range used {
-			if strings.Contains(msg, c.Source) {
-				u = c
-				break
-			}
-		}
+		u, pkg, msg := vendorErrorSubject(used, res.Errors[0])
 		if u.Chain != nil {
 			if c := u.Chain(); c != "" {
 				msg += " (imported through " + c + " > " + u.Source + ")"
@@ -385,7 +379,7 @@ func (b *Builder) vendorPreamble(used []vendorImport) (string, error) {
 		}
 		return "", diag.Diagnostic{
 			File: u.File, Line: u.Pos.Line, Col: u.Pos.Col,
-			Message: "cannot bundle \"" + u.Source + "\" for the browser: " + msg,
+			Message: "cannot bundle \"" + pkg + "\" for the browser: " + msg,
 			Hint:    "the package is used by client code; make sure it ships a browser-compatible build, or call it in a server action instead",
 		}
 	}
@@ -395,6 +389,45 @@ func (b *Builder) vendorPreamble(used []vendorImport) (string, error) {
 	out := strings.TrimSpace(string(res.OutputFiles[0].Contents))
 	vendorMemo.Store(key, out)
 	return out, nil
+}
+
+// vendorErrorSubject picks what a vendor bundle error is about: the page
+// import to attribute it to, the package to name and the message text. When
+// the failing import sits inside a package (a dependency of a dependency is
+// missing), it names that package and the file holding the import, and
+// attributes the error to the page import of that package when there is one.
+// Location paths are relative to the project root (AbsWorkingDir).
+func vendorErrorSubject(used []vendorImport, e api.Message) (vendorImport, string, string) {
+	u := used[0]
+	msg := e.Text
+	for _, c := range used {
+		if strings.Contains(msg, strconv.Quote(c.Source)) {
+			return c, c.Source, msg
+		}
+	}
+	if e.Location == nil || e.Location.File == "" || e.Location.File == "krate-vendor.js" {
+		for _, c := range used {
+			if strings.Contains(msg, c.Source) {
+				return c, c.Source, msg
+			}
+		}
+		return u, u.Source, msg
+	}
+	pkg := u.Source
+	file := strings.ReplaceAll(e.Location.File, `\`, "/")
+	if i := strings.LastIndex(file, "node_modules/"); i >= 0 {
+		file = file[i:]
+		if name := vendorPackageName(strings.TrimPrefix(file, "node_modules/")); name != "" {
+			pkg = name
+			for _, c := range used {
+				if vendorPackageName(c.Source) == name {
+					u = c
+					break
+				}
+			}
+		}
+	}
+	return u, pkg, msg + " (imported by " + file + ")"
 }
 
 // vendorDedupeMark names the vendor plugin in the mark of the nested resolve

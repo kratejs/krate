@@ -449,6 +449,11 @@ func applyTitleBar(hwnd uintptr) {
 	mode := sysSt.winTheme
 	sysSt.mu.Unlock()
 	dark := mode == "dark" || (mode != "light" && systemTheme().Dark)
+	if a := theApp; a != nil {
+		if w := a.windows[hwnd]; w != nil {
+			w.setDark(dark)
+		}
+	}
 	v := int32(0)
 	if dark {
 		v = 1

@@ -108,6 +108,16 @@ type wndClassEx struct {
 	iconSm     uintptr
 }
 
+// paintStruct is PAINTSTRUCT.
+type paintStruct struct {
+	hdc       uintptr
+	erase     int32
+	rcPaint   rect
+	restore   int32
+	incUpdate int32
+	reserved  [32]byte
+}
+
 // Win32 constants.
 const (
 	wsOverlappedWindow = 0x00CF0000
@@ -121,6 +131,7 @@ const (
 
 	wmDestroy        = 0x0002
 	wmSize           = 0x0005
+	wmPaint          = 0x000F
 	wmSetCursor      = 0x0020
 	wmMouseMove      = 0x0200
 	wmLButtonDown    = 0x0201
@@ -150,9 +161,6 @@ const (
 	idcArrow            = 32512
 	idcSizeNS           = 32645
 	idcSizeWE           = 32644
-	colorWindow         = 5
-	csHRedraw           = 0x0002
-	csVRedraw           = 0x0001
 	coinitApartment     = 0x2
 	rpcEChangedMode     = 0x80010106
 	webviewMoveProgram  = 0           // COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC
@@ -187,6 +195,10 @@ var (
 	pGetClientRect        = user32.NewProc("GetClientRect")
 	pShowWindow           = user32.NewProc("ShowWindow")
 	pUpdateWindow         = user32.NewProc("UpdateWindow")
+	pInvalidateRect       = user32.NewProc("InvalidateRect")
+	pBeginPaint           = user32.NewProc("BeginPaint")
+	pEndPaint             = user32.NewProc("EndPaint")
+	pCreateSolidBrush     = gdi32.NewProc("CreateSolidBrush")
 	pLoadCursorW          = user32.NewProc("LoadCursorW")
 	pSetCursor            = user32.NewProc("SetCursor")
 	pSetCapture           = user32.NewProc("SetCapture")

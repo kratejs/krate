@@ -27,7 +27,7 @@ and says so with `unsupported` when the platform has nothing to offer.
 | Transparent window | yes (needs an RGBA visual) | yes | yes |
 | Backdrop (Mica, Mica Alt, Acrylic) | no | no | Windows 11 22H2+ |
 | Vibrancy | no | yes | no |
-| Caption buttons over a hidden title bar | no | traffic lights | yes (`titleBarOverlay`) |
+| Caption buttons over a hidden title bar | no | traffic lights | no (see [Windows](#windows)) |
 | Traffic light position | no | yes | no |
 | Document edited, represented file | no | yes | no |
 | Sheets | no | yes | no |
@@ -72,8 +72,9 @@ What the three title bar styles mean:
 
 - **`native`** is the system title bar.
 - **`hidden`** removes the bar but keeps the window controls over the page:
-  the traffic lights on macOS, the caption buttons on Windows. On Linux there
-  are no system controls to keep, so it behaves like `none`; the page draws its own.
+  the traffic lights on macOS. On Windows the system's caption buttons end up
+  under the webview (see [Windows](#windows)), and on Linux there are no system
+  controls to keep, so there it behaves like `none`; the page draws its own.
 - **`none`** removes the bar and the controls. The window keeps its shadow and
   its resize edges (and its rounded corners on macOS and Windows 11).
 
@@ -136,15 +137,16 @@ still down.
   (`DefaultBackgroundColor`); leave the page's own `background` transparent where the
   material should show. They need Windows 11 22H2 (build 22621); earlier builds
   answer `unsupported`, and `"none"` always works.
-- **Caption buttons.** With `titleBar: "hidden"` the window keeps its caption, and
-  Windows draws minimize, maximize and close over the page's top right corner
-  (DWM extends the frame by `titleBarOverlay.height`). The window answers
-  `WM_NCHITTEST` with `HTMAXBUTTON` there, so hovering the maximize button shows
-  Snap Layouts on Windows 11. `color` and `symbolColor` set the caption and
-  caption text colors (Windows 11); `height` is the height of the area, 32 by
-  default. The buttons are the system's, so the page must leave that corner
-  transparent or empty: the example in `examples/native-chrome` keeps its bar
-  clear of the right 140 pixels. `titleBar: "none"` has no buttons at all.
+- **Caption buttons.** With `titleBar: "hidden"` the window keeps its caption and
+  DWM extends the frame by `titleBarOverlay.height`, but Windows draws minimize,
+  maximize and close in that frame, under the client area, and the webviews are
+  child windows on top of it: the buttons are covered and the webview takes their
+  clicks. So `app.supports("chrome:titleBarOverlay")` is false on Windows, and an
+  app with a custom title bar draws its own buttons and calls `minimize()`,
+  `toggleMaximize()` and `close()` (a fixed-height title bar view keeps them in a
+  bar of its own, see [Views](/docs/native/views/#layout)). `setTitleBarOverlay`
+  still sets the caption colors (`color`, `symbolColor`, Windows 11) and the
+  height of the extended frame. `titleBar: "none"` has no buttons at all.
 - **Thumbnail toolbar buttons** are up to seven buttons under the taskbar
   preview. The shell can add them once and never remove them, so Krate adds seven
   hidden slots and shows the ones you set. Icons are PNGs (16x16 is right). The
