@@ -234,6 +234,9 @@ func (b *builder) controlFlowChild(expr ast.Expr, parentID string, doEscape bool
 // value is known at build time (with React child semantics), otherwise as a
 // hydration expression slot.
 func (b *builder) nonReactiveChild(expr ast.Expr, parentID string, doEscape bool) []SlotNode {
+	if nodes, ok := b.inertJSXPropChild(expr, parentID); ok {
+		return nodes
+	}
 	id, isIdent := expr.(*ast.Identifier)
 	if !isIdent {
 		v := b.evalValue(expr)
@@ -312,4 +315,86 @@ func (b *builder) jsxNodeValueChild(v jsvalue.Value, parentID string, doEscape b
 		nodes = append(nodes, b.exprChild(p, parentID, doEscape)...)
 	}
 	return nodes, true
+}
+
+// inertJSXPropChild renders a JSX prop read (`{props.icon}`) in place when the
+// call-site JSX holds only markup, literals and components: it reads nothing
+// from the caller and has no handlers, so it renders the same where it is
+// read and needs no hydration slot.
+func (b *builder) inertJSXPropChild(expr ast.Expr, parentID string) ([]SlotNode, bool) {
+	p, ok := b.jsxPropRead(expr)
+	if !ok || !b.inertJSX(p.expr) {
+		return nil, false
+	}
+	return b.exprChild(p.expr, parentID, true), true
+}
+
+// inertJSX reports whether expr is JSX (or a literal) built only from
+// elements, known components, literal attribute values and text.
+func (b *builder) inertJSX(expr ast.Expr) bool {
+	switch e := unwrapTypeWrappers(expr).(type) {
+	case *ast.Literal:
+		return true
+	case *ast.JSXElement:
+		if e.Opening == nil {
+			return false
+		}
+		name := e.Opening.Name
+		if name != "" && name[0] >= 'A' && name[0] <= 'Z' && b.functions[name] == nil {
+			return false
+		}
+		for _, a := range e.Opening.Attributes {
+			if a == nil || a.Spread || a.Name == "ref" || a.Name == "key" || isOnEvent(a.Name) {
+				return false
+			}
+			if a.Value != nil && !b.inertJSX(a.Value) && !inertObject(a.Value) {
+				return false
+			}
+		}
+		return b.inertJSXChildren(e.Children)
+	case *ast.JSXFragment:
+		return b.inertJSXChildren(e.Children)
+	}
+	return false
+}
+
+func (b *builder) inertJSXChildren(children []ast.JSXChild) bool {
+	for _, c := range children {
+		switch c := c.(type) {
+		case *ast.JSXText:
+		case *ast.JSXElementChild:
+			if !b.inertJSX(c.Element) {
+				return false
+			}
+		case *ast.JSXFragmentChild:
+			if !b.inertJSX(c.Fragment) {
+				return false
+			}
+		case *ast.JSXExprContainer:
+			if c.Expression != nil && !b.inertJSX(c.Expression) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// inertObject reports an object literal of literal values, such as the
+// `{__html: "..."}` a compiled icon carries.
+func inertObject(expr ast.Expr) bool {
+	obj, ok := unwrapTypeWrappers(expr).(*ast.ObjectExpr)
+	if !ok {
+		return false
+	}
+	for _, p := range obj.Properties {
+		if p == nil || p.Spread || p.Method || p.Computed || p.Shorthand {
+			return false
+		}
+		if _, lit := unwrapTypeWrappers(p.Value).(*ast.Literal); !lit {
+			return false
+		}
+	}
+	return true
 }
