@@ -52,14 +52,23 @@ func (b *builder) enterContextEntry() {
 // recordChildrenContext captures the providers active at a `{props.children}`
 // placeholder of the component being built. Only the first placeholder is
 // recorded (a component rendering its children twice sees one context).
+//
+// Under a build-time evaluated component (locateOnly) only the constant
+// providers are recorded: the client components located there are emitted
+// with their children, which must still see a provider the component wraps
+// around them (`<Menu id="a"><Menu.Trigger/></Menu>` in a helper), but no
+// hydration scope publishes a dynamic value from there.
 func (b *builder) recordChildrenContext() {
 	node := b.currentNode
-	if node == nil || node.childrenContext != nil || b.locateOnly > 0 {
+	if node == nil || node.childrenContext != nil {
 		return
 	}
 	ov := &contextOverlay{}
 	ctxs := make([]string, 0, len(b.contextValues))
 	for ctx := range b.contextValues {
+		if b.locateOnly > 0 {
+			break
+		}
 		ctxs = append(ctxs, ctx)
 	}
 	sort.Strings(ctxs)

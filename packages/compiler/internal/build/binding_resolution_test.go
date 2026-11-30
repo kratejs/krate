@@ -287,3 +287,26 @@ export default function P() { return <main><Section /></main>; }
 	}
 	checkTriggersWired(t, html)
 }
+
+// A createContext provider rendered from a module that is not the page: the
+// parts read the value it provides, not the default.
+func TestContextProviderInHelperModule(t *testing.T) {
+	html, _ := buildPlain(t, map[string]string{
+		"src/lib/menu.tsx": `import { createContext } from '@krate/runtime';
+const MenuCtx = createContext({ id: '' });
+export function Menu(props: any) { return <MenuCtx.Provider value={{ id: props.id }}><div class="menu">{props.children}</div></MenuCtx.Provider>; }
+export function MenuTrigger(props: any) { const m = MenuCtx.useContext(); return <button id={m.id}>{props.children}</button>; }
+Menu.Trigger = MenuTrigger;
+`,
+		"src/lib/side-menu.tsx": `import { Menu } from './menu';
+export function SideMenu() { return <Menu id="side"><Menu.Trigger>Open</Menu.Trigger></Menu>; }
+`,
+		"src/pages/index.tsx": `import { Menu } from '../lib/menu';
+import { SideMenu } from '../lib/side-menu';
+export default function P() { return <main><Menu id="page"><Menu.Trigger>Open</Menu.Trigger></Menu><SideMenu /></main>; }
+`,
+	})
+	if !strings.Contains(html, "<button id=page>") || !strings.Contains(html, "<button id=side>") {
+		t.Errorf("each trigger must read its provider:\n%s", html)
+	}
+}
