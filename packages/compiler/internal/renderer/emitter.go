@@ -706,6 +706,10 @@ func (e *Emitter) emitSSREvaluated(node *irtree.ComponentNode) SlotOutput {
 			// Children were rendered through the slot pipeline (text escaped,
 			// elements hydrated), so they bind as a JSX value injected raw.
 			eval.SetChildrenHTML(childrenHTML.String())
+			if node.CallSiteChildrenIsString {
+				// One text child reaches the component as a string, as in React.
+				eval.SetChildrenValue(jsvalue.String(node.CallSiteChildrenText))
+			}
 			// When the call-site children were fully static text, SSREval also
 			// gets the raw text so <SyntaxHighlight> chroma-highlights the
 			// original code instead of the rendered HTML.

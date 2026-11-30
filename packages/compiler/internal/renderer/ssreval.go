@@ -433,6 +433,15 @@ func (e *SSREval) ResolveJSXProps(attrs map[string]ast.Expr) {
 	e.SetBindings(bindings)
 }
 
+// SetChildrenValue binds the root component's call-site children to a plain
+// value (a single text child is a string).
+func (e *SSREval) SetChildrenValue(v jsvalue.Value) {
+	e.frame.Define("children", v)
+	if props, ok := e.frame.Lookup("props"); ok && props.IsObject() {
+		props.Set("children", v)
+	}
+}
+
 // SetChildrenHTML binds the root component's call-site children, already
 // rendered to HTML by the emitter's slot pipeline.
 func (e *SSREval) SetChildrenHTML(html string) {
@@ -2019,12 +2028,14 @@ func (e *SSREval) callSiteProps(el *ast.JSXElement) (props jsvalue.Value, childr
 
 	var html, raw strings.Builder
 	var items []jsvalue.Value
+	var texts []string
 	for _, child := range el.Children {
 		switch c := child.(type) {
 		case *ast.JSXText:
 			if c.Value == "" {
 				continue
 			}
+			texts = append(texts, c.Value)
 			html.WriteString(escape.Text(c.Value))
 			raw.WriteString(c.Value)
 			hasChildren = true
@@ -2065,6 +2076,9 @@ func (e *SSREval) callSiteProps(el *ast.JSXElement) (props jsvalue.Value, childr
 		// rendered markup.
 		if len(el.Children) == 1 && len(items) == 1 && !items[0].IsJSX() && !items[0].ContainsUnknown() {
 			props.Set("children", items[0])
+		} else if len(el.Children) == 1 && len(texts) == 1 {
+			// A single text child is a string, as in React.
+			props.Set("children", jsvalue.String(texts[0]))
 		} else {
 			props.Set("children", jsvalue.JSX(html.String()))
 		}
