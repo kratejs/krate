@@ -27,7 +27,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/kratejs/krate/packages/compiler/internal/config"
@@ -3100,10 +3099,6 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 	stopSidecars()
 	return nil
 }
-
-// shutdownSignals stop the server gracefully. SIGHUP (terminal closed, or a
-// supervisor) would otherwise kill the process without stopping its sidecars.
-var shutdownSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
 
 // duplicateSignalWindow folds signals that arrive right after the first one
 // into it. A Ctrl+C under the npm wrapper reaches the compiler twice (from the
