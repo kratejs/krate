@@ -31,10 +31,24 @@ const (
 	CodeDuplicateJSXAttr Code = "KR8359"
 	// CodeEmptyBooleanAttr: a boolean HTML attribute set to "".
 	CodeEmptyBooleanAttr Code = "KR8361"
+	// CodeRenderModuleState: a component that changes a module variable
+	// while it renders.
+	CodeRenderModuleState Code = "KR8362"
 )
 
 func init() {
 	Register(
+		CodeInfo{
+			Code:  CodeRenderModuleState,
+			Title: "Component changes module state while rendering",
+			Explanation: "A component assigns to or increments a module-level `let` or `var` in its body " +
+				"(`var seq = 0; function Item() { const id = \"i-\" + ++seq; ... }`). The build renders each instance " +
+				"on its own, starting from the module's initial values, so the instances do not see each other's " +
+				"changes (every `Item` gets `i-1`), and a component that hydrates counts again in the browser, so " +
+				"the two can disagree. Rendering should not change module state, as in React. For an id that is " +
+				"unique per instance use `useId()`; otherwise derive the value from props, or change the variable " +
+				"in an event handler or effect, which are not reported.",
+		},
 		CodeInfo{
 			Code:  CodeEmptyBooleanAttr,
 			Title: "Boolean attribute set to an empty string",

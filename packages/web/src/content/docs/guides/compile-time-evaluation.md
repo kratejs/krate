@@ -165,6 +165,12 @@ statement. A component rendered at build time (`@static`, `@server`) has no run
 time, so the build fails with [KR8322](/docs/reference/diagnostics/#kr8322).
 Make the top-level code plain, or compute the value in one expression.
 
+A component that changes a module variable while it renders (`var seq = 0;
+function Item() { const id = "i-" + ++seq; ... }`) does not count up: each
+instance is rendered at build time from the module's initial values. The build
+warns with [KR8362](/docs/reference/diagnostics/#kr8362); use `useId()` for an
+id per instance.
+
 ## Setup code in the browser
 
 A top-level call, `new` expression or property assignment of a client module

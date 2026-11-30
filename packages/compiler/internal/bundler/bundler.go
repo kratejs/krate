@@ -1009,6 +1009,7 @@ func (b *Bundler) resolveTSXModule(path, abs string, mtime time.Time, size int64
 	lowerDefaultExpressionExport(prog, path)
 	reactDiags = append(reactDiags, dedupeJSXAttrs(prog, path, src)...)
 	reactDiags = append(reactDiags, emptyBooleanAttrDiags(prog, path, src)...)
+	reactDiags = append(reactDiags, renderModuleStateDiags(prog, path, src)...)
 	if strings.Contains(filepath.ToSlash(abs), "/node_modules/") {
 		// Third-party packages cannot act on these hints; keep builds quiet.
 		reactDiags = nil
