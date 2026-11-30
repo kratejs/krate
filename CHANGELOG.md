@@ -788,6 +788,8 @@ host code runs in the native process. Names and options may change between relea
 
 ### Fixed
 
+- Markdown footnote back links are named "Back to reference N" (`aria-label`) and their arrow is
+  `aria-hidden`; the link's accessible name was the arrow character.
 - CSS-signal tabs in a list with `aria-orientation="vertical"` move with Up and Down; the enhancer ignored
   both keys on every tab.
 - Escape in a CSS-signal dialog returns focus to its trigger after a radio, checkbox or switch inside the
