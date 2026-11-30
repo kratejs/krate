@@ -3,6 +3,7 @@ package build
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -86,5 +87,97 @@ export default function Page() {
 		if strings.Contains(strings.ToLower(html), not) {
 			t.Errorf("motion prop %q rendered as an attribute:\n%s", not, html)
 		}
+	}
+}
+
+// Every page that animates loads one shared engine chunk instead of a copy
+// of the engine in its own script, and only a page with a draggable or
+// layout element loads the drag and layout code.
+func TestMotionSharedEngineChunk(t *testing.T) {
+	t.Parallel()
+	_, cfg := motionProject(t, map[string]string{
+		"index.tsx": `import { motion } from "@krate/motion";
+export default function Page() {
+  return <main><motion.div id="fade" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>fade</motion.div></main>;
+}`,
+		"second.tsx": `import { motion } from "@krate/motion";
+export default function Page() {
+  return <main><motion.div id="slide" initial={{ x: 20 }} animate={{ x: 0 }} whileHover={{ scale: 1.1 }}>slide</motion.div></main>;
+}`,
+		"drag.tsx": `import { motion } from "@krate/motion";
+export default function Page() {
+  return <main><motion.div id="drag" drag layout>drag</motion.div></main>;
+}`,
+	})
+	scriptRe := regexp.MustCompile(`<script src="?(/[^" >]+\.js)`)
+	scripts := func(page string) []string {
+		var out []string
+		for _, m := range scriptRe.FindAllStringSubmatch(readOutput(t, cfg, page), -1) {
+			out = append(out, m[1])
+		}
+		return out
+	}
+	engineOf := func(page string, list []string) string {
+		var engine string
+		for _, s := range list {
+			if strings.HasPrefix(s, "/chunks/c/vendor-krate-motion-engine.") {
+				if engine != "" {
+					t.Errorf("%s loads two engine chunks: %v", page, list)
+				}
+				engine = s
+			}
+		}
+		if engine == "" {
+			t.Fatalf("%s loads no shared engine chunk: %v", page, list)
+		}
+		return engine
+	}
+	pages := map[string][]string{}
+	for _, p := range []string{"index.html", "second/index.html", "drag/index.html"} {
+		pages[p] = scripts(p)
+	}
+	engine := engineOf("index.html", pages["index.html"])
+	for p, list := range pages {
+		if got := engineOf(p, list); got != engine {
+			t.Errorf("%s loads engine %s, index.html loads %s", p, got, engine)
+		}
+	}
+
+	engineJS := readOutput(t, cfg, strings.TrimPrefix(engine, "/"))
+	if !strings.Contains(engineJS, `__krateV`) || !strings.Contains(engineJS, `"@krate/motion/engine"`) {
+		t.Errorf("the engine chunk does not register the engine:\n%.300s", engineJS)
+	}
+	for p, list := range pages {
+		page := list[len(list)-1]
+		if strings.HasPrefix(page, "/chunks/") {
+			t.Fatalf("%s has no page script: %v", p, list)
+		}
+		js := readOutput(t, cfg, strings.TrimPrefix(page, "/"))
+		if strings.Contains(js, "__krateVendor") || len(js) > 4000 {
+			t.Errorf("%s inlines vendor code (%d bytes):\n%.400s", page, len(js), js)
+		}
+		if !strings.Contains(js, `__krateV["@krate/motion/engine"]`) {
+			t.Errorf("%s does not read the engine from its chunk:\n%.400s", page, js)
+		}
+	}
+
+	has := func(list []string, prefix string) bool {
+		for _, s := range list {
+			if strings.HasPrefix(s, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, lazy := range []string{"/chunks/c/vendor-krate-motion-engine-drag.", "/chunks/c/vendor-krate-motion-engine-layout."} {
+		if has(pages["index.html"], lazy) || has(pages["second/index.html"], lazy) {
+			t.Errorf("a page without drag or layout loads %s*: %v %v", lazy, pages["index.html"], pages["second/index.html"])
+		}
+		if !has(pages["drag/index.html"], lazy) {
+			t.Errorf("the drag page does not load %s*: %v", lazy, pages["drag/index.html"])
+		}
+	}
+	if !has(pages["second/index.html"], "/chunks/c/vendor-krate-motion-engine-gestures.") || has(pages["index.html"], "/chunks/c/vendor-krate-motion-engine-gestures.") {
+		t.Errorf("only the hover page should load the gestures chunk: %v %v", pages["index.html"], pages["second/index.html"])
 	}
 }

@@ -78,10 +78,14 @@ springs become a generated `linear()` easing there. Everything else, and the
 individual transforms (`x`, `scale`, `rotate`), run on the frame loop, as in
 Framer Motion.
 
-Only the features an element's props use are bundled: gestures for
+Only the features an element's props use are loaded: gestures for
 `while*`/`onHover*`/`onTap*`, drag for `drag`/`dragControls`/`onPan*`, layout
-for `layout`/`layoutId`. A page with one fading `motion.div` ships about
-23 KB (gzip) of engine; one that also drags and animates layout, about 30 KB.
+for `layout`/`layoutId`. In a production build the engine is one shared,
+hashed chunk that every page with motion elements loads (and the browser
+caches), trimmed to what the site's pages use, and drag, layout and gestures
+are small chunks of their own that only the pages using them load. A fading
+`motion.div` loads about 23 KB (gzip) of engine; drag and layout add about
+10 KB.
 
 ## In "use client" components
 
