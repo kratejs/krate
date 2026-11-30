@@ -12,6 +12,7 @@ func New(opts Options) (App, error) {
 	mem, feat := opts.Memory.Backend()
 	a, err := darwin.New(darwin.Options{
 		AppID:      opts.AppID,
+		Icon:       opts.Icon,
 		Handler:    opts.Handler,
 		Debug:      opts.Debug,
 		KeepAlive:  opts.KeepAlive,

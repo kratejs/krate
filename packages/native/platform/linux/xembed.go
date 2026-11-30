@@ -343,14 +343,14 @@ func (a *App) pixbufFromPNG(png []byte) (uintptr, error) {
 	defer a.api.gObjectUnref(l)
 	if x.pixbufLoaderWrite(l, unsafe.Pointer(&png[0]), uint64(len(png)), &gerr) == 0 {
 		x.pixbufLoaderClose(l, nil)
-		return 0, errors.New("krate: the tray icon is not a valid PNG")
+		return 0, errors.New("krate: the icon is not a valid PNG")
 	}
 	if x.pixbufLoaderClose(l, &gerr) == 0 {
-		return 0, errors.New("krate: the tray icon is not a valid PNG: " + gerrMessage(gerr))
+		return 0, errors.New("krate: the icon is not a valid PNG: " + gerrMessage(gerr))
 	}
 	pb := x.pixbufLoaderGet(l)
 	if pb == 0 {
-		return 0, errors.New("krate: the tray icon is not a valid PNG")
+		return 0, errors.New("krate: the icon is not a valid PNG")
 	}
 	return a.api.gObjectRef(pb), nil
 }

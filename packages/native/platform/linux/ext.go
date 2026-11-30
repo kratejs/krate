@@ -142,6 +142,7 @@ type ext struct {
 
 	// gdk-pixbuf
 	pixbufLoaderNew   func(typ string, gerr *uintptr) uintptr
+	gtkWindowDefIcon  func(pixbuf uintptr)
 	pixbufLoaderWrite func(l uintptr, buf unsafe.Pointer, n uint64, gerr *uintptr) int32
 	pixbufLoaderClose func(l uintptr, gerr *uintptr) int32
 	pixbufLoaderGet   func(l uintptr) uintptr
@@ -289,6 +290,7 @@ func loadExt() *ext {
 	bind(gtk, &e.gtkWindowTransient, "gtk_window_set_transient_for")
 	bind(gtk, &e.gtkWindowSetModal, "gtk_window_set_modal")
 	bind(gtk, &e.gtkWindowSetTitle, "gtk_window_set_title")
+	bind(gtk, &e.gtkWindowDefIcon, "gtk_window_set_default_icon")
 
 	bind(gdk, &e.gdkAtomIntern, "gdk_atom_intern")
 	bind(gtk, &e.gtkClipboardGet, "gtk_clipboard_get")

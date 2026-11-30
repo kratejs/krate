@@ -26,7 +26,10 @@ const (
 // Options configures the application. It mirrors platform.Options plus a
 // switch the GUI test needs.
 type Options struct {
-	AppID   string
+	AppID string
+	// Icon is the app icon as PNG bytes. It becomes the dock icon unless
+	// the app runs from a bundle that names an icon of its own.
+	Icon    []byte
 	Handler http.Handler
 	Debug   bool
 	// KeepAlive stops the app from quitting when its last window closes.
@@ -158,6 +161,9 @@ func (a *App) setup() error {
 		policy = 1 // NSApplicationActivationPolicyAccessory
 	}
 	a.nsApp.Send(sel("setActivationPolicy:"), policy)
+	if !a.opts.Agent && len(a.opts.Icon) > 0 && !bundleHasIcon() {
+		setDockIcon(a.nsApp, a.opts.Icon)
+	}
 	a.appDelegate = cls("KrateAppDelegate").Send(sel("new"))
 	a.winDelegate = cls("KrateWindowDelegate").Send(sel("new"))
 	a.schemeHandler = cls("KrateSchemeHandler").Send(sel("new"))

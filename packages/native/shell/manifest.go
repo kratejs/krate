@@ -3,6 +3,7 @@ package shell
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -93,6 +94,11 @@ type Manifest struct {
 	// directories relative to the app directory, loaded at start where the
 	// engine supports them.
 	Extensions []string `json:"extensions,omitempty"`
+
+	// Icon is the app icon: a PNG relative to the app directory. The shell
+	// shows it on its windows (and in the dock when the executable is not a
+	// bundle with an icon of its own). Empty keeps the default icon.
+	Icon string `json:"icon,omitempty"`
 
 	Debug bool `json:"debug"`
 }
@@ -351,6 +357,11 @@ func (m *Manifest) normalize() error {
 	if a := m.Automation; a != nil && (a.Port < 0 || a.Port > 65535) {
 		return fmt.Errorf("automation.port %d is not a port", a.Port)
 	}
+	if m.Icon != "" {
+		if err := local("icon", m.Icon); err != nil {
+			return err
+		}
+	}
 	seenExt := map[string]bool{}
 	for i, e := range m.Extensions {
 		if err := local(fmt.Sprintf("extensions[%d]", i), e); err != nil {
@@ -476,6 +487,37 @@ func local(field, p string) error {
 		return fmt.Errorf("%s %q must be a relative path inside the app directory", field, p)
 	}
 	return nil
+}
+
+// maxIconBytes caps the app icon the shell reads; the build writes a 256
+// pixel PNG, far below it.
+const maxIconBytes = 4 << 20
+
+// pngSignature starts every PNG file.
+const pngSignature = "\x89PNG\r\n\x1a\n"
+
+// ReadIcon returns the PNG named by the manifest's icon, read from the app
+// directory fsys. It returns nil and no error when the manifest names none.
+func (m *Manifest) ReadIcon(fsys fs.FS) ([]byte, error) {
+	if m.Icon == "" {
+		return nil, nil
+	}
+	f, err := fsys.Open(m.Icon)
+	if err != nil {
+		return nil, fmt.Errorf("icon: %w", err)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxIconBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("icon: %w", err)
+	}
+	if len(b) > maxIconBytes {
+		return nil, fmt.Errorf("icon: %s is larger than %d MiB", m.Icon, maxIconBytes>>20)
+	}
+	if !strings.HasPrefix(string(b), pngSignature) {
+		return nil, fmt.Errorf("icon: %s is not a PNG", m.Icon)
+	}
+	return b, nil
 }
 
 // IsResizable reports Resizable with its default (true).

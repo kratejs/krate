@@ -115,7 +115,7 @@ modules it found.
 | `appId` | none | Reverse-DNS id such as `com.acme.app` |
 | `productName`, `version` | none | `version` is semver |
 | `platforms` | `windows`, `macos`, `linux` | |
-| `icons` | none | Path of the source icon |
+| `icons` | none | Path of the source icon, shown on the app's windows (and the dock in dev) as well as in packages ([Icons](/docs/native/packaging/#icons)) |
 | `window` | 1280 x 800, `resizable: true`, `titleBar: "native"` | `titleBar` is `native`, `hidden` or `none`, with `transparent`, `backdrop`, `vibrancy`, `titleBarOverlay` and `trafficLightPosition` next to it ([Window chrome](/docs/native/window-chrome/)); `permissions` [narrows](/docs/native/release/#per-window-scopes) the main window's page; `keepAlive: true` keeps the app running with no window open, for tray apps ([background mode](/docs/native/memory/#windows-and-background-mode)); `contextMenu: "default" | "none" | "custom"` ([the webview context menu](/docs/native/sdk-ui/#the-webview-context-menu)) |
 | `permissions` | no restriction | An optional allowlist of [SDK permission names](/docs/native/sdk/#permissions). A build [derives](/docs/native/release/#derived-permissions) the permissions the code needs, writes them to `app.json`, and fails (KR7210) if one is not listed. Unknown names fail the config check |
 | `deepLinks` | none | URL schemes without `://` |

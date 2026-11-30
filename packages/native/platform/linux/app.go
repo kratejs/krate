@@ -40,7 +40,10 @@ const Origin = "krate://app"
 
 // Options configures the application.
 type Options struct {
-	AppID   string
+	AppID string
+	// Icon is the app icon as PNG bytes, set as the default icon of every
+	// window. nil keeps the theme's default.
+	Icon    []byte
 	Handler http.Handler
 	Debug   bool
 	// Memory selects the memory profile; the zero value keeps the engine
@@ -198,6 +201,11 @@ func New(opts Options) (*App, error) {
 	app.v = loadView()
 	app.perm = loadPermAPI()
 	app.initExt()
+	if len(opts.Icon) > 0 {
+		if err := app.setDefaultIcon(opts.Icon); err != nil {
+			Logf("krate: app icon: %v", err)
+		}
+	}
 
 	app.mem = loadMemAPI()
 	app.profile = opts.Memory.profile()

@@ -109,11 +109,11 @@ func pngToIconBits(data []byte, size int) (iconBits, error) {
 		return iconBits{}, fmt.Errorf("windows: bad icon size %d", size)
 	}
 	if len(data) == 0 {
-		return iconBits{}, errors.New("windows: empty tray icon image")
+		return iconBits{}, errors.New("windows: empty icon image")
 	}
 	img, err := png.Decode(bytes.NewReader(data))
 	if err != nil {
-		return iconBits{}, fmt.Errorf("windows: the tray icon is not a valid PNG: %w", err)
+		return iconBits{}, fmt.Errorf("windows: the icon is not a valid PNG: %w", err)
 	}
 	b := img.Bounds()
 	sw, sh := b.Dx(), b.Dy()

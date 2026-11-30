@@ -70,6 +70,10 @@ type NativeManifest struct {
 	Workers []NativeWorkerMeta `json:"workers,omitempty"`
 	// Extensions are the packaged browser extension directories.
 	Extensions []string `json:"extensions,omitempty"`
+	// Icon is the app icon (native.icons) as a square PNG inside the app
+	// directory. The shell shows it on its windows and, outside a bundle
+	// that has its own icon, in the dock.
+	Icon string `json:"icon,omitempty"`
 	// Automation is native.automation; present only in a dev build or one with
 	// native.debug.
 	Automation *NativeAutomationMeta `json:"automation,omitempty"`
@@ -531,6 +535,14 @@ func (b *Builder) BuildNativeApp(opts NativeAppOptions) (*NativeAppResult, error
 	}
 	m.Window.ContextMenu = eff.Window.ContextMenu
 	m.Plugins = b.NativePluginNames()
+	icon, note, err := writeNativeIcon(b.Root, eff.Icons, appDir)
+	if err != nil {
+		return nil, err
+	}
+	m.Icon = icon
+	if note != "" {
+		res.Notes = append(res.Notes, note)
+	}
 	if !opts.Derive {
 		var useNotes []string
 		m.Permissions, useNotes = devUsePermissions(m.Permissions, uses)

@@ -67,6 +67,7 @@ Release layout: the app directory sits next to the shell binary
 | `window.contextMenu` | `default`, `none` or `custom`: what a right click in a webview does. Anything else makes the manifest fail to load. |
 | `window.chrome` | Optional window chrome block (title bar style, transparency, backdrop, vibrancy, traffic lights, native tabs). See the Window chrome docs page. |
 | `mac.agent` | Default `false`. On macOS, a menu-bar-only app with no dock icon (`LSUIElement`). |
+| `icon` | Optional PNG relative to the app directory (the build writes `icon.png` from `native.icons`). The shell shows it on every window: Windows uses it as the class icon when the executable has no icon resource, Linux as the default GTK window icon, macOS as the dock icon when the executable is not a bundle with an icon. A path outside the app directory makes the manifest fail to load; an unreadable file or non-PNG is logged and ignored. |
 | `assets` | Built UI directory. Default `dist`. |
 | `fallbacks` | Optional. Pages that serve URLs with no file; see below. `file` is relative to `assets`. |
 | `hostjs.bundle` | The host bundle, an IIFE that calls `__krateHost.register`. Optional section. |

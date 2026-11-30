@@ -100,6 +100,22 @@ else in pure Go:
 Without `native.icons` a placeholder icon is generated. A source under 512
 pixels works but gives soft large icons (`KR7223` is an unreadable file).
 
+The running app shows the icon too, in `krate native dev` as well as in a
+build: every build writes a 256 pixel copy to the app directory (`icon.png`,
+named by `icon` in `app.json`) and the shell puts it on its windows.
+
+- Windows: the window class takes the icon resource of a release executable
+  at the system icon sizes, or the PNG when the executable has none (dev and
+  `krate native build`). The title bar, the taskbar button and Alt+Tab show it.
+- Linux: it is the default icon of every GTK window, which X11 title bars and
+  task switchers show. Wayland compositors take the icon from the desktop
+  entry of the app id instead, so a dev run there keeps the generic icon.
+- macOS: a dev run sets it as the dock icon. An `.app` bundle whose
+  `Info.plist` names an icon keeps its own.
+
+The dev build skips an icon outside the project or one it cannot decode with
+a note, and the windows keep the default icon.
+
 ## macOS
 
 `<Name>.app/Contents/` holds `Info.plist`, `MacOS/<Name>`,
