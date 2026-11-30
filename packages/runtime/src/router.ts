@@ -1049,11 +1049,34 @@ function hashTarget(hash: string): Element | null {
   return document.getElementById(id) || document.getElementsByName(id)[0] || null;
 }
 
+/**
+ * A smooth scroll library that owns the page scroll (@krate/scroll) sets
+ * `globalThis.__krate_scroller`; the router scrolls through it so its
+ * animation state follows, and scrolls natively when none is set.
+ */
+interface PageScroller {
+  scrollTo(target: number | Element, reason: 'restore' | 'top' | 'hash'): void;
+  resize(): void;
+}
+
+function pageScroller(): PageScroller | undefined {
+  const s = (globalThis as any).__krate_scroller;
+  return s && typeof s.scrollTo === 'function' ? s : undefined;
+}
+
+function scrollPage(y: number, reason: 'restore' | 'top'): void {
+  const s = pageScroller();
+  if (s) s.scrollTo(y, reason);
+  else window.scrollTo(0, y);
+}
+
 function scrollToHash(hash: string): boolean {
   const el = hashTarget(hash);
   if (!el) return false;
   try {
-    el.scrollIntoView({ block: 'start' });
+    const s = pageScroller();
+    if (s) s.scrollTo(el, 'hash');
+    else el.scrollIntoView({ block: 'start' });
   } catch {
     /* ignore */
   }
@@ -1061,16 +1084,18 @@ function scrollToHash(hash: string): boolean {
 }
 
 function applyScroll(url: string, req: NavRequest): void {
+  // The new page has rendered: the scroller measures it before scrolling.
+  pageScroller()?.resize();
   if (req.kind === 'pop') {
     const saved = req.restoreKey ? scrollPositions.get(req.restoreKey) : undefined;
     if (saved !== undefined) {
-      window.scrollTo(0, saved);
+      scrollPage(saved, 'restore');
       return;
     }
   }
   const hash = new URL(url, location.href).hash;
   if (scrollToHash(hash)) return;
-  if (req.scroll && req.kind !== 'refresh') window.scrollTo(0, 0);
+  if (req.scroll && req.kind !== 'refresh') scrollPage(0, 'top');
 }
 
 let focusedRoot: HTMLElement | null = null;
@@ -2092,7 +2117,7 @@ function restoreSnapshot(snap: SlotSnapshot, key: string): boolean {
   currentKey = key;
   renderedPath = pathOf(location.href);
   const saved = scrollPositions.get(key);
-  if (saved !== undefined) window.scrollTo(0, saved);
+  if (saved !== undefined) scrollPage(saved, 'restore');
   updateActiveLinks();
   dispatch('krate:navigate', { url: location.href, status: 200 });
   notifyNavigation(location.href);
@@ -2131,7 +2156,7 @@ function hashNavigate(url: string, req: NavRequest): void {
     }
   }
   const hash = new URL(url).hash;
-  if (!scrollToHash(hash) && req.scroll && !hash) window.scrollTo(0, 0);
+  if (!scrollToHash(hash) && req.scroll && !hash) scrollPage(0, 'top');
   emit();
 }
 
@@ -2240,7 +2265,7 @@ function popstateHandler(e: PopStateEvent): void {
     cancelPending();
     currentKey = key || currentKey;
     const saved = key ? scrollPositions.get(key) : undefined;
-    if (saved !== undefined) window.scrollTo(0, saved);
+    if (saved !== undefined) scrollPage(saved, 'restore');
     else scrollToHash(location.hash);
     emit();
     return;

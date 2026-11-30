@@ -649,6 +649,27 @@
       ]
     },
     {
+      "id": "krate-scroll",
+      "area": "@krate/scroll (Lenis API)",
+      "source": "supported",
+      "islands": "supported",
+      "ssr": "supported",
+      "target": "lenis 1.3 API (lenis, lenis/react, lenis/snap)",
+      "summary": "@krate/scroll is a smooth scroll library with the Lenis 1.3 API, written for Krate: the Lenis class with every option, scrollTo with number, selector, hash, element and keyword targets and offset/lock/immediate/force/onComplete, scroll and virtual-scroll events, the lenis classes, data-lenis-prevent and its variants, nested scroll, infinite and horizontal modes, reduced motion; ReactLenis/useLenis/LenisContext, a Krate <SmoothScroll> with createLenis and createScrollState signals; and Snap from @krate/scroll/snap, which ships only when imported. The component renders its markup on the server and starts after hydration. A window instance registers with the SPA router, which scrolls soft navigations (top, back/forward restore, hashes) through it; a root instance in a layout persists across soft navigations. In a \"use client\" component (a Preact island) the build resolves it to its island build. TestBrowserScroll drives a Krate layout instance and a Preact island in Chromium: smooth multi-frame wheel scrolling that settles, scrollTo with an offset, a hash link, a data-lenis-prevent inner scroller, stop/start, soft navigation to the top and back through the persisting instance, and snapping. `krate migrate nextjs` moves lenis, lenis/react, lenis/snap and the @studio-freight packages to it. Vitest covers the engine, snap, the component, the island build and the router hook.",
+      "tests": [
+        "TestBrowserScroll",
+        "TestMigrateLenisToKrateScroll",
+        "TestMigrateLenisLegacyPackagesAndVue",
+        "fixture:packages/compiler/internal/build/testdata/scroll"
+      ],
+      "roadmap": false,
+      "knownLimits": [
+        "lenis/vue and lenis/nuxt are not provided.",
+        "In a Krate page useLenis returns a live handle and does not re-render; islands have lenis/react's behavior.",
+        "Touch input (syncTouch, inertia) is covered by Vitest only; the browser test drives the wheel."
+      ]
+    },
+    {
       "id": "krate-konva",
       "area": "@krate/konva (react-konva API)",
       "source": "supported",

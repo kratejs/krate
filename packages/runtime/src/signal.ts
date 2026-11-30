@@ -37,7 +37,7 @@ const context: Array<EffectState | null> = [];
 // current when it was registered, so an onCleanup inside the callback belongs
 // to that owner instead of the page root, and the error-boundary owner its
 // errors are routed to.
-const mountQueue: Array<{ fn: () => void; owner: EffectState | null | undefined; boundary: unknown }> = [];
+const mountQueue: Array<{ fn: () => void; owner: EffectState | null | undefined; boundary: unknown; scope: string | null }> = [];
 let mountScheduled = false;
 
 /**
@@ -1439,7 +1439,10 @@ export function createRoot<T>(fn: (dispose: () => void) => T): T {
 }
 
 export function onMount(fn: () => void): void {
-  mountQueue.push({ fn, owner: context[context.length - 1], boundary: ownerHooks ? ownerHooks.current() : null });
+  // The route scope is captured now: by the time the queue flushes, the
+  // hydration code of a kept layout has left its scope, and the cleanups the
+  // callback registers must still survive navigations that keep the layout.
+  mountQueue.push({ fn, owner: context[context.length - 1], boundary: ownerHooks ? ownerHooks.current() : null, scope: krateCurrentScope() });
   if (!mountScheduled) {
     mountScheduled = true;
     queueMicrotask(flushMounts);
@@ -1449,10 +1452,16 @@ export function onMount(fn: () => void): void {
 function flushMounts(): void {
   mountScheduled = false;
   const queue = mountQueue.splice(0);
-  for (const { fn, owner, boundary } of queue) {
+  for (const { fn, owner, boundary, scope } of queue) {
     const run = (): void => {
       if (!owner) {
-        fn();
+        const prev = routeScope;
+        routeScope = scope;
+        try {
+          fn();
+        } finally {
+          routeScope = prev;
+        }
         return;
       }
       // The owner unmounted before its mount effects ran: skip them, as React
