@@ -1007,7 +1007,7 @@ func (b *Builder) BuildPages(pages []string) ([]*PageResult, error) {
 	pool := newWorkerPool(devPageWorkers(len(pages) + len(concrete)))
 	rounds := newBuildRounds(len(pages)+len(concrete), pool)
 	b.rounds = rounds
-	b.prefetchLayoutCuts(pages, pool)
+	b.prefetchLayoutCuts(pages, pool, &wg)
 	b.beginEarlyBundles()
 
 	for _, page := range pages {
@@ -1440,7 +1440,7 @@ func (b *Builder) BuildAll() error {
 	// Pages batch the esbuild work they share (see buildRounds).
 	rounds := newBuildRounds(totalPages, pool)
 	b.rounds = rounds
-	b.prefetchLayoutCuts(pages, pool)
+	b.prefetchLayoutCuts(pages, pool, &wg)
 
 	for _, page := range pages {
 		wg.Add(1)

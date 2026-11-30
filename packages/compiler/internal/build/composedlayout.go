@@ -159,7 +159,9 @@ type layoutCutMemo struct {
 // prefetchLayoutCuts starts preparing the part of every async layout above
 // pages, each on a worker slot of its own: every page under a layout needs
 // its part, so the pages would otherwise wait for it one after another.
-func (b *Builder) prefetchLayoutCuts(pages []string, pool *workerPool) {
+// The goroutines are added to wg: the build waits for them before it drops
+// b.rounds, which they read.
+func (b *Builder) prefetchLayoutCuts(pages []string, pool *workerPool, wg *sync.WaitGroup) {
 	seen := map[string]bool{}
 	for _, page := range pages {
 		if kind, ok := segmentKindOfFile(page); ok && kind == SegmentError {
@@ -174,7 +176,9 @@ func (b *Builder) prefetchLayoutCuts(pages []string, pool *workerPool) {
 				continue
 			}
 			seen[l] = true
+			wg.Add(1)
 			go func() {
+				defer wg.Done()
 				pool.acquire()
 				defer pool.release()
 				defer func() { _ = recover() }() // the page that needs it reports the failure
