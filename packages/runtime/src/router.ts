@@ -439,8 +439,9 @@ function historyPut(key: string, doc: LoadedDoc): void {
 function storeInitialDocument(key: string, url: string): void {
   if (savingData()) return;
   const gen = cacheGen;
+  const release = watchUnload();
   idle(() => {
-    if (historyDocs.has(key) || gen !== cacheGen) return;
+    if (historyDocs.has(key) || gen !== cacheGen || unloading) return release();
     fetch(cacheKey(url), { headers: { Accept: 'text/html' }, credentials: 'same-origin' })
       .then(async (res) => {
         if (!res.ok || /no-store/i.test(res.headers.get('cache-control') || '')) return;
@@ -454,8 +455,35 @@ function storeInitialDocument(key: string, url: string): void {
       })
       .catch(() => {
         /* back falls back to a normal fetch */
-      });
+      })
+      .finally(release);
   });
+}
+
+// True once the page started unloading (a hard navigation is pending). A fetch
+// started then fails at once, and WebKit reports it as a page error even when
+// the rejection is handled, so the idle copy of the first entry is skipped.
+// The beforeunload listener is attached only while that copy is pending: some
+// browsers keep a page with one out of the back/forward cache.
+let unloading = false;
+let unloadWatchers = 0;
+
+function onBeforeUnload(): void {
+  unloading = true;
+  // A download or a 204 response fires beforeunload but keeps the page.
+  setTimeout(() => {
+    unloading = false;
+  }, 3000);
+}
+
+function watchUnload(): () => void {
+  if (unloadWatchers++ === 0) window.addEventListener('beforeunload', onBeforeUnload);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (--unloadWatchers === 0) window.removeEventListener('beforeunload', onBeforeUnload);
+  };
 }
 
 function isHTMLType(ct: string): boolean {
@@ -2302,6 +2330,7 @@ function pagehideHandler(): void {
 }
 
 function pageshowHandler(): void {
+  unloading = false;
   try {
     history.scrollRestoration = 'manual';
   } catch {

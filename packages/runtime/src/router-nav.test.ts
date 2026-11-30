@@ -732,6 +732,26 @@ describe('back/forward cache', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('skips the idle fetch of the first entry once the page is unloading', async () => {
+    const added = vi.spyOn(window, 'addEventListener');
+    const removed = vi.spyOn(window, 'removeEventListener');
+    try {
+      await krateRouter.push('/about');
+      // A hard navigation (or the end of a redirecting action) is pending: a
+      // fetch started now fails, and WebKit reports it as a page error.
+      window.dispatchEvent(new Event('beforeunload'));
+      await new Promise((r) => setTimeout(r, 120));
+      expect(docFetches()).toEqual(['/about']);
+      // The listener is only attached while the copy is pending.
+      const onUnload = added.mock.calls.find((c) => c[0] === 'beforeunload')?.[1];
+      expect(onUnload).toBeTypeOf('function');
+      expect(removed.mock.calls.some((c) => c[0] === 'beforeunload' && c[1] === onUnload)).toBe(true);
+    } finally {
+      added.mockRestore();
+      removed.mockRestore();
+    }
+  });
+
   it('does not keep a first entry the server marked no-store', async () => {
     routes['/'] = { body: page('Home', '<h1>Home again</h1>'), headers: { 'cache-control': 'private, no-store' } };
     await krateRouter.push('/about');
