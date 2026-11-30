@@ -98,6 +98,7 @@ async function start(bootstrap: Record<string, unknown> = {}, routes: Routes = A
 }
 
 beforeEach(() => {
+  FakeEventSource.last = undefined;
   vi.stubGlobal('EventSource', FakeEventSource);
   vi.spyOn(navigator, 'sendBeacon').mockImplementation(() => true);
   localStorage.clear();
@@ -659,5 +660,37 @@ describe('request tab', () => {
     window.dispatchEvent(new ErrorEvent('error', { error: new Error('x'), message: 'x' }));
     await flush();
     expect($('[data-act=rt-tab][data-v=requests]')).toBeNull();
+  });
+});
+
+describe('standalone (no dev server)', () => {
+  const standalone = { standalone: true, sse: '', errors: '', open: '', api: undefined };
+
+  it('opens no event stream and makes no dev requests', async () => {
+    const calls = await start(standalone);
+    expect(FakeEventSource.last).toBeUndefined();
+    expect(calls.filter((c) => c.url.includes('/__krate/'))).toEqual([]);
+    expect(navigator.sendBeacon).not.toHaveBeenCalled();
+  });
+
+  it('shows the dock without a reconnecting state', async () => {
+    await start(standalone);
+    expect($('.dock')).not.toBeNull();
+    expect($('.dock')!.classList.contains('off')).toBe(false);
+    expect(app!.conn).toBe('open');
+    expect(shadow().textContent).not.toContain('Reconnecting');
+  });
+
+  it('keeps client error capture local and reports nothing', async () => {
+    const calls = await start(standalone);
+    window.dispatchEvent(new ErrorEvent('error', { message: 'boom', filename: 'http://localhost/x.js', lineno: 1, colno: 1 }));
+    await flush();
+    expect(navigator.sendBeacon).not.toHaveBeenCalled();
+    expect(calls.filter((c) => (c.init?.method || 'GET') === 'POST')).toEqual([]);
+  });
+
+  it('a regular dev server config still connects', async () => {
+    await start();
+    expect(FakeEventSource.last?.url).toBe('/__krate/hotreload');
   });
 });

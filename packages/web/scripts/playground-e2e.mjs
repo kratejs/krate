@@ -421,8 +421,23 @@ try {
   await openExample(page, "counter");
   // Dev mode and Minify rebuild with the new option.
   const optsBefore = await page.evaluate(() => JSON.parse(localStorage.getItem("krate-playground:v1")).opts);
+  const devHits = [];
+  const onReq = (r) => /\/__krate\//.test(r.url()) && devHits.push(r.method() + " " + new URL(r.url()).pathname);
+  const errBefore = errors.length;
+  context.on("request", onReq);
   await afterEdit(page, () => page.locator("label.krate-checkbox", { hasText: "Dev mode" }).click());
   assert.equal(await page.locator("#pg-dev").isChecked(), true);
+  // No dev server stands behind the preview: the overlay must not wait for one.
+  const dock = preview(page).locator("krate-dev .dock");
+  await dock.waitFor({ timeout: 10000 });
+  await page.waitForTimeout(2500);
+  const dockText = await dock.innerText();
+  assert.doesNotMatch(dockText, /reconnect|connecting/i, "the dev overlay shows no connection state: " + dockText);
+  assert.doesNotMatch(await preview(page).locator("body").innerText(), /Reconnecting to dev server/);
+  assert.deepEqual(devHits, [], "the dev overlay makes no /__krate/ requests");
+  assert.deepEqual(errors.slice(errBefore), [], "no console errors with Dev mode on");
+  context.off("request", onReq);
+  log("Dev mode: the overlay never waits for a dev server");
   await page.waitForFunction(() => JSON.parse(localStorage.getItem("krate-playground:v1")).opts.dev === true, null, { timeout: 5000 });
   await afterEdit(page, () => page.locator("label.krate-checkbox", { hasText: "Dev mode" }).click());
   await afterEdit(page, () => page.locator("label.krate-checkbox", { hasText: "Minify" }).click());

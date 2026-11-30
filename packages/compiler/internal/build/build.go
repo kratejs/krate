@@ -315,6 +315,9 @@ type Builder struct {
 	// NativeTarget marks a native (desktop) build, where host code is allowed.
 	// A web build rejects every host marker (KR7173).
 	NativeTarget bool
+	// StandaloneDev marks a dev build that no dev server will serve (the
+	// in-browser playground). The overlay is told not to connect to one.
+	StandaloneDev bool
 	// nativeHost is the host code split of a native build (see
 	// prepareNativeHost); its overlays replace host modules and inline host
 	// functions in every UI bundle.
@@ -614,6 +617,25 @@ func (b *Builder) devBootstrapJSON(r *PageResult) string {
 			"route":  b.devPageRoute(r),
 			"source": filepath.ToSlash(r.SourcePath),
 			"mode":   r.Mode.String(),
+		}
+	}
+	if b.StandaloneDev {
+		// Nothing serves the dev endpoints: keep only the client-side overlay.
+		cfg = map[string]interface{}{
+			"standalone": true,
+			"sse":        "",
+			"errors":     "",
+			"open":       "",
+			"version":    version.Value,
+			"overlay":    b.Cfg.DevServer.OverlayEnabled(),
+			"toolbar":    b.Cfg.DevServer.ToolbarEnabled(),
+		}
+		if r != nil {
+			cfg["page"] = map[string]string{
+				"route":  b.devPageRoute(r),
+				"source": filepath.ToSlash(r.SourcePath),
+				"mode":   r.Mode.String(),
+			}
 		}
 	}
 	if b.NativeTarget {

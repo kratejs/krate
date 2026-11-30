@@ -25,8 +25,8 @@ function isProjectFile(f: string | undefined): f is string {
   return !!f && !/^[a-z][a-z0-9+.-]*:\/\//i.test(f) && !/^(chunks|__krate)\//.test(f);
 }
 
-function canOpen(i: Issue): boolean {
-  return isProjectFile(i.file) && !i.served;
+function canOpen(app: KrateDev, i: Issue): boolean {
+  return !!app.cfg.open && isProjectFile(i.file) && !i.served;
 }
 
 const SOURCE_NAME: Record<string, string> = {
@@ -288,7 +288,7 @@ function fileLine(app: KrateDev, i: Issue, shown?: string): string {
     '<div class="fileline">' +
     pathHTML(i, shown) +
     '<span class="grow"></span>' +
-    (canOpen(i)
+    (canOpen(app, i)
       ? '<button class="b" type="button" data-act="open-issue">' + icon('square-arrow-up-right-exit') + 'Open in editor <span class="kbd">O</span></button>'
       : '') +
     '<button class="b" type="button" data-act="copy-ai">' +
@@ -298,7 +298,7 @@ function fileLine(app: KrateDev, i: Issue, shown?: string): string {
 }
 
 function runtimeDetail(app: KrateDev, i: Issue): string {
-  const frame = canOpen(i) || i.served ? app.frames.get(frameKey(i)) || null : null;
+  const frame = canOpen(app, i) || i.served ? app.frames.get(frameKey(i)) || null : null;
   const frames = parseStack(i.stack);
   const items = splitStack(frames);
   const appCount = frames.filter((f) => f.app).length;
@@ -367,7 +367,7 @@ function runtimeDetail(app: KrateDev, i: Issue): string {
       if (it.type === 'app') {
         const f = it.frame;
         html +=
-          (f.served
+          (f.served || !app.cfg.open
             ? '<div class="fr app">'
             : '<button class="fr app" type="button" data-act="open" data-file="' + esc(f.file) + '" data-line="' + f.line + '" data-col="' + f.col + '">') +
           '<span class="fn">' +
@@ -379,7 +379,7 @@ function runtimeDetail(app: KrateDev, i: Issue): string {
           ':' +
           f.col +
           '</span>' +
-          (f.served ? '</div>' : '</button>');
+          (f.served || !app.cfg.open ? '</div>' : '</button>');
         return;
       }
       const key = i.id + '#' + k;
@@ -471,7 +471,7 @@ function serverDetail(app: KrateDev, i: Issue): string {
   const logFile = app.logFile();
   html +=
     '<div class="lbl" style="margin-top:18px">Last console lines<span class="grow"></span>' +
-    (logFile ? '<button class="link" type="button" style="font-size:12px" data-act="open" data-file="' + esc(logFile) + '">Open ' + esc(logFile) + '</button>' : '') +
+    (logFile && app.cfg.open ? '<button class="link" type="button" style="font-size:12px" data-act="open" data-file="' + esc(logFile) + '">Open ' + esc(logFile) + '</button>' : '') +
     '</div>';
   if (log.length) {
     html +=
@@ -643,7 +643,7 @@ export function prepareIssue(app: KrateDev, i: Issue | undefined): void {
       rerender();
     });
   }
-  if (canOpen(i) && !app.frames.has(fk) && !app.busy.has('src:' + fk)) {
+  if (canOpen(app, i) && !app.frames.has(fk) && !app.busy.has('src:' + fk)) {
     app.busy.add('src:' + fk);
     void app.getJSON<CodeFrame>('/source', { file: i.file, line: i.line || 1, context: 3 }).then((f) => {
       app.busy.delete('src:' + fk);
@@ -819,7 +819,7 @@ export function modalKey(app: KrateDev, e: KeyboardEvent, typing: boolean): bool
       break;
     case 'o':
     case 'O':
-      if (i && canOpen(i)) void app.openInEditor(i.file, i.line, i.col);
+      if (i && canOpen(app, i)) void app.openInEditor(i.file, i.line, i.col);
       break;
     case 'f':
     case 'F':
