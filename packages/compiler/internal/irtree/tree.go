@@ -198,6 +198,10 @@ type ExprSlot struct {
 	// Unresolved is set when the build could not compute the value, so Initial
 	// is empty only because it is unknown.
 	Unresolved bool
+	// Volatile is set when the value reads no signal and is known only
+	// through the build clock or Math.random: final in a component that
+	// ships no code, recomputed on load in one that hydrates.
+	Volatile bool
 }
 
 func (s *ExprSlot) slotNode()     {}
