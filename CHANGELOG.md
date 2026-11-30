@@ -938,6 +938,10 @@ host code runs in the native process. Names and options may change between relea
 - Fenced code in a page-level `.md` or `.mdx` file renders as static highlighted HTML, as in a content
   collection entry; it rendered the `<Code>` component, whose copy button made the page ship the runtime.
   Write `<Code>` in MDX for a block with a copy button.
+- An `onMount` hook component inside JSX held in a local never ran when the local was returned bare
+  (`return control`) or passed as a component's children (`<Field>{control}</Field>`): the JSX was rendered
+  as a build-time value, so the page shipped no script. Such a local is now built like the same JSX
+  written in place, and its components hydrate.
 - Windows: npm packages installed by pnpm failed to bundle with `Could not resolve` for their own
   dependencies. pnpm links `node_modules` with NTFS junctions, and since Go 1.23 `os.Lstat` no longer reports
   a junction as a symlink and `filepath.EvalSymlinks` no longer follows it, so esbuild and Krate's resolver

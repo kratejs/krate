@@ -354,7 +354,14 @@ func (b *builder) buildSlotNodes(expr ast.Expr, parentID string) []SlotNode {
 		return []SlotNode{b.buildStaticTextSlot(e, parentID)}
 	case *ast.CallExpr:
 		return b.buildCallExprSlots(e, parentID)
-	case *ast.Literal, *ast.Identifier, *ast.MemberExpr, *ast.TemplateExpr, *ast.UnaryExpr, *ast.ArrayExpr:
+	case *ast.Identifier, *ast.MemberExpr:
+		// `return control` with JSX held in a local or module constant
+		// builds that JSX, so the components in it keep their hydration.
+		if nodes, ok := b.moduleJSXChild(e, parentID, true); ok {
+			return nodes
+		}
+		return []SlotNode{b.buildStaticTextSlot(e, parentID)}
+	case *ast.Literal, *ast.TemplateExpr, *ast.UnaryExpr, *ast.ArrayExpr:
 		return []SlotNode{b.buildStaticTextSlot(e, parentID)}
 	case *ast.ArrowFn:
 		bodyExpr := arrowBodyExpr(e)

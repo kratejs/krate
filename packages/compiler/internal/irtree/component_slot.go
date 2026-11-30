@@ -112,7 +112,7 @@ func (b *builder) buildComponentSlotFor(el *ast.JSXElement, parentID string) []S
 	// shortcut, which bypasses the interception and breaks the panels. The same
 	// applies to components using first-class scope-handle spreads, and to
 	// components handed a scope handle, which they may pass further down.
-	if !renderer && len(childSignals) == 0 && !b.cssSignalsOK(childFn) && !hasScopeHelperSpread(childFn) && !b.rendersScopePart(childFn) && !b.passesScopeHandle(attrs) && !hasComponentChildren(el.Children) && !b.isLazyComponent(childName) {
+	if !renderer && len(childSignals) == 0 && !b.cssSignalsOK(childFn) && !hasScopeHelperSpread(childFn) && !b.rendersScopePart(childFn) && !b.passesScopeHandle(attrs) && !b.hasComponentChildrenResolved(el.Children) && !b.isLazyComponent(childName) {
 		if !b.componentNeedsClient(childFn, attrs) && !b.inUseClient(childName) {
 			// A signal-less component that renders a parent's signal value
 			// (e.g. <Display value={display()}/>) must stay reactive, so its
@@ -135,6 +135,36 @@ func (b *builder) buildComponentSlotFor(el *ast.JSXElement, parentID string) []S
 		attrs[name] = orig
 	}
 	return b.buildClientComponentSlot(el, childFn, childID, attrs, provider)
+}
+
+// hasComponentChildrenResolved is hasComponentChildren that also looks into
+// a `{name}` child holding JSX in a local or module constant.
+func (b *builder) hasComponentChildrenResolved(children []ast.JSXChild) bool {
+	if hasComponentChildren(children) {
+		return true
+	}
+	for _, c := range children {
+		ec, ok := c.(*ast.JSXExprContainer)
+		if !ok || ec.Expression == nil {
+			continue
+		}
+		switch unwrapTypeWrappers(ec.Expression).(type) {
+		case *ast.Identifier, *ast.MemberExpr:
+		default:
+			continue
+		}
+		switch r := b.resolveModuleJSX(ec.Expression, 0).(type) {
+		case *ast.JSXElement:
+			if hasComponentChildren([]ast.JSXChild{&ast.JSXElementChild{Element: r}}) {
+				return true
+			}
+		case *ast.JSXFragment:
+			if hasComponentChildren(r.Children) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // passesScopeHandle reports whether a call-site attribute is a CSS scope
@@ -761,7 +791,7 @@ func (b *builder) installCallSiteInputs(el *ast.JSXElement, childFn *ast.FnDecl,
 		}
 	}
 	b.pendingScopeProps = scopeProps
-	b.forceClient = hasComponentChildren(el.Children)
+	b.forceClient = b.hasComponentChildrenResolved(el.Children)
 }
 
 // buildComponentCallSiteSlots builds a client component's call-site children
