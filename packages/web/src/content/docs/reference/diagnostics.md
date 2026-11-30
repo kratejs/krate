@@ -1222,6 +1222,12 @@ A component without state (no `"use client"`, no signals or handlers) is rendere
 
 A component without state is rendered at build time, but the build has no `Intl` and models only the en-US locale in the UTC time zone for `toLocaleDateString`, `toLocaleTimeString` and `toLocaleString` (see Dates and times at build time). This value uses `Intl` (`Intl.DateTimeFormat`, `Intl.NumberFormat`, ...), another locale or time zone, `localeCompare`, or a number's `toLocaleString`, so the build cannot compute it: the markup is empty until the page hydrates, and the page ships the runtime only to fill it in. Format with values the build evaluates (`toISOString()`, the `getUTC*` methods, `toLocaleDateString("en-US", { timeZone: "UTC" })`, or a table of names), or pass the formatted text as a prop.
 
+### KR8359
+
+**JSX attribute given more than once**
+
+An element or component has the same attribute twice (`<div class="a" class="b">`). As in React, where JSX attributes become the keys of one props object, the last one wins and the earlier ones are dropped from the output. TypeScript reports this as error TS17001. Remove the attribute that should not apply, or merge the values into one attribute. A spread (`{...props}`) that sets the same name is not reported: overriding a spread is intended.
+
 ### KR8360
 
 **Component state resets when the condition flips**
