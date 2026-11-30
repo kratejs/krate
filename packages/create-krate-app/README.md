@@ -27,12 +27,24 @@ create-krate-app [project-directory] [options]
 | `--use-pnpm`    | Install dependencies with pnpm           |
 | `--use-yarn`    | Install dependencies with yarn           |
 | `--use-bun`     | Install dependencies with bun            |
-| `--skip-install`| Skip dependency installation             |
+| `--skip-install`| Skip dependency installation (alias: `--no-install`) |
+| `--git`         | Initialize a git repository and commit (the default) |
 | `--no-git`      | Do not initialize a git repository       |
 | `-h, --help`    | Show help                                |
 | `-v, --version` | Show the CLI version                     |
 
-Run without a project directory to be prompted for a name.
+Run without a project directory to be prompted for a name. Without a
+`--use-*` flag the package manager is taken from the command that launched the
+CLI (pnpm, yarn or bun), and falls back to npm. The target directory must be
+empty or not exist yet. The package name and display name are derived from the
+directory name.
+
+Then:
+
+```bash
+cd my-app
+npm run dev      # dev server on http://localhost:3000
+```
 
 ## What you get
 
@@ -40,10 +52,20 @@ A ready-to-run Krate project:
 
 - `krate.config.ts` - Krate configuration
 - `tsconfig.json` - TypeScript config with `@/*` path aliases
-- `package.json` - `dev`/`build`/`serve` scripts
-- `src/pages/` - file-based routes with a layout and 404 page
+- `package.json` - `dev`, `build`, `serve` and `typecheck` scripts, with
+  `@krate/core`, `@krate/runtime`, `@krate/components` and `@krate/ts-plugin`
+- `src/pages/` - file-based routes (`index.tsx`, `about.tsx`), a `_layout.tsx`
+  shell and a `404.tsx` page
 - `src/components/` - a signal-powered `Counter` example (with CSS Modules)
-- `public/` - static assets and global styles
+- `src/styles/global.css` - global styles, imported by the layout
+- `public/` - static assets (favicon, `robots.txt`)
+- `AGENTS.md` - guidance for AI agents and contributors working in the app
+
+## Docs
+
+- [Getting started](https://krate.js.org/docs/getting-started/)
+- [CLI reference](https://krate.js.org/docs/cli/)
+- [Configuration](https://krate.js.org/docs/configuration/)
 
 ## License
 

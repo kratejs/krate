@@ -56,6 +56,7 @@ The same `Box` in React style, as react-three-fiber writes it:
 ```tsx
 import { useRef, useState } from 'react';
 import { useFrame } from '@krate/three';
+import type { Mesh } from 'three';
 
 function Box(props: { position: [number, number, number] }) {
   const ref = useRef<Mesh>(null);
@@ -78,7 +79,7 @@ function Box(props: { position: [number, number, number] }) {
 }
 ```
 
-`@krate/three/drei` has drei's `OrbitControls`, `Environment` with
+`@krate/runtime` and `three` are peer dependencies. `@krate/three/drei` has drei's `OrbitControls`, `Environment` with
 `Lightformer` children, and `useGLTF`. In a `"use client"` component of a
 server-rendered page (a Preact island) the same imports resolve to an island
 build rendered by Preact, so the page ships no React runtime for the scene.

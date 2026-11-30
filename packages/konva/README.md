@@ -4,7 +4,7 @@ A [Konva](https://konvajs.org) 2D canvas renderer for
 [Krate](https://krate.js.org), with the API of
 [react-konva](https://github.com/konvajs/react-konva): `<Stage>`, `<Layer>`,
 every Konva shape as an element, `on*` event props, refs to Konva nodes and
-`<Transformer>`. No React ships to the page.
+`<Transformer>`. No React ships to the page. `@krate/runtime` and `konva` are peer dependencies.
 
 ```sh
 pnpm add @krate/konva konva
@@ -56,5 +56,7 @@ a react-konva module runs with `react-konva` imports changed to
 
 The engine imports Konva's core and its shapes; the filters are not pulled
 in unless the app imports them.
+
+Documentation: https://krate.js.org/docs/features/konva/
 
 Code ported from react-konva is used under the MIT License, see NOTICE.

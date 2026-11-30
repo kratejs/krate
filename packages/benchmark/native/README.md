@@ -9,9 +9,25 @@ over the whole process tree, installer sizes and on-disk size.
 node packages/benchmark/native/bench.mjs --runs 5 --idle 5   # Linux: under xvfb-run -a
 ```
 
-Results go to `results/native-bench-<os>-<arch>.{json,md}` (not committed).
-Method, caveats, Linux numbers and the CI workflow are in
-`packages/web/src/content/docs/native/benchmarks.md`.
+Options:
+
+| Flag | Description |
+|------|-------------|
+| `--runs N` | Runs per app (default `5`) |
+| `--idle N` | Seconds between first paint and the memory sample (default `5`) |
+| `--apps a,b` | Subset of `krate`, `electron`, `tauri` (default all three) |
+| `--out DIR` | Output directory (default `packages/benchmark/native/results`) |
+| `--skip-build` | Reuse the apps built by an earlier run |
+| `--no-package` | Skip building installers (no installer sizes) |
+
+Needs Node.js, Go and the Krate Native toolchain for the host OS, plus
+Electron's and Tauri's own prerequisites (for Tauri, a Rust toolchain). Memory
+is read with `packages/native/cmd/krate-memtree`.
+
+Results go to `results/native-bench-<os>-<arch>.{json,md}` (gitignored).
+Method, caveats and numbers are in the
+[Native benchmarks](https://krate.js.org/docs/native/benchmarks/) docs page.
+The informational CI workflow is `.github/workflows/native-bench.yml`.
 
 The three apps are standalone, not pnpm workspace packages: `krate/` links
 `@krate/*` from the monorepo at build time, `electron/` and `tauri/` are
