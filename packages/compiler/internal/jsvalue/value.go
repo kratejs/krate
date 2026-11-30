@@ -169,6 +169,9 @@ type Function struct {
 	Builtin bool
 	// Construct, when set, makes `new fn(...)` build a value (Map, Set, Date).
 	Construct func(args []Value) Value
+	// Decl is the declaration a module-level function was made from. Values
+	// made from one declaration (by different interpreters) are one function.
+	Decl any
 }
 
 var (
@@ -224,6 +227,15 @@ func NewObject() Value {
 // Func returns a function value.
 func Func(name string, call func(args []Value) Value) Value {
 	return Value{kind: KindFunction, fn: &Function{Name: name, Call: call}}
+}
+
+// WithDecl marks a function value as made from the module-level declaration
+// decl (see Function.Decl) and returns it.
+func (v Value) WithDecl(decl any) Value {
+	if v.kind == KindFunction && v.fn != nil {
+		v.fn.Decl = decl
+	}
+	return v
 }
 
 // Dynamic returns an Unknown value for something only known at runtime.
@@ -325,7 +337,7 @@ func (v Value) same(o Value) bool {
 	case KindObject:
 		return v.obj == o.obj
 	case KindFunction:
-		return v.fn == o.fn
+		return v.fn == o.fn || (v.fn != nil && o.fn != nil && v.fn.Decl != nil && v.fn.Decl == o.fn.Decl)
 	case KindIterator:
 		return v.iter == o.iter
 	case KindMap, KindSet:

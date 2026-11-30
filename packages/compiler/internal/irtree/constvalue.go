@@ -345,7 +345,7 @@ func typedModuleConstsReasons(inits map[string]ast.Expr, legacy map[string]strin
 				// A module function closes over module scope only.
 				saved := in.Scope
 				in.Scope = jsvalue.NewScope(nil)
-				v := in.Closure(name, fn.Params, fn.Body)
+				v := in.Closure(name, fn.Params, fn.Body).WithDecl(fn)
 				in.Scope = saved
 				state[name], values[name] = 2, v
 				return v, true

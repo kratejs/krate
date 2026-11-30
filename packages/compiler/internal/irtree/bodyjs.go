@@ -254,7 +254,7 @@ func (b *builder) extraVarDeclJS(decl *ast.VarDecl) (string, bool) {
 		return "var " + decl.Name + "=" + generateExprJS(b.derivedDeclInit(decl.Init), b.sigMap()), true
 	}
 	js := "var " + decl.Name + "=" + generateExprJS(decl.Init, b.sigMap())
-	if isPureDataExpr(decl.Init) {
+	if isPureDataExpr(decl.Init) || isPlainRead(decl.Init) {
 		// Build-time data (a folded content entry, a literal table) is only
 		// needed by the client when something else references it; the
 		// renderer drops the declaration otherwise (PureVarMarker).

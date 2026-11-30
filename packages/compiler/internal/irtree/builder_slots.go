@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -2811,6 +2812,16 @@ func substituteListParamJSX(el *ast.JSXElement, s *listParamSubstituter) *ast.JS
 			closing = &c
 		}
 	}
+	// A tag named by the parameter (`<Block/>`, `<b.component/>`) whose value
+	// is a known component or element name renders that tag.
+	if tag, ok := substitutedTagName(el.Opening.Name, s.param, s.elem); ok {
+		opening.Name = tag
+		if closing != nil {
+			c := *closing
+			c.Name = tag
+			closing = &c
+		}
+	}
 	// A member tag rooted at a row accessor (`<item.view/>`) reads through it.
 	if call, ok := s.elem.(*ast.CallExpr); ok && len(call.Args) == 0 && strings.HasPrefix(el.Opening.Name, s.param+".") {
 		if id, ok := call.Callee.(*ast.Identifier); ok && id.Name == s.param {
@@ -2838,6 +2849,37 @@ func substituteListParamJSX(el *ast.JSXElement, s *listParamSubstituter) *ast.JS
 		Src:      el.Src,
 	}
 }
+
+// substitutedTagName returns the tag a JSX tag named param, or a member path
+// rooted at it, stands for when param is bound to elem: an identifier (a
+// component) or a string literal holding an element name.
+func substitutedTagName(name, param string, elem ast.Expr) (string, bool) {
+	if name != param && !strings.HasPrefix(name, param+".") {
+		return "", false
+	}
+	v := elem
+	if name != param {
+		for _, prop := range strings.Split(name[len(param)+1:], ".") {
+			if v = memberASTOf(unwrapTypeWrappers(v), &ast.Identifier{Name: prop}); v == nil {
+				return "", false
+			}
+		}
+	}
+	switch x := unwrapTypeWrappers(v).(type) {
+	case *ast.Identifier:
+		if x.Name == param {
+			return "", false
+		}
+		return x.Name, true
+	case *ast.Literal:
+		if x.Kind == ast.StringLit && htmlTagNameRe.MatchString(x.Value) {
+			return x.Value, true
+		}
+	}
+	return "", false
+}
+
+var htmlTagNameRe = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 
 // cloneExpr returns a shallow structural clone of an AST expression so a
 // substituted element can appear in multiple items without aliasing.

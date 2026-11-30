@@ -909,6 +909,11 @@ host code runs in the native process. Names and options may change between relea
   were not passed) no longer ships an empty page script.
 - A guard on a prop the caller passed as JSX (`{props.icon ? <i>{props.icon}</i> : null}`) folds at build time
   in a component that has an event handler anywhere; it rendered an empty slot instead.
+- A component reached through a table entry renders at build time: a member tag (`<b.component />` in a
+  `.map()` row), a row local (`var Block = e.component; return <Block />`, with `var`, `let` or `const`) and a
+  component-body constant (`const B = registry[0].component; <B />`) rendered an empty slot, and a tag looked
+  up by a signal (`views[kind()]`) had no server markup. A component is now one value at build time, wherever
+  it is read from, and a CSS-signal component reached this way keeps its scope.
 - Windows: npm packages installed by pnpm failed to bundle with `Could not resolve` for their own
   dependencies. pnpm links `node_modules` with NTFS junctions, and since Go 1.23 `os.Lstat` no longer reports
   a junction as a symlink and `filepath.EvalSymlinks` no longer follows it, so esbuild and Krate's resolver

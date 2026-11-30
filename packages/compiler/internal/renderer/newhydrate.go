@@ -311,6 +311,17 @@ func deadDecls(result *EmitResult, sig irtree.ComponentSignature, render func(st
 			pure[ev] = "props"
 		}
 	}
+	// Declarations marked pure (build-time data, plain reads) too, so a scope
+	// left with nothing else is not emitted.
+	for _, list := range [][]string{sig.ExtraVars, sig.PreSignalVars} {
+		for _, ev := range list {
+			if rest, ok := strings.CutPrefix(ev, irtree.PureVarBegin); ok {
+				if m := pureVarNameRe.FindStringSubmatch(rest); m != nil {
+					pure[ev] = m[1]
+				}
+			}
+		}
+	}
 	if len(pure) == 0 {
 		return nil
 	}

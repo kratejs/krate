@@ -4,6 +4,7 @@ import (
 	"sort"
 
 	"github.com/kratejs/krate/packages/compiler/ast"
+	"github.com/kratejs/krate/packages/compiler/internal/jsvalue"
 )
 
 // mapCallParts returns the `.map(callback)` call and its receiver.
@@ -327,11 +328,12 @@ func staticMapCallbackBody(arrow *ast.ArrowFn) (ast.Expr, bool) {
 	for i, stmt := range arrow.Body {
 		switch s := stmt.(type) {
 		case *ast.VarStmt:
-			if s.Kind != ast.VarConst {
-				return nil, false
-			}
 			for _, d := range s.Decls {
 				if d == nil || d.Init == nil {
+					return nil, false
+				}
+				// A `var` or `let` that is assigned once reads like a const.
+				if s.Kind != ast.VarConst && (d.IsDestructuring || reassigned(arrow.Body, d.Name) || countVarDecls(arrow.Body, d.Name) > 1) {
 					return nil, false
 				}
 			}
@@ -385,15 +387,18 @@ func (b *builder) substituteCallbackLocalsBound(arrow *ast.ArrowFn, body ast.Exp
 			break
 		}
 		vs, ok := stmt.(*ast.VarStmt)
-		if !ok || vs.Kind != ast.VarConst {
+		if !ok {
 			continue
 		}
 		for _, d := range vs.Decls {
 			if d == nil || d.Init == nil {
 				continue
 			}
+			if vs.Kind != ast.VarConst && (d.IsDestructuring || reassigned(arrow.Body, d.Name) || countVarDecls(arrow.Body, d.Name) > 1) {
+				continue
+			}
 			init := substituteBindings(d.Init, bindings)
-			if requireStatic && !b.isStaticResolvable(init) {
+			if requireStatic && !b.isStaticResolvable(init) && !b.isComponentRef(init) {
 				return nil, false
 			}
 			if d.IsDestructuring {
@@ -445,4 +450,18 @@ func (b *builder) buildStaticFlatMapSlots(expr ast.Expr, parentID string) ([]Slo
 		nodes = []SlotNode{&StaticHTML{HTML: ""}}
 	}
 	return nodes, true
+}
+
+// isComponentRef reports an expression whose build-time value is a module-level
+// function (a component a table holds), which a row renders as a tag.
+func (b *builder) isComponentRef(expr ast.Expr) bool {
+	if b.referencesSignal(expr) {
+		return false
+	}
+	v := b.evalValue(expr)
+	if !v.IsFunction() {
+		return false
+	}
+	_, ok := jsvalue.ToASTRef(v).(*ast.Identifier)
+	return ok
 }

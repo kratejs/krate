@@ -310,7 +310,7 @@ func (m *moduleAnalysis) run(outer map[string]ast.Expr) *ModuleRun {
 	// Function declarations are hoisted.
 	for _, it := range m.items {
 		if fn, ok := it.stmt.(*ast.FnDecl); ok && fn.Name != "" {
-			scope.Define(fn.Name, in.Closure(fn.Name, fn.Params, fn.Body))
+			scope.Define(fn.Name, in.Closure(fn.Name, fn.Params, fn.Body).WithDecl(fn))
 		}
 	}
 	for _, it := range m.items {

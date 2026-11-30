@@ -223,3 +223,22 @@ func TestMathFunctionsFold(t *testing.T) {
 		}
 	}
 }
+
+func TestFunctionsFromOneDeclarationAreEqual(t *testing.T) {
+	decl := &ast.FnDecl{Name: "Card"}
+	a := Func("Card", nil).WithDecl(decl)
+	b := Func("Card", nil).WithDecl(decl)
+	if !StrictEquals(a, b) {
+		t.Error("functions made from one declaration must be ===")
+	}
+	if StrictEquals(Func("Card", nil), Func("Card", nil)) {
+		t.Error("functions without a declaration are distinct")
+	}
+	id, ok := ToASTRef(NewArray(a)).(*ast.ArrayExpr)
+	if !ok || len(id.Elements) != 1 {
+		t.Fatalf("an array of declared functions must turn into a literal")
+	}
+	if n, ok := id.Elements[0].(*ast.Identifier); !ok || n.Name != "Card" {
+		t.Errorf("want the function's name, got %#v", id.Elements[0])
+	}
+}

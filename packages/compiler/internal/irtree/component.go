@@ -745,10 +745,27 @@ func (b *builder) localDeclJS(name string, init ast.Expr, fold *localFold) (js s
 	}
 	if init != nil && !foldable && (changed || referencesProps(init) || referencesAnyLocal(init, b.sigMap(), locals) || isReferenceInit(init) || locals[name].IsUnknown()) {
 		if js := generateExprJS(init, b.sigMap()); js != "" {
-			return "var " + name + "=" + js, isPlainPropsRead(init) || (!changed && isPureDataExpr(init))
+			return "var " + name + "=" + js, isPlainPropsRead(init) || (!changed && (isPureDataExpr(init) || isPlainRead(init)))
 		}
 	}
 	return "var " + name + "=" + valueJSLiteral(locals[name]), true
+}
+
+// isPlainRead reports a read of a name or a member path of it with literal
+// keys (`registry[0].component`), which runs no code.
+func isPlainRead(e ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.Identifier:
+		return true
+	case *ast.MemberExpr:
+		if x.Computed {
+			if _, ok := x.Property.(*ast.Literal); !ok {
+				return false
+			}
+		}
+		return isPlainRead(x.Object)
+	}
+	return false
 }
 
 // isPlainPropsRead reports `props.x`: a read of a plain registry object.
