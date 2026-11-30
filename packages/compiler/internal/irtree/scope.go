@@ -237,7 +237,7 @@ func (b *builder) isSignalName(name string) bool {
 	if name == "" {
 		return false
 	}
-	if _, ok := b.sigMap()[name]; !ok {
+	if _, ok := b.sigMap()[name]; !ok || b.constDerived[name] {
 		return false
 	}
 	return !b.isShadowed(name)

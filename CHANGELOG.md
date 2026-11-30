@@ -935,6 +935,9 @@ host code runs in the native process. Names and options may change between relea
 - JSX passed in a prop (`icon={<FolderIcon />}`, `footer={<Button>Save</Button>}`) to a component that also
   takes component children renders in place when it holds only markup, literals and components; it became a
   hydrated client slot, so the page shipped the runtime and a props registration.
+- A context value held in a local (`const group = NavCtx.useContext()`) under a provider whose value is known at
+  build time, or with no provider, folds like a constant: in a component given component children its reads
+  became hydrated bindings and the page shipped the runtime.
 - `{props.children || "Copy"}` in a hydrated component renders the children it was given into the HTML; it
   left an empty slot.
 - Fenced code in a page-level `.md` or `.mdx` file renders as static highlighted HTML, as in a content

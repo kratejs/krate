@@ -251,7 +251,13 @@ func (b *builder) extraVarDeclJS(decl *ast.VarDecl) (string, bool) {
 		return "", false
 	}
 	if derivedCallee(decl.Init) != "" {
-		return "var " + decl.Name + "=" + generateExprJS(b.derivedDeclInit(decl.Init), b.sigMap()), true
+		js := "var " + decl.Name + "=" + generateExprJS(b.derivedDeclInit(decl.Init), b.sigMap())
+		if b.constDerived[decl.Name] {
+			// Over a constant context the getter is only needed when
+			// something reads it.
+			js = PureVarBegin + js + PureVarEnd
+		}
+		return js, true
 	}
 	js := "var " + decl.Name + "=" + generateExprJS(decl.Init, b.sigMap())
 	if isPureDataExpr(decl.Init) || isPlainRead(decl.Init) {

@@ -162,6 +162,7 @@ func (b *builder) buildComponentScoped(fn *ast.FnDecl, node *ComponentNode, isPa
 func (b *builder) installSignalTable(signals []SignalDecl) {
 	caller := b.localSignals
 	b.shadow = nil
+	b.constDerived = nil
 	own := make(map[string]ast.Expr, len(signals))
 	for _, sig := range signals {
 		if sig.InitialExpr != nil {
@@ -457,6 +458,15 @@ func (b *builder) foldLocals(fn *ast.FnDecl, node *ComponentNode) *localFold {
 	fold := collectLocalVarsWithBuilder(fn.Body, b.sigMap(), b.localProps, b.useIDSequence(node.ID), b)
 	b.localJSXInits = fold.jsxInits
 	b.reportFoldNotes(fold)
+	// A context read over a constant provider or default has its value.
+	for name := range b.constDerived {
+		if init := fold.inits[name]; init != nil && !fold.changed[name] {
+			if v, ok := b.constantDerivedContext(init); ok {
+				fold.locals[name] = v
+				delete(fold.leaked, name)
+			}
+		}
+	}
 	// A changed local replaces any same-named binding: with its final folded
 	// value, or (when it has none) by removal so reads defer to hydration.
 	for name := range fold.changed {
@@ -767,8 +777,9 @@ func (b *builder) localDeclJS(name string, init ast.Expr, fold *localFold) (js s
 	locals := fold.locals
 	changed := fold.changed[name]
 	if derivedCallee(init) != "" {
-		// A derived getter is always re-created at hydration.
-		return "var " + name + "=" + generateExprJS(b.derivedDeclInit(init), b.sigMap()), false
+		// A derived getter is always re-created at hydration; over a constant
+		// context it is only needed when something reads it.
+		return "var " + name + "=" + generateExprJS(b.derivedDeclInit(init), b.sigMap()), b.constDerived[name] && !changed
 	}
 	foldable := init != nil && !changed && !locals[name].IsUnknown() && !b.referencesSignal(init) && !isReferenceInit(init)
 	if foldable {

@@ -80,9 +80,16 @@ func (b *builder) collectDerivedLocals(body []ast.Stmt) map[string]ast.Expr {
 				}
 				// A constant provider or default, taken where the component
 				// reads it (not where the local is used, which may be inside
-				// the component's own provider of the same context).
+				// the component's own provider of the same context). Its reads
+				// are not reactive: they fold like constants.
 				if v, found := b.localProps[contextMarkerPrefix+ctx]; found && !v.ContainsUnknown() {
 					out[d.Name] = exprFromValue(v)
+					if _, ok := b.constantDerivedContext(d.Init); ok && (vs.Kind == ast.VarConst || !reassigned(body, d.Name)) {
+						if b.constDerived == nil {
+							b.constDerived = make(map[string]bool)
+						}
+						b.constDerived[d.Name] = true
+					}
 					continue
 				}
 			}
@@ -90,6 +97,27 @@ func (b *builder) collectDerivedLocals(body []ast.Stmt) map[string]ast.Expr {
 		}
 	}
 	return out
+}
+
+// constantDerivedContext returns the value of a derived context read whose
+// context has no dynamic provider here: the constant provider's value or the
+// context default.
+func (b *builder) constantDerivedContext(init ast.Expr) (jsvalue.Value, bool) {
+	ctx, ok := derivedContextTarget(init)
+	if !ok {
+		return jsvalue.Value{}, false
+	}
+	if v, active := b.contextValues[ctx]; active && v != nil {
+		return jsvalue.Value{}, false
+	}
+	v, found := b.localProps[contextMarkerPrefix+ctx]
+	if !found || v.ContainsUnknown() {
+		return jsvalue.Value{}, false
+	}
+	if _, ok := jsvalue.JSSource(v); !ok {
+		return jsvalue.Value{}, false
+	}
+	return v, true
 }
 
 // exprFromValue turns a build-time value back into an expression for the
