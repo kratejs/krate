@@ -17,7 +17,7 @@ export default defineConfig(({ isDev }) => ({
   site: {
     url: "https://example.com",
     name: "Krate Test",
-    description: "A modern static site generator",
+    description: "A static-first web framework",
     titleTemplate: "%s | Krate Test",
     twitter: "kratejs",
     themeColor: "#0b1020",

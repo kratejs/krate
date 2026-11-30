@@ -18,7 +18,7 @@ export default function Home() {
     <>
       <Head>
         <title>Krate - Go-native web framework</title>
-        <meta name="description" content="Krate compiles TSX pages to static HTML with a small signal runtime. Write server components and API routes in Go - one binary, no Node required to build." />
+        <meta name="description" content="Krate is a static-first web framework: TSX compiles to static HTML with a small signal runtime, plus SSR, streaming and TS or Go API routes when needed." />
       </Head>
 
       <section class="hero">
@@ -56,8 +56,8 @@ export default function Home() {
           <p>Fine-grained reactivity with <code>createSignal</code>, <code>createEffect</code> and <code>createMemo</code> - React syntax is transpiled automatically.</p>
         </a>
         <a class="feature-card" href="/docs/core-concepts/rendering/">
-          <h3>SSG-first rendering</h3>
-          <p>Every page pre-rendered to static HTML. Add SSR, ISR and Suspense-based streaming when you need it.</p>
+          <h3>Static-first, not static-only</h3>
+          <p>Every page pre-renders to static HTML by default. Switch a route to SSR, ISR or Suspense-based streaming, or add API routes and server actions, when it needs a server.</p>
         </a>
         <a class="feature-card" href="/docs/features/go-components/">
           <h3>Go components</h3>

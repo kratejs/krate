@@ -3,9 +3,10 @@
 Guidance for AI agents and human contributors working in this Krate app.
 
 __PROJECT_DISPLAY_NAME__ is a [Krate](https://github.com/kratejs/krate) app - a
-Go-native static site generator with signal-based reactivity. Pages are TSX/JSX
-that compile to static HTML at build time; interactivity is hydrated by a tiny
-signal-based runtime (`@krate/runtime`), not React.
+Go-native, static-first web framework with signal-based reactivity. Pages are
+TSX/JSX that compile to static HTML at build time by default, and a route can
+opt into SSR, streaming, API routes or server actions. Interactivity is hydrated
+by a tiny signal-based runtime (`@krate/runtime`), not React.
 
 ## Commands
 

@@ -5,7 +5,7 @@ order: 1
 
 # Welcome to the Documentation
 
-This is the documentation site for **Krate**, a custom static site generator built with Go.
+This is the documentation site for **Krate**, a static-first web framework built with Go.
 
 ## Getting Started
 

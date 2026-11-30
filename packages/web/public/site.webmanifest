@@ -1,7 +1,7 @@
 {
   "name": "Krate",
   "short_name": "Krate",
-  "description": "A Go-native static site generator with signal-based reactivity.",
+  "description": "A Go-native, static-first web framework with signal-based reactivity.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
