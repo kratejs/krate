@@ -83,6 +83,23 @@ describe('dragging', () => {
     expect(el.style.touchAction).toBe('none');
   });
 
+  it('applies the moves no frame ran for when the pointer is released', async () => {
+    const onDragEnd = vi.fn();
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    rect(el, { left: 0, top: 0, width: 50, height: 50 });
+    __kmRef(() => ({ drag: true, dragElastic: 0, dragMomentum: false, onDragEnd }), undefined, undefined, 'div', [dragFeatures])(el);
+    flushMotionMounts();
+    await advance(17);
+    // The whole gesture lands between two frames.
+    el.dispatchEvent(pointer('pointerdown', 10, 10));
+    for (let i = 1; i <= 12; i++) window.dispatchEvent(pointer('pointermove', 10 + i * 10, 10 + i * 5));
+    window.dispatchEvent(pointer('pointerup', 130, 70));
+    await advance(100);
+    expect(el.style.transform).toBe('translateX(120px) translateY(60px)');
+    expect(onDragEnd).toHaveBeenCalled();
+  });
+
   it('locks to one axis with drag="x" and starts from drag controls', async () => {
     const controls = createDragControls();
     const el = document.createElement('div');

@@ -6,7 +6,7 @@
 // framer-motion (MIT, Copyright (c) 2018 Framer B.V.), see NOTICE.
 
 import { animateMotionValue } from './animation.js';
-import { cancelFrame, frame, frameData } from './frameloop.js';
+import { cancelFrame, frame, frameData, time } from './frameloop.js';
 import { addDomEvent, addPointerEvent, extractEventInfo, isPrimaryPointer, setDragLock, type EventInfo } from './gestures.js';
 import type { MotionValue } from './motion-value.js';
 import { Feature, type FeatureDefinition, type MotionNode } from './node.js';
@@ -68,6 +68,7 @@ export class PanSession {
   private startEvent: PointerEvent | null = null;
   private lastMoveEvent: PointerEvent | null = null;
   private lastMoveEventInfo: EventInfo | null = null;
+  private pendingMove = false;
   private history: TimestampedPoint[] = [];
   private handlers: PanHandlers = {};
   private removeListeners?: () => void;
@@ -99,26 +100,40 @@ export class PanSession {
   }
 
   private updatePoint = (): void => {
+    this.applyPoint(frameData.timestamp);
+  };
+
+  private applyPoint(timestamp: number): void {
+    this.pendingMove = false;
     if (!(this.lastMoveEvent && this.lastMoveEventInfo)) return;
     const info = getPanInfo(this.lastMoveEventInfo, this.history);
     const started = this.startEvent !== null;
     if (!started && Math.hypot(info.offset.x, info.offset.y) < this.distanceThreshold) return;
-    this.history.push({ ...info.point, timestamp: frameData.timestamp });
+    this.history.push({ ...info.point, timestamp });
     const { onStart, onMove } = this.handlers;
     if (!started) {
       onStart?.(this.lastMoveEvent, info);
       this.startEvent = this.lastMoveEvent;
     }
     onMove?.(this.lastMoveEvent, info);
-  };
+  }
 
   private handlePointerMove = (event: PointerEvent, info: EventInfo): void => {
     this.lastMoveEvent = event;
     this.lastMoveEventInfo = this.transform(info);
+    this.pendingMove = true;
     frame.update(this.updatePoint, true);
   };
 
   private handlePointerUp = (event: PointerEvent, info: EventInfo): void => {
+    // A move whose frame has not run yet is applied now: a quick drag, or a
+    // browser that runs no frame between the moves and the release (WebKit
+    // under a burst of input), would otherwise end where the last frame was,
+    // or not move at all.
+    if (this.pendingMove) {
+      cancelFrame(this.updatePoint);
+      this.applyPoint(time.now());
+    }
     this.end();
     const { onEnd, onSessionEnd, resumeAnimation } = this.handlers;
     if (this.dragSnapToOrigin) resumeAnimation?.();
