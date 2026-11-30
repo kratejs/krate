@@ -18,7 +18,10 @@ async function run(name, url, fn) {
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("console", (m) => {
-    if (m.type() === "error") errors.push(`${m.type()}: ${m.text()}`);
+    if (m.type() !== "error") return;
+    // WebKit refuses <link rel="prefetch"> over http; this server has no https.
+    if (m.text() === "Prefetch request denied: URL must be secure (HTTPS)") return;
+    errors.push(`${m.type()}: ${m.text()}`);
   });
   try {
     await page.goto(`${base}${url}`, { waitUntil: "load" });
