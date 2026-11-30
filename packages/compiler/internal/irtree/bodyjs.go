@@ -287,11 +287,46 @@ const (
 // isPureDataExpr reports whether expr is an object/array literal made only of
 // literals, so evaluating (or skipping) it has no side effects.
 func isPureDataExpr(expr ast.Expr) bool {
-	switch expr.(type) {
+	switch e := expr.(type) {
 	case *ast.ObjectExpr, *ast.ArrayExpr:
 		return pureData(expr)
+	case *ast.JSXElement, *ast.JSXFragment:
+		return pureJSX(e)
 	}
 	return false
+}
+
+// pureJSX reports JSX made only of intrinsic elements whose attributes and
+// children are literals or plain reads, so building it runs no user code.
+func pureJSX(n ast.Expr) bool {
+	pure := true
+	WalkAST(n, func(x any) bool {
+		if !pure {
+			return false
+		}
+		switch e := x.(type) {
+		case *ast.JSXElement:
+			if !isIntrinsicTag(e) || strings.ContainsAny(e.Opening.Name, ".:") {
+				pure = false
+			}
+		case *ast.JSXAttr:
+			if e.Spread {
+				pure = false
+			}
+		case *ast.CallExpr, *ast.NewExpr, *ast.ArrowFn, *ast.FnDecl, *ast.ClassExpr, *ast.AwaitExpr, *ast.TaggedTemplateExpr:
+			pure = false
+		case *ast.BinaryExpr:
+			if strings.HasSuffix(e.Op, "=") && e.Op != "==" && e.Op != "===" && e.Op != "!=" && e.Op != "!==" && e.Op != "<=" && e.Op != ">=" {
+				pure = false
+			}
+		case *ast.UnaryExpr:
+			if e.Op == "++" || e.Op == "--" || e.Op == "delete" {
+				pure = false
+			}
+		}
+		return pure
+	})
+	return pure
 }
 
 func pureData(expr ast.Expr) bool {

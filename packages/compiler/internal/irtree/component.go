@@ -727,8 +727,8 @@ func (b *builder) leakedDestructDecls(node *ComponentNode, fold *localFold, orde
 // AST, since a folded string cannot be told apart from a string constant. A
 // folded, non-reactive scalar (e.g. `const classes = cn(cva(...))`) is
 // emitted as its value.
-// pure reports a declaration without side effects: a build-time literal or
-// a plain `props.x` read.
+// pure reports a declaration without side effects: a build-time literal, a
+// plain `props.x` read or JSX of plain elements.
 func (b *builder) localDeclJS(name string, init ast.Expr, fold *localFold) (js string, pure bool) {
 	locals := fold.locals
 	changed := fold.changed[name]
@@ -745,7 +745,7 @@ func (b *builder) localDeclJS(name string, init ast.Expr, fold *localFold) (js s
 	}
 	if init != nil && !foldable && (changed || referencesProps(init) || referencesAnyLocal(init, b.sigMap(), locals) || isReferenceInit(init) || locals[name].IsUnknown()) {
 		if js := generateExprJS(init, b.sigMap()); js != "" {
-			return "var " + name + "=" + js, isPlainPropsRead(init)
+			return "var " + name + "=" + js, isPlainPropsRead(init) || (!changed && isPureDataExpr(init))
 		}
 	}
 	return "var " + name + "=" + valueJSLiteral(locals[name]), true

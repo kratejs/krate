@@ -154,11 +154,13 @@ func GenerateNewHydrationJS(result *EmitResult) string {
 	if result.Share != nil && !owned {
 		shareBodies(result, bodies, skip)
 	}
+	emitted := 0
 	for i := range result.Signatures {
 		sig := result.Signatures[i]
 		if sig.Tier != irtree.TierClient || skip[i] {
 			continue
 		}
+		emitted++
 		scoped := routeScoped(sig, blockers)
 		if scoped {
 			b.WriteString(routeScopeOpen(sig.RouteScope))
@@ -218,6 +220,12 @@ func GenerateNewHydrationJS(result *EmitResult) string {
 	}
 	if owners {
 		b.WriteString("__ko(null);\n")
+	}
+	// Every scope folded away (its locals were dead): nothing to hydrate.
+	if emitted == 0 && !owners && !result.HasLinks && result.IslandBootJS == "" &&
+		len(result.ModuleInit) == 0 && len(result.SharedModuleVars) == 0 && len(result.ListComponents) == 0 &&
+		!strings.Contains(result.HTML, "data-krate-portal") {
+		return ""
 	}
 
 	// Publish page-scope signal values for external React islands. This runs
