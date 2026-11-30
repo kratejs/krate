@@ -209,6 +209,10 @@ type Builder struct {
 	// metadataCache holds evaluated metadata results (metadataKey ->
 	// metadataResult).
 	metadataCache sync.Map
+
+	// assetSources maps the hashed URL of an imported asset (/assets/...) to
+	// its source file, so <Image src={importedAsset}> can read the image.
+	assetSources sync.Map
 	// warned holds the warnings this builder printed in its current build.
 	warned warningSet
 	// devWarnings are the warnings of each page's latest dev build, for the
@@ -2206,7 +2210,7 @@ func (b *Builder) processCSSDirectives(cssText string, ctx *css.TailwindDirectiv
 		b.warnOnce("Tailwind @apply: could not expand " + strings.Join(unresolved, ", ") + " (not a known utility; check the spelling, or define it with @utility)")
 	}
 	if strings.Contains(out, "@variant") {
-		b.warnOnce("Tailwind @variant inside rules is not supported and was left in the CSS; use the variant:utility class form instead")
+		b.warnOnce("Tailwind @variant blocks that apply a variant to authored CSS are not supported and were left in the CSS; use the variant:utility class form (to define a variant, use `@custom-variant name (&:selector);`)")
 	}
 	// The shared Tailwind sheet is linked on every page, so it carries the
 	// keyframes instead of each page sheet repeating them.
@@ -2823,6 +2827,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 	if err != nil {
 		return nil, "", fmt.Errorf("bundling page %s: %w", page, err)
 	}
+	b.noteAssetSources(bundle.AssetFiles)
 	if err := b.contextErr(); err != nil {
 		return nil, "", err
 	}
@@ -3135,7 +3140,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 			// so its slot ids are namespaced like a layout's.
 			pageOpts.IDPrefix = b.layoutIDPrefix(page)
 		}
-		applyModuleBindings(&pageOpts, entryModule.Path, entryModule.Program, extraPrograms)
+		applyModuleBindings(&pageOpts, b.Root, entryModule.Path, entryModule.Program, extraPrograms)
 		b.applyClientModuleStmts(&pageOpts, bundle, entryModule)
 		pageOpts.ExternalImports = externalByLocal
 		pageOpts.LocalComponentImports = localImports
@@ -3172,6 +3177,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		emitter.DevInspect = b.DevMode
 		emitter.CodeTheme = b.Cfg.Markdown.CodeTheme
 		emitter.IconResolver = b.iconResolver
+		emitter.ImageLowerer = b.lowerImageLate
 		emitter.EvalJS = b.jsExprEvaluator()
 		emitter.BasePath = b.Cfg.BaseURLPath()
 		emitter.GoComponents = pageOpts.GoComponents
@@ -3185,6 +3191,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 			em.DevInspect = b.DevMode
 			em.CodeTheme = b.Cfg.Markdown.CodeTheme
 			em.IconResolver = b.iconResolver
+			em.ImageLowerer = b.lowerImageLate
 			em.EvalJS = b.jsExprEvaluator()
 			em.BasePath = b.Cfg.BaseURLPath()
 			em.GoComponents = opts.GoComponents
@@ -3443,9 +3450,10 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		page,
 		pageIslands,
 		externalImports,
-		entryLocalImports(entryModule.Program),
+		b.entryIslandImports(entryModule.Program),
 		filepath.Dir(entryModule.Path),
 		pageProviders,
+		islandPrerenderNav(page, b.Cfg.PagesDir, nil),
 	)
 	pl.Lap("islands")
 	if islandErr != nil {
@@ -3484,7 +3492,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 	if needsHydrate {
 		emitResult.TrackSources = b.hydrationMaps()
 		// npm functions called by client code are bundled into the script.
-		vendor := collectVendorImports(bundle)
+		vendor := collectVendorImports(bundle, b.Root)
 		for _, rb := range b.routeStack(page) {
 			if lv, ok := layoutVendorImports.Load(rb.Path); ok {
 				vendor = append(vendor, lv.([]vendorImport)...)
@@ -4035,6 +4043,7 @@ func (b *Builder) resetBuildCaches() {
 	loadingEmitCache.Clear()
 	layoutCache.Clear()
 	asyncLayoutMemo.Clear()
+	providerLayoutMemo.Clear()
 	routeDirSigCache.Clear()
 	interceptCache.Clear()
 	slotCache.Clear()
@@ -4169,6 +4178,7 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	if err != nil {
 		return nil, "", nil, false, fmt.Errorf("bundling layout %s: %w", layoutPath, err)
 	}
+	b.noteAssetSources(layoutBundle.AssetFiles)
 	if err := layoutBundle.SyncActionError(); err != nil {
 		return nil, "", nil, false, fmt.Errorf("bundling layout %s: %w", layoutPath, err)
 	}
@@ -4176,12 +4186,30 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	// lifted out below, invalidates it when edited.
 	allLayoutDeps := layoutDepPaths(layoutPath, layoutBundle)
 	var lifted *layoutProviders
+	// providerMarkup is what a provider chain that stays out of the islands
+	// renders around the children (see applyProviderMarkup).
+	var providerMarkup [2]string
 	if isLayoutFile(layoutPath) {
 		if lm := findEntryModule(layoutBundle.Modules); lm != nil {
 			plan, notes := b.planLayoutProviders(layoutPath, lm, layoutBundle.Modules, bnd.Resolve)
 			if plan != nil {
-				if why := b.verifyProviderChain(plan.providers); why != nil {
+				if why, markup := b.verifyProviderChain(plan.providers); why != nil {
 					notes = append(notes, *why)
+					// The page still renders inside the layout: the wrappers
+					// give way to their children (and the markup they render,
+					// when known), as a package component Krate cannot render
+					// would otherwise drop the page.
+					if m, marked := plan.static(markup != [2]string{}); m != nil {
+						for i, mod := range layoutBundle.Modules {
+							if mod == lm {
+								layoutBundle.Modules[i] = m
+							}
+						}
+						layoutBundle.Modules = krateSideModules(layoutBundle.Modules, m, nil, bnd.Resolve)
+						if marked {
+							providerMarkup = markup
+						}
+					}
 				} else {
 					for i, m := range layoutBundle.Modules {
 						if m == lm {
@@ -4213,7 +4241,7 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	} else {
 		hostedImports = layoutIslandImports(layoutBundle.Modules, nil, bnd.Resolve)
 	}
-	layoutVendorImports.Store(layoutPath, collectVendorImports(layoutBundle))
+	layoutVendorImports.Store(layoutPath, collectVendorImports(layoutBundle, b.Root))
 	b.printModuleWarnings(layoutBundle.Modules)
 
 	b.modCSS.store(layoutPath, layoutBundle.CSSModules)
@@ -4271,10 +4299,11 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	b.printAccessDeniedWarning(warnStaticAccessDenied(layoutPath, layoutModule.Program, layoutModule.SourceCode, "layout"))
 	opts := b.irBuildOptions()
 	opts.IDPrefix = b.layoutIDPrefix(layoutPath)
-	applyModuleBindings(&opts, layoutModule.Path, layoutModule.Program, extraLayoutPrograms)
+	applyModuleBindings(&opts, b.Root, layoutModule.Path, layoutModule.Program, extraLayoutPrograms)
 	b.applyClientModuleStmts(&opts, layoutBundle, layoutModule)
 	opts.GoComponents = b.collectGoComponents(layoutBundle, b.Root)
 	opts.ActionURLs = layoutBundle.ActionImports
+	hostedImports = append(hostedImports, uncompilablePackageImports(layoutModule.Program, ann, hostedImports)...)
 	if len(hostedImports) > 0 {
 		opts.ExternalImports = map[string]irtree.ExternalImport{}
 		for _, imp := range hostedImports {
@@ -4297,6 +4326,7 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	emitter.DevInspect = b.DevMode
 	emitter.CodeTheme = b.Cfg.Markdown.CodeTheme
 	emitter.IconResolver = b.iconResolver
+	emitter.ImageLowerer = b.lowerImageLate
 	emitter.EvalJS = b.jsExprEvaluator()
 	emitter.BasePath = b.Cfg.BaseURLPath()
 	emitter.GoComponents = opts.GoComponents
@@ -4314,6 +4344,7 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	if len(emitResult.Errors) > 0 {
 		return nil, "", nil, false, renderErrors(layoutPath, emitResult.Errors)
 	}
+	emitResult.HTML = applyProviderMarkup(emitResult.HTML, providerMarkup)
 
 	// Compile-time reactive dependency validation. Surfaced as warnings so
 	// dead signals / circular effects are caught before hydration ships.
@@ -4419,7 +4450,7 @@ func (b *Builder) NewRenderPipeline(entryModule *bundler.Module, page string) (*
 	ann := annotator.Annotate(entryModule.Program, b.Cfg, page, entryModule.SourceCode)
 
 	opts := b.irBuildOptions()
-	opts.ModuleConsts, opts.ModuleConstInits, opts.ModuleRun = mergeModuleConstants(entryModule.Program, nil)
+	opts.ModuleConsts, opts.ModuleConstInits, opts.ModuleRun, opts.ModuleBuildOnly = mergeModuleConstants(entryModule.Program, nil)
 	tree := b.buildTree(entryModule.Program, ann, opts)
 	if len(tree.Errors) > 0 {
 		return nil, renderErrors(page, tree.Errors)
@@ -4561,7 +4592,8 @@ func (b *Builder) renderLoadingComponent(pagePath string) string {
 	annotator.MergeModuleFunctions(ann, extraPrograms)
 	annotator.MergeImportAliases(ann, extraPrograms, annotator.ModuleSource{Program: entryModule.Program, Path: entryModule.Path, RawSource: entryModule.SourceCode, Resolver: bundle.Resolver})
 	opts := b.irBuildOptions()
-	opts.ModuleConsts, opts.ModuleConstInits, opts.ModuleRun = mergeModuleConstants(entryModule.Program, extraPrograms)
+	opts.ModuleConsts, opts.ModuleConstInits, opts.ModuleRun, opts.ModuleBuildOnly = mergeModuleConstants(entryModule.Program, extraPrograms)
+	bindDefaultImports(opts.ModuleConsts, opts.ModuleConstInits, annotator.ResolverOf(extraPrograms), b.Root, entryModule.Path, entryModule.Program, extraPrograms)
 	tree := b.buildTree(entryModule.Program, ann, opts)
 	if len(tree.Errors) > 0 {
 		for _, e := range tree.Errors {
@@ -4803,12 +4835,21 @@ func (b *Builder) applyLayoutStack(page string, emitResult *renderer.EmitResult,
 		}
 		switch n := strings.Count(layoutRes.HTML, open); {
 		case n == 0:
-			b.printRouteWarning(diag.Diagnostic{
+			d := diag.Diagnostic{
 				File:     rb.src(),
 				Message:  fmt.Sprintf("%s %s does not render {children}; the page content of %s is dropped", rb.Kind, relPath, filepath.Base(page)),
 				Hint:     "render {children} (or props.children) where the page should appear",
 				Severity: diag.SeverityWarning,
-			})
+			}
+			if src, rerr := os.ReadFile(rb.src()); rerr == nil {
+				if holder := layoutChildrenHolder(string(src)); holder != "" {
+					// The layout does render {children}, inside a component
+					// that rendered nothing of them at build time.
+					d.Message = fmt.Sprintf("%s %s passes {children} to <%s>, which did not render them at build time, so the page content of %s is dropped", rb.Kind, relPath, holder, filepath.Base(page))
+					d.Hint = "see the warnings above about <" + holder + ">; a component Krate cannot render in a layout drops what it wraps, so render {children} outside it or make the " + rb.Kind + " async"
+				}
+			}
+			b.printRouteWarning(d)
 			entry.Why = "the " + rb.Kind + " does not render {children}"
 		case n > 1:
 			entry.Why = "the " + rb.Kind + " renders {children} more than once"
@@ -5064,6 +5105,15 @@ func (b *Builder) BuildMiddleware() error {
 			jseval.ApplyNodeESM(&mwOpts)
 			withSourceMeta(&mwOpts, sourceRootFor(b.Root), "")
 			result = buildMW()
+		} else if ref, rel, ok := b.middlewareNeedsNode(result.Metafile); ok {
+			// As for API routes: an unguarded reference to a Node global the
+			// embedded engine lacks (__dirname, process.cwd, ...) would throw
+			// when krate start loads the middleware.
+			nodeOnly = true
+			printf("  %s> Middleware%s uses %s at %s:%d, so it runs in the Node sidecar (set ssr.middlewareRuntime to \"node\" to silence this)\n", cYellow, cReset, ref.API, rel, ref.Line)
+			jseval.ApplyNodeESM(&mwOpts)
+			withSourceMeta(&mwOpts, sourceRootFor(b.Root), "")
+			result = buildMW()
 		}
 	}
 
@@ -5085,6 +5135,9 @@ func (b *Builder) BuildMiddleware() error {
 		}.WithCode(diag.CodeMiddlewareExport)
 	}
 	if err := fsutil.WriteFileAtomic(outPath, result.OutputFiles[0].Contents, 0644); err != nil {
+		return fmt.Errorf("writing middleware: %w", err)
+	}
+	if err := writeESMScope(outDir); err != nil {
 		return fmt.Errorf("writing middleware: %w", err)
 	}
 	if nodeOnly {
@@ -5460,6 +5513,22 @@ func substituteImportMetaURL(hydrationJS, outName, jsFile, basePath string) stri
 	// new URL() requires an absolute base, so a bare root-relative path would
 	// throw for the very idiom this exists to support.
 	return strings.ReplaceAll(hydrationJS, "import.meta.url", "(location.origin+"+strconv.Quote(pageScriptSrc(outName, jsFile, basePath))+")")
+}
+
+// noteAssetSources records the source file of each imported asset URL.
+func (b *Builder) noteAssetSources(assets map[string]string) {
+	for src, url := range assets {
+		b.assetSources.Store(url, src)
+	}
+}
+
+// assetSource returns the source file of an imported asset URL.
+func (b *Builder) assetSource(url string) (string, bool) {
+	v, ok := b.assetSources.Load(url)
+	if !ok {
+		return "", false
+	}
+	return v.(string), true
 }
 
 // writeAssetFiles copies every registered asset into the output directory at
@@ -5939,12 +6008,18 @@ func (b *Builder) buildJSAPIWithStatic() ([]staticRouteSource, error) {
 			if perr != nil {
 				return nil, perr
 			}
+			// Without output: "static" a sidecar serves the methods that
+			// cannot be prerendered, as Next.js does for force-static.
+			alsoDynamic := !staticOutput && exportsNonGetMethod(r)
 			staticRoutes = append(staticRoutes, staticRouteSource{
-				Path:       r,
-				URLPattern: pat,
-				FromAPI:    true,
+				Path:        r,
+				URLPattern:  pat,
+				FromAPI:     true,
+				AlsoDynamic: alsoDynamic,
 			})
-			continue
+			if !alsoDynamic {
+				continue
+			}
 		}
 		dynamicRoutes = append(dynamicRoutes, r)
 	}
@@ -6116,6 +6191,9 @@ func (b *Builder) compileSingleRoute(file string, apiSrcDir string, fam *apiRout
 	nodeOpts.Plugins = append(nodeOpts.Plugins, externalNodeModulesPluginMemo(nodePath, &fam.node))
 	buildNode := func() (api.BuildResult, error) {
 		if err := os.MkdirAll(filepath.Dir(nodePath), 0755); err != nil {
+			return api.BuildResult{}, err
+		}
+		if err := writeESMScope(ServerOutPath(b.Cfg.OutDir)); err != nil {
 			return api.BuildResult{}, err
 		}
 		if out := plan.node; out != nil {

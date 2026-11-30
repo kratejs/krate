@@ -94,6 +94,10 @@ type BuildOptions struct {
 	// the final values of bindings it changes, and the bindings it leaves
 	// unknown (see modulerun.go).
 	ModuleRun *ModuleRun
+	// ModuleBuildOnly names module constants only a compiled dependency
+	// declares. They fold at build time, but the page script never declares
+	// them: the browser reads them from the bundled package.
+	ModuleBuildOnly map[string]bool
 	// ModuleDeclOnly names imported `var X;` bindings that only a module
 	// statement initializes (a lowered TS namespace). ModuleNamespaces maps a
 	// namespace-import binding (`import * as ns`) to its exports (name ->
@@ -162,6 +166,7 @@ func newBuilder(prog *ast.Program, ann *Annotations, opts BuildOptions) *builder
 		codeTheme = syntaxhighlight.DefaultTheme
 	}
 	moduleConsts, moduleConstInits, moduleRun := mergedModuleConstants(prog, opts)
+	typedConsts, constReasons := typedModuleConstsReasons(moduleConstInits, moduleConsts, moduleRun)
 	b := &builder{
 		functions:         normalizeComponentFns(ann.Functions),
 		ann:               ann,
@@ -170,12 +175,14 @@ func newBuilder(prog *ast.Program, ann *Annotations, opts BuildOptions) *builder
 		elementCounts:     make(map[string]int),
 		slotIDMap:         make(map[string]SlotID),
 		slotCounts:        make(map[string]int),
-		moduleConsts:      typedModuleConsts(moduleConstInits, moduleConsts, moduleRun),
+		moduleConsts:      typedConsts,
+		moduleConstWhy:    constReasons,
 		moduleRun:         moduleRun,
 		moduleConstInits:  moduleConstInits,
 		moduleStmts:       append(append([]ast.Stmt(nil), opts.ModuleStmts...), collectModuleStmts(prog)...),
 		moduleLets:        collectModuleLets(prog),
 		moduleDeclOnly:    mergeDeclOnly(prog, opts),
+		moduleBuildOnly:   opts.ModuleBuildOnly,
 		moduleNS:          opts.ModuleNamespaces,
 		clientStmts:       opts.ClientModuleStmts,
 		clientStmtKeys:    clientStmtKeys(opts.ClientModuleStmts),
@@ -358,8 +365,14 @@ type componentCtx struct {
 	localSignals    map[string]ast.Expr // component-local signal context (name -> initial expr)
 	signalSetters   map[string]bool     // component-local signal setter names
 	localParamNames map[string]bool     // component parameter names (destructured or not) for undefined folding
-	refObjectVars   map[string]bool     // component-local names bound to a useRef {current:...} object
-	refCallbackVars map[string]bool     // component-local names bound to a function (callback-ref targets)
+	// buildTimeNames holds the params and locals of the build-time-rendered
+	// (SSREval) components whose return is being built. They have no binding
+	// in the hydration scope a child's props registration runs in.
+	buildTimeNames map[string]bool
+	// buildTimeFn is the innermost of those components, for diagnostics.
+	buildTimeFn     string
+	refObjectVars   map[string]bool // component-local names bound to a useRef {current:...} object
+	refCallbackVars map[string]bool // component-local names bound to a function (callback-ref targets)
 	// shadow is the chain of nested lexical scopes active during an expression
 	// walk. Names it declares shadow component-level signals and locals.
 	shadow *bindingScope
@@ -430,6 +443,8 @@ type builder struct {
 	// client components and are never emitted (a build-time evaluated
 	// component's own return JSX); warnings about rendered output are skipped.
 	locateOnly int
+	// warnedBuildTimeProps dedupes KR8357 by registration id and prop name.
+	warnedBuildTimeProps map[string]bool
 	// propExprSlots collects the slots of the client component being built
 	// that read a JSX prop, to attach the prop's component slots afterwards.
 	propExprSlots []*ExprSlot
@@ -455,6 +470,7 @@ type builder struct {
 	elementCounts     map[string]int
 	signalMemo        signalMemo          // object/array signal initials, one value per signal
 	moduleConsts      valueMap            // module-level const values (name -> folded value)
+	moduleConstWhy    map[string]string   // why a module const has no build-time value
 	moduleRun         *ModuleRun          // outcome of module-level statements that change bindings
 	routeHooks        valueMap            // router hooks folded to the page's route (see routehooks.go)
 	pageParams        map[string]string   // entry page dynamic-route params
@@ -467,6 +483,7 @@ type builder struct {
 	vendorLocals      map[string]bool
 	moduleLets        map[string]bool // module-level let/var bindings (mutable, so shared)
 	moduleDeclOnly    map[string]bool // `var X;` bindings initialized by module statements
+	moduleBuildOnly   map[string]bool // dependency constants the page script never declares
 	moduleNS          map[string]map[string]string
 	nsUse             map[string]map[string]bool
 	sharedModuleVars  []string // hoisted declarations for moduleLets and their dependencies

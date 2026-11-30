@@ -2,6 +2,7 @@ package irtree
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/kratejs/krate/packages/compiler/ast"
@@ -292,7 +293,15 @@ func valueJSLiteral(v jsvalue.Value) string {
 // non-function values are kept; names that only have a legacy string value (no
 // initializer) are decoded from it.
 func typedModuleConsts(inits map[string]ast.Expr, legacy map[string]string, run *ModuleRun) valueMap {
+	out, _ := typedModuleConstsReasons(inits, legacy, run)
+	return out
+}
+
+// typedModuleConstsReasons is typedModuleConsts that also returns, for each
+// module constant whose value is not known at build time, why it is not.
+func typedModuleConstsReasons(inits map[string]ast.Expr, legacy map[string]string, run *ModuleRun) (valueMap, map[string]string) {
 	out := make(valueMap, len(inits))
+	var reasons map[string]string
 	state := map[string]int{} // 1 = evaluating, 2 = done
 	depth := map[string]int{} // evaluation stack depth while state == 1
 	values := map[string]jsvalue.Value{}
@@ -364,7 +373,16 @@ func typedModuleConsts(inits map[string]ast.Expr, legacy map[string]string, run 
 	in.Hooks.Ident = resolve
 	for _, name := range sortedKeysExpr(inits) {
 		v, _ := resolve(name)
-		if v.ContainsUnknown() || v.IsFunction() || v.IsJSX() {
+		if v.ContainsUnknown() {
+			if r := unknownReason(v); r != "" {
+				if reasons == nil {
+					reasons = make(map[string]string)
+				}
+				reasons[name] = r
+			}
+			continue
+		}
+		if v.IsFunction() || v.IsJSX() {
 			continue
 		}
 		out[name] = v
@@ -384,7 +402,40 @@ func typedModuleConsts(inits map[string]ast.Expr, legacy map[string]string, run 
 			}
 		}
 	}
-	return out
+	return out, reasons
+}
+
+// unknownReason describes the first unknown part of v: its reason, prefixed
+// with the property path when it sits inside an object or array.
+func unknownReason(v jsvalue.Value) string {
+	var walk func(v jsvalue.Value, path string, depth int) string
+	walk = func(v jsvalue.Value, path string, depth int) string {
+		if depth > 8 {
+			return ""
+		}
+		switch {
+		case v.Kind() == jsvalue.KindUnknown:
+			if path == "" {
+				return v.Reason()
+			}
+			return path + ": " + v.Reason()
+		case v.IsObject():
+			for _, k := range v.Keys() {
+				el, _ := v.Get(k)
+				if el.ContainsUnknown() {
+					return walk(el, path+"."+k, depth+1)
+				}
+			}
+		case v.Kind() == jsvalue.KindArray:
+			for i, el := range v.Elems() {
+				if el.ContainsUnknown() {
+					return walk(el, path+"["+strconv.Itoa(i)+"]", depth+1)
+				}
+			}
+		}
+		return ""
+	}
+	return strings.TrimPrefix(walk(v, "", 0), ".")
 }
 
 // arrayHasJSX reports whether an array literal contains a JSX element.

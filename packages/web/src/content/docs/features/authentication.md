@@ -371,8 +371,30 @@ function SignOutButton() {
 - Both throw Krate's redirect signal, so code after the `await` does not run.
   Pass `redirect: false` to get the target URL back instead.
 - `signIn()` also takes the credentials or email fields
-  (`signIn("credentials", { email, password, redirectTo })`) and, as a third
+  (`signIn("credentials", { email, password, redirectTo })`), or the `FormData`
+  of a form action as Auth.js does (`signIn("credentials", formData)`, with
+  `redirectTo` and `redirect` read from its fields too), and, as a third
   argument, extra authorization parameters (`{ prompt: "consent" }`).
+- A failed sign-in throws an `AuthError` instead of redirecting to the error
+  page: `error.type` (the same value as `error.code`) is `"CredentialsSignin"`
+  when `authorize()` returns `null` or throws, or the error page code, such as
+  `"AccessDenied"` when `callbacks.signIn` denies it:
+
+  ```typescript
+  import { AuthError } from "@krate/auth";
+
+  export async function authenticate(_state: string | undefined, formData: FormData) {
+    "use server";
+    try {
+      await signIn("credentials", formData);
+    } catch (error) {
+      if (error instanceof AuthError) {
+        return error.type === "CredentialsSignin" ? "Invalid credentials." : "Something went wrong.";
+      }
+      throw error; // the redirect signal of a successful sign-in
+    }
+  }
+  ```
 - A call with no provider redirects to `pages.signIn`.
 - They need the request scope Krate sets up for server actions and route
   handlers on the Node and embedded runtimes; a server component can only read
@@ -467,7 +489,7 @@ answers with `401`, `403` or `404` instead. `roles` compares against
 auth routes themselves are never blocked.
 
 For logic that does not fit a rule, use the `authorized` callback. It runs for
-every request the middleware sees:
+every request the middleware sees (`request.nextUrl` is set, as in Auth.js):
 
 ```typescript
 export const auth = defineAuth({
@@ -658,7 +680,10 @@ no declaration: `token` accepts any field.
 | `next-auth/providers/discord` | `discord` from `@krate/auth`. A provider listed without being called (`providers: [GitHub]`) works as in Auth.js |
 | `next-auth/react` | `@krate/auth/client`: `signIn`, `signOut`, `getSession`, `getCsrfToken`, `getProviders`. `useSession` and `SessionProvider` have no equivalent |
 | `app/api/auth/[...nextauth]/route.ts` | `src/api/auth/[...all].ts` |
-| `middleware.ts` with `export { auth as middleware }` | `export function middleware(request) { return auth.middleware(request); }` |
+| `middleware.ts` with `export { auth as middleware }`, `export default auth` or `export default NextAuth(authConfig).auth` | `auth.middleware` (also on a destructured `auth`) or `defineAuth(authConfig).middleware`: it runs the `authorized` callback, which receives `request.nextUrl` as in Auth.js. Returning `false` redirects to `pages.signIn` (never the sign-in page itself) |
+| `export default auth((req) => { ... })` | Works unchanged: the `authorized` callback runs first (a `Response` it returns answers the request), then the handler with the session on `req.auth` |
+| `AuthError` from `next-auth`, `error.type === "CredentialsSignin"` | `AuthError` from `@krate/auth`: `error.type` and `error.code` both hold the error name. A failed server-side `signIn("credentials", formData)` throws it |
+| Split config (`auth.config.ts` shared by `auth.ts` and the middleware) | Supported. `cookies.prefix` must be the same for every instance, so the migrator adds it to the shared config object |
 | `@auth/drizzle-adapter` | `DrizzleAdapter(db, createSqliteSchema())` |
 | `AUTH_SECRET`, `AUTH_GITHUB_ID` | The same names |
 | `callbacks`, `events`, `pages`, `session` | The same shapes |

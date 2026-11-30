@@ -8,9 +8,10 @@ import (
 
 // apiSidecarSharedJS holds the API request semantics shared by the Node and
 // Bun sidecars: method dispatch (405/OPTIONS/HEAD), error bodies, the
-// Next-style cookies accessor, the middleware matcher and the middleware result
-// envelope. It must not contain backticks (it is embedded in Go raw strings).
-var apiSidecarSharedJS = jsruntime.MatcherJS + `
+// Next-style cookies accessor, the middleware matcher, the Pages Router
+// handler(req, res) helpers and the middleware result envelope. It must not
+// contain backticks (it is embedded in Go raw strings).
+var apiSidecarSharedJS = jsruntime.MatcherJS + jsruntime.NextAPIJS + `
 const KRATE_DEV = process.env.KRATE_API_DEV === '1';
 const KRATE_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
 function krateAllow(mod) {

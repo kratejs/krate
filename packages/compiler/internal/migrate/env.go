@@ -98,7 +98,8 @@ func rewritePublicEnv(rep *Report, defined map[string][]string, cfgEnv map[strin
 			if key == "" {
 				key = sub[2]
 			}
-			if strings.HasPrefix(key, nextPublicPrefix) {
+			// A bare prefix is prose (`process.env.NEXT_PUBLIC_*` in a comment).
+			if strings.HasPrefix(key, nextPublicPrefix) && len(key) > len(nextPublicPrefix) {
 				reads[key] = true
 			}
 		}

@@ -52,7 +52,19 @@ func (v Value) toPrimitive(numberHint bool) Value {
 			return dateNeedsEnv("the string form of a Date")
 		}
 		return String(v.ToString())
-	case KindArray, KindObject, KindJSX, KindFunction, KindIterator, KindMap, KindSet, KindRegExp:
+	case KindObject:
+		// An own toString (URL, URLSearchParams, `{ toString() {} }`) is what
+		// the conversion calls.
+		if fn, ok := v.Get("toString"); ok && fn.IsFunction() {
+			r := fn.Call()
+			switch r.kind {
+			case KindObject, KindArray, KindFunction, KindJSX, KindIterator, KindMap, KindSet, KindRegExp, KindDate:
+				return Unsupported("TypeError: toString returned an object")
+			}
+			return r
+		}
+		return String(v.ToString())
+	case KindArray, KindJSX, KindFunction, KindIterator, KindMap, KindSet, KindRegExp:
 		return String(v.ToString())
 	}
 	return v

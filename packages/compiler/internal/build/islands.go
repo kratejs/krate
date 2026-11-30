@@ -153,6 +153,89 @@ func entryLocalImports(prog *ast.Program) []irtree.ExternalImport {
 	return out
 }
 
+// entryIslandImports is entryLocalImports plus the server actions the entry
+// imports. The bundler has already replaced those imports with proxy
+// constants, so an island subtree that passes an action as a prop
+// (<Form action={save} />) imports it again from the "use server" module; the
+// island bundle resolves that import to the same proxy.
+func (b *Builder) entryIslandImports(prog *ast.Program) []irtree.ExternalImport {
+	out := entryLocalImports(prog)
+	return append(out, actionProxyImports(prog, b.actionModules())...)
+}
+
+// actionProxyImports maps the action proxy constants the bundler wrote in
+// place of "use server" imports (const save = __krateAction("id")) back to
+// imports of the action module.
+func actionProxyImports(prog *ast.Program, modules map[string]map[string]string) []irtree.ExternalImport {
+	if prog == nil || len(modules) == 0 {
+		return nil
+	}
+	type export struct{ path, name string }
+	byID := map[string]export{}
+	for path, exports := range modules {
+		for name, id := range exports {
+			byID[id] = export{path, name}
+		}
+	}
+	proxied := func(e ast.Expr) (export, bool) {
+		call, ok := e.(*ast.CallExpr)
+		if !ok || len(call.Args) != 1 {
+			return export{}, false
+		}
+		if id, ok := call.Callee.(*ast.Identifier); !ok || id.Name != "__krateAction" {
+			return export{}, false
+		}
+		lit, ok := call.Args[0].(*ast.Literal)
+		if !ok || lit.Kind != ast.StringLit {
+			return export{}, false
+		}
+		ex, ok := byID[lit.Value]
+		return ex, ok
+	}
+	var out []irtree.ExternalImport
+	for _, stmt := range prog.Body {
+		vs, ok := stmt.(*ast.VarStmt)
+		if !ok || vs.Kind != ast.VarConst {
+			continue
+		}
+		for _, d := range vs.Decls {
+			if d == nil || d.Name == "" || d.Init == nil {
+				continue
+			}
+			if ex, ok := proxied(d.Init); ok {
+				if ex.name == "default" {
+					out = append(out, irtree.ExternalImport{Source: ex.path, Local: d.Name, Default: true})
+				} else {
+					out = append(out, irtree.ExternalImport{Source: ex.path, Local: d.Name, Remote: ex.name})
+				}
+				continue
+			}
+			// import * as actions: an object of proxies of one module.
+			obj, ok := d.Init.(*ast.ObjectExpr)
+			if !ok || len(obj.Properties) == 0 {
+				continue
+			}
+			path := ""
+			for _, p := range obj.Properties {
+				if p == nil {
+					path = ""
+					break
+				}
+				ex, ok := proxied(p.Value)
+				if !ok || (path != "" && ex.path != path) {
+					path = ""
+					break
+				}
+				path = ex.path
+			}
+			if path != "" {
+				out = append(out, irtree.ExternalImport{Source: path, Local: d.Name, Namespace: true})
+			}
+		}
+	}
+	return out
+}
+
 func isStyleAsset(src string) bool {
 	switch strings.ToLower(filepath.Ext(src)) {
 	case ".css", ".scss", ".sass", ".less", ".styl", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif":
@@ -195,7 +278,7 @@ func isBarePackageImport(src string) bool {
 //
 // resolveDir is the page module directory: relative local imports used inside
 // an island resolve from there, not from the project root.
-func (b *Builder) buildIslands(owner string, exts []irtree.ExternalComponent, imports, localImports []irtree.ExternalImport, resolveDir string, prov *islandProviders) (string, string, map[string]string, *islandStyles, error) {
+func (b *Builder) buildIslands(owner string, exts []irtree.ExternalComponent, imports, localImports []irtree.ExternalImport, resolveDir string, prov *islandProviders, nav string) (string, string, map[string]string, *islandStyles, error) {
 	if len(exts) == 0 {
 		b.setIslandEntries(owner, nil)
 		return "", "", nil, nil, nil
@@ -221,7 +304,7 @@ func (b *Builder) buildIslands(owner string, exts []irtree.ExternalComponent, im
 	var boot strings.Builder
 	var importsJS strings.Builder
 	ssrHTML := map[string]string{}
-	sink := &islandCSSSink{root: b.Root}
+	sink := b.newIslandSink()
 	allImports := append(append([]irtree.ExternalImport(nil), imports...), localImports...)
 
 	var entries []islandEntry
@@ -309,7 +392,7 @@ func (b *Builder) buildIslands(owner string, exts []irtree.ExternalComponent, im
 		}
 		ssrSrc := b.islandSSRSource(e, used, prov)
 		stop := b.phase("islands:ssr")
-		html, err := b.buildIslandSSR(ssrSrc, resolveDir, sink, prov)
+		html, err := b.buildIslandSSR(ssrSrc, resolveDir, sink, prov, nav)
 		stop()
 		if err != nil {
 			hint := "fix the browser-only dependency or keep the island client-only intentionally"
@@ -601,7 +684,11 @@ func islandMountBlock(e irtree.ExternalComponent, prov *islandProviders) string 
 	src.WriteString("      var __boundary=h(KrateIslandBoundary,{onError:function(err){console.error(\"krate external island:\",String((err&&(err.name?err.name+\": \":\"\"))+(err&&err.message||err)||err));el.setAttribute(\"data-krate-island-error\",\"\");}},__vnode);\n")
 	fmt.Fprintf(&src, "      el.__krateIds=%q;\n", e.ID)
 	src.WriteString("      var __start=typeof performance!==\"undefined\"?performance.now():0;\n")
-	src.WriteString("      if (el.childNodes && el.childNodes.length) hydrate(__boundary,el); else render(__boundary,el);\n")
+	// A render over markup made without the page's path patches it (see
+	// islandRerenderMarker).
+	src.WriteString("      var __re=el.firstChild&&el.firstChild.nodeName===\"TEMPLATE\"&&el.firstChild.hasAttribute(\"data-krate-rerender\");\n")
+	src.WriteString("      if (__re) el.removeChild(el.firstChild);\n")
+	src.WriteString("      if (!__re && el.childNodes && el.childNodes.length) hydrate(__boundary,el); else render(__boundary,el);\n")
 	src.WriteString("      var __end=typeof performance!==\"undefined\"?performance.now():0;\n")
 	fmt.Fprintf(&src, "      (globalThis.__krate_island_hydration ||= {})[%q]={start:__start,end:__end,ms:__end-__start};\n", e.ID)
 	src.WriteString("      el.setAttribute(\"data-krate-island-hydrated\",\"\");\n")
@@ -790,7 +877,7 @@ func (b *Builder) buildIslandBundle(src, resolveDir string, ssr bool, plugin *ap
 		LogLevel:        api.LogLevelSilent,
 		Define:          b.clientEnvDefines(),
 		Alias:           islandAlias(b.Root, ssr),
-		Plugins:         []api.Plugin{purePrunePlugin(b.Root), guard.plugin(), islandCSSPlugin(sink), b.islandJSX("preact"), islandTagsPlugin(b.Root, ssr), reconcilerGuardPlugin(), reactDOMHintsPlugin(b.Root), reactCompatPluginFor(b.Root, ssr), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin()},
+		Plugins:         []api.Plugin{preactIslandActionPlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), purePrunePlugin(b.Root), guard.plugin(), islandCSSPlugin(sink), b.islandJSX("preact"), islandTagsPlugin(b.Root), reconcilerGuardPlugin(), reactDOMHintsPlugin(b.Root), reactCompatPluginFor(b.Root, ssr), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin()},
 	}
 	if prov != nil {
 		opts.Plugins = append(opts.Plugins, islandEntryPlugin(nil, prov.virtualModules()))
@@ -841,22 +928,30 @@ func (b *Builder) buildIslandBundle(src, resolveDir string, ssr bool, plugin *ap
 // says `jsxImportSource: "@krate/runtime"`, which esbuild applies to every
 // module under it, so the JSX options are given per module instead. A
 // module's own `@jsxImportSource` pragma still wins. It writes this build's
-// dev source locations into them.
+// dev source locations into them and replaces inline server actions with
+// action proxies (see hoistIslandInlineActions).
 func (b *Builder) islandJSX(importSource string) api.Plugin {
 	srcRoot := ""
 	if b.sourceLocations() {
 		srcRoot = b.Root
 	}
-	return islandJSXPluginFor(importSource, srcRoot)
+	return islandJSXPluginFor(importSource, b.Root, b.Cfg.BaseURLPath(), srcRoot)
 }
 
-// islandJSXPluginFor is islandJSXPlugin for another JSX runtime package
-// ("react" for real-React islands). A non-empty srcRoot writes dev source
-// locations into the project's own modules under it (see jsxsrc).
-func islandJSXPluginFor(importSource, srcRoot string) api.Plugin {
+// islandJSXPluginFor is islandJSX without a Builder. A non-empty srcRoot
+// writes dev source locations into the project's own modules under it (see
+// jsxsrc).
+func islandJSXPluginFor(importSource, root, basePath, srcRoot string) api.Plugin {
 	return api.Plugin{
 		Name: "krate-island-jsx",
 		Setup: func(pb api.PluginBuild) {
+			pb.OnResolve(api.OnResolveOptions{Filter: `^` + islandActionModule + `$`}, func(api.OnResolveArgs) (api.OnResolveResult, error) {
+				return api.OnResolveResult{Path: islandActionModule, Namespace: "krate-island-action"}, nil
+			})
+			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: "krate-island-action"}, func(api.OnLoadArgs) (api.OnLoadResult, error) {
+				src := islandActionHelperSource(basePath, importSource == "preact")
+				return api.OnLoadResult{Contents: &src, Loader: api.LoaderJS}, nil
+			})
 			pb.OnLoad(api.OnLoadOptions{Filter: `\.[jt]sx$`, Namespace: "file"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 				if strings.Contains(filepath.ToSlash(args.Path), "/node_modules/") {
 					return api.OnLoadResult{}, nil
@@ -870,10 +965,16 @@ func islandJSXPluginFor(importSource, srcRoot string) api.Plugin {
 					loader = api.LoaderJSX
 				}
 				source := string(data)
+				// Source locations first: they record offsets in the file as
+				// written. Inline action ids do not depend on offsets.
 				if srcRoot != "" {
 					if rel, ok := jsxsrc.RelPath(srcRoot, args.Path); ok {
 						source = jsxsrc.InjectSource(args.Path, source, rel)
 					}
+				}
+				source, err = hoistIslandInlineActions(root, args.Path, source)
+				if err != nil {
+					return api.OnLoadResult{}, err
 				}
 				if importSource == "preact" {
 					source = injectIslandTags(source)
@@ -912,7 +1013,13 @@ func reactDOMHintsPlugin(root string) api.Plugin {
 				if args.Kind == api.ResolveJSRequireCall {
 					return api.OnResolveResult{}, nil
 				}
-				return api.OnResolveResult{Path: "react-dom", Namespace: "krate-react-dom", PluginData: mentions(args.Importer, reactDOMExtraRe)}, nil
+				// One module per path: an importer that needs the extras gets
+				// its own, or the first importer would decide for all.
+				path := "react-dom"
+				if mentions(args.Importer, reactDOMExtraRe) {
+					path = "react-dom+extras"
+				}
+				return api.OnResolveResult{Path: path, Namespace: "krate-react-dom"}, nil
 			})
 			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: "krate-react-dom"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 				names := []string{"preload", "preinit", "preconnect", "prefetchDNS", "preloadModule", "preinitModule"}
@@ -926,7 +1033,7 @@ func reactDOMHintsPlugin(root string) api.Plugin {
 					}
 				}
 				extra := ""
-				if withExtras, _ := args.PluginData.(bool); withExtras {
+				if args.Path == "react-dom+extras" {
 					extra = reactCompatDOMExtras(root, &contents)
 				}
 				contents += "export default { ...__compat, " + list + extra + " };\n"
@@ -1087,7 +1194,8 @@ func reactCompatPluginFor(root string, server bool) api.Plugin {
 // @krate/runtime return getters for Krate-compiled components; a React-model
 // component reads usePathname() as a string and useSearchParams() as a
 // URLSearchParams, and must re-render when the URL changes. The bundle's own
-// React supplies useSyncExternalStore.
+// React supplies useSyncExternalStore. next/navigation, imported by a package
+// written for Next.js, resolves to the same module.
 func routerHooksPlugin(root string) api.Plugin {
 	const ns = "krate-router-hooks"
 	return api.Plugin{
@@ -1105,7 +1213,25 @@ func routerHooksPlugin(root string) api.Plugin {
 				}
 				return api.OnResolveResult{Path: "@krate/runtime", Namespace: ns}, nil
 			})
+			// A package written for Next.js imports next/navigation itself
+			// (the migrator rewrites only the project's imports). Next's hooks
+			// need its App Router mounted and throw "invariant expected app
+			// router to be mounted" here; the runtime has the same hooks.
+			pb.OnResolve(api.OnResolveOptions{Filter: `^next/navigation(\.js)?$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
+				if args.Kind == api.ResolveJSRequireCall || factoryOnce() == "" {
+					return api.OnResolveResult{}, nil
+				}
+				return api.OnResolveResult{Path: "next/navigation", Namespace: ns}, nil
+			})
 			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: ns}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
+				if args.Path == "krate-boundary-tags" {
+					contents := boundaryLinkShim
+					return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: root}, nil
+				}
+				if args.Path == "next/navigation" {
+					contents := nextNavigationShim
+					return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: root}, nil
+				}
 				names := []string{"usePathname", "useSearchParams", "useParams", "useRouter", "useSelectedLayoutSegment", "useSelectedLayoutSegments"}
 				contents := "export * from \"@krate/runtime\";\n" +
 					"import { useSyncExternalStore as __uses } from \"react\";\n" +
@@ -1114,11 +1240,29 @@ func routerHooksPlugin(root string) api.Plugin {
 				for _, n := range names {
 					contents += "export const " + n + " = __h." + n + ";\n"
 				}
+				// The runtime's own tags build DOM nodes, not Preact elements,
+				// and need a document; Preact code gets the boundary versions.
+				contents += "export { Head, Image, Link } from \"krate-boundary-tags\";\n"
 				return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: root}, nil
+			})
+			pb.OnResolve(api.OnResolveOptions{Filter: `^krate-boundary-tags$`}, func(api.OnResolveArgs) (api.OnResolveResult, error) {
+				return api.OnResolveResult{Path: "krate-boundary-tags", Namespace: ns}, nil
 			})
 		},
 	}
 }
+
+// nextNavigationShim is next/navigation for a package in a React-model
+// bundle: the runtime's hooks and navigation errors, plus the Next.js names
+// the runtime has no use for, so a package importing them still builds.
+const nextNavigationShim = `export { usePathname, useSearchParams, useParams, useRouter, useSelectedLayoutSegment, useSelectedLayoutSegments, redirect, permanentRedirect, notFound, forbidden, unauthorized } from "@krate/runtime";
+export const ReadonlyURLSearchParams = URLSearchParams;
+export const RedirectType = { push: "push", replace: "replace" };
+// Krate renders a page's head itself; styles a package collects this way are
+// inserted by its own client code.
+export function useServerInsertedHTML() {}
+export function unstable_rethrow() {}
+`
 
 // islandRequirePlugin lets CommonJS code (swr's use-sync-external-store shim,
 // older hook libraries) `require("react")`. The shared Preact modules are
@@ -1156,10 +1300,15 @@ func islandRequirePlugin() api.Plugin {
 	}
 }
 
-func (b *Builder) buildIslandSSR(src, resolveDir string, sink *islandCSSSink, prov *islandProviders) (string, error) {
+func (b *Builder) buildIslandSSR(src, resolveDir string, sink *islandCSSSink, prov *islandProviders, nav string) (string, error) {
 	out, err := b.buildIslandBundle(src, resolveDir, true, islandRenderToStringPlugin(resolveDir), sink, prov)
 	if err != nil {
 		return "", err
+	}
+	// The page the render is for: the router hooks have no location here.
+	// It is set at run time, so the bundle stays shared by every page.
+	if nav != "" {
+		out = append([]byte(nav), out...)
 	}
 	if res, ok := b.workerScript("islands-ssr", string(out), islandSSRReads); ok {
 		if res.Threw {
@@ -1169,7 +1318,7 @@ func (b *Builder) buildIslandSSR(src, resolveDir string, sink *islandCSSSink, pr
 			return "", errors.New(v.S)
 		}
 		if v := res.Reads[1]; v.IsString {
-			return v.S, nil
+			return markNavUnknown(v.S, res.Reads[2].Set && res.Reads[2].S == "true"), nil
 		}
 		return "", fmt.Errorf("island server render did not produce HTML")
 	}
@@ -1193,11 +1342,51 @@ func (b *Builder) buildIslandSSR(src, resolveDir string, sink *islandCSSSink, pr
 	if !ok {
 		return "", fmt.Errorf("island server render did not produce HTML")
 	}
-	return html, nil
+	unknown, _ := rt.GetGlobal("__KRATE_PRERENDER_NAV_UNKNOWN__")
+	return markNavUnknown(html, unknown == true), nil
 }
 
-// islandSSRReads read an island server render's error and markup.
-var islandSSRReads = []string{"globalThis.__krate_island_ssr_error", "globalThis.__krate_island_html"}
+// islandRerenderMarker leads the server markup of an island whose router
+// hooks did not know the page (a page rendered per request). The island then
+// renders over the markup instead of hydrating it: Preact's hydrate keeps the
+// server's attributes, so an active link class rendered for "/" would stay.
+const islandRerenderMarker = `<template data-krate-rerender></template>`
+
+func markNavUnknown(html string, unknown bool) string {
+	if !unknown || html == "" {
+		return html
+	}
+	return islandRerenderMarker + html
+}
+
+// islandPrerenderNav is the script that tells the router hooks of an island
+// server render which page it renders (globalThis.__KRATE_PRERENDER__ in
+// @krate/runtime's navigation), so usePathname() returns the page's path
+// instead of "/". params fill a dynamic page's segments.
+func islandPrerenderNav(page, pagesDir string, params map[string]string) string {
+	dynamic := isDynamicRoute(page, pagesDir)
+	if dynamic && params == nil {
+		// Rendered per request, or a template without its params.
+		return ""
+	}
+	path := routePathFor(page, pagesDir, params)
+	if path == "" {
+		return ""
+	}
+	nav := map[string]string{"pathname": path}
+	if dynamic {
+		nav["route"] = routeFromOutName(pageToOutput(page, pagesDir))
+	}
+	data, err := json.Marshal(nav)
+	if err != nil {
+		return ""
+	}
+	return "globalThis.__KRATE_PRERENDER__ = " + string(data) + ";\n"
+}
+
+// islandSSRReads read an island server render's error and markup, and
+// whether its router hooks ran without the page's path.
+var islandSSRReads = []string{"globalThis.__krate_island_ssr_error", "globalThis.__krate_island_html", "globalThis.__KRATE_PRERENDER_NAV_UNKNOWN__"}
 
 func islandRenderToStringPlugin(resolveDir string) *api.Plugin {
 	return &api.Plugin{
@@ -1332,24 +1521,22 @@ func injectIslandTagsFrom(src, spec string) string {
 	return "import { " + strings.Join(names, ", ") + " } from \"" + spec + "\"; " + src
 }
 
-// islandTagsPlugin serves the module injectIslandTags imports. In the client
-// bundle <Head> renders nothing: its content is lifted into the document head
-// at build time. In the server render it wraps its children in <krate-head>,
-// which liftIslandHead removes from the markup.
-func islandTagsPlugin(root string, ssr bool) api.Plugin {
+// islandTagsPlugin serves the module injectIslandTags imports. On the server
+// <Head> wraps its children in <krate-head>, which liftIslandHead moves into
+// the document head; in the browser it renders nothing in place and applies
+// its title and meta tags.
+func islandTagsPlugin(root string) api.Plugin {
 	const ns = "krate-island-tags"
-	head := "() => null"
-	if ssr {
-		head = "(p) => h(\"krate-head\", null, p.children)"
-	}
+	// Head and Image are the boundary versions, which a client component's
+	// server render module also uses (see boundaryLinkShim), so both renders
+	// agree.
 	contents := `import { h, Fragment } from "preact";
 const none = () => null;
-export const Head = ` + head + `;
+export { Head, Image } from "krate-boundary-tags";
 export const Script = none, Style = none, Icon = none;
 export const Suspense = (p) => h(Fragment, null, p.children);
 export const SyntaxHighlight = (p) => h("pre", null, h("code", null, p.children));
 export const Link = (p) => { const { children, prefetch, replace, scroll, ...rest } = p; return h("a", rest, children); };
-export const Image = (p) => h("img", p);
 `
 	return api.Plugin{
 		Name: "krate-island-tags",
@@ -1357,7 +1544,14 @@ export const Image = (p) => h("img", p);
 			pb.OnResolve(api.OnResolveOptions{Filter: `^krate-island-tags$`}, func(api.OnResolveArgs) (api.OnResolveResult, error) {
 				return api.OnResolveResult{Path: "krate-island-tags", Namespace: ns}, nil
 			})
-			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: ns}, func(api.OnLoadArgs) (api.OnLoadResult, error) {
+			pb.OnResolve(api.OnResolveOptions{Filter: `^krate-boundary-tags$`, Namespace: ns}, func(api.OnResolveArgs) (api.OnResolveResult, error) {
+				return api.OnResolveResult{Path: "krate-boundary-tags", Namespace: ns}, nil
+			})
+			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: ns}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
+				if args.Path == "krate-boundary-tags" {
+					shim := boundaryLinkShim
+					return api.OnLoadResult{Contents: &shim, Loader: api.LoaderJS, ResolveDir: root}, nil
+				}
 				return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: root}, nil
 			})
 		},

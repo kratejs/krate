@@ -85,7 +85,7 @@ renders (and inside server actions):
 | `headers()` | Request `Headers`, including `host`; also awaitable. `x-forwarded-host` is there only if the client or proxy sent it |
 | `cookies()` | Read-only view: `get(name)` returns `{ name, value }`, plus `getAll()` / `has()`; `set()` throws during a render |
 | `notFound()` | Stops rendering and answers 404 (the custom 404 page when present) |
-| `redirect(url)` | Stops rendering and redirects with `307` (a server action navigates the client). `permanentRedirect(url)` does the same with `308`, as in Next.js |
+| `redirect(url)` | Stops rendering and redirects with `307` (a server action navigates the client). `permanentRedirect(url)` does the same with `308`, as in Next.js. In a server action, `url` is a path or an absolute URL: one on the site's own host navigates to its path, another origin is a full page load, and `useActionState` keeps its state while the page is replaced |
 | `fetch` | The runtime's `fetch` |
 
 ## Errors
@@ -137,6 +137,9 @@ export default async function Home() {
   `bigint`, `Date`, `Map`, `Set`, typed arrays, `ArrayBuffer`, `DataView`,
   `Symbol.for` symbols, plain objects and arrays. They arrive in the client
   component as the same types, so a database row can be passed as it is.
+  A Promise (also nested, as in SWR's `fallback: { "/api/user": getUser() }`)
+  is awaited on the server and arrives settled: a Promise whose `status` and
+  `value` are already set, so `use()` and SWR read it without suspending.
   Server actions may be passed and stay callable. A function, class instance
   or unregistered symbol fails the build when it is written inline (`[KR7111]`)
   and fails the request with the prop name otherwise.
@@ -290,6 +293,16 @@ export default async function Settings() {
 - Props follow the `"use client"` rules: serializable values (see above) and server
   actions, no inline functions (`[KR7111]`). Put handlers in a `"use client"`
   wrapper, as in Next.js.
+- This holds even for a package component without `"use client"` that React
+  Server Components would run on the server, such as an MDX renderer that only
+  calls `useMemo` (pliny's `MDXLayoutRenderer`): a `components={{ Image }}` map
+  of your own components cannot be passed to it, and the request fails with an
+  error naming the package. Copy the component into your project, where Krate
+  compiles it as a server component, or render it from a `"use client"` module
+  that imports the components itself.
+- Only the package's components cross the boundary. A function or value the
+  server tree imports from the same package (pliny's `sortPosts`, next-intl's
+  `getTranslations`) is the package's own, so the server can call it.
 - A local module that renders such components needs no directive unless it
   uses hooks or event handlers. Calling a hook of an npm React library
   (zustand, react-hook-form, swr, ...) outside a `"use client"` module is

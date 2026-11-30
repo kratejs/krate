@@ -13,7 +13,7 @@
 // languages, media, types), openGraph, twitter, icons, manifest, themeColor,
 // viewport (string), verification, appleWebApp, formatDetection, category,
 // itunes, appLinks, archives, assets, bookmarks and other. metadataBase resolves
-// relative URLs. Anything else is ignored.
+// relative URLs (not icons, which stay as written). Anything else is ignored.
 
 import { httpFallbackStatus, isDynamicUsageError, redirectTarget, thenableRecord } from './request-context.js';
 
@@ -147,6 +147,9 @@ export interface Viewport {
   colorScheme?: string;
 }
 
+// The viewport Next.js starts from before merging viewport exports.
+const DEFAULT_VIEWPORT: Viewport = { width: 'device-width', initialScale: 1 };
+
 /** The resolved viewport of the parent segments. */
 export type ResolvingViewport = Promise<Viewport>;
 
@@ -274,7 +277,16 @@ export async function resolveMetadata(segments: MetadataSegment[], rawProps: Met
     if (own) acc = mergeSegment(acc, own);
     if (mod && mod.viewport && typeof mod.viewport === 'object') {
       const { themeColor, colorScheme, ...rest } = mod.viewport;
-      acc = mergeSegment(acc, { viewport: rest, ...(themeColor !== undefined ? { themeColor } : {}), ...(colorScheme !== undefined ? { colorScheme } : {}) });
+      // Like Next.js, a viewport export sets only the keys it names, over the
+      // parents' viewport and the defaults (width=device-width, initial-scale=1).
+      const merged: Partial<Metadata> = {};
+      if (Object.keys(rest).length > 0) {
+        const prev = acc.metadata.viewport;
+        merged.viewport = { ...(prev && typeof prev === 'object' ? prev : DEFAULT_VIEWPORT), ...rest };
+      }
+      if (themeColor !== undefined) merged.themeColor = themeColor;
+      if (colorScheme !== undefined) merged.colorScheme = colorScheme;
+      acc = mergeSegment(acc, merged);
     }
     if (seg.files) acc = mergeFiles(acc, fillParams(seg.files, rawProps.params), own);
   }
@@ -451,7 +463,9 @@ export function renderMetadataTags(md: Metadata, templates: { openGraph?: string
   push(meta('name', 'category', md.category));
   if (md.itunes) push(meta('name', 'apple-itunes-app', `app-id=${md.itunes.appId}${md.itunes.appArgument ? `, app-argument=${md.itunes.appArgument}` : ''}`));
 
-  if (md.icons) renderIcons(md.icons, base, push);
+  // Icons keep the URL as written (Next.js does not resolve them against
+  // metadataBase); a relative URL is served from the site itself.
+  if (md.icons) renderIcons(md.icons, push);
   if (md.verification) {
     const v = md.verification;
     for (const x of toArray(v.google)) push(meta('name', 'google-site-verification', x));
@@ -498,12 +512,12 @@ export function renderMetadataTags(md: Metadata, templates: { openGraph?: string
   return tags.join('\n');
 }
 
-function renderIcons(icons: NonNullable<Metadata['icons']>, base: string | undefined, push: (t: string) => void): void {
+function renderIcons(icons: NonNullable<Metadata['icons']>, push: (t: string) => void): void {
   const asDesc = (i: Icon, rel: string): IconDescriptor => (typeof i === 'string' || i instanceof URL ? { url: i, rel } : { rel, ...i });
   const emit = (list: Icon | Icon[] | undefined, rel: string) => {
     for (const i of toArray(list)) {
       const d = asDesc(i, rel);
-      push(link({ rel: d.rel || rel, href: resolveBaseJoin(d.url, base), type: d.type, sizes: d.sizes, media: d.media, color: d.color, fetchpriority: d.fetchPriority }));
+      push(link({ rel: d.rel || rel, href: String(d.url), type: d.type, sizes: d.sizes, media: d.media, color: d.color, fetchpriority: d.fetchPriority }));
     }
   };
   if (typeof icons === 'string' || icons instanceof URL || Array.isArray(icons)) {

@@ -471,7 +471,7 @@ func (b *builder) buildJSXSlot(el *ast.JSXElement, parentID string) []SlotNode {
 		return []SlotNode{&StaticHTML{HTML: ""}}
 	case "Image":
 		if b.transformImage != nil {
-			transformed, ds := b.transformImage(el)
+			transformed, ds := b.transformImage(b.resolveImageProps(el))
 			for _, d := range ds {
 				b.hookDiagAt(el.Position, d)
 			}
@@ -1268,7 +1268,10 @@ func (b *builder) buildMetaOpeningTag(el *ast.JSXElement, tag string) string {
 	var buf strings.Builder
 	buf.WriteByte('<')
 	buf.WriteString(tag)
-	for _, attr := range el.Opening.Attributes {
+	// A spread the build can resolve (`{...dataAttributes}`) becomes
+	// attributes; one it cannot is still skipped.
+	attrs, _ := b.expandSpreadAttrs(el.Opening.Attributes)
+	for _, attr := range attrs {
 		if attr.Spread || attr.Name == "dangerouslySetInnerHTML" {
 			continue
 		}
@@ -1586,7 +1589,7 @@ func (b *builder) buildElementOpening(el *ast.JSXElement, handlers []HandlerDecl
 			continue
 		}
 		if u, ok := actionAttrs[attr]; ok {
-			buf.WriteString(renderActionAttr(name, attr.Name, u))
+			buf.WriteString(RenderActionAttr(name, attr.Name, u))
 			continue
 		}
 		if isFormActionAttr(attr.Name) && attr.Value != nil && b.isFunctionAction(attr.Value) {
@@ -1651,8 +1654,14 @@ func (b *builder) buildElementOpening(el *ast.JSXElement, handlers []HandlerDecl
 func (b *builder) actionAttrURL(expr ast.Expr) (string, bool) {
 	switch e := expr.(type) {
 	case *ast.Identifier:
-		u, ok := b.actionURLs[e.Name]
-		return u, ok
+		if u, ok := b.actionURLs[e.Name]; ok {
+			return u, true
+		}
+		// A destructured action prop (function Form({ action })) folds to
+		// the endpoint the parent passed.
+		if raw, ok := b.localProps[e.Name]; ok && !b.isSignalName(e.Name) {
+			return ActionEndpoint(raw)
+		}
 	case *ast.MemberExpr:
 		if id, ok := e.Object.(*ast.Identifier); ok && id.Name == "props" && !e.Computed {
 			if prop, ok := e.Property.(*ast.Identifier); ok {
@@ -5036,6 +5045,82 @@ func hasComponentChildren(children []ast.JSXChild) bool {
 		}
 	}
 	return false
+}
+
+// resolveImageProps returns el with the props a component passes through to
+// <Image> resolved for this call site: rest and props spreads expand to the
+// call-site attributes, and an attribute whose value folds to a string,
+// number or boolean becomes that literal, so the lowering hook sees
+// `<Img src="/a.png"/>` through `<Image {...props}/>` or `src={src}`.
+func (b *builder) resolveImageProps(el *ast.JSXElement) *ast.JSXElement {
+	attrs, _ := b.expandForwardedSpreadAttrs(el.Opening.Attributes)
+	out := make([]*ast.JSXAttr, 0, len(attrs))
+	changed := len(attrs) != len(el.Opening.Attributes)
+	for _, a := range attrs {
+		if a == nil || a.Spread || a.Value == nil {
+			out = append(out, a)
+			continue
+		}
+		if _, isLit := a.Value.(*ast.Literal); isLit {
+			out = append(out, a)
+			continue
+		}
+		// A value that reads state keeps its initial value only; it stays
+		// dynamic so the lowering reports it.
+		if b.referencesSignal(a.Value) || b.readsLiveProp(a.Value) || b.namesLiveProp(a.Value) {
+			out = append(out, a)
+			continue
+		}
+		if lit := ScalarLiteral(b.evalValue(a.Value), a.Value.Pos()); lit != nil {
+			cp := *a
+			cp.Value = lit
+			out = append(out, &cp)
+			changed = true
+			continue
+		}
+		out = append(out, a)
+	}
+	if !changed {
+		return el
+	}
+	cp := *el
+	opening := *el.Opening
+	opening.Attributes = out
+	cp.Opening = &opening
+	return &cp
+}
+
+// namesLiveProp reports whether expr reads a live prop through its
+// destructured parameter name (`({ src }) => <Image src={src}/>`).
+func (b *builder) namesLiveProp(expr ast.Expr) bool {
+	if len(b.liveProps) == 0 {
+		return false
+	}
+	found := false
+	WalkAST(expr, func(n any) bool {
+		if id, ok := n.(*ast.Identifier); ok && b.liveProps[id.Name] {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// ScalarLiteral is the literal for a known string, number or boolean value.
+func ScalarLiteral(v jsvalue.Value, pos ast.Pos) ast.Expr {
+	switch v.Kind() {
+	case jsvalue.KindString:
+		return &ast.Literal{Position: pos, Kind: ast.StringLit, Value: v.StringValue()}
+	case jsvalue.KindNumber:
+		return &ast.Literal{Position: pos, Kind: ast.NumberLit, Value: jsvalue.NumberToString(v.NumberValue())}
+	case jsvalue.KindBool:
+		val := "false"
+		if v.BoolValue() {
+			val = "true"
+		}
+		return &ast.Literal{Position: pos, Kind: ast.BoolLit, Value: val}
+	}
+	return nil
 }
 
 // isNonClientBuiltinTag reports tags the compiler handles itself (meta, media,

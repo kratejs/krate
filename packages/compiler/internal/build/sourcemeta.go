@@ -45,6 +45,12 @@ const (
 
 	metaBanner = metaBannerOpen + ` import { fileURLToPath as __krateMetaPath } from 'node:url'; import { dirname as __krateMetaDirname } from 'node:path'; const __krateMetaRoot = new URL("` + metaPlaceholder + `", import.meta.url); const __krateMetaURL = (p) => new URL(p, __krateMetaRoot).href; const __krateMetaFile = (p) => __krateMetaPath(new URL(p, __krateMetaRoot)); const __krateMetaDir = (p) => __krateMetaDirname(__krateMetaFile(p)); ` + metaBannerClose
 
+	// metaRequireDecl gives CommonJS code in the bundle a require() (a
+	// package kept external, a built-in): esbuild's __require shim throws
+	// "Dynamic require" without one. It sits inside the banner, so a deploy
+	// bundle that includes this module drops it with the rest.
+	metaRequireDecl = `import { createRequire as __krateNodeRequire } from 'node:module'; const require = __krateNodeRequire(import.meta.url); `
+
 	// metaStubDecls replaces the banner of an already built module in a
 	// bundle for a platform that has no file system layout to name (see
 	// metaModeStub): the paths are relative to the working directory.
@@ -123,10 +129,14 @@ func (sm *sourceMeta) apply(opts *api.BuildOptions) *sourceMeta {
 		for k, v := range opts.Banner {
 			next[k] = v
 		}
+		banner := metaBanner
+		if !strings.Contains(next["js"], "const require =") {
+			banner = metaBannerOpen + " " + metaRequireDecl + strings.TrimPrefix(metaBanner, metaBannerOpen+" ")
+		}
 		if prev := next["js"]; prev != "" {
-			next["js"] = prev + "\n" + metaBanner
+			next["js"] = prev + "\n" + banner
 		} else {
-			next["js"] = metaBanner
+			next["js"] = banner
 		}
 		opts.Banner = next
 	}

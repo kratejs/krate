@@ -137,7 +137,10 @@ func sliceModule(path string, exports []string) (moduleSlice, bool) {
 		roots[idx] = true
 	}
 	if len(roots) == 0 {
-		return moduleSlice{}, false
+		// The module exports none of the names (an opaque export form returned
+		// above), so nothing of it is needed: its imports, which may reach
+		// server-only code, stay out of the evaluation.
+		return moduleSlice{Path: filepath.Join(filepath.Dir(path), ".krate-slice-"+filepath.Base(path)), Source: "export {};\n"}, true
 	}
 
 	included := map[int]bool{}

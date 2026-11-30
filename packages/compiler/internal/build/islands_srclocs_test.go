@@ -28,7 +28,7 @@ func TestIslandJSXSourceLocations(t *testing.T) {
 			Write:       false,
 			Format:      api.FormatESModule,
 			External:    []string{"preact", "preact/*"},
-			Plugins:     []api.Plugin{islandJSXPluginFor("preact", srcRoot)},
+			Plugins:     []api.Plugin{islandJSXPluginFor("preact", srcRoot, "", srcRoot)},
 			LogLevel:    api.LogLevelSilent,
 		})
 		if len(res.Errors) > 0 || len(res.OutputFiles) == 0 {

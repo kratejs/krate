@@ -12,7 +12,8 @@ import (
 
 // TestServerActionRedirectInBrowser submits hydrated forms whose server action
 // calls redirect(): the SPA router must swap the page without page errors,
-// for both a plain function action and a useActionState dispatch.
+// for a plain function action, a useActionState dispatch, an absolute URL on
+// the site's origin and a client component's useActionState.
 func TestServerActionRedirectInBrowser(t *testing.T) {
 	t.Parallel()
 	browser := strings.ToLower(strings.TrimSpace(os.Getenv("KRATE_BROWSER")))
@@ -36,6 +37,7 @@ func TestServerActionRedirectInBrowser(t *testing.T) {
 	if err := linkRuntimePackage(t, filepath.Join(root, "node_modules", "@krate")); err != nil {
 		t.Fatal(err)
 	}
+	withPreact(t, root)
 	if err := os.MkdirAll(filepath.Join(root, "packages"), 0755); err != nil {
 		t.Fatal(err)
 	}

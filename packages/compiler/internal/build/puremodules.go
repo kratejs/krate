@@ -12,9 +12,9 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/tsstrip"
 )
 
-// pureModuleMark tags the inner resolve of purePrunePlugin so the plugin does
-// not resolve its own request again.
-type pureModuleMark struct{}
+// pureModulePlugin names purePrunePlugin in the mark of its inner resolve
+// (see innerResolve), so it does not resolve its own request again.
+const pureModulePlugin = "krate-pure-modules"
 
 // purePrunePlugin lets esbuild drop a project module that nothing uses and
 // whose top level only declares things (imports, exports, functions,
@@ -33,7 +33,7 @@ func purePrunePlugin(projectRoot string) api.Plugin {
 func purePrunePluginMemo(projectRoot string, memo *resolveMemo) api.Plugin {
 	root := canonicalPath(projectRoot)
 	return api.Plugin{
-		Name: "krate-pure-modules",
+		Name: pureModulePlugin,
 		Setup: func(pb api.PluginBuild) {
 			// Only imports made by a file-namespace module are acted on.
 			pb.OnResolve(api.OnResolveOptions{Filter: `.*`, Namespace: "file"}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
@@ -45,14 +45,14 @@ func purePrunePluginMemo(projectRoot string, memo *resolveMemo) api.Plugin {
 
 func pureResolve(pb api.PluginBuild, root string, args api.OnResolveArgs, memo *resolveMemo) (api.OnResolveResult, error) {
 
-	if _, inner := args.PluginData.(pureModuleMark); inner || args.Kind == api.ResolveEntryPoint || args.Importer == "" ||
+	if resolvedBy(args.PluginData, pureModulePlugin) || args.Kind == api.ResolveEntryPoint || args.Importer == "" ||
 		args.Namespace != "file" || strings.Contains(filepath.ToSlash(args.Importer), "/node_modules/") {
 		return api.OnResolveResult{}, nil
 	}
 	r := memo.resolve(args, func() api.ResolveResult {
 		return pb.Resolve(args.Path, api.ResolveOptions{
 			Importer: args.Importer, Namespace: args.Namespace, ResolveDir: args.ResolveDir,
-			Kind: args.Kind, PluginData: pureModuleMark{}, With: args.With,
+			Kind: args.Kind, PluginData: innerResolveBy(args.PluginData, pureModulePlugin), With: args.With,
 		})
 	})
 	if r.failed || r.external || r.namespace != "file" || r.path == "" {

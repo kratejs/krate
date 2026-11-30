@@ -1,6 +1,7 @@
 package bundler
 
 import (
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -347,14 +348,24 @@ func RewriteReact(prog *ast.Program) {
 // React patterns whose Krate semantics differ (see internal/diag
 // codes_effects.go). file and src position the diagnostics.
 func RewriteReactDiag(prog *ast.Program, file, src string) []diag.Diagnostic {
+	return rewriteReactDiag(prog, file, src, nil)
+}
+
+// rewriteReactDiag is RewriteReactDiag with a lookup that reports whether the
+// module an import specifier names is lowered like React source. A module
+// that calls a hook of such a module reads the hook's result as a derived
+// getter, so it is lowered like React source too (see reactHookSources).
+func rewriteReactDiag(prog *ast.Program, file, src string, reactSource func(spec string) bool) []diag.Diagnostic {
+	var hookSources []string
+	if reactSource != nil && !inNodeModules(file) {
+		hookSources = projectHookSources(prog)
+	}
 	renameReservedBindings(prog)
 	if !inNodeModules(file) {
 		rewriteRadixSlotImport(prog)
 	}
 	renameMemberTagImports(prog)
-	if !inNodeModules(file) {
-		normalizePropsParam(prog)
-	}
+	normalizePropsParam(prog, inNodeModules(file))
 	ctx := &reactCtx{imports: map[string]string{}, fragmentNames: map[string]bool{}, jsxCall: map[string]string{}, compat: map[string]bool{}, file: file, src: src, susp: newSuspenseState()}
 	ctx.fnNames = functionNames(prog.Body)
 	if !inNodeModules(file) {
@@ -484,6 +495,12 @@ func RewriteReactDiag(prog *ast.Program, file, src string) []diag.Diagnostic {
 		ctx.fragmentNames[ctx.alias] = true
 	}
 	ctx.react = len(ctx.imports) > 0 || ctx.alias != "" || ctx.domAlias != "" || ctx.routerHooks
+	for _, spec := range hookSources {
+		if ctx.react {
+			break
+		}
+		ctx.react = reactSource(spec)
+	}
 
 	for i := len(toRemove) - 1; i >= 0; i-- {
 		idx := toRemove[i]
@@ -1126,7 +1143,7 @@ func (c *reactCtx) lowerJSXCall(call *ast.CallExpr, sc *scope) (ast.Expr, bool) 
 		return nil, false
 	}
 
-	obj, ok := propsExpr.(*ast.ObjectExpr)
+	obj, ok := jsxPropsObject(propsExpr)
 	if !ok {
 		return nil, false
 	}
@@ -1176,9 +1193,48 @@ func (c *reactCtx) lowerJSXCall(call *ast.CallExpr, sc *scope) (ast.Expr, bool) 
 	return el, true
 }
 
+// spreadHelperRe matches the helpers esbuild lowers object spread to for
+// older targets (`{ ...a, b }` is `__spreadProps(__spreadValues({}, a), { b })`),
+// which precompiled packages pass as jsx() props.
+var spreadHelperRe = regexp.MustCompile(`^__spread(Values|Props)\d*$`)
+
+// jsxPropsObject is the props object of a jsx() call: an object literal, or
+// a spread-helper call over object literals and spread values, read as the
+// object literal it was compiled from. ok is false for any other expression.
+func jsxPropsObject(expr ast.Expr) (*ast.ObjectExpr, bool) {
+	switch e := expr.(type) {
+	case *ast.ObjectExpr:
+		return e, true
+	case *ast.CallExpr:
+		id, ok := e.Callee.(*ast.Identifier)
+		if !ok || !spreadHelperRe.MatchString(id.Name) || len(e.Args) == 0 {
+			return nil, false
+		}
+		// The first argument is the target the helper writes into; only a
+		// fresh object keeps the call free of effects on other values.
+		first, ok := jsxPropsObject(e.Args[0])
+		if !ok {
+			return nil, false
+		}
+		out := &ast.ObjectExpr{Properties: append([]*ast.ObjectProp(nil), first.Properties...)}
+		for _, arg := range e.Args[1:] {
+			if obj, ok := jsxPropsObject(arg); ok {
+				out.Properties = append(out.Properties, obj.Properties...)
+				continue
+			}
+			if u, spread := arg.(*ast.UnaryExpr); spread && u.Op == "..." {
+				return nil, false
+			}
+			out.Properties = append(out.Properties, &ast.ObjectProp{Spread: true, Value: arg})
+		}
+		return out, true
+	}
+	return nil, false
+}
+
 // jsxChildrenFromProps extracts the `children` prop of a jsx() props object.
 func (c *reactCtx) jsxChildrenFromProps(props ast.Expr, sc *scope) []ast.JSXChild {
-	obj, ok := props.(*ast.ObjectExpr)
+	obj, ok := jsxPropsObject(props)
 	if !ok {
 		return nil
 	}

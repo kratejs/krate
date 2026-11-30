@@ -45,6 +45,37 @@ export function describeValue(v: unknown): string {
   return typeof v;
 }
 
+type Settled = Promise<unknown> & { status?: string; value?: unknown; reason?: unknown };
+
+/**
+ * Awaits the Promises nested in v (through plain objects and arrays), as
+ * React Server Components do for a Promise prop, and records each result on
+ * the promise the way React tracks a thenable (status, value or reason). A
+ * render that reads one with use() then gets the value without suspending,
+ * and encodeProp can send it to the client.
+ */
+export async function settleThenables(v: unknown, seen: Set<object> = new Set()): Promise<void> {
+  if (!v || typeof v !== "object" || seen.has(v)) return;
+  seen.add(v);
+  if (v instanceof Promise) {
+    const p = v as Settled;
+    if (p.status !== "fulfilled" && p.status !== "rejected") {
+      try {
+        p.value = await p;
+        p.status = "fulfilled";
+      } catch (err) {
+        p.reason = err;
+        p.status = "rejected";
+      }
+    }
+    if (p.status === "fulfilled") await settleThenables(p.value, seen);
+    return;
+  }
+  const proto = Object.getPrototypeOf(v);
+  if (Array.isArray(v)) await Promise.all(v.map((x) => settleThenables(x, seen)));
+  else if (proto === Object.prototype || proto === null) await Promise.all(Object.values(v).map((x) => settleThenables(x, seen)));
+}
+
 // encodeProp converts one prop value. A top-level undefined is dropped by the
 // caller (an absent prop); nested ones are kept as an "U" tag.
 export function encodeProp(v: unknown, path: string, hooks: FlightHooks): unknown {
@@ -83,6 +114,16 @@ export function encodeProp(v: unknown, path: string, hooks: FlightHooks): unknow
       throw hooks.fail(path, "JSX", "pass JSX as a prop value, an array of JSX, or as children; JSX nested inside an object cannot be sent to a client component");
     }
     const proto = Object.getPrototypeOf(v);
+    if (v instanceof Promise) {
+      // Settled by settleThenables; the client gets an already settled promise.
+      const p = v as Settled;
+      if (p.status === "fulfilled") return tag("P", encodeProp(p.value, `${path}.then()`, hooks));
+      if (p.status === "rejected") {
+        const r = p.reason as { message?: unknown } | undefined;
+        return tag("PX", r && typeof r.message === "string" ? r.message : String(p.reason));
+      }
+      throw hooks.fail(path, "a Promise that has not settled", "await the value before passing it, or pass the Promise straight from the server component");
+    }
     if (proto === Date.prototype) {
       const t = (v as Date).getTime();
       return tag("D", Number.isNaN(t) ? null : t);

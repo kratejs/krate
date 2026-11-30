@@ -77,6 +77,20 @@ func (b *Builder) routeRuntimeDecision(metafile string, rt apiRouteRuntime) rout
 	return d
 }
 
+// middlewareNeedsNode reports the first unguarded reference in a middleware
+// bundle built for the embedded runtime to an API that runtime lacks, unless
+// ssr.middlewareRuntime asks for "quickjs" by name (then KR7160 reports it).
+func (b *Builder) middlewareNeedsNode(metafile string) (jsruntime.CompatRef, string, bool) {
+	if explicitQuickJS(b.Cfg.SSR.MiddlewareRuntime) {
+		return jsruntime.CompatRef{}, "", false
+	}
+	scan := jsruntime.ScanCompatFiles(esbuildBundledInputs(metafile))
+	if !scan.Complete {
+		return jsruntime.CompatRef{}, "", false
+	}
+	return jsruntime.FirstUnsupportedRef(scan, b.Root)
+}
+
 // reportRouteMove prints the info line for a route routeRuntimeDecision moved
 // to Node.
 func reportRouteMove(file, apiSrcDir, reason string) {

@@ -10,7 +10,7 @@
 import { getRequestContext } from './request-context.js';
 import * as serverNav from './navigation-server.js';
 import { krateRouter } from './router.js';
-import { krateRouteStore, krateMatchParams, krateLayoutSegments } from './navigation.js';
+import { krateRouteStore, krateMatchParams, krateLayoutSegments, krateMarkPrerenderUnknown } from './navigation.js';
 import type { AppRouterInstance } from './navigation.js';
 
 type ParamValue = string | string[];
@@ -63,6 +63,7 @@ export function createValueNavigationHooks(useSyncExternalStore: UseSyncExternal
     },
     useSearchParams() {
       if (getRequestContext()) return serverNav.useSearchParams();
+      krateMarkPrerenderUnknown();
       const s = route();
       if (s.search !== paramsKey) {
         paramsKey = s.search;

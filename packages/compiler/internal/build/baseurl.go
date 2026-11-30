@@ -16,6 +16,12 @@ import (
 // files into. Their URLs always belong to this site.
 var generatedURLPrefixes = []string{"/assets/", "/chunks/", "/workers/", "/_krate/"}
 
+// isFrameworkOutputURL reports whether a URL path is in a directory only the
+// build writes to. /assets/ is left out: apps keep their own files there too.
+func isFrameworkOutputURL(p string) bool {
+	return strings.HasPrefix(p, "/chunks/") || strings.HasPrefix(p, "/workers/") || strings.HasPrefix(p, "/_krate/")
+}
+
 // basePathBanner is the esbuild banner that gives server-side code the site
 // base path, which reaches the browser through window.__KRATE_CFG__. It returns
 // nil for a site at the root.

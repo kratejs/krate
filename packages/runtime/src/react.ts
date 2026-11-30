@@ -612,6 +612,12 @@ export function flushSync<T>(fn: () => T): T {
   return fn();
 }
 
+// react-dom resolves to this module in page bundles and build-time
+// evaluation, so it has the react-dom exports of the server facade (hints.ts)
+// too: the APIs React 19 removed import fine and only a call fails, with
+// KR8001.
+export { unstable_batchedUpdates, findDOMNode, render, hydrate, unmountComponentAtNode } from './hints.js';
+
 /**
  * Runtime portal (content rendered by `h()` after hydration; compiled source
  * components lower createPortal to an anchor instead, see portal.ts). The

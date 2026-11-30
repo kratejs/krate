@@ -198,6 +198,22 @@ function safeExternalRedirect(value) {
   } catch { return ''; }
 }
 
+// actionRedirectTarget takes what Next's redirect() takes: a path or an
+// absolute URL. A URL on the request's host becomes its path; another origin
+// is followed with a full navigation, but only when redirect() itself named
+// it (thrown), never from an action's returned value.
+function actionRedirectTarget(value, host, thrown) {
+  const none = { to: '', external: false };
+  if (typeof value !== 'string') return none;
+  const v = value.trim();
+  if (!/^https?:\/\//i.test(v)) return { to: safeActionRedirect(v), external: false };
+  let u;
+  try { u = new URL(v); } catch { return none; }
+  const own = String(host || '').split(',')[0].trim().toLowerCase();
+  if (own && u.host.toLowerCase() === own) return { to: safeActionRedirect(u.pathname + u.search + u.hash), external: false };
+  return thrown ? { to: safeExternalRedirect(v), external: true } : none;
+}
+
 function parseActionCookies(header) {
   const jar = new Map();
   for (const part of String(header || '').split(';')) {
@@ -438,12 +454,13 @@ async function krateRunAction(req, urlPath, search) {
   let result;
   let redirect = '';
   let external = false;
+  let thrown = false;
   let failure = null;
   let fallback = 0;
   try {
     result = await REVALIDATE_STORE.run(revalidateScope, () => ACTION_STORE.run(ctx, () => fn(...args)));
   } catch (e) {
-    if (e && typeof e.__krateRedirect === 'string') { redirect = e.__krateRedirect; external = e.__krateRedirectExternal === true; }
+    if (e && typeof e.__krateRedirect === 'string') { redirect = e.__krateRedirect; external = e.__krateRedirectExternal === true; thrown = true; }
     else if ((fallback = krateHTTPFallback(e))) failure = null;
     else failure = e === undefined ? new Error('undefined') : e;
   }
@@ -456,7 +473,8 @@ async function krateRunAction(req, urlPath, search) {
     if (!failure) failure = e;
   }
   if (!redirect && result && typeof result === 'object' && typeof result.redirect === 'string') redirect = result.redirect;
-  redirect = external ? safeExternalRedirect(redirect) : safeActionRedirect(redirect);
+  if (external) redirect = safeExternalRedirect(redirect);
+  else ({ to: redirect, external } = actionRedirectTarget(redirect, req.headers.get('x-forwarded-host') || req.headers.get('host'), thrown));
   if (fallback && !failure) {
     // notFound(), forbidden() or unauthorized() in an action: JSON for the fetch
     // client; a native form post gets the status and the host swaps in the

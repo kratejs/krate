@@ -192,7 +192,7 @@ func moduleBindingNames(prog *ast.Program) map[string]bool {
 func vendorLocalNames(v []vendorImport) map[string]bool {
 	out := make(map[string]bool, len(v))
 	for _, u := range v {
-		if !strings.HasPrefix(u.Source, "node:") {
+		if !u.Builtin {
 			out[u.Local] = true
 		}
 	}
@@ -207,7 +207,7 @@ func (b *Builder) applyClientModuleStmts(opts *irtree.BuildOptions, bundle *bund
 		return
 	}
 	opts.ClientModuleStmts = stmts
-	opts.VendorLocals = vendorLocalNames(collectVendorImports(bundle))
+	opts.VendorLocals = vendorLocalNames(collectVendorImports(bundle, b.Root))
 }
 
 // packageImportNames returns the bindings m imports from packages (bare

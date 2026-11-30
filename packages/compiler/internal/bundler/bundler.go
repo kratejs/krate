@@ -154,6 +154,10 @@ type Bundler struct {
 	// so shared modules are parsed once instead of once per page. May be nil.
 	cache *ModuleCache
 
+	// reactModules memoizes, per bundle, which project modules are lowered
+	// like React source (hook_modules.go).
+	reactModules   map[string]reactHookModule
+	reactModulesMu sync.Mutex
 	// tsOpts are the tsconfig options used when stripping TypeScript.
 	tsOpts tsstrip.Options
 
@@ -333,6 +337,19 @@ var assetExtensions = map[string]bool{
 	".mp4": true, ".webm": true, ".ogv": true, ".mp3": true, ".wav": true,
 	".ogg": true, ".flac": true,
 	".woff": true, ".woff2": true, ".ttf": true, ".otf": true, ".eot": true,
+}
+
+// IsAssetFile reports whether an import of path is a copied asset whose
+// import value is its hashed URL.
+func IsAssetFile(path string) bool {
+	return assetExtensions[strings.ToLower(filepath.Ext(path))]
+}
+
+// AssetURL is the site URL (without a base path) a page bundle gives the asset
+// file named base with contents data.
+func AssetURL(base string, data []byte) string {
+	ext := filepath.Ext(base)
+	return "/assets/" + strings.TrimSuffix(base, ext) + "-" + hashBytes(data) + ext
 }
 
 // pathAlias is an internal representation of a TypeScript path alias.
@@ -534,7 +551,7 @@ func (b *Bundler) unresolvedImportError(mod *Module, imp string) error {
 	if resolver.IsCompiledDependency(mod.Path) {
 		return nil
 	}
-	if reactCompatSpecifier(imp) != "" || strings.HasPrefix(imp, "node:") || strings.HasPrefix(imp, "cloudflare:") {
+	if reactCompatSpecifier(imp) != "" || resolver.IsNodeBuiltin(imp) || strings.HasPrefix(imp, "cloudflare:") {
 		return nil
 	}
 	// The client runtime is shipped by the compiler (window globals), so its
@@ -608,6 +625,7 @@ func (b *Bundler) Bundle(entry string) (*Bundle, error) {
 	b.actionImports = make(map[string]string)
 	b.actionErr = nil
 	b.syncActionErrs = nil
+	b.reactModules = nil
 
 	err := b.resolveModule(entry, true)
 	if err != nil {
@@ -912,10 +930,7 @@ func (b *Bundler) resolveAssetModule(path, abs string, mtime time.Time, size int
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", path, err)
 	}
-	base := filepath.Base(path)
-	ext := filepath.Ext(base)
-	name := strings.TrimSuffix(base, ext)
-	url := "/assets/" + name + "-" + hashBytes(data) + ext
+	url := AssetURL(filepath.Base(path), data)
 	b.assets[abs] = url
 	if statOK {
 		b.cache.putAsset(abs, &assetEntry{mtime: mtime, size: size, url: url})
@@ -986,7 +1001,8 @@ func (b *Bundler) resolveTSXModule(path, abs string, mtime time.Time, size int64
 	if motionjsx.Mentions(src) {
 		motionjsx.Rewrite(prog)
 	}
-	reactDiags, err := splitReactDiags(RewriteReactDiag(prog, path, src))
+	hookDeps := map[string]bool{}
+	reactDiags, err := splitReactDiags(rewriteReactDiag(prog, path, src, b.reactSourceLookup(path, hookDeps)))
 	if err != nil {
 		return err
 	}
@@ -1022,6 +1038,7 @@ func (b *Bundler) resolveTSXModule(path, abs string, mtime time.Time, size int64
 		mod.Diagnostics = append(mod.Diagnostics, b.envReadDiags(path, src, prog, mod.ComponentClass)...)
 		reactDiags = mod.Diagnostics
 	}
+	stubUnexposedEnv(src, prog, mod.ComponentClass)
 	if b.srcLocs && inApp {
 		if rel, ok := jsxsrc.RelPath(b.root, abs); ok {
 			jsxsrc.Annotate(prog, rel)
@@ -1036,7 +1053,7 @@ func (b *Bundler) resolveTSXModule(path, abs string, mtime time.Time, size int64
 		b.cache.putProgram(abs, &programEntry{
 			mtime: mtime, size: size, program: prog, source: src,
 			imports: append([]string(nil), mod.Imports...), compClass: mod.ComponentClass,
-			diags: reactDiags, srcLocs: b.srcLocs,
+			diags: reactDiags, deps: snapshotCSSDeps(hookDeps), srcLocs: b.srcLocs,
 		})
 	}
 	// The imports may lead back here: release the claim before them.

@@ -29,10 +29,70 @@ type vendorImport struct {
 	Kind     string // "default", "namespace" or "named"
 	Imported string // exported name for Kind "named"
 	Local    string // binding name in the importing module
+	Builtin  bool   // a Node built-in (node:fs, or a bare fs no package shadows)
 	Dir      string // directory of the importing module (resolution base)
 	File     string // importing module, for diagnostics
 	Pos      ast.Pos
-	Resolved string // resolved file ("" for node: built-ins)
+	// Chain is the import chain from the bundle's entry to File, for
+	// diagnostics ("" when File is the entry).
+	Chain    func() string
+	Resolved string // resolved file ("" for built-ins)
+}
+
+// importChainOf returns a function that names the modules from the bundle's
+// entry to a module (`src/pages/_layout.tsx > lib/queries.ts`), computed on
+// first use.
+func importChainOf(bundle *bundler.Bundle, root string) func(path string) string {
+	var parent map[string]string
+	var once sync.Once
+	return func(path string) string {
+		once.Do(func() {
+			parent = map[string]string{}
+			byPath := map[string]*bundler.Module{}
+			var queue []string
+			for _, m := range bundle.Modules {
+				if m == nil {
+					continue
+				}
+				byPath[m.Path] = m
+				if m.IsEntry {
+					parent[m.Path] = ""
+					queue = append(queue, m.Path)
+				}
+			}
+			for len(queue) > 0 {
+				cur := queue[0]
+				queue = queue[1:]
+				m := byPath[cur]
+				if m == nil || bundle.Resolver == nil {
+					continue
+				}
+				for _, spec := range m.Imports {
+					next := bundle.Resolver.Resolve(cur, spec)
+					if _, seen := parent[next]; next == "" || seen || byPath[next] == nil {
+						continue
+					}
+					parent[next] = cur
+					queue = append(queue, next)
+				}
+			}
+		})
+		var names []string
+		for p, ok := path, true; ok && p != ""; p, ok = parent[p] {
+			rel := p
+			if r, err := filepath.Rel(root, rel); err == nil && !strings.HasPrefix(r, "..") {
+				rel = filepath.ToSlash(r)
+			}
+			names = append([]string{rel}, names...)
+			if len(names) > 32 {
+				break
+			}
+		}
+		if len(names) < 2 {
+			return ""
+		}
+		return strings.Join(names, " > ")
+	}
 }
 
 // layoutVendorImports remembers each layout's npm bindings across builds, next
@@ -43,8 +103,9 @@ var layoutVendorImports sync.Map // layout path -> []vendorImport
 // Compat runtime specifiers, Krate packages, Node built-ins and packages that
 // are Krate source (workspace links) are not vendor code, except the files a
 // package lists under `krate.vendor`.
-func collectVendorImports(bundle *bundler.Bundle) []vendorImport {
+func collectVendorImports(bundle *bundler.Bundle, root string) []vendorImport {
 	var out []vendorImport
+	chain := importChainOf(bundle, root)
 	for _, m := range bundle.Modules {
 		if m == nil || m.Program == nil || m.IsExternal || resolver.IsCompiledDependency(m.Path) {
 			continue
@@ -62,14 +123,18 @@ func collectVendorImports(bundle *bundler.Bundle) []vendorImport {
 				src == "server-only" || src == "client-only" {
 				continue
 			}
+			builtin := strings.HasPrefix(src, "node:")
 			resolved := ""
-			if !strings.HasPrefix(src, "node:") {
+			if !builtin {
 				resolved = bundle.Resolver.Resolve(m.Path, src)
-				if resolved == "" || !resolver.IsCompiledDependency(resolved) || isStylePath(resolved) {
+				if resolved == "" && resolver.IsNodeBuiltin(src) {
+					builtin = true
+				} else if resolved == "" || !resolver.IsCompiledDependency(resolved) || isStylePath(resolved) {
 					continue
 				}
 			}
-			base := vendorImport{Source: src, Dir: filepath.Dir(m.Path), File: m.Path, Pos: imp.Position, Resolved: resolved}
+			path := m.Path
+			base := vendorImport{Source: src, Dir: filepath.Dir(m.Path), File: m.Path, Pos: imp.Position, Builtin: builtin, Resolved: resolved, Chain: func() string { return chain(path) }}
 			if imp.Default != "" {
 				v := base
 				v.Kind, v.Local = "default", imp.Default
@@ -132,7 +197,7 @@ func (b *Builder) withVendorImports(js string, candidates []vendorImport, island
 			continue
 		}
 		seen[c.Local] = true
-		if strings.HasPrefix(c.Source, "node:") {
+		if c.Builtin {
 			return "", nil, diag.Diagnostic{
 				File: c.File, Line: c.Pos.Line, Col: c.Pos.Col,
 				Message: "`" + c.Local + "` from \"" + c.Source + "\" is used by client code, but Node built-ins do not exist in the browser",
@@ -277,14 +342,14 @@ func (b *Builder) vendorPreamble(used []vendorImport) (string, error) {
 				// engine linked from a workspace) resolves where the page's
 				// own import does, not from the importer's real location.
 				pb.OnResolve(api.OnResolveOptions{Filter: `^[@\w]`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-					if args.PluginData == vendorDedupeMark || strings.HasPrefix(args.Path, "krate-vendor:") {
+					if resolvedBy(args.PluginData, vendorDedupeMark) || strings.HasPrefix(args.Path, "krate-vendor:") {
 						return api.OnResolveResult{}, nil
 					}
 					dir, ok := sharedDirs[vendorPackageName(args.Path)]
 					if !ok {
 						return api.OnResolveResult{}, nil
 					}
-					r := pb.Resolve(args.Path, api.ResolveOptions{ResolveDir: dir, Kind: args.Kind, Importer: args.Importer, PluginData: vendorDedupeMark})
+					r := pb.Resolve(args.Path, api.ResolveOptions{ResolveDir: dir, Kind: args.Kind, Importer: args.Importer, PluginData: innerResolveBy(args.PluginData, vendorDedupeMark)})
 					if len(r.Errors) > 0 {
 						return api.OnResolveResult{}, nil
 					}
@@ -313,6 +378,11 @@ func (b *Builder) vendorPreamble(used []vendorImport) (string, error) {
 				break
 			}
 		}
+		if u.Chain != nil {
+			if c := u.Chain(); c != "" {
+				msg += " (imported through " + c + " > " + u.Source + ")"
+			}
+		}
 		return "", diag.Diagnostic{
 			File: u.File, Line: u.Pos.Line, Col: u.Pos.Col,
 			Message: "cannot bundle \"" + u.Source + "\" for the browser: " + msg,
@@ -327,7 +397,8 @@ func (b *Builder) vendorPreamble(used []vendorImport) (string, error) {
 	return out, nil
 }
 
-// vendorDedupeMark tags the nested resolve of a shared package.
+// vendorDedupeMark names the vendor plugin in the mark of the nested resolve
+// of a shared package (see innerResolve).
 const vendorDedupeMark = "krate-vendor-dedupe"
 
 // vendorPackageName returns the package of a bare specifier

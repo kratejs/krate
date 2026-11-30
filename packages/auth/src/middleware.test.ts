@@ -204,3 +204,50 @@ describe("middleware", () => {
     expect(await call(c, "/dashboard")).toBeUndefined();
   });
 });
+
+describe("Auth.js middleware forms", () => {
+  const nextUrlGuard: AuthOptions["callbacks"] = {
+    authorized({ auth, request }: any) {
+      const { nextUrl } = request;
+      if (nextUrl.pathname.startsWith("/dashboard")) return Boolean(auth?.user);
+      if (auth?.user && nextUrl.pathname === "/login") return Response.redirect(new URL("/dashboard", nextUrl));
+      return true;
+    },
+  };
+
+  it("the destructured auth carries the middleware, and authorized reads request.nextUrl", async () => {
+    const { c, adapter } = setup({ pages: { signIn: "/login" }, callbacks: nextUrlGuard });
+    const mw = c.auth.auth.middleware;
+    const anon = (await mw(new Request(ORIGIN + "/dashboard")))!;
+    expect(anon.status).toBe(302);
+    expect(anon.headers.get("location")).toBe(ORIGIN + "/login?callbackUrl=%2Fdashboard");
+    expect(await mw(new Request(ORIGIN + "/login"))).toBeUndefined();
+    await signedIn(c, adapter, "ada@example.com");
+    const res = (await mw(new Request(ORIGIN + "/login", { headers: { cookie: c.cookieHeader() } })))!;
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe(ORIGIN + "/dashboard");
+  });
+
+  it("does not redirect the sign-in page to itself", async () => {
+    const { c } = setup({ pages: { signIn: "/login" }, callbacks: { authorized: () => false } });
+    expect(await c.auth.middleware(new Request(ORIGIN + "/login"))).toBeUndefined();
+    expect((await c.auth.middleware(new Request(ORIGIN + "/other")))!.status).toBe(302);
+  });
+
+  it("auth(handler) runs the handler with req.auth after the authorized callback", async () => {
+    const { c, adapter } = setup({ callbacks: nextUrlGuard, pages: { signIn: "/login" } });
+    const seen: unknown[] = [];
+    const wrapped = c.auth.auth((req) => {
+      seen.push(req.auth?.user?.email ?? null);
+      if (!req.auth && req.nextUrl.pathname === "/members") return Response.redirect(new URL("/login", req.nextUrl));
+      return undefined;
+    });
+    expect(await wrapped(new Request(ORIGIN + "/"))).toBeUndefined();
+    expect((await wrapped(new Request(ORIGIN + "/members")))!.status).toBe(302);
+    // As in Auth.js, authorized() returning false leaves the decision to the handler.
+    expect(await wrapped(new Request(ORIGIN + "/dashboard"))).toBeUndefined();
+    await signedIn(c, adapter, "ada@example.com");
+    await wrapped(new Request(ORIGIN + "/", { headers: { cookie: c.cookieHeader() } }));
+    expect(seen).toEqual([null, null, null, "ada@example.com"]);
+  });
+});

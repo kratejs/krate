@@ -474,7 +474,7 @@ A `sitemap.ts`, `robots.ts` or `manifest.ts` that exports `dynamic = "force-dyna
 
 **Static route handler failed or needs request-time execution**
 
-A build-time route handler (`src/pages/**/route.ts`, or a `src/api/**` route under `output: "static"` or with `export const dynamic = "force-static"` or `generateStaticParams`) runs at build time and writes its GET response to `dist/`. It must export `GET` only (no POST, PUT, PATCH, DELETE or default handler), provide `generateStaticParams` for any dynamic segment, return a 2xx Response or ImageResponse, and avoid reading request-only APIs (`headers()`, `cookies()`, `request.headers`, `request.cookies`, `searchParams`). For request-time handlers, place the file in `src/api/` without `output: "static"` or `dynamic = "force-static"`.
+A build-time route handler (`src/pages/**/route.ts`, or a `src/api/**` route under `output: "static"` or with `export const dynamic = "force-static"` or `generateStaticParams`) runs at build time and writes its GET response to `dist/`. Under `output: "static"` and in `src/pages/**/route.ts` it must export `GET` only (no POST, PUT, PATCH, DELETE or default handler); a `src/api` route with `dynamic = "force-static"` may also export POST, PUT, PATCH or DELETE, which are served at request time while GET is prerendered, as in Next.js. It must provide `generateStaticParams` for any dynamic segment, return a 2xx Response or ImageResponse, and avoid reading request-only APIs (`headers()`, `cookies()`, `request.headers`, `request.cookies`, `searchParams`). For request-time handlers, place the file in `src/api/` without `output: "static"` or `dynamic = "force-static"`.
 
 ### KR7140
 
@@ -546,7 +546,7 @@ Code that is highlighted in the browser (a `<Code>` whose text changes at run ti
 
 **API not supported by the embedded API runtime**
 
-API routes and middleware run in Krate's embedded QuickJS runtime unless `ssr.apiRuntime` (or `ssr.middlewareRuntime`) selects `"node"`, `"bun"` or `"deno"`. The build scans the modules each route or middleware bundles and finds globals that runtime lacks, such as `Buffer`, `__dirname`, `process.cwd`, `TransformStream` or `WebSocket`. Only global references count: an import or local variable of the same name, a `typeof X` check and code guarded by one are not reported. When `ssr.apiRuntime` is unset, an API route whose bundled modules use such a global is served by the Node sidecar instead, and the build prints one line naming the first use. The diagnostic is therefore a warning for a use that the build cannot move (a route whose scan is incomplete, middleware) and an error when the embedded runtime was requested explicitly (`ssr.apiRuntime: "quickjs"`, or `export const runtime = "edge"` in the route), because the route would fail at run time with a `NotSupportedError` carrying the same code. Middleware has no automatic move: select `ssr.middlewareRuntime: "node"`. In a dependency of an explicitly embedded route the report stays a warning, once per package and API, since libraries often detect features before using them. A route that imports a `node:` builtin, or exports `runtime = "nodejs"`, is served by Node and is not scanned. The full list is in the [API runtime compatibility](/docs/reference/api-runtime-compat/) reference.
+API routes and middleware run in Krate's embedded QuickJS runtime unless `ssr.apiRuntime` (or `ssr.middlewareRuntime`) selects `"node"`, `"bun"` or `"deno"`. The build scans the modules each route or middleware bundles and finds globals that runtime lacks, such as `Buffer`, `__dirname`, `process.cwd`, `TransformStream` or `WebSocket`. Only global references count: an import or local variable of the same name, a `typeof X` check and code guarded by one are not reported. When `ssr.apiRuntime` (or `ssr.middlewareRuntime`) is unset, an API route or middleware whose bundled modules use such a global is served by the Node sidecar instead, and the build prints one line naming the first use. The diagnostic is therefore a warning for a use that the build cannot move (a scan that is incomplete, or a middleware with `ssr.middlewareRuntime: "quickjs"`) and an error when the embedded runtime was requested explicitly (`ssr.apiRuntime: "quickjs"`, or `export const runtime = "edge"` in the route), because the route would fail at run time with a `NotSupportedError` carrying the same code. In a dependency of an explicitly embedded route the report stays a warning, once per package and API, since libraries often detect features before using them. A route that imports a `node:` builtin, or exports `runtime = "nodejs"`, is served by Node and is not scanned. The full list is in the [API runtime compatibility](/docs/reference/api-runtime-compat/) reference.
 
 ### KR7170
 
@@ -1082,13 +1082,13 @@ A `css={...}` prop on a DOM element is understood only by emotion's JSX runtime.
 
 **Layout provider cannot reach the islands of its pages**
 
-A layout wraps `{children}` in a component of a React library (a `QueryClientProvider`, a `ThemeProvider`, a Redux `Provider`). Islands run in Preact, so the layout cannot give them context. Krate lifts such wrappers into a module every island of the page renders inside, but only when their props can be computed without the layout's own state: constants, imports, module-level values, and `useState(() => value)` or `useMemo(() => value, [])` with no setter in use. A prop that reads the layout's `params`, a signal or a state setter cannot be lifted. Build the value from constants, or wrap the island's own module in the provider.
+A layout wraps `{children}` in a component of a React library (a `QueryClientProvider`, a `ThemeProvider`, a Redux `Provider`). Islands run in Preact, so the layout cannot give them context. Krate lifts such wrappers into a module every island of the page renders inside, but only when their props can be computed without the layout's own state: constants, imports, module-level values, and `useState(() => value)` or `useMemo(() => value, [])` with no setter in use. A prop that reads the layout's `params`, a signal or a state setter cannot be lifted. Build the value from constants, or wrap the island's own module in the provider. A provider whose props call server-only code (a database query) cannot be bundled for the browser at all: prerendered pages then render the layout's children without it, and the warning names the import. Pages rendered per request (an async page, or `dynamic = "force-dynamic"`) render the layout with the provider, as Next.js does, and a Promise in its props (SWR's `fallback: { key: getUser() }`) is awaited and reaches the client settled, as React Server Components send it. When the pages below need the provider, render them per request; otherwise fetch such data in the page or an API route.
 
 ### KR8016
 
 **Layout provider renders markup around its children**
 
-A component a layout wraps around `{children}` renders elements of its own, so it is not a context provider that can be moved into the islands: Krate renders the page content, and an island cannot sit inside markup that belongs to the layout. The layout keeps the component as it was and the islands of its pages do not see its context. Split the component into a provider that renders only its children and the markup, or put the provider inside the island's own module. A provider that adds only `<script>` elements next to its children (next-themes) is lifted.
+A component a layout wraps around `{children}` renders elements of its own, so it is not a context provider that can be moved into the islands: Krate renders the page content, and an island cannot sit inside markup that belongs to the layout. Krate renders the component's markup at build time and puts the page inside it, as Next.js does, but the component does not run in the browser: the islands of its pages do not see its context, and a client component of the project (a "use client" shell with state) has no state or event handlers. Split the component into a provider that renders only its children and the markup, or put the provider inside the island's own module. For a client shell, make the layout async: an async layout renders client components as islands that receive the page as their children. A provider that adds only `<script>` elements next to its children (next-themes) is lifted.
 
 ### KR8017
 
@@ -1210,6 +1210,12 @@ The `source` of a redirect, rewrite or header rule, or the `value` of one of its
 
 The build runs the statements of a component body that build up a value (loops, `switch`, `try`, labelled blocks, `push`, `splice`, `sort`, `Map.set` and so on) so the result is rendered into the page. This statement uses a construct the build cannot run, or ran past the limit of 100000 loop iterations per component, so the value it builds is left to the browser (the markup is empty until the page hydrates, or the build reports KR8352 for a component without state). The message names the statement and the reason. Rewrite the statement with plain loops, array methods, `Map` and `Set` over props, locals and module constants, or compute the value in one expression. A value that depends on state, such as a signal, is expected to be computed in the browser and does not produce this warning.
 
+### KR8357
+
+**Client component prop reads a build-time-only value**
+
+A component without state (no `"use client"`, no signals or handlers) is rendered at build time and sends no code to the browser. When it renders a client component, the props it passes are written into the page's hydration script, so they must be values the build can determine, such as literals, module constants, or its own props when the caller passes literal values. This prop reads one of that component's params or locals whose value the build could not determine, so the client component receives `undefined` for it after hydration (the server-rendered markup is unaffected). Pass a value known at build time, or mark the component that computes the value `"use client"` so the computation runs in the browser too.
+
 ### KR8360
 
 **Component state resets when the condition flips**
@@ -1268,7 +1274,7 @@ A remote `<Image src="https://...">` is only passed through when its host matche
 
 **Image prop must be known at build time**
 
-An `<Image>` generates its variants during the build, so src, width, height, quality and priority must be literals (or consts initialised with literals) by the time the page is rendered. A value that only exists in the browser cannot be used. alt, sizes and className may be expressions.
+An `<Image>` generates its variants during the build, so src, width, height, quality and priority must be literals (or consts initialised with literals) by the time the page is rendered. A value that only exists in the browser (state, fetched data) cannot be used; render a plain &lt;img&gt; for it. An imported image works, and so does a wrapper component that passes these props through to &lt;Image&gt; (`<Image {...props}/>`) when each call site passes a build-time value. alt, sizes and className may be expressions.
 
 ### KR8804
 

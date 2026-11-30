@@ -22,7 +22,7 @@ func (e *SSREval) renderElement(el *ast.JSXElement, name string) string {
 
 	// dangerouslySetInnerHTML={{__html: "..."}} injects raw, pre-rendered HTML
 	// (e.g. build-time markdown). It is never emitted as an attribute.
-	attrs, expanded := e.expandSSRSpreadAttrs(el.Opening.Attributes)
+	attrs, expanded, spreadChildren := e.expandSSRSpreadAttrsChildren(el.Opening.Attributes)
 	var rawInnerHTML string
 	hasRawInnerHTML := false
 	for _, attr := range attrs {
@@ -43,9 +43,34 @@ func (e *SSREval) renderElement(el *ast.JSXElement, name string) string {
 	}
 	inSelect := name == "option" && len(e.selectStack) > 0 && e.selectStack[len(e.selectStack)-1] != nil
 
+	// A server action (imported here or passed down as a prop) renders as its
+	// native POST target, as on a page: the form submits without JavaScript
+	// and the runtime's submit listener enhances it.
+	hasMethod, hasFormMethod := false, false
+	for _, attr := range attrs {
+		switch attr.Name {
+		case "method":
+			hasMethod = !attr.Spread
+		case "formMethod", "formmethod":
+			hasFormMethod = !attr.Spread
+		}
+	}
+	postForm, postButton := false, false
+
 	for _, attr := range attrs {
 		if attr.Spread || htmlspec.IsReservedProp(attr.Name) || isEventAttr(attr.Name) {
 			continue
+		}
+		if (attr.Name == "action" || attr.Name == "formAction" || attr.Name == "formaction") && attr.Value != nil {
+			if u, ok := irtree.ActionEndpoint(e.value(attr.Value)); ok {
+				b.WriteString(irtree.RenderActionAttr(name, attr.Name, u))
+				if name == "form" && attr.Name == "action" {
+					postForm = true
+				} else {
+					postButton = true
+				}
+				continue
+			}
 		}
 		if htmlspec.ContentValue(name, attr.Name) || htmlspec.SelectValueProp(name, attr.Name) {
 			continue
@@ -54,6 +79,12 @@ func (e *SSREval) renderElement(el *ast.JSXElement, name string) string {
 			continue
 		}
 		b.WriteString(irtree.RenderAttr(name, attr, e.attrValue, nil))
+	}
+	if postForm && !hasMethod {
+		b.WriteString(` method="post"`)
+	}
+	if postButton && !hasFormMethod {
+		b.WriteString(` formmethod="post"`)
 	}
 	if inSelect && irtree.OptionSelected(e.selectStack[len(e.selectStack)-1], irtree.OptionValue(el, e.attrValue)) {
 		b.WriteString(" selected")
@@ -71,7 +102,7 @@ func (e *SSREval) renderElement(el *ast.JSXElement, name string) string {
 		// they are present.
 		content := ""
 		if expanded {
-			content = e.childrenHTML()
+			content = e.forwardedChildrenHTML(spreadChildren)
 		}
 		if name == "textarea" {
 			if v, ok := irtree.TextareaValue(&ast.JSXElement{Opening: &ast.JSXOpening{Attributes: attrs}}, e.attrValue); ok {
@@ -98,7 +129,7 @@ func (e *SSREval) renderElement(el *ast.JSXElement, name string) string {
 		// children but a rest spread was expanded, inject the component
 		// frame's children binding.
 		if len(children) == 0 && expanded {
-			if ch := e.childrenHTML(); ch != "" {
+			if ch := e.forwardedChildrenHTML(spreadChildren); ch != "" {
 				b.WriteString(ch)
 				b.WriteString("</")
 				b.WriteString(name)

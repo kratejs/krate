@@ -8,12 +8,17 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
 // strandedSpecifier matches the module string of an import, export-from,
 // dynamic import, require call or a vi/jest module mock.
 var strandedSpecifier = regexp.MustCompile(`(\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*|\b(?:vi|jest)\.(?:mock|doMock|unmock|importActual|requireActual)\s*\(\s*)(["'])([^"'\r\n]+)(["'])`)
+
+// movedPathLiteral matches a string that is a relative file path with a
+// directory part (./app/data.json, src/app/x.json), not an import.
+var movedPathLiteral = regexp.MustCompile("[\"'`]((?:\\./)?[A-Za-z0-9_@()\\[\\].-]+/[^\"'`\\s$*{}]+\\.[A-Za-z0-9]+)[\"'`]")
 
 var (
 	strandedScriptExts = map[string]bool{".ts": true, ".tsx": true, ".js": true, ".jsx": true, ".mjs": true, ".cjs": true, ".mts": true, ".cts": true}
@@ -125,9 +130,13 @@ func rewriteStrandedImports(abs string, rep *Report) {
 		dir := path.Dir(importer)
 		var rewrites []string
 		var manual []ManualItem
-		var out strings.Builder
-		last := 0
-		for _, m := range strandedSpecifier.FindAllStringSubmatchIndex(src, -1) {
+		type edit struct {
+			start, end int
+			text       string
+		}
+		var edits []edit
+		specs := strandedSpecifier.FindAllStringSubmatchIndex(src, -1)
+		for _, m := range specs {
 			spec := src[m[6]:m[7]]
 			hit := resolve(dir, spec)
 			if hit == "" || !moved(hit) || kept[hit] {
@@ -161,13 +170,51 @@ func rewriteStrandedImports(abs string, rep *Report) {
 				}
 			}
 			rewrites = append(rewrites, "import "+spec+" -> "+newSpec+" ("+hit+" moved to "+target.Target+")")
-			out.WriteString(src[last:m[6]])
-			out.WriteString(newSpec)
-			last = m[7]
+			edits = append(edits, edit{m[6], m[7], newSpec})
+		}
+		// Path strings outside imports (a build script or contentlayer config
+		// writing ./app/tag-data.json) are resolved from the project root, the
+		// working directory of the scripts that read them.
+		for _, m := range movedPathLiteral.FindAllStringSubmatchIndex(src, -1) {
+			inImport := false
+			for _, sm := range specs {
+				if m[2] >= sm[6] && m[3] <= sm[7] {
+					inImport = true
+					break
+				}
+			}
+			lit := src[m[2]:m[3]]
+			rel := path.Clean(lit)
+			if inImport || !moved(rel) || kept[rel] {
+				continue
+			}
+			idx, ok := replacement[rel]
+			if !ok {
+				manual = append(manual, ManualItem{
+					Source: importer,
+					Reason: importer + " refers to the path " + strconv.Quote(lit) + ", which is inside a Next route tree that moves to the backup",
+					Hint:   "point it at the file's new location under src/ (migrated app files are copied to src/migrated/)",
+				})
+				continue
+			}
+			to := rep.Files[idx].Target
+			if strings.HasPrefix(lit, "./") {
+				to = "./" + to
+			}
+			rewrites = append(rewrites, "path "+strconv.Quote(lit)+" -> "+strconv.Quote(to)+" ("+rel+" moved to "+rep.Files[idx].Target+")")
+			edits = append(edits, edit{m[2], m[3], to})
 		}
 		rep.Manual = append(rep.Manual, manual...)
 		if len(rewrites) == 0 {
 			continue
+		}
+		sort.Slice(edits, func(i, j int) bool { return edits[i].start < edits[j].start })
+		var out strings.Builder
+		last := 0
+		for _, e := range edits {
+			out.WriteString(src[last:e.start])
+			out.WriteString(e.text)
+			last = e.end
 		}
 		out.WriteString(src[last:])
 		rep.Files = append(rep.Files, PlannedFile{Kind: KindModule, Source: importer, Target: importer, Content: []byte(out.String()), orig: data, Rewrites: rewrites})

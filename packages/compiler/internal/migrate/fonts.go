@@ -159,9 +159,16 @@ func insertImportAfterDirective(src, line string) string {
 
 // directivePrologueEnd returns the offset just past the last directive line at
 // the top of src, skipping comments and blank lines before and between them.
-// It returns 0 when src has no directive.
+// It returns 0 when src has no directive, or the end of a leading #! line.
 func directivePrologueEnd(src string) int {
 	end, i := 0, 0
+	if strings.HasPrefix(src, "#!") {
+		if n := strings.IndexByte(src, '\n'); n >= 0 {
+			end, i = n+1, n+1
+		} else {
+			return len(src)
+		}
+	}
 	for i < len(src) {
 		switch {
 		case src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n':

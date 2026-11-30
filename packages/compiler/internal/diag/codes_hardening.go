@@ -21,10 +21,25 @@ const (
 	// CodeFoldGaveUp: a statement in a component body that builds up a value
 	// the build could not run, for a reason the author can change.
 	CodeFoldGaveUp Code = "KR8356"
+	// CodeBuildTimePropUnknown: a client component prop that reads a value of
+	// a build-time rendered component the build cannot determine.
+	CodeBuildTimePropUnknown Code = "KR8357"
 )
 
 func init() {
 	Register(
+		CodeInfo{
+			Code:  CodeBuildTimePropUnknown,
+			Title: "Client component prop reads a build-time-only value",
+			Explanation: "A component without state (no `\"use client\"`, no signals or handlers) is rendered at build " +
+				"time and sends no code to the browser. When it renders a client component, the props it passes are " +
+				"written into the page's hydration script, so they must be values the build can determine, such as " +
+				"literals, module constants, or its own props when the caller passes literal values. This prop reads " +
+				"one of that component's params or locals whose value the build could not determine, so the client " +
+				"component receives `undefined` for it after hydration (the server-rendered markup is unaffected). " +
+				"Pass a value known at build time, or mark the component that computes the value `\"use client\"` " +
+				"so the computation runs in the browser too.",
+		},
 		CodeInfo{
 			Code:  CodeFoldGaveUp,
 			Title: "Build-time evaluation of a statement stopped",

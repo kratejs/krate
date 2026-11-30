@@ -24,6 +24,10 @@ import (
 // have changed unknown: they are blocked, and everything read from them falls
 // back to the runtime path like any other value the build cannot know.
 
+// ModuleConstUnknownPrefix starts the reason of a read of a module constant
+// whose initializer has no build-time value.
+const ModuleConstUnknownPrefix = "module constant "
+
 // ModuleBlockedPrefix starts the reason of a blocked module binding.
 const ModuleBlockedPrefix = "module value changed by top-level code: "
 

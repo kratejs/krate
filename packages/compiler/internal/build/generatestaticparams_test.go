@@ -80,6 +80,8 @@ func TestExecuteGenerateStaticParamsRuntime(t *testing.T) {
 			}
 			pageContent := `import { homedir } from "node:os";
 export function generateStaticParams() {
+  // What the page logs is not part of the result.
+  console.log({ rows: [{ id: 1 }] });
   return [{ id: homedir() ? "ok" : "no" }];
 }
 `
@@ -301,5 +303,16 @@ export default function Page({ params }: { params: { slug: string } }) {
 	dynJS := readHydrationJS("dyn/[slug]")
 	if !strings.Contains(dynJS, "window.__KRATE_PARAMS__") {
 		t.Errorf("dyn/[slug] hydration JS missing window.__KRATE_PARAMS__ binding:\n%s", dynJS)
+	}
+}
+
+func TestGSPResultSkipsLoggedOutput(t *testing.T) {
+	t.Parallel()
+	out := gspResult([]byte("{ rows: [ [Object] ] }\n[1]\n\n" + gspResultMarker + `[{"id":"a"}]` + "\n"))
+	if string(out) != `[{"id":"a"}]` {
+		t.Fatalf("result %q", out)
+	}
+	if string(gspResult([]byte(`[{"id":"b"}]`))) != `[{"id":"b"}]` {
+		t.Fatal("output without the marker changed")
 	}
 }

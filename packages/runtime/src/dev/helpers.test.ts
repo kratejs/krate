@@ -8,6 +8,7 @@ import { DEFAULT_SETTINGS, SETTINGS_KEY, kbd, loadSettings, nearestCorner, saveS
 import { applyChange, serverSub } from './modal.js';
 import { REQUEST_RING, RequestLog, captureRequests } from './requests.js';
 import { errorName, firstAppFrame, isFrameworkFile, parseFrame, parseStack, projectLocation, splitStack } from './stack.js';
+import { advertisedMapURL } from './sourcemap.js';
 import { fmtMs, isTypingTarget, kb, routeMatches, stripBase } from './util.js';
 import type { BuildRecord, LogLine } from './api.js';
 
@@ -409,5 +410,21 @@ describe('dev overlay additions', () => {
     for (let i = 0; i < REQUEST_RING + 5; i++) log.add({ method: 'GET', url: '/x' + i, status: 500, ms: 1, t: 0 });
     expect(log.list).toHaveLength(REQUEST_RING);
     expect(log.list[0].url).toBe('/x5');
+  });
+});
+
+describe('advertisedMapURL', () => {
+  const script = 'http://localhost:3000/blog/index.abc.js';
+  it('resolves the last sourceMappingURL comment against the script', () => {
+    expect(advertisedMapURL(script, 'a();\n//# sourceMappingURL=old.map\nb();\n//# sourceMappingURL=index.abc.js.map\n')).toBe(
+      'http://localhost:3000/blog/index.abc.js.map',
+    );
+    expect(advertisedMapURL(script, 'a();\n/*# sourceMappingURL=/maps/x.map */')).toBe('http://localhost:3000/maps/x.map');
+  });
+  it('prefers the SourceMap header', () => {
+    expect(advertisedMapURL(script, '//# sourceMappingURL=a.map', new Headers({ SourceMap: '/h.map' }))).toBe('http://localhost:3000/h.map');
+  });
+  it('is null for a script without one', () => {
+    expect(advertisedMapURL(script, 'export function mount() {}\n')).toBeNull();
   });
 });

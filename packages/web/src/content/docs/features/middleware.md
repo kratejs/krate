@@ -44,6 +44,12 @@ lists the request headers to keep (comma separated, all others are removed) and
 `x-middleware-request-<name>` carries the value of each. Layouts read them with
 `headers()`. These headers never reach the client.
 
+Cookies set on a `NextResponse.next()` response (`response.cookies.set(...)`)
+arrive as `x-middleware-set-cookie` as well as `Set-Cookie`. Krate applies them
+to the request the page, API route or action sees, so `cookies()` on the same
+request returns the new value, as in Next.js. No `x-middleware-*` header is
+sent to the client.
+
 Things to know about the override:
 
 - The list is the **complete** set of request headers the page then sees. A
@@ -141,6 +147,20 @@ matcher is declared it applies to every path, including assets. `has`,
 `missing` and `locale` conditions are not supported by the embedded runtime and
 fail the middleware with an explanatory error.
 
+Middleware never runs for the files the build generates (content-hashed
+scripts and stylesheets such as `/styles.<hash>.css`, and everything under
+`/chunks/`, `/workers/`, `/_krate/` and `/__krate/` except server actions),
+whatever the matcher says. That is what a Next.js matcher excluding
+`_next/static` and `_next/image` means, so such a matcher works unchanged.
+
+A server action is posted to `/__krate/action/<id>`, but middleware sees the
+page the action was posted from (from the `X-Krate-Return` header the client
+sends, or the `Referer` of a form posted without JavaScript), as in Next.js,
+where actions post to the page URL. The matcher is tested against that path,
+and the action still runs at its own endpoint (a rewrite does not move it).
+The page is whatever the client says it is, so check authorization inside the
+action as well, as the Next.js docs advise.
+
 ## How it's wired
 
 - `middleware.ts` is compiled to `.krate/middleware.js` during the build.
@@ -150,8 +170,10 @@ fail the middleware with an explanatory error.
   runtime has the same Web APIs as [API routes](/docs/reference/api-runtime-compat/),
   and the build warns with [`KR7160`](/docs/reference/diagnostics/#kr7160) when
   middleware uses one it lacks. A middleware that imports a Node built-in or a
-  database driver cannot run there at all: the build then compiles it for the
-  Node sidecar on its own, and `krate migrate nextjs` writes
+  database driver, or whose code (or a package it imports) uses a Node global
+  such as `__dirname` or `process.cwd()` without a feature check, cannot run
+  there: the build then compiles it for the Node sidecar on its own (unless
+  `ssr.middlewareRuntime` is `"quickjs"` by name), and `krate migrate nextjs` writes
   `ssr.middlewareRuntime: "node"` for such a middleware. If a middleware fails
   to load, `krate start` refuses to start (the Node sidecar and the serverless
   handler answer 503) instead of serving without it.

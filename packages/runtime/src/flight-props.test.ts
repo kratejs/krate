@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { encodeProp, type FlightHooks } from './flight-props';
+import { encodeProp, settleThenables, type FlightHooks } from './flight-props';
 
 // The decoder ships as a string in the compiler; load the real one.
 const goSrc = readFileSync(
@@ -137,5 +137,26 @@ describe('server actions passed as props', () => {
     await callAction('/__krate/action/abc', [1, 2]);
     expect(sent[1].init.headers['content-type']).toBe('application/json');
     expect(JSON.parse(sent[1].init.body)).toEqual({ args: [1, 2] });
+  });
+});
+
+describe('Promise props', () => {
+  it('are awaited and arrive settled, as React Server Components send them', async () => {
+    const value = { fallback: { '/api/user': Promise.resolve({ id: 1, at: new Date(5) }), '/api/none': Promise.resolve(null), bad: Promise.reject(new Error('down')) } };
+    await settleThenables(value);
+    const out = roundTrip(value);
+    const user = out.fallback['/api/user'];
+    expect(user).toBeInstanceOf(Promise);
+    expect(user.status).toBe('fulfilled');
+    expect(user.value.id).toBe(1);
+    expect(user.value.at).toBeInstanceOf(Date);
+    await expect(user).resolves.toEqual(user.value);
+    expect(out.fallback['/api/none'].value).toBeNull();
+    expect(out.fallback.bad.status).toBe('rejected');
+    await expect(out.fallback.bad).rejects.toThrow('down');
+  });
+
+  it('refuse a Promise nobody awaited', () => {
+    expect(() => encodeProp({ p: new Promise(() => {}) }, 'value', hooks)).toThrow('value.p: a Promise that has not settled');
   });
 });

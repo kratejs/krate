@@ -1,0 +1,12 @@
+{
+  "description": "A Pages Router handler(req, res) gets Next's req.query, req.cookies and req.body parsed by content type, and res.status().json().",
+  "requests": [
+    { "method": "GET", "query": "?x=1&tag=a&tag=b", "headers": { "Cookie": "user-id=abc; theme=dark%20mode" } },
+    { "method": "POST", "headers": { "Content-Type": "application/json" }, "body": "{\"email\":\"a@b.co\"}" },
+    { "method": "POST", "headers": { "Content-Type": "application/x-www-form-urlencoded" }, "body": "a=1&a=2&b=x+y" },
+    { "method": "POST", "headers": { "Content-Type": "text/plain" }, "body": "plain text" },
+    { "method": "POST", "headers": { "Content-Type": "application/json" }, "body": "" },
+    { "method": "POST", "headers": { "Content-Type": "application/json" }, "body": "{bad", "status": 400 }
+  ],
+  "compare": { "body": "bytes" }
+}

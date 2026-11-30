@@ -8,7 +8,7 @@ import { sealBoundArgs } from './action-seal.js';
 import { accessDeniedStatus, isDynamicUsageError, isNotFoundSignal, redirectTarget } from './request-context.js';
 import { sha256Hex } from './sha256.js';
 import { currentRenderScope, markErrorCaught } from './cache-scope.js';
-import { encodeProp } from './flight-props.js';
+import { encodeProp, settleThenables } from './flight-props.js';
 
 export { getActionContext, headers, cookies, redirect } from './action-context.js';
 export type { ActionContext, ActionCookies, ActionCookieOptions } from './action-context.js';
@@ -780,14 +780,29 @@ const flightIsJSX = (v: unknown): boolean => isElement(v) || "__raw" in (v as an
 // actions become references the client chunk turns back into callable
 // proxies; anything JSON and the tag encoding cannot carry faithfully throws
 // with the offending prop path.
-function serializeClientProp(v: unknown, path: string, component: string): unknown {
+function serializeClientProp(v: unknown, path: string, component: string, pkg?: string): unknown {
   if (v === undefined) return undefined;
   return encodeProp(v, path, {
     isAction: flightIsAction,
     sealBound: sealBoundArgs,
     isJSX: flightIsJSX,
-    fail: (p, what, hint) => clientPropError(p, component, what, hint),
+    fail: (p, what, hint) =>
+      pkg && what === "a function" ? packageFunctionPropError(p, component, pkg) : clientPropError(p, component, what, hint),
   });
+}
+
+// packageFunctionPropError explains a function handed to a component of a
+// React package without "use client": Krate renders such components with
+// Preact, like client components, so the function (often a component of the
+// app, as in an MDX `components` map) cannot reach it.
+function packageFunctionPropError(path: string, component: string, pkg: string): Error {
+  return new Error(
+    `Prop \`${path}\` passed to <${component}> from the package "${pkg}" is a function. The package has no "use client", ` +
+      `but Krate renders the components of React packages in server components with Preact, like client components, ` +
+      `so their props must be serializable and cannot hold functions or components of your app. ` +
+      `Copy <${component}> into your project (it then renders as a server component with the functions you pass), ` +
+      `or render it from a "use client" component of your own that imports those functions itself.`,
+  );
 }
 
 function clientPropError(path: string, component: string, what: string, hint?: string): Error {
@@ -823,7 +838,7 @@ function hasClientElement(node: unknown): boolean {
 
 // vals is set when server components are run while building the tree (see
 // toFlight), so their output and deferred slots keep the server context.
-type FlightCtx = { hydrate: boolean; component: string; slots: DeferredSlot[]; vals?: ContextValues };
+type FlightCtx = { hydrate: boolean; component: string; slots: DeferredSlot[]; vals?: ContextValues; pkg?: string };
 
 // isSlotValue reports whether a prop holds server-rendered JSX (an element, raw
 // HTML, or an array containing either). Such a prop is a slot: it is rendered
@@ -860,7 +875,8 @@ async function clientProps(props: Record<string, unknown>, ctx: FlightCtx, tree:
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(props)) {
     if (k === "key" || k === "children") continue;
-    const sv = isSlotValue(v) ? await slotProp(v, ctx, tree) : serializeClientProp(v, k, ctx.component);
+    if (!isSlotValue(v)) await settleThenables(v);
+    const sv = isSlotValue(v) ? await slotProp(v, ctx, tree) : serializeClientProp(v, k, ctx.component, ctx.pkg);
     if (sv !== undefined) out[k] = sv;
   }
   return out;
@@ -1025,15 +1041,16 @@ function wrapClientNamespace(
   ns: Record<string, unknown>,
   render: ClientRender,
   hydrate: boolean,
+  pkg?: string,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const key of Object.keys(ns)) {
     const v = ns[key];
     const isComponentName = /^[A-Z]/.test(key);
     if (isComponentName && typeof v === "function") {
-      out[key] = clientBoundary(moduleId, `${exportName}.${key}`, src, v, render, hydrate);
+      out[key] = clientBoundary(moduleId, `${exportName}.${key}`, src, v, render, hydrate, false, pkg);
     } else if (isComponentName && v && typeof v === "object" && !Array.isArray(v)) {
-      out[key] = wrapClientNamespace(moduleId, `${exportName}.${key}`, src, v as Record<string, unknown>, render, hydrate);
+      out[key] = wrapClientNamespace(moduleId, `${exportName}.${key}`, src, v as Record<string, unknown>, render, hydrate, pkg);
     } else {
       out[key] = v;
     }
@@ -1058,7 +1075,8 @@ function wrapClientNamespace(
  * always travel as a tree, with a server component at the top of a child run
  * to the element it renders, so the component's Slot can clone it. A
  * namespace export (Radix's Dialog) is wrapped member by member. With `flight` the children always travel as a
- * tree (a real-React island rebuilds them as elements, not HTML).
+ * tree (a real-React island rebuilds them as elements, not HTML). pkg names
+ * the package specifier of a package component (no "use client"), for errors.
  */
 export function clientBoundary(
   moduleId: string,
@@ -1068,9 +1086,10 @@ export function clientBoundary(
   render: ClientRender,
   hydrate = true,
   flight = false,
+  pkg?: string,
 ): unknown {
   if (impl && typeof impl === "object" && !Array.isArray(impl)) {
-    return wrapClientNamespace(moduleId, exportName, src, impl as Record<string, unknown>, render, hydrate);
+    return wrapClientNamespace(moduleId, exportName, src, impl as Record<string, unknown>, render, hydrate, pkg);
   }
   if (typeof impl !== "function") return impl;
   const name = (impl as any).displayName || (impl as any).name || exportName;
@@ -1088,7 +1107,7 @@ export function clientBoundary(
     // Taken before the first await, so islands number in render order.
     const ids = islandIdPrefix(moduleId, exportName, key);
     const slots: DeferredSlot[] = [];
-    const slotCtx: FlightCtx = { hydrate: false, component: name, slots, vals };
+    const slotCtx: FlightCtx = { hydrate: false, component: name, slots, vals, pkg };
     const data = await clientProps(rest, slotCtx, flight);
     const hasChildren = children != null && !(Array.isArray(children) && children.length === 0);
     let hydrates = hydrate || slotCtx.hydrate;

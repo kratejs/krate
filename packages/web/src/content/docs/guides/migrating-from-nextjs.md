@@ -36,6 +36,8 @@ signals.
 | `notFound()`, `forbidden()`, `unauthorized()`, `redirect()` | the same names from `@krate/runtime/server`; `forbidden.tsx` / `unauthorized.tsx` become `403.tsx` / `401.tsx` |
 | `next/image` | global `<Image>` |
 | `next/head` | global `<Head>` |
+| `next/router` (Pages Router `useRouter`, `Router`, `withRouter`) | the generated `src/migrated/next-router.ts`; see [next/router](#nextrouter) |
+| `next/error` | the generated `src/migrated/next-error.tsx` |
 | API routes `app/api/x/route.ts` | `src/api/x.ts` (JS) or `src/api/x.go` (Go) |
 | `"use server"` actions | `"use server"` module; see [Server Actions](/docs/guides/server-actions/) |
 
@@ -68,7 +70,10 @@ and `--update-package` is still accepted). The plan lists each change:
   `node dist/.krate/server/.../server.mjs` for `output: 'standalone'`). Other
   scripts keep their text with `next <command>` rewritten the same way:
   `next typegen` becomes `krate types`, and a `next lint` or other command Krate has no
-  equivalent for stays, with an info line, and keeps `next` installed. A `start`
+  equivalent for stays, with an info line, and keeps `next` installed. Every
+  command of a list (`&&`, `||`, `;`) is rewritten, also after environment
+  prefixes (`NODE_ENV=production next start`, `cross-env FOO=1 next dev`,
+  `dotenv -- next build`), which are kept; a bare `next` is `next dev`. A `start`
   script that only serves the static export (`serve out`, `npx serve ./out`,
   optionally with `-s` and `-l <port>`) becomes `krate serve`, with an info line
   in the report; other `serve` scripts are left alone.
@@ -96,7 +101,23 @@ The first pass:
   `src/api/`, keeping
   route groups, `@slot` directories, slot `default.tsx` files and intercepting
   `(.)x` segments in place (the Krate file router understands them);
-- copies Pages Router `_app` and wraps it as the root `_layout.tsx` shell;
+- copies a `"use client"` layout that imports component packages (an icon set,
+  a UI kit) to `src/migrated/` and writes an async `_layout.tsx` that renders it
+  around the page, as Next.js runs it: the package components then see the
+  layout's state (in a layout Krate compiles itself, they run as islands that
+  cannot, KR8013). Pages below such a layout render per request. A
+  `"use client"` layout without packages is kept as written;
+- turns Pages Router `_app` into the root `_layout.tsx`: the page element
+  `<Component {...pageProps} />` becomes `{children}`, the
+  `({ Component, pageProps }: AppProps)` parameter becomes `({ children })`, and
+  providers, wrappers, effects and global CSS imports stay. An `_app` it cannot
+  translate (a class `_app`, `getInitialProps`, `Component.getLayout`, `pageProps`
+  read elsewhere) is copied to `src/migrated/pages/` and listed as manual work;
+- in a Pages Router app (no `app/`), adds `"use client"` to the component
+  modules its pages import that call React hooks or use class state, since
+  Next.js renders every Pages Router page on the client; without it such a
+  component under an async page fails with KR7110. The plan says how many
+  modules it marked;
 - copies app-local relative imports under `src/migrated/` and rewrites the
   migrated route imports to point at them. Private folders (`app/x/_components`,
   any directory whose name starts with `_`) are ordinary modules: every file in
@@ -114,7 +135,14 @@ The first pass:
   are listed as manual items;
 - keeps `"use client"` (client boundary inside server component trees) and strips
   default imports from `next/link`, `next/image`, and `next/head` (Krate exposes
-  those as globals);
+  those as globals). A default import under another name
+  (`import NextImage from "next/image"`) becomes
+  `import { Image as NextImage } from "@krate/runtime"`, and `ImageProps` /
+  `LinkProps` become `import type` from `@krate/runtime`. Krate's `<Image>`
+  optimises images during the build, so an `<Image src={...}>` whose src is only
+  known at run time (a field of fetched data, state) is listed as manual work:
+  render `<img>` there. A wrapper that passes its own `src` prop on is not
+  listed; the build resolves it per call site;
 - translates static `next.config.*` redirects, rewrites, headers, `basePath`, and
   image breakpoints/formats/remote patterns into the generated config (also when
   `redirects()`, `rewrites()` or `headers()` is an `async` function that returns a
@@ -250,7 +278,12 @@ The first pass:
   from `@krate/runtime/server` (from `@krate/runtime` in a `"use client"` file).
   No helper file is generated. Names with no equivalent (`RedirectType`,
   `unstable_rethrow`, `useServerInsertedHTML`) stay on `next/navigation` and are
-  listed as manual work. `next/headers` and `next/cache` map to
+  listed as manual work. A package written for Next.js (a search or comments
+  widget) that imports `next/navigation` itself, rendered from a client
+  component, gets the same runtime hooks at build time, with no-op
+  `useServerInsertedHTML` and `unstable_rethrow`; its other `next/*` imports
+  load the installed `next` package, so a package that needs the Pages Router
+  (`next/router`) fails when it renders. `next/headers` and `next/cache` map to
   `@krate/runtime/server`, rewrites common `next/server` API helpers, and maps
   `next/dynamic` loaders to React `lazy()`. Next accepts a loader that resolves
   to a module or straight to a component, but `lazy()` needs `{ default }`, so
@@ -383,7 +416,11 @@ The first pass:
   migrated file is written inside it. Copied test files (`*.test.*`, `*.spec.*`,
   `__tests__`) are kept in `src/migrated/` next to their modules, and their
   relative imports of migrated routes (`./page`) are re-pointed at
-  `src/pages/`; with the originals moved aside each test runs once;
+  `src/pages/`; with the originals moved aside each test runs once. A project
+  script that stays in place (a `contentlayer.config.ts`, a build script) and
+  names a file path inside a moved tree (`writeFileSync("./app/tag-data.json")`)
+  gets the path of the migrated copy, or a manual item when the file is not
+  copied;
 - ports next-auth v5 to [`@krate/auth`](/docs/features/authentication/#coming-from-nextauth)
   when it finds a `NextAuth({...})` config (an object, or a function returning one): the
   import becomes `defineAuth` from `@krate/auth`, `next-auth/providers/*` imports become the
@@ -458,6 +495,48 @@ file calls them; a hook called from a shared component counts from the root.
 Client components rendered inside async server components hydrate with Preact:
 the package update adds it (with `--no-update-package`, install `preact`).
 
+### next/router
+
+Pages Router code that imports `next/router` is pointed at a generated
+`src/migrated/next-router.ts`, built on Krate's navigation hooks and router:
+
+- `useRouter()` returns `pathname`, `asPath`, `query` (route params plus the
+  query string), `push`/`replace` (a string or a `{ pathname, query, hash }`
+  object, with `as`), `back`, `forward`, `reload`, `prefetch` and `events`.
+- The default `Router` export becomes the named import `{ Router }` of the
+  helper; `Router.events.on("routeChangeStart" | "routeChangeComplete" |
+  "routeChangeError", fn)` listens to the `krate:navigate-start`, `-end` and
+  `-error` window events.
+- `router.pathname` is the URL path, not the route pattern (`/posts/[id]`);
+  `locale`, `isFallback` and `beforePopState` are placeholders.
+- `withRouter(Component)` renders the component with a `router` prop and is
+  listed for review; other names (`SingletonRouter`, a namespace import) stay on
+  `next/router` and are listed as manual work.
+
+The default `Error` component of `next/error` becomes a generated
+`src/migrated/next-error.tsx` that renders the status code and message.
+
+### next-intl
+
+next-intl's server APIs (`getTranslations`, `getLocale`, `getMessages` from
+`next-intl/server`) read the request config (`src/i18n/request.ts`) through the
+alias its `next.config` plugin adds, and the locale from a header its
+middleware sets. Krate has neither, so these calls fail at request time even
+though the build succeeds. The migrator lists each place as manual work:
+
+- in the `[locale]` layout, read the locale from `(await params).locale`, load
+  the messages (``(await import(`../messages/${locale}.json`)).default``) and pass
+  both to `<NextIntlClientProvider locale={locale} messages={messages}>`;
+- in server components, replace `getTranslations(namespace)` with
+  `createTranslator({ locale, messages, namespace })` from `next-intl`;
+- `next/root-params` has no equivalent: use the page or layout `params`;
+- `createMiddleware` from `next-intl/middleware` and `createNavigation` from
+  `next-intl/navigation` run on `next/server`, `next/link` and
+  `next/navigation`: write the locale redirect as Krate middleware and use
+  `<Link>` and the `@krate/runtime` hooks with the locale prefix.
+
+Client components that call `useTranslations` or `useLocale` need `"use client"`.
+
 ## Steps
 
 1. **Scaffold & install**
@@ -530,7 +609,9 @@ aid, not a full React runtime - see
   (`export const config = { ssr: true }`, or Next-style `export const dynamic` /
   `revalidate`) and async server components.
 - Catch-all params (`[...slug]`) are a `/`-joined string in the page's `params`
-  prop, not `string[]`. `useParams()` returns the array, like Next.js.
+  prop, not `string[]`. `useParams()` returns the array, like Next.js. The
+  migrator drops a `slug.join("/")` on such a param and lists any other array use
+  (`slug.map`, `slug[0]`) as manual work.
 - `usePathname()` never has a trailing slash (`/` stays), whatever URL the
   server canonicalizes to.
 - Layouts are built once and cannot call `forbidden()` or `unauthorized()` (see

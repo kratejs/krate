@@ -2,7 +2,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryAdapter } from "./adapters/memory";
 import { defaultCookies } from "./cookies";
-import { defineAuth } from "./index";
+import { AuthError, defineAuth } from "./index";
+import { credentials } from "./providers/credentials";
 import { clearDiscoveryCache } from "./oauth-flow";
 import { discord } from "./providers/catalog";
 import { resetRateLimits } from "./ratelimit";
@@ -199,5 +200,67 @@ describe("cookies.prefix", () => {
     expect(secure.csrfToken.name).toBe("__Host-authjs.csrf-token");
     expect(secure.pkceCodeVerifier.name).toBe("__Secure-authjs.pkce.code_verifier");
     expect(secure.state.name).toBe("__Secure-authjs.state");
+  });
+});
+
+describe("server-side credentials signIn", () => {
+  function credentialsAuth(seen: Array<Record<string, string>>, extra: Record<string, unknown> = {}) {
+    return defineAuth({
+      secret: SECRET,
+      providers: [
+        credentials({
+          async authorize(c: Record<string, string>) {
+            seen.push(c);
+            if (c.password === "boom") throw new Error("database down");
+            return c.email === "a@b.c" && c.password === "secret" ? { id: "1", email: "a@b.c" } : null;
+          },
+        }),
+      ],
+      ...extra,
+    });
+  }
+  const form = (fields: Record<string, string>) => {
+    const fd = new FormData();
+    for (const [k, v] of Object.entries(fields)) fd.append(k, v);
+    return fd;
+  };
+
+  it("takes FormData, passes its fields to authorize() and redirects to its redirectTo", async () => {
+    const seen: Array<Record<string, string>> = [];
+    const auth = credentialsAuth(seen);
+    const s = scope();
+    const err = await catchRedirect(() => s.run(() => auth.signIn("credentials", form({ email: "a@b.c", password: "secret", redirectTo: "/dashboard" }))));
+    expect(seen[0]).toEqual({ email: "a@b.c", password: "secret" });
+    expect(err.__krateRedirect).toBe("/dashboard");
+    expect(s.jar.sets.some((c) => c.name.endsWith("session-token"))).toBe(true);
+  });
+
+  it("returns the URL with redirect:false, from an object or a form field", async () => {
+    const auth = credentialsAuth([]);
+    const url = await scope().run(() => auth.signIn("credentials", { email: "a@b.c", password: "secret", redirectTo: "/home", redirect: false }));
+    expect(url).toBe("http://localhost:3000/home");
+    const viaForm = await scope().run(() => auth.signIn("credentials", form({ email: "a@b.c", password: "secret", redirect: "false" })));
+    expect(viaForm).toBe("http://localhost:3000/");
+  });
+
+  it("throws AuthError CredentialsSignin on bad credentials instead of redirecting", async () => {
+    const auth = credentialsAuth([]);
+    const s = scope();
+    const err = await catchRedirect(() => s.run(() => auth.signIn("credentials", form({ email: "a@b.c", password: "wrong" }))));
+    expect(err).toBeInstanceOf(AuthError);
+    expect(err.type).toBe("CredentialsSignin");
+    expect(err.code).toBe("CredentialsSignin");
+    expect(err.__krateRedirect).toBeUndefined();
+    expect(s.jar.sets).toEqual([]);
+    const thrown = await catchRedirect(() => scope().run(() => auth.signIn("credentials", { email: "a@b.c", password: "boom" })));
+    expect(thrown).toBeInstanceOf(AuthError);
+    expect(thrown.type).toBe("CredentialsSignin");
+  });
+
+  it("throws the error page code of a denied sign-in", async () => {
+    const auth = credentialsAuth([], { callbacks: { signIn: () => false } });
+    const err = await catchRedirect(() => scope().run(() => auth.signIn("credentials", { email: "a@b.c", password: "secret" })));
+    expect(err).toBeInstanceOf(AuthError);
+    expect(err.type).toBe("AccessDenied");
   });
 });

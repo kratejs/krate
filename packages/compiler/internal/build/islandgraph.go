@@ -309,12 +309,14 @@ func (b *Builder) preactIslandFlavour(entries []islandEntry, chunksDir string) (
 		}
 		points = append(points, api.EntryPoint{InputPath: "krate-island-entry:" + e.Name, OutputPath: e.Name})
 	}
-	sink := &islandCSSSink{root: b.Root}
+	sink := b.newIslandSink()
 	minify := b.shouldMinifyJS()
 	guard := b.newUnavailableGuard()
 	// One resolve memo for every build made from these options (see
 	// buildIslandFlavours).
-	plugins := []api.Plugin{purePrunePluginMemo(b.Root, &resolveMemo{}), guard.plugin(), islandEntryPlugin(entries, virtual), islandCSSPlugin(sink), b.islandJSX("preact"), islandTagsPlugin(b.Root, false), islandRequirePlugin(), reconcilerGuardPlugin(), reactDOMHintsPlugin(b.Root), reactCompatPlugin(b.Root), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin()}
+	// Every island imports a "use server" module through its action proxy,
+	// never its source: an island bundles project modules for the browser.
+	plugins := []api.Plugin{preactIslandActionPlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), purePrunePluginMemo(b.Root, &resolveMemo{}), guard.plugin(), islandEntryPlugin(entries, virtual), islandCSSPlugin(sink), b.islandJSX("preact"), islandTagsPlugin(b.Root), islandRequirePlugin(), reconcilerGuardPlugin(), reactDOMHintsPlugin(b.Root), reactCompatPlugin(b.Root), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin()}
 	var injects []string
 	for _, e := range entries {
 		if !e.Boundary {
@@ -325,7 +327,7 @@ func (b *Builder) preactIslandFlavour(entries []islandEntry, chunksDir string) (
 			return nil, err
 		}
 		injects = []string{shim}
-		plugins = append(plugins, clientOnlyMarkersPlugin(false), actionServerBundlePlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()))
+		plugins = append(plugins, clientOnlyMarkersPlugin(false))
 		break
 	}
 	opts := api.BuildOptions{

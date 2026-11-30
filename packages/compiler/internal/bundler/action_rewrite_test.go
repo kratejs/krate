@@ -1,12 +1,14 @@
 package bundler
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/kratejs/krate/packages/compiler/internal/astprint"
+	"github.com/kratejs/krate/packages/compiler/internal/diag"
 )
 
 func TestRewriteActionImports(t *testing.T) {
@@ -56,5 +58,43 @@ func writeActionFile(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestActionModuleTypeImport(t *testing.T) {
+	root := t.TempDir()
+	actionPath := filepath.Join(root, "src", "actions.ts")
+	writeActionFile(t, actionPath, `"use server";
+export type RowState = { ok: boolean };
+export async function saveRow() {}`)
+	newBundler := func() *Bundler {
+		b := New(root)
+		b.SetActionModules(map[string]map[string]string{
+			filepath.Clean(actionPath): {"saveRow": "a1"},
+		})
+		return b
+	}
+
+	// Used only as a type, the binding is erased like tsc does.
+	form := filepath.Join(root, "src", "pages", "form.tsx")
+	writeActionFile(t, form, `import { saveRow, RowState } from "../actions";
+const initial: RowState = { ok: false };
+export default function Form() {
+  return <form action={saveRow}>{String(initial.ok)}</form>;
+}`)
+	if _, err := newBundler().Bundle(form); err != nil {
+		t.Fatalf("type-only import of a server action module failed: %v", err)
+	}
+
+	// A JS module keeps the binding; the hint names the type.
+	js := filepath.Join(root, "src", "pages", "plain.jsx")
+	writeActionFile(t, js, `import { saveRow, RowState } from "../actions";
+export default function Plain() {
+  return <form action={saveRow}>{String(RowState)}</form>;
+}`)
+	_, err := newBundler().Bundle(js)
+	var d diag.Diagnostic
+	if !errors.As(err, &d) || d.Code != diag.CodeActionImportMissing || !strings.Contains(d.Hint, "import type { RowState }") {
+		t.Fatalf("want KR7006 with an import type hint, got %v (hint %q)", err, d.Hint)
 	}
 }

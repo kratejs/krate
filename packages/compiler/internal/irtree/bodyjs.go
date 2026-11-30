@@ -236,6 +236,17 @@ func (b *builder) extraVarDeclJS(decl *ast.VarDecl) (string, bool) {
 			return "var " + lhs + "=" + generateExprJS(decl.Init, b.sigMap()), true
 		}
 	}
+	if decl.IsDestructuring && b.isCustomHookDestruct(decl) {
+		// The local fold skips hook calls, so the destructuring is replayed
+		// here: locals and child props read its names.
+		pattern := decl.Pattern
+		if decl.Target != nil {
+			pattern = renderPattern(decl.Target, b.sigMap())
+		}
+		if pattern != "" {
+			return "var " + pattern + "=" + generateExprJS(decl.Init, b.sigMap()), true
+		}
+	}
 	if decl.IsDestructuring || referencesProps(decl.Init) {
 		return "", false
 	}
@@ -250,6 +261,20 @@ func (b *builder) extraVarDeclJS(decl *ast.VarDecl) (string, bool) {
 		js = PureVarBegin + js + PureVarEnd
 	}
 	return js, true
+}
+
+// isCustomHookDestruct reports `const { a } = useThing()` for a hook defined
+// in the project (not a built-in or state hook, which other passes declare).
+func (b *builder) isCustomHookDestruct(decl *ast.VarDecl) bool {
+	call, ok := unparen(decl.Init).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	id, ok := call.Callee.(*ast.Identifier)
+	if !ok || !isHookCallee(id.Name) || stateCreators[id.Name] {
+		return false
+	}
+	return b.functions[id.Name] != nil
 }
 
 // PureVarBegin and PureVarEnd wrap a hydration `var x=<literal>` declaration

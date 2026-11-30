@@ -78,6 +78,18 @@ func (rc *ruleCtx) images(e ast.Expr) (map[string]any, []string, []*codePiece) {
 	if len(patterns) > 0 {
 		out["remotePatterns"] = patterns
 	}
+	for _, q := range obj.Properties {
+		if q == nil || q.Spread || q.Computed {
+			continue
+		}
+		switch key := q.Key; key {
+		case "", "deviceSizes", "formats", "qualities", "unoptimized", "loader", "loaderFile", "remotePatterns", "domains":
+		case "imageSizes":
+			warnings = append(warnings, "next.config images.imageSizes was not translated: Krate builds srcset widths from images.breakpoints only, so add these widths there if images rendered narrower than the viewport need them")
+		default:
+			warnings = append(warnings, "next.config images."+key+" has no Krate equivalent and was not translated")
+		}
+	}
 	return out, warnings, pieces
 }
 

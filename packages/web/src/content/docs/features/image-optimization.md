@@ -59,8 +59,11 @@ instead of shipping a broken image:
 - `KR8801` - the source file is missing or cannot be decoded.
 - `KR8802` - a remote `src` whose host is not in `images.remotePatterns`.
 - `KR8803` - `src`, `width`, `height`, `quality` or `priority` is not known at
-  build time. A `const` initialised with a literal works; `alt`, `sizes` and
-  `className` may be expressions.
+  build time. A `const` initialised with a literal works, and so does an
+  imported image (`import photo from './photo.png'`). A component that passes
+  its props through to `<Image>` (`<Image {...props} />` or `src={src}`) is
+  resolved for each call site, so it works when every call site passes such a
+  value. `alt`, `sizes` and `className` may be expressions.
 - `KR8804` (warning) - no `alt`. Write `alt=""` for decorative images.
 
 With a `basePath`, the generated `src` and `srcset` URLs are prefixed with it.

@@ -181,16 +181,78 @@ func (b *Builder) evalMetadata(page string, segs []metaSegment, pageFiles string
 		return nil, err
 	}
 	imports, virtual := metadataSlices(abs, segs)
-	out, err := b.evalMetadataModules(abs, segs, pageFiles, sets, bnd, imports, virtual)
+	out, err := b.evalMetadataModules(abs, segs, pageFiles, sets, bnd, imports, virtual, false)
 	if len(virtual) > 0 && (err != nil || anyErrors(out)) {
-		if whole, werr := b.evalMetadataModules(abs, segs, pageFiles, sets, bnd, nil, nil); werr == nil && !anyErrors(whole) {
+		if whole, werr := b.evalMetadataModules(abs, segs, pageFiles, sets, bnd, nil, nil, false); werr == nil && !anyErrors(whole) {
 			return whole, nil
+		}
+	}
+	if err != nil || anyErrors(out) {
+		// A "use server" module the chain imports may reach code that cannot
+		// be bundled (a native addon); retry with its actions stubbed. The
+		// result counts only when no stub was called.
+		if st, serr := b.evalMetadataModules(abs, segs, pageFiles, sets, bnd, imports, virtual, true); serr == nil && !anyErrors(st) {
+			return st, nil
+		}
+		if len(virtual) > 0 {
+			if st, serr := b.evalMetadataModules(abs, segs, pageFiles, sets, bnd, nil, nil, true); serr == nil && !anyErrors(st) {
+				return st, nil
+			}
 		}
 	}
 	return out, err
 }
 
-func (b *Builder) evalMetadataModules(abs string, segs []metaSegment, pageFiles string, sets []map[string]string, bnd *bundler.Bundler, imports, virtual map[string]string) ([]metadataResult, error) {
+// actionStubTransform is serverGlobalsTransform plus a stub in place of every
+// "use server" module: each export becomes a function that throws when
+// called, so metadata evaluation does not bundle what the actions import.
+func (b *Builder) actionStubTransform(path, src string) string {
+	if strings.Contains(src, "use server") && isSourceFile(path) {
+		if stub, ok := actionStubModule(path, src); ok {
+			return stub
+		}
+	}
+	return b.serverGlobalsTransform(path, src)
+}
+
+func actionStubModule(path, src string) (string, bool) {
+	prog, err := parseSourceFile(path, []byte(src))
+	if err != nil {
+		return "", false
+	}
+	if found, first := useServerDirective(prog); !found || !first {
+		return "", false
+	}
+	exports, err := parseActionExports(src, filepath.Base(path))
+	if err != nil {
+		return "", false
+	}
+	names := make([]string, 0, len(exports))
+	for name := range exports {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var sb strings.Builder
+	msg := strconv.Quote(" from " + filepath.Base(path) + " cannot run while metadata is evaluated at build time")
+	fmt.Fprintf(&sb, "function __krateActionStub(name) {\n  return async function () {\n    throw new Error(\"server action \" + name + %s);\n  };\n}\n", msg)
+	for i, name := range names {
+		if name == "default" {
+			fmt.Fprintf(&sb, "export default __krateActionStub(\"default\");\n")
+			continue
+		}
+		fmt.Fprintf(&sb, "const __a%d = __krateActionStub(%s);\nexport { __a%d as %s };\n", i, strconv.Quote(name), i, name)
+	}
+	if len(names) == 0 {
+		sb.WriteString("export {};\n")
+	}
+	return sb.String(), true
+}
+
+func (b *Builder) evalMetadataModules(abs string, segs []metaSegment, pageFiles string, sets []map[string]string, bnd *bundler.Bundler, imports, virtual map[string]string, stubActions bool) ([]metadataResult, error) {
+	transform := b.serverGlobalsTransform
+	if stubActions {
+		transform = b.actionStubTransform
+	}
 	b.metaRuns.Chain.Add(1)
 	resolve := func(importer, spec string) (string, bool) {
 		if bnd != nil {
@@ -223,7 +285,7 @@ func (b *Builder) evalMetadataModules(abs string, segs []metaSegment, pageFiles 
 		// Module-level JSX in the page chain compiles without React in scope.
 		JSXImportSource: "@krate/runtime/server",
 		VirtualFiles:    virtual,
-		SourceTransform: b.serverGlobalsTransform,
+		SourceTransform: transform,
 		Worker:          b.jsWorker(),
 		WorkerLabel:     "metadata",
 		QuickJSDone:     b.quickJSDone("metadata"),
@@ -238,7 +300,7 @@ func (b *Builder) evalMetadataModules(abs string, segs []metaSegment, pageFiles 
 		}
 	}
 
-	output, err := b.runBootstrapBundle(abs, metadataEntrySource(abs, segs, pageFiles, b.Root, sets, imports, true), "metadata", bnd, virtual)
+	output, err := b.runBootstrapBundleWith(abs, metadataEntrySource(abs, segs, pageFiles, b.Root, sets, imports, true), "metadata", bnd, virtual, transform)
 	if err != nil {
 		if eerr != nil {
 			return nil, fmt.Errorf("%v (embedded engine: %v)", err, eerr)
@@ -262,6 +324,10 @@ func anyErrors(rs []metadataResult) bool {
 //
 // virtual holds in-memory modules the source imports (see jseval.Options).
 func (b *Builder) runBootstrapBundle(abs, source, prefix string, bnd *bundler.Bundler, virtual map[string]string) ([]byte, error) {
+	return b.runBootstrapBundleWith(abs, source, prefix, bnd, virtual, b.serverGlobalsTransform)
+}
+
+func (b *Builder) runBootstrapBundleWith(abs, source, prefix string, bnd *bundler.Bundler, virtual map[string]string, transform func(path, src string) string) ([]byte, error) {
 	jsxSource := ""
 	if prefix == "imageroute" || prefix == "metaroute" || prefix == "metadata" {
 		// opengraph-image.tsx and pages with module-level JSX build their
@@ -285,7 +351,7 @@ func (b *Builder) runBootstrapBundle(abs, source, prefix string, bnd *bundler.Bu
 
 		JSXImportSource: jsxSource,
 		VirtualFiles:    virtual,
-		SourceTransform: b.serverGlobalsTransform,
+		SourceTransform: transform,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("bundling %s bootstrap: %w", prefix, err)
@@ -415,12 +481,6 @@ func (b *Builder) pageMetadataHeadFor(page, source string, requestTime bool, par
 	}
 	if requestTime && chainFn {
 		return ""
-	}
-	// A page-only literal, with nothing to merge, reads without running code.
-	if !chainFn && len(segs) == 0 && pageFiles == "" && !viewportExportRe.MatchString(source) {
-		if tags, declared := pageMetadataLiteral(page, source); tags != "" || !declared {
-			return tags
-		}
 	}
 	res, ok := b.metadataCache.Load(metadataKey{page, paramsKey(params)})
 	var r metadataResult

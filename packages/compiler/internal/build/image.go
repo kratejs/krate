@@ -113,6 +113,21 @@ func patternNames(pat string) []string {
 	return out
 }
 
+// imageWrapperHint explains KR8803 for src, including a wrapper component
+// that passes src through its props.
+const imageWrapperHint = "Use a string literal, a const initialised with one, or an imported image; images are optimised during the build. " +
+	"A wrapper component (`function Img(props) { return <Image {...props}/> }`) works when every call site passes such a value; " +
+	"for a src only known at run time (fetched data, state), render a plain <img> instead."
+
+func hasSpreadAttr(attrs []*ast.JSXAttr) bool {
+	for _, a := range attrs {
+		if a != nil && a.Spread {
+			return true
+		}
+	}
+	return false
+}
+
 // imageDiag is a located <Image> problem found while lowering.
 type imageDiag struct {
 	pos  ast.Pos
@@ -335,7 +350,7 @@ func (l *imageLowerer) lower(orig *ast.JSXElement) *ast.JSXElement {
 					wait = true
 				} else {
 					l.errAt(attr.Position, diag.CodeImageDynamicProp, "<Image src> must be a string known at build time",
-						"Use a string literal or a const initialised with one; images are optimised during the build.")
+						imageWrapperHint)
 					failed = true
 				}
 				continue
@@ -414,6 +429,15 @@ func (l *imageLowerer) lower(orig *ast.JSXElement) *ast.JSXElement {
 	if failed {
 		return nil
 	}
+	if src == "" && hasSpreadAttr(extraAttrs) {
+		// src may come through the spread (`<Image {...props}/>`), which is
+		// resolved per call site when the component is rendered.
+		if !l.early {
+			l.errAt(orig.Position, diag.CodeImageDynamicProp, "<Image> src passed through a spread is not known at build time",
+				imageWrapperHint)
+		}
+		return nil
+	}
 	if src == "" {
 		l.errAt(orig.Position, diag.CodeImageSource, "<Image> needs a src", `Add src="/photo.jpg" (a file under the public directory) or an allowed remote URL.`)
 		return nil
@@ -450,16 +474,22 @@ func (l *imageLowerer) lower(orig *ast.JSXElement) *ast.JSXElement {
 	// `src` is a URL, not a filesystem path: a leading "/" is the site root on
 	// every platform and must not be read as an OS-absolute path.
 	resolvedSrc := src
+	asset := false
 	if strings.HasPrefix(src, "/") {
 		resolvedSrc = filepath.Join(publicDir, strings.TrimPrefix(src, "/"))
 	} else if !filepath.IsAbs(src) {
 		resolvedSrc = filepath.Join(publicDir, src)
 	}
+	// An imported image (`import photo from './photo.png'`) is its hashed
+	// /assets/ URL by now; read its source file.
+	if path, ok := b.assetSource(src); ok && pluginapi.WithinRoot(b.Root, path) {
+		resolvedSrc, asset = path, true
+	}
 
 	remote := strings.HasPrefix(src, "http://") || strings.HasPrefix(src, "https://")
 	// A local src must stay inside public/ (or, for a genuine absolute
 	// filesystem path, inside the project): "/../../x" must not read outside.
-	if !remote {
+	if !remote && !asset {
 		inPublic := pluginapi.WithinRoot(publicDir, resolvedSrc)
 		inProject := !strings.HasPrefix(src, "/") && filepath.IsAbs(src) && pluginapi.WithinRoot(b.Root, resolvedSrc)
 		if !inPublic && !inProject {

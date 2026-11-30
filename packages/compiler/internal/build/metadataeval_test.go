@@ -294,3 +294,100 @@ export default function Item() { return <main><h1>Item page</h1>{badge}</main>; 
 		})
 	}
 }
+
+// A page's literal metadata resolves like a layout's: icons keep their URL,
+// og:image resolves against metadataBase (inherited from a layout too), the
+// apple-touch-icon is kept, and a partial viewport merges onto the defaults.
+func TestPageAndLayoutMetadataResolveAlike(t *testing.T) {
+	t.Parallel()
+	const md = `metadataBase: new URL("https://x.example"), icons: { icon: "/favicon.ico", apple: "/apple.png" }, openGraph: { images: "/og.jpg" }`
+	b, root := hooksProject(t, map[string]string{
+		"src/pages/index.tsx": `export const metadata = { title: "Home", ` + md + ` };
+export const viewport = { maximumScale: 1 };
+export default function Home() { return <p>home</p>; }`,
+		"src/pages/docs/_layout.tsx": `export const metadata = { title: "Docs", ` + md + ` };
+export default function L({ children }: any) { return <div>{children}</div>; }`,
+		"src/pages/docs/index.tsx": `export default function Docs() { return <p>docs</p>; }`,
+		"src/pages/docs/guide.tsx": `export const metadata = { title: "Guide", openGraph: { images: "/guide.jpg" } };
+export default function Guide() { return <p>guide</p>; }`,
+	})
+	if err := b.BuildAll(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"<link rel=icon href=/favicon.ico>",
+		"<link rel=apple-touch-icon href=/apple.png>",
+		"<meta property=og:image content=https://x.example/og.jpg>",
+	}
+	for _, rel := range []string{"index.html", "docs/index.html"} {
+		head := headOf(readMetaDist(t, root, rel))
+		for _, w := range want {
+			if !strings.Contains(head, w) {
+				t.Errorf("%s head lacks %q:\n%s", rel, w, head)
+			}
+		}
+	}
+	home := headOf(readMetaDist(t, root, "index.html"))
+	if !strings.Contains(home, "<meta name=viewport content=width=device-width, initial-scale=1, maximum-scale=1>") || strings.Count(home, "name=viewport") != 1 {
+		t.Errorf("partial viewport must merge onto the defaults:\n%s", home)
+	}
+	guide := headOf(readMetaDist(t, root, "docs/guide/index.html"))
+	if !strings.Contains(guide, "og:image content=https://x.example/guide.jpg") || !strings.Contains(guide, "rel=apple-touch-icon") {
+		t.Errorf("page metadata must merge over the layout's, with its metadataBase:\n%s", guide)
+	}
+}
+
+// Metadata evaluation never bundles what a "use server" module imports: a page
+// without metadata is not loaded at all, and a page whose module must run whole
+// gets its actions stubbed when their imports cannot be bundled (a native
+// addon loader that requires optional packages).
+func TestMetadataSkipsServerActionDependencies(t *testing.T) {
+	t.Parallel()
+	b, root := hooksProject(t, map[string]string{
+		"node_modules/widget-native/package.json": `{"name":"widget-native","main":"index.js"}`,
+		"node_modules/widget-native/index.js":     `if (process.env.WIDGET_S3) require("mock-optional-dep"); module.exports = { hash: (s) => s };`,
+		"src/lib/actions.ts": `'use server';
+import native from 'widget-native';
+export async function save(fd: FormData) { native.hash(String(fd.get('x'))); }`,
+		"src/pages/_layout.tsx": `export const metadata = { title: "Shell" };
+export default function L({ children }: any) { return <div>{children}</div>; }`,
+		"src/pages/index.tsx": `import { save } from '../lib/actions';
+export default function Home() { return <form action={save}><button>go</button></form>; }`,
+		"src/pages/about.tsx": `import { save } from '../lib/actions';
+let visits = 0;
+visits++;
+export const metadata = { title: "About " + visits };
+export default function About() { return <form action={save}><button>go</button></form>; }`,
+	})
+	logs := builderStderr(b)
+	if err := b.BuildAll(); err != nil {
+		t.Fatal(err)
+	}
+	if out := logs(); strings.Contains(out, "KR7122") {
+		t.Errorf("unexpected metadata warning:\n%s", out)
+	}
+	if head := headOf(readMetaDist(t, root, "index.html")); !strings.Contains(head, "<title>Shell</title>") {
+		t.Errorf("layout title missing on a page that imports an action:\n%s", head)
+	}
+	if head := headOf(readMetaDist(t, root, "about/index.html")); !strings.Contains(head, "<title>About 1</title>") {
+		t.Errorf("page title missing:\n%s", head)
+	}
+}
+
+func TestActionStubModule(t *testing.T) {
+	stub, ok := actionStubModule("/x/actions.ts", `"use server";
+export async function save() {}
+export const remove = async () => {};
+export default async function run() {}`)
+	if !ok {
+		t.Fatal("not stubbed")
+	}
+	for _, want := range []string{"export { __a", "as remove }", "as save }", "export default __krateActionStub", "actions.ts cannot run"} {
+		if !strings.Contains(stub, want) {
+			t.Errorf("stub lacks %q:\n%s", want, stub)
+		}
+	}
+	if _, ok := actionStubModule("/x/lib.ts", `export const a = "use server";`); ok {
+		t.Error("a module without the directive was stubbed")
+	}
+}

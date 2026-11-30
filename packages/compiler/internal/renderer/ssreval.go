@@ -36,6 +36,11 @@ type SSREval struct {
 	devSeq   int
 
 	in *jsvalue.Interp
+	// sources maps component names to their source files; files is the stack
+	// of the files of the components being rendered, so a diagnostic names the
+	// file its position is in.
+	sources map[string]string
+	files   []string
 	// module holds module-level bindings (constants evaluated lazily from
 	// moduleInits, and module functions). Component frames are child scopes
 	// of module, so a component never sees its caller's locals.
@@ -85,6 +90,10 @@ type SSREval struct {
 	// compiled SVG HTML. Return handled=false when the name could not be
 	// resolved so the default path applies.
 	iconEmit func(name string, attrs []*ast.JSXAttr) (html string, handled bool)
+
+	// imageLower lowers an <Image> to <picture> once its props are resolved
+	// for the call site (see Emitter.ImageLowerer).
+	imageLower func(*ast.JSXElement) (*ast.JSXElement, []irtree.HookDiag)
 
 	// childrenRawText holds the unescaped text of the current component frame's
 	// call-site children (text + evaluated expressions, no HTML escaping). It
@@ -434,7 +443,7 @@ func (e *SSREval) Errors() []error {
 
 // addDiag records a source-located diagnostic.
 func (e *SSREval) addDiag(pos ast.Pos, msg, hint string) {
-	e.errs = append(e.errs, diag.Diagnostic{Line: pos.Line, Col: pos.Col, Message: msg, Hint: hint})
+	e.errs = append(e.errs, e.located(diag.Diagnostic{Line: pos.Line, Col: pos.Col, Message: msg, Hint: hint}))
 }
 
 // reportUnknown records why a value needed for output is not known at build
@@ -453,10 +462,10 @@ func (e *SSREval) reportUnknown(expr ast.Expr, v jsvalue.Value, context string) 
 		return
 	}
 	if v.IsUnsupported() && v.Reason() == jsvalue.AwaitReason {
-		e.errs = append(e.errs, diag.Diagnostic{Line: pos.Line, Col: pos.Col,
+		e.errs = append(e.errs, e.located(diag.Diagnostic{Line: pos.Line, Col: pos.Col,
 			Message: v.Reason() + " (in " + context + " `" + src + "`)",
 			Hint:    "only async components (server components) can await; mark the component `async` so it renders per request, or compute the value without awaiting",
-			Code:    diag.CodeBuildTimeAwait})
+			Code:    diag.CodeBuildTimeAwait}))
 		return
 	}
 	if v.IsUnsupported() {
@@ -465,22 +474,26 @@ func (e *SSREval) reportUnknown(expr ast.Expr, v jsvalue.Value, context string) 
 		return
 	}
 	if strings.HasPrefix(v.Reason(), irtree.ModuleBlockedPrefix) {
-		e.errs = append(e.errs, diag.Diagnostic{Line: pos.Line, Col: pos.Col,
+		e.errs = append(e.errs, e.located(diag.Diagnostic{Line: pos.Line, Col: pos.Col,
 			Message: "cannot evaluate `" + src + "` at build time: " + v.Reason() + " (in " + context + ")",
 			Hint:    "top-level code changes this value in a way the build cannot run, and this component is rendered at build time; make the code plain (an assignment, a loop or a call to a function of this module), compute the value in one expression, or render it in a component with client state",
-			Code:    diag.CodeModuleValueUnknown})
+			Code:    diag.CodeModuleValueUnknown}))
 		return
 	}
 	hint := "signal-less components are rendered to static HTML at build time, so every value they render must be a prop, a local, or a module constant; " +
 		"if it changes after load, give the component state (createSignal or useState) so it hydrates, or use a *.runtime.tsx component for a per-request value"
-	if name, ok := strings.CutPrefix(v.Reason(), "unresolved identifier "); ok {
+	if rest, ok := strings.CutPrefix(v.Reason(), irtree.ModuleConstUnknownPrefix); ok {
+		name, _, _ := strings.Cut(rest, " ")
+		hint = "the initializer of `" + name + "` uses something the build cannot run (named after the colon), so none of its fields are known at build time; " +
+			"compute that field with plain values, move it out of the object, or read it in a component with client state"
+	} else if name, ok := strings.CutPrefix(v.Reason(), "unresolved identifier "); ok {
 		hint = "`" + name + "` is not a prop, a local or a module constant where this component is rendered at build time. " +
 			"Import it, declare it in the component or the module, or pass it as a prop; " +
 			"a component that holds state (createSignal or useState) is not rendered this way, so check that `" + name + "` is not a signal or hook of another component"
 	}
-	e.errs = append(e.errs, diag.Diagnostic{Line: pos.Line, Col: pos.Col,
+	e.errs = append(e.errs, e.located(diag.Diagnostic{Line: pos.Line, Col: pos.Col,
 		Message: "cannot evaluate `" + src + "` at build time: " + v.Reason() + " (in " + context + ")",
-		Hint:    hint, Code: diag.CodeBuildTimeUnknown})
+		Hint:    hint, Code: diag.CodeBuildTimeUnknown}))
 }
 
 // Value evaluation
@@ -618,6 +631,13 @@ func (e *SSREval) interceptCall(call *ast.CallExpr) (jsvalue.Value, bool) {
 		}
 		if callee.Name == "__krate_useId" {
 			return jsvalue.String(e.nextUseID()), true
+		}
+		// The bundler replaces a "use server" import with
+		// __krateAction("<id>"); at build time the action is its endpoint.
+		if callee.Name == "__krateAction" && len(call.Args) == 1 {
+			if lit, ok := call.Args[0].(*ast.Literal); ok && lit.Kind == ast.StringLit {
+				return jsvalue.String(e.basePath + "/__krate/action/" + lit.Value), true
+			}
 		}
 		if callee.Name == "cn" || callee.Name == "clsx" {
 			if v, ok := e.foldClassCall(call.Args); ok {
@@ -923,8 +943,24 @@ func (e *SSREval) EvalComponentBody(fn *ast.FnDecl) string {
 	if fn == nil {
 		return ""
 	}
+	if file := e.sources[fn.Name]; file != "" {
+		e.files = append(e.files, file)
+		defer func() { e.files = e.files[:len(e.files)-1] }()
+	}
 	html, _ := e.evalBranchReturns(fn.Body)
 	return html
+}
+
+// SetComponentSources sets the source file of each component, for the file
+// of the diagnostics.
+func (e *SSREval) SetComponentSources(sources map[string]string) { e.sources = sources }
+
+// located sets the file of d to that of the component being rendered.
+func (e *SSREval) located(d diag.Diagnostic) diag.Diagnostic {
+	if d.File == "" && d.Line > 0 && len(e.files) > 0 {
+		d.File = e.files[len(e.files)-1]
+	}
+	return d
 }
 
 // evalBranchReturns runs a component body and renders its return value.
@@ -1127,6 +1163,54 @@ func (e *SSREval) childrenHTML() string {
 	return ""
 }
 
+// forwardedChildrenHTML renders the frame's children for an element that
+// receives them through a spread: markup as is, and a text or number child
+// (`<Link href={h}>{title}</Link>` forwarded by `<a {...rest}/>`) as escaped
+// text.
+func (e *SSREval) forwardedChildrenHTML(spread *jsvalue.Value) string {
+	if spread != nil {
+		return e.childValueHTML(*spread)
+	}
+	if html := e.childrenHTML(); html != "" {
+		return html
+	}
+	v, ok := e.in.Scope.Lookup("children")
+	if !ok {
+		props, found := e.in.Scope.Lookup("props")
+		if !found || !props.IsObject() {
+			return ""
+		}
+		if v, ok = props.Get("children"); !ok {
+			return ""
+		}
+	}
+	return e.childValueHTML(v)
+}
+
+// rawChildText is the unescaped text of a children value, for raw contexts.
+func rawChildText(v jsvalue.Value) string {
+	if v.IsJSX() {
+		return v.HTML()
+	}
+	if v.ContainsUnknown() {
+		return ""
+	}
+	return jsvalue.RenderRawChild(v)
+}
+
+// childValueHTML renders a forwarded children value, or "" when it has no
+// build-time markup.
+func (e *SSREval) childValueHTML(v jsvalue.Value) string {
+	if v.ContainsUnknown() || v.IsObject() {
+		return ""
+	}
+	html, err := jsvalue.RenderChild(e.renderJSXNodes(v))
+	if err != nil {
+		return ""
+	}
+	return html
+}
+
 // mergeSlotChildrenHTML merges the Slot's attributes (explicit and spread)
 // into the opening tag of already-rendered children HTML (the forwarded
 // `children` binding case). The child's own attributes win; classes join with
@@ -1315,10 +1399,20 @@ func expandSlotSpread(attrs []*ast.JSXAttr) []*ast.JSXAttr {
 // an unresolved one is kept and skipped by the emitter. The second result
 // reports whether a spread forwards `children`.
 func (e *SSREval) expandSSRSpreadAttrs(attrs []*ast.JSXAttr) ([]*ast.JSXAttr, bool) {
-	return irtree.MergeSpreadAttrs(attrs, func(attr *ast.JSXAttr) irtree.SpreadExpansion {
+	out, forwards, _ := e.expandSSRSpreadAttrsChildren(attrs)
+	return out, forwards
+}
+
+// expandSSRSpreadAttrsChildren is expandSSRSpreadAttrs that also returns the
+// `children` value of the last object spread that carries one (nil when the
+// children come from a rest parameter, which forwards the frame's children).
+func (e *SSREval) expandSSRSpreadAttrsChildren(attrs []*ast.JSXAttr) ([]*ast.JSXAttr, bool, *jsvalue.Value) {
+	var spreadChildren *jsvalue.Value
+	out, forwards := irtree.MergeSpreadAttrs(attrs, func(attr *ast.JSXAttr) irtree.SpreadExpansion {
 		if id, ok := attr.Value.(*ast.Identifier); ok && e.restProps != nil {
 			if rest, ok := e.restProps[id.Name]; ok {
 				exp := irtree.SpreadExpansion{Resolved: true, ForwardsChildren: true}
+				spreadChildren = nil
 				names := make([]string, 0, len(rest))
 				for name := range rest {
 					names = append(names, name)
@@ -1341,6 +1435,9 @@ func (e *SSREval) expandSSRSpreadAttrs(attrs []*ast.JSXAttr) ([]*ast.JSXAttr, bo
 		for _, k := range v.Keys() {
 			if k == "children" {
 				exp.ForwardsChildren = true
+				if ch, ok := v.Get(k); ok {
+					spreadChildren = &ch
+				}
 				continue
 			}
 			exp.Attrs = append(exp.Attrs, &ast.JSXAttr{Position: attr.Position, Name: k, Value: &ast.MemberExpr{
@@ -1352,9 +1449,49 @@ func (e *SSREval) expandSSRSpreadAttrs(attrs []*ast.JSXAttr) ([]*ast.JSXAttr, bo
 		}
 		return exp
 	})
+	return out, forwards, spreadChildren
 }
 
 // JSX
+
+// evalImage lowers an <Image> left in a build-time component because its
+// props come from the component's own props (`<Image {...props}/>`,
+// `src={src}`): spreads expand and each known scalar value becomes a literal
+// for this call site, then the image hook compiles it.
+func (e *SSREval) evalImage(el *ast.JSXElement) string {
+	attrs, _ := e.expandSSRSpreadAttrs(el.Opening.Attributes)
+	resolved := make([]*ast.JSXAttr, 0, len(attrs))
+	for _, a := range attrs {
+		if a != nil && !a.Spread && a.Value != nil {
+			if _, isLit := a.Value.(*ast.Literal); !isLit {
+				if lit := irtree.ScalarLiteral(e.value(a.Value), a.Value.Pos()); lit != nil {
+					cp := *a
+					cp.Value = lit
+					a = &cp
+				}
+			}
+		}
+		resolved = append(resolved, a)
+	}
+	cp := *el
+	opening := *el.Opening
+	opening.Attributes = resolved
+	cp.Opening = &opening
+	out, ds := e.imageLower(&cp)
+	for _, d := range ds {
+		if d.Warning {
+			continue
+		}
+		e.errs = append(e.errs, e.located(diag.Diagnostic{Line: el.Position.Line, Col: el.Position.Col, Message: d.Msg, Hint: d.Hint, Code: d.Code}))
+	}
+	if out == nil || out == &cp {
+		if len(ds) == 0 {
+			e.addDiag(el.Position, "<Image> could not be lowered at build time", "Pass src as a string known at build time.")
+		}
+		return ""
+	}
+	return e.evalJSX(out)
+}
 
 // resolveIconName evaluates the `name` attribute of an <Icon> element.
 func (e *SSREval) resolveIconName(el *ast.JSXElement) string {
@@ -1623,12 +1760,16 @@ func (e *SSREval) evalJSX(el *ast.JSXElement) string {
 			if html, handled := e.iconEmit(iconName, el.Opening.Attributes); handled {
 				return html
 			}
-			e.errs = append(e.errs, diag.Diagnostic{Line: el.Position.Line, Col: el.Position.Col,
+			e.errs = append(e.errs, e.located(diag.Diagnostic{Line: el.Position.Line, Col: el.Position.Col,
 				Message: "icon " + iconName + " could not be resolved at build time",
 				Hint:    "check the icon name (set:name) and network access to api.iconify.design, or pre-populate .krate/cache/icons",
-				Code:    diag.CodeIconUnresolved})
+				Code:    diag.CodeIconUnresolved}))
 			return ""
 		}
+	}
+
+	if name == "Image" && e.imageLower != nil {
+		return e.evalImage(el)
 	}
 
 	if name == "SyntaxHighlight" {
@@ -1680,17 +1821,17 @@ func (e *SSREval) evalJSX(el *ast.JSXElement) string {
 		}
 		if strings.Contains(name, ".") {
 			shown := irtree.TagDisplayName(name)
-			e.errs = append(e.errs, diag.Diagnostic{Line: el.Position.Line, Col: el.Position.Col,
+			e.errs = append(e.errs, e.located(diag.Diagnostic{Line: el.Position.Line, Col: el.Position.Col,
 				Message: "<" + shown + "> does not resolve to a component",
 				Hint:    "check that the module exports `" + shown[strings.LastIndexByte(shown, '.')+1:] + "` as a function component (a namespace import follows `export { X } from` and `export *` barrels), or import it by name",
-				Code:    diag.CodeUnresolvedMemberTag})
+				Code:    diag.CodeUnresolvedMemberTag}))
 			return ""
 		}
 		if _, bound := e.in.Scope.Lookup(name); bound || e.moduleInits[name] != nil {
-			e.errs = append(e.errs, diag.Diagnostic{Line: el.Position.Line, Col: el.Position.Col,
+			e.errs = append(e.errs, e.located(diag.Diagnostic{Line: el.Position.Line, Col: el.Position.Col,
 				Message: "<" + name + "> is an element type held in a variable the build cannot resolve to one tag",
 				Hint:    "pass the tag as a string the build can see (a const, a prop or its default), or render each case as its own element",
-				Code:    diag.CodeDynamicTag})
+				Code:    diag.CodeDynamicTag}))
 			return ""
 		}
 		e.addDiag(el.Position, "unknown component <"+name+"> in a build-time rendered component",
@@ -1739,7 +1880,8 @@ func (e *SSREval) renderMetaElement(el *ast.JSXElement, tag string) string {
 	var b strings.Builder
 	b.WriteByte('<')
 	b.WriteString(tag)
-	for _, attr := range el.Opening.Attributes {
+	attrs, _ := e.expandSSRSpreadAttrs(el.Opening.Attributes)
+	for _, attr := range attrs {
 		if attr.Spread || attr.Name == "dangerouslySetInnerHTML" {
 			continue
 		}
@@ -1832,6 +1974,38 @@ func (e *SSREval) evalGoComponent(el *ast.JSXElement, ref irtree.GoComponentRef)
 	return e.goEnqueue(callID, ref.Func, goPropsJSON(props, childHTML))
 }
 
+// spreadRestProps copies what the evaluated component's rest parameter
+// collects (its call-site attrs and children) into props for a `{...rest}`
+// spread on a component call, and reports whether expr names that parameter.
+func (e *SSREval) spreadRestProps(props jsvalue.Value, expr ast.Expr) bool {
+	id, ok := expr.(*ast.Identifier)
+	if !ok || e.restProps == nil {
+		return false
+	}
+	rest, ok := e.restProps[id.Name]
+	if !ok {
+		return false
+	}
+	names := make([]string, 0, len(rest))
+	for name := range rest {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if rest[name] == nil {
+			props.Set(name, jsvalue.Bool(true))
+			continue
+		}
+		props.Set(name, e.value(rest[name]))
+	}
+	if _, has := rest["children"]; !has {
+		if ch, ok := e.in.Scope.Lookup("children"); ok && !ch.IsNullish() {
+			props.Set("children", ch)
+		}
+	}
+	return true
+}
+
 // callSiteProps evaluates a component element's attributes (in the caller's
 // scope) into a props object, plus its rendered children.
 func (e *SSREval) callSiteProps(el *ast.JSXElement) (props jsvalue.Value, childrenRaw string, hasChildren bool) {
@@ -1841,6 +2015,9 @@ func (e *SSREval) callSiteProps(el *ast.JSXElement) (props jsvalue.Value, childr
 			continue
 		}
 		if attr.Spread {
+			if e.spreadRestProps(props, attr.Value) {
+				continue
+			}
 			src := e.value(attr.Value)
 			switch {
 			case src.IsObject():
@@ -1951,6 +2128,14 @@ func (e *SSREval) evalComponentFn(fn *ast.FnDecl, el *ast.JSXElement) string {
 			return ""
 		}
 	}
+	// Children forwarded through a spread (`<Inner {...rest}/>`) count as the
+	// call's children, as in React's props object.
+	if !hasChildren {
+		if ch, ok := props.Get("children"); ok && !ch.IsNullish() {
+			hasChildren = true
+			raw = rawChildText(ch)
+		}
+	}
 	// Expose `children` for `{children}` reads in a `props` component.
 	if hasChildren {
 		if _, ok := scope.Lookup("children"); !ok {
@@ -1968,10 +2153,15 @@ func (e *SSREval) evalComponentFn(fn *ast.FnDecl, el *ast.JSXElement) string {
 	}
 	savedAliases := e.tagAliases
 	e.tagAliases = map[string]ast.Expr{}
+	// The rest-parameter attrs belong to the outer component; this frame's own
+	// rest parameter is bound in its scope like any other value.
+	savedRest := e.restProps
+	e.restProps = nil
 	defer func() {
 		e.in.Scope = savedScope
 		e.childrenRawText = savedRaw
 		e.tagAliases = savedAliases
+		e.restProps = savedRest
 	}()
 	if el != nil && el.Src != "" && el.Opening != nil {
 		// Dev source locations: the instance's roots name its call site.

@@ -176,7 +176,8 @@ export function krateHintPreinitModule(href: string, opts?: HintOptions): void {
   emit('script', [['type', 'module'], ['src', href], ['async', ''], ...optAttrs(opts, ['crossOrigin', 'integrity', 'nonce'])]);
 }
 
-// The react-dom exports a server module can use. flushSync(fn) is fn() here.
+// The react-dom exports a server module can use (this module is react-dom in
+// server bundles). flushSync(fn) is fn() here.
 export const preload = krateHintPreload;
 export const preinit = krateHintPreinit;
 export const preconnect = krateHintPreconnect;
@@ -187,4 +188,36 @@ export function flushSync<T>(fn: () => T): T {
   return fn();
 }
 
-export default { preload, preinit, preconnect, prefetchDNS, preloadModule, preinitModule, flushSync };
+// A portal is not part of the server-rendered HTML (as in React): it mounts
+// in the browser after hydration.
+export function createPortal(_children: unknown, _container: unknown): null {
+  return null;
+}
+
+export function unstable_batchedUpdates<A, R>(fn: (a: A) => R, a: A): R {
+  return fn(a);
+}
+
+// The react-dom exports React 19 removed. A package may still import them;
+// only a call fails, with the KR8001 explanation. Declarations, so a bundle
+// that does not call them drops them.
+function removedAPI(name: string, hint: string): never {
+  throw new Error('[KR8001] react-dom ' + name + ' was removed in React 19 and has no Krate equivalent: ' + hint);
+}
+export function findDOMNode(..._args: unknown[]): never {
+  return removedAPI('findDOMNode', 'attach a ref to the element instead (ref={nodeRef}, then read nodeRef.current)');
+}
+export function render(..._args: unknown[]): never {
+  return removedAPI('render', 'Krate mounts pages itself; render the component from a page instead of calling ReactDOM.render');
+}
+export function hydrate(..._args: unknown[]): never {
+  return removedAPI('hydrate', 'Krate hydrates pages itself; remove the ReactDOM.hydrate call');
+}
+export function unmountComponentAtNode(..._args: unknown[]): never {
+  return removedAPI('unmountComponentAtNode', 'Krate unmounts pages on navigation; render the content conditionally instead');
+}
+
+export default {
+  preload, preinit, preconnect, prefetchDNS, preloadModule, preinitModule, flushSync,
+  createPortal, unstable_batchedUpdates, findDOMNode, render, hydrate, unmountComponentAtNode,
+};

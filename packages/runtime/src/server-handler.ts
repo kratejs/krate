@@ -60,6 +60,7 @@ import {
   staticCacheControl,
 } from "./handler-routing.js";
 import { attachCookies } from "./request-extras.js";
+import { mergeCookieHeader } from "./middleware-cookies.js";
 import { buildDestination, compileMatcher as compileRuleMatcher, mergeRequestQuery, type RouteCondition, type RouteMatcher } from "./route-source.js";
 import {
   lookupSegmentPage,
@@ -665,6 +666,41 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     return !!(await staticLayer.exists(p));
   }
 
+  /** Files the build generated: middleware never runs for them, as Next apps exclude _next/static. */
+  async function isBuildAsset(p: string): Promise<boolean> {
+    if (!staticLayer || !(hashed.has(p) || /^\/(?:chunks|workers|_krate)\//.test(p))) return false;
+    return !!(await staticLayer.exists(p));
+  }
+
+  /**
+   * The URL and path middleware sees. A server action POST shows the page it
+   * was posted from, as Next posts actions to the page URL; the action still
+   * runs at its own endpoint.
+   */
+  function middlewareView(rs: ReqState): { url: string; path: string } {
+    const own = { url: fullURL(rs), path: rs.path };
+    if (rs.method !== "POST" || !rs.path.startsWith("/__krate/action/")) return own;
+    let ret = sanitizeActionReturn(new URLSearchParams(rs.search).get("__krate_return") || "", rs);
+    if (!ret) ret = sanitizeActionReturn(rs.headers.get("x-krate-return") || "", rs);
+    if (!ret) ret = sanitizeActionReturn(rs.headers.get("referer") || "", rs);
+    if (!ret) return own;
+    let u: URL;
+    try {
+      u = new URL(ret, rs.origin);
+    } catch {
+      return own;
+    }
+    let path = u.pathname;
+    if (basePath && (path === basePath || path.startsWith(basePath + "/"))) path = path.slice(basePath.length) || "/";
+    let decoded = path;
+    try {
+      decoded = decodeURIComponent(path);
+    } catch {
+      // keep the escaped form
+    }
+    return { url: rs.origin + path + u.search, path: decoded };
+  }
+
   /** Runs middleware; a Response ends the request, null continues (headers/rewrite already applied). */
   async function runMiddleware(rs: ReqState): Promise<Response | null> {
     const p = rs.path;
@@ -683,11 +719,13 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     } catch (e: any) {
       return middlewareFailed(rs, e);
     }
+    if (await isBuildAsset(p)) return null;
     if (!matchers && (await skipsMiddleware(p))) return null;
-    if (matchers && !matchers.some((re) => re.test(p))) return null;
+    const view = middlewareView(rs);
+    if (matchers && !matchers.some((re) => re.test(view.path))) return null;
     let result: any;
     try {
-      const request = attachCookies(new Request(fullURL(rs), { method: rs.method, headers: new Headers(rs.request.headers) }), basePath);
+      const request = attachCookies(new Request(view.url, { method: rs.method, headers: new Headers(rs.request.headers) }), basePath);
       result = await handler(request);
     } catch (e) {
       return middlewareFailed(rs, e);
@@ -698,17 +736,22 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     const hdrs: Array<[string, string]> = [];
     let keep: Set<string> | null = null;
     const vals = new Map<string, string>();
+    const setCookies: string[] = [];
     for (const [k, v] of headerPairs(result.headers)) {
       if (k === "x-middleware-next") next = true;
       else if (k === "x-middleware-rewrite") rewrite = v;
       else if (k === "x-middleware-override-headers") keep = new Set(v.split(",").map((n) => n.trim().toLowerCase()).filter(Boolean));
       else if (k.startsWith("x-middleware-request-")) vals.set(k.slice("x-middleware-request-".length), v);
-      else hdrs.push([k, v]);
+      else if (k === "x-middleware-set-cookie") setCookies.push(v);
+      // The rest of Next's x-middleware-* protocol never reaches the client.
+      else if (!k.startsWith("x-middleware-")) hdrs.push([k, v]);
     }
     if (next || rewrite) {
       if (keep) overrideRequestHeaders(rs, keep, vals);
+      if (setCookies.length > 0) mergeMiddlewareCookies(rs, setCookies);
       writeHeaderPairs(rs.res, hdrs);
-      if (rewrite) applyRewrite(rs, rewrite);
+      // A server action runs where it was posted, whatever its page rewrites to.
+      if (rewrite && !p.startsWith("/__krate/action/")) applyRewrite(rs, rewrite);
       return null;
     }
     const body = result.status === 204 ? "" : await result.text();
@@ -726,6 +769,19 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
         if (keep.has(k.toLowerCase())) out.set(k, v);
       });
       for (const [k, v] of vals) if (keep.has(k) && k !== "host") out.set(k, v);
+      return out;
+    };
+    const shared = rs.headers === rs.request.headers;
+    rs.request = new Request(rs.request, { headers: edit(rs.request.headers) });
+    rs.headers = shared ? rs.request.headers : edit(rs.headers);
+  }
+
+  /** x-middleware-set-cookie: cookies middleware set join the request cookies, so cookies() sees them. */
+  function mergeMiddlewareCookies(rs: ReqState, lines: string[]): void {
+    const edit = (h: Headers): Headers => {
+      const out = new Headers(h);
+      out.set("cookie", mergeCookieHeader(h.get("cookie") ?? "", lines));
+      if (out.get("cookie") === "") out.delete("cookie");
       return out;
     };
     const shared = rs.headers === rs.request.headers;
@@ -1931,6 +1987,25 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     }
   }
 
+  // What Next's redirect() takes: a path or an absolute URL. A URL on the
+  // request's host becomes its path; another origin is followed with a full
+  // navigation, but only when redirect() itself named it (thrown).
+  function actionRedirectTarget(value: unknown, host: string | null, thrown: boolean): { to: string; external: boolean } {
+    const none = { to: "", external: false };
+    if (typeof value !== "string") return none;
+    const v = value.trim();
+    if (!/^https?:\/\//i.test(v)) return { to: safeActionRedirect(v), external: false };
+    let u: URL;
+    try {
+      u = new URL(v);
+    } catch {
+      return none;
+    }
+    const own = String(host || "").split(",")[0].trim().toLowerCase();
+    if (own && u.host.toLowerCase() === own) return { to: safeActionRedirect(u.pathname + u.search + u.hash), external: false };
+    return thrown ? { to: safeExternalRedirect(v), external: true } : none;
+  }
+
   function sanitizeActionReturn(value: string, rs: ReqState): string {
     value = value.trim();
     if (!value) return "";
@@ -2114,6 +2189,7 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     let result: any;
     let redirect = "";
     let external = false;
+    let thrown = false;
     let failure: any = null;
     let fallback: 401 | 403 | 404 | 0 = 0;
     try {
@@ -2122,6 +2198,7 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
       if (e && typeof e.__krateRedirect === "string") {
         redirect = e.__krateRedirect;
         external = e.__krateRedirectExternal === true;
+        thrown = true;
       } else if ((fallback = httpFallbackStatus(e))) failure = null;
       else failure = e === undefined ? new Error("undefined") : e;
     }
@@ -2132,7 +2209,8 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
       if (!failure) failure = e;
     }
     if (!redirect && result && typeof result === "object" && typeof result.redirect === "string") redirect = result.redirect;
-    redirect = external ? safeExternalRedirect(redirect) : safeActionRedirect(redirect);
+    if (external) redirect = safeExternalRedirect(redirect);
+    else ({ to: redirect, external } = actionRedirectTarget(redirect, reqHeaders.get("x-forwarded-host") || reqHeaders.get("host"), thrown));
     if (fallback && !failure) return withHeaders(rs, actionFallback(rs, fallback, fetchMode, ctx.setCookies, reqHeaders.get("x-krate-return") || ""));
     let body = "";
     if (!failure && fetchMode) {

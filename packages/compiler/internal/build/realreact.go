@@ -322,7 +322,7 @@ func (b *Builder) realIslandFlavour(entries []islandEntry, chunksDir string) (*i
 		}
 		points = append(points, api.EntryPoint{InputPath: "krate-island-entry:" + e.Name, OutputPath: e.Name})
 	}
-	sink := &islandCSSSink{root: b.Root}
+	sink := b.newIslandSink()
 	guard := b.newUnavailableGuard()
 	// One resolve memo for every build made from these options (see
 	// buildIslandFlavours).
@@ -462,6 +462,7 @@ func realBoundaryExports(sb *strings.Builder, cb ClientBoundary, seen map[string
 			fmt.Fprintf(sb, "export const %s = %s;\n", name, wrapped)
 		}
 	}
+	writePassthroughExports(sb, cb, cb.Spec, seen)
 }
 
 // stubFuncName is a valid function name for an export (the name shows up in

@@ -69,6 +69,8 @@ func globalValue(in *Interp, name string) (Value, bool) {
 		return regexpCtor(), true
 	case "URL":
 		return urlCtor(), true
+	case "URLSearchParams":
+		return urlSearchParamsCtor(), true
 	case "encodeURIComponent":
 		return uriFunc("encodeURIComponent", func(s string) (string, bool) { return encodeURIChars(s, uriUnreserved), true }), true
 	case "encodeURI":
@@ -410,6 +412,19 @@ func objectCtor() Value {
 			}
 		}
 		return args[0]
+	}))
+	o.Set("prototype", objectPrototype())
+	o.Set("defineProperty", Func("defineProperty", defineDataProperty))
+	// Build-time values never carry symbol keys.
+	o.Set("getOwnPropertySymbols", Func("getOwnPropertySymbols", func(args []Value) Value {
+		v := arg(args, 0)
+		if v.IsUnknown() {
+			return v
+		}
+		if v.IsNullish() {
+			return Unsupported("TypeError: Object.getOwnPropertySymbols of " + v.ToString())
+		}
+		return NewArray()
 	}))
 	return o
 }

@@ -235,49 +235,78 @@ func rewriteNextScripts(scripts map[string]any, node nodeDeploy, rep *Report, re
 			}
 			continue
 		}
-		var kept []string
+		var out strings.Builder
 		changed, stays := false, false
-		for _, seg := range strings.Split(old, "&&") {
+		last := 0
+		seps := append(scriptSeparator.FindAllStringIndex(old, -1), []int{len(old), len(old)})
+		for _, sep := range seps {
+			seg := old[last:sep[0]]
+			lead := seg[:len(seg)-len(strings.TrimLeft(seg, " \t"))]
+			trail := seg[len(strings.TrimRight(seg, " \t")):]
 			trimmed := strings.TrimSpace(seg)
-			m := nextInvocation.FindStringSubmatch(trimmed)
-			if m == nil {
-				if nextBin.MatchString(trimmed) {
-					stays = true
-				}
-				kept = append(kept, trimmed)
-				continue
+			out.WriteString(lead)
+			out.WriteString(rewriteNextCommand(trimmed, name, node, rep, &changed, &stays))
+			if trimmed != "" {
+				out.WriteString(trail)
 			}
-			args := strings.TrimSpace(m[3])
-			args = strings.Join(strings.Fields(nextBundlerFlag.ReplaceAllString(args, " ")), " ")
-			args = nextPortFlag.ReplaceAllString(args, "${1}--port")
-			args = nextHostFlag.ReplaceAllString(args, "${1}--host")
-			switch m[2] {
-			case "typegen":
-				kept = append(kept, "krate types")
-				changed = true
-			case "dev", "build", "start":
-				cmd := node.script(m[2])
-				if args != "" && strings.HasPrefix(cmd, "krate ") {
-					cmd += " " + args
-				}
-				kept = append(kept, cmd)
-				changed = true
-			default:
-				stays = true
-				kept = append(kept, trimmed)
-				rep.Info = append(rep.Info, fmt.Sprintf("package.json scripts.%s still runs `next %s`, which Krate has no equivalent for; next stays installed for it", name, m[2]))
-			}
+			out.WriteString(old[sep[0]:sep[1]])
+			last = sep[1]
 		}
 		if !changed {
 			nextStays = nextStays || stays
 			continue
 		}
-		cmd := strings.Join(kept, " && ")
+		cmd := out.String()
 		scripts[name] = cmd
 		*rewrites = append(*rewrites, fmt.Sprintf("scripts.%s: %q -> %q (the original is in the backup)", name, old, cmd))
 		nextStays = nextStays || stays
 	}
 	return nextStays
+}
+
+// scriptSeparator splits a script into the commands of a list.
+var scriptSeparator = regexp.MustCompile(`&&|\|\||;`)
+
+// scriptEnvPrefix matches what may come before the command of a script:
+// variable assignments and the cross-env, env and dotenv wrappers.
+var scriptEnvPrefix = regexp.MustCompile(`^(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)|cross-env(?:-shell)?|env|dotenv(?:\s+(?:-[ecpv]\s+\S+|-\S+))*\s+--)\s+)*`)
+
+// rewriteNextCommand maps one command of a script. A `next <cmd>` after
+// environment prefixes (FOO=1, cross-env, dotenv --) is rewritten and the
+// prefixes are kept; a bare `next` is `next dev`.
+func rewriteNextCommand(cmd, name string, node nodeDeploy, rep *Report, changed, stays *bool) string {
+	prefix := scriptEnvPrefix.FindString(cmd)
+	rest := cmd[len(prefix):]
+	m := nextInvocation.FindStringSubmatch(rest)
+	if m == nil {
+		if nextBin.MatchString(cmd) {
+			*stays = true
+		}
+		return cmd
+	}
+	sub, args := m[2], strings.TrimSpace(m[3])
+	if sub == "" || strings.HasPrefix(sub, "-") {
+		args = strings.TrimSpace(sub + " " + args)
+		sub = "dev"
+	}
+	args = strings.Join(strings.Fields(nextBundlerFlag.ReplaceAllString(args, " ")), " ")
+	args = nextPortFlag.ReplaceAllString(args, "${1}--port")
+	args = nextHostFlag.ReplaceAllString(args, "${1}--host")
+	switch sub {
+	case "typegen":
+		*changed = true
+		return prefix + "krate types"
+	case "dev", "build", "start":
+		out := node.script(sub)
+		if args != "" && strings.HasPrefix(out, "krate ") {
+			out += " " + args
+		}
+		*changed = true
+		return prefix + out
+	}
+	*stays = true
+	rep.Info = append(rep.Info, fmt.Sprintf("package.json scripts.%s still runs `next %s`, which Krate has no equivalent for; next stays installed for it", name, sub))
+	return cmd
 }
 
 var staticServeCmd = regexp.MustCompile(`^(?:npx(?:\s+(?:-y|--yes))?\s+|pnpm\s+dlx\s+|bunx\s+)?serve((?:\s+\S+)*)\s*$`)

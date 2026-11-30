@@ -422,6 +422,12 @@ type middlewareGate struct {
 	// sidecarReady, when set, holds sidecar-run middleware back until the
 	// sidecar listens.
 	sidecarReady *sidecarReady
+	// buildAsset reports whether a URL path is a file the build generated
+	// (hashed scripts and styles, chunks, /_krate/ output). Middleware never
+	// runs for those, as Next apps exclude _next/static from their matcher.
+	buildAsset func(urlPath string) bool
+	// basePath is stripped from the page path a server action was posted from.
+	basePath string
 }
 
 func (g *middlewareGate) wrap(next http.Handler) http.Handler {
@@ -431,15 +437,20 @@ func (g *middlewareGate) wrap(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		if g.buildAsset != nil && g.buildAsset(p) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		if g.rt != nil {
 			if !g.rt.HasMatcher() && g.skipsMiddleware(p) {
 				next.ServeHTTP(w, r)
 				return
 			}
+			mwURL, mwPath := g.middlewareView(r)
 			res := g.rt.ExecuteContext(r.Context(), jsruntime.MiddlewareRequest{
-				URL:        requestFullURL(r),
+				URL:        mwURL,
 				Method:     r.Method,
-				Path:       p,
+				Path:       mwPath,
 				Headers:    requestHeaders(r),
 				RemoteAddr: clientIP(r),
 			})
@@ -463,6 +474,46 @@ func (g *middlewareGate) wrap(next http.Handler) http.Handler {
 		}
 		g.viaSidecar(w, r, next)
 	})
+}
+
+func isActionPath(p string) bool { return strings.HasPrefix(p, "/__krate/action/") }
+
+// middlewareView is the URL and path middleware sees. A server action POST
+// shows the page it was posted from (the __krate_return permalink, the
+// client's X-Krate-Return header, or the Referer), as Next posts actions to the
+// page URL itself; the action still runs at its own endpoint. Without a
+// same-origin page the action path is shown.
+func (g *middlewareGate) middlewareView(r *http.Request) (string, string) {
+	if r.Method != http.MethodPost || !isActionPath(r.URL.Path) {
+		return requestFullURL(r), r.URL.Path
+	}
+	ret := sanitizeActionReturn(r.URL.Query().Get("__krate_return"), r)
+	if ret == "" {
+		ret = sanitizeActionReturn(r.Header.Get("X-Krate-Return"), r)
+	}
+	if ret == "" {
+		ret = sanitizeActionReturn(r.Header.Get("Referer"), r)
+	}
+	u, err := url.Parse(ret)
+	if ret == "" || err != nil || u.Path == "" {
+		return requestFullURL(r), r.URL.Path
+	}
+	strip := func(p string) string {
+		if b := g.basePath; b != "" {
+			switch {
+			case p == b:
+				return "/"
+			case strings.HasPrefix(p, b+"/"):
+				return p[len(b):]
+			}
+		}
+		return p
+	}
+	p, page := strip(u.Path), strip(u.EscapedPath())
+	if u.RawQuery != "" {
+		page += "?" + u.RawQuery
+	}
+	return requestBaseURL(r) + page, p
 }
 
 // fileExists reports whether the middleware module is on disk. Outside dev it
@@ -507,7 +558,7 @@ func (g *middlewareGate) apply(w http.ResponseWriter, r *http.Request, next http
 		if g.dev {
 			clearServerCrash("Middleware")
 		}
-		writeHeaderPairs(w.Header(), res.Headers)
+		writeHeaderPairs(w.Header(), stripMiddlewareHeaders(res.Headers))
 		status := res.Status
 		if status < 100 || status > 999 {
 			status = http.StatusInternalServerError
@@ -521,7 +572,9 @@ func (g *middlewareGate) apply(w http.ResponseWriter, r *http.Request, next http
 			clearServerCrash("Middleware")
 		}
 		writeHeaderPairs(w.Header(), applyRequestOverrides(r, res.Headers))
-		if res.Rewrite != "" {
+		// A server action runs where it was posted; a rewrite computed for the
+		// page it came from must not move it.
+		if res.Rewrite != "" && !isActionPath(r.URL.Path) {
 			r = r.WithContext(context.WithValue(r.Context(), requestedPathKey{}, requestedPath(r)))
 			applyRewrite(r, res.Rewrite)
 		}
@@ -539,15 +592,20 @@ const (
 // applyRequestOverrides applies Next's request-header override protocol that
 // NextResponse.next({ request: { headers } }) produces: the override list
 // names the headers the downstream request keeps, and each value comes from an
-// x-middleware-request-<name> header. It returns the response headers without
-// the protocol headers, which never reach the client.
+// x-middleware-request-<name> header. Cookies set through NextResponse
+// (x-middleware-set-cookie) join the request cookies. It returns the response
+// headers without the x-middleware-* protocol headers, which never reach the
+// client.
 func applyRequestOverrides(r *http.Request, pairs [][2]string) [][2]string {
 	var keep map[string]bool
 	vals := map[string]string{}
+	var setCookies []string
 	out := make([][2]string, 0, len(pairs))
 	for _, p := range pairs {
 		k := strings.ToLower(p[0])
 		switch {
+		case k == mwSetCookie:
+			setCookies = append(setCookies, p[1])
 		case k == mwOverrideHeaders:
 			keep = map[string]bool{}
 			for _, n := range strings.Split(p[1], ",") {
@@ -557,10 +615,13 @@ func applyRequestOverrides(r *http.Request, pairs [][2]string) [][2]string {
 			}
 		case strings.HasPrefix(k, mwRequestPrefix):
 			vals[strings.TrimPrefix(k, mwRequestPrefix)] = p[1]
+		case isMiddlewareProtocolHeader(k):
+			// the rest of the protocol (x-middleware-next, ...) is dropped
 		default:
 			out = append(out, p)
 		}
 	}
+	defer mergeMiddlewareCookies(r, setCookies)
 	if keep == nil {
 		return out
 	}
@@ -607,10 +668,11 @@ func (g *middlewareGate) viaSidecar(w http.ResponseWriter, r *http.Request, next
 	for k, v := range requestHeaders(r) {
 		hdrs[k] = v
 	}
+	mwURL, mwPath := g.middlewareView(r)
 	payload, _ := json.Marshal(map[string]any{
-		"url":     requestFullURL(r),
+		"url":     mwURL,
 		"method":  r.Method,
-		"path":    r.URL.Path,
+		"path":    mwPath,
 		"headers": hdrs,
 	})
 	if g.sidecarReady != nil && !g.sidecarReady.up.Load() && !g.sidecarReady.wait(r.Context()) {

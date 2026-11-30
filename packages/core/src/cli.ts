@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { execBinary, printVersion, scaffoldTag } from './binary.js';
+import { execBinary, exitLikeChild, printVersion, scaffoldTag } from './binary.js';
 import { commandSpec } from './spawn.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -93,16 +93,18 @@ async function main() {
       try {
         await execBinary(args, undefined, version);
       } catch (err: any) {
-        console.error(err.message);
-        process.exit(err.exitCode || 1);
+        // A signal stop is the expected way to end `krate dev`/`start`.
+        if (!err.signal) console.error(err.message);
+        exitLikeChild(err);
       }
       break;
     default:
       try {
         await execBinary(args, undefined, version);
       } catch (err: any) {
-        console.error(err.message);
-        process.exit(err.exitCode || 1);
+        // A signal stop is the expected way to end `krate dev`/`start`.
+        if (!err.signal) console.error(err.message);
+        exitLikeChild(err);
       }
   }
 }

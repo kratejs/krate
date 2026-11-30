@@ -382,7 +382,11 @@ func externalNodeModulesPluginDirs(outDirs []string, memo *resolveMemo, mixed *a
 							return external(args, fileURL(r.path), r.path, true), nil
 						}
 					}
-					return external(args, args.Path, r.path, false), nil
+					spec := args.Path
+					if fixed, ok := nodeESMDirectorySpec(spec, r.path); ok {
+						spec = fixed
+					}
+					return external(args, spec, r.path, false), nil
 				}
 				return api.OnResolveResult{Path: r.path, Namespace: r.namespace}, nil
 			})

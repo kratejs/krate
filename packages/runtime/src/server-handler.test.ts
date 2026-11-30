@@ -34,8 +34,8 @@ function data(extra: Partial<KrateServerData> = {}): KrateServerData {
     hashedAssets: [],
     html404: "<h1>custom 404</h1>",
     html500: "",
-    apiRoutes: ["hello", "items/[id]", "items/[id]/download", "scope", "who"],
-    actions: [{ id: "act1", export: "add", file: "acts" }, { id: "act2", export: "oauth", file: "acts" }],
+    apiRoutes: ["hello", "items/[id]", "items/[id]/download", "scope", "who", "jar"],
+    actions: [{ id: "act1", export: "add", file: "acts" }, { id: "act2", export: "oauth", file: "acts" }, { id: "act3", export: "to", file: "acts" }],
     hasMiddleware: true,
     ...extra,
   };
@@ -49,6 +49,7 @@ const modules = {
     "items/[id]": { GET: (_r: Request, ctx: any) => Response.json(ctx.params) },
     "items/[id]/download": { GET: (_r: Request, ctx: any) => Response.json({ download: ctx.params.id }) },
     who: { GET: (r: Request) => Response.json({ url: r.headers.get("x-dd-url"), dropped: r.headers.get("x-drop") }) },
+    jar: { GET: (r: Request) => Response.json({ cookie: r.headers.get("cookie") }) },
     scope: {
       GET: () => {
         const store = (globalThis as Record<symbol, any>)[Symbol.for("krate.action.store")].getStore();
@@ -63,6 +64,9 @@ const modules = {
       oauth: () => {
         throw Object.assign(new Error("r"), { __krateRedirect: "https://provider.example/auth", __krateRedirectExternal: true });
       },
+      to: (url: string) => {
+        throw Object.assign(new Error("r"), { __krateRedirect: url });
+      },
     },
   },
   middleware: {
@@ -71,6 +75,16 @@ const modules = {
       if (new URL(req.url).pathname === "/api/who") {
         return new Response(null, {
           headers: { "x-middleware-next": "1", "x-middleware-override-headers": "x-dd-url", "x-middleware-request-x-dd-url": "/api/who?a=1" },
+        });
+      }
+      if (new URL(req.url).pathname === "/api/jar") {
+        return new Response(null, {
+          headers: [
+            ["x-middleware-next", "1"],
+            ["set-cookie", "theme=dark; Path=/"],
+            ["x-middleware-set-cookie", "theme=dark; Path=/"],
+            ["x-middleware-other", "internal"],
+          ],
         });
       }
       return new Response(null, { headers: { "x-middleware-next": "1", "x-mw": "1" } });
@@ -113,6 +127,14 @@ describe("createKrateHandler", () => {
     expect(r.headers.get("x-middleware-request-x-dd-url")).toBeNull();
   });
 
+  it("x-middleware-set-cookie joins the request cookies and never reaches the client", async () => {
+    const r = await get("/api/jar", { headers: { cookie: "a=1; theme=light" } });
+    expect(await r.json()).toEqual({ cookie: "a=1; theme=dark" });
+    expect(r.headers.get("set-cookie")).toBe("theme=dark; Path=/");
+    expect(r.headers.get("x-middleware-set-cookie")).toBeNull();
+    expect(r.headers.get("x-middleware-other")).toBeNull();
+  });
+
   it("routes API requests with 404, 405 and params", async () => {
     expect(await (await get("/api/items/7")).json()).toEqual({ id: "7" });
     // A static file inside a dynamic directory (issue: orders/[id]/download.ts 404ed).
@@ -135,12 +157,29 @@ describe("createKrateHandler", () => {
     expect(act).toMatchObject({ ok: true, redirect: "https://provider.example/auth", external: true });
   });
 
+  it("redirect() in an action takes absolute URLs like Next", async () => {
+    const headers = { "content-type": "application/json", "x-krate-action": "fetch", "sec-fetch-site": "same-origin" };
+    const call = async (url: string) => (await get("/__krate/action/act3", { method: "POST", headers, body: JSON.stringify({ args: [url] }) })).json();
+    expect(await call("http://localhost/done?x=1")).toEqual({ ok: true, result: null, redirect: "/done?x=1" });
+    expect(await call("https://other.example/x")).toEqual({ ok: true, result: null, redirect: "https://other.example/x", external: true });
+    expect(await call("/plain")).toEqual({ ok: true, result: null, redirect: "/plain" });
+  });
+
   it("runs server actions and rejects cross-site posts", async () => {
     const headers = { "content-type": "application/json", "x-krate-action": "fetch", "sec-fetch-site": "same-origin" };
     const ok = await get("/__krate/action/act1", { method: "POST", headers, body: '{"args":[2,3]}' });
     expect(await ok.json()).toEqual({ ok: true, result: { sum: 5 } });
     const bad = await get("/__krate/action/act1", { method: "POST", headers: { ...headers, "sec-fetch-site": "cross-site" }, body: "{}" });
     expect(bad.status).toBe(403);
+  });
+
+  it("middleware sees the page a server action was posted from", async () => {
+    const headers = { "content-type": "application/json", "x-krate-action": "fetch", "sec-fetch-site": "same-origin" };
+    const blocked = await get("/__krate/action/act1", { method: "POST", headers: { ...headers, "x-krate-return": "/blocked" }, body: '{"args":[1,1]}' });
+    expect(blocked.status).toBe(403);
+    const live = await get("/__krate/action/act1", { method: "POST", headers: { ...headers, "x-krate-return": "/live" }, body: '{"args":[1,1]}' });
+    expect(await live.json()).toEqual({ ok: true, result: { sum: 2 } });
+    expect(live.headers.get("x-mw")).toBe("1");
   });
 });
 
@@ -158,6 +197,19 @@ describe("static files", () => {
     expect(ruled.status).toBe(200);
     expect(ruled.headers.get("cache-control")).toBe("public, max-age=86400");
     expect((await h(new Request("http://localhost/other.png"))).headers.get("cache-control")).toBe("no-cache");
+  });
+
+  it("middleware never runs for build output, whatever its matcher", async () => {
+    const staticLayer = {
+      exists: (p: string) => p === "/chunks/runtime.abc123.js" || p === "/styles.abc123.css",
+      isAsset: () => true,
+      serve: async () => new Response("asset"),
+    };
+    const mods = { ...modules, middleware: { middleware: () => new Response("login", { status: 401 }), config: { matcher: ["/((?!_next/static).*)"] } } };
+    const h = createKrateHandler({ target: "node", data: data({ hashedAssets: ["/styles.abc123.css"] }), modules: mods, static: staticLayer });
+    expect((await h(new Request("http://localhost/chunks/runtime.abc123.js"))).status).toBe(200);
+    expect((await h(new Request("http://localhost/styles.abc123.css"))).status).toBe(200);
+    expect((await h(new Request("http://localhost/live"))).status).toBe(401);
   });
 });
 

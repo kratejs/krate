@@ -312,3 +312,77 @@ export async function GET() { return Response.json({ name: dbName() }); }`,
 		t.Errorf("__dirname in a bundled dependency: %s", res.body)
 	}
 }
+
+// A package whose exports map "./*" to "./*" lets `pkg/feature` name a
+// directory. Through a tsconfig path into node_modules (as a Next.js starter
+// maps "pliny/*") esbuild resolves it to the index file, but Node ESM refuses
+// the directory (ERR_UNSUPPORTED_DIR_IMPORT). The external import names the
+// index file.
+func TestNodeSidecarImportsPackageDirectoryExportByItsIndexFile(t *testing.T) {
+	t.Parallel()
+	root, _ := externalsProject(t, map[string]string{
+		"tsconfig.json":       `{"compilerOptions":{"baseUrl":".","paths":{"fake-kit/*":["node_modules/fake-kit/*"]}}}`,
+		"src/pages/index.tsx": `export default function Home() { return <h1>home</h1>; }`,
+		"src/api/signup.ts": `import { readFileSync } from "node:fs";
+import { subscribe } from "fake-kit/mailer";
+export async function GET() {
+  return Response.json({ ok: subscribe(), fs: typeof readFileSync });
+}`,
+		"node_modules/fake-kit/package.json":    `{"name":"fake-kit","version":"1.0.0","type":"module","exports":{"./*":"./*","./mailer/*":"./mailer/*"}}`,
+		"node_modules/fake-kit/mailer/index.js": `export { subscribe } from "./impl.js";`,
+		"node_modules/fake-kit/mailer/impl.js":  `export const subscribe = () => "subscribed";`,
+	}, nil)
+	bundle := filepath.Join(root, "dist", ".krate", "api-node", "signup.js")
+	data, err := os.ReadFile(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"fake-kit/mailer/index.js"`) {
+		t.Errorf("the Node bundle must import the directory's index file:\n%s", data)
+	}
+	out, err := exec.Command("node", "--input-type=module", "-e",
+		`const m = await import(process.argv[1]); const r = await m.GET(new Request("http://x/")); console.log(await r.text());`,
+		fileURL(bundle)).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "subscribed") {
+		t.Errorf("node could not load the route: %v\n%s", err, out)
+	}
+}
+
+func TestNodeESMDirectorySpecKeepsExactAndUnexportedSubpaths(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	root := filepath.Join(dir, "node_modules", "kit")
+	write := func(rel, s string) {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("a/index.js", "")
+	write("dist/b/index.js", "")
+	idxA := filepath.Join(root, "a", "index.js")
+	idxB := filepath.Join(root, "dist", "b", "index.js")
+	cases := []struct {
+		exports, spec, resolved, want string
+	}{
+		{`{"./*":"./*"}`, "kit/a", idxA, "kit/a/index.js"},
+		{`{"./*":{"import":"./dist/*","default":"./dist/*"}}`, "kit/b", idxB, "kit/b/index.js"},
+		{`{"./a":"./a/index.js","./*":"./*"}`, "kit/a", idxA, ""},
+		{`{"./c/*":"./c/*"}`, "kit/a", idxA, ""},
+		{``, "kit/a", idxA, "kit/a/index.js"},
+	}
+	for _, tc := range cases {
+		pj := `{"name":"kit"}`
+		if tc.exports != "" {
+			pj = `{"name":"kit","exports":` + tc.exports + `}`
+		}
+		write("package.json", pj)
+		got, _ := nodeESMDirectorySpec(tc.spec, tc.resolved)
+		if got != tc.want {
+			t.Errorf("exports %s, %s: got %q, want %q", tc.exports, tc.spec, got, tc.want)
+		}
+	}
+}

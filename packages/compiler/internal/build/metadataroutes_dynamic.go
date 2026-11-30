@@ -319,6 +319,9 @@ func (b *Builder) buildDynamicDataRoute(f metaRouteFile, revalidate int) (metaRo
 	jseval.ApplyNodeESM(&opts)
 	withAuthConfig(&opts, b.Cfg)
 	withSourceMeta(&opts, sourceRootFor(b.Root), "")
+	if err := writeESMScope(ServerOutPath(b.Cfg.OutDir)); err != nil {
+		return metaRouteEntry{}, err
+	}
 	res := esbuildBuild(opts)
 	if len(res.Errors) > 0 {
 		return metaRouteEntry{}, b.routeErr(f, "compiling "+filepath.Base(f.Path)+" failed:\n"+formatEsbuildErrors(res.Errors),

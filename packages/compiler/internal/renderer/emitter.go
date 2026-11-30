@@ -177,6 +177,11 @@ type Emitter struct {
 	// nil, dynamic-name icons are left as unknown components.
 	IconResolver func(name string, attrs []*ast.JSXAttr) (string, bool)
 
+	// ImageLowerer compiles an <Image> whose props a build-time component
+	// passes through (`<Image {...props}/>`) once SSR evaluation has resolved
+	// them for the call site. When nil, such an <Image> is an unknown component.
+	ImageLowerer func(*ast.JSXElement) (*ast.JSXElement, []irtree.HookDiag)
+
 	// EvalJS is wired by the build to the embedded QuickJS engine. It evaluates
 	// self-contained JS expressions with full built-ins (Date, Math, String,
 	// Number, ...) so server-component SSR computes globals like Date.now()
@@ -574,6 +579,7 @@ func (e *Emitter) emitSSREvaluated(node *irtree.ComponentNode) SlotOutput {
 		return SlotOutput{}
 	}
 	eval := NewSSREval(e.functions)
+	eval.SetComponentSources(e.componentSources)
 	eval.SetUseIDBase("krate-" + strings.ReplaceAll(string(node.ID), ".", "-"))
 	eval.SetUseIDs(node.UseIDs)
 	if e.EvalJS != nil {
@@ -636,6 +642,7 @@ func (e *Emitter) emitSSREvaluated(node *irtree.ComponentNode) SlotOutput {
 		}
 	}
 	eval.SetCallerValues(node.SSREvalCaller)
+	eval.imageLower = e.ImageLowerer
 	if e.IconResolver != nil {
 		eval.iconEmit = func(name string, attrs []*ast.JSXAttr) (string, bool) {
 			return e.IconResolver(name, attrs)
@@ -1169,6 +1176,7 @@ func (e *Emitter) emitSlotsParallel(slots []irtree.SlotNode) SlotOutput {
 		sub := NewEmitter()
 		sub.functions = e.functions
 		sub.IconResolver = e.IconResolver
+		sub.ImageLowerer = e.ImageLowerer
 		sub.EvalJS = e.EvalJS
 		sub.BasePath = e.BasePath
 		sub.GoComponents = e.GoComponents
@@ -1765,6 +1773,8 @@ func externalIslandKey(local string, offset int) string {
 // signals or locals) cannot be rendered here; hydration fills that slot.
 func (e *Emitter) renderPropJSX(expr ast.Expr, caller map[string]jsvalue.Value, slots []irtree.SlotNode) (string, bool) {
 	eval := NewSSREval(e.functions)
+	eval.SetComponentSources(e.componentSources)
+	eval.basePath = e.BasePath
 	if len(slots) > 0 {
 		// A component that holds state renders its initial state from its
 		// slot; its hydration is not registered, the client re-creates the

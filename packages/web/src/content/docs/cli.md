@@ -303,8 +303,10 @@ error for `serve` and `start`, and for `krate dev --port <n>`; `krate dev` witho
 `--port` moves to the next free port and prints the one it chose. Internal
 sidecars pick free ports automatically (in dev, never next to the server port).
 
-On `SIGINT`/`SIGTERM` the server drains in-flight requests (see
-`server.shutdownTimeout`) and exits with status 0.
+On `SIGINT`/`SIGTERM`/`SIGHUP` the server drains in-flight requests (see
+`server.shutdownTimeout`), stops its sidecars and exits with status 0. The npm
+`krate` launcher forwards these signals to the native binary, so stopping the
+launcher's pid (for example from a process manager) stops the server too.
 
 ## `krate check`
 

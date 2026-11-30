@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -286,8 +285,13 @@ func ScanNextWithOptions(root string, opts ScanOptions) (*Report, error) {
 	injectMiddlewareRedirects(abs, rep, nextCfg.MiddlewareRedirects)
 	planInstrumentation(abs, rep)
 	linkRelativeImports(rep)
+	if hasPages && !hasApp {
+		markPagesRouterClientModules(rep)
+	}
 	migrateNextFonts(rep, abs)
 	rewriteNextModuleImports(rep, abs)
+	migrateNextRouter(rep)
+	flagNextIntl(abs, rep)
 	migrateReactKonva(rep, abs)
 	migrateFramerMotion(rep, abs)
 	migrateLenis(rep, abs)
@@ -508,7 +512,7 @@ func scanNextApp(root, appDir, prefix string, staticExport bool, rep *Report) er
 			}
 			rep.Files = append(rep.Files, planned(root, source, target, KindPage, ext, rep))
 		case "layout":
-			rep.Files = append(rep.Files, planned(root, source, layoutFile("src/pages", fsRoute, ext), KindLayout, ext, rep))
+			planLayout(root, source, layoutFile("src/pages", fsRoute, ext), ext, prefix, rep)
 		case "route":
 			apiPath := strings.TrimPrefix(route, "api/")
 			raw, _ := os.ReadFile(path)
@@ -657,11 +661,9 @@ func scanNextPages(root, pagesDir, prefix string, rep *Report) error {
 		}
 		switch base {
 		case "_app":
-			assetTarget := "src/migrated/pages/" + rel
-			rep.Files = append(rep.Files, planned(root, source, assetTarget, KindAsset, ext, rep))
 			layoutTarget := "src/pages/_layout" + ext
 			if fileExists(filepath.Join(root, filepath.FromSlash(layoutTarget))) {
-				rep.Manual = append(rep.Manual, ManualItem{Source: source, Reason: "Pages Router _app was copied but an existing _layout.tsx must be merged manually", Hint: "wrap the page tree with the _app provider"})
+				rep.Manual = append(rep.Manual, ManualItem{Source: source, Reason: "Pages Router _app was not migrated: an existing _layout.tsx must be merged with it by hand", Hint: "wrap the page tree with the _app providers in src/pages/_layout"})
 				return nil
 			}
 			for _, f := range rep.Files {
@@ -669,10 +671,21 @@ func scanNextPages(root, pagesDir, prefix string, rep *Report) error {
 					return nil
 				}
 			}
-			mod := relativeModulePath(layoutTarget, assetTarget)
-			body := "import AppShell from " + strconv.Quote(mod) + ";\n\nexport default function Layout(props: any) {\n  const Component = () => props.children;\n  return <AppShell Component={Component} pageProps={{}} />;\n}\n"
-			rep.Files = append(rep.Files, PlannedFile{Kind: KindLayout, Source: source, Target: layoutTarget, Content: []byte(body), Rewrites: []string{"wrapped Pages Router _app as the root layout"}, Dependencies: []string{assetTarget}})
-			rep.Warnings = append(rep.Warnings, source+": copied _app and generated src/pages/_layout; verify providers and pageProps usage")
+			f := planned(root, source, layoutTarget, KindLayout, ext, rep)
+			body, notes, reason := pagesAppToLayout(string(f.Content))
+			if reason != "" {
+				assetTarget := "src/migrated/pages/" + rel
+				f.Kind, f.Target = KindAsset, assetTarget
+				rep.Files = append(rep.Files, f)
+				rep.Manual = append(rep.Manual, ManualItem{Source: source, Reason: "Pages Router _app was copied to " + assetTarget + " but not turned into a layout: " + reason, Hint: "write src/pages/_layout" + ext + " by hand: render the _app providers around {children}"})
+				return nil
+			}
+			f.Content = []byte(body)
+			f.Rewrites = append(f.Rewrites, "turned the Pages Router _app into the root layout: <Component {...pageProps} /> became {children}")
+			rep.Files = append(rep.Files, f)
+			for _, n := range notes {
+				rep.Manual = append(rep.Manual, ManualItem{Source: source, Reason: n, Hint: "a Krate layout receives only children; read per-page data in the page"})
+			}
 			return nil
 		case "_document":
 			rep.Manual = append(rep.Manual, ManualItem{Source: source, Reason: "Pages Router _document is not migrated", Hint: "set document metadata in site config or a layout"})
@@ -696,6 +709,12 @@ func planned(root, source, target string, kind FileKind, ext string, rep *Report
 		return f
 	}
 	body, rewrites, manual := rewriteNextSource(string(data), kind)
+	if kind == KindPage || kind == KindLayout {
+		var r, m []string
+		body, r, m = rewriteCatchAllParams(body, target)
+		rewrites = append(rewrites, r...)
+		manual = append(manual, m...)
+	}
 	if kind == KindAPI || kind == KindStaticRoute {
 		var apiRewrites, apiManual []string
 		body, apiRewrites, apiManual = rewriteAPIServerSource(body)
@@ -761,8 +780,6 @@ var (
 	useCacheDirective   = regexp.MustCompile(`(?m)^\s*["']use cache(?::[a-z-]+)?["']`)
 )
 
-var simpleNextImport = regexp.MustCompile(`(?m)^[ \t]*import[ \t]+[A-Za-z_$][\w$]*[ \t]+from[ \t]+["']next/(?:link|image|head)["'][ \t]*;?[ \t]*\r?\n?`)
-
 // rewriteNextSource performs only safe source changes: drop default imports
 // for Next globals Krate provides itself and unwrap the root document shell.
 // The "use client" directive is kept: Krate honors it as a client boundary
@@ -778,16 +795,9 @@ func rewriteNextSource(src string, kind FileKind) (string, []string, []string) {
 			manual = append(manual, "root layout document shell could not be rewritten automatically")
 		}
 	}
-	before := src
-	src = simpleNextImport.ReplaceAllString(src, "")
-	if src != before {
-		rewrites = append(rewrites, "removed next/link, next/image, or next/head default import (Krate global)")
-	}
-	for _, module := range []string{"next/link", "next/image", "next/head"} {
-		if strings.Contains(src, module) {
-			rewrites = append(rewrites, "kept a non-default "+module+" import for manual review")
-		}
-	}
+	src, globalRewrites, globalManual := rewriteNextGlobalImports(src)
+	rewrites = append(rewrites, globalRewrites...)
+	manual = append(manual, globalManual...)
 	src, dropped := dropSegmentConfig(src, kind)
 	rewrites = append(rewrites, dropped...)
 	manual = append(manual, applyManual(src, kind)...)

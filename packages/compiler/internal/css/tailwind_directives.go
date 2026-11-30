@@ -126,7 +126,19 @@ func (d *TailwindDirectives) handle(r cssAtRule, baseDir string) {
 		d.handleUtility(r)
 	case "custom-variant":
 		d.handleCustomVariant(r)
+	case "variant":
+		if topLevelVariantDefines(r) {
+			d.handleCustomVariant(r)
+		}
 	}
+}
+
+// topLevelVariantDefines reports whether a top-level `@variant` is the legacy
+// spelling of `@custom-variant`: Tailwind v4 treats `@variant name (sel);` and
+// a block that contains `@slot` as a definition. A top-level block without
+// `@slot` applies the variant to its body instead.
+func topLevelVariantDefines(r cssAtRule) bool {
+	return !r.HasBody || strings.Contains(r.Body, "@slot")
 }
 
 func (d *TailwindDirectives) addSource(p, baseDir string) {
@@ -253,25 +265,42 @@ func (d *TailwindDirectives) handleCustomVariant(r cssAtRule) {
 		d.setVariant(name, sel)
 		return
 	}
-	_, nested := splitCSSBody(r.Body)
-	if len(nested) == 1 {
-		if i := strings.IndexByte(nested[0], '{'); i > 0 {
-			head := strings.TrimSpace(nested[0][:i])
-			inner := strings.TrimSpace(nested[0][i+1 : len(nested[0])-1])
-			if inner == "@slot;" || inner == "@slot" {
-				if strings.HasPrefix(head, "@media") || strings.HasPrefix(head, "@supports") {
-					d.setVariant(name, head)
-					return
-				}
-				if strings.Contains(head, "&") {
-					d.setVariant(name, head)
-					return
-				}
-			}
+	if tmpl, ok := slotVariantTemplate(r.Body); ok {
+		d.setVariant(name, tmpl)
+		return
+	}
+	d.warn("@custom-variant %s: only `(selector)` and a block of nested single rules ending in `@slot;` are supported; skipped", name)
+}
+
+// slotVariantTemplate reads the block form of a custom variant: a chain of
+// single nested rules (selectors with "&", @media, @supports, @container)
+// whose innermost body is `@slot;`. One level gives the head itself; a deeper
+// chain gives the heads joined by variantChainSep, outermost first.
+func slotVariantTemplate(body string) (string, bool) {
+	var heads []string
+	for {
+		_, nested := splitCSSBody(body)
+		if len(nested) != 1 {
+			return "", false
+		}
+		i := strings.IndexByte(nested[0], '{')
+		if i <= 0 || !strings.HasSuffix(nested[0], "}") {
+			return "", false
+		}
+		head := strings.Join(strings.Fields(nested[0][:i]), " ")
+		if !strings.HasPrefix(head, "@media") && !strings.HasPrefix(head, "@supports") && !strings.HasPrefix(head, "@container") && !strings.Contains(head, "&") {
+			return "", false
+		}
+		heads = append(heads, head)
+		body = strings.TrimSpace(nested[0][i+1 : len(nested[0])-1])
+		if body == "@slot;" || body == "@slot" {
+			return strings.Join(heads, variantChainSep), true
 		}
 	}
-	d.warn("@custom-variant %s: only `(selector)` and a single `selector { @slot; }` block are supported; skipped", name)
 }
+
+// variantChainSep joins the heads of a nested custom variant template.
+const variantChainSep = "\n"
 
 func (d *TailwindDirectives) setVariant(name, tmpl string) {
 	if !strings.HasPrefix(tmpl, "@") && !strings.Contains(tmpl, "&") {
@@ -296,6 +325,8 @@ func StripTailwindDirectives(cssText string) string {
 		switch r.Name {
 		case "theme", "utility", "custom-variant", "config", "plugin", "source":
 			drop = true
+		case "variant":
+			drop = topLevelVariantDefines(r)
 		case "import":
 			drop = tailwindImportRe.MatchString(r.Prelude)
 		}

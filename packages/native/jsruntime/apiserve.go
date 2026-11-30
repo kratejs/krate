@@ -17,12 +17,21 @@ var apiRunnerBody string
 //go:embed matcher.js
 var matcherSource string
 
+//go:embed nextapi.js
+var nextAPISource string
+
+// NextAPIJS is the Next.js Pages Router API helpers (req.query, req.cookies,
+// req.body, res.status/json/send/redirect) for handler(req, res) routes,
+// shared with the Node/Bun sidecar scripts.
+var NextAPIJS = nextAPISource
+
 // MatcherJS is the Next-compatible middleware matcher compiler, shared with
 // the Node/Bun sidecar scripts so every runtime scopes middleware identically.
 var MatcherJS = matcherSource
 
-// apiRunnerSource is the matcher library followed by the route runner.
-var apiRunnerSource = matcherSource + "\n" + apiRunnerBody
+// apiRunnerSource is the matcher library and the Next API helpers followed by
+// the route runner.
+var apiRunnerSource = matcherSource + "\n" + nextAPISource + "\n" + apiRunnerBody
 
 var (
 	errStalled = errors.New("handler is pending but nothing can resolve it (no timers or I/O outstanding)")

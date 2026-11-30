@@ -51,6 +51,9 @@ type ClientBoundary struct {
 	Entry      string
 	ResolveDir string
 	Hydrate    bool
+	// Passthrough are names a package boundary's stub re-exports from the
+	// package itself: imported functions and values that are not components.
+	Passthrough []string
 	// Real marks a boundary that runs on real react and react-dom: a React
 	// reconciler library or a module that imports one. The server emits a
 	// fallback placeholder instead of rendering it (see realreact.go).
@@ -221,6 +224,10 @@ function __krateTagged(v, h, call, comp) {
     case "V": return new DataView(__krateBytes(v.v).buffer);
     case "T": { var u = __krateBytes(v.v.b); return new globalThis[v.v.n](u.buffer, 0, u.length / globalThis[v.v.n].BYTES_PER_ELEMENT); }
     case "O": { var o = {}; for (var k in v.v) o[k] = r(v.v[k]); return o; }
+    // A Promise prop the server awaited: settled, with the status fields
+    // use() and React-style libraries (SWR's fallback) read synchronously.
+    case "P": { var x = r(v.v), p = Promise.resolve(x); p.status = "fulfilled"; p.value = x; return p; }
+    case "PX": { var e = new Error(v.v), q = Promise.reject(e); q.catch(function () {}); q.status = "rejected"; q.reason = e; return q; }
   }
   return v;
 }
@@ -309,7 +316,14 @@ async function __krateCallAction(url, args) {
   }
   if (typeof payload.redirect === "string" && payload.redirect) {
     var to = payload.redirect;
-    if (to.charAt(0) === "/" && to.charAt(1) !== "/" && to.indexOf("\\") === -1 && !/[\x00-\x1f\x7f]/.test(to)) location.assign(to);
+    var go = payload.external ? /^https?:\/\//i.test(to) : to.charAt(0) === "/" && to.charAt(1) !== "/" && to.indexOf("\\") === -1 && !/[\x00-\x1f\x7f]/.test(to);
+    if (go) {
+      // The page is being replaced: like Next's redirect(), the call never
+      // settles, so no useActionState renders a next state before it goes.
+      globalThis.__krateActionRedirects = (globalThis.__krateActionRedirects || 0) + 1;
+      location.assign(to);
+      return new Promise(function () {});
+    }
   }
   return payload.result;
 }
@@ -998,11 +1012,14 @@ type splitChunkFacts struct {
 
 var statefulHookRe = regexp.MustCompile(`\buse(State|Reducer|Effect|LayoutEffect|InsertionEffect|SyncExternalStore|ImperativeHandle|Transition|Optimistic|ActionState|DeferredValue)\b|\b(Pure)?Component\b`)
 
-// boundaryLinkShim is the global <Link> of a page, for components that run on
-// Preact: client modules and the server render of package boundaries have no
-// Krate runtime, so a bare `Link` would be a ReferenceError there. It renders
-// the same anchor as the server renderer, which the router picks up.
-const boundaryLinkShim = `import { h } from "preact";
+// boundaryLinkShim holds the global <Link>, <Head> and <Image> of a page, for
+// components that run on Preact: client modules and the server render of
+// package boundaries have no Krate runtime, so a bare `Link` would be a
+// ReferenceError there. Link renders the same anchor as the server renderer,
+// which the router picks up. On the server Head wraps its children in
+// <krate-head>, which the render lifts into the document head; in the
+// browser it applies the title and meta tags after each render.
+const boundaryLinkShim = `import { h, Fragment } from "preact";
 function basePath() {
   var c = globalThis.__KRATE_CFG__;
   if (!c && typeof document !== "undefined") {
@@ -1036,6 +1053,60 @@ export function Link(props) {
   if (props.target === "_blank" && props.rel === undefined) out.rel = "noopener noreferrer";
   if (props.className) out.class = props.className;
   return h("a", out, props.children);
+}
+function headList(c, out) {
+  if (c == null || typeof c === "boolean") return out;
+  if (Array.isArray(c)) { for (var i = 0; i < c.length; i++) headList(c[i], out); return out; }
+  if (typeof c === "object" && c.type === Fragment) return headList(c.props && c.props.children, out);
+  if (typeof c === "object" && typeof c.type === "string") out.push(c);
+  return out;
+}
+function headText(c) {
+  if (c == null || typeof c === "boolean") return "";
+  if (Array.isArray(c)) return c.map(headText).join("");
+  if (typeof c === "object") return headText(c.props && c.props.children);
+  return String(c);
+}
+var headKeys = { meta: ["name", "property", "http-equiv", "charset"], link: ["rel"] };
+function headApply(children) {
+  var list = headList(children, []);
+  for (var i = 0; i < list.length; i++) {
+    var v = list[i], p = v.props || {};
+    if (v.type === "title") { document.title = headText(p.children); continue; }
+    var keys = headKeys[v.type];
+    if (!keys) continue;
+    var el = null;
+    for (var k = 0; k < keys.length && !el; k++) {
+      var key = keys[k], want = p[key];
+      if (want == null || (key === "rel" && want !== "canonical")) continue;
+      var found = document.head.querySelectorAll(v.type);
+      for (var j = 0; j < found.length; j++) if (found[j].getAttribute(key) === String(want)) { el = found[j]; break; }
+    }
+    if (!el) { el = document.createElement(v.type); document.head.appendChild(el); }
+    for (var a in p) {
+      if (a === "children" || p[a] == null || p[a] === false) continue;
+      el.setAttribute(a === "className" ? "class" : a === "httpEquiv" ? "http-equiv" : a, p[a] === true ? "" : String(p[a]));
+    }
+  }
+}
+export function Head(props) {
+  if (typeof document === "undefined") return h("krate-head", null, props.children);
+  // Applied after the render commits. No hook, so a component that only
+  // renders tags still counts as stateless.
+  var children = props.children;
+  Promise.resolve().then(function () { headApply(children); });
+  return null;
+}
+export function Image(props) {
+  var out = {};
+  for (var k in props) {
+    if (k !== "priority" && k !== "fill" && k !== "placeholder" && k !== "blurDataURL" && k !== "quality" && k !== "loader" && k !== "unoptimized" && k !== "overrideSrc") out[k] = props[k];
+  }
+  if (props.priority) { out.fetchpriority = "high"; if (out.loading === undefined) out.loading = "eager"; }
+  else if (out.loading === undefined) out.loading = "lazy";
+  if (out.decoding === undefined) out.decoding = "async";
+  if (props.fill) out.style = Object.assign({ position: "absolute", inset: 0, width: "100%", height: "100%" }, props.style);
+  return h("img", out);
 }
 `
 
@@ -1249,7 +1320,7 @@ func (b *Builder) clientChunkOptions(guard *unavailableGuard) (api.BuildOptions,
 		External:          []string{"preact", "preact/compat", "preact/hooks", "preact/jsx-runtime"},
 		Inject:            []string{shim},
 		Metafile:          true,
-		Plugins:           []api.Plugin{purePrunePlugin(b.Root), guard.plugin(), islandCSSPlugin(&islandCSSSink{root: b.Root}), clientOnlyMarkersPlugin(true), actionServerBundlePlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), reactDOMHintsPlugin(b.Root), reactCompatPlugin(b.Root), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin()},
+		Plugins:           []api.Plugin{purePrunePlugin(b.Root), guard.plugin(), islandCSSPlugin(b.newIslandSink()), clientOnlyMarkersPlugin(true), actionServerBundlePlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), reactDOMHintsPlugin(b.Root), reactCompatPlugin(b.Root), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin()},
 		LogLevel:          api.LogLevelSilent,
 	}
 	if err := withContextKeys(&opts, b.Root, filepath.Join(b.Cfg.OutDir, ".krate")); err != nil {
@@ -1895,6 +1966,22 @@ func writeBuilt(path string, data []byte) error {
 }
 
 // clientSSRSource is the entry module of a boundary's server render module.
+// clientSSRPassthrough re-exports the non-component names of a package
+// boundary from the render module, so the server calls the package's own
+// functions, bundled like its components.
+func clientSSRPassthrough(cb ClientBoundary) string {
+	var names []string
+	for _, n := range cb.Passthrough {
+		if n != "default" {
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 || cb.Spec == "" {
+		return ""
+	}
+	return "export { " + strings.Join(names, ", ") + " } from " + strconv.Quote(cb.Spec) + ";\n"
+}
+
 func clientSSRSource(cb ClientBoundary) string {
 	return "import { h } from \"preact\";\nimport renderToString from \"preact-render-to-string\";\n" + cb.entrySource() +
 		clientReviveJS + ssrSlotJS + `
@@ -1909,7 +1996,7 @@ function __krateComp(m, e) {
   return hit && hit.impl;
 }
 export const __krate_module = __m;
-// fwd holds the context values of the slot this component renders in; capture
+` + clientSSRPassthrough(cb) + `// fwd holds the context values of the slot this component renders in; capture
 // receives the values in scope at each of its own slots, by slot token.
 // ids is the island's useId() prefix (see islandIdPrefix in the runtime): Preact
 // numbers useId() from the nearest vnode that holds a mask, and the browser
@@ -1920,7 +2007,9 @@ export function __krate_render(C, props, _children, fwd, capture, ids) {
   try {
     var tree = __krateProvide(h, h(C, __krateRevive(props, h, __krateServerAction, __krateComp)), fwd);
     if (ids && tree && typeof tree === "object") tree.__m = [ids, 0];
-    return __krateRawHTML(renderToString(tree));
+    // <Head> content (see boundaryLinkShim) goes between the markers the
+    // request-time renderer moves into the document head.
+    return __krateRawHTML(renderToString(tree)).replace(/<krate-head>/g, "<!--krate-head-->").replace(/<\/krate-head>/g, "<!--/krate-head-->");
   } finally {
     __krateCapture = null;
     __krateRaw = null;
@@ -1935,7 +2024,7 @@ __krate_render.__krateGen = __krateGen;
 func (c *clientSSRImpls) options(plugin *api.Plugin, guard *unavailableGuard) (api.BuildOptions, error) {
 	// The modules share their options, so the pure-module plugin shares its
 	// resolutions across them.
-	plugins := []api.Plugin{purePrunePluginMemo(c.root, &c.memo), guard.plugin(), serverCSSPlugin(c.root, c.res), *plugin}
+	plugins := []api.Plugin{purePrunePluginMemo(c.root, &c.memo), guard.plugin(), serverCSSPlugin(c.root, c.basePath, c.res), *plugin}
 	plugins = append(plugins, clientOnlyMarkersPlugin(false), actionServerBundlePlugin(c.res, c.actions, c.basePath), pathAliasPlugin(c.res), reactDOMHintsPlugin(c.root), reactServerCompatPlugin(c.root), routerHooksPlugin(c.root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin(), preactRequirePlugin())
 	shim, err := boundaryShims(filepath.Dir(c.bundleDir))
 	if err != nil {
@@ -2026,11 +2115,35 @@ func writeClientBoundaryExports(sb *strings.Builder, cb ClientBoundary, implRel,
 			seen[name] = true
 		}
 		wrapped := fmt.Sprintf("__krateCB(%s, %s, %s, __m%s[%s], __r%s, %t)", strconv.Quote(cb.ModuleID), strconv.Quote(name), strconv.Quote(cb.ChunkURL), suffix, strconv.Quote(name), suffix, cb.hydrates())
+		if cb.Spec != "" {
+			// A package component: errors name the package (see clientBoundary).
+			wrapped = wrapped[:len(wrapped)-1] + ", false, " + strconv.Quote(cb.Spec) + ")"
+		}
 		if name == "default" {
 			fmt.Fprintf(sb, "export default %s;\n", wrapped)
 		} else {
 			fmt.Fprintf(sb, "export const %s = %s;\n", name, wrapped)
 		}
+	}
+	writePassthroughExports(sb, cb, implRel, seen)
+}
+
+// writePassthroughExports re-exports the non-component names of a package
+// boundary from from (its server render module, which bundles the package
+// with Preact, or the package itself), skipping names already in seen.
+func writePassthroughExports(sb *strings.Builder, cb ClientBoundary, from string, seen map[string]bool) {
+	var names []string
+	for _, name := range cb.Passthrough {
+		if seen[name] || name == "default" {
+			continue
+		}
+		if seen != nil {
+			seen[name] = true
+		}
+		names = append(names, name)
+	}
+	if len(names) > 0 && cb.Spec != "" {
+		fmt.Fprintf(sb, "export { %s } from %s;\n", strings.Join(names, ", "), strconv.Quote(from))
 	}
 }
 
@@ -2173,7 +2286,8 @@ func setupPackageBoundaries(pb api.PluginBuild, pkgs []ClientBoundary, outPath s
 	}
 	const ns = "krate-pkg-boundary"
 	pb.OnResolve(api.OnResolveOptions{Filter: "^(" + strings.Join(specs, "|") + ")$"}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
-		if strings.Contains(filepath.ToSlash(args.Importer), "/node_modules/") {
+		// A stub's own re-exports (Passthrough) reach the package.
+		if strings.Contains(filepath.ToSlash(args.Importer), "/node_modules/") || args.Namespace == ns {
 			return api.OnResolveResult{}, nil
 		}
 		return api.OnResolveResult{Path: args.Path, Namespace: ns}, nil
