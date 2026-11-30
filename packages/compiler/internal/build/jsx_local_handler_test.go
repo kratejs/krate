@@ -1,6 +1,7 @@
 package build
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -43,5 +44,31 @@ export default function P() {
 	})
 	if strings.Contains(html, "<span>label</span>") {
 		t.Fatalf("a var declared twice must not fold to its first value:\n%s", html)
+	}
+}
+
+func TestJSXPropGuardRendersBesideHandler(t *testing.T) {
+	t.Parallel()
+	html, js := buildPageJS(t, map[string]string{
+		"src/pages/index.tsx": `function D(props: { icon?: any; onChange?: (e: Event) => void }) {
+  return (
+    <label>
+      <input type="checkbox" onChange={props.onChange} />
+      <span>{props.icon ? <i>{props.icon}</i> : null}</span>
+    </label>
+  );
+}
+export default function P() {
+  return <main><D icon={<em>icon</em>} /><D /></main>;
+}`,
+	})
+	if !regexp.MustCompile(`<span><i>(<!--k:\w+-->)?<em>icon</em>`).MatchString(html) {
+		t.Fatalf("JSX prop under a guard not rendered:\n%s", html)
+	}
+	if strings.Contains(html, "<template") || strings.Count(html, "<i>") != 1 {
+		t.Errorf("the guard must fold at build time for both instances:\n%s", html)
+	}
+	if js != "" || hasHydrationScript(html) {
+		t.Errorf("no handler is passed, so the page needs no script:\n%s", js)
 	}
 }

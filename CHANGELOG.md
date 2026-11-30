@@ -907,6 +907,8 @@ host code runs in the native process. Names and options may change between relea
   time, as a `const` already did; inside an element with an event handler it rendered an empty slot that
   hydration never filled. A client component whose hydration code folds away entirely (its handler props
   were not passed) no longer ships an empty page script.
+- A guard on a prop the caller passed as JSX (`{props.icon ? <i>{props.icon}</i> : null}`) folds at build time
+  in a component that has an event handler anywhere; it rendered an empty slot instead.
 - Windows: npm packages installed by pnpm failed to bundle with `Could not resolve` for their own
   dependencies. pnpm links `node_modules` with NTFS junctions, and since Go 1.23 `os.Lstat` no longer reports
   a junction as a symlink and `filepath.EvalSymlinks` no longer follows it, so esbuild and Krate's resolver

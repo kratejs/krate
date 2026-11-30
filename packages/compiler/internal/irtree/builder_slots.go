@@ -2176,6 +2176,13 @@ func (b *builder) knownTestValue(test ast.Expr) (jsvalue.Value, bool) {
 			}
 		}
 	}
+	// A prop the caller wrote as a JSX element is always truthy.
+	if p, ok := b.jsxPropRead(test); ok {
+		switch unwrapTypeWrappers(p.expr).(type) {
+		case *ast.JSXElement, *ast.JSXFragment:
+			return jsvalue.Bool(true), true
+		}
+	}
 	// A typed value that folded completely is authoritative: Unknown
 	// propagates through every operator, so only fully-resolved leaves (or a
 	// short-circuit that never reads the unknown side) produce a known value.
