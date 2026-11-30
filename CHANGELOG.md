@@ -29,6 +29,13 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Krate Native
 
+- Views: fixed-size panes. `pane(view, { height: 40 })` in a vertical split (or `width` in a horizontal
+  one) keeps that pane at exactly that many CSS pixels when the window resizes, with no divider to drag
+  and no gap next to it; the other half takes the rest. An app with a custom title bar view no longer has
+  to re-set the split ratio from the page on every resize. `setLayout` rejects a size that does not match
+  the split's direction or a split with two fixed halves. Linux uses a `GtkBox` for such a split, macOS a
+  view with Auto Layout constraints, Windows the shared layout arithmetic. `examples/native-views` has a
+  fixed toolbar, checked by the views end-to-end test.
 - Migration guides: Migrating from Electron and Migrating from Tauri (docs native/from-electron and
   native/from-tauri) with concept maps, full API tables, security, packaging, update, testing and
   debugging comparisons, and an honest list of what has no equivalent. `examples/native-from-electron`

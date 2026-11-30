@@ -55,6 +55,8 @@ type ext struct {
 	gtkBoxPackStart    func(box, child uintptr, expand, fill int32, pad uint32)
 	gtkBoxReorderChild func(box, child uintptr, pos int32)
 	gtkContainerRemove func(c, child uintptr)
+	gtkScrolledNew     func(h, v uintptr) uintptr
+	gtkScrolledPolicy  func(sw uintptr, h, v int32)
 
 	// split panes
 	gtkPanedNew        func(orient int32) uintptr
@@ -228,6 +230,8 @@ func loadExt() *ext {
 	bind(gtk, &e.gtkBoxPackStart, "gtk_box_pack_start")
 	bind(gtk, &e.gtkBoxReorderChild, "gtk_box_reorder_child")
 	bind(gtk, &e.gtkContainerRemove, "gtk_container_remove")
+	bind(gtk, &e.gtkScrolledNew, "gtk_scrolled_window_new")
+	bind(gtk, &e.gtkScrolledPolicy, "gtk_scrolled_window_set_policy")
 	bind(gtk, &e.gtkPanedNew, "gtk_paned_new")
 	bind(gtk, &e.gtkPanedPack1, "gtk_paned_pack1")
 	bind(gtk, &e.gtkPanedPack2, "gtk_paned_pack2")

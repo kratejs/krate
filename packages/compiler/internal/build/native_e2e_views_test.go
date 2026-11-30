@@ -13,9 +13,9 @@ import (
 )
 
 // TestNativeE2EViewsGUI runs examples/native-views in the real webview: the
-// main page adds a sidebar and a log view through the SDK, each of them posts
-// its size back to the main page once it has loaded, and the main page lists
-// them. The platform view tests call the platform layer directly; this one
+// main page adds a toolbar, a sidebar and a log view through the SDK, each of
+// them posts its size back to the main page once it has loaded, and the main
+// page lists them. The toolbar is a fixed-height pane: exactly 40 pixels. The platform view tests call the platform layer directly; this one
 // goes through the shell, the SDK bridge and the page as an app does.
 func TestNativeE2EViewsGUI(t *testing.T) {
 	if os.Getenv("KRATE_NATIVE_GUI") != "1" {
@@ -38,7 +38,7 @@ func TestNativeE2EViewsGUI(t *testing.T) {
 		Loaded string `json:"loaded"`
 	}
 	var err error
-	sizeRe := regexp.MustCompile(`(sidebar|log) (\d+)x(\d+)`)
+	sizeRe := regexp.MustCompile(`(sidebar|log|toolbar) (\d+)x(\d+)`)
 	// Each view reports its size when it loads and whenever the layout
 	// resizes it; a view that loads while the layout is still being applied
 	// first reports a transient size, so wait for the settled ones.
@@ -47,16 +47,20 @@ func TestNativeE2EViewsGUI(t *testing.T) {
 		for _, m := range sizes {
 			w, _ := strconv.Atoi(m[2])
 			h, _ := strconv.Atoi(m[3])
-			if w < 50 || h < 50 {
+			if m[1] == "toolbar" {
+				if h != 40 {
+					return false
+				}
+			} else if w < 50 || h < 50 {
 				return false
 			}
 		}
-		return len(sizes) == 2
+		return len(sizes) == 3
 	}
 	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(200 * time.Millisecond) {
 		err = s.query(`({status: document.getElementById("status")?.textContent ?? "",
 			loaded: document.getElementById("loaded")?.textContent ?? ""})`, &page)
-		if err == nil && strings.Contains(page.Status, "sidebar") && strings.Contains(page.Status, "log") && roomy() {
+		if err == nil && strings.Contains(page.Status, "sidebar") && strings.Contains(page.Status, "log") && strings.Contains(page.Status, "toolbar") && roomy() {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -72,7 +76,10 @@ func TestNativeE2EViewsGUI(t *testing.T) {
 	for _, m := range sizeRe.FindAllStringSubmatch(page.Loaded, -1) {
 		w, _ := strconv.Atoi(m[2])
 		h, _ := strconv.Atoi(m[3])
-		if w < 50 || h < 50 {
+		switch {
+		case m[1] == "toolbar" && h != 40:
+			t.Errorf("the toolbar is %d pixels tall, want its fixed 40", h)
+		case m[1] != "toolbar" && (w < 50 || h < 50):
 			t.Errorf("view %s loaded at %dx%d; its pane has no room", m[1], w, h)
 		}
 	}

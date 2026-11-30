@@ -367,7 +367,7 @@ func layoutToCaps(env *bridge.Env, window string, l *Layout) (*caps.LayoutNode, 
 	if !ok || rec.Window != window {
 		return nil, fmt.Errorf("no view %q in window %q", l.View, window)
 	}
-	return &caps.LayoutNode{View: rec.Ref, MinWidth: l.MinWidth, MinHeight: l.MinHeight}, nil
+	return &caps.LayoutNode{View: rec.Ref, MinWidth: l.MinWidth, MinHeight: l.MinHeight, Width: l.Width, Height: l.Height}, nil
 }
 
 func layoutFromCaps(env *bridge.Env, n *caps.LayoutNode) *Layout {
@@ -379,7 +379,7 @@ func layoutFromCaps(env *bridge.Env, n *caps.LayoutNode) *Layout {
 		if rec, ok := env.Windows.ViewByRef(n.View); ok {
 			id = rec.ID
 		}
-		return &Layout{View: id, MinWidth: n.MinWidth, MinHeight: n.MinHeight}
+		return &Layout{View: id, MinWidth: n.MinWidth, MinHeight: n.MinHeight, Width: n.Width, Height: n.Height}
 	}
 	return &Layout{Direction: string(n.Axis), Ratio: n.Ratio, First: layoutFromCaps(env, n.First), Second: layoutFromCaps(env, n.Second)}
 }

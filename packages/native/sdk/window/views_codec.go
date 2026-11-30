@@ -78,6 +78,14 @@ func encodeLayout(e *wire.Encoder, l *Layout) {
 		e.Int(int64(l.MinWidth))
 		e.Key("minHeight")
 		e.Int(int64(l.MinHeight))
+		if l.Width != 0 {
+			e.Key("width")
+			e.Int(int64(l.Width))
+		}
+		if l.Height != 0 {
+			e.Key("height")
+			e.Int(int64(l.Height))
+		}
 	}
 	e.EndObject()
 }
@@ -105,6 +113,10 @@ func decodeLayoutAt(r *codec.R, depth int) *Layout {
 			l.MinWidth = int(r.Int())
 		case "minHeight":
 			l.MinHeight = int(r.Int())
+		case "width":
+			l.Width = int(r.Int())
+		case "height":
+			l.Height = int(r.Int())
 		case "direction":
 			l.Direction = r.String()
 		case "ratio":

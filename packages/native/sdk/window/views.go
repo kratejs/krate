@@ -98,10 +98,13 @@ type ViewEvent struct {
 // Layout is a layout tree: a pane that shows a view, or a split of two
 // layouts. Direction "horizontal" puts First left of Second, "vertical" puts
 // First above Second. Ratio is the share of the space First gets (default
-// one half).
+// one half). Width (in a horizontal split) or Height (in a vertical one)
+// fixes a pane's size: it keeps it when the window resizes, and its split has
+// no divider.
 type Layout struct {
 	View                string
 	MinWidth, MinHeight int
+	Width, Height       int
 
 	Direction     string
 	Ratio         float64

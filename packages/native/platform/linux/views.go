@@ -542,6 +542,8 @@ func (w *Window) build(n *caps.LayoutNode, path string) uintptr {
 	x := a.x
 	if n.IsLeaf() {
 		if v := w.viewByRef(n.View); v != nil && v.widget != 0 {
+			// The minimum size; a fixed split below replaces it.
+			a.api.gtkWidgetSetSizeReq(v.widget, int32(v.minW), int32(v.minH))
 			return v.widget
 		}
 		return x.gtkBoxNew(0, 0) // a placeholder; Validate keeps this from happening
@@ -549,6 +551,9 @@ func (w *Window) build(n *caps.LayoutNode, path string) uintptr {
 	orient := int32(0)
 	if n.Axis == caps.Vertical {
 		orient = 1
+	}
+	if half, size := caps.FixedHalf(n); half != 0 {
+		return w.buildFixed(n, path, orient, half, size)
 	}
 	p := x.gtkPanedNew(orient)
 	first, second := w.build(n.First, path+"0"), w.build(n.Second, path+"1")
@@ -566,6 +571,41 @@ func (w *Window) build(n *caps.LayoutNode, path string) uintptr {
 	w.panes = append(w.panes, ps)
 	a.api.gSignalConnectData(p, "size-allocate", cbPaneAlloc, ps.id, 0, 0)
 	return p
+}
+
+// buildFixed makes the widget of a split with a fixed-size half: a GtkBox,
+// which has no handle to drag and no gap, with the fixed pane not expanding
+// and the other half taking the rest. A box gives a child its natural size,
+// and a webview's natural size is its page's content size, so the fixed pane
+// sits in a scrolled window without scrollbars, whose natural size is its
+// size request: exactly the fixed size.
+func (w *Window) buildFixed(n *caps.LayoutNode, path string, orient int32, half, size int) uintptr {
+	a := w.app
+	x := a.x
+	box := x.gtkBoxNew(orient, 0)
+	first, second := w.build(n.First, path+"0"), w.build(n.Second, path+"1")
+	leaf := n.First
+	if half == 2 {
+		leaf = n.Second
+	}
+	holder := x.gtkScrolledNew(0, 0)
+	const policyNever = 2
+	x.gtkScrolledPolicy(holder, policyNever, policyNever)
+	if half == 1 {
+		a.api.gtkContainerAdd(holder, first)
+		first = holder
+	} else {
+		a.api.gtkContainerAdd(holder, second)
+		second = holder
+	}
+	if orient == 1 {
+		a.api.gtkWidgetSetSizeReq(holder, int32(leaf.MinWidth), int32(size))
+	} else {
+		a.api.gtkWidgetSetSizeReq(holder, int32(size), int32(leaf.MinHeight))
+	}
+	x.gtkBoxPackStart(box, first, b2i(half != 1), 1, 0)
+	x.gtkBoxPackStart(box, second, b2i(half != 2), 1, 0)
+	return box
 }
 
 // allocateCallback applies a pane's ratio once GTK has given it a size, which

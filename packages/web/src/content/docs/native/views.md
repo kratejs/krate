@@ -95,6 +95,21 @@ split("horizontal", pane("main"), split("vertical", pane(a), pane(b), 0.6), 0.5)
   dragged past them, and a split's minimum is the sum of its panes' (plus the
   divider) along its axis. If a window is made smaller than the minimums allow,
   the space is shared in proportion to them.
+- **Fixed-size panes.** `width` (in a horizontal split) or `height` (in a vertical
+  split) on a pane fixes its size in CSS pixels. The pane keeps that size when the
+  window resizes, the other half gets the rest, and the split has no divider: nothing
+  to drag and no gap. Only one half of a split can be fixed, and the size must match
+  the split's direction (`height` on a pane in a horizontal split is `bad_args`). If
+  `addView` or `remove()` moves a fixed pane out of such a split, it stops being
+  fixed. A custom title bar is the typical use:
+
+  ```ts
+  const bar = await win.addView({ id: "titlebar", path: "/titlebar", side: "top" });
+  await win.setLayout(split("vertical",
+    pane(bar, { height: 40 }),
+    split("horizontal", pane(sidebar, { minWidth: 180 }), pane(win.id), 0.25)));
+  ```
+
 - **Dividers** are draggable by the user. `layout()` returns the ratios the
   dividers have now, so an app can save them and `setLayout` them on the next run.
   Ratios survive a resize (the panes grow and shrink together) and
@@ -104,7 +119,8 @@ The layout arithmetic (tree to rectangles, divider hit-testing, drag to ratio,
 minimum sizes) is plain Go in `platform/caps/layout.go` with unit tests that run on
 every OS; the Windows implementation uses it directly to place its controllers,
 and the Linux and macOS ones use it to edit the tree and validate layouts while
-GTK's `GtkPaned` and AppKit's `NSSplitView` draw the dividers.
+GTK's `GtkPaned` and AppKit's `NSSplitView` draw the dividers. A split with a fixed
+pane is a `GtkBox` on Linux and a plain view with Auto Layout constraints on macOS.
 
 ## Scopes and identity
 

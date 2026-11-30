@@ -59,6 +59,7 @@ func (s *splitter) scaled() *caps.LayoutNode {
 			return
 		}
 		n.MinWidth, n.MinHeight = scale(n.MinWidth, s.dpi), scale(n.MinHeight, s.dpi)
+		n.Width, n.Height = scale(n.Width, s.dpi), scale(n.Height, s.dpi)
 		walk(n.First)
 		walk(n.Second)
 	}
