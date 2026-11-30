@@ -2,7 +2,7 @@
 // reconciler library): the build resolves @krate/scroll here, so the same
 // API renders with the React already on the page.
 
-// @ts-ignore react's types are not a dependency of this package.
+// @ts-expect-error react is not a dependency of this package (no types).
 import * as React from 'react';
 import { createLenisBindings, type HookLibrary, type LenisPropsBase, type LenisRef, type ScrollState } from '../bindings.js';
 import type { Lenis, LenisContextValue, ScrollCallback } from '@krate/scroll/engine';

@@ -15,7 +15,8 @@ export function vanilla(): void {
   lenis.scrollTo(document.body, { duration: 1, easing: (t) => t });
   const s: boolean | 'native' | 'smooth' = lenis.isScrolling;
   const n: number = lenis.velocity + lenis.lastVelocity + lenis.direction + lenis.limit + lenis.actualScroll + lenis.targetScroll + lenis.animatedScroll;
-  void s, n, lenis.rootElement, lenis.dimensions.limit.y, lenis.className, lenis.isHorizontal, lenis.isLocked, lenis.isStopped;
+  const read: unknown[] = [s, n, lenis.rootElement, lenis.dimensions.limit.y, lenis.className, lenis.isHorizontal, lenis.isLocked, lenis.isStopped];
+  console.log(read);
   const snapOptions: SnapOptions = { type: 'mandatory', distanceThreshold: '30%', debounce: 200, onSnapComplete: ({ index, value }) => (index ?? 0) + value };
   const snap = new Snap(lenis, snapOptions);
   snap.addElement(document.body, { align: ['start', 'end'] });

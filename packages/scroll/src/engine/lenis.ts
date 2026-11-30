@@ -616,10 +616,7 @@ export class Lenis {
       }
     }
     if (this.options.stopInertiaOnNavigate) {
-      if (urls.some((u) => current.host === u.host && current.pathname !== u.pathname)) {
-        this.reset();
-        return;
-      }
+      if (urls.some((u) => current.host === u.host && current.pathname !== u.pathname)) this.reset();
     }
   };
 

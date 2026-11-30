@@ -284,16 +284,16 @@ describe('virtual scroll', () => {
     const seen: VirtualScrollData[] = [];
     const off = lenis.on('virtual-scroll', (d) => seen.push(d));
     wheel(wrapper, 13);
-    expect(seen.length).toBe(1);
+    expect(seen).toHaveLength(1);
     expect(seen[0]!.deltaY).toBe(13);
     expect(seen[0]!.event.type).toBe('wheel');
     veto = true;
     const e = wheel(wrapper, 13);
-    expect(seen.length).toBe(1);
+    expect(seen).toHaveLength(1);
     expect(e.defaultPrevented).toBe(false);
     off();
     wheel(wrapper, 10);
-    expect(seen.length).toBe(1);
+    expect(seen).toHaveLength(1);
     expect(lenis.targetScroll).toBe(23);
   });
 
