@@ -852,6 +852,13 @@ host code runs in the native process. Names and options may change between relea
   page that used one rendered an empty slot and shipped the runtime to fill it in. They now fold like
   `Math.sqrt`.
 
+- A tag or constant no longer resolves to another module's declaration of the same name. Modules reached
+  through `export *` (component packages such as `@krate/components`) now take part in the private renaming
+  that keeps a page's modules apart, and so do the page's own top-level names. A package whose `Tabs` copies
+  the library's no longer fails with "CSS scope helper spread ... not bound" once a page imports
+  `@krate/components`; a page `export default function Table()` renders the page instead of the library
+  `Table`; an alias export (`export { LocalDialog as Dialog }`) is no longer replaced by a library `Dialog`;
+  and a page constant no longer replaces a same-named constant that a component imports.
 - Windows: npm packages installed by pnpm failed to bundle with `Could not resolve` for their own
   dependencies. pnpm links `node_modules` with NTFS junctions, and since Go 1.23 `os.Lstat` no longer reports
   a junction as a symlink and `filepath.EvalSymlinks` no longer follows it, so esbuild and Krate's resolver

@@ -944,23 +944,26 @@ func resolveExportedName(res *bundler.ImportResolver, path, exportName string, b
 		if exp.Default {
 			continue
 		}
+		// The bundler may have moved an export to a private name
+		// (bundler.OriginalName) behind a barrel that still asks for the
+		// written one.
 		for _, n := range exp.Named {
-			if n.Remote == exportName {
+			if n.Remote == exportName || bundler.OriginalName(n.Remote) == exportName {
 				return n.Local
 			}
 		}
 		switch d := exp.Declaration.(type) {
 		case *ast.FnDecl:
-			if d.Name == exportName {
+			if bundler.OriginalName(d.Name) == exportName {
 				return d.Name
 			}
 		case *ast.ClassDecl:
-			if d.Name == exportName {
+			if bundler.OriginalName(d.Name) == exportName {
 				return d.Name
 			}
 		case *ast.VarStmt:
 			for _, decl := range d.Decls {
-				if decl.Name == exportName {
+				if bundler.OriginalName(decl.Name) == exportName {
 					return decl.Name
 				}
 			}
@@ -1036,7 +1039,8 @@ func addNamespaceExports(aliases map[string]string, ns string, res *bundler.Impo
 // function declaration in a module body, so dotted JSX tags resolve. It also
 // follows simple aliases (`var Root2 = Popover`) and named export renames
 // (`export { Root2 as Root }`), which is how compiled libraries expose their
-// public compound components.
+// public compound components. A member is keyed by its written name when the
+// bundler moved it to a private one (bundler.OriginalName).
 func addNamespaceAliases(aliases map[string]string, ns string, body []ast.Stmt) {
 	varAlias := map[string]string{}
 	declareVar := func(v *ast.VarStmt) {
@@ -1048,20 +1052,20 @@ func addNamespaceAliases(aliases map[string]string, ns string, body []ast.Stmt) 
 				varAlias[decl.Name] = id.Name
 				continue
 			}
-			aliases[ns+"."+decl.Name] = decl.Name
+			aliases[ns+"."+bundler.OriginalName(decl.Name)] = decl.Name
 		}
 	}
 	for _, stmt := range body {
 		switch d := stmt.(type) {
 		case *ast.FnDecl:
 			if d.Name != "" {
-				aliases[ns+"."+d.Name] = d.Name
+				aliases[ns+"."+bundler.OriginalName(d.Name)] = d.Name
 			}
 		case *ast.VarStmt:
 			declareVar(d)
 		case *ast.ExportStmt:
 			if d2, ok := d.Declaration.(*ast.FnDecl); ok && d2.Name != "" {
-				aliases[ns+"."+d2.Name] = d2.Name
+				aliases[ns+"."+bundler.OriginalName(d2.Name)] = d2.Name
 			}
 			if v, ok := d.Declaration.(*ast.VarStmt); ok {
 				declareVar(v)
@@ -1078,7 +1082,7 @@ func addNamespaceAliases(aliases map[string]string, ns string, body []ast.Stmt) 
 			if t, ok := varAlias[target]; ok {
 				target = t
 			}
-			aliases[ns+"."+n.Remote] = target
+			aliases[ns+"."+bundler.OriginalName(n.Remote)] = target
 		}
 	}
 }
