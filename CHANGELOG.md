@@ -935,6 +935,8 @@ host code runs in the native process. Names and options may change between relea
 - JSX passed in a prop (`icon={<FolderIcon />}`, `footer={<Button>Save</Button>}`) to a component that also
   takes component children renders in place when it holds only markup, literals and components; it became a
   hydrated client slot, so the page shipped the runtime and a props registration.
+- `{props.children || "Copy"}` in a hydrated component renders the children it was given into the HTML; it
+  left an empty slot.
 - Fenced code in a page-level `.md` or `.mdx` file renders as static highlighted HTML, as in a content
   collection entry; it rendered the `<Code>` component, whose copy button made the page ship the runtime.
   Write `<Code>` in MDX for a block with a copy button.

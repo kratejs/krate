@@ -1,6 +1,8 @@
 package irtree
 
 import (
+	"strings"
+
 	"github.com/kratejs/krate/packages/compiler/ast"
 	"github.com/kratejs/krate/packages/compiler/internal/jsvalue"
 )
@@ -30,7 +32,8 @@ func (b *builder) buildExprContainerChildrenMode(ec *ast.JSXExprContainer, paren
 	if nodes, ok := b.moduleJSXChild(expr, parentID, doEscape); ok {
 		return nodes
 	}
-	if isChildrenPlaceholder(expr) {
+	if isChildrenPlaceholder(expr) || (isChildrenFallback(expr) && callSiteChildrenGiven(b.ownChildren)) {
+		// `{props.children || "Copy"}` with children given renders them.
 		b.recordChildrenContext()
 		return []SlotNode{&ChildrenSlot{}}
 	}
@@ -139,6 +142,28 @@ func (b *builder) jsxValueChild(expr ast.Expr, parentID string, doEscape bool) (
 		return b.buildFragmentSlots(frag, parentID), true
 	}
 	return b.exprChild(folded, parentID, doEscape), true
+}
+
+// isChildrenFallback reports `{props.children || x}` and `{children ?? x}`.
+func isChildrenFallback(expr ast.Expr) bool {
+	bin, ok := unwrapTypeWrappers(expr).(*ast.BinaryExpr)
+	return ok && (bin.Op == "||" || bin.Op == "??") && isChildrenPlaceholder(unwrapTypeWrappers(bin.Left))
+}
+
+// callSiteChildrenGiven reports call-site children that are certainly
+// present: an element or non-blank text. Expression children may be empty.
+func callSiteChildrenGiven(children []ast.JSXChild) bool {
+	for _, c := range children {
+		switch c := c.(type) {
+		case *ast.JSXElementChild, *ast.JSXFragmentChild:
+			return true
+		case *ast.JSXText:
+			if strings.TrimSpace(c.Value) != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isChildrenPlaceholder reports `{children}` and `{props.children}`, the

@@ -339,6 +339,7 @@ type componentCtx struct {
 	// a `{props.X}` child can be rendered to markup for the server.
 	jsxProps         map[string]jsxProp
 	callSiteChildren []ast.JSXChild // call-site children of the current component
+	ownChildren      []ast.JSXChild // the children the component being built was given
 	// restProps maps a rest (or whole-props) parameter name to the call-site
 	// attributes it collects (attr name -> expression). Used to expand
 	// `{...props}` spreads on intrinsic elements.

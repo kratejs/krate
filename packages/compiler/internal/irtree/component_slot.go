@@ -508,7 +508,7 @@ func (b *builder) discoverReturnSlots(childFn *ast.FnDecl, childID SlotID, attrs
 	b.pushComponentCtx()
 	// A `{...props}` spread in the return forwards these children, not the
 	// caller's.
-	b.callSiteChildren = children
+	b.callSiteChildren, b.ownChildren = children, children
 	b.pendingHandlers, b.pendingAttrs, b.pendingRefs = nil, nil, nil
 	b.localProps = b.propBindingsToLocalProps(childFn, attrs, b.localProps)
 	for k, v := range localVars {
@@ -779,7 +779,7 @@ func (b *builder) installCallSiteInputs(el *ast.JSXElement, childFn *ast.FnDecl,
 	default:
 		b.restProps = nil
 	}
-	b.callSiteChildren = el.Children
+	b.callSiteChildren, b.ownChildren = el.Children, el.Children
 
 	// Scope-valued props (e.g. scope={tab}) flow into the child build so its
 	// `props.scope.trigger(...)` spreads resolve to the parent's handle.
