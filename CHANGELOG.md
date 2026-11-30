@@ -37,6 +37,9 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
   the executable's icon resource at the system icon sizes, or from the PNG when there is none; on Linux
   it is the default icon of every GTK window (X11); on macOS it becomes the dock icon unless the app
   runs from a bundle with an icon of its own.
+- Windows: a maximized window with `titleBar: "hidden"` or `"none"` showed the system caption (icon,
+  title and buttons) above the page, because the client area kept the caption inset the default
+  frame calculation adds. Maximized, only the resize frame that hangs off the screen is left out now.
 - Windows: `chrome:titleBarOverlay` is no longer reported as supported. With `titleBar: "hidden"` DWM
   draws the caption buttons in the frame under the client area, and the webviews, which are child windows,
   cover them and take their clicks, so the buttons were invisible and could not be clicked. Apps draw
