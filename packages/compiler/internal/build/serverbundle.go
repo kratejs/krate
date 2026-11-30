@@ -465,7 +465,8 @@ func hasBoundaryFor(boundaries []ClientBoundary, path string) bool {
 
 // pageSig is what the plugins of a page's server bundle depend on besides
 // the files it reads: the page facts they serve stubs and exports from, and
-// the options of the run.
+// the options of the run. The island stubs carry the islands' build-time
+// markup, made from files the stub plugin keeps out of the bundle.
 func (r *serverBundleRun) pageSig(page *PageResult, absSource string) string {
 	data, _ := json.Marshal(struct {
 		Source, Out                           string
@@ -476,11 +477,12 @@ func (r *serverBundleRun) pageSig(page *PageResult, absSource string) string {
 		Meta                                  []metaSegment
 		MetaFiles                             string
 		Actions                               map[string]map[string]string
+		Islands                               *islandServerStubs
 		Base, Auth, Root, OutDir, BundleDir   string
 		Sourcemap, Link, Shareless, Separated bool
 	}{
 		absSource, page.OutName, page.ClientBoundaries, page.ServerExports, page.GoBaked, page.ComposedLayouts,
-		page.MetadataSegments, page.MetadataPageFiles, r.actionModules, r.actionBasePath, r.authBanner, r.root, r.outDir, r.bundleDir,
+		page.MetadataSegments, page.MetadataPageFiles, r.actionModules, page.IslandStubs, r.actionBasePath, r.authBanner, r.root, r.outDir, r.bundleDir,
 		r.sourcemap, r.impls.link, r.impls.shareless, r.impls.separate,
 	})
 	return string(data)

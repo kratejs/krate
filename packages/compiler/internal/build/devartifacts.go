@@ -163,7 +163,7 @@ func (b *Builder) ssrGlobalSig() string {
 // ssrBoundarySig is what one boundary's server render module depends on
 // besides files.
 func ssrBoundarySig(cb ClientBoundary) string {
-	return fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%v", cb.ModuleID, cb.SourcePath, cb.Spec, cb.entrySource(), cb.resolveDir(), cb.Real)
+	return fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%v\x00%s", cb.ModuleID, cb.SourcePath, cb.Spec, cb.entrySource(), cb.resolveDir(), cb.Real, strings.Join(cb.Passthrough, ","))
 }
 
 // ssrBoundarySigs signs the boundaries by module. The order they are in only

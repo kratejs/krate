@@ -52,10 +52,12 @@ export function Alpha() { const [n] = useState(1); return h("button", { class: "
 `,
 		"src/pages/(app)/dashboard.tsx": `import Card from "../../components/Card";
 import Counter from "../../components/Counter";
+import Logo from "../../components/Logo";
 import { save } from "../../server/actions";
+export async function generateMetadata() { return { title: "Dash" }; }
 export default async function Dashboard() {
   const n = await Promise.resolve(3);
-  return <main><Card title="Dashboard"><Counter start={n} label="clicks"><b>kids</b></Counter></Card><form action={save}><button>save</button></form></main>;
+  return <main><Logo /><Card title="Dashboard"><Counter start={n} label="clicks"><b>kids</b></Counter></Card><form action={save}><button>save</button></form></main>;
 }
 `,
 		"src/pages/(app)/settings.tsx": `import Card from "../../components/Card";
@@ -78,8 +80,11 @@ export default function Failed({ error }: any) {
   return <div class="error-box"><p>{error.message}</p><button onClick={() => setN(n + 1)}>retry {n}</button></div>;
 }
 `,
-		"src/pages/index.tsx": `export default function Home() {
-  return <main class="home text-center"><h1>Welcome home</h1><a href="/dashboard">dashboard</a></main>;
+		"src/pages/index.tsx": `import Toggle from "../components/Toggle";
+import { siteName } from "../lib/site";
+export const metadata = { title: siteName + " home" };
+export default function Home() {
+  return <main class="home text-center"><h1>Welcome home</h1><Toggle /><a href="/dashboard">dashboard</a></main>;
 }
 `,
 		"src/pages/docs/[topic].tsx": `import Card from "../../components/Card";
@@ -88,6 +93,36 @@ export async function generateStaticParams() { return [{ topic: "intro" }, { top
 export default function Topic({ params }: any) {
   return <main><Card title={"Topic " + params.topic}><Badge text={params.topic} /><p class="leading-7">topic body</p></Card></main>;
 }
+`,
+		// A custom hook of a React-lowered module: its caller is lowered
+		// like React source while the hook module imports React.
+		"src/lib/useLabel.ts": `import { useState } from "react";
+export function useLabel() { const [text] = useState("on"); return { text }; }
+`,
+		"src/components/Toggle.tsx": `"use client";
+import { useLabel } from "../lib/useLabel";
+export default function Toggle() { const l = useLabel(); return <span class="toggle">{l.text}</span>; }
+`,
+		// An asset imported by a client component of a request-time page.
+		"src/assets/dot.svg": `<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><circle cx="2" cy="2" r="2"/></svg>`,
+		"src/components/Logo.tsx": `"use client";
+import { useState } from "react";
+import dot from "../assets/dot.svg?url";
+export default function Logo() { const [n, setN] = useState(0); return <img class="logo" src={dot} alt="" onClick={() => setN(n + 1)} data-n={n} />; }
+`,
+		// Metadata from a constant of another module, and generateMetadata of
+		// a request-time page.
+		"src/lib/site.ts": `export const siteName = "Acme";
+`,
+		// A synchronous layout that wraps the pages under it in a client
+		// provider: under a request-time page it renders per request.
+		"src/components/Providers.tsx": `"use client";
+import { createContext } from "react";
+export const Theme = createContext("light");
+export default function Providers({ children }: any) { return <Theme.Provider value="dark"><div class="providers">{children}</div></Theme.Provider>; }
+`,
+		"src/pages/(app)/items/_layout.tsx": `import Providers from "../../../components/Providers";
+export default function ItemsLayout({ children }: any) { return <Providers>{children}</Providers>; }
 `,
 		"src/api/hello.ts": `export async function GET(req: Request) {
   return new Response("hello " + new URL(req.url).searchParams.get("name"));
@@ -151,6 +186,13 @@ func TestIncrementalBuildMatchesCleanBuild(t *testing.T) {
 		{"client component", edit("src/components/Counter.tsx", `class="counter"`, `class="counter wide"`), "settings"},
 		{"new tailwind class", edit("src/pages/index.tsx", `class="home text-center"`, `class="home text-center underline"`), "dashboard"},
 		{"async layout", edit("src/pages/(app)/_layout.tsx", "signed in as", "logged in as"), "index"},
+		{"async page text", edit("src/pages/(app)/dashboard.tsx", "<button>save</button>", "<button>save now</button>"), "index"},
+		{"hook module", edit("src/lib/useLabel.ts", `import { useState } from "react";
+export function useLabel() { const [text] = useState("on"); return { text }; }`, `export function useLabel() { return { text: "on" }; }`), "dashboard"},
+		{"asset of a client component", edit("src/assets/dot.svg", `r="2"`, `r="1"`), "index"},
+		{"metadata constant", edit("src/lib/site.ts", `"Acme"`, `"Acme Co"`), "dashboard"},
+		{"generateMetadata", edit("src/pages/(app)/dashboard.tsx", `title: "Dash"`, `title: "Dashboard"`), "index"},
+		{"provider of a sync layout", edit("src/components/Providers.tsx", `class="providers"`, `class="providers wide"`), "index"},
 		{"server action", edit("src/server/actions.ts", "return value.length;", "return value.trim().length;"), ""},
 		{"static params page", edit("src/pages/docs/[topic].tsx", "topic body", "topic text"), "dashboard"},
 		{"api route", edit("src/api/hello.ts", `"hello "`, `"hi "`), "dashboard"},
