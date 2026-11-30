@@ -33,7 +33,9 @@ no runtime expression for either value.
   that does not fold (it reads a signal, or something only known at request
   time) leaves the whole object to the runtime; the key is never replaced by
   the expression's spelling.
-- Module constants and imported constants that resolve to literal values.
+- Module constants and imported constants that resolve to literal values,
+  including ones whose initializer calls a function of their module
+  (`const rows = Array.from({ length: 3 }, (_, i) => row(i))`).
 - Component locals, including destructuring.
 - Local helper functions whose bodies stay within the pure subset.
 - Bounded `for`, `while`, and `for-of` loops that build known arrays.
