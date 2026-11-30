@@ -852,6 +852,9 @@ host code runs in the native process. Names and options may change between relea
   page that used one rendered an empty slot and shipped the runtime to fill it in. They now fold like
   `Math.sqrt`.
 
+- A `createContext` provider rendered by a component of a module that is not the page passes its value to
+  the parts placed inside it: `<Menu id="a"><Menu.Trigger/></Menu>` in a helper no longer gives the trigger
+  the context's default.
 - A scope component (Tabs, Dialog, ...) rendered by a helper that another build-time component renders no
   longer fails with KR8321 `<TabsCtx.Provider> does not resolve to a component`: a local helper of a package
   component, a package component rendered from a local module that is not a page, and wrappers two packages
