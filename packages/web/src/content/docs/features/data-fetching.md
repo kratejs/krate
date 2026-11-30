@@ -38,7 +38,8 @@ output on every machine:
 
 - **Now.** `new Date()`, `Date.now()`, `Date()` and `Math.random()` are the
   value at build time, one instant per build. In a static or server component
-  that is the final value. In a client component the static HTML shows the build
+  that is the final value; a component with no state of its own stays static
+  when it reads them, so the page ships no script for them. In a client component the static HTML shows the build
   value and the page computes the expression again when it hydrates; the text is
   replaced, so there is no hydration error, but it can change on load.
   Set `SOURCE_DATE_EPOCH` (integer seconds since the Unix epoch) for reproducible

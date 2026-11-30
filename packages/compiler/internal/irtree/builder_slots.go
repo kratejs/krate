@@ -1768,6 +1768,7 @@ func (b *builder) buildExprSlot(expr ast.Expr, parentID string) *ExprSlot {
 		File:       b.sourceLoc(),
 		Pos:        expr.Pos(),
 		Unresolved: value.ContainsUnknown(),
+		Volatile:   len(signals) == 0 && !value.ContainsUnknown(),
 	}
 	if p, ok := b.jsxPropRead(expr); ok {
 		slot.PropJSX, slot.PropScope = p.expr, p.scope

@@ -788,6 +788,10 @@ host code runs in the native process. Names and options may change between relea
 
 ### Fixed
 
+- A page or component with no state that read the build clock or `Math.random()` (`{new Date().getFullYear()}`,
+  `{Date.now()}`) hydrated to compute the value again, shipping the runtime to a page with nothing interactive on
+  it. As documented, the build-time value is final in a component that ships no code, so it now stays static.
+
 - A `<Slot>` whose child is a component that does not forward its props (`<Slot aria-describedby="tip"><Button /></Slot>`)
   lost the Slot's attributes in the static HTML, while the client `Slot` sets them on the child's root element.
   The build now adds the Slot's attributes the root lacks, and its class tokens, to that root element.
