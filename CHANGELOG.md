@@ -852,6 +852,10 @@ host code runs in the native process. Names and options may change between relea
   page that used one rendered an empty slot and shipped the runtime to fill it in. They now fold like
   `Math.sqrt`.
 
+- CSS-signal triggers and panels spread in the rows of a `.map()` over a build-time array, in the component
+  that declares the scope, are unrolled; they failed with "the state is rendered as text". Rows of a list that
+  changes in the browser fail with an error that says so, instead of a row template that reads the handle.
+  A panel of phrasing content (`<span>`) gets a `<span>` wrapper, so a panel inside a `<p>` stays valid HTML.
 - CSS-signal options: a component's `value` prop inside a scope root (`<Field value="Editor">` in a
   `<Dialog.Content>`) no longer adds an option; only the root's parts do. Options a scope declares
   (`createCSSGroup(null, { options: ['on'] })`) are kept when the call site has part values, and literal

@@ -127,12 +127,58 @@ func (a *Analyzer) validateJSX(el *ast.JSXElement, names map[string]bool) string
 			if isScopeHelperCall(c.Expression, names) {
 				continue // scope handle: x.current() live text
 			}
+			if body, ok := mapCallbackJSX(c.Expression); ok {
+				if reason := a.validateJSXValue(body, names); reason != "" {
+					return reason
+				}
+				continue
+			}
 			if referencesCSS(c.Expression, names) {
 				return "the state is rendered as text; only showIf panels and onClick triggers are supported"
 			}
 		}
 	}
 	return ""
+}
+
+// mapCallbackJSX returns the JSX a `list.map(item => <jsx/>)` callback
+// returns. Rows built that way are checked like the markup around them, so a
+// row may hold triggers and panels of the component's scopes.
+func mapCallbackJSX(expr ast.Expr) (ast.Expr, bool) {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok || len(call.Args) == 0 {
+		return nil, false
+	}
+	mem, ok := call.Callee.(*ast.MemberExpr)
+	if !ok || mem.Computed {
+		return nil, false
+	}
+	if prop, ok := mem.Property.(*ast.Identifier); !ok || prop.Name != "map" {
+		return nil, false
+	}
+	fn, ok := call.Args[0].(*ast.ArrowFn)
+	if !ok || len(fn.Body) != 1 {
+		return nil, false
+	}
+	var body ast.Expr
+	switch s := fn.Body[0].(type) {
+	case *ast.ReturnStmt:
+		body = s.Value
+	case *ast.ExprStmt:
+		body = s.Expression
+	}
+	for {
+		p, ok := body.(*ast.ParenExpr)
+		if !ok {
+			break
+		}
+		body = p.Expr
+	}
+	switch body.(type) {
+	case *ast.JSXElement, *ast.JSXFragment:
+		return body, true
+	}
+	return nil, false
 }
 
 func (a *Analyzer) validateFragment(frag *ast.JSXFragment, names map[string]bool) string {

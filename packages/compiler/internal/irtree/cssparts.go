@@ -139,6 +139,23 @@ func exprHasScopeSpread(expr ast.Expr) bool {
 	return false
 }
 
+// hasScopeSpreadIn reports whether any JSX element under node carries a
+// scope-helper spread.
+func hasScopeSpreadIn(node any) bool {
+	found := false
+	WalkAST(node, func(n any) bool {
+		if el, ok := n.(*ast.JSXElement); ok && el.Opening != nil {
+			for _, attr := range el.Opening.Attributes {
+				if attr != nil && attr.Spread && isScopeHelperExpr(attr.Value) {
+					found = true
+				}
+			}
+		}
+		return !found
+	})
+	return found
+}
+
 func childHasScopeSpread(child ast.JSXChild) bool {
 	switch c := child.(type) {
 	case *ast.JSXElementChild:

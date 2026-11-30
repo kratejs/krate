@@ -68,3 +68,57 @@ export default function P() {
 	}
 	checkTriggersWired(t, html)
 }
+
+// Panels spread in the rows of a `.map()` over a build-time array are unrolled
+// like the markup around them; a panel of phrasing content inside a <p> keeps
+// the paragraph valid.
+func TestCSSSignalPanelsInMapRows(t *testing.T) {
+	pages, err := componentsProject(t, map[string]string{
+		"src/pages/index.tsx": `import { createCSSChoice } from '@krate/runtime';
+const PLANS = [{ m: "$24", a: "$20" }, { m: "$48", a: "$40" }];
+function Prices() {
+  const period = createCSSChoice<string>('annual', { options: ['monthly', 'annual'] });
+  return (<div>
+    <label {...period.trigger('monthly')}>Monthly</label><label {...period.trigger('annual')}>Annual</label>
+    {PLANS.map((p) => <p><span {...period.panel('monthly')}>{p.m}</span><span {...period.panel('annual')}>{p.a}</span></p>)}
+  </div>);
+}
+export default function P() { return <main><Prices /></main>; }
+`,
+	}, "")
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	html := pages[""]
+	for _, want := range []string{
+		`<p><span class=krc0-p-monthly><span>$24</span></span><span class=krc0-p-annual><span>$20</span></span></p>`,
+		`<span class=krc0-p-annual><span>$40</span></span>`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("missing %s:\n%s", want, html)
+		}
+	}
+	checkTriggersWired(t, html)
+}
+
+// Rows that a list renders in the browser cannot hold CSS-signal parts; the
+// build says so instead of shipping a row template that reads the handle.
+func TestCSSSignalPanelsInRuntimeListRowsFail(t *testing.T) {
+	_, err := componentsProject(t, map[string]string{
+		"src/pages/index.tsx": `import { createCSSChoice, createSignal } from '@krate/runtime';
+function Prices() {
+  const period = createCSSChoice<string>('annual', { options: ['monthly', 'annual'] });
+  const [rows, setRows] = createSignal([{ m: "$24", a: "$20" }]);
+  return (<div>
+    <button onClick={() => setRows([])}>clear</button>
+    <label {...period.trigger('monthly')}>Monthly</label><label {...period.trigger('annual')}>Annual</label>
+    {rows().map((p) => <p><span {...period.panel('monthly')}>{p.m}</span></p>)}
+  </div>);
+}
+export default function P() { return <main><Prices /></main>; }
+`,
+	}, "")
+	if err == nil || !strings.Contains(err.Error(), "rows of a list that changes in the browser") {
+		t.Fatalf("want a list rows error, got %v", err)
+	}
+}

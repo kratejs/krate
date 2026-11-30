@@ -386,16 +386,45 @@ func wrapWithScopeAnchor(children []ast.JSXChild, class string, controls []ast.J
 // style, so the generated stylesheet fully controls the wrapper. Used for CSS
 // signal panel wrappers, which the stylesheet toggles between `display:none`
 // and `display:contents`.
+// A wrapper around phrasing content is a <span>, so a panel inside a <p>
+// stays valid HTML.
 func wrapWithClassOnly(children []ast.JSXChild, class string) *ast.JSXElement {
+	tag := "div"
+	if phrasingChildren(children) {
+		tag = "span"
+	}
 	wrapper := &ast.JSXElement{
 		Opening: &ast.JSXOpening{
-			Name:       "div",
+			Name:       tag,
 			Attributes: []*ast.JSXAttr{strJSXAttr("class", class)},
 		},
-		Closing: &ast.JSXClosing{Name: "div"},
+		Closing: &ast.JSXClosing{Name: tag},
 	}
 	wrapper.Children = append(wrapper.Children, children...)
 	return wrapper
+}
+
+// phrasingTags are the elements a <span> wrapper may hold.
+var phrasingTags = map[string]bool{
+	"a": true, "abbr": true, "b": true, "bdi": true, "bdo": true, "br": true, "button": true,
+	"cite": true, "code": true, "data": true, "dfn": true, "em": true, "i": true, "img": true,
+	"input": true, "kbd": true, "label": true, "mark": true, "output": true, "q": true, "s": true,
+	"samp": true, "small": true, "span": true, "strong": true, "sub": true, "sup": true,
+	"svg": true, "time": true, "u": true, "var": true, "wbr": true,
+}
+
+// phrasingChildren reports whether children are only phrasing elements.
+func phrasingChildren(children []ast.JSXChild) bool {
+	if len(children) == 0 {
+		return false
+	}
+	for _, c := range children {
+		ec, ok := c.(*ast.JSXElementChild)
+		if !ok || ec.Element == nil || ec.Element.Opening == nil || !phrasingTags[ec.Element.Opening.Name] {
+			return false
+		}
+	}
+	return true
 }
 
 // prepareCSSRoot returns a copy of the component's return expression with the

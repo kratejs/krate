@@ -2334,6 +2334,10 @@ func (b *builder) buildListSlot(expr ast.Expr, parentID string) *ListSlot {
 		Components: collectListComponents(expr),
 	}
 	if call, ok := expr.(*ast.CallExpr); ok {
+		if len(call.Args) > 0 && hasScopeSpreadIn(call.Args[0]) {
+			b.errorAt(call.Position, "a CSS-signal trigger or panel is spread in the rows of a list that changes in the browser",
+				"CSS-signal parts are unrolled at build time: map over an array known at build time (a literal or a module constant), or use createSignal for state that rows rendered in the browser need")
+		}
 		if plan := b.reactifier().planMapCall(call); plan != nil {
 			slot.Keyed = plan.KeyJS != ""
 			slot.Bind = &ListBinding{Source: plan.SourceJS, Key: plan.KeyJS, Render: b.wrapRowContext(plan.RenderJS, call.Args[0]), Accessor: plan.Accessor}

@@ -250,6 +250,9 @@ on the `role="tablist"` element and Up and Down move between them too.
   component root wraps in `<div style="display:contents">`.
 - **Panel wrappers** are `display:contents` elements that CSS toggles between
   `display:none` and `display:contents`, so a panel keeps its own `display`.
+  The wrapper is a `<span>` when the panel is a phrasing element (`<span>`,
+  `<a>`, `<strong>`, ...), so a panel inside a `<p>` stays valid HTML, and a
+  `<div>` otherwise.
 - **Class names** are compact (`krc0`, `krc0-r-overview`) and the index is
   base62-encoded. A selected trigger gets `--krate-active*`; a focused control
   outlines its label via `:has(:focus-visible)`.
@@ -280,7 +283,10 @@ Also: a trigger must be a labelable element (its `class` may be computed, for
 example a forwarded `class` prop); option values must be **literals**, or
 come from a `.map()` over an array that is known at build time - parts built
 that way are unrolled and each value gets its rules. A value that cannot be read
-at build time is reported as `KR8820`, because its panel would never be hidden. A
+at build time is reported as `KR8820`, because its panel would never be hidden.
+Triggers and panels spread in the rows of a `.map()` in the declaring component
+are unrolled the same way; rows of a list that changes in the browser (a
+`.map()` over a signal) cannot hold them and fail the build. A
 non-compilable declaration is a **hard build error**, never a silent fallback.
 
 | Need | Use |
