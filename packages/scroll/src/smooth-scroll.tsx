@@ -175,5 +175,14 @@ export function createScrollState(priority = 0): ScrollState {
     [],
     priority,
   );
-  return { scroll, progress, velocity, direction, limit, isScrolling, isStopped };
+  // Wrapped: the compiler reads a bare signal getter in an object as its value.
+  return {
+    scroll: () => scroll(),
+    progress: () => progress(),
+    velocity: () => velocity(),
+    direction: () => direction(),
+    limit: () => limit(),
+    isScrolling: () => isScrolling(),
+    isStopped: () => isStopped(),
+  };
 }
