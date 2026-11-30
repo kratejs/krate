@@ -788,6 +788,10 @@ host code runs in the native process. Names and options may change between relea
 
 ### Fixed
 
+- `@krate/base-docs-theme`: the phone table-of-contents bar kept `--toc-bar-height: 0px` in light mode, so
+  "On this page" overlapped the content under 1024px. The light tokens are now declared on `:root` instead
+  of `:root, :root[data-theme="light"]`, so the phone rule applies and a design system that maps `--krate-*`
+  at `:root` is no longer outranked.
 - Markdown footnote back links are named "Back to reference N" (`aria-label`) and their arrow is
   `aria-hidden`; the link's accessible name was the arrow character.
 - CSS-signal tabs in a list with `aria-orientation="vertical"` move with Up and Down; the enhancer ignored
