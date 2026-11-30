@@ -58,6 +58,7 @@ for usage.
 | @krate/3d (Google Filament) | Supported | n/a | Partial | Three.js-style JSX scenes on Filament |
 | @react-three/fiber | n/a | Partial | n/a | Real-React island |
 | @react-three/drei | n/a | Partial | n/a | Real-React island |
+| @krate/scroll (Lenis API) | Supported | Supported | Supported | lenis 1.3 API (lenis, lenis/react, lenis/snap) |
 | @krate/konva (react-konva API) | Supported | n/a | Partial | react-konva 19 API without React |
 | react-konva | n/a | Partial | n/a | Real-React island |
 | SSR island hydration | n/a | Supported | Supported | Hydration-safe |
@@ -527,6 +528,20 @@ Known limits:
 - Only OrbitControls was exercised; other helpers have not been tried.
 
 Evidence: `TestRealReactIsland`, `TestBrowserRealReactIsland`, `TestMigrateReactThreeKeepsFiberForUnsupportedAPIs`
+
+### @krate/scroll (Lenis API)
+
+**Source:** Supported - **Islands:** Supported - **SSR:** Supported
+
+@krate/scroll is a smooth scroll library with the Lenis 1.3 API, written for Krate: the Lenis class with every option, scrollTo with number, selector, hash, element and keyword targets and offset/lock/immediate/force/onComplete, scroll and virtual-scroll events, the lenis classes, data-lenis-prevent and its variants, nested scroll, infinite and horizontal modes, reduced motion; ReactLenis/useLenis/LenisContext, a Krate &lt;SmoothScroll&gt; with createLenis and createScrollState signals; and Snap from @krate/scroll/snap, which ships only when imported. The component renders its markup on the server and starts after hydration. A window instance registers with the SPA router, which scrolls soft navigations (top, back/forward restore, hashes) through it; a root instance in a layout persists across soft navigations. In a "use client" component (a Preact island) the build resolves it to its island build. TestBrowserScroll drives a Krate layout instance and a Preact island in Chromium: smooth multi-frame wheel scrolling that settles, scrollTo with an offset, a hash link, a data-lenis-prevent inner scroller, stop/start, soft navigation to the top and back through the persisting instance, and snapping. `krate migrate nextjs` moves lenis, lenis/react, lenis/snap and the @studio-freight packages to it. Vitest covers the engine, snap, the component, the island build and the router hook.
+
+Known limits:
+
+- lenis/vue and lenis/nuxt are not provided.
+- In a Krate page useLenis returns a live handle and does not re-render; islands have lenis/react's behavior.
+- Touch input (syncTouch, inertia) is covered by Vitest only; the browser test drives the wheel.
+
+Evidence: `TestBrowserScroll`, `TestMigrateLenisToKrateScroll`, `TestMigrateLenisLegacyPackagesAndVue`, `fixture:packages/compiler/internal/build/testdata/scroll`
 
 ### @krate/konva (react-konva API)
 
