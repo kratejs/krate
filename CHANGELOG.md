@@ -809,6 +809,11 @@ host code runs in the native process. Names and options may change between relea
 - `SyntaxHighlight` and `Code` wrap every line in `<span class="line">` whenever `highlight` is set, also
   when it marks no line (`highlight=""`, `"0"`, a line past the end); before, only a spec that matched a line
   added the wrappers, and a `SyntaxHighlight` written directly in a page ignored `highlight` altogether.
+- A module constant whose initializer called a function of its module (`const rows = Array.from({ length: 3 },
+  (_, i) => row(i))`) was not evaluated: the page rendered an empty slot and shipped the runtime, and the same
+  constant imported into another module failed the build with KR8352 (`unresolved identifier row`). Module
+  functions are now callable from module constant initializers at build time.
+
 - A component rendered at build time received a single text child (`<T>Save changes</T>`) as an object, so
   `typeof props.children === "string"` was false and the text could not become an attribute. As in React, a single
   text child is now a string.

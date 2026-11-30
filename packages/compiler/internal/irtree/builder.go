@@ -166,7 +166,7 @@ func newBuilder(prog *ast.Program, ann *Annotations, opts BuildOptions) *builder
 		codeTheme = syntaxhighlight.DefaultTheme
 	}
 	moduleConsts, moduleConstInits, moduleRun := mergedModuleConstants(prog, opts)
-	typedConsts, constReasons := typedModuleConstsReasons(moduleConstInits, moduleConsts, moduleRun)
+	typedConsts, constReasons := typedModuleConstsReasons(moduleConstInits, moduleConsts, moduleRun, ann.Functions)
 	b := &builder{
 		functions:         normalizeComponentFns(ann.Functions),
 		ann:               ann,

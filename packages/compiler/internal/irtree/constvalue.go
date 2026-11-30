@@ -293,13 +293,14 @@ func valueJSLiteral(v jsvalue.Value) string {
 // non-function values are kept; names that only have a legacy string value (no
 // initializer) are decoded from it.
 func typedModuleConsts(inits map[string]ast.Expr, legacy map[string]string, run *ModuleRun) valueMap {
-	out, _ := typedModuleConstsReasons(inits, legacy, run)
+	out, _ := typedModuleConstsReasons(inits, legacy, run, nil)
 	return out
 }
 
 // typedModuleConstsReasons is typedModuleConsts that also returns, for each
 // module constant whose value is not known at build time, why it is not.
-func typedModuleConstsReasons(inits map[string]ast.Expr, legacy map[string]string, run *ModuleRun) (valueMap, map[string]string) {
+// fns are the module functions an initializer may call (`Array.from(..., dbl)`).
+func typedModuleConstsReasons(inits map[string]ast.Expr, legacy map[string]string, run *ModuleRun, fns map[string]*ast.FnDecl) (valueMap, map[string]string) {
 	out := make(valueMap, len(inits))
 	var reasons map[string]string
 	state := map[string]int{} // 1 = evaluating, 2 = done
@@ -339,6 +340,15 @@ func typedModuleConstsReasons(inits map[string]ast.Expr, legacy map[string]strin
 		if !ok || init == nil {
 			if s, ok := legacy[name]; ok {
 				return jsvalue.FromLegacy(s), true
+			}
+			if fn := fns[name]; fn != nil && !fn.Async && !fn.Generator {
+				// A module function closes over module scope only.
+				saved := in.Scope
+				in.Scope = jsvalue.NewScope(nil)
+				v := in.Closure(name, fn.Params, fn.Body)
+				in.Scope = saved
+				state[name], values[name] = 2, v
+				return v, true
 			}
 			return jsvalue.Value{}, false
 		}
