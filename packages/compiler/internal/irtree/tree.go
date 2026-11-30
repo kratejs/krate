@@ -538,6 +538,9 @@ type ComponentNode struct {
 	// root element (see MergeRootAttrs).
 	SlotRootAttrs   string
 	SSREvalBindings map[string]jsvalue.Value
+	// SSREvalLocals names the SSREvalBindings entries that are folded locals
+	// (from LocalVars), not props: `props.<name>` must not read them.
+	SSREvalLocals map[string]bool
 	// UseIDs are the useId() values of the component's own body, in call
 	// order, as the local fold resolved them. SSREval hands out the same
 	// values so the HTML and the hydration code agree.

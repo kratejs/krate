@@ -261,6 +261,7 @@ func (b *builder) buildSSREvalComponentSlot(el *ast.JSXElement, childFn *ast.FnD
 
 	b.checkCSSSignalPropReads(el, childFn, attrs)
 	bindings := b.buildPropBindings(extractParamNames(childFn), attrs, childFn)
+	propNames := keySet(bindings)
 	var useIDs []string
 	nextID := b.useIDSequence(childID)
 	childNode := &ComponentNode{
@@ -283,6 +284,15 @@ func (b *builder) buildSSREvalComponentSlot(el *ast.JSXElement, childFn *ast.FnD
 		ContextValues:    b.activeContextMarkers(),
 	}
 	childNode.UseIDs = useIDs
+	// foldLocalConsts adds the folded locals to bindings; they are not props.
+	for name := range bindings {
+		if !propNames[name] {
+			if childNode.SSREvalLocals == nil {
+				childNode.SSREvalLocals = make(map[string]bool)
+			}
+			childNode.SSREvalLocals[name] = true
+		}
+	}
 
 	// The call-site children may contain interactive components that need
 	// their own hydration even though this component has no signals.
@@ -880,6 +890,10 @@ func (b *builder) completeSSREvalBindings(childNode *ComponentNode, childFn *ast
 	for name, val := range childNode.LocalVars {
 		if _, exists := childNode.SSREvalBindings[name]; !exists {
 			childNode.SSREvalBindings[name] = val
+			if childNode.SSREvalLocals == nil {
+				childNode.SSREvalLocals = make(map[string]bool)
+			}
+			childNode.SSREvalLocals[name] = true
 		}
 	}
 }
