@@ -290,6 +290,7 @@ func ScanNextWithOptions(root string, opts ScanOptions) (*Report, error) {
 	rewriteNextModuleImports(rep, abs)
 	migrateReactKonva(rep, abs)
 	migrateFramerMotion(rep, abs)
+	migrateLenis(rep, abs)
 	migrateReactThree(rep, abs)
 	migrateNextAuth(rep, abs)
 	warnClientBoundaryRuntime(rep)

@@ -690,6 +690,36 @@ describe('back/forward cache', () => {
     spy.mockRestore();
   });
 
+  it('scrolls through a registered page scroller and natively without one', async () => {
+    const calls: string[] = [];
+    (globalThis as any).__krate_scroller = {
+      scrollTo: (target: number | Element, reason: string) =>
+        calls.push(`${reason}:${typeof target === 'number' ? target : (target as Element).id}`),
+      resize: () => calls.push('resize'),
+    };
+    const native = vi.spyOn(window, 'scrollTo').mockImplementation((() => {}) as any);
+    try {
+      routes['/about'] = { body: page('About', `<h1>About</h1><h2 id="team">Team</h2>`) };
+      await krateRouter.push('/about');
+      expect(calls).toEqual(['resize', 'top:0']);
+      calls.length = 0;
+      await krateRouter.push('/about#team');
+      expect(calls).toEqual(['hash:team']);
+      calls.length = 0;
+      await krateRouter.push('/docs');
+      await back();
+      expect(calls[0]).toBe('resize');
+      expect(calls.some((c) => c.startsWith('restore:'))).toBe(true);
+      expect(native).not.toHaveBeenCalled();
+      delete (globalThis as any).__krate_scroller;
+      await krateRouter.push('/docs');
+      expect(native).toHaveBeenCalledWith(0, 0);
+    } finally {
+      delete (globalThis as any).__krate_scroller;
+      native.mockRestore();
+    }
+  });
+
   it('fetches the first, hard-loaded entry in idle time and serves back from it', async () => {
     routes['/'] = { body: page('Home', `<h1>Home again</h1>${link('/about', 'About')}`) };
     await krateRouter.push('/about');
