@@ -788,6 +788,8 @@ host code runs in the native process. Names and options may change between relea
 
 ### Fixed
 
+- Root-relative links in a content collection entry's `html` get the base path, as Markdown pages' links
+  already did; only its images did.
 - `krate serve` / `krate start`: a page built at an `/api` path (`src/pages/api.tsx`) is served at `/api/`
   when no API route answers it, and an app without any API backend answers other `/api/...` paths with its
   404 page; both got a 502 from an API sidecar that was never started.

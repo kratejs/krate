@@ -1212,7 +1212,8 @@ With a base path, the build prefixes:
   file exists in `public/`. Other root-relative URLs may belong to another app
   on the host, so they stay as written;
 - `<Link href>`, `navigate()`, `krateRouter` and `redirect()` in the browser,
-  and root-relative links and images in Markdown;
+  and root-relative links and images in Markdown (pages and the `html` of
+  content collection entries);
 - canonical URLs, sitemaps, feeds and `llms.txt`.
 
 Write every one of these as a path from the site root, without the base path:
