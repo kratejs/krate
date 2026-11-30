@@ -1001,6 +1001,7 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 		dceJS = append(dceJS, b.clientChunkSources(clientBoundaries, bundle.CSSModules)...)
 	}
 	var sharedScopes []renderer.SharedScope
+	var vendorEntries []vendorEntryRef
 	var lazyFiles map[string]string
 	var jsBytes []byte
 	if needsHydrate {
@@ -1030,8 +1031,13 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 		if strings.TrimSpace(hydrationJS) != "" {
 			hydrationJS = neutralizeClientEnv(hydrationJS)
 			var verr error
-			if hydrationJS, verr = b.withVendorImports(hydrationJS, vendor, tree.ExternalComponents); verr != nil {
+			if hydrationJS, vendorEntries, verr = b.withVendorImports(hydrationJS, vendor, tree.ExternalComponents, b.vendorChunksOn(renderMode)); verr != nil {
 				return nil, "", verr
+			}
+			if len(vendorEntries) > 0 {
+				vendorJS := vendorChunksJS(b, vendorEntries)
+				sharedJS = joinJS(sharedJS, vendorJS)
+				dceJS = append(dceJS, vendorJS)
 			}
 		}
 		if strings.TrimSpace(hydrationJS) != "" {
@@ -1065,28 +1071,29 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 	b.registerDynamicChunks(bundle.DynImportFiles)
 	pageCSS := b.pageCSSAfterDCE(renderMode, bundle.CSS, bundle.CSSModules, islandClasses(islandStyles), emitResult.HTML, dceJS...)
 	result := &PageResult{
-		Page:         spp.PagePath,
-		OutName:      spp.OutPath,
-		HTML:         emitResult.HTML,
-		HeadHTML:     emitResult.HeadHTML,
-		ScriptHTML:   emitResult.ScriptHTML,
-		StyleHTML:    emitResult.StyleHTML,
-		HydrationJS:  hydrationJS,
-		RuntimeRefs:  runtimeRefs,
-		HasJS:        hasJS,
-		JSFile:       jsFile,
-		SharedScopes: sharedScopes,
-		HasCSS:       pageCSS != "",
-		CSS:          pageCSS,
-		UsedCSS:      emitResult.UsedCSS,
-		UsedFuncs:    emitResult.UsedFuncs,
-		Mode:         renderMode,
-		Revalidate:   revalidate,
-		Lang:         pageLang,
-		SourcePath:   relSrc,
-		Program:      entryModule.Program,
-		Regions:      regions,
-		GoBaked:      goBaked,
+		Page:          spp.PagePath,
+		OutName:       spp.OutPath,
+		HTML:          emitResult.HTML,
+		HeadHTML:      emitResult.HeadHTML,
+		ScriptHTML:    emitResult.ScriptHTML,
+		StyleHTML:     emitResult.StyleHTML,
+		HydrationJS:   hydrationJS,
+		RuntimeRefs:   runtimeRefs,
+		HasJS:         hasJS,
+		JSFile:        jsFile,
+		SharedScopes:  sharedScopes,
+		VendorEntries: vendorEntries,
+		HasCSS:        pageCSS != "",
+		CSS:           pageCSS,
+		UsedCSS:       emitResult.UsedCSS,
+		UsedFuncs:     emitResult.UsedFuncs,
+		Mode:          renderMode,
+		Revalidate:    revalidate,
+		Lang:          pageLang,
+		SourcePath:    relSrc,
+		Program:       entryModule.Program,
+		Regions:       regions,
+		GoBaked:       goBaked,
 
 		ServerPage:        serverPage,
 		Params:            spp.Params,

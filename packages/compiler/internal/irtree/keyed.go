@@ -899,13 +899,69 @@ func (b *builder) rowContextEntries() string {
 }
 
 // wrapRowContext makes the active dynamic providers visible to the rows a
-// list binding renders later.
-func (b *builder) wrapRowContext(render string) string {
+// list binding renders later. row is the source the row renders (the map
+// callback, or the element of a keyed slot).
+//
+// A row that renders a component runs that component's body in the browser,
+// where its useContext reads the provider stack, so the providers whose
+// value is a build-time constant are passed to such rows too.
+func (b *builder) wrapRowContext(render string, row ast.Node) string {
+	if rowRendersComponent(row) {
+		return b.wrapRendererContextGuarded(render)
+	}
 	entries := b.rowContextEntries()
 	if entries == "" {
 		return render
 	}
 	return "krateContextRows(" + entries + "," + render + ")"
+}
+
+// rowRendersComponent reports whether a row's source holds an element the
+// browser renders by calling a component: a capitalized or member tag
+// (generateJSXJS emits h(Name) for those), other than the built-in Link.
+func rowRendersComponent(row ast.Node) bool {
+	if row == nil {
+		return false
+	}
+	found := false
+	WalkAST(row, func(n any) bool {
+		if el, ok := n.(*ast.JSXElement); ok && el.Opening != nil {
+			name := el.Opening.Name
+			if name != "Link" && (isComponentName(name) || strings.Contains(name, ".")) {
+				found = true
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// wrapRendererContextGuarded is wrapRendererContext for list rows: a
+// constant provider's context is read with typeof, since the row script
+// may not declare every context the build saw around the list (one of a
+// compiled package's modules); krateContextRows skips an undefined one.
+func (b *builder) wrapRendererContextGuarded(render string) string {
+	var parts []string
+	if dyn := b.rowContextEntries(); dyn != "" {
+		parts = append(parts, strings.TrimSuffix(strings.TrimPrefix(dyn, "["), "]"))
+	}
+	markers := b.activeContextMarkers()
+	ctxs := make([]string, 0, len(markers))
+	for ctx := range markers {
+		if _, dyn := b.contextValues[ctx]; !dyn {
+			ctxs = append(ctxs, ctx)
+		}
+	}
+	sort.Strings(ctxs)
+	for _, ctx := range ctxs {
+		if js, ok := jsvalue.JSSource(markers[ctx]); ok {
+			parts = append(parts, "[typeof "+ctx+"<\"u\"?"+ctx+":void 0,()=>("+js+")]")
+		}
+	}
+	if len(parts) == 0 {
+		return render
+	}
+	return "krateContextRows([" + strings.Join(parts, ",") + "]," + render + ")"
 }
 
 // wrapRendererContext makes every active provider visible to the children of

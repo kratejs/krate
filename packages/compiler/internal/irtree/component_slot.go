@@ -669,7 +669,7 @@ func (b *builder) installCallSiteInputs(el *ast.JSXElement, childFn *ast.FnDecl,
 		// named/destructured parameter.
 		bound := boundParamSet(childFn)
 		rest := make(map[string]ast.Expr)
-		for name, expr := range attrs {
+		for name, expr := range callSiteAttrs(attrs) {
 			if !bound[name] {
 				rest[name] = expr
 			}
