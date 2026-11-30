@@ -322,7 +322,7 @@ func (b *builder) buildSSREvalComponentSlot(el *ast.JSXElement, childFn *ast.FnD
 	b.callSiteChildren = savedCS
 
 	if ret := findReturnStmt(childFn.Body); ret != nil && ret.Value != nil {
-		childNode.ReturnSlots = b.discoverReturnSlots(childFn, childID, attrs, childNode.LocalVars, ret.Value)
+		childNode.ReturnSlots = b.discoverReturnSlots(childFn, childID, attrs, el.Children, childNode.LocalVars, ret.Value)
 	}
 	// Components in a JSX prop are evaluated first (ResolveJSXProps), so their
 	// slots lead the queue the emitter matches by name.
@@ -474,8 +474,11 @@ func useIdSequence(id SlotID) func() string {
 // child's internal bindings never leak into the caller's signature; only the
 // props registrations of the client components found are kept, since they
 // are emitted with them in the caller's scope.
-func (b *builder) discoverReturnSlots(childFn *ast.FnDecl, childID SlotID, attrs map[string]ast.Expr, localVars valueMap, ret ast.Expr) []SlotNode {
+func (b *builder) discoverReturnSlots(childFn *ast.FnDecl, childID SlotID, attrs map[string]ast.Expr, children []ast.JSXChild, localVars valueMap, ret ast.Expr) []SlotNode {
 	b.pushComponentCtx()
+	// A `{...props}` spread in the return forwards these children, not the
+	// caller's.
+	b.callSiteChildren = children
 	b.pendingHandlers, b.pendingAttrs, b.pendingRefs = nil, nil, nil
 	b.localProps = b.propBindingsToLocalProps(childFn, attrs, b.localProps)
 	for k, v := range localVars {

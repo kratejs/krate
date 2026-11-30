@@ -914,6 +914,10 @@ host code runs in the native process. Names and options may change between relea
   component-body constant (`const B = registry[0].component; <B />`) rendered an empty slot, and a tag looked
   up by a signal (`views[kind()]`) had no server markup. A component is now one value at build time, wherever
   it is read from, and a CSS-signal component reached this way keeps its scope.
+- A component that spreads its props into another (`<Control {...props} />`) and is itself a child of a wrapper
+  component (`<Field><Select ... /></Field>`) forwards its own children. It forwarded the wrapper's, so the
+  build failed with "recursive component <Select>" (an earlier release hung) where passing the props one by
+  one built.
 - Windows: npm packages installed by pnpm failed to bundle with `Could not resolve` for their own
   dependencies. pnpm links `node_modules` with NTFS junctions, and since Go 1.23 `os.Lstat` no longer reports
   a junction as a symlink and `filepath.EvalSymlinks` no longer follows it, so esbuild and Krate's resolver
