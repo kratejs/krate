@@ -71,6 +71,42 @@ func hasScopeHelperSpread(fn *ast.FnDecl) bool {
 	return exprHasScopeSpread(ret.Value)
 }
 
+// rendersScopePart reports whether a component renders, through components of
+// its own, a scope part (a component with a scope-helper spread) without a
+// scope root of its own around it: a wrapper such as
+// `function MyTrigger(p) { return <Tabs.Trigger value={p.value}/> }`. Such a
+// wrapper is built through the slot tree, so the part inside it reads the
+// scope its call site provides instead of rendering as plain markup.
+func (b *builder) rendersScopePart(fn *ast.FnDecl) bool {
+	if fn == nil {
+		return false
+	}
+	if b.scopePartReach == nil {
+		b.scopePartReach = map[*ast.FnDecl]bool{}
+	}
+	if v, ok := b.scopePartReach[fn]; ok {
+		return v
+	}
+	b.scopePartReach[fn] = false
+	found := false
+	for _, name := range jsxElementNames(fn.Body) {
+		child := b.functions[name]
+		if child == nil || child == fn {
+			continue
+		}
+		if b.declaresCSSTScope(child) {
+			// The part is under a root this component renders itself.
+			found = false
+			break
+		}
+		if hasScopeHelperSpread(child) || b.rendersScopePart(child) {
+			found = true
+		}
+	}
+	b.scopePartReach[fn] = found
+	return found
+}
+
 func exprHasScopeSpread(expr ast.Expr) bool {
 	switch e := expr.(type) {
 	case *ast.JSXElement:
@@ -663,7 +699,16 @@ func (b *builder) collectPartValues(root *ast.JSXElement) []string {
 		}
 		walkChildren(el.Children, depth)
 	}
+	forwarded := false
 	walkExpr = func(expr ast.Expr, depth int) {
+		if isChildrenPlaceholderExpr(expr) && !forwarded {
+			// A wrapper's `<Tabs>{props.children}</Tabs>`: the parts are the
+			// wrapper's call-site children.
+			forwarded = true
+			walkChildren(b.callSiteChildren, depth)
+			forwarded = false
+			return
+		}
 		switch e := expr.(type) {
 		case *ast.JSXElement:
 			walkEl(e, depth)

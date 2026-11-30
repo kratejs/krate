@@ -852,6 +852,10 @@ host code runs in the native process. Names and options may change between relea
   page that used one rendered an empty slot and shipped the runtime to fill it in. They now fold like
   `Math.sqrt`.
 
+- A component that wraps a CSS-signal root around its children (`<Tabs>{props.children}</Tabs>`) provides the
+  root's scope to the parts its caller passes, which failed with "CSS scope helper spread ... is not bound to
+  a scope handle". A component that wraps a part (`<Tabs.Trigger value={props.value}>`) is wired to the root
+  it is placed under; it rendered a plain button before.
 - A part assigned from another module of a package (`AlertDialog.Title = DialogTitle`) is a part whatever
   order the package's barrel lists the modules in. Listing the borrowing module first made its parts
   external React islands (KR8009 asking for Preact).

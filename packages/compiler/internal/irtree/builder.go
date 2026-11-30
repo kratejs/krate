@@ -452,6 +452,14 @@ type builder struct {
 	// useId() values from one per-row sequence the runtime reproduces when it
 	// renders or adopts the row, so server and client ids agree.
 	useIDRow *useIDRow
+	// forwardedScope is the scope a component built in the current body
+	// provides around the body's own `{props.children}`, so a wrapper such as
+	// `function MyTabs(p) { return <Tabs>{p.children}</Tabs> }` provides it to
+	// its call-site children as well.
+	forwardedScope scopeProvider
+	// scopePartReach memoizes rendersScopePart per function.
+	scopePartReach map[*ast.FnDecl]bool
+
 	// runtimeReach memoizes reachesRuntimeComponent per function.
 	runtimeReach   map[*ast.FnDecl]bool
 	functions      map[string]*ast.FnDecl

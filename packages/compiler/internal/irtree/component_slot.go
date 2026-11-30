@@ -112,7 +112,7 @@ func (b *builder) buildComponentSlotFor(el *ast.JSXElement, parentID string) []S
 	// shortcut, which bypasses the interception and breaks the panels. The same
 	// applies to components using first-class scope-handle spreads, and to
 	// components handed a scope handle, which they may pass further down.
-	if !renderer && len(childSignals) == 0 && !b.cssSignalsOK(childFn) && !hasScopeHelperSpread(childFn) && !b.passesScopeHandle(attrs) && !hasComponentChildren(el.Children) && !b.isLazyComponent(childName) {
+	if !renderer && len(childSignals) == 0 && !b.cssSignalsOK(childFn) && !hasScopeHelperSpread(childFn) && !b.rendersScopePart(childFn) && !b.passesScopeHandle(attrs) && !hasComponentChildren(el.Children) && !b.isLazyComponent(childName) {
 		if !b.componentNeedsClient(childFn, attrs) && !b.inUseClient(childName) {
 			// A signal-less component that renders a parent's signal value
 			// (e.g. <Display value={display()}/>) must stay reactive, so its
@@ -592,7 +592,13 @@ func (b *builder) buildClientComponentSlot(el *ast.JSXElement, childFn *ast.FnDe
 	}
 	outerPropSlots := b.propExprSlots
 	b.propExprSlots = nil
+	outerForwarded := b.forwardedScope
+	b.forwardedScope = scopeProvider{}
 	childNode := b.buildComponentNode(childFn, string(childID))
+	if !provider.ok {
+		provider = b.forwardedScope
+	}
+	b.forwardedScope = outerForwarded
 	propReaders := b.propExprSlots
 	b.propExprSlots = outerPropSlots
 	b.popComponentCtx()
@@ -752,8 +758,22 @@ func (b *builder) buildComponentCallSiteSlots(el *ast.JSXElement, childFn *ast.F
 	if provider.ok {
 		b.contextScopes = cloneScopeMap(savedScopes)
 		b.contextScopes[provider.ctx] = provider.ref
+		if forwardsChildren(el.Children) {
+			b.forwardedScope = provider
+		}
 	}
 	return b.buildCallSiteChildSlots(el.Children, string(childID))
+}
+
+// forwardsChildren reports whether call-site children hold the enclosing
+// component's own `{props.children}`.
+func forwardsChildren(children []ast.JSXChild) bool {
+	for _, c := range children {
+		if ec, ok := c.(*ast.JSXExprContainer); ok && ec.Expression != nil && isChildrenPlaceholderExpr(ec.Expression) {
+			return true
+		}
+	}
+	return false
 }
 
 // maxChildrenCopies caps how many instances of the call-site children one

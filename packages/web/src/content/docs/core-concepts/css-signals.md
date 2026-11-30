@@ -125,6 +125,14 @@ The compiler resolves `TabsCtx.use()` to the nearest
 `<TabsCtx.Provider value={scope}>` and rewrites the spreads. You can also pass a
 handle directly: `<Tab scope={tab} value="overview"/>`.
 
+Parts and roots can be wrapped in components of your own. A wrapper that
+renders the root around its children (`function MyTabs(p) { return <Tabs
+defaultValue="a">{p.children}</Tabs>; }`) provides the scope to the parts its
+caller passes, and their `value`s still make up the options. A wrapper that
+renders a part (`function MyTab(p) { return <Tabs.Trigger
+value={p.value}>{p.children}</Tabs.Trigger>; }`) reads the scope of the root it
+is placed under; outside any root it fails the build like an unwrapped part.
+
 A handle passed as a prop reaches any depth, through components with or without
 client state, and through `{...props}` spreads. The handle only exists at build
 time: the receiving components use `scope.trigger()`, `.panel()`, `.close()`
