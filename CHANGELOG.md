@@ -788,6 +788,9 @@ host code runs in the native process. Names and options may change between relea
 
 ### Fixed
 
+- `krate serve` / `krate start`: a page built at an `/api` path (`src/pages/api.tsx`) is served at `/api/`
+  when no API route answers it, and an app without any API backend answers other `/api/...` paths with its
+  404 page; both got a 502 from an API sidecar that was never started.
 - `@krate/base-docs-theme`: the phone table-of-contents bar kept `--toc-bar-height: 0px` in light mode, so
   "On this page" overlapped the content under 1024px. The light tokens are now declared on `:root` instead
   of `:root, :root[data-theme="light"]`, so the phone rule applies and a design system that maps `--krate-*`

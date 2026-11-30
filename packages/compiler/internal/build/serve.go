@@ -2047,7 +2047,20 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 		// Fallback: proxy to sidecar
 		nodeAPIProxy.ServeHTTP(newDeadlineWriter(w), r)
 	})
-	mux.Handle("/api/", loggingMiddleware(gate.wrap(apiHandler)))
+	// pageHandler is the page chain registered at "/" below. A request under
+	// /api that no API route can answer goes there when a page was built at
+	// that path (src/pages/api.tsx is dist/api/index.html), or when the app has
+	// no API backend at all, so it gets the page or the 404 page, not a 502
+	// from a sidecar that does not exist.
+	var pageHandler http.Handler
+	apiOrPage := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if pageHandler != nil && apiPathIsPage(r, absOut, staticRoutes.get(), apiRT, nodeReady != nil, goAPI, customSidecar != nil && customSidecar.Prefix() == "/api") {
+			pageHandler.ServeHTTP(w, r)
+			return
+		}
+		gate.wrap(apiHandler).ServeHTTP(w, r)
+	})
+	mux.Handle("/api/", loggingMiddleware(apiOrPage))
 
 	// Load the SSR manifest for route lookup (server-manifest.json). The Node
 	// renderer process only starts when a page/region actually needs it - a site
@@ -2853,6 +2866,7 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 		// Dev: proxy configured prefixes (e.g. /api) to a backend.
 		top = devProxyMiddleware(cfg.DevServer.Proxy, top)
 	}
+	pageHandler = bodyLimitMiddleware(cfg.MaxBodyBytes(), top)
 	mux.Handle("/", bodyLimitMiddleware(cfg.MaxBodyBytes(), loggingMiddleware(top)))
 
 	// Health/readiness endpoints. /healthz is liveness (always 200 while the
@@ -3318,6 +3332,35 @@ func isInternalOutputPath(urlPath string) bool {
 	// Defense in depth: where older builds wrote server-only files into the
 	// public root, they stay unreachable.
 	return p == "/server-manifest.json" || p == "/api-node" || strings.HasPrefix(p, "/api-node/")
+}
+
+// apiPathIsPage reports whether a request under /api belongs to the page
+// handler: no API route answers it (no static API output, no custom /api
+// sidecar, no Go route for the path, and the embedded runtime resolves no
+// file), and either a page was built at the path or no API backend exists.
+func apiPathIsPage(r *http.Request, absOut string, staticOutputs staticRouteIndex, apiRT *jsruntime.APIRouteRuntime, nodeSidecar bool, goAPI *goAPISupervisor, customAPI bool) bool {
+	if customAPI {
+		return false
+	}
+	if _, ok := staticOutputs[r.URL.Path]; ok {
+		return false
+	}
+	goActive := goAPI != nil && goAPI.Active()
+	if goActive {
+		if goAPI.RouteMatches(r.Method, r.URL.Path) {
+			return false
+		}
+		if _, ok := goAPI.AllowedMethods(r.URL.Path); ok {
+			return false
+		}
+	}
+	if apiRT == nil && !nodeSidecar && !goActive {
+		return true
+	}
+	if apiRT == nil || apiRT.ResolveFile(r.URL.Path) != "" {
+		return false
+	}
+	return (r.Method == http.MethodGet || r.Method == http.MethodHead) && staticRouteExists(absOut, r.URL.Path)
 }
 
 func staticRouteExists(absOut, urlPath string) bool {
