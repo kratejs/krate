@@ -762,6 +762,11 @@ host code runs in the native process. Names and options may change between relea
 
 ### Fixed
 
+- A client package that could not be bundled for the browser because one of its own dependencies was
+  missing was reported under the page's first package import. The error now names the package and file
+  holding the failing import (`cannot bundle "@codemirror/language" ... Could not resolve "@lezer/common"
+  (imported by node_modules/@codemirror/language/dist/index.js)`) and points at the page import of that
+  package.
 - A cleanup registered from `onMount` in a layout ran on every soft navigation that kept the layout
   mounted: the mount callback ran after the layout's route scope had closed. The scope is now captured
   when `onMount` is called.
