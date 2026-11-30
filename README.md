@@ -2,7 +2,7 @@
 
 # Krate
 
-**A Go-native web framework with signal-based reactivity.**
+**A Go-native, static-first web framework with signal-based reactivity.**
 
 Krate compiles TSX/JSX pages into static HTML at build time and generates a small
 hydration bundle (about 21 KB gzipped for a counter page) that makes pages
@@ -21,7 +21,7 @@ of the same pages. The same compiler also targets desktop apps (Krate Native).
 
 - **Go-native compiler** - custom lexer, parser, bundler, CSS pipeline and renderer in one binary.
 - **Signals, not React** - fine-grained reactivity with `createSignal` / `createEffect` / `createMemo`. Production builds ship only the runtime features a site references.
-- **Static-first** - every page is pre-rendered to HTML. Hydration binds signals to the DOM via `data-k`/`data-kh` markers.
+- **Static-first, not static-only** - every page is pre-rendered to HTML by default, and a route opts into a server only when it needs one. Hydration binds signals to the DOM via `data-k`/`data-kh` markers.
 - **Server when you want it** - SSR, ISR (`revalidate`) and per-region streaming, plus [server actions](https://krate.js.org/docs/guides/server-actions/) (`"use server"`) and [caching and revalidation](https://krate.js.org/docs/guides/caching-and-revalidation/).
 - **API routes in TypeScript or Go** - `src/api/` routes run on an embedded QuickJS runtime by default, or on a Node, Bun or Deno sidecar. Go routes compile into the same `/api/*` namespace. See [API routes](https://krate.js.org/docs/features/api-routes/).
 - **File-based routing** - `src/pages/` maps to URLs, with nested routes, dynamic segments (`[param]`), and `_layout.tsx` layouts.
