@@ -23,6 +23,14 @@ func runHeadless(t *testing.T, page, check string) {
 // runHeadlessMode is runHeadless with a dev build when dev is set.
 func runHeadlessMode(t *testing.T, page, check string, dev bool) {
 	t.Helper()
+	runHeadlessProject(t, map[string]string{"src/pages/index.tsx": page}, check, func(b *Builder) { b.DevMode = dev })
+}
+
+// runHeadlessProject is runHeadless for a project of several files (paths
+// relative to the project root); setup adjusts the Builder before the build.
+// The check also sees `warnings` and `consoleErrors`, what the page logged.
+func runHeadlessProject(t *testing.T, files map[string]string, check string, setup func(*Builder)) {
+	t.Helper()
 	if _, err := exec.LookPath("node"); err != nil {
 		skipOrFail(t, "node is not installed")
 	}
@@ -45,15 +53,15 @@ func runHeadlessMode(t *testing.T, page, check string, dev bool) {
 	if err := os.MkdirAll(pagesDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(pagesDir, "index.tsx"), []byte(page), 0644); err != nil {
-		t.Fatal(err)
-	}
+	writeProject(t, root, files)
 
 	cfg := config.Default()
 	cfg.PagesDir = pagesDir
 	cfg.OutDir = filepath.Join(root, "dist")
 	b := New(root, cfg)
-	b.DevMode = dev
+	if setup != nil {
+		setup(b)
+	}
 	if err := b.BuildAll(); err != nil {
 		t.Fatalf("build: %v", err)
 	}
@@ -80,6 +88,12 @@ win.addEventListener('error', (event) => {
   errors.push(String((event.error && event.error.stack) || event.error || event.message));
 });
 const fail = (msg) => { console.error(msg); process.exit(1); };
+const warnings = [];
+const consoleErrors = [];
+const origWarn = win.console.warn.bind(win.console);
+const origError = win.console.error.bind(win.console);
+win.console.warn = (...a) => { warnings.push(a.map(String).join(' ')); origWarn(...a); };
+win.console.error = (...a) => { consoleErrors.push(a.map(String).join(' ')); origError(...a); };
 
 win.eval(fs.readFileSync(process.env.KRATE_RUNTIME, 'utf8'));
 win.eval(fs.readFileSync(process.env.KRATE_PAGE, 'utf8'));

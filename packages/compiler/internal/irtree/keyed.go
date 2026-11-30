@@ -6,6 +6,7 @@ import (
 
 	"github.com/kratejs/krate/packages/compiler/ast"
 	"github.com/kratejs/krate/packages/compiler/internal/jsvalue"
+	"github.com/kratejs/krate/packages/compiler/internal/jsxsrc"
 )
 
 // Keyed lists and reactive client rendering.
@@ -641,7 +642,7 @@ func (r *reactifier) reactifyElement(el *ast.JSXElement, root bool) ast.Expr {
 			opening.Attributes = append(opening.Attributes, &ast.JSXAttr{Position: attr.Position, Name: attr.Name, Value: thunk(attr.Value)})
 		}
 	}
-	return &ast.JSXElement{Position: el.Position, Opening: opening, Children: r.reactifyChildren(el.Children), Closing: el.Closing}
+	return &ast.JSXElement{Position: el.Position, Opening: opening, Children: r.reactifyChildren(el.Children), Closing: el.Closing, End: el.End, Src: el.Src}
 }
 
 func isComponentName(name string) bool {
@@ -763,7 +764,12 @@ func (r *reactifier) reactifyComponent(el *ast.JSXElement) ast.Expr {
 			args = append(args, c.Fragment)
 		}
 	}
-	return &ast.CallExpr{Position: el.Position, Callee: &ast.Identifier{Name: runtimeH}, Args: args}
+	call := &ast.CallExpr{Position: el.Position, Callee: &ast.Identifier{Name: runtimeH}, Args: args}
+	if el.Src != "" {
+		// Dev source locations: the rows' roots name their call site.
+		return &ast.CallExpr{Position: el.Position, Callee: &ast.Identifier{Name: devCompJS}, Args: []ast.Expr{call, &ast.Literal{Kind: ast.StringLit, Value: jsxsrc.CompToken(el.Opening.Name, el.Src)}}}
+	}
+	return call
 }
 
 // Reactive component functions

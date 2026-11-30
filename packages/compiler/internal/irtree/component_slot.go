@@ -8,6 +8,7 @@ import (
 	"github.com/kratejs/krate/packages/compiler/ast"
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
 	"github.com/kratejs/krate/packages/compiler/internal/jsvalue"
+	"github.com/kratejs/krate/packages/compiler/internal/jsxsrc"
 )
 
 // Component call sites.
@@ -19,6 +20,19 @@ import (
 
 // buildComponentSlot builds the slot for a component element.
 func (b *builder) buildComponentSlot(el *ast.JSXElement, parentID string) []SlotNode {
+	slots := b.buildComponentSlotFor(el, parentID)
+	if el != nil && el.Src != "" && el.Opening != nil {
+		// Dev source locations: the instance remembers its call site.
+		for _, s := range slots {
+			if cs, ok := s.(*ComponentSlot); ok && cs.Component != nil && cs.Component.CallSite == "" {
+				cs.Component.CallSite = jsxsrc.CompToken(el.Opening.Name, el.Src)
+			}
+		}
+	}
+	return slots
+}
+
+func (b *builder) buildComponentSlotFor(el *ast.JSXElement, parentID string) []SlotNode {
 	if el == nil || el.Opening == nil {
 		return nil
 	}
@@ -1156,4 +1170,48 @@ func (b *builder) nestedPatternValues(fn *ast.FnDecl, props jsvalue.Value) map[s
 		}
 	}
 	return out
+}
+
+// markCallSiteRoots adds the data-krate-comp token to the intrinsic root
+// elements of expr, a copy substitutePropExprs made for one instance (it
+// copies elements, fragments and conditionals, the shapes walked here).
+func markCallSiteRoots(expr ast.Expr, token string) {
+	switch e := expr.(type) {
+	case *ast.ConditionalExpr:
+		markCallSiteRoots(e.Consequent, token)
+		markCallSiteRoots(e.Alternate, token)
+	case *ast.BinaryExpr:
+		if e.Op == "&&" || e.Op == "||" || e.Op == "??" {
+			markCallSiteRoots(e.Right, token)
+		}
+	case *ast.JSXFragment:
+		for _, c := range e.Children {
+			switch v := c.(type) {
+			case *ast.JSXElementChild:
+				markCallSiteRoots(v.Element, token)
+			case *ast.JSXFragmentChild:
+				markCallSiteRoots(v.Fragment, token)
+			}
+		}
+	case *ast.JSXElement:
+		markCallSiteRoot(e, token)
+	}
+}
+
+func markCallSiteRoot(el *ast.JSXElement, token string) {
+	if el.Opening == nil || !jsxsrc.Marked(el.Opening.Name) {
+		return
+	}
+	for i, a := range el.Opening.Attributes {
+		if a == nil || a.Spread || a.Name != jsxsrc.AttrComp {
+			continue
+		}
+		if lit, ok := a.Value.(*ast.Literal); ok && lit.Kind == ast.StringLit {
+			cp := *a
+			cp.Value = &ast.Literal{Kind: ast.StringLit, Value: token + jsxsrc.CompSep + lit.Value}
+			el.Opening.Attributes[i] = &cp
+		}
+		return
+	}
+	el.Opening.Attributes = append(el.Opening.Attributes, &ast.JSXAttr{Name: jsxsrc.AttrComp, Value: &ast.Literal{Kind: ast.StringLit, Value: token}})
 }

@@ -50,6 +50,11 @@ type DevServer struct {
 	// Proxy forwards matching path prefixes to a backend during dev, e.g.
 	// { "/api": "http://localhost:8080" }.
 	Proxy map[string]string `json:"proxy,omitempty"`
+	// SourceLocations makes `krate dev` mark rendered elements with their JSX
+	// source (data-krate-src, data-krate-comp, data-krate-dyn) for visual
+	// editors. Off by default; KRATE_DEV_SOURCE_LOCATIONS=1 also turns it on.
+	// Never applies to `krate build`, `krate serve` or native builds.
+	SourceLocations bool `json:"sourceLocations,omitempty"`
 }
 
 // DefaultLogsDir is where run logs go when logs.dir is unset, relative to the

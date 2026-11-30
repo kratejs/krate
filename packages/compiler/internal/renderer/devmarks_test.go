@@ -48,3 +48,19 @@ func TestMarkDevRoots(t *testing.T) {
 		t.Errorf("nested = %s", got)
 	}
 }
+
+func TestMarkCompRoots(t *testing.T) {
+	t.Parallel()
+	inner := MarkCompRoots(`<p class="a">x</p><!--c--><span>y</span><template><i>z</i></template>`, "Inner@src/a.tsx:2:3")
+	want := `<p class="a" data-krate-comp="Inner@src/a.tsx:2:3">x</p><!--c--><span data-krate-comp="Inner@src/a.tsx:2:3">y</span><template><i>z</i></template>`
+	if inner != want {
+		t.Errorf("got  %s\nwant %s", inner, want)
+	}
+	// The enclosing call site goes first.
+	if got := MarkCompRoots(`<br data-krate-comp="In@b.tsx:1:1"/>`, `Out@a"b.tsx:4:5`); got != `<br data-krate-comp="Out@a&quot;b.tsx:4:5;In@b.tsx:1:1"/>` {
+		t.Errorf("nested = %s", got)
+	}
+	if got := MarkCompRoots(`<p>x</p>`, ""); got != `<p>x</p>` {
+		t.Errorf("empty token changed the markup: %s", got)
+	}
+}

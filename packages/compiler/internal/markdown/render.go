@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -43,6 +44,9 @@ type doc struct {
 	cfg    Config
 	mdx    bool
 	tokens *tokenTable
+	// srcPath and srcLine mark blocks with data-krate-src (dev only).
+	srcPath string
+	srcLine func(off int) int
 }
 
 func newDoc(src string, cfg Config, mdx bool) *doc {
@@ -50,7 +54,13 @@ func newDoc(src string, cfg Config, mdx bool) *doc {
 }
 
 func newDocTokens(src string, cfg Config, mdx bool, tokens *tokenTable) *doc {
-	d := &doc{src: []byte(src), cfg: cfg, mdx: mdx, tokens: tokens}
+	return newDocLines(src, cfg, mdx, tokens, "", nil)
+}
+
+// newDocLines is newDocTokens marking blocks with their source line (see
+// Options.SourcePath); srcLine maps an offset of src to the line.
+func newDocLines(src string, cfg Config, mdx bool, tokens *tokenTable, srcPath string, srcLine func(off int) int) *doc {
+	d := &doc{src: []byte(src), cfg: cfg, mdx: mdx, tokens: tokens, srcPath: srcPath, srcLine: srcLine}
 	d.md = d.build()
 	d.root = d.md.Parser().Parse(text.NewReader(d.src))
 	return d
@@ -216,6 +226,9 @@ func (t *transformer) Transform(root *ast.Document, reader text.Reader, pc parse
 		if !entering {
 			return ast.WalkContinue, nil
 		}
+		if t.d.srcLine != nil {
+			t.markSource(n)
+		}
 		switch v := n.(type) {
 		case *ast.Heading:
 			if t.d.cfg.HeadingAnchors {
@@ -282,6 +295,40 @@ func (t *transformer) Transform(root *ast.Document, reader text.Reader, pc parse
 		}
 		parent.RemoveChild(parent, n)
 	}
+}
+
+// markSource sets data-krate-src on a block the renderer writes with its
+// attributes, from the line of its first text.
+func (t *transformer) markSource(n ast.Node) {
+	switch n.(type) {
+	case *ast.Heading, *ast.Paragraph, *ast.List, *ast.ListItem, *east.Table:
+	default:
+		return
+	}
+	off, ok := firstOffset(n)
+	if !ok {
+		return
+	}
+	if line := t.d.srcLine(off); line > 0 {
+		n.SetAttributeString("data-krate-src", []byte(t.d.srcPath+":"+strconv.Itoa(line)+":1"))
+	}
+}
+
+// firstOffset is the offset of the first source text of n or its descendants.
+func firstOffset(n ast.Node) (int, bool) {
+	if n.Type() == ast.TypeBlock {
+		if l := n.Lines(); l != nil && l.Len() > 0 {
+			return l.At(0).Start, true
+		}
+	} else if s, ok := n.(*ast.Text); ok {
+		return s.Segment.Start, true
+	}
+	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+		if off, ok := firstOffset(c); ok {
+			return off, true
+		}
+	}
+	return 0, false
 }
 
 // markAlert tags a GFM alert blockquote (> [!NOTE]) and strips its marker.

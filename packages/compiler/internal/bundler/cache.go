@@ -317,6 +317,8 @@ type programEntry struct {
 	compClass   ComponentClass
 	frontmatter map[string]any
 	diags       []diag.Diagnostic
+	// srcLocs marks a program annotated with dev source locations.
+	srcLocs bool
 }
 
 type cssEntry struct {

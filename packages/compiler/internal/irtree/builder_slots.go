@@ -14,6 +14,7 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/escape"
 	"github.com/kratejs/krate/packages/compiler/internal/htmlspec"
 	"github.com/kratejs/krate/packages/compiler/internal/jsvalue"
+	"github.com/kratejs/krate/packages/compiler/internal/jsxsrc"
 	"github.com/kratejs/krate/packages/compiler/internal/lexer"
 	"github.com/kratejs/krate/packages/compiler/internal/parser"
 	"github.com/kratejs/krate/packages/compiler/internal/resolver"
@@ -1401,6 +1402,11 @@ func (b *builder) inlineSignalPropsComponent(el *ast.JSXElement, childFn *ast.Fn
 		return nil
 	}
 	substituted := substitutePropExprs(ret.Value, attrs)
+	if el.Src != "" {
+		// Dev source locations: the inlined copy's root elements name the
+		// call site (substitutePropExprs copied them).
+		markCallSiteRoots(substituted, jsxsrc.CompToken(el.Opening.Name, el.Src))
+	}
 	return b.buildSlotNodes(substituted, string(id))
 }
 
@@ -1496,6 +1502,8 @@ func substitutePropExprsJSXElement(el *ast.JSXElement, props map[string]ast.Expr
 		Opening:  opening,
 		Children: substitutePropExprsJSXChildren(el.Children, props),
 		Closing:  el.Closing,
+		End:      el.End,
+		Src:      el.Src,
 	}
 }
 
@@ -2790,6 +2798,8 @@ func substituteListParamJSX(el *ast.JSXElement, s *listParamSubstituter) *ast.JS
 		Opening:  opening,
 		Children: subJSXChildrenList(s, el.Children),
 		Closing:  closing,
+		End:      el.End,
+		Src:      el.Src,
 	}
 }
 

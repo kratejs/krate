@@ -519,6 +519,9 @@ type ComponentNode struct {
 	// unknown).
 	Module string
 	Line   int
+	// CallSite is the data-krate-comp token of the instance's call site
+	// ("Card@src/pages/index.tsx:12:5"), set only with dev source locations.
+	CallSite string
 	// Class marks a lowered React class component (see Annotations.IsLoweredClass).
 	Class bool
 	// Boundary marks a lowered class that is an error boundary.

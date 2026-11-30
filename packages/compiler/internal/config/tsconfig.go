@@ -826,6 +826,12 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 					return fmt.Errorf("devServer.toolbar: expected boolean, got %T", v)
 				}
 				cfg.DevServer.Toolbar = &b
+			case "sourceLocations":
+				b, ok := v.(bool)
+				if !ok {
+					return fmt.Errorf("devServer.sourceLocations: expected boolean, got %T", v)
+				}
+				cfg.DevServer.SourceLocations = b
 			case "host":
 				s, ok := v.(string)
 				if !ok {
