@@ -27,6 +27,9 @@ type SSREval struct {
 	depth     int
 	// isolate copies the values bound by SetBindings (see IsolateBindings).
 	isolate bool
+	// localNames are bindings that are the component's folded locals, which
+	// SetBindings keeps out of the `props` object (see SetLocalNames).
+	localNames map[string]bool
 
 	// devMark marks the output of each component this evaluator renders
 	// itself for the dev component inspector (nil outside dev builds);
@@ -337,6 +340,10 @@ func (e *SSREval) SetEvalJS(fn func(code string) (string, error)) {
 // for a component whose body may change what it reads.
 func (e *SSREval) IsolateBindings() { e.isolate = true }
 
+// SetLocalNames marks the names SetBindings binds that are the component's
+// own folded locals rather than props, so `props.<name>` does not read them.
+func (e *SSREval) SetLocalNames(names map[string]bool) { e.localNames = names }
+
 // SetBindings binds the root component's props. Each name is bound directly
 // (destructured parameters) and the whole set is also exposed as a `props`
 // object (a single `props` parameter), matching how the IR builder flattens
@@ -363,7 +370,7 @@ func (e *SSREval) SetBindings(bindings map[string]jsvalue.Value) {
 	}
 	for _, k := range names {
 		e.frame.Define(k, bindings[k])
-		if k != "props" {
+		if k != "props" && !e.localNames[k] {
 			props.Set(k, bindings[k])
 		}
 	}
@@ -424,6 +431,15 @@ func (e *SSREval) ResolveJSXProps(attrs map[string]ast.Expr) {
 		bindings[name] = e.callerValue(attrs[name])
 	}
 	e.SetBindings(bindings)
+}
+
+// SetChildrenValue binds the root component's call-site children to a plain
+// value (a single text child is a string).
+func (e *SSREval) SetChildrenValue(v jsvalue.Value) {
+	e.frame.Define("children", v)
+	if props, ok := e.frame.Lookup("props"); ok && props.IsObject() {
+		props.Set("children", v)
+	}
 }
 
 // SetChildrenHTML binds the root component's call-site children, already
@@ -1147,7 +1163,38 @@ func (e *SSREval) evalSlot(el *ast.JSXElement) (string, bool) {
 	opening := *child.Opening
 	opening.Attributes = expandSlotSpread(merged)
 	cloned.Opening = &opening
-	return e.evalJSX(&cloned), true
+	html := e.evalJSX(&cloned)
+	if name := child.Opening.Name; name != "" && (name[0] < 'a' || name[0] > 'z') {
+		// A component child that does not forward the Slot's props would drop
+		// them; the client Slot sets them on its root element.
+		html = irtree.MergeRootAttrs(html, e.slotAttrText(el))
+	}
+	return html, true
+}
+
+// slotAttrText renders the Slot's own attributes (explicit and spread) as
+// attribute text.
+func (e *SSREval) slotAttrText(slot *ast.JSXElement) string {
+	var slotAttrs []*ast.JSXAttr
+	for _, a := range slot.Opening.Attributes {
+		if !a.Spread && (isSlotOnlyAttr(a.Name) || a.Name == "key" || a.Name == "ref") {
+			continue
+		}
+		if !a.Spread && a.Name == "className" {
+			a = &ast.JSXAttr{Position: a.Position, Name: "class", Value: a.Value}
+		}
+		slotAttrs = append(slotAttrs, a)
+	}
+	probe := e.renderElement(&ast.JSXElement{
+		Position: slot.Position,
+		Opening:  &ast.JSXOpening{Name: "div", Attributes: slotAttrs},
+		Closing:  &ast.JSXClosing{Name: "div"},
+	}, "div")
+	probeEnd := strings.IndexByte(probe, '>')
+	if probeEnd < 0 {
+		return ""
+	}
+	return probe[len("<div"):probeEnd]
 }
 
 // childrenHTML returns the current frame's rendered children markup.
@@ -1230,27 +1277,8 @@ func (e *SSREval) mergeSlotChildrenHTML(slot *ast.JSXElement, html string) (stri
 	}
 	end += start
 
-	var slotAttrs []*ast.JSXAttr
-	for _, a := range slot.Opening.Attributes {
-		if !a.Spread && isSlotOnlyAttr(a.Name) {
-			continue
-		}
-		if !a.Spread && a.Name == "className" {
-			a = &ast.JSXAttr{Position: a.Position, Name: "class", Value: a.Value}
-		}
-		slotAttrs = append(slotAttrs, a)
-	}
-	probe := e.renderElement(&ast.JSXElement{
-		Position: slot.Position,
-		Opening:  &ast.JSXOpening{Name: "div", Attributes: slotAttrs},
-		Closing:  &ast.JSXClosing{Name: "div"},
-	}, "div")
-	probeEnd := strings.IndexByte(probe, '>')
-	if probeEnd < 0 {
-		return html, true
-	}
-	slotTag := splitTagAttrs(probe[len("<div"):probeEnd])
-	if len(slotTag.attrs) == 0 {
+	slotTag := irtree.SplitTagAttrs(e.slotAttrText(slot))
+	if len(slotTag.Attrs) == 0 {
 		return html, true
 	}
 
@@ -1259,91 +1287,33 @@ func (e *SSREval) mergeSlotChildrenHTML(slot *ast.JSXElement, html string) (stri
 	if nameEnd < 0 {
 		nameEnd = len(tag)
 	}
-	child := splitTagAttrs(tag[nameEnd:])
+	child := irtree.SplitTagAttrs(tag[nameEnd:])
 	have := map[string]int{}
-	for i, a := range child.attrs {
-		have[a.name] = i
+	for i, a := range child.Attrs {
+		have[a.Name] = i
 	}
 	var extra strings.Builder
-	for _, a := range slotTag.attrs {
-		i, dup := have[a.name]
+	for _, a := range slotTag.Attrs {
+		i, dup := have[a.Name]
 		switch {
 		case !dup:
-			extra.WriteString(" " + a.raw)
-		case a.name == "class":
-			c := &child.attrs[i]
-			c.raw = `class="` + a.value + " " + c.value + `"`
-			c.value = a.value + " " + c.value
+			extra.WriteString(" " + a.Raw)
+		case a.Name == "class":
+			c := &child.Attrs[i]
+			c.Raw = `class="` + a.Value + " " + c.Value + `"`
+			c.Value = a.Value + " " + c.Value
 		}
 	}
 	var b strings.Builder
 	b.WriteString(html[:start+1])
 	b.WriteString(tag[:nameEnd])
-	for _, a := range child.attrs {
-		b.WriteString(" " + a.raw)
+	for _, a := range child.Attrs {
+		b.WriteString(" " + a.Raw)
 	}
 	b.WriteString(extra.String())
-	b.WriteString(child.tail)
+	b.WriteString(child.Tail)
 	b.WriteString(html[end:])
 	return b.String(), true
-}
-
-type tagAttr struct{ name, value, raw string }
-
-type tagAttrs struct {
-	attrs []tagAttr
-	tail  string
-}
-
-// splitTagAttrs splits the attribute text of an opening tag (everything after
-// the tag name) into attributes, quoted or not. A trailing "/" is kept as tail.
-func splitTagAttrs(s string) tagAttrs {
-	var out tagAttrs
-	i := 0
-	for i < len(s) {
-		for i < len(s) && strings.ContainsRune(" \t\r\n", rune(s[i])) {
-			i++
-		}
-		if i >= len(s) {
-			break
-		}
-		if s[i] == '/' {
-			out.tail = " " + strings.TrimSpace(s[i:])
-			break
-		}
-		j := i
-		for j < len(s) && !strings.ContainsRune(" \t\r\n=/>", rune(s[j])) {
-			j++
-		}
-		a := tagAttr{name: s[i:j]}
-		k := j
-		if k < len(s) && s[k] == '=' {
-			k++
-			if k < len(s) && (s[k] == '"' || s[k] == '\'') {
-				q := s[k]
-				m := strings.IndexByte(s[k+1:], q)
-				if m < 0 {
-					m = len(s) - k - 1
-				}
-				a.value = s[k+1 : k+1+m]
-				k += m + 2
-			} else {
-				m := k
-				for m < len(s) && !strings.ContainsRune(" \t\r\n>", rune(s[m])) {
-					m++
-				}
-				a.value = s[k:m]
-				k = m
-			}
-		}
-		if k > len(s) {
-			k = len(s)
-		}
-		a.raw = strings.TrimSpace(s[i:k])
-		out.attrs = append(out.attrs, a)
-		i = k
-	}
-	return out
 }
 
 // isSlotOnlyAttr reports attributes consumed by Slot itself, not forwarded.
@@ -1546,12 +1516,27 @@ func (e *SSREval) tryEvalSyntaxHighlight(el *ast.JSXElement) (string, bool) {
 		return "<pre><code>" + escape.HTML(codeStr) + "</code></pre>", true
 	}
 	hl := e.stringAttr(el, "highlight")
-	highlighted := syntaxhighlight.HighlightThemeLines(codeStr, normalizedLang, e.codeTheme, hl)
+	// A set highlight prop wraps every line, even when it marks none.
+	highlighted := syntaxhighlight.HighlightBlock(codeStr, normalizedLang, e.codeTheme, hl, e.attrSet(el, "highlight"))
 	attr := ""
 	if hl != "" {
 		attr = " data-highlight-lines=\"" + escape.HTMLAttr(hl) + "\""
 	}
 	return "<pre class=\"chroma\"" + attr + "><code class=\"language-" + escape.HTML(lang) + "\">" + highlighted + "</code></pre>", true
+}
+
+// attrSet reports whether el sets the named attribute to a known value that
+// is not undefined or null.
+func (e *SSREval) attrSet(el *ast.JSXElement, name string) bool {
+	for _, attr := range el.Opening.Attributes {
+		if attr.Spread || attr.Value == nil || attr.Name != name {
+			continue
+		}
+		if v := e.value(attr.Value); !v.IsNullish() && !v.IsUnknown() {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *SSREval) langAttr(el *ast.JSXElement) string { return e.stringAttr(el, "lang") }
@@ -2043,12 +2028,14 @@ func (e *SSREval) callSiteProps(el *ast.JSXElement) (props jsvalue.Value, childr
 
 	var html, raw strings.Builder
 	var items []jsvalue.Value
+	var texts []string
 	for _, child := range el.Children {
 		switch c := child.(type) {
 		case *ast.JSXText:
 			if c.Value == "" {
 				continue
 			}
+			texts = append(texts, c.Value)
 			html.WriteString(escape.Text(c.Value))
 			raw.WriteString(c.Value)
 			hasChildren = true
@@ -2089,6 +2076,9 @@ func (e *SSREval) callSiteProps(el *ast.JSXElement) (props jsvalue.Value, childr
 		// rendered markup.
 		if len(el.Children) == 1 && len(items) == 1 && !items[0].IsJSX() && !items[0].ContainsUnknown() {
 			props.Set("children", items[0])
+		} else if len(el.Children) == 1 && len(texts) == 1 {
+			// A single text child is a string, as in React.
+			props.Set("children", jsvalue.String(texts[0]))
 		} else {
 			props.Set("children", jsvalue.JSX(html.String()))
 		}

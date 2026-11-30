@@ -24,10 +24,61 @@ const (
 	// CodeBuildTimePropUnknown: a client component prop that reads a value of
 	// a build-time rendered component the build cannot determine.
 	CodeBuildTimePropUnknown Code = "KR8357"
+	// CodeLocaleAtBuildTime: a value of a component without state that formats
+	// with Intl or a locale the build does not model.
+	CodeLocaleAtBuildTime Code = "KR8358"
+	// CodeDuplicateJSXAttr: a JSX element with the same attribute twice.
+	CodeDuplicateJSXAttr Code = "KR8359"
+	// CodeEmptyBooleanAttr: a boolean HTML attribute set to "".
+	CodeEmptyBooleanAttr Code = "KR8361"
+	// CodeRenderModuleState: a component that changes a module variable
+	// while it renders.
+	CodeRenderModuleState Code = "KR8362"
 )
 
 func init() {
 	Register(
+		CodeInfo{
+			Code:  CodeRenderModuleState,
+			Title: "Component changes module state while rendering",
+			Explanation: "A component assigns to or increments a module-level `let` or `var` in its body " +
+				"(`var seq = 0; function Item() { const id = \"i-\" + ++seq; ... }`). The build renders each instance " +
+				"on its own, starting from the module's initial values, so the instances do not see each other's " +
+				"changes (every `Item` gets `i-1`), and a component that hydrates counts again in the browser, so " +
+				"the two can disagree. Rendering should not change module state, as in React. For an id that is " +
+				"unique per instance use `useId()`; otherwise derive the value from props, or change the variable " +
+				"in an event handler or effect, which are not reported.",
+		},
+		CodeInfo{
+			Code:  CodeEmptyBooleanAttr,
+			Title: "Boolean attribute set to an empty string",
+			Explanation: "A boolean HTML attribute (`inert`, `hidden`, `disabled`, `open`, ...) is given the empty " +
+				"string, written directly (`inert=\"\"`) or through an object spread (`{...{ inert: \"\" }}`). As in " +
+				"React 19, a boolean attribute is set from the truthiness of its value, and an empty string is false, " +
+				"so the attribute is left out of the HTML. Write the bare attribute or `={true}` to set it, or " +
+				"`={false}` to leave it out.",
+		},
+		CodeInfo{
+			Code:  CodeDuplicateJSXAttr,
+			Title: "JSX attribute given more than once",
+			Explanation: "An element or component has the same attribute twice (`<div class=\"a\" class=\"b\">`). " +
+				"As in React, where JSX attributes become the keys of one props object, the last one wins and the " +
+				"earlier ones are dropped from the output. TypeScript reports this as error TS17001. Remove the " +
+				"attribute that should not apply, or merge the values into one attribute. A spread " +
+				"(`{...props}`) that sets the same name is not reported: overriding a spread is intended.",
+		},
+		CodeInfo{
+			Code:  CodeLocaleAtBuildTime,
+			Title: "Locale formatting cannot run at build time",
+			Explanation: "A component without state is rendered at build time, but the build has no `Intl` and models " +
+				"only the en-US locale in the UTC time zone for `toLocaleDateString`, `toLocaleTimeString` and " +
+				"`toLocaleString` (see Dates and times at build time). This value uses `Intl` (`Intl.DateTimeFormat`, " +
+				"`Intl.NumberFormat`, ...), another locale or time zone, `localeCompare`, or a number's " +
+				"`toLocaleString`, so the build cannot compute it: the markup is empty until the page hydrates, and " +
+				"the page ships the runtime only to fill it in. Format with values the build evaluates " +
+				"(`toISOString()`, the `getUTC*` methods, `toLocaleDateString(\"en-US\", { timeZone: \"UTC\" })`, " +
+				"or a table of names), or pass the formatted text as a prop.",
+		},
 		CodeInfo{
 			Code:  CodeBuildTimePropUnknown,
 			Title: "Client component prop reads a build-time-only value",

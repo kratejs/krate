@@ -75,8 +75,12 @@ own the markup. A handle is a plain value - pass it as a prop or through context
 
 **Options** may be given as an array (`createCSSChoice('a', ['a', 'b'])`) or an
 options object (`createCSSChoice('a', { options: ['a', 'b'], as: 'tabs' })`).
-When omitted, they are inferred from the literals you use (setter calls,
-`trigger`/`panel`/`is` arguments, or call-site `value` props).
+Declared options are the whole set: call-site `value` props pick the initial
+value among them but do not add or remove any. When omitted, they are inferred
+from the literals you use (setter calls, `trigger`/`panel`/`is` arguments,
+including those in the parts, or call-site `value` props). Only the `value` of
+a part counts: a namespaced part of the root (`Tabs.Trigger`) or a component
+that uses a scope helper; a form field inside a dialog does not add an option.
 
 ## The handle methods
 
@@ -124,6 +128,14 @@ export function Tab(props) {
 The compiler resolves `TabsCtx.use()` to the nearest
 `<TabsCtx.Provider value={scope}>` and rewrites the spreads. You can also pass a
 handle directly: `<Tab scope={tab} value="overview"/>`.
+
+Parts and roots can be wrapped in components of your own. A wrapper that
+renders the root around its children (`function MyTabs(p) { return <Tabs
+defaultValue="a">{p.children}</Tabs>; }`) provides the scope to the parts its
+caller passes, and their `value`s still make up the options. A wrapper that
+renders a part (`function MyTab(p) { return <Tabs.Trigger
+value={p.value}>{p.children}</Tabs.Trigger>; }`) reads the scope of the root it
+is placed under; outside any root it fails the build like an unwrapped part.
 
 A handle passed as a prop reaches any depth, through components with or without
 client state, and through `{...props}` spreads. The handle only exists at build
@@ -217,6 +229,9 @@ need synthesized state or keyboard handling inject a tiny inline enhancer (still
 
 Pass `aria: false` to opt out, or `aria: { role, panelRole }` for raw overrides.
 
+Tabs move with Left and Right (and Home and End). Put `aria-orientation="vertical"`
+on the `role="tablist"` element and Up and Down move between them too.
+
 ## Positioning and motion
 
 - **Anchor positioning**: an overlay scope (`as: 'popover' | 'menu' | 'menubar'`)
@@ -235,6 +250,9 @@ Pass `aria: false` to opt out, or `aria: { role, panelRole }` for raw overrides.
   component root wraps in `<div style="display:contents">`.
 - **Panel wrappers** are `display:contents` elements that CSS toggles between
   `display:none` and `display:contents`, so a panel keeps its own `display`.
+  The wrapper is a `<span>` when the panel is a phrasing element (`<span>`,
+  `<a>`, `<strong>`, ...), so a panel inside a `<p>` stays valid HTML, and a
+  `<div>` otherwise.
 - **Class names** are compact (`krc0`, `krc0-r-overview`) and the index is
   base62-encoded. A selected trigger gets `--krate-active*`; a focused control
   outlines its label via `:has(:focus-visible)`.
@@ -265,7 +283,10 @@ Also: a trigger must be a labelable element (its `class` may be computed, for
 example a forwarded `class` prop); option values must be **literals**, or
 come from a `.map()` over an array that is known at build time - parts built
 that way are unrolled and each value gets its rules. A value that cannot be read
-at build time is reported as `KR8820`, because its panel would never be hidden. A
+at build time is reported as `KR8820`, because its panel would never be hidden.
+Triggers and panels spread in the rows of a `.map()` in the declaring component
+are unrolled the same way; rows of a list that changes in the browser (a
+`.map()` over a signal) cannot hold them and fail the build. A
 non-compilable declaration is a **hard build error**, never a silent fallback.
 
 | Need | Use |

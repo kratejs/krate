@@ -292,6 +292,11 @@ krate build
 krate start
 ```
 
+`krate start` reads the output once: it indexes every file when it starts and
+keeps small files in memory once served. Restart it after copying a new build
+into `outDir`; until then it serves the old files and does not find new ones
+(see the [change report](#change-report) and its `restartRequired`).
+
 ### Port and host
 
 `dev`, `serve` and `start` accept `--port <n>` and `--host <addr>`. For `serve`

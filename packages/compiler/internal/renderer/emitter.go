@@ -469,11 +469,11 @@ func (e *Emitter) emitNode(node *irtree.ComponentNode) SlotOutput {
 // emitNodeMarked emits node with the component inspector's markers.
 func (e *Emitter) emitNodeMarked(node *irtree.ComponentNode) SlotOutput {
 	if !e.DevInspect {
-		return e.emitNodeTier(node)
+		return e.emitNodeSlotted(node)
 	}
 	c := e.devNode(node)
 	e.devStack = append(e.devStack, c.Key)
-	out := e.emitNodeTier(node)
+	out := e.emitNodeSlotted(node)
 	e.devStack = e.devStack[:len(e.devStack)-1]
 	if node.Tier == irtree.TierRuntime && !node.IsSSREval {
 		// A region has no element at build time; it renders per request.
@@ -482,6 +482,16 @@ func (e *Emitter) emitNodeMarked(node *irtree.ComponentNode) SlotOutput {
 		return out
 	}
 	return e.devMark(out, c)
+}
+
+// emitNodeSlotted emits node and merges the attributes of a <Slot> parent
+// onto its root element.
+func (e *Emitter) emitNodeSlotted(node *irtree.ComponentNode) SlotOutput {
+	out := e.emitNodeTier(node)
+	if node.SlotRootAttrs != "" {
+		out.HTML = irtree.MergeRootAttrs(out.HTML, node.SlotRootAttrs)
+	}
+	return out
 }
 
 // emitNodeTier emits node by its tier.
@@ -625,6 +635,7 @@ func (e *Emitter) emitSSREvaluated(node *irtree.ComponentNode) SlotOutput {
 		if node.Fn != nil && len(irtree.RenderMutatedNames(node.Fn.Body)) > 0 {
 			eval.IsolateBindings()
 		}
+		eval.SetLocalNames(node.SSREvalLocals)
 		eval.SetBindings(node.SSREvalBindings)
 	}
 	if e.DevInspect {
@@ -695,6 +706,10 @@ func (e *Emitter) emitSSREvaluated(node *irtree.ComponentNode) SlotOutput {
 			// Children were rendered through the slot pipeline (text escaped,
 			// elements hydrated), so they bind as a JSX value injected raw.
 			eval.SetChildrenHTML(childrenHTML.String())
+			if node.CallSiteChildrenIsString {
+				// One text child reaches the component as a string, as in React.
+				eval.SetChildrenValue(jsvalue.String(node.CallSiteChildrenText))
+			}
 			// When the call-site children were fully static text, SSREval also
 			// gets the raw text so <SyntaxHighlight> chroma-highlights the
 			// original code instead of the rendered HTML.
@@ -714,18 +729,32 @@ func (e *Emitter) emitSSREvaluated(node *irtree.ComponentNode) SlotOutput {
 	// items={props.sidebarItems}/> needs `sidebarItems` bound in the parent's
 	// SSREval context). Routing them through a fresh emitSSREvaluated loses
 	// those bindings and they render empty.
-	// Index the component's own return slots by component NAME so the hook can
+	// Index the component's own return slots by their tag so the hook can
 	// match the element SSREval is currently evaluating. Matching by call order
 	// alone is wrong: SSREval visits every uppercase child (including
 	// signal-less ones that it must evaluate itself), so a preceding signal-less
 	// child would otherwise consume a client child's slot and render the wrong
 	// component (or drop its hydration).
+	//
+	// A signal-less child is evaluated inline, so the client components in
+	// ITS return JSX are met by this hook too (a wrapper rendering a helper
+	// that renders a <Dialog>): its return slots join the queues, in
+	// document order.
 	returnSlots := map[string][]*irtree.ComponentSlot{}
-	for _, child := range node.ReturnSlots {
-		if slot, ok := child.(*irtree.ComponentSlot); ok && slot.Component != nil {
-			returnSlots[slot.Component.Name] = append(returnSlots[slot.Component.Name], slot)
+	var indexSlots func([]irtree.SlotNode, int)
+	indexSlots = func(nodes []irtree.SlotNode, depth int) {
+		for _, child := range nodes {
+			slot, ok := child.(*irtree.ComponentSlot)
+			if !ok || slot.Component == nil {
+				continue
+			}
+			returnSlots[slot.SlotTag()] = append(returnSlots[slot.SlotTag()], slot)
+			if slot.Component.Tier != irtree.TierClient && slot.Component.IsSSREval && depth < 64 {
+				indexSlots(slot.Component.ReturnSlots, depth+1)
+			}
 		}
 	}
+	indexSlots(node.ReturnSlots, 0)
 	if len(returnSlots) > 0 {
 		used := map[string]int{}
 		eval.interactiveEmit = func(el *ast.JSXElement) (string, bool) {
@@ -1784,7 +1813,7 @@ func (e *Emitter) renderPropJSX(expr ast.Expr, caller map[string]jsvalue.Value, 
 		queue := map[string][]*irtree.ComponentSlot{}
 		for _, s := range slots {
 			if cs, ok := s.(*irtree.ComponentSlot); ok && cs.Component != nil {
-				queue[cs.Component.Name] = append(queue[cs.Component.Name], cs)
+				queue[cs.SlotTag()] = append(queue[cs.SlotTag()], cs)
 			}
 		}
 		eval.interactiveEmit = func(el *ast.JSXElement) (string, bool) {

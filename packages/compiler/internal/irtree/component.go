@@ -1292,6 +1292,9 @@ func slotsHaveExpr(slots []SlotNode, params, funcProps map[string]bool) bool {
 			if funcRead {
 				return true
 			}
+			if v.Volatile && v.PropJSX == nil {
+				continue
+			}
 			if !usesParam {
 				return true
 			}

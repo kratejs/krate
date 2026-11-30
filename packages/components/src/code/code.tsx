@@ -51,7 +51,7 @@ export function Code(props: CodeProps) {
           ) : null}
         </div>
       ) : null}
-      <SyntaxHighlight lang={lang} highlight={props.highlight || ""}>{children}</SyntaxHighlight>
+      <SyntaxHighlight lang={lang} highlight={props.highlight}>{children}</SyntaxHighlight>
     </div>
   );
 }

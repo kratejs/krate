@@ -5,8 +5,11 @@
 
 /* Tokens */
 
-:root,
-:root[data-theme="light"] {
+/* Plain :root (0-1-0), not :root[data-theme="light"]: the light values need no
+   extra weight (the dark rules exclude data-theme="light"), and at 0-2-0 they
+   outranked the phone rule that raises --toc-bar-height and a design system
+   mapping --krate-* at :root. */
+:root {
     color-scheme: light;
     --sidebar-width: 280px;
     --toc-width: 240px;

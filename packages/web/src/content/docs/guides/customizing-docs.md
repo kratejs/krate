@@ -180,6 +180,17 @@ docs({
 });
 ```
 
+The theme's tokens (layout, fonts, light colours and the `--krate-*` tokens it maps
+for `@krate/components`) are declared on plain `:root`; only the dark colours use
+`:root[data-theme="dark"]`. A design system that maps `--krate-*` (or the layout
+tokens) at `:root` in a stylesheet loaded after the theme takes effect in both modes.
+
+The theme preloads its own Inter and JetBrains Mono on docs pages. The build cannot
+tell that your CSS replaced `--font-sans` and `--font-mono`, so a site that uses
+other fonts can turn preloading off with
+[`fonts: { preload: false }`](/docs/reference/config/#fonts) (this stops the
+preload links for every font, your own included).
+
 ### Zero-JS theme
 
 `@krate/simple-docs-theme` is a lighter shell whose chrome ships no client

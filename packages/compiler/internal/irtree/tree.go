@@ -198,6 +198,10 @@ type ExprSlot struct {
 	// Unresolved is set when the build could not compute the value, so Initial
 	// is empty only because it is unknown.
 	Unresolved bool
+	// Volatile is set when the value reads no signal and is known only
+	// through the build clock or Math.random: final in a component that
+	// ships no code, recomputed on load in one that hydrates.
+	Volatile bool
 }
 
 func (s *ExprSlot) slotNode()     {}
@@ -270,6 +274,21 @@ type ListItem struct {
 type ComponentSlot struct {
 	ID        SlotID
 	Component *ComponentNode
+	// Tag is the JSX tag the slot was built from. It differs from the
+	// component's name when the tag is an import alias (`<KDialog>` for
+	// `import { Dialog as KDialog }`) or a member of one.
+	Tag string
+}
+
+// SlotTag is the tag a build-time evaluator meets for the slot.
+func (s *ComponentSlot) SlotTag() string {
+	if s.Tag != "" {
+		return s.Tag
+	}
+	if s.Component != nil {
+		return s.Component.Name
+	}
+	return ""
 }
 
 func (s *ComponentSlot) slotNode()     {}
@@ -529,8 +548,14 @@ type ComponentNode struct {
 
 	// SSR-evaluated components: prop-driven with no signals.
 	// The emitter uses SSREval to render these at build time.
-	IsSSREval       bool
+	IsSSREval bool
+	// SlotRootAttrs is attribute text a <Slot> parent sets on the instance's
+	// root element (see MergeRootAttrs).
+	SlotRootAttrs   string
 	SSREvalBindings map[string]jsvalue.Value
+	// SSREvalLocals names the SSREvalBindings entries that are folded locals
+	// (from LocalVars), not props: `props.<name>` must not read them.
+	SSREvalLocals map[string]bool
 	// UseIDs are the useId() values of the component's own body, in call
 	// order, as the local fold resolved them. SSREval hands out the same
 	// values so the HTML and the hydration code agree.
@@ -595,6 +620,10 @@ type ComponentNode struct {
 	// <Code>{`...`}</Code>). SSREval uses it so <SyntaxHighlight> can chroma-
 	// highlight the original code instead of already-rendered HTML.
 	CallSiteChildrenText string
+	// CallSiteChildrenIsString is set when the call site passes a single text
+	// child (`<T>Hello</T>` or `<T>{"Hello"}</T>`), which React passes as a
+	// string: props.children is CallSiteChildrenText, not markup.
+	CallSiteChildrenIsString bool
 
 	// ReturnSlots stores the tree-processed slots of the component's own
 	// return-statement JSX. Used by SSREval components so interactive client

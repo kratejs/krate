@@ -75,8 +75,6 @@ func (d *doc) build() goldmark.Markdown {
 	exts = append(exts,
 		extension.NewFootnote(
 			extension.WithFootnoteBacklinkClass("krate-footnote-back"),
-			extension.WithFootnoteBacklinkHTML("↩"),
-			extension.WithFootnoteBacklinkTitle("Back to reference"),
 		),
 		extension.DefinitionList,
 	)
@@ -429,6 +427,24 @@ func (r *krateRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
 	reg.Register(ast.KindFencedCodeBlock, r.fenced)
 	reg.Register(ast.KindBlockquote, r.blockquote)
 	reg.Register(kindTableWrap, r.tableWrap)
+	reg.Register(east.KindFootnoteBacklink, r.footnoteBacklink)
+}
+
+// footnoteBacklink writes goldmark's footnote back link with a text name: the
+// arrow is decoration, so screen readers hear "Back to reference 1", not the
+// glyph.
+func (r *krateRenderer) footnoteBacklink(w util.BufWriter, src []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
+	if !entering {
+		return ast.WalkContinue, nil
+	}
+	bl := n.(*east.FootnoteBacklink)
+	ref := ""
+	if bl.RefIndex > 0 {
+		ref = strconv.Itoa(bl.RefIndex)
+	}
+	fmt.Fprintf(w, `&#160;<a href="#fnref%s:%d" class="krate-footnote-back" aria-label="Back to reference %d" role="doc-backlink"><span aria-hidden="true">↩</span></a>`,
+		ref, bl.Index, bl.Index)
+	return ast.WalkContinue, nil
 }
 
 // Scroll containers are made keyboard focusable and named only when they are

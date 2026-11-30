@@ -32,14 +32,17 @@ import (
 // importing specifier asks for the new name, and the local binding follows when
 // it had the old one. A named re-export (`export { x as y } from './m'`) keeps
 // the public name and points at the new binding; an importer of such a barrel
-// keeps asking for the public name and binds the new one locally. That is only
-// safe when every consumer is visible as an import or a named re-export of the
-// module, so a module stays as it is, and the modules that export one name
-// keep a warning (KR7116), when it is re-exported with `export *`, loaded with
-// import(), is the entry, is a "use client" or "use server" module, whose
-// consumers read export names from source, or exports the name under an alias.
-// An ordinary import renames nothing: only a name that the bundle imports from
-// two modules is touched.
+// keeps asking for the public name and binds the new one locally. The same
+// holds through `export *` and `export * as` barrels (a namespace keys its
+// members by OriginalName). That is only safe when every consumer is visible
+// as an import or a re-export of the module, so a module stays as it is, and
+// the modules that export one name keep a warning (KR7116), when it is loaded
+// with import(), is the entry, is a "use client" or "use server" module (or
+// re-exported by one), whose consumers read export names from source, or
+// exports the name under an alias. The entry's own top-level names claim
+// theirs: another module's export of the page component's name moves. An
+// ordinary import renames nothing: only a name that two modules declare is
+// touched.
 
 // PrivateNameMark separates a renamed binding from its module suffix.
 const PrivateNameMark = "$m"
@@ -249,10 +252,82 @@ func (b *Bundler) isolatePrivateNames() {
 	}
 	// Importers of a renamed export ask for its new name.
 	rewrites := plan.importerRewrites(b, mods)
+	b.builtinImportRewrites(mods, rewrites, imports)
 	unlock()
 	for _, mod := range mods {
 		if len(renames[mod.Path]) > 0 || len(imports[mod.Path]) > 0 || len(plan.renames[mod.Path]) > 0 || !rewrites[mod.Path].empty() {
 			b.applyPrivateRenames(mod, renames[mod.Path], imports[mod.Path], plan.renames[mod.Path], rewrites[mod.Path])
+		}
+	}
+}
+
+// builtinImportRewrites renames the local binding of a component imported
+// from a package under a built-in tag name (`import { Link } from "@acme/ui"`).
+// renameReservedBindings does this for project imports, by specifier alone;
+// a package import is renamed only when it resolves to a module of the bundle,
+// so `import { Link } from "@krate/runtime"` stays the built-in.
+func (b *Bundler) builtinImportRewrites(mods []*Module, rewrites map[string]moduleRewrites, imports map[string]map[string]string) {
+	byPath := make(map[string]*Module, len(mods))
+	for _, mod := range mods {
+		byPath[mod.Path] = mod
+	}
+	bundled := func(target, name string) bool {
+		origin, local := b.reexportOrigin(byPath, target, name, 0)
+		mod := byPath[origin]
+		if mod == nil || resolver.IsCompiledDependency(origin) {
+			return false
+		}
+		if local == "default" {
+			for _, stmt := range mod.Program.Body {
+				if exp, ok := stmt.(*ast.ExportStmt); ok && exp.Default {
+					return true
+				}
+			}
+			return false
+		}
+		return exportsOwnName(mod.Program, local)
+	}
+	for _, mod := range mods {
+		for _, stmt := range mod.Program.Body {
+			imp, ok := stmt.(*ast.ImportStmt)
+			if !ok {
+				continue
+			}
+			src := strings.Trim(imp.Source, "\"'`")
+			if isProjectSpecifier(src) {
+				continue
+			}
+			target := b.resolveImportForModule(mod.Path, src)
+			if imp.Default != "" && builtinComponentName(imp.Default) && bundled(target, "default") {
+				if imports[mod.Path] == nil {
+					imports[mod.Path] = map[string]string{}
+				}
+				if _, ok := imports[mod.Path][imp.Default]; !ok {
+					imports[mod.Path][imp.Default] = imp.Default + reservedSuffix
+				}
+			}
+			for _, spec := range imp.Named {
+				local := spec.Local
+				if local == "" {
+					local = spec.Remote
+				}
+				if !builtinComponentName(local) || !bundled(target, spec.Remote) {
+					continue
+				}
+				rw := rewrites[mod.Path]
+				key := importKey{target, spec.Remote}
+				if _, ok := rw.named[key]; ok {
+					continue
+				}
+				if _, ok := rw.via[key]; ok {
+					continue
+				}
+				if rw.via == nil {
+					rw.via = map[importKey]string{}
+				}
+				rw.via[key] = local + reservedSuffix
+				rewrites[mod.Path] = rw
+			}
 		}
 	}
 }
@@ -329,12 +404,17 @@ func (r moduleRewrites) empty() bool {
 	return len(r.named) == 0 && len(r.via) == 0 && len(r.reexports) == 0
 }
 
-// reexportOrigin follows named re-exports from path to the module that
-// declares name, and returns it with the name it has there.
+// reexportOrigin follows named and `export *` re-exports from path to the
+// module that declares name, and returns it with the name it has there.
 func (b *Bundler) reexportOrigin(byPath map[string]*Module, path, name string, depth int) (string, string) {
+	origin, local, _ := b.findReexportOrigin(byPath, path, name, depth)
+	return origin, local
+}
+
+func (b *Bundler) findReexportOrigin(byPath map[string]*Module, path, name string, depth int) (string, string, bool) {
 	mod := byPath[path]
 	if mod == nil || depth > 16 {
-		return path, name
+		return path, name, false
 	}
 	for _, stmt := range mod.Program.Body {
 		exp, ok := stmt.(*ast.ExportStmt)
@@ -343,11 +423,51 @@ func (b *Bundler) reexportOrigin(byPath map[string]*Module, path, name string, d
 		}
 		for _, spec := range exp.ReexportNamed {
 			if spec.Remote == name {
-				return b.reexportOrigin(byPath, b.resolveImportForModule(path, strings.Trim(exp.ReexportSource, "\"'`")), spec.Local, depth+1)
+				origin, local, _ := b.findReexportOrigin(byPath, b.resolveImportForModule(path, strings.Trim(exp.ReexportSource, "\"'`")), spec.Local, depth+1)
+				return origin, local, true
 			}
 		}
 	}
-	return path, name
+	if name == "default" || exportsOwnName(mod.Program, name) {
+		return path, name, true
+	}
+	// `export *` never re-exports the default.
+	for _, stmt := range mod.Program.Body {
+		exp, ok := stmt.(*ast.ExportStmt)
+		if !ok || exp.ReexportSource == "" || !exp.StarReexport || exp.Namespace != "" {
+			continue
+		}
+		target := b.resolveImportForModule(path, strings.Trim(exp.ReexportSource, "\"'`"))
+		if origin, local, ok := b.findReexportOrigin(byPath, target, name, depth+1); ok {
+			return origin, local, true
+		}
+	}
+	return path, name, false
+}
+
+// exportsOwnName reports whether prog exports name from a binding of its own
+// (a declaration or an `export { x as name }` list), not from a re-export.
+func exportsOwnName(prog *ast.Program, name string) bool {
+	if prog == nil {
+		return false
+	}
+	for _, stmt := range prog.Body {
+		exp, ok := stmt.(*ast.ExportStmt)
+		if !ok || exp.Default || exp.ReexportSource != "" {
+			continue
+		}
+		for _, n := range declaredNames(exp.Declaration) {
+			if n == name {
+				return true
+			}
+		}
+		for _, spec := range exp.Named {
+			if spec.Remote == name || (spec.Remote == "" && spec.Local == name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // importerRewrites returns, per module, the specifiers that must follow a
@@ -441,19 +561,35 @@ func (b *Bundler) planExportRenames(mods []*Module, dynamic map[string]bool) exp
 				}
 			}
 		}
+		add := func(name string) {
+			if owners[name] == nil {
+				owners[name] = map[string]bool{}
+			}
+			if !owners[name][mod.Path] {
+				ownerMods[name] = append(ownerMods[name], mod)
+			}
+			owners[name][mod.Path] = true
+		}
+		// The entry keeps every top-level name, so its private bindings (the
+		// page component above all) claim the name against other modules'
+		// exports: `export default function Table()` in a page must not meet
+		// a package's `export function Table`.
+		if mod.IsEntry {
+			for _, stmt := range mod.Program.Body {
+				if exp, ok := stmt.(*ast.ExportStmt); ok && exp.Default {
+					stmt = exp.Declaration
+				}
+				for _, name := range declaredNames(stmt) {
+					if name != "" && !strings.HasPrefix(name, "__") {
+						add(name)
+					}
+				}
+			}
+		}
 		for _, stmt := range mod.Program.Body {
 			exp, ok := stmt.(*ast.ExportStmt)
 			if !ok || exp.Default || exp.ReexportSource != "" {
 				continue
-			}
-			add := func(name string) {
-				if owners[name] == nil {
-					owners[name] = map[string]bool{}
-				}
-				if !owners[name][mod.Path] {
-					ownerMods[name] = append(ownerMods[name], mod)
-				}
-				owners[name][mod.Path] = true
 			}
 			for _, name := range declaredNames(exp.Declaration) {
 				add(name)
@@ -481,6 +617,7 @@ func (b *Bundler) planExportRenames(mods []*Module, dynamic map[string]bool) exp
 	imported := map[string]map[string]bool{}
 	importers := map[string]map[string]bool{} // name -> display paths of importing modules
 	pinned := map[string]bool{}               // modules whose consumers are not all rewritable
+	var stars [][2]string                     // barrel -> target of each `export *`
 	for _, mod := range mods {
 		locals := map[string]string{} // import local -> target module
 		for _, stmt := range mod.Program.Body {
@@ -511,10 +648,12 @@ func (b *Bundler) planExportRenames(mods []*Module, dynamic map[string]bool) exp
 					locals[st.Default] = target
 				}
 			case *ast.ExportStmt:
-				// A named re-export is rewritten to follow a rename; `export *`
-				// and `export * as` expose every name of the module as written.
+				// Importers of a barrel are rewritten to follow a rename, through
+				// `export *` and `export * as` as well (the namespace object and
+				// member tags key by bundler.OriginalName). A barrel whose
+				// consumers read export names from source keeps them as written.
 				if st.ReexportSource != "" && (st.StarReexport || st.Namespace != "") {
-					pinned[b.resolveImportForModule(mod.Path, strings.Trim(st.ReexportSource, "\"'`"))] = true
+					stars = append(stars, [2]string{mod.Path, b.resolveImportForModule(mod.Path, strings.Trim(st.ReexportSource, "\"'`"))})
 				}
 			}
 		}
@@ -533,6 +672,19 @@ func (b *Bundler) planExportRenames(mods []*Module, dynamic map[string]bool) exp
 	byPath := make(map[string]*Module, len(mods))
 	for _, mod := range mods {
 		byPath[mod.Path] = mod
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, e := range stars {
+			barrel := byPath[e[0]]
+			if pinned[e[1]] || barrel == nil {
+				continue
+			}
+			if barrel.IsEntry || pinned[e[0]] || dynamic[e[0]] || ownsExports(barrel) {
+				pinned[e[1]] = true
+				changed = true
+			}
+		}
 	}
 	// A package module moves like a project one: its renamed copy is private to
 	// this bundle, and every consumer of its exports is a visible import here.
@@ -863,7 +1015,10 @@ func (b *Bundler) planPrivateRenames(path string, prog *ast.Program, bindings, i
 				edit.local = to
 			}
 			e.specs = append(e.specs, edit)
-			if local == spec.Remote {
+			// Through a barrel the binding takes the new name even when it
+			// was an alias: the barrel's public name no longer leads to the
+			// declaration once it moved, so the local must name it directly.
+			if local == spec.Remote || viaBarrel {
 				all[local] = to
 			}
 		}

@@ -22,6 +22,13 @@ import (
 // buildComponentSlot builds the slot for a component element.
 func (b *builder) buildComponentSlot(el *ast.JSXElement, parentID string) []SlotNode {
 	slots := b.buildComponentSlotFor(el, parentID)
+	if el != nil && el.Opening != nil {
+		for _, s := range slots {
+			if cs, ok := s.(*ComponentSlot); ok && cs.Tag == "" {
+				cs.Tag = el.Opening.Name
+			}
+		}
+	}
 	if el != nil && el.Src != "" && el.Opening != nil {
 		// Dev source locations: the instance remembers its call site.
 		for _, s := range slots {
@@ -65,11 +72,11 @@ func (b *builder) buildComponentSlotFor(el *ast.JSXElement, parentID string) []S
 				if b.instanceInitial == nil {
 					b.instanceInitial = make(map[string]string)
 				}
-				b.instanceInitial[b.cssTokenFor(childID, childName)] = spec.initial
+				b.instanceInitial[b.cssTokenFor(childID, childFn.Name)] = spec.initial
 			}
 		}
 	}
-	provider := b.providedScope(childFn, childID, childName)
+	provider := b.providedScope(childFn, childID, childFn.Name)
 
 	// Runtime-tier components are NOT rendered at build time. The emitter
 	// produces a krate-id placeholder + props entry so the serve-time renderer
@@ -105,7 +112,7 @@ func (b *builder) buildComponentSlotFor(el *ast.JSXElement, parentID string) []S
 	// shortcut, which bypasses the interception and breaks the panels. The same
 	// applies to components using first-class scope-handle spreads, and to
 	// components handed a scope handle, which they may pass further down.
-	if !renderer && len(childSignals) == 0 && !b.cssSignalsOK(childFn) && !hasScopeHelperSpread(childFn) && !b.passesScopeHandle(attrs) && !hasComponentChildren(el.Children) && !b.isLazyComponent(childName) {
+	if !renderer && len(childSignals) == 0 && !b.cssSignalsOK(childFn) && !hasScopeHelperSpread(childFn) && !b.rendersScopePart(childFn) && !b.passesScopeHandle(attrs) && !hasComponentChildren(el.Children) && !b.isLazyComponent(childName) {
 		if !b.componentNeedsClient(childFn, attrs) && !b.inUseClient(childName) {
 			// A signal-less component that renders a parent's signal value
 			// (e.g. <Display value={display()}/>) must stay reactive, so its
@@ -261,6 +268,7 @@ func (b *builder) buildSSREvalComponentSlot(el *ast.JSXElement, childFn *ast.FnD
 
 	b.checkCSSSignalPropReads(el, childFn, attrs)
 	bindings := b.buildPropBindings(extractParamNames(childFn), attrs, childFn)
+	propNames := keySet(bindings)
 	var useIDs []string
 	nextID := b.useIDSequence(childID)
 	childNode := &ComponentNode{
@@ -283,6 +291,15 @@ func (b *builder) buildSSREvalComponentSlot(el *ast.JSXElement, childFn *ast.FnD
 		ContextValues:    b.activeContextMarkers(),
 	}
 	childNode.UseIDs = useIDs
+	// foldLocalConsts adds the folded locals to bindings; they are not props.
+	for name := range bindings {
+		if !propNames[name] {
+			if childNode.SSREvalLocals == nil {
+				childNode.SSREvalLocals = make(map[string]bool)
+			}
+			childNode.SSREvalLocals[name] = true
+		}
+	}
 
 	// The call-site children may contain interactive components that need
 	// their own hydration even though this component has no signals.
@@ -292,6 +309,7 @@ func (b *builder) buildSSREvalComponentSlot(el *ast.JSXElement, childFn *ast.FnD
 	// <SyntaxHighlight> content.
 	if text, ok := b.resolveCallSiteChildrenText(); ok {
 		childNode.CallSiteChildrenText = text
+		childNode.CallSiteChildrenIsString = singleTextChild(el.Children)
 	}
 	restoreExpansion := b.callerExpansion()
 	restoreCSS := b.enterCSSChildren(childFn)
@@ -574,7 +592,13 @@ func (b *builder) buildClientComponentSlot(el *ast.JSXElement, childFn *ast.FnDe
 	}
 	outerPropSlots := b.propExprSlots
 	b.propExprSlots = nil
+	outerForwarded := b.forwardedScope
+	b.forwardedScope = scopeProvider{}
 	childNode := b.buildComponentNode(childFn, string(childID))
+	if !provider.ok {
+		provider = b.forwardedScope
+	}
+	b.forwardedScope = outerForwarded
 	propReaders := b.propExprSlots
 	b.propExprSlots = outerPropSlots
 	b.popComponentCtx()
@@ -734,8 +758,22 @@ func (b *builder) buildComponentCallSiteSlots(el *ast.JSXElement, childFn *ast.F
 	if provider.ok {
 		b.contextScopes = cloneScopeMap(savedScopes)
 		b.contextScopes[provider.ctx] = provider.ref
+		if forwardsChildren(el.Children) {
+			b.forwardedScope = provider
+		}
 	}
 	return b.buildCallSiteChildSlots(el.Children, string(childID))
+}
+
+// forwardsChildren reports whether call-site children hold the enclosing
+// component's own `{props.children}`.
+func forwardsChildren(children []ast.JSXChild) bool {
+	for _, c := range children {
+		if ec, ok := c.(*ast.JSXExprContainer); ok && ec.Expression != nil && isChildrenPlaceholderExpr(ec.Expression) {
+			return true
+		}
+	}
+	return false
 }
 
 // maxChildrenCopies caps how many instances of the call-site children one
@@ -880,6 +918,10 @@ func (b *builder) completeSSREvalBindings(childNode *ComponentNode, childFn *ast
 	for name, val := range childNode.LocalVars {
 		if _, exists := childNode.SSREvalBindings[name]; !exists {
 			childNode.SSREvalBindings[name] = val
+			if childNode.SSREvalLocals == nil {
+				childNode.SSREvalLocals = make(map[string]bool)
+			}
+			childNode.SSREvalLocals[name] = true
 		}
 	}
 }
@@ -1238,4 +1280,25 @@ func markCallSiteRoot(el *ast.JSXElement, token string) {
 		return
 	}
 	el.Opening.Attributes = append(el.Opening.Attributes, &ast.JSXAttr{Name: jsxsrc.AttrComp, Value: &ast.Literal{Kind: ast.StringLit, Value: token}})
+}
+
+// singleTextChild reports whether children are one text node or one
+// expression container (whitespace-only text aside), the shape React passes
+// as a single value rather than an array.
+func singleTextChild(children []ast.JSXChild) bool {
+	n := 0
+	for _, child := range children {
+		switch c := child.(type) {
+		case *ast.JSXText:
+			if c.Value == "" {
+				continue
+			}
+		case *ast.JSXExprContainer:
+			if c.Expression == nil {
+				continue
+			}
+		}
+		n++
+	}
+	return n == 1
 }

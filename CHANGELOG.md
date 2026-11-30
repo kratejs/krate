@@ -796,6 +796,113 @@ host code runs in the native process. Names and options may change between relea
 
 ### Fixed
 
+- Root-relative links in a content collection entry's `html` get the base path, as Markdown pages' links
+  already did; only its images did.
+- `krate serve` / `krate start`: a page built at an `/api` path (`src/pages/api.tsx`) is served at `/api/`
+  when no API route answers it, and an app without any API backend answers other `/api/...` paths with its
+  404 page; both got a 502 from an API sidecar that was never started.
+- `@krate/base-docs-theme`: the phone table-of-contents bar kept `--toc-bar-height: 0px` in light mode, so
+  "On this page" overlapped the content under 1024px. The light tokens are now declared on `:root` instead
+  of `:root, :root[data-theme="light"]`, so the phone rule applies and a design system that maps `--krate-*`
+  at `:root` is no longer outranked.
+- Markdown footnote back links are named "Back to reference N" (`aria-label`) and their arrow is
+  `aria-hidden`; the link's accessible name was the arrow character.
+- CSS-signal tabs in a list with `aria-orientation="vertical"` move with Up and Down; the enhancer ignored
+  both keys on every tab.
+- Escape in a CSS-signal dialog returns focus to its trigger after a radio, checkbox or switch inside the
+  dialog changed. The enhancer took any checked input in the scope for the one that opened it (and fired
+  `krateopenchange` for it), so focus fell to the page.
+- The built-in `Icon` type accepts `size` (a number or a string), which the compiler already expands to
+  `width` and `height`; `krate typecheck` reported TS2322 for `<Icon name="..." size={20} />`.
+- `SyntaxHighlight` and `Code` wrap every line in `<span class="line">` whenever `highlight` is set, also
+  when it marks no line (`highlight=""`, `"0"`, a line past the end); before, only a spec that matched a line
+  added the wrappers, and a `SyntaxHighlight` written directly in a page ignored `highlight` altogether.
+- A component that changed a module variable while rendering (`var seq = 0; function Item() { ... ++seq ... }`)
+  rendered the same value in every instance at build time, with no diagnostic. The build now warns with KR8362
+  and points to `useId()`; changes in event handlers and effects are not reported.
+
+- A module constant whose initializer called a function of its module (`const rows = Array.from({ length: 3 },
+  (_, i) => row(i))`) was not evaluated: the page rendered an empty slot and shipped the runtime, and the same
+  constant imported into another module failed the build with KR8352 (`unresolved identifier row`). Module
+  functions are now callable from module constant initializers at build time.
+
+- A component rendered at build time received a single text child (`<T>Save changes</T>`) as an object, so
+  `typeof props.children === "string"` was false and the text could not become an attribute. As in React, a single
+  text child is now a string.
+
+- A boolean attribute set to the empty string (`inert=""`, or `{...{ inert: "" }}` for an attribute TSX does not
+  type) was left out of the HTML with no diagnostic. As in React 19 an empty string is false for these, so the
+  output is unchanged, but the build now warns with KR8361 and suggests `inert` or `inert={true}`.
+
+- A JSX element with the same attribute twice (`<div class="a" class="b">`) kept both in the HTML, so the browser
+  used the first. The later attribute now wins, as in React, and the build warns with KR8359 (TypeScript's
+  TS17001).
+
+- In a component rendered at build time, `props.x` for a prop the caller left out read a local variable named `x`
+  (`var className = "a " + (props.className || "")` rendered `class="a a "`). As documented, an omitted prop is
+  `undefined`; the component's folded locals no longer leak into its `props` object.
+
+- A value of a component without state that formats with `Intl` (`Intl.DateTimeFormat`, `Intl.NumberFormat`) or a
+  locale or time zone the build does not model (`toLocaleDateString("en-GB")`) rendered empty and made the page
+  ship the runtime, with no diagnostic. The build now warns with KR8358, naming the expression and suggesting
+  the formats it evaluates.
+
+- A page or component with no state that read the build clock or `Math.random()` (`{new Date().getFullYear()}`,
+  `{Date.now()}`) hydrated to compute the value again, shipping the runtime to a page with nothing interactive on
+  it. As documented, the build-time value is final in a component that ships no code, so it now stays static.
+
+- A `<Slot>` whose child is a component that does not forward its props (`<Slot aria-describedby="tip"><Button /></Slot>`)
+  lost the Slot's attributes in the static HTML, while the client `Slot` sets them on the child's root element.
+  The build now adds the Slot's attributes the root lacks, and its class tokens, to that root element.
+
+- `Math.atan2`, `Math.atan`, `Math.hypot`, `Math.asin`, `Math.acos`, the hyperbolic functions, `Math.expm1`,
+  `Math.log1p`, `Math.fround`, `Math.clz32` and `Math.imul` were not evaluated at build time, so a static
+  page that used one rendered an empty slot and shipped the runtime to fill it in. They now fold like
+  `Math.sqrt`.
+
+- A CSS-signal scope root rendered as a static member of another component (`Stepper.Wizard = Wizard`, used
+  as `<Stepper.Wizard>`) gives its controller radios and its parts' trigger labels the same ids; the labels
+  took the tag name and pointed at no radio.
+- Pages generated from `generateStaticParams` get their CSS-signal output: the rules in the page stylesheet,
+  the ARIA script, and wired triggers and panels. A page whose own body declared a scope rendered plain
+  labels and always-visible panels, and the rules and script were missing on every such page.
+- CSS-signal triggers and panels spread in the rows of a `.map()` over a build-time array, in the component
+  that declares the scope, are unrolled; they failed with "the state is rendered as text". Rows of a list that
+  changes in the browser fail with an error that says so, instead of a row template that reads the handle.
+  A panel of phrasing content (`<span>`) gets a `<span>` wrapper, so a panel inside a `<p>` stays valid HTML.
+- CSS-signal options: a component's `value` prop inside a scope root (`<Field value="Editor">` in a
+  `<Dialog.Content>`) no longer adds an option; only the root's parts do. Options a scope declares
+  (`createCSSGroup(null, { options: ['on'] })`) are kept when the call site has part values, and literal
+  `trigger('on')`/`panel('on')` arguments in a part count as options, so such a dialog no longer loses its
+  open option.
+- A component that wraps a CSS-signal root around its children (`<Tabs>{props.children}</Tabs>`) provides the
+  root's scope to the parts its caller passes, which failed with "CSS scope helper spread ... is not bound to
+  a scope handle". A component that wraps a part (`<Tabs.Trigger value={props.value}>`) is wired to the root
+  it is placed under; it rendered a plain button before.
+- A part assigned from another module of a package (`AlertDialog.Title = DialogTitle`) is a part whatever
+  order the package's barrel lists the modules in. Listing the borrowing module first made its parts
+  external React islands (KR8009 asking for Preact).
+- A component imported from a package under a built-in tag name (`import { Link } from "@acme/ui"`) renders
+  the package's component instead of Krate's `<Link>`. A project import already did; `Link`, `Image`, `Icon`
+  and the other built-ins imported from `@krate/runtime` stay built-ins.
+- A `createContext` provider rendered by a component of a module that is not the page passes its value to
+  the parts placed inside it: `<Menu id="a"><Menu.Trigger/></Menu>` in a helper no longer gives the trigger
+  the context's default.
+- A scope component (Tabs, Dialog, ...) rendered by a helper that another build-time component renders no
+  longer fails with KR8321 `<TabsCtx.Provider> does not resolve to a component`: a local helper of a package
+  component, a package component rendered from a local module that is not a page, and wrappers two packages
+  deep.
+- The parts of a compound component answer to an aliased or namespace import: `import { Tabs as KTabs }`
+  then `<KTabs.List>`, and `import * as K from '@krate/components/tooltip'` then `<K.Tooltip.Trigger>`, no
+  longer fail with KR8321. A scope component rendered under an alias from a build-time component keeps its
+  scope (no KR8321 for `<DialogCtx.Provider>`), and its trigger labels point at the instance's controls.
+- A tag or constant no longer resolves to another module's declaration of the same name. Modules reached
+  through `export *` (component packages such as `@krate/components`) now take part in the private renaming
+  that keeps a page's modules apart, and so do the page's own top-level names. A package whose `Tabs` copies
+  the library's no longer fails with "CSS scope helper spread ... not bound" once a page imports
+  `@krate/components`; a page `export default function Table()` renders the page instead of the library
+  `Table`; an alias export (`export { LocalDialog as Dialog }`) is no longer replaced by a library `Dialog`;
+  and a page constant no longer replaces a same-named constant that a component imports.
 - Windows: npm packages installed by pnpm failed to bundle with `Could not resolve` for their own
   dependencies. pnpm links `node_modules` with NTFS junctions, and since Go 1.23 `os.Lstat` no longer reports
   a junction as a symlink and `filepath.EvalSymlinks` no longer follows it, so esbuild and Krate's resolver

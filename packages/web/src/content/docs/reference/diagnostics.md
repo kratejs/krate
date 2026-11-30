@@ -372,7 +372,7 @@ Krate wraps each export of a `"use client"` module in a client boundary, so it m
 
 **One name imported from two modules**
 
-Two modules export the same name and a page imports it from both, for example `import { Card as A } from "./a"` and `import { Card as B } from "./b"`. Modules on a page share one namespace, so Krate gives one of the exports a private name and rewrites the imports to match, and this is not reported. A named re-export (`export { Card } from`) is rewritten to follow the rename too. It is reported when neither module can be renamed because something reads export names from source: `export *` or `export * as`, an import followed by an export, the page's own module, an `import()`, a "use client" or "use server" module, or an alias export (`export { x as Card }`). Both imports then resolve to one declaration and the page shows the wrong output. Rename one of the exports. Private names and default exports do not have this problem. This is a warning.
+Two modules export the same name and a page imports it from both, for example `import { Card as A } from "./a"` and `import { Card as B } from "./b"`. Modules on a page share one namespace, so Krate gives one of the exports a private name and rewrites the imports to match, and this is not reported. A named re-export (`export { Card } from`) is rewritten to follow the rename too, and so is an import through `export *` or `export * as`. It is reported when neither module can be renamed because something reads export names from source: an import followed by an export, the page's own module, an `import()`, a "use client" or "use server" module, or an alias export (`export { x as Card }`). Both imports then resolve to one declaration and the page shows the wrong output. Rename one of the exports. Private names and default exports do not have this problem. This is a warning.
 
 ### KR7117
 
@@ -1216,11 +1216,35 @@ The build runs the statements of a component body that build up a value (loops, 
 
 A component without state (no `"use client"`, no signals or handlers) is rendered at build time and sends no code to the browser. When it renders a client component, the props it passes are written into the page's hydration script, so they must be values the build can determine, such as literals, module constants, or its own props when the caller passes literal values. This prop reads one of that component's params or locals whose value the build could not determine, so the client component receives `undefined` for it after hydration (the server-rendered markup is unaffected). Pass a value known at build time, or mark the component that computes the value `"use client"` so the computation runs in the browser too.
 
+### KR8358
+
+**Locale formatting cannot run at build time**
+
+A component without state is rendered at build time, but the build has no `Intl` and models only the en-US locale in the UTC time zone for `toLocaleDateString`, `toLocaleTimeString` and `toLocaleString` (see Dates and times at build time). This value uses `Intl` (`Intl.DateTimeFormat`, `Intl.NumberFormat`, ...), another locale or time zone, `localeCompare`, or a number's `toLocaleString`, so the build cannot compute it: the markup is empty until the page hydrates, and the page ships the runtime only to fill it in. Format with values the build evaluates (`toISOString()`, the `getUTC*` methods, `toLocaleDateString("en-US", { timeZone: "UTC" })`, or a table of names), or pass the formatted text as a prop.
+
+### KR8359
+
+**JSX attribute given more than once**
+
+An element or component has the same attribute twice (`<div class="a" class="b">`). As in React, where JSX attributes become the keys of one props object, the last one wins and the earlier ones are dropped from the output. TypeScript reports this as error TS17001. Remove the attribute that should not apply, or merge the values into one attribute. A spread (`{...props}`) that sets the same name is not reported: overriding a spread is intended.
+
 ### KR8360
 
 **Component state resets when the condition flips**
 
 `cond ? <Form mode="edit" /> : <Form mode="new" />` renders the same component type at the same position. React keeps that instance when `cond` flips, so its state, effects and refs survive, and Krate does the same by lowering the pair to one element with conditional props (`<Form mode={cond ? "edit" : "new"} />`). A few shapes cannot be lowered that way: a render-prop function as children, a spread whose position differs between the branches, a `ref` that differs, a condition with side effects, a lazy component, or an external island. For those the branch that is shown is mounted and the other is unmounted, so flipping the condition restarts the component with fresh state and runs its cleanups and mount effects again. Render one element and pass the differing values as props, make both branches the same shape, or give the branches different `key` props when the restart is what you want (different keys never warn).
+
+### KR8361
+
+**Boolean attribute set to an empty string**
+
+A boolean HTML attribute (`inert`, `hidden`, `disabled`, `open`, ...) is given the empty string, written directly (`inert=""`) or through an object spread (`{...{ inert: "" }}`). As in React 19, a boolean attribute is set from the truthiness of its value, and an empty string is false, so the attribute is left out of the HTML. Write the bare attribute or `={true}` to set it, or `={false}` to leave it out.
+
+### KR8362
+
+**Component changes module state while rendering**
+
+A component assigns to or increments a module-level `let` or `var` in its body (`var seq = 0; function Item() { const id = "i-" + ++seq; ... }`). The build renders each instance on its own, starting from the module's initial values, so the instances do not see each other's changes (every `Item` gets `i-1`), and a component that hydrates counts again in the browser, so the two can disagree. Rendering should not change module state, as in React. For an id that is unique per instance use `useId()`; otherwise derive the value from props, or change the variable in an event handler or effect, which are not reported.
 
 ### KR8601
 

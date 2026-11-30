@@ -64,8 +64,17 @@ func ParseLineRanges(spec string) [][2]int {
 }
 
 // HighlightThemeLines is HighlightTheme with the given lines (a spec such as
-// "1,3-5") wrapped in <span class="hl"> so a stylesheet can mark them.
+// "1,3-5") wrapped in <span class="hl"> so a stylesheet can mark them. Every
+// line gets its <span class="line"> wrapper whenever lines is not empty, even
+// if the spec marks no line of the code.
 func HighlightThemeLines(code, lang, theme, lines string) string {
+	return HighlightBlock(code, lang, theme, lines, lines != "")
+}
+
+// HighlightBlock is HighlightThemeLines with the line wrappers chosen by the
+// caller: wrapLines writes one <span class="line"><span class="cl"> per line
+// (marked or not), and without it only a spec that marks a line adds them.
+func HighlightBlock(code, lang, theme, lines string, wrapLines bool) string {
 	lexer := chroma.Lexer(nil)
 	if lang != "" {
 		l := lexers.Get(lang)
@@ -85,8 +94,9 @@ func HighlightThemeLines(code, lang, theme, lines string) string {
 	style := styleFor(theme)
 
 	ranges := ParseLineRanges(lines)
+	wrap := wrapLines || len(ranges) > 0
 	f := bareFormatter
-	if len(ranges) > 0 {
+	if wrap {
 		f = html.New(html.WithClasses(true), html.WithLineNumbers(false), html.HighlightLines(ranges))
 	}
 	var buf bytes.Buffer
@@ -95,7 +105,7 @@ func HighlightThemeLines(code, lang, theme, lines string) string {
 	}
 
 	raw := buf.String()
-	if len(ranges) == 0 {
+	if !wrap {
 		return raw
 	}
 	// Strip the outer <pre class="chroma"><code>...</code></pre> wrapper that

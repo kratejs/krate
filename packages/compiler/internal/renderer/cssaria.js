@@ -78,7 +78,7 @@ D.addEventListener("click",function(e){var l=lab(e.target);if(l)last=l},true);
 function hid(e){return!!e&&e.tagName==="INPUT"&&e.getAttribute("aria-hidden")==="true"}
 D.addEventListener("change",function(e){
 var i=e.target,a=i.closest?i.closest("[data-kz]"):null;
-if(!a||i.tagName!=="INPUT")return;
+if(!a||!hid(i))return;
 var act=D.activeElement,from=lab(act)||last,tgt=null;
 var lost=!act||act===D.body||hid(act)||!vis(act);
 last=null;
@@ -138,8 +138,9 @@ var rtl=getComputedStyle(l).direction==="rtl",dir=k==="ArrowRight"?(rtl?"prev":"
 if(!dir)return;
 var n;
 if(r==="tab"||r==="option"){
-if(k==="ArrowDown"&&r==="tab"||k==="ArrowUp"&&r==="tab")return;
-n=move($("label[data-ka=t]",l.closest("[role=tablist],[role=listbox]")||a).filter(vis),l,dir);
+var tl=l.closest("[role=tablist],[role=listbox]");
+if(r==="tab"&&(k==="ArrowDown"||k==="ArrowUp")&&!(tl&&tl.getAttribute("aria-orientation")==="vertical"))return;
+n=move($("label[data-ka=t]",tl||a).filter(vis),l,dir);
 if(n){e.preventDefault();n.focus();n.click()}
 }else if(r==="menuitem"&&mk==="c"){
 var pm=l.closest("[role=menu]");

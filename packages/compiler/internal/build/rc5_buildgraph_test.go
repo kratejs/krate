@@ -169,8 +169,10 @@ export default function Home() { return <p>{SHARED_MAX + OTHER + Object.keys(all
 func TestExportClashNamesProjectRelativeFiles(t *testing.T) {
 	t.Parallel()
 	b, _ := hooksProject(t, map[string]string{
-		"src/a/settings.ts": `export const LIMIT = 1;`,
-		"src/b/settings.ts": `export const LIMIT = 2;`,
+		"src/a/settings.ts": `const LIMIT_A = 1;
+export { LIMIT_A as LIMIT };`,
+		"src/b/settings.ts": `const LIMIT_B = 2;
+export { LIMIT_B as LIMIT };`,
 		"src/barrel.ts": `export * from "./a/settings";
 export * from "./b/settings";`,
 		"src/pages/index.tsx": `import { LIMIT } from "../a/settings";

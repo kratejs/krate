@@ -33,7 +33,9 @@ no runtime expression for either value.
   that does not fold (it reads a signal, or something only known at request
   time) leaves the whole object to the runtime; the key is never replaced by
   the expression's spelling.
-- Module constants and imported constants that resolve to literal values.
+- Module constants and imported constants that resolve to literal values,
+  including ones whose initializer calls a function of their module
+  (`const rows = Array.from({ length: 3 }, (_, i) => row(i))`).
 - Component locals, including destructuring.
 - Local helper functions whose bodies stay within the pure subset.
 - Bounded `for`, `while`, and `for-of` loops that build known arrays.
@@ -163,6 +165,12 @@ statement. A component rendered at build time (`@static`, `@server`) has no run
 time, so the build fails with [KR8322](/docs/reference/diagnostics/#kr8322).
 Make the top-level code plain, or compute the value in one expression.
 
+A component that changes a module variable while it renders (`var seq = 0;
+function Item() { const id = "i-" + ++seq; ... }`) does not count up: each
+instance is rendered at build time from the module's initial values. The build
+warns with [KR8362](/docs/reference/diagnostics/#kr8362); use `useId()` for an
+id per instance.
+
 ## Setup code in the browser
 
 A top-level call, `new` expression or property assignment of a client module
@@ -247,7 +255,13 @@ after hydration.
 Krate does not evaluate values that depend on time, randomness, I/O, the
 environment, or imported executable code. Expressions using `Date`,
 `Math.random`, `fetch`, `process`, `Intl`, or locale-dependent string methods
-stay runtime values. This keeps builds deterministic and reproducible.
+stay runtime values. This keeps builds deterministic and reproducible. (A
+component without state is the exception for the clock and `Math.random`: see
+[Dates and times at build time](/docs/features/data-fetching/#dates-and-times-at-build-time).)
+When a component without state renders a value that uses `Intl` or a locale
+the build does not model, the build warns with
+[KR8358](/docs/reference/diagnostics/#kr8358): the value is empty in the HTML
+and the page hydrates only to compute it.
 
 A constrained JavaScript-engine fallback handles pure built-ins that the Go
 constant interpreter does not model, such as `new Array(...)`. The fallback only

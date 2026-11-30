@@ -336,10 +336,12 @@ function shouldHighlight(ranges: [number, number][], idx: number, line: number):
 }
 
 /** Writes tokens as chroma's HTML formatter does (class mode, no line numbers). */
-function format(tokens: Tok[], ranges: [number, number][]): string {
+function format(tokens: Tok[], spec: string | undefined): string {
   const lines = splitLines(tokens);
-  // Line wrappers only carry the highlight class, so unmarked code omits them.
-  const wrap = ranges.length > 0;
+  const ranges = spec ? parseLineRanges(spec).sort((a, b) => a[0] - b[0]) : [];
+  // Line wrappers are written whenever a spec is given, even one that marks no
+  // line; code without one omits them.
+  const wrap = spec !== undefined || ranges.length > 0;
   let html = "";
   let idx = 0;
   for (let i = 0; i < lines.length; i++) {
@@ -400,7 +402,7 @@ export function highlight(
   } finally {
     deadline = Infinity;
   }
-  return format(out, lines ? parseLineRanges(lines).sort((a, b) => a[0] - b[0]) : []);
+  return format(out, lines);
 }
 
 function longestLine(s: string): number {
@@ -456,7 +458,7 @@ export function plainLines(code: string, lines?: string): string {
   const re = /[^\n]+|\n/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) out.push(["", m[0]]);
-  return format(out, lines ? parseLineRanges(lines).sort((a, b) => a[0] - b[0]) : []);
+  return format(out, lines);
 }
 
 /** Names of the registered languages, for tests. */

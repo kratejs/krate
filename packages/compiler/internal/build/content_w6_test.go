@@ -58,3 +58,33 @@ export default function Home() {
 		}
 	}
 }
+
+// TestCollectionEntryHTMLGetsBasePath checks root-relative links and images
+// in a collection entry's html get the base path, as in Markdown pages.
+func TestCollectionEntryHTMLGetsBasePath(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeFileRel(t, root, "src/pages/index.tsx", `import { getCollection } from "krate/content";
+export default function Home() {
+  const post = getCollection("blog")[0];
+  return <main><article innerHTML={post.html} /></main>;
+}
+`)
+	writeFileRel(t, root, "content/blog/hello.md", "---\ntitle: Hello\n---\nSee [flags](/flags/), [rel](flags/), [ext](https://example.com/x) and [hash](#top).\n")
+	cfg := contentConfigFor(root, map[string]any{"title": "string"})
+	cfg.BasePath = "/sub"
+	cfg.Minify = false
+	if out, err := captureBuild(New(root, cfg)); err != nil {
+		t.Fatalf("BuildAll: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(filepath.Join(cfg.OutDir, "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(data)
+	for _, want := range []string{`href="/sub/flags/"`, `href="flags/"`, `href="https://example.com/x"`, `href="#top"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("missing %s in:\n%s", want, html)
+		}
+	}
+}

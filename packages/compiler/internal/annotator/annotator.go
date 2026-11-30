@@ -718,7 +718,6 @@ func MergeModuleFunctions(ann *irtree.Annotations, modules []ModuleSource) {
 	for _, mod := range modules {
 		if mod.Program != nil {
 			collectFunctionsWithSource(mod.Program.Body, ann.Functions, ann.ComponentSources, ann.ComponentRaw, mod.Path, mod.RawSource)
-			collectMemberComponents(mod.Program.Body, ann.Functions)
 			if ann.ClassComponents == nil {
 				ann.ClassComponents = make(map[string]bool)
 			}
@@ -745,6 +744,15 @@ func MergeModuleFunctions(ann *irtree.Annotations, modules []ModuleSource) {
 					ann.ContextDefaults[name] = def
 				}
 			}
+		}
+	}
+	// Member assignments (`AlertDialog.Title = DialogTitle`) can name a
+	// function of a module that comes later in bundle order (a barrel listing
+	// the borrowing module first), so they are read once every module's
+	// functions are known.
+	for _, mod := range modules {
+		if mod.Program != nil {
+			collectMemberComponents(mod.Program.Body, ann.Functions)
 		}
 	}
 	// Re-walk used components to pick up newly discovered functions. The used
@@ -796,18 +804,41 @@ func MergeImportAliases(ann *irtree.Annotations, modules []ModuleSource, entry M
 		aliasLocals = append(aliasLocals, local)
 	}
 	sort.Strings(aliasLocals)
+	members := map[string][]string{} // declared root -> its member tags
+	for name := range ann.Functions {
+		if root, _, ok := strings.Cut(name, "."); ok {
+			members[root] = append(members[root], name)
+		}
+	}
+	alias := func(local, declared string) {
+		fn := ann.Functions[declared]
+		if fn == nil {
+			return
+		}
+		if _, exists := ann.Functions[local]; exists {
+			return
+		}
+		ann.Functions[local] = fn
+		// The alias is classified against the file that declares the
+		// component, not an empty source.
+		if src, ok := ann.ComponentSources[declared]; ok && ann.ComponentSources[local] == "" {
+			ann.ComponentSources[local] = src
+			ann.ComponentRaw[local] = ann.ComponentRaw[declared]
+		}
+	}
 	for _, local := range aliasLocals {
 		declared := aliases[local]
-		if fn := ann.Functions[declared]; fn != nil {
-			if _, exists := ann.Functions[local]; !exists {
-				ann.Functions[local] = fn
-				// The alias is classified against the file that declares the
-				// component, not an empty source.
-				if src, ok := ann.ComponentSources[declared]; ok && ann.ComponentSources[local] == "" {
-					ann.ComponentSources[local] = src
-					ann.ComponentRaw[local] = ann.ComponentRaw[declared]
-				}
-			}
+		alias(local, declared)
+		// `import { Tabs as T }` then <T.List>, or `import * as K` then
+		// <K.Tabs.List>: the parts assigned to the declared root
+		// (`Tabs.List = TabsList`) answer to the alias too.
+		if strings.Contains(declared, ".") {
+			continue
+		}
+		parts := members[declared]
+		sort.Strings(parts)
+		for _, member := range parts {
+			alias(local+strings.TrimPrefix(member, declared), member)
 		}
 	}
 	// Re-walk used components so aliased references from the entry are
@@ -944,23 +975,26 @@ func resolveExportedName(res *bundler.ImportResolver, path, exportName string, b
 		if exp.Default {
 			continue
 		}
+		// The bundler may have moved an export to a private name
+		// (bundler.OriginalName) behind a barrel that still asks for the
+		// written one.
 		for _, n := range exp.Named {
-			if n.Remote == exportName {
+			if n.Remote == exportName || bundler.OriginalName(n.Remote) == exportName {
 				return n.Local
 			}
 		}
 		switch d := exp.Declaration.(type) {
 		case *ast.FnDecl:
-			if d.Name == exportName {
+			if bundler.OriginalName(d.Name) == exportName {
 				return d.Name
 			}
 		case *ast.ClassDecl:
-			if d.Name == exportName {
+			if bundler.OriginalName(d.Name) == exportName {
 				return d.Name
 			}
 		case *ast.VarStmt:
 			for _, decl := range d.Decls {
-				if decl.Name == exportName {
+				if bundler.OriginalName(decl.Name) == exportName {
 					return decl.Name
 				}
 			}
@@ -1036,7 +1070,8 @@ func addNamespaceExports(aliases map[string]string, ns string, res *bundler.Impo
 // function declaration in a module body, so dotted JSX tags resolve. It also
 // follows simple aliases (`var Root2 = Popover`) and named export renames
 // (`export { Root2 as Root }`), which is how compiled libraries expose their
-// public compound components.
+// public compound components. A member is keyed by its written name when the
+// bundler moved it to a private one (bundler.OriginalName).
 func addNamespaceAliases(aliases map[string]string, ns string, body []ast.Stmt) {
 	varAlias := map[string]string{}
 	declareVar := func(v *ast.VarStmt) {
@@ -1048,20 +1083,20 @@ func addNamespaceAliases(aliases map[string]string, ns string, body []ast.Stmt) 
 				varAlias[decl.Name] = id.Name
 				continue
 			}
-			aliases[ns+"."+decl.Name] = decl.Name
+			aliases[ns+"."+bundler.OriginalName(decl.Name)] = decl.Name
 		}
 	}
 	for _, stmt := range body {
 		switch d := stmt.(type) {
 		case *ast.FnDecl:
 			if d.Name != "" {
-				aliases[ns+"."+d.Name] = d.Name
+				aliases[ns+"."+bundler.OriginalName(d.Name)] = d.Name
 			}
 		case *ast.VarStmt:
 			declareVar(d)
 		case *ast.ExportStmt:
 			if d2, ok := d.Declaration.(*ast.FnDecl); ok && d2.Name != "" {
-				aliases[ns+"."+d2.Name] = d2.Name
+				aliases[ns+"."+bundler.OriginalName(d2.Name)] = d2.Name
 			}
 			if v, ok := d.Declaration.(*ast.VarStmt); ok {
 				declareVar(v)
@@ -1078,7 +1113,7 @@ func addNamespaceAliases(aliases map[string]string, ns string, body []ast.Stmt) 
 			if t, ok := varAlias[target]; ok {
 				target = t
 			}
-			aliases[ns+"."+n.Remote] = target
+			aliases[ns+"."+bundler.OriginalName(n.Remote)] = target
 		}
 	}
 }

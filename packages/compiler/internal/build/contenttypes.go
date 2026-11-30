@@ -217,6 +217,8 @@ func discoverContentEntries(root, dir string, mdCfg markdown.Config, warnStatic 
 		entryCfg.ImageURL = markdown.LocalImageResolver(root, path, base, func(abs, siteURL string) {
 			assets[abs] = siteURL
 		})
+		// Root-relative links get the base path, as in Markdown pages.
+		entryCfg.LinkURL = markdown.RootLinkResolver(base)
 		compiled := markdown.Compile(raw, entryCfg, markdown.Options{MDX: ext == ".mdx"})
 		html := compiled.StaticHTML(entryCfg)
 		diags := compiled.Diags

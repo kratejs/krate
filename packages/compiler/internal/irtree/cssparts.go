@@ -71,6 +71,42 @@ func hasScopeHelperSpread(fn *ast.FnDecl) bool {
 	return exprHasScopeSpread(ret.Value)
 }
 
+// rendersScopePart reports whether a component renders, through components of
+// its own, a scope part (a component with a scope-helper spread) without a
+// scope root of its own around it: a wrapper such as
+// `function MyTrigger(p) { return <Tabs.Trigger value={p.value}/> }`. Such a
+// wrapper is built through the slot tree, so the part inside it reads the
+// scope its call site provides instead of rendering as plain markup.
+func (b *builder) rendersScopePart(fn *ast.FnDecl) bool {
+	if fn == nil {
+		return false
+	}
+	if b.scopePartReach == nil {
+		b.scopePartReach = map[*ast.FnDecl]bool{}
+	}
+	if v, ok := b.scopePartReach[fn]; ok {
+		return v
+	}
+	b.scopePartReach[fn] = false
+	found := false
+	for _, name := range jsxElementNames(fn.Body) {
+		child := b.functions[name]
+		if child == nil || child == fn {
+			continue
+		}
+		if b.declaresCSSTScope(child) {
+			// The part is under a root this component renders itself.
+			found = false
+			break
+		}
+		if hasScopeHelperSpread(child) || b.rendersScopePart(child) {
+			found = true
+		}
+	}
+	b.scopePartReach[fn] = found
+	return found
+}
+
 func exprHasScopeSpread(expr ast.Expr) bool {
 	switch e := expr.(type) {
 	case *ast.JSXElement:
@@ -101,6 +137,23 @@ func exprHasScopeSpread(expr ast.Expr) bool {
 		return exprHasScopeSpread(e.Left) || exprHasScopeSpread(e.Right)
 	}
 	return false
+}
+
+// hasScopeSpreadIn reports whether any JSX element under node carries a
+// scope-helper spread.
+func hasScopeSpreadIn(node any) bool {
+	found := false
+	WalkAST(node, func(n any) bool {
+		if el, ok := n.(*ast.JSXElement); ok && el.Opening != nil {
+			for _, attr := range el.Opening.Attributes {
+				if attr != nil && attr.Spread && isScopeHelperExpr(attr.Value) {
+					found = true
+				}
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 func childHasScopeSpread(child ast.JSXChild) bool {
@@ -633,7 +686,10 @@ func (b *builder) collectPartValues(root *ast.JSXElement) []string {
 			return
 		}
 		name := el.Opening.Name
-		if len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z' {
+		if len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z' && b.isScopePart(name, rootName) {
+			for _, v := range literalHelperOptions(b.functions[name]) {
+				add(v)
+			}
 			if hasAttr(el, "value") && name != rootName && strings.HasPrefix(name, rootName) {
 				if trig, pan := partHelpers(b.functions[name]); trig || pan {
 					if trig {
@@ -663,7 +719,16 @@ func (b *builder) collectPartValues(root *ast.JSXElement) []string {
 		}
 		walkChildren(el.Children, depth)
 	}
+	forwarded := false
 	walkExpr = func(expr ast.Expr, depth int) {
+		if isChildrenPlaceholderExpr(expr) && !forwarded {
+			// A wrapper's `<Tabs>{props.children}</Tabs>`: the parts are the
+			// wrapper's call-site children.
+			forwarded = true
+			walkChildren(b.callSiteChildren, depth)
+			forwarded = false
+			return
+		}
 		switch e := expr.(type) {
 		case *ast.JSXElement:
 			walkEl(e, depth)
@@ -723,6 +788,42 @@ func (b *builder) collectPartValues(root *ast.JSXElement) []string {
 	walkChildren(root.Children, 0)
 	b.warnUnpairedDefaultParts(rootName, defaulted, explicit)
 	return options
+}
+
+// isScopePart reports whether the element named name under a scope root is
+// one of its parts, whose `value` is an option: a namespaced part of the root
+// (`Tabs.Trigger`), or a component that uses a scope helper itself or through
+// a component it renders. Other components' `value` props (a form field in a
+// dialog) are not options.
+func (b *builder) isScopePart(name, rootName string) bool {
+	if name != rootName && strings.HasPrefix(name, rootName) {
+		return true
+	}
+	fn := b.functions[name]
+	return fn != nil && (hasScopeHelperSpread(fn) || b.rendersScopePart(fn))
+}
+
+// literalHelperOptions returns the literal options a part passes to its scope
+// helpers (`s.trigger('on')`, `s.panel('on')`).
+func literalHelperOptions(fn *ast.FnDecl) []string {
+	if fn == nil {
+		return nil
+	}
+	var out []string
+	WalkAST(fn.Body, func(n any) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) != 1 || !isScopeHelperExpr(call) {
+			return true
+		}
+		if prop := call.Callee.(*ast.MemberExpr).Property.(*ast.Identifier); prop.Name != "trigger" && prop.Name != "panel" {
+			return true
+		}
+		if lit, ok := call.Args[0].(*ast.Literal); ok && (lit.Kind == ast.StringLit || lit.Kind == ast.NumberLit) {
+			out = append(out, lit.Value)
+		}
+		return true
+	})
+	return out
 }
 
 // defaultedPart is a trigger or panel part written without a `value`.

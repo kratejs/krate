@@ -377,7 +377,7 @@ func analyzeBody(ns, component string, body []ast.Stmt, index indexFor, partsOpt
 			} else if !contains(options, initial) {
 				options = append([]string{initial}, options...)
 			}
-			initial, options = a.useParts(initial, options, false)
+			initial, options = a.useParts(initial, options, false, len(d.Options) > 0)
 			a.addScope(&Scope{Kind: KindChoice, Var: d.Name, Setter: d.Setter, Initial: initial, Options: options, Role: roleFor(KindChoice, d.As, d.Aria, d.AriaAttrs), Label: d.Label, FormName: d.FormName, Disabled: d.Disabled, Anchor: d.Anchor, Transition: d.Transition, Vars: d.Vars})
 		case sigutil.CSSKindToggle:
 			if d.VarErr != "" {
@@ -407,7 +407,7 @@ func analyzeBody(ns, component string, body []ast.Stmt, index indexFor, partsOpt
 				a.errs = append(a.errs, "createCSSFlags needs a literal array of flag names and a setter")
 				continue
 			}
-			_, flagOptions := a.useParts("", d.Options, false)
+			_, flagOptions := a.useParts("", d.Options, false, len(d.Options) > 0)
 			a.addScope(&Scope{Kind: KindFlags, Var: d.Name, Setter: d.Setter, Options: flagOptions, Role: roleFor(KindFlags, d.As, d.Aria, d.AriaAttrs), Label: d.Label, FormName: d.FormName, Disabled: d.Disabled, Anchor: d.Anchor, Transition: d.Transition, Vars: d.Vars})
 		case sigutil.CSSKindGroup:
 			if d.VarErr != "" {
@@ -434,7 +434,7 @@ func analyzeBody(ns, component string, body []ast.Stmt, index indexFor, partsOpt
 					options = append(options, o)
 				}
 			}
-			initial, options = a.useParts(initial, options, true)
+			initial, options = a.useParts(initial, options, true, len(d.Options) > 0)
 			closed := initial == closedOption
 			if !contains(options, closedOption) {
 				options = append(options, closedOption)
@@ -560,14 +560,22 @@ func analyzeBody(ns, component string, body []ast.Stmt, index indexFor, partsOpt
 }
 
 // useParts returns the effective (initial, options) for the first choice-like
-// scope, substituting the call-site part-supplied option universe when present.
-// Subsequent choice-like scopes are untouched (a scope root has one primary
+// scope, substituting the call-site part-supplied option universe when present
+// and the scope declares no options of its own (explicit). Subsequent choice-like scopes are untouched (a scope root has one primary
 // enumerated scope).
-func (a *Analyzer) useParts(initial string, options []string, zeroIsClosed bool) (string, []string) {
+func (a *Analyzer) useParts(initial string, options []string, zeroIsClosed, explicit bool) (string, []string) {
 	if a.partsOptions == nil || a.partsApplied {
 		return initial, options
 	}
 	a.partsApplied = true
+	if explicit {
+		// Declared options are the universe; the call site only picks the
+		// initial value among them.
+		if a.partsInitial != "" && contains(options, a.partsInitial) {
+			initial = a.partsInitial
+		}
+		return initial, options
+	}
 	opts := append([]string(nil), a.partsOptions...)
 	ini := initial
 	if a.partsInitial != "" {
