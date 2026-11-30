@@ -1,0 +1,205 @@
+package build
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/kratejs/krate/packages/compiler/internal/config"
+)
+
+// A JSX tag names the binding of the module it is written in, not whatever
+// declaration of that name the page's modules hold. These tests cover the
+// shapes where the compiler used to resolve a tag (or a constant) by name.
+
+// componentsProject builds files in a project inside examples/, so that
+// @krate/components and @krate/runtime resolve from its node_modules. It
+// returns the built HTML of each requested route and the build error.
+func componentsProject(t *testing.T, files map[string]string, routes ...string) (map[string]string, error) {
+	t.Helper()
+	repoRoot, err := repoRootPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	examples := filepath.Join(repoRoot, "examples")
+	if _, err := os.Stat(filepath.Join(examples, "node_modules", "@krate", "components")); err != nil {
+		skipOrFail(t, "examples workspace is not installed: "+err.Error())
+	}
+	root, err := os.MkdirTemp(examples, ".krate-binding-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	writeProject(t, root, files)
+	cfg := config.Default()
+	cfg.PagesDir = filepath.Join(root, "src", "pages")
+	cfg.OutDir = filepath.Join(root, "dist")
+	cfg.Tailwind.Enabled = false
+	cfg.Tailwind.Strict = false
+	b := New(root, cfg)
+	b.SetStderr(&strings.Builder{})
+	if err := b.BuildAll(); err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, r := range routes {
+		out[r] = readOut(t, cfg.OutDir, filepath.Join(r, "index.html"))
+	}
+	return out, nil
+}
+
+var (
+	labelForRe = regexp.MustCompile(`<label[^>]*\bfor=([^ >]+)`)
+	radioIDRe  = regexp.MustCompile(`<input type=radio[^>]*\bid=([^ >]+)`)
+)
+
+// checkTriggersWired fails when a CSS-signal trigger label points at no
+// controller radio of the page.
+func checkTriggersWired(t *testing.T, html string) {
+	t.Helper()
+	ids := map[string]bool{}
+	for _, m := range radioIDRe.FindAllStringSubmatch(html, -1) {
+		ids[m[1]] = true
+	}
+	labels := labelForRe.FindAllStringSubmatch(html, -1)
+	if len(labels) == 0 {
+		t.Fatalf("no trigger labels rendered:\n%s", html)
+	}
+	for _, m := range labels {
+		if !ids[m[1]] {
+			t.Errorf("trigger for=%s has no controller radio:\n%s", m[1], html)
+		}
+	}
+}
+
+// A package whose Tabs copies the library's (its own scope, same names) and
+// a page that also imports the library for something else: the package's
+// Tabs, Tabs.List and scope stay together.
+const acmeTabsSrc = `import { createScope, createCSSChoice } from '@krate/runtime';
+const TabsCtx = createScope<string>();
+export function Tabs(props: any) {
+  const tab = createCSSChoice<string>('', { as: 'tabs' });
+  return <TabsCtx.Provider value={tab}><div class="acme-tabs">{props.children}</div></TabsCtx.Provider>;
+}
+export function TabsList(props: any) { return <div class="acme-tabs-list" role="tablist">{props.children}</div>; }
+export function TabsTrigger(props: any) {
+  const tab = TabsCtx.use();
+  return <button class="acme-tabs-trigger" type="button" {...tab.trigger(props.value)}>{props.children}</button>;
+}
+export function TabsContent(props: any) {
+  const tab = TabsCtx.use();
+  return <div class="acme-tabs-content" {...tab.panel(props.value)}>{props.children}</div>;
+}
+Tabs.List = TabsList;
+Tabs.Trigger = TabsTrigger;
+Tabs.Content = TabsContent;
+`
+
+func TestSameNamedScopeComponentsFromTwoPackages(t *testing.T) {
+	pages, err := componentsProject(t, map[string]string{
+		"node_modules/@acme/ui/package.json": `{"name":"@acme/ui","type":"module","main":"src/index.ts"}`,
+		"node_modules/@acme/ui/src/index.ts": "export * from './tabs';\n",
+		"node_modules/@acme/ui/src/tabs.tsx": acmeTabsSrc,
+		"src/pages/index.tsx": `import { Tabs } from '@acme/ui';
+import * as K from '@krate/components';
+export default function P() {
+  return <main>
+    <Tabs defaultValue="a"><Tabs.List><Tabs.Trigger value="a">A</Tabs.Trigger></Tabs.List><Tabs.Content value="a">pa</Tabs.Content></Tabs>
+    <K.Badge>b</K.Badge>
+  </main>;
+}
+`,
+	}, "")
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	html := pages[""]
+	for _, want := range []string{`class=acme-tabs>`, `class="acme-tabs-trigger`, `krate-badge`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("missing %s:\n%s", want, html)
+		}
+	}
+	checkTriggersWired(t, html)
+}
+
+// An alias export of a local component named like a library component: the
+// importer renders the local one.
+func TestAliasExportIsNotReplacedByLibraryComponent(t *testing.T) {
+	pages, err := componentsProject(t, map[string]string{
+		"src/lib/d.tsx": `function LocalDialog(props: any) { return <div class="local-dialog">{props.children}</div>; }
+export { LocalDialog as Dialog };
+`,
+		"src/pages/index.tsx": `import { Dialog } from '../lib/d';
+import { Badge } from '@krate/components';
+export default function P() { return <main><Dialog>hello</Dialog><Badge>b</Badge></main>; }
+`,
+	}, "")
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	html := pages[""]
+	if !strings.Contains(html, "<div class=local-dialog>hello</div>") || strings.Contains(html, "krate-dialog") {
+		t.Errorf("want the local Dialog:\n%s", html)
+	}
+}
+
+// A page whose default export shares a name with a package export renders the
+// page, not the package component.
+func TestPageDefaultExportKeepsItsName(t *testing.T) {
+	pages, err := componentsProject(t, map[string]string{
+		"src/pages/table.tsx": `import { Badge } from '@krate/components';
+export default function Table() { return <main><h1>Table page</h1><Badge>b</Badge></main>; }
+`,
+	}, "table")
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	html := pages["table"]
+	if !strings.Contains(html, "<h1>Table page</h1>") || strings.Contains(html, "krate-table") {
+		t.Errorf("want the page, not the library Table:\n%s", html)
+	}
+}
+
+// A page constant does not replace a same-named constant that a component
+// imports from another module.
+func TestPageConstantDoesNotReplaceImportedConstant(t *testing.T) {
+	html, _ := buildPlain(t, map[string]string{
+		"src/lib/names.ts": "export var SHORT_NAMES = ['Jan', 'Feb'];\n",
+		"src/lib/month.tsx": `import { SHORT_NAMES } from './names';
+export function Month(props: { idx: number[] }) {
+  var cols = props.idx.map((i) => ({ text: SHORT_NAMES[i] }));
+  return <p>{cols.map((c) => <b>{c.text}</b>)}</p>;
+}
+`,
+		"src/pages/index.tsx": `import { Month } from '../lib/month';
+const SHORT_NAMES = [{ month: '2026-06-01' }];
+export default function P() { return <main><Month idx={[0, 1]} /><i>{SHORT_NAMES.length}</i></main>; }
+`,
+	})
+	if !strings.Contains(html, "<b>Jan</b><b>Feb</b>") || !strings.Contains(html, "<i>1</i>") {
+		t.Errorf("each module must read its own SHORT_NAMES:\n%s", html)
+	}
+}
+
+// Two modules export one name and are reached through `export *` barrels:
+// each importer gets its own.
+func TestStarReexportedExportsKeepTheirOwnBinding(t *testing.T) {
+	html, logged := buildPlain(t, map[string]string{
+		"src/lib/a.ts":   "export function dup() { return 'AAA'; }\n",
+		"src/lib/b.ts":   "export function dup() { return 'BBB'; }\n",
+		"src/lib/sa.ts":  "export * from './a';\n",
+		"src/lib/sb.ts":  "export * from './b';\n",
+		"src/lib/ca.tsx": "import { dup } from './sa';\nexport function Ca() { return <i>{dup()}</i>; }\n",
+		"src/lib/cb.tsx": "import { dup as other } from './sb';\nexport function Cb() { return <u>{other()}</u>; }\n",
+		"src/pages/index.tsx": "import { Ca } from '../lib/ca';\nimport { Cb } from '../lib/cb';\n" +
+			"export default function P() { return <main><Ca /><Cb /></main>; }\n",
+	})
+	if !strings.Contains(html, "<i>AAA</i>") || !strings.Contains(html, "<u>BBB</u>") {
+		t.Errorf("each module must keep its own dup:\n%s\nlog:\n%s", html, logged)
+	}
+	if strings.Contains(logged, "KR7116") {
+		t.Errorf("the clash is resolved, no warning expected:\n%s", logged)
+	}
+}

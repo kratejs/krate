@@ -36,8 +36,8 @@ func TestExportCollisionWarnsOncePerBuild(t *testing.T) {
 		return "import { ra, rb } from '../lib/ab';\nexport default function " + name + "() { return <p>{ra}{rb}</p>; }\n"
 	}
 	_, _, logged := buildFiles(t, map[string]string{
-		"src/lib/a.ts":        "export function dup() { return 'A'; }\n",
-		"src/lib/b.ts":        "export function dup() { return 'B'; }\n",
+		"src/lib/a.ts":        "function dupA() { return 'A'; }\nexport { dupA as dup };\n",
+		"src/lib/b.ts":        "function dupB() { return 'B'; }\nexport { dupB as dup };\n",
 		"src/lib/ca.ts":       "import { dup } from './a';\nexport const ra = dup();\n",
 		"src/lib/cb.ts":       "import { dup } from './b';\nexport const rb = dup();\n",
 		"src/lib/cc.ts":       "import { dup } from './a';\nexport const rc = dup();\n",
