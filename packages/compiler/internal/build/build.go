@@ -3366,24 +3366,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 	pl.Lap("layouts")
 	// Layouts come first (outermost first) so page CSS wins ties.
 	bundle.CSS = b.dedupeModuleCSS(page, joinCSSParts(layoutCSS, bundle.CSS), bundle.CSSModules)
-	// Generated CSS signal rules land in the page's own hashed stylesheet, after
-	// layout CSS so author styles can override the defaults.
-	if choiceCSS != "" {
-		bundle.CSS += "\n" + css.PartMarker("") + choiceCSS
-		// Legacy/hybrid modes drive the class-based stylesheet with a scoped
-		// shim; modern mode stays zero-JS.
-		emitResult.ScriptHTML += b.compatShimHTML()
-		// No-JS legacy engines (no :has(), scripting off) need the reveal-all
-		// fallback, since the shim cannot run.
-		if b.needsNoJSFallback() {
-			emitResult.StyleHTML += noJSFallbackHTML(tree.NoJSFallbackCSS)
-		}
-	}
-	// ARIA roles that need synthesized state (tabs/listbox/disclosure) inject a
-	// tiny inline synchroniser. Every other CSS-signal page stays zero-JS.
-	if tree.NeedsCSSARIA {
-		emitResult.ScriptHTML += bootScriptOpen + renderer.CSSARIAJS + "</script>"
-	}
+	b.applyCSSSignalOutput(bundle, emitResult, tree, choiceCSS)
 
 	// Layouts wrap the page and are not part of its module graph, so record
 	// them explicitly: editing _layout.tsx must rebuild every page it wraps.
@@ -6480,4 +6463,26 @@ func (b *Builder) shouldPrecompress() bool {
 		return false
 	}
 	return b.Cfg.ShouldPrecompress()
+}
+
+// applyCSSSignalOutput adds a page's generated CSS-signal rules to its own
+// hashed stylesheet, after layout CSS so author styles can override the
+// defaults, with the shims and the ARIA synchroniser they need.
+func (b *Builder) applyCSSSignalOutput(bundle *bundler.Bundle, emitResult *renderer.EmitResult, tree *irtree.ComponentTree, choiceCSS string) {
+	if choiceCSS != "" {
+		bundle.CSS += "\n" + css.PartMarker("") + choiceCSS
+		// Legacy/hybrid modes drive the class-based stylesheet with a scoped
+		// shim; modern mode stays zero-JS.
+		emitResult.ScriptHTML += b.compatShimHTML()
+		// No-JS legacy engines (no :has(), scripting off) need the reveal-all
+		// fallback, since the shim cannot run.
+		if b.needsNoJSFallback() {
+			emitResult.StyleHTML += noJSFallbackHTML(tree.NoJSFallbackCSS)
+		}
+	}
+	// ARIA roles that need synthesized state (tabs/listbox/disclosure) inject a
+	// tiny inline synchroniser. Every other CSS-signal page stays zero-JS.
+	if tree.NeedsCSSARIA {
+		emitResult.ScriptHTML += bootScriptOpen + renderer.CSSARIAJS + "</script>"
+	}
 }

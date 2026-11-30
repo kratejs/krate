@@ -852,6 +852,9 @@ host code runs in the native process. Names and options may change between relea
   page that used one rendered an empty slot and shipped the runtime to fill it in. They now fold like
   `Math.sqrt`.
 
+- Pages generated from `generateStaticParams` get their CSS-signal output: the rules in the page stylesheet,
+  the ARIA script, and wired triggers and panels. A page whose own body declared a scope rendered plain
+  labels and always-visible panels, and the rules and script were missing on every such page.
 - CSS-signal triggers and panels spread in the rows of a `.map()` over a build-time array, in the component
   that declares the scope, are unrolled; they failed with "the state is rendered as text". Rows of a list that
   changes in the browser fail with an error that says so, instead of a row template that reads the handle.

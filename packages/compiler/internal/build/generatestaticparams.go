@@ -47,6 +47,11 @@ func injectStaticParams(tree *irtree.ComponentTree, params map[string]string) {
 		// script; injecting static bindings here would conflict with hydration.
 		return
 	}
+	if tree.HasCSSSignals {
+		// CSS-signal triggers and panels are rewritten on the tree path;
+		// evaluating the root would render them as plain markup.
+		return
+	}
 	if irtree.HasClientComponent(root.Children) {
 		// Evaluating the root at build time cannot hydrate the interactive
 		// components it renders (their createSignal has no build-time value);
@@ -958,11 +963,12 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 	}
 
 	var deps []string
-	layoutCSS, layoutFiles, _, routeChain, layoutErr := b.applyLayoutStack(spp.PagePath, emitResult, layoutCut)
+	layoutCSS, layoutFiles, layoutHasSignals, routeChain, layoutErr := b.applyLayoutStack(spp.PagePath, emitResult, layoutCut)
 	if layoutErr != nil {
 		return nil, "", layoutErr
 	}
 	bundle.CSS = b.dedupeModuleCSS(spp.PagePath, joinCSSParts(layoutCSS, bundle.CSS), bundle.CSSModules)
+	b.applyCSSSignalOutput(bundle, emitResult, tree, tree.CSSSignalsCSS)
 	deps = append(deps, layoutFiles...)
 	emitResult.ScriptHTML += routeInfoScript(routeChain, emitResult.Signatures) + pageRouteScript(spp.PagePath, b.Cfg.PagesDir)
 
@@ -1106,6 +1112,7 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 		SharedScopes:  sharedScopes,
 		VendorEntries: vendorEntries,
 		HasCSS:        pageCSS != "",
+		HasCSSSignals: tree.HasCSSSignals || layoutHasSignals,
 		CSS:           pageCSS,
 		UsedCSS:       emitResult.UsedCSS,
 		UsedFuncs:     emitResult.UsedFuncs,
