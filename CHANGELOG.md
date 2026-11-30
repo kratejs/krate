@@ -788,6 +788,10 @@ host code runs in the native process. Names and options may change between relea
 
 ### Fixed
 
+- A component that changed a module variable while rendering (`var seq = 0; function Item() { ... ++seq ... }`)
+  rendered the same value in every instance at build time, with no diagnostic. The build now warns with KR8362
+  and points to `useId()`; changes in event handlers and effects are not reported.
+
 - A module constant whose initializer called a function of its module (`const rows = Array.from({ length: 3 },
   (_, i) => row(i))`) was not evaluated: the page rendered an empty slot and shipped the runtime, and the same
   constant imported into another module failed the build with KR8352 (`unresolved identifier row`). Module

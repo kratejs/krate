@@ -1240,6 +1240,12 @@ An element or component has the same attribute twice (`<div class="a" class="b">
 
 A boolean HTML attribute (`inert`, `hidden`, `disabled`, `open`, ...) is given the empty string, written directly (`inert=""`) or through an object spread (`{...{ inert: "" }}`). As in React 19, a boolean attribute is set from the truthiness of its value, and an empty string is false, so the attribute is left out of the HTML. Write the bare attribute or `={true}` to set it, or `={false}` to leave it out.
 
+### KR8362
+
+**Component changes module state while rendering**
+
+A component assigns to or increments a module-level `let` or `var` in its body (`var seq = 0; function Item() { const id = "i-" + ++seq; ... }`). The build renders each instance on its own, starting from the module's initial values, so the instances do not see each other's changes (every `Item` gets `i-1`), and a component that hydrates counts again in the browser, so the two can disagree. Rendering should not change module state, as in React. For an id that is unique per instance use `useId()`; otherwise derive the value from props, or change the variable in an event handler or effect, which are not reported.
+
 ### KR8601
 
 **Unsupported page segment export value**
