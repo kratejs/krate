@@ -217,6 +217,9 @@ need synthesized state or keyboard handling inject a tiny inline enhancer (still
 
 Pass `aria: false` to opt out, or `aria: { role, panelRole }` for raw overrides.
 
+Tabs move with Left and Right (and Home and End). Put `aria-orientation="vertical"`
+on the `role="tablist"` element and Up and Down move between them too.
+
 ## Positioning and motion
 
 - **Anchor positioning**: an overlay scope (`as: 'popover' | 'menu' | 'menubar'`)

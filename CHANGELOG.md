@@ -788,6 +788,11 @@ host code runs in the native process. Names and options may change between relea
 
 ### Fixed
 
+- CSS-signal tabs in a list with `aria-orientation="vertical"` move with Up and Down; the enhancer ignored
+  both keys on every tab.
+- Escape in a CSS-signal dialog returns focus to its trigger after a radio, checkbox or switch inside the
+  dialog changed. The enhancer took any checked input in the scope for the one that opened it (and fired
+  `krateopenchange` for it), so focus fell to the page.
 - The built-in `Icon` type accepts `size` (a number or a string), which the compiler already expands to
   `width` and `height`; `krate typecheck` reported TS2322 for `<Icon name="..." size={20} />`.
 - `SyntaxHighlight` and `Code` wrap every line in `<span class="line">` whenever `highlight` is set, also

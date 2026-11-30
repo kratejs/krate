@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -23,6 +23,8 @@ const dialog = `
     <div role="dialog" id="panel" data-ka="p" aria-modal="true" tabindex="-1">
       <h2 data-ka="title">Modal</h2><p data-ka="desc">Body</p>
       <button id="first">First</button>
+      <label><input type="radio" name="finish" value="chalk" id="chalk" checked> Chalk</label>
+      <label><input type="radio" name="finish" value="kiln" id="kiln"> Kiln</label>
       <button id="last">Last</button>
       <label for="d-x" data-ka="c" role="button" id="closer">Close</label>
     </div>
@@ -105,7 +107,7 @@ describe('modal dialog', () => {
 
   it('keeps Tab and Shift+Tab inside the dialog', () => {
     open();
-    const focusables = ['first', 'last'];
+    const focusables = ['first', 'chalk', 'kiln', 'last'];
     $('closer').setAttribute('tabindex', '0');
     $('last').focus();
     // Closing control is the last tab stop in the dialog.
@@ -115,5 +117,67 @@ describe('modal dialog', () => {
     $('first').focus();
     expect(key($('first'), 'Tab', { shiftKey: true }).defaultPrevented).toBe(true);
     expect(document.activeElement).toBe($('closer'));
+  });
+
+  it('returns focus to the trigger on Escape after a form control in the dialog changed', () => {
+    // The stylesheet hides the panel while the closed radio is checked, before
+    // any change listener runs (a window capture listener runs first).
+    const css = () => {
+      const closed = ($('d-x') as HTMLInputElement).checked;
+      $('wrap').toggleAttribute('hidden', closed);
+      $('opener').toggleAttribute('hidden', !closed);
+      $('opener-open').toggleAttribute('hidden', closed);
+    };
+    window.addEventListener('change', css, true);
+    onTestFinished(() => window.removeEventListener('change', css, true));
+    open();
+    $('kiln').focus();
+    $('kiln').click();
+    expect(($('kiln') as HTMLInputElement).checked).toBe(true);
+    expect(key($('kiln'), 'Escape').defaultPrevented).toBe(true);
+    expect(($('d-x') as HTMLInputElement).checked).toBe(true);
+    expect(document.activeElement).toBe($('opener'));
+  });
+});
+
+const tabs = (orientation: string) => `
+<div data-kz="tabs">
+  <input type="radio" name="t" id="t-a" value="a" aria-hidden="true" tabindex="-1" checked>
+  <input type="radio" name="t" id="t-b" value="b" aria-hidden="true" tabindex="-1">
+  <input type="radio" name="t" id="t-c" value="c" aria-hidden="true" tabindex="-1">
+  <div role="tablist" ${orientation}>
+    <label for="t-a" data-ka="t" role="tab" aria-controls="pa" id="tab-a">A</label>
+    <label for="t-b" data-ka="t" role="tab" aria-controls="pb" id="tab-b">B</label>
+    <label for="t-c" data-ka="t" role="tab" aria-controls="pc" id="tab-c">C</label>
+  </div>
+  <div id="pa" data-ka="p" role="tabpanel">a</div>
+  <div id="pb" data-ka="p" role="tabpanel">b</div>
+  <div id="pc" data-ka="p" role="tabpanel">c</div>
+</div>`;
+
+describe('tabs', () => {
+  const checked = () => Array.from(document.querySelectorAll<HTMLInputElement>('input[name=t]')).find((i) => i.checked)?.value;
+
+  it('moves with Up and Down in a vertical tab list', () => {
+    document.body.innerHTML = tabs('aria-orientation="vertical"');
+    install();
+    $('tab-a').focus();
+    expect(key($('tab-a'), 'ArrowDown').defaultPrevented).toBe(true);
+    expect(checked()).toBe('b');
+    expect(document.activeElement).toBe($('tab-b'));
+    key($('tab-b'), 'ArrowUp');
+    key($('tab-a'), 'ArrowUp');
+    expect(checked()).toBe('c');
+    expect(document.activeElement).toBe($('tab-c'));
+  });
+
+  it('leaves Up and Down alone in a horizontal tab list', () => {
+    document.body.innerHTML = tabs('');
+    install();
+    $('tab-a').focus();
+    expect(key($('tab-a'), 'ArrowDown').defaultPrevented).toBe(false);
+    expect(checked()).toBe('a');
+    key($('tab-a'), 'ArrowRight');
+    expect(checked()).toBe('b');
   });
 });
