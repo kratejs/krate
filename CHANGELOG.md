@@ -788,6 +788,9 @@ host code runs in the native process. Names and options may change between relea
 
 ### Fixed
 
+- A part assigned from another module of a package (`AlertDialog.Title = DialogTitle`) is a part whatever
+  order the package's barrel lists the modules in. Listing the borrowing module first made its parts
+  external React islands (KR8009 asking for Preact).
 - A component imported from a package under a built-in tag name (`import { Link } from "@acme/ui"`) renders
   the package's component instead of Krate's `<Link>`. A project import already did; `Link`, `Image`, `Icon`
   and the other built-ins imported from `@krate/runtime` stay built-ins.

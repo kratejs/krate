@@ -718,7 +718,6 @@ func MergeModuleFunctions(ann *irtree.Annotations, modules []ModuleSource) {
 	for _, mod := range modules {
 		if mod.Program != nil {
 			collectFunctionsWithSource(mod.Program.Body, ann.Functions, ann.ComponentSources, ann.ComponentRaw, mod.Path, mod.RawSource)
-			collectMemberComponents(mod.Program.Body, ann.Functions)
 			if ann.ClassComponents == nil {
 				ann.ClassComponents = make(map[string]bool)
 			}
@@ -745,6 +744,15 @@ func MergeModuleFunctions(ann *irtree.Annotations, modules []ModuleSource) {
 					ann.ContextDefaults[name] = def
 				}
 			}
+		}
+	}
+	// Member assignments (`AlertDialog.Title = DialogTitle`) can name a
+	// function of a module that comes later in bundle order (a barrel listing
+	// the borrowing module first), so they are read once every module's
+	// functions are known.
+	for _, mod := range modules {
+		if mod.Program != nil {
+			collectMemberComponents(mod.Program.Body, ann.Functions)
 		}
 	}
 	// Re-walk used components to pick up newly discovered functions. The used

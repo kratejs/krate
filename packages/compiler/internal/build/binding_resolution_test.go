@@ -326,3 +326,24 @@ export default function P() { return <p><Link href="#docs">docs</Link></p>; }
 		t.Errorf("want the package Link:\n%s", html)
 	}
 }
+
+// A part assigned from a module that a barrel lists later is still a part, not
+// an external island.
+func TestMemberPartFromLaterBarrelModule(t *testing.T) {
+	html, _ := buildPlain(t, map[string]string{
+		"node_modules/@acme/kit/package.json": `{"name":"@acme/kit","type":"module","main":"src/index.ts"}`,
+		"node_modules/@acme/kit/src/index.ts": "export * from './alert';\nexport * from './title';\n",
+		"node_modules/@acme/kit/src/alert.tsx": `import { Title } from './title';
+export function Alert(props: any) { return <div class="alert">{props.children}</div>; }
+Alert.Title = Title;
+`,
+		"node_modules/@acme/kit/src/title.tsx": `export function Title(props: any) { return <h2 class="title">{props.children}</h2>; }
+`,
+		"src/pages/index.tsx": `import { Alert } from '@acme/kit';
+export default function P() { return <main><Alert><Alert.Title>T</Alert.Title></Alert></main>; }
+`,
+	})
+	if !strings.Contains(html, `<div class=alert><h2 class=title>T</h2></div>`) {
+		t.Errorf("want the part rendered at build time:\n%s", html)
+	}
+}
