@@ -46,6 +46,11 @@ In a `"use client"` component (a Preact island) the build resolves
 over the same engine, so a `motion/react` module runs with the import
 changed to `@krate/motion`.
 
+Other exports: `m` (for `LazyMotion`), `MotionConfig`, `LayoutGroup`, `LazyMotion`,
+`Reorder`, the hooks and `animate()`. `@krate/motion/island` and `@krate/motion/engine`
+are the Preact and framework-free builds. `krate migrate nextjs` moves `framer-motion` and
+`motion/react` imports to `@krate/motion` when every imported name is provided.
+
 See https://krate.js.org/docs/features/motion/ for the full API and what
 differs from Framer Motion.
 

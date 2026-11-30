@@ -40,8 +40,10 @@ export function Progress() {
   `useLenis`, `createLenis`, `createScrollState`, `LenisContext`.
 - `@krate/scroll/snap`: `Snap` (default export).
 - `@krate/scroll/style.css`: Lenis's recommended stylesheet.
+- `@krate/scroll/engine`: the framework-free engine (`Lenis`).
 - In a `"use client"` component the build resolves `@krate/scroll` to
-  `@krate/scroll/island`, lenis/react's API rendered by Preact.
+  `@krate/scroll/island`, lenis/react's API rendered by Preact. In a real-React island
+  it resolves to `@krate/scroll/react`, the same API over the React already on the page.
 
 Docs: https://krate.js.org/docs/features/smooth-scroll/
 

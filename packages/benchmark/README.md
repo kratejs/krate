@@ -40,7 +40,7 @@ live in `packages/web/src/data/benchmarks.json`, and the docs page
 ## Prerequisites
 
 - **Node.js 20+** (runs the harness and the JS fixtures)
-- **Go 1.25+** (builds the Krate CLI, the Go API sidecar, and the Go baseline)
+- **Go** (the version in `packages/compiler/go.mod`; builds the Krate CLI, the Go API sidecar, and the Go baseline)
 - **bun** (optional) - required only for the `krate-ssr-tsx-bun` SSR target
 - Network access on the first run (dependencies for every fixture are installed
   automatically). The SSR fixtures link the monorepo `@krate/runtime`, so run
@@ -52,13 +52,17 @@ live in `packages/web/src/data/benchmarks.json`, and the docs page
 # full build + API matrix (installs dependencies on first run)
 pnpm --filter @krate/benchmark bench
 
-# individual commands
+# individual commands (run from packages/benchmark)
 node src/run.mjs build            # build-time only
 node src/run.mjs api              # API throughput only
 node src/run.mjs ssr              # SSR page throughput only
 node src/run.mjs report           # print latest.md to stdout
 node src/run.mjs publish          # copy the latest full run into packages/web
+node src/run.mjs --help           # commands and options
 ```
+
+The same commands exist as package scripts: `bench` (all), `bench:build`,
+`bench:api`, `bench:ssr`, `report` and `publish`.
 
 ## Publishing scores
 
@@ -80,7 +84,7 @@ results meta records the commit and whether `packages/compiler`, `runtime` or
 | `--duration ms` | Load-test duration (default `5000`) |
 | `--connections N` | Load-test concurrency; a comma list sweeps the SSR test (e.g. `16,64,256`) |
 | `--client-workers N` | autocannon worker threads driving the load (default `min(4, max(1, cpus/3))`; `1` = single process). Reduced to the largest count that divides `--connections` evenly. The built-in fallback client (used when autocannon is missing) is always single-process |
-| `--pm <name>` | Installer: `npm` (default), `pnpm`, `yarn`, or `bun` |
+| `--pm <name>` | Installer for fixture dependencies: `npm`, `pnpm`, `yarn`, or `bun` (default: the package manager that launched the script, else `npm`) |
 
 ## Methodology
 
@@ -138,6 +142,15 @@ results/
   latest.md    Markdown report (tables)
   latest.json  Raw results with toolchain + hardware metadata
 ```
+
+`results/` is gitignored; only `publish` moves scores into the tree.
+
+## Other benchmarks
+
+Two manual benchmarks live in subfolders and are not part of `run.mjs`:
+
+- [`3d/`](3d/README.md) - one 3D scene on `@krate/3d` and `@krate/three`.
+- [`native/`](native/README.md) - Krate Native against Electron and Tauri.
 
 ## Disclaimer
 

@@ -1,6 +1,9 @@
 # github.com/kratejs/krate/packages/native
 
-The Go module behind Krate's desktop target.
+The Go module behind Krate's desktop target (experimental). Apps are created and built with
+`krate native init`, `dev`, `build`, `package` and the other `krate native` commands; start at
+the [Krate Native docs](https://krate.js.org/docs/native/). The UI half of the SDK is the
+`@krate/app` npm package (`packages/app`).
 
 | Package | Role |
 | --- | --- |
@@ -12,10 +15,17 @@ The Go module behind Krate's desktop target.
 | `platform` | Windows, macOS and Linux windows and webviews, no cgo |
 | `gohost` | The Go host child: `Serve` for the generated child main, `Child` for the parent that runs and restarts it |
 | `shell` | The shell as a library: app manifest, `Run`, `RunEmbedded` and `Main` (release builds), browser mode, dev control. See `shell/README.md` |
+| `sdk/{os,fs,db,kv,net,permission}` | The data half of the SDK: app directories and secrets, scoped files, SQLite, key-value storage, network and the permission names. See the Native SDK data page of the docs |
 | `sdk/{window,chrome,dialog,clipboard,menu,tray,shortcut,notify,app,media}` | The UI half of the SDK: plain Go functions for host code, forwarded to the shell in dev. `sdk` assembles them for the shell. See the SDK page in the docs |
 | `sdk/{badge,screen,power,login,theme,crash}` | The OS integration areas: app icon badge and progress, displays, power and idle, launch at login, the system theme, crash reports and webview crash events. See the OS integration page of the docs |
 | `sdk/{port,worker,offscreen,automation,extension}` | Processes and automation: message channels between views and workers, worker processes with restart policies, offscreen windows and frames, the remote debugging endpoint, browser extensions. See the processes page of the docs |
+| `sdk/{page,downloads,cookies}` | Web contents per view: print and PDF, find, zoom, capture, downloads, cookies and site data. See the Web contents page of the docs |
+| `sdk/remote` | Remote content: web pages that cannot reach the app. See the Remote content page of the docs |
+| `sdk/updater`, `updater` | The updater client in host code and the package behind it: feed, Ed25519 signature check, download, delta patches, staged rollout, channels, apply and rollback. See the Updates docs page |
+| `hostchild` | The JavaScript runtime of a TypeScript host child on Node, Bun or Deno (an `app.json` `hostchildren` entry), the counterpart of `gohost` |
+| `desktopentry`, `distinfo`, `toastscheme` | Small dependency-free packages shared with the compiler's packager: the Linux `.desktop` launcher, how an app was distributed (store or sandbox detection), and Windows toast activation URL scheme |
 | `crashreport` | Crash report files (JSON under the app's log directory) and the Go crash hook; no dependencies, used by the shell, the Go host child and `sdk/crash` |
+| `cmd/krate-memtree` | Prints the memory of a process and its descendants as JSON with the same numbers as `krate native profile --memory`; used by the native benchmark harness |
 | `cmd/krate-shell` | The prebuilt shell binary. `krate-shell --doctor` prints a JSON report of the system webview and display; it ships in the `@krate/core-<platform>` packages next to `krate` |
 | `plugin` | The native plugin runtime: `Plugin`, `Meta`, `Host` (installs a plugin's ops under `plugin/<name>.`, gates them by permission and window scope, runs the lifecycle hooks) and `Context` (what a plugin's `Init` gets). See the Native plugins docs page |
 | `memstat` | Per-process memory (PSS and private dirty on Linux, footprint on macOS, private bytes on Windows) with roles for the shell, host children and webview processes; behind the shell's `memory` dev command |
@@ -67,7 +77,9 @@ directory is embedded as a zip, Go host code is registered in process through
 the only flags (`--dev` exists only with the `krate_devcontrol` build tag, which
 the end-to-end tests use). Build tags leave code out:
 `krate_no_<area>` for `fs`, `db`, `kv`, `net`, `window`, `chrome`, `dialog`, `clipboard`,
-`menu`, `tray`, `shortcut`, `notify`, `app`, `badge`, `screen`, `power`, `login` and `crash` (each area registers itself from
+`menu`, `tray`, `shortcut`, `notify`, `app`, `media`, `badge`, `screen`, `power`, `login`, `theme`,
+`crash`, `page`, `downloads`, `cookies`, `updater`, `port`, `worker`, `offscreen`, `automation`,
+`extension` and `remote` (each area registers itself from
 `area_<name>.go`, `sdk/area_<name>.go` and `sdk/all/area_<name>.go`), and
 `krate_no_hostjs` for QuickJS and the TypeScript host. `KRATE_CPUPROFILE=<file>`
 writes a CPU profile on exit. `sdk/ids.json` is the id table the compiler reads

@@ -13,8 +13,8 @@ pnpm add @krate/3d filament
 
 `filament` provides the WebAssembly engine and is a peer dependency, so it is
 never bundled into `@krate/3d` or the `krate` binary: the Krate build copies its
-`filament.js` and `filament.wasm` into `dist/assets/3d/` and the page loads them
-with a script tag. Its version must match `materials/VERSION`, because the
+`filament.js` and `filament.wasm` into `dist/assets/3d/filament-<version>/` and the
+page loads them with a script tag. Its version must match `materials/VERSION`, because the
 pre-compiled materials are version-locked (the build warns, KR8702, otherwise).
 
 ## Example
@@ -36,6 +36,10 @@ export default function Page() {
   );
 }
 ```
+
+Besides `<Canvas>` and the mesh, geometry, material and light elements, the package
+exports `OrbitControls`, `Environment`, `useFrame` and `useGLTF`. The canvas fills its
+parent, so give the parent a size. Documentation: https://krate.js.org/docs/features/3d/
 
 ## Materials
 

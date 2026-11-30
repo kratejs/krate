@@ -3,8 +3,14 @@
 Client runtime and host bindings for Krate desktop apps. UI code (TSX in the
 system webview) imports host functions; the compiler rewrites those imports into
 calls into this package. See `packages/native/PROTOCOL.md` for the wire format.
+Part of [Krate Native](https://krate.js.org/docs/native/) (experimental).
 
-- `@krate/app`: `call`, `stream`, `hostSignal.signal(name)`, `KrateError`, `app`.
+```sh
+npm install @krate/app
+```
+
+- `@krate/app`: `call`, `stream`, `hostSignal.signal(name)` (also `signal`), `getClient`,
+  `setClient`, `createClient`, `KrateError`, `isKrateError`, `app`.
 - `@krate/app/client`: `createClient({ fetch?, origin?, windowId?, createSignal? })`,
   the transport used by generated stubs.
 - `@krate/app/host`: `hostSignal(initial)` for host-side TS code.
@@ -45,7 +51,7 @@ These wrap the Go SDK (`packages/native/sdk`). Each call is a host id
 permission and types, and a Go test checks these files against it. The app's
 `permissions` list in `app.json` decides which ids work; a call without its
 permission rejects with `KrateError` code `permission_denied` and
-`data.permission`. See the docs page "Native SDK: data" for the tables.
+`data.permission`. See [Native SDK: data and system](https://krate.js.org/docs/native/sdk/) for the tables.
 
 - `@krate/app/os`: `appDataDir`, `cacheDir`, `configDir`, `logDir`, `tempDir`,
   `info`, `openExternal`, `secretSet`, `secretGet`, `secretDelete`.
@@ -55,6 +61,9 @@ permission rejects with `KrateError` code `permission_denied` and
 - `@krate/app/db`: `query`, `exec`, `transaction` on the app's SQLite database.
 - `@krate/app/kv`: `get`, `set`, `delete`, `keys`.
 - `@krate/app/permission`: `query`, `isPermissionDenied`, `deniedPermission`.
+- `@krate/app/badge`, `/screen`, `/power`, `/login`, `/theme` and `/crash`: badge and progress
+  on the app icon, displays, power and idle state, launch at login, the system theme and
+  crash reports; see [OS integration](https://krate.js.org/docs/native/system/).
 
 ## Desktop SDK (UI half)
 
@@ -67,12 +76,12 @@ to the streams `krate/<area>.events` (`onMenu(id, fn)`, `onClick`, `onEvent`,
 `onCloseRequested`, `onAction`, `onSecondInstance`). Each id is gated by the
 same `permissions` list as the data modules (a missing permission rejects with
 `permission_denied`; `tray`, `shortcut` and `clipboard:read` are off unless
-listed); see the SDK pages in the Native docs.
+listed); see [Windows, dialogs and the desktop](https://krate.js.org/docs/native/sdk-ui/).
 
 `@krate/app/chrome` controls window chrome: title bar styles, backdrops and vibrancy, the
 Windows caption buttons, traffic lights, document state, sheets, native tabs, thumbnail buttons,
 jump lists, the share menu and the dock. Calls a platform lacks reject with `unsupported`; see
-the Window chrome page in the Native docs.
+[Window chrome](https://krate.js.org/docs/native/window-chrome/).
 
 `@krate/app/page` (print, `printToPdf`, `find`, `zoom`, `setZoom`, `capture`),
 `/downloads` (`configure`, `list`, `cancel`, `onEvent`, `onDone`) and `/cookies`
@@ -85,5 +94,15 @@ contents](https://krate.js.org/docs/native/webcontents/).
 side, size, minWidth, permissions })` returns a `View` (`remove`, `focus`, `navigate`,
 `post`), `window.setLayout(split(...))` and `window.layout()` set and read the pane
 tree, `onViewEvent` reports added, navigated, removed and closed views, and
-`onViewMessage` receives what another view `post`ed. See the Views page of the Native docs.
+`onViewMessage` receives what another view `post`ed. See [Views and split panes](https://krate.js.org/docs/native/views/).
+
+`@krate/app/media` (camera, microphone, screen and location permission policy and
+requests), `/port` (message ports between views, windows and workers), `/worker` and
+`/worker-host` (worker processes: start them from the UI, and the API a worker module
+uses), `/offscreen` (never-shown windows and frame snapshots), `/automation`
+(DevTools-protocol access, dev and `native.debug` only), `/extension` (browser
+extensions) and `/remote` (web pages that cannot reach the app) follow the same
+permission model. See [Camera, microphone and location](https://krate.js.org/docs/native/media/),
+[Workers, ports, offscreen and automation](https://krate.js.org/docs/native/processes/) and
+[Remote content](https://krate.js.org/docs/native/remote/).
 
