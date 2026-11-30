@@ -809,6 +809,11 @@ host code runs in the native process. Names and options may change between relea
 - `SyntaxHighlight` and `Code` wrap every line in `<span class="line">` whenever `highlight` is set, also
   when it marks no line (`highlight=""`, `"0"`, a line past the end); before, only a spec that matched a line
   added the wrappers, and a `SyntaxHighlight` written directly in a page ignored `highlight` altogether.
+- A value of a component without state that formats with `Intl` (`Intl.DateTimeFormat`, `Intl.NumberFormat`) or a
+  locale or time zone the build does not model (`toLocaleDateString("en-GB")`) rendered empty and made the page
+  ship the runtime, with no diagnostic. The build now warns with KR8358, naming the expression and suggesting
+  the formats it evaluates.
+
 - A page or component with no state that read the build clock or `Math.random()` (`{new Date().getFullYear()}`,
   `{Date.now()}`) hydrated to compute the value again, shipping the runtime to a page with nothing interactive on
   it. As documented, the build-time value is final in a component that ships no code, so it now stays static.

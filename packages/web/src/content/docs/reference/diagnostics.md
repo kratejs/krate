@@ -1216,6 +1216,12 @@ The build runs the statements of a component body that build up a value (loops, 
 
 A component without state (no `"use client"`, no signals or handlers) is rendered at build time and sends no code to the browser. When it renders a client component, the props it passes are written into the page's hydration script, so they must be values the build can determine, such as literals, module constants, or its own props when the caller passes literal values. This prop reads one of that component's params or locals whose value the build could not determine, so the client component receives `undefined` for it after hydration (the server-rendered markup is unaffected). Pass a value known at build time, or mark the component that computes the value `"use client"` so the computation runs in the browser too.
 
+### KR8358
+
+**Locale formatting cannot run at build time**
+
+A component without state is rendered at build time, but the build has no `Intl` and models only the en-US locale in the UTC time zone for `toLocaleDateString`, `toLocaleTimeString` and `toLocaleString` (see Dates and times at build time). This value uses `Intl` (`Intl.DateTimeFormat`, `Intl.NumberFormat`, ...), another locale or time zone, `localeCompare`, or a number's `toLocaleString`, so the build cannot compute it: the markup is empty until the page hydrates, and the page ships the runtime only to fill it in. Format with values the build evaluates (`toISOString()`, the `getUTC*` methods, `toLocaleDateString("en-US", { timeZone: "UTC" })`, or a table of names), or pass the formatted text as a prop.
+
 ### KR8360
 
 **Component state resets when the condition flips**
