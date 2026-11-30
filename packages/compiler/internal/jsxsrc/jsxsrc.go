@@ -73,9 +73,21 @@ func RelPath(root, abs string) (string, bool) {
 	if !filepath.IsAbs(abs) {
 		abs = filepath.Join(root, abs)
 	}
-	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(abs))
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return "", false
+	rel, ok := relWithin(root, abs)
+	if !ok {
+		// The root or the file may reach the same place through a symlink
+		// (macOS temp dirs live under /var, which is /private/var).
+		realRoot, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return "", false
+		}
+		realAbs := abs
+		if p, err := filepath.EvalSymlinks(abs); err == nil {
+			realAbs = p
+		}
+		if rel, ok = relWithin(realRoot, realAbs); !ok {
+			return "", false
+		}
 	}
 	rel = filepath.ToSlash(rel)
 	for _, seg := range strings.Split(rel, "/") {
@@ -83,6 +95,15 @@ func RelPath(root, abs string) (string, bool) {
 		if seg == "node_modules" || strings.HasPrefix(seg, ".") {
 			return "", false
 		}
+	}
+	return rel, true
+}
+
+// relWithin is abs relative to root when abs is inside root.
+func relWithin(root, abs string) (string, bool) {
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(abs))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", false
 	}
 	return rel, true
 }

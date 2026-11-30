@@ -1,6 +1,8 @@
 package jsxsrc
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -101,5 +103,31 @@ func TestRelPath(t *testing.T) {
 		if got != c.want || ok != c.ok {
 			t.Errorf("%s: %q %v", c.abs, got, ok)
 		}
+	}
+}
+
+// TestRelPathThroughSymlink accepts a file whose path resolves through a
+// symlinked root, as on macOS where temp dirs under /var are /private/var.
+func TestRelPathThroughSymlink(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "src", "a.tsx")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "proj")
+	if err := os.Symlink(root, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if rel, ok := RelPath(link, file); !ok || rel != "src/a.tsx" {
+		t.Fatalf("RelPath(link, real file) = %q, %v", rel, ok)
+	}
+	if rel, ok := RelPath(root, filepath.Join(link, "src", "a.tsx")); !ok || rel != "src/a.tsx" {
+		t.Fatalf("RelPath(real, linked file) = %q, %v", rel, ok)
+	}
+	if _, ok := RelPath(link, filepath.Join(t.TempDir(), "b.tsx")); ok {
+		t.Fatal("a file outside the root was accepted")
 	}
 }
