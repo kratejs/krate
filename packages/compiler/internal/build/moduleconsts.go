@@ -127,9 +127,26 @@ func mergeModuleConstants(entry *ast.Program, extra []annotator.ModuleSource) (m
 // isExternalModulePath reports whether a module is a compiled dependency under
 // node_modules. Such packages are bundled into islands; their module constants
 // must not leak into the page hydration scope. Workspace @krate packages are
-// Krate source and remain eligible.
+// Krate source and remain eligible, except their krate.vendor files.
 func isExternalModulePath(p string) bool {
-	return resolver.IsCompiledDependency("/" + strings.TrimPrefix(filepath.ToSlash(p), "./"))
+	return resolver.IsCompiledDependency(rootedModulePath(filepath.ToSlash(p)))
+}
+
+// rootedModulePath gives a relative slash path ("./node_modules/x") a leading
+// slash so the "/node_modules/" match sees its first segment. An absolute
+// path is kept as is: IsCompiledDependency reads the package.json of a
+// krate.vendor package from it, and "/C:/..." is no path on Windows.
+func rootedModulePath(slash string) string {
+	if strings.HasPrefix(slash, "/") || isDriveAbsSlash(slash) {
+		return slash
+	}
+	return "/" + strings.TrimPrefix(slash, "./")
+}
+
+// isDriveAbsSlash reports a slash path with a Windows drive ("C:/...").
+func isDriveAbsSlash(p string) bool {
+	return len(p) >= 3 && p[1] == ':' && p[2] == '/' &&
+		(p[0] >= 'a' && p[0] <= 'z' || p[0] >= 'A' && p[0] <= 'Z')
 }
 
 // applyModuleBindings fills the module-level binding options of the IR build:
