@@ -265,6 +265,9 @@ krate dev --port 4000           # fails with an error if 4000 is busy
   console output, one timestamped line per line, to `.krate/dev.log`. The
   [MCP server](/docs/features/mcp/) uses them, and the loopback-only
   `/__krate/state` endpoint, to report build and browser errors to agents.
+- With `KRATE_DEV_SOURCE_LOCATIONS=1` (or `devServer.sourceLocations`), marks
+  every element of the project's JSX with `data-krate-src="path:line:col"` for
+  visual editors. See [Dev Source Locations](/docs/features/source-locations/).
 
 ## `krate serve`
 

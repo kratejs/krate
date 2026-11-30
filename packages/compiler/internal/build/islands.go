@@ -19,8 +19,10 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
 	"github.com/kratejs/krate/packages/compiler/internal/fsutil"
 	"github.com/kratejs/krate/packages/compiler/internal/irtree"
+	"github.com/kratejs/krate/packages/compiler/internal/jsxsrc"
 	"github.com/kratejs/krate/packages/compiler/internal/lexer"
 	"github.com/kratejs/krate/packages/compiler/internal/parser"
+	"github.com/kratejs/krate/packages/compiler/internal/renderer"
 	"github.com/kratejs/krate/packages/compiler/internal/resolver"
 	"github.com/kratejs/krate/packages/compiler/internal/tsstrip"
 	"github.com/kratejs/krate/packages/native/jsruntime"
@@ -467,6 +469,9 @@ func (b *Builder) buildIslands(owner string, exts []irtree.ExternalComponent, im
 		return "", "", nil, nil, err
 	}
 	b.setIslandEntries(owner, entries)
+	if b.sourceLocations() {
+		b.markIslandCallSites(exts, ssrHTML)
+	}
 	return boot.String(), importsJS.String(), ssrHTML, styles, nil
 }
 
@@ -872,7 +877,7 @@ func (b *Builder) buildIslandBundle(src, resolveDir string, ssr bool, plugin *ap
 		LogLevel:        api.LogLevelSilent,
 		Define:          b.clientEnvDefines(),
 		Alias:           islandAlias(b.Root, ssr),
-		Plugins:         []api.Plugin{preactIslandActionPlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), purePrunePlugin(b.Root), guard.plugin(), islandCSSPlugin(sink), islandJSXPlugin(b.Root, b.Cfg.BaseURLPath()), islandTagsPlugin(b.Root), reconcilerGuardPlugin(), reactDOMHintsPlugin(b.Root), reactCompatPluginFor(b.Root, ssr), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin()},
+		Plugins:         []api.Plugin{preactIslandActionPlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), purePrunePlugin(b.Root), guard.plugin(), islandCSSPlugin(sink), b.islandJSX("preact"), islandTagsPlugin(b.Root), reconcilerGuardPlugin(), reactDOMHintsPlugin(b.Root), reactCompatPluginFor(b.Root, ssr), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin()},
 	}
 	if prov != nil {
 		opts.Plugins = append(opts.Plugins, islandEntryPlugin(nil, prov.virtualModules()))
@@ -918,19 +923,25 @@ func (b *Builder) buildIslandBundle(src, resolveDir string, ssr bool, plugin *ap
 	return result.OutputFiles[0].Contents, nil
 }
 
-// islandJSXPlugin compiles the project's own JSX modules for Preact. The
-// project tsconfig usually says `jsxImportSource: "@krate/runtime"`, which
-// esbuild applies to every module under it, so the JSX options are given per
-// module instead. A module's own `@jsxImportSource` pragma still wins.
-// It also replaces inline server actions with action proxies (see
-// hoistIslandInlineActions).
-func islandJSXPlugin(root, basePath string) api.Plugin {
-	return islandJSXPluginFor("preact", root, basePath)
+// islandJSX compiles the project's own JSX modules for importSource
+// ("preact", or "react" for real-React islands). The project tsconfig usually
+// says `jsxImportSource: "@krate/runtime"`, which esbuild applies to every
+// module under it, so the JSX options are given per module instead. A
+// module's own `@jsxImportSource` pragma still wins. It writes this build's
+// dev source locations into them and replaces inline server actions with
+// action proxies (see hoistIslandInlineActions).
+func (b *Builder) islandJSX(importSource string) api.Plugin {
+	srcRoot := ""
+	if b.sourceLocations() {
+		srcRoot = b.Root
+	}
+	return islandJSXPluginFor(importSource, b.Root, b.Cfg.BaseURLPath(), srcRoot)
 }
 
-// islandJSXPluginFor is islandJSXPlugin for another JSX runtime package
-// ("react" for real-React islands).
-func islandJSXPluginFor(importSource, root, basePath string) api.Plugin {
+// islandJSXPluginFor is islandJSX without a Builder. A non-empty srcRoot
+// writes dev source locations into the project's own modules under it (see
+// jsxsrc).
+func islandJSXPluginFor(importSource, root, basePath, srcRoot string) api.Plugin {
 	return api.Plugin{
 		Name: "krate-island-jsx",
 		Setup: func(pb api.PluginBuild) {
@@ -953,7 +964,15 @@ func islandJSXPluginFor(importSource, root, basePath string) api.Plugin {
 				if strings.HasSuffix(args.Path, ".jsx") {
 					loader = api.LoaderJSX
 				}
-				source, err := hoistIslandInlineActions(root, args.Path, string(data))
+				source := string(data)
+				// Source locations first: they record offsets in the file as
+				// written. Inline action ids do not depend on offsets.
+				if srcRoot != "" {
+					if rel, ok := jsxsrc.RelPath(srcRoot, args.Path); ok {
+						source = jsxsrc.InjectSource(args.Path, source, rel)
+					}
+				}
+				source, err = hoistIslandInlineActions(root, args.Path, source)
 				if err != nil {
 					return api.OnLoadResult{}, err
 				}
@@ -1840,4 +1859,22 @@ func anyPreactIsland(exts []irtree.ExternalComponent) bool {
 		}
 	}
 	return false
+}
+
+// markIslandCallSites names each island's call site on the root elements of
+// its server markup (dev source locations, see jsxsrc).
+func (b *Builder) markIslandCallSites(exts []irtree.ExternalComponent, ssrHTML map[string]string) {
+	for _, e := range exts {
+		html, ok := ssrHTML[e.ID]
+		if !ok || html == "" || e.Line <= 0 {
+			continue
+		}
+		rel, ok := jsxsrc.RelPath(b.Root, e.File)
+		if !ok {
+			continue
+		}
+		name := strings.Join(append([]string{e.Local}, e.Members...), ".")
+		loc := jsxsrc.Location(rel, ast.Pos{Line: e.Line, Col: e.Col})
+		ssrHTML[e.ID] = renderer.MarkCompRoots(html, jsxsrc.CompToken(name, loc))
+	}
 }

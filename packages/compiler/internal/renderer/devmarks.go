@@ -6,6 +6,7 @@ import (
 
 	"github.com/kratejs/krate/packages/compiler/internal/escape"
 	"github.com/kratejs/krate/packages/compiler/internal/irtree"
+	"github.com/kratejs/krate/packages/compiler/internal/jsxsrc"
 )
 
 // Component inspector markers (dev builds only).
@@ -147,7 +148,27 @@ var htmlRawText = map[string]bool{
 // (enclosing components come first). Comments, text and nested elements are
 // left alone.
 func MarkDevRoots(html, enc string) string {
-	if enc == "" || !strings.Contains(html, "<") {
+	if enc == "" {
+		return html
+	}
+	return markRoots(html, func(tag string) string { return addDevToken(tag, enc) })
+}
+
+// MarkCompRoots adds a call site token (jsxsrc.CompToken) to the
+// data-krate-comp attribute of every top-level element of the fragment html,
+// before the call sites it already holds (enclosing components come first).
+func MarkCompRoots(html, token string) string {
+	if token == "" {
+		return html
+	}
+	return markRoots(html, func(tag string) string { return addCompToken(tag, token) })
+}
+
+// markRoots rewrites the start tag of every top-level element of html with
+// mark, leaving document, head and raw text elements, templates and island
+// placeholders alone.
+func markRoots(html string, mark func(tag string) string) string {
+	if !strings.Contains(html, "<") {
 		return html
 	}
 	var out strings.Builder
@@ -210,7 +231,7 @@ func MarkDevRoots(html, enc string) string {
 		lower := strings.ToLower(name)
 		selfClosing := strings.HasSuffix(tag, "/>")
 		if depth == 0 && !devUnmarked[lower] && !strings.Contains(tag, "data-krate-island=") {
-			tag = addDevToken(tag, enc)
+			tag = mark(tag)
 		}
 		out.WriteString(tag)
 		i += end + 1
@@ -247,6 +268,22 @@ func addDevToken(tag, enc string) string {
 		end = len(tag) - 2
 	}
 	return tag[:end] + attr + escape.HTMLAttr(enc) + `"` + tag[end:]
+}
+
+// addCompToken puts token first in the start tag's data-krate-comp attribute,
+// adding the attribute at the end of the tag when it has none.
+func addCompToken(tag, token string) string {
+	const attr = " " + jsxsrc.AttrComp + `="`
+	enc := escape.HTMLAttr(token)
+	if i := strings.Index(tag, attr); i >= 0 {
+		at := i + len(attr)
+		return tag[:at] + enc + jsxsrc.CompSep + tag[at:]
+	}
+	end := len(tag) - 1
+	if strings.HasSuffix(tag, "/>") {
+		end = len(tag) - 2
+	}
+	return tag[:end] + attr + enc + `"` + tag[end:]
 }
 
 // startTagName returns the tag name of the start tag s begins with.

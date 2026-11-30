@@ -333,8 +333,14 @@ devServer: {
   toolbar: true,   // show the dev dock and its panel (default true)
   editor: "code",  // editor command for "open in editor" (default "code" = VS Code)
   proxy: { "/api": "http://localhost:8080" }, // forward matching paths during dev
+  sourceLocations: false, // mark elements with their JSX source for visual editors (default false)
 }
 ```
+
+`sourceLocations` makes `krate dev` add `data-krate-src`, `data-krate-comp`
+and `data-krate-dyn` to the rendered elements (also on with
+`KRATE_DEV_SOURCE_LOCATIONS=1`); production builds never carry them. See
+[Dev Source Locations](/docs/features/source-locations/).
 
 `krate dev` binds to loopback by default, and its `/__krate/*` endpoints only
 accept requests whose `Host` and `Origin` are the dev server itself (this blocks

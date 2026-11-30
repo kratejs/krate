@@ -6,6 +6,7 @@ import (
 
 	"github.com/kratejs/krate/packages/compiler/ast"
 	"github.com/kratejs/krate/packages/compiler/internal/escape"
+	"github.com/kratejs/krate/packages/compiler/internal/jsxsrc"
 )
 
 // indentUnit is one level of source indentation. The generated JS is emitted
@@ -698,8 +699,20 @@ func arrowBodyExpr(arrow *ast.ArrowFn) ast.Expr {
 	return nil
 }
 
+// devCompJS marks the root elements a client-created component instance
+// returns with its call site (dev source locations only; see jsxsrc).
+const devCompJS = `(function(n,t){var l=n&&n.nodeType===11?n.childNodes:[n];for(var i=0;i<l.length;i++){var e=l[i];if(e&&e.nodeType===1){var o=e.getAttribute("` + jsxsrc.AttrComp + `");e.setAttribute("` + jsxsrc.AttrComp + `",o?t+"` + jsxsrc.CompSep + `"+o:t)}}return n})`
+
 // generateJSXJS converts a JSXElement AST node to a JavaScript h() call.
 func generateJSXJS(el *ast.JSXElement, signals map[string]ast.Expr) string {
+	js := generateJSXCallJS(el, signals)
+	if el.Src != "" && el.Opening != nil && !jsxsrc.IsIntrinsic(el.Opening.Name) && el.Opening.Name != "Link" {
+		return devCompJS + "(" + js + ",'" + escape.JSString(jsxsrc.CompToken(el.Opening.Name, el.Src)) + "')"
+	}
+	return js
+}
+
+func generateJSXCallJS(el *ast.JSXElement, signals map[string]ast.Expr) string {
 	var b strings.Builder
 	name := el.Opening.Name
 	// The built-in <Link> lowers to an <a> carrying the SPA/prefetch data

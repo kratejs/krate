@@ -278,6 +278,16 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Added
 
+- Dev source locations for visual editors: with `devServer.sourceLocations: true` or
+  `KRATE_DEV_SOURCE_LOCATIONS=1`, `krate dev` marks every intrinsic element of the project's own JSX
+  with `data-krate-src="path:line:col"` (the opening tag's `<`, columns in UTF-16 units), the roots of
+  `.map` callbacks and conditional branches with `data-krate-dyn`, and the roots of component instances
+  with `data-krate-comp`, the chain of call sites. It covers server markup, runtime-created DOM, islands
+  and markdown blocks; production builds never carry it. See docs/features/source-locations.
+- MCP tools `jsx_inspect`, `jsx_edit` and `list_components` (outside the core profile): inspect the JSX
+  element at a source location, edit it with structured ops (attributes, classes, style, text, move,
+  remove, insert with imports, extract component) as a re-parsed minimal diff, and list the exported
+  components with props read from their TypeScript types and usage counts.
 - `@krate/scroll`: smooth scrolling with the API of Lenis 1.3 (`lenis`, `lenis/react`, `lenis/snap`),
   written for Krate with no dependency on `lenis`. `<SmoothScroll>` (alias `ReactLenis`) renders its markup
   on the server and starts after hydration; `useLenis`, `createLenis` and `createScrollState` read the

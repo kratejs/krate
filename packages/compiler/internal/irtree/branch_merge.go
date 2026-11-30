@@ -209,6 +209,7 @@ func mergeElements(test ast.Expr, a, c *ast.JSXElement) (*ast.JSXElement, string
 	}
 	name := a.Opening.Name
 	merged := &ast.JSXElement{
+		Src:      a.Src,
 		Position: a.Position,
 		Opening:  &ast.JSXOpening{Name: name, Attributes: attrs, SelfClosing: len(children) == 0},
 		Children: children,

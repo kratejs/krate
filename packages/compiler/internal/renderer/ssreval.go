@@ -11,6 +11,7 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/escape"
 	"github.com/kratejs/krate/packages/compiler/internal/irtree"
 	"github.com/kratejs/krate/packages/compiler/internal/jsvalue"
+	"github.com/kratejs/krate/packages/compiler/internal/jsxsrc"
 	"github.com/kratejs/krate/packages/compiler/internal/sitepath"
 	"github.com/kratejs/krate/packages/compiler/internal/syntaxhighlight"
 )
@@ -2162,6 +2163,16 @@ func (e *SSREval) evalComponentFn(fn *ast.FnDecl, el *ast.JSXElement) string {
 		e.tagAliases = savedAliases
 		e.restProps = savedRest
 	}()
+	if el != nil && el.Src != "" && el.Opening != nil {
+		// Dev source locations: the instance's roots name its call site.
+		return MarkCompRoots(e.evalComponentMarked(fn), jsxsrc.CompToken(el.Opening.Name, el.Src))
+	}
+	return e.evalComponentMarked(fn)
+}
+
+// evalComponentMarked evaluates fn's body with the component inspector's
+// markers.
+func (e *SSREval) evalComponentMarked(fn *ast.FnDecl) string {
 	if e.devMark == nil {
 		return e.EvalComponentBody(fn)
 	}

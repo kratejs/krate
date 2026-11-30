@@ -458,6 +458,16 @@ func (e *Emitter) emitNode(node *irtree.ComponentNode) SlotOutput {
 	if node == nil {
 		return SlotOutput{}
 	}
+	out := e.emitNodeMarked(node)
+	if node.CallSite != "" && (node.Tier != irtree.TierRuntime || node.IsSSREval) {
+		// Dev source locations: the instance's roots name its call site.
+		out.HTML = MarkCompRoots(out.HTML, node.CallSite)
+	}
+	return out
+}
+
+// emitNodeMarked emits node with the component inspector's markers.
+func (e *Emitter) emitNodeMarked(node *irtree.ComponentNode) SlotOutput {
 	if !e.DevInspect {
 		return e.emitNodeTier(node)
 	}

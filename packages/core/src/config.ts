@@ -48,6 +48,12 @@ export interface DevServerConfig {
   editor?: string;
   /** Proxy matching path prefixes to a backend during dev, e.g. `{ "/api": "http://localhost:8080" }`. */
   proxy?: Record<string, string>;
+  /**
+   * Mark rendered elements with their JSX source (`data-krate-src`, `data-krate-comp`,
+   * `data-krate-dyn`) for visual editors (default: false). `krate dev` only; also on with
+   * `KRATE_DEV_SOURCE_LOCATIONS=1`.
+   */
+  sourceLocations?: boolean;
 }
 
 export interface ServerConfig {

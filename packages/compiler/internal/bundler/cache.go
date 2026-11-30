@@ -320,6 +320,8 @@ type programEntry struct {
 	// deps are other files the rewrite read (the modules of imported hooks,
 	// see hook_modules.go); the entry is stale when one of them changed.
 	deps []cssDep
+	// srcLocs marks a program annotated with dev source locations.
+	srcLocs bool
 }
 
 type cssEntry struct {
