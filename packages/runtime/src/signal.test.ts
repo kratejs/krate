@@ -5,6 +5,10 @@ import {
   createMemo,
   onCleanup,
   disposeAll,
+  onMount,
+  krateEnterScope,
+  krateLeaveScope,
+  krateDisposeExcept,
 } from './signal';
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -78,5 +82,20 @@ describe('onCleanup / disposeAll', () => {
     await flush();
     disposeAll();
     expect(cleaned).toBe(true);
+  });
+});
+
+describe('route scopes and onMount', () => {
+  it("keeps the cleanups a kept layout's onMount registers across a soft navigation", async () => {
+    const log: string[] = [];
+    krateEnterScope('_lkeep_');
+    onMount(() => onCleanup(() => log.push('layout')));
+    krateLeaveScope();
+    onMount(() => onCleanup(() => log.push('page')));
+    await Promise.resolve();
+    krateDisposeExcept(['_lkeep_']);
+    expect(log).toEqual(['page']);
+    disposeAll();
+    expect(log).toEqual(['page', 'layout']);
   });
 });

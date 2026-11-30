@@ -288,6 +288,14 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
   element at a source location, edit it with structured ops (attributes, classes, style, text, move,
   remove, insert with imports, extract component) as a re-parsed minimal diff, and list the exported
   components with props read from their TypeScript types and usage counts.
+- `@krate/scroll`: smooth scrolling with the API of Lenis 1.3 (`lenis`, `lenis/react`, `lenis/snap`),
+  written for Krate with no dependency on `lenis`. `<SmoothScroll>` (alias `ReactLenis`) renders its markup
+  on the server and starts after hydration; `useLenis`, `createLenis` and `createScrollState` read the
+  instance and its state as signals; `@krate/scroll/snap` ships only when imported. A root instance in a
+  layout persists across soft navigations, and the SPA router scrolls to the top, to hashes and back to
+  saved positions through it. In a `"use client"` component the build resolves it to a Preact island build.
+  `krate migrate nextjs` moves `lenis`, `lenis/react`, `lenis/snap` and the `@studio-freight` packages to it.
+  See docs/features/smooth-scroll.
 - MCP: `git_diff` shows working-tree changes against HEAD (protected files are named, never diffed);
   `krate mcp --allow-tasks dev,browser,...` enables gated tools for a session; `search_docs` reads one
   page by `slug` (with `offset`), for clients without MCP resource support; `edit_file` takes `path`
@@ -754,6 +762,9 @@ host code runs in the native process. Names and options may change between relea
 
 ### Fixed
 
+- A cleanup registered from `onMount` in a layout ran on every soft navigation that kept the layout
+  mounted: the mount callback ran after the layout's route scope had closed. The scope is now captured
+  when `onMount` is called.
 - API routes served by a sidecar (Node, Go, scriptc, `api.sidecar`) and `devServer.proxy` backends no
   longer see the proxy address twice at the end of `X-Forwarded-For`. The server appended the peer, and
   the sidecar proxy appended it again, so behind one trusted proxy a handler that read the entry one
