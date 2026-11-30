@@ -720,12 +720,26 @@ func (e *Emitter) emitSSREvaluated(node *irtree.ComponentNode) SlotOutput {
 	// signal-less ones that it must evaluate itself), so a preceding signal-less
 	// child would otherwise consume a client child's slot and render the wrong
 	// component (or drop its hydration).
+	//
+	// A signal-less child is evaluated inline, so the client components in
+	// ITS return JSX are met by this hook too (a wrapper rendering a helper
+	// that renders a <Dialog>): its return slots join the queues, in
+	// document order.
 	returnSlots := map[string][]*irtree.ComponentSlot{}
-	for _, child := range node.ReturnSlots {
-		if slot, ok := child.(*irtree.ComponentSlot); ok && slot.Component != nil {
+	var indexSlots func([]irtree.SlotNode, int)
+	indexSlots = func(nodes []irtree.SlotNode, depth int) {
+		for _, child := range nodes {
+			slot, ok := child.(*irtree.ComponentSlot)
+			if !ok || slot.Component == nil {
+				continue
+			}
 			returnSlots[slot.SlotTag()] = append(returnSlots[slot.SlotTag()], slot)
+			if slot.Component.Tier != irtree.TierClient && slot.Component.IsSSREval && depth < 64 {
+				indexSlots(slot.Component.ReturnSlots, depth+1)
+			}
 		}
 	}
+	indexSlots(node.ReturnSlots, 0)
 	if len(returnSlots) > 0 {
 		used := map[string]int{}
 		eval.interactiveEmit = func(el *ast.JSXElement) (string, bool) {

@@ -257,3 +257,33 @@ export default function P() { return <main><K.Tooltip content="tip"><K.Tooltip.T
 		t.Errorf("tooltip trigger not rendered:\n%s", pages[""])
 	}
 }
+
+// A scope component rendered by a helper that another build-time component
+// renders (a helper module, a package component with a local helper).
+func TestScopeComponentRenderedThroughHelpers(t *testing.T) {
+	pages, err := componentsProject(t, map[string]string{
+		"node_modules/@acme/widgets/package.json": `{"name":"@acme/widgets","type":"module","main":"src/index.tsx"}`,
+		"node_modules/@acme/widgets/src/index.tsx": `import { Dialog, Tabs } from '@krate/components';
+function Item(props: { title: string }) {
+  return <Dialog label={props.title}><Dialog.Trigger>{props.title}</Dialog.Trigger><Dialog.Content>c</Dialog.Content></Dialog>;
+}
+function TabsPart() { return <Tabs defaultValue="a"><Tabs.List><Tabs.Trigger value="a">A</Tabs.Trigger></Tabs.List><Tabs.Content value="a">pa</Tabs.Content></Tabs>; }
+export function ItemList() { return <ul><li><Item title="One" /></li><li><Item title="Two" /></li></ul>; }
+export function Panel() { return <div class="panel"><TabsPart /></div>; }
+`,
+		"src/lib/section.tsx": `import { ItemList, Panel } from '@acme/widgets';
+export function Section() { return <section><ItemList /><Panel /></section>; }
+`,
+		"src/pages/index.tsx": `import { Section } from '../lib/section';
+export default function P() { return <main><Section /></main>; }
+`,
+	}, "")
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	html := pages[""]
+	if strings.Count(html, "krate-dialog-trigger") < 2 || !strings.Contains(html, "krate-tabs-trigger") {
+		t.Errorf("want both dialogs and the tabs:\n%s", html)
+	}
+	checkTriggersWired(t, html)
+}
