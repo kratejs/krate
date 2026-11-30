@@ -244,7 +244,7 @@ func (w *Window) chromeMessage(message, wParam, lParam uintptr) (handled bool, r
 		proposed := p.rgrc[0]
 		r, _, _ := pDefWindowProcW.Call(w.hwnd, message, wParam, lParam)
 		z, _, _ := pIsZoomed.Call(w.hwnd)
-		p.rgrc[0].top = ncTop(proposed.top, p.rgrc[0].top, z != 0)
+		p.rgrc[0].top = ncTop(proposed.top, proposed.bottom, p.rgrc[0].bottom, z != 0)
 		return true, r
 	case wmNCHitTest:
 		if !customFrame(c.titleBar) {
