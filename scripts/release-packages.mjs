@@ -25,6 +25,7 @@ export const releasePackages = [
   'auth',
   'three',
   'konva',
+  'scroll',
   '3d',
   'app',
   'create-krate-app',
