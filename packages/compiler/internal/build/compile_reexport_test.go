@@ -62,6 +62,30 @@ export default function Page() {
 	}
 }
 
+// A program's own untrack is not the runtime's: the build runs it as
+// written instead of reading it as the value of its argument.
+func TestUntrackUserFunctionNotFolded(t *testing.T) {
+	t.Parallel()
+	for name, decl := range map[string]string{
+		"function": `function untrack(fn: () => string) { return "user-" + fn(); }`,
+		"const":    `const untrack = (fn: () => string) => "user-" + fn();`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			html, _ := buildCompatSrc(t, `import { createSignal } from "@krate/runtime";
+`+decl+`
+export default function Page() {
+  const [on, setOn] = createSignal(false);
+  return <div id="u" onClick={() => setOn(!on())} title={untrack(() => (on() ? "on" : "off"))}>u</div>;
+}`, func(c *config.Config) { c.Minify = false })
+			got := strings.ReplaceAll(visibleHTML(html), `"`, "")
+			if !strings.Contains(got, `title=user-off`) {
+				t.Errorf("the local untrack was folded as the runtime's:\n%s", got)
+			}
+		})
+	}
+}
+
 // Rows a list renders in the browser call their components with h(), so a
 // provider whose value is a build-time constant must be on the context
 // stack for them too.

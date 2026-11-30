@@ -157,7 +157,10 @@ func newConstInterpMemo(signals map[string]ast.Expr, props valueMap, memo signal
 					v, _ := signalInitial(callee.Name)
 					return v, true
 				}
-				if callee.Name == "untrack" {
+				if _, isProp := props[callee.Name]; callee.Name == "untrack" && !isProp {
+					// A builder's interpreter first skips an untrack the
+					// program defines or imports from elsewhere
+					// (builder.programBinds).
 					if body := UntrackBody(c); body != nil {
 						return in.Eval(body), true
 					}
