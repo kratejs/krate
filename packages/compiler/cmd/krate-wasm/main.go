@@ -203,6 +203,7 @@ func runBuild(in []inputFile, o options) (res result) {
 	builder := build.New(projectRoot, cfg)
 	builder.OneShot = true
 	builder.DevMode = o.Dev
+	builder.StandaloneDev = true
 	builder.Env = map[string]string{}
 	builder.SetStderr(&log)
 

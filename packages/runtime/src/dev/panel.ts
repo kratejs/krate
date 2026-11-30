@@ -51,7 +51,9 @@ export function renderPanel(app: KrateDev, headOnly = false): void {
       ? '<span class="conn off">Reconnecting</span>'
       : app.building
         ? '<span class="conn busy">Rebuilding</span>'
-        : '<span class="conn">Connected</span>';
+        : app.cfg.standalone
+          ? '<span class="conn">Local</span>'
+          : '<span class="conn">Connected</span>';
   const ver = app.info?.version || app.cfg.version;
   const tabHTML = tabs
     .map((t) => {

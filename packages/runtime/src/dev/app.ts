@@ -156,7 +156,8 @@ export class KrateDev {
     this.shadow.addEventListener('change', (e) => this.onInput(e));
     this.listen(document, 'keydown', (e) => this.onKey(e as KeyboardEvent), true);
 
-    if (this.cfg.frames) this.connectFrames();
+    if (this.cfg.standalone) this.setConn('open');
+    else if (this.cfg.frames) this.connectFrames();
     else this.connectSSE();
     this.captureRuntimeErrors();
     this.unbind.push(captureRequests(this.requests));
@@ -302,7 +303,7 @@ export class KrateDev {
   // editor and actions
 
   async openInEditor(file: string | undefined, line?: number | string, col?: number | string): Promise<void> {
-    if (!file) return;
+    if (!file || !this.cfg.open) return;
     let url = this.cfg.open + '?file=' + encodeURIComponent(file) + '&line=' + encodeURIComponent(String(line || ''));
     if (col) url += '&col=' + encodeURIComponent(String(col));
     const ed = this.settings.editor;
@@ -1127,6 +1128,7 @@ export class KrateDev {
   }
 
   private send(payload: DevClientError): void {
+    if (this.cfg.standalone || !this.cfg.errors) return;
     const body = JSON.stringify(payload);
     // sendBeacon throws on the custom scheme of a native webview (WebKitGTK),
     // so a failed or absent beacon falls back to fetch.

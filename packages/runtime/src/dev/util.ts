@@ -7,6 +7,12 @@ export interface DevPage {
 }
 
 export interface DevConfig {
+  /**
+   * No dev server exists behind this page (the in-browser playground): skip the
+   * event stream and error reports, and show no connection state. The
+   * client-side overlay (error capture, inspector, panels) still works.
+   */
+  standalone?: boolean;
   sse?: string;
   /** Path of a frame stream carrying `{hmr: message}` frames (Krate Native). Replaces SSE. */
   frames?: string;
@@ -41,6 +47,7 @@ export function devConfig(): ResolvedConfig {
   const runtime = siteConfig() as DevConfig;
   const native = isNativeOrigin();
   return {
+    standalone: !!raw?.standalone,
     sse: raw?.sse ?? '/__krate/hotreload',
     frames: raw?.frames ?? (native ? '/__krate/hmr' : ''),
     events: raw?.events ?? (native ? '/__krate/dev/events' : ''),
