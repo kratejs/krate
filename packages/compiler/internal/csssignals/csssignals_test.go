@@ -89,3 +89,20 @@ func TestStylesheetChoiceWellFormed(t *testing.T) {
 		t.Errorf("panels should be toggled via display:contents wrapper:\n%s", css)
 	}
 }
+
+// Declared options are kept when the call site supplies other part values;
+// the call site still picks the initial value among them.
+func TestAnalyzePartsKeepsDeclaredOptions(t *testing.T) {
+	fn := componentOf(t, `function Plan(props) {
+	const s = createCSSChoice('a', { options: ['a', 'b', 'c'] });
+	return <div>{props.children}</div>;
+}`)
+	a := AnalyzeParts(fn.Name, fn.Body, func(_, _ string) int { return 0 }, []string{"a", "x"}, "b")
+	if !a.OK() {
+		t.Fatalf("errors: %v", a.Errors())
+	}
+	s := a.Scopes()[0]
+	if strings.Join(s.Options, ",") != "a,b,c" || s.Initial != "b" {
+		t.Errorf("options = %v, initial = %q; want a,b,c and b", s.Options, s.Initial)
+	}
+}

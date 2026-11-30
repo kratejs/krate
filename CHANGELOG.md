@@ -852,6 +852,11 @@ host code runs in the native process. Names and options may change between relea
   page that used one rendered an empty slot and shipped the runtime to fill it in. They now fold like
   `Math.sqrt`.
 
+- CSS-signal options: a component's `value` prop inside a scope root (`<Field value="Editor">` in a
+  `<Dialog.Content>`) no longer adds an option; only the root's parts do. Options a scope declares
+  (`createCSSGroup(null, { options: ['on'] })`) are kept when the call site has part values, and literal
+  `trigger('on')`/`panel('on')` arguments in a part count as options, so such a dialog no longer loses its
+  open option.
 - A component that wraps a CSS-signal root around its children (`<Tabs>{props.children}</Tabs>`) provides the
   root's scope to the parts its caller passes, which failed with "CSS scope helper spread ... is not bound to
   a scope handle". A component that wraps a part (`<Tabs.Trigger value={props.value}>`) is wired to the root

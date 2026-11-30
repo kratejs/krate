@@ -75,8 +75,12 @@ own the markup. A handle is a plain value - pass it as a prop or through context
 
 **Options** may be given as an array (`createCSSChoice('a', ['a', 'b'])`) or an
 options object (`createCSSChoice('a', { options: ['a', 'b'], as: 'tabs' })`).
-When omitted, they are inferred from the literals you use (setter calls,
-`trigger`/`panel`/`is` arguments, or call-site `value` props).
+Declared options are the whole set: call-site `value` props pick the initial
+value among them but do not add or remove any. When omitted, they are inferred
+from the literals you use (setter calls, `trigger`/`panel`/`is` arguments,
+including those in the parts, or call-site `value` props). Only the `value` of
+a part counts: a namespaced part of the root (`Tabs.Trigger`) or a component
+that uses a scope helper; a form field inside a dialog does not add an option.
 
 ## The handle methods
 

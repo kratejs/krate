@@ -669,7 +669,10 @@ func (b *builder) collectPartValues(root *ast.JSXElement) []string {
 			return
 		}
 		name := el.Opening.Name
-		if len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z' {
+		if len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z' && b.isScopePart(name, rootName) {
+			for _, v := range literalHelperOptions(b.functions[name]) {
+				add(v)
+			}
 			if hasAttr(el, "value") && name != rootName && strings.HasPrefix(name, rootName) {
 				if trig, pan := partHelpers(b.functions[name]); trig || pan {
 					if trig {
@@ -768,6 +771,42 @@ func (b *builder) collectPartValues(root *ast.JSXElement) []string {
 	walkChildren(root.Children, 0)
 	b.warnUnpairedDefaultParts(rootName, defaulted, explicit)
 	return options
+}
+
+// isScopePart reports whether the element named name under a scope root is
+// one of its parts, whose `value` is an option: a namespaced part of the root
+// (`Tabs.Trigger`), or a component that uses a scope helper itself or through
+// a component it renders. Other components' `value` props (a form field in a
+// dialog) are not options.
+func (b *builder) isScopePart(name, rootName string) bool {
+	if name != rootName && strings.HasPrefix(name, rootName) {
+		return true
+	}
+	fn := b.functions[name]
+	return fn != nil && (hasScopeHelperSpread(fn) || b.rendersScopePart(fn))
+}
+
+// literalHelperOptions returns the literal options a part passes to its scope
+// helpers (`s.trigger('on')`, `s.panel('on')`).
+func literalHelperOptions(fn *ast.FnDecl) []string {
+	if fn == nil {
+		return nil
+	}
+	var out []string
+	WalkAST(fn.Body, func(n any) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) != 1 || !isScopeHelperExpr(call) {
+			return true
+		}
+		if prop := call.Callee.(*ast.MemberExpr).Property.(*ast.Identifier); prop.Name != "trigger" && prop.Name != "panel" {
+			return true
+		}
+		if lit, ok := call.Args[0].(*ast.Literal); ok && (lit.Kind == ast.StringLit || lit.Kind == ast.NumberLit) {
+			out = append(out, lit.Value)
+		}
+		return true
+	})
+	return out
 }
 
 // defaultedPart is a trigger or panel part written without a `value`.
