@@ -22,6 +22,13 @@ import (
 // buildComponentSlot builds the slot for a component element.
 func (b *builder) buildComponentSlot(el *ast.JSXElement, parentID string) []SlotNode {
 	slots := b.buildComponentSlotFor(el, parentID)
+	if el != nil && el.Opening != nil {
+		for _, s := range slots {
+			if cs, ok := s.(*ComponentSlot); ok && cs.Tag == "" {
+				cs.Tag = el.Opening.Name
+			}
+		}
+	}
 	if el != nil && el.Src != "" && el.Opening != nil {
 		// Dev source locations: the instance remembers its call site.
 		for _, s := range slots {
@@ -65,11 +72,11 @@ func (b *builder) buildComponentSlotFor(el *ast.JSXElement, parentID string) []S
 				if b.instanceInitial == nil {
 					b.instanceInitial = make(map[string]string)
 				}
-				b.instanceInitial[b.cssTokenFor(childID, childName)] = spec.initial
+				b.instanceInitial[b.cssTokenFor(childID, childFn.Name)] = spec.initial
 			}
 		}
 	}
-	provider := b.providedScope(childFn, childID, childName)
+	provider := b.providedScope(childFn, childID, childFn.Name)
 
 	// Runtime-tier components are NOT rendered at build time. The emitter
 	// produces a krate-id placeholder + props entry so the serve-time renderer

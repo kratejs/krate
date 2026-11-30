@@ -796,18 +796,41 @@ func MergeImportAliases(ann *irtree.Annotations, modules []ModuleSource, entry M
 		aliasLocals = append(aliasLocals, local)
 	}
 	sort.Strings(aliasLocals)
+	members := map[string][]string{} // declared root -> its member tags
+	for name := range ann.Functions {
+		if root, _, ok := strings.Cut(name, "."); ok {
+			members[root] = append(members[root], name)
+		}
+	}
+	alias := func(local, declared string) {
+		fn := ann.Functions[declared]
+		if fn == nil {
+			return
+		}
+		if _, exists := ann.Functions[local]; exists {
+			return
+		}
+		ann.Functions[local] = fn
+		// The alias is classified against the file that declares the
+		// component, not an empty source.
+		if src, ok := ann.ComponentSources[declared]; ok && ann.ComponentSources[local] == "" {
+			ann.ComponentSources[local] = src
+			ann.ComponentRaw[local] = ann.ComponentRaw[declared]
+		}
+	}
 	for _, local := range aliasLocals {
 		declared := aliases[local]
-		if fn := ann.Functions[declared]; fn != nil {
-			if _, exists := ann.Functions[local]; !exists {
-				ann.Functions[local] = fn
-				// The alias is classified against the file that declares the
-				// component, not an empty source.
-				if src, ok := ann.ComponentSources[declared]; ok && ann.ComponentSources[local] == "" {
-					ann.ComponentSources[local] = src
-					ann.ComponentRaw[local] = ann.ComponentRaw[declared]
-				}
-			}
+		alias(local, declared)
+		// `import { Tabs as T }` then <T.List>, or `import * as K` then
+		// <K.Tabs.List>: the parts assigned to the declared root
+		// (`Tabs.List = TabsList`) answer to the alias too.
+		if strings.Contains(declared, ".") {
+			continue
+		}
+		parts := members[declared]
+		sort.Strings(parts)
+		for _, member := range parts {
+			alias(local+strings.TrimPrefix(member, declared), member)
 		}
 	}
 	// Re-walk used components so aliased references from the entry are

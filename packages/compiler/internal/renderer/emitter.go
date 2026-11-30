@@ -729,7 +729,7 @@ func (e *Emitter) emitSSREvaluated(node *irtree.ComponentNode) SlotOutput {
 	// items={props.sidebarItems}/> needs `sidebarItems` bound in the parent's
 	// SSREval context). Routing them through a fresh emitSSREvaluated loses
 	// those bindings and they render empty.
-	// Index the component's own return slots by component NAME so the hook can
+	// Index the component's own return slots by their tag so the hook can
 	// match the element SSREval is currently evaluating. Matching by call order
 	// alone is wrong: SSREval visits every uppercase child (including
 	// signal-less ones that it must evaluate itself), so a preceding signal-less
@@ -738,7 +738,7 @@ func (e *Emitter) emitSSREvaluated(node *irtree.ComponentNode) SlotOutput {
 	returnSlots := map[string][]*irtree.ComponentSlot{}
 	for _, child := range node.ReturnSlots {
 		if slot, ok := child.(*irtree.ComponentSlot); ok && slot.Component != nil {
-			returnSlots[slot.Component.Name] = append(returnSlots[slot.Component.Name], slot)
+			returnSlots[slot.SlotTag()] = append(returnSlots[slot.SlotTag()], slot)
 		}
 	}
 	if len(returnSlots) > 0 {
@@ -1799,7 +1799,7 @@ func (e *Emitter) renderPropJSX(expr ast.Expr, caller map[string]jsvalue.Value, 
 		queue := map[string][]*irtree.ComponentSlot{}
 		for _, s := range slots {
 			if cs, ok := s.(*irtree.ComponentSlot); ok && cs.Component != nil {
-				queue[cs.Component.Name] = append(queue[cs.Component.Name], cs)
+				queue[cs.SlotTag()] = append(queue[cs.SlotTag()], cs)
 			}
 		}
 		eval.interactiveEmit = func(el *ast.JSXElement) (string, bool) {

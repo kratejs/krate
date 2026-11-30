@@ -852,6 +852,10 @@ host code runs in the native process. Names and options may change between relea
   page that used one rendered an empty slot and shipped the runtime to fill it in. They now fold like
   `Math.sqrt`.
 
+- The parts of a compound component answer to an aliased or namespace import: `import { Tabs as KTabs }`
+  then `<KTabs.List>`, and `import * as K from '@krate/components/tooltip'` then `<K.Tooltip.Trigger>`, no
+  longer fail with KR8321. A scope component rendered under an alias from a build-time component keeps its
+  scope (no KR8321 for `<DialogCtx.Provider>`), and its trigger labels point at the instance's controls.
 - A tag or constant no longer resolves to another module's declaration of the same name. Modules reached
   through `export *` (component packages such as `@krate/components`) now take part in the private renaming
   that keeps a page's modules apart, and so do the page's own top-level names. A package whose `Tabs` copies
