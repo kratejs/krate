@@ -29,6 +29,11 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Krate Native
 
+- Windows: `chrome:titleBarOverlay` is no longer reported as supported. With `titleBar: "hidden"` DWM
+  draws the caption buttons in the frame under the client area, and the webviews, which are child windows,
+  cover them and take their clicks, so the buttons were invisible and could not be clicked. Apps draw
+  their own buttons and call `minimize()`, `toggleMaximize()` and `close()`; `setTitleBarOverlay` still
+  sets the caption colors and the frame height. The docs no longer promise the system buttons on Windows.
 - Windows: the gaps between the views of a window, and the window behind them, were white
   (`COLOR_WINDOW`) in a dark app, including the gap under a custom title bar view. The window now paints
   its own background and a thin, low-contrast line in each divider in colors that follow its effective

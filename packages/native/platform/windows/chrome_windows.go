@@ -337,9 +337,11 @@ func (w *Window) ChromeState() (st caps.ChromeState) {
 		if backdropSupported(windowsBuild()) {
 			st.Features = append(st.Features, caps.FeatureBackdrop)
 		}
-		if c.titleBar == caps.TitleBarHidden {
-			st.Features = append(st.Features, caps.FeatureTitleBarOverlay)
-		}
+		// No FeatureTitleBarOverlay: DWM draws the caption buttons of a
+		// hidden title bar in the frame under the client area, and the
+		// WebView2 controllers (child windows) cover them and take their
+		// clicks. The app draws its own buttons (minimize, toggleMaximize,
+		// close) until Krate draws them itself.
 	})
 	return
 }
