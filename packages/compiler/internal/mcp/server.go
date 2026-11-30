@@ -84,6 +84,7 @@ type Server struct {
 
 	tools         map[string]Tool
 	toolOrder     []string
+	instructions  string
 	resources     map[string]Resource
 	resOrder      []string
 	templates     map[string]*ResourceTemplate
@@ -205,6 +206,19 @@ func (s *Server) audit(rec auditRecord) {
 	s.redactMu.RUnlock()
 	if fn != nil {
 		fn(rec)
+	}
+}
+
+// SetInstructions sets the instructions returned by initialize.
+func (s *Server) SetInstructions(text string) {
+	s.instructions = text
+}
+
+// HideTool keeps a registered tool callable but leaves it out of tools/list.
+func (s *Server) HideTool(name string) {
+	if t, ok := s.tools[name]; ok {
+		t.Hidden = true
+		s.tools[name] = t
 	}
 }
 
@@ -466,18 +480,7 @@ func (s *Server) initializeResult(raw json.RawMessage) map[string]any {
 			"name":    s.server.Name,
 			"version": s.server.Version,
 		},
-		"instructions": "Krate compiles pages from " + "src/pages (default) into static+SSR output. " +
-			"Read routes with list_routes, a page with read_page (source/ast/html; format defaults to the raw source), " +
-			"read content entries with read_content, and validate with build/check. " +
-			"search_docs searches Krate's own framework documentation (embedded in the compiler, not the current project) and returns slugs; read a full page with the krate://docs/{slug} resource, or pass full:true to include full text. " +
-			"Write tools (create_page, edit_file, apply_patch, batch_edit, create_content, edit_content) default to a dry-run unified diff; pass apply:true to write. " +
-			"create_content validates frontmatter against a collection's schema and refuses existing entries; edit_content re-parses the result and refuses schema violations. " +
-			"Krate conventions: pages under <pagesDir>, root layout in _layout.tsx, directed content via getCollection from 'krate/content'. " +
-			"Content collections come from content: in krate.config.ts plus plugin-contributed ones (e.g. the docs collection). " +
-			"Debug the running app with dev_server_status, get_errors (build, browser and server errors from the live dev server, with KR codes), get_logs and dev_server (start/stop, needs allowTasks dev); explain a KR code with explain_diagnostic. " +
-			"Understand a page with explain_page (mode, tiers, islands, exact bytes), why_hydrated, why_in_bundle, list_islands, get_page_metadata, get_rendered_html and render_preview. " +
-			"Understand the project with get_project_metadata, get_config (with sources), list_api_routes, list_middleware, list_actions, get_server_action_by_id, list_collections, env_check (names only, never values), bundle_report and compat_check. " +
-			"Check quality with audit_page, typecheck and, with Playwright installed, page_check and browser_eval. Move versions with upgrade and migrate_nextjs. Tools that run project code (dev_server, typecheck, page_check, browser_eval) need an allowTasks entry in .krate/mcp.json.",
+		"instructions": s.instructions,
 	}
 }
 
@@ -485,6 +488,9 @@ func (s *Server) listTools() map[string]any {
 	tools := make([]map[string]any, 0, len(s.toolOrder))
 	for _, name := range s.toolOrder {
 		t := s.tools[name]
+		if t.Hidden {
+			continue
+		}
 		tm := map[string]any{
 			"name":        t.Name,
 			"description": t.Description,

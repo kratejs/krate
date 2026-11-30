@@ -1,6 +1,9 @@
 package build
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -210,7 +213,7 @@ func (r *serverBundleRun) compile(page *PageResult, logf func(format string, arg
 		},
 	}
 	meta.apply(&pageOpts)
-	result := esbuildBuild(pageOpts)
+	result := cachedEsbuild(impls.esb, r.pageSig(page, absSource), pageOpts, nil)
 
 	if len(result.Errors) > 0 {
 		for _, e := range result.Errors {
@@ -458,4 +461,39 @@ func hasBoundaryFor(boundaries []ClientBoundary, path string) bool {
 		}
 	}
 	return false
+}
+
+// pageSig is what the plugins of a page's server bundle depend on besides
+// the files it reads: the page facts they serve stubs and exports from, and
+// the options of the run.
+func (r *serverBundleRun) pageSig(page *PageResult, absSource string) string {
+	data, _ := json.Marshal(struct {
+		Source, Out                           string
+		Boundaries                            []ClientBoundary
+		Exports                               []ServerExport
+		GoBaked                               map[string]string
+		Composed                              []string
+		Meta                                  []metaSegment
+		MetaFiles                             string
+		Actions                               map[string]map[string]string
+		Base, Auth, Root, OutDir, BundleDir   string
+		Sourcemap, Link, Shareless, Separated bool
+	}{
+		absSource, page.OutName, page.ClientBoundaries, page.ServerExports, page.GoBaked, page.ComposedLayouts,
+		page.MetadataSegments, page.MetadataPageFiles, r.actionModules, r.actionBasePath, r.authBanner, r.root, r.outDir, r.bundleDir,
+		r.sourcemap, r.impls.link, r.impls.shareless, r.impls.separate,
+	})
+	return string(data)
+}
+
+// linkSig is pageSig for a link build of set.
+func (r *serverBundleRun) linkSig(set []pageLinkSpec, sharedFrom map[string]map[string]bool) string {
+	h := sha256.New()
+	for _, s := range set {
+		h.Write([]byte(r.pageSig(s.page, s.absSource)))
+		fmt.Fprintf(h, "\x00%s\x00%s\x00%s\x00%v\x00", s.outPath, s.injectedSource, s.entryFile, s.clientPage)
+	}
+	data, _ := json.Marshal(sharedFrom)
+	h.Write(data)
+	return hex.EncodeToString(h.Sum(nil))
 }

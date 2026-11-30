@@ -8,12 +8,13 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/renderer"
 )
 
-// writeLazyChunks writes the hydration code of each lazy() component next to
+// writeLazyChunkFiles writes the hydration code of each lazy() component next to
 // the page script (lazy-<Name>.<hash>.js) and replaces its placeholder in the
 // page script with the chunk's URL. The page script loads the chunk with
 // __krateLazy when it hydrates, so the code is fetched on demand rather than
-// shipped in the page bundle.
-func (b *Builder) writeLazyChunks(pageJS string, chunks []renderer.LazyChunk, pageDir, route string) (string, error) {
+// shipped in the page bundle. It returns the files it wrote, by name.
+func (b *Builder) writeLazyChunkFiles(pageJS string, chunks []renderer.LazyChunk, pageDir, route string) (string, map[string]string, error) {
+	var files map[string]string
 	for _, c := range chunks {
 		code := strings.TrimSpace(c.JS)
 		if b.shouldMinifyJS() {
@@ -21,11 +22,15 @@ func (b *Builder) writeLazyChunks(pageJS string, chunks []renderer.LazyChunk, pa
 		}
 		name := "lazy-" + c.Name + "." + hashContent([]byte(code)) + ".js"
 		if err := writeOutput(filepath.Join(pageDir, name), []byte(code)); err != nil {
-			return "", err
+			return "", nil, err
 		}
+		if files == nil {
+			files = map[string]string{}
+		}
+		files[name] = code
 		pageJS = strings.ReplaceAll(pageJS, c.Token, pageScriptSrc(route, name, b.Cfg.BaseURLPath()))
 	}
-	return pageJS, nil
+	return pageJS, files, nil
 }
 
 // suspenseMarkers are hydration identifiers provided by the Suspense runtime

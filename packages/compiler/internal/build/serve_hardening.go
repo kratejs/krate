@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"os"
 	"path"
@@ -925,7 +924,7 @@ func devProxyMiddleware(proxy map[string]string, next http.Handler) http.Handler
 		if p == "/" {
 			p = ""
 		}
-		rules = append(rules, rule{p, httputil.NewSingleHostReverseProxy(u)})
+		rules = append(rules, rule{p, newForwardingProxy(u, nil)})
 	}
 	sort.Slice(rules, func(i, j int) bool { return len(rules[i].prefix) > len(rules[j].prefix) })
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

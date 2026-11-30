@@ -49,6 +49,13 @@ type fileBatchEntry struct {
 // against the entry that has it. The call is counted under the caller of
 // esbuildBatchFiles.
 func esbuildBatchFiles(opts api.BuildOptions, outdir string, entries []fileBatchEntry) ([]*batchOutput, api.BuildResult) {
+	return esbuildBatchFilesKept(nil, "", opts, outdir, entries)
+}
+
+// esbuildBatchFilesKept is esbuildBatchFiles with the build kept across
+// production builds in c (see cachedEsbuild); sig names what the plugins of
+// opts depend on besides files.
+func esbuildBatchFilesKept(c *esbuildDisk, sig string, opts api.BuildOptions, outdir string, entries []fileBatchEntry) ([]*batchOutput, api.BuildResult) {
 	o := opts
 	o.EntryPoints = nil
 	o.Stdin = nil
@@ -79,7 +86,12 @@ func esbuildBatchFiles(opts api.BuildOptions, outdir string, entries []fileBatch
 	if ext != ".js" {
 		o.OutExtension = map[string]string{".js": ext}
 	}
-	res := esbuildBuildFrom(o, 3, "batch:")
+	var res api.BuildResult
+	if c != nil {
+		res = cachedEsbuild(c, sig, o, nil)
+	} else {
+		res = esbuildBuildFrom(o, 4, "batch:")
+	}
 	if len(res.Errors) > 0 || len(entries) == 0 {
 		return nil, res
 	}

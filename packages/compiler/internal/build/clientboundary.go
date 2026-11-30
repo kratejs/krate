@@ -980,6 +980,13 @@ type clientChunkInfo struct {
 	// split is set for a chunk checked in a code-split batch: stateful,
 	// inputs and the chunk text are then upper bounds of a separate build's.
 	split *splitChunkFacts
+	// req and read are what a production build keeps the check by across
+	// builds (see clientChunkDisk): its request and every file it read.
+	req  clientChunkReq
+	read []string
+	// textless marks a check replayed without its chunk text; a page that
+	// scans the text gets it from an exact check (see clientChunkSources).
+	textless bool
 }
 
 // splitChunkFacts are what a code-split check batch knows for certain about
@@ -1160,10 +1167,49 @@ func (b *Builder) clientChunkJobs(reqs []clientChunkReq) ([]clientChunkInfo, []*
 	infos := make([]clientChunkInfo, len(reqs))
 	jobs := make([]*roundJob, len(reqs))
 	first := -1
+	// A check an earlier production build made is replayed when nothing it
+	// read changed. The files are hashed before the lock is taken.
+	var stored map[int]*diskChunk
+	if disk := b.clientChunkCache(); disk != nil {
+		b.clientChunkMu.Lock()
+		var want []int
+		for i, r := range reqs {
+			if _, ok := b.clientChunks[r.key]; !ok {
+				want = append(want, i)
+			}
+		}
+		b.clientChunkMu.Unlock()
+		for _, i := range want {
+			if e, ok := disk.load(b.Root, reqs[i]); ok {
+				if stored == nil {
+					stored = map[int]*diskChunk{}
+				}
+				stored[i] = e
+			}
+		}
+	}
 	b.clientChunkMu.Lock()
+	if b.chunkDisk != nil {
+		if b.chunkSigs == nil {
+			b.chunkSigs = map[string]map[string]bool{}
+		}
+		for _, r := range reqs {
+			if b.chunkSigs[r.key] == nil {
+				b.chunkSigs[r.key] = map[string]bool{}
+			}
+			b.chunkSigs[r.key][clientChunkSig(r)] = true
+		}
+	}
 	for i, r := range reqs {
-		if info, ok := b.clientChunks[r.key]; ok && b.clientChunkReusable(info, r) {
+		if info, ok := b.clientChunks[r.key]; ok && (b.clientChunkReusable(info, r) || b.chunkDisk.wasReplayed(r.key)) {
 			infos[i] = info
+			continue
+		}
+		// A key is checked once per build, as the first page to ask has it
+		// (the job of the key gives every later page its result): a stored
+		// check is replayed only while no job of the key exists.
+		if e := stored[i]; e != nil && !b.roundJobs.has("client-chunk", r.key) {
+			infos[i] = b.replayClientChunkLocked(r, e)
 			continue
 		}
 		jobs[i] = b.roundJobs.job("client-chunk", r.key, r, b.runClientChunkJobs)
@@ -1274,7 +1320,7 @@ func (b *Builder) clientChunkOptions(guard *unavailableGuard) (api.BuildOptions,
 		External:          []string{"preact", "preact/compat", "preact/hooks", "preact/jsx-runtime"},
 		Inject:            []string{shim},
 		Metafile:          true,
-		Plugins:           []api.Plugin{purePrunePlugin(b.Root), guard.plugin(), islandCSSPlugin(b.newIslandSink()), clientOnlyMarkersPlugin(true), actionServerBundlePlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), reactDOMHintsPlugin(b.Root), reactCompatPlugin(b.Root), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin()},
+		Plugins:           []api.Plugin{purePrunePlugin(b.Root), guard.plugin(), islandCSSPlugin(b.newIslandSink()), clientOnlyMarkersPlugin(true), actionServerBundlePlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), reactDOMHintsPlugin(b.Root), reactCompatPlugin(b.Root), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin()},
 		LogLevel:          api.LogLevelSilent,
 	}
 	if err := withContextKeys(&opts, b.Root, filepath.Join(b.Cfg.OutDir, ".krate")); err != nil {
@@ -1564,7 +1610,25 @@ func (b *Builder) recordClientChunkFacts(r clientChunkReq, src string, out []byt
 	// the browser: sonner's toast() reaches the Toaster of another chunk.
 	name := b.islandEntryName(src, r.resolveDir)
 	b.setIslandEntries("client-boundary\x00"+r.key, []islandEntry{{Name: name, Source: src, ResolveDir: r.resolveDir, Boundary: true}})
-	info := clientChunkInfo{url: b.islandEntryURL(name), stateful: statefulHookRe.Match(out), inputs: metafileInputs(b.Root, metafile), split: split}
+	info := clientChunkInfo{url: b.islandEntryURL(name), stateful: statefulHookRe.Match(out), inputs: metafileInputs(b.Root, metafile), split: split, req: r}
+	if b.clientChunkCache() != nil {
+		read := inputs
+		if read == nil {
+			read = metafileAllInputs(b.Root, metafile)
+		}
+		// The files the build writes itself (the injected shims, named by
+		// their content) are not inputs an edit can change, and the entry
+		// served from memory and plugin modules are not files (the request
+		// and the namespace cover them).
+		for _, p := range read {
+			if isWithin(p, b.Cfg.OutDir) {
+				continue
+			}
+			if s := resolver.StatPath(p); s.Exists && !s.IsDir {
+				info.read = append(info.read, p)
+			}
+		}
+	}
 	if b.DevMode {
 		info.sig = clientChunkSig(r)
 		if inputs == nil {
@@ -1672,6 +1736,8 @@ type clientSSRImpls struct {
 	// combinedInputs lists the files the combined build read, set when it
 	// succeeded (see devmemo.go).
 	combinedInputs []string
+	// esb keeps the builds across production builds (nil: not kept).
+	esb *esbuildDisk
 }
 
 // clientSSRImpl is the build of one module's server render module. Its
@@ -1814,7 +1880,23 @@ func (c *clientSSRImpls) buildCombined(claimed []claimedImpl) error {
 	opts.ChunkNames = ssrChunkNames
 	opts.OutExtension = map[string]string{".js": ".mjs"}
 	opts.Write = false
-	res := esbuildBuildFrom(opts, 2, "")
+	cbs := make([]ClientBoundary, len(claimed))
+	for i, ci := range claimed {
+		cbs[i] = ci.cb
+	}
+	parts := ssrBoundarySigs(cbs)
+	keys := make([]string, 0, len(parts))
+	for k := range parts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	sig := fmt.Sprintf("%v|%s|%s", c.actions, c.basePath, c.bundleDir)
+	for _, k := range keys {
+		sig += "\x00" + parts[k]
+	}
+	// The guard collects what it saw while the build ran; a replay runs no
+	// plugins, so only a build it found nothing in is kept.
+	res := cachedEsbuild(c.esb, sig, opts, func(r api.BuildResult) bool { return len(guard.errors(r.OutputFiles)) == 0 })
 	if len(res.Errors) > 0 {
 		return fmt.Errorf("combined server render build: %s", res.Errors[0].Text)
 	}
@@ -1827,13 +1909,18 @@ func (c *clientSSRImpls) buildCombined(claimed []claimedImpl) error {
 		// Name each entry module in the output comments as its own Stdin
 		// build does, not by its batch path.
 		cwd := esbuildCwd(opts, res.Metafile, batchModulePath(0, entries[0]))
+		// One pass over each file for every entry's comment.
+		pairs := make([]string, 0, 2*len(entries))
 		for i := range entries {
-			from := []byte("// " + relSlash(cwd, batchModulePath(i, entries[i])) + "\n")
-			to := []byte("// " + stdinPrettyPath(cwd, entries[i]) + "\n")
-			for k, f := range res.OutputFiles {
-				if bytes.Contains(f.Contents, from) {
-					res.OutputFiles[k].Contents = bytes.ReplaceAll(f.Contents, from, to)
-				}
+			pairs = append(pairs, "// "+relSlash(cwd, batchModulePath(i, entries[i]))+"\n", "// "+stdinPrettyPath(cwd, entries[i])+"\n")
+		}
+		names := strings.NewReplacer(pairs...)
+		for k, f := range res.OutputFiles {
+			if !bytes.Contains(f.Contents, []byte("// ")) {
+				continue
+			}
+			if out := names.Replace(string(f.Contents)); out != string(f.Contents) {
+				res.OutputFiles[k].Contents = []byte(out)
 			}
 		}
 	}
@@ -1938,7 +2025,7 @@ func (c *clientSSRImpls) options(plugin *api.Plugin, guard *unavailableGuard) (a
 	// The modules share their options, so the pure-module plugin shares its
 	// resolutions across them.
 	plugins := []api.Plugin{purePrunePluginMemo(c.root, &c.memo), guard.plugin(), serverCSSPlugin(c.root, c.basePath, c.res), *plugin}
-	plugins = append(plugins, clientOnlyMarkersPlugin(false), actionServerBundlePlugin(c.res, c.actions, c.basePath), pathAliasPlugin(c.res), reactDOMHintsPlugin(c.root), reactServerCompatPlugin(c.root), routerHooksPlugin(c.root), threeIslandPlugin(), konvaIslandPlugin(), preactRequirePlugin())
+	plugins = append(plugins, clientOnlyMarkersPlugin(false), actionServerBundlePlugin(c.res, c.actions, c.basePath), pathAliasPlugin(c.res), reactDOMHintsPlugin(c.root), reactServerCompatPlugin(c.root), routerHooksPlugin(c.root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), preactRequirePlugin())
 	shim, err := boundaryShims(filepath.Dir(c.bundleDir))
 	if err != nil {
 		return api.BuildOptions{}, err
@@ -2337,4 +2424,70 @@ func keepClientDynImports(bundle *bundler.Bundle, boundaries []ClientBoundary, e
 		}
 	}
 	bundle.DynImportFiles = kept
+}
+
+// pageChunkBoundaries lists the boundaries of groups and own once each, in
+// order: every boundary whose chunk check a page waited for.
+func pageChunkBoundaries(groups [][]ClientBoundary, own []ClientBoundary) []ClientBoundary {
+	seen := map[string]bool{}
+	var out []ClientBoundary
+	add := func(list []ClientBoundary) {
+		for _, cb := range list {
+			k := cb.ModuleID + "\x00" + cb.SourcePath + "\x00" + cb.ResolveDir + "\x00" + cb.Entry
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			cb.pending = nil
+			out = append(out, cb)
+		}
+	}
+	for _, g := range groups {
+		add(g)
+	}
+	add(own)
+	return out
+}
+
+// replayChunkBoundaries asks for the chunks of boundaries a cached page
+// waited for, as preparing them did: the checks (replayed from the chunk
+// cache when nothing they read changed) register the island entries.
+func (b *Builder) replayChunkBoundaries(boundaries []ClientBoundary) error {
+	var out []ClientBoundary
+	var reqs []clientChunkReq
+	var reqAt []int
+	for _, cb := range boundaries {
+		if cb.Real {
+			b.registerRealBoundary(cb)
+			continue
+		}
+		r := clientChunkReq{key: cb.SourcePath, resolveDir: filepath.Dir(cb.SourcePath), entry: clientChunkEntry(cb.SourcePath)}
+		if cb.Spec != "" {
+			r = clientChunkReq{key: cb.ModuleID, resolveDir: cb.ResolveDir, entry: cb.Entry}
+		}
+		reqs = append(reqs, r)
+		reqAt = append(reqAt, len(out))
+		out = append(out, ClientBoundary{ModuleID: cb.ModuleID, SourcePath: cb.SourcePath, Spec: cb.Spec, Entry: cb.Entry, ResolveDir: cb.ResolveDir})
+	}
+	if err := b.queueClientChunks(out, reqs, reqAt); err != nil {
+		return err
+	}
+	return b.awaitBoundaries(out)
+}
+
+// sortedBoundaries returns boundaries in a fixed order: by module, then by the
+// directory their entry resolves from.
+func sortedBoundaries(boundaries []ClientBoundary) []ClientBoundary {
+	out := append([]ClientBoundary(nil), boundaries...)
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.SourcePath != b.SourcePath {
+			return a.SourcePath < b.SourcePath
+		}
+		if a.resolveDir() != b.resolveDir() {
+			return a.resolveDir() < b.resolveDir()
+		}
+		return a.entrySource() < b.entrySource()
+	})
+	return out
 }

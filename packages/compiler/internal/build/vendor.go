@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,7 +35,8 @@ type vendorImport struct {
 	Pos      ast.Pos
 	// Chain is the import chain from the bundle's entry to File, for
 	// diagnostics ("" when File is the entry).
-	Chain func() string
+	Chain    func() string
+	Resolved string // resolved file ("" for built-ins)
 }
 
 // importChainOf returns a function that names the modules from the bundle's
@@ -122,8 +124,9 @@ func collectVendorImports(bundle *bundler.Bundle, root string) []vendorImport {
 				continue
 			}
 			builtin := strings.HasPrefix(src, "node:")
+			resolved := ""
 			if !builtin {
-				resolved := bundle.Resolver.Resolve(m.Path, src)
+				resolved = bundle.Resolver.Resolve(m.Path, src)
 				if resolved == "" && resolver.IsNodeBuiltin(src) {
 					builtin = true
 				} else if resolved == "" || !resolver.IsCompiledDependency(resolved) || isStylePath(resolved) {
@@ -131,7 +134,7 @@ func collectVendorImports(bundle *bundler.Bundle, root string) []vendorImport {
 				}
 			}
 			path := m.Path
-			base := vendorImport{Source: src, Dir: filepath.Dir(m.Path), File: m.Path, Pos: imp.Position, Builtin: builtin, Chain: func() string { return chain(path) }}
+			base := vendorImport{Source: src, Dir: filepath.Dir(m.Path), File: m.Path, Pos: imp.Position, Builtin: builtin, Resolved: resolved, Chain: func() string { return chain(path) }}
 			if imp.Default != "" {
 				v := base
 				v.Kind, v.Local = "default", imp.Default
@@ -172,10 +175,12 @@ func isStylePath(p string) bool {
 
 // withVendorImports prepends a bundled preamble to the hydration script for
 // every npm binding the script references. Bindings used as island components
-// are excluded (islands bundle their own copy).
-func (b *Builder) withVendorImports(js string, candidates []vendorImport, islands []irtree.ExternalComponent) (string, error) {
+// are excluded (islands bundle their own copy). With shared set, a binding of
+// a shared vendor package is read from its chunk instead (vendorchunks.go);
+// the entries the script reads are returned.
+func (b *Builder) withVendorImports(js string, candidates []vendorImport, islands []irtree.ExternalComponent, shared bool) (string, []vendorEntryRef, error) {
 	if len(candidates) == 0 {
-		return js, nil
+		return js, nil, nil
 	}
 	isIsland := map[string]bool{}
 	for _, e := range islands {
@@ -193,7 +198,7 @@ func (b *Builder) withVendorImports(js string, candidates []vendorImport, island
 		}
 		seen[c.Local] = true
 		if c.Builtin {
-			return "", diag.Diagnostic{
+			return "", nil, diag.Diagnostic{
 				File: c.File, Line: c.Pos.Line, Col: c.Pos.Col,
 				Message: "`" + c.Local + "` from \"" + c.Source + "\" is used by client code, but Node built-ins do not exist in the browser",
 				Hint:    "move the call to a server action or generateStaticParams, or use a browser-safe package",
@@ -202,18 +207,63 @@ func (b *Builder) withVendorImports(js string, candidates []vendorImport, island
 		used = append(used, c)
 	}
 	if len(used) == 0 {
-		return js, nil
+		return js, nil, nil
 	}
 	sort.Slice(used, func(i, j int) bool { return used[i].Local < used[j].Local })
-	pre, err := b.vendorPreamble(used)
-	if err != nil {
-		return "", err
+	var names []string
+	var entries []vendorEntryRef
+	if shared {
+		entryAt := map[[2]string]int{}
+		inline := used[:0:0]
+		for _, u := range used {
+			pkg, id := b.sharedVendorFor(u.Resolved)
+			if pkg == nil {
+				inline = append(inline, u)
+				continue
+			}
+			k := [2]string{resolver.PackageDirOf(u.Resolved), id}
+			at, ok := entryAt[k]
+			if !ok {
+				at = len(entries)
+				entryAt[k] = at
+				entries = append(entries, vendorEntryRef{PkgDir: k[0], ID: id})
+			}
+			name := "*"
+			switch u.Kind {
+			case "default":
+				name = "default"
+			case "named":
+				name = u.Imported
+			}
+			if !slices.Contains(entries[at].Names, name) {
+				entries[at].Names = append(entries[at].Names, name)
+			}
+			v := vendorRegistry + "[" + strconv.Quote(id) + "]"
+			switch u.Kind {
+			case "default":
+				v += `["default"]`
+			case "named":
+				v += "[" + strconv.Quote(u.Imported) + "]"
+			}
+			names = append(names, u.Local+"="+v)
+		}
+		used = inline
+		for i := range entries {
+			sort.Strings(entries[i].Names)
+		}
 	}
-	names := make([]string, len(used))
-	for i, u := range used {
-		names[i] = u.Local + "=__krateVendor[" + strconv.Quote(u.Local) + "]"
+	pre := ""
+	if len(used) > 0 {
+		var err error
+		if pre, err = b.vendorPreamble(used); err != nil {
+			return "", nil, err
+		}
+		pre += "\n"
 	}
-	return "(function(){\n" + pre + "\nvar " + strings.Join(names, ",") + ";\n" + js + "\n})();", nil
+	for _, u := range used {
+		names = append(names, u.Local+"=__krateVendor["+strconv.Quote(u.Local)+"]")
+	}
+	return "(function(){\n" + pre + "var " + strings.Join(names, ",") + ";\n" + js + "\n})();", entries, nil
 }
 
 var vendorMemo sync.Map // key -> string

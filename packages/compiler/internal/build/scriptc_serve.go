@@ -62,12 +62,9 @@ func newScriptcSidecar(exe string, port int, secret string, env []string, budget
 	}
 	s.ready.name = "scriptc API server"
 	s.ready.hint = "run `krate build` again, or run " + exe + " by hand to see why it fails; routes that are not compiled by scriptc are not affected"
-	p := httputil.NewSingleHostReverseProxy(target)
-	base := p.Director
-	p.Director = func(r *http.Request) {
-		base(r)
-		r.Header.Set(internalSecretHeader, secret)
-	}
+	p := newForwardingProxy(target, func(pr *httputil.ProxyRequest) {
+		pr.Out.Header.Set(internalSecretHeader, secret)
+	})
 	p.Transport = newSidecarTransportTimeout(longestAPIBudget(budgets) + apiTimeoutGrace)
 	p.ModifyResponse = func(resp *http.Response) error {
 		if c, ok := resp.Request.Context().Value(scriptcCallKey{}).(*scriptcCall); ok {

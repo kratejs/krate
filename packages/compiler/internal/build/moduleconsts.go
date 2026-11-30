@@ -167,9 +167,26 @@ func mergeModuleConstants(entry *ast.Program, extra []annotator.ModuleSource) (c
 // isExternalModulePath reports whether a module is a compiled dependency under
 // node_modules. Such packages are bundled into islands; their module constants
 // must not leak into the page hydration scope. Workspace @krate packages are
-// Krate source and remain eligible.
+// Krate source and remain eligible, except their krate.vendor files.
 func isExternalModulePath(p string) bool {
-	return resolver.IsCompiledDependency("/" + strings.TrimPrefix(filepath.ToSlash(p), "./"))
+	return resolver.IsCompiledDependency(rootedModulePath(filepath.ToSlash(p)))
+}
+
+// rootedModulePath gives a relative slash path ("./node_modules/x") a leading
+// slash so the "/node_modules/" match sees its first segment. An absolute
+// path is kept as is: IsCompiledDependency reads the package.json of a
+// krate.vendor package from it, and "/C:/..." is no path on Windows.
+func rootedModulePath(slash string) string {
+	if strings.HasPrefix(slash, "/") || isDriveAbsSlash(slash) {
+		return slash
+	}
+	return "/" + strings.TrimPrefix(slash, "./")
+}
+
+// isDriveAbsSlash reports a slash path with a Windows drive ("C:/...").
+func isDriveAbsSlash(p string) bool {
+	return len(p) >= 3 && p[1] == ':' && p[2] == '/' &&
+		(p[0] >= 'a' && p[0] <= 'z' || p[0] >= 'A' && p[0] <= 'Z')
 }
 
 // applyModuleBindings fills the module-level binding options of the IR build:
@@ -332,6 +349,9 @@ func moduleNamespaces(res *bundler.ImportResolver, root, entryPath string, entry
 			switch s := stmt.(type) {
 			case *ast.ImportStmt:
 				ns, src = s.Namespace, s.Source
+				if ns == "" && src != "" && len(s.Named) > 0 {
+					importedNamespaces(res, path, s, byPath, out)
+				}
 			case *ast.ExportStmt:
 				ns, src = s.Namespace, s.ReexportSource
 			}
@@ -359,6 +379,57 @@ func moduleNamespaces(res *bundler.ImportResolver, root, entryPath string, entry
 		return nil
 	}
 	return out
+}
+
+// importedNamespaces handles a named import of a namespace a module
+// re-exports (`export * as motion from "./tags"` imported as
+// `import { motion } from "pkg"`): the binding is that module's namespace
+// object, so <motion.div> in client code resolves like `import * as`.
+func importedNamespaces(res *bundler.ImportResolver, path string, imp *ast.ImportStmt, byPath map[string]*ast.Program, out map[string]map[string]string) {
+	target := filepath.Clean(res.Resolve(path, strings.Trim(imp.Source, "\"'")))
+	if byPath[target] == nil {
+		return
+	}
+	for _, n := range imp.Named {
+		local := n.Local
+		if local == "" {
+			local = n.Remote
+		}
+		if _, dup := out[local]; dup || n.Remote == "" || n.Remote == "default" {
+			continue
+		}
+		if nsPath := namespaceReexport(res, target, n.Remote, byPath, map[string]bool{}); nsPath != "" {
+			out[local] = exportBindings(res, nsPath, byPath, map[string]bool{})
+		}
+	}
+}
+
+// namespaceReexport returns the module whose namespace path exports as
+// name (`export * as name from "..."`, also through `export *`), or "".
+func namespaceReexport(res *bundler.ImportResolver, path, name string, byPath map[string]*ast.Program, seen map[string]bool) string {
+	prog := byPath[path]
+	if prog == nil || seen[path] {
+		return ""
+	}
+	seen[path] = true
+	for _, stmt := range prog.Body {
+		exp, ok := stmt.(*ast.ExportStmt)
+		if !ok || exp.ReexportSource == "" {
+			continue
+		}
+		target := filepath.Clean(res.Resolve(path, strings.Trim(exp.ReexportSource, "\"'")))
+		switch {
+		case exp.Namespace == name:
+			if byPath[target] != nil {
+				return target
+			}
+		case exp.StarReexport && exp.Namespace == "":
+			if found := namespaceReexport(res, target, name, byPath, seen); found != "" {
+				return found
+			}
+		}
+	}
+	return ""
 }
 
 // exportBindings lists a module's exports as exported name -> flattened

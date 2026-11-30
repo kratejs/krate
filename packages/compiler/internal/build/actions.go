@@ -257,7 +257,9 @@ func (b *Builder) batchActionModules(dir string, mods []*actionModule, memo *res
 			for k, i := range part {
 				entries[k] = fileBatchEntry{In: mods[i].AbsPath, Out: filepath.Join(dir, mods[i].File)}
 			}
-			outs, _ := esbuildBatchFiles(opts, dir, entries)
+			// The plugins resolve and mark packages only: the action modules
+			// are kept across production builds by their files.
+			outs, _ := esbuildBatchFilesKept(b.esbuildCache(), "actions\x00"+dir, opts, dir, entries)
 			for k, i := range part {
 				if outs != nil && writeOutputFiles(outs[k].Files) == nil {
 					done[i] = true

@@ -130,6 +130,32 @@ HTML that links a stylesheet or script that does not exist.
 any page whose inputs (source, imports, layouts, generated content, and config)
 are byte-for-byte unchanged is replayed from the cache - bundling, compilation
 and emit are skipped - which makes repeat and CI builds dramatically faster.
+This covers pages that render at request time and each page that
+`generateStaticParams` expands, not only static pages.
+
+The site-wide steps after the pages are kept the same way, each replayed when
+what it depends on and every file it read are unchanged:
+
+- the check build of every `"use client"` component (`.krate/cache/build/chunks/`):
+  it bundles the component with its whole import graph;
+- the server render modules of client components, each page's server bundle,
+  the linking of the server bundles, and the island chunks
+  (`.krate/cache/build/esbuild/`);
+- the prerender of an async page that turned out to need request-time rendering
+  (it calls `headers()`, `cookies()` and the like): it is not rendered again
+  while its server code is unchanged. A page whose prerender produced HTML is
+  always rendered again, since that HTML may come from data read at build time;
+- the `.br` and `.gz` siblings of precompressed assets (`.krate/cache/precompress/`),
+  by the content they encode.
+
+So an edit rebuilds only the pages that import the edited file, and the
+site-wide steps that read it. Installed packages are covered by the lockfile
+(`pnpm-lock.yaml`, `package-lock.json`, `yarn.lock` or `bun.lock`) rather than
+by their files, so after editing a file under `node_modules` by hand, run
+`krate clean --cache` or build with `KRATE_NO_BUILD_CACHE=1`. To keep the cache between CI or Docker builds,
+persist `.krate/cache` (for example as a BuildKit cache mount). Environment
+values reach the keys only as hashes, but the cache holds copies of build
+output, server bundles included: protect it as you would `dist`.
 
 The cache is transparent and always produces identical output. It is disabled
 automatically when a page can't be faithfully replayed:
@@ -142,6 +168,41 @@ automatically when a page can't be faithfully replayed:
 
 Set `KRATE_NO_BUILD_CACHE=1` to force a clean build, and run `krate clean` to
 remove the cache.
+
+### Change report
+
+After each production build, `krate build` writes `dist/.krate/changes.json`,
+which lists the output files that were added, changed or removed since the
+previous build of the same project and `outDir`:
+
+```json
+{
+  "version": 1,
+  "baseline": false,
+  "outDir": "dist",
+  "added": [],
+  "changed": ["dist/legal/privacy/index.html", "dist/.krate/server-bundles/legal/privacy.server.mjs"],
+  "removed": [],
+  "unchanged": 4830,
+  "startupChanged": true,
+  "startupFiles": ["dist/.krate/server-bundles/legal/privacy.server.mjs"],
+  "restartRequired": true
+}
+```
+
+Paths are relative to the project root. `baseline` is `true` when there was no
+previous build to compare with; every file is then listed as added.
+`startupFiles` are the changed files that server code loads once at startup:
+everything under `dist/.krate` (manifests, route tables, server and API
+bundles) and the server files under the project's `.krate` (actions,
+middleware, instrumentation, API route tables, the Go API host).
+
+`restartRequired` is `true` whenever anything changed. `krate start` indexes
+every output file when it starts and keeps small files in memory once served,
+so swapping files under a running server is not reliable, static files
+included: a new file is not found, and a replaced one can still be served from
+memory or with its old size until the server restarts. A deploy can skip the
+restart only when nothing changed.
 
 ## `krate dev`
 
@@ -538,7 +599,17 @@ agents (tools, resources, and structured diagnostics).
 ```sh
 krate mcp
 krate mcp ./my-site
+krate mcp --allow-tasks dev,browser     # enable dev_server, page_check, browser_eval
+krate mcp --tools all                   # list every tool, not just the core profile
 ```
+
+| Flag | Description |
+|------|-------------|
+| `--http` | Serve Streamable HTTP at `/mcp` instead of stdio |
+| `--host`, `--port`, `--token` | HTTP bind address, port (default 7331) and bearer token |
+| `--root N=P` | Add a read/index workspace root (repeatable) |
+| `--allow-tasks L` | Enable tools that run project code (`dev`, `browser`, `typecheck`, `format`, `test`); adds to `allowTasks` in `.krate/mcp.json` |
+| `--tools P` | Tool profile: `core` (default) or `all` |
 
 See [MCP Server](/docs/features/mcp/) for client setup and the tool/resource
 reference.

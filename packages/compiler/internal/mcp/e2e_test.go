@@ -105,10 +105,10 @@ type stdioClient struct {
 	nextID int
 }
 
-func startStdio(t *testing.T, root string) *stdioClient {
+func startStdio(t *testing.T, root string, flags ...string) *stdioClient {
 	t.Helper()
 	bin := buildKrateBinary(t)
-	cmd := exec.Command(bin, "mcp", root)
+	cmd := exec.Command(bin, append([]string{"mcp", root}, flags...)...)
 	in, _ := cmd.StdinPipe()
 	out, _ := cmd.StdoutPipe()
 	var stderr bytes.Buffer
@@ -177,7 +177,7 @@ func TestE2EStdioAgainstARealProject(t *testing.T) {
 		t.Skip("builds the krate binary")
 	}
 	root := e2eProject(t)
-	c := startStdio(t, root)
+	c := startStdio(t, root, "--tools", "all", "--allow-tasks", "browser,typecheck,format")
 
 	list := c.rpc("tools/list", nil)
 	names := map[string]bool{}
@@ -354,7 +354,9 @@ func TestE2EHTTPAgainstARealProject(t *testing.T) {
 		t.Errorf("unauthenticated tools/list = %d, want 401", status)
 	}
 	status, list := post("e2e-token-123456", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-	if status != 200 || len(asMap(list["result"])["tools"].([]any)) < 55 {
+	// The default core profile leaves out aliases, one-off migrations and
+	// gated tools this project has not enabled.
+	if status != 200 || len(asMap(list["result"])["tools"].([]any)) < 45 {
 		t.Fatalf("tools/list = %d", status)
 	}
 

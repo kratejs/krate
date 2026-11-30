@@ -170,7 +170,9 @@ func TestMetadataFastPathMatchesFullChain(t *testing.T) {
 		"blog/tag/[tag].tsx": {{"tag": "x"}, {"tag": "y"}},
 	}
 	wantPath := map[string]string{
-		"index.tsx":          "page",
+		// A page that names no metadata export joins its chain's batch
+		// instead of running its module.
+		"index.tsx":          "batch",
 		"settings.tsx":       "batch",
 		"hidden.tsx":         "batch",
 		"brand.tsx":          "batch",

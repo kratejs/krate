@@ -293,6 +293,7 @@ func ScanNextWithOptions(root string, opts ScanOptions) (*Report, error) {
 	migrateNextRouter(rep)
 	flagNextIntl(abs, rep)
 	migrateReactKonva(rep, abs)
+	migrateFramerMotion(rep, abs)
 	migrateReactThree(rep, abs)
 	migrateNextAuth(rep, abs)
 	warnClientBoundaryRuntime(rep)

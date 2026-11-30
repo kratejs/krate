@@ -697,6 +697,10 @@ func entryJSON(params map[string]string) string {
 // buildStaticParamsPage builds a single page with its params injected into the
 // page component's props (via injectStaticParams).
 func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, string, error) {
+	cacheID, owner := staticParamsCacheID(spp), spp.PagePath+"\x00"+spp.OutPath
+	if pr, css, ok := b.tryDiskReplayFor(cacheID, spp.PagePath, owner); ok {
+		return pr, css, nil
+	}
 	bnd := b.newBundler()
 
 	bundle, err := bnd.Bundle(spp.PagePath)
@@ -899,12 +903,14 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 		}
 	}
 
+	wroteLoader := false
 	if anyBoundaryHydrates(clientBoundaries) {
 		loader, lerr := b.islandLoaderHTML()
 		if lerr != nil {
 			return nil, "", lerr
 		}
 		emitResult.ScriptHTML += loader
+		wroteLoader = true
 	}
 
 	// Compile-time reactive dependency validation. Surfaced as warnings so
@@ -1013,8 +1019,13 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 	emitResult.IslandBootJS = islandBoot
 	needsHydrate := len(emitResult.Signatures) > 0 || islandJS != "" || islandBoot != "" || strings.Contains(emitResult.HTML, "data-krate-portal")
 	dceJS := append(lazyChunkSources(emitResult.LazyChunks), islandJS)
-	dceJS = append(dceJS, b.clientChunkSources(clientBoundaries, bundle.CSSModules)...)
+	if b.pageCSSPrunable(renderMode, bundle) {
+		dceJS = append(dceJS, b.clientChunkSources(clientBoundaries, bundle.CSSModules)...)
+	}
 	var sharedScopes []renderer.SharedScope
+	var vendorEntries []vendorEntryRef
+	var lazyFiles map[string]string
+	var jsBytes []byte
 	if needsHydrate {
 		vendor := collectVendorImports(bundle, b.Root)
 		for _, rb := range b.routeStack(spp.PagePath) {
@@ -1033,7 +1044,7 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 		b.warnShippedCollections(spp.PagePath, entryModule.Program, joinJS(hydrationJS, sharedJS), 2)
 		dceJS = append(dceJS, hydrationJS, sharedJS)
 		var lazyErr error
-		if hydrationJS, lazyErr = b.writeLazyChunks(hydrationJS, emitResult.LazyChunks, pageDir, spp.OutPath); lazyErr != nil {
+		if hydrationJS, lazyFiles, lazyErr = b.writeLazyChunkFiles(hydrationJS, emitResult.LazyChunks, pageDir, spp.OutPath); lazyErr != nil {
 			return nil, "", lazyErr
 		}
 		if islandJS != "" {
@@ -1042,8 +1053,13 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 		if strings.TrimSpace(hydrationJS) != "" {
 			hydrationJS = neutralizeClientEnv(hydrationJS)
 			var verr error
-			if hydrationJS, verr = b.withVendorImports(hydrationJS, vendor, tree.ExternalComponents); verr != nil {
+			if hydrationJS, vendorEntries, verr = b.withVendorImports(hydrationJS, vendor, tree.ExternalComponents, b.vendorChunksOn(renderMode)); verr != nil {
 				return nil, "", verr
+			}
+			if len(vendorEntries) > 0 {
+				vendorJS := vendorChunksJS(b, vendorEntries)
+				sharedJS = joinJS(sharedJS, vendorJS)
+				dceJS = append(dceJS, vendorJS)
 			}
 		}
 		if strings.TrimSpace(hydrationJS) != "" {
@@ -1063,6 +1079,7 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 				return nil, "", err
 			}
 			hydrationJS = finalJS
+			jsBytes = []byte(finalJS)
 		} else {
 			hydrationJS = ""
 		}
@@ -1076,28 +1093,29 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 	b.registerDynamicChunks(bundle.DynImportFiles)
 	pageCSS := b.pageCSSAfterDCE(renderMode, bundle.CSS, bundle.CSSModules, islandClasses(islandStyles), emitResult.HTML, dceJS...)
 	result := &PageResult{
-		Page:         spp.PagePath,
-		OutName:      spp.OutPath,
-		HTML:         emitResult.HTML,
-		HeadHTML:     emitResult.HeadHTML,
-		ScriptHTML:   emitResult.ScriptHTML,
-		StyleHTML:    emitResult.StyleHTML,
-		HydrationJS:  hydrationJS,
-		RuntimeRefs:  runtimeRefs,
-		HasJS:        hasJS,
-		JSFile:       jsFile,
-		SharedScopes: sharedScopes,
-		HasCSS:       pageCSS != "",
-		CSS:          pageCSS,
-		UsedCSS:      emitResult.UsedCSS,
-		UsedFuncs:    emitResult.UsedFuncs,
-		Mode:         renderMode,
-		Revalidate:   revalidate,
-		Lang:         pageLang,
-		SourcePath:   relSrc,
-		Program:      entryModule.Program,
-		Regions:      regions,
-		GoBaked:      goBaked,
+		Page:          spp.PagePath,
+		OutName:       spp.OutPath,
+		HTML:          emitResult.HTML,
+		HeadHTML:      emitResult.HeadHTML,
+		ScriptHTML:    emitResult.ScriptHTML,
+		StyleHTML:     emitResult.StyleHTML,
+		HydrationJS:   hydrationJS,
+		RuntimeRefs:   runtimeRefs,
+		HasJS:         hasJS,
+		JSFile:        jsFile,
+		SharedScopes:  sharedScopes,
+		VendorEntries: vendorEntries,
+		HasCSS:        pageCSS != "",
+		CSS:           pageCSS,
+		UsedCSS:       emitResult.UsedCSS,
+		UsedFuncs:     emitResult.UsedFuncs,
+		Mode:          renderMode,
+		Revalidate:    revalidate,
+		Lang:          pageLang,
+		SourcePath:    relSrc,
+		Program:       entryModule.Program,
+		Regions:       regions,
+		GoBaked:       goBaked,
 
 		ServerPage:        serverPage,
 		Params:            spp.Params,
@@ -1114,7 +1132,33 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 	if renderMode != RenderSSG {
 		result.IslandStubs = newIslandServerStubs(entryModule.Program, tree.ExternalComponents, islandSSR)
 	}
+	chunkGroups := [][]ClientBoundary{clientBoundaries}
+	if layoutCut != nil {
+		chunkGroups = append(chunkGroups, layoutCut.Boundaries)
+	}
+	b.maybeStoreDiskPage(spp.PagePath, result, deps, bundle, jsBytes, nil, diskPageExtras{
+		id:              cacheID,
+		owner:           owner,
+		chunkBoundaries: pageChunkBoundaries(chunkGroups, nil),
+		lazyFiles:       lazyFiles,
+		islandLoader:    wroteLoader,
+	})
 	return result, bundle.CSS, nil
+}
+
+// staticParamsCacheID names the page cache entry of one generateStaticParams
+// page: its template and params.
+func staticParamsCacheID(spp staticParamsPage) string {
+	keys := make([]string, 0, len(spp.Params))
+	for k := range spp.Params {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	id := spp.PagePath + "\x00" + spp.OutPath
+	for _, k := range keys {
+		id += "\x00" + k + "=" + spp.Params[k]
+	}
+	return id
 }
 
 // unservedDynamicRoute reports a closed-params dynamic route whose template was

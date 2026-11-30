@@ -172,6 +172,8 @@ export function krateContextRows<A extends unknown[], R>(
 export function krateWithContexts<R>(entries: Array<[Context<any>, () => unknown]>, fn: () => R): R {
   const pushed: unknown[][] = [];
   for (const [ctx, get] of entries) {
+    // A compiled entry can name a context its script does not declare.
+    if (!ctx) continue;
     const stack = contextStack.get(ctx.id);
     if (!stack) continue;
     stack.push(new LiveContext(get));

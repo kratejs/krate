@@ -1865,15 +1865,12 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 	// The address the sidecar listens on and the readiness probe checks:
 	// "localhost" may resolve to ::1, where another server can hold the port.
 	sidecarURL, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", apiPort))
-	apiProxy := httputil.NewSingleHostReverseProxy(sidecarURL)
 	// Every request the host forwards carries the per-process secret (replacing
 	// anything the client sent), so the sidecar can refuse direct connections
 	// that bypass the middleware, CSRF and body-limit checks done here.
-	baseDirector := apiProxy.Director
-	apiProxy.Director = func(r *http.Request) {
-		baseDirector(r)
-		r.Header.Set(internalSecretHeader, revalHost.secret)
-	}
+	apiProxy := newForwardingProxy(sidecarURL, func(pr *httputil.ProxyRequest) {
+		pr.Out.Header.Set(internalSecretHeader, revalHost.secret)
+	})
 	apiHeaderWait := longestAPIBudget(apiBudgets) + apiTimeoutGrace
 	if hub != nil && apiHeaderWait < 10*time.Minute {
 		// The sidecar enforces each route's budget; dev may add a longer one

@@ -7,6 +7,26 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ## Unreleased
 
+### Motion
+
+- `@krate/motion`: animations with the Framer Motion (`motion/react`) API, written for Krate's signals:
+  `motion.<tag>` for every HTML and SVG element, variants with staggered children, tween/spring/inertia
+  transitions, gestures (`whileHover`, `whileTap`, `whileInView`, ...), drag, layout and `layoutId`
+  animations, `AnimatePresence` (sync, wait, popLayout), `MotionConfig`, `LayoutGroup`, `LazyMotion`,
+  `Reorder`, the hooks and `animate()` with timelines. The compiler turns each motion element into a plain
+  element: its static HTML is the initial state and its props re-animate when the signals they read change,
+  with motion values writing to the element on one batched frame loop. Opacity, transform, filter and
+  clip-path run on the Web Animations API (springs as `linear()` easings). Drag, layout and gesture code
+  ships only with the elements that use it. In a `"use client"` component the build resolves it to a Preact
+  island build with the same API. `krate migrate nextjs` moves `framer-motion` and `motion` imports to it.
+  See docs/features/motion.
+- Runtime: `krateSetExitHook` lets an animation library keep an element that a conditional or a list
+  removes until its exit animation has run.
+- Compiler: a namespace a package re-exports (`export * as ui from "./tags"`) resolves for member tags in
+  list rows the browser renders; `untrack(() => expr)` is the value of `expr` in the static HTML; list rows
+  rendered in the browser see providers whose value is a build-time constant; context values no longer
+  reach a component's rest props.
+
 ### Krate Native
 
 - Migration guides: Migrating from Electron and Migrating from Tauri (docs native/from-electron and
@@ -187,6 +207,14 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Breaking
 
+- MCP: `krate mcp` lists the **core** tool profile by default: 50 tools instead of 61. Aliases and
+  tools another tool covers (`get_history`, `list_changes`, `explain`, `apply_fix`), one-off migrations
+  (`upgrade`, `migrate_nextjs`) and gated tools the project has not enabled (`dev_server`, `page_check`,
+  `browser_eval`, `typecheck`, `format_file`) stay callable but are not listed, and the server
+  instructions name them. `krate mcp --tools all` or `"tools": "all"` in `.krate/mcp.json` lists every
+  tool. `list_routes` returns `{ count, routes }` and `search_docs` returns `{ query, results }`
+  instead of bare arrays.
+
 - `ssr.apiRuntime` is validated: a value other than `"quickjs"`, `"node"`, `"bun"`, `"deno"` or
   `"scriptc"` (case-insensitive) is now a config error. Before, any other value ran the API routes on the
   Node API sidecar without saying so. Use `"node"` for that, or remove the key for the embedded runtime.
@@ -249,6 +277,14 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
   `window.__KRATE_CFG__` must read the block.
 
 ### Added
+
+- MCP: `git_diff` shows working-tree changes against HEAD (protected files are named, never diffed);
+  `krate mcp --allow-tasks dev,browser,...` enables gated tools for a session; `search_docs` reads one
+  page by `slug` (with `offset`), for clients without MCP resource support; `edit_file` takes `path`
+  like the other file tools; `get_diagnostics` labels each entry `source: "build"` or `"check"` with a
+  summary and counts; read tools follow `node_modules` links to packages outside the project (pnpm
+  workspaces, `npm link`). Server instructions now carry the core Krate API facts agents otherwise
+  guess.
 
 - Build-time (static) route handlers: GET-only route handlers under `src/pages/**/route.{ts,tsx,js,jsx}`
   (mapped directly to their public URL, route groups stripped) and `src/api/**` routes under
@@ -546,6 +582,13 @@ host code runs in the native process. Names and options may change between relea
 
 ### Changed
 
+- Faster production rebuilds of apps with server components. `krate build` keeps the check build of
+  each `"use client"` component in `.krate/cache/build/chunks` and replays it while none of the files it
+  read changed, and keeps precompressed `.br`/`.gz` files by content in `.krate/cache/precompress`. A
+  page that names no metadata export no longer runs its module to resolve its layouts' metadata, and
+  request-time pages no longer fetch client chunk texts that only the CSS pruning of static pages reads.
+  On a 115-page app: cold build 118 s to 97 s, a rebuild after a one-word edit 118 s to 63 s, with the
+  served files unchanged.
 - Node memory: the API sidecar is one process by default (`ssr.nodeWorkers` was `min(NumCPU, 8)`).
   Every worker held its own copy of the routes, their packages and their connection pools, so an idle
   sidecar sat at several hundred MB. Set `ssr.nodeWorkers` to cluster CPU-bound routes.
@@ -700,6 +743,20 @@ host code runs in the native process. Names and options may change between relea
   the JSON report has an `info` list.
 
 ### Fixed
+
+- API routes served by a sidecar (Node, Go, scriptc, `api.sidecar`) and `devServer.proxy` backends no
+  longer see the proxy address twice at the end of `X-Forwarded-For`. The server appended the peer, and
+  the sidecar proxy appended it again, so behind one trusted proxy a handler that read the entry one
+  hop from the right (as `server.trustedProxies` describes) got the proxy instead of the client, and
+  every visitor looked like one address to per-IP rate limits.
+- MCP: tool results always send `structuredContent` as an object. `list_routes` and `search_docs` sent
+  arrays, which Claude Code rejects, so both tools failed on every call there. `krate.config.*`,
+  `tsconfig.json` and relative `extends` files are reloaded after they change, so `build`, `check` and
+  `get_config` no longer use the config from when the server started; a config that fails to load
+  keeps the last good one and says so. `search_docs` with `full: true` is bounded (it could return
+  over 100K characters). `batch_edit` applies several edits to one file in order instead of refusing.
+  `why_hydrated` no longer suggests `client:visible` for Krate components, which it does not defer
+  (KR8012).
 
 - `krate dev` no longer grows by about 100 MB with every full rebuild. The per-program state of the
   build (transform locks, deferred content inlining, `<Icon>` and `<Image>` diagnostics) kept every AST

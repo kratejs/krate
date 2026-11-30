@@ -2,7 +2,7 @@ import { createEffect, onCleanup, krateGetOwner, krateSetOwner } from './signal.
 import { krateWithOwner, krateUnmount } from './effects.js';
 import { krateSanitizeAttr } from './slots.js';
 import { krateOn, krateControl, krateSetControl } from './events.js';
-import { krateAttachRef, type KrateRef } from './refs.js';
+import { krateAttachRef, krateRefsLeave, type KrateRef } from './refs.js';
 import { withBase } from './base-path.js';
 
 export {
@@ -99,6 +99,98 @@ export function disposeNode(node: Node): void {
   }
 }
 
+// Exit animations
+// An exit hook (installed by an animation library such as @krate/motion) can
+// keep an element that a conditional or a list removes in the document until
+// its exit animation has run. The runtime asks it for each element it is
+// about to remove; a kept element is disposed and removed when the hook calls
+// `done`.
+
+/** Decides whether a leaving element stays for an exit animation. */
+export interface KrateExitHook {
+  /** Returns true to keep `el` in the document; it calls `done` when the exit has finished. */
+  exit(el: Element, done: () => void): boolean;
+  /** `el`, kept for its exit, is shown again by a conditional before `done` ran. */
+  cancel?(el: Element): void;
+}
+
+let exitHook: KrateExitHook | null = null;
+
+/** Installs (or with null, removes) the exit hook. */
+export function krateSetExitHook(hook: KrateExitHook | null): void {
+  exitHook = hook;
+}
+
+/**
+ * Disposes `node` and removes it from `parent`, unless the exit hook keeps it:
+ * then that happens when its exit animation has finished.
+ */
+export function krateRemoveNode(parent: Node, node: Node): void {
+  if (exitHook && node.nodeType === 1) {
+    let finished = false;
+    const kept = exitHook.exit(node as Element, () => {
+      if (finished) return;
+      finished = true;
+      disposeNode(node);
+      if (node.parentNode) node.parentNode.removeChild(node);
+    });
+    if (kept) return;
+  }
+  disposeNode(node);
+  parent.removeChild(node);
+}
+
+interface KeptForExit {
+  el: Element;
+  done: boolean;
+}
+
+const keptByPlaceholder = new WeakMap<Comment, KeptForExit>();
+
+/**
+ * For a conditional branch swapped out of the document: when the exit hook
+ * keeps `el`, a placeholder takes its place in `into` (the detached branch)
+ * and `el` stays in the document until its exit finishes, then moves to the
+ * placeholder's place. Returns false when `el` should move now.
+ */
+export function krateKeepForExit(el: Element, into: Node): boolean {
+  if (!exitHook) return false;
+  const ph = document.createComment('');
+  const rec: KeptForExit = { el, done: false };
+  const kept = exitHook.exit(el, () => {
+    if (rec.done) return;
+    rec.done = true;
+    const p = ph.parentNode;
+    if (p) {
+      p.replaceChild(el, ph);
+      if (!el.isConnected) krateRefsLeave(el);
+    } else if (el.parentNode) {
+      el.parentNode.removeChild(el);
+    }
+  });
+  if (!kept) return false;
+  keptByPlaceholder.set(ph, rec);
+  into.appendChild(ph);
+  return true;
+}
+
+/**
+ * Puts elements still running their exit back in place of their placeholders
+ * in `frag` (a branch shown again) and tells the exit hook.
+ */
+export function krateRestoreKept(frag: Node): void {
+  for (let n = frag.firstChild; n; ) {
+    const next = n.nextSibling;
+    const rec = n.nodeType === 8 ? keptByPlaceholder.get(n as Comment) : undefined;
+    if (rec && !rec.done) {
+      rec.done = true;
+      frag.replaceChild(rec.el, n);
+      if (exitHook && exitHook.cancel) exitHook.cancel(rec.el);
+    }
+    n = next;
+  }
+}
+
 // comment-marker DOM traversal
 
 /**
@@ -127,8 +219,7 @@ export function clearNodes(start: Node, end: Node): void {
   let node = start.nextSibling;
   while (node && node !== end) {
     const next = node.nextSibling;
-    disposeNode(node);
-    parent.removeChild(node);
+    krateRemoveNode(parent, node);
     node = next;
   }
 }
@@ -546,8 +637,7 @@ export function clearBetween(start: Node, end: Node): void {
   let node = start.nextSibling;
   while (node && node !== end) {
     const next = node.nextSibling;
-    disposeNode(node);
-    parent.removeChild(node);
+    krateRemoveNode(parent, node);
     node = next;
   }
 }

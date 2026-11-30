@@ -252,7 +252,7 @@ func (s *Service) toolTypecheck(ctx context.Context, args map[string]any) (ToolR
 		return *r, nil
 	}
 	if !s.taskAllowed("typecheck") {
-		return ErrorResult(`typecheck runs the project's TypeScript compiler; add "typecheck" to allowTasks in .krate/mcp.json to enable it`), nil
+		return ErrorResult(gatedRefusal("typecheck", "typecheck", "runs the project's TypeScript compiler")), nil
 	}
 	tsc := typecheck.FindTSC(s.root)
 	if tsc == "" {
