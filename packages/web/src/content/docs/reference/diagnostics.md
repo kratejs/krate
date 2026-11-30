@@ -1234,6 +1234,12 @@ An element or component has the same attribute twice (`<div class="a" class="b">
 
 `cond ? <Form mode="edit" /> : <Form mode="new" />` renders the same component type at the same position. React keeps that instance when `cond` flips, so its state, effects and refs survive, and Krate does the same by lowering the pair to one element with conditional props (`<Form mode={cond ? "edit" : "new"} />`). A few shapes cannot be lowered that way: a render-prop function as children, a spread whose position differs between the branches, a `ref` that differs, a condition with side effects, a lazy component, or an external island. For those the branch that is shown is mounted and the other is unmounted, so flipping the condition restarts the component with fresh state and runs its cleanups and mount effects again. Render one element and pass the differing values as props, make both branches the same shape, or give the branches different `key` props when the restart is what you want (different keys never warn).
 
+### KR8361
+
+**Boolean attribute set to an empty string**
+
+A boolean HTML attribute (`inert`, `hidden`, `disabled`, `open`, ...) is given the empty string, written directly (`inert=""`) or through an object spread (`{...{ inert: "" }}`). As in React 19, a boolean attribute is set from the truthiness of its value, and an empty string is false, so the attribute is left out of the HTML. Write the bare attribute or `={true}` to set it, or `={false}` to leave it out.
+
 ### KR8601
 
 **Unsupported page segment export value**

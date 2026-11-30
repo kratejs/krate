@@ -809,6 +809,10 @@ host code runs in the native process. Names and options may change between relea
 - `SyntaxHighlight` and `Code` wrap every line in `<span class="line">` whenever `highlight` is set, also
   when it marks no line (`highlight=""`, `"0"`, a line past the end); before, only a spec that matched a line
   added the wrappers, and a `SyntaxHighlight` written directly in a page ignored `highlight` altogether.
+- A boolean attribute set to the empty string (`inert=""`, or `{...{ inert: "" }}` for an attribute TSX does not
+  type) was left out of the HTML with no diagnostic. As in React 19 an empty string is false for these, so the
+  output is unchanged, but the build now warns with KR8361 and suggests `inert` or `inert={true}`.
+
 - A JSX element with the same attribute twice (`<div class="a" class="b">`) kept both in the HTML, so the browser
   used the first. The later attribute now wins, as in React, and the build warns with KR8359 (TypeScript's
   TS17001).
