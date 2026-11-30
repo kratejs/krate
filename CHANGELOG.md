@@ -809,6 +809,10 @@ host code runs in the native process. Names and options may change between relea
 - `SyntaxHighlight` and `Code` wrap every line in `<span class="line">` whenever `highlight` is set, also
   when it marks no line (`highlight=""`, `"0"`, a line past the end); before, only a spec that matched a line
   added the wrappers, and a `SyntaxHighlight` written directly in a page ignored `highlight` altogether.
+- A JSX element with the same attribute twice (`<div class="a" class="b">`) kept both in the HTML, so the browser
+  used the first. The later attribute now wins, as in React, and the build warns with KR8359 (TypeScript's
+  TS17001).
+
 - In a component rendered at build time, `props.x` for a prop the caller left out read a local variable named `x`
   (`var className = "a " + (props.className || "")` rendered `class="a a "`). As documented, an omitted prop is
   `undefined`; the component's folded locals no longer leak into its `props` object.

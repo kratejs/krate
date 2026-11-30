@@ -27,10 +27,21 @@ const (
 	// CodeLocaleAtBuildTime: a value of a component without state that formats
 	// with Intl or a locale the build does not model.
 	CodeLocaleAtBuildTime Code = "KR8358"
+	// CodeDuplicateJSXAttr: a JSX element with the same attribute twice.
+	CodeDuplicateJSXAttr Code = "KR8359"
 )
 
 func init() {
 	Register(
+		CodeInfo{
+			Code:  CodeDuplicateJSXAttr,
+			Title: "JSX attribute given more than once",
+			Explanation: "An element or component has the same attribute twice (`<div class=\"a\" class=\"b\">`). " +
+				"As in React, where JSX attributes become the keys of one props object, the last one wins and the " +
+				"earlier ones are dropped from the output. TypeScript reports this as error TS17001. Remove the " +
+				"attribute that should not apply, or merge the values into one attribute. A spread " +
+				"(`{...props}`) that sets the same name is not reported: overriding a spread is intended.",
+		},
 		CodeInfo{
 			Code:  CodeLocaleAtBuildTime,
 			Title: "Locale formatting cannot run at build time",
