@@ -617,6 +617,12 @@ func (b *builder) buildClientComponentSlot(el *ast.JSXElement, childFn *ast.FnDe
 	b.buildRepeatedChildrenCopies(childFn.Name, childFn, &childNode.CallSiteSlots, &childNode.CallSiteCopyStarts, func() []SlotNode {
 		return b.buildComponentCallSiteSlots(el, childFn, childID, provider, childNode.childrenContext)
 	})
+	if childNode.heldForChildren && !hasClientChild(childNode.CallSiteSlots) && !hasClientChild(childNode.Children) {
+		// The call-site components render static: nothing hydrates here, and
+		// the locals are folded into the HTML.
+		childNode.inert = true
+		childNode.ExtraVars, childNode.PreSignalVars = nil, nil
+	}
 	if len(propReaders) > 0 {
 		if propSlots := b.buildJSXPropComponentSlots(childFn, attrs, string(childID)); len(propSlots) > 0 {
 			for _, s := range propReaders {

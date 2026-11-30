@@ -928,6 +928,10 @@ host code runs in the native process. Names and options may change between relea
   left the attribute to hydration, with no `href` in the HTML.
 - A built-in `<Icon>` written in a JSX prop (`icon={<Icon name="tabler:x" />}`), or in an inline array or object
   passed as a prop, compiles to SVG; it rendered an empty slot that hydration did not fill either.
+- A component given component children no longer ships a script when nothing it renders hydrates: a class
+  computed by a module helper from the whole props object (`class={buttonClass(props)}`) folds at build time
+  instead of becoming a hydrated attribute, and a wrapper's locals (`var baseId = props.id || "hero"`) are no
+  longer replayed in a mount-only script because a static child component was counted as hydrating.
 - Windows: npm packages installed by pnpm failed to bundle with `Could not resolve` for their own
   dependencies. pnpm links `node_modules` with NTFS junctions, and since Go 1.23 `os.Lstat` no longer reports
   a junction as a symlink and `filepath.EvalSymlinks` no longer follows it, so esbuild and Krate's resolver

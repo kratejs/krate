@@ -270,6 +270,36 @@ func (b *builder) registerReactiveLocals(fn *ast.FnDecl) {
 	}
 }
 
+// wholePropsValue is the build-time value of a whole-props parameter
+// (`function B(props)`) passed on as a value (`cls(props)`): an object of the
+// call-site values, with call-site children unknown. It is only built when no
+// prop is live, so a folded read never snapshots a signal.
+func (b *builder) wholePropsValue(fn *ast.FnDecl, name string) (jsvalue.Value, bool) {
+	if name != plainPropsParamName(fn) || len(b.liveProps) > 0 {
+		return jsvalue.Value{}, false
+	}
+	attrs, ok := b.restProps[name]
+	if !ok {
+		return jsvalue.Value{}, false
+	}
+	keys := make([]string, 0, len(attrs)+1)
+	vals := make(map[string]jsvalue.Value, len(attrs)+1)
+	for k := range attrs {
+		v, known := b.localProps[k]
+		if !known {
+			v = jsvalue.Dynamic("props." + k)
+		}
+		keys = append(keys, k)
+		vals[k] = v
+	}
+	if _, given := vals["children"]; !given && len(b.callSiteChildren) > 0 {
+		keys = append(keys, "children")
+		vals["children"] = jsvalue.Dynamic("props.children")
+	}
+	sort.Strings(keys)
+	return jsvalue.ObjectFrom(keys, vals), true
+}
+
 // installComponentProps completes the local-prop scope the call site set up
 // (buildComponentSlot populates b.localProps with resolved call-site values):
 // parameter names and defaults, module-level constants and createContext
@@ -287,7 +317,11 @@ func (b *builder) installComponentProps(fn *ast.FnDecl, node *ComponentNode) {
 		// A function prop the caller passed replaces the default. It lives in
 		// localFuncProps, not localProps, so absence here does not mean omitted.
 		if _, exists := b.localProps[name]; !exists && !b.localFuncProps[name] {
-			b.localProps[name] = b.paramDefaultValue(fn, name)
+			if obj, ok := b.wholePropsValue(fn, name); ok {
+				b.localProps[name] = obj
+			} else {
+				b.localProps[name] = b.paramDefaultValue(fn, name)
+			}
 		}
 	}
 	if b.localFuncProps != nil {
@@ -919,10 +953,13 @@ func (b *builder) finishClientComponent(node *ComponentNode, fn *ast.FnDecl, res
 	}
 	// Promote before pulling in helper functions and module constants that are
 	// only referenced by folded local declarations.
-	if needsNoClientJS(node, fn, b.localFuncProps, isPageRoot) && !res.forceClient && !b.rendersLiveProps(node) && !node.Lazy {
-		node.ExtraVars, node.PreSignalVars = nil, nil
-		node.Tier = TierStatic
-		return
+	if needsNoClientJS(node, fn, b.localFuncProps, isPageRoot) && !b.rendersLiveProps(node) && !node.Lazy {
+		if !res.forceClient {
+			node.ExtraVars, node.PreSignalVars = nil, nil
+			node.Tier = TierStatic
+			return
+		}
+		node.heldForChildren = true
 	}
 	// Local and module-level functions referenced by handlers, effects, memos
 	// and dynamic list slot expressions must be in hydration scope, and so
@@ -1236,7 +1273,7 @@ func hasClientChild(slots []SlotNode) bool {
 		switch v := s.(type) {
 		case *ComponentSlot:
 			// A static child can pass a value on to a hydrating grandchild.
-			if v.Component != nil && (v.Component.Tier == TierClient || hasClientChild(v.Component.Children)) {
+			if v.Component != nil && ((v.Component.Tier == TierClient && !v.Component.inert) || hasClientChild(v.Component.Children) || hasClientChild(v.Component.CallSiteSlots)) {
 				return true
 			}
 		case *ConditionalSlot:
