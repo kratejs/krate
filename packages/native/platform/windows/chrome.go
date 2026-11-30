@@ -67,17 +67,6 @@ func customFrame(titleBar string) bool {
 	return titleBar == caps.TitleBarHidden || titleBar == caps.TitleBarNone
 }
 
-// ncTop is the top of the client area after WM_NCCALCSIZE for a custom frame.
-// A normal window gets the proposed top back, so the caption becomes client
-// area; a maximized one keeps the inset the default procedure computed, which
-// is the part of the frame that hangs over the screen edge.
-func ncTop(proposedTop, defaultTop int32, maximized bool) int32 {
-	if maximized {
-		return defaultTop
-	}
-	return proposedTop
-}
-
 // margins is MARGINS for DwmExtendFrameIntoClientArea.
 type margins struct{ left, right, top, bottom int32 }
 
