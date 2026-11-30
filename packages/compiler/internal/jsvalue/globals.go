@@ -3,6 +3,7 @@ package jsvalue
 import (
 	"github.com/kratejs/krate/packages/compiler/ast"
 	"math"
+	"math/bits"
 	"math/rand/v2"
 	"strconv"
 	"strings"
@@ -251,6 +252,12 @@ func mathObject() Value {
 		"abs": math.Abs, "floor": math.Floor, "ceil": math.Ceil, "trunc": math.Trunc,
 		"sqrt": math.Sqrt, "cbrt": math.Cbrt, "log": math.Log, "log10": math.Log10, "log2": math.Log2,
 		"exp": math.Exp, "sin": math.Sin, "cos": math.Cos, "tan": math.Tan,
+		"asin": math.Asin, "acos": math.Acos, "atan": math.Atan,
+		"sinh": math.Sinh, "cosh": math.Cosh, "tanh": math.Tanh,
+		"asinh": math.Asinh, "acosh": math.Acosh, "atanh": math.Atanh,
+		"expm1": math.Expm1, "log1p": math.Log1p,
+		"fround": func(x float64) float64 { return float64(float32(x)) },
+		"clz32":  func(x float64) float64 { return float64(bits.LeadingZeros32(ToUint32(x))) },
 		"round": func(x float64) float64 {
 			// JS rounds half toward +Infinity.
 			if math.IsNaN(x) || math.IsInf(x, 0) || x == 0 {
@@ -299,6 +306,36 @@ func mathObject() Value {
 			}
 		}
 		return r
+	}))
+	o.Set("atan2", numericFn("atan2", func(xs []float64) float64 {
+		if len(xs) < 2 {
+			return math.NaN()
+		}
+		return math.Atan2(xs[0], xs[1])
+	}))
+	o.Set("hypot", numericFn("hypot", func(xs []float64) float64 {
+		// Any infinity wins over NaN, as in JS.
+		sum := 0.0
+		nan := false
+		for _, x := range xs {
+			if math.IsInf(x, 0) {
+				return math.Inf(1)
+			}
+			if math.IsNaN(x) {
+				nan = true
+			}
+			sum = math.Hypot(sum, x)
+		}
+		if nan {
+			return math.NaN()
+		}
+		return sum
+	}))
+	o.Set("imul", numericFn("imul", func(xs []float64) float64 {
+		if len(xs) < 2 {
+			return 0
+		}
+		return float64(int32(ToUint32(xs[0]) * ToUint32(xs[1])))
 	}))
 	o.Set("pow", numericFn("pow", func(xs []float64) float64 {
 		if len(xs) < 2 {

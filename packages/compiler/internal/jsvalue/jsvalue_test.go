@@ -192,3 +192,34 @@ func TestToASTRefKeepsIdentity(t *testing.T) {
 		t.Fatal("in-place interpreter must build a fresh value")
 	}
 }
+
+// TestMathFunctionsFold checks the Math functions beyond the basic ones fold
+// at build time to the value Node gives.
+func TestMathFunctionsFold(t *testing.T) {
+	cases := []struct{ src, want string }{
+		{`Math.atan2(1, 1)`, `0.7853981633974483`},
+		{`Math.atan(1)`, `0.7853981633974483`},
+		{`Math.hypot(3, 4, 12)`, `13`},
+		{`Math.hypot(NaN, Infinity)`, `Infinity`},
+		{`Math.asin(1)`, `1.5707963267948966`},
+		{`Math.acos(0)`, `1.5707963267948966`},
+		{`Math.tanh(0.5)`, `0.46211715726000974`},
+		{`Math.cosh(1)`, `1.5430806348152437`},
+		{`Math.log1p(1)`, `0.6931471805599453`},
+		{`Math.expm1(1)`, `1.718281828459045`},
+		{`Math.fround(5.05)`, `5.050000190734863`},
+		{`Math.clz32(1)`, `31`},
+		{`Math.imul(0xffffffff, 5)`, `-5`},
+	}
+	for _, c := range cases {
+		v := evalSrc(t, c.src)
+		got, ok := JSSource(v)
+		if !ok {
+			t.Errorf("%s: not folded (%#v), want %s", c.src, v, c.want)
+			continue
+		}
+		if got != c.want {
+			t.Errorf("%s = %s, want %s", c.src, got, c.want)
+		}
+	}
+}
