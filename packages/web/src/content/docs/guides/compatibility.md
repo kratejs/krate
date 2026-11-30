@@ -58,6 +58,7 @@ for usage.
 | @krate/3d (Google Filament) | Supported | n/a | Partial | Three.js-style JSX scenes on Filament |
 | @react-three/fiber | n/a | Partial | n/a | Real-React island |
 | @react-three/drei | n/a | Partial | n/a | Real-React island |
+| @krate/motion (Framer Motion API) | Supported | Supported | Supported | motion/react 12 API without React |
 | @krate/scroll (Lenis API) | Supported | Supported | Supported | lenis 1.3 API (lenis, lenis/react, lenis/snap) |
 | @krate/konva (react-konva API) | Supported | n/a | Partial | react-konva 19 API without React |
 | react-konva | n/a | Partial | n/a | Real-React island |
@@ -528,6 +529,22 @@ Known limits:
 - Only OrbitControls was exercised; other helpers have not been tried.
 
 Evidence: `TestRealReactIsland`, `TestBrowserRealReactIsland`, `TestMigrateReactThreeKeepsFiberForUnsupportedAPIs`
+
+### @krate/motion (Framer Motion API)
+
+**Source:** Supported - **Islands:** Supported - **SSR:** Supported
+
+@krate/motion has the motion/react API: motion.&lt;tag&gt; and m.&lt;tag&gt; for every HTML and SVG element, motion.create in the same module, variants with custom, staggerChildren, delayChildren, staggerDirection and when, tween, spring and inertia transitions with keyframes and times, whileHover/whileTap/whileFocus/whileDrag/whileInView, drag with constraints, elastic, momentum and drag controls, layout and layoutId animations with scale correction, AnimatePresence (sync, wait, popLayout, initial={false}, custom, onExitComplete), MotionConfig, LayoutGroup, LazyMotion, Reorder, the hooks (useMotionValue, useTransform, useSpring, useScroll, useInView, useAnimate, ...) and animate() with timelines. In a Krate page the compiler turns each motion element into a plain element whose static HTML is the initial state and whose props re-animate from signals; the runtime's exit hook keeps removed elements for their exit. In a "use client" component (a Preact island) the build resolves it to its island build. TestBrowserMotion drives a motion/react component as a Krate page and as a Preact island, and Krate-native code on signals, in Chromium and Firefox. `krate migrate nextjs` moves framer-motion and motion imports to it. Vitest covers the engine (easings, generators, mixing, motion values, variants, gestures, drag, presence, layout math, WAAPI) and the island build.
+
+Known limits:
+
+- In a Krate page usePresence and useIsPresent always report present; islands have Framer Motion's behavior.
+- A provider written inside a .map() callback does not reach the motion elements written in the same callback.
+- The static HTML has no variant inherited from a component in another module, no motion value in style and no transformTemplate; they apply at hydration.
+- Drag, layout and gesture props that only arrive through a spread do not load their feature.
+- Shared layoutId elements do not crossfade; layoutScroll and layoutRoot have no extra effect; scroll-linked animations do not use ScrollTimeline.
+
+Evidence: `TestBrowserMotion`, `TestMotionStaticHTML`, `TestRewriteMotionElement`, `TestMigrateFramerMotionToKrateMotion`, `TestMigrateFramerMotionKeepsItForUnsupportedAPIs`, `fixture:packages/compiler/internal/build/testdata/motion`
 
 ### @krate/scroll (Lenis API)
 

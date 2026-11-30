@@ -28,6 +28,7 @@ A tour of the features that ship with Krate beyond the core compiler.
 | [Middleware](/docs/features/middleware/) | Request interception before page rendering |
 | [Authentication](/docs/features/authentication/) | OAuth, credentials, magic links, Drizzle adapters, two-factor authentication and passkeys (`@krate/auth`) |
 | [3D with three.js](/docs/features/three/) | three.js scenes in JSX with Krate signals (`createFrame`, `createThree`, `createLoader`) or the react-three-fiber API (`useFrame`, `useThree`, `useLoader`): `<Canvas>`, pointer events, portals (`@krate/three`) |
+| [Animations with Motion](/docs/features/motion/) | The Framer Motion API (`motion.div`, variants, gestures, drag, layout and `layoutId`, `AnimatePresence`, `useScroll`, `animate()`) compiled for Krate's signals, server-rendered in the initial state, with no React (`@krate/motion`) |
 | [Smooth Scrolling](/docs/features/smooth-scroll/) | Smooth wheel and touch scrolling with the Lenis API (`lenis`, `lenis/react`, `lenis/snap`), SSR-safe and driven by the SPA router (`@krate/scroll`) |
 | [3D with Filament](/docs/features/3d/) | Physically based 3D scenes in Three.js-style JSX, compiled ahead of time into direct Google Filament calls: static flattening, auto-instancing, calibrated lights, custom shaders (`@krate/3d`) |
 | [Environment Variables](/docs/features/environment-variables/) | `.env` files, precedence, `process.env` in server contexts |

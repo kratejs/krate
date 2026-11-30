@@ -236,7 +236,11 @@ Each entry is a path prefix relative to the package directory (a trailing `/`
 matches a whole directory). Imports of those files from client code, including
 the package importing itself (`@krate/three/engine`), are bundled by esbuild
 into the page script like an npm dependency, TypeScript included. A package that
-both the page and a vendored file import, such as `three`, is bundled once. A
+both the page and a vendored file import, such as `three`, is bundled once.
+When the vendored files import no other package (the `@krate/motion` engine),
+a production build bundles the package's vendored exports once for the site
+instead: shared, hashed chunks under `chunks/c/` that the pages load before
+their own script, one per export the pages use beyond the main one. A
 malformed list fails with [KR7127](/docs/reference/diagnostics/#kr7127).
 
 ## Composition rules

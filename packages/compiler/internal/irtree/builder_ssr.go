@@ -238,6 +238,10 @@ func (b *builder) constInterp(props valueMap) *jsvalue.Interp {
 	}
 	in.Hooks.Call = func(c *ast.CallExpr) (jsvalue.Value, bool) {
 		if id, ok := c.Callee.(*ast.Identifier); ok {
+			if id.Name == "untrack" && b.programBinds(id.Name) {
+				// The program's own untrack runs as written.
+				return jsvalue.Value{}, false
+			}
 			if spec, ok := b.cvaFactories[id.Name]; ok {
 				return foldCVAValue(in, spec, c.Args), true
 			}
@@ -250,6 +254,22 @@ func (b *builder) constInterp(props valueMap) *jsvalue.Interp {
 		return call(c)
 	}
 	return in
+}
+
+// programBinds reports whether name is a function or constant of the
+// program, or an import from a module other than @krate/runtime, so a call
+// of it is not the runtime helper of that name.
+func (b *builder) programBinds(name string) bool {
+	if b.functions[name] != nil {
+		return true
+	}
+	if _, ok := b.moduleConstInits[name]; ok {
+		return true
+	}
+	if imp, ok := b.externalImports[name]; ok && strings.Trim(imp.Source, "\"'") != "@krate/runtime" {
+		return true
+	}
+	return false
 }
 
 // foldCVAValue folds a cva factory call against a statically-known selection.
@@ -709,7 +729,9 @@ func restProps(fn *ast.FnDecl, attrs map[string]ast.Expr) map[string]ast.Expr {
 	bound := boundParamSet(fn)
 	rest := make(map[string]ast.Expr)
 	for name, expr := range attrs {
-		if !bound[name] {
+		// Context values the compiler passes along with the props are not
+		// props of the component, so they never reach its rest object.
+		if !bound[name] && !strings.HasPrefix(name, contextPropPrefix) {
 			rest[name] = expr
 		}
 	}

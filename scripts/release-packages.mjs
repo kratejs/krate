@@ -25,6 +25,7 @@ export const releasePackages = [
   'auth',
   'three',
   'konva',
+  'motion',
   'scroll',
   '3d',
   'app',

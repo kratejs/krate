@@ -1434,11 +1434,12 @@ jobs:
       # and intercepting routes), client components inside server components,
       # the component library's accessibility, a server action redirect, and
       # CSP with speculation rules, @krate/konva canvases (page and island), and
+      # @krate/motion animations (Krate page, signals and a Preact island), and
       # @krate/scroll smooth scrolling (Krate layout, snap and a Preact island).
       # KRATE_ECOSYSTEM_INSTALL lets TestUseClientIslandBrowserMotionTooltip
       # npm install motion and radix-ui (testdata/motion_tooltip).
       - name: App browser tests
-        run: go test -run 'TestRouterBrowserE2E|TestUseClientIslandBrowser|TestComponentsA11yBrowser|TestServerActionRedirectInBrowser|TestCSPSpeculationRulesInBrowser|TestBrowserKonva|TestBrowserScroll' -count=1 -v ./internal/build
+        run: go test -run 'TestRouterBrowserE2E|TestUseClientIslandBrowser|TestComponentsA11yBrowser|TestServerActionRedirectInBrowser|TestCSPSpeculationRulesInBrowser|TestBrowserKonva|TestBrowserMotion|TestBrowserScroll' -count=1 -v ./internal/build
         working-directory: packages/compiler
         env:
           KRATE_BROWSER: ${{ matrix.browser }}

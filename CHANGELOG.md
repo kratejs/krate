@@ -7,6 +7,26 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ## Unreleased
 
+### Motion
+
+- `@krate/motion`: animations with the Framer Motion (`motion/react`) API, written for Krate's signals:
+  `motion.<tag>` for every HTML and SVG element, variants with staggered children, tween/spring/inertia
+  transitions, gestures (`whileHover`, `whileTap`, `whileInView`, ...), drag, layout and `layoutId`
+  animations, `AnimatePresence` (sync, wait, popLayout), `MotionConfig`, `LayoutGroup`, `LazyMotion`,
+  `Reorder`, the hooks and `animate()` with timelines. The compiler turns each motion element into a plain
+  element: its static HTML is the initial state and its props re-animate when the signals they read change,
+  with motion values writing to the element on one batched frame loop. Opacity, transform, filter and
+  clip-path run on the Web Animations API (springs as `linear()` easings). Drag, layout and gesture code
+  ships only with the elements that use it. In a `"use client"` component the build resolves it to a Preact
+  island build with the same API. `krate migrate nextjs` moves `framer-motion` and `motion` imports to it.
+  See docs/features/motion.
+- Runtime: `krateSetExitHook` lets an animation library keep an element that a conditional or a list
+  removes until its exit animation has run.
+- Compiler: a namespace a package re-exports (`export * as ui from "./tags"`) resolves for member tags in
+  list rows the browser renders; `untrack(() => expr)` is the value of `expr` in the static HTML; list rows
+  rendered in the browser see providers whose value is a build-time constant; context values no longer
+  reach a component's rest props.
+
 ### Krate Native
 
 - Migration guides: Migrating from Electron and Migrating from Tauri (docs native/from-electron and
