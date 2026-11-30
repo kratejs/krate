@@ -175,3 +175,19 @@ func (b *builder) warnHeadDeferred(expr ast.Expr, v jsvalue.Value) {
 		"`"+generateExprJS(expr, nil)+"` in <Head> cannot be evaluated at build time ("+v.Reason()+"), so crawlers will not see it",
 		"compute it from plain values the build can run (strings, templates, URL, calls to project functions), or pass it as a prop")
 }
+
+// warnLocaleDeferred reports a value of a component without state that the
+// build cannot compute because it formats with Intl or a locale it does not
+// model: the markup stays empty until the page hydrates.
+func (b *builder) warnLocaleDeferred(expr ast.Expr, v jsvalue.Value) {
+	if expr == nil || !v.IsUnknown() || b.currentNode == nil || len(b.currentNode.Signals) > 0 || b.currentNode.StateHooks {
+		return
+	}
+	reason := v.Reason()
+	if !strings.Contains(reason, "Intl") && !strings.Contains(reason, "locale") {
+		return
+	}
+	b.warnCompat(expr.Pos(), diag.CodeLocaleAtBuildTime,
+		"`"+generateExprJS(expr, nil)+"` cannot be evaluated at build time ("+reason+"), so it is empty in the HTML and the page ships the runtime to compute it",
+		"format with toISOString(), the getUTC* methods or toLocaleDateString(\"en-US\", { timeZone: \"UTC\" }), which the build evaluates, or pass the formatted text as a prop")
+}

@@ -24,10 +24,25 @@ const (
 	// CodeBuildTimePropUnknown: a client component prop that reads a value of
 	// a build-time rendered component the build cannot determine.
 	CodeBuildTimePropUnknown Code = "KR8357"
+	// CodeLocaleAtBuildTime: a value of a component without state that formats
+	// with Intl or a locale the build does not model.
+	CodeLocaleAtBuildTime Code = "KR8358"
 )
 
 func init() {
 	Register(
+		CodeInfo{
+			Code:  CodeLocaleAtBuildTime,
+			Title: "Locale formatting cannot run at build time",
+			Explanation: "A component without state is rendered at build time, but the build has no `Intl` and models " +
+				"only the en-US locale in the UTC time zone for `toLocaleDateString`, `toLocaleTimeString` and " +
+				"`toLocaleString` (see Dates and times at build time). This value uses `Intl` (`Intl.DateTimeFormat`, " +
+				"`Intl.NumberFormat`, ...), another locale or time zone, `localeCompare`, or a number's " +
+				"`toLocaleString`, so the build cannot compute it: the markup is empty until the page hydrates, and " +
+				"the page ships the runtime only to fill it in. Format with values the build evaluates " +
+				"(`toISOString()`, the `getUTC*` methods, `toLocaleDateString(\"en-US\", { timeZone: \"UTC\" })`, " +
+				"or a table of names), or pass the formatted text as a prop.",
+		},
 		CodeInfo{
 			Code:  CodeBuildTimePropUnknown,
 			Title: "Client component prop reads a build-time-only value",

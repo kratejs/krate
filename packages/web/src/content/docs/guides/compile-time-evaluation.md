@@ -247,7 +247,13 @@ after hydration.
 Krate does not evaluate values that depend on time, randomness, I/O, the
 environment, or imported executable code. Expressions using `Date`,
 `Math.random`, `fetch`, `process`, `Intl`, or locale-dependent string methods
-stay runtime values. This keeps builds deterministic and reproducible.
+stay runtime values. This keeps builds deterministic and reproducible. (A
+component without state is the exception for the clock and `Math.random`: see
+[Dates and times at build time](/docs/features/data-fetching/#dates-and-times-at-build-time).)
+When a component without state renders a value that uses `Intl` or a locale
+the build does not model, the build warns with
+[KR8358](/docs/reference/diagnostics/#kr8358): the value is empty in the HTML
+and the page hydrates only to compute it.
 
 A constrained JavaScript-engine fallback handles pure built-ins that the Go
 constant interpreter does not model, such as `new Array(...)`. The fallback only

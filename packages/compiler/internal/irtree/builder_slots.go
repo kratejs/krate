@@ -1759,6 +1759,7 @@ func (b *builder) buildExprSlot(expr ast.Expr, parentID string) *ExprSlot {
 	initial, _ := childText(value)
 	if len(signals) == 0 {
 		b.warnHeadDeferred(expr, value)
+		b.warnLocaleDeferred(expr, value)
 	}
 	slot := &ExprSlot{
 		ID:         id,
