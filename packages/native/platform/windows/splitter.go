@@ -1,13 +1,11 @@
-//go:build windows
-
 package windows
 
 import "github.com/kratejs/krate/packages/native/platform/caps"
 
 // The split-pane arithmetic of a window with several WebView2 controllers.
-// This file has no Windows dependencies; the window procedure in
-// views_windows.go feeds it mouse messages and applies the rectangles it
-// computes to the controllers.
+// This file has no Windows dependencies (it builds and is tested on every
+// OS); the window procedure in views_windows.go feeds it mouse messages and
+// applies the rectangles it computes to the controllers.
 
 const (
 	// dividerDIP is the thickness of a divider in device-independent pixels.
@@ -131,3 +129,46 @@ func (s *splitter) move(x, y int) bool {
 
 // release ends a drag.
 func (s *splitter) release() { s.dragging = false }
+
+// placement remembers the rectangles last given to the controllers and the
+// dividers last painted, so that a layout pass only touches what moved.
+type placement struct {
+	panes    map[caps.ViewRef]caps.Rect
+	dividers []caps.Divider
+}
+
+// update records the arrangement a and returns the panes whose rectangle
+// changed (or that were never placed), and whether the dividers moved, so
+// the window must repaint them.
+func (p *placement) update(a caps.Arrangement) (moved []caps.Pane, repaint bool) {
+	if p.panes == nil {
+		p.panes = map[caps.ViewRef]caps.Rect{}
+	}
+	for _, pn := range a.Panes {
+		if r, ok := p.panes[pn.View]; !ok || r != pn.Rect {
+			moved = append(moved, pn)
+			p.panes[pn.View] = pn.Rect
+		}
+	}
+	if len(moved) > 0 || !sameDividers(p.dividers, a.Dividers) {
+		repaint = true
+		p.dividers = append(p.dividers[:0], a.Dividers...)
+	}
+	return moved, repaint
+}
+
+// forget drops what was recorded for a view, so its next placement is applied
+// (a new controller has no bounds yet).
+func (p *placement) forget(v caps.ViewRef) { delete(p.panes, v) }
+
+func sameDividers(a, b []caps.Divider) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}

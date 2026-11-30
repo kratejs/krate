@@ -21,9 +21,14 @@ type Window struct {
 	pv        *view   // the primary view
 	extra     []*view // views added with AddView, in creation order
 	layout    *caps.LayoutNode
-	sp        splitter // divider hit-testing and drag for layout
+	sp        splitter  // divider hit-testing and drag for layout
+	placed    placement // rectangles last given to the controllers
 	destroyed bool
 	noQuit    bool
+
+	// dark is the window's effective theme (see applyTitleBar); themeKnown
+	// says it was set.
+	dark, themeKnown bool
 
 	chrome chromeState
 
@@ -57,10 +62,13 @@ type view struct {
 	path       string
 	minW, minH int
 	viewHid    bool // the controller is invisible (hidden or minimized)
-	state      caps.ViewState
-	scrollJS   string
-	find       caps.FindTracker
-	zoom       float64 // 0 until set; restored when the controller is recreated
+	// bg is the DefaultBackgroundColor set on the controller (bgApplied).
+	bg        caps.RGBA
+	bgApplied bool
+	state     caps.ViewState
+	scrollJS  string
+	find      caps.FindTracker
+	zoom      float64 // 0 until set; restored when the controller is recreated
 	// rv is set for a view that shows remote content (remote_windows.go).
 	rv *remoteView
 
@@ -312,6 +320,8 @@ func (w *Window) destroy() {
 // to it and to its CoreWebView2.
 func (v *view) closeController() {
 	v.streams.closeAll()
+	v.w.placed.forget(v.ref)
+	v.bgApplied = false
 	if v.controller != nil {
 		vcall(v.controller, ctlClose)
 		comRelease(v.controller)

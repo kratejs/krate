@@ -86,20 +86,110 @@ func (w *Window) currentLayout() *caps.LayoutNode {
 }
 
 // placeViews gives every controller its rectangle. Main thread.
+//
+// It runs on every WM_SIZE of a live resize and every mouse move of a divider
+// drag, so it only calls put_Bounds for the controllers whose rectangle
+// changed (each call resizes a webview: its HWND, its compositor surface and
+// a relayout of the page), and repaints the divider gaps only when the
+// arrangement moved. The window paints the gaps itself (see paint), with
+// WS_CLIPCHILDREN keeping it off the controllers.
 func (w *Window) placeViews() {
-	var r rect
-	_, _, _ = pGetClientRect.Call(w.hwnd, uintptr(unsafe.Pointer(&r)))
-	w.sp.layout = w.currentLayout()
-	w.sp.bounds = caps.Rect{W: int(r.right - r.left), H: int(r.bottom - r.top)}
-	w.sp.dpi = windowDPI(w.hwnd)
-	for _, p := range w.sp.arrange().Panes {
+	w.placeSplitter()
+	moved, repaint := w.placed.update(w.sp.arrange())
+	for _, p := range moved {
 		v := w.viewByRef(p.View)
 		if v == nil || v.controller == nil {
+			w.placed.forget(p.View) // placed once its controller exists
 			continue
 		}
 		b := rect{left: int32(p.Rect.X), top: int32(p.Rect.Y), right: int32(p.Rect.X + p.Rect.W), bottom: int32(p.Rect.Y + p.Rect.H)}
 		putBounds(v.controller, &b)
 	}
+	if repaint {
+		_, _, _ = pInvalidateRect.Call(w.hwnd, 0, 0)
+	}
+}
+
+// paint answers WM_PAINT: the client area outside the controllers (the
+// divider gaps, and everything before the first controller exists) in the
+// theme's background, with a thin line in the middle of each divider. A glass
+// window paints black, which DWM shows as transparent.
+func (w *Window) paint() {
+	var ps paintStruct
+	hdc, _, _ := pBeginPaint.Call(w.hwnd, uintptr(unsafe.Pointer(&ps)))
+	if hdc == 0 {
+		return
+	}
+	defer pEndPaint.Call(w.hwnd, uintptr(unsafe.Pointer(&ps)))
+	var rc rect
+	_, _, _ = pGetClientRect.Call(w.hwnd, uintptr(unsafe.Pointer(&rc)))
+	if w.chrome.glass() {
+		brush, _, _ := pGetStockObject.Call(blackBrush)
+		_, _, _ = pFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), brush)
+		return
+	}
+	bg, line := windowColors(w.dark)
+	_, _, _ = pFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), solidBrush(bg))
+	lb := solidBrush(line)
+	for _, d := range w.placed.dividers {
+		l := dividerLine(d, w.sp.dpi)
+		lr := rect{left: int32(l.X), top: int32(l.Y), right: int32(l.X + l.W), bottom: int32(l.Y + l.H)}
+		_, _, _ = pFillRect.Call(hdc, uintptr(unsafe.Pointer(&lr)), lb)
+	}
+}
+
+// setDark records the window's effective theme and repaints what follows it:
+// the background, the dividers and the controllers' default background.
+// Main thread.
+func (w *Window) setDark(dark bool) {
+	if w.themeKnown && w.dark == dark {
+		return
+	}
+	w.dark, w.themeKnown = dark, true
+	_, _, _ = pInvalidateRect.Call(w.hwnd, 0, 0)
+	for _, v := range w.allViews() {
+		v.applyBackground()
+	}
+}
+
+// applyBackground sets the controller's DefaultBackgroundColor from the
+// window's theme and glass (see webviewBackground), when it changed. Remote
+// views keep WebView2's default.
+func (v *view) applyBackground() {
+	if v.controller == nil || v.rv != nil {
+		return
+	}
+	col := webviewBackground(v.w.dark, v.w.chrome.glass())
+	if v.bgApplied && v.bg == col {
+		return
+	}
+	c2 := queryInterface(v.controller, iidWebView2Controller2)
+	if c2 == nil {
+		logOnce("c2", "chrome: ICoreWebView2Controller2 not available (older WebView2 runtime); the page background stays white")
+		return
+	}
+	hr := vcall(c2, c2PutDefaultBackground, uintptr(webviewColor(col)))
+	comRelease(c2)
+	if failed(hr) {
+		logOnce("defaultbg", "chrome: put_DefaultBackgroundColor failed: 0x%08x", uint32(hr))
+		return
+	}
+	v.bg, v.bgApplied = col, true
+}
+
+// brushes caches one GDI brush per color for the life of the process; a
+// window uses at most four. Main thread.
+var brushes = map[caps.RGBA]uintptr{}
+
+func solidBrush(c caps.RGBA) uintptr {
+	if b, ok := brushes[c]; ok {
+		return b
+	}
+	b, _, _ := pCreateSolidBrush.Call(uintptr(colorRef(c)))
+	if b != 0 {
+		brushes[c] = b
+	}
+	return b
 }
 
 // mouseDown starts a divider drag. It reports whether the press was on a
@@ -124,6 +214,9 @@ func (w *Window) mouseMove(lParam uintptr) {
 	x, y := mousePos(lParam)
 	if w.sp.move(x, y) {
 		w.placeViews()
+		// Paint the gap now rather than when the queue is empty, so the line
+		// moves in the same frame as the panes.
+		_, _, _ = pUpdateWindow.Call(w.hwnd)
 	}
 }
 

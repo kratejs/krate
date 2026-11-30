@@ -29,6 +29,17 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Krate Native
 
+- Windows: the gaps between the views of a window, and the window behind them, were white
+  (`COLOR_WINDOW`) in a dark app, including the gap under a custom title bar view. The window now paints
+  its own background and a thin, low-contrast line in each divider in colors that follow its effective
+  theme (the system's, or one forced with `setTheme`), and changes with it. The webviews' default
+  background follows the theme too (dark in dark mode; glass windows stay transparent), so a resize no
+  longer flashes white before the page repaints.
+- Windows: dragging a divider and resizing a window with several views are smoother. A layout pass only
+  calls `put_Bounds` on the webviews whose rectangle changed (a drag of one divider used to resize every
+  view, each a page relayout), repaints the divider gaps only when they moved and paints the moved line in
+  the same frame, and the window class no longer erases the whole client area to white on every size
+  change (`CS_HREDRAW`/`CS_VREDRAW` and the class brush are gone; `WM_ERASEBKGND` is a no-op).
 - Views: fixed-size panes. `pane(view, { height: 40 })` in a vertical split (or `width` in a horizontal
   one) keeps that pane at exactly that many CSS pixels when the window resizes, with no divider to drag
   and no gap next to it; the other half takes the rest. An app with a custom title bar view no longer has

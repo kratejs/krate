@@ -221,13 +221,15 @@ func (a *App) registerClasses() error {
 	classOne.Do(func() {
 		cursor, _, _ := pLoadCursorW.Call(0, idcArrow)
 		wc := wndClassEx{
-			size:       uint32(unsafe.Sizeof(wndClassEx{})),
-			style:      csHRedraw | csVRedraw,
-			wndProc:    wndProcPtr(),
-			instance:   a.hInst,
-			cursor:     cursor,
-			background: colorWindow + 1,
-			className:  wstr(appClassName),
+			// No class background and no CS_HREDRAW/CS_VREDRAW: the window
+			// paints its own themed background and dividers (Window.paint)
+			// and only where they changed, so a resize does not erase the
+			// whole client area to white first.
+			size:      uint32(unsafe.Sizeof(wndClassEx{})),
+			wndProc:   wndProcPtr(),
+			instance:  a.hInst,
+			cursor:    cursor,
+			className: wstr(appClassName),
 		}
 		if r, _, e := pRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc))); r == 0 {
 			classErr = fmt.Errorf("windows: RegisterClassEx: %v", e)
@@ -541,6 +543,11 @@ func wndProc(hwnd, message, wParam, lParam uintptr) (ret uintptr) {
 			} else {
 				w.setViewHidden(true)
 			}
+		case wmPaint:
+			w.paint()
+			return 0
+		case wmEraseBkgnd:
+			return 1 // painted by wmPaint, without the flash of an erase
 		case wmSetFocus:
 			w.focus()
 		case wmLButtonDown:

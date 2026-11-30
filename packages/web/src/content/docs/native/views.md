@@ -122,6 +122,13 @@ and the Linux and macOS ones use it to edit the tree and validate layouts while
 GTK's `GtkPaned` and AppKit's `NSSplitView` draw the dividers. A split with a fixed
 pane is a `GtkBox` on Linux and a plain view with Auto Layout constraints on macOS.
 
+On Windows the dividers are gaps between the WebView2 controllers that the window
+paints itself: a thin line in a color that follows the window's theme (light or
+dark, including one an app forces with `setTheme` from `@krate/app/theme`), close to the
+dividers of Windows 11 apps. The webviews' default background follows the theme
+too (dark in dark mode), so a page that sets no background of its own shows
+that color behind its content.
+
 ## Scopes and identity
 
 Each view has a permission scope of its own, keyed by its id. A view opened with
