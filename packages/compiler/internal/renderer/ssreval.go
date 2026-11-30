@@ -27,6 +27,9 @@ type SSREval struct {
 	depth     int
 	// isolate copies the values bound by SetBindings (see IsolateBindings).
 	isolate bool
+	// localNames are bindings that are the component's folded locals, which
+	// SetBindings keeps out of the `props` object (see SetLocalNames).
+	localNames map[string]bool
 
 	// devMark marks the output of each component this evaluator renders
 	// itself for the dev component inspector (nil outside dev builds);
@@ -337,6 +340,10 @@ func (e *SSREval) SetEvalJS(fn func(code string) (string, error)) {
 // for a component whose body may change what it reads.
 func (e *SSREval) IsolateBindings() { e.isolate = true }
 
+// SetLocalNames marks the names SetBindings binds that are the component's
+// own folded locals rather than props, so `props.<name>` does not read them.
+func (e *SSREval) SetLocalNames(names map[string]bool) { e.localNames = names }
+
 // SetBindings binds the root component's props. Each name is bound directly
 // (destructured parameters) and the whole set is also exposed as a `props`
 // object (a single `props` parameter), matching how the IR builder flattens
@@ -363,7 +370,7 @@ func (e *SSREval) SetBindings(bindings map[string]jsvalue.Value) {
 	}
 	for _, k := range names {
 		e.frame.Define(k, bindings[k])
-		if k != "props" {
+		if k != "props" && !e.localNames[k] {
 			props.Set(k, bindings[k])
 		}
 	}

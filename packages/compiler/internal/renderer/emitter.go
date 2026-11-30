@@ -635,6 +635,7 @@ func (e *Emitter) emitSSREvaluated(node *irtree.ComponentNode) SlotOutput {
 		if node.Fn != nil && len(irtree.RenderMutatedNames(node.Fn.Body)) > 0 {
 			eval.IsolateBindings()
 		}
+		eval.SetLocalNames(node.SSREvalLocals)
 		eval.SetBindings(node.SSREvalBindings)
 	}
 	if e.DevInspect {

@@ -809,6 +809,10 @@ host code runs in the native process. Names and options may change between relea
 - `SyntaxHighlight` and `Code` wrap every line in `<span class="line">` whenever `highlight` is set, also
   when it marks no line (`highlight=""`, `"0"`, a line past the end); before, only a spec that matched a line
   added the wrappers, and a `SyntaxHighlight` written directly in a page ignored `highlight` altogether.
+- In a component rendered at build time, `props.x` for a prop the caller left out read a local variable named `x`
+  (`var className = "a " + (props.className || "")` rendered `class="a a "`). As documented, an omitted prop is
+  `undefined`; the component's folded locals no longer leak into its `props` object.
+
 - A value of a component without state that formats with `Intl` (`Intl.DateTimeFormat`, `Intl.NumberFormat`) or a
   locale or time zone the build does not model (`toLocaleDateString("en-GB")`) rendered empty and made the page
   ship the runtime, with no diagnostic. The build now warns with KR8358, naming the expression and suggesting
