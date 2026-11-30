@@ -15,9 +15,13 @@ part of the system does it depends on when the code is known:
 | At request time (an SSR or ISR page) | The same lexers, in the Node renderer | None |
 | In the browser (a signal, fetched data) | The same lexers, loaded on demand | The tokenizer plus that language |
 
-All three write the same markup: one `<span class="line"><span class="cl">` per line
-and one classed span per token, so one stylesheet colours them all and a block
-looks the same whichever way it was made. The browser and request-time paths run
+All three write the same markup: one classed span per token, so one stylesheet
+colours them all and a block looks the same whichever way it was made. A block
+with a `highlight` prop (or a fence with a line spec) also wraps each line in
+`<span class="line"><span class="cl">`, with `line hl` on the marked lines. Any
+value turns the wrappers on, so `highlight=""` gives you per-line spans for line
+numbers or per-line padding without marking a line; without the prop the
+wrappers are left out to keep the markup small. The browser and request-time paths run
 chroma's own lexer rules, translated to JavaScript when the site is built, so
 they match chroma token for token (see [How it stays exact](#how-it-stays-exact)).
 

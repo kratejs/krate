@@ -1277,8 +1277,8 @@ export function Icon(_props: { name?: string; [key: string]: any }): JSXNode {
 export function SyntaxHighlight(props: { lang?: string; highlight?: string; children?: any }): JSXNode {
   const lang = props.lang || "";
   const code = props.children != null ? String(props.children) : "";
-  const lines = props.highlight || "";
-  const html = lang ? highlightCode(trimSpace(code), lang, lines || undefined) : null;
+  const lines = props.highlight != null ? String(props.highlight) : undefined;
+  const html = lang ? highlightCode(trimSpace(code), lang, lines) : null;
   if (html !== null) {
     const attr = lines ? ` data-highlight-lines="${escapeHTML(lines)}"` : "";
     return raw(`<pre class="chroma"${attr}><code class="language-${escapeHTML(lang)}">${html}</code></pre>`);

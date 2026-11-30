@@ -1546,12 +1546,27 @@ func (e *SSREval) tryEvalSyntaxHighlight(el *ast.JSXElement) (string, bool) {
 		return "<pre><code>" + escape.HTML(codeStr) + "</code></pre>", true
 	}
 	hl := e.stringAttr(el, "highlight")
-	highlighted := syntaxhighlight.HighlightThemeLines(codeStr, normalizedLang, e.codeTheme, hl)
+	// A set highlight prop wraps every line, even when it marks none.
+	highlighted := syntaxhighlight.HighlightBlock(codeStr, normalizedLang, e.codeTheme, hl, e.attrSet(el, "highlight"))
 	attr := ""
 	if hl != "" {
 		attr = " data-highlight-lines=\"" + escape.HTMLAttr(hl) + "\""
 	}
 	return "<pre class=\"chroma\"" + attr + "><code class=\"language-" + escape.HTML(lang) + "\">" + highlighted + "</code></pre>", true
+}
+
+// attrSet reports whether el sets the named attribute to a known value that
+// is not undefined or null.
+func (e *SSREval) attrSet(el *ast.JSXElement, name string) bool {
+	for _, attr := range el.Opening.Attributes {
+		if attr.Spread || attr.Value == nil || attr.Name != name {
+			continue
+		}
+		if v := e.value(attr.Value); !v.IsNullish() && !v.IsUnknown() {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *SSREval) langAttr(el *ast.JSXElement) string { return e.stringAttr(el, "lang") }

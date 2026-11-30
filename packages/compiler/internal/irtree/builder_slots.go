@@ -1110,13 +1110,22 @@ func (b *builder) resolveCallSiteChildrenText() (string, bool) {
 }
 
 func (b *builder) buildSyntaxHighlightSlots(el *ast.JSXElement, parentID string) []SlotNode {
-	lang := ""
+	lang, lines := "", ""
+	hasLines := false
 	for _, attr := range el.Opening.Attributes {
 		if attr.Spread || attr.Value == nil {
 			continue
 		}
-		if attr.Name == "lang" {
+		switch attr.Name {
+		case "lang":
 			lang = evalConstWithSignals(attr.Value, b.sigMap(), b.localProps)
+		case "highlight":
+			// undefined or null (a Code without the prop) leaves lines bare.
+			v := evalConstValue(attr.Value, b.sigMap(), b.localProps)
+			if !v.IsNullish() && !v.ContainsUnknown() {
+				lines = legacyConstString(attr.Value, v)
+				hasLines = true
+			}
 		}
 	}
 
@@ -1160,8 +1169,13 @@ func (b *builder) buildSyntaxHighlightSlots(el *ast.JSXElement, parentID string)
 		codeStr := strings.TrimSpace(code.String())
 		var html strings.Builder
 		if normalizedLang != "" {
-			highlighted := syntaxhighlight.HighlightTheme(codeStr, normalizedLang, b.codeTheme)
-			fmt.Fprintf(&html, "<pre class=\"chroma\"><code class=\"language-%s\">%s</code></pre>", lang, highlighted)
+			// A set highlight prop wraps every line, even when it marks none.
+			highlighted := syntaxhighlight.HighlightBlock(codeStr, normalizedLang, b.codeTheme, lines, hasLines)
+			attr := ""
+			if lines != "" {
+				attr = " data-highlight-lines=\"" + escape.HTMLAttr(lines) + "\""
+			}
+			fmt.Fprintf(&html, "<pre class=\"chroma\"%s><code class=\"language-%s\">%s</code></pre>", attr, lang, highlighted)
 		} else {
 			escaped := escape.HTML(codeStr)
 			fmt.Fprintf(&html, "<pre><code>%s</code></pre>", escaped)

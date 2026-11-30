@@ -788,6 +788,9 @@ host code runs in the native process. Names and options may change between relea
 
 ### Fixed
 
+- `SyntaxHighlight` and `Code` wrap every line in `<span class="line">` whenever `highlight` is set, also
+  when it marks no line (`highlight=""`, `"0"`, a line past the end); before, only a spec that matched a line
+  added the wrappers, and a `SyntaxHighlight` written directly in a page ignored `highlight` altogether.
 - Windows: npm packages installed by pnpm failed to bundle with `Could not resolve` for their own
   dependencies. pnpm links `node_modules` with NTFS junctions, and since Go 1.23 `os.Lstat` no longer reports
   a junction as a symlink and `filepath.EvalSymlinks` no longer follows it, so esbuild and Krate's resolver
