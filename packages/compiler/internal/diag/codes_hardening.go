@@ -29,10 +29,21 @@ const (
 	CodeLocaleAtBuildTime Code = "KR8358"
 	// CodeDuplicateJSXAttr: a JSX element with the same attribute twice.
 	CodeDuplicateJSXAttr Code = "KR8359"
+	// CodeEmptyBooleanAttr: a boolean HTML attribute set to "".
+	CodeEmptyBooleanAttr Code = "KR8361"
 )
 
 func init() {
 	Register(
+		CodeInfo{
+			Code:  CodeEmptyBooleanAttr,
+			Title: "Boolean attribute set to an empty string",
+			Explanation: "A boolean HTML attribute (`inert`, `hidden`, `disabled`, `open`, ...) is given the empty " +
+				"string, written directly (`inert=\"\"`) or through an object spread (`{...{ inert: \"\" }}`). As in " +
+				"React 19, a boolean attribute is set from the truthiness of its value, and an empty string is false, " +
+				"so the attribute is left out of the HTML. Write the bare attribute or `={true}` to set it, or " +
+				"`={false}` to leave it out.",
+		},
 		CodeInfo{
 			Code:  CodeDuplicateJSXAttr,
 			Title: "JSX attribute given more than once",
