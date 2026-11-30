@@ -80,6 +80,25 @@ export default function Page() {
 	}
 }
 
+// A row of plain elements gets no constant providers, even when one of its
+// strings reads like a component call.
+func TestConstantProviderSkipsPlainRows(t *testing.T) {
+	t.Parallel()
+	_, outDir := buildCompatSrc(t, `import { createSignal, createContext } from "@krate/runtime";
+const Tone = createContext("plain");
+export default function Page() {
+  const [items, setItems] = createSignal(["a"]);
+  return <Tone.Provider value="loud"><button onClick={() => setItems([...items(), "b"])}>add</button><ul>{items().map((i) => <li key={i} title="h(Row, i)">{"h(Card) " + i}</li>)}</ul></Tone.Provider>;
+}`, func(c *config.Config) { c.Minify = false })
+	js := pageJS(t, outDir)
+	if !strings.Contains(js, "h(Card)") {
+		t.Fatalf("the row is not in the page script:\n%s", js)
+	}
+	if strings.Contains(js, "krateContextRows(") || strings.Contains(js, "typeof Tone") {
+		t.Errorf("a row without components got the constant providers:\n%s", js)
+	}
+}
+
 // Context values the compiler passes with the props never reach a rest
 // parameter (they would render as attributes).
 func TestRestPropsSkipContextValues(t *testing.T) {

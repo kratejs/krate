@@ -4,22 +4,33 @@ import (
 	"testing"
 
 	"github.com/kratejs/krate/packages/compiler/ast"
+	"github.com/kratejs/krate/packages/compiler/internal/lexer"
+	"github.com/kratejs/krate/packages/compiler/internal/parser"
 )
 
-// Only a row that calls a component with h() gets the constant providers
-// around its list; a row of plain elements does not.
+// Only a row that renders a component gets the constant providers around
+// its list; a row of plain elements does not, whatever its strings say.
 func TestRowRendersComponent(t *testing.T) {
 	cases := map[string]bool{
-		`h("li",null,x)`:              false,
-		`h( 'li', null)`:              false,
-		`h(Card,{x})`:                 true,
-		`()=>h("ul",null,h(Item,{}))`: true,
-		`each(xs)`:                    false,
-		`ui.h(Card)`:                  false,
-		`batch(Card)`:                 false,
+		`(x) => <li>{x}</li>`:                                  false,
+		`(x) => <li title="h(Card)">{"h(Row, x)"}</li>`:        false,
+		`(x) => <li>{h(x)}</li>`:                               false,
+		`(x) => <Card x={x} />`:                                true,
+		`(x) => <ul><Item /></ul>`:                             true,
+		`(x) => <li>{x.ok ? <Badge /> : null}</li>`:            true,
+		`(x) => { const b = <Badge />; return <li>{b}</li>; }`: true,
+		`(x) => <item.view />`:                                 true,
+		`(x) => <Link href="/">{x}</Link>`:                     false,
+		`renderRow`:                                            false,
 	}
 	for src, want := range cases {
-		if got := rowRendersComponent(src); got != want {
+		l := lexer.New("const row = " + src + ";")
+		p := parser.New(l.Tokenize())
+		prog := p.ParseProgram()
+		if errs := p.Errors(); len(errs) > 0 {
+			t.Fatalf("parse %q: %v", src, errs)
+		}
+		if got := rowRendersComponent(prog); got != want {
 			t.Errorf("rowRendersComponent(%q) = %v, want %v", src, got, want)
 		}
 	}

@@ -893,13 +893,14 @@ func (b *builder) rowContextEntries() string {
 }
 
 // wrapRowContext makes the active dynamic providers visible to the rows a
-// list binding renders later.
+// list binding renders later. row is the source the row renders (the map
+// callback, or the element of a keyed slot).
 //
-// A row that renders a component with h() runs that component's body in the
-// browser, where its useContext reads the provider stack, so the providers
-// whose value is a build-time constant are passed to such rows too.
-func (b *builder) wrapRowContext(render string) string {
-	if rowRendersComponent(render) {
+// A row that renders a component runs that component's body in the browser,
+// where its useContext reads the provider stack, so the providers whose
+// value is a build-time constant are passed to such rows too.
+func (b *builder) wrapRowContext(render string, row ast.Node) string {
+	if rowRendersComponent(row) {
 		return b.wrapRendererContextGuarded(render)
 	}
 	entries := b.rowContextEntries()
@@ -909,23 +910,24 @@ func (b *builder) wrapRowContext(render string) string {
 	return "krateContextRows(" + entries + "," + render + ")"
 }
 
-// rowRendersComponent reports whether a row's render code calls a component
-// with h() (its first argument is not a tag string).
-func rowRendersComponent(render string) bool {
-	for i := strings.Index(render, "h("); i >= 0; {
-		if i == 0 || !isIdentByte(render[i-1]) && render[i-1] != '.' {
-			rest := strings.TrimLeft(render[i+2:], " \t\n")
-			if rest != "" && rest[0] != '"' && rest[0] != '\'' && rest[0] != '`' {
-				return true
+// rowRendersComponent reports whether a row's source holds an element the
+// browser renders by calling a component: a capitalized or member tag
+// (generateJSXJS emits h(Name) for those), other than the built-in Link.
+func rowRendersComponent(row ast.Node) bool {
+	if row == nil {
+		return false
+	}
+	found := false
+	WalkAST(row, func(n any) bool {
+		if el, ok := n.(*ast.JSXElement); ok && el.Opening != nil {
+			name := el.Opening.Name
+			if name != "Link" && (isComponentName(name) || strings.Contains(name, ".")) {
+				found = true
 			}
 		}
-		j := strings.Index(render[i+2:], "h(")
-		if j < 0 {
-			break
-		}
-		i += 2 + j
-	}
-	return false
+		return !found
+	})
+	return found
 }
 
 // wrapRendererContextGuarded is wrapRendererContext for list rows: a
