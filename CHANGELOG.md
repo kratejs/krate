@@ -852,6 +852,9 @@ host code runs in the native process. Names and options may change between relea
   page that used one rendered an empty slot and shipped the runtime to fill it in. They now fold like
   `Math.sqrt`.
 
+- A CSS-signal scope root rendered as a static member of another component (`Stepper.Wizard = Wizard`, used
+  as `<Stepper.Wizard>`) gives its controller radios and its parts' trigger labels the same ids; the labels
+  took the tag name and pointed at no radio.
 - Pages generated from `generateStaticParams` get their CSS-signal output: the rules in the page stylesheet,
   the ARIA script, and wired triggers and panels. A page whose own body declared a scope rendered plain
   labels and always-visible panels, and the rules and script were missing on every such page.
