@@ -788,6 +788,8 @@ host code runs in the native process. Names and options may change between relea
 
 ### Fixed
 
+- The built-in `Icon` type accepts `size` (a number or a string), which the compiler already expands to
+  `width` and `height`; `krate typecheck` reported TS2322 for `<Icon name="..." size={20} />`.
 - `SyntaxHighlight` and `Code` wrap every line in `<span class="line">` whenever `highlight` is set, also
   when it marks no line (`highlight=""`, `"0"`, a line past the end); before, only a spec that matched a line
   added the wrappers, and a `SyntaxHighlight` written directly in a page ignored `highlight` altogether.

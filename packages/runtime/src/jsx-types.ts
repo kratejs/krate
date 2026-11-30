@@ -1205,7 +1205,8 @@ declare global {
     }
   }
 
-  function Icon(props: { name: string } & JSX.SVGAttributes): JSX.Element;
+  /** A build-time inlined SVG icon. `size` sets both `width` and `height`. */
+  function Icon(props: { name: string; size?: number | string } & JSX.SVGAttributes): JSX.Element;
   function Head(props: { children?: any }): JSX.Element;
   function Suspense(props: { children?: any; fallback?: any }): JSX.Element;
   function Link(props: JSX.LinkProps): JSX.Element;
