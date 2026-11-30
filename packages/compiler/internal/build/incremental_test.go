@@ -153,7 +153,7 @@ func TestIncrementalBuildMatchesCleanBuild(t *testing.T) {
 		b.diskCache.enabled = cached
 		b.OneShot = true
 		b.Prof = NewProfiler(true)
-		b.warnOut = &bytes.Buffer{}
+		b.SetStderr(&bytes.Buffer{})
 		if err := b.BuildAll(); err != nil {
 			t.Fatalf("%s: BuildAll: %v", label, err)
 		}
@@ -324,7 +324,7 @@ export default async function Home() { const n = await Promise.resolve("ada"); r
 		t.Helper()
 		b := New(root, cfg)
 		b.OneShot = true
-		b.warnOut = &bytes.Buffer{}
+		b.SetStderr(&bytes.Buffer{})
 		if err := b.BuildAll(); err != nil {
 			t.Fatalf("BuildAll: %v", err)
 		}
@@ -363,7 +363,7 @@ func TestPackageBoundaryChunkResolvesFromPackageRoot(t *testing.T) {
 	b, root := scProject(t, files)
 	withPreact(t, root)
 	b.OneShot = true
-	b.warnOut = &bytes.Buffer{}
+	b.SetStderr(&bytes.Buffer{})
 	if err := b.BuildAll(); err != nil {
 		t.Fatalf("BuildAll: %v", err)
 	}
