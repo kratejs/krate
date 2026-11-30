@@ -852,6 +852,10 @@ host code runs in the native process. Names and options may change between relea
   page that used one rendered an empty slot and shipped the runtime to fill it in. They now fold like
   `Math.sqrt`.
 
+- A scope component (Tabs, Dialog, ...) rendered by a helper that another build-time component renders no
+  longer fails with KR8321 `<TabsCtx.Provider> does not resolve to a component`: a local helper of a package
+  component, a package component rendered from a local module that is not a page, and wrappers two packages
+  deep.
 - The parts of a compound component answer to an aliased or namespace import: `import { Tabs as KTabs }`
   then `<KTabs.List>`, and `import * as K from '@krate/components/tooltip'` then `<K.Tooltip.Trigger>`, no
   longer fail with KR8321. A scope component rendered under an alias from a build-time component keeps its
