@@ -762,6 +762,13 @@ host code runs in the native process. Names and options may change between relea
 
 ### Fixed
 
+- Windows: npm packages installed by pnpm failed to bundle with `Could not resolve` for their own
+  dependencies. pnpm links `node_modules` with NTFS junctions, and since Go 1.23 `os.Lstat` no longer reports
+  a junction as a symlink and `filepath.EvalSymlinks` no longer follows it, so esbuild and Krate's resolver
+  looked for a package's dependencies in the app's top-level `node_modules`. The compiler and the native
+  shell modules set `godebug winsymlink=0` (and `winreadlinkvolume=0`) in `go.mod`, and every main package
+  Krate generates (Go host, release shell, dev shell with plugins) carries the same `//go:debug` lines. The
+  native `fs` scope now also follows a junction when checking that a path stays inside an allowed root.
 - A client package that could not be bundled for the browser because one of its own dependencies was
   missing was reported under the page's first package import. The error now names the package and file
   holding the failing import (`cannot bundle "@codemirror/language" ... Could not resolve "@lezer/common"

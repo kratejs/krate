@@ -76,6 +76,9 @@ keeps its web behavior.
 When the UI imports any host function or signal, `krate native build` generates
 
 ```go
+//go:debug winsymlink=0
+//go:debug winreadlinkvolume=0
+
 package main
 
 import (
@@ -99,6 +102,18 @@ process and routes calls to it. The project's `go.mod` must require
 `KR7202` and tells you to run `go get github.com/kratejs/krate/packages/native`.
 A compile error is `KR7203` with the output of the Go command. `--target`
 cross-compiles the binary.
+
+The `//go:debug` lines make Windows treat NTFS junctions, which pnpm uses to
+link `node_modules`, as symlinks, as Go did before 1.23: `os.Lstat` reports
+them as links and `filepath.EvalSymlinks` follows them. Every binary Krate
+generates (the Go host, the release shell, the dev shell with plugins) carries
+them. If your own Go code resolves paths through such links outside those
+binaries (its tests, another command in the module), add the same setting to
+your `go.mod`:
+
+```
+godebug winsymlink=0
+```
 
 ## Debugging
 

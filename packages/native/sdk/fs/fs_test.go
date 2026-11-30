@@ -3,6 +3,7 @@ package fs
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -151,5 +152,28 @@ func TestSymlinkEscapeIsDenied(t *testing.T) {
 	}
 	if s, err := f.sc.ReadText("ok"); err != nil || s != "r" {
 		t.Fatalf("%q %v", s, err)
+	}
+}
+
+// TestJunctionEscapeIsDenied: an NTFS junction (made without admin rights,
+// and how pnpm links node_modules) is followed like a symlink when checking
+// the scope. This needs godebug winsymlink=0 in go.mod.
+func TestJunctionEscapeIsDenied(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("NTFS junctions are Windows-only")
+	}
+	f := newFixture(t)
+	secret := filepath.Join(f.outside, "secret.txt")
+	if err := os.WriteFile(secret, []byte("s"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", filepath.Join(f.root, "junction"), f.outside).CombinedOutput(); err != nil {
+		t.Fatalf("mklink /J: %v (%s)", err, out)
+	}
+	if _, err := f.sc.ReadFile("junction/secret.txt"); code(err) != "permission_denied" {
+		t.Errorf("ReadFile through a junction: %v", err)
+	}
+	if err := f.sc.WriteText("junction/new.txt", "pwn"); code(err) != "permission_denied" {
+		t.Errorf("WriteText through a junction: %v", err)
 	}
 }

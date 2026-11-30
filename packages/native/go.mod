@@ -2,6 +2,14 @@ module github.com/kratejs/krate/packages/native
 
 go 1.26.1
 
+// Report NTFS junctions as symlinks and follow them in filepath.EvalSymlinks,
+// as Go did before 1.23. pnpm links node_modules with junctions on Windows;
+// without this esbuild and path checks stop at the junction.
+godebug (
+	winsymlink=0
+	winreadlinkvolume=0
+)
+
 require (
 	github.com/ebitengine/purego v0.11.3
 	github.com/evanw/esbuild v0.28.1
