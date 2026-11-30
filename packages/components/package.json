@@ -40,6 +40,7 @@
     "./card-grid": "./src/card-grid/card-grid.tsx",
     "./checkbox": "./src/checkbox/checkbox.tsx",
     "./code": "./src/code/code.tsx",
+    "./code.css": "./src/code/code.css",
     "./collapsible": "./src/collapsible/collapsible.tsx",
     "./command": "./src/command/command.tsx",
     "./context-menu": "./src/context-menu/context-menu.tsx",

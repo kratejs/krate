@@ -883,7 +883,7 @@ func (b *Bundler) resolveMarkdownModule(path, abs string, mtime time.Time, size 
 		b.frontmatter = compiled.Frontmatter
 	}
 	result := &markdown.MDXResult{Frontmatter: compiled.Frontmatter}
-	tsxSource := generateMDXBundleTSX(path, compiled, mcfg)
+	tsxSource := generateMDXBundleTSX(path, compiled, mcfg, b.Resolve(abs, codeBlockCSS) != "")
 
 	tokens := lexer.New(tsxSource).Tokenize()
 	p := parser.New(tokens)
@@ -1433,10 +1433,14 @@ func fileExists(path string) bool {
 	return resolver.Exists(path)
 }
 
+// codeBlockCSS is the stylesheet of the code block markup static fences use,
+// imported when @krate/components is installed.
+const codeBlockCSS = "@krate/components/code.css"
+
 // generateMDXBundleTSX creates a TSX source string from MDX content.
 // It preserves import statements and renders JSX blocks as actual JSX elements,
 // while markdown content is embedded as template literal strings.
-func generateMDXBundleTSX(path string, compiled *markdown.Result, mcfg markdown.Config) string {
+func generateMDXBundleTSX(path string, compiled *markdown.Result, mcfg markdown.Config, codeCSS bool) string {
 	imports := compiled.ESM
 	segments := compiled.Segments
 
@@ -1451,8 +1455,9 @@ func generateMDXBundleTSX(path string, compiled *markdown.Result, mcfg markdown.
 			break
 		}
 	}
-	if markdown.HasCodeSegments(segments) {
-		sb.WriteString("import { Code } from \"@krate/components/code\";\n")
+	if codeCSS && markdown.HasCodeSegments(segments) {
+		// Fences render static; the code block stylesheet still styles them.
+		sb.WriteString("import \"" + codeBlockCSS + "\";\n")
 	}
 	if markdown.HasAsideSegments(segments) {
 		sb.WriteString("import { Aside } from \"@krate/components/aside\";\n")
@@ -1477,9 +1482,11 @@ func generateMDXBundleTSX(path string, compiled *markdown.Result, mcfg markdown.
 			sb.WriteString("\n")
 		}
 		if seg.Code != nil {
-			sb.WriteString("      ")
-			sb.WriteString(markdown.BuildCodeJSXMeta(seg.Code.Lang, seg.Code.Meta, seg.Code.Code))
-			sb.WriteString("\n")
+			// Fenced code is static HTML, as in content collections: a page
+			// that wants a copy button writes <Code> itself.
+			sb.WriteString("      <div dangerouslySetInnerHTML={{__html: `")
+			sb.WriteString(escapeBundleTemplateLit(markdown.RenderCodeSegment(seg.Code, mcfg)))
+			sb.WriteString("`}} />\n")
 		}
 		if seg.Aside != nil {
 			sb.WriteString("      ")

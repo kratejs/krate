@@ -935,6 +935,9 @@ host code runs in the native process. Names and options may change between relea
 - JSX passed in a prop (`icon={<FolderIcon />}`, `footer={<Button>Save</Button>}`) to a component that also
   takes component children renders in place when it holds only markup, literals and components; it became a
   hydrated client slot, so the page shipped the runtime and a props registration.
+- Fenced code in a page-level `.md` or `.mdx` file renders as static highlighted HTML, as in a content
+  collection entry; it rendered the `<Code>` component, whose copy button made the page ship the runtime.
+  Write `<Code>` in MDX for a block with a copy button.
 - Windows: npm packages installed by pnpm failed to bundle with `Could not resolve` for their own
   dependencies. pnpm links `node_modules` with NTFS junctions, and since Go 1.23 `os.Lstat` no longer reports
   a junction as a symlink and `filepath.EvalSymlinks` no longer follows it, so esbuild and Krate's resolver
