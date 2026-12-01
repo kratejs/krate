@@ -39,3 +39,30 @@ export default function P() {
 		t.Errorf("each instance's hook must hydrate:\n%s", js)
 	}
 }
+
+// `<a {...rest} />` renders the call-site children when they hold components,
+// as it already did for plain elements and text.
+func TestRestSpreadOnElementForwardsComponentChildren(t *testing.T) {
+	t.Parallel()
+	html, _ := buildPageJS(t, map[string]string{
+		"src/components/tag.tsx": `export default function Tag({ label }: { label: string }) { return <span class="tag">{label}</span>; }`,
+		"src/components/ext.tsx": `export default function Ext({ href, ...rest }: any) {
+  if (href && href.startsWith('/')) return <a class="int" href={href} {...rest} />;
+  return <a class="ext" href={href} target="_blank" {...rest} />;
+}`,
+		"src/pages/index.tsx": `import Ext from '../components/ext';
+import Tag from '../components/tag';
+export default function P() {
+  return <main><Ext href="/a"><Tag label="One" /></Ext><Ext href="https://example.com/"><Tag label="Two" /> and text</Ext></main>;
+}`,
+	})
+	html = strings.ReplaceAll(html, `"`, "")
+	for _, want := range []string{
+		`<a class=int href=/a><span class=tag>One</span></a>`,
+		`<a class=ext href=https://example.com/ target=_blank><span class=tag>Two</span> and text</a>`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("missing %s:\n%s", want, html)
+		}
+	}
+}

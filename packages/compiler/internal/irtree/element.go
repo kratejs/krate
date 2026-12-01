@@ -72,8 +72,28 @@ func (b *builder) buildStaticElementSlots(el *ast.JSXElement, parentID string) [
 		defer func() { b.svgDepth = saved }()
 	}
 	children := b.elementChildren(el, id)
+	if len(el.Children) == 0 && b.spreadForwardsChildren(el) {
+		// `<a {...rest} />` renders the call-site children, as React's props
+		// object carries them.
+		b.recordChildrenContext()
+		children = []SlotNode{&ChildrenSlot{}}
+	}
 	openingTag := b.buildElementOpening(el, handlers, attrs, refs, string(id))
 	return assembleElement(el, openingTag, children)
+}
+
+// spreadForwardsChildren reports whether el spreads a rest or props
+// parameter while the component was given call-site children.
+func (b *builder) spreadForwardsChildren(el *ast.JSXElement) bool {
+	if len(b.callSiteChildren) == 0 {
+		return false
+	}
+	for _, a := range el.Opening.Attributes {
+		if a != nil && a.Spread && b.restAttrs(a.Value) != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // elementBindings collects an element's event handlers, dynamic attribute
