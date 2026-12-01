@@ -986,6 +986,10 @@ func (b *builder) finishClientComponent(node *ComponentNode, fn *ast.FnDecl, res
 				continue
 			}
 			emittedFns[fnDecl.Name] = true
+			if !declaresLocalFn(fn.Body, fnDecl) && b.hoistStateFn(fnDecl.Name) {
+				// Declared once in the page script with the state it reads.
+				continue
+			}
 			sigs := b.sigMap()
 			if b.stateFns[fnDecl] && !declaresLocalFn(fn.Body, fnDecl) {
 				// A hook has its own bindings; the component's getters of

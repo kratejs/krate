@@ -54,7 +54,7 @@ const SharedScopeArg = "__ka"
 // sharedScopeCall is the page-script call that runs a template.
 const sharedScopeCall = "__ku"
 
-var sharedVarNameRe = regexp.MustCompile(`^(?:/\*[^*]*\*/)?var ([A-Za-z_$][\w$]*)=`)
+var sharedVarNameRe = regexp.MustCompile(`^(?:/\*[^*]*\*/)?(?:var ([A-Za-z_$][\w$]*)=|(?:async )?function\*? ?([A-Za-z_$][\w$]*) ?\()`)
 
 // pageLevelNames are the names the page script declares around the
 // component scopes. A template runs outside the page script, so a scope that
@@ -67,7 +67,7 @@ func pageLevelNames(result *EmitResult) map[string]bool {
 	}
 	for _, decl := range result.SharedModuleVars {
 		if m := sharedVarNameRe.FindStringSubmatch(decl); m != nil {
-			names[m[1]] = true
+			names[m[1]+m[2]] = true
 		} else {
 			// An unknown declaration shape: every name it mentions counts.
 			irtree.ScanJSIdentsAt(decl, func(n string, _ int) { names[n] = true })

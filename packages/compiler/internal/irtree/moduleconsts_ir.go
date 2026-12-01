@@ -231,8 +231,12 @@ func (b *builder) hoistSharedModuleVars(used map[string]bool) {
 	}
 }
 
-// collectModuleLets returns the names declared by module-level `let` and
+// CollectModuleLets returns the names declared by module-level `let` and
 // `var` statements with an initializer.
+func CollectModuleLets(prog *ast.Program) map[string]bool {
+	return collectModuleLets(prog)
+}
+
 func collectModuleLets(prog *ast.Program) map[string]bool {
 	out := map[string]bool{}
 	if prog == nil {

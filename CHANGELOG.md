@@ -935,6 +935,11 @@ host code runs in the native process. Names and options may change between relea
 - JSX passed in a prop (`icon={<FolderIcon />}`, `footer={<Button>Save</Button>}`) to a component that also
   takes component children renders in place when it holds only markup, literals and components; it became a
   hydrated client slot, so the page shipped the runtime and a props registration.
+- A module imported by several hydrated components is one module on the page: its top-level `let`/`var`
+  state, and the helpers that read it, are declared once in the page script. Each component's scope held its
+  own copy of the module, so the components kept separate state (two components tracking open layers
+  disagreed about which one was on top) and the page shipped the helpers once per component. A page with a
+  `lazy()` component keeps a copy per component.
 - A page that imports one component from a `sideEffects` package whose barrel also re-exports a registry of
   every component links only the CSS of what it renders. A local or parameter named like one of the
   registry's exports (`sections`, `items`) counted as a use of it, so the registry ran and every component's

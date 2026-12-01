@@ -195,7 +195,7 @@ func isDriveAbsSlash(p string) bool {
 func applyModuleBindings(opts *irtree.BuildOptions, root, entryPath string, entry *ast.Program, extra []annotator.ModuleSource) {
 	opts.ModuleConsts, opts.ModuleConstInits, opts.ModuleRun, opts.ModuleBuildOnly = mergeModuleConstants(entry, extra)
 	bindDefaultImports(opts.ModuleConsts, opts.ModuleConstInits, annotator.ResolverOf(extra), root, entryPath, entry, extra)
-	declOnly := map[string]bool{}
+	declOnly, lets := map[string]bool{}, map[string]bool{}
 	var stmts []ast.Stmt
 	for i := len(extra) - 1; i >= 0; i-- {
 		m := extra[i]
@@ -205,10 +205,16 @@ func applyModuleBindings(opts *irtree.BuildOptions, root, entryPath string, entr
 		for k := range irtree.CollectModuleDeclOnly(m.Program) {
 			declOnly[k] = true
 		}
+		for k := range irtree.CollectModuleLets(m.Program) {
+			lets[k] = true
+		}
 		stmts = append(stmts, irtree.CollectModuleStmts(m.Program)...)
 	}
 	if len(declOnly) > 0 {
 		opts.ModuleDeclOnly = declOnly
+	}
+	if len(lets) > 0 {
+		opts.ModuleLets = lets
 	}
 	opts.ModuleStmts = stmts
 	opts.ModuleNamespaces = moduleNamespaces(annotator.ResolverOf(extra), root, entryPath, entry, extra)
