@@ -151,3 +151,33 @@ func TestComponentStylesFollowTheNamesUsed(t *testing.T) {
 		})
 	}
 }
+
+// A name the running code binds itself (a local, a parameter) is not a
+// reference to another module's export of that name, so a registry exporting
+// it does not run.
+func TestSideEffectFreeLocalNamedLikeExport(t *testing.T) {
+	for name, body := range map[string]string{
+		"local":       "export function A(props: any) { const sections = props.n; return <i class=\"a\">{sections}</i>; }",
+		"param":       "export function A({ sections }: any) { return <i class=\"a\">{sections}</i>; }",
+		"helper arg":  "function pick(sections: number) { return sections; }\nexport function A(props: any) { return <i class=\"a\">{pick(props.n)}</i>; }",
+		"catch param": "export function A() { try { return <i class=\"a\"/>; } catch (sections) { return null; } }",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeTree(t, root, map[string]string{
+				"node_modules/uilib/package.json": `{"name":"uilib","version":"1.0.0","main":"index.ts","sideEffects":["*.css"]}`,
+				"node_modules/uilib/index.ts":     "export * from './a/a';\nexport * from './b/b';\nexport * from './registry';\n",
+				"node_modules/uilib/a/a.tsx":      "import './a.css';\n" + body + "\n",
+				"node_modules/uilib/a/a.css":      ".a{}",
+				"node_modules/uilib/b/b.tsx":      "import './b.css';\nexport function B() { return <i class=\"b\"/>; }\n",
+				"node_modules/uilib/b/b.css":      ".b{}",
+				"node_modules/uilib/registry.ts":  "import { A } from './a/a';\nimport { B } from './b/b';\nexport const sections = [A, B];\n",
+				"src/page.tsx":                    "import { A } from 'uilib';\nexport default function P() { return <div><A/></div>; }\n",
+			})
+			got := cssKeys(t, bundleEntry(t, root, "src/page.tsx", nil))
+			if strings.Join(got, " ") != ".a{}" {
+				t.Fatalf("CSS = %v, want only A's sheet", got)
+			}
+		})
+	}
+}

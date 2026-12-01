@@ -421,7 +421,10 @@ the files that do have side effects such as `["*.css"]`, a stylesheet that a
 component module imports is shipped only if the page imports that component (or
 names it), even through a barrel that re-exports every component: importing
 `Card` from `@krate/components` brings `card.css`, not the CSS of all 50
-components. A package without the field keeps every stylesheet its modules
+components. A barrel that also re-exports a registry importing every component
+keeps that registry's stylesheets out too, unless the page uses the registry; a
+local variable or parameter that happens to share a registry export's name does
+not count as a use. A package without the field keeps every stylesheet its modules
 import. A component that renders another component's classes should import that
 stylesheet itself. See
 [Contributing -> Architecture](/docs/contributing/architecture/#css-pipeline) for

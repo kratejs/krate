@@ -935,6 +935,10 @@ host code runs in the native process. Names and options may change between relea
 - JSX passed in a prop (`icon={<FolderIcon />}`, `footer={<Button>Save</Button>}`) to a component that also
   takes component children renders in place when it holds only markup, literals and components; it became a
   hydrated client slot, so the page shipped the runtime and a props registration.
+- A page that imports one component from a `sideEffects` package whose barrel also re-exports a registry of
+  every component links only the CSS of what it renders. A local or parameter named like one of the
+  registry's exports (`sections`, `items`) counted as a use of it, so the registry ran and every component's
+  stylesheet shipped.
 - `<a {...rest} />` in a component given component children (`<Link href="/a"><Badge /></Link>`) renders
   those children; it rendered an empty element, though element and text children already came through.
 - A context value held in a local (`const group = NavCtx.useContext()`) under a provider whose value is known at

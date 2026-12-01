@@ -374,7 +374,9 @@ func (b *Bundler) pruneSideEffectFreeCSS() {
 	}
 	// The modules of a page share one scope once bundled, so code can name
 	// an export of a module in the graph without importing it. A module whose
-	// export is named by code that runs runs too.
+	// export is named by code that runs runs too. A name the code binds itself
+	// (a local, a parameter, an import) does not count: a component's own
+	// `sections` local must not run a registry that exports `sections`.
 	refs := make(map[*Module]map[string]bool)
 	for changed := true; changed; {
 		changed = false
@@ -386,6 +388,9 @@ func (b *Bundler) pruneSideEffectFreeCSS() {
 			r, ok := refs[m]
 			if !ok {
 				r = referencedNames(m.Program)
+				for n := range boundNames(m.Program) {
+					delete(r, n)
+				}
 				refs[m] = r
 			}
 			for n := range r {
