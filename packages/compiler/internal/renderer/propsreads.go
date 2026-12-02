@@ -207,6 +207,19 @@ func planPropsRegs(result *EmitResult) *propsPlan {
 	}
 
 	plan := &propsPlan{keep: map[string]map[string]bool{}}
+	regEntries := map[string]map[string]bool{}
+	for _, sc := range scopes {
+		for _, reg := range sc.sig.PropsRegs {
+			set := regEntries[reg.ID]
+			if set == nil {
+				set = map[string]bool{}
+				regEntries[reg.ID] = set
+			}
+			for _, e := range reg.Entries {
+				set[e.Name] = true
+			}
+		}
+	}
 	const (
 		pending = 1
 		done    = 2
@@ -260,6 +273,15 @@ func planPropsRegs(result *EmitResult) *propsPlan {
 			}
 			for n := range r.names {
 				names[n] = true
+			}
+		}
+		// A read of a name the call site did not pass keeps nothing, so a
+		// registration none of whose entries are read is dropped.
+		if entries, ok := regEntries[id]; ok {
+			for n := range names {
+				if !entries[n] {
+					delete(names, n)
+				}
 			}
 		}
 		plan.keep[id] = names

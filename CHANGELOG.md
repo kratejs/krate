@@ -903,6 +903,61 @@ host code runs in the native process. Names and options may change between relea
   `@krate/components`; a page `export default function Table()` renders the page instead of the library
   `Table`; an alias export (`export { LocalDialog as Dialog }`) is no longer replaced by a library `Dialog`;
   and a page constant no longer replaces a same-named constant that a component imports.
+- JSX held in a component's top-level `var` (`var inner = <span>{props.children}</span>`) renders at build
+  time, as a `const` already did; inside an element with an event handler it rendered an empty slot that
+  hydration never filled. A client component whose hydration code folds away entirely (its handler props
+  were not passed) no longer ships an empty page script.
+- A guard on a prop the caller passed as JSX (`{props.icon ? <i>{props.icon}</i> : null}`) folds at build time
+  in a component that has an event handler anywhere; it rendered an empty slot instead.
+- A component reached through a table entry renders at build time: a member tag (`<b.component />` in a
+  `.map()` row), a row local (`var Block = e.component; return <Block />`, with `var`, `let` or `const`) and a
+  component-body constant (`const B = registry[0].component; <B />`) rendered an empty slot, and a tag looked
+  up by a signal (`views[kind()]`) had no server markup. A component is now one value at build time, wherever
+  it is read from, and a CSS-signal component reached this way keeps its scope.
+- A component that spreads its props into another (`<Control {...props} />`) and is itself a child of a wrapper
+  component (`<Field><Select ... /></Field>`) forwards its own children. It forwarded the wrapper's, so the
+  build failed with "recursive component <Select>" (an earlier release hung) where passing the props one by
+  one built.
+- A component that passes its `{props.children}` two components deep (`<Box><Box>{props.children}</Box></Box>`,
+  or into `<Dialog><Dialog.Content>`) renders them; they were dropped, or left a `<!--__children__-->` comment
+  in the page.
+- Values written inline in a prop render at build time like the same values in a module constant: an array
+  holding JSX passed to an interactive component (`groups={[{ items: [{ icon: <FileIcon /> }] }]}`) rendered
+  an empty list slot; a component in such an array rendered from a local (`const Glyph = it.glyph; <Glyph />`)
+  failed with KR8352; and an inline function prop called in an attribute (`href={(page) => "/p/" + page}`)
+  left the attribute to hydration, with no `href` in the HTML.
+- A built-in `<Icon>` written in a JSX prop (`icon={<Icon name="tabler:x" />}`), or in an inline array or object
+  passed as a prop, compiles to SVG; it rendered an empty slot that hydration did not fill either.
+- A component given component children no longer ships a script when nothing it renders hydrates: a class
+  computed by a module helper from the whole props object (`class={buttonClass(props)}`) folds at build time
+  instead of becoming a hydrated attribute, and a wrapper's locals (`var baseId = props.id || "hero"`) are no
+  longer replayed in a mount-only script because a static child component was counted as hydrating.
+- JSX passed in a prop (`icon={<FolderIcon />}`, `footer={<Button>Save</Button>}`) to a component that also
+  takes component children renders in place when it holds only markup, literals and components; it became a
+  hydrated client slot, so the page shipped the runtime and a props registration.
+- A module imported by several hydrated components is one module on the page: its top-level `let`/`var`
+  state, and the helpers that read it, are declared once in the page script. Each component's scope held its
+  own copy of the module, so the components kept separate state (two components tracking open layers
+  disagreed about which one was on top) and the page shipped the helpers once per component. A page with a
+  `lazy()` component keeps a copy per component.
+- A page that imports one component from a `sideEffects` package whose barrel also re-exports a registry of
+  every component links only the CSS of what it renders. A local or parameter named like one of the
+  registry's exports (`sections`, `items`) counted as a use of it, so the registry ran and every component's
+  stylesheet shipped.
+- `<a {...rest} />` in a component given component children (`<Link href="/a"><Badge /></Link>`) renders
+  those children; it rendered an empty element, though element and text children already came through.
+- A context value held in a local (`const group = NavCtx.useContext()`) under a provider whose value is known at
+  build time, or with no provider, folds like a constant: in a component given component children its reads
+  became hydrated bindings and the page shipped the runtime.
+- `{props.children || "Copy"}` in a hydrated component renders the children it was given into the HTML; it
+  left an empty slot.
+- Fenced code in a page-level `.md` or `.mdx` file renders as static highlighted HTML, as in a content
+  collection entry; it rendered the `<Code>` component, whose copy button made the page ship the runtime.
+  Write `<Code>` in MDX for a block with a copy button.
+- An `onMount` hook component inside JSX held in a local never ran when the local was returned bare
+  (`return control`) or passed as a component's children (`<Field>{control}</Field>`): the JSX was rendered
+  as a build-time value, so the page shipped no script. Such a local is now built like the same JSX
+  written in place, and its components hydrate.
 - Windows: npm packages installed by pnpm failed to bundle with `Could not resolve` for their own
   dependencies. pnpm links `node_modules` with NTFS junctions, and since Go 1.23 `os.Lstat` no longer reports
   a junction as a symlink and `filepath.EvalSymlinks` no longer follows it, so esbuild and Krate's resolver

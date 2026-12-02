@@ -40,11 +40,10 @@ func (b *builder) referencedModuleConstVars(node *ComponentNode) []string {
 	for _, sig := range node.Signals {
 		sources = append(sources, sig.FactoryJS, sig.RawInit)
 	}
-	sources = append(sources, node.ExtraVars...)
-	sources = append(sources, node.PreSignalVars...)
 	// Runtime list bindings evaluate their array and row render in this scope.
 	sources = append(sources, listBindingSources(node.Children)...)
 	sources = append(sources, listBindingSources(node.CallSiteSlots)...)
+	sources = append(sources, liveDecls(node, sources)...)
 
 	// Members read through namespace imports (`ns.add`) decide which exports
 	// the namespace object carries.
@@ -128,6 +127,56 @@ func (b *builder) referencedModuleConstVars(node *ComponentNode) []string {
 	return decls
 }
 
+// liveDecls returns the component's declarations, leaving out the side-effect
+// free ones (pure markers, PureDecls) whose name no other code reads; the
+// renderer drops those, so what they read is not needed either.
+func liveDecls(node *ComponentNode, others []string) []string {
+	all := append(append([]string(nil), node.ExtraVars...), node.PreSignalVars...)
+	pureName := func(v string) string {
+		if name, ok := node.PureDecls[v]; ok {
+			return name
+		}
+		if strings.HasPrefix(strings.TrimSpace(v), PureVarBegin) {
+			return hoistedDeclName(v)
+		}
+		return ""
+	}
+	live := make([]bool, len(all))
+	for i, v := range all {
+		live[i] = pureName(v) == ""
+	}
+	for changed := true; changed; {
+		changed = false
+		refs := map[string]bool{}
+		for _, src := range others {
+			scanJSIdents(src, func(n string) { refs[n] = true })
+		}
+		for i, v := range all {
+			if live[i] {
+				name := pureName(v)
+				scanJSIdents(v, func(n string) {
+					if n != name {
+						refs[n] = true
+					}
+				})
+			}
+		}
+		for i, v := range all {
+			if !live[i] && refs[pureName(v)] {
+				live[i] = true
+				changed = true
+			}
+		}
+	}
+	var out []string
+	for i, v := range all {
+		if live[i] {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 // moduleVarDecl returns the `var NAME=<init>` declaration of a module binding,
 // created once per page through __krateModule when the initializer runs code.
 func (b *builder) moduleVarDecl(name string) string {
@@ -182,8 +231,12 @@ func (b *builder) hoistSharedModuleVars(used map[string]bool) {
 	}
 }
 
-// collectModuleLets returns the names declared by module-level `let` and
+// CollectModuleLets returns the names declared by module-level `let` and
 // `var` statements with an initializer.
+func CollectModuleLets(prog *ast.Program) map[string]bool {
+	return collectModuleLets(prog)
+}
+
 func collectModuleLets(prog *ast.Program) map[string]bool {
 	out := map[string]bool{}
 	if prog == nil {

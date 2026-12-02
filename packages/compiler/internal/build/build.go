@@ -5670,6 +5670,13 @@ func (w *iconWalker) expr(expr ast.Expr) ast.Expr {
 			}
 			return svg
 		}
+		// JSX passed in an attribute (`icon={<Icon name="x" />}`, or held in
+		// an inline array or object) is rendered too.
+		for _, attr := range e.Opening.Attributes {
+			if attr != nil && attr.Value != nil {
+				attr.Value = w.expr(attr.Value)
+			}
+		}
 
 		for i, child := range e.Children {
 			switch c := child.(type) {
@@ -5713,6 +5720,18 @@ func (w *iconWalker) expr(expr ast.Expr) ast.Expr {
 		for _, stmt := range e.Body {
 			w.walk(stmt)
 		}
+	case *ast.ArrayExpr:
+		for i := range e.Elements {
+			e.Elements[i] = w.expr(e.Elements[i])
+		}
+	case *ast.ObjectExpr:
+		for _, p := range e.Properties {
+			if p != nil && p.Value != nil {
+				p.Value = w.expr(p.Value)
+			}
+		}
+	case *ast.ParenExpr:
+		e.Expr = w.expr(e.Expr)
 	}
 	return expr
 }

@@ -421,7 +421,8 @@ func writeJSONString(b *strings.Builder, s string) {
 func ToAST(v Value) ast.Expr { return toAST(v, false) }
 
 // ToASTRef is ToAST with every array and object literal remembering the value
-// it was made from: evaluating the literal (or a copy of it) with an
+// it was made from, and a module-level function (Function.Decl) written as its
+// name: evaluating the literal (or a copy of it) with an
 // interpreter that does not change values in place gives that same value back,
 // so `item === current` still holds for an element substituted into a list
 // row. Use it only for values the build does not change afterwards.
@@ -493,6 +494,11 @@ func toAST(v Value, ref bool) ast.Expr {
 		return &ast.NewExpr{Callee: &ast.Identifier{Name: "Date"}, Args: []ast.Expr{arg}}
 	case KindRegExp:
 		return &ast.Literal{Kind: ast.RegexpLit, Value: v.re.String()}
+	case KindFunction:
+		// A module-level function is named by its declaration.
+		if ref && v.fn != nil && v.fn.Decl != nil && isIdentName(v.fn.Name) {
+			return &ast.Identifier{Name: v.fn.Name}
+		}
 	}
 	return nil
 }
@@ -592,4 +598,18 @@ func canonicalNumber(s string) bool {
 		return false
 	}
 	return NumberToString(f) == s
+}
+
+// isIdentName reports a plain ASCII JS identifier.
+func isIdentName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		ok := r == '_' || r == '$' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (i > 0 && r >= '0' && r <= '9')
+		if !ok {
+			return false
+		}
+	}
+	return true
 }

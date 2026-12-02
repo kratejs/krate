@@ -1432,12 +1432,22 @@ func (b *builder) moduleCallable(in *jsvalue.Interp, name string, cache map[stri
 	}
 	var params []*ast.Param
 	var body []ast.Stmt
+	var decl any
 	switch fn := b.functions[name]; {
+	case fn != nil && fnReturnsJSX(fn.Body) && b.ann.Functions[name] != nil:
+		// A component is a value (`registry[0].component === Card`), the
+		// same one module constants hold; it is not called at build time.
+		v := jsvalue.Func(name, func([]jsvalue.Value) jsvalue.Value {
+			return jsvalue.Dynamic("component " + name + " is called as a function")
+		}).WithDecl(b.ann.Functions[name])
+		cache[name] = v
+		return v, true
 	case fn != nil && !fn.Async && !fn.Generator && !fnReturnsJSX(fn.Body):
 		// A package helper (pliny's coreContent, a formatter) folds too: the
 		// server renders it in Next.js, and the interpreter leaves what it
 		// cannot model unknown, as for the project's own helpers.
 		params, body = fn.Params, fn.Body
+		decl = b.ann.Functions[name]
 	default:
 		arrow, ok := b.moduleConstInits[name].(*ast.ArrowFn)
 		if !ok || arrow.Async || arrow.Generator || fnReturnsJSX(arrow.Body) {
@@ -1448,6 +1458,9 @@ func (b *builder) moduleCallable(in *jsvalue.Interp, name string, cache map[stri
 	saved := in.Scope
 	in.Scope = jsvalue.NewScope(nil)
 	v := in.Closure(name, params, body)
+	if decl != nil {
+		v = v.WithDecl(decl)
+	}
 	in.Scope = saved
 	cache[name] = v
 	return v, true

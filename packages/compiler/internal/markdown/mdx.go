@@ -705,6 +705,12 @@ func renderSegmentsHTML(segments []MDXSegment, cfg *Config) string {
 	return sb.String()
 }
 
+// RenderCodeSegment renders a fenced code block as static highlighted HTML,
+// the markup content collections get.
+func RenderCodeSegment(seg *CodeSegment, cfg Config) string {
+	return renderCode(seg.Code, seg.Lang, seg.Meta, cfg)
+}
+
 // StaticHTML renders the document to one HTML string with highlighted code
 // blocks, for consumers that cannot host components (content collections).
 // Components and runtime expressions are omitted; Compile reports them.

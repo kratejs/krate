@@ -105,6 +105,9 @@ type BuildOptions struct {
 	ModuleDeclOnly   map[string]bool
 	ModuleNamespaces map[string]map[string]string
 	ModuleStmts      []ast.Stmt
+	// ModuleLets names the imported modules' top-level `let`/`var` bindings:
+	// module state every component on the page shares.
+	ModuleLets map[string]bool
 	// ClientModuleStmts are the client modules' top-level setup statements in
 	// module dependency order, replayed in the page script (module_init.go).
 	// VendorLocals names the bindings the page script gets from the vendor
@@ -211,6 +214,17 @@ func newBuilder(prog *ast.Program, ann *Annotations, opts BuildOptions) *builder
 	for name := range b.moduleDeclOnly {
 		// Declared here, assigned by a module statement: shared mutable state.
 		b.moduleLets[name] = true
+	}
+	// A lazy() component's scope moves to its own chunk, outside the page
+	// script that declares the shared state, so a page with one keeps a copy
+	// of imported module state per component.
+	if len(ann.LazyComponents) == 0 && len(opts.ModuleLets) > 0 {
+		entry := collectModuleConstInits(prog)
+		for name := range opts.ModuleLets {
+			if _, own := entry[name]; !own {
+				b.moduleLets[name] = true
+			}
+		}
 	}
 	if entryFn := ann.Functions[ann.EntryPoint]; entryFn != nil {
 		b.expansion = []expansionFrame{{name: entryFn.Name}}
@@ -338,7 +352,9 @@ type componentCtx struct {
 	// jsxProps holds the call-site props whose value is JSX (or holds it), so
 	// a `{props.X}` child can be rendered to markup for the server.
 	jsxProps         map[string]jsxProp
-	callSiteChildren []ast.JSXChild // call-site children of the current component
+	callSiteChildren []ast.JSXChild           // call-site children of the current component
+	ownChildren      []ast.JSXChild           // the children the component being built was given
+	constDerived     map[string]jsvalue.Value // derived context reads of a constant provider or default, with that value
 	// restProps maps a rest (or whole-props) parameter name to the call-site
 	// attributes it collects (attr name -> expression). Used to expand
 	// `{...props}` spreads on intrinsic elements.
@@ -496,6 +512,8 @@ type builder struct {
 	nsUse             map[string]map[string]bool
 	sharedModuleVars  []string // hoisted declarations for moduleLets and their dependencies
 	sharedSeen        map[string]bool
+	stateReaders      map[string]bool          // module helpers that read module state (sharedfns.go)
+	moduleStmtsJS     []string                 // rendered moduleStmts (sharedfns.go)
 	entryProg         *ast.Program             // the entry module (imports for KR8302)
 	cvaFactories      map[string]*CVASpec      // module-level `const X = cva(...)` factories
 	contextDefaults   map[string]jsvalue.Value // module-level `const X = createContext(v)` defaults

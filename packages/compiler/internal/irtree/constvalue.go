@@ -172,6 +172,24 @@ func newConstInterpMemo(signals map[string]ast.Expr, props valueMap, memo signal
 					}
 				}
 			case *ast.MemberExpr:
+				// `props.format(x)`: a function prop with a build-time value
+				// (an inline arrow at the call site). A bare `props` has none.
+				if id, ok := callee.Object.(*ast.Identifier); ok && id.Name == "props" && !callee.Computed && !callee.Optional {
+					if prop, ok := callee.Property.(*ast.Identifier); ok {
+						if _, shadowed := in.Scope.Lookup("props"); !shadowed {
+							if fn, ok := props[prop.Name]; ok && fn.IsFunction() {
+								args := make([]jsvalue.Value, 0, len(c.Args))
+								for _, a := range c.Args {
+									if u, spread := a.(*ast.UnaryExpr); spread && u.Op == "..." {
+										return jsvalue.Value{}, false
+									}
+									args = append(args, in.Eval(a))
+								}
+								return fn.Call(args...), true
+							}
+						}
+					}
+				}
 				if prop, ok := callee.Property.(*ast.Identifier); ok && (prop.Name == "useContext" || prop.Name == "use") {
 					if id, ok := callee.Object.(*ast.Identifier); ok {
 						if v, ok := contextDefault(id.Name); ok {
@@ -345,7 +363,7 @@ func typedModuleConstsReasons(inits map[string]ast.Expr, legacy map[string]strin
 				// A module function closes over module scope only.
 				saved := in.Scope
 				in.Scope = jsvalue.NewScope(nil)
-				v := in.Closure(name, fn.Params, fn.Body)
+				v := in.Closure(name, fn.Params, fn.Body).WithDecl(fn)
 				in.Scope = saved
 				state[name], values[name] = 2, v
 				return v, true

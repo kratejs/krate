@@ -290,6 +290,27 @@ func renameBindings(prog *ast.Program, match func(string) bool, suffix string) {
 // renamableNames returns the bindings of prog that match. A name bound by an
 // import or kept as source text in a destructuring pattern is left out.
 func renamableNames(prog *ast.Program, match func(string) bool) map[string]bool {
+	declared, skip := collectBindings(prog, match)
+	for name := range skip {
+		delete(declared, name)
+	}
+	return declared
+}
+
+// boundNames returns every name prog binds anywhere: imports, declarations,
+// parameters and destructured locals.
+func boundNames(prog *ast.Program) map[string]bool {
+	declared, skip := collectBindings(prog, func(string) bool { return true })
+	for name := range skip {
+		declared[name] = true
+	}
+	delete(declared, "")
+	return declared
+}
+
+// collectBindings returns the bindings of prog that match, and the names
+// bound by an import or kept as source text in a destructuring pattern.
+func collectBindings(prog *ast.Program, match func(string) bool) (map[string]bool, map[string]bool) {
 	declared := map[string]bool{}
 	skip := map[string]bool{}
 	note := func(name string) {
@@ -385,10 +406,7 @@ func renamableNames(prog *ast.Program, match func(string) bool) map[string]bool 
 		}
 		return true
 	})
-	for name := range skip {
-		delete(declared, name)
-	}
-	return declared
+	return declared, skip
 }
 
 // applyRenames renames bindings and the references resolving to them.

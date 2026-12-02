@@ -741,6 +741,7 @@ func (e *Emitter) emitSSREvaluated(node *irtree.ComponentNode) SlotOutput {
 	// that renders a <Dialog>): its return slots join the queues, in
 	// document order.
 	returnSlots := map[string][]*irtree.ComponentSlot{}
+	own := map[*irtree.ComponentSlot]bool{}
 	var indexSlots func([]irtree.SlotNode, int)
 	indexSlots = func(nodes []irtree.SlotNode, depth int) {
 		for _, child := range nodes {
@@ -749,6 +750,7 @@ func (e *Emitter) emitSSREvaluated(node *irtree.ComponentNode) SlotOutput {
 				continue
 			}
 			returnSlots[slot.SlotTag()] = append(returnSlots[slot.SlotTag()], slot)
+			own[slot] = depth == 0
 			if slot.Component.Tier != irtree.TierClient && slot.Component.IsSSREval && depth < 64 {
 				indexSlots(slot.Component.ReturnSlots, depth+1)
 			}
@@ -772,6 +774,14 @@ func (e *Emitter) emitSSREvaluated(node *irtree.ComponentNode) SlotOutput {
 				return "", false
 			}
 			slotOut := e.emitComponentSlot(slot)
+			// `{props.children}` of this component passed into the client
+			// component (`<Box><Box>{props.children}</Box></Box>`) is this
+			// component's call-site children.
+			if own[slot] {
+				const placeholder = "<!--__children__-->"
+				slotOut.HTML = strings.ReplaceAll(slotOut.HTML, placeholder, firstCopyHTML)
+				slotOut.Templates = strings.ReplaceAll(slotOut.Templates, placeholder, firstCopyHTML)
+			}
 			sigs = append(sigs, slotOut.Signatures...)
 			out.Templates += slotOut.Templates
 			out.GoRenders = append(out.GoRenders, slotOut.GoRenders...)

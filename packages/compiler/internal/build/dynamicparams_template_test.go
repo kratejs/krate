@@ -142,7 +142,8 @@ export default function Page() {
 }
 
 // A member tag and a tag held in a row-local variable render each row's
-// component, with the components' helpers in the page script.
+// component, with the components' helpers in the page script, in rows of a
+// list that changes in the browser.
 func TestComponentFieldTagInListRows(t *testing.T) {
 	t.Parallel()
 	b, root := scProject(t, map[string]string{
@@ -152,8 +153,8 @@ import { views } from '../components/panels';
 export default function Page() {
   const [n, setN] = useState(0);
   return <main><button onClick={() => setN(n + 1)}>n={n}</button>
-    {views.map((it) => <it.view key={it.id} />)}
-    {views.map((item) => { const View = item.view; return <View key={item.id} />; })}
+    {views.slice(0, n + 2).map((it) => <it.view key={it.id} />)}
+    {views.slice(0, n + 2).map((item) => { const View = item.view; return <View key={item.id} />; })}
   </main>;
 }`,
 	})

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -353,7 +354,14 @@ func (b *builder) buildSlotNodes(expr ast.Expr, parentID string) []SlotNode {
 		return []SlotNode{b.buildStaticTextSlot(e, parentID)}
 	case *ast.CallExpr:
 		return b.buildCallExprSlots(e, parentID)
-	case *ast.Literal, *ast.Identifier, *ast.MemberExpr, *ast.TemplateExpr, *ast.UnaryExpr, *ast.ArrayExpr:
+	case *ast.Identifier, *ast.MemberExpr:
+		// `return control` with JSX held in a local or module constant
+		// builds that JSX, so the components in it keep their hydration.
+		if nodes, ok := b.moduleJSXChild(e, parentID, true); ok {
+			return nodes
+		}
+		return []SlotNode{b.buildStaticTextSlot(e, parentID)}
+	case *ast.Literal, *ast.TemplateExpr, *ast.UnaryExpr, *ast.ArrayExpr:
 		return []SlotNode{b.buildStaticTextSlot(e, parentID)}
 	case *ast.ArrowFn:
 		bodyExpr := arrowBodyExpr(e)
@@ -2176,6 +2184,13 @@ func (b *builder) knownTestValue(test ast.Expr) (jsvalue.Value, bool) {
 			}
 		}
 	}
+	// A prop the caller wrote as a JSX element is always truthy.
+	if p, ok := b.jsxPropRead(test); ok {
+		switch unwrapTypeWrappers(p.expr).(type) {
+		case *ast.JSXElement, *ast.JSXFragment:
+			return jsvalue.Bool(true), true
+		}
+	}
 	// A typed value that folded completely is authoritative: Unknown
 	// propagates through every operator, so only fully-resolved leaves (or a
 	// short-circuit that never reads the unknown side) produce a known value.
@@ -2415,10 +2430,67 @@ func (b *builder) resolveArrayLiteralExpr(expr ast.Expr) *ast.ArrayExpr {
 		if arr, ok := b.resolveModuleJSX(mem.Object, 0).(*ast.ArrayExpr); ok && !arrayHasSpread(arr) {
 			return arr
 		}
+		// So does an array literal holding JSX that the caller wrote in a prop.
+		if p, ok := b.jsxPropRead(mem.Object); ok {
+			if arr, ok := unwrapTypeWrappers(p.expr).(*ast.ArrayExpr); ok && !arrayHasSpread(arr) && b.portableCallerLiteral(arr) {
+				return arr
+			}
+		}
 		return nil
 	}
 	arr, _ := jsvalue.ToASTRef(v).(*ast.ArrayExpr)
 	return arr
+}
+
+// portableCallerLiteral reports whether a literal the caller wrote reads only
+// module-level names (and element or component tags) that mean the same in
+// the component rendering it, so it can be rendered there.
+func (b *builder) portableCallerLiteral(lit ast.Expr) bool {
+	ok := true
+	module := func(name string) bool {
+		if b.isShadowed(name) || b.isSignalName(name) || b.declaredInComponent(name) {
+			return false
+		}
+		return b.ann.Functions[name] != nil || b.isModuleBinding(name) || name == "undefined"
+	}
+	WalkAST(lit, func(n any) bool {
+		if !ok {
+			return false
+		}
+		switch x := n.(type) {
+		case *ast.MemberExpr:
+			WalkAST(x.Object, func(m any) bool {
+				if id, isID := m.(*ast.Identifier); isID && !module(id.Name) {
+					ok = false
+				}
+				return ok
+			})
+			if x.Computed {
+				WalkAST(x.Property, func(m any) bool {
+					if id, isID := m.(*ast.Identifier); isID && !module(id.Name) {
+						ok = false
+					}
+					return ok
+				})
+			}
+			return false
+		case *ast.Identifier:
+			if !module(x.Name) {
+				ok = false
+			}
+		case *ast.ArrowFn, *ast.FnDecl:
+			ok = false
+		case *ast.JSXElement:
+			if x.Opening != nil && !isIntrinsicTag(x) {
+				root, _, _ := strings.Cut(x.Opening.Name, ".")
+				if !module(root) {
+					ok = false
+				}
+			}
+		}
+		return ok
+	})
+	return ok
 }
 
 // tryResolveArrayItems renders a list slot's SSR items from an already-resolved
@@ -2804,6 +2876,16 @@ func substituteListParamJSX(el *ast.JSXElement, s *listParamSubstituter) *ast.JS
 			closing = &c
 		}
 	}
+	// A tag named by the parameter (`<Block/>`, `<b.component/>`) whose value
+	// is a known component or element name renders that tag.
+	if tag, ok := substitutedTagName(el.Opening.Name, s.param, s.elem); ok {
+		opening.Name = tag
+		if closing != nil {
+			c := *closing
+			c.Name = tag
+			closing = &c
+		}
+	}
 	// A member tag rooted at a row accessor (`<item.view/>`) reads through it.
 	if call, ok := s.elem.(*ast.CallExpr); ok && len(call.Args) == 0 && strings.HasPrefix(el.Opening.Name, s.param+".") {
 		if id, ok := call.Callee.(*ast.Identifier); ok && id.Name == s.param {
@@ -2831,6 +2913,37 @@ func substituteListParamJSX(el *ast.JSXElement, s *listParamSubstituter) *ast.JS
 		Src:      el.Src,
 	}
 }
+
+// substitutedTagName returns the tag a JSX tag named param, or a member path
+// rooted at it, stands for when param is bound to elem: an identifier (a
+// component) or a string literal holding an element name.
+func substitutedTagName(name, param string, elem ast.Expr) (string, bool) {
+	if name != param && !strings.HasPrefix(name, param+".") {
+		return "", false
+	}
+	v := elem
+	if name != param {
+		for _, prop := range strings.Split(name[len(param)+1:], ".") {
+			if v = memberASTOf(unwrapTypeWrappers(v), &ast.Identifier{Name: prop}); v == nil {
+				return "", false
+			}
+		}
+	}
+	switch x := unwrapTypeWrappers(v).(type) {
+	case *ast.Identifier:
+		if x.Name == param {
+			return "", false
+		}
+		return x.Name, true
+	case *ast.Literal:
+		if x.Kind == ast.StringLit && htmlTagNameRe.MatchString(x.Value) {
+			return x.Value, true
+		}
+	}
+	return "", false
+}
+
+var htmlTagNameRe = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 
 // cloneExpr returns a shallow structural clone of an AST expression so a
 // substituted element can appear in multiple items without aliasing.
@@ -3098,8 +3211,6 @@ func (b *builder) localHandlerName(expr ast.Expr) string {
 // buildAttrBinding - extract dynamic attribute
 
 func (b *builder) buildAttrBinding(attr *ast.JSXAttr, elementID string) *AttrBinding {
-	// Fully static values need no hydration binding - emit them statically
-	// so the bundle doesn't re-evaluate loop vars (e.g. String(i)) at runtime.
 	if b.isStaticResolvable(attr.Value) {
 		return nil
 	}

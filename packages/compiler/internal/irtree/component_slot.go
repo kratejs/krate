@@ -112,7 +112,7 @@ func (b *builder) buildComponentSlotFor(el *ast.JSXElement, parentID string) []S
 	// shortcut, which bypasses the interception and breaks the panels. The same
 	// applies to components using first-class scope-handle spreads, and to
 	// components handed a scope handle, which they may pass further down.
-	if !renderer && len(childSignals) == 0 && !b.cssSignalsOK(childFn) && !hasScopeHelperSpread(childFn) && !b.rendersScopePart(childFn) && !b.passesScopeHandle(attrs) && !hasComponentChildren(el.Children) && !b.isLazyComponent(childName) {
+	if !renderer && len(childSignals) == 0 && !b.cssSignalsOK(childFn) && !hasScopeHelperSpread(childFn) && !b.rendersScopePart(childFn) && !b.passesScopeHandle(attrs) && !b.hasComponentChildrenResolved(el.Children) && !b.isLazyComponent(childName) {
 		if !b.componentNeedsClient(childFn, attrs) && !b.inUseClient(childName) {
 			// A signal-less component that renders a parent's signal value
 			// (e.g. <Display value={display()}/>) must stay reactive, so its
@@ -135,6 +135,36 @@ func (b *builder) buildComponentSlotFor(el *ast.JSXElement, parentID string) []S
 		attrs[name] = orig
 	}
 	return b.buildClientComponentSlot(el, childFn, childID, attrs, provider)
+}
+
+// hasComponentChildrenResolved is hasComponentChildren that also looks into
+// a `{name}` child holding JSX in a local or module constant.
+func (b *builder) hasComponentChildrenResolved(children []ast.JSXChild) bool {
+	if hasComponentChildren(children) {
+		return true
+	}
+	for _, c := range children {
+		ec, ok := c.(*ast.JSXExprContainer)
+		if !ok || ec.Expression == nil {
+			continue
+		}
+		switch unwrapTypeWrappers(ec.Expression).(type) {
+		case *ast.Identifier, *ast.MemberExpr:
+		default:
+			continue
+		}
+		switch r := b.resolveModuleJSX(ec.Expression, 0).(type) {
+		case *ast.JSXElement:
+			if hasComponentChildren([]ast.JSXChild{&ast.JSXElementChild{Element: r}}) {
+				return true
+			}
+		case *ast.JSXFragment:
+			if hasComponentChildren(r.Children) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // passesScopeHandle reports whether a call-site attribute is a CSS scope
@@ -322,7 +352,7 @@ func (b *builder) buildSSREvalComponentSlot(el *ast.JSXElement, childFn *ast.FnD
 	b.callSiteChildren = savedCS
 
 	if ret := findReturnStmt(childFn.Body); ret != nil && ret.Value != nil {
-		childNode.ReturnSlots = b.discoverReturnSlots(childFn, childID, attrs, childNode.LocalVars, ret.Value)
+		childNode.ReturnSlots = b.discoverReturnSlots(childFn, childID, attrs, el.Children, childNode.LocalVars, ret.Value)
 	}
 	// Components in a JSX prop are evaluated first (ResolveJSXProps), so their
 	// slots lead the queue the emitter matches by name.
@@ -474,8 +504,11 @@ func useIdSequence(id SlotID) func() string {
 // child's internal bindings never leak into the caller's signature; only the
 // props registrations of the client components found are kept, since they
 // are emitted with them in the caller's scope.
-func (b *builder) discoverReturnSlots(childFn *ast.FnDecl, childID SlotID, attrs map[string]ast.Expr, localVars valueMap, ret ast.Expr) []SlotNode {
+func (b *builder) discoverReturnSlots(childFn *ast.FnDecl, childID SlotID, attrs map[string]ast.Expr, children []ast.JSXChild, localVars valueMap, ret ast.Expr) []SlotNode {
 	b.pushComponentCtx()
+	// A `{...props}` spread in the return forwards these children, not the
+	// caller's.
+	b.callSiteChildren, b.ownChildren = children, children
 	b.pendingHandlers, b.pendingAttrs, b.pendingRefs = nil, nil, nil
 	b.localProps = b.propBindingsToLocalProps(childFn, attrs, b.localProps)
 	for k, v := range localVars {
@@ -614,6 +647,12 @@ func (b *builder) buildClientComponentSlot(el *ast.JSXElement, childFn *ast.FnDe
 	b.buildRepeatedChildrenCopies(childFn.Name, childFn, &childNode.CallSiteSlots, &childNode.CallSiteCopyStarts, func() []SlotNode {
 		return b.buildComponentCallSiteSlots(el, childFn, childID, provider, childNode.childrenContext)
 	})
+	if childNode.heldForChildren && !hasClientChild(childNode.CallSiteSlots) && !hasClientChild(childNode.Children) {
+		// The call-site components render static: nothing hydrates here, and
+		// the locals are folded into the HTML.
+		childNode.inert = true
+		childNode.ExtraVars, childNode.PreSignalVars = nil, nil
+	}
 	if len(propReaders) > 0 {
 		if propSlots := b.buildJSXPropComponentSlots(childFn, attrs, string(childID)); len(propSlots) > 0 {
 			for _, s := range propReaders {
@@ -681,7 +720,17 @@ func (b *builder) installCallSiteInputs(el *ast.JSXElement, childFn *ast.FnDecl,
 			funcProps[name] = true
 			// Function props have no const value; keep them absent from the
 			// child's localProps so a `var X = props.<fn>` alias isn't folded
-			// to a function-name string.
+			// to a function-name string. An inline arrow that reads no state
+			// can still be called at build time (`href={(p) => "/p/" + p}`).
+			if arrow, ok := expr.(*ast.ArrowFn); ok && !arrow.Async && !arrow.Generator && !b.referencesSignal(expr) {
+				child := b.localProps
+				b.localProps = parentProps
+				v := b.evalValue(expr)
+				b.localProps = child
+				if v.IsFunction() {
+					b.localProps[name] = v
+				}
+			}
 			continue
 		}
 		b.localProps[name] = b.resolveBindingValue(expr, parentProps)
@@ -730,7 +779,7 @@ func (b *builder) installCallSiteInputs(el *ast.JSXElement, childFn *ast.FnDecl,
 	default:
 		b.restProps = nil
 	}
-	b.callSiteChildren = el.Children
+	b.callSiteChildren, b.ownChildren = el.Children, el.Children
 
 	// Scope-valued props (e.g. scope={tab}) flow into the child build so its
 	// `props.scope.trigger(...)` spreads resolve to the parent's handle.
@@ -742,7 +791,7 @@ func (b *builder) installCallSiteInputs(el *ast.JSXElement, childFn *ast.FnDecl,
 		}
 	}
 	b.pendingScopeProps = scopeProps
-	b.forceClient = hasComponentChildren(el.Children)
+	b.forceClient = b.hasComponentChildrenResolved(el.Children)
 }
 
 // buildComponentCallSiteSlots builds a client component's call-site children

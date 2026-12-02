@@ -574,6 +574,11 @@ type ComponentNode struct {
 	// childrenContext is the provider state at this instance's
 	// {props.children} placeholder, applied to its call-site children.
 	childrenContext *contextOverlay
+	// heldForChildren marks a client instance that needed no client JS of its
+	// own and stayed client only because its call site passes components;
+	// inert is set once those turn out to render static as well.
+	heldForChildren bool
+	inert           bool
 	// LocalVars holds build-time folded local constants (including cva/cn class
 	// strings); they are merged into SSREvalBindings so SSR-evaluated components
 	// resolve local variables such as `const classes = cn(cva(...))`.

@@ -324,13 +324,17 @@ func (b *builder) localInit(name string, needJSX bool) (ast.Expr, bool) {
 	var init ast.Expr
 	for _, stmt := range b.localFnBody {
 		vs, ok := stmt.(*ast.VarStmt)
-		if !ok || vs.Kind == ast.VarVar {
+		if !ok {
 			continue
 		}
 		for _, d := range vs.Decls {
 			if d != nil && !d.IsDestructuring && d.Name == name && d.Init != nil {
 				init = d.Init
 				if vs.Kind != ast.VarConst && reassigned(b.localFnBody, name) {
+					return nil, false
+				}
+				// A `var` may be declared again in a nested block.
+				if vs.Kind == ast.VarVar && countVarDecls(b.localFnBody, name) > 1 {
 					return nil, false
 				}
 			}
@@ -340,6 +344,18 @@ func (b *builder) localInit(name string, needJSX bool) (ast.Expr, bool) {
 		return nil, false
 	}
 	return unwrapTypeWrappers(init), true
+}
+
+// countVarDecls counts the declarations of name anywhere in body.
+func countVarDecls(body []ast.Stmt, name string) int {
+	n := 0
+	WalkAST(body, func(x any) bool {
+		if d, ok := x.(*ast.VarDecl); ok && d.Name == name {
+			n++
+		}
+		return true
+	})
+	return n
 }
 
 // reassigned reports whether body assigns to name or to a part of it.

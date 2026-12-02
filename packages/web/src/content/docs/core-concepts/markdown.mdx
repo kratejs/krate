@@ -83,7 +83,11 @@ This is a warning callout.
 Admonition types include `note`, `tip`, `warning`, and `danger`.
 :::
 
-- **Syntax highlighting** - fenced code blocks are highlighted at build time:
+- **Syntax highlighting** - fenced code blocks are highlighted at build time
+  and render as static HTML with no JavaScript in `.md`/`.mdx` pages and
+  content collections (the docs plugin renders them with a copy button). For
+  a copy button on a page, write the `<Code>` component in MDX instead of a
+  fence:
 
 ```tsx
 export default function Hello() {
