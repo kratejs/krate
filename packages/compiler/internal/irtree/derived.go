@@ -84,11 +84,14 @@ func (b *builder) collectDerivedLocals(body []ast.Stmt) map[string]ast.Expr {
 				// are not reactive: they fold like constants.
 				if v, found := b.localProps[contextMarkerPrefix+ctx]; found && !v.ContainsUnknown() {
 					out[d.Name] = exprFromValue(v)
-					if _, ok := b.constantDerivedContext(d.Init); ok && (vs.Kind == ast.VarConst || !reassigned(body, d.Name)) {
+					// A component that also provides this context keeps the read
+					// reactive: its provider value then stays a dynamic one, so a
+					// nested reader of the same context sees its own depth.
+					if cv, ok := b.constantDerivedContext(d.Init); ok && (vs.Kind == ast.VarConst || !reassigned(body, d.Name)) && !b.providesContext(body, ctx) {
 						if b.constDerived == nil {
-							b.constDerived = make(map[string]bool)
+							b.constDerived = make(map[string]jsvalue.Value)
 						}
-						b.constDerived[d.Name] = true
+						b.constDerived[d.Name] = cv
 					}
 					continue
 				}
@@ -97,6 +100,21 @@ func (b *builder) collectDerivedLocals(body []ast.Stmt) map[string]ast.Expr {
 		}
 	}
 	return out
+}
+
+// providesContext reports whether a component body renders a provider of ctx.
+func (b *builder) providesContext(body []ast.Stmt, ctx string) bool {
+	for _, name := range jsxElementNames(body) {
+		if c, ok := b.providerContext(name); ok && c == ctx {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *builder) isConstDerived(name string) bool {
+	_, ok := b.constDerived[name]
+	return ok
 }
 
 // constantDerivedContext returns the value of a derived context read whose

@@ -34,3 +34,28 @@ export default function P() {
 		}
 	}
 }
+
+// A component that reads a context and provides it again to its children
+// (a depth counter) renders the depth each level sees.
+func TestNestedSelfProvidingContextDepth(t *testing.T) {
+	t.Parallel()
+	html, _ := buildPageJS(t, map[string]string{
+		"src/pages/index.tsx": `import { createContext, useContext } from "react";
+const Depth = createContext(0);
+function Level(props: { children?: any }) {
+  const depth = useContext(Depth);
+  return <Depth.Provider value={depth + 1}><div data-depth={depth + 1}>depth {depth + 1}{props.children}</div></Depth.Provider>;
+}
+export default function P() {
+  return <Level><Level><Level /></Level></Level>;
+}`,
+	})
+	for _, want := range []string{`data-depth="1"`, `data-depth="2"`, `data-depth="3"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("missing %q:\n%s", want, html)
+		}
+	}
+	if strings.Contains(html, `data-depth="4"`) {
+		t.Errorf("the innermost level reads its own provider:\n%s", html)
+	}
+}
