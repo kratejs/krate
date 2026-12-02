@@ -513,6 +513,7 @@ type builder struct {
 	sharedModuleVars  []string // hoisted declarations for moduleLets and their dependencies
 	sharedSeen        map[string]bool
 	stateReaders      map[string]bool          // module helpers that read module state (sharedfns.go)
+	moduleStmtsJS     []string                 // rendered moduleStmts (sharedfns.go)
 	entryProg         *ast.Program             // the entry module (imports for KR8302)
 	cvaFactories      map[string]*CVASpec      // module-level `const X = cva(...)` factories
 	contextDefaults   map[string]jsvalue.Value // module-level `const X = createContext(v)` defaults

@@ -83,3 +83,35 @@ func TestBrowserModuleStateSharedByComponents(t *testing.T) {
 		t.Errorf("components should share the module's count: %+v", res)
 	}
 }
+
+// A helper declared once in the page script brings the module statements
+// that assign what it reads: tsc lowers `#id` to a bare `var _Handle_id;`
+// assigned a WeakMap after the class, and without that statement the
+// constructor's `_Handle_id.set` throws.
+func TestModuleStateSharedAssignments(t *testing.T) {
+	t.Parallel()
+	site := buildSharedSite(t, t.TempDir(), map[string]string{
+		"src/lib/handle.ts": `var _Handle_id;
+let made = 0;
+class Handle {
+  constructor(id: number) { _Handle_id.set(this, id); }
+  get id() { return _Handle_id.get(this); }
+}
+_Handle_id = new WeakMap();
+export function make(id: number) { made++; return new Handle(id + made); }
+`,
+		"src/pages/index.tsx": `import { createSignal } from '@krate/runtime';
+import { make } from '../lib/handle';
+function Counter() {
+  const [n, setN] = createSignal(0);
+  return <button onClick={() => setN(make(n()).id)}>{n()}</button>;
+}
+export default function Page() { return <main><Counter /></main>; }
+`,
+	}, false)
+	js := site.pageJS(t, "index.html")
+	decl, assign, scope := strings.Index(js, "var _Handle_id"), strings.Index(js, "new WeakMap"), strings.Index(js, "// component")
+	if decl < 0 || assign < 0 || assign < decl || (scope >= 0 && assign > scope) {
+		t.Errorf("the WeakMap must be assigned after its declaration, ahead of the component scopes:\n%s", js)
+	}
+}

@@ -2,6 +2,7 @@ package irtree
 
 import (
 	"sort"
+	"strconv"
 
 	"github.com/kratejs/krate/packages/compiler/ast"
 )
@@ -122,6 +123,44 @@ func (b *builder) hoistReads(js, self string) {
 			helpers = append(helpers, n)
 		}
 	}
+	// The module statements that assign those bindings (`_x = new WeakMap()`
+	// after a bare `var _x;`) run once after their declarations, with what
+	// they read.
+	var replay []int
+	picked := map[int]bool{}
+	for grew := true; grew; {
+		grew = false
+		for i, js := range b.moduleStmtJS() {
+			key := "#stmt" + strconv.Itoa(i)
+			if js == "" || picked[i] || b.sharedSeen[key] {
+				continue
+			}
+			if _, setup := b.clientStmtKeys[b.moduleStmts[i]]; setup {
+				continue
+			}
+			stmtRefs := jsIdentRefs(js)
+			hit := false
+			for ref := range stmtRefs {
+				if closure[ref] {
+					hit = true
+					break
+				}
+			}
+			if !hit {
+				continue
+			}
+			picked[i], grew = true, true
+			replay = append(replay, i)
+			for ref := range stmtRefs {
+				if b.isModuleBinding(ref) {
+					add(ref)
+				} else if b.helperFn(ref) != nil {
+					helpers = append(helpers, ref)
+				}
+			}
+		}
+	}
+	sort.Ints(replay)
 	for _, n := range b.moduleConstOrder(closure) {
 		if b.sharedSeen[n] {
 			continue
@@ -137,7 +176,23 @@ func (b *builder) hoistReads(js, self string) {
 			}
 		}
 	}
+	for _, i := range replay {
+		key := "#stmt" + strconv.Itoa(i)
+		b.sharedSeen[key] = true
+		b.sharedModuleVars = append(b.sharedModuleVars, "__krateModule("+strconv.Quote(key)+",function(){"+b.moduleStmtJS()[i]+"})")
+	}
 	for _, h := range helpers {
 		b.hoistHelper(h)
 	}
+}
+
+// moduleStmtJS renders the module statements once per builder.
+func (b *builder) moduleStmtJS() []string {
+	if b.moduleStmtsJS == nil {
+		b.moduleStmtsJS = make([]string, len(b.moduleStmts))
+		for i, st := range b.moduleStmts {
+			b.moduleStmtsJS[i] = renderStmtJS(st, nil)
+		}
+	}
+	return b.moduleStmtsJS
 }
