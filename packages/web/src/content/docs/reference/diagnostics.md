@@ -1270,6 +1270,12 @@ A revalidatePath() call names a route that is rendered statically (SSG). The pag
 
 forbidden() and unauthorized() answer one request with a 403 or 401 page, so they only work in code that runs on every request: a page rendered with ssr, isr or streaming, an async server component, a server action or an API route. This call sits in a statically built page, or in a layout (layouts are baked into the shell at build time), so it never runs and the page is served to everyone. Make the page request-time (`export const dynamic = "force-dynamic"`), or call the function from an async server component that the page renders.
 
+### KR8605
+
+**next/cache API or "use cache" Krate does not implement**
+
+`cacheLife`, `cacheTag`, `updateTag` and `refresh` from `next/cache` have no Krate equivalent, so importing one is a build error that names the file and the import (the alternative is bundling the real `next` package, which fails inside it). The `"use cache"` directive is not implemented either: the function still runs, on every render instead of being cached, so it is a warning. Replace them with `export const revalidate` on the page, the `revalidate` and `tags` options of `fetch`, or `unstable_cache(fn, keys, { revalidate, tags })`.
+
 ### KR8701
 
 **3D scene runs on the runtime path**

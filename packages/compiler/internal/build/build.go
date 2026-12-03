@@ -1014,6 +1014,9 @@ func (b *Builder) BuildPages(pages []string) ([]*PageResult, error) {
 	if err := b.prepareActions(); err != nil {
 		return nil, err
 	}
+	if err := b.checkNextCache(); err != nil {
+		return nil, err
+	}
 
 	// A dynamic-route template (e.g. video/[id].tsx) is not the page that gets
 	// served: its concrete URLs are the generateStaticParams expansions. Rebuild
@@ -1286,6 +1289,12 @@ func (b *Builder) BuildAll() error {
 	early := passErrors{w: b.stderr()}
 	if err := b.prepareActions(); err != nil {
 		early.add("Server action error", err)
+	}
+	// The unsupported import would otherwise fail inside the real next
+	// package, so stop here with the diagnostic.
+	if err := b.checkNextCache(); err != nil {
+		early.add("next/cache error", err)
+		return early.finish(nil)
 	}
 
 	if err := writeConfigSchema(b.Root); err != nil {

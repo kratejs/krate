@@ -9,10 +9,23 @@ const (
 	CodeStaticDataCache Code = "KR8602"
 	// CodeRevalidateStaticTarget: revalidatePath names a static (SSG) route.
 	CodeRevalidateStaticTarget Code = "KR8603"
+	// CodeNextCacheUnsupported: a next/cache export or "use cache" directive
+	// Krate does not implement.
+	CodeNextCacheUnsupported Code = "KR8605"
 )
 
 func init() {
 	Register(
+		CodeInfo{
+			Code:  CodeNextCacheUnsupported,
+			Title: "next/cache API or \"use cache\" Krate does not implement",
+			Explanation: "`cacheLife`, `cacheTag`, `updateTag` and `refresh` from `next/cache` have no Krate equivalent, " +
+				"so importing one is a build error that names the file and the import (the alternative is bundling the " +
+				"real `next` package, which fails inside it). The `\"use cache\"` directive is not implemented either: " +
+				"the function still runs, on every render instead of being cached, so it is a warning. Replace them " +
+				"with `export const revalidate` on the page, the `revalidate` and `tags` options of `fetch`, or " +
+				"`unstable_cache(fn, keys, { revalidate, tags })`.",
+		},
 		CodeInfo{
 			Code:  CodeSegmentExportValue,
 			Title: "Unsupported page segment export value",
