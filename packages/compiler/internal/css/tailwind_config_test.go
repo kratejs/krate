@@ -46,3 +46,28 @@ func TestPreflightWithoutClasses(t *testing.T) {
 		t.Errorf("preflight off and no classes should give an empty sheet, got:\n%s", res.CSS)
 	}
 }
+
+// TestExtendColorsMergesDefaultPalette: theme.extend.colors.blue adds shades
+// to the built-in blue scale instead of replacing it, in both config paths.
+func TestExtendColorsMergesDefaultPalette(t *testing.T) {
+	src := "export default { theme: { extend: { colors: { blue: { 400: '#2589FE', 550: '#0070F3' } } } } };\n"
+	for _, exec := range []bool{false, true} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "tailwind.config.ts"), []byte(src), 0644); err != nil {
+			t.Fatal(err)
+		}
+		cfg := LoadTailwindConfigWithOptions(dir, TailwindOptions{ExecuteConfig: exec})
+		g := &TailwindGenerator{Theme: DefaultTailwindTheme()}
+		g.MergeConfig(cfg)
+		blue := g.Theme.Colors["blue"]
+		if blue["550"] != "#0070F3" || blue["400"] != "#2589FE" {
+			t.Errorf("exec=%v: extended shades missing: %v", exec, blue)
+		}
+		if blue["300"] == "" || blue["700"] == "" {
+			t.Errorf("exec=%v: default blue shades were dropped: %v", exec, blue)
+		}
+		if DefaultTailwindTheme().Colors["blue"]["550"] != "" {
+			t.Errorf("exec=%v: default palette was mutated", exec)
+		}
+	}
+}

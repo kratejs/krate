@@ -58,9 +58,7 @@ func ParseTailwindConfigStatic(path string) (*TailwindConfig, bool) {
 		if cfg.Theme.Colors == nil {
 			cfg.Theme.Colors = map[string]map[string]string{}
 		}
-		for k, v := range colors {
-			cfg.Theme.Colors[k] = v
-		}
+		mergeColorShades(cfg.Theme.Colors, colors)
 	}
 
 	return cfg, true
