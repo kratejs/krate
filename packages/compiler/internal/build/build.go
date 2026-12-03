@@ -4308,7 +4308,7 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	b.applyClientModuleStmts(&opts, layoutBundle, layoutModule)
 	opts.GoComponents = b.collectGoComponents(layoutBundle, b.Root)
 	opts.ActionURLs = layoutBundle.ActionImports
-	hostedImports = append(hostedImports, uncompilablePackageImports(layoutModule.Program, ann, hostedImports)...)
+	hostedImports = append(hostedImports, uncompilablePackageImports(layoutModule.Program, layoutModule.Path, extraLayoutPrograms, ann, hostedImports)...)
 	if len(hostedImports) > 0 {
 		opts.ExternalImports = map[string]irtree.ExternalImport{}
 		for _, imp := range hostedImports {
@@ -4319,6 +4319,7 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	if len(tree.Errors) > 0 {
 		return nil, "", nil, false, renderErrors(layoutPath, tree.Errors)
 	}
+	printTreeWarnings(b.stderr(), b.warned.fresh(tree.Warnings))
 	var hosted *layoutIslands
 	if len(tree.ExternalComponents) > 0 {
 		if err := checkLayoutIslands(tree.ExternalComponents); err != nil {

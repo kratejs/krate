@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/kratejs/krate/packages/compiler/ast"
+	"github.com/kratejs/krate/packages/compiler/internal/annotator"
 	"github.com/kratejs/krate/packages/compiler/internal/bundler"
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
 	"github.com/kratejs/krate/packages/compiler/internal/irtree"
@@ -137,7 +138,7 @@ func checkLayoutIslands(exts []irtree.ExternalComponent) error {
 // (createLucideIcon). A page runs every package component as an island; a
 // layout compiles them where it can and runs the rest as islands too, so the
 // same component renders in both.
-func uncompilablePackageImports(prog *ast.Program, ann *irtree.Annotations, have []irtree.ExternalImport) []irtree.ExternalImport {
+func uncompilablePackageImports(prog *ast.Program, fromPath string, mods []annotator.ModuleSource, ann *irtree.Annotations, have []irtree.ExternalImport) []irtree.ExternalImport {
 	if prog == nil || ann == nil || len(ann.UnresolvedHOCs) == 0 {
 		return nil
 	}
@@ -171,7 +172,13 @@ func uncompilablePackageImports(prog *ast.Program, ann *irtree.Annotations, have
 			if !tags[local] || seen[local] {
 				continue
 			}
-			if _, bad := ann.UnresolvedHOCs[bundler.OriginalName(remote)]; !bad {
+			_, bad := ann.UnresolvedHOCs[bundler.OriginalName(remote)]
+			if !bad {
+				// An aliased export (`CircleIcon` for `Circle`) is declared under another name.
+				declared := annotator.ResolveImportedName(mods, fromPath, src, remote)
+				_, bad = ann.UnresolvedHOCs[bundler.OriginalName(declared)]
+			}
+			if !bad {
 				continue
 			}
 			seen[local] = true

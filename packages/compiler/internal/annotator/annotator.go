@@ -943,6 +943,24 @@ func BuildImportAliases(modules []ModuleSource) map[string]string {
 	return aliases
 }
 
+// ResolveImportedName returns the declared name that exportName of the module
+// source (imported from the module at fromPath) refers to, following barrel
+// re-exports and aliases such as lucide-react's `CircleIcon` for `Circle`.
+// Empty when it cannot be determined statically.
+func ResolveImportedName(modules []ModuleSource, fromPath, source, exportName string) string {
+	res := resolverOf(modules)
+	if res == nil {
+		return ""
+	}
+	byPath := make(map[string]*ast.Program, len(modules))
+	for _, m := range modules {
+		if m.Program != nil && m.Path != "" {
+			byPath[m.Path] = m.Program
+		}
+	}
+	return resolveExportedName(res, res.Resolve(fromPath, source), exportName, byPath, 0)
+}
+
 // resolveExportedName returns the declared name that exportName of the module
 // at path refers to, following named and star re-exports through barrel files.
 // Empty when it cannot be determined statically.
