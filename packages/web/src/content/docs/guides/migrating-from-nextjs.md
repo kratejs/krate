@@ -488,7 +488,9 @@ layouts (move the data fetching into an async child component), `next/cache`
 exports without an equivalent (`updateTag`, `cacheLife`, `cacheTag`, `"use cache"`),
 `fetchCache` route segment config, a `default.tsx` outside a parallel-route slot, nested
 `not-found`, unresolved relative imports, and function/plugin
-`next.config.*` files (or keys of one) are not rewritten automatically. Resolve those before
+`next.config.*` files (or keys of one), Tailwind `@plugin` directives, a contentlayer setup (run
+`contentlayer2 build` before `krate build`) and next-intl hooks in modules without `"use client"`
+are not rewritten automatically. Resolve those before
 running `krate build`: an import of `cacheLife`, `cacheTag`, `updateTag` or `refresh` from
 `next/cache` fails the build with KR8605 naming the file and the import, and a `"use cache"`
 directive is a KR8605 warning (the function runs on every render). `useSelectedLayoutSegment(s)` count from the layout whose

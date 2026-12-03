@@ -292,6 +292,8 @@ func ScanNextWithOptions(root string, opts ScanOptions) (*Report, error) {
 	rewriteNextModuleImports(rep, abs)
 	migrateNextRouter(rep)
 	flagNextIntl(abs, rep)
+	flagTailwindPlugins(abs, rep)
+	flagContentlayer(abs, rep)
 	migrateReactKonva(rep, abs)
 	migrateFramerMotion(rep, abs)
 	migrateLenis(rep, abs)
