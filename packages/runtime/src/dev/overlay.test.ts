@@ -102,6 +102,7 @@ beforeEach(() => {
   vi.stubGlobal('EventSource', FakeEventSource);
   vi.spyOn(navigator, 'sendBeacon').mockImplementation(() => true);
   localStorage.clear();
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify({ collapsed: false }));
   sessionStorage.clear();
   history.replaceState(null, '', '/blog/first');
 });
@@ -145,6 +146,16 @@ describe('dock', () => {
     expect($('.dock')!.classList.contains('mini')).toBe(true);
     expect($('.dock .pip')).not.toBeNull();
     expect(JSON.parse(localStorage.getItem(SETTINGS_KEY)!).collapsed).toBe(true);
+  });
+
+  it('starts as a small mark so it does not cover the page, and expands on hover', async () => {
+    localStorage.clear();
+    await start();
+    const dock = $('.dock')!;
+    expect(dock.classList.contains('mini')).toBe(true);
+    expect(dock.querySelector('.seg')).toBeNull();
+    dock.dispatchEvent(new MouseEvent('mouseenter'));
+    expect($('.dock')!.classList.contains('mini')).toBe(false);
   });
 
   it('says when the dev server is gone', async () => {
