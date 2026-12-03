@@ -95,6 +95,7 @@ func (b *Builder) resetMetadataStatic() {
 // resolveMetadataChain is evalMetadata through the faster paths when they
 // apply and succeed without errors.
 func (b *Builder) resolveMetadataChain(page string, segs []metaSegment, pageFiles string, sets []map[string]string, bnd *bundler.Bundler) ([]metadataResult, error) {
+	sets = b.withMetadataPathnames(page, sets)
 	if !b.noMetadataFastPath {
 		if out, ok := b.fastMetadata(page, segs, pageFiles, sets, bnd); ok {
 			return out, nil
@@ -295,6 +296,7 @@ func (b *Builder) runMetadataBatch(key string, bnd *bundler.Bundler) map[string]
 		return nil
 	}
 	type entry struct {
+		page      string
 		abs       string
 		params    map[string]string
 		segs      []metaSegment
@@ -327,7 +329,7 @@ func (b *Builder) runMetadataBatch(key string, bnd *bundler.Bundler) map[string]
 		if !lit {
 			continue
 		}
-		entries = append(entries, entry{abs, params, segs, pageFiles, chainItems(abs, segs, pre, pageEnc, pageFiles, b.Root)})
+		entries = append(entries, entry{page, abs, params, segs, pageFiles, chainItems(abs, segs, pre, pageEnc, pageFiles, b.Root)})
 	}
 	if len(entries) == 0 {
 		return nil
@@ -337,7 +339,7 @@ func (b *Builder) runMetadataBatch(key string, bnd *bundler.Bundler) map[string]
 	sets := make([][]map[string]string, len(entries))
 	for i, e := range entries {
 		chains[i] = e.items
-		sets[i] = []map[string]string{e.params}
+		sets[i] = b.withMetadataPathnames(e.page, []map[string]string{e.params})
 	}
 	src := func(print bool) string { return metadataBatchSource(chains, sets, print) }
 	anchor := filepath.Join(b.Cfg.PagesDir, "krate-metadata-batch.tsx")
@@ -560,6 +562,7 @@ func metadataBatchSource(chains [][]chainItem, sets [][]map[string]string, print
 		mks = append(mks, "() => ["+strings.Join(segs, ", ")+"]")
 	}
 	b.WriteString(metadataDecoderJS)
+	b.WriteString(metadataPropsJS)
 	for _, enc := range constOrder {
 		fmt.Fprintf(&b, "const %s = %s;\n", consts[enc], enc)
 	}
@@ -575,7 +578,7 @@ const __run = async () => {
       const errorFiles = [];
       let tags = "";
       try {
-        tags = await metadataHeadTags(__chain, { params, searchParams: {} }, (msg, err) => {
+        tags = await metadataHeadTags(__chain, __mdProps(params), (msg, err) => {
           errors.push(String((err && err.message) || err));
           const m = /^generateMetadata in (.*) failed;/.exec(msg);
           errorFiles.push(m ? m[1] : "");
