@@ -95,7 +95,6 @@ func (b *Builder) resetMetadataStatic() {
 // resolveMetadataChain is evalMetadata through the faster paths when they
 // apply and succeed without errors.
 func (b *Builder) resolveMetadataChain(page string, segs []metaSegment, pageFiles string, sets []map[string]string, bnd *bundler.Bundler) ([]metadataResult, error) {
-	sets = b.withMetadataPathnames(page, sets)
 	if !b.noMetadataFastPath {
 		if out, ok := b.fastMetadata(page, segs, pageFiles, sets, bnd); ok {
 			return out, nil
@@ -105,6 +104,7 @@ func (b *Builder) resolveMetadataChain(page string, segs []metaSegment, pageFile
 }
 
 func (b *Builder) fastMetadata(page string, segs []metaSegment, pageFiles string, sets []map[string]string, bnd *bundler.Bundler) ([]metadataResult, bool) {
+	sets = b.withMetadataPathnames(page, sets)
 	abs, err := filepath.Abs(page)
 	if err != nil {
 		return nil, false

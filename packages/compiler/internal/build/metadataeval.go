@@ -205,6 +205,7 @@ func (b *Builder) serverGlobalsTransform(path, src string) string {
 // the metadata exports and what they depend on; when that fails (or the
 // closure cannot be cut), the whole modules run instead.
 func (b *Builder) evalMetadata(page string, segs []metaSegment, pageFiles string, sets []map[string]string, bnd *bundler.Bundler) ([]metadataResult, error) {
+	sets = b.withMetadataPathnames(page, sets)
 	abs, err := filepath.Abs(page)
 	if err != nil {
 		return nil, err
