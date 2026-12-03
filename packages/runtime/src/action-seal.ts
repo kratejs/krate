@@ -90,9 +90,18 @@ export function sealBoundArgs(id: string, values: unknown[], path: string): stri
   const key = crypto.createHash('sha256').update('krate-inline-action\0' + actionSecret()).digest();
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  cipher.setAAD(Buffer.from(id));
-  const body = Buffer.concat([cipher.update(JSON.stringify(encoded), 'utf8'), cipher.final()]);
-  const token = 'k1.' + Buffer.concat([iv, body, cipher.getAuthTag()]).toString('base64url');
+  const text = new TextEncoder();
+  cipher.setAAD(text.encode(id));
+  const parts: Uint8Array[] = [iv, cipher.update(text.encode(JSON.stringify(encoded))), cipher.final(), cipher.getAuthTag()];
+  const raw = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    raw.set(p, at);
+    at += p.length;
+  }
+  let bin = '';
+  for (let i = 0; i < raw.length; i++) bin += String.fromCharCode(raw[i]);
+  const token = 'k1.' + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   if (token.length > MAX_URL_TOKEN) {
     throw new RangeError(`Prop \`${path}\` is a server action bound to ${token.length} bytes of data; bind ids and look the rest up inside the action`);
   }
