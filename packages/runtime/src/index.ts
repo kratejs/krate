@@ -43,6 +43,7 @@ export {
   useSearchParams,
   useParams,
   useRouter,
+  krateCurrentRoute,
   useSelectedLayoutSegment,
   useSelectedLayoutSegments,
   redirect,

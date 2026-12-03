@@ -1245,6 +1245,11 @@ func routerHooksPlugin(root string) api.Plugin {
 				contents += "export { Head, Image, Link } from \"krate-boundary-tags\";\n"
 				return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: root}, nil
 			})
+			// The shim below imports the value hooks through this name: a plain
+			// "@krate/runtime" from inside the namespace is the real entry.
+			pb.OnResolve(api.OnResolveOptions{Filter: `^krate-value-hooks$`}, func(api.OnResolveArgs) (api.OnResolveResult, error) {
+				return api.OnResolveResult{Path: "@krate/runtime", Namespace: ns}, nil
+			})
 			pb.OnResolve(api.OnResolveOptions{Filter: `^krate-boundary-tags$`}, func(api.OnResolveArgs) (api.OnResolveResult, error) {
 				return api.OnResolveResult{Path: "krate-boundary-tags", Namespace: ns}, nil
 			})
@@ -1255,7 +1260,7 @@ func routerHooksPlugin(root string) api.Plugin {
 // nextNavigationShim is next/navigation for a package in a React-model
 // bundle: the runtime's hooks and navigation errors, plus the Next.js names
 // the runtime has no use for, so a package importing them still builds.
-const nextNavigationShim = `export { usePathname, useSearchParams, useParams, useRouter, useSelectedLayoutSegment, useSelectedLayoutSegments, redirect, permanentRedirect, notFound, forbidden, unauthorized } from "@krate/runtime";
+const nextNavigationShim = `export { usePathname, useSearchParams, useParams, useRouter, useSelectedLayoutSegment, useSelectedLayoutSegments, redirect, permanentRedirect, notFound, forbidden, unauthorized } from "krate-value-hooks";
 export const ReadonlyURLSearchParams = URLSearchParams;
 export const RedirectType = { push: "push", replace: "replace" };
 // Krate renders a page's head itself; styles a package collects this way are
