@@ -320,3 +320,32 @@ func TestStartScriptServingStaticExportBecomesKrateServe(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallCommandIgnoresUnrelatedParent(t *testing.T) {
+	parent := t.TempDir()
+	write := func(rel, body string) {
+		p := filepath.Join(parent, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("package.json", `{"name":"unrelated"}`)
+	write("pnpm-lock.yaml", "lockfileVersion: 9\n")
+	write("solo/app/package.json", `{"name":"solo"}`)
+	if mgr, dir := installCommand(filepath.Join(parent, "solo", "app")); mgr != "npm install" || dir != "." {
+		t.Errorf("standalone = %q in %q", mgr, dir)
+	}
+
+	write("pnpm-workspace.yaml", "packages:\n  - 'apps/*'\n  - '!apps/skip'\n")
+	write("apps/web/package.json", `{"name":"web"}`)
+	write("apps/skip/package.json", `{"name":"skip"}`)
+	if mgr, dir := installCommand(filepath.Join(parent, "apps", "web")); mgr != "pnpm install" || dir != "../.." {
+		t.Errorf("member = %q in %q", mgr, dir)
+	}
+	if _, dir := installCommand(filepath.Join(parent, "apps", "skip")); dir != "." {
+		t.Errorf("excluded member got %q", dir)
+	}
+}

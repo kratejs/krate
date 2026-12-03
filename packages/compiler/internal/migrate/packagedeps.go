@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -347,10 +348,18 @@ func staticServeToKrate(script string) (string, bool) {
 }
 
 // installCommand is the install command of the package manager the project
-// uses, and the directory (relative to root) to run it in: the pnpm workspace
-// root when there is one.
+// uses, and the directory (relative to root) to run it in: the workspace root
+// when root is a member of one. A lockfile or package.json above the project
+// only counts when that directory declares a workspace that includes root, so
+// an unrelated package.json high in the tree is not called the workspace root.
 func installCommand(root string) (string, string) {
 	for d := root; ; d = filepath.Dir(d) {
+		if d != root && !workspaceIncludes(d, root) {
+			if filepath.Dir(d) == d {
+				break
+			}
+			continue
+		}
 		mgr := ""
 		switch {
 		case fileExists(filepath.Join(d, "pnpm-workspace.yaml")), fileExists(filepath.Join(d, "pnpm-lock.yaml")):
@@ -359,7 +368,7 @@ func installCommand(root string) (string, string) {
 			mgr = "yarn install"
 		case fileExists(filepath.Join(d, "bun.lock")), fileExists(filepath.Join(d, "bun.lockb")):
 			mgr = "bun install"
-		case fileExists(filepath.Join(d, "package-lock.json")):
+		case fileExists(filepath.Join(d, "package-lock.json")), d != root:
 			mgr = "npm install"
 		}
 		if mgr != "" {
@@ -374,6 +383,67 @@ func installCommand(root string) (string, string) {
 		}
 	}
 	return "npm install", "."
+}
+
+// workspaceIncludes reports whether dir declares a workspace (a
+// pnpm-workspace.yaml, or a package.json workspaces field) whose package
+// globs match member.
+func workspaceIncludes(dir, member string) bool {
+	rel, err := filepath.Rel(dir, member)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return false
+	}
+	rel = filepath.ToSlash(rel)
+	var globs []string
+	if data, err := os.ReadFile(filepath.Join(dir, "pnpm-workspace.yaml")); err == nil {
+		inPackages := false
+		for _, line := range strings.Split(string(data), "\n") {
+			trim := strings.TrimSpace(line)
+			switch {
+			case strings.HasPrefix(trim, "packages:"):
+				inPackages = true
+			case inPackages && strings.HasPrefix(trim, "- "):
+				globs = append(globs, strings.Trim(strings.TrimSpace(strings.TrimPrefix(trim, "- ")), "\"'"))
+			case inPackages && trim != "" && !strings.HasPrefix(trim, "#") && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t"):
+				inPackages = false
+			}
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "package.json")); err == nil {
+		var pkg struct {
+			Workspaces json.RawMessage `json:"workspaces"`
+		}
+		if json.Unmarshal(data, &pkg) == nil && len(pkg.Workspaces) > 0 {
+			var list []string
+			var obj struct {
+				Packages []string `json:"packages"`
+			}
+			if json.Unmarshal(pkg.Workspaces, &list) == nil {
+				globs = append(globs, list...)
+			} else if json.Unmarshal(pkg.Workspaces, &obj) == nil {
+				globs = append(globs, obj.Packages...)
+			}
+		}
+	}
+	included := false
+	for _, g := range globs {
+		neg := strings.HasPrefix(g, "!")
+		if workspaceGlobMatch(strings.TrimPrefix(g, "!"), rel) {
+			included = !neg
+		}
+	}
+	return included
+}
+
+// workspaceGlobMatch matches a workspace package glob (`apps/*`, `packages/**`,
+// `tools/cli`) against a slash-separated relative directory.
+func workspaceGlobMatch(glob, rel string) bool {
+	glob = strings.TrimSuffix(strings.TrimPrefix(glob, "./"), "/")
+	if prefix, ok := strings.CutSuffix(glob, "/**"); ok {
+		return rel == prefix || strings.HasPrefix(rel, prefix+"/")
+	}
+	ok, err := path.Match(glob, rel)
+	return err == nil && ok
 }
 
 // krateImportPackage matches an import of a @krate package in module source.
