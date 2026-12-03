@@ -311,14 +311,18 @@ func valueJSLiteral(v jsvalue.Value) string {
 // non-function values are kept; names that only have a legacy string value (no
 // initializer) are decoded from it.
 func typedModuleConsts(inits map[string]ast.Expr, legacy map[string]string, run *ModuleRun) valueMap {
-	out, _ := typedModuleConstsReasons(inits, legacy, run, nil)
+	out, _ := typedModuleConstsReasons(inits, legacy, run, nil, nil)
 	return out
 }
 
 // typedModuleConstsReasons is typedModuleConsts that also returns, for each
 // module constant whose value is not known at build time, why it is not.
 // fns are the module functions an initializer may call (`Array.from(..., dbl)`).
-func typedModuleConstsReasons(inits map[string]ast.Expr, legacy map[string]string, run *ModuleRun, fns map[string]*ast.FnDecl) (valueMap, map[string]string) {
+//
+// hooks are the router hooks folded to the page's route (see routehooks.go): a
+// module-level facade such as `const router = { get asPath() { return
+// usePathname(); } }` reads them too.
+func typedModuleConstsReasons(inits map[string]ast.Expr, legacy map[string]string, run *ModuleRun, fns map[string]*ast.FnDecl, hooks valueMap) (valueMap, map[string]string) {
 	out := make(valueMap, len(inits))
 	var reasons map[string]string
 	state := map[string]int{} // 1 = evaluating, 2 = done
@@ -356,6 +360,11 @@ func typedModuleConstsReasons(inits map[string]ast.Expr, legacy map[string]strin
 		}
 		init, ok := inits[name]
 		if !ok || init == nil {
+			if hook, isHook := hooks[name]; isHook && fns[name] == nil {
+				if _, hasLegacy := legacy[name]; !hasLegacy {
+					return hook, true
+				}
+			}
 			if s, ok := legacy[name]; ok {
 				return jsvalue.FromLegacy(s), true
 			}

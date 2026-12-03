@@ -1068,6 +1068,19 @@ function headText(c) {
   return String(c);
 }
 var headKeys = { meta: ["name", "property", "http-equiv", "charset"], link: ["rel"] };
+function headAttrName(a) { return a === "className" ? "class" : a === "httpEquiv" ? "http-equiv" : a; }
+function headAttrs(p) {
+  var out = {};
+  for (var a in p) {
+    if (a === "children" || a === "key" || a === "ref" || p[a] == null || p[a] === false) continue;
+    out[headAttrName(a)] = p[a] === true ? "" : String(p[a]);
+  }
+  return out;
+}
+function headSame(el, attrs) {
+  for (var n in attrs) if (el.getAttribute(n) !== attrs[n]) return false;
+  return true;
+}
 function headApply(children) {
   var list = headList(children, []);
   for (var i = 0; i < list.length; i++) {
@@ -1075,18 +1088,24 @@ function headApply(children) {
     if (v.type === "title") { document.title = headText(p.children); continue; }
     var keys = headKeys[v.type];
     if (!keys) continue;
+    var attrs = headAttrs(p);
+    var found = document.head.querySelectorAll(v.type);
     var el = null;
     for (var k = 0; k < keys.length && !el; k++) {
       var key = keys[k], want = p[key];
       if (want == null || (key === "rel" && want !== "canonical")) continue;
-      var found = document.head.querySelectorAll(v.type);
       for (var j = 0; j < found.length; j++) if (found[j].getAttribute(key) === String(want)) { el = found[j]; break; }
     }
-    if (!el) { el = document.createElement(v.type); document.head.appendChild(el); }
-    for (var a in p) {
-      if (a === "children" || p[a] == null || p[a] === false) continue;
-      el.setAttribute(a === "className" ? "class" : a === "httpEquiv" ? "http-equiv" : a, p[a] === true ? "" : String(p[a]));
+    // A link other than the canonical one is the same tag when every attribute
+    // matches: the server render already put it in the head.
+    if (!el && v.type === "link") {
+      for (var m = 0; m < found.length; m++) if (headSame(found[m], attrs)) { el = found[m]; break; }
     }
+    var fresh = !el;
+    if (fresh) el = document.createElement(v.type);
+    for (var name in attrs) el.setAttribute(name, attrs[name]);
+    // Attributes first: a <link rel=preload> appended bare is warned about.
+    if (fresh) document.head.appendChild(el);
   }
 }
 export function Head(props) {
