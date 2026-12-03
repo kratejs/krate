@@ -293,7 +293,11 @@ keeps `document.title` up to date; reactive `<meta content>` and `<link href>`
 update in place. Identical elements (the same stylesheet rendered twice) are
 emitted once, and `<link rel="stylesheet">` is hoisted only with a
 `precedence`, as in React. Elements inside `<svg>`, with an `itemProp`, or
-inside a conditional branch or list item stay where they are rendered.
+inside a conditional branch or list item stay where they are rendered. On an
+SSR, ISR or async page the same rules apply per request: a `<meta>` or `<link>`
+in the page or a layout is sent in the `<head>` of the response, not in the body
+(a stylesheet without `precedence`, an `itemProp` element, and anything inside
+`<svg>` or `<noscript>` stay in place).
 `<Head>` keeps working and is the way to set head content from layouts.
 
 ### Bare reads are auto-called

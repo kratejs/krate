@@ -642,6 +642,34 @@ function renderElement(el: JSXElement): string {
 
   // HTML element
   const tag = type as string;
+  if (hoistsHeadTag(tag, props)) {
+    const { precedence: _precedence, ...kept } = props;
+    return HEAD_OPEN + renderPlainElement({ ...el, props: kept }) + HEAD_CLOSE;
+  }
+  return renderPlainElement(el);
+}
+
+// Elements whose content is not part of the document body flow: a <meta> or
+// <link> inside them stays where it is rendered.
+const NON_HEAD_CONTEXT = new Set(["svg", "noscript", "template"]);
+let nonHeadDepth = 0;
+
+// hoistsHeadTag reports whether a <meta> or <link> rendered in a component
+// belongs in the document head (React 19 metadata hoisting; the compiler does
+// the same for static pages, see irtree.IsHoistableMetadata). The host moves
+// the element between the head markers into <head> of the response.
+function hoistsHeadTag(tag: string, props: Record<string, any>): boolean {
+  if ((tag !== "meta" && tag !== "link") || nonHeadDepth > 0) return false;
+  if (props.itemProp !== undefined || props.itemprop !== undefined) return false;
+  if (tag === "link" && String(props.rel ?? "").toLowerCase().trim() === "stylesheet" && props.precedence === undefined) {
+    return false;
+  }
+  return true;
+}
+
+function renderPlainElement(el: JSXElement): string {
+  const { type, props, children } = el;
+  const tag = type as string;
   const renderProps =
     tag === "form" && isServerAction(props.action) && props.method == null
       ? { ...props, method: "post" }
@@ -655,11 +683,18 @@ function renderElement(el: JSXElement): string {
   }
 
   const dangerous = props.dangerouslySetInnerHTML;
-  const inner = dangerous && typeof dangerous === "object" && typeof dangerous.__html === "string"
-    ? dangerous.__html
-    : tag === "script" || tag === "style"
-    ? rawTextContent(tag, children)
-    : children.map(renderNode).join("");
+  const nonHead = NON_HEAD_CONTEXT.has(tag);
+  if (nonHead) nonHeadDepth++;
+  let inner: string;
+  try {
+    inner = dangerous && typeof dangerous === "object" && typeof dangerous.__html === "string"
+      ? dangerous.__html
+      : tag === "script" || tag === "style"
+      ? rawTextContent(tag, children)
+      : children.map(renderNode).join("");
+  } finally {
+    if (nonHead) nonHeadDepth--;
+  }
   return `<${tag}${attrs}>${inner}</${tag}>`;
 }
 
