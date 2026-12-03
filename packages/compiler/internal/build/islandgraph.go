@@ -316,7 +316,7 @@ func (b *Builder) preactIslandFlavour(entries []islandEntry, chunksDir string) (
 	// buildIslandFlavours).
 	// Every island imports a "use server" module through its action proxy,
 	// never its source: an island bundles project modules for the browser.
-	plugins := []api.Plugin{preactIslandActionPlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), purePrunePluginMemo(b.Root, &resolveMemo{}), guard.plugin(), islandEntryPlugin(entries, virtual), islandCSSPlugin(sink), b.islandJSX("preact"), islandTagsPlugin(b.Root), islandRequirePlugin(), reconcilerGuardPlugin(), reactDOMHintsPlugin(b.Root), reactCompatPlugin(b.Root), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin()}
+	plugins := []api.Plugin{preactIslandActionPlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), purePrunePluginMemo(b.Root, &resolveMemo{}), guard.plugin(), islandEntryPlugin(entries, virtual), islandCSSPlugin(sink), b.islandJSX("preact"), islandTagsPlugin(b.Root), islandRequirePlugin(), reconcilerGuardPlugin(), reactDOMHintsPlugin(b.Root), reactCompatPlugin(b.Root), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin(), realpathImportsPlugin()}
 	var injects []string
 	for _, e := range entries {
 		if !e.Boundary {

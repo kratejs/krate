@@ -369,6 +369,7 @@ func (r *serverBundleRun) newPageLink(set []pageLinkSpec, sharedFrom map[string]
 		serverRuntimeTagsPlugin(),
 		serverGlobalsPlugin(r.root),
 		pathAliasPlugin(r.impls.res),
+		realpathImportsPlugin(),
 		externalNodeModulesPluginDirs(dirs, r.serverMemo, &l.mixed),
 	)
 	l.opts = api.BuildOptions{
