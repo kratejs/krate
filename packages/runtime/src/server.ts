@@ -1299,15 +1299,40 @@ export function Link(props: {
 
 (Link as any).__krateEagerChildren = true;
 
-// Image - renders an <img> tag (server stub; Go compiler handles full responsive output at build time).
+// Image - renders an <img> tag at request time. The Go compiler lowers an <Image> whose props are
+// known at build time to a responsive <picture>; a src that only exists at run time cannot be
+// optimised, so it becomes a plain <img> that keeps every other prop (class, style, data-*, ...).
+const IMAGE_ONLY_PROPS = new Set([
+  "priority", "quality", "placeholder", "blurDataURL", "loader", "unoptimized", "fill", "layout",
+  "objectFit", "objectPosition", "lazyBoundary", "lazyRoot", "onLoadingComplete", "children",
+]);
+
 export function Image(props: { src?: string; alt?: string; width?: number; height?: number; [key: string]: any }): JSXNode {
-  const { src = "", alt = "", width, height } = props;
-  const attrs: string[] = [];
-  if (src) attrs.push(`src="${escapeHTML(src)}"`);
-  if (alt) attrs.push(`alt="${escapeHTML(alt)}"`);
-  if (width) attrs.push(`width="${width}"`);
-  if (height) attrs.push(`height="${height}"`);
-  return raw(`<img ${attrs.join(" ")} />`);
+  const attrs: Record<string, string | true> = {};
+  const { priority } = props;
+  for (const [key, v] of Object.entries(props)) {
+    if (v == null || v === false || typeof v === "function" || IMAGE_ONLY_PROPS.has(key)) continue;
+    if (key === "key" || key === "ref" || key === "dangerouslySetInnerHTML" || key.startsWith("on") || key.startsWith("__")) continue;
+    const name = ATTR_ALIASES[key] || key;
+    if (key === "style" && typeof v === "object") {
+      const css = styleString(v as Record<string, unknown>);
+      if (css) attrs.style = css;
+      continue;
+    }
+    if (key === "src" && typeof v === "object" && typeof (v as any).src === "string") {
+      attrs.src = (v as any).src;
+      continue;
+    }
+    attrs[name] = v === true ? true : String(v);
+  }
+  if (priority) {
+    if (attrs.fetchpriority === undefined) attrs.fetchpriority = "high";
+  } else {
+    if (attrs.loading === undefined) attrs.loading = "lazy";
+    if (attrs.decoding === undefined) attrs.decoding = "async";
+  }
+  const out = Object.entries(attrs).map(([k, v]) => (v === true ? k : `${k}="${escapeHTML(v)}"`));
+  return raw(`<img ${out.join(" ")} />`);
 }
 
 // Icon - renders an empty span placeholder (Go compiler handles SVG fetching at build time).
