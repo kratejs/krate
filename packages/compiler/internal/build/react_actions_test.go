@@ -113,3 +113,57 @@ export default function Page() {
 		seen[m[1]] = true
 	}
 }
+
+// A "use client" form that imports a React package is a Preact island. Its
+// server render keeps the native POST target of a useActionState form, so it
+// works before hydration and without JavaScript.
+func TestReactPackageIslandActionStateForm(t *testing.T) {
+	t.Parallel()
+	ensureRuntimeDist(t)
+	root := t.TempDir()
+	writeActionTestFile(t, filepath.Join(root, "src", "actions", "auth.ts"), `"use server";
+export async function authenticate(prev: string | undefined, fd: FormData) { return String(fd.get("pw")); }
+`)
+	writeActionTestFile(t, filepath.Join(root, "node_modules", "fake-icons", "package.json"), `{"name":"fake-icons","version":"1.0.0","main":"index.js","peerDependencies":{"react":">=18"}}`)
+	writeActionTestFile(t, filepath.Join(root, "node_modules", "fake-icons", "index.js"), `const React = require("react");
+exports.KeyIcon = function KeyIcon(props) { return React.createElement("svg", props); };
+`)
+	writeActionTestFile(t, filepath.Join(root, "src", "login.tsx"), `"use client";
+import { useActionState } from "react";
+import { KeyIcon } from "fake-icons";
+import { authenticate } from "./actions/auth";
+
+export default function Login() {
+  const [msg, formAction, pending] = useActionState(authenticate, undefined, "/login");
+  return <form action={formAction} data-testid="login"><KeyIcon className="k" /><input name="pw" /><button disabled={pending}>Go</button><p>{msg}</p></form>;
+}
+`)
+	writeActionTestFile(t, filepath.Join(root, "src", "pages", "index.tsx"), `import Login from "../login";
+export default function Page() { return <main><Login /></main>; }
+`)
+	if err := linkRuntimePackage(t, filepath.Join(root, "node_modules", "@krate")); err != nil {
+		t.Fatal(err)
+	}
+	withPreact(t, root)
+	cfg := config.Default()
+	cfg.PagesDir = filepath.Join(root, "src", "pages")
+	cfg.OutDir = filepath.Join(root, "dist")
+	b := New(root, cfg)
+	if err := b.prepareActions(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.BuildAll(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(cfg.OutDir, "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(data)
+	form := regexp.MustCompile(`<form[^>]*data-testid=login[^>]*>`).FindString(html)
+	for _, want := range []string{`action="/__krate/action/`, `__krate_args=%5Bnull%5D`, `__krate_return=%2Flogin`, `method=post`} {
+		if !strings.Contains(form, want) {
+			t.Fatalf("island form missing %q: %q\n%s", want, form, html)
+		}
+	}
+}
