@@ -2025,7 +2025,7 @@ func (c *clientSSRImpls) options(plugin *api.Plugin, guard *unavailableGuard) (a
 	// The modules share their options, so the pure-module plugin shares its
 	// resolutions across them.
 	plugins := []api.Plugin{purePrunePluginMemo(c.root, &c.memo), guard.plugin(), serverCSSPlugin(c.root, c.basePath, c.res), *plugin}
-	plugins = append(plugins, clientOnlyMarkersPlugin(false), actionServerBundlePlugin(c.res, c.actions, c.basePath), pathAliasPlugin(c.res), reactDOMHintsPlugin(c.root), reactServerCompatPlugin(c.root), routerHooksPlugin(c.root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin(), preactRequirePlugin())
+	plugins = append(plugins, clientOnlyMarkersPlugin(false), actionServerBundlePlugin(c.res, c.actions, c.basePath), pathAliasPlugin(c.res), reactDOMHintsPlugin(c.root), reactServerCompatPlugin(c.root), routerHooksPlugin(c.root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin(), preactRequirePlugin(true))
 	shim, err := boundaryShims(filepath.Dir(c.bundleDir))
 	if err != nil {
 		return api.BuildOptions{}, err
@@ -2347,7 +2347,11 @@ var preactRequireTargets = map[string]string{
 // module into a small ESM wrapper over the external Preact module. A plain
 // external require would load Preact's CommonJS build, a second copy next to
 // the ESM one the rest of the bundle imports, with its own hook state.
-func preactRequirePlugin() api.Plugin {
+// With server set, require("react") resolves to the server React module (see
+// reactServerCompatPlugin), so a CommonJS dependency such as
+// use-sync-external-store/shim reads the getServerSnapshot-aware
+// useSyncExternalStore too.
+func preactRequirePlugin(server bool) api.Plugin {
 	const ns = "krate-preact-require"
 	return api.Plugin{
 		Name: "krate-preact-require",
@@ -2356,10 +2360,17 @@ func preactRequirePlugin() api.Plugin {
 				if args.Kind != api.ResolveJSRequireCall {
 					return api.OnResolveResult{}, nil
 				}
+				if server && args.Path == "react" {
+					return api.OnResolveResult{Path: "react", Namespace: ns}, nil
+				}
 				return api.OnResolveResult{Path: preactRequireTargets[args.Path], Namespace: ns}, nil
 			})
 			b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: ns}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 				q := strconv.Quote(args.Path)
+				if server && args.Path == "react" {
+					src := "export * from \"react\";\nexport { default } from \"react\";\n"
+					return api.OnLoadResult{Contents: &src, Loader: api.LoaderJS}, nil
+				}
 				src := "export * from " + q + ";\n"
 				if args.Path == "preact/compat" {
 					src += "export { default } from " + q + ";\n"
