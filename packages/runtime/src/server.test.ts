@@ -69,6 +69,8 @@ describe('server actions', () => {
       expect(html).toMatch(/action="\/__krate\/action\/a789\?__krate_bound=k1\.[A-Za-z0-9_%-]+"/);
       expect(html).not.toContain('row-1');
       expect(html).not.toBe(other);
+      const inline = Object.assign(() => {}, { actionUrl: '/__krate/action/a789?__krate_args=k1.X', $$krateAction: 'a789', $$krateBound: [1] });
+      expect(renderToString(jsx('form', { action: inline }))).toContain('action="/__krate/action/a789?__krate_args=k1.X"');
       const unbound = Object.assign(() => {}, { actionUrl: '/__krate/action/a789', $$krateAction: 'a789', $$krateBound: [] });
       expect(renderToString(jsx('form', { action: unbound }))).toContain('action="/__krate/action/a789" data-krate-action');
     } finally {

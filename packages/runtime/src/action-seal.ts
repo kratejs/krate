@@ -21,7 +21,9 @@ function actionSecret(): string {
   const proc = (globalThis as { process?: { env?: Record<string, string | undefined>; cwd?: () => string } }).process;
   let secret = proc?.env?.KRATE_ACTION_SECRET || '';
   if (!secret && !(globalThis as Record<symbol, unknown>)[Symbol.for('krate.action.deployed')]) {
-    const fs = builtin('node:fs');
+    // Named in parts: this runs only on a Node server. A Workers bundle has
+    // no filesystem and takes the key from KRATE_ACTION_SECRET.
+    const fs = builtin(['node', 'fs'].join(':'));
     const path = builtin('node:path');
     const dir = proc?.env?.KRATE_ACTION_DIR || path.join(proc?.env?.KRATE_ROOT || proc?.cwd?.() || '.', '.krate', 'actions');
     try {

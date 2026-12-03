@@ -475,10 +475,11 @@ function styleString(value: Record<string, unknown>): string {
 }
 
 // The endpoint of a server action. Arguments fixed with .bind() travel sealed
-// in the URL (see action-seal.ts), never in the clear.
+// in the URL (see action-seal.ts), never in the clear. An inline action's URL
+// already carries its sealed captures in __krate_args.
 function actionEndpoint(action: any, name: string): string {
   const bound = action.$$krateBound;
-  if (!Array.isArray(bound) || bound.length === 0 || typeof action.$$krateAction !== 'string') return action.actionUrl;
+  if (!Array.isArray(bound) || bound.length === 0 || typeof action.$$krateAction !== 'string' || action.actionUrl.includes('__krate_args=')) return action.actionUrl;
   const token = sealBoundArgs(action.$$krateAction, bound, name);
   return action.actionUrl + (action.actionUrl.includes('?') ? '&' : '?') + '__krate_bound=' + encodeURIComponent(token);
 }
