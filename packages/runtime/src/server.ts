@@ -474,16 +474,25 @@ function styleString(value: Record<string, unknown>): string {
   return out.join(";");
 }
 
+// The endpoint of a server action. Arguments fixed with .bind() travel sealed
+// in the URL (see action-seal.ts), never in the clear.
+function actionEndpoint(action: any, name: string): string {
+  const bound = action.$$krateBound;
+  if (!Array.isArray(bound) || bound.length === 0 || typeof action.$$krateAction !== 'string') return action.actionUrl;
+  const token = sealBoundArgs(action.$$krateAction, bound, name);
+  return action.actionUrl + (action.actionUrl.includes('?') ? '&' : '?') + '__krate_bound=' + encodeURIComponent(token);
+}
+
 function setAttr(key: string, val: any): string {
   if (key === "children" || key === "key" || key === "ref" || key === "dangerouslySetInnerHTML") return "";
   const name = ATTR_ALIASES[key] || key;
   if (val == null || val === false) return "";
   if (val === true) return ` ${name}`;
   if (name === "action" && isServerAction(val)) {
-    return ` action="${escapeHTML(val.actionUrl)}" data-krate-action`;
+    return ` action="${escapeHTML(actionEndpoint(val, 'action'))}" data-krate-action`;
   }
   if (name === "formaction" && isServerAction(val)) {
-    return ` formaction="${escapeHTML(val.actionUrl)}" formmethod="post" data-krate-action`;
+    return ` formaction="${escapeHTML(actionEndpoint(val, 'formAction'))}" formmethod="post" data-krate-action`;
   }
   // Client function actions run only after hydration; they have no HTML form.
   if (typeof val === "function") return "";

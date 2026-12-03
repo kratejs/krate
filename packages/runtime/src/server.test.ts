@@ -54,6 +54,28 @@ describe('server actions', () => {
     expect(html).toContain('formmethod="post"');
     expect(html).toContain('data-krate-action');
   });
+
+  it('seals the arguments a server action was bound to into its URL', () => {
+    const prev = process.env.KRATE_ACTION_SECRET;
+    process.env.KRATE_ACTION_SECRET = 'test-secret';
+    try {
+      const bound = Object.assign(() => {}, {
+        actionUrl: '/__krate/action/a789',
+        $$krateAction: 'a789',
+        $$krateBound: ['row-1'],
+      });
+      const html = renderToString(jsx('form', { action: bound }));
+      const other = renderToString(jsx('form', { action: bound }));
+      expect(html).toMatch(/action="\/__krate\/action\/a789\?__krate_bound=k1\.[A-Za-z0-9_%-]+"/);
+      expect(html).not.toContain('row-1');
+      expect(html).not.toBe(other);
+      const unbound = Object.assign(() => {}, { actionUrl: '/__krate/action/a789', $$krateAction: 'a789', $$krateBound: [] });
+      expect(renderToString(jsx('form', { action: unbound }))).toContain('action="/__krate/action/a789" data-krate-action');
+    } finally {
+      if (prev === undefined) delete process.env.KRATE_ACTION_SECRET;
+      else process.env.KRATE_ACTION_SECRET = prev;
+    }
+  });
 });
 
 describe('clientBoundary', () => {
