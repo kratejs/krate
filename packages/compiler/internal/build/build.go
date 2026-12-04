@@ -426,6 +426,8 @@ type Builder struct {
 	paramBindings sync.Map
 	// shippedWarned dedupes KR8810 across the pages generated from one route.
 	shippedWarned sync.Map
+	// repeats hides identical island warnings printed for many pages.
+	repeats repeatFilter
 	// gspMemo caches one resolveStaticParamsPage result per page per build.
 	gspMemo sync.Map
 	// roundJobs holds the build's batched esbuild jobs, one per kind and key
@@ -1011,6 +1013,7 @@ func (b *Builder) BuildPages(pages []string) ([]*PageResult, error) {
 	var pageErrs []error
 
 	b.resetBuildCaches()
+	defer b.repeats.flush(b.stderr())
 	if err := b.prepareActions(); err != nil {
 		return nil, err
 	}
@@ -1270,6 +1273,7 @@ func (b *Builder) BuildAll() error {
 	defer b.closeJSWorker()
 
 	b.resetBuildCaches()
+	defer b.repeats.flush(b.stderr())
 	b.dropClientChunks()
 	b.islandMemo, b.ssrMemo = nil, nil
 	b.resetIslandEntries()
@@ -4077,6 +4081,7 @@ func (b *Builder) resetBuildCaches() {
 	tsstrip.ResetBlankedCache()
 	b.paramBindings = sync.Map{}
 	b.shippedWarned = sync.Map{}
+	b.repeats.flush(io.Discard)
 	// Go component parses are per-build.
 	b.goParseCache = nil
 	// Client boundary chunks are per-build: a dev rebuild must pick up edits
