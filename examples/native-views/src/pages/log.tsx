@@ -1,5 +1,6 @@
 import { createEffect, createSignal } from '@krate/runtime';
-import { getView, onViewMessage } from '@krate/app/window';
+import { onViewMessage } from '@krate/app/window';
+import { reportSize } from '../lib/report-size';
 
 export default function Log() {
   const [lines, setLines] = createSignal<string[]>([]);
@@ -9,11 +10,7 @@ export default function Log() {
   });
   // Tell the main page this view loaded, and at what size; again whenever the
   // layout resizes it.
-  createEffect(() => {
-    const report = () => void getView('main').post({ loaded: innerWidth + 'x' + innerHeight });
-    report();
-    addEventListener('resize', report);
-  });
+  createEffect(reportSize);
   return (
     <main>
       <h2>Log</h2>
