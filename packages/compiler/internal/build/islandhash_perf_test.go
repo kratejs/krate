@@ -133,10 +133,9 @@ func TestNameOutputsByContentCycle(t *testing.T) {
 	}
 }
 
-// TestNameOutputsByContentLargeSite names a site the size of the Genesis app
-// (520 island entries, 1300 server bundles, about 40 MB of text) in well under
-// a second. Renaming that repeated a scan of every output for every name took
-// a minute there.
+// TestNameOutputsByContentLargeSite names a large site (520 island entries,
+// 1300 server bundles, about 40 MB of text) in well under a second. Renaming
+// that repeated a scan of every output for every name took a minute.
 func TestNameOutputsByContentLargeSite(t *testing.T) {
 	if testing.Short() {
 		t.Skip("writes a large output tree")
@@ -155,9 +154,10 @@ func TestNameOutputsByContentLargeSite(t *testing.T) {
 	case raceEnabled:
 		limit = 20 * time.Second
 	case runtime.GOOS == "windows":
-		// Windows CI runners scan every one of the ~2700 writes and took 2 to
-		// 3 s; the regression this guards against took a minute.
-		limit = 10 * time.Second
+		// Windows CI runners scan every one of the ~2700 writes and usually
+		// take 2 to 3 s, but a slow one took 17 s; the regression this guards
+		// against took a minute.
+		limit = 40 * time.Second
 	}
 	if took > limit {
 		t.Errorf("naming took %v, want under %v", took, limit)
