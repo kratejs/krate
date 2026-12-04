@@ -58,3 +58,20 @@ func TestIgnoreAndSeverityOverride(t *testing.T) {
 		}
 	}
 }
+
+func TestRequestShellSkipsContentRules(t *testing.T) {
+	cfg := DefaultConfig()
+	shell := `<div id=root><!--suspense:page--><!--/suspense:page--></div>`
+	fs := runOne(t, Page{Route: "/", RelSource: "src/pages/index.tsx", HTML: doc(shell, "<title>App</title>"), JSBytes: 10}, cfg)
+	for _, f := range fs {
+		if f.Category == CategoryA11y || f.Category == CategorySEO {
+			t.Fatalf("a request-time shell must not get content findings: %+v", f)
+		}
+	}
+	// A prerendered region of a page is still linted.
+	rendered := `<div id=root><!--suspense:page--><p>hi</p><!--/suspense:page--></div><img src="/a.png">`
+	fs = runOne(t, Page{Route: "/", RelSource: "src/pages/index.tsx", HTML: doc(rendered, "")}, cfg)
+	if !hasRule(fs, "a11y/img-alt") {
+		t.Fatalf("expected img-alt on a prerendered page, got %+v", fs)
+	}
+}

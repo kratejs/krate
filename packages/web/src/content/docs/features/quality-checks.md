@@ -54,6 +54,11 @@ krate check && echo "quality gates passed"
 
 ## Built-in rules
 
+Rules read the HTML the build writes. A page rendered on every request (an
+async page, or `dynamic = "force-dynamic"`) ships only an empty shell, so the
+`a11y/*`, `seo/*` and `perf/image-dims` rules skip it; the size budgets still
+apply.
+
 | Rule | Category | Default | Flags |
 |------|----------|---------|-------|
 | `a11y/img-alt` | a11y | error | `<img>` missing an `alt` attribute |
