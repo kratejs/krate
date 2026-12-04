@@ -94,7 +94,9 @@ export function PathLabel() {
 	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &res); err != nil {
 		t.Fatalf("parsing browser output: %v\n%s", err, out)
 	}
-	if res.Msg != "x=1 as=/?x=1 p=/" || res.Path1 != "dep=/" || res.Stable != "effects=1" || len(res.Errors) > 0 {
+	// One run per mount, plus at most one for the query change: a query object
+	// with a new identity on every read would keep the effect looping.
+	if res.Msg != "x=1 as=/?x=1 p=/" || res.Path1 != "dep=/" || (res.Stable != "effects=1" && res.Stable != "effects=2") || len(res.Errors) > 0 {
 		t.Fatalf("unexpected browser result: %+v", res)
 	}
 }

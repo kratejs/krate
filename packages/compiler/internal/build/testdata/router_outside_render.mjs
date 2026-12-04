@@ -19,6 +19,10 @@ try {
   const path1 = await page.textContent("#dep");
   await page.click("#go");
   await page.waitForFunction(() => document.querySelector("#dep")?.textContent === "dep=/other");
+  // The deps-array effect runs after paint; wait for it, then give a looping
+  // effect time to show itself.
+  await page.waitForFunction(() => document.querySelector("#stable")?.textContent !== "effects=0");
+  await page.waitForTimeout(500);
   const stable = await page.textContent("#stable");
   console.log(JSON.stringify({ msg, path1, stable, errors }));
 } finally {
