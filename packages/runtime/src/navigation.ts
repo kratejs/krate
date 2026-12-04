@@ -115,6 +115,29 @@ export function krateRouteStore(): { subscribe: (cb: () => void) => () => void; 
   return { subscribe, getSnapshot };
 }
 
+let nowKey = '';
+let nowVal: { pathname: string; search: string; params: Record<string, string | string[]> } | null = null;
+
+/**
+ * The current route as plain values (search without the "?"), readable anywhere (not a hook): in an
+ * effect, an event handler or outside any component. The object keeps its
+ * identity while the URL is unchanged. In Krate-compiled code the read is
+ * tracked, so a binding that reads it follows navigation.
+ */
+export function krateCurrentRoute(): { pathname: string; search: string; params: Record<string, string | string[]> } {
+  if (getRequestContext()) {
+    const params = serverNav.useParams();
+    return { pathname: serverNav.usePathname(), search: serverNav.useSearchParams().toString(), params };
+  }
+  const s = routeState()();
+  const key = s.pathname + '\0' + s.search + '\0' + s.route;
+  if (!nowVal || key !== nowKey) {
+    nowKey = key;
+    nowVal = { pathname: s.pathname, search: s.search.replace(/^\?/, ''), params: matchRouteParams(s.route, s.pathname) };
+  }
+  return nowVal;
+}
+
 /** The params a route pattern matches in a pathname (see useParams). */
 export function krateMatchParams(route: string, pathname: string): Record<string, string | string[]> {
   return matchRouteParams(route, pathname);

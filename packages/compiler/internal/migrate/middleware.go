@@ -128,7 +128,7 @@ func rewriteNextMiddleware(src string) (string, []string, []string) {
     values.set(name, value);
   }
   return {
-    get: (name: string) => values.has(name) ? { name, value: values.get(name) } : undefined,
+    get: (name: string) => values.has(name) ? { name, value: values.get(name) as string } : undefined,
     getAll: () => [...values].map(([name, value]) => ({ name, value })),
     has: (name: string) => values.has(name),
   };

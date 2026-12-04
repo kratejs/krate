@@ -15,6 +15,9 @@ var (
 	nextIntlProviderTag  = regexp.MustCompile(`<NextIntlClientProvider\b((?:[^>"'{}]|"[^"]*"|'[^']*'|\{[^{}]*\})*)>`)
 	nextIntlModule       = regexp.MustCompile(`["'](next-intl(?:/[a-z]+)?|next/root-params)["']`)
 	nextIntlPluginCall   = regexp.MustCompile(`\bcreateNextIntlPlugin\b`)
+	nextIntlHookImport   = regexp.MustCompile(`(?m)^[ \t]*import[ \t]+(?:type[ \t]+)?\{([^}]*)\}[ \t]*from[ \t]+["']next-intl["']`)
+	nextIntlHookNames    = map[string]bool{"useLocale": true, "useTranslations": true, "useFormatter": true, "useMessages": true, "useNow": true, "useTimeZone": true}
+	useClientFirst       = regexp.MustCompile(`^\s*(?://[^\n]*\n\s*|/\*[\s\S]*?\*/\s*)*["']use client["']`)
 )
 
 // flagNextIntl reports the next-intl setup Krate does not load. next-intl's
@@ -93,7 +96,25 @@ func flagNextIntl(abs string, rep *Report) {
 				add(source, "getRequestConfig from next-intl/server is the request config that only the next-intl plugin loads; Krate never calls it, so load the messages (import(`../messages/${locale}.json`)) where the layout renders NextIntlClientProvider")
 				continue
 			}
-			add(source, strings.Join(names, ", ")+" from next-intl/server need the next-intl request config and the locale the next-intl middleware sets, neither of which Krate provides; use createTranslator({ locale, messages, namespace }) from next-intl with the locale from params")
+			add(source, strings.Join(names, ", ")+" from next-intl/server need the next-intl request config and the locale the next-intl middleware sets, neither of which Krate provides, so they fail at request time (for example with \"`getLocale` is not supported in Client Components\"); use createTranslator({ locale, messages, namespace }) from next-intl with the locale from params")
+		}
+		if !useClientFirst.MatchString(src) {
+			for _, m := range nextIntlHookImport.FindAllStringSubmatch(src, -1) {
+				var hooks []string
+				for _, spec := range strings.Split(m[1], ",") {
+					name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(spec), "type "))
+					if a, _, ok := strings.Cut(name, " as "); ok {
+						name = strings.TrimSpace(a)
+					}
+					if nextIntlHookNames[name] {
+						hooks = append(hooks, name)
+					}
+				}
+				if len(hooks) > 0 {
+					add(source, strings.Join(hooks, ", ")+" from next-intl are React hooks: in a module without \"use client\" that renders in a server component the build fails with KR8013; mark the module \"use client\" and pass locale and messages through NextIntlClientProvider, or compute the strings in the server component with createTranslator({ locale, messages, namespace })")
+					break
+				}
+			}
 		}
 		if strings.Contains(src, "next/root-params") {
 			add(source, "next/root-params has no Krate equivalent; read the segment from the page or layout params (await params).locale")

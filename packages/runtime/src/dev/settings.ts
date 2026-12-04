@@ -27,7 +27,7 @@ export const DEFAULT_SETTINGS: Settings = {
   openOnRuntime: true,
   consoleIssues: true,
   showWarnings: true,
-  collapsed: false,
+  collapsed: true,
 };
 
 const CORNERS: Corner[] = ['bl', 'br', 'tl', 'tr'];

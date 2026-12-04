@@ -255,9 +255,23 @@ func mergeExtend(dst, ext *TailwindTheme) {
 		if dst.Colors == nil {
 			dst.Colors = map[string]map[string]string{}
 		}
-		for k, v := range ext.Colors {
-			dst.Colors[k] = v
+		mergeColorShades(dst.Colors, ext.Colors)
+	}
+}
+
+// mergeColorShades deep-merges extend colors into dst: a name that already
+// has shades keeps them and gains or overrides the extended ones. The shade
+// maps are copied so a shared default palette is never mutated.
+func mergeColorShades(dst, ext map[string]map[string]string) {
+	for name, shades := range ext {
+		merged := make(map[string]string, len(dst[name])+len(shades))
+		for k, v := range dst[name] {
+			merged[k] = v
 		}
+		for k, v := range shades {
+			merged[k] = v
+		}
+		dst[name] = merged
 	}
 }
 

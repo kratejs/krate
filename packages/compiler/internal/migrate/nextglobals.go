@@ -116,7 +116,7 @@ func rewriteNextGlobalImports(src string) (string, []string, []string) {
 	}
 	for _, tag := range imageTags {
 		if dynamicImageSrc(out, tag) {
-			manual = append(manual, "<"+tag+"> gets a src that is not a literal string: Krate's <Image> optimises images during the build and fails with KR8803 when src is only known at run time; render a plain <img> for those images")
+			manual = append(manual, "<"+tag+"> gets a src that is not a literal string: Krate optimises <Image> during the build, so in a prerendered page a src only known at run time fails with KR8803, and in a page rendered per request (async page, fetched data) it renders a plain <img> without resizing, srcset or blur placeholder (className and other props are kept); check these images and use a plain <img> where that is what you want")
 		}
 	}
 	return out, rewrites, manual

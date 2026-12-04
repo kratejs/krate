@@ -487,13 +487,7 @@ func (g *middlewareGate) middlewareView(r *http.Request) (string, string) {
 	if r.Method != http.MethodPost || !isActionPath(r.URL.Path) {
 		return requestFullURL(r), r.URL.Path
 	}
-	ret := sanitizeActionReturn(r.URL.Query().Get("__krate_return"), r)
-	if ret == "" {
-		ret = sanitizeActionReturn(r.Header.Get("X-Krate-Return"), r)
-	}
-	if ret == "" {
-		ret = sanitizeActionReturn(r.Header.Get("Referer"), r)
-	}
+	ret := actionPageOf(r)
 	u, err := url.Parse(ret)
 	if ret == "" || err != nil || u.Path == "" {
 		return requestFullURL(r), r.URL.Path
@@ -514,6 +508,18 @@ func (g *middlewareGate) middlewareView(r *http.Request) (string, string) {
 		page += "?" + u.RawQuery
 	}
 	return requestBaseURL(r) + page, p
+}
+
+// actionPageOf is the same-origin page a server action POST came from, or "".
+func actionPageOf(r *http.Request) string {
+	ret := sanitizeActionReturn(r.URL.Query().Get("__krate_return"), r)
+	if ret == "" {
+		ret = sanitizeActionReturn(r.Header.Get("X-Krate-Return"), r)
+	}
+	if ret == "" {
+		ret = sanitizeActionReturn(r.Header.Get("Referer"), r)
+	}
+	return ret
 }
 
 // fileExists reports whether the middleware module is on disk. Outside dev it
@@ -557,6 +563,13 @@ func (g *middlewareGate) apply(w http.ResponseWriter, r *http.Request, next http
 	case jsruntime.MiddlewareResponse:
 		if g.dev {
 			clearServerCrash("Middleware")
+		}
+		if res.Status >= 300 && res.Status < 400 && r.Method == http.MethodPost && isActionPath(r.URL.Path) && actionPageOf(r) == "" {
+			// Middleware saw the action path, not a page; following its
+			// redirect would land on a URL that cannot take the POST.
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "server action posted without a page (no Referer or X-Krate-Return header), so middleware could not decide; it answered with a redirect that is not followed", http.StatusBadRequest)
+			return
 		}
 		writeHeaderPairs(w.Header(), stripMiddlewareHeaders(res.Headers))
 		status := res.Status

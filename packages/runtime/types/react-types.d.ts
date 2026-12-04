@@ -12,7 +12,8 @@
  *   `Element`, which React-typed props (`children: ReactNode`) reject.
  *
  * Importing this file makes `JSX.Element` also a `React.ReactElement`, so it is
- * assignable to `ReactNode` in both setups. Include it once, for example:
+ * assignable to `ReactNode` in both setups, and sets `JSX.ElementType` so
+ * components that return `ReactNode` are valid JSX tags. Include it once, for example:
  *
  *   // src/krate-react.d.ts
  *   import "@krate/runtime/react-types";
@@ -20,9 +21,23 @@
  * It needs @types/react; plain Krate apps should not import it.
  */
 declare global {
+  namespace Krate {
+    // React handlers, refs and HTML props use React's wider types; see jsx-types.
+    interface ReactCompat {
+      react: true;
+    }
+  }
+
   namespace JSX {
     // eslint-disable-next-line @typescript-eslint/no-empty-object-type
     interface Element extends React.ReactElement<any, any> {}
+
+    // React components may return any ReactNode (Suspense, icon libraries,
+    // Radix); TS 5.1+ reads this to validate a component's return type.
+    type ElementType =
+      | string
+      | ((props: any) => React.ReactNode | Promise<React.ReactNode>)
+      | (new (props: any) => React.Component<any, any>);
   }
 }
 

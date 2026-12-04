@@ -96,6 +96,9 @@ rules are Next.js's:
   them, so set `openGraph.description` to get `og:description`.
 - `metadataBase` resolves relative URLs in `alternates`, `openGraph`, `twitter` and
   `manifest`; its path is a prefix. A segment inherits it from the layouts above.
+  A URL that starts with `./` (`alternates: { canonical: './' }`, `openGraph: { url:
+  './' }`) is relative to the page's own path, as in Next.js: on `/blog/post` it is
+  `https://example.com/blog/post`, and on the home page `https://example.com/`.
   `icons` keep the URL as written, as in Next.js (a relative icon is served from the
   site itself).
 - An explicit `<Head>` on the page still wins over its metadata for the same tag, and
@@ -132,7 +135,8 @@ see the tag without it. Compute it from plain values, pass it as a prop, or use
 
 `title`, `description`, `applicationName`, `authors`, `generator`, `keywords`,
 `referrer`, `creator`, `publisher`, `robots` (a string, or an object with
-`googleBot`), `alternates` (`canonical`, `languages`, `media`, `types`), `openGraph`
+`googleBot` whose `index`, `follow`, `max-snippet`, `max-image-preview` and
+`max-video-preview` are printed in Next.js's order), `alternates` (`canonical`, `languages`, `media`, `types`), `openGraph`
 (including `article` and `profile` fields, images, videos, audio), `twitter`,
 `icons`, `manifest`, `themeColor`, `colorScheme`, `viewport`, `verification`,
 `appleWebApp`, `formatDetection`, `category`, `itunes`, `appLinks`, `archives`,

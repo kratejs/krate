@@ -142,11 +142,11 @@ func (b *Builder) verifyProviderChain(lp *layoutProviders) (why *diag.Diagnostic
 	html, err := b.buildIslandSSR(src, lp.Module.ResolveDir, b.newIslandSink(), prov, "")
 	var be *bundleError
 	if errors.As(err, &be) {
-		msg := "the providers of this layout (" + strings.Join(lp.Tags, ", ") + ") could not be bundled for the islands, so the layout renders its children without them: " + err.Error()
+		msg := "the providers of this layout (" + strings.Join(lp.Tags, ", ") + ") could not be bundled for the islands, so the layout renders its children without them: " + summarizeBundleError(err.Error())
 		hint := "check the provider's imports"
 		if len(lp.PropImports) > 0 {
 			msg = "the props of " + strings.Join(lp.Tags, ", ") + " in this layout use " + strings.Join(lp.PropImports, ", ") +
-				", which cannot run in the browser, so prerendered pages render the layout's children without the provider (pages rendered per request, such as async pages, keep it, with Promise props awaited): " + err.Error()
+				", which cannot run in the browser, so prerendered pages render the layout's children without the provider (pages rendered per request, such as async pages, keep it, with Promise props awaited): " + summarizeBundleError(err.Error())
 			hint = "if the pages below need the provider (their components call its hooks), render them per request: make the layout async or export `dynamic = \"force-dynamic\"` from the pages; otherwise fetch the data in the page or an API route, or build the provider's props from browser-safe imports"
 		}
 		d := diag.Diagnostic{File: lp.Layout, Line: lp.Line, Col: lp.Col, Message: msg, Hint: hint, Severity: diag.SeverityWarning}.WithCode(diag.CodeLayoutProvider)

@@ -1068,6 +1068,19 @@ function headText(c) {
   return String(c);
 }
 var headKeys = { meta: ["name", "property", "http-equiv", "charset"], link: ["rel"] };
+function headAttrName(a) { return a === "className" ? "class" : a === "httpEquiv" ? "http-equiv" : a; }
+function headAttrs(p) {
+  var out = {};
+  for (var a in p) {
+    if (a === "children" || a === "key" || a === "ref" || p[a] == null || p[a] === false) continue;
+    out[headAttrName(a)] = p[a] === true ? "" : String(p[a]);
+  }
+  return out;
+}
+function headSame(el, attrs) {
+  for (var n in attrs) if (el.getAttribute(n) !== attrs[n]) return false;
+  return true;
+}
 function headApply(children) {
   var list = headList(children, []);
   for (var i = 0; i < list.length; i++) {
@@ -1075,18 +1088,24 @@ function headApply(children) {
     if (v.type === "title") { document.title = headText(p.children); continue; }
     var keys = headKeys[v.type];
     if (!keys) continue;
+    var attrs = headAttrs(p);
+    var found = document.head.querySelectorAll(v.type);
     var el = null;
     for (var k = 0; k < keys.length && !el; k++) {
       var key = keys[k], want = p[key];
       if (want == null || (key === "rel" && want !== "canonical")) continue;
-      var found = document.head.querySelectorAll(v.type);
       for (var j = 0; j < found.length; j++) if (found[j].getAttribute(key) === String(want)) { el = found[j]; break; }
     }
-    if (!el) { el = document.createElement(v.type); document.head.appendChild(el); }
-    for (var a in p) {
-      if (a === "children" || p[a] == null || p[a] === false) continue;
-      el.setAttribute(a === "className" ? "class" : a === "httpEquiv" ? "http-equiv" : a, p[a] === true ? "" : String(p[a]));
+    // A link other than the canonical one is the same tag when every attribute
+    // matches: the server render already put it in the head.
+    if (!el && v.type === "link") {
+      for (var m = 0; m < found.length; m++) if (headSame(found[m], attrs)) { el = found[m]; break; }
     }
+    var fresh = !el;
+    if (fresh) el = document.createElement(v.type);
+    for (var name in attrs) el.setAttribute(name, attrs[name]);
+    // Attributes first: a <link rel=preload> appended bare is warned about.
+    if (fresh) document.head.appendChild(el);
   }
 }
 export function Head(props) {
@@ -1320,7 +1339,7 @@ func (b *Builder) clientChunkOptions(guard *unavailableGuard) (api.BuildOptions,
 		External:          []string{"preact", "preact/compat", "preact/hooks", "preact/jsx-runtime"},
 		Inject:            []string{shim},
 		Metafile:          true,
-		Plugins:           []api.Plugin{purePrunePlugin(b.Root), guard.plugin(), islandCSSPlugin(b.newIslandSink()), clientOnlyMarkersPlugin(true), actionServerBundlePlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), reactDOMHintsPlugin(b.Root), reactCompatPlugin(b.Root), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin()},
+		Plugins:           []api.Plugin{purePrunePlugin(b.Root), guard.plugin(), islandCSSPlugin(b.newIslandSink()), clientOnlyMarkersPlugin(true), actionServerBundlePlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), reactDOMHintsPlugin(b.Root), reactCompatPlugin(b.Root), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin(), realpathImportsPlugin()},
 		LogLevel:          api.LogLevelSilent,
 	}
 	if err := withContextKeys(&opts, b.Root, filepath.Join(b.Cfg.OutDir, ".krate")); err != nil {
@@ -2025,7 +2044,7 @@ func (c *clientSSRImpls) options(plugin *api.Plugin, guard *unavailableGuard) (a
 	// The modules share their options, so the pure-module plugin shares its
 	// resolutions across them.
 	plugins := []api.Plugin{purePrunePluginMemo(c.root, &c.memo), guard.plugin(), serverCSSPlugin(c.root, c.basePath, c.res), *plugin}
-	plugins = append(plugins, clientOnlyMarkersPlugin(false), actionServerBundlePlugin(c.res, c.actions, c.basePath), pathAliasPlugin(c.res), reactDOMHintsPlugin(c.root), reactServerCompatPlugin(c.root), routerHooksPlugin(c.root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin(), preactRequirePlugin())
+	plugins = append(plugins, clientOnlyMarkersPlugin(false), actionServerBundlePlugin(c.res, c.actions, c.basePath), pathAliasPlugin(c.res), reactDOMHintsPlugin(c.root), reactServerCompatPlugin(c.root), routerHooksPlugin(c.root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin(), preactRequirePlugin(true), realpathImportsPlugin())
 	shim, err := boundaryShims(filepath.Dir(c.bundleDir))
 	if err != nil {
 		return api.BuildOptions{}, err
@@ -2347,7 +2366,11 @@ var preactRequireTargets = map[string]string{
 // module into a small ESM wrapper over the external Preact module. A plain
 // external require would load Preact's CommonJS build, a second copy next to
 // the ESM one the rest of the bundle imports, with its own hook state.
-func preactRequirePlugin() api.Plugin {
+// With server set, require("react") resolves to the server React module (see
+// reactServerCompatPlugin), so a CommonJS dependency such as
+// use-sync-external-store/shim reads the getServerSnapshot-aware
+// useSyncExternalStore too.
+func preactRequirePlugin(server bool) api.Plugin {
 	const ns = "krate-preact-require"
 	return api.Plugin{
 		Name: "krate-preact-require",
@@ -2356,10 +2379,17 @@ func preactRequirePlugin() api.Plugin {
 				if args.Kind != api.ResolveJSRequireCall {
 					return api.OnResolveResult{}, nil
 				}
+				if server && args.Path == "react" {
+					return api.OnResolveResult{Path: "react", Namespace: ns}, nil
+				}
 				return api.OnResolveResult{Path: preactRequireTargets[args.Path], Namespace: ns}, nil
 			})
 			b.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: ns}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 				q := strconv.Quote(args.Path)
+				if server && args.Path == "react" {
+					src := "export * from \"react\";\nexport { default } from \"react\";\n"
+					return api.OnLoadResult{Contents: &src, Loader: api.LoaderJS}, nil
+				}
 				src := "export * from " + q + ";\n"
 				if args.Path == "preact/compat" {
 					src += "export { default } from " + q + ";\n"

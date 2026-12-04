@@ -218,3 +218,37 @@ export const config = { matcher: ["/dashboard/:path*", "/login"] };
 		t.Errorf("a page rewrite must not move the action: %d ran=%q", rec.Code, ran)
 	}
 }
+
+// A locale-prefix middleware redirects any path without a locale. When an
+// action POST names no page, that redirect would point at a URL that cannot
+// take the POST, so it is refused with a clear status instead.
+func TestMiddlewareActionWithoutPageDoesNotRedirect(t *testing.T) {
+	t.Parallel()
+	g := newGate(t, `
+export function middleware(request) {
+  const u = new URL(request.url);
+  if (!/^\/en(\/|$)/.test(u.pathname)) return Response.redirect(new URL("/en" + u.pathname, u), 307);
+}
+export const config = { matcher: "/((?!api|_next|.*\\..*).*)" };
+`, false)
+	h := g.wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	post := func(path string, set func(r *http.Request)) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "http://example.com"+path, nil)
+		set(r)
+		h.ServeHTTP(rec, r)
+		return rec
+	}
+	rec := post("/__krate/action/abc", func(r *http.Request) {})
+	if rec.Code != 400 || rec.Header().Get("Location") != "" {
+		t.Errorf("no page: %d Location=%q", rec.Code, rec.Header().Get("Location"))
+	}
+	rec = post("/__krate/action/abc", func(r *http.Request) { r.Header.Set("X-Krate-Return", "/en/contact") })
+	if rec.Code != 204 {
+		t.Errorf("with page: %d", rec.Code)
+	}
+	rec = post("/contact", func(r *http.Request) {})
+	if rec.Code != 307 {
+		t.Errorf("ordinary POST keeps its redirect: %d", rec.Code)
+	}
+}

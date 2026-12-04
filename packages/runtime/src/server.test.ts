@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { installRenderStore, withCacheScope, type CacheScope } from './cache-scope';
 import { clientBoundary, jsx, lazy, renderToString, renderToStringAsync, Script, Style } from './server';
+import { takeHead } from './head-tags';
 
 describe('renderToString', () => {
   it('renders nested elements and escapes text', () => {
@@ -53,6 +54,30 @@ describe('server actions', () => {
     expect(html).toContain('formaction="/__krate/action/a456"');
     expect(html).toContain('formmethod="post"');
     expect(html).toContain('data-krate-action');
+  });
+
+  it('seals the arguments a server action was bound to into its URL', () => {
+    const prev = process.env.KRATE_ACTION_SECRET;
+    process.env.KRATE_ACTION_SECRET = 'test-secret';
+    try {
+      const bound = Object.assign(() => {}, {
+        actionUrl: '/__krate/action/a789',
+        $$krateAction: 'a789',
+        $$krateBound: ['row-1'],
+      });
+      const html = renderToString(jsx('form', { action: bound }));
+      const other = renderToString(jsx('form', { action: bound }));
+      expect(html).toMatch(/action="\/__krate\/action\/a789\?__krate_bound=k1\.[A-Za-z0-9_%-]+"/);
+      expect(html).not.toContain('row-1');
+      expect(html).not.toBe(other);
+      const inline = Object.assign(() => {}, { actionUrl: '/__krate/action/a789?__krate_args=k1.X', $$krateAction: 'a789', $$krateBound: [1] });
+      expect(renderToString(jsx('form', { action: inline }))).toContain('action="/__krate/action/a789?__krate_args=k1.X"');
+      const unbound = Object.assign(() => {}, { actionUrl: '/__krate/action/a789', $$krateAction: 'a789', $$krateBound: [] });
+      expect(renderToString(jsx('form', { action: unbound }))).toContain('action="/__krate/action/a789" data-krate-action');
+    } finally {
+      if (prev === undefined) delete process.env.KRATE_ACTION_SECRET;
+      else process.env.KRATE_ACTION_SECRET = prev;
+    }
   });
 });
 
@@ -374,5 +399,36 @@ describe('React element types on the server', () => {
   it('rejects an unknown element type instead of printing it as a tag', async () => {
     expect(() => renderToString(jsx({ nope: 1 } as any, {}))).toThrow(/Cannot render an element whose type is an object/);
     await expect(renderToStringAsync(jsx({ $$typeof: Symbol.for('react.portal') } as any, {}))).rejects.toThrow(/react\.portal/);
+  });
+});
+
+describe('bare <meta> and <link> in a request-time render', () => {
+  const page = (...kids: unknown[]) => jsx('main', { children: kids as never });
+
+  it('are lifted out of the body into the head markers', async () => {
+    const html = await renderToStringAsync(
+      page(jsx('link', { rel: 'icon', href: '/favicon.ico' }), jsx('meta', { name: 'theme-color', content: '#fff' }), jsx('h1', { children: 'x' })),
+    );
+    const split = takeHead(html);
+    expect(split.head).toContain('<link rel="icon" href="/favicon.ico">');
+    expect(split.head).toContain('<meta name="theme-color" content="#fff">');
+    expect(split.html).toBe('<main><h1>x</h1></main>');
+  });
+
+  it('stay in place for stylesheets without precedence, microdata, svg and noscript', () => {
+    const html = renderToString(
+      page(
+        jsx('link', { rel: 'stylesheet', href: '/a.css' }),
+        jsx('meta', { itemProp: 'name', content: 'n' }),
+        jsx('svg', { children: jsx('meta', { name: 'x', content: 'y' }) }),
+        jsx('noscript', { children: jsx('link', { rel: 'icon', href: '/n.ico' }) }),
+      ),
+    );
+    expect(html).not.toContain('krate-head');
+  });
+
+  it('hoist a stylesheet that has a precedence, without the precedence attribute', () => {
+    const split = takeHead(renderToString(page(jsx('link', { rel: 'stylesheet', href: '/a.css', precedence: 'default' }))));
+    expect(split.head).toBe('<link rel="stylesheet" href="/a.css">');
   });
 });

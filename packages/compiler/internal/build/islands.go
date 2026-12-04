@@ -401,7 +401,8 @@ func (b *Builder) buildIslands(owner string, exts []irtree.ExternalComponent, im
 				// separate Preact trees and do not see it.
 				hint = "a missing provider must be rendered inside the island (in the module that uses the hook), not in a layout; " + hint
 			}
-			b.printIslandWarning(e, diag.CodeIslandClientOnly, "island "+e.ID+" stays client-only: server render failed: "+err.Error(), hint)
+			reason, hint := islandSSRReason(err.Error(), hint)
+			b.printIslandWarning(e, diag.CodeIslandClientOnly, "island "+e.ID+" stays client-only: server render failed: "+reason, hint)
 			continue
 		}
 		ssrHTML[e.ID] = html
@@ -516,6 +517,9 @@ func (b *Builder) printIslandWarning(e irtree.ExternalComponent, code diag.Code,
 		File: e.File, Line: e.Line, Col: e.Col,
 		Message: msg, Hint: hint, Severity: diag.SeverityWarning,
 	}.WithCode(code)
+	if !b.repeats.first(d.Error()+"\x00"+d.Hint, string(code)+" warning for "+b.relPath(e.File)+":"+strconv.Itoa(e.Line)) {
+		return
+	}
 	fmt.Fprintf(b.stderr(), "  %sWarning:%s %s\n", cYellow, cReset, d.Error())
 	if d.Hint != "" {
 		fmt.Fprintf(b.stderr(), "      hint: %s\n", d.Hint)
@@ -1245,6 +1249,11 @@ func routerHooksPlugin(root string) api.Plugin {
 				contents += "export { Head, Image, Link } from \"krate-boundary-tags\";\n"
 				return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: root}, nil
 			})
+			// The shim below imports the value hooks through this name: a plain
+			// "@krate/runtime" from inside the namespace is the real entry.
+			pb.OnResolve(api.OnResolveOptions{Filter: `^krate-value-hooks$`}, func(api.OnResolveArgs) (api.OnResolveResult, error) {
+				return api.OnResolveResult{Path: "@krate/runtime", Namespace: ns}, nil
+			})
 			pb.OnResolve(api.OnResolveOptions{Filter: `^krate-boundary-tags$`}, func(api.OnResolveArgs) (api.OnResolveResult, error) {
 				return api.OnResolveResult{Path: "krate-boundary-tags", Namespace: ns}, nil
 			})
@@ -1255,7 +1264,7 @@ func routerHooksPlugin(root string) api.Plugin {
 // nextNavigationShim is next/navigation for a package in a React-model
 // bundle: the runtime's hooks and navigation errors, plus the Next.js names
 // the runtime has no use for, so a package importing them still builds.
-const nextNavigationShim = `export { usePathname, useSearchParams, useParams, useRouter, useSelectedLayoutSegment, useSelectedLayoutSegments, redirect, permanentRedirect, notFound, forbidden, unauthorized } from "@krate/runtime";
+const nextNavigationShim = `export { usePathname, useSearchParams, useParams, useRouter, useSelectedLayoutSegment, useSelectedLayoutSegments, redirect, permanentRedirect, notFound, forbidden, unauthorized } from "krate-value-hooks";
 export const ReadonlyURLSearchParams = URLSearchParams;
 export const RedirectType = { push: "push", replace: "replace" };
 // Krate renders a page's head itself; styles a package collects this way are
@@ -1877,4 +1886,15 @@ func (b *Builder) markIslandCallSites(exts []irtree.ExternalComponent, ssrHTML m
 		loc := jsxsrc.Location(rel, ast.Pos{Line: e.Line, Col: e.Col})
 		ssrHTML[e.ID] = renderer.MarkCompRoots(html, jsxsrc.CompToken(name, loc))
 	}
+}
+
+// islandSSRReason rewords the failure of an island's build-time render. A
+// component that suspends makes Preact say to use its async renderer, which
+// is not something a Krate author can do; say what to do in Krate instead.
+func islandSSRReason(reason, hint string) (string, string) {
+	if strings.Contains(reason, "renderToStringAsync") {
+		return "a component suspended (it threw a Promise, as a data fetch or an SWR fallback with a Promise does)",
+			"this page is prerendered, so the island cannot wait for data: render it per request (make the page async or export `dynamic = \"force-dynamic\"`), or keep the island client-only intentionally"
+	}
+	return reason, hint
 }

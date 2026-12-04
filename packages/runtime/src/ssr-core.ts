@@ -643,6 +643,14 @@ export function createSSRCore(opts: SSRCoreOptions): SSRCore {
     return thenable(makeProxy(), makeProxy);
   }
 
+  // The path of the request without its query, what "./" metadata URLs
+  // resolve against. A request with no url has only its route pattern.
+  function requestPathname(req: RenderRequest): string {
+    const raw = req.url || req.route || "/";
+    const path = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, "") : raw;
+    return path.split(/[?#]/)[0] || "/";
+  }
+
   function buildProps(req: RenderRequest, tracker?: QueryTracker): Record<string, any> {
     // Page-level data fetching (getStaticProps/getServerSideProps) has been
     // removed; per-request data is provided by server components (@server),
@@ -700,7 +708,7 @@ export function createSSRCore(opts: SSRCoreOptions): SSRCore {
               // and cache scope: its fetches share the data cache with the
               // page's, and the tags it declares are recorded on the entry.
               const [head, body] = await Promise.all([
-                metadataHeadTags(segments, { params: props.params ?? thenableRecord({}), searchParams: props.searchParams }),
+                metadataHeadTags(segments, { params: props.params ?? thenableRecord({}), searchParams: props.searchParams, pathname: requestPathname(req) }),
                 renderToStringAsync(jsx(Component, props)),
               ]);
               return head ? HEAD_OPEN + head + HEAD_CLOSE + body : body;

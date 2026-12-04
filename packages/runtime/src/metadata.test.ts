@@ -94,3 +94,45 @@ describe('metadataBase', () => {
     expect(await head([{ metadataBase }, page])).toBe(await head([md]));
   });
 });
+
+describe('relative URLs and robots', () => {
+  async function tags(chain: Array<Record<string, unknown>>, pathname?: string): Promise<string> {
+    const r = await resolveMetadata(chain.map((metadata) => ({ mod: { metadata } })) as never, { params: {}, searchParams: {} } as never);
+    return renderMetadataTags(r.metadata, r.templates, pathname);
+  }
+  const base = new URL('https://example.com');
+
+  it('resolves "./" against the page path, as Next.js does', async () => {
+    const md = { metadataBase: base, alternates: { canonical: './' }, openGraph: { url: './' } };
+    const out = await tags([md], '/blog/post');
+    expect(out).toContain('<link rel="canonical" href="https://example.com/blog/post">');
+    expect(out).toContain('og:url" content="https://example.com/blog/post"');
+    expect(await tags([md], '/')).toContain('<link rel="canonical" href="https://example.com/">');
+  });
+
+  it('resolves "./name" below the page path and never leaves "/./"', async () => {
+    const md = { metadataBase: base, alternates: { canonical: './amp' } };
+    expect(await tags([md], '/blog/post')).toContain('href="https://example.com/blog/post/amp"');
+    expect(await tags([md])).toContain('href="https://example.com/amp"');
+    expect(await tags([md], '/blog/post')).not.toContain('/./');
+  });
+
+  it('keeps googleBot extras with their Next.js spelling and order', async () => {
+    const out = await tags([
+      {
+        robots: {
+          index: true,
+          follow: true,
+          googleBot: { index: true, follow: false, 'max-video-preview': -1, 'max-image-preview': 'large', 'max-snippet': -1 },
+        },
+      },
+    ]);
+    expect(out).toContain('<meta name="robots" content="index, follow">');
+    expect(out).toContain('<meta name="googlebot" content="index, nofollow, max-video-preview:-1, max-image-preview:large, max-snippet:-1">');
+  });
+
+  it('prints noindex and boolean directives, and still reads the camelCase extras', async () => {
+    const out = await tags([{ robots: { index: false, follow: false, noarchive: true, maxSnippet: 20 } }]);
+    expect(out).toContain('content="noindex, nofollow, noarchive, max-snippet:20"');
+  });
+});

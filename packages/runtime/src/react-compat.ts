@@ -199,6 +199,12 @@ function build(c: any, options: any): ReactCompatExtras {
         if (vnode.type === 'form' && isPlainAction(p.action)) {
           const box: FormBox = { fn: p.action };
           p.action = undefined;
+          // Server render: the form posts to the action without JavaScript.
+          const post = (box.fn as { $$krateFormURL?: unknown }).$$krateFormURL;
+          if (typeof post === 'string' && typeof document === 'undefined') {
+            p.action = post;
+            if (p.method == null) p.method = 'post';
+          }
           withRef(vnode, (el) => { el.__krateForm = box; });
           p.children = createElement(FormScope, { box }, p.children);
         } else if (isPlainAction(p.formAction)) {
@@ -218,6 +224,25 @@ function build(c: any, options: any): ReactCompatExtras {
 
   function requestFormReset(form: HTMLFormElement): void {
     form.reset();
+  }
+
+  // A dispatch wrapping a server action also names the endpoint a form posts to
+  // without JavaScript, with the initial state as the leading argument (the
+  // compat form hook renders it during a server render).
+  function markNativePost(dispatch: any, action: any, initial: unknown, permalink: unknown): void {
+    if (typeof action !== 'function' || typeof action.$$krateAction !== 'string' || typeof action.actionUrl !== 'string') return;
+    if (Array.isArray(action.$$krateBound) && action.$$krateBound.length > 0) return;
+    let first = 'null';
+    try {
+      first = JSON.stringify(initial === undefined ? null : initial) ?? 'null';
+    } catch {
+      first = 'null';
+    }
+    let target = action.actionUrl + '?__krate_args=' + encodeURIComponent('[' + first + ']');
+    if (typeof permalink === 'string' && permalink.startsWith('/') && !permalink.startsWith('//')) {
+      target += '&__krate_return=' + encodeURIComponent(permalink);
+    }
+    Object.defineProperty(dispatch, '$$krateFormURL', { value: target });
   }
 
   function useActionState<S>(
@@ -261,6 +286,7 @@ function build(c: any, options: any): ReactCompatExtras {
       });
     }, []);
     if (failure) throw failure.error;
+    if (!dispatch.$$krateFormURL) markNativePost(dispatch, action, initialState, _permalink);
     return [state, dispatch, pending];
   }
 

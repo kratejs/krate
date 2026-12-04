@@ -64,6 +64,11 @@ instead of shipping a broken image:
   its props through to `<Image>` (`<Image {...props} />` or `src={src}`) is
   resolved for each call site, so it works when every call site passes such a
   value. `alt`, `sizes` and `className` may be expressions.
+  This applies to pages rendered at build time. In a page rendered per request
+  (an `async` page, or data fetched at run time) a `src` only known at run time
+  cannot be optimised: the `<Image>` renders a plain `<img>` with the props you
+  passed (`className`, `style`, `width`, `height`, `data-*`), lazy loading unless
+  `priority` is set, and no resizing, `srcset` or blur placeholder.
 - `KR8804` (warning) - no `alt`. Write `alt=""` for decorative images.
 
 With a `basePath`, the generated `src` and `srcset` URLs are prefixed with it.

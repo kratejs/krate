@@ -74,6 +74,8 @@ func newClientSSRImpls(res *bundler.ImportResolver, results []*PageResult, root,
 // serverBundleRun compiles the server bundles of pages that share their
 // resolutions and the sources their plugins derive from project files.
 type serverBundleRun struct {
+	// repeats hides a bundle error that every page of a layout repeats.
+	repeats        repeatFilter
 	impls          *clientSSRImpls
 	root, outDir   string
 	bundleDir      string
@@ -204,7 +206,7 @@ func (r *serverBundleRun) compile(page *PageResult, logf func(format string, arg
 			"@krate/runtime",
 			"@krate/runtime/*",
 		},
-		Plugins: serverBundlePlugins(page, absSource, append(composed, reactServerShimPlugin(), serverCSSPlugin(root, actionBasePath, res), cbPlugin, unusedClientModulePlugin(files), serverExportPlugin(page.ServerExports, absSource, files), goServerBundlePlugin(page.GoBaked, root, files), actionServerBundlePlugin(res, actionModules, actionBasePath), inlineActionPlugin(root, actionBasePath), serverRuntimeTagsPlugin(), serverGlobalsPlugin(root), pathAliasPlugin(res), externalNodeModulesPluginMemo(outPath, serverMemo))...),
+		Plugins: serverBundlePlugins(page, absSource, append(composed, reactServerShimPlugin(), serverCSSPlugin(root, actionBasePath, res), cbPlugin, unusedClientModulePlugin(files), serverExportPlugin(page.ServerExports, absSource, files), goServerBundlePlugin(page.GoBaked, root, files), actionServerBundlePlugin(res, actionModules, actionBasePath), inlineActionPlugin(root, actionBasePath), serverRuntimeTagsPlugin(), serverGlobalsPlugin(root), pathAliasPlugin(res), realpathImportsPlugin(), externalNodeModulesPluginMemo(outPath, serverMemo))...),
 		Stdin: &api.StdinOptions{
 			Loader:     api.LoaderTSX,
 			Contents:   stdinContents,
@@ -217,6 +219,9 @@ func (r *serverBundleRun) compile(page *PageResult, logf func(format string, arg
 
 	if len(result.Errors) > 0 {
 		for _, e := range result.Errors {
+			if !r.repeats.first(e.Text, "the server bundle error above") {
+				continue
+			}
 			logf("  %sServer bundle error (%s):%s %s\n", cYellow, page.SourcePath, cReset, e.Text)
 		}
 		failures = append(failures, fmt.Errorf("%s", result.Errors[0].Text))
@@ -287,6 +292,7 @@ func compileServerBundlesWith(impls *clientSSRImpls, results []*PageResult, root
 	}
 
 	wg.Wait()
+	run.repeats.flush(os.Stderr)
 	if impls.link {
 		run.linkPageBundles()
 	}

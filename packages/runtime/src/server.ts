@@ -474,16 +474,26 @@ function styleString(value: Record<string, unknown>): string {
   return out.join(";");
 }
 
+// The endpoint of a server action. Arguments fixed with .bind() travel sealed
+// in the URL (see action-seal.ts), never in the clear. An inline action's URL
+// already carries its sealed captures in __krate_args.
+function actionEndpoint(action: any, name: string): string {
+  const bound = action.$$krateBound;
+  if (!Array.isArray(bound) || bound.length === 0 || typeof action.$$krateAction !== 'string' || action.actionUrl.includes('__krate_args=')) return action.actionUrl;
+  const token = sealBoundArgs(action.$$krateAction, bound, name);
+  return action.actionUrl + (action.actionUrl.includes('?') ? '&' : '?') + '__krate_bound=' + encodeURIComponent(token);
+}
+
 function setAttr(key: string, val: any): string {
   if (key === "children" || key === "key" || key === "ref" || key === "dangerouslySetInnerHTML") return "";
   const name = ATTR_ALIASES[key] || key;
   if (val == null || val === false) return "";
   if (val === true) return ` ${name}`;
   if (name === "action" && isServerAction(val)) {
-    return ` action="${escapeHTML(val.actionUrl)}" data-krate-action`;
+    return ` action="${escapeHTML(actionEndpoint(val, 'action'))}" data-krate-action`;
   }
   if (name === "formaction" && isServerAction(val)) {
-    return ` formaction="${escapeHTML(val.actionUrl)}" formmethod="post" data-krate-action`;
+    return ` formaction="${escapeHTML(actionEndpoint(val, 'formAction'))}" formmethod="post" data-krate-action`;
   }
   // Client function actions run only after hydration; they have no HTML form.
   if (typeof val === "function") return "";
@@ -632,6 +642,34 @@ function renderElement(el: JSXElement): string {
 
   // HTML element
   const tag = type as string;
+  if (hoistsHeadTag(tag, props)) {
+    const { precedence: _precedence, ...kept } = props;
+    return HEAD_OPEN + renderPlainElement({ ...el, props: kept }) + HEAD_CLOSE;
+  }
+  return renderPlainElement(el);
+}
+
+// Elements whose content is not part of the document body flow: a <meta> or
+// <link> inside them stays where it is rendered.
+const NON_HEAD_CONTEXT = new Set(["svg", "noscript", "template"]);
+let nonHeadDepth = 0;
+
+// hoistsHeadTag reports whether a <meta> or <link> rendered in a component
+// belongs in the document head (React 19 metadata hoisting; the compiler does
+// the same for static pages, see irtree.IsHoistableMetadata). The host moves
+// the element between the head markers into <head> of the response.
+function hoistsHeadTag(tag: string, props: Record<string, any>): boolean {
+  if ((tag !== "meta" && tag !== "link") || nonHeadDepth > 0) return false;
+  if (props.itemProp !== undefined || props.itemprop !== undefined) return false;
+  if (tag === "link" && String(props.rel ?? "").toLowerCase().trim() === "stylesheet" && props.precedence === undefined) {
+    return false;
+  }
+  return true;
+}
+
+function renderPlainElement(el: JSXElement): string {
+  const { type, props, children } = el;
+  const tag = type as string;
   const renderProps =
     tag === "form" && isServerAction(props.action) && props.method == null
       ? { ...props, method: "post" }
@@ -645,11 +683,18 @@ function renderElement(el: JSXElement): string {
   }
 
   const dangerous = props.dangerouslySetInnerHTML;
-  const inner = dangerous && typeof dangerous === "object" && typeof dangerous.__html === "string"
-    ? dangerous.__html
-    : tag === "script" || tag === "style"
-    ? rawTextContent(tag, children)
-    : children.map(renderNode).join("");
+  const nonHead = NON_HEAD_CONTEXT.has(tag);
+  if (nonHead) nonHeadDepth++;
+  let inner: string;
+  try {
+    inner = dangerous && typeof dangerous === "object" && typeof dangerous.__html === "string"
+      ? dangerous.__html
+      : tag === "script" || tag === "style"
+      ? rawTextContent(tag, children)
+      : children.map(renderNode).join("");
+  } finally {
+    if (nonHead) nonHeadDepth--;
+  }
   return `<${tag}${attrs}>${inner}</${tag}>`;
 }
 
@@ -1254,15 +1299,40 @@ export function Link(props: {
 
 (Link as any).__krateEagerChildren = true;
 
-// Image - renders an <img> tag (server stub; Go compiler handles full responsive output at build time).
+// Image - renders an <img> tag at request time. The Go compiler lowers an <Image> whose props are
+// known at build time to a responsive <picture>; a src that only exists at run time cannot be
+// optimised, so it becomes a plain <img> that keeps every other prop (class, style, data-*, ...).
+const IMAGE_ONLY_PROPS = new Set([
+  "priority", "quality", "placeholder", "blurDataURL", "loader", "unoptimized", "fill", "layout",
+  "objectFit", "objectPosition", "lazyBoundary", "lazyRoot", "onLoadingComplete", "children",
+]);
+
 export function Image(props: { src?: string; alt?: string; width?: number; height?: number; [key: string]: any }): JSXNode {
-  const { src = "", alt = "", width, height } = props;
-  const attrs: string[] = [];
-  if (src) attrs.push(`src="${escapeHTML(src)}"`);
-  if (alt) attrs.push(`alt="${escapeHTML(alt)}"`);
-  if (width) attrs.push(`width="${width}"`);
-  if (height) attrs.push(`height="${height}"`);
-  return raw(`<img ${attrs.join(" ")} />`);
+  const attrs: Record<string, string | true> = {};
+  const { priority } = props;
+  for (const [key, v] of Object.entries(props)) {
+    if (v == null || v === false || typeof v === "function" || IMAGE_ONLY_PROPS.has(key)) continue;
+    if (key === "key" || key === "ref" || key === "dangerouslySetInnerHTML" || key.startsWith("on") || key.startsWith("__")) continue;
+    const name = ATTR_ALIASES[key] || key;
+    if (key === "style" && typeof v === "object") {
+      const css = styleString(v as Record<string, unknown>);
+      if (css) attrs.style = css;
+      continue;
+    }
+    if (key === "src" && typeof v === "object" && typeof (v as any).src === "string") {
+      attrs.src = (v as any).src;
+      continue;
+    }
+    attrs[name] = v === true ? true : String(v);
+  }
+  if (priority) {
+    if (attrs.fetchpriority === undefined) attrs.fetchpriority = "high";
+  } else {
+    if (attrs.loading === undefined) attrs.loading = "lazy";
+    if (attrs.decoding === undefined) attrs.decoding = "async";
+  }
+  const out = Object.entries(attrs).map(([k, v]) => (v === true ? k : `${k}="${escapeHTML(v)}"`));
+  return raw(`<img ${out.join(" ")} />`);
 }
 
 // Icon - renders an empty span placeholder (Go compiler handles SVG fetching at build time).

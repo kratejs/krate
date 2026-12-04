@@ -426,6 +426,8 @@ type Builder struct {
 	paramBindings sync.Map
 	// shippedWarned dedupes KR8810 across the pages generated from one route.
 	shippedWarned sync.Map
+	// repeats hides identical island warnings printed for many pages.
+	repeats repeatFilter
 	// gspMemo caches one resolveStaticParamsPage result per page per build.
 	gspMemo sync.Map
 	// roundJobs holds the build's batched esbuild jobs, one per kind and key
@@ -1011,7 +1013,11 @@ func (b *Builder) BuildPages(pages []string) ([]*PageResult, error) {
 	var pageErrs []error
 
 	b.resetBuildCaches()
+	defer b.repeats.flush(b.stderr())
 	if err := b.prepareActions(); err != nil {
+		return nil, err
+	}
+	if err := b.checkNextCache(); err != nil {
 		return nil, err
 	}
 
@@ -1267,6 +1273,7 @@ func (b *Builder) BuildAll() error {
 	defer b.closeJSWorker()
 
 	b.resetBuildCaches()
+	defer b.repeats.flush(b.stderr())
 	b.dropClientChunks()
 	b.islandMemo, b.ssrMemo = nil, nil
 	b.resetIslandEntries()
@@ -1286,6 +1293,12 @@ func (b *Builder) BuildAll() error {
 	early := passErrors{w: b.stderr()}
 	if err := b.prepareActions(); err != nil {
 		early.add("Server action error", err)
+	}
+	// The unsupported import would otherwise fail inside the real next
+	// package, so stop here with the diagnostic.
+	if err := b.checkNextCache(); err != nil {
+		early.add("next/cache error", err)
+		return early.finish(nil)
 	}
 
 	if err := writeConfigSchema(b.Root); err != nil {
@@ -4068,6 +4081,7 @@ func (b *Builder) resetBuildCaches() {
 	tsstrip.ResetBlankedCache()
 	b.paramBindings = sync.Map{}
 	b.shippedWarned = sync.Map{}
+	b.repeats.flush(io.Discard)
 	// Go component parses are per-build.
 	b.goParseCache = nil
 	// Client boundary chunks are per-build: a dev rebuild must pick up edits
@@ -4308,7 +4322,7 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	b.applyClientModuleStmts(&opts, layoutBundle, layoutModule)
 	opts.GoComponents = b.collectGoComponents(layoutBundle, b.Root)
 	opts.ActionURLs = layoutBundle.ActionImports
-	hostedImports = append(hostedImports, uncompilablePackageImports(layoutModule.Program, ann, hostedImports)...)
+	hostedImports = append(hostedImports, uncompilablePackageImports(layoutModule.Program, layoutModule.Path, extraLayoutPrograms, ann, hostedImports)...)
 	if len(hostedImports) > 0 {
 		opts.ExternalImports = map[string]irtree.ExternalImport{}
 		for _, imp := range hostedImports {
@@ -4319,6 +4333,7 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	if len(tree.Errors) > 0 {
 		return nil, "", nil, false, renderErrors(layoutPath, tree.Errors)
 	}
+	printTreeWarnings(b.stderr(), b.warned.fresh(tree.Warnings))
 	var hosted *layoutIslands
 	if len(tree.ExternalComponents) > 0 {
 		if err := checkLayoutIslands(tree.ExternalComponents); err != nil {

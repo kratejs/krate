@@ -485,8 +485,11 @@ func (e *SSREval) reportUnknown(expr ast.Expr, v jsvalue.Value, context string) 
 		return
 	}
 	if v.IsUnsupported() {
-		e.addDiag(pos, "unsupported expression: "+v.Reason()+" (in "+context+" `"+src+"`)",
-			"this component is rendered at build time; rewrite the expression with supported constructs or move it into a component with client state")
+		hint := "this component is rendered at build time; rewrite the expression with supported constructs or move it into a component with client state"
+		if strings.HasPrefix(v.Reason(), "new Function(") || strings.HasPrefix(v.Reason(), "eval(") {
+			hint = "code built from a string cannot be run by the build-time renderer; make the page an async server component (`export default async function`) so it renders per request, or move the call into a component with client state"
+		}
+		e.addDiag(pos, "unsupported expression: "+v.Reason()+" (in "+context+" `"+src+"`)", hint)
 		return
 	}
 	if strings.HasPrefix(v.Reason(), irtree.ModuleBlockedPrefix) {

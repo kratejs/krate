@@ -158,6 +158,9 @@ page the action was posted from (from the `X-Krate-Return` header the client
 sends, or the `Referer` of a form posted without JavaScript), as in Next.js,
 where actions post to the page URL. The matcher is tested against that path,
 and the action still runs at its own endpoint (a rewrite does not move it).
+If the request names no page at all (no `Referer`, for example under
+`Referrer-Policy: no-referrer`) middleware sees the action path, and a redirect
+it answers with is not followed: the action POST gets a 400 that says so.
 The page is whatever the client says it is, so check authorization inside the
 action as well, as the Next.js docs advise.
 

@@ -23,24 +23,27 @@ func TestServeTrailingSlashModes(t *testing.T) {
 	}{
 		{"always", map[string][2]interface{}{
 			"/about": {301, "about/"}, "/about/": {200, ""}, "/history": {301, "./history/"}, "/history/": {200, ""},
+			"/blog/v2.0": {301, "v2.0/"}, "/blog/v2.0/": {200, ""},
 		}},
 		{"never", map[string][2]interface{}{
 			"/about": {200, ""}, "/about/": {308, "/about"}, "/history": {200, ""}, "/history/": {308, "/history"},
 			"/history/?x=1": {308, "/history?x=1"}, "/nope/": {308, "/nope"}, "//evil.example/": {308, "/evil.example"},
-			"/hi": {200, ""}, "/hi/": {308, "/hi"},
+			"/hi": {200, ""}, "/hi/": {308, "/hi"}, "/blog/v2.0": {200, ""}, "/blog/v2.0/": {308, "/blog/v2.0"},
 		}},
 		{"ignore", map[string][2]interface{}{
 			"/about": {200, ""}, "/about/": {200, ""}, "/history": {200, ""}, "/history/": {200, ""},
+			"/blog/v2.0": {200, ""}, "/blog/v2.0/": {200, ""},
 		}},
 	}
 	for _, c := range cases {
 		t.Run(c.mode, func(t *testing.T) {
 			e2eEnv(t)
 			b, root := scProject(t, map[string]string{
-				"src/pages/index.tsx":   `export default function Home() { return <h1>home</h1>; }`,
-				"src/pages/about.tsx":   `export default function About() { return <h1>about-page</h1>; }`,
-				"src/pages/404.tsx":     `export default function NF() { return <h1 id="p-root404">ROOT-404</h1>; }`,
-				"src/pages/history.tsx": "export const config = { ssr: true };\nexport default function H() { return <h1>history-page</h1>; }",
+				"src/pages/index.tsx":     `export default function Home() { return <h1>home</h1>; }`,
+				"src/pages/about.tsx":     `export default function About() { return <h1>about-page</h1>; }`,
+				"src/pages/blog/v2.0.tsx": `export default function V() { return <h1>blog/v2.0-page</h1>; }`,
+				"src/pages/404.tsx":       `export default function NF() { return <h1 id="p-root404">ROOT-404</h1>; }`,
+				"src/pages/history.tsx":   "export const config = { ssr: true };\nexport default function H() { return <h1>history-page</h1>; }",
 			})
 			b.Cfg.TrailingSlash = c.mode
 			// A literal rewrite still applies once the slash rule canonicalised the URL.

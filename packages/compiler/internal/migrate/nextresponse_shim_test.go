@@ -215,3 +215,18 @@ console.log(JSON.stringify(set.headers.getSetCookie()));
 		}
 	}
 }
+
+// The cookie jar's get() returns a string value, so a call such as
+// parse(request.cookies.get("a")!.value) type-checks.
+func TestMigratedMiddlewareCookieJarValueIsString(t *testing.T) {
+	src := `import { NextRequest, NextResponse } from 'next/server';
+export function middleware(request: NextRequest) {
+  const c = request.cookies.get('a');
+  return NextResponse.json({ v: c ? c.value : null });
+}
+`
+	out, _, _ := rewriteNextMiddleware(src)
+	if !strings.Contains(out, "{ name, value: values.get(name) as string }") {
+		t.Errorf("cookie jar get() value must be typed string:\n%s", out)
+	}
+}

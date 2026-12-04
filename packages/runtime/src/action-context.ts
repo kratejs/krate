@@ -17,7 +17,7 @@ export interface ActionCookieOptions {
   expires?: Date;
   httpOnly?: boolean;
   secure?: boolean;
-  sameSite?: 'Strict' | 'Lax' | 'None' | boolean;
+  sameSite?: 'Strict' | 'Lax' | 'None' | 'strict' | 'lax' | 'none' | boolean;
 }
 
 /** Cookie access for the current action request. */

@@ -186,3 +186,71 @@ func TestAsyncLayoutToasterSharesStore(t *testing.T) {
 		t.Fatalf("boundary chunks must be built with the islands, found %v", files)
 	}
 }
+
+// TestLayoutAliasedFactoryIconRendersAsIsland: an icon a package builds with a
+// factory and exports under an alias (lucide-react's CircleIcon for Circle) in
+// a static layout renders its svg, not an empty placeholder.
+func TestLayoutAliasedFactoryIconRendersAsIsland(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	cfg := setupIslandProject(t, root, true)
+	writeProjectFile(t, root, "node_modules/glyphs/package.json", `{"name":"glyphs","version":"1.0.0","main":"index.js","peerDependencies":{"react":"*"}}`)
+	writeProjectFile(t, root, "node_modules/glyphs/create.js", `
+		import React from 'react';
+		export default function createGlyph(name, path) {
+			const Glyph = React.forwardRef((props, ref) => React.createElement('svg', { ref, 'data-glyph': name, ...props }, React.createElement('path', { d: path })));
+			Glyph.displayName = name;
+			return Glyph;
+		}
+	`)
+	writeProjectFile(t, root, "node_modules/glyphs/dot.js", `
+		import createGlyph from './create.js';
+		const Dot = createGlyph('dot', 'M0 0h1');
+		export default Dot;
+	`)
+	writeProjectFile(t, root, "node_modules/glyphs/index.js", `
+		export { default as Dot, default as DotIcon } from './dot.js';
+	`)
+	writeProjectFile(t, root, "src/pages/_layout.tsx", `
+		import { DotIcon } from 'glyphs';
+		export default function Shell({ children }) {
+			return <div id="shell"><header><DotIcon className="h-6" /></header>{children}</div>;
+		}
+	`)
+	writeProjectFile(t, root, "src/pages/index.tsx", `export default function Page() { return <main>hi</main>; }`)
+	out, err := captureBuild(New(root, cfg))
+	if err != nil {
+		t.Fatalf("BuildAll: %v\n%s", err, out)
+	}
+	html := readBuilt(t, filepath.Join(cfg.OutDir, "index.html"))
+	if !strings.Contains(html, `data-glyph=dot`) && !strings.Contains(html, `data-glyph="dot"`) {
+		t.Fatalf("the aliased icon must render its svg in the layout:\n%s", html)
+	}
+	if strings.Contains(html, "<header><span></span>") {
+		t.Fatalf("the icon rendered an empty placeholder:\n%s", html)
+	}
+}
+
+// TestLayoutUnresolvedComponentWarns: a component a layout renders that
+// resolves to nothing is reported, not left as a silent empty placeholder.
+func TestLayoutUnresolvedComponentWarns(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	cfg := setupIslandProject(t, root, true)
+	writeProjectFile(t, root, "src/pages/_layout.tsx", `
+		export default function Shell({ children }) {
+			return <div id="shell"><Missing />{children}</div>;
+		}
+	`)
+	writeProjectFile(t, root, "src/pages/index.tsx", `export default function Page() { return <main>hi</main>; }`)
+	out, err := captureBuild(New(root, cfg))
+	if err != nil {
+		t.Fatalf("BuildAll: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "<Missing> could not be resolved") {
+		t.Fatalf("want a warning for the unresolved layout component, got:\n%s", out)
+	}
+	if strings.Count(out, "<Missing> could not be resolved") != 1 {
+		t.Fatalf("the warning must print once:\n%s", out)
+	}
+}

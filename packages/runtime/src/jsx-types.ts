@@ -9,6 +9,12 @@ declare global {
    */
   namespace Krate {
     interface TypedRoutes {}
+
+    /**
+     * Set by `@krate/runtime/react-types` (`{ react: true }`) so props typed
+     * with React's types (event handlers, refs, HTML props) are accepted.
+     */
+    interface ReactCompat {}
   }
 
   /**
@@ -27,6 +33,11 @@ declare global {
   type KrateFormAction = string | ((formData: FormData) => unknown | Promise<unknown>);
 
   namespace JSX {
+    type RefCallback = Krate.ReactCompat extends { react: true }
+      ? (el: any) => unknown
+      : (el: globalThis.Element) => void;
+    type CompatStyle = Krate.ReactCompat extends { react: true } ? object : never;
+    type TrustedInnerHTML = Krate.ReactCompat extends { react: true } ? string | { toString(): string } : string;
     interface Element extends Node {}
     interface ElementChildrenAttribute { children: {} }
 
@@ -88,7 +99,7 @@ declare global {
       'aria-posinset'?: number;
       'aria-pressed'?: boolean | 'false' | 'mixed' | 'true';
       'aria-readonly'?: Booleanish;
-      'aria-relevant'?: 'additions' | 'additions text' | 'all' | 'removals' | 'text';
+      'aria-relevant'?: 'additions' | 'additions text' | 'additions removals' | 'all' | 'removals' | 'removals additions' | 'removals text' | 'text' | 'text additions' | 'text removals';
       'aria-required'?: Booleanish;
       'aria-roledescription'?: string;
       'aria-rowcount'?: number;
@@ -103,7 +114,9 @@ declare global {
       'aria-valuetext'?: string;
     }
 
-    interface EventHandler<E extends Event = Event> { (event: E): void }
+    type EventHandler<E extends Event = Event> = Krate.ReactCompat extends { react: true }
+      ? { bivarianceHack(event: any): void }['bivarianceHack']
+      : (event: E) => void;
 
     interface ClipboardEventHandler {
       onCopy?: EventHandler<ClipboardEvent>;
@@ -221,11 +234,11 @@ declare global {
 
     interface DOMAttributes extends IntrinsicAttributes {
       children?: unknown[] | unknown;
-      key?: string | number;
+      key?: string | number | bigint | null;
       /** Assigns the mounted DOM element. Pass a mutable holder (`ref={myRef}`), a callback (`ref={el => ...}`), or an element. */
-      ref?: ((el: globalThis.Element) => void) | { current: globalThis.Element | null } | globalThis.Element | null;
+      ref?: RefCallback | { current: globalThis.Element | null } | globalThis.Element | null;
       slot?: string;
-      style?: CSSProperties | string;
+      style?: CSSProperties | string | CompatStyle;
       part?: string;
       exportparts?: string;
     }
@@ -235,8 +248,8 @@ declare global {
       accesskey?: string;
       class?: string;
       className?: string;
-      contentEditable?: Booleanish | 'inherit' | 'false' | 'true';
-      contenteditable?: Booleanish | 'inherit' | 'false' | 'true';
+      contentEditable?: Booleanish | 'inherit' | 'plaintext-only' | 'false' | 'true';
+      contenteditable?: Booleanish | 'inherit' | 'plaintext-only' | 'false' | 'true';
       contextMenu?: string;
       contextmenu?: string;
       dir?: string;
@@ -273,7 +286,7 @@ declare global {
       security?: string;
       unselectable?: 'on' | 'off';
       is?: string;
-      popover?: 'auto' | 'manual' | boolean;
+      popover?: 'auto' | 'manual' | '' | boolean;
       popovertarget?: string;
       popovertargetaction?: 'toggle' | 'show' | 'hide';
       writingSuggestions?: 'mark' | 'suggestion';
@@ -281,7 +294,7 @@ declare global {
       placeholder?: string;
       // Raw HTML injected verbatim (trusted). Used by Markdown/MDX rendering and
       // content-collection bodies: `dangerouslySetInnerHTML={{ __html: html }}`.
-      dangerouslySetInnerHTML?: { __html: string };
+      dangerouslySetInnerHTML?: { __html: TrustedInnerHTML };
     }
 
     interface AnchorHTMLAttributes extends HTMLAttributes {
@@ -290,7 +303,7 @@ declare global {
       hrefLang?: string;
       media?: string;
       ping?: string;
-      referrerPolicy?: 'no-referrer' | 'no-referrer-when-downgrade' | 'origin' | 'origin-when-cross-origin' | 'same-origin' | 'strict-origin' | 'strict-origin-when-cross-origin' | 'unsafe-url';
+      referrerPolicy?: '' | 'no-referrer' | 'no-referrer-when-downgrade' | 'origin' | 'origin-when-cross-origin' | 'same-origin' | 'strict-origin' | 'strict-origin-when-cross-origin' | 'unsafe-url';
       rel?: string;
       target?: string;
       type?: string;
@@ -410,11 +423,11 @@ declare global {
       /** Initial checked state of an uncontrolled checkbox or radio. */
       defaultChecked?: boolean;
       /** Initial value of an uncontrolled input. */
-      defaultValue?: string | number;
+      defaultValue?: string | number | readonly string[];
       crossOrigin?: string;
       disabled?: boolean | string;
       form?: string;
-      formAction?: string;
+      formAction?: KrateFormAction;
       formaction?: string;
       formEncType?: string;
       formMethod?: string;
@@ -439,10 +452,10 @@ declare global {
       src?: string;
       step?: number | string;
       type?: string;
-      value?: string | number;
+      value?: string | number | readonly string[];
       width?: number | string;
-      onChange?: (event: Event & { target: HTMLInputElement; currentTarget: HTMLInputElement }) => void;
-      onInput?: (event: Event & { target: HTMLInputElement; currentTarget: HTMLInputElement }) => void;
+      onChange?: EventHandler<Event & { target: HTMLInputElement; currentTarget: HTMLInputElement }>;
+      onInput?: EventHandler<Event & { target: HTMLInputElement; currentTarget: HTMLInputElement }>;
     }
 
     interface SelectHTMLAttributes extends Omit<HTMLAttributes, 'onChange'> {
@@ -456,8 +469,8 @@ declare global {
       name?: string;
       required?: boolean | string;
       size?: number;
-      value?: string | number;
-      onChange?: (event: Event & { target: HTMLSelectElement; currentTarget: HTMLSelectElement }) => void;
+      value?: string | number | readonly string[];
+      onChange?: EventHandler<Event & { target: HTMLSelectElement; currentTarget: HTMLSelectElement }>;
     }
 
     interface TextareaHTMLAttributes extends Omit<HTMLAttributes, 'onChange' | 'onInput'> {
@@ -479,17 +492,17 @@ declare global {
       readonly?: boolean;
       required?: boolean | string;
       rows?: number;
-      value?: string | number;
+      value?: string | number | readonly string[];
       wrap?: string;
-      onChange?: (event: Event & { target: HTMLTextAreaElement; currentTarget: HTMLTextAreaElement }) => void;
-      onInput?: (event: Event & { target: HTMLTextAreaElement; currentTarget: HTMLTextAreaElement }) => void;
+      onChange?: EventHandler<Event & { target: HTMLTextAreaElement; currentTarget: HTMLTextAreaElement }>;
+      onInput?: EventHandler<Event & { target: HTMLTextAreaElement; currentTarget: HTMLTextAreaElement }>;
     }
 
     interface ButtonHTMLAttributes extends Omit<HTMLAttributes, 'onClick'> {
       autoFocus?: boolean;
       disabled?: boolean | string;
       form?: string;
-      formAction?: string;
+      formAction?: KrateFormAction;
       formEncType?: string;
       formMethod?: string;
       formNoValidate?: boolean;
@@ -499,13 +512,13 @@ declare global {
       popovertargetaction?: 'toggle' | 'show' | 'hide';
       required?: boolean | string;
       type?: 'submit' | 'reset' | 'button';
-      value?: string;
-      onClick?: (event: MouseEvent & { target: HTMLButtonElement; currentTarget: HTMLButtonElement }) => void;
+      value?: string | number | readonly string[];
+      onClick?: EventHandler<MouseEvent & { target: HTMLButtonElement; currentTarget: HTMLButtonElement }>;
     }
 
     interface FormHTMLAttributes extends Omit<HTMLAttributes, 'onSubmit' | 'onReset'> {
       acceptCharset?: string;
-      action?: string;
+      action?: KrateFormAction;
       autoComplete?: string;
       encType?: string;
       method?: string;
@@ -513,8 +526,8 @@ declare global {
       noValidate?: boolean;
       rel?: string;
       target?: string;
-      onSubmit?: (event: Event & { target: HTMLFormElement; currentTarget: HTMLFormElement }) => void;
-      onReset?: (event: Event & { target: HTMLFormElement; currentTarget: HTMLFormElement }) => void;
+      onSubmit?: EventHandler<Event & { target: HTMLFormElement; currentTarget: HTMLFormElement }>;
+      onReset?: EventHandler<Event & { target: HTMLFormElement; currentTarget: HTMLFormElement }>;
     }
 
     interface InsHTMLAttributes extends HTMLAttributes {
@@ -529,7 +542,7 @@ declare global {
     }
 
     interface LiHTMLAttributes extends HTMLAttributes {
-      value?: string | number;
+      value?: string | number | readonly string[];
       type?: string;
     }
 
@@ -579,7 +592,7 @@ declare global {
       max?: number | string;
       min?: number | string;
       optimum?: number;
-      value?: string | number;
+      value?: string | number | readonly string[];
     }
 
     interface ObjectHTMLAttributes extends HTMLAttributes {
@@ -608,7 +621,7 @@ declare global {
       disabled?: boolean | string;
       label?: string;
       selected?: boolean | string;
-      value?: string | number;
+      value?: string | number | readonly string[];
     }
 
     interface OutputHTMLAttributes extends HTMLAttributes {
@@ -619,7 +632,7 @@ declare global {
 
     interface ProgressHTMLAttributes extends HTMLAttributes {
       max?: number | string;
-      value?: string | number;
+      value?: string | number | readonly string[];
     }
 
     interface QuoteHTMLAttributes extends HTMLAttributes { cite?: string }
@@ -678,7 +691,7 @@ declare global {
       headers?: string;
       rowSpan?: number;
       rowspan?: number;
-      scope?: 'col' | 'colgroup' | 'row' | 'rowgroup';
+      scope?: 'col' | 'colgroup' | 'row' | 'rowgroup' | (string & {});
       width?: number | string;
     }
 
@@ -702,9 +715,9 @@ declare global {
 
     interface SVGAttributes extends AriaAttributes, ClipboardEventHandler, CompositionEventHandler, FocusEventHandler, FormEventHandler, KeyboardEventHandler, MouseEventHandler, PointerEventHandler, TouchEventHandler, WheelEventHandler, AnimationEventHandler, TransitionEventHandler, UIEventHandler, MediaEventHandler, DOMAttributes {
       children?: unknown[] | unknown;
-      key?: string | number;
-      ref?: ((el: globalThis.Element) => void) | { current: globalThis.Element | null } | globalThis.Element | null;
-      style?: CSSProperties | string;
+      key?: string | number | bigint | null;
+      ref?: RefCallback | { current: globalThis.Element | null } | globalThis.Element | null;
+      style?: CSSProperties | string | CompatStyle;
       class?: string;
       className?: string;
       id?: string;
@@ -955,7 +968,7 @@ declare global {
       xmlns?: string;
       xmlnsXlink?: string;
       'xmlns:xlink'?: string;
-      xmlSpace?: 'default' | 'preserve';
+      xmlSpace?: 'default' | 'preserve' | (string & {});
       'xml:space'?: 'default' | 'preserve';
       xmlLang?: string;
       'xml:lang'?: string;
@@ -983,7 +996,7 @@ declare global {
       transformOrigin?: string;
       transformBox?: string;
       color?: string;
-      dangerouslySetInnerHTML?: { __html: string };
+      dangerouslySetInnerHTML?: { __html: TrustedInnerHTML };
     }
 
     interface IntrinsicElements {
@@ -1193,6 +1206,8 @@ declare global {
       replace?: boolean;
       /** Scroll to the top on navigation (default: true). */
       scroll?: boolean;
+      /** Accepted for Next.js code and ignored: the anchor always carries the href. */
+      passHref?: boolean;
       /** Open in a new tab. */
       target?: "_blank" | "_self" | "_parent" | "_top" | string;
       rel?: string;

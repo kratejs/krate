@@ -89,8 +89,17 @@ export interface RobotsObject {
   noimageindex?: boolean;
   nocache?: boolean;
   notranslate?: boolean;
+  indexifembedded?: boolean;
+  nositelinksearchbox?: boolean;
+  unavailable_after?: string;
+  'max-snippet'?: number;
+  'max-image-preview'?: 'none' | 'standard' | 'large';
+  'max-video-preview'?: number | string;
+  /** @deprecated Use 'max-snippet'. */
   maxSnippet?: number;
+  /** @deprecated Use 'max-image-preview'. */
   maxImagePreview?: 'none' | 'standard' | 'large';
+  /** @deprecated Use 'max-video-preview'. */
   maxVideoPreview?: number | string;
   googleBot?: string | RobotsObject;
 }
@@ -156,6 +165,8 @@ export type ResolvingViewport = Promise<Viewport>;
 export interface MetadataProps {
   params?: unknown;
   searchParams?: unknown;
+  /** The page's URL path (without query), which "./" URLs in the metadata resolve against. */
+  pathname?: string;
 }
 
 /** The resolved metadata of the parent segments, as generateMetadata's second argument. */
@@ -341,10 +352,31 @@ function toArray<T>(v: T | T[] | null | undefined): T[] {
   return Array.isArray(v) ? v : [v];
 }
 
+/** What relative URL fields resolve against: metadataBase and the page's path. */
+interface UrlBase {
+  base?: string;
+  pathname?: string;
+}
+
+/** Resolves a "./..." URL against a page path, like path.posix.resolve(pathname, url). */
+function joinPathname(pathname: string | undefined, rel: string): string {
+  const out: string[] = [];
+  for (const seg of ((pathname || '/').split('?')[0].split('#')[0] + '/' + rel).split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') out.pop();
+    else out.push(seg);
+  }
+  return '/' + out.join('/');
+}
+
 /** Resolves a URL field against metadataBase (its path is a prefix). Absolute URLs stay as they are. */
-function resolveBaseJoin(value: string | URL | null | undefined, base: string | undefined): string {
+function resolveBaseJoin(value: string | URL | null | undefined, ctx: UrlBase): string {
   if (value === null || value === undefined || value === '') return '';
-  const s = String(value);
+  let s = String(value);
+  const base = ctx.base;
+  // As in Next.js, "./x" is relative to the page's path: on /blog/post,
+  // "./" is /blog/post and "./x" is /blog/post/x.
+  if (s.startsWith('./')) s = joinPathname(ctx.pathname, s);
   if (!base || /^[a-z][a-z0-9+.-]*:/i.test(s) || s.startsWith('//')) return s;
   try {
     const b = new URL(base);
@@ -387,23 +419,46 @@ function viewportString(v: Viewport): string {
   return parts.join(', ');
 }
 
+// Robots directives after index and follow, in the order Next.js prints them.
+const ROBOTS_KEYS = [
+  'noarchive',
+  'nosnippet',
+  'noimageindex',
+  'nocache',
+  'notranslate',
+  'indexifembedded',
+  'nositelinksearchbox',
+  'unavailable_after',
+  'max-video-preview',
+  'max-image-preview',
+  'max-snippet',
+] as const;
+
+// The camelCase spellings Krate accepted before the Next.js ones.
+const ROBOTS_ALIASES: Record<string, string> = {
+  maxSnippet: 'max-snippet',
+  maxImagePreview: 'max-image-preview',
+  maxVideoPreview: 'max-video-preview',
+};
+
 function robotsString(r: string | RobotsObject): string {
   if (typeof r === 'string') return r;
+  const o: Record<string, unknown> = { ...r };
+  for (const [alias, key] of Object.entries(ROBOTS_ALIASES)) if (o[key] === undefined && o[alias] !== undefined) o[key] = o[alias];
   const out: string[] = [];
-  out.push(r.index === false ? 'noindex' : 'index');
-  out.push(r.follow === false ? 'nofollow' : 'follow');
-  if (r.noarchive) out.push('noarchive');
-  if (r.nosnippet) out.push('nosnippet');
-  if (r.noimageindex) out.push('noimageindex');
-  if (r.nocache) out.push('nocache');
-  if (r.notranslate) out.push('notranslate');
-  if (r.maxSnippet !== undefined) out.push(`max-snippet:${r.maxSnippet}`);
-  if (r.maxImagePreview !== undefined) out.push(`max-image-preview:${r.maxImagePreview}`);
-  if (r.maxVideoPreview !== undefined) out.push(`max-video-preview:${r.maxVideoPreview}`);
+  if (o.index) out.push('index');
+  else if (typeof o.index === 'boolean') out.push('noindex');
+  if (o.follow) out.push('follow');
+  else if (typeof o.follow === 'boolean') out.push('nofollow');
+  for (const key of ROBOTS_KEYS) {
+    const v = o[key];
+    if (v === undefined || v === null || v === false) continue;
+    out.push(typeof v === 'boolean' ? key : `${key}:${v}`);
+  }
   return out.join(', ');
 }
 
-function imageList(images: OpenGraph['images'], base: string | undefined): OGImage[] {
+function imageList(images: OpenGraph['images'], base: UrlBase): OGImage[] {
   return toArray(images).map((img) => {
     const o: OGImage = typeof img === 'string' || img instanceof URL ? { url: img } : { ...img };
     o.url = resolveBaseJoin(o.url, base);
@@ -419,8 +474,8 @@ function titleOf(t: string | TemplateString | undefined | null, template: string
 }
 
 /** The <head> tags for resolved metadata, one per line. */
-export function renderMetadataTags(md: Metadata, templates: { openGraph?: string; twitter?: string } = {}): string {
-  const base = md.metadataBase ? String(md.metadataBase) : undefined;
+export function renderMetadataTags(md: Metadata, templates: { openGraph?: string; twitter?: string } = {}, pathname?: string): string {
+  const base: UrlBase = { base: md.metadataBase ? String(md.metadataBase) : undefined, pathname };
   const tags: string[] = [];
   const push = (t: string) => {
     if (t) tags.push(t);
@@ -535,7 +590,7 @@ function renderIcons(icons: NonNullable<Metadata['icons']>, push: (t: string) =>
   emit(o.other, 'icon');
 }
 
-function renderOpenGraph(og: OpenGraph, base: string | undefined, title: string, description: string | undefined, push: (t: string) => void): void {
+function renderOpenGraph(og: OpenGraph, base: UrlBase, title: string, description: string | undefined, push: (t: string) => void): void {
   push(meta('property', 'og:title', title));
   push(meta('property', 'og:description', description));
   push(meta('property', 'og:url', resolveBaseJoin(og.url, base)));
@@ -578,7 +633,7 @@ function renderOpenGraph(og: OpenGraph, base: string | undefined, title: string,
   }
 }
 
-function renderTwitter(tw: Twitter, base: string | undefined, title: string, description: string | undefined, push: (t: string) => void): void {
+function renderTwitter(tw: Twitter, base: UrlBase, title: string, description: string | undefined, push: (t: string) => void): void {
   const images = imageList(tw.images, base);
   const card = tw.card || (images.length > 0 ? 'summary_large_image' : 'summary');
   push(meta('name', 'twitter:card', card));
@@ -602,7 +657,7 @@ export async function metadataHeadTags(segments: MetadataSegment[], props: Metad
   if (!segments.some((s) => s.mod || s.files)) return '';
   const { metadata, templates, errors } = await resolveMetadata(segments, props);
   for (const e of errors) (log || defaultLog)(`generateMetadata${e.file ? ` in ${e.file}` : ''} failed; the page renders without its metadata`, e.error);
-  return renderMetadataTags(metadata, templates);
+  return renderMetadataTags(metadata, templates, props.pathname);
 }
 
 function defaultLog(msg: string, err: unknown): void {

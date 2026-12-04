@@ -128,6 +128,22 @@ describe("ISR pages", () => {
   });
 });
 
+describe("relative metadata URLs", () => {
+  it("resolves ./ against the request path, without its query", async () => {
+    const { core } = make({
+      pages: [page("/items/[slug]")],
+      modules: {
+        "/items/[slug]": {
+          generateMetadata: async () => ({ metadataBase: new URL("https://example.com"), alternates: { canonical: "./" } }),
+          default: async () => jsx("p", { children: "body" }),
+        },
+      },
+    });
+    const res = await core.renderPage(req("/items/[slug]", { url: "/items/alpha/?tab=1", params: { slug: "alpha" } }));
+    expect(res.html).toContain('<link rel="canonical" href="https://example.com/items/alpha">');
+  });
+});
+
 describe("prerender mode", () => {
   it("renders async page with awaitable and sync params, generateMetadata, and resolved Suspense", async () => {
     const AsyncChild = async ({ label }: { label: string }) => {

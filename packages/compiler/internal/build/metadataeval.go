@@ -51,7 +51,9 @@ type metadataKey struct {
 func paramsKey(params map[string]string) string {
 	keys := make([]string, 0, len(params))
 	for k := range params {
-		keys = append(keys, k)
+		if k != metadataPathnameKey {
+			keys = append(keys, k)
+		}
 	}
 	sort.Strings(keys)
 	var sb strings.Builder
@@ -59,6 +61,32 @@ func paramsKey(params map[string]string) string {
 		sb.WriteString(k + "=" + params[k] + "\x00")
 	}
 	return sb.String()
+}
+
+// metadataPathnameKey is the reserved key of a param set that carries the
+// page's URL path to the evaluation; metadataPropsJS splits it from the params.
+const metadataPathnameKey = "__krate_pathname"
+
+const metadataPropsJS = "const __mdProps = (all) => { const { " + metadataPathnameKey + ": pathname, ...params } = all || {}; return { params, searchParams: {}, pathname }; };\n"
+
+// withMetadataPathnames returns the param sets of page with the page's URL
+// path added, so a relative "./" URL in its metadata resolves against it.
+func (b *Builder) withMetadataPathnames(page string, sets []map[string]string) []map[string]string {
+	if b.Cfg == nil {
+		return sets
+	}
+	out := make([]map[string]string, len(sets))
+	for i, set := range sets {
+		m := make(map[string]string, len(set)+1)
+		for k, v := range set {
+			m[k] = v
+		}
+		if p := routePathFor(page, b.Cfg.PagesDir, set); p != "" {
+			m[metadataPathnameKey] = p
+		}
+		out[i] = m
+	}
+	return out
 }
 
 // metadataEntrySource builds the module that resolves the chain for each
@@ -94,6 +122,7 @@ func metadataEntrySource(page string, segs []metaSegment, pageFiles, root string
 	}
 	chain = append(chain, pageSeg+" }")
 	setsJSON, _ := json.Marshal(sets)
+	b.WriteString(metadataPropsJS)
 	fmt.Fprintf(&b, "const __sets = %s;\nconst __chain = [%s];\n", setsJSON, strings.Join(chain, ", "))
 	// The async wrapper keeps top-level await out of the bundle: a dependency
 	// that reads __dirname next to one is rejected by Node and Bun alike.
@@ -104,7 +133,7 @@ const __run = async () => {
     const errorFiles = [];
     let tags = "";
     try {
-      tags = await metadataHeadTags(__chain, { params, searchParams: {} }, (msg, err) => {
+      tags = await metadataHeadTags(__chain, __mdProps(params), (msg, err) => {
         errors.push(String((err && err.message) || err));
         const m = /^generateMetadata in (.*) failed;/.exec(msg);
         errorFiles.push(m ? m[1] : "");
@@ -176,6 +205,7 @@ func (b *Builder) serverGlobalsTransform(path, src string) string {
 // the metadata exports and what they depend on; when that fails (or the
 // closure cannot be cut), the whole modules run instead.
 func (b *Builder) evalMetadata(page string, segs []metaSegment, pageFiles string, sets []map[string]string, bnd *bundler.Bundler) ([]metadataResult, error) {
+	sets = b.withMetadataPathnames(page, sets)
 	abs, err := filepath.Abs(page)
 	if err != nil {
 		return nil, err

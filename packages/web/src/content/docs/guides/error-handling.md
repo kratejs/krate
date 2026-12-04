@@ -60,15 +60,16 @@ styles do not reach it.
 
 ### The dock
 
-A small dock sits in a corner of the page (bottom left by default). It shows
+A small dock sits in a corner of the page (bottom left by default). It starts
+collapsed to the Krate mark so it does not cover app controls; hover the mark or
+click it to expand it (a red dot on the mark means there are issues). Expanded, it shows
 the route pattern of the page (`/blog/[slug]`), how it renders (`SSG`, `SSR`,
 `ISR`, `STREAMING`) and how long the last rebuild took. While the watcher
 builds, it says what it is rebuilding; with errors it shows their count, with
 only build warnings an amber **N warnings** badge, and when the dev server goes
 away it says it is reconnecting. A stylesheet-only
 edit swaps the CSS in place and a short toast confirms it. Drag the dock to
-another corner, or click the Krate mark to collapse it (a red dot then means
-there are issues).
+another corner, or click the Krate mark to collapse or expand it.
 
 Click the route to open the panel:
 
