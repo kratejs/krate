@@ -107,7 +107,13 @@ includes:
 import "@krate/runtime/react-types";
 ```
 
-It makes `JSX.Element` also a `React.ReactElement`, which fixes both modes. The
+It makes `JSX.Element` also a `React.ReactElement`, which fixes both modes. It
+also lets components that return `ReactNode` (`Suspense`, icon libraries, Radix)
+be used as JSX tags, and widens Krate's HTML attribute types (event handlers,
+`ref`, `style`, `dangerouslySetInnerHTML`) to React's, so props typed with
+`React.ComponentProps<'button'>` can be spread onto an element. `<form action>`
+and `<button formAction>` accept a server action function with or without the
+bridge. The
 rest of `tsconfig.json` stays as above; a migrated app uses:
 
 ```json

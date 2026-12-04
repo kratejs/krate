@@ -7,6 +7,10 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ## Unreleased
 
+### Types
+
+- `@krate/runtime/react-types` also sets `JSX.ElementType` (components returning `ReactNode` are valid tags) and widens handler, `ref`, `style` and `dangerouslySetInnerHTML` props to React's types, so a migrated shadcn-style app type-checks. `<form action>` and `<button formAction>` accept a server action function. `Link` accepts `passHref`; `cookies().set` accepts a lowercase `sameSite`.
+
 ### Motion
 
 - `@krate/motion`: animations with the Framer Motion (`motion/react`) API, written for Krate's signals:

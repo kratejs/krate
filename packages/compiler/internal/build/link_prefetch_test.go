@@ -40,3 +40,34 @@ func TestLinkPrefetchModes(t *testing.T) {
 		}
 	}
 }
+
+// passHref is a Next.js legacy prop: it is accepted and never reaches the anchor.
+func TestLinkDropsPassHref(t *testing.T) {
+	t.Parallel()
+	b, root := scProject(t, map[string]string{
+		"src/pages/index.tsx": `export default function Home() {
+  return (
+    <main>
+      <Link href="/a" passHref>plain</Link>
+      <Link href="/b" passHref={true}>valued</Link>
+    </main>
+  );
+}`,
+	})
+	if err := b.BuildAll(); err != nil {
+		t.Fatalf("BuildAll: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "dist", "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(data)
+	if strings.Contains(strings.ToLower(html), "passhref") {
+		t.Errorf("passHref leaked into the output:\n%s", html)
+	}
+	for _, want := range []string{`<a href=/a data-krate-link data-prefetch>plain`, `<a href=/b data-krate-link data-prefetch>valued`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("missing %q in:\n%s", want, html)
+		}
+	}
+}

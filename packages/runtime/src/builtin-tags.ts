@@ -30,7 +30,7 @@ function suspenseTag(props: Props): unknown {
 }
 
 function linkTag(props: Props): unknown {
-  const { children, prefetch: _prefetch, replace: _replace, scroll: _scroll, ...rest } = props;
+  const { children, prefetch: _prefetch, replace: _replace, scroll: _scroll, passHref: _passHref, ...rest } = props;
   return h("a", rest, children);
 }
 

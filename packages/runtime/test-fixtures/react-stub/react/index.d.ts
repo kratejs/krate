@@ -20,6 +20,11 @@ declare namespace React {
     | null
     | undefined
     | Promise<ReactNode>;
+  class Component<P = any, S = any> {
+    constructor(props: P);
+    props: P;
+    render(): ReactNode;
+  }
   type JSXElementConstructor<P> = (props: P) => ReactNode | Promise<ReactNode>;
   namespace JSX {
     interface Element extends ReactElement<any, any> {}

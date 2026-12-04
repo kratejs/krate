@@ -69,6 +69,15 @@ export default function Home() {
 }
 `;
 
+const nodeApp = `
+import type { ReactNode } from 'react';
+function Wrap(p: { children?: ReactNode }): ReactNode { return p.children; }
+async function save(fd: FormData) { 'use server'; }
+export default function Home() {
+  return <Wrap><form action={save}><button formAction={save}>go</button></form></Wrap>;
+}
+`;
+
 const plainApp = `
 export default function Home() {
   return <main><Link href="/">home</Link><Head><title>t</title></Head><div>hi</div></main>;
@@ -96,11 +105,43 @@ describe('@krate/runtime/react-types', () => {
     });
   }
 
+  for (const mode of modes) {
+    it(`accepts ReactNode components and function form actions (jsx: ${mode})`, () => {
+      expect(check(nodeApp, { mode, react: true, bridge: true })).toEqual([]);
+    });
+  }
+
   it('leaves plain Krate apps (no React types) unchanged', () => {
     expect(check(plainApp, { mode: 'preserve', react: false, bridge: false })).toEqual([]);
   });
 
+  it('keeps Krate event types strict without the bridge', () => {
+    const ok = `export const A = () => <button onClick={(e) => e.currentTarget.disabled}>x</button>;`;
+    const bad = `export const A = () => <button onClick={(e: string) => e}>x</button>;`;
+    expect(check(ok, { mode: 'preserve', react: false, bridge: false })).toEqual([]);
+    expect(check(bad, { mode: 'preserve', react: false, bridge: false }).length).toBeGreaterThan(0);
+  });
+
   describe.skipIf(!realTypes)('against the real @types/react', () => {
+    const spreadApp = `
+import type * as R from 'react';
+import { Suspense } from 'react';
+export const A = (p: R.ComponentProps<'div'>) => <div {...p} />;
+export const B = (p: R.ComponentProps<'button'>) => <button {...p} />;
+export const C = (p: R.ComponentProps<'input'>) => <input {...p} />;
+export const D = (p: R.ComponentProps<'svg'>) => <svg {...p} />;
+export const E = (p: R.ComponentProps<'a'>) => <a {...p} />;
+export const F = (p: R.ComponentProps<'li'>) => <li {...p} />;
+export const G = (p: R.ComponentProps<'th'>) => <th {...p} />;
+async function save(fd: FormData) { 'use server'; }
+export const H = () => <Suspense fallback={<i />}><form action={save}><button formAction={save}>x</button></form></Suspense>;
+`;
+    for (const mode of modes) {
+      it(`jsx: ${mode} accepts React-typed props spread onto intrinsic elements`, () => {
+        expect(check(spreadApp, { mode, react: true, bridge: true, real: true })).toEqual([]);
+      });
+    }
+
     for (const mode of modes) {
       it(`jsx: ${mode} fails without and passes with the bridge`, () => {
         expect(check(reactApp, { mode, react: true, bridge: false, real: true }).length).toBeGreaterThan(0);
