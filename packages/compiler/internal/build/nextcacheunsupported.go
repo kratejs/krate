@@ -72,8 +72,8 @@ func (b *Builder) checkNextCache() error {
 		}
 		if d.IsDir() {
 			if path != b.Root {
-				switch d.Name() {
-				case "node_modules", ".git", ".krate", "dist", "public", "vendor":
+				switch name := d.Name(); {
+				case strings.HasPrefix(name, "."), name == "node_modules", name == "dist", name == "public", name == "vendor":
 					return filepath.SkipDir
 				}
 			}
