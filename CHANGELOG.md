@@ -112,6 +112,13 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
   `formats`, `readFormat` and `writeFormat` read and write by MIME name on all three platforms
   (GTK targets, `public.html`/`public.rtf`, Windows `HTML Format` with the `CF_HTML` header and
   `Rich Text Format`).
+- Mixed clipboard write: `clipboard.write({ text, html, rtf, image, files })` also takes a PNG `image`
+  and absolute `files`, all put on the clipboard in one platform transaction (Windows: `PNG`,
+  `CF_DIBV5`, `CF_HDROP` and a copy `Preferred DropEffect`; macOS: one item with the text types and
+  `public.png`, plus a `public.file-url` item per file; Linux: one selection owner offering the text
+  targets, `image/png`, `text/uri-list` and `x-special/gnome-copied-files`). A bad PNG or a relative
+  or missing path fails with `bad_args`. `write` now resolves to the applied field names (`null` from
+  an older shell, which ignores the new fields), and `writeMixed` throws when a field was ignored.
 - Webview context menu: `native.window.contextMenu` (`default`, `none`, `custom`) and
   `menu.setContextMenu` per app, window or view. `custom` delivers a context event (kind, link,
   image and selection, spelling suggestions) that `menu.onContextMenu` answers with items drawn by

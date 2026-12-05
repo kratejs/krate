@@ -196,6 +196,52 @@ declaration. `formats()` and the `clipboard:html`, `clipboard:rtf` and
 (`ErrUnsupported` otherwise). `write`, `writeFormat` need `clipboard`;
 `readHtml`, `readRtf`, `formats` and `readFormat` need `clipboard:read`.
 
+### Text, image and files in one write
+
+`write` also takes `image` (PNG bytes) and `files` (absolute paths), so one
+clipboard value can carry a prompt as text and HTML, the screenshots as an image,
+and the files as a file copy:
+
+```ts
+const applied = await clipboard.write({
+  text: "Fix the layout",
+  html: "<p>Fix the layout</p>",
+  image: png, // Uint8Array, a real PNG, at most 32 MiB
+  files: ["/home/me/shots/a.png", "/home/me/shots/b.png"],
+});
+// ["text", "html", "image", "files"]
+```
+
+```go
+clipboard.Write(clipboard.Data{Text: "Fix the layout", Image: png, Files: []string{"/home/me/shots/a.png"}})
+```
+
+Every set field goes on the clipboard in one platform transaction, and the
+fields of `text`, `html` and `rtf` behave as before. The image must decode as a
+PNG (at most 32 MiB and 50 million pixels) and every path must be absolute and
+exist; otherwise the call fails with `bad_args` and the clipboard is untouched.
+It needs only `clipboard`, like `writeFiles`: the shell does not read the files.
+
+| Platform | Formats put on the clipboard |
+| --- | --- |
+| Windows | `CF_UNICODETEXT`, `HTML Format`, `Rich Text Format`, `PNG` and `CF_DIBV5` (Windows adds `CF_DIB`), `CF_HDROP` and `Preferred DropEffect` (copy) |
+| macOS | first pasteboard item: `public.utf8-plain-text`, `public.html`, `public.rtf`, `public.png`; each file is a further item with `public.file-url` |
+| Linux | `UTF8_STRING`, `text/plain;charset=utf-8`, `text/plain`, `STRING`, `TEXT`, `text/html`, `text/rtf`, `application/rtf`, `image/png`, `text/uri-list`, `x-special/gnome-copied-files` |
+
+`write` resolves to the names of the fields the shell applied. A shell older than
+the `image` and `files` fields ignores them and resolves to `null`, so an app
+that depends on them should check the result, or call `formats()` and look for
+`image/png` or `text/uri-list`, and fall back (for example to `writeText`). The
+`writeMixed` helper does that check and throws when a set field was ignored.
+
+What a paste target sees is up to the target. In Chromium on Linux a clipboard
+that offers files exposed only the files to a page in our tests: `text/plain` and `text/html`
+were hidden when `text/uri-list` was present, and the image was not offered
+separately. With text, HTML and an image but no files, a page sees the text and
+the HTML as strings and the PNG as a file (`image.png`). A web chat that must
+receive both a prompt and its images should therefore get them from a write
+without `files`; use `files` for paste into file managers and native apps.
+
 ## The webview context menu
 
 A right click in a webview shows the engine's own menu (Back, Reload, Copy, Cut,

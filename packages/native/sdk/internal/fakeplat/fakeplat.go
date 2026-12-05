@@ -357,6 +357,13 @@ func (a *App) WriteRich(d caps.ClipboardData) error {
 	if d.RTF != "" {
 		a.Formats[caps.FormatRTF] = []byte(d.RTF)
 	}
+	a.Image, a.Files = d.Image, d.Files
+	if len(d.Image) > 0 {
+		a.Formats[caps.FormatPNG] = d.Image
+	}
+	if len(d.Files) > 0 {
+		a.Formats[caps.FormatURIs] = []byte(caps.URIList(d.Files))
+	}
 	return nil
 }
 

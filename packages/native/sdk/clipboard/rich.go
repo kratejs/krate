@@ -27,6 +27,10 @@ type Data struct {
 	Text string `json:"text,omitempty"`
 	HTML string `json:"html,omitempty"`
 	RTF  string `json:"rtf,omitempty"`
+	// Image is PNG data, at most caps.MaxClipboardImage bytes.
+	Image []byte `json:"image,omitempty"`
+	// Files are absolute paths of existing files, offered as a file copy.
+	Files []string `json:"files,omitempty"`
 }
 
 // Common format names for ReadFormat, WriteFormat and Formats.
@@ -38,6 +42,10 @@ const (
 )
 
 // Write replaces the clipboard with d, all representations on one entry.
+// The image must be a PNG and every file must be an absolute path that
+// exists; otherwise nothing is written. A shell older than the image and
+// files fields ignores them: check Formats afterwards for "image/png" or
+// "text/uri-list" when that matters.
 func Write(d Data) error {
 	return bridge.CallDo(context.Background(), IDWrite, func(e *wire.Encoder) {
 		e.BeginObject()
@@ -47,6 +55,14 @@ func Write(d Data) error {
 		e.String(d.HTML)
 		e.Key("rtf")
 		e.String(d.RTF)
+		if len(d.Image) > 0 {
+			e.Key("image")
+			e.Bytes(d.Image)
+		}
+		if len(d.Files) > 0 {
+			e.Key("files")
+			codec.WriteStrings(e, d.Files)
+		}
 		e.EndObject()
 	})
 }
@@ -115,6 +131,10 @@ func registerRich(t *bridge.Table, env *bridge.Env) {
 				d.HTML = r.String()
 			case "rtf":
 				d.RTF = r.String()
+			case "image":
+				d.Image = r.Bytes()
+			case "files":
+				d.Files = r.Strings()
 			default:
 				return false
 			}
@@ -123,12 +143,20 @@ func registerRich(t *bridge.Table, env *bridge.Env) {
 		if err := r.Done(); err != nil {
 			return err
 		}
+		if err := d.Validate(); err != nil {
+			return krate.Errorf("bad_args", "%s", err.Error())
+		}
 		c, err := rich()
 		if err != nil {
 			return err
 		}
-		out.Null()
-		return c.WriteRich(d)
+		if err := c.WriteRich(d); err != nil {
+			return err
+		}
+		// The page learns which fields were applied; a shell without the
+		// image and files fields answers null instead.
+		codec.WriteStrings(out, d.Applied())
+		return nil
 	})
 	str := func(id string, f func(c caps.RichClipboard) (string, error)) {
 		t.Func(id, ReadPermission, true, func(ctx krate.Ctx, args *wire.Decoder, out *wire.Encoder) error {

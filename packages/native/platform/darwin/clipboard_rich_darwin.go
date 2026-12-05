@@ -17,23 +17,43 @@ func setPasteboardData(utiType string, b []byte) {
 	pasteboard().Send(sel("setData:forType:"), data, nsString(utiType))
 }
 
-// WriteRich puts text, HTML and RTF on one pasteboard entry.
+// WriteRich puts text, HTML, RTF and a PNG image on the first pasteboard
+// item, and each file as a further public.file-url item, all in one
+// clearContents and writeObjects: call.
 func (a *App) WriteRich(d caps.ClipboardData) error {
 	if d.Empty() {
 		return a.Clear()
 	}
 	runOnMain(func() {
 		withPool(func() {
-			pasteboard().Send(sel("clearContents"))
-			if d.Text != "" {
-				setPasteboardData("public.utf8-plain-text", []byte(d.Text))
+			objs := cls("NSMutableArray").Send(sel("array"))
+			if d.Text != "" || d.HTML != "" || d.RTF != "" || len(d.Image) > 0 {
+				item := cls("NSPasteboardItem").Send(sel("alloc")).Send(sel("init"))
+				setItemData := func(uti string, b []byte) {
+					data := cls("NSData").Send(sel("dataWithBytes:length:"), &b[0], uint(len(b)))
+					item.Send(sel("setData:forType:"), data, nsString(uti))
+				}
+				if d.Text != "" {
+					setItemData("public.utf8-plain-text", []byte(d.Text))
+				}
+				if d.HTML != "" {
+					setItemData("public.html", []byte(d.HTML))
+				}
+				if d.RTF != "" {
+					setItemData("public.rtf", []byte(d.RTF))
+				}
+				if len(d.Image) > 0 {
+					setItemData("public.png", d.Image)
+				}
+				objs.Send(sel("addObject:"), item)
+				item.Send(sel("release"))
 			}
-			if d.HTML != "" {
-				setPasteboardData("public.html", []byte(d.HTML))
+			for _, p := range d.Files {
+				objs.Send(sel("addObject:"), cls("NSURL").Send(sel("fileURLWithPath:"), nsString(p)))
 			}
-			if d.RTF != "" {
-				setPasteboardData("public.rtf", []byte(d.RTF))
-			}
+			pb := pasteboard()
+			pb.Send(sel("clearContents"))
+			pb.Send(sel("writeObjects:"), objs)
 		})
 	})
 	return nil

@@ -32,7 +32,9 @@ func utf16Bytes(s string) []byte {
 	return append([]byte(nil), unsafe.Slice((*byte)(unsafe.Pointer(&u[0])), len(u)*2)...)
 }
 
-// WriteRich puts text, HTML (as CF_HTML) and RTF on one clipboard entry.
+// WriteRich puts text, HTML (as CF_HTML), RTF, a PNG image (PNG and CF_DIBV5)
+// and files (CF_HDROP with a copy drop effect) on one clipboard entry, in a
+// single open/empty/close session.
 func (a *App) WriteRich(d caps.ClipboardData) error {
 	if d.Empty() {
 		return a.Clear()
@@ -51,6 +53,19 @@ func (a *App) WriteRich(d caps.ClipboardData) error {
 		}
 		if d.RTF != "" {
 			if err := setClip(regFormat("Rich Text Format"), nulTerminated([]byte(d.RTF))); err != nil {
+				return err
+			}
+		}
+		if len(d.Image) > 0 {
+			if err := putImage(d.Image); err != nil {
+				return err
+			}
+		}
+		if len(d.Files) > 0 {
+			if err := setClip(cfHDrop, caps.EncodeDropFiles(d.Files)); err != nil {
+				return err
+			}
+			if err := setClip(regFormat("Preferred DropEffect"), caps.DropEffectCopy()); err != nil {
 				return err
 			}
 		}

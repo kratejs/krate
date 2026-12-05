@@ -1199,7 +1199,8 @@
       "area": "clipboard",
       "module": "clipboard",
       "exports": [
-        "write"
+        "write",
+        "writeMixed"
       ]
     },
     {

@@ -4,6 +4,10 @@ package linux
 
 import (
 	"bytes"
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -89,6 +93,71 @@ func TestGUIClipboardRich(t *testing.T) {
 	}
 	if fm, _ := a.ClipboardFormats(); len(fm) != 0 {
 		t.Fatalf("formats after clear: %v", fm)
+	}
+}
+
+func TestGUIClipboardMixed(t *testing.T) {
+	needGUI(t)
+	a := guiApp
+	dir := t.TempDir()
+	f1, f2 := filepath.Join(dir, "one.txt"), filepath.Join(dir, "two words.png")
+	for _, f := range []string{f1, f2} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, image.NewNRGBA(image.Rect(0, 0, 4, 3))); err != nil {
+		t.Fatal(err)
+	}
+	d := caps.ClipboardData{
+		Text:  "prompt h\u00e9llo",
+		HTML:  "<p>prompt <b>html</b></p>",
+		RTF:   "{\\rtf1\\ansi hello}",
+		Image: pngBuf.Bytes(),
+		Files: []string{f1, f2},
+	}
+	if err := d.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.WriteRich(d); err != nil {
+		t.Fatal(err)
+	}
+	fm, err := a.ClipboardFormats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	has := map[string]bool{}
+	for _, f := range fm {
+		has[f] = true
+	}
+	for _, want := range []string{"text/plain", "text/html", "text/rtf", "image/png", "text/uri-list", "x-special/gnome-copied-files"} {
+		if !has[want] {
+			t.Errorf("formats %v lack %s", fm, want)
+		}
+	}
+	if s, err := a.ReadText(); err != nil || s != d.Text {
+		t.Fatalf("text %q %v", s, err)
+	}
+	if h, err := a.ReadHTML(); err != nil || h != d.HTML {
+		t.Fatalf("html %q %v", h, err)
+	}
+	img, err := a.ReadImage()
+	if err != nil || len(img) == 0 {
+		t.Fatalf("image %d bytes %v", len(img), err)
+	}
+	if cfg, err := png.DecodeConfig(bytes.NewReader(img)); err != nil || cfg.Width != 4 || cfg.Height != 3 {
+		t.Fatalf("image config %+v %v", cfg, err)
+	}
+	files, err := a.ReadFiles()
+	if err != nil || len(files) != 2 || files[0] != f1 || files[1] != f2 {
+		t.Fatalf("files %v %v", files, err)
+	}
+	if b, _ := a.ReadFormat("x-special/gnome-copied-files"); string(b) != caps.GnomeCopiedFiles(d.Files) {
+		t.Fatalf("gnome-copied-files %q", b)
+	}
+	if err := a.Clear(); err != nil {
+		t.Fatal(err)
 	}
 }
 

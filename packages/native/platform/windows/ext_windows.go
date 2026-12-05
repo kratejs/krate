@@ -94,6 +94,7 @@ const (
 
 	cfUnicodeText = 13
 	cfHDrop       = 15
+	cfDIBV5       = 17
 	gmemMoveable  = 0x0002
 
 	mfString    = 0x0000
@@ -684,6 +685,19 @@ func (a *App) WriteImage(png []byte) error {
 	})
 }
 
+// putImage adds the PNG and a CF_DIBV5 bitmap to the open clipboard, so an
+// app that wants a bitmap gets one. Windows synthesizes CF_DIB from it.
+func putImage(png []byte) error {
+	dib, err := caps.EncodeDIBV5(png)
+	if err != nil {
+		return err
+	}
+	if err := setClip(pngFormat(), png); err != nil {
+		return err
+	}
+	return setClip(cfDIBV5, dib)
+}
+
 // hdropPaths reads a CF_HDROP entry; the clipboard must be open.
 func (a *App) hdropPaths() (paths []string) {
 	h, _, _ := pGetClipboardData.Call(cfHDrop)
@@ -707,20 +721,9 @@ func (a *App) ReadFiles() (paths []string, err error) {
 
 // WriteFiles puts a CF_HDROP file list on the clipboard.
 func (a *App) WriteFiles(paths []string) error {
-	// DROPFILES { DWORD pFiles; POINT pt; BOOL fNC; BOOL fWide; } is 20 bytes.
-	hdr := make([]byte, 20)
-	hdr[0] = 20
-	hdr[16] = 1
-	var body []uint16
-	for _, p := range paths {
-		body = append(body, utf16.Encode([]rune(p))...)
-		body = append(body, 0)
-	}
-	body = append(body, 0)
-	data := append(hdr, unsafe.Slice((*byte)(unsafe.Pointer(&body[0])), len(body)*2)...)
 	return a.withClipboard(func() error {
 		_, _, _ = pEmptyClipboard.Call()
-		return setClip(cfHDrop, data)
+		return setClip(cfHDrop, caps.EncodeDropFiles(paths))
 	})
 }
 
