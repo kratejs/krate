@@ -166,15 +166,24 @@ instead of `tsc`.
 
 ## How Krate compiles TypeScript
 
-Before compiling a `.ts`/`.tsx` page, layout or component, Krate strips its
-types with esbuild (built into the `krate` binary). Everything TypeScript
-accepts is supported, including:
+Krate's own parser reads `.ts`/`.tsx` pages, layouts and components directly: it
+checks type syntax, leaves it out, and lowers the constructs that have runtime
+meaning the way esbuild does. A file it cannot handle that way is stripped with
+esbuild (built into the `krate` binary) first. Everything esbuild accepts is
+supported, including:
 
 - `enum`, `const enum` and `namespace` (lowered to plain objects)
 - constructor parameter properties (`constructor(private a: number)`)
+- `export =` and `import x = require("y")`
 - decorators (standard, or legacy when `experimentalDecorators` is set)
 - nested and conditional generics (`Map<string, Set<string>>`), generic
   arrows (`<T,>(x: T) => x`), `satisfies` and `as const`
+
+Files with decorators, files that read an environment variable the build
+inlines, files with a class when `useDefineForClassFields` is `false`, and a few
+rare forms (for example an enum or namespace name reused for another binding, or
+a function declared inside a block) take the esbuild step. The result is the
+same, only slower for that file.
 
 Imports are elided the way `tsc` and esbuild do: `import type` and inline
 `type` specifiers are removed, and so is a named, default or namespace import

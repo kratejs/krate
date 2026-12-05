@@ -333,6 +333,8 @@ type jsxFrame struct {
 	closing bool
 	// brace counts nested `{` inside a jsxBrace frame.
 	brace int
+	// angle counts open `<` of type arguments inside a jsxTag frame.
+	angle int
 }
 
 func New(src string) *Lexer {
@@ -610,10 +612,17 @@ func (l *Lexer) Tokenize() []Token {
 				l.openJSXTag(false)
 				l.emitJSXOpen()
 			} else {
+				if l.inJSXTag() {
+					// `<Select<string> ...>`: the matching `>` does not end the tag.
+					l.jsxStack[len(l.jsxStack)-1].angle++
+				}
 				l.emit(LT)
 			}
 		case '>':
-			if l.inJSXTag() {
+			if l.inJSXTag() && l.jsxStack[len(l.jsxStack)-1].angle > 0 {
+				l.jsxStack[len(l.jsxStack)-1].angle--
+				l.emit(GT)
+			} else if l.inJSXTag() {
 				// Inside a tag `>` always ends it; never a shift operator.
 				l.closeJSXTag()
 				l.emit(GT)
@@ -663,6 +672,12 @@ func (l *Lexer) Tokenize() []Token {
 				} else {
 					l.emit(NEQ)
 				}
+			} else if l.afterValue() {
+				// A TypeScript non-null assertion `x!`: what follows still
+				// follows the value, so `x! / 2` divides.
+				last, prev := l.lastSignificant, l.prevSignificant
+				l.emit(NOT)
+				l.lastSignificant, l.prevSignificant = last, prev
 			} else {
 				l.emit(NOT)
 			}
@@ -823,6 +838,37 @@ func (l *Lexer) emitValue(kind Kind, val string) {
 	l.nlPending = false
 	l.prevSignificant = l.lastSignificant
 	l.lastSignificant = kind
+	if (l.prevSignificant == DOT || l.prevSignificant == QUESTION_DOT) && isKeywordKind(kind) {
+		// A keyword after `.` is a property name: `a.return / 2`.
+		l.lastSignificant = Identifier
+	}
+}
+
+var keywordKinds = func() map[Kind]bool {
+	m := make(map[Kind]bool, len(keywords))
+	for _, k := range keywords {
+		m[k] = true
+	}
+	return m
+}()
+
+func isKeywordKind(k Kind) bool { return keywordKinds[k] }
+
+// afterValue reports that the current position directly follows a complete
+// value on the same line.
+func (l *Lexer) afterValue() bool {
+	if l.nlPending || !isValueEnd(l.lastSignificant) {
+		return false
+	}
+	switch l.lastSignificant {
+	case Of, As:
+		return false
+	case RPAREN:
+		return !l.lastParenControl
+	case RBRACE:
+		return !l.lastBraceBlock
+	}
+	return true
 }
 
 func (l *Lexer) emitError(msg string) {

@@ -11,11 +11,11 @@ import (
 // `const m: Metadata` must not ask the target for a runtime Metadata export.
 //
 // A binding is removed when the source mentions it outside import declarations
-// but the stripped code (which has no types left) does not. A binding the
+// but the code left without types (used) does not. A binding the
 // source never mentions is kept, so an import that is only there for its side
 // effects or for Krate's own rewrites stays as written. An import declaration
 // left with no bindings is removed, as TypeScript does.
-func elideTypeOnlyImports(prog *ast.Program, path, orig string, stripped *nameRefs) {
+func elideTypeOnlyImports(prog *ast.Program, path, orig string, value *nameRefs) {
 	if prog == nil {
 		return
 	}
@@ -29,8 +29,8 @@ func elideTypeOnlyImports(prog *ast.Program, path, orig string, stripped *nameRe
 	if !hasImports {
 		return
 	}
-	used := stripped.names
-	if stripped.jsx {
+	used := value.names
+	if value.jsx {
 		// Classic JSX runtimes reference React implicitly.
 		used["React"] = true
 	}
@@ -123,7 +123,15 @@ func referencedNames(toks []lexer.Token) *nameRefs {
 			// A declaration runs to its source string; import() and
 			// import.meta are expressions.
 			if j := next(i); j < len(toks) && toks[j].Kind != lexer.LPAREN && toks[j].Kind != lexer.DOT {
-				for i = j; i < len(toks) && toks[i].Kind != lexer.String && toks[i].Kind != lexer.EOF; i++ {
+				// A string inside the braces names an export, not the module.
+				depth := 0
+				for i = j; i < len(toks) && toks[i].Kind != lexer.EOF && (depth > 0 || toks[i].Kind != lexer.String); i++ {
+					switch toks[i].Kind {
+					case lexer.LBRACE:
+						depth++
+					case lexer.RBRACE:
+						depth--
+					}
 				}
 				continue
 			}

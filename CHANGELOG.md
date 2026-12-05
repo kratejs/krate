@@ -7,6 +7,20 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ## Unreleased
 
+### Compiler
+
+- TypeScript sources are parsed once. Krate's parser reads `.ts`/`.tsx` directly, including enums,
+  namespaces, constructor parameter properties, `export =` and `import x = require()`, and esbuild strips a
+  file first only when it has to: decorators, environment substitution, `useDefineForClassFields: false`, a
+  few rare forms, or a syntax error. Parsing this repository's sources is about four times faster; whole
+  build times barely change, since parsing is a small part of them. Positions in diagnostics and source maps
+  of TypeScript files are now exact. Unminified output of a TypeScript file keeps number literals as written
+  (`2000`, not `2e3`). As in `.jsx` files, esbuild no longer evaluates expressions such as `1 === 1` or
+  `!0` first, or removes code behind a literal `false`; string literals joined by `+` and `import()`
+  specifiers are still rewritten the way esbuild does.
+- Fixed: return types such as `(): (() => void) =>`, type predicates on arrows inside a conditional,
+  `x! / 2`, JSX type arguments before attributes, and named imports of string names (`import { "a-b" as c }`).
+
 ### Types
 
 - `@krate/runtime/react-types` also sets `JSX.ElementType` (components returning `ReactNode` are valid tags) and widens handler, `ref`, `style` and `dangerouslySetInnerHTML` props to React's types, so a migrated shadcn-style app type-checks. `<form action>` and `<button formAction>` accept a server action function. `Link` accepts `passHref`; `cookies().set` accepts a lowercase `sameSite`.

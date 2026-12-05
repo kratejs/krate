@@ -78,6 +78,9 @@ func (p *Parser) identOK() bool {
 
 // checkBindingName reports strict-mode violations for a binding identifier.
 func (p *Parser) checkBindingName(t lexer.Token) {
+	if p.ts && t.Value == "await" {
+		p.errorAt(t, "`await` cannot be bound in TypeScript", "choose a different name")
+	}
 	if t.Kind == lexer.Await_ && p.inStaticBlock {
 		p.errorAt(t, "`await` is reserved in class static blocks", "")
 	}

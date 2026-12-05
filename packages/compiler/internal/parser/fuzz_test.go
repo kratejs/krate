@@ -50,3 +50,40 @@ func FuzzParse(f *testing.F) {
 		}
 	})
 }
+
+// FuzzParseTypeScript checks that TypeScript mode, with its type grammar and
+// lowering, never panics or hangs.
+func FuzzParseTypeScript(f *testing.F) {
+	for _, src := range []string{
+		"enum E { A, B = A << 1, C = 'c' } export const x = E.B",
+		"namespace A.B { export const x = 1; export function f() { return x } }",
+		"class P extends Q { constructor(private a: number) { super() } }",
+		"import x = require('y'); export = x",
+		"const f = <T,>(x: T): x is T => true; let m: Map<string, Set<number>>= new Map()",
+		"type A<T> = T extends infer U extends string ? { [K in keyof U]?: U[K] } : `a${T}`",
+		"x = a ? (b) : c => d; y = f<T>(x)! as unknown satisfies Z",
+		"declare global { interface W { x: number } } export type { A } from 'b'",
+		"let a: infer A extends infer B extends infer C extends infer D extends infer E",
+		"x = <const>['a']; abstract class C<in out T> { abstract m(): void; [k: string]: any }",
+	} {
+		f.Add(src, false)
+		f.Add(src, true)
+	}
+	f.Fuzz(func(t *testing.T, src string, jsx bool) {
+		if len(src) > 16*1024 {
+			t.Skip()
+		}
+		path := "fuzz.ts"
+		if jsx {
+			path = "fuzz.tsx"
+		}
+		p := parser.New(lexer.ForFile(path, src).Tokenize())
+		p.EnableTypeScript(path)
+		p.SetSource(src)
+		prog := p.ParseProgram()
+		if len(p.Errors()) == 0 {
+			p.ValueReferences()
+			astprint.Print(prog)
+		}
+	})
+}

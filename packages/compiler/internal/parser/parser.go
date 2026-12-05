@@ -1,9 +1,10 @@
 // Package parser is Krate's TSX/JSX parser. It parses ES2024 plus JSX into the
 // ast package's tree and skips TypeScript-only syntax (annotations, generics,
 // interfaces, type aliases, casts), counting each skipped construct in
-// DroppedTypes. TypeScript constructs that carry runtime semantics and cannot
-// be represented (enums, namespaces with values, parameter properties,
-// decorators) are reported as diagnostics instead of being dropped.
+// DroppedTypes. TypeScript constructs that carry runtime semantics (enums,
+// namespaces with values, parameter properties, `export =`, `import x =`) are
+// lowered in TypeScript mode (EnableTypeScript) and otherwise reported as
+// diagnostics instead of being dropped. Decorators are always reported.
 package parser
 
 import (
@@ -64,6 +65,7 @@ type Parser struct {
 	superCall     bool // `super()` allowed (derived-class constructors)
 	inFieldInit   bool // class field initializer: `arguments` is an error
 	inStaticBlock bool // class static block: `await` is reserved
+	inNamespace   bool // directly in a namespace body: no `await` or `return`
 	inParams      bool // parameter list: yield/await expressions are errors
 	yieldIsError  bool // arrow parameters inside a generator
 	// derivedCtor is set by the class parser just before parsing the
@@ -73,8 +75,15 @@ type Parser struct {
 	scope *scope
 	// classes tracks private names per enclosing class body.
 	classes []*privateScope
-	// typeArgsMemo caches speculative type-argument scans by token index.
-	typeArgsMemo map[int]scanResult
+	// typeArgsMemo and parenTypeMemo cache speculative type scans by token
+	// index.
+	typeArgsMemo  map[int]scanResult
+	parenTypeMemo map[int]scanResult
+	typeSteps     int
+
+	// TypeScript mode, see EnableTypeScript.
+	ts, tsx, noAmbiguousLT bool
+	tsState
 	// paramNames holds the binding-name tokens of the last parameter list.
 	paramNames []lexer.Token
 
@@ -200,7 +209,7 @@ func (p *Parser) ParseProgram() (prog *ast.Program) {
 		}
 	}()
 	p.reportLexErrors()
-	p.strict = p.directivePrologueIsStrict()
+	p.strict = p.directivePrologueIsStrict() || p.ts && p.hasModuleSyntax()
 	p.pushScope(true)
 	defer p.popScope()
 	for p.kind() != lexer.EOF {
@@ -215,6 +224,9 @@ func (p *Parser) ParseProgram() (prog *ast.Program) {
 		}
 	}
 	p.reportPendingObjectErrors()
+	if p.ts && len(p.errs) == 0 {
+		p.lowerTypeScript(prog)
+	}
 	return prog
 }
 
@@ -417,17 +429,74 @@ func FormatDiagnostics(errs []error) string {
 
 // tokenText reconstructs compact source text for tokens [from, to)
 // (comments are not preserved): tokens are joined without spaces except where
-// two word-like tokens would otherwise merge.
-func (p *Parser) tokenText(from, to int) string {
+// two word-like tokens would otherwise merge, and a line break is kept where a
+// statement may end by it. In TypeScript mode type syntax is left out.
+func (p *Parser) tokenText(from, to int) string { return p.tokenTextWith(from, to, nil) }
+
+// tokenTextWith is tokenText with the spelling of some tokens replaced.
+func (p *Parser) tokenTextWith(from, to int, repl map[int]string) string {
 	var b []byte
+	var prev lexer.Kind
 	for i := from; i < to && i < len(p.tokens); i++ {
+		if p.isErased(i) {
+			continue
+		}
 		t := p.tokens[i]
-		if len(b) > 0 && t.Value != "" && isWordByte(b[len(b)-1]) && isWordByte(t.Value[0]) {
+		if p.ts && t.Kind == lexer.COMMA && p.isTrailingComma(i, to) {
+			continue
+		}
+		switch {
+		case len(b) > 0 && t.NewlineBefore && mayEndStatement(prev) && mayStartStatement(t.Kind):
+			b = append(b, '\n')
+		case len(b) > 0 && t.Value != "" && isWordByte(b[len(b)-1]) && isWordByte(t.Value[0]):
 			b = append(b, ' ')
 		}
-		b = append(b, t.Value...)
+		switch r, ok := repl[i]; {
+		case ok:
+			b = append(b, r...)
+		case t.Kind == lexer.String:
+			b = append(b, p.specifier(t)...)
+		default:
+			b = append(b, t.Value...)
+		}
+		prev = t.Kind
 	}
 	return string(b)
+}
+
+// isTrailingComma reports a comma before a closing `}` or `]` of a pattern,
+// where leaving it out changes nothing.
+func (p *Parser) isTrailingComma(i, to int) bool {
+	j := i + 1
+	for j < to && p.isErased(j) {
+		j++
+	}
+	if j >= to || i == 0 {
+		return false
+	}
+	switch p.tokens[j].Kind {
+	case lexer.RBRACE:
+		return true
+	case lexer.RBRACKET:
+		return p.tokens[i-1].Kind != lexer.COMMA && p.tokens[i-1].Kind != lexer.LBRACKET
+	}
+	return false
+}
+
+func mayEndStatement(k lexer.Kind) bool {
+	switch k {
+	case lexer.RPAREN, lexer.RBRACKET, lexer.Number, lexer.String, lexer.Regexp, lexer.TEMPLATE_END, tmplNoSub, lexer.INC, lexer.DEC:
+		return true
+	}
+	return isWordKind(k)
+}
+
+func mayStartStatement(k lexer.Kind) bool {
+	switch k {
+	case lexer.Number, lexer.String, lexer.INC, lexer.DEC:
+		return true
+	}
+	return isWordKind(k) && k != lexer.In_ && k != lexer.Instanceof_
 }
 
 func isWordByte(c byte) bool {

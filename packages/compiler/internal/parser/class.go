@@ -25,31 +25,28 @@ func (p *Parser) parseClass(isDecl bool) *ast.ClassDecl {
 		if isDecl {
 			p.declare(nt, nt.Value, declLexical)
 		}
+	} else if p.ts && isDecl && !p.afterExportDefault(p.pos-1) {
+		p.errWithMsg("expected a class name, got "+describe(p.tok()), "")
 	} else if p.kind() == lexer.Yield_ || p.kind() == lexer.Await_ && p.inAsync {
 		p.errWithMsg("`"+p.tok().Value+"` is not a valid class name", "")
 		p.next()
 	}
-	p.skipTypeParams()
+	p.skipTypeParams(allowVarianceModifiers | allowConstModifier)
 	if p.match(lexer.Extends_) {
 		decl.SuperClass = p.parseLHS()
 		if decl.SuperClass == nil {
 			p.errWithMsg("expected a superclass after `extends`", "")
 		}
-		if p.kind() == lexer.LT && !p.tok().JSX {
-			if c, ok := p.scanTypeArgs(p.cursor()); ok {
-				p.applyCursor(c)
-				p.droppedTypes++
-			}
-		}
+		p.skipTypeArgs()
 	}
 	if p.kind() == lexer.Implements_ {
-		p.next()
-		p.droppedTypes++
+		p.skipMark()
 		for {
 			p.skipType()
-			if !p.match(lexer.COMMA) {
+			if p.kind() != lexer.COMMA {
 				break
 			}
+			p.skipMark()
 		}
 	}
 	if p.kind() != lexer.LBRACE {
@@ -62,12 +59,19 @@ func (p *Parser) parseClass(isDecl bool) *ast.ClassDecl {
 	p.inClass = true
 	p.classes = append(p.classes, &privateScope{declared: map[string]string{}})
 	hasCtor := false
+	var ctor *ast.ClassMember
+	var props []paramProp
 	for p.kind() != lexer.RBRACE && p.kind() != lexer.EOF {
 		before := p.pos
 		if p.match(lexer.SEMI) {
 			continue
 		}
+		p.paramProps = nil
 		m := p.parseClassMember(decl)
+		if m != nil && m.Kind == ast.ClassConstructor && len(p.paramProps) > 0 {
+			ctor, props = m, p.paramProps
+		}
+		p.paramProps = nil
 		if m != nil {
 			if m.Kind == ast.ClassConstructor {
 				if hasCtor {
@@ -83,6 +87,9 @@ func (p *Parser) parseClass(isDecl bool) *ast.ClassDecl {
 		}
 	}
 	p.expect(lexer.RBRACE)
+	if ctor != nil {
+		p.lowerParamProps(decl, ctor, props)
+	}
 	p.closePrivateScope()
 	p.inClass = savedInClass
 	p.strict = savedStrict
@@ -108,6 +115,7 @@ func isTSMemberModifier(v string) bool {
 }
 
 func (p *Parser) parseClassMember(decl *ast.ClassDecl) *ast.ClassMember {
+	from := p.pos
 	if p.kind() == lexer.AT {
 		p.parseDecorators()
 	}
@@ -115,6 +123,7 @@ func (p *Parser) parseClassMember(decl *ast.ClassDecl) *ast.ClassMember {
 	m := &ast.ClassMember{Position: tokPos(start)}
 	typeOnly := false
 	accessor := false
+	var declared, abstract bool
 	for {
 		t := p.tok()
 		n := p.at(1)
@@ -139,12 +148,17 @@ func (p *Parser) parseClassMember(decl *ast.ClassDecl) *ast.ClassMember {
 			p.next()
 			m.Static = true
 			continue
-		case isWordKind(t.Kind) && isTSMemberModifier(t.Value) && isMemberNameStart(n) && !n.NewlineBefore:
+		case isWordKind(t.Kind) && isTSMemberModifier(t.Value) && isMemberNameStart(n) &&
+			(!n.NewlineBefore || p.ts && t.Value != "declare" && t.Value != "abstract"):
 			if t.Value == "abstract" || t.Value == "declare" {
+				if p.ts && (declared && t.Value == "declare" || abstract && t.Value == "abstract") {
+					p.errorAt(t, "repeated `"+t.Value+"` modifier", "")
+				}
+				declared = declared || t.Value == "declare"
+				abstract = abstract || t.Value == "abstract"
 				typeOnly = true
 			}
-			p.next()
-			p.droppedTypes++
+			p.skipMark()
 			continue
 		case t.Value == "accessor" && isWordKind(t.Kind) && isMemberNameStart(n) && !n.NewlineBefore && n.Kind != lexer.STAR:
 			p.next()
@@ -168,10 +182,23 @@ func (p *Parser) parseClassMember(decl *ast.ClassDecl) *ast.ClassMember {
 	}
 	// TypeScript index signature `[key: string]: T;`.
 	if p.kind() == lexer.LBRACKET && isWordKind(p.peekN(1)) && p.peekN(2) == lexer.COLON {
-		p.skipBalanced()
+		if p.ts {
+			p.next()
+			if !isTSIdent(p.next()) {
+				p.errWithMsg("invalid index signature", "")
+			}
+			p.skipTypeAnnotation()
+			p.expect(lexer.RBRACKET)
+			if p.kind() != lexer.COLON {
+				p.expect(lexer.COLON)
+			}
+		} else {
+			p.skipBalanced()
+		}
 		p.skipOptionalTypeAnnotation()
 		p.consumeSemicolon()
 		p.droppedTypes++
+		p.erase(from, p.pos)
 		return nil
 	}
 	keyTok := p.tok()
@@ -189,8 +216,10 @@ func (p *Parser) parseClassMember(decl *ast.ClassDecl) *ast.ClassMember {
 	}
 	// TypeScript optional (`x?`) and definite (`x!`) markers.
 	if p.kind() == lexer.QUEST || p.kind() == lexer.NOT && !p.tok().NewlineBefore {
-		p.next()
-		p.droppedTypes++
+		mark := p.skipMark()
+		if p.ts && mark.Kind == lexer.NOT && (p.kind() == lexer.LPAREN || p.kind() == lexer.LT) {
+			p.errorAt(mark, "`!` is only allowed on a class field", "")
+		}
 	}
 	if key.private {
 		kind := "field"
@@ -204,11 +233,20 @@ func (p *Parser) parseClassMember(decl *ast.ClassDecl) *ast.ClassMember {
 	}
 	if p.kind() == lexer.LPAREN || p.kind() == lexer.LT {
 		fnTok := p.tok()
+		if p.ts && (declared || isCtorName && !m.Static && (getter || setter || isAsync || isGen)) {
+			p.errorAt(keyTok, "this modifier cannot be used with a method", "")
+		}
 		p.derivedCtor = isCtorName && !m.Static && decl.SuperClass != nil
+		p.allowParamProps = p.ts && isCtorName && !m.Static
 		params, body, hasBody := p.parseFunctionRest(isAsync, isGen, true)
 		if !hasBody || typeOnly {
 			// Overload signature or abstract method: type-only.
+			if p.ts && hasBody {
+				p.errorAt(fnTok, "an abstract or declared method cannot have a body", "")
+			}
 			p.droppedTypes++
+			p.paramProps = nil
+			p.erase(from, p.pos)
 			return nil
 		}
 		m.Params, m.Body = params, body
@@ -245,6 +283,10 @@ func (p *Parser) parseClassMember(decl *ast.ClassDecl) *ast.ClassMember {
 	m.Kind = ast.ClassField
 	if accessor {
 		m.Kind = ast.ClassAccessor
+		// Browsers lack auto-accessors, so esbuild lowers them.
+		if p.ts && !typeOnly {
+			p.errorAt(keyTok, "auto-accessor fields are not supported by the Krate parser in TypeScript", "")
+		}
 	}
 	p.skipOptionalTypeAnnotation()
 	if p.match(lexer.ASSIGN) {
@@ -253,12 +295,16 @@ func (p *Parser) parseClassMember(decl *ast.ClassDecl) *ast.ClassMember {
 		p.superProp, p.superCall, p.inFieldInit = true, false, true
 		m.Init = p.parseAssignAllowIn()
 		p.restoreFnContext(saved)
+		if p.ts && typeOnly {
+			p.errorAt(keyTok, "an abstract or declared field cannot have an initializer", "")
+		}
 		if m.Init == nil {
 			p.errWithMsg("expected a field initializer after `=`", "")
 		}
 	}
 	p.consumeSemicolon()
 	if typeOnly {
+		p.erase(from, p.pos)
 		return nil
 	}
 	return m
