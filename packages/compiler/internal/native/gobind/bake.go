@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/kratejs/krate/packages/compiler/internal/native/goenv"
+	"github.com/kratejs/krate/packages/compiler/internal/native/gostep"
 )
 
 // BakeCall is one call of a //krate:build function: the registry id
@@ -147,9 +148,12 @@ func Evaluate(root, outDir string, res *Result, calls []BakeCall) ([]BakeResult,
 	cmd.Dir = root
 	cmd.Env = goenv.Env(root)
 	cmd.Stdin = bytes.NewReader(input)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
+	outB, errB, err := gostep.Run(gostep.Step{
+		Label: "Compiling the build function evaluator", Note: "first build can take a few minutes",
+		Doing: "compiling the build function evaluator", Lazy: true,
+	}, cmd)
+	stdout, stderr := bytes.NewBuffer(outB), bytes.NewBuffer(errB)
+	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()

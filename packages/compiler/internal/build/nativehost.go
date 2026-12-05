@@ -294,6 +294,12 @@ func (b *Builder) prepareNativeGo(p *native.Placement) (*gobind.Result, map[stri
 			return nil, nil, nil, nil, []diag.Diagnostic{*d}, nil
 		}
 	}
+	defer b.goProgress()()
+	if !b.onlyGoComponents(imps) {
+		if ds := b.nativeGoPreflight(); len(ds) > 0 {
+			return nil, nil, nil, nil, ds, nil
+		}
+	}
 	res, ds, err := gobind.Generate(b.Root, in, b.nativeOutDir())
 	if err != nil || len(ds) > 0 {
 		return nil, nil, nil, nil, ds, err
