@@ -128,7 +128,7 @@ func (p *Parser) parseAssign() ast.Expr {
 	if left == nil {
 		return nil
 	}
-	if isAssignOp(p.kind()) {
+	if isAssignOp(p.kind()) && p.noSuffix != p.pos+1 {
 		opTok := p.next()
 		if opTok.Kind == lexer.ASSIGN {
 			left = p.toAssignTarget(left, true)
@@ -217,18 +217,26 @@ func (p *Parser) parseBinary(minPrec int) ast.Expr {
 		// TypeScript `x as T`, `x as const` and `x satisfies T` (relational
 		// precedence; never across a line break).
 		if (t.Kind == lexer.As || (t.Kind == lexer.Identifier && t.Value == "satisfies")) &&
-			!t.NewlineBefore && precRelational >= minPrec {
+			!t.NewlineBefore && !t.Escaped && precRelational >= minPrec {
+			at := p.pos
 			p.next()
 			p.droppedTypes++
 			typeRef := ""
 			if p.kind() == lexer.Const_ {
-				p.next()
 				typeRef = "const"
-			} else {
-				if isWordToken(p.tok()) {
-					typeRef = p.tok().Value
+			} else if isWordToken(p.tok()) {
+				typeRef = p.tok().Value
+			}
+			p.skipType()
+			p.erase(at, p.pos)
+			if p.ts {
+				switch k := p.kind(); {
+				case k == lexer.INC, k == lexer.DEC, k == tmplNoSub, k == lexer.TEMPLATE_START,
+					k == lexer.LPAREN, k == lexer.LBRACKET, k == lexer.QUESTION_DOT, isAssignOp(k):
+					p.noSuffix = p.pos + 1
+					return left
 				}
-				p.skipType()
+				continue
 			}
 			if t.Kind == lexer.As {
 				left = &ast.TypeAssertion{Position: left.Pos(), Expr: left, TypeRef: typeRef}
@@ -260,6 +268,12 @@ func (p *Parser) parseBinary(minPrec int) ast.Expr {
 			return left
 		}
 		p.checkNullishMix(op, left, right)
+		if p.ts && op == "+" {
+			if joined := joinStrings(left, right); joined != nil {
+				left = joined
+				continue
+			}
+		}
 		left = &ast.BinaryExpr{Position: left.Pos(), Left: left, Op: op, Right: right}
 	}
 }
@@ -360,8 +374,11 @@ func (p *Parser) awaitIsOperator() bool {
 	if p.inAsync {
 		return true
 	}
-	if p.inFunction {
+	if p.inFunction || p.inNamespace {
 		return false
+	}
+	if p.ts {
+		return true // top-level await makes the file a module
 	}
 	n := p.at(1)
 	if n.Kind == lexer.LPAREN || n.Kind == lexer.LBRACKET || n.Kind == lexer.MINUS || n.Kind == lexer.PLUS || n.Kind == lexer.DIV {
@@ -395,6 +412,9 @@ func unparen(e ast.Expr) ast.Expr {
 
 // parseAngleAssertion parses a TypeScript `<T>expr` type assertion.
 func (p *Parser) parseAngleAssertion() ast.Expr {
+	if p.ts {
+		return p.parseTSCast()
+	}
 	start := p.tok()
 	c, ok := p.scanTypeArgs(p.cursor())
 	if !ok {
@@ -500,6 +520,9 @@ func (p *Parser) parseImportExpr() ast.Expr {
 		}
 	}
 	p.expect(lexer.RPAREN)
+	if p.ts {
+		return rewriteImport(di)
+	}
 	return di
 }
 
@@ -564,8 +587,9 @@ func (p *Parser) parseNew() ast.Expr {
 func (p *Parser) parseArguments() []ast.Expr {
 	p.expect(lexer.LPAREN)
 	var args []ast.Expr
-	prev := p.noIn
-	p.noIn = false
+	prev, prevNoRT := p.noIn, p.noReturnTypeArrow
+	p.noIn, p.noReturnTypeArrow = false, false
+	defer func() { p.noReturnTypeArrow = prevNoRT }()
 	for p.kind() != lexer.RPAREN && p.kind() != lexer.EOF {
 		if p.kind() == lexer.SPREAD {
 			st := p.next()
@@ -663,12 +687,12 @@ func (p *Parser) parseCallTail(expr ast.Expr, calls bool) ast.Expr {
 				p.parseTemplate()
 			case lexer.LT:
 				// `fn?.<T>()` TypeScript type arguments.
-				if c, ok := p.scanTypeArgs(p.cursor()); ok {
-					p.applyCursor(c)
-					p.droppedTypes++
+				if p.skipTypeArgs() {
 					if p.kind() == lexer.LPAREN {
 						args := p.parseArguments()
 						expr = &ast.CallExpr{Position: expr.Pos(), Callee: expr, Args: args, Optional: true}
+					} else if p.ts {
+						p.expect(lexer.LPAREN)
 					}
 					continue
 				}
@@ -688,7 +712,10 @@ func (p *Parser) parseCallTail(expr ast.Expr, calls bool) ast.Expr {
 			}
 		case lexer.LBRACKET:
 			p.next()
+			prevNoRT := p.noReturnTypeArrow
+			p.noReturnTypeArrow = false
 			prop := p.parseExpressionAllowIn()
+			p.noReturnTypeArrow = prevNoRT
 			if prop == nil {
 				p.errWithMsg("expected an expression inside `[]`", "")
 			}
@@ -711,18 +738,33 @@ func (p *Parser) parseCallTail(expr ast.Expr, calls bool) ast.Expr {
 			if t.NewlineBefore {
 				return expr
 			}
-			p.next()
-			p.droppedTypes++
-			expr = &ast.TypeAssertion{Position: expr.Pos(), Expr: expr}
+			p.skipMark()
+			if !p.ts {
+				expr = &ast.TypeAssertion{Position: expr.Pos(), Expr: expr}
+				continue
+			}
+			if p.parenthesized[expr] && isOptionalChain(expr) {
+				switch p.kind() {
+				case lexer.DOT, lexer.LBRACKET, lexer.LPAREN, lexer.TEMPLATE_START, tmplNoSub:
+					expr = &ast.ParenExpr{Position: expr.Pos(), Expr: expr}
+				}
+			}
 		case lexer.LT:
-			if t.JSX || t.NewlineBefore && !calls {
+			if t.JSX || t.NewlineBefore && !calls && !p.ts {
 				return expr
 			}
-			c, ok := p.scanTypeArgs(p.cursor())
-			if !ok || !p.typeArgsEndOK(c) {
+			var c tcur
+			var ok bool
+			if p.ts {
+				c, ok = p.typeArgsInExpression()
+			} else {
+				c, ok = p.scanTypeArgs(p.cursor())
+				ok = ok && p.typeArgsEndOK(c)
+			}
+			if !ok {
 				return expr
 			}
-			p.applyCursor(c)
+			p.commitType(c)
 			p.droppedTypes++
 		default:
 			return expr
@@ -754,7 +796,11 @@ func (p *Parser) parsePrimary() ast.Expr {
 		if p.strict && isLegacyOctal(t.Value) {
 			p.errorAt(t, "legacy octal literals are not allowed in strict mode", "use the 0o prefix, e.g. 0o17")
 		}
-		return &ast.Literal{Position: tokPos(t), Kind: ast.NumberLit, Value: t.Value}
+		value := t.Value
+		if p.ts {
+			value = plainNumber(value)
+		}
+		return &ast.Literal{Position: tokPos(t), Kind: ast.NumberLit, Value: value}
 	case lexer.String:
 		p.next()
 		if p.strict && hasLegacyOctalEscape(t.Value) {
@@ -772,6 +818,9 @@ func (p *Parser) parsePrimary() ast.Expr {
 		return &ast.Literal{Position: tokPos(t), Kind: ast.NullLit, Value: "undefined"}
 	case lexer.Regexp:
 		p.next()
+		if p.ts && unopenedGroup(t.Value) {
+			p.errorAt(t, "unexpected `)` in regular expression", "escape it as \\)")
+		}
 		return &ast.Literal{Position: tokPos(t), Kind: ast.RegexpLit, Value: t.Value}
 	case lexer.This_:
 		p.next()
@@ -796,6 +845,7 @@ func (p *Parser) parsePrimary() ast.Expr {
 		return p.parseTemplate()
 	case lexer.LT:
 		if t.JSX {
+			p.checkJSXAfterValue(t)
 			return p.parseJSXElement()
 		}
 	case lexer.AT:
@@ -819,6 +869,9 @@ func (p *Parser) parsePrimary() ast.Expr {
 		return &ast.Identifier{Position: tokPos(t), Name: t.Value}
 	}
 	if isIdentifierToken(t.Kind) {
+		if (t.Kind == lexer.Let_ || t.Kind == lexer.Await_) && p.ts {
+			p.errorAt(t, "`"+t.Value+"` cannot be used as an identifier in TypeScript", "")
+		}
 		if t.Kind == lexer.Yield_ && (p.inGenerator || p.strict || p.yieldIsError) {
 			p.errorAt(t, "`yield` is not a valid identifier here", "")
 		}
@@ -893,8 +946,9 @@ func (p *Parser) parseParenExpr() ast.Expr {
 func (p *Parser) parseArrayLiteral() ast.Expr {
 	open := p.next()
 	arr := &ast.ArrayExpr{Position: tokPos(open)}
-	prev := p.noIn
-	p.noIn = false
+	prev, prevNoRT := p.noIn, p.noReturnTypeArrow
+	p.noIn, p.noReturnTypeArrow = false, false
+	defer func() { p.noReturnTypeArrow = prevNoRT }()
 	for p.kind() != lexer.RBRACKET && p.kind() != lexer.EOF {
 		if p.kind() == lexer.COMMA {
 			p.next()
@@ -972,6 +1026,9 @@ func (p *Parser) parsePropertyKey(allowPrivate bool) (propertyKey, bool) {
 	case t.Kind == lexer.Number:
 		p.next()
 		k.name = t.Value
+		if p.ts {
+			k.name = numberKey(k.name)
+		}
 		k.numeric = true
 	case isWordKind(t.Kind):
 		if strings.HasPrefix(t.Value, "#") {
@@ -992,8 +1049,9 @@ func (p *Parser) parsePropertyKey(allowPrivate bool) (propertyKey, bool) {
 func (p *Parser) parseObjectLiteral() ast.Expr {
 	open := p.next()
 	obj := &ast.ObjectExpr{Position: tokPos(open)}
-	prev := p.noIn
-	p.noIn = false
+	prev, prevNoRT := p.noIn, p.noReturnTypeArrow
+	p.noIn, p.noReturnTypeArrow = false, false
+	defer func() { p.noReturnTypeArrow = prevNoRT }()
 	protoCount := 0
 	for p.kind() != lexer.RBRACE && p.kind() != lexer.EOF {
 		if p.kind() == lexer.SPREAD {
@@ -1055,7 +1113,8 @@ func (p *Parser) parseObjectMember(obj *ast.ObjectExpr) (*ast.ObjectProp, bool) 
 	prop := &ast.ObjectProp{Key: key.name, Computed: key.computed, KeyExpr: key.expr, KeyQuoted: key.quoted, KeyNumeric: key.numeric}
 	if p.kind() == lexer.LPAREN || p.kind() == lexer.LT {
 		fnStart := p.tok()
-		params, body, _ := p.parseFunctionRest(isAsync, isGen, true)
+		params, body, hasBody := p.parseFunctionRest(isAsync, isGen, true)
+		p.requireBody(fnStart, hasBody)
 		p.checkAccessorParams(fnStart, getter, setter, params)
 		prop.Value = &ast.ArrowFn{Position: tokPos(start), Params: params, Body: body, Async: isAsync, Generator: isGen, Function: true}
 		prop.Method = true
@@ -1081,6 +1140,9 @@ func (p *Parser) parseObjectMember(obj *ast.ObjectExpr) (*ast.ObjectProp, bool) 
 		return nil, false
 	}
 	p.checkIdentReference(key.tok)
+	if p.ts && (key.name == "await" || key.name == "let") {
+		p.errorAt(key.tok, "`"+key.name+"` cannot be used as an identifier in TypeScript", "")
+	}
 	p.checkEscapedIdent(key.tok)
 	if reservedWords[key.name] && !key.tok.Escaped {
 		p.errorAt(key.tok, "`"+key.name+"` is a reserved word and cannot be a shorthand property", "write `"+key.name+": value`")
@@ -1153,7 +1215,9 @@ func (p *Parser) parseFunctionExpr(start lexer.Token, isAsync bool) ast.Expr {
 			p.errWithMsg("expected a function name or `(`, got "+describe(nt), "")
 		}
 	}
-	params, body, _ := p.parseFunctionRest(isAsync, isGen, false)
+	fnStart := p.tok()
+	params, body, hasBody := p.parseFunctionRest(isAsync, isGen, false)
+	p.requireBody(fnStart, hasBody)
 	fn.Params = params
 	fn.Body = body
 	return fn
@@ -1240,14 +1304,14 @@ func (p *Parser) tryArrow() ast.Expr {
 			return p.parseArrow(true)
 		case n.Kind == lexer.LPAREN && p.arrowAfterParen(p.pos+1):
 			return p.parseArrow(true)
-		case n.Kind == lexer.LT && !n.JSX:
+		case n.Kind == lexer.LT && !n.JSX && p.genericArrowAllowed(p.pos+1):
 			if c, ok := p.scanTypeParams(tcur{i: p.pos + 1}); ok && c.k == 0 && p.tokens[c.i].Kind == lexer.LPAREN && p.arrowAfterParen(c.i) {
 				return p.parseArrow(true)
 			}
 		}
 	case t.Kind == lexer.LPAREN && p.arrowAfterParen(p.pos):
 		return p.parseArrow(false)
-	case t.Kind == lexer.LT && !t.JSX:
+	case t.Kind == lexer.LT && !t.JSX && p.genericArrowAllowed(p.pos):
 		if c, ok := p.scanTypeParams(p.cursor()); ok && c.k == 0 && p.tokens[c.i].Kind == lexer.LPAREN && p.arrowAfterParen(c.i) {
 			return p.parseArrow(false)
 		}
@@ -1267,9 +1331,15 @@ func (p *Parser) arrowAfterParen(i int) bool {
 	if n.Kind == lexer.ARROW {
 		return true
 	}
-	if n.Kind == lexer.COLON && !p.noReturnTypeArrow {
-		c, ok := p.scanType(tcur{i: j + 2})
-		return ok && c.k == 0 && p.tokens[c.i].Kind == lexer.ARROW
+	if n.Kind == lexer.COLON && (!p.noReturnTypeArrow || p.ts) {
+		c, ok := p.scanReturnType(tcur{i: j + 2})
+		arrow := ok && c.k == 0 && p.tokens[c.i].Kind == lexer.ARROW
+		if arrow && p.noReturnTypeArrow {
+			// `a ? (b) : c => d` can be read two ways; esbuild tries both.
+			p.errorAt(n, "an arrow function return type between `?` and `:` is not supported", "wrap the arrow function in parentheses")
+			return false
+		}
+		return arrow
 	}
 	return false
 }
@@ -1281,6 +1351,7 @@ func (p *Parser) parseArrow(isAsync bool) ast.Expr {
 	}
 	saved := p.saveFnContext()
 	p.yieldIsError = saved.inGenerator
+	p.inNamespace = false
 	p.inAsync = isAsync
 	p.inGenerator = false
 	p.pushScope(true)
@@ -1288,8 +1359,11 @@ func (p *Parser) parseArrow(isAsync bool) ast.Expr {
 	var params []*ast.Param
 	var names []lexer.Token
 	if p.kind() == lexer.LT || p.kind() == lexer.LPAREN {
-		p.skipTypeParams()
+		p.skipTypeParams(allowConstModifier)
 		p.expect(lexer.LPAREN)
+		if p.ts && p.kind() == lexer.This_ {
+			p.errWithMsg("an arrow function cannot declare `this`", "")
+		}
 		p.inParams = true
 		params = p.parseParams()
 		p.inParams = false
@@ -1298,6 +1372,9 @@ func (p *Parser) parseArrow(isAsync bool) ast.Expr {
 		p.skipReturnType()
 	} else {
 		nt := p.next()
+		if (nt.Kind == lexer.Let_ || nt.Kind == lexer.Await_) && p.ts {
+			p.errorAt(nt, "`"+nt.Value+"` cannot be used as a parameter name in TypeScript", "")
+		}
 		if nt.Kind == lexer.Await_ && (isAsync || saved.inAsync || saved.inStaticBlock) {
 			p.errorAt(nt, "`await` is not a valid parameter name here", "")
 		}
@@ -1320,6 +1397,10 @@ func (p *Parser) parseArrow(isAsync bool) ast.Expr {
 	}
 	p.next()
 	fn := &ast.ArrowFn{Position: tokPos(start), Params: params, Async: isAsync}
+	if p.ts && !p.inFunction {
+		// A module-level arrow body: `await` is not an operator in it.
+		p.inNamespace = p.kind() != lexer.LBRACE
+	}
 	if p.kind() == lexer.LBRACE {
 		p.inFunction = true
 		fn.Body = p.parseFunctionBodyChecked(params, names, true)

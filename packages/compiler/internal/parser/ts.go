@@ -1,92 +1,135 @@
 package parser
 
 import (
+	"path/filepath"
+	"strings"
+
 	"github.com/kratejs/krate/packages/compiler/ast"
 	"github.com/kratejs/krate/packages/compiler/internal/lexer"
 )
 
-// TypeScript type skipping.
+// tsState holds what TypeScript mode tracks while parsing.
+type tsState struct {
+	// erased marks tokens that are type syntax or import declarations, so they
+	// are not references to a value.
+	erased []bool
+	// typeNames are the module-level names declared only as types.
+	typeNames map[string]bool
+	// noSuffix is one past the token index at which an `as` expression ended
+	// before a token that may not extend it.
+	noSuffix int
+	// ambient counts enclosing `declare` contexts.
+	ambient int
+	// allowParamProps is set for the parameter list of a constructor, and
+	// paramProps holds the parameter properties found in it.
+	allowParamProps bool
+	paramProps      []paramProp
+	// lower is set when the tree holds constructs to lower after parsing.
+	lower bool
+	// patterns holds the tokens behind each pattern kept as text.
+	patterns map[*string]tokenSpan
+	// shadowedImports overrides the value references of import names that
+	// renaming removed from some places.
+	shadowedImports map[string]bool
+}
+
+type tokenSpan struct{ from, to int }
+
+// keepPattern records the tokens from `from` that *text was built from.
+func (p *Parser) keepPattern(text *string, from int) {
+	if !p.ts {
+		return
+	}
+	if p.patterns == nil {
+		p.patterns = map[*string]tokenSpan{}
+	}
+	p.patterns[text] = tokenSpan{from, p.pos}
+}
+
+// EnableTypeScript parses the file named path as TypeScript, the way esbuild
+// does: type syntax is checked against esbuild's grammar and left out of the
+// tree, and constructs with runtime meaning (enums, namespaces, parameter
+// properties, `export =`, `import x =`) are lowered to JavaScript.
 //
-// Types are scanned without building an AST. The scanner works on a cursor
-// (token index plus the number of `>` characters already consumed from that
-// token) so a compound token such as `>>`, `>>>`, `>=` or `>>=` can close
-// nested type-argument lists: `Map<string, Set<string>>` ends in one `>>`.
-// When a skip finishes inside such a token, the token is split in place.
-
-type tcur struct {
-	i int // token index
-	k int // `>` characters already consumed from tokens[i]
+// Anything the parser cannot reproduce faithfully is reported as an error, so
+// a caller can fall back to esbuild. It must be called before ParseProgram.
+func (p *Parser) EnableTypeScript(path string) {
+	p.ts = true
+	ext := strings.ToLower(filepath.Ext(path))
+	p.tsx = ext == ".tsx"
+	p.noAmbiguousLT = ext == ".mts" || ext == ".cts"
 }
 
-func (p *Parser) cursor() tcur { return tcur{i: p.pos} }
-
-// rest returns the unconsumed text of the token under c.
-func (p *Parser) rest(c tcur) string {
-	return p.tokens[c.i].Value[c.k:]
+// ValueReferences returns the spelling of every name-like token outside type
+// syntax and import declarations, and whether the code has JSX. It
+// over-approximates references (a property key counts too). It is only
+// meaningful in TypeScript mode, after ParseProgram.
+func (p *Parser) ValueReferences() (names map[string]bool, jsx bool) {
+	names = map[string]bool{}
+	for i, t := range p.tokens {
+		if p.isErased(i) {
+			continue
+		}
+		switch t.Kind {
+		case lexer.String, lexer.Number, lexer.Regexp, lexer.JSXText,
+			lexer.TEMPLATE_START, lexer.TEMPLATE_MID, lexer.TEMPLATE_END, tmplNoSub, lexer.Error, lexer.EOF:
+			continue
+		case lexer.LT:
+			jsx = jsx || t.JSX
+			continue
+		}
+		if t.Value != "" {
+			names[t.Value] = true
+		}
+	}
+	for name, spelled := range p.shadowedImports {
+		names[name] = spelled
+	}
+	return names, jsx
 }
 
-// vkind returns the kind of the (possibly partial) token under c.
-func (p *Parser) vkind(c tcur) lexer.Kind {
-	if c.k == 0 {
-		return p.tokens[c.i].Kind
+func (p *Parser) isErased(i int) bool { return p.erased != nil && p.erased[i] }
+
+// erase marks the tokens [from, to) as not being value code.
+func (p *Parser) erase(from, to int) {
+	if !p.ts || from >= to {
+		return
 	}
-	return gtKind(p.rest(c))
+	if p.erased == nil {
+		p.erased = make([]bool, len(p.tokens))
+	}
+	for i := max(from, 0); i < to && i < len(p.erased); i++ {
+		p.erased[i] = true
+	}
 }
 
-func gtKind(s string) lexer.Kind {
-	switch s {
-	case ">":
-		return lexer.GT
-	case ">>":
-		return lexer.SHR
-	case ">>>":
-		return lexer.USHIFT_RIGHT
-	case ">=":
-		return lexer.GTE
-	case ">>=":
-		return lexer.SHR_ASSIGN
-	case ">>>=":
-		return lexer.USHR_ASSIGN
-	case "=":
-		return lexer.ASSIGN
+// hasModuleSyntax reports a top-level import or export declaration, which
+// makes a TypeScript file an ES module and so strict mode code.
+func (p *Parser) hasModuleSyntax() bool {
+	for i := 0; i < len(p.tokens); i++ {
+		switch p.tokens[i].Kind {
+		case lexer.LBRACE, lexer.LPAREN, lexer.LBRACKET:
+			if m := p.pair[i]; m > i {
+				i = m
+			}
+		case lexer.Export:
+			if i == 0 || p.tokens[i-1].Kind != lexer.DOT {
+				return true
+			}
+		case lexer.Import:
+			if k := p.tokens[i+1].Kind; k != lexer.LPAREN && k != lexer.DOT && (i == 0 || p.tokens[i-1].Kind != lexer.DOT) {
+				return true
+			}
+		}
 	}
-	return lexer.Error
+	return false
 }
 
-func (p *Parser) adv(c tcur) tcur {
-	if c.i < len(p.tokens)-1 {
-		return tcur{i: c.i + 1}
-	}
-	return tcur{i: c.i}
-}
-
-func (p *Parser) vtok(c tcur) lexer.Token { return p.tokens[c.i] }
-
-// closeAngle consumes one `>` at c.
-func (p *Parser) closeAngle(c tcur) (tcur, bool) {
-	r := p.rest(c)
-	if len(r) == 0 || r[0] != '>' {
-		return c, false
-	}
-	if len(r) == 1 {
-		return p.adv(c), true
-	}
-	return tcur{i: c.i, k: c.k + 1}, true
-}
-
-// applyCursor moves the parser to c, splitting a partially consumed token.
-func (p *Parser) applyCursor(c tcur) {
-	if c.k > 0 {
-		t := p.tokens[c.i]
-		r := t.Value[c.k:]
-		t.Kind = gtKind(r)
-		t.Value = r
-		t.Offset += c.k
-		t.Col += c.k
-		t.NewlineBefore = false
-		p.tokens[c.i] = t
-	}
-	p.pos = c.i
+// commitType moves past a scanned type, which is not value code.
+func (p *Parser) commitType(c tcur) {
+	from := p.pos
+	p.applyCursor(c)
+	p.erase(from, p.pos)
 }
 
 // skipType skips a type at the current position, reporting an error if no
@@ -94,10 +137,14 @@ func (p *Parser) applyCursor(c tcur) {
 func (p *Parser) skipType() {
 	c, ok := p.scanType(p.cursor())
 	if !ok {
-		p.errWithMsg("expected a type, got "+describe(p.tok()), "")
+		p.typeError()
 		return
 	}
-	p.applyCursor(c)
+	p.commitType(c)
+}
+
+func (p *Parser) typeError() {
+	p.errWithMsg("expected a type, got "+describe(p.tok()), "")
 }
 
 // skipTypeAnnotation skips `: Type` at the current position.
@@ -105,9 +152,16 @@ func (p *Parser) skipTypeAnnotation() {
 	if p.kind() != lexer.COLON {
 		return
 	}
-	p.next()
-	p.droppedTypes++
+	p.skipMark()
 	p.skipType()
+}
+
+// skipMark consumes a token that is only type syntax, such as the `:` of an
+// annotation, `?` on an optional parameter or a member modifier.
+func (p *Parser) skipMark() lexer.Token {
+	p.erase(p.pos, p.pos+1)
+	p.droppedTypes++
+	return p.next()
 }
 
 func (p *Parser) skipOptionalTypeAnnotation() {
@@ -118,33 +172,71 @@ func (p *Parser) skipOptionalTypeAnnotation() {
 
 // skipReturnType skips a function return type annotation.
 func (p *Parser) skipReturnType() {
-	if p.kind() == lexer.COLON {
-		p.skipTypeAnnotation()
+	if p.kind() != lexer.COLON {
+		return
 	}
+	p.skipMark()
+	c, ok := p.scanReturnType(p.cursor())
+	if !ok {
+		p.typeError()
+		return
+	}
+	p.commitType(c)
 }
 
-// skipTypeParams skips `<T, U extends X = Y>` if present.
-func (p *Parser) skipTypeParams() {
+// skipTypeParams skips `<T, U extends X = Y>` if present. flags says which
+// modifiers the position allows.
+func (p *Parser) skipTypeParams(flags typeParamFlags) {
 	if p.kind() != lexer.LT || p.tok().JSX {
 		return
 	}
-	c, ok := p.scanTypeParams(p.cursor())
-	if !ok {
+	c, res, ok := p.scanOptionalTypeParams(p.cursor(), flags)
+	if !ok || res == noTypeParams {
 		p.errWithMsg("malformed type parameter list", "")
 		p.next()
 		return
 	}
 	p.droppedTypes++
-	p.applyCursor(c)
+	p.commitType(c)
+}
+
+// skipTypeArgs skips `<A, B>` if the current token starts a type argument
+// list, and reports whether it did.
+func (p *Parser) skipTypeArgs() bool {
+	if p.kind() != lexer.LT || p.tok().JSX {
+		return false
+	}
+	c, ok := p.scanTypeArgs(p.cursor())
+	if !ok {
+		return false
+	}
+	p.droppedTypes++
+	p.commitType(c)
+	return true
+}
+
+// recordTypeName notes a module-level declaration that only names a type.
+func (p *Parser) recordTypeName(name string) {
+	if !p.ts || p.ambient > 0 || p.scope == nil || p.scope.parent != nil {
+		return
+	}
+	if p.typeNames == nil {
+		p.typeNames = map[string]bool{}
+	}
+	p.typeNames[name] = true
 }
 
 // skipTypeAliasDecl skips `type Name<T> = Type;`.
 func (p *Parser) skipTypeAliasDecl() ast.Stmt {
+	from := p.pos
 	p.next() // type
-	p.next() // name
+	if p.ts && !isTSIdent(p.tok()) {
+		p.errWithMsg("expected a type name, got "+describe(p.tok()), "")
+	}
+	p.recordTypeName(p.next().Value)
 	p.droppedTypes++
 	if p.kind() == lexer.LT {
-		if c, ok := p.scanTypeParams(p.cursor()); ok {
+		if c, _, ok := p.scanOptionalTypeParams(p.cursor(), allowVarianceModifiers|allowEmptyTypeParams); ok {
 			p.applyCursor(c)
 		}
 	}
@@ -155,22 +247,27 @@ func (p *Parser) skipTypeAliasDecl() ast.Stmt {
 	}
 	p.skipType()
 	p.consumeSemicolon()
+	p.erase(from, p.pos)
 	return nil
 }
 
 // skipInterfaceDecl skips `interface Name<T> extends A, B { ... }`.
 func (p *Parser) skipInterfaceDecl() ast.Stmt {
+	from := p.pos
 	p.next() // interface
 	p.droppedTypes++
+	if p.ts && !isTSIdent(p.tok()) {
+		p.errWithMsg("expected an interface name, got "+describe(p.tok()), "")
+	}
 	if isWordKind(p.kind()) {
-		p.next()
+		p.recordTypeName(p.next().Value)
 	}
 	if p.kind() == lexer.LT {
-		if c, ok := p.scanTypeParams(p.cursor()); ok {
+		if c, _, ok := p.scanOptionalTypeParams(p.cursor(), allowVarianceModifiers|allowEmptyTypeParams); ok {
 			p.applyCursor(c)
 		}
 	}
-	if p.match(lexer.Extends_) {
+	for p.match(lexer.Extends_) || p.kind() == lexer.Implements_ && p.match(lexer.Implements_) {
 		for {
 			p.skipType()
 			if !p.match(lexer.COMMA) {
@@ -182,304 +279,85 @@ func (p *Parser) skipInterfaceDecl() ast.Stmt {
 		p.errWithMsg("expected `{` to start the interface body", "")
 		return nil
 	}
-	p.skipBalanced()
+	if !p.ts {
+		p.skipBalanced()
+		return nil
+	}
+	c, ok := p.scanObjectType(p.cursor())
+	if !ok {
+		p.errWithMsg("invalid interface body", "")
+		p.skipBalanced()
+		return nil
+	}
+	p.applyCursor(c)
+	p.erase(from, p.pos)
 	return nil
 }
 
-// scanType scans one type starting at c (without consuming it).
-func (p *Parser) scanType(c tcur) (tcur, bool) {
-	p.enter()
-	defer p.leave()
-	c, ok := p.scanUnion(c)
-	if !ok {
-		return c, false
+// skipDeclare skips an ambient `declare ...` declaration (type-only).
+func (p *Parser) skipDeclare() ast.Stmt {
+	if p.ts {
+		return p.tsDeclare()
 	}
-	// Conditional type `A extends B ? C : D`.
-	if p.vkind(c) == lexer.Extends_ && !p.vtok(c).NewlineBefore {
-		c2, ok := p.scanUnion(p.adv(c))
-		if !ok || p.vkind(c2) != lexer.QUEST {
-			return c, true
-		}
-		c3, ok := p.scanType(p.adv(c2))
-		if !ok || p.vkind(c3) != lexer.COLON {
-			return c, false
-		}
-		return p.scanType(p.adv(c3))
-	}
-	return c, true
+	return p.skipDeclareLoose()
 }
 
-func (p *Parser) scanUnion(c tcur) (tcur, bool) {
-	if k := p.vkind(c); k == lexer.BIT_OR || k == lexer.BIT_AND {
-		c = p.adv(c)
+// tsDeclare parses the declaration after `declare` in an ambient context and
+// drops it.
+func (p *Parser) tsDeclare() ast.Stmt {
+	from := p.pos
+	p.next() // declare
+	p.droppedTypes++
+	if p.isContextual("global") && p.peekN(1) == lexer.LBRACE {
+		p.next()
+		p.ambientBlock()
+		p.erase(from, p.pos)
+		return nil
 	}
-	c, ok := p.scanPostfixType(c)
-	if !ok {
-		return c, false
+	switch {
+	case p.kind() == lexer.Var_, p.kind() == lexer.Const_, p.kind() == lexer.Let_, p.kind() == lexer.Function,
+		p.kind() == lexer.Async && p.peekN(1) == lexer.Function, p.kind() == lexer.Class_,
+		p.isContextual("abstract") && p.peekN(1) == lexer.Class_, p.kind() == lexer.Enum_,
+		p.kind() == lexer.Interface_, p.kind() == lexer.Type_, p.kind() == lexer.Namespace_,
+		p.isContextual("module"):
+	default:
+		p.errWithMsg("`declare` must be followed by a declaration", "")
+		return nil
 	}
-	for {
-		k := p.vkind(c)
-		if k != lexer.BIT_OR && k != lexer.BIT_AND {
-			return c, true
-		}
-		c, ok = p.scanPostfixType(p.adv(c))
-		if !ok {
-			return c, false
-		}
+	value := p.kind() == lexer.Var_ || p.kind() == lexer.Let_ || p.kind() == lexer.Const_ && p.peekN(1) != lexer.Enum_
+	if value && p.inNamespace && p.pos > 1 && p.tokens[p.pos-2].Kind == lexer.Export {
+		p.errWithMsg("`export declare` of a variable in a namespace is not supported", "")
 	}
+	p.ambient++
+	p.pushScope(true)
+	if value {
+		p.parseVarStmt(true)
+	} else {
+		p.parseStmt(stmtTop)
+	}
+	p.popScope()
+	p.ambient--
+	p.erase(from, p.pos)
+	return nil
 }
 
-func (p *Parser) scanPostfixType(c tcur) (tcur, bool) {
-	c, ok := p.scanPrimaryType(c)
-	if !ok {
-		return c, false
+// ambientBlock parses a `{ ... }` body of declarations and drops it.
+func (p *Parser) ambientBlock() {
+	if !p.match(lexer.LBRACE) {
+		p.expect(lexer.LBRACE)
+		return
 	}
-	for p.vkind(c) == lexer.LBRACKET && c.k == 0 && !p.vtok(c).NewlineBefore {
-		m := p.pair[c.i]
-		if m < 0 {
-			return c, false
-		}
-		c = tcur{i: m + 1}
-	}
-	return c, true
-}
-
-// scanEntityName scans `A.B.C` and optional type arguments.
-func (p *Parser) scanTypeReference(c tcur) (tcur, bool) {
-	c = p.adv(c)
-	for p.vkind(c) == lexer.DOT && isWordKind(p.vkind(p.adv(c))) {
-		c = p.adv(p.adv(c))
-	}
-	if p.vkind(c) == lexer.LT && c.k == 0 && !p.vtok(c).NewlineBefore {
-		return p.scanTypeArgs(c)
-	}
-	return c, true
-}
-
-func (p *Parser) scanPrimaryType(c tcur) (tcur, bool) {
-	if c.k != 0 {
-		return c, false
-	}
-	t := p.vtok(c)
-	switch t.Kind {
-	case lexer.LPAREN:
-		m := p.pair[c.i]
-		if m < 0 {
-			return c, false
-		}
-		after := tcur{i: m + 1}
-		if p.vkind(after) == lexer.ARROW {
-			return p.scanType(p.adv(after))
-		}
-		return after, true
-	case lexer.LT:
-		// Generic function type `<T>(x: T) => T`.
-		c2, ok := p.scanTypeParams(c)
-		if !ok || p.vkind(c2) != lexer.LPAREN {
-			return c, false
-		}
-		return p.scanPrimaryType(c2)
-	case lexer.New_:
-		c = p.adv(c)
-		if p.vkind(c) == lexer.LT {
-			var ok bool
-			if c, ok = p.scanTypeParams(c); !ok {
-				return c, false
-			}
-		}
-		if p.vkind(c) != lexer.LPAREN {
-			return c, false
-		}
-		return p.scanPrimaryType(c)
-	case lexer.LBRACE, lexer.LBRACKET:
-		m := p.pair[c.i]
-		if m < 0 {
-			return c, false
-		}
-		return tcur{i: m + 1}, true
-	case tmplNoSub:
-		return p.adv(c), true
-	case lexer.TEMPLATE_START:
-		depth := 0
-		for i := c.i; i < len(p.tokens); i++ {
-			switch p.tokens[i].Kind {
-			case lexer.TEMPLATE_START:
-				depth++
-			case lexer.TEMPLATE_END:
-				depth--
-				if depth == 0 {
-					return tcur{i: i + 1}, true
-				}
-			case lexer.EOF:
-				return c, false
-			}
-		}
-		return c, false
-	case lexer.Typeof_:
-		c = p.adv(c)
-		if p.vkind(c) == lexer.Import {
-			return p.scanPrimaryType(c)
-		}
-		if !isWordKind(p.vkind(c)) {
-			return c, false
-		}
-		return p.scanTypeReference(c)
-	case lexer.Import:
-		c = p.adv(c)
-		if p.vkind(c) != lexer.LPAREN {
-			return c, false
-		}
-		c = tcur{i: p.pair[c.i] + 1}
-		if c.i == 0 {
-			return c, false
-		}
-		for p.vkind(c) == lexer.DOT && isWordKind(p.vkind(p.adv(c))) {
-			c = p.adv(p.adv(c))
-		}
-		if p.vkind(c) == lexer.LT {
-			return p.scanTypeArgs(c)
-		}
-		return c, true
-	case lexer.MINUS:
-		c = p.adv(c)
-		if p.vkind(c) != lexer.Number {
-			return c, false
-		}
-		return p.adv(c), true
-	case lexer.String, lexer.Number, lexer.True, lexer.False, lexer.Null_:
-		return p.adv(c), true
-	case lexer.Readonly_:
-		return p.scanPostfixType(p.adv(c))
-	case lexer.This_, lexer.Void_, lexer.Undefined:
-		c = p.adv(c)
-		return p.scanPredicate(c)
-	}
-	if !isWordKind(t.Kind) {
-		return c, false
-	}
-	switch t.Value {
-	case "keyof", "unique":
-		if n := p.vtok(p.adv(c)); isWordKind(n.Kind) || n.Kind == lexer.LPAREN || n.Kind == lexer.LBRACKET || n.Kind == lexer.LBRACE {
-			return p.scanPostfixType(p.adv(c))
-		}
-	case "infer":
-		n := p.adv(c)
-		if isWordKind(p.vkind(n)) {
-			c = p.adv(n)
-			if p.vkind(c) == lexer.Extends_ {
-				// `infer U extends X` constraint (only when not a conditional).
-				if c2, ok := p.scanUnion(p.adv(c)); ok && p.vkind(c2) != lexer.QUEST {
-					return c2, true
-				}
-			}
-			return c, true
-		}
-	case "asserts":
-		n := p.adv(c)
-		if isWordKind(p.vkind(n)) && !p.vtok(n).NewlineBefore {
-			c = p.adv(n)
-			return p.scanPredicate(c)
-		}
-	case "abstract":
-		if p.vkind(p.adv(c)) == lexer.New_ {
-			return p.scanPrimaryType(p.adv(c))
+	p.ambient++
+	p.pushScope(true)
+	for p.kind() != lexer.RBRACE && p.kind() != lexer.EOF {
+		pos := p.pos
+		p.parseStmt(stmtTop)
+		if p.pos == pos {
+			p.unexpected()
+			p.next()
 		}
 	}
-	c, ok := p.scanTypeReference(c)
-	if !ok {
-		return c, false
-	}
-	return p.scanPredicate(c)
-}
-
-// scanPredicate skips an `is T` type predicate following a parameter name.
-func (p *Parser) scanPredicate(c tcur) (tcur, bool) {
-	t := p.vtok(c)
-	if c.k == 0 && t.Value == "is" && isWordKind(t.Kind) && !t.NewlineBefore {
-		return p.scanType(p.adv(c))
-	}
-	return c, true
-}
-
-type scanResult struct {
-	end tcur
-	ok  bool
-}
-
-// scanTypeArgs scans `<A, B>` starting at the `<`. Results are memoized per
-// start token so speculative scans (`a < b < c ...`) stay linear.
-func (p *Parser) scanTypeArgs(c tcur) (tcur, bool) {
-	if p.vkind(c) != lexer.LT || c.k != 0 {
-		return c, false
-	}
-	if r, ok := p.typeArgsMemo[c.i]; ok {
-		return r.end, r.ok
-	}
-	end, ok := p.scanTypeArgsAt(c)
-	if p.typeArgsMemo == nil {
-		p.typeArgsMemo = map[int]scanResult{}
-	}
-	p.typeArgsMemo[c.i] = scanResult{end, ok}
-	return end, ok
-}
-
-func (p *Parser) scanTypeArgsAt(c tcur) (tcur, bool) {
-	c = p.adv(c)
-	for {
-		var ok bool
-		c, ok = p.scanType(c)
-		if !ok {
-			return c, false
-		}
-		if p.vkind(c) == lexer.COMMA {
-			c = p.adv(c)
-			if r := p.rest(c); len(r) > 0 && r[0] == '>' {
-				return p.closeAngle(c)
-			}
-			continue
-		}
-		return p.closeAngle(c)
-	}
-}
-
-// scanTypeParams scans `<const T extends X = Y, ...>` starting at the `<`.
-func (p *Parser) scanTypeParams(c tcur) (tcur, bool) {
-	if p.vkind(c) != lexer.LT || c.k != 0 {
-		return c, false
-	}
-	c = p.adv(c)
-	for {
-		// Modifiers: const, in, out.
-		for {
-			t := p.vtok(c)
-			if (t.Kind == lexer.Const_ || t.Kind == lexer.In_ || t.Value == "out") && isWordKind(p.vkind(p.adv(c))) {
-				c = p.adv(c)
-				continue
-			}
-			break
-		}
-		if !isWordKind(p.vkind(c)) || c.k != 0 {
-			return c, false
-		}
-		c = p.adv(c)
-		var ok bool
-		if p.vkind(c) == lexer.Extends_ {
-			if c, ok = p.scanType(p.adv(c)); !ok {
-				return c, false
-			}
-		}
-		if p.vkind(c) == lexer.ASSIGN {
-			if c, ok = p.scanType(p.adv(c)); !ok {
-				return c, false
-			}
-		}
-		if p.vkind(c) == lexer.COMMA {
-			c = p.adv(c)
-			if r := p.rest(c); len(r) > 0 && r[0] == '>' {
-				return p.closeAngle(c)
-			}
-			continue
-		}
-		return p.closeAngle(c)
-	}
+	p.popScope()
+	p.ambient--
+	p.expect(lexer.RBRACE)
 }

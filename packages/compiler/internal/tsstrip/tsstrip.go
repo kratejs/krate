@@ -1,12 +1,11 @@
-// Package tsstrip removes TypeScript syntax from page/component sources before
-// Krate's own lexer and parser see them.
+// Package tsstrip parses TypeScript page and component sources.
 //
-// Krate's parser only understands JavaScript + JSX and skips type syntax by
-// counting tokens, which misparses enums, namespaces, parameter properties,
-// decorators, nested generics (`Map<string, Set<string>>`), generic arrows and
-// more. Strip runs esbuild's TypeScript transform with JSX preserved, so the
-// output is plain modern JS + JSX with types removed and TS-only runtime
-// constructs (enums, namespaces, parameter properties, decorators) lowered.
+// Krate's parser reads TypeScript directly: it checks type syntax against the
+// grammar esbuild uses, leaves it out of the tree and lowers the constructs
+// that have runtime meaning. A file it cannot reproduce faithfully (a parse
+// error, decorators, a Define substitution, tsconfig settings that change
+// class fields) is stripped by esbuild first instead, with JSX preserved, and
+// parsed as JavaScript.
 //
 // esbuild reprints the code, so positions change. Parse maps every AST
 // position and parser diagnostic back to the original source through the
@@ -511,11 +510,12 @@ func (r *Result) remapDiag(d diag.Diagnostic) diag.Diagnostic {
 }
 
 // Parse lexes and parses a page/component/module source for compilation. Tier
-// decorators are removed and recorded on the declarations they mark. TypeScript
-// sources are stripped first and all AST positions and parser diagnostics are
-// mapped back to the original; a TypeScript syntax error returns a nil program
-// and its diagnostics. Other paths are parsed as-is unless they use decorators,
-// which only esbuild can lower.
+// decorators are removed and recorded on the declarations they mark.
+// TypeScript sources are parsed directly, or stripped by esbuild first when
+// the direct parse cannot reproduce it (see NeedsEsbuild); positions and
+// parser diagnostics refer to the original either way, and a TypeScript syntax
+// error returns a nil program and its diagnostics. Other paths are parsed
+// as-is unless they use decorators, which only esbuild can lower.
 func Parse(path, src string, opts Options) (*ast.Program, []error) {
 	scan := scanTiers(path, src, opts)
 	if scan != nil {
@@ -547,7 +547,109 @@ func parseSource(path, src string, opts Options) (*ast.Program, []error) {
 		if !usesDecorators(p.Errors()) {
 			return prog, p.Errors()
 		}
+	} else if prog, reason := parseDirect(path, src, opts); reason == "" {
+		return prog, nil
 	}
+	return parseViaEsbuild(path, src, opts)
+}
+
+// parseDirect parses a TypeScript source without esbuild. A non-empty reason
+// says why the source has to be stripped instead; the program is then nil.
+func parseDirect(path, src string, opts Options) (*ast.Program, string) {
+	toks := lexer.ForFile(path, src).Tokenize()
+	if reason := definesRead(src, toks, opts); reason != "" {
+		return nil, reason
+	}
+	if opts.UseDefineForClassFields != nil && !*opts.UseDefineForClassFields {
+		// esbuild moves field initializers into the constructor.
+		for _, t := range toks {
+			if t.Kind == lexer.Class_ {
+				return nil, "useDefineForClassFields is false"
+			}
+		}
+	}
+	p := parser.New(toks)
+	p.Filename = path
+	p.SetSource(src)
+	p.EnableTypeScript(path)
+	prog := p.ParseProgram()
+	if errs := p.Errors(); len(errs) > 0 {
+		return nil, errs[0].Error()
+	}
+	if strings.Contains(src, "import") {
+		names, jsx := p.ValueReferences()
+		elideTypeOnlyImports(prog, path, src, &nameRefs{names: names, jsx: jsx})
+	}
+	return prog, ""
+}
+
+// definesRead reports the Define entry the code may read, which esbuild has
+// to substitute. It errs on the side of substituting: every part of the name
+// only has to be spelled by some word or computed member name in the code.
+func definesRead(src string, toks []lexer.Token, opts Options) string {
+	if len(opts.Define) == 0 {
+		return ""
+	}
+	// Most files are ruled out by the text alone, unless escapes may spell a
+	// name differently.
+	possible := strings.Contains(src, `\u`) || strings.Contains(src, `\x`)
+	seen := map[string]bool{}
+	for key := range opts.Define {
+		all := true
+		for part := range strings.SplitSeq(key, ".") {
+			found, ok := seen[part]
+			if !ok {
+				found = strings.Contains(src, part)
+				seen[part] = found
+			}
+			all = all && found
+		}
+		possible = possible || all
+	}
+	if !possible {
+		return ""
+	}
+	words := map[string]bool{}
+	escapedMember := false
+	for i, t := range toks {
+		switch t.Kind {
+		case lexer.String, lexer.TEMPLATE_END:
+			if i > 0 && toks[i-1].Kind == lexer.LBRACKET && len(t.Value) > 1 {
+				escapedMember = escapedMember || strings.Contains(t.Value, `\`)
+				words[t.Value[1:len(t.Value)-1]] = true
+			}
+		case lexer.JSXText:
+		default:
+			words[t.Value] = true
+		}
+	}
+	found := ""
+	for key := range opts.Define {
+		parts := strings.Split(key, ".")
+		// An escaped member name may be any part after the first two.
+		known := len(parts)
+		if escapedMember {
+			known = 1
+			if len(parts) > 1 && parts[1] == "meta" {
+				known = 2
+			}
+		}
+		all := true
+		for _, part := range parts[:known] {
+			all = all && words[part]
+		}
+		if all && (found == "" || key < found) {
+			found = key
+		}
+	}
+	if found == "" {
+		return ""
+	}
+	return "Define: " + found
+}
+
+// parseViaEsbuild strips src with esbuild and parses the result.
+func parseViaEsbuild(path, src string, opts Options) (*ast.Program, []error) {
 	res, err := Strip(path, src, opts)
 	if err != nil {
 		if se, ok := err.(*Error); ok {

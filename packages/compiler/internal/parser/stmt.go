@@ -111,7 +111,7 @@ func (p *Parser) parseStmtInner(ctx stmtCtx) ast.Stmt {
 		}
 		return p.parseExport()
 	case lexer.Interface_:
-		if isIdentifierToken(p.peekN(1)) && !p.at(1).NewlineBefore {
+		if (isIdentifierToken(p.peekN(1)) || p.ts) && !p.at(1).NewlineBefore {
 			return p.skipInterfaceDecl()
 		}
 	case lexer.Type_:
@@ -121,13 +121,16 @@ func (p *Parser) parseStmtInner(ctx stmtCtx) ast.Stmt {
 			}
 		}
 	case lexer.Enum_:
+		if p.ts && ctx == stmtSingle {
+			p.checkLexicalPosition(ctx)
+		}
 		return p.parseEnumDecl(false)
 	case lexer.Declare_:
-		if isWordKind(p.peekN(1)) && !p.at(1).NewlineBefore {
+		if (isWordKind(p.peekN(1)) || p.ts && p.peekN(1) != lexer.SEMI && p.peekN(1) != lexer.EOF) && !p.at(1).NewlineBefore {
 			return p.skipDeclare()
 		}
 	case lexer.Namespace_:
-		if (isIdentifierToken(p.peekN(1)) || p.peekN(1) == lexer.String) && !p.at(1).NewlineBefore {
+		if (isIdentifierToken(p.peekN(1)) || p.peekN(1) == lexer.String) && !p.at(1).NewlineBefore && (!p.ts || ctx == stmtTop) {
 			return p.parseNamespace(false)
 		}
 	case lexer.AT:
@@ -148,13 +151,13 @@ func (p *Parser) parseStmtInner(ctx stmtCtx) ast.Stmt {
 		case p.peekN(1) == lexer.COLON && p.identOK():
 			return p.parseLabeledStmt(ctx)
 		case t.Value == "abstract" && p.peekN(1) == lexer.Class_ && !p.at(1).NewlineBefore:
-			p.next()
+			p.skipMark()
 			return p.parseClassDecl()
 		case t.Value == "module" && p.peekN(1) == lexer.String && !p.at(1).NewlineBefore:
 			return p.parseNamespace(false)
-		case t.Value == "module" && isIdentifierToken(p.peekN(1)) && p.peekN(2) == lexer.LBRACE && !p.at(1).NewlineBefore:
+		case t.Value == "module" && isIdentifierToken(p.peekN(1)) && (p.peekN(2) == lexer.LBRACE || p.ts && p.peekN(2) == lexer.DOT) && !p.at(1).NewlineBefore && (!p.ts || ctx == stmtTop):
 			return p.parseNamespace(false)
-		case t.Value == "global" && p.peekN(1) == lexer.LBRACE && !p.at(1).NewlineBefore:
+		case t.Value == "global" && p.peekN(1) == lexer.LBRACE && !p.at(1).NewlineBefore && !p.ts:
 			return p.parseNamespace(false)
 		case t.Value == "using" && p.usingStartsDeclaration(1):
 			p.checkLexicalPosition(ctx)
@@ -300,6 +303,9 @@ func (p *Parser) parseLabeledStmt(ctx stmtCtx) ast.Stmt {
 	labelTok := p.next()
 	p.next() // `:`
 	p.checkEscapedIdent(labelTok)
+	if p.ts && (p.strict && strictReserved[labelTok.Value] || labelTok.Kind == lexer.Let_ || labelTok.Kind == lexer.Await_) {
+		p.errorAt(labelTok, "`"+labelTok.Value+"` is a reserved word in strict mode code", "")
+	}
 	if labelTok.Kind == lexer.Yield_ && (p.inGenerator || p.strict) || labelTok.Kind == lexer.Await_ && (p.inAsync || p.inStaticBlock) {
 		p.errorAt(labelTok, "`"+labelTok.Value+"` is not a valid label here", "")
 	}
@@ -477,6 +483,7 @@ func (p *Parser) parseTryStmt() ast.Stmt {
 			} else if target != nil {
 				clause.ParamTarget = target
 				clause.Param = p.tokenText(from, p.pos)
+				p.keepPattern(&clause.Param, from)
 				seen := map[string]bool{}
 				for _, n := range names {
 					if seen[n] {
@@ -768,6 +775,7 @@ func (p *Parser) parseDeclarators(stmt *ast.VarStmt, requireInit bool) {
 			decl.IsDestructuring = true
 			decl.Target = target
 			decl.Pattern = p.tokenText(from, p.pos)
+			p.keepPattern(&decl.Pattern, from)
 			decl.Names = names
 			decl.RestName = rest
 			for _, n := range names {
@@ -791,7 +799,7 @@ func (p *Parser) parseDeclarators(stmt *ast.VarStmt, requireInit bool) {
 		}
 		// TS definite assignment assertion `let x!: number`.
 		if p.kind() == lexer.NOT && p.peekN(1) == lexer.COLON {
-			p.next()
+			p.skipMark()
 		}
 		p.skipOptionalTypeAnnotation()
 		if p.match(lexer.ASSIGN) {
@@ -808,9 +816,8 @@ func (p *Parser) parseDeclarators(stmt *ast.VarStmt, requireInit bool) {
 	}
 }
 
-// inAmbientContext is reserved for `declare` contexts; ambient declarations
-// are skipped before they reach parseDeclarators, so it is always false.
-func (p *Parser) inAmbientContext() bool { return false }
+// inAmbientContext reports a `declare` context, where a const needs no value.
+func (p *Parser) inAmbientContext() bool { return p.ambient > 0 }
 
 // Functions
 
@@ -818,6 +825,7 @@ func (p *Parser) inAmbientContext() bool { return false }
 // a consumed `async`) is start. It returns nil for a TypeScript overload
 // signature (no body), which is type-only.
 func (p *Parser) parseFnDecl(start lexer.Token) ast.Stmt {
+	from := p.pos
 	isAsync := start.Kind == lexer.Async
 	p.expect(lexer.Function)
 	isGen := p.match(lexer.STAR)
@@ -828,13 +836,14 @@ func (p *Parser) parseFnDecl(start lexer.Token) ast.Stmt {
 		p.checkBindingName(nameTok)
 		p.checkEscapedIdent(nameTok)
 		fn.Name = nameTok.Value
-	} else if p.kind() != lexer.LPAREN && p.kind() != lexer.LT {
+	} else if p.kind() != lexer.LPAREN && p.kind() != lexer.LT || p.ts && !p.afterExportDefault(from) {
 		p.errWithMsg("expected a function name, got "+describe(p.tok()), "")
 	}
 	params, body, hasBody := p.parseFunctionRest(isAsync, isGen, false)
 	if !hasBody {
 		// `function f(a: string): void;` - a TypeScript overload signature.
 		p.droppedTypes++
+		p.erase(from, p.pos)
 		return nil
 	}
 	if fn.Name != "" {
@@ -854,13 +863,16 @@ func (p *Parser) parseFnDecl(start lexer.Token) ast.Stmt {
 // parseFunctionRest parses `<T>(params): Ret { body }` for functions and
 // methods. hasBody is false for a body-less TypeScript signature.
 func (p *Parser) parseFunctionRest(isAsync, isGen, isMethod bool) ([]*ast.Param, []ast.Stmt, bool) {
-	p.skipTypeParams()
+	ctorProps := p.allowParamProps
+	p.allowParamProps = false
+	p.skipTypeParams(allowConstModifier)
 	saved := p.saveFnContext()
 	derived := p.derivedCtor
 	p.derivedCtor = false
 	p.inAsync, p.inGenerator, p.inFunction = isAsync, isGen, true
 	p.superProp, p.superCall = isMethod, isMethod && derived
 	p.inFieldInit, p.inStaticBlock, p.yieldIsError = false, false, false
+	p.inNamespace = false
 	p.pushScope(true)
 	defer p.popScope()
 	if !p.match(lexer.LPAREN) {
@@ -869,9 +881,16 @@ func (p *Parser) parseFunctionRest(isAsync, isGen, isMethod bool) ([]*ast.Param,
 		return nil, nil, true
 	}
 	p.inParams = true
+	p.allowParamProps = ctorProps
 	params := p.parseParams()
 	p.inParams = false
 	names := p.paramNames
+	if ctorProps {
+		// Set again once the body, which may hold classes of its own, is parsed.
+		props := p.paramProps
+		p.paramProps = nil
+		defer func() { p.paramProps = props }()
+	}
 	p.expect(lexer.RPAREN)
 	p.skipReturnType()
 	if p.kind() != lexer.LBRACE {
@@ -908,7 +927,7 @@ func (p *Parser) parseFunctionBodyChecked(params []*ast.Param, names []lexer.Tok
 type fnContext struct {
 	inFunction, inAsync, inGenerator, strict         bool
 	superProp, superCall, inFieldInit, inStaticBlock bool
-	inParams, yieldIsError                           bool
+	inParams, yieldIsError, inNamespace              bool
 	labels                                           []labelInfo
 	breakable, loops                                 int
 }
@@ -917,7 +936,7 @@ func (p *Parser) saveFnContext() fnContext {
 	return fnContext{
 		inFunction: p.inFunction, inAsync: p.inAsync, inGenerator: p.inGenerator, strict: p.strict,
 		superProp: p.superProp, superCall: p.superCall, inFieldInit: p.inFieldInit, inStaticBlock: p.inStaticBlock,
-		inParams: p.inParams, yieldIsError: p.yieldIsError,
+		inParams: p.inParams, yieldIsError: p.yieldIsError, inNamespace: p.inNamespace,
 		labels: p.labels, breakable: p.breakable, loops: p.loops,
 	}
 }
@@ -925,7 +944,7 @@ func (p *Parser) saveFnContext() fnContext {
 func (p *Parser) restoreFnContext(c fnContext) {
 	p.inFunction, p.inAsync, p.inGenerator, p.strict = c.inFunction, c.inAsync, c.inGenerator, c.strict
 	p.superProp, p.superCall, p.inFieldInit, p.inStaticBlock = c.superProp, c.superCall, c.inFieldInit, c.inStaticBlock
-	p.inParams, p.yieldIsError = c.inParams, c.yieldIsError
+	p.inParams, p.yieldIsError, p.inNamespace = c.inParams, c.yieldIsError, c.inNamespace
 	p.labels, p.breakable, p.loops = c.labels, c.breakable, c.loops
 }
 
@@ -977,6 +996,12 @@ func (p *Parser) parseParams() []*ast.Param {
 	p.paramNames = nil
 	var nameToks []lexer.Token
 	defer func() { p.paramNames = nameToks }()
+	allowProps := p.allowParamProps
+	p.allowParamProps = false
+	var props []paramProp
+	if allowProps {
+		defer func() { p.paramProps = props }()
+	}
 	for p.kind() != lexer.RPAREN && p.kind() != lexer.EOF {
 		start := p.tok()
 		if p.kind() == lexer.AT {
@@ -984,15 +1009,24 @@ func (p *Parser) parseParams() []*ast.Param {
 		}
 		// TypeScript parameter properties carry runtime semantics (they assign
 		// `this.x = x`), so they cannot be skipped like other modifiers.
+		isProp := false
 		for p.isParamModifier() {
 			mod := p.next()
+			if p.ts && allowProps {
+				isProp = true
+				p.erase(p.pos-1, p.pos)
+				p.droppedTypes++
+				continue
+			}
 			p.errorAt(mod, "TypeScript parameter property `"+mod.Value+"` is not supported",
 				"declare the field in the class body and assign it in the constructor: `this.x = x`")
 		}
 		// A `this` parameter (`method(this: Counter)`) is compile-time only.
 		if p.kind() == lexer.This_ {
+			thisAt := p.pos
 			p.next()
 			p.skipOptionalTypeAnnotation()
+			p.erase(thisAt, p.pos)
 			p.droppedTypes++
 			if !p.match(lexer.COMMA) {
 				break
@@ -1011,6 +1045,13 @@ func (p *Parser) parseParams() []*ast.Param {
 				names = names[1:]
 			}
 		}
+		if isProp {
+			if id, ok := target.(*ast.Identifier); ok && !param.IsRest {
+				props = append(props, paramProp{name: id.Name, pos: id.Position})
+			} else {
+				p.errWithMsg("a parameter property must be a plain name", "")
+			}
+		}
 		switch t := target.(type) {
 		case nil:
 			p.errWithMsg("expected a parameter name, got "+describe(p.tok()), "")
@@ -1020,15 +1061,19 @@ func (p *Parser) parseParams() []*ast.Param {
 		case *ast.ObjectExpr:
 			param.Name = "{...}"
 			param.Pattern = p.tokenText(from, p.pos)
+			p.keepPattern(&param.Pattern, from)
 			param.Target = target
 		default:
 			param.Name = "[...]"
 			param.Pattern = p.tokenText(from, p.pos)
+			p.keepPattern(&param.Pattern, from)
 			param.Target = target
 		}
 		if p.kind() == lexer.QUEST {
-			p.next()
-			p.droppedTypes++
+			if p.ts && p.peekN(1) == lexer.ASSIGN {
+				p.errWithMsg("an optional parameter cannot have a default value", "remove the `?`")
+			}
+			p.skipMark()
 		}
 		p.skipOptionalTypeAnnotation()
 		if p.match(lexer.ASSIGN) {
@@ -1068,21 +1113,45 @@ func (p *Parser) isParamModifier() bool {
 // Imports and exports
 
 func (p *Parser) parseImport() ast.Stmt {
-	start := p.next()
-	stmt := &ast.ImportStmt{Position: tokPos(start)}
-
+	from := p.pos
+	typeOnly := false
 	// `import type X from`, `import type { A } from`: type-only, dropped.
-	if p.kind() == lexer.Type_ {
-		n := p.at(1)
+	if p.peekN(1) == lexer.Type_ {
+		n := p.at(2)
 		if n.Kind == lexer.LBRACE || n.Kind == lexer.STAR || (isIdentifierToken(n.Kind) && n.Kind != lexer.From) ||
-			(n.Kind == lexer.From && p.peekN(2) == lexer.From) {
-			p.skipToStatementEnd()
-			p.droppedTypes++
-			return nil
+			(n.Kind == lexer.From && p.peekN(3) == lexer.From) {
+			if !p.ts {
+				p.next()
+				p.skipToStatementEnd()
+				p.droppedTypes++
+				return nil
+			}
+			typeOnly = true
 		}
 	}
+	if p.ts && p.isImportEquals(typeOnly) {
+		return p.parseImportEquals(typeOnly)
+	}
+	stmt := p.parseImportDecl(typeOnly)
+	if !p.ts {
+		return stmt
+	}
+	p.erase(from, p.pos)
+	if typeOnly {
+		p.droppedTypes++
+		return nil
+	}
+	return stmt
+}
+
+func (p *Parser) parseImportDecl(typeOnly bool) ast.Stmt {
+	start := p.next()
+	stmt := &ast.ImportStmt{Position: tokPos(start)}
+	if typeOnly {
+		p.next() // type
+	}
 	if p.kind() == lexer.String {
-		stmt.Source = p.next().Value
+		stmt.Source = p.specifier(p.next())
 		p.parseImportAttributes(&stmt.Attributes)
 		p.consumeSemicolon()
 		return stmt
@@ -1096,6 +1165,9 @@ func (p *Parser) parseImport() ast.Stmt {
 		}
 		stmt.Default = name.Value
 		p.checkBindingName(name)
+		if typeOnly && p.kind() == lexer.COMMA {
+			p.errWithMsg("`import type` takes a default name or a list, not both", "split it into two imports")
+		}
 		if !p.match(lexer.COMMA) {
 			goto from
 		}
@@ -1134,7 +1206,7 @@ from:
 		p.errWithMsg("expected a module specifier string after `from`", "")
 		return stmt
 	}
-	stmt.Source = p.next().Value
+	stmt.Source = p.specifier(p.next())
 	p.parseImportAttributes(&stmt.Attributes)
 	p.consumeSemicolon()
 	return stmt
@@ -1146,13 +1218,7 @@ func (p *Parser) parseNamedImports(named *[]ast.NamedImport) {
 		// Inline `type` specifier (`import { type Foo }`): type-only, dropped.
 		if p.kind() == lexer.Type_ && (isWordKind(p.peekN(1)) || p.peekN(1) == lexer.String) &&
 			!(p.peekN(1) == lexer.As && (p.peekN(2) == lexer.COMMA || p.peekN(2) == lexer.RBRACE)) {
-			p.next()
-			p.next()
-			if p.isContextual("as") {
-				p.next()
-				p.next()
-			}
-			p.droppedTypes++
+			p.skipTypeSpecifier(true)
 			if !p.match(lexer.COMMA) {
 				break
 			}
@@ -1289,8 +1355,8 @@ func (p *Parser) parseExport() ast.Stmt {
 			exp.Declaration = p.parseFnDecl(t)
 		case t.Kind == lexer.Class_:
 			exp.Declaration = p.parseClassDecl()
-		case t.Value == "abstract" && p.peekN(1) == lexer.Class_:
-			p.next()
+		case t.Value == "abstract" && p.peekN(1) == lexer.Class_ && !(p.ts && p.at(1).NewlineBefore):
+			p.skipMark()
 			exp.Declaration = p.parseClassDecl()
 		case t.Kind == lexer.Interface_ && isIdentifierToken(p.peekN(1)):
 			p.skipInterfaceDecl()
@@ -1322,7 +1388,10 @@ func (p *Parser) parseExport() ast.Stmt {
 	case t.Kind == lexer.Var_ || t.Kind == lexer.Const_ && p.peekN(1) != lexer.Enum_ || t.Kind == lexer.Let_:
 		exp.Declaration = p.parseVarStmt(true)
 	case t.Kind == lexer.Const_ || t.Kind == lexer.Enum_:
-		return p.parseEnumDecl(false)
+		if !p.ts {
+			return p.parseEnumDecl(false)
+		}
+		exp.Declaration = p.parseEnumDecl(false)
 	case t.Kind == lexer.Function:
 		exp.Declaration = p.parseFnDecl(t)
 	case t.Kind == lexer.Async && p.peekN(1) == lexer.Function:
@@ -1330,38 +1399,69 @@ func (p *Parser) parseExport() ast.Stmt {
 		exp.Declaration = p.parseFnDecl(t)
 	case t.Kind == lexer.Class_:
 		exp.Declaration = p.parseClassDecl()
-	case t.Value == "abstract" && p.peekN(1) == lexer.Class_:
-		p.next()
+	case t.Value == "abstract" && p.peekN(1) == lexer.Class_ && !(p.ts && p.at(1).NewlineBefore):
+		p.skipMark()
 		exp.Declaration = p.parseClassDecl()
 	case t.Kind == lexer.AT:
 		p.parseDecorators()
 		exp.Declaration = p.parseClassDecl()
 	case t.Kind == lexer.Interface_:
+		if p.ts && p.at(1).NewlineBefore {
+			p.errorAt(t, "unexpected line break after `export interface`", "")
+		}
 		p.skipInterfaceDecl()
 		return nil
 	case t.Kind == lexer.Type_ && (p.peekN(1) == lexer.LBRACE || p.peekN(1) == lexer.STAR):
 		// `export type { A }` / `export type * from '...'`: type-only.
+		if p.ts {
+			p.skipTypeExport()
+			return nil
+		}
 		p.skipToStatementEnd()
 		p.droppedTypes++
 		return nil
 	case t.Kind == lexer.Type_:
+		if p.ts && p.at(1).NewlineBefore {
+			p.errorAt(t, "unexpected line break after `export type`", "")
+		}
 		p.skipTypeAliasDecl()
 		return nil
 	case t.Kind == lexer.Declare_:
 		p.skipDeclare()
 		return nil
 	case t.Kind == lexer.Namespace_ || t.Value == "module" && !p.at(1).NewlineBefore:
-		return p.parseNamespace(true)
+		if !p.ts {
+			return p.parseNamespace(true)
+		}
+		exp.Declaration = p.parseNamespace(true)
 	case t.Kind == lexer.Import:
+		if p.ts && p.isImportEquals(false) {
+			exp.Declaration = p.parseImportEquals(false)
+			break
+		}
 		p.errorAt(t, "TypeScript `export import x = ...` is not supported", "use `import` and `export` separately")
 		p.skipToStatementEnd()
 		return nil
 	case t.Kind == lexer.ASSIGN:
+		if p.ts {
+			return p.parseExportAssign(start)
+		}
 		p.errorAt(t, "TypeScript `export =` is not supported", "use `export default` instead")
 		p.skipToStatementEnd()
 		return nil
 	case t.Kind == lexer.As && p.at(1).Kind == lexer.Namespace_:
 		// `export as namespace X;` (UMD global declaration) is type-only.
+		if p.ts {
+			if !isTSIdent(p.at(2)) {
+				p.errWithMsg("expected a namespace name after `export as namespace`", "")
+			}
+			p.next()
+			p.next()
+			p.next()
+			p.consumeSemicolon()
+			p.droppedTypes++
+			return nil
+		}
 		p.skipToStatementEnd()
 		p.droppedTypes++
 		return nil
@@ -1391,7 +1491,7 @@ func (p *Parser) parseExport() ast.Stmt {
 			p.errWithMsg("expected a module specifier string after `from`", "")
 			return exp
 		}
-		exp.ReexportSource = p.next().Value
+		exp.ReexportSource = p.specifier(p.next())
 		p.parseImportAttributes(&exp.Attributes)
 		p.consumeSemicolon()
 		return exp
@@ -1403,7 +1503,7 @@ func (p *Parser) parseExport() ast.Stmt {
 				p.errWithMsg("expected a module specifier string after `from`", "")
 				return exp
 			}
-			exp.ReexportSource = p.next().Value
+			exp.ReexportSource = p.specifier(p.next())
 			names := make([]string, 0, len(specs))
 			for _, s := range specs {
 				names = append(names, s.Remote)
@@ -1453,13 +1553,7 @@ func (p *Parser) parseExportSpecifiers() ([]ast.NamedExport, []lexer.Token) {
 	for p.kind() != lexer.RBRACE && p.kind() != lexer.EOF {
 		// Inline `type` specifier: type-only.
 		if p.kind() == lexer.Type_ && (isWordKind(p.peekN(1)) || p.peekN(1) == lexer.String) && p.peekN(1) != lexer.As {
-			p.next()
-			p.next()
-			if p.isContextual("as") {
-				p.next()
-				p.next()
-			}
-			p.droppedTypes++
+			p.skipTypeSpecifier(false)
 			if !p.match(lexer.COMMA) {
 				break
 			}
@@ -1507,6 +1601,9 @@ func decodeStringToken(raw string) string {
 // parseEnumDecl reports an enum (which has runtime values the parser cannot
 // represent) and skips it. ambient enums (`declare enum`) are type-only.
 func (p *Parser) parseEnumDecl(ambient bool) ast.Stmt {
+	if p.ts {
+		return p.parseTSEnum()
+	}
 	start := p.tok()
 	if p.kind() == lexer.Const_ {
 		p.next()
@@ -1531,6 +1628,9 @@ func (p *Parser) parseEnumDecl(ambient bool) ast.Stmt {
 // only types is dropped; one with runtime members is an error, since dropping
 // it would silently lose code.
 func (p *Parser) parseNamespace(exported bool) ast.Stmt {
+	if p.ts {
+		return p.parseTSNamespace()
+	}
 	start := p.next() // namespace / module / global
 	for isWordKind(p.kind()) || p.kind() == lexer.String || p.kind() == lexer.DOT {
 		p.next()
@@ -1563,8 +1663,9 @@ func (p *Parser) parseNamespace(exported bool) ast.Stmt {
 	return nil
 }
 
-// skipDeclare skips an ambient `declare ...` declaration (type-only).
-func (p *Parser) skipDeclare() ast.Stmt {
+// skipDeclareLoose skips an ambient declaration by its shape, for parses
+// that are not in TypeScript mode.
+func (p *Parser) skipDeclareLoose() ast.Stmt {
 	p.next() // declare
 	p.droppedTypes++
 	switch {
@@ -1632,9 +1733,8 @@ func (p *Parser) skipBalanced() {
 	p.pos = len(p.tokens) - 1
 }
 
-// DecoratorsUnsupported marks the error for decorator syntax. Sources reach this
-// parser with decorators already lowered by esbuild (see tsstrip), so it only
-// fires for callers that parse raw text.
+// DecoratorsUnsupported marks the error for decorator syntax. It sends a file
+// to esbuild, which lowers decorators (see tsstrip).
 const DecoratorsUnsupported = "decorators are not supported by the Krate parser"
 
 // parseDecorators reports decorators (which run code the parser cannot

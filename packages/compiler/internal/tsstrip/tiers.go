@@ -107,9 +107,31 @@ func declMatches(name string, exportDefault bool, m tierMark) bool {
 	return name == m.name
 }
 
+// mayHaveTier is a cheap test for a tier decorator, which spares most files
+// the line-anchored expression.
+func mayHaveTier(src string) bool {
+	for at := strings.IndexByte(src, '@'); at >= 0; {
+		rest := src[at+1:]
+		for _, tier := range [...]string{"server", "static", "runtime", "client", "host", "build", "renderer"} {
+			if strings.HasPrefix(rest, tier) {
+				return true
+			}
+		}
+		next := strings.IndexByte(rest, '@')
+		if next < 0 {
+			break
+		}
+		at += 1 + next
+	}
+	return false
+}
+
 // scanTiers finds the tier decorators in src. It returns nil when there are
 // none, or when the file does not parse, which the real parse then reports.
 func scanTiers(path, src string, opts Options) *tierScan {
+	if !mayHaveTier(src) {
+		return nil
+	}
 	cands := tierRe.FindAllStringSubmatchIndex(src, -1)
 	if cands == nil {
 		return nil

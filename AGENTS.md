@@ -105,7 +105,8 @@ fixture, browser route, or CI job.
   `testdata/baseline.json` regresses.
 - `pnpm run typecheck`, `pnpm run test:js`, `node scripts/sync-krate-docs.mjs
   --check`, `pnpm run check:matrix`, a 30s `gofmt`/docs gate, informational
-  benchmarks, and 30s fuzzers (`FuzzLexer`, `FuzzParse`).
+  benchmarks, and 30s fuzzers (`FuzzLexer`, `FuzzParse`,
+  `FuzzParseTypeScript`).
 - Browser conformance in Chromium, Firefox, and WebKit, plus the minimum,
   intermediate, and workspace Preact versions.
 

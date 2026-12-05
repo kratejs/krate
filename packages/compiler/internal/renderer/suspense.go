@@ -205,10 +205,11 @@ func finishSuspenseHydration(result *EmitResult, js string, spans []sigSpan, lis
 	out.WriteString(js[prev:])
 
 	for _, name := range order {
+		code := listFns + chunkBody[name].String()
 		result.LazyChunks = append(result.LazyChunks, LazyChunk{
 			Name:  name,
 			Token: LazyChunkToken(name),
-			JS:    "__krateLazyRun(function(){\n" + lazyChunkPrelude + listFns + chunkBody[name].String() + "__ko(null);\n});\n",
+			JS:    "__krateLazyRun(function(){\n" + lazyChunkPrelude(result.StaticRuntime, code) + code + "__ko(null);\n});\n",
 		})
 	}
 	return out.String()
@@ -258,8 +259,3 @@ func wrapBoundaryRun(text, streamID string) string {
 	body := text[i+len(open) : j]
 	return text[:i+len(open)] + "__krateBoundary(" + boundaryArg(streamID) + ",function(){\n" + body + "});\n" + text[j:]
 }
-
-// lazyChunkPrelude declares the effect-owner helpers the page script
-// declares, since the component scopes in a chunk call them.
-const lazyChunkPrelude = ownerPrelude + "var __ko=typeof krateOwner==='function'?krateOwner:function(){};\n" +
-	"var __km=typeof krateMount==='function'?krateMount:function(i,p,c,s,f){f();};\n"

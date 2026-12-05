@@ -1360,7 +1360,11 @@ jobs:
         working-directory: packages/compiler
 
       - name: Fuzz parser
-        run: go test -fuzz=FuzzParse -fuzztime=30s -run=^$ ./internal/parser
+        run: go test -fuzz='^FuzzParse$' -fuzztime=30s -run=^$ ./internal/parser
+        working-directory: packages/compiler
+
+      - name: Fuzz TypeScript parser
+        run: go test -fuzz='^FuzzParseTypeScript$' -fuzztime=30s -run=^$ ./internal/parser
         working-directory: packages/compiler
 
       - name: Fuzz HTML minifier

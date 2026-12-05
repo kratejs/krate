@@ -1040,6 +1040,7 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 			}
 		}
 		emitResult.Share = b.shareOptions(entryModule.Path, renderMode, vendor, tree.ExternalComponents)
+		emitResult.StaticRuntime = b.staticRuntime()
 		hydrationJS = renderer.GenerateNewHydrationJS(emitResult)
 		if !validSharedScopes(emitResult.SharedScopes) {
 			emitResult.Share = nil

@@ -1427,6 +1427,7 @@ func (b *Builder) BuildAll() error {
 		b.diskCache.setContentHash(ch)
 		b.diskCache.setEnvHash(b.envFingerprint())
 		b.diskCache.setResolution(b.Root)
+		b.diskCache.setStaticRuntime(b.staticRuntime())
 	}
 	for _, w := range cres.Warnings {
 		fmt.Fprintf(b.stderr(), "  %sWarning: content:%s %v\n", cYellow, cReset, w)
@@ -3509,6 +3510,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 	var lazyFiles map[string]string
 	if needsHydrate {
 		emitResult.TrackSources = b.hydrationMaps()
+		emitResult.StaticRuntime = b.staticRuntime()
 		// npm functions called by client code are bundled into the script.
 		vendor := collectVendorImports(bundle, b.Root)
 		for _, rb := range b.routeStack(page) {

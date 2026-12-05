@@ -177,9 +177,14 @@ func planPropsRegs(result *EmitResult) *propsPlan {
 		}
 		sc := &scopeInfo{sig: sig}
 		regs := regsByJS(sig)
+		// Declarations the page script leaves out must not count as reads: an
+		// unused helper with its own `props` parameter would otherwise keep
+		// every registered entry. A declaration unreferenced while every
+		// registration is complete stays unreferenced once entries are dropped.
+		dead := deadDecls(result, sig, identityVar)
 		var buf strings.Builder
 		writeScopeBody(&buf, result, sig, func(v string) string {
-			if _, ok := regs[v]; ok {
+			if _, ok := regs[v]; ok || dead[v] {
 				return ""
 			}
 			if strings.HasPrefix(v, "var props=__krate_props[") {

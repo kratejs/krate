@@ -32,13 +32,9 @@ func (p *Parser) parseJSXElement() ast.Expr {
 		return nil
 	}
 	nameEnd := p.prevEnd()
-	if p.kind() == lexer.LT && !p.tok().JSX {
-		// TypeScript type arguments on a component: `<Select<string> ...>`.
-		if c, ok := p.scanTypeArgs(p.cursor()); ok {
-			p.applyCursor(c)
-			p.droppedTypes++
-			nameEnd = p.tok().Offset
-		}
+	// TypeScript type arguments on a component: `<Select<string> ...>`.
+	if p.skipTypeArgs() {
+		nameEnd = p.tok().Offset
 	}
 	opening := &ast.JSXOpening{Name: name, NameEnd: nameEnd}
 	el := &ast.JSXElement{Position: tokPos(lt), Opening: opening}
@@ -203,6 +199,9 @@ func (p *Parser) parseJSXChildren(parent string) []ast.JSXChild {
 			// A literal `>` inside prose (`a > b`) is kept as text, a deliberate
 			// leniency; `>` right after a tag (`<div>>`) and a stray `}` are
 			// always mistakes.
+			if p.ts && strings.ContainsAny(t.Value, "<>") {
+				p.errorAt(t, "unexpected `<` or `>` in JSX text", "write it as {'<'} or &lt;")
+			}
 			if strings.Contains(t.Value, "}") {
 				p.errorAt(t, "unexpected `}` in JSX text", "write it as {'}'} or &rbrace;")
 			} else if strings.HasPrefix(t.Value, ">") {
@@ -238,6 +237,9 @@ func (p *Parser) parseJSXChildren(parent string) []ast.JSXChild {
 			children = append(children, &ast.JSXExprContainer{Expression: e, Start: open.Offset, End: p.prevEnd()})
 		case lexer.LT:
 			if !t.JSX {
+				if p.ts {
+					p.errorAt(t, "unexpected `<` in JSX text", "write it as {'<'} or &lt;")
+				}
 				p.next()
 				children = append(children, &ast.JSXText{Value: "<", Start: t.Offset, End: t.End})
 				continue
