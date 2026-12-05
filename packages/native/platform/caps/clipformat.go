@@ -37,10 +37,38 @@ type ClipboardData struct {
 	Text string
 	HTML string
 	RTF  string
+	// Image is PNG data.
+	Image []byte
+	// Files are absolute paths of files to offer as a file copy.
+	Files []string
 }
 
 // Empty reports whether no representation is set.
-func (d ClipboardData) Empty() bool { return d.Text == "" && d.HTML == "" && d.RTF == "" }
+func (d ClipboardData) Empty() bool {
+	return d.Text == "" && d.HTML == "" && d.RTF == "" && len(d.Image) == 0 && len(d.Files) == 0
+}
+
+// Applied lists the fields of d that WriteRich puts on the clipboard, by the
+// names of the ClipboardData object in the page API.
+func (d ClipboardData) Applied() []string {
+	out := []string{}
+	if d.Text != "" {
+		out = append(out, "text")
+	}
+	if d.HTML != "" {
+		out = append(out, "html")
+	}
+	if d.RTF != "" {
+		out = append(out, "rtf")
+	}
+	if len(d.Image) > 0 {
+		out = append(out, "image")
+	}
+	if len(d.Files) > 0 {
+		out = append(out, "files")
+	}
+	return out
+}
 
 // Common clipboard format names.
 const (

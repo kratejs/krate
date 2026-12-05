@@ -3,8 +3,12 @@ package sdk_test
 import (
 	"bytes"
 	"context"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -120,3 +124,58 @@ func TestPermissionGating(t *testing.T) {
 }
 
 var _ = context.Background
+
+func TestClipboardMixedWrite(t *testing.T) {
+	r := newRig(t)
+	h := r.ui("clipboard", "clipboard:read")
+	dir := t.TempDir()
+	f := filepath.Join(dir, "shot.png")
+	if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	write := func(image []byte, files ...string) string {
+		return uiCall(t, h, "krate/clipboard.write", func(e *wire.Encoder) {
+			e.BeginObject()
+			e.Key("text")
+			e.String("prompt")
+			if image != nil {
+				e.Key("image")
+				e.Bytes(image)
+			}
+			if files != nil {
+				e.Key("files")
+				e.BeginArray()
+				for _, p := range files {
+					e.String(p)
+				}
+				e.EndArray()
+			}
+			e.EndObject()
+		})
+	}
+	got := write(pngBuf.Bytes(), f)
+	if !strings.Contains(got, `"ok":["text","image","files"]`) {
+		t.Fatalf("mixed write: %s", got)
+	}
+	if !bytes.Equal(r.app.Image, pngBuf.Bytes()) || len(r.app.Files) != 1 || r.app.Files[0] != f {
+		t.Fatalf("platform got image=%d files=%v", len(r.app.Image), r.app.Files)
+	}
+	for name, bad := range map[string]string{
+		"not a png":     write([]byte("hello")),
+		"relative path": write(nil, "shot.png"),
+		"missing file":  write(nil, filepath.Join(dir, "gone.png")),
+	} {
+		if !strings.Contains(bad, "bad_args") {
+			t.Errorf("%s: %s", name, bad)
+		}
+	}
+	// A text-only write still resolves with the applied list.
+	if got := write(nil); !strings.Contains(got, `"ok":["text"]`) {
+		t.Fatalf("text write: %s", got)
+	}
+}

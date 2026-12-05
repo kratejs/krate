@@ -190,7 +190,7 @@ their Go names (`src/lib/tasks.List`).
 | `krate/clipboard.readText` | `clipboard:read` | none | `string` |
 | `krate/clipboard.readImage` | `clipboard:read` | none | `Uint8Array | null` |
 | `krate/clipboard.readFiles` | `clipboard:read` | none | `string[]` |
-| `krate/clipboard.write` | `clipboard` | `data: ClipboardData` | nothing |
+| `krate/clipboard.write` | `clipboard` | `data: ClipboardData` (`text`, `html`, `rtf`, `image`, `files`) | `string[] \| null`, the applied fields; `null` from a shell without `image` and `files` |
 | `krate/clipboard.writeFormat` | `clipboard` | `name: string, data: Uint8Array` | nothing |
 | `krate/clipboard.readHtml` | `clipboard:read` | none | `string` |
 | `krate/clipboard.readRtf` | `clipboard:read` | none | `string` |

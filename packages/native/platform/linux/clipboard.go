@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/url"
 	"runtime"
-	"strings"
 	"sync"
 	"unsafe"
 
@@ -214,29 +213,31 @@ var (
 	textTargets = []string{"UTF8_STRING", "text/plain;charset=utf-8", "text/plain", "STRING", "TEXT"}
 	htmlTargets = []string{"text/html"}
 	rtfTargets  = []string{"text/rtf", "application/rtf"}
+	pngTargets  = []string{caps.FormatPNG}
 )
 
 // WriteFiles puts a file list on the clipboard (text/uri-list and the GNOME
 // copied-files format).
 func (a *App) WriteFiles(paths []string) error {
-	var uris []string
-	for _, f := range paths {
-		uris = append(uris, (&url.URL{Scheme: "file", Path: f}).String())
-	}
-	if len(uris) == 0 {
+	if len(paths) == 0 {
 		return a.Clear()
 	}
-	return a.onMainErr(func() error {
-		return a.ownClipboard([]clipEntry{
-			{targets: []string{"text/uri-list"}, data: []byte(strings.Join(uris, "\r\n") + "\r\n")},
-			{targets: []string{"x-special/gnome-copied-files"}, data: []byte("copy\n" + strings.Join(uris, "\n"))},
-		})
-	})
+	return a.onMainErr(func() error { return a.ownClipboard(fileEntries(paths)) })
+}
+
+// fileEntries are the file-copy targets: the portable uri-list and the
+// format GNOME and KDE file managers paste as a copy.
+func fileEntries(paths []string) []clipEntry {
+	return []clipEntry{
+		{targets: []string{"text/uri-list"}, data: []byte(caps.URIList(paths))},
+		{targets: []string{"x-special/gnome-copied-files"}, data: []byte(caps.GnomeCopiedFiles(paths))},
+	}
 }
 
 var _ caps.RichClipboard = (*App)(nil)
 
-// WriteRich puts text, HTML and RTF on the clipboard together.
+// WriteRich puts text, HTML, RTF, a PNG image and files on the clipboard
+// together, all served by one selection owner.
 func (a *App) WriteRich(d caps.ClipboardData) error {
 	if d.Empty() {
 		return a.Clear()
@@ -250,6 +251,12 @@ func (a *App) WriteRich(d caps.ClipboardData) error {
 	}
 	if d.RTF != "" {
 		es = append(es, clipEntry{targets: rtfTargets, data: []byte(d.RTF)})
+	}
+	if len(d.Image) > 0 {
+		es = append(es, clipEntry{targets: pngTargets, data: d.Image})
+	}
+	if len(d.Files) > 0 {
+		es = append(es, fileEntries(d.Files)...)
 	}
 	return a.onMainErr(func() error { return a.ownClipboard(es) })
 }

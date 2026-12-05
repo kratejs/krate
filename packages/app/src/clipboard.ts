@@ -38,10 +38,37 @@ export interface ClipboardData {
   text?: string;
   html?: string;
   rtf?: string;
+  // PNG bytes (at most 32 MiB). Rejected when they are not a real PNG.
+  image?: Uint8Array;
+  // Absolute paths of existing files, offered as a file copy. Rejected when a
+  // path is relative or missing.
+  files?: string[];
 }
 
-export function write(data: ClipboardData): Promise<void> {
+// write puts every set field on the clipboard in one platform transaction.
+//
+// It resolves to the names of the fields the shell applied, for example
+// ["text", "image", "files"]. A shell older than the image and files fields
+// ignores them and resolves to null, so an app that needs them should
+// check the result (or formats() for "image/png" / "text/uri-list") and fall
+// back, for example to writeText plus a separate copy of the image.
+export function write(data: ClipboardData): Promise<string[] | null> {
   return call("krate/clipboard.write", [data]);
+}
+
+// writeMixed is write() for an app that needs the image or files: it rejects
+// when the shell did not apply every field that was set.
+export async function writeMixed(data: ClipboardData): Promise<string[]> {
+  const applied = await write(data);
+  const want = (["text", "html", "rtf", "image", "files"] as const).filter((k) => {
+    const v = data[k];
+    return Array.isArray(v) ? v.length > 0 : typeof v === "string" ? v !== "" : v !== undefined && v.length > 0;
+  });
+  const missing = want.filter((k) => !applied?.includes(k));
+  if (missing.length > 0) {
+    throw new Error(`clipboard.write: this shell ignored ${missing.join(", ")}`);
+  }
+  return applied ?? [];
 }
 
 // readHtml resolves to the HTML fragment on the clipboard, or "".
