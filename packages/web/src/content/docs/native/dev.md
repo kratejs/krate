@@ -31,6 +31,39 @@ notifications then return an `ErrUnsupported` error that explains why. CI
 tests the bundle creation and the notification code on macOS; whether a banner
 appears from a dev bundle is a manual check.
 
+## The first build
+
+An app with Go host code does some slow work the first time it builds on a
+machine. Krate prints each step as it starts, so a long wait is not a hang:
+
+```
+  > Go toolchain (Downloading Go 1.26.1 (first run only))
+  > Go modules (Downloading the app's Go dependencies (first run only))
+  > Compiling Go dependencies (first build can take a few minutes)
+  > Compiling the Go host (linux/amd64) (first build can take a few minutes)
+```
+
+- **Go toolchain.** When `go.mod` asks for a newer Go than the one installed
+  (its `go` or `toolchain` line) and `GOTOOLCHAIN` allows it, the `go` command
+  downloads that toolchain once into the module cache.
+- **Go modules.** If the `github.com/kratejs/krate/packages/native` module is
+  not in the module cache yet, `go mod download` fetches the app's modules.
+- **Compiling.** The first compile of the Go host and its dependencies is the
+  slowest step, and slower still when antivirus software scans the build
+  cache (on Windows, exclude the Go build cache from Microsoft Defender).
+
+On a terminal a step shows a live elapsed time and the number of packages or
+modules done. When the output is piped (a package manager's script runner,
+CI, a log file) there is no cursor movement: a step that runs long prints a
+plain `still compiling the Go host, 45s (120 packages so far)` line every 15
+seconds. Later builds print nothing extra when the caches are warm.
+
+`--verbose` streams the go commands and their output as they run. A failing
+go command is shown in full, with the command line.
+
+If the `go` command is not on `PATH`, the build stops at once with a hint to
+install Go from <https://go.dev/doc/install>.
+
 ## Two processes
 
 The prebuilt shell owns the window. Your Go code and the generated glue run in

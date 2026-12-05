@@ -177,6 +177,8 @@ type PageResult struct {
 }
 
 type Builder struct {
+	// nativeGoPreDone is set once the native Go preflight has run.
+	nativeGoPreDone bool
 	// plugins holds the Go plugins whose hooks this build runs: the default
 	// registry, or a test's own.
 	plugins *plugin.Registry

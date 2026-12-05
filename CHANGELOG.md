@@ -58,6 +58,15 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Krate Native
 
+- The first `krate native dev` or `krate native build` of an app with Go host code now shows progress
+  instead of looking hung. Krate checks cheaply, before the first go command, whether the Go toolchain
+  named by `go.mod` has to be downloaded and whether the app's Go modules are missing from the module
+  cache, and runs those as visible steps ("Downloading Go 1.26.1 (first run only)", "Go modules"). The
+  first compile of the Go host and its dependencies prints a phase line, then an elapsed timer and a
+  package count on a terminal, or a plain `still compiling the Go host, 45s` line every 15 seconds when
+  output is piped (pnpm on Windows), with no ANSI sequences. `--verbose` streams the go commands.
+  Failures show the go command that failed and its full output, and a missing `go` now points to
+  https://go.dev/doc/install.
 - The app icon (`native.icons`) now shows on the app's windows. Windows registered the window class
   without an icon, so the title bar, the taskbar button and Alt+Tab showed the generic one even in a
   release build that embeds the icon resource; and `krate native dev` never gave the icon to the shell

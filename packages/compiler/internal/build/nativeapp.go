@@ -20,6 +20,7 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/native/features"
 	"github.com/kratejs/krate/packages/compiler/internal/native/gobind"
 	"github.com/kratejs/krate/packages/compiler/internal/native/goenv"
+	"github.com/kratejs/krate/packages/compiler/internal/native/gostep"
 	"github.com/kratejs/krate/packages/compiler/internal/native/hostts"
 	"github.com/kratejs/krate/packages/compiler/internal/native/runtimes"
 )
@@ -784,17 +785,31 @@ func (b *Builder) compileGoHost(out, goos, goarch string, strip bool) error {
 		args = append(args, "-ldflags=-s -w")
 	}
 	args = append(args, "-o", out, "./.krate/native/gohost")
+	defer b.goProgress()()
+	if ds := b.nativeGoPreflight(); len(ds) > 0 {
+		return nativeDiagError(ds, "Go host error(s)")
+	}
+	if gostep.Active() {
+		// -v lists each package as it compiles; Run counts the lines.
+		args = append([]string{args[0], "-v"}, args[1:]...)
+	}
 	cmd := exec.Command("go", args...)
 	cmd.Dir = b.Root
 	cmd.Env = append(goenv.Env(b.Root), "GOOS="+goos, "GOARCH="+goarch)
 	if goos != runtime.GOOS || goarch != runtime.GOARCH {
 		cmd.Env = append(cmd.Env, "CGO_ENABLED=0")
 	}
-	var buf bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &buf, &buf
-	printf("  %s>%s Compiling the Go host (%s/%s)\n", cGreen, cReset, goos, goarch)
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(buf.String())
+	note := ""
+	if _, err := os.Stat(out); err != nil {
+		note = "first build can take a few minutes"
+	}
+	printTarget := goos + "/" + goarch
+	stdout, _, err := gostep.Run(gostep.Step{
+		Label: "Compiling the Go host (" + printTarget + ")", Note: note,
+		Doing: "compiling the Go host", Unit: "packages", Count: gostep.IsPackageLine, Merge: true,
+	}, cmd)
+	if err != nil {
+		msg := gostep.StripPackageLines(strings.TrimSpace(string(stdout)))
 		if msg == "" {
 			msg = err.Error()
 		}
@@ -802,7 +817,7 @@ func (b *Builder) compileGoHost(out, goos, goarch string, strip bool) error {
 		if strings.Contains(msg, "no required module provides package") || strings.Contains(msg, "missing go.sum entry") || strings.Contains(msg, "cannot find module providing package") {
 			hint = "run go mod tidy in the project, and go get " + nativeGoModulePath + " if go.mod does not require it"
 		}
-		return nativeDiagError([]diag.Diagnostic{diag.New("go.mod", 1, 1, "go build of the Go host failed:\n"+indent(trimTail(msg, 20)), hint, "").WithCode(diag.CodeNativeGoBuild)}, "Go host error(s)")
+		return nativeDiagError([]diag.Diagnostic{diag.New("go.mod", 1, 1, "go build of the Go host failed:\n"+indent("$ "+gostep.Command(cmd)+"\n"+msg), hint, "").WithCode(diag.CodeNativeGoBuild)}, "Go host error(s)")
 	}
 	return nil
 }
@@ -895,7 +910,7 @@ func copyNativeFile(src, dst string) error {
 // needGoDiag is the diagnostic for a build step that needs the go command.
 func needGoDiag(why string) diag.Diagnostic {
 	return diag.New("go.mod", 1, 1, "the go command was not found on PATH: "+why,
-		"install Go (https://go.dev/dl), or remove the Go host code from the app", "").WithCode(diag.CodeNativeNeedGo)
+		"install Go ("+goInstallURL+"), then open a new terminal so it is on PATH; or remove the Go host code from the app", "").WithCode(diag.CodeNativeNeedGo)
 }
 
 // deriveNativePermissions runs the capability analysis of the last native

@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/kratejs/krate/packages/compiler/internal/native/goenv"
+	"github.com/kratejs/krate/packages/compiler/internal/native/gostep"
 )
 
 // listedPkg is the part of `go list -json` output that gobind reads.
@@ -128,13 +129,17 @@ func goList(root string, pats []string, env []string) (map[string]*listedPkg, ma
 		env = goenv.WithPWD(env, root)
 	}
 	cmd.Env = env
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	runErr := cmd.Run()
+	// -export compiles every dependency, which is the slow part of a first
+	// build; the step shows progress only if it runs for a while.
+	outB, errB, runErr := gostep.Run(gostep.Step{
+		Label: "Compiling Go dependencies", Note: "first build can take a few minutes",
+		Doing: "compiling Go dependencies", Lazy: true,
+	}, cmd)
+	stdout, stderr := bytes.NewBuffer(outB), bytes.NewBuffer(errB)
 
 	pkgs := map[string]*listedPkg{}
 	byDir := map[string]string{}
-	dec := json.NewDecoder(&stdout)
+	dec := json.NewDecoder(stdout)
 	for {
 		var p listedPkg
 		if err := dec.Decode(&p); err != nil {
