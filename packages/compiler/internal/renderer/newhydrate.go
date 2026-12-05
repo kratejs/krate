@@ -88,7 +88,8 @@ func GenerateNewHydrationJS(result *EmitResult) string {
 		b.WriteString(decl)
 		b.WriteString(";\n")
 	}
-	b.WriteString("if(typeof krateRefsHold==='function')krateRefsHold();\n")
+	static := result.StaticRuntime
+	b.WriteString(entryCall(static, "krateRefsHold();", "if(typeof krateRefsHold==='function')krateRefsHold();"))
 
 	// Component functions needed by dynamic list slots. Without these the
 	// runtime `h(Component, props)` call in a list binding would throw
@@ -122,10 +123,6 @@ func GenerateNewHydrationJS(result *EmitResult) string {
 	// React effects need component boundaries (ordering, unmount, hidden
 	// branches); declare an owner per component when any component has them.
 	owners := pageNeedsOwners(result)
-	if owners {
-		b.WriteString("var __ko=typeof krateOwner==='function'?krateOwner:function(){};\n")
-		b.WriteString("var __km=typeof krateMount==='function'?krateMount:function(i,p,c,s,f){f();};\n")
-	}
 	// Each scope's span is recorded so suspending and lazy components can be
 	// rewritten afterwards (see suspense.go).
 	var spans []sigSpan
@@ -154,6 +151,9 @@ func GenerateNewHydrationJS(result *EmitResult) string {
 	if result.Share != nil && !owned {
 		shareBodies(result, bodies, skip)
 	}
+	if owners {
+		b.WriteString(ownerAliases(static, !owned && anyScopeRemounts(result.Signatures, skip)))
+	}
 	emitted := 0
 	for i := range result.Signatures {
 		sig := result.Signatures[i]
@@ -163,7 +163,7 @@ func GenerateNewHydrationJS(result *EmitResult) string {
 		emitted++
 		scoped := routeScoped(sig, blockers)
 		if scoped {
-			b.WriteString(routeScopeOpen(sig.RouteScope))
+			b.WriteString(routeScopeOpen(static, sig.RouteScope))
 		}
 		spanStart := b.Len()
 		// Label each scope with its component so the readable dev output can be
@@ -215,7 +215,7 @@ func GenerateNewHydrationJS(result *EmitResult) string {
 		}
 		spans = append(spans, sigSpan{sig: &result.Signatures[i], start: spanStart, end: b.Len()})
 		if scoped {
-			b.WriteString(routeScopeClose)
+			b.WriteString(routeScopeClose(static))
 		}
 	}
 	if owners {
@@ -239,14 +239,15 @@ func GenerateNewHydrationJS(result *EmitResult) string {
 
 	// Portals move into their containers once every binding (including those
 	// inside portal content) is installed.
-	b.WriteString("if(window.krateMountPortals)window.krateMountPortals();\n")
+	b.WriteString(entryCall(static, "krateMountPortals();", "if(window.krateMountPortals)window.krateMountPortals();"))
 
 	// Router
 	// Hydration refs attach once every component has bound its DOM.
-	b.WriteString("if(typeof krateRefsFlush==='function')krateRefsFlush();\n")
+	b.WriteString(entryCall(static, "krateRefsFlush();", "if(typeof krateRefsFlush==='function')krateRefsFlush();"))
 	// Text inputs get React's mount-time caret (at the end of the value).
-	b.WriteString("if(typeof krateMountFields==='function')krateMountFields(document.getElementById('root')||document.body);\n")
-	b.WriteString("if(typeof reinitRouter==='function'){reinitRouter();}else if(typeof initRouter==='function'){initRouter();}\n")
+	const fields = "krateMountFields(document.getElementById('root')||document.body);"
+	b.WriteString(entryCall(static, fields, "if(typeof krateMountFields==='function')"+fields))
+	b.WriteString(entryCall(static, "reinitRouter();", "if(typeof reinitRouter==='function'){reinitRouter();}else if(typeof initRouter==='function'){initRouter();}"))
 
 	b.WriteString("})();\n")
 
@@ -667,6 +668,17 @@ func pageNeedsOwners(result *EmitResult) bool {
 		// Components in conditional branches need owners to unmount and
 		// remount with fresh state when the branch toggles.
 		if sig.Tier == irtree.TierClient && (len(sig.Effects) > 0 || len(sig.Conds) > 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// anyScopeRemounts reports whether an emitted scope sits in a conditional
+// branch that remounts it, so the script calls krateMount.
+func anyScopeRemounts(sigs []irtree.ComponentSignature, skip map[int]bool) bool {
+	for i, sig := range sigs {
+		if sig.Tier == irtree.TierClient && !skip[i] && hasRemountCond(sig.Conds) {
 			return true
 		}
 	}

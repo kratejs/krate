@@ -21,6 +21,17 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 - Fixed: return types such as `(): (() => void) =>`, type predicates on arrows inside a conditional,
   `x! / 2`, JSX type arguments before attributes, and named imports of string names (`import { "a-b" as c }`).
 
+### Smaller client JavaScript
+
+- A component's props are no longer all shipped to the browser because of a helper nothing calls. A
+  declaration the page script leaves out (an unused local function with its own `props` parameter, for
+  example) counted as reading every prop, so the whole registration stayed in every page that rendered
+  the component. On Krate's own docs site this was the layout's navigation tree on each docs page:
+  those pages load about 2.5 kB less gzipped, and a visit to 15 of them about 36 kB less.
+- Production page scripts call the runtime entry points directly instead of testing for each one
+  first, when the installed `@krate/runtime` exports them all. Dev builds and older runtime packages
+  keep the tests.
+
 ### Types
 
 - `@krate/runtime/react-types` also sets `JSX.ElementType` (components returning `ReactNode` are valid tags) and widens handler, `ref`, `style` and `dangerouslySetInnerHTML` props to React's types, so a migrated shadcn-style app type-checks. `<form action>` and `<button formAction>` accept a server action function. `Link` accepts `passHref`; `cookies().set` accepts a lowercase `sameSite`.

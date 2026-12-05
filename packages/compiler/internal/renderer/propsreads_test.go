@@ -148,6 +148,72 @@ export default function Scene() {
 	mustContain(t, "js", js, "frameloop:'demand'", "dpr:2")
 }
 
+func TestPropsRegIgnoresDroppedDeclarations(t *testing.T) {
+	// A helper nothing calls is left out of the page script, so the `props`
+	// parameter it declares must not keep the registered entries.
+	src := `import { createSignal } from "@krate/runtime";
+function Shell(props) {
+  const [open, setOpen] = createSignal(false);
+  function Row(props) { return <b>{props.text}</b>; }
+  return <div onClick={() => setOpen(!open())}>{props.heading}{open() ? "x" : "y"}</div>;
+}
+export default function App() {
+  return <Shell heading="Title" tree={["only-the-server-reads-this"]} />;
+}`
+	_, html, js := buildTreeReact(t, src)
+	mustContain(t, "html", html, "Title")
+	mustContain(t, "js", js, "createSignal(false)")
+	mustNotContain(t, "js", js, "only-the-server-reads-this", "__krate_props", "function Row")
+}
+
+func TestPropsRegReachableShadowKeepsAll(t *testing.T) {
+	// The same helper, reachable from client code: its `props` is not told
+	// apart from the component's, so every entry stays.
+	cases := map[string]string{
+		"called by a handler":  `onClick={() => log(Row({ text: "a" }))}`,
+		"referenced as value":  `onClick={() => log(Row)}`,
+		"eval keeps all scope": `onClick={() => eval("1")}`,
+	}
+	for name, handler := range cases {
+		t.Run(name, func(t *testing.T) {
+			src := `import { createSignal } from "@krate/runtime";
+function log(v) { console.log(v); }
+function Shell(props) {
+  const [open, setOpen] = createSignal(false);
+  function Row(props) { return props.text; }
+  return <button ` + handler + `>{props.heading}</button>;
+}
+export default function App() {
+  return <Shell heading="Title" tree={["kept-entry"]} />;
+}`
+			_, _, js := buildTreeReact(t, src)
+			mustContain(t, "js", js, "kept-entry")
+		})
+	}
+}
+
+func TestPropsRegReadThroughForwardedLocal(t *testing.T) {
+	// A local that only a registration entry uses is not a dropped
+	// declaration: the prop it reads stays registered.
+	src := `import { createSignal, createEffect } from "@krate/runtime";
+function Leaf(props) {
+  createEffect(() => console.log(props.value));
+  return <i>leaf</i>;
+}
+function Middle(props) {
+  const [o, setO] = createSignal(false);
+  const forwarded = props.source;
+  function Unused(props) { return props.x; }
+  return <div onClick={() => setO(!o())}><Leaf value={forwarded} /></div>;
+}
+export default function App() {
+  return <Middle source="needed" other="not-needed" />;
+}`
+	_, _, js := buildTreeReact(t, src)
+	mustContain(t, "js", js, "needed")
+	mustNotContain(t, "js", js, "not-needed")
+}
+
 func TestAnalyzePropsReads(t *testing.T) {
 	cases := []struct {
 		code   string

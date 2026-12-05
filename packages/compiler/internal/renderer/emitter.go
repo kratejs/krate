@@ -45,6 +45,10 @@ type EmitResult struct {
 	// DevInspect makes GenerateNewHydrationJS register each client scope's
 	// signals and hydration time for the component inspector (dev only).
 	DevInspect bool
+	// StaticRuntime makes GenerateNewHydrationJS call the runtime entry points
+	// without probing for them: the build ships a runtime that exports
+	// PageScriptCoreExports and PageScriptRouterExports.
+	StaticRuntime bool
 	// TrackSources makes GenerateNewHydrationJS leave source markers.
 	TrackSources bool
 	SrcMarks     []SrcMark

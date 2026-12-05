@@ -39,11 +39,14 @@ func RouteScopeBlockers(sigs []irtree.ComponentSignature) map[string]string {
 // layout's DOM (its bindings and effects are still live), and otherwise tags
 // every effect and cleanup created inside with the scope so a later soft
 // navigation can keep or dispose them as a unit.
-func routeScopeOpen(scope string) string {
-	return "if(typeof krateEnterScope!=='function'||krateEnterScope(" + strconv.Quote(scope) + ")){\n"
+func routeScopeOpen(static bool, scope string) string {
+	call := "krateEnterScope(" + strconv.Quote(scope) + ")"
+	return entryCall(static, "if("+call+"){", "if(typeof krateEnterScope!=='function'||"+call+"){")
 }
 
-const routeScopeClose = "if(typeof krateEnterScope==='function')krateLeaveScope();}\n"
+func routeScopeClose(static bool) string {
+	return entryCall(static, "krateLeaveScope();}", "if(typeof krateEnterScope==='function')krateLeaveScope();}")
+}
 
 // routeScoped reports whether sig's hydration is bracketed by its route scope.
 func routeScoped(sig irtree.ComponentSignature, blockers map[string]string) bool {

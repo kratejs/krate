@@ -29,13 +29,14 @@ import (
 // asset copies, worker/chunk registration, dep graph - are re-applied) and the
 // page pipeline is skipped.
 type buildDiskCache struct {
-	dir         string
-	pagesDir    string
-	cfgHash     string
-	contentHash string
-	envHash     string
-	fingerprint string
-	enabled     bool
+	dir           string
+	pagesDir      string
+	cfgHash       string
+	contentHash   string
+	envHash       string
+	staticRuntime bool
+	fingerprint   string
+	enabled       bool
 	// resolution is projectResolutionStamp; locked reports a lockfile, which
 	// stands for every installed package file (see keyDeps).
 	resolution string
@@ -183,6 +184,15 @@ func (c *buildDiskCache) setContentHash(contentHash string) {
 	c.mu.Unlock()
 }
 
+// setStaticRuntime folds into the fingerprint whether page scripts call the
+// runtime entry points without probing, which the installed runtime decides.
+func (c *buildDiskCache) setStaticRuntime(static bool) {
+	c.mu.Lock()
+	c.staticRuntime = static
+	c.fingerprint = c.fingerprintFor(c.contentHash)
+	c.mu.Unlock()
+}
+
 // setResolution folds the lockfiles, package.json and tsconfig files into the
 // fingerprint.
 func (c *buildDiskCache) setResolution(root string) {
@@ -272,7 +282,7 @@ func (c *buildDiskCache) fingerprintFor(contentHash string) string {
 	if t, ok := jsvalue.SourceDateEpoch(); ok {
 		epoch = strconv.FormatInt(t.Unix(), 10)
 	}
-	sum := sha256.Sum256([]byte(compilerBuildStamp() + "\x00" + diskCacheSchema + "\x00" + c.cfgHash + "\x00" + contentHash + "\x00" + epoch + "\x00" + c.envHash + "\x00" + c.resolution))
+	sum := sha256.Sum256([]byte(compilerBuildStamp() + "\x00" + diskCacheSchema + "\x00" + c.cfgHash + "\x00" + contentHash + "\x00" + epoch + "\x00" + c.envHash + "\x00" + c.resolution + "\x00" + strconv.FormatBool(c.staticRuntime)))
 	return hex.EncodeToString(sum[:])
 }
 
