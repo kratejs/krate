@@ -16,7 +16,7 @@ func ParseTailwindConfigStatic(path string) (*TailwindConfig, bool) {
 	if err != nil {
 		return nil, false
 	}
-	src := string(data)
+	src := stripJSComments(string(data))
 
 	cfg := &TailwindConfig{Theme: DefaultTailwindTheme()}
 
@@ -62,6 +62,49 @@ func ParseTailwindConfigStatic(path string) (*TailwindConfig, bool) {
 	}
 
 	return cfg, true
+}
+
+// stripJSComments blanks out `//` and `/* */` comments, leaving string
+// literals untouched. The scanners below look for keys, quotes and braces in
+// raw source, so a comment (an apostrophe in prose reads as the start of a
+// string) would otherwise hide or shift the entries around it. Newlines are
+// kept so line structure survives.
+func stripJSComments(src string) string {
+	if !strings.Contains(src, "/") {
+		return src
+	}
+	var b strings.Builder
+	b.Grow(len(src))
+	for i := 0; i < len(src); {
+		c := src[i]
+		switch {
+		case c == '\'' || c == '"' || c == '`':
+			j := skipString(src, i)
+			b.WriteString(src[i:j])
+			i = j
+		case c == '/' && i+1 < len(src) && src[i+1] == '/':
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+		case c == '/' && i+1 < len(src) && src[i+1] == '*':
+			end := strings.Index(src[i+2:], "*/")
+			if end < 0 {
+				i = len(src)
+				break
+			}
+			for _, r := range src[i : i+2+end+2] {
+				if r == '\n' {
+					b.WriteByte('\n')
+				}
+			}
+			b.WriteByte(' ')
+			i += 2 + end + 2
+		default:
+			b.WriteByte(c)
+			i++
+		}
+	}
+	return b.String()
 }
 
 // splitThemeBlocks extracts the top-level theme source and the `extend` source.
