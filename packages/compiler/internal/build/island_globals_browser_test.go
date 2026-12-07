@@ -92,3 +92,28 @@ export default function One() { return <main><Menu /><h1>one</h1></main>; }
 		}
 	})
 }
+
+// A client component that renders the built-in <Image> and also calls the DOM
+// constructor `new Image()` keeps both meanings: the constructor is the
+// browser's, not Krate's component.
+func TestIslandDOMImageConstructorBrowser(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{
+		"src/ui/Probe.tsx": `'use client';
+import { useEffect, useState } from 'react';
+import { HomeIcon } from 'fake-icons';
+export default function Probe() {
+  const [made, setMade] = useState('waiting');
+  useEffect(() => {
+    const img = new Image();
+    setMade(img instanceof HTMLImageElement ? 'constructor ok' : 'constructor wrong');
+  }, []);
+  return <p><HomeIcon /><span id="msg">{made}</span><Image src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="pic" width={10} height={10} /></p>;
+}
+`,
+		"src/pages/index.tsx": `import Probe from '../ui/Probe';
+export default function Home() { return <main><Probe /></main>; }
+`,
+	}
+	islandBrowserCheck(t, files, "browser_island_image_ctor.mjs", nil)
+}
