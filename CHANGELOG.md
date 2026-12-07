@@ -20,6 +20,13 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
   specifiers are still rewritten the way esbuild does.
 - Fixed: return types such as `(): (() => void) =>`, type predicates on arrows inside a conditional,
   `x! / 2`, JSX type arguments before attributes, and named imports of string names (`import { "a-b" as c }`).
+- Fixed: what the page script declares once (a module's top-level `let`/`var` state and, since 0.5.0-rc.19,
+  the functions that read it) is declared with everything it reaches, in the order the initializers run. In
+  rc.19 a top-level `const` read by such a function could be declared after the initializer that calls it
+  (`const store = make()` saw an undefined `EMPTY` inside `make`), or only inside the component scopes,
+  where a component rendered by that function could not see it (`ReferenceError`). Either left the page
+  empty. A `let` initialized by a call (`let total = compute()`) was declared without the function it calls,
+  in earlier versions too.
 
 ### Smaller client JavaScript
 

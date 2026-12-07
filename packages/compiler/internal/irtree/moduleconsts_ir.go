@@ -194,40 +194,18 @@ func (b *builder) moduleVarDecl(name string) string {
 	return "var " + name + "=" + js
 }
 
-// hoistSharedModuleVars records, in dependency order, the declarations of the
-// used module-level let/var bindings and of the constants their initializers
-// read, for emission at the top of the page script.
+// hoistSharedModuleVars declares the used module-level let/var bindings at
+// the top of the page script, with the constants and functions their
+// initializers reach (hoistToPage).
 func (b *builder) hoistSharedModuleVars(used map[string]bool) {
-	closure := map[string]bool{}
-	var add func(name string)
-	add = func(name string) {
-		if closure[name] || !used[name] {
-			return
-		}
-		closure[name] = true
-		for ref := range jsIdentRefs(b.moduleInitJS(name)) {
-			add(ref)
-		}
-	}
+	var roots []string
 	for name := range used {
-		if b.moduleLets[name] {
-			add(name)
+		if b.moduleLets[name] && !b.sharedSeen[name] {
+			roots = append(roots, name)
 		}
 	}
-	if len(closure) == 0 {
-		return
-	}
-	if b.sharedSeen == nil {
-		b.sharedSeen = map[string]bool{}
-	}
-	for _, name := range b.moduleConstOrder(closure) {
-		if b.sharedSeen[name] {
-			continue
-		}
-		if decl := b.moduleVarDecl(name); decl != "" {
-			b.sharedSeen[name] = true
-			b.sharedModuleVars = append(b.sharedModuleVars, decl)
-		}
+	if len(roots) > 0 {
+		b.hoistToPage(roots, false)
 	}
 }
 

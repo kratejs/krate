@@ -48,7 +48,7 @@ implemented.
   script keeps the scope wrapper (effects owner, conditional mount, route
   scope, `try`) and calls `__ku(id, [args])`. A scope that reads a name the
   page script declares around it (module-level `let`, the helpers that read
-  one, list components, npm bindings), uses `this`, `arguments`, `eval`, `with` or a class, or is lazy,
+  one with the functions and constants they reach, list components, npm bindings), uses `this`, `arguments`, `eval`, `with` or a class, or is lazy,
   inside a Suspense boundary or an island prop provider, stays inline, as do
   pages with class components. After all pages are built,
   `internal/build/sharedchunks.go` writes the templates to `chunks/c/`: per
