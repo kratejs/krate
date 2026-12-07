@@ -314,13 +314,15 @@ func (b *builder) buildSSREvalComponentSlot(el *ast.JSXElement, childFn *ast.FnD
 			return id
 		}),
 		IsSSREval:        true,
-		SSREvalCaller:    callerScope(jsxAttrExprs(attrs), b.localProps),
 		CallSiteChildren: el.Children,
 		RestProps:        restProps(childFn, attrs),
 		RestPropsName:    fnRestParamName(childFn),
 		ContextValues:    b.activeContextMarkers(),
 	}
 	childNode.UseIDs = useIDs
+	// JSX-valued props and the rest props are written in the caller's scope but
+	// read in the callee's, so the caller's values travel with the node.
+	childNode.SSREvalCaller = callerScope(append(jsxAttrExprs(attrs), restExprs(childNode.RestProps)...), b.localProps)
 	// foldLocalConsts adds the folded locals to bindings; they are not props.
 	for name := range bindings {
 		if !propNames[name] {

@@ -1376,6 +1376,23 @@ func (e *SSREval) expandSSRSpreadAttrs(attrs []*ast.JSXAttr) ([]*ast.JSXAttr, bo
 	return out, forwards
 }
 
+// restAttrValue prepares a rest-parameter attribute written in the caller's
+// scope for rendering in this frame: a scalar the caller's scope knows becomes
+// a literal, so a name the callee also binds, or does not bind at all, cannot
+// change its meaning.
+func (e *SSREval) restAttrValue(expr ast.Expr) ast.Expr {
+	if expr == nil || e.caller == nil {
+		return expr
+	}
+	if _, isLit := expr.(*ast.Literal); isLit {
+		return expr
+	}
+	if lit := irtree.ScalarLiteral(e.callerValue(expr), expr.Pos()); lit != nil {
+		return lit
+	}
+	return expr
+}
+
 // expandSSRSpreadAttrsChildren is expandSSRSpreadAttrs that also returns the
 // `children` value of the last object spread that carries one (nil when the
 // children come from a rest parameter, which forwards the frame's children).
@@ -1392,7 +1409,7 @@ func (e *SSREval) expandSSRSpreadAttrsChildren(attrs []*ast.JSXAttr) ([]*ast.JSX
 				}
 				sort.Strings(names)
 				for _, name := range names {
-					exp.Attrs = append(exp.Attrs, &ast.JSXAttr{Position: attr.Position, Name: name, Value: rest[name]})
+					exp.Attrs = append(exp.Attrs, &ast.JSXAttr{Position: attr.Position, Name: name, Value: e.restAttrValue(rest[name])})
 				}
 				return exp
 			}
@@ -1990,7 +2007,7 @@ func (e *SSREval) spreadRestProps(props jsvalue.Value, expr ast.Expr) bool {
 			props.Set(name, jsvalue.Bool(true))
 			continue
 		}
-		props.Set(name, e.value(rest[name]))
+		props.Set(name, e.callerValue(rest[name]))
 	}
 	if _, has := rest["children"]; !has {
 		if ch, ok := e.in.Scope.Lookup("children"); ok && !ch.IsNullish() {
