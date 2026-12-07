@@ -62,128 +62,206 @@ func (b *builder) readsModuleState(name string) bool {
 	return found
 }
 
-// hoistStateFn declares the module helper name, and the module bindings and
-// helpers it reads, at the top of the page script. It reports false when the
-// helper stays in the component scope.
+// hoistStateFn declares the module helper name, and everything it reaches, at
+// the top of the page script. It reports false when the helper stays in the
+// component scope.
 func (b *builder) hoistStateFn(name string) bool {
 	if !b.readsModuleState(name) {
 		return false
 	}
-	b.hoistHelper(name)
-	return true
+	b.hoistToPage([]string{name}, true)
+	return b.sharedSeen["fn "+name]
 }
 
-func (b *builder) hoistHelper(name string) {
-	key := "fn " + name
-	if b.sharedSeen[key] {
-		return
+// pageFn returns the module function a page-level declaration can bring with
+// it: a helper or a component of the project, or nil.
+func (b *builder) pageFn(name string) *ast.FnDecl {
+	fn := b.functions[name]
+	if fn == nil || isCompiledSource(b, name) {
+		return nil
 	}
-	fn := b.helperFn(name)
-	if fn == nil {
-		return
-	}
-	js := b.fnJS(name, fn)
-	if js == "" {
-		return
-	}
+	return fn
+}
+
+// hoistToPage declares roots (module bindings and functions) at the top of the
+// page script together with everything they reach: the bindings and functions
+// a function body reads, those an initializer reads, and so on. Code declared
+// in the page script cannot see a component scope, so a reader hoisted
+// without one of its bindings throws on the first call.
+//
+// With replay, the module statements that assign the hoisted bindings
+// (`_x = new WeakMap()` after a bare `var _x;`) run once after the
+// declarations, with what they read.
+func (b *builder) hoistToPage(roots []string, replay bool) {
 	if b.sharedSeen == nil {
 		b.sharedSeen = map[string]bool{}
 	}
-	b.sharedSeen[key] = true
-	b.sharedModuleVars = append(b.sharedModuleVars, js)
-	b.hoistReads(js, name)
-}
-
-// hoistReads hoists the module bindings and helpers that js reads.
-func (b *builder) hoistReads(js, self string) {
-	refs := jsIdentRefs(js)
-	names := make([]string, 0, len(refs))
-	for ref := range refs {
-		if ref != self {
-			names = append(names, ref)
+	binds := map[string]bool{}     // bindings this pass declares
+	fnJS := map[string]string{}    // functions this pass declares
+	reads := map[string][]string{} // per binding or "fn "+name: the names it reads
+	var visit func(name string)
+	follow := func(key string, refs map[string]bool, self string) {
+		names := make([]string, 0, len(refs))
+		for ref := range refs {
+			if ref != self {
+				names = append(names, ref)
+			}
+		}
+		sort.Strings(names)
+		reads[key] = names
+		for _, ref := range names {
+			visit(ref)
 		}
 	}
-	sort.Strings(names)
-	closure := map[string]bool{}
-	var add func(string)
-	add = func(n string) {
-		if closure[n] || !b.isModuleBinding(n) {
+	visit = func(name string) {
+		if b.isModuleBinding(name) {
+			if binds[name] || b.sharedSeen[name] {
+				return
+			}
+			binds[name] = true
+			follow(name, b.moduleInitRefs(name, b.moduleInitJS(name)), name)
 			return
 		}
-		closure[n] = true
-		for ref := range b.moduleInitRefs(n, b.moduleInitJS(n)) {
-			add(ref)
+		if _, ok := fnJS[name]; ok || b.sharedSeen["fn "+name] {
+			return
 		}
-	}
-	var helpers []string
-	for _, n := range names {
-		if b.isModuleBinding(n) {
-			add(n)
-		} else if b.helperFn(n) != nil {
-			helpers = append(helpers, n)
+		fn := b.pageFn(name)
+		if fn == nil {
+			return
 		}
+		js := b.fnJS(name, fn)
+		if js == "" {
+			return
+		}
+		fnJS[name] = js
+		follow("fn "+name, jsIdentRefs(js), name)
 	}
-	// The module statements that assign those bindings (`_x = new WeakMap()`
-	// after a bare `var _x;`) run once after their declarations, with what
-	// they read.
-	var replay []int
-	picked := map[int]bool{}
-	for grew := true; grew; {
-		grew = false
-		for i, js := range b.moduleStmtJS() {
-			key := "#stmt" + strconv.Itoa(i)
-			if js == "" || picked[i] || b.sharedSeen[key] {
-				continue
-			}
-			if _, setup := b.clientStmtKeys[b.moduleStmts[i]]; setup {
-				continue
-			}
-			stmtRefs := jsIdentRefs(js)
-			hit := false
-			for ref := range stmtRefs {
-				if closure[ref] {
-					hit = true
-					break
+	sorted := append([]string(nil), roots...)
+	sort.Strings(sorted)
+	for _, name := range sorted {
+		visit(name)
+	}
+	var stmts []int
+	if replay {
+		picked := map[int]bool{}
+		for grew := true; grew; {
+			grew = false
+			for i, js := range b.moduleStmtJS() {
+				if js == "" || picked[i] || b.sharedSeen[stmtKey(i)] {
+					continue
 				}
-			}
-			if !hit {
-				continue
-			}
-			picked[i], grew = true, true
-			replay = append(replay, i)
-			for ref := range stmtRefs {
-				if b.isModuleBinding(ref) {
-					add(ref)
-				} else if b.helperFn(ref) != nil {
-					helpers = append(helpers, ref)
+				if _, setup := b.clientStmtKeys[b.moduleStmts[i]]; setup {
+					continue
 				}
+				refs := jsIdentRefs(js)
+				hit := false
+				for ref := range refs {
+					if binds[ref] {
+						hit = true
+						break
+					}
+				}
+				if !hit {
+					continue
+				}
+				picked[i], grew = true, true
+				stmts = append(stmts, i)
+				follow(stmtKey(i), refs, "")
 			}
 		}
+		sort.Ints(stmts)
 	}
-	sort.Ints(replay)
-	for _, n := range b.moduleConstOrder(closure) {
-		if b.sharedSeen[n] {
-			continue
-		}
-		if decl := b.moduleVarDecl(n); decl != "" {
-			b.sharedSeen[n] = true
+
+	// Function declarations hoist within the page script, so they go first in
+	// any order; the bindings follow in the order their initializers need.
+	names := make([]string, 0, len(fnJS))
+	for name := range fnJS {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		b.sharedSeen["fn "+name] = true
+		b.sharedModuleVars = append(b.sharedModuleVars, fnJS[name])
+	}
+	for _, name := range hoistOrder(binds, reads) {
+		b.sharedSeen[name] = true
+		if decl := b.moduleVarDecl(name); decl != "" {
 			b.sharedModuleVars = append(b.sharedModuleVars, decl)
-			// An initializer may call a helper.
-			for ref := range jsIdentRefs(decl) {
-				if !b.isModuleBinding(ref) && b.helperFn(ref) != nil {
-					helpers = append(helpers, ref)
-				}
-			}
 		}
 	}
-	for _, i := range replay {
-		key := "#stmt" + strconv.Itoa(i)
+	for _, i := range stmts {
+		key := stmtKey(i)
 		b.sharedSeen[key] = true
 		b.sharedModuleVars = append(b.sharedModuleVars, "__krateModule("+strconv.Quote(key)+",function(){"+b.moduleStmtJS()[i]+"})")
 	}
-	for _, h := range helpers {
-		b.hoistHelper(h)
+}
+
+func stmtKey(i int) string { return "#stmt" + strconv.Itoa(i) }
+
+// hoistOrder sorts binds so each binding follows the bindings its initializer
+// reads, directly or through the functions it names: `const p = make()` runs
+// make at its declaration, so what make reads is declared first. A cycle
+// (which only a deferred read can form) keeps the direct reads first.
+func hoistOrder(binds map[string]bool, reads map[string][]string) []string {
+	// through returns the bindings reached from name's reads through functions.
+	through := func(name string) []string {
+		var out []string
+		seen := map[string]bool{}
+		var walk func(key string)
+		walk = func(key string) {
+			for _, ref := range reads[key] {
+				if binds[ref] {
+					if !seen[ref] {
+						seen[ref] = true
+						out = append(out, ref)
+					}
+					continue
+				}
+				if fk := "fn " + ref; !seen[fk] {
+					seen[fk] = true
+					walk(fk)
+				}
+			}
+		}
+		for _, ref := range reads[name] {
+			if !binds[ref] {
+				if fk := "fn " + ref; !seen[fk] {
+					seen[fk] = true
+					walk(fk)
+				}
+			}
+		}
+		sort.Strings(out)
+		return out
 	}
+	names := make([]string, 0, len(binds))
+	for name := range binds {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var out []string
+	state := map[string]int{} // 1 visiting, 2 done
+	var visit func(string)
+	visit = func(name string) {
+		if state[name] != 0 {
+			return
+		}
+		state[name] = 1
+		for _, ref := range reads[name] {
+			if binds[ref] {
+				visit(ref)
+			}
+		}
+		for _, ref := range through(name) {
+			visit(ref)
+		}
+		state[name] = 2
+		out = append(out, name)
+	}
+	for _, name := range names {
+		visit(name)
+	}
+	return out
 }
 
 // moduleStmtJS renders the module statements once per builder.

@@ -115,3 +115,150 @@ export default function Page() { return <main><Counter /></main>; }
 		t.Errorf("the WeakMap must be assigned after its declaration, ahead of the component scopes:\n%s", js)
 	}
 }
+
+// runPagePreamble runs the declarations a page script makes ahead of its
+// component scopes, with stand-ins for the runtime, then evaluates probe in
+// their scope and returns what it printed. A declaration that reads a
+// binding the page script declares later, or not at all, fails here the way
+// it fails in the browser.
+func runPagePreamble(t *testing.T, js, probe string) string {
+	t.Helper()
+	if _, err := exec.LookPath("node"); err != nil {
+		requireE2E(t, "node is not installed")
+	}
+	start := strings.Index(js, "refreshSlots();\n")
+	end := strings.Index(js, "// component")
+	if start < 0 || end < start {
+		t.Fatalf("page script has no declarations ahead of its component scopes:\n%s", js)
+	}
+	script := `var window = globalThis;
+window.__krateModule = function (k, f) { var m = window.__mod || (window.__mod = {}); if (!(k in m)) m[k] = f(); return m[k]; };
+function refreshSlots() {}
+function krateRefsHold() {}
+function createSignal(v) { return [function () { return v; }, function (n) { v = n; }]; }
+function krateList(items) { return items(); }
+function h(tag, props) {
+  var kids = Array.prototype.slice.call(arguments, 2).map(function (c) { return typeof c === 'function' ? c() : c; });
+  return typeof tag === 'function' ? tag(props || {}) : { tag: tag, kids: kids };
+}
+(function () {
+` + js[start:end] + `
+console.log(JSON.stringify(` + probe + `));
+})();
+`
+	file := filepath.Join(t.TempDir(), "preamble.js")
+	if err := os.WriteFile(file, []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("node", file).CombinedOutput()
+	if err != nil {
+		t.Fatalf("the page-level declarations threw: %v\n%s\n%s", err, out, js[start:end])
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// A module constant whose initializer runs a helper is declared after the
+// constants that helper reads. `store` is created where it is declared, so
+// `var store` ahead of `var EMPTY` handed createStore an undefined value.
+func TestModuleStateInitializerSeesConstantsReadByHelpers(t *testing.T) {
+	t.Parallel()
+	site := buildSharedSite(t, t.TempDir(), map[string]string{
+		"src/lib/once.ts": `export function once<T>(key: string, make: () => T): T {
+  const g = globalThis as unknown as { __once?: Record<string, unknown> };
+  const reg = g.__once || (g.__once = {});
+  if (!Object.prototype.hasOwnProperty.call(reg, key)) reg[key] = make();
+  return reg[key] as T;
+}
+`,
+		"src/lib/store.ts": `import { createSignal } from '@krate/runtime';
+import { once } from './once';
+const EMPTY = { url: '', open: false };
+function createStore() {
+  const [state, setState] = createSignal(EMPTY);
+  return {
+    url() { return state().url; },
+    show(url: string) { setState({ ...state(), url, open: true }); },
+  };
+}
+export const store = once('store', () => createStore());
+let shown = 0;
+export function show(url: string) { shown++; store.show(url); return shown; }
+`,
+		"src/pages/index.tsx": `import { store, show } from '../lib/store';
+function Opener() {
+  return <button onClick={() => show('/a')}>{store.url()}</button>;
+}
+export default function Page() { return <main><Opener /></main>; }
+`,
+	}, false)
+	js := site.pageJS(t, "index.html")
+	if got := runPagePreamble(t, js, "[store.url(), show('/a'), store.url()]"); got != `["",1,"/a"]` {
+		t.Errorf("store should start from EMPTY and take the update, got %s:\n%s", got, js)
+	}
+}
+
+// A function declared once in the page script brings the components it
+// renders and the constants those read. Row reads module state, so it is
+// declared in the page script; Glyph and its SHAPES table stayed behind in the
+// component scopes, out of Row's sight.
+func TestModuleStateReaderSeesComponentConstants(t *testing.T) {
+	t.Parallel()
+	site := buildSharedSite(t, t.TempDir(), map[string]string{
+		"src/components/glyph.tsx": `const SHAPES: Record<string, string[]> = { plus: ['M1 1h2', 'M2 0v2'], minus: ['M1 1h2'] };
+export function Glyph(props: { name: string }) {
+  return <svg viewBox="0 0 4 4">{(SHAPES[props.name] || []).map((d) => <path key={d} d={d} />)}</svg>;
+}
+`,
+		"src/components/row.tsx": `import { createSignal } from '@krate/runtime';
+import { Glyph } from './glyph';
+let toggles = 0;
+function note() { toggles++; return toggles; }
+export function Row(props: { label: string }) {
+  const [open, setOpen] = createSignal(false);
+  return <div><button onClick={() => { note(); setOpen(!open()); }}><Glyph name={open() ? 'minus' : 'plus'} /></button>{props.label}</div>;
+}
+`,
+		"src/pages/index.tsx": `import { createSignal } from '@krate/runtime';
+import { Row } from '../components/row';
+import { Glyph } from '../components/glyph';
+function Names() {
+  const [names, setNames] = createSignal(['plus']);
+  return <ul onClick={() => setNames([...names(), 'minus'])}>{names().map((n) => <li key={n}><Glyph name={n} /></li>)}</ul>;
+}
+export default function Page() {
+  const [rows, setRows] = createSignal(['a']);
+  return <main><Glyph name="plus" /><button onClick={() => setRows([...rows(), 'b'])}>add</button>{rows().map((r) => <Row key={r} label={r} />)}<Names /></main>;
+}
+`,
+	}, false)
+	js := site.pageJS(t, "index.html")
+	if got := runPagePreamble(t, js, "Row({ label: 'a' })"); !strings.Contains(got, "M2 0v2") {
+		t.Errorf("Row should render Glyph's paths, got %s:\n%s", got, js)
+	}
+	if n := strings.Count(js[:strings.Index(js, "// component")], "function Glyph("); n != 1 {
+		t.Errorf("the page script declares Glyph %d times ahead of the component scopes, want once:\n%s", n, js)
+	}
+}
+
+// A top-level let is declared in the page script with the functions and
+// constants its initializer reaches, however many calls away they are.
+func TestModuleStateLetInitializerSeesHelpers(t *testing.T) {
+	t.Parallel()
+	site := buildSharedSite(t, t.TempDir(), map[string]string{
+		"src/pages/index.tsx": `import { createSignal } from '@krate/runtime';
+const BASE = { n: 2 };
+const scale = (n: number) => n * BASE.n;
+function compute() { return scale(2); }
+let total = compute();
+function Counter() {
+  const [n, setN] = createSignal(0);
+  return <button onClick={() => { total++; setN(total); }}>{n()}</button>;
+}
+export default function Page() { return <main><Counter /></main>; }
+`,
+	}, false)
+	js := site.pageJS(t, "index.html")
+	if got := runPagePreamble(t, js, "total"); got != "4" {
+		t.Errorf("total should start at compute(), got %s:\n%s", got, js)
+	}
+}

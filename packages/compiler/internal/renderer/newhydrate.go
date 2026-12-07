@@ -94,8 +94,19 @@ func GenerateNewHydrationJS(result *EmitResult) string {
 	// Component functions needed by dynamic list slots. Without these the
 	// runtime `h(Component, props)` call in a list binding would throw
 	// ReferenceError when the list re-renders.
+	// A component already declared above with the module state it reads is
+	// not declared again.
+	declared := map[string]bool{}
+	for _, decl := range result.SharedModuleVars {
+		if m := sharedVarNameRe.FindStringSubmatch(decl); m != nil && m[2] != "" {
+			declared[m[2]] = true
+		}
+	}
 	var listFns strings.Builder
 	for _, fn := range result.ListComponents {
+		if declared[fn.Name] {
+			continue
+		}
 		js := irtree.RenderComponentFnJS(fn)
 		if js != "" {
 			listFns.WriteString(js)
