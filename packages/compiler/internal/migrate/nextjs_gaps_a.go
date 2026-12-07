@@ -330,6 +330,43 @@ func flagInlineUseServer(rep *Report) {
 	}
 }
 
+var svgDefaultImport = regexp.MustCompile(`import\s+([A-Za-z_$][\w$]*)\s+from\s+["']([^"']+\.svg)["']`)
+
+// flagSVGComponentImports adds a manual item for every copied module that
+// renders an SVG default import as a component (`import Logo from "./x.svg"`,
+// then `<Logo />`): Next.js apps get a component from SVGR, but an SVG import
+// is the file URL in Krate and the build stops with KR8009.
+func flagSVGComponentImports(rep *Report) {
+	for _, f := range rep.Files {
+		switch f.Kind {
+		case KindPage, KindLayout, KindLoading, KindAsset, KindModule, KindNotFound, KindForbidden, KindUnauthorized, KindError:
+		default:
+			continue
+		}
+		src := string(f.Content)
+		if !strings.Contains(src, ".svg") {
+			continue
+		}
+		source := f.Source
+		if source == "" {
+			source = f.Target
+		}
+		seen := map[string]bool{}
+		for _, m := range svgDefaultImport.FindAllStringSubmatch(src, -1) {
+			name := m[1]
+			if seen[name] || !regexp.MustCompile(`<`+regexp.QuoteMeta(name)+`[\s/>]`).MatchString(src) {
+				continue
+			}
+			seen[name] = true
+			rep.Manual = append(rep.Manual, ManualItem{
+				Source: source,
+				Reason: fmt.Sprintf("%s is imported from %q and rendered as a component (<%s />); an SVG import is the file URL in Krate and the build fails with KR8009", name, m[2], name),
+				Hint:   fmt.Sprintf(`Next.js gets a component from SVGR here. Render the file with <img src={%s} alt="" />, or paste the SVG markup into a component (icons that take props or inherit currentColor need the markup inline)`, name),
+			})
+		}
+	}
+}
+
 func isTestSource(source string) bool {
 	base := path.Base(filepath.ToSlash(source))
 	return strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") || strings.Contains(filepath.ToSlash(source), "/__tests__/")

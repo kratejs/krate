@@ -311,6 +311,7 @@ func ScanNextWithOptions(root string, opts ScanOptions) (*Report, error) {
 	rewriteMetadataTypes(rep)
 	rewriteTestImports(rep)
 	flagInlineUseServer(rep)
+	flagSVGComponentImports(rep)
 	// Before pruning, so modules routes import count as migrated.
 	warnUnmigratedSources(abs, rep)
 	pruneUnchangedModules(rep)

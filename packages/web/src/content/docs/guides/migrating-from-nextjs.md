@@ -492,7 +492,7 @@ layouts (move the data fetching into an async child component), `next/cache`
 exports without an equivalent (`updateTag`, `cacheLife`, `cacheTag`, `"use cache"`),
 `fetchCache` route segment config, a `default.tsx` outside a parallel-route slot, nested
 `not-found`, unresolved relative imports, and function/plugin
-`next.config.*` files (or keys of one), Tailwind `@plugin` directives, a Tailwind v3 project (Krate generates v4 output: see below), a contentlayer setup (run
+`next.config.*` files (or keys of one), Tailwind `@plugin` directives, a Tailwind v3 project (Krate generates v4 output: see below), an SVG imported as a component (`import Logo from "./logo.svg"` then `<Logo />`: Next.js gets a component from SVGR, an SVG import is the file URL in Krate, so render it with `<img src={Logo} alt="" />` or inline the markup), a contentlayer setup (run
 `contentlayer2 build` before `krate build`) and next-intl hooks in modules without `"use client"`
 are not rewritten automatically. Resolve those before
 running `krate build`: an import of `cacheLife`, `cacheTag`, `updateTag` or `refresh` from
