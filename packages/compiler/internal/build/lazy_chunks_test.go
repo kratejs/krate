@@ -96,6 +96,173 @@ func TestLazyChunkTakesNestedComponents(t *testing.T) {
 	}
 }
 
+// A package only a lazy chunk uses is bundled into the chunk: the page script
+// ships without it. A package the page script uses too stays one instance,
+// which the chunk reads from the page.
+func TestLazyChunkCarriesItsPackages(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeFileRel(t, root, "package.json", `{"name":"lazy-vendor","private":true,"type":"module"}`)
+	writeFakePackage(t, root, "chunklib", `export function chunkOnly(n) { return "marker-chunklib-" + n; }`)
+	writeFakePackage(t, root, "pagelib", `export function pageOnly(n) { return "marker-pagelib-" + n; }`)
+	writeFakePackage(t, root, "bothlib", `export const calls = []; export function both(n) { calls.push(n); return "marker-bothlib-" + n; }`)
+	writeFileRel(t, root, "src/parts/panel.tsx", `
+		import { createSignal } from "@krate/runtime";
+		import { chunkOnly } from "chunklib";
+		import { both } from "bothlib";
+		export function Panel() {
+			const [n, setN] = createSignal(0);
+			return <button id="panel" onClick={() => setN(chunkOnly(n()).length + both(n()).length)}>{n()}</button>;
+		}
+	`)
+	writeFileRel(t, root, "src/pages/index.tsx", `
+		import { lazy } from "react";
+		import { createSignal, Suspense } from "@krate/runtime";
+		import { pageOnly } from "pagelib";
+		import { both } from "bothlib";
+		const Panel = lazy(() => import("../parts/panel").then((m) => ({ default: m.Panel })));
+		export default function Page() {
+			const [n, setN] = createSignal(0);
+			return <main>
+				<button id="go" onClick={() => setN(pageOnly(n()).length + both(n()).length)}>{n()}</button>
+				<Suspense fallback={<p>loading</p>}><Panel /></Suspense>
+			</main>;
+		}
+	`)
+	page, lazy := buildLazyProject(t, root, false)
+	chunk := lazy["Panel"]
+	if chunk == "" {
+		t.Fatalf("no lazy-Panel chunk; page script:\n%s", page)
+	}
+	for marker, want := range map[string][2]int{
+		"marker-chunklib-": {0, 1},
+		"marker-pagelib-":  {1, 0},
+		"marker-bothlib-":  {1, 0},
+	} {
+		if got := strings.Count(page, marker); got != want[0] {
+			t.Errorf("page script: %d copies of %s, want %d", got, marker, want[0])
+		}
+		if got := strings.Count(chunk, marker); got != want[1] {
+			t.Errorf("lazy chunk: %d copies of %s, want %d", got, marker, want[1])
+		}
+	}
+	if !strings.Contains(page, `["lazy:`) || !strings.Contains(page, "={both:both}") {
+		t.Errorf("expected the page script to publish the shared binding for its chunk:\n%s", tail(page, 1200))
+	}
+	if !strings.Contains(chunk, "both=__krateShared.both") || !strings.Contains(chunk, `chunkOnly=__krateVendor["chunkOnly"]`) {
+		t.Errorf("expected the chunk to read both from the page and bundle chunkOnly:\n%s", chunk)
+	}
+}
+
+// Two bundles of one page never hold the same module: a chunk's package that
+// imports a module the page script's bundle holds moves to the page script.
+func TestLazyChunkPackageSharingAModuleStaysInPage(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeFileRel(t, root, "package.json", `{"name":"lazy-overlap","private":true,"type":"module"}`)
+	writeFakePackage(t, root, "corelib", `export const state = { n: 0 }; export function bump() { return "marker-corelib-" + ++state.n; }`)
+	writeFakePackage(t, root, "pageui", `import { bump } from "corelib"; export function pageUI() { return "marker-pageui-" + bump(); }`)
+	writeFakePackage(t, root, "chunkui", `import { bump } from "corelib"; export function chunkUI() { return "marker-chunkui-" + bump(); }`)
+	writeFileRel(t, root, "src/parts/panel.tsx", `
+		import { createSignal } from "@krate/runtime";
+		import { chunkUI } from "chunkui";
+		export function Panel() {
+			const [s, setS] = createSignal("");
+			return <button id="panel" onClick={() => setS(chunkUI())}>{s()}</button>;
+		}
+	`)
+	writeFileRel(t, root, "src/pages/index.tsx", `
+		import { lazy } from "react";
+		import { createSignal, Suspense } from "@krate/runtime";
+		import { pageUI } from "pageui";
+		const Panel = lazy(() => import("../parts/panel").then((m) => ({ default: m.Panel })));
+		export default function Page() {
+			const [s, setS] = createSignal("");
+			return <main>
+				<button id="go" onClick={() => setS(pageUI())}>{s()}</button>
+				<Suspense fallback={<p>loading</p>}><Panel /></Suspense>
+			</main>;
+		}
+	`)
+	page, lazy := buildLazyProject(t, root, false)
+	chunk := lazy["Panel"]
+	all := page + chunk
+	for _, marker := range []string{"marker-corelib-", "marker-pageui-", "marker-chunkui-"} {
+		if got := strings.Count(all, marker); got != 1 {
+			t.Errorf("%d copies of %s in the page script and its chunk, want 1", got, marker)
+		}
+		if !strings.Contains(page, marker) {
+			t.Errorf("%s should be in the page script, the one bundle that holds corelib", marker)
+		}
+	}
+	if !strings.Contains(chunk, "chunkUI=__krateShared.chunkUI") {
+		t.Errorf("expected the chunk to read chunkUI from the page script:\n%s", chunk)
+	}
+}
+
+// A lazy() component that renders a renderer component (the mechanism of the
+// @krate/three Canvas and the @krate/konva Stage): the renderer's scope runs
+// in the chunk, after the scope that registers its children, and the engine
+// package it mounts with is bundled into the chunk, not the page script.
+func TestLazyRendererComponentAndEngineInChunk(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeFileRel(t, root, "package.json", `{"name":"lazy-renderer","private":true,"type":"module"}`)
+	writeFakePackage(t, root, "fake-engine", `export function mountStage(el, props) { el.dataset.engine = "marker-engine"; return () => {}; }`)
+	writeFileRel(t, root, "src/parts/stage.tsx", `
+		import { onCleanup, onMount } from "@krate/runtime";
+		import { mountStage } from "fake-engine";
+		export function Stage(props: { id?: string; children?: unknown }) {
+			"use renderer";
+			let el: HTMLDivElement | undefined;
+			onMount(() => { onCleanup(mountStage(el!, () => props)); });
+			return <div ref={el} id={props.id}></div>;
+		}
+	`)
+	writeFileRel(t, root, "src/parts/scene.tsx", `
+		import { Stage } from "./stage";
+		export function Scene(props: { color: string }) {
+			return <section id="wrap"><Stage id="stage"><rect fill={props.color} /></Stage></section>;
+		}
+	`)
+	writeFileRel(t, root, "src/pages/index.tsx", `
+		import { lazy } from "react";
+		import { createSignal, Suspense } from "@krate/runtime";
+		const Scene = lazy(() => import("../parts/scene").then((m) => ({ default: m.Scene })));
+		export default function Page() {
+			const [color, setColor] = createSignal("red");
+			return <main>
+				<button id="go" onClick={() => setColor("blue")}>{color()}</button>
+				<Suspense fallback={<p>loading</p>}><Scene color={color()} /></Suspense>
+			</main>;
+		}
+	`)
+	for _, minify := range []bool{false, true} {
+		page, lazy := buildLazyProject(t, root, minify)
+		chunk := lazy["Scene"]
+		if chunk == "" {
+			t.Fatalf("minify=%v: no lazy-Scene chunk; page script:\n%s", minify, page)
+		}
+		if strings.Contains(page, "marker-engine") || strings.Contains(page, "mountStage") {
+			t.Errorf("minify=%v: the engine is in the page script:\n%s", minify, tail(page, 1500))
+		}
+		if !strings.Contains(chunk, "marker-engine") {
+			t.Errorf("minify=%v: the engine is not in the lazy chunk:\n%s", minify, tail(chunk, 1500))
+		}
+		if minify {
+			continue
+		}
+		children := strings.Index(chunk, "children:()=>[h('rect'")
+		mount := strings.LastIndex(chunk, "mountStage(el")
+		if children < 0 || mount < children {
+			t.Errorf("expected the scope that registers the renderer's children, then the renderer's scope, in the chunk:\n%s", tail(chunk, 1500))
+		}
+		if !strings.Contains(chunk, "fill:()=>props.color") {
+			t.Errorf("expected the scene prop to stay a reactive read of the page signal:\n%s", tail(chunk, 1500))
+		}
+	}
+}
+
 func tail(s string, n int) string {
 	if len(s) <= n {
 		return s

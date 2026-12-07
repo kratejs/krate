@@ -3536,8 +3536,13 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		}
 		b.warnShippedCollections(page, entryModule.Program, joinJS(rawJS, sharedJS), 1)
 		dceJS = append(dceJS, rawJS, sharedJS)
-		var lazyErr error
-		if rawJS, lazyFiles, lazyErr = b.writeLazyChunkFiles(rawJS, emitResult.LazyChunks, pageDir, outName); lazyErr != nil {
+		// The lazy chunks get the npm bindings their code reads before they
+		// are written (their file names hash their content).
+		lazyChunks, lazyShare, lazyErr := b.lazyChunkVendor(joinJS(rawJS, islandJS), emitResult.LazyChunks, vendor, tree.ExternalComponents, b.vendorChunksOn(renderMode), outName)
+		if lazyErr != nil {
+			return nil, "", lazyErr
+		}
+		if rawJS, lazyFiles, lazyErr = b.writeLazyChunkFiles(rawJS, lazyChunks, pageDir, outName); lazyErr != nil {
 			return nil, "", lazyErr
 		}
 		if islandJS != "" {
@@ -3546,7 +3551,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		if rawJS != "" {
 			rawJS = neutralizeClientEnv(rawJS)
 			var verr error
-			if rawJS, vendorEntries, verr = b.withVendorImports(rawJS, vendor, tree.ExternalComponents, b.vendorChunksOn(renderMode)); verr != nil {
+			if rawJS, vendorEntries, verr = b.withVendorImportsFor(rawJS, vendor, tree.ExternalComponents, b.vendorChunksOn(renderMode), lazyShare); verr != nil {
 				return nil, "", verr
 			}
 			if len(vendorEntries) > 0 {
@@ -3580,7 +3585,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 			if finalJS != rawJS {
 				minified = finalJS
 			}
-			runtimeRefs = withSharedRefs(recordRuntimeRefs(rawJS, minified, emitResult.LazyChunks), sharedJS)
+			runtimeRefs = withSharedRefs(recordRuntimeRefs(rawJS, minified, lazyChunks), sharedJS)
 
 			// Write page-specific hydration code only (runtime is in a shared chunk)
 			finalJS = strings.TrimSpace(finalJS)

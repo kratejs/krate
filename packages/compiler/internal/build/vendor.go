@@ -3,6 +3,7 @@ package build
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -179,37 +180,24 @@ func isStylePath(p string) bool {
 // a shared vendor package is read from its chunk instead (vendorchunks.go);
 // the entries the script reads are returned.
 func (b *Builder) withVendorImports(js string, candidates []vendorImport, islands []irtree.ExternalComponent, shared bool) (string, []vendorEntryRef, error) {
+	return b.withVendorImportsFor(js, candidates, islands, shared, nil)
+}
+
+// withVendorImportsFor is withVendorImports for a page script whose lazy
+// chunks read some of the page's bindings: the bindings named by lazy are
+// part of the preamble whether or not the script reads them, and the script
+// publishes them for the chunks (see lazyVendorShare).
+func (b *Builder) withVendorImportsFor(js string, candidates []vendorImport, islands []irtree.ExternalComponent, shared bool, lazy *lazyVendorShare) (string, []vendorEntryRef, error) {
 	if len(candidates) == 0 {
 		return js, nil, nil
 	}
-	isIsland := map[string]bool{}
-	for _, e := range islands {
-		isIsland[e.Local] = true
-		if i := strings.IndexByte(e.Local, '.'); i >= 0 {
-			isIsland[e.Local[:i]] = true
-		}
-	}
-	refs := irtree.JSIdentRefs(js)
-	seen := map[string]bool{}
-	var used []vendorImport
-	for _, c := range candidates {
-		if !refs[c.Local] || seen[c.Local] || isIsland[c.Local] {
-			continue
-		}
-		seen[c.Local] = true
-		if c.Builtin {
-			return "", nil, diag.Diagnostic{
-				File: c.File, Line: c.Pos.Line, Col: c.Pos.Col,
-				Message: "`" + c.Local + "` from \"" + c.Source + "\" is used by client code, but Node built-ins do not exist in the browser",
-				Hint:    "move the call to a server action or generateStaticParams, or use a browser-safe package",
-			}
-		}
-		used = append(used, c)
+	used, err := usedVendorImports(candidates, islands, func(local string) bool { return lazy.has(local) }, js)
+	if err != nil {
+		return "", nil, err
 	}
 	if len(used) == 0 {
 		return js, nil, nil
 	}
-	sort.Slice(used, func(i, j int) bool { return used[i].Local < used[j].Local })
 	var names []string
 	var entries []vendorEntryRef
 	if shared {
@@ -263,13 +251,71 @@ func (b *Builder) withVendorImports(js string, candidates []vendorImport, island
 	for _, u := range used {
 		names = append(names, u.Local+"=__krateVendor["+strconv.Quote(u.Local)+"]")
 	}
-	return "(function(){\n" + pre + "var " + strings.Join(names, ",") + ";\n" + js + "\n})();", entries, nil
+	return "(function(){\n" + pre + "var " + strings.Join(names, ",") + ";\n" + lazy.publishJS() + js + "\n})();", entries, nil
 }
 
-var vendorMemo sync.Map // key -> string
+// usedVendorImports returns the candidates that one of the scripts in js
+// references, or that force names, once per local name and sorted by it.
+// Bindings used as island components are left out.
+func usedVendorImports(candidates []vendorImport, islands []irtree.ExternalComponent, force func(local string) bool, js ...string) ([]vendorImport, error) {
+	isIsland := map[string]bool{}
+	for _, e := range islands {
+		isIsland[e.Local] = true
+		if i := strings.IndexByte(e.Local, '.'); i >= 0 {
+			isIsland[e.Local[:i]] = true
+		}
+	}
+	refs := make([]map[string]bool, len(js))
+	for i, code := range js {
+		refs[i] = irtree.JSIdentRefs(code)
+	}
+	seen := map[string]bool{}
+	var used []vendorImport
+	for _, c := range candidates {
+		if seen[c.Local] || isIsland[c.Local] {
+			continue
+		}
+		referenced := force != nil && force(c.Local)
+		for _, r := range refs {
+			referenced = referenced || r[c.Local]
+		}
+		if !referenced {
+			continue
+		}
+		seen[c.Local] = true
+		if c.Builtin {
+			return nil, diag.Diagnostic{
+				File: c.File, Line: c.Pos.Line, Col: c.Pos.Col,
+				Message: "`" + c.Local + "` from \"" + c.Source + "\" is used by client code, but Node built-ins do not exist in the browser",
+				Hint:    "move the call to a server action or generateStaticParams, or use a browser-safe package",
+			}
+		}
+		used = append(used, c)
+	}
+	sort.Slice(used, func(i, j int) bool { return used[i].Local < used[j].Local })
+	return used, nil
+}
+
+var vendorMemo sync.Map // *vendorBundle by key
+
+// vendorBundle is a bundled vendor preamble and the files that went into it.
+type vendorBundle struct {
+	js     string
+	inputs map[string]bool
+}
 
 // vendorPreamble bundles the bindings into `var __krateVendor=(()=>{...})();`.
 func (b *Builder) vendorPreamble(used []vendorImport) (string, error) {
+	vb, err := b.vendorBundleOf(used)
+	if err != nil {
+		return "", err
+	}
+	return vb.js, nil
+}
+
+// vendorBundleOf is vendorPreamble with the bundle's input files, which tell
+// whether two bundles hold a copy of the same module.
+func (b *Builder) vendorBundleOf(used []vendorImport) (*vendorBundle, error) {
 	var src strings.Builder
 	var exports []string
 	for i, u := range used {
@@ -296,7 +342,7 @@ func (b *Builder) vendorPreamble(used []vendorImport) (string, error) {
 	sum := sha256.Sum256([]byte(keySrc.String()))
 	key := hex.EncodeToString(sum[:])
 	if v, ok := vendorMemo.Load(key); ok {
-		return v.(string), nil
+		return v.(*vendorBundle), nil
 	}
 
 	mode := "production"
@@ -323,6 +369,7 @@ func (b *Builder) vendorPreamble(used []vendorImport) (string, error) {
 		Stdin:             &api.StdinOptions{Contents: src.String(), ResolveDir: b.Root, Sourcefile: "krate-vendor.js", Loader: api.LoaderJS},
 		Bundle:            true,
 		Write:             false,
+		Metafile:          true,
 		Format:            api.FormatIIFE,
 		GlobalName:        "__krateVendor",
 		Platform:          api.PlatformBrowser,
@@ -377,18 +424,36 @@ func (b *Builder) vendorPreamble(used []vendorImport) (string, error) {
 				msg += " (imported through " + c + " > " + u.Source + ")"
 			}
 		}
-		return "", diag.Diagnostic{
+		return nil, diag.Diagnostic{
 			File: u.File, Line: u.Pos.Line, Col: u.Pos.Col,
 			Message: "cannot bundle \"" + pkg + "\" for the browser: " + msg,
 			Hint:    "the package is used by client code; make sure it ships a browser-compatible build, or call it in a server action instead",
 		}
 	}
 	if len(res.OutputFiles) == 0 {
-		return "", fmt.Errorf("vendor bundle produced no output")
+		return nil, fmt.Errorf("vendor bundle produced no output")
 	}
-	out := strings.TrimSpace(string(res.OutputFiles[0].Contents))
+	out := &vendorBundle{js: strings.TrimSpace(string(res.OutputFiles[0].Contents)), inputs: vendorBundleInputs(res.Metafile)}
 	vendorMemo.Store(key, out)
 	return out, nil
+}
+
+// vendorBundleInputs returns the files of a vendor bundle from its metafile,
+// without the generated entry and esbuild's own inputs (`<define:...>`).
+func vendorBundleInputs(metafile string) map[string]bool {
+	var meta struct {
+		Inputs map[string]json.RawMessage `json:"inputs"`
+	}
+	out := map[string]bool{}
+	if json.Unmarshal([]byte(metafile), &meta) != nil {
+		return out
+	}
+	for name := range meta.Inputs {
+		if name != "krate-vendor.js" && !strings.HasPrefix(name, "<") {
+			out[name] = true
+		}
+	}
+	return out
 }
 
 // vendorErrorSubject picks what a vendor bundle error is about: the page
