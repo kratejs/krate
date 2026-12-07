@@ -561,7 +561,10 @@ though the build succeeds. The migrator lists each place as manual work:
 
 - in the `[locale]` layout, read the locale from `(await params).locale`, load
   the messages (``(await import(`../messages/${locale}.json`)).default``) and pass
-  both to `<NextIntlClientProvider locale={locale} messages={messages}>`;
+  both to `<NextIntlClientProvider locale={locale} messages={messages} timeZone="UTC">`
+  (use your own IANA time zone): next-intl logs an `ENVIRONMENT_FALLBACK` error when
+  no time zone is configured, and the request config that can set one does not
+  run in Krate; the `timeZone` prop avoids it;
 - in server components, replace `getTranslations(namespace)` with
   `createTranslator({ locale, messages, namespace })` from `next-intl`;
 - `next/root-params` has no equivalent: use the page or layout `params`;
