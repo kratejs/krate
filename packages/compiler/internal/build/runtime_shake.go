@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -79,18 +80,26 @@ type shakenRuntimeInput struct {
 	Modules []string
 	// Lite maps imports of the SPA router to router-lite.js.
 	Lite bool
+	// Facade maps them to router-facade.js, which loads the router as a
+	// separate chunk (see bundleRouterChunk). RouterExports are the exports of
+	// the router that chunk exposes.
+	Facade        bool
+	RouterExports []string
 	// Expose are the export names the bundle assigns to window.
 	Expose []string
 	// ExportOf maps each exposed name to the module that exports it.
 	ExportOf map[string]string
+	// Defines are build-time constants for the runtime modules (see
+	// routerDefines), sorted by name in the memo key.
+	Defines map[string]string
 }
 
 // planShakenRuntime decides the modules and exported names of a shaken
 // runtime. refs are the names the site's code references; scripts are the
 // classic scripts that run next to the runtime (the bootstrap and compat
 // helpers). Every export of an included module is exposed when all is set.
-func planShakenRuntime(m *runtimeFeatureManifest, routerName string, features []string, suspense bool, refs map[string]bool, all bool, load func(string) string, scripts ...string) (shakenRuntimeInput, error) {
-	in := shakenRuntimeInput{Lite: routerName == "router-lite", ExportOf: map[string]string{}}
+func planShakenRuntime(m *runtimeFeatureManifest, routerName string, features []string, suspense bool, refs map[string]bool, all, splitRouter bool, load func(string) string, scripts ...string) (shakenRuntimeInput, error) {
+	in := shakenRuntimeInput{Lite: routerName == "router-lite", Facade: splitRouter && routerName == "router", ExportOf: map[string]string{}}
 	in.Modules = append(in.Modules, m.Core.Modules...)
 	pieces := append([]string{routerName}, features...)
 	for _, name := range pieces {
@@ -98,7 +107,9 @@ func planShakenRuntime(m *runtimeFeatureManifest, routerName string, features []
 		if !ok {
 			return in, fmt.Errorf("runtime manifest has no %s feature", name)
 		}
-		in.Modules = append(in.Modules, f.Modules...)
+		for _, mod := range f.Modules {
+			in.Modules = append(in.Modules, in.mapModule(mod))
+		}
 	}
 	if suspense {
 		in.Modules = append(in.Modules, m.Suspense.Modules...)
@@ -124,8 +135,15 @@ func planShakenRuntime(m *runtimeFeatureManifest, routerName string, features []
 	// built from (imports between modules included).
 	seen := map[string]bool{}
 	queue := append([]string(nil), in.Modules...)
+	if in.Facade {
+		// The router runs from its own chunk but reads the same globals.
+		queue = append(queue, routerModule)
+	}
 	for len(queue) > 0 {
-		mod := in.mapModule(queue[0])
+		mod := queue[0]
+		if mod != routerModule || !in.Facade {
+			mod = in.mapModule(mod)
+		}
 		queue = queue[1:]
 		if seen[mod] {
 			continue
@@ -205,11 +223,23 @@ func scriptRefs(used map[string]bool, scripts ...string) map[string]bool {
 
 // mapModule returns the module an import of mod loads.
 func (in shakenRuntimeInput) mapModule(mod string) string {
-	if in.Lite && mod == "router.js" {
-		return "router-lite.js"
+	if mod == routerModule {
+		switch {
+		case in.Lite:
+			return "router-lite.js"
+		case in.Facade:
+			return "router-facade.js"
+		}
 	}
 	return mod
 }
+
+// routerModule is the SPA router; routerFacadeModule stands in for it in a
+// runtime that loads the router as a separate chunk.
+const (
+	routerModule       = "router.js"
+	routerFacadeModule = "router-facade.js"
+)
 
 // Late lists the modules that run after the others have assigned their
 // exports to window. The Suspense runtime connects to the actions and
@@ -275,6 +305,32 @@ const runtimeModuleNamespace = "krate-runtime-module"
 // bundleShakenRuntime bundles the runtime described by in, loading the
 // runtime modules with load.
 func bundleShakenRuntime(in shakenRuntimeInput, load func(string) string) (string, error) {
+	return bundleRuntimeEntry(in.entry(), in, load)
+}
+
+// routerChunkEntry returns the entry of the router chunk: it puts the router
+// API on window and starts the router the way the runtime chunk starts it on a
+// full page, once the document is ready, then tells router-facade.ts (and
+// anything else listening) that the router is there. Named imports keep the
+// bundle free of a namespace object.
+func routerChunkEntry(exports []string) string {
+	names := append([]string(nil), exports...)
+	sort.Strings(names)
+	list := strings.Join(names, ", ")
+	return "import { " + list + " } from \"./router.js\";\n" +
+		"Object.assign(window, { " + list + " });\n" +
+		"var s = function () {\n  initRouter();\n  window.dispatchEvent(new Event(\"krate:router-ready\"));\n};\n" +
+		"document.readyState === \"loading\" ? document.addEventListener(\"DOMContentLoaded\", s, { once: true }) : s();\n"
+}
+
+// bundleRouterChunk bundles the SPA router on its own, for a runtime whose
+// router-facade.js loads it. It exposes every export of the router: they are
+// the public router API.
+func bundleRouterChunk(exports []string, defines map[string]string, load func(string) string) (string, error) {
+	return bundleRuntimeEntry(routerChunkEntry(exports), shakenRuntimeInput{Defines: defines}, load)
+}
+
+func bundleRuntimeEntry(entry string, in shakenRuntimeInput, load func(string) string) (string, error) {
 	plugin := api.Plugin{
 		Name: "krate-runtime-modules",
 		Setup: func(pb api.PluginBuild) {
@@ -300,12 +356,13 @@ func bundleShakenRuntime(in shakenRuntimeInput, load func(string) string) (strin
 	}
 	result := api.Build(api.BuildOptions{
 		Stdin: &api.StdinOptions{
-			Contents:   in.entry(),
+			Contents:   entry,
 			Sourcefile: "krate-runtime-entry.js",
 			Loader:     api.LoaderJS,
 		},
 		Bundle:            true,
 		Write:             false,
+		Define:            in.Defines,
 		Format:            api.FormatIIFE,
 		Platform:          api.PlatformBrowser,
 		Target:            api.ES2020,
@@ -327,19 +384,30 @@ func bundleShakenRuntime(in shakenRuntimeInput, load func(string) string) (strin
 	return string(result.OutputFiles[0].Contents), nil
 }
 
+// shakenResult is a bundled runtime: the runtime chunk's code and, when the
+// router is split off, the router chunk.
+type shakenResult struct {
+	JS string
+	// Router is the code of the router chunk, and RouterFile its name
+	// ("router.<hash>.js") in chunks/. Empty when the runtime holds the router.
+	Router     string
+	RouterFile string
+}
+
 // shakenRuntimeMemo caches bundled runtimes by project root and entry within
 // a build; the runtime chunk is written on more than one build path.
 var shakenRuntimeMemo = struct {
 	mu sync.Mutex
-	m  map[string]string
-}{m: make(map[string]string)}
+	m  map[string]shakenResult
+}{m: make(map[string]shakenResult)}
 
 // shakenRuntime bundles the trimmed runtime for the given pieces from the
-// runtime's ES modules. It returns "" when the runtime package does not ship
-// them or bundling fails; the caller then concatenates the prebuilt pieces.
-func shakenRuntime(projectRoot string, m *runtimeFeatureManifest, routerName string, features []string, opts runtimeChunkOptions, refs map[string]bool) string {
+// runtime's ES modules. It returns an empty result when the runtime package
+// does not ship them or bundling fails; the caller then concatenates the
+// prebuilt pieces.
+func shakenRuntime(projectRoot string, m *runtimeFeatureManifest, routerName string, features []string, opts runtimeChunkOptions, refs map[string]bool) shakenResult {
 	if !runtimeModulesAvailable(m) {
-		return ""
+		return shakenResult{}
 	}
 	load := func(name string) string { return loadNamedBundleFromDisk(projectRoot, name) }
 	scripts := []string{renderer.HydrationBootstrapJS}
@@ -349,23 +417,77 @@ func shakenRuntime(projectRoot string, m *runtimeFeatureManifest, routerName str
 	if opts.Compat {
 		scripts = append(scripts, renderer.CompatBootstrapJS)
 	}
-	in, err := planShakenRuntime(m, routerName, features, opts.Suspense, refs, opts.Usage.Unknown, load, scripts...)
+	split := opts.SplitRouter && routerName == "router" && len(m.ESM[routerFacadeModule]) > 0
+	in, err := planShakenRuntime(m, routerName, features, opts.Suspense, refs, opts.Usage.Unknown, split, load, scripts...)
 	if err != nil {
-		return ""
+		return shakenResult{}
 	}
-	key := projectRoot + "\x00" + strings.Join(in.Modules, ",") + "\x00" + strings.Join(in.Expose, ",")
+	in.Defines = routerDefines(routerName, opts)
+	if in.Facade {
+		in.RouterExports = m.ESM[routerModule]
+	}
+	key := projectRoot + "\x00" + strings.Join(in.Modules, ",") + "\x00" + strings.Join(in.Expose, ",") + "\x00" + definesKey(in.Defines) + "\x00" + fmt.Sprint(in.Facade)
 	shakenRuntimeMemo.mu.Lock()
-	js, ok := shakenRuntimeMemo.m[key]
+	res, ok := shakenRuntimeMemo.m[key]
 	shakenRuntimeMemo.mu.Unlock()
 	if ok {
-		return js
+		return res
 	}
-	js, err = bundleShakenRuntime(in, load)
-	if err != nil {
-		js = ""
-	}
+	res = bundleShaken(in, load)
 	shakenRuntimeMemo.mu.Lock()
-	shakenRuntimeMemo.m[key] = js
+	shakenRuntimeMemo.m[key] = res
 	shakenRuntimeMemo.mu.Unlock()
-	return js
+	return res
+}
+
+// bundleShaken bundles the runtime chunk of in and, for a split router, the
+// router chunk it loads. The runtime chunk names the router chunk by its
+// content hash, so the router is bundled first.
+func bundleShaken(in shakenRuntimeInput, load func(string) string) shakenResult {
+	var res shakenResult
+	if in.Facade {
+		router, err := bundleRouterChunk(in.RouterExports, in.Defines, load)
+		if err != nil {
+			return shakenResult{}
+		}
+		res.Router = router
+		res.RouterFile = "router." + hashContent([]byte(router)) + ".js"
+		in.Defines = map[string]string{"__KRATE_ROUTER_CHUNK__": strconv.Quote(res.RouterFile)}
+	}
+	js, err := bundleShakenRuntime(in, load)
+	if err != nil {
+		return shakenResult{}
+	}
+	res.JS = js
+	return res
+}
+
+// routerDefines returns the build-time constants that drop router code the
+// site cannot reach. Only the full router has the code (router-lite has no
+// intercepts or transitions), and a site whose client code the build did not
+// see keeps all of it.
+func routerDefines(routerName string, opts runtimeChunkOptions) map[string]string {
+	if routerName != "router" || opts.Usage.Unknown {
+		return nil
+	}
+	defs := map[string]string{}
+	if !opts.Usage.Intercepts {
+		defs["__KRATE_NO_INTERCEPT__"] = "true"
+	}
+	if opts.NoViewTransitions {
+		defs["__KRATE_NO_VIEW_TRANSITIONS__"] = "true"
+	}
+	if len(defs) == 0 {
+		return nil
+	}
+	return defs
+}
+
+func definesKey(defs map[string]string) string {
+	names := make([]string, 0, len(defs))
+	for name := range defs {
+		names = append(names, name+"="+defs[name])
+	}
+	sort.Strings(names)
+	return strings.Join(names, ",")
 }

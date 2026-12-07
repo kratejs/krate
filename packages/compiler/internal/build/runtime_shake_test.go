@@ -39,7 +39,7 @@ func shakenPlan(t *testing.T, refs map[string]bool, features []string, suspense,
 		t.Skip("krate-features.json lists no runtime modules (rebuild @krate/runtime)")
 	}
 	load := func(name string) string { return loadNamedBundleFromDisk(root, name) }
-	in, err := planShakenRuntime(&m, "router", features, suspense, refs, all, load, renderer.HydrationBootstrapJS)
+	in, err := planShakenRuntime(&m, "router", features, suspense, refs, all, false, load, renderer.HydrationBootstrapJS)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,6 +285,21 @@ func TestScriptRefsFollowsUsedHelpers(t *testing.T) {
 // runtime and returns the runtime chunk.
 func buildShakeProject(t *testing.T, files map[string]string, edit func(*config.Config)) string {
 	t.Helper()
+	runtime, out := buildShakeProjectOut(t, files, edit)
+	// The router chunk is part of what the site ships of the runtime.
+	routers, _ := filepath.Glob(filepath.Join(out, "chunks", "router.*.js"))
+	for _, f := range routers {
+		if data, err := os.ReadFile(f); err == nil {
+			runtime += "\n" + string(data)
+		}
+	}
+	return runtime
+}
+
+// buildShakeProjectOut builds the project and returns the runtime chunk and
+// the output directory.
+func buildShakeProjectOut(t *testing.T, files map[string]string, edit func(*config.Config)) (string, string) {
+	t.Helper()
 	repoRoot, m := loadFeatureManifest(t)
 	if !runtimeModulesAvailable(&m) {
 		t.Skip("krate-features.json lists no runtime modules (rebuild @krate/runtime)")
@@ -317,7 +332,7 @@ func buildShakeProject(t *testing.T, files map[string]string, edit func(*config.
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(data)
+	return string(data), cfg.OutDir
 }
 
 const shakeCounterPage = `import { useState } from "react";

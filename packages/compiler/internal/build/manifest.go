@@ -10,9 +10,12 @@ import (
 
 // Manifest is written to dist/.krate/manifest.json and read by the SSR server at runtime.
 type Manifest struct {
-	Pages             []PageMeta             `json:"pages"`
-	Stylesheet        string                 `json:"stylesheet,omitempty"`        // global CSS filename
-	RuntimeJS         string                 `json:"runtimeJS,omitempty"`         // shared runtime chunk path (relative to outDir)
+	Pages      []PageMeta `json:"pages"`
+	Stylesheet string     `json:"stylesheet,omitempty"` // global CSS filename
+	RuntimeJS  string     `json:"runtimeJS,omitempty"`  // shared runtime chunk path (relative to outDir)
+	// RouterJS is the name in chunks/ of the SPA router chunk that the runtime
+	// chunk loads after the page has settled; empty when the runtime holds it.
+	RouterJS          string                 `json:"routerJS,omitempty"`
 	Routes            map[string]PageMeta    `json:"-"`                           // URL route -> PageMeta (in-memory only)
 	RuntimeComponents []RuntimeComponentMeta `json:"runtimeComponents,omitempty"` // runtime server components
 	// Regions maps each server-rendered page route to its dynamic regions.

@@ -62,6 +62,9 @@ type runtimeUsage struct {
 	Refs map[string]bool
 	// ActionForms is set when a page renders a server action form.
 	ActionForms bool
+	// Intercepts is set when a page's route info lists a parallel-route slot
+	// that intercepts soft navigations.
+	Intercepts bool
 	// Unknown is set when a page runs client code the build did not scan
 	// (islands, dynamically imported modules, HTML rendered per request);
 	// every feature then ships.
@@ -207,6 +210,7 @@ func (u *runtimeUsage) addPage(r *PageResult) {
 		}
 	}
 	scanScripts(r.ScriptHTML, true, false)
+	u.Intercepts = u.Intercepts || routeInterceptsIn(r.ScriptHTML) || routeInterceptsIn(r.HTML)
 	// Head scripts are the framework's (theme, CDN loaders); only the files
 	// they load count.
 	scanScripts(r.HeadHTML, false, false)
@@ -344,8 +348,11 @@ func loadRuntimeFeatures(projectRoot string, opts runtimeChunkOptions) (string, 
 			included = append(included, name)
 		}
 	}
-	if js := shakenRuntime(projectRoot, &m, routerName, included, opts, refs); js != "" {
-		return js, included, opts.Suspense
+	if res := shakenRuntime(projectRoot, &m, routerName, included, opts, refs); res.JS != "" {
+		if opts.Router != nil {
+			*opts.Router = routerChunk{File: res.RouterFile, JS: res.Router}
+		}
+		return res.JS, included, opts.Suspense
 	}
 
 	core := loadNamedBundleFromDisk(projectRoot, m.Core.File)
@@ -433,4 +440,55 @@ func identifierSet(texts ...string) map[string]bool {
 		}
 	}
 	return set
+}
+
+// routeInterceptsIn reports whether an HTML fragment carries route info
+// (the #__krate_route JSON block) whose layouts have a slot that intercepts
+// navigations.
+func routeInterceptsIn(fragment string) bool {
+	if !strings.Contains(fragment, "__krate_route") {
+		return false
+	}
+	z := html.NewTokenizer(strings.NewReader(fragment))
+	inRoute := false
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return false
+		case html.StartTagToken:
+			name, hasAttr := z.TagName()
+			inRoute = false
+			if string(name) != "script" {
+				continue
+			}
+			for hasAttr {
+				var key, val []byte
+				key, val, hasAttr = z.TagAttr()
+				if string(key) == "id" && string(val) == "__krate_route" {
+					inRoute = true
+				}
+			}
+		case html.TextToken:
+			if !inRoute {
+				continue
+			}
+			inRoute = false
+			var info struct {
+				Chain []routeChainEntry `json:"chain"`
+			}
+			if json.Unmarshal(z.Text(), &info) != nil {
+				// Unreadable: assume it may intercept.
+				return true
+			}
+			for _, e := range info.Chain {
+				for _, s := range e.Slots {
+					if len(s.Intercepts) > 0 {
+						return true
+					}
+				}
+			}
+		case html.EndTagToken:
+			inRoute = false
+		}
+	}
 }

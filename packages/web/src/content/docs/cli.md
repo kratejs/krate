@@ -633,6 +633,7 @@ dist/
   index.<hash>.js            # per-page hydration bundles
   styles.<hash>.css          # page CSS, one file per shared source (theme, components, page)
   chunks/runtime.<hash>.js   # shared runtime chunk
+  chunks/router.<hash>.js    # SPA router, loaded by the runtime once the page has settled
   .krate/manifest.json       # page + SSR/ISR metadata (build metadata, not published)
   _krate/images/...          # processed <Image> variants
 ```

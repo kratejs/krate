@@ -266,6 +266,9 @@ async function buildSplitRuntime() {
     for (const m of f.modules) manifest.esm[js(m)] = await exportNames(`export * from './src/${m}';`);
   }
   manifest.esm['suspense.js'] = manifest.suspense.exports;
+  // The router API of a runtime that loads the router as a separate chunk
+  // (router-facade.ts); the compiler bundles it in place of router.js then.
+  manifest.esm['router-facade.js'] = await exportNames(`export * from './src/router-facade';`);
   fs.writeFileSync(path.join(__dirname, 'dist', 'krate-features.json'), JSON.stringify(manifest, null, 1) + '\n');
 }
 
