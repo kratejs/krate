@@ -895,6 +895,10 @@ func (b *Builder) buildIslandBundle(src, resolveDir string, ssr bool, plugin *ap
 		if plugin != nil {
 			opts.Plugins = append(opts.Plugins, *plugin)
 		}
+		// A CommonJS dependency (use-sync-external-store/shim, which Radix's
+		// hydration check reads) must see the same server React as the
+		// island's own imports, as in the request-time render.
+		opts.Plugins = append(opts.Plugins, preactRequirePlugin(true))
 	} else {
 		opts.External = []string{"preact", "preact/compat", "preact/hooks", "preact/jsx-runtime"}
 		opts.Plugins = append(opts.Plugins, islandRequirePlugin())
