@@ -330,6 +330,57 @@ func flagInlineUseServer(rep *Report) {
 	}
 }
 
+// defaultNotFoundPage is the page Next.js serves for an unknown URL when the
+// app has no not-found file, in Krate's root 404 page role.
+const defaultNotFoundPage = `export const metadata = { title: "404: This page could not be found." };
+
+const css = ` + "`" + `
+.krate-404 { font-family: system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; height: 100vh; text-align: center; display: flex; flex-direction: column; align-items: center; justify-content: center; color: #000; background: #fff; }
+.krate-404 h1 { display: inline-block; margin: 0 20px 0 0; padding: 0 23px 0 0; font-size: 24px; font-weight: 500; vertical-align: top; line-height: 49px; border-right: 1px solid rgba(0, 0, 0, 0.3); }
+.krate-404 h2 { display: inline-block; margin: 0; font-size: 14px; font-weight: 400; line-height: 49px; }
+@media (prefers-color-scheme: dark) {
+  .krate-404 { color: #fff; background: #000; }
+  .krate-404 h1 { border-right-color: rgba(255, 255, 255, 0.3); }
+}
+` + "`" + `;
+
+export default function NotFound() {
+  return (
+    <div className="krate-404">
+      <style>{css}</style>
+      <div>
+        <h1>404</h1>
+        <h2>This page could not be found.</h2>
+      </div>
+    </div>
+  );
+}
+`
+
+var rootNotFoundTarget = regexp.MustCompile(`^src/pages/(404|not-found)\.(tsx|ts|jsx|js)$`)
+
+// planDefaultNotFound writes src/pages/404.tsx for an app that has no root
+// not-found page. Next.js answers an unknown URL with its own HTML 404 page;
+// without a root one Krate answers plain text.
+func planDefaultNotFound(root string, rep *Report) {
+	for _, f := range rep.Files {
+		if rootNotFoundTarget.MatchString(f.Target) {
+			return
+		}
+	}
+	for _, name := range []string{"404", "not-found"} {
+		for _, ext := range []string{".tsx", ".ts", ".jsx", ".js"} {
+			if fileExists(filepath.Join(root, "src", "pages", name+ext)) {
+				return
+			}
+		}
+	}
+	rep.Files = append(rep.Files, PlannedFile{
+		Kind: KindNotFound, Target: "src/pages/404.tsx", Content: []byte(defaultNotFoundPage),
+		Rewrites: []string{"generated: the app has no not-found page, and Next.js serves a default HTML 404 page where Krate would answer plain text"},
+	})
+}
+
 var svgDefaultImport = regexp.MustCompile(`import\s+([A-Za-z_$][\w$]*)\s+from\s+["']([^"']+\.svg)["']`)
 
 // flagSVGComponentImports adds a manual item for every copied module that

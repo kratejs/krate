@@ -343,6 +343,7 @@ The first pass:
   gzip: true }` (Next.js compresses responses unless `next.config` sets
   `compress: false`): `krate build` writes `.br` and best-ratio `.gz` siblings
   of the assets, which `krate start` sends, instead of gzipping on the fly;
+- writes `src/pages/404.tsx`, a copy of Next.js's default "404 | This page could not be found." page, when the app has no root `not-found`/`404` page: Next.js answers an unknown URL with that HTML page, and Krate answers plain text without a root one. An app that has its own page keeps it, and so does one that only has a not-found page in a segment (that page answers inside its segment; the generated one answers everywhere else);
 - writes `viewTransitions: "off"` into `krate.config.ts`, unless `next.config`
   sets `experimental: { viewTransition: true }`: Next.js changes pages without
   a View Transition, and Krate wraps every client navigation in one by
