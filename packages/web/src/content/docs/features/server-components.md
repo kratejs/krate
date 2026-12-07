@@ -151,7 +151,13 @@ export default async function Home() {
   hydrates it adopts the server-rendered nodes where it renders the slot, so
   the children are in the page once, re-renders leave them in place, and a
   slot the component hides and shows again gets the same nodes back (with
-  any islands inside them still running). The nodes sit directly inside the
+  any islands inside them still running). The nodes stay in the document while
+  the component hydrates, so content the browser painted from the server HTML
+  is not painted a second time and the page's largest contentful paint is the
+  first one. That holds below a component that suspends while it hydrates
+  (a `lazy()` part, a pending `use()`) too: its server children stay where they
+  are, and the client components inside them hydrate once it has rendered, so
+  they find its context. The nodes sit directly inside the
   element the component renders them in, with no wrapper element (comment
   markers bound a slot in the server HTML), so child-combinator CSS such as
   Tailwind's `has-[>svg]:`, `*:` or `space-y-*` matches them as in React. A
