@@ -20,10 +20,25 @@ const (
 	CodePublicStylesheet Code = "KR7147"
 	// CodeDynamicRouteUnserved: a dynamic route with closed params that has no page and no server route.
 	CodeDynamicRouteUnserved Code = "KR7148"
+	// CodeChunkCompile: a module loaded with import() that cannot be compiled into a chunk.
+	CodeChunkCompile Code = "KR7149"
 )
 
 func init() {
 	Register(
+		CodeInfo{
+			Code:  CodeChunkCompile,
+			Title: "Module loaded with import() cannot be compiled into a chunk",
+			Explanation: "A project module that page code loads with `import(\"./module\")` and that has JSX or imports " +
+				"`@krate/runtime` (itself or through the modules it imports) is compiled by Krate into an ES module " +
+				"chunk: its exports and everything they reach. The message names the module and what could not be " +
+				"compiled. The exports must be functions, components, classes or top-level `const`, `let` or `var` " +
+				"values declared in the project; a default export without a name, `export *`, a binding re-exported " +
+				"from a package, or a module without exports cannot be carried. Export a function that does the work " +
+				"(for example `export function show(el) { mount(() => <Scene />, el); }`) and call it from the code " +
+				"that imports the module. This is a build error: the chunk is not written, so the import would fail " +
+				"in the browser.",
+		},
 		CodeInfo{
 			Code:  CodeDynamicRouteUnserved,
 			Title: "Dynamic route has no page to serve",
