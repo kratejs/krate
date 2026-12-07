@@ -499,10 +499,7 @@ func (b *Builder) runStaticRouteBundle(abs, source string, bnd *bundler.Bundler)
 	} else {
 		cmd.Dir = filepath.Dir(abs)
 	}
-	env := make(map[string]string, len(b.Env)+1)
-	for k, v := range b.Env {
-		env[k] = v
-	}
+	env := environ.Extra(b.Env)
 	env["KRATE_PRERENDER"] = "1"
 	cmd.Env = append(os.Environ(), environ.KVList(env)...)
 

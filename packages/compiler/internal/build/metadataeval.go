@@ -409,9 +409,7 @@ func (b *Builder) runBootstrapBundleWith(abs, source, prefix string, bnd *bundle
 	} else {
 		cmd.Dir = filepath.Dir(abs)
 	}
-	if len(b.Env) > 0 {
-		cmd.Env = append(os.Environ(), environ.KVList(b.Env)...)
-	}
+	cmd.Env = append(os.Environ(), environ.Overlay(b.Env)...)
 	run, err := runBuildScript(ctx, cmd, "execution timed out after 30s")
 	if err != nil {
 		return nil, err
