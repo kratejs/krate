@@ -66,6 +66,9 @@ func isRendererDirective(body []ast.Stmt) bool {
 // instead of h() arguments.
 type reactifier struct {
 	isRenderer func(name string) bool
+	// refVars are the ref variables of the component being lowered (see
+	// componentRefVars); nil outside a component body.
+	refVars map[string]bool
 }
 
 // plainReactifier knows no renderer components.
