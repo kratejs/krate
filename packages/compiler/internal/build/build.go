@@ -2197,6 +2197,7 @@ func (b *Builder) tailwindOptions() css.TailwindOptions {
 		ScanDirs:         b.Cfg.Tailwind.ScanDirs,
 		ContentOverrides: b.Cfg.Tailwind.Content,
 		Preflight:        b.Cfg.Tailwind.Preflight,
+		PreflightSet:     b.Cfg.Tailwind.PreflightSet,
 		Strict:           b.Cfg.Tailwind.Strict,
 		DarkMode:         b.Cfg.Tailwind.DarkMode,
 		ExecuteConfig:    b.Cfg.Tailwind.ExecuteConfig,

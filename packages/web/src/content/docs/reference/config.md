@@ -418,12 +418,17 @@ tailwind: {
   enabled: false,
   scanDirs: ["src"],       // directories to scan (or use `content` globs)
   content: [],             // Tailwind-style content globs; wins over scanDirs
-  preflight: true,         // emit the Tailwind base reset (default; false to opt out)
+  preflight: true,         // emit the Tailwind base reset (default; see below; false to opt out)
   strict: false,           // warn about classes that produce no rule
   darkMode: "media",       // "media" | "class" | "selector"
   executeConfig: false,    // evaluate tailwind.config in-process (else static parse)
 }
 ```
+
+`preflight` is on by default, except that a stylesheet which selects Tailwind's
+parts and leaves out the base reset (`@tailwind components; @tailwind utilities;`
+without `@tailwind base`, or `tailwindcss/utilities` without `tailwindcss/preflight`)
+gets no reset, as in Tailwind. Set `preflight` explicitly to force either way.
 
 ## Content Security Policy
 

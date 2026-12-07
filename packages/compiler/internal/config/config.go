@@ -214,6 +214,9 @@ type TailwindCfg struct {
 	// Preflight enables the Tailwind base reset. It defaults to true to match
 	// Tailwind; set it to false to opt out.
 	Preflight bool `json:"preflight,omitempty"`
+	// PreflightSet records that the config set Preflight itself, which then
+	// wins over what the project's stylesheets select.
+	PreflightSet bool `json:"-"`
 	// Strict reports classes that produced no rule as build warnings.
 	Strict bool `json:"strict,omitempty"`
 	// DarkMode is "media" (default), "class", or "selector".
@@ -233,6 +236,9 @@ func (t *TailwindCfg) UnmarshalJSON(data []byte) error {
 	if json.Unmarshal(data, &keys) == nil {
 		if v, ok := keys["enabled"]; ok && string(bytes.TrimSpace(v)) != "null" {
 			t.EnabledSet = true
+		}
+		if v, ok := keys["preflight"]; ok && string(bytes.TrimSpace(v)) != "null" {
+			t.PreflightSet = true
 		}
 	}
 	return nil

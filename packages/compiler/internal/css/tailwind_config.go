@@ -33,6 +33,10 @@ type TailwindOptions struct {
 	ContentOverrides []string
 	// Preflight enables the base reset.
 	Preflight bool
+	// PreflightSet records that the project chose Preflight itself. Without
+	// it, a stylesheet that selects Tailwind's parts and leaves out the base
+	// reset (no `@tailwind base`) turns the reset off, as Tailwind does.
+	PreflightSet bool
 	// Strict collects unrecognized classes.
 	Strict bool
 	// DarkMode overrides the config's dark-mode strategy.
@@ -318,6 +322,9 @@ func GenerateTailwindDirectives(root string, cfg *TailwindConfig, opts TailwindO
 		d = NewTailwindDirectives(root)
 	}
 	var res TailwindResult
+	if !opts.PreflightSet && d.OmitsPreflight() {
+		opts.Preflight = false
+	}
 
 	generator := NewTailwindGenerator()
 	generator.MergeConfig(cfg)

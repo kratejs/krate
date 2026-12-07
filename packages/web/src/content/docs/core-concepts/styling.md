@@ -66,6 +66,16 @@ As in Tailwind v4, importing Tailwind turns it on: a project stylesheet with
 `tailwind` key in the config. Set `enabled: false` to keep it off. The preflight
 reset is emitted whenever Tailwind is on, even before any utility class is used.
 
+The reset follows the parts of Tailwind your stylesheet asks for, as Tailwind
+itself does. A stylesheet with `@import "tailwindcss"` or `@tailwind base;` gets
+it. A Tailwind v3 stylesheet that has only `@tailwind components;` and
+`@tailwind utilities;` (no `@tailwind base`), or a v4 one that imports
+`tailwindcss/theme` and `tailwindcss/utilities` without `tailwindcss/preflight`,
+gets no reset, so the browser's own margins, list styles and form control
+metrics stay. Setting `preflight` in `krate.config.ts` yourself overrides this
+in both directions: `preflight: true` always emits the reset and
+`preflight: false` never does.
+
 If a `tailwind.config.{ts,js,mjs}` file exists, or your CSS uses `@tailwind` or
 `@import "tailwindcss"`, while Tailwind is off, the build warns once
 ([KR7140](/docs/reference/diagnostics/)) instead of quietly shipping a stylesheet

@@ -32,6 +32,13 @@ type TailwindDirectives struct {
 	Important    bool
 	// Imported is true when an @import "tailwindcss" was seen.
 	Imported bool
+	// PartsSelected is true when the CSS picks Tailwind's parts one by one
+	// (`@tailwind utilities;` or `@import "tailwindcss/utilities"`) instead of
+	// importing the whole of v4. PreflightPart is true when one of those parts
+	// is the base reset (`@tailwind base;`, `tailwindcss/preflight`) or the
+	// whole of v4 was imported.
+	PartsSelected bool
+	PreflightPart bool
 	// VarRefs are theme variables referenced via var(--name) in project CSS.
 	VarRefs map[string]bool
 	// VarDecls are custom properties set in project CSS.
@@ -39,6 +46,13 @@ type TailwindDirectives struct {
 
 	warnings map[string]bool
 	seenSrc  map[string]bool
+}
+
+// OmitsPreflight reports whether the CSS selects Tailwind's parts and leaves
+// out the base reset, as a v3 stylesheet with only `@tailwind components;` and
+// `@tailwind utilities;` does. Tailwind then emits no preflight.
+func (d *TailwindDirectives) OmitsPreflight() bool {
+	return d != nil && d.PartsSelected && !d.PreflightPart
 }
 
 // NewTailwindDirectives creates an empty collection rooted at root.
@@ -91,6 +105,15 @@ func (d *TailwindDirectives) handle(r cssAtRule, baseDir string) {
 			return
 		}
 		d.Imported = true
+		switch m[1] {
+		case "tailwindcss", "tailwindcss/index.css", "tailwindcss/preflight", "tailwindcss/preflight.css":
+			d.PreflightPart = true
+			if strings.HasPrefix(m[1], "tailwindcss/preflight") {
+				d.PartsSelected = true
+			}
+		default:
+			d.PartsSelected = true
+		}
 		for _, mm := range modifierRe.FindAllStringSubmatch(m[2], -1) {
 			arg := strings.Trim(strings.TrimSpace(mm[2]), `"'`)
 			switch mm[1] {
@@ -111,6 +134,11 @@ func (d *TailwindDirectives) handle(r cssAtRule, baseDir string) {
 			default:
 				d.warn("@import \"tailwindcss\": unsupported modifier %q", mm[0])
 			}
+		}
+	case "tailwind":
+		d.PartsSelected = true
+		if strings.TrimSpace(r.Prelude) == "base" {
+			d.PreflightPart = true
 		}
 	case "theme":
 		if r.HasBody {
@@ -500,6 +528,8 @@ func (d *TailwindDirectives) MergeFrom(o *TailwindDirectives) {
 	d.Inline = append(d.Inline, o.Inline...)
 	d.NoAutoSource = d.NoAutoSource || o.NoAutoSource
 	d.Imported = d.Imported || o.Imported
+	d.PartsSelected = d.PartsSelected || o.PartsSelected
+	d.PreflightPart = d.PreflightPart || o.PreflightPart
 	d.Important = d.Important || o.Important
 	if o.Prefix != "" {
 		d.Prefix = o.Prefix
