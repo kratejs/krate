@@ -117,3 +117,62 @@ export default { images: { remotePatterns } };
 		}
 	}
 }
+
+// screenImage is flat panels and hairline strokes, what a screenshot of an
+// interface looks like: a paletted PNG encodes it far smaller than lossy WebP.
+func screenImage(w, h int) image.Image {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	bg := color.RGBA{250, 250, 250, 255}
+	bar := color.RGBA{30, 90, 220, 255}
+	ink := color.RGBA{20, 20, 20, 255}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := bg
+			switch {
+			case y < h/8:
+				c = bar
+			case (y/7)%3 == 0 && (x/5)%4 != 3 && x > w/5:
+				c = ink
+			}
+			img.SetRGBA(x, y, c)
+		}
+	}
+	return img
+}
+
+// A WebP source that is bigger than the PNG next to it would be taken first by
+// every browser: the page ships the PNG alone, and no .webp reaches dist.
+func TestImageDropsWebPLargerThanTheOriginal(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writePNG(t, filepath.Join(root, "public", "screen.png"), screenImage(800, 600))
+	writePNG(t, filepath.Join(root, "public", "scene.png"), solidImage(256, 256))
+	writeFileRel(t, root, "src/pages/index.tsx", `export default function P() {
+  return <main><Image src="/screen.png" alt="" width={400} height={300} /></main>;
+}
+`)
+	cfg := config.Default()
+	cfg.PagesDir = filepath.Join(root, "src", "pages")
+	cfg.OutDir = filepath.Join(root, "dist")
+	cfg.PublicDir = filepath.Join(root, "public")
+	if err := New(root, cfg).BuildAll(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(cfg.OutDir, "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(data)
+	if strings.Contains(html, "image/webp") || strings.Contains(html, ".webp") {
+		t.Errorf("a WebP source larger than the PNG was kept:\n%s", html)
+	}
+	if !strings.Contains(html, "<source type=image/png") || !strings.Contains(html, "<picture") {
+		t.Errorf("the PNG source is missing:\n%s", html)
+	}
+	entries, _ := os.ReadDir(filepath.Join(cfg.OutDir, "_krate", "images"))
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".webp") {
+			t.Errorf("%s was copied to the output", e.Name())
+		}
+	}
+}

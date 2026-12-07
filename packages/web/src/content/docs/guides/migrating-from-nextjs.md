@@ -142,7 +142,14 @@ The first pass:
   optimises images during the build, so an `<Image src={...}>` whose src is only
   known at run time (a field of fetched data, state) is listed as manual work:
   render `<img>` there. A wrapper that passes its own `src` prop on is not
-  listed; the build resolves it per call site;
+  listed; the build resolves it per call site. Next.js resizes every
+  `next/image` source at request time; Krate does it at build time, for pages
+  rendered at build time only: an `<Image>` in an `async` or otherwise per-request
+  page (or in a component it imports) is a plain `<img>` of the original file, so
+  a large hero in such a page ships at full size. Keep the `<Image>` in a statically
+  generated page, or resize the file in `public/` to the size you show. Krate also
+  leaves out a WebP variant that is bigger than the PNG or JPEG next to it
+  (screenshots, flat graphics);
 - translates static `next.config.*` redirects, rewrites, headers, `basePath`, and
   image breakpoints/formats/remote patterns into the generated config (also when
   `redirects()`, `rewrites()` or `headers()` is an `async` function that returns a

@@ -655,15 +655,21 @@ func (l *imageLowerer) lower(orig *ast.JSXElement) *ast.JSXElement {
 		pictureAttrs = append(pictureAttrs, &ast.JSXAttr{Name: "className", Value: pick(className, classExpr)})
 	}
 	imgEl := &ast.JSXElement{Opening: &ast.JSXOpening{Name: "img", Attributes: imgAttrs, SelfClosing: true}}
+	// No WebP source when none was kept (a set larger than the fallback, or
+	// formats without "webp"): an empty srcset would only be skipped by the
+	// browser.
+	var children []ast.JSXChild
+	if webpSrcset != "" {
+		children = append(children, &ast.JSXElementChild{Element: source("image/webp", webpSrcset)})
+	}
+	children = append(children,
+		&ast.JSXElementChild{Element: source(result.FallbackMime, fallbackSrcset)},
+		&ast.JSXElementChild{Element: imgEl})
 	return &ast.JSXElement{
 		Position: orig.Position,
 		Opening:  &ast.JSXOpening{Name: "picture", Attributes: pictureAttrs},
-		Children: []ast.JSXChild{
-			&ast.JSXElementChild{Element: source("image/webp", webpSrcset)},
-			&ast.JSXElementChild{Element: source(result.FallbackMime, fallbackSrcset)},
-			&ast.JSXElementChild{Element: imgEl},
-		},
-		Closing: &ast.JSXClosing{Name: "picture"},
+		Children: children,
+		Closing:  &ast.JSXClosing{Name: "picture"},
 	}
 }
 

@@ -630,7 +630,11 @@ func ProcessImageWith(root, srcPath string, reqW, reqH int, opts Options) (*Imag
 		fb      SrcsetEntry
 		hasWebP bool
 		hasFB   bool
-		err     error
+		// webpBytes is held until every width is encoded: the WebP set is
+		// written only when it beats the fallback.
+		webpBytes []byte
+		fbSize    int
+		err       error
 	}
 	results := make([]variantResult, len(srcsetWidths))
 	var wg sync.WaitGroup
@@ -660,10 +664,7 @@ func ProcessImageWith(root, srcPath string, reqW, reqH int, opts Options) (*Imag
 					return
 				}
 				webpName := fmt.Sprintf("%s_q%d_%d.webp", cacheKey, quality, sw)
-				if werr := writeFileAtomic(filepath.Join(outDir, webpName), webpBytes); werr != nil {
-					results[i].err = fmt.Errorf("writing %s: %w", webpName, werr)
-					return
-				}
+				results[i].webpBytes = webpBytes
 				results[i].webp = SrcsetEntry{Width: sw, FilePath: outputPrefix + "/" + webpName}
 				results[i].hasWebP = true
 			}
@@ -695,19 +696,39 @@ func ProcessImageWith(root, srcPath string, reqW, reqH int, opts Options) (*Imag
 					return
 				}
 				results[i].fb = SrcsetEntry{Width: sw, FilePath: outputPrefix + "/" + fbName}
+				results[i].fbSize = len(fbBytes)
 				results[i].hasFB = true
 			}
 		}()
 	}
 	wg.Wait()
 
-	var webpSet, fallbackSet []SrcsetEntry
+	// A browser takes the first <source> it can decode, so a WebP set that is
+	// not smaller than the fallback at every width (flat screenshots compress
+	// better as a paletted PNG than as lossy WebP) would cost the visitor
+	// more than the plain file: leave it out.
+	keepWebP := wantWebP
 	for i := range results {
 		if results[i].err != nil {
 			return nil, results[i].err
 		}
+		if results[i].hasWebP && results[i].hasFB && len(results[i].webpBytes) >= results[i].fbSize {
+			keepWebP = false
+		}
+	}
+	var webpSet, fallbackSet []SrcsetEntry
+	for i := range results {
 		if results[i].hasWebP {
-			webpSet = append(webpSet, results[i].webp)
+			path := filepath.Join(outDir, filepath.Base(results[i].webp.FilePath))
+			if keepWebP {
+				if werr := writeFileAtomic(path, results[i].webpBytes); werr != nil {
+					return nil, fmt.Errorf("writing %s: %w", filepath.Base(path), werr)
+				}
+				webpSet = append(webpSet, results[i].webp)
+			} else {
+				// A variant of an earlier build must not ship either.
+				_ = os.Remove(path)
+			}
 		}
 		if results[i].hasFB {
 			fallbackSet = append(fallbackSet, results[i].fb)
