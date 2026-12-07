@@ -488,7 +488,7 @@ layouts (move the data fetching into an async child component), `next/cache`
 exports without an equivalent (`updateTag`, `cacheLife`, `cacheTag`, `"use cache"`),
 `fetchCache` route segment config, a `default.tsx` outside a parallel-route slot, nested
 `not-found`, unresolved relative imports, and function/plugin
-`next.config.*` files (or keys of one), Tailwind `@plugin` directives, a contentlayer setup (run
+`next.config.*` files (or keys of one), Tailwind `@plugin` directives, a Tailwind v3 project (Krate generates v4 output: see below), a contentlayer setup (run
 `contentlayer2 build` before `krate build`) and next-intl hooks in modules without `"use client"`
 are not rewritten automatically. Resolve those before
 running `krate build`: an import of `cacheLife`, `cacheTag`, `updateTag` or `refresh` from
@@ -498,6 +498,29 @@ file calls them; a hook called from a shared component counts from the root.
 
 Client components rendered inside async server components hydrate with Preact:
 the package update adds it (with `--no-update-package`, install `preact`).
+
+### Tailwind v3 projects
+
+Krate generates Tailwind v4 output. A project on `tailwindcss` 3.x migrates and builds,
+and the migrator reports a manual item naming what changes, because the same classes then
+look slightly different:
+
+- The default border colour is `currentcolor`, not `gray-200`, so a bare `border` is as dark
+  as the text. Restore it with
+  `@layer base { *, ::after, ::before, ::backdrop, ::file-selector-button { border-color: var(--color-gray-200, currentcolor); } }`.
+- `shadow-sm` is the old `shadow-xs` and `shadow` is the old `shadow-sm`; `rounded-sm`,
+  `blur-sm` and `ring` changed the same way (`ring` is 1px `currentcolor`, `ring-3` is the old
+  width), and `outline-none` is now `outline-hidden`. `outline-2` and the other outline
+  widths also set `outline-style: solid`.
+- The default palette is written in `oklch` and some shades differ slightly from the v3 hex
+  values; pin a shade that has to stay exact in `theme.extend.colors`.
+- JS plugins in `tailwind.config` (`@tailwindcss/forms`, `@tailwindcss/typography`, ...) are
+  not run, so the classes and base styles they add are missing; write them by hand.
+- Preflight, the base reset, follows your stylesheet: with only `@tailwind components;` and
+  `@tailwind utilities;` (no `@tailwind base`) none is emitted, as in Tailwind v3.
+
+The first four are listed with their renames in
+[Upgrading](/docs/guides/upgrading/#tailwind-output-follows-v4).
 
 ### next/router
 

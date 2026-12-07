@@ -293,6 +293,7 @@ func ScanNextWithOptions(root string, opts ScanOptions) (*Report, error) {
 	migrateNextRouter(rep)
 	flagNextIntl(abs, rep)
 	flagTailwindPlugins(abs, rep)
+	flagTailwindV3(abs, rep)
 	flagContentlayer(abs, rep)
 	migrateReactKonva(rep, abs)
 	migrateFramerMotion(rep, abs)

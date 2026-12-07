@@ -56,3 +56,49 @@ func TestNextIntlHooksInServerModuleAreReported(t *testing.T) {
 		t.Errorf("client module reported: %+v", rep.Manual)
 	}
 }
+
+func TestTailwindV3ProjectGetsAManualItem(t *testing.T) {
+	rep := scanGaps(t, map[string]string{
+		"package.json":       `{"dependencies":{"next":"16.0.0"},"devDependencies":{"tailwindcss":"^3.4.1","@tailwindcss/forms":"^0.5.0"}}`,
+		"tailwind.config.ts": "import type { Config } from 'tailwindcss';\nexport default { plugins: [require('@tailwindcss/forms'), require(\"@tailwindcss/line-clamp\")] } satisfies Config;\n",
+		"src/app/page.tsx":   "export default function P() { return <main /> }\n",
+	})
+	if !hasManualReason(rep, "tailwind.config.ts", "Tailwind v3 project (tailwindcss ^3.4.1)") {
+		t.Fatalf("v3 project not reported: %+v", rep.Manual)
+	}
+	for _, want := range []string{"currentcolor", "shadow-sm", "outline-2", "palette", "@tailwindcss/forms"} {
+		if !anyManualReason(rep, want) {
+			t.Errorf("manual item does not name %q: %+v", want, rep.Manual)
+		}
+	}
+	if anyManualReason(rep, "line-clamp") {
+		t.Errorf("a built-in plugin was reported as lost: %+v", rep.Manual)
+	}
+}
+
+func TestTailwindV3ItemOnlyForV3(t *testing.T) {
+	for name, deps := range map[string]string{
+		"v4":      `{"dependencies":{"next":"16.0.0","tailwindcss":"^4.0.0"},"devDependencies":{"@tailwindcss/postcss":"^4.0.0"}}`,
+		"none":    `{"dependencies":{"next":"16.0.0"}}`,
+		"tag":     `{"dependencies":{"next":"16.0.0","tailwindcss":"latest"}}`,
+		"v3or4":   `{"dependencies":{"next":"16.0.0","tailwindcss":"^3.4.0 || ^4.0.0"}}`,
+		"too old": `{"dependencies":{"next":"16.0.0","tailwindcss":"^2.2.0"}}`,
+	} {
+		rep := scanGaps(t, map[string]string{
+			"package.json":     deps,
+			"src/app/page.tsx": "export default function P() { return <main /> }\n",
+		})
+		if anyManualReason(rep, "Tailwind v3 project") {
+			t.Errorf("%s: reported as v3: %+v", name, rep.Manual)
+		}
+	}
+	// The installed version wins over a loose range.
+	rep := scanGaps(t, map[string]string{
+		"package.json":                          `{"dependencies":{"next":"16.0.0","tailwindcss":">=3.4.0"}}`,
+		"node_modules/tailwindcss/package.json": `{"name":"tailwindcss","version":"4.1.3"}`,
+		"src/app/page.tsx":                      "export default function P() { return <main /> }\n",
+	})
+	if anyManualReason(rep, "Tailwind v3 project") {
+		t.Errorf("installed v4 reported as v3: %+v", rep.Manual)
+	}
+}
