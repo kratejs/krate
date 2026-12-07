@@ -2,7 +2,6 @@ package irtree
 
 import (
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/kratejs/krate/packages/compiler/ast"
@@ -144,7 +143,7 @@ func (b *builder) moduleInitBlock() []string {
 		}
 	}
 	for _, it := range items {
-		out = append(out, guardJS("__krateModule("+strconv.Quote(it.key)+",function(){"+it.js+";})"))
+		out = append(out, guardJS("__krateModule("+b.moduleKey(it.key)+",function(){"+it.js+";})"))
 	}
 	return out
 }

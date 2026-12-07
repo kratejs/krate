@@ -512,6 +512,7 @@ type builder struct {
 	nsUse             map[string]map[string]bool
 	sharedModuleVars  []string // hoisted declarations for moduleLets and their dependencies
 	sharedSeen        map[string]bool
+	moduleKeyPrefix   string                   // prefix of this build's __krateModule keys (see BuildModuleChunk)
 	stateReaders      map[string]bool          // module helpers that read module state (sharedfns.go)
 	moduleStmtsJS     []string                 // rendered moduleStmts (sharedfns.go)
 	entryProg         *ast.Program             // the entry module (imports for KR8302)

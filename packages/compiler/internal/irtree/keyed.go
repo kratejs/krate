@@ -807,6 +807,9 @@ func (r *reactifier) renderFnDeclJS(fn *ast.FnDecl, signals map[string]ast.Expr)
 	if rf := r.reactiveComponentFn(fn); rf != nil {
 		return renderStmtJS(rf, signals)
 	}
+	if r != nil && r.mountRoots && fn != nil {
+		fn = r.mountRootFn(fn)
+	}
 	return renderStmtJS(fn, signals)
 }
 
