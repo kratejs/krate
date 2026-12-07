@@ -334,7 +334,11 @@ The first pass:
   `@krate/runtime/server` in pages and layouts as well as route handlers;
 - writes `trailingSlash: "never"` into `krate.config.ts` (Next's URL form: `/store`
   answers 200, `/store/` redirects), or `"always"` when `next.config` sets
-  `trailingSlash: true`, and `tailwind: { enabled: true }` when `postcss.config.*`
+  `trailingSlash: true` (also when `next.config` is a function that folds plugins
+  over a base object: `plugins.reduce((acc, next) => next(acc), { ... })` reads
+  the base object and warns that the plugins' own changes are not migrated; a
+  config that cannot be read at all gets `"never"` and a manual item that says so),
+  and `tailwind: { enabled: true }` when `postcss.config.*`
   uses `@tailwindcss/postcss` or `tailwindcss`, and `compress: { brotli: true,
   gzip: true }` (Next.js compresses responses unless `next.config` sets
   `compress: false`): `krate build` writes `.br` and best-ratio `.gz` siblings

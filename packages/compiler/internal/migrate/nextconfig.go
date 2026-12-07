@@ -110,6 +110,8 @@ type middlewareRedirect struct {
 	Missing     []routesource.Condition
 }
 
+var pluginChain = regexp.MustCompile(`\.reduce\s*\(`)
+
 var nextConfigWrapper = regexp.MustCompile(`(?m)(?:export\s+default|module\.exports\s*=)\s*[A-Za-z_$][\w$]*(?:\.[\w$]+)*\s*\(`)
 
 // nextConfigNotes is everything readNextConfig could not translate.
@@ -148,6 +150,9 @@ func readNextConfig(path string) (data nextConfigData, notes nextConfigNotes, ok
 	if obj == nil {
 		notes.Warnings = append(notes.Warnings, "config is not a static default export object")
 		return out, notes, false
+	}
+	if pluginChain.Match(src) {
+		notes.Warnings = append(notes.Warnings, "next.config folds plugins over a base object; only the base object was read and the plugins' own changes are not migrated")
 	}
 	rc := &ruleCtx{file: file, dir: filepath.Dir(path), src: string(src), prog: prog}
 	rc.pre = newPreambleSource(rc.src, prog, obj.Position.Offset)
@@ -305,7 +310,7 @@ func defaultExportObject(prog *ast.Program) *ast.ObjectExpr {
 					return obj
 				}
 			case *ast.FnDecl:
-				if obj := functionReturnObject(d.Body); obj != nil {
+				if obj := configReturnObject(d.Body, prog); obj != nil {
 					return obj
 				}
 			}
@@ -331,7 +336,7 @@ func resolveConfigObject(e ast.Expr, prog *ast.Program, seen map[string]bool) *a
 	case *ast.TypeAssertion:
 		return resolveConfigObject(v.Expr, prog, seen)
 	case *ast.ArrowFn:
-		return functionReturnObject(v.Body)
+		return configReturnObject(v.Body, prog)
 	case *ast.Identifier:
 		if seen[v.Name] {
 			return nil
@@ -349,6 +354,13 @@ func resolveConfigObject(e ast.Expr, prog *ast.Program, seen map[string]bool) *a
 			}
 		}
 	case *ast.CallExpr:
+		// A plugin chain folds the plugins over a base object:
+		// plugins.reduce((acc, next) => next(acc), { ... }).
+		if m, ok := v.Callee.(*ast.MemberExpr); ok && len(v.Args) == 2 {
+			if id, ok := m.Property.(*ast.Identifier); ok && id.Name == "reduce" {
+				return resolveConfigObject(v.Args[1], prog, seen)
+			}
+		}
 		if len(v.Args) > 0 {
 			return resolveConfigObject(v.Args[0], prog, seen)
 		}
@@ -363,6 +375,21 @@ func functionReturnObject(body []ast.Stmt) *ast.ObjectExpr {
 				return obj
 			}
 			return nil
+		}
+	}
+	return nil
+}
+
+// configReturnObject is the config object a config function returns: the
+// returned literal, or the one a wrapper or plugin chain it returns is applied
+// to.
+func configReturnObject(body []ast.Stmt, prog *ast.Program) *ast.ObjectExpr {
+	for _, stmt := range body {
+		if ret, ok := stmt.(*ast.ReturnStmt); ok {
+			if ret.Value == nil {
+				return nil
+			}
+			return resolveConfigObject(ret.Value, prog, map[string]bool{})
 		}
 	}
 	return nil

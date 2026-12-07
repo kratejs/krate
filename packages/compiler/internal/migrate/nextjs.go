@@ -247,7 +247,7 @@ func ScanNextWithOptions(root string, opts ScanOptions) (*Report, error) {
 			rep.Manual = append(rep.Manual, ManualItem{
 				Source: filepath.Base(nextConfig),
 				Reason: "Next.js configuration could not be proven static and was not translated",
-				Hint:   "move redirects/rewrites/headers/images/env into krate.config.ts",
+				Hint:   "move redirects/rewrites/headers/images/env into krate.config.ts; trailingSlash (written as \"never\"), basePath and compress were not read either, so set them there if the app uses them",
 			})
 		}
 	}
