@@ -169,6 +169,13 @@ built on `react-reconciler` that `@krate/konva` cannot replace), the build
 runs `@krate/konva` there as `react-konva`, so keep `react-konva` installed
 in that case.
 
+## Loading a stage later
+
+A page that imports a stage statically ships Konva and the engine in its page
+script. Put the component that renders the `<Stage>` behind `lazy()`, or mount
+it from a module loaded with `import()`, and they move into the chunk, as for a
+[`@krate/three` scene](/docs/features/three/#loading-a-scene-later).
+
 ## Migrating from react-konva
 
 `krate migrate nextjs` points `react-konva` imports at `@krate/konva` when

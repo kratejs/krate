@@ -1205,8 +1205,9 @@ basePath: "/docs",   // serve the whole site under a sub-path (default: path of 
 
 With a base path, the build prefixes:
 
-- hydration scripts, runtime chunks, stylesheets, dynamic `import()` chunks and
-  workers;
+- hydration scripts, runtime chunks, stylesheets, dynamic `import()` chunks
+  (see [import()](/docs/guides/react-compatibility/#suspense-lazy-use-and-transitions))
+  and workers;
 - imported assets, `<Image>` output, and generated URLs in CSS;
 - `url(/x.png)` in CSS and `<link>` and `<script>` URLs in `<head>`, when the
   file exists in `public/`. Other root-relative URLs may belong to another app

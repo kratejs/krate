@@ -88,7 +88,7 @@ export default function Counter() {
 | `createContext` | supported: `<Ctx.Provider value>`, React 19 `<Ctx value>`, `<Ctx.Consumer>{(v) => ...}</Ctx.Consumer>`, any constant default (objects included), provider values that change at runtime, and nested or self-nesting providers (see [Context](#context)) |
 | `createElement` | lowered to `h` |
 | `memo` | identity (components already run once) |
-| `lazy` | rendered at build time; its hydration code is a separate chunk (see [Suspense](#suspense-lazy-use-and-transitions)) |
+| `lazy` | rendered at build time; its hydration code, and the packages only it uses, are a separate chunk (see [Suspense](#suspense-lazy-use-and-transitions)) |
 | `Suspense` | a real boundary: fallback while anything inside is pending |
 | `<Fragment>` / `<React.Fragment>` | a JSX fragment |
 | `react/jsx-runtime`, `jsx`, `jsxs`, `jsxDEV` | lowered to Krate JSX |
@@ -612,6 +612,26 @@ still only runs when the component renders. The boundary reveals the content
 once the chunk has run, so it is interactive from the first frame it is
 visible.
 
+The chunk holds more than handlers when the component needs more:
+
+- **Nested components.** The hydration code of every component the lazy
+  component renders moves with it, in the order the page script would run it.
+- **npm packages.** A package that only the lazy component (or what it
+  renders) calls is bundled into the chunk, and the page script ships without
+  it. A package the page script also calls, or that two lazy chunks of the page
+  call, or that shares a module with one of those, stays in the page script,
+  and the chunk reads it from there: a package is one module instance per page
+  either way.
+- **Renderer components.** A lazy component may render a renderer component
+  such as the [`@krate/three`](/docs/features/three/#loading-a-scene-later)
+  `<Canvas>` or the `@krate/konva` `<Stage>`. Its scene description and the
+  engine that mounts it load with the chunk, so three.js is not in the page
+  script. Props that read page state (`<Scene color={color()} />`) stay live.
+
+`onMount` callbacks of a component inside a boundary that still shows its
+fallback run when the content is revealed, once its elements are in the
+document and its refs are set.
+
 A loader that is not a static import works too when it resolves to a local
 component, for example `lazy(() => delay(300, { default: Report }))`: the
 loader runs when the component first hydrates and the boundary shows its
@@ -620,6 +640,54 @@ a failed load is reported to the nearest error boundary. Other loaders are
 rejected (KR4001), `lazy()` must not be called inside a component (KR4002),
 and a lazy package import (`import('some-package')`) is compiled like a static import
 (warning KR4006).
+
+**`import()`.** Outside `lazy()`, client code can load a project module when
+it wants to, for example from an event handler, an `onMount` or an
+`IntersectionObserver` callback:
+
+```tsx
+// src/parts/panel.tsx
+<button onClick={() => import('./chart').then((m) => m.show(slot!, () => range()))}>
+  Show chart
+</button>
+```
+
+```tsx
+// src/parts/chart.tsx
+import { mount } from '@krate/runtime';
+import { Chart } from './Chart';
+
+export function show(el: HTMLElement, range: () => string) {
+  mount(() => <Chart range={range()} />, el);
+}
+```
+
+The module becomes an ES module under `/chunks/`. A module that has JSX or
+imports `@krate/runtime` or React (itself or through the project modules it
+imports) is compiled like page code:
+
+- Its JSX is Krate's. The JSX passed to `mount()` is compiled like the JSX a
+  component returns, so `range={range()}` above stays a live read.
+- It runs on the runtime the page already loaded. Signals, effects and
+  `mount()` are the page's own; there is no second copy of the runtime.
+- The npm packages it calls are bundled into the chunk. A chunk that carries
+  packages is not preloaded: the browser fetches it when the `import()` runs.
+  A chunk without packages may be linked with `<link rel="modulepreload">`,
+  so its download overlaps the page load.
+- Unlike `lazy()`, nothing of the module is rendered at build time. The code
+  that imports it decides where and when it mounts.
+
+Pass page state to the chunk as arguments. A signal passed by its bare name
+is read at the call (`show(el, range)` passes the current value), so pass a
+function to keep it live: `() => range()`. A module that both the page and
+the chunk import is evaluated once in each, so module-level state is not
+shared between them.
+
+The exports of such a module must be functions, components, classes or
+top-level values declared in the project; a default export needs a name. A
+module that cannot be compiled stops the build with
+[KR7149](/docs/reference/diagnostics/#kr7149). A module with no JSX and no
+runtime import (a plain helper) is bundled as it is.
 
 **Transitions.** `useTransition()` returns `[isPending, startTransition]`.
 `isPending` becomes true when a transition starts and stays true until the

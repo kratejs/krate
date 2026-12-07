@@ -67,8 +67,9 @@ func init() {
 				"page and island scripts, server bundles and manifests names a file in the `chunks` directory. A " +
 				"missing chunk means the browser gets a 404 for it, so the island or page script that imports it " +
 				"never runs. This points at a bug in Krate, not in the app: the build fails instead of shipping the " +
-				"broken page. Files copied from the public directory are not checked. Report the error with the URLs " +
-				"it lists. This is an error.",
+				"broken page. When the missing file is the chunk of a module loaded with `import()`, the message " +
+				"names that module. Files copied from the public directory are not checked. Report the error with " +
+				"the URLs it lists. This is an error.",
 		},
 		CodeInfo{
 			Code:  CodeBasePathURL,
