@@ -314,6 +314,7 @@ func ScanNextWithOptions(root string, opts ScanOptions) (*Report, error) {
 	flagSVGComponentImports(rep)
 	if hasApp || hasPages {
 		planDefaultNotFound(abs, rep)
+		noteDefaultTitle(rep)
 	}
 	// Before pruning, so modules routes import count as migrated.
 	warnUnmigratedSources(abs, rep)

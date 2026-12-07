@@ -75,7 +75,10 @@ site: {
 ```
 
 A page without a `<title>` gets one from `name` (shaped by `titleTemplate`), the
-same fallback `og:title` uses. `icon` is optional: without it no icon link is
+same fallback `og:title` uses. A page with no head content at all and no `name`
+gets `<title>Krate App</title>`; export `metadata.title` from the root layout or
+set `name` to use your own. (`krate migrate nextjs` notes this when the root
+layout sets no title: Next.js emits no `<title>` there.) `icon` is optional: without it no icon link is
 emitted, and browsers find a `public/favicon.ico` on their own.
 
 `htmlAttributes` and `bodyAttributes` take strings, numbers and booleans (`true`

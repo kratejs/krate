@@ -381,6 +381,20 @@ func planDefaultNotFound(root string, rep *Report) {
 	})
 }
 
+var titleInSource = regexp.MustCompile(`\btitle\b|generateMetadata`)
+
+// noteDefaultTitle tells the user that a page whose head is empty gets
+// Krate's generic <title> where Next.js emitted none. It applies when the root
+// layout sets no title (a page or a segment layout may still set its own).
+func noteDefaultTitle(rep *Report) {
+	for _, f := range rep.Files {
+		if f.Kind == KindLayout && f.Target == "src/pages/_layout.tsx" && titleInSource.Match(f.Content) {
+			return
+		}
+	}
+	rep.Info = append(rep.Info, "the root layout sets no title: a page with no <title> and no other head content gets `<title>Krate App</title>` where Next.js emitted none; export metadata.title from the root layout, or set site.name in krate.config.ts, to use your own")
+}
+
 var svgDefaultImport = regexp.MustCompile(`import\s+([A-Za-z_$][\w$]*)\s+from\s+["']([^"']+\.svg)["']`)
 
 // flagSVGComponentImports adds a manual item for every copied module that

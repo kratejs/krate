@@ -49,8 +49,10 @@ func TestNoEnvPrefixWhenNothingReadsNextPublic(t *testing.T) {
 	if cfg := findPlan(rep, "krate.config.ts"); cfg != nil && strings.Contains(string(cfg.Content), "envPrefix") {
 		t.Errorf("envPrefix written without NEXT_PUBLIC_ reads:\n%s", cfg.Content)
 	}
-	if len(rep.Info) != 0 {
-		t.Errorf("unexpected info: %v", rep.Info)
+	for _, i := range rep.Info {
+		if strings.Contains(i, "NEXT_PUBLIC") || strings.Contains(i, "env") {
+			t.Errorf("unexpected env info: %v", rep.Info)
+		}
 	}
 }
 
