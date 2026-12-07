@@ -359,3 +359,30 @@ export default function Page() { return <main><First /><Second /></main>; }
 		t.Errorf("the shared module constant should be built from the arrow function, got %s:\n%s", got, js)
 	}
 }
+
+// A module-level `const { api, read } = make(...)` where make returns an object
+// keyed `api` and `read`: the destructured names are declared after the record
+// the call is stored in, even though make's text mentions them (as object
+// keys), so the record is not pushed behind them.
+func TestModuleDestructuredFactoryResultKeepsItsRecordFirst(t *testing.T) {
+	t.Parallel()
+	site := buildSharedSite(t, t.TempDir(), map[string]string{
+		"src/pages/index.tsx": `import { createSignal } from '@krate/runtime';
+function make(start: number) {
+  let value = start;
+  const bump = () => { value += 1; };
+  function read() { return value; }
+  return { api: { bump }, read };
+}
+const { api, read } = make(5);
+export default function Page() {
+  const [n, setN] = createSignal(0);
+  return <main><button onClick={() => { api.bump(); setN(read()); }}>{n()}</button></main>;
+}
+`,
+	}, false)
+	js := site.pageJS(t, "index.html")
+	if got := runPageScript(t, js); got != `{"errors":[],"before":[0],"after":[6]}` {
+		t.Errorf("the destructured names should follow the stored result, got %s:\n%s", got, js)
+	}
+}
