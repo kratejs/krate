@@ -120,3 +120,25 @@ func TestMetadataRouteFilesBuild(t *testing.T) {
 		t.Errorf("the post inherits the root twitter image and not another post's image:\n%s", post)
 	}
 }
+
+// A ready-made opengraph-image file with no twitter-image also feeds the
+// twitter tags, as in Next.js: a large card with the same image and title.
+func TestOpenGraphImageFileFeedsTwitter(t *testing.T) {
+	t.Parallel()
+	root, _ := metaRoutesProject(t, "metaroutes_ogfile")
+	data, err := os.ReadFile(filepath.Join(root, "dist", "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := headOf(string(data))
+	for _, want := range []string{
+		"<meta property=og:image content=https://cards.example/opengraph-image.png>",
+		"<meta name=twitter:card content=summary_large_image>",
+		"<meta name=twitter:title content=Card demo>",
+		"<meta name=twitter:image content=https://cards.example/opengraph-image.png>",
+	} {
+		if !strings.Contains(head, want) {
+			t.Errorf("the head lacks %q:\n%s", want, head)
+		}
+	}
+}

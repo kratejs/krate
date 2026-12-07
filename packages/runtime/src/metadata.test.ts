@@ -136,3 +136,47 @@ describe('relative URLs and robots', () => {
     expect(out).toContain('content="noindex, nofollow, noarchive, max-snippet:20"');
   });
 });
+
+describe('file-based images', () => {
+  async function withFiles(mod: Record<string, unknown>, files: Record<string, unknown>): Promise<string> {
+    const r = await resolveMetadata([{ mod: { metadata: mod }, files }] as never, { params: {}, searchParams: {} } as never);
+    return renderMetadataTags(r.metadata, r.templates);
+  }
+  const base = new URL('https://example.com');
+  const og = { images: [{ url: '/opengraph-image.png', width: 1200, height: 630, type: 'image/png' }] };
+
+  // Next.js fills twitter from openGraph when only an opengraph-image file
+  // exists: a large card with the same image and the page title.
+  it('feeds twitter from an opengraph-image file when there is no twitter-image', async () => {
+    const out = await withFiles({ title: 'Demo', metadataBase: base }, { openGraph: og });
+    expect(out).toContain('og:image" content="https://example.com/opengraph-image.png"');
+    expect(out).toContain('twitter:card" content="summary_large_image"');
+    expect(out).toContain('twitter:title" content="Demo"');
+    expect(out).toContain('twitter:image" content="https://example.com/opengraph-image.png"');
+  });
+
+  it('keeps a twitter-image file for twitter:image', async () => {
+    const out = await withFiles({ title: 'Demo', metadataBase: base }, { openGraph: og, twitter: { images: [{ url: '/twitter-image.png' }] } });
+    expect(out).toContain('twitter:image" content="https://example.com/twitter-image.png"');
+    expect(out).not.toContain('twitter:image" content="https://example.com/opengraph-image.png"');
+  });
+
+  it('leaves the segment its own twitter images', async () => {
+    const out = await withFiles({ title: 'Demo', metadataBase: base, twitter: { images: ['/own.png'] } }, { openGraph: og });
+    expect(out).toContain('twitter:image" content="https://example.com/own.png"');
+    expect(out).not.toContain('twitter:image" content="https://example.com/opengraph-image.png"');
+  });
+
+  it('uses the deepest opengraph-image for twitter, not a parent one', async () => {
+    const r = await resolveMetadata(
+      [
+        { mod: { metadata: { metadataBase: base } }, files: { openGraph: { images: [{ url: '/opengraph-image.png' }] } } },
+        { mod: { metadata: { title: 'Post' } }, files: { openGraph: { images: [{ url: '/blog/opengraph-image.png' }] } } },
+      ] as never,
+      { params: {}, searchParams: {} } as never,
+    );
+    const out = renderMetadataTags(r.metadata, r.templates);
+    expect(out).toContain('twitter:image" content="https://example.com/blog/opengraph-image.png"');
+    expect(out).not.toContain('twitter:image" content="https://example.com/opengraph-image.png"');
+  });
+});

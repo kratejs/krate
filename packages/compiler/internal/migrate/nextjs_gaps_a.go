@@ -203,7 +203,7 @@ var iconMime = map[string]string{".ico": "image/x-icon", ".png": "image/png", ".
 
 // planStaticIcon handles app-router icon files: favicon.ico, icon.* and
 // apple-icon.* static images are copied to public/ and, at the app root,
-// linked from the site head. It reports whether the file was one of these.
+// linked from the site head (Next links favicon.ico too). It reports whether the file was one of these.
 func planStaticIcon(root, prefix, rel string, rep *Report) bool {
 	name := filepath.Base(rel)
 	ext := strings.ToLower(filepath.Ext(name))
@@ -229,18 +229,16 @@ func planStaticIcon(root, prefix, rel string, rep *Report) bool {
 		return true
 	}
 	rewrites := []string{"copied unchanged"}
-	if !isFavicon {
-		href := "/" + target
-		rel := "icon"
-		if strings.HasPrefix(stem, "apple-icon") {
-			rel = "apple-touch-icon"
-		}
-		if urlRoute == "." || urlRoute == "" {
-			rep.headLinks = append(rep.headLinks, `<link rel="`+rel+`" href="`+href+`" type="`+mime+`">`)
-			rewrites = append(rewrites, "added a <"+rel+"> link to the site head config")
-		} else {
-			rep.Warnings = append(rep.Warnings, source+": copied to public/"+target+", but only app-root icons are linked; add a <link rel=\""+rel+"\" href=\""+href+"\"> to that segment's layout or page")
-		}
+	href := "/" + target
+	linkRel := "icon"
+	if strings.HasPrefix(stem, "apple-icon") {
+		linkRel = "apple-touch-icon"
+	}
+	if urlRoute == "." || urlRoute == "" {
+		rep.headLinks = append(rep.headLinks, `<link rel="`+linkRel+`" href="`+href+`" type="`+mime+`">`)
+		rewrites = append(rewrites, "added a <"+linkRel+"> link to the site head config")
+	} else {
+		rep.Warnings = append(rep.Warnings, source+": copied to public/"+target+", but only app-root icons are linked; add a <link rel=\""+linkRel+"\" href=\""+href+"\"> to that segment's layout or page")
 	}
 	rep.Files = append(rep.Files, PlannedFile{Kind: KindPublic, Source: source, Target: "public/" + target, Content: data, Rewrites: rewrites})
 	return true
