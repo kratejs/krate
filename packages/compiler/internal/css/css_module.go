@@ -645,7 +645,12 @@ func appendUnique(list []string, v string) []string {
 
 // atRuleName returns the lowercased at-rule keyword of a prelude, if it is one.
 func atRuleName(prelude string) (string, bool) {
+	// Comments before the keyword (a license header ahead of the first
+	// @media) belong to the prelude and do not change what it is.
 	s := strings.TrimSpace(prelude)
+	for strings.HasPrefix(s, "/*") {
+		s = strings.TrimSpace(s[skipComment(s, 0):])
+	}
 	if !strings.HasPrefix(s, "@") {
 		return "", false
 	}
