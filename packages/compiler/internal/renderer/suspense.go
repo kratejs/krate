@@ -164,6 +164,29 @@ func finishSuspenseHydration(result *EmitResult, js string, spans []sigSpan, lis
 	var roots []lazyRoot
 	chunkBody := map[string]*strings.Builder{}
 	var order []string
+	// The chunk each scope went to, by component id. A component rendered
+	// inside an element of a lazy component has an id of its own (not the
+	// lazy component's id as prefix), so its parent decides: its props are
+	// registered by the lazy component's scope, which only runs in the chunk.
+	chunkOf := map[string]string{}
+	parentOf := make(map[string]string, len(result.Signatures))
+	for _, sig := range result.Signatures {
+		parentOf[string(sig.ComponentID)] = string(sig.ParentID)
+	}
+	// inherited returns the chunk of the nearest ancestor that has one; an
+	// ancestor whose empty scope was left out of the script is passed over.
+	inherited := func(id string) string {
+		for range len(parentOf) + 1 {
+			id = parentOf[id]
+			if id == "" {
+				return ""
+			}
+			if name := chunkOf[id]; name != "" {
+				return name
+			}
+		}
+		return ""
+	}
 
 	var out strings.Builder
 	prev := 0
@@ -175,11 +198,13 @@ func finishSuspenseHydration(result *EmitResult, js string, spans []sigSpan, lis
 			text = wrapBoundaryRun(text, sp.sig.Boundary)
 		}
 		id := string(sp.sig.ComponentID)
-		owner := ""
+		owner := inherited(id)
 		for _, r := range roots {
+			if owner != "" {
+				break
+			}
 			if strings.HasPrefix(id, r.id+".") {
 				owner = r.name
-				break
 			}
 		}
 		isRoot := owner == "" && sp.sig.Lazy && sp.sig.LazyName != ""
@@ -191,6 +216,7 @@ func finishSuspenseHydration(result *EmitResult, js string, spans []sigSpan, lis
 			out.WriteString(text)
 			continue
 		}
+		chunkOf[id] = owner
 		cb := chunkBody[owner]
 		if cb == nil {
 			cb = &strings.Builder{}
