@@ -117,3 +117,31 @@ export default function Home() { return <main><Probe /></main>; }
 	}
 	islandBrowserCheck(t, files, "browser_island_image_ctor.mjs", nil)
 }
+
+// A server action passed to <form action> in a client page that is rendered
+// per request is the form's action in the HTML the server sends, so the form
+// posts with and without JavaScript.
+func TestClientPageFormActionRenderedPerRequestBrowser(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{
+		"src/actions.ts": `'use server';
+import { redirect } from '@krate/runtime/server';
+export async function go(_fd: FormData) { redirect('/dest?from=go'); }
+`,
+		"src/pages/_layout.tsx": `export default async function Layout({ children }: { children: any }) {
+  await Promise.resolve();
+  return <div>{children}</div>;
+}
+`,
+		"src/pages/index.tsx": `'use client';
+import { useState } from 'react';
+import { go } from '../actions';
+export default function Page() {
+  const [n] = useState(0);
+  return <main><p>n={n}</p><form action={go}><button type="submit" id="send">send</button></form></main>;
+}
+`,
+		"src/pages/dest.tsx": `export default function Dest() { return <p id="dest">dest</p>; }`,
+	}
+	islandBrowserCheck(t, files, "browser_client_form_action.mjs", nil)
+}
