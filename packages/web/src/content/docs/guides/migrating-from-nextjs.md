@@ -536,6 +536,9 @@ Pages Router code that imports `next/router` is pointed at a generated
   `-error` window events.
 - `router.pathname` is the URL path, not the route pattern (`/posts/[id]`);
   `locale`, `isFallback` and `beforePopState` are placeholders.
+- In a prerendered page `router.asPath` is the page's own path, as
+  `usePathname()` is, so a `<meta property="og:url">` built from it has its
+  content in the static HTML; the browser then follows the URL.
 - `withRouter(Component)` renders the component with a `router` prop and is
   listed for review; other names (`SingletonRouter`, a namespace import) stay on
   `next/router` and are listed as manual work.

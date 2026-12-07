@@ -68,6 +68,20 @@ func routeHookValues(path string, params map[string]string) valueMap {
 		obj.Set("toString", jsvalue.Func("toString", func([]jsvalue.Value) jsvalue.Value { return jsvalue.String("") }))
 		return obj
 	})
+	// krateCurrentRoute() is the untracked read behind the Pages Router
+	// helper krate migrate writes (router.asPath, router.query): the page's
+	// own path, no query string and the route params.
+	out["krateCurrentRoute"] = jsvalue.Func("krateCurrentRoute", func([]jsvalue.Value) jsvalue.Value {
+		obj := jsvalue.NewObject()
+		obj.Set("pathname", jsvalue.String(clean))
+		obj.Set("search", jsvalue.String(""))
+		ps := jsvalue.NewObject()
+		for k, v := range params {
+			ps.Set(k, jsvalue.String(v))
+		}
+		obj.Set("params", ps)
+		return obj
+	})
 	out["useRouter"] = jsvalue.Func("useRouter", func([]jsvalue.Value) jsvalue.Value {
 		obj := jsvalue.NewObject()
 		for _, m := range []string{"push", "replace", "back", "forward", "refresh", "prefetch"} {
