@@ -51,6 +51,13 @@ export function runAdapterSuite(name: string, make: () => Promise<Adapter> | Ada
       expect(await adapter.getUserByAccount({ provider: "github", providerAccountId: "42" })).toBeNull();
     });
 
+    it("stores sealed-size token values without truncation", async () => {
+      const user = await adapter.createUser({ email: "big@example.com", emailVerified: null });
+      const big = "kx1.X-Wing.".padEnd(6000, "A");
+      await adapter.linkAccount({ userId: user.id, type: "oauth", provider: "github", providerAccountId: "big", access_token: big, refresh_token: big, id_token: big });
+      expect(await adapter.getAccount?.("big", "github")).toMatchObject({ access_token: big, refresh_token: big, id_token: big });
+    });
+
     it("rejects linking the same provider account twice", async () => {
       const a = await adapter.createUser({ email: "a@example.com", emailVerified: null });
       const b = await adapter.createUser({ email: "b@example.com", emailVerified: null });

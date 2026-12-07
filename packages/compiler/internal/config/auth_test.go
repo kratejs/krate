@@ -46,6 +46,46 @@ func TestAuthConfigLoads(t *testing.T) {
 	}
 }
 
+func TestAuthPasskeyAlgorithms(t *testing.T) {
+	cfg, err := loadAuth(t, `{"auth":{"adapter":{"dialect":"sqlite"},"passkeys":{"enabled":true,"algorithms":["ML-DSA-65","ES256","EdDSA","RS256","ML-DSA-44","ML-DSA-87"]}}}`)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	want := []string{"ML-DSA-65", "ES256", "EdDSA", "RS256", "ML-DSA-44", "ML-DSA-87"}
+	if got := cfg.Auth.Passkeys.Algorithms; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("algorithms = %v, want %v", got, want)
+	}
+	raw, err := cfg.Auth.RuntimeJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Passkeys struct {
+			Algorithms []string `json:"algorithms"`
+		} `json:"passkeys"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil || strings.Join(decoded.Passkeys.Algorithms, ",") != strings.Join(want, ",") {
+		t.Errorf("runtime JSON lost the algorithms: %s, %v", raw, err)
+	}
+	if got := strings.Join(UnknownKeyWarnings([]byte(`{"auth":{"passkeys":{"algorithms":["ES256"],"algorithm":["ES256"]}}}`)), "\n"); !strings.Contains(got, "auth.passkeys.algorithm") || strings.Contains(got, "auth.passkeys.algorithms") {
+		t.Errorf("unknown-key warnings should flag only the typo: %q", got)
+	}
+}
+
+func TestAuthPasskeyAlgorithmsOmittedByDefault(t *testing.T) {
+	cfg, err := loadAuth(t, `{"auth":{"adapter":{"dialect":"sqlite"},"passkeys":{"enabled":true}}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Auth.Passkeys.Algorithms != nil {
+		t.Errorf("algorithms should stay unset so the runtime default applies, got %v", cfg.Auth.Passkeys.Algorithms)
+	}
+	raw, _ := cfg.Auth.RuntimeJSON()
+	if strings.Contains(string(raw), `"algorithms"`) {
+		t.Errorf("runtime JSON should omit unset algorithms: %s", raw)
+	}
+}
+
 func TestAuthDefaults(t *testing.T) {
 	var a AuthConfig
 	if a.Active() {
@@ -94,6 +134,9 @@ func TestAuthValidationErrors(t *testing.T) {
 		{"attestation", `{"passkeys":{"enabled":true,"attestation":"x"},"adapter":{"dialect":"sqlite"}}`, "attestation"},
 		{"rp id", `{"passkeys":{"enabled":true,"rpId":"https://example.com"},"adapter":{"dialect":"sqlite"}}`, "rpId"},
 		{"insecure origin", `{"passkeys":{"enabled":true,"origins":["http://example.com"]},"adapter":{"dialect":"sqlite"}}`, "origins"},
+		{"empty algorithms", `{"passkeys":{"enabled":true,"algorithms":[]},"adapter":{"dialect":"sqlite"}}`, "algorithms must list at least one"},
+		{"unknown algorithm", `{"passkeys":{"enabled":true,"algorithms":["ES256","ES384"]},"adapter":{"dialect":"sqlite"}}`, "algorithms entry must be one of"},
+		{"duplicate algorithm", `{"passkeys":{"enabled":true,"algorithms":["ML-DSA-65","ES256","ML-DSA-65"]},"adapter":{"dialect":"sqlite"}}`, "lists \"ML-DSA-65\" twice"},
 		{"protect source", `{"providers":[{"id":"github"}],"protect":[{"source":"dashboard"}]}`, "protect[0].source"},
 		{"protect redirect", `{"providers":[{"id":"github"}],"protect":[{"source":"/a","redirect":"login"}]}`, "protect[0].redirect"},
 		{"protect status", `{"providers":[{"id":"github"}],"protect":[{"source":"/a","status":500}]}`, "protect[0].status"},

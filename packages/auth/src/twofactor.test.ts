@@ -2,8 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { MemoryAdapter } from "./adapters/memory";
 import { credentials } from "./providers/credentials";
 import { resetRateLimits } from "./ratelimit";
-import { ORIGIN, makeClient, type Client } from "./test-utils";
-import { totp } from "./totp";
+import { ORIGIN, makeClient, type Client, totpCode } from "./test-utils";
 import type { AuthOptions } from "./types";
 
 beforeEach(() => resetRateLimits());
@@ -31,7 +30,7 @@ async function enroll(c: Client, adapter: ReturnType<typeof MemoryAdapter>) {
   await signIn(c);
   const setupRes = await c.post("/api/auth/2fa/setup", {}, { json: true });
   const info = (await setupRes.json()) as { secret: string; otpauthUrl: string };
-  const code = totp(info.secret, opts);
+  const code = await totpCode(info.secret, opts);
   const enable = await c.post("/api/auth/2fa/enable", { code }, { json: true });
   const body = (await enable.json()) as { enabled: boolean; backupCodes: string[] };
   return { user, secret: info.secret, backupCodes: body.backupCodes, enable, info, lastCode: code };
@@ -115,7 +114,7 @@ describe("sign in with a second factor", () => {
     expect(await fresh.session()).toBeNull();
 
     const step = Date.now() + 30_000;
-    const code = totp(secret, opts, step);
+    const code = await totpCode(secret, opts, step);
     const original = Date.now;
     Date.now = () => step;
     try {
@@ -151,7 +150,7 @@ describe("sign in with a second factor", () => {
     const original = Date.now;
     Date.now = () => step;
     try {
-      const code = totp(secret, opts, step);
+      const code = await totpCode(secret, opts, step);
       await signIn(fresh);
       const first = await fresh.post("/api/auth/2fa/verify", { code });
       expect(first.status).toBe(302);
@@ -230,7 +229,7 @@ describe("management", () => {
     const original = Date.now;
     Date.now = () => step;
     try {
-      const fresh = await c.post("/api/auth/2fa/backup-codes", { code: totp(secret, opts, step) }, { json: true });
+      const fresh = await c.post("/api/auth/2fa/backup-codes", { code: await totpCode(secret, opts, step) }, { json: true });
       expect(fresh.status).toBe(200);
       const body = (await fresh.json()) as { backupCodes: string[] };
       expect(body.backupCodes).toHaveLength(10);
@@ -263,7 +262,7 @@ describe("management", () => {
     await adapter.createUser({ email: "ada@example.com", emailVerified: null });
     await signIn(c);
     const info = (await (await c.post("/api/auth/2fa/setup", {}, { json: true })).json()) as { secret: string };
-    expect((await c.post("/api/auth/2fa/enable", { code: totp(info.secret, opts) }, { json: true })).status).toBe(200);
+    expect((await c.post("/api/auth/2fa/enable", { code: await totpCode(info.secret, opts) }, { json: true })).status).toBe(200);
     expect((await c.session()).user.twoFactorEnabled).toBe(true);
   });
 });

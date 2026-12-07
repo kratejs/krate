@@ -28,7 +28,7 @@ export async function resolveOAuthUser(
   if (current?.session) {
     const owner = await adapter.getUser(current.session.user.id);
     if (owner) {
-      await adapter.linkAccount({ ...account, userId: owner.id });
+      await adapter.linkAccount({ ...(await config.accounts.seal(account)), userId: owner.id });
       if (config.events.linkAccount) await config.events.linkAccount({ user: owner, account, profile });
       return { user: owner, account: { ...account, userId: owner.id }, isNewUser: false };
     }
@@ -41,7 +41,7 @@ export async function resolveOAuthUser(
       if (!allowDangerousLinking && !config.linking.automatic) {
         throw new AuthError("OAuthAccountNotLinked", "email already belongs to a user with another sign in method", 403);
       }
-      await adapter.linkAccount({ ...account, userId: existing.id });
+      await adapter.linkAccount({ ...(await config.accounts.seal(account)), userId: existing.id });
       if (config.events.linkAccount) await config.events.linkAccount({ user: existing, account, profile });
       return { user: existing, account: { ...account, userId: existing.id }, isNewUser: false };
     }
@@ -53,7 +53,7 @@ export async function resolveOAuthUser(
     email,
     emailVerified: (profileUser as { emailVerified?: Date | null }).emailVerified ?? null,
   } as Omit<AdapterUser, "id">);
-  await adapter.linkAccount({ ...account, userId: created.id });
+  await adapter.linkAccount({ ...(await config.accounts.seal(account)), userId: created.id });
   if (config.events.createUser) await config.events.createUser({ user: created });
   if (config.events.linkAccount) await config.events.linkAccount({ user: created, account, profile });
   return { user: created, account: { ...account, userId: created.id }, isNewUser: true };

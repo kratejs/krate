@@ -1,5 +1,8 @@
 // Compiled by `pnpm typecheck` with no augmentation: the session types are the
 // ones @krate/auth always had.
+import type { AccountTokenSource } from "../../src/accounts.js";
+import type { AuthInstance } from "../../src/index.js";
+import type { IssueTokenParams, JwkSet, JwksOptions, TokenClaims, TokenOptions, TokenVerifierOptions, VerifyTokenOptions } from "../../src/tokens/types.js";
 import type { AuthOptions, BaseSessionUser, DefaultSession, Session, User } from "../../src/types.js";
 import type { Equal, Expect } from "../helpers.js";
 
@@ -33,3 +36,15 @@ interface AuthJsStyleAdapter {
 }
 declare const authJsAdapter: AuthJsStyleAdapter;
 export const options: AuthOptions = { adapter: authJsAdapter };
+
+// Signed tokens: the instance methods and the programmatic-only options.
+export type TokenChecks = [
+  Expect<Equal<AuthInstance["issueToken"], (params?: IssueTokenParams) => Promise<string>>>,
+  Expect<Equal<AuthInstance["verifyToken"], (token: string, options?: VerifyTokenOptions) => Promise<TokenClaims | null>>>,
+  Expect<Equal<AuthInstance["jwks"], (options?: JwksOptions) => Promise<JwkSet>>>,
+  Expect<Equal<NonNullable<TokenOptions["jwks"]>["separatePostQuantum"], boolean | undefined>>,
+  Expect<Equal<AuthInstance["openAccountToken"], (account: AccountTokenSource | null | undefined, field: "access_token" | "refresh_token" | "id_token") => Promise<string | null>>>,
+  Expect<Equal<TokenVerifierOptions["maxStale"], number | undefined>>,
+];
+export const accountOptions: AuthOptions = { accounts: { sealTokens: true, requireSealed: true } };
+export const tokenOptions: AuthOptions = { tokens: { keys: "{\"keys\":[]}", audience: ["a"], maxAge: 60, jwks: { enabled: false } } };

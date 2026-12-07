@@ -2,7 +2,7 @@
 
 Authentication for [Krate](https://krate.js.org): OAuth and OpenID Connect
 providers, credentials, email magic links, Drizzle adapters, TOTP two-factor
-authentication and passkeys.
+authentication, passkeys, signed tokens with a JWKS endpoint, and optional post-quantum cryptography.
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](../../LICENSE)
 
@@ -53,5 +53,13 @@ Entry points:
   `registerPasskey`, `signInWithPasskey`.
 - `@krate/auth/drizzle` (plus `/sqlite`, `/pg`, `/mysql`, `/ddl`): Drizzle adapter and schemas.
 - `@krate/auth/memory`: in-memory adapter for tests.
+- `@krate/auth/tokens`: `generateSigningKey`, `createTokenVerifier` and `jwkThumbprint` for signed
+  tokens (`auth.issueToken()`, the `GET /api/auth/jwks` route).
+- `@krate/auth/seal`: `generateKemKey`, `sealTo` and `openSealed` to encrypt to a public key
+  (X-Wing, ML-KEM). Pairs with `accounts.sealTokens` and `auth.openAccountToken(account, field)`.
+- `@krate/auth/crypto/node`, `@krate/auth/crypto/webcrypto`: native crypto providers for
+  `crypto.providers`.
+- `@krate/auth/pqc` (plus `/ml-dsa`, `/ml-kem`, `/x-wing`): pure JS ML-DSA, ML-KEM and X-Wing,
+  loaded only when imported.
 
 Read the full guide at [krate.js.org/docs/features/authentication](https://krate.js.org/docs/features/authentication/).

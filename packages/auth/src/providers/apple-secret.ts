@@ -1,6 +1,6 @@
 import { p256 } from "@noble/curves/p256";
 import { b64urlDecode, b64urlEncode, concat, utf8 } from "../bytes.js";
-import { sha256Bytes } from "../crypto.js";
+import { sha256 } from "@noble/hashes/sha256";
 
 export interface AppleSecretOptions {
   teamId: string;
@@ -40,6 +40,6 @@ export function appleClientSecret(options: AppleSecretOptions): string {
   );
   const signingInput = `${header}.${payload}`;
   const key = scalarFromPkcs8(pemToDer(options.privateKey));
-  const signature = p256.sign(sha256Bytes(utf8(signingInput)), key, { lowS: false }).toCompactRawBytes();
+  const signature = p256.sign(sha256(utf8(signingInput)), key, { lowS: false }).toCompactRawBytes();
   return `${signingInput}.${b64urlEncode(concat(signature))}`;
 }

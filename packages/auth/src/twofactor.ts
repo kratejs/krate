@@ -18,8 +18,8 @@ function adapterFor(ctx: RequestContext): Adapter & Required<Pick<Adapter, "getT
   return adapter as ReturnType<typeof adapterFor>;
 }
 
-function openSecret(ctx: RequestContext, record: TwoFactorRecord): string {
-  const secret = unsealString(record.secret, ctx.secrets, SEAL_PURPOSE);
+async function openSecret(ctx: RequestContext, record: TwoFactorRecord): Promise<string> {
+  const secret = await unsealString(ctx.config.crypto, record.secret, ctx.secrets, SEAL_PURPOSE);
   if (!secret) throw new AuthError("Configuration", "the stored two-factor secret cannot be decrypted with the configured AUTH_SECRET", 500);
   return secret;
 }
@@ -43,14 +43,14 @@ async function checkCode(ctx: RequestContext, adapter: ReturnType<typeof adapter
   const record = await adapter.getTwoFactor(userId);
   if (!record || !record.confirmed) return null;
   if (looksLikeTotp(ctx, code)) {
-    const counter = verifyTotp(code, openSecret(ctx, record), { ...totpOptions(ctx), lastUsedCounter: record.lastUsedCounter });
+    const counter = await verifyTotp(ctx.config.crypto, code, await openSecret(ctx, record), { ...totpOptions(ctx), lastUsedCounter: record.lastUsedCounter });
     if (counter === null) return { ok: false, record, usedBackupCode: false };
     const next = { ...record, lastUsedCounter: counter };
     await adapter.upsertTwoFactor(next);
     return { ok: true, record: next, usedBackupCode: false };
   }
   if (allowBackup) {
-    const remaining = consumeBackupCode(code, record.backupCodes);
+    const remaining = await consumeBackupCode(ctx.config.crypto, code, record.backupCodes);
     if (remaining) {
       const next = { ...record, backupCodes: remaining };
       await adapter.upsertTwoFactor(next);
@@ -104,13 +104,13 @@ async function status(ctx: RequestContext): Promise<Response> {
 async function setup(ctx: RequestContext): Promise<Response> {
   const adapter = adapterFor(ctx);
   const body = await parseBody(ctx.request);
-  assertCsrf(ctx, body.csrfToken);
+  await assertCsrf(ctx, body.csrfToken);
   const { session } = await requireSession(ctx);
   const existing = await adapter.getTwoFactor(session.user.id);
   if (existing?.confirmed) throw new AuthError("AlreadyEnabled", "two-factor authentication is already enabled; disable it first", 409);
   const options = ctx.config.twoFactor;
-  const secret = generateSecret(options.algorithm);
-  await adapter.upsertTwoFactor({ userId: session.user.id, secret: sealString(secret, ctx.secret, SEAL_PURPOSE), backupCodes: [], confirmed: false, lastUsedCounter: null });
+  const secret = generateSecret(ctx.config.crypto, options.algorithm);
+  await adapter.upsertTwoFactor({ userId: session.user.id, secret: await sealString(ctx.config.crypto, secret, ctx.secret, SEAL_PURPOSE), backupCodes: [], confirmed: false, lastUsedCounter: null });
   return jsonResponse({
     secret,
     otpauthUrl: otpauthUrl({ secret, account: describeAccount(session.user), issuer: options.issuer, digits: options.digits, period: options.period, algorithm: options.algorithm }),
@@ -123,15 +123,15 @@ async function setup(ctx: RequestContext): Promise<Response> {
 async function enable(ctx: RequestContext): Promise<Response> {
   const adapter = adapterFor(ctx);
   const body = await parseBody(ctx.request);
-  assertCsrf(ctx, body.csrfToken);
+  await assertCsrf(ctx, body.csrfToken);
   const { session } = await requireSession(ctx);
   limit(ctx, "2fa-enable", session.user.id, 5);
   const record = await adapter.getTwoFactor(session.user.id);
   if (!record) throw new AuthError("NotStarted", "start the setup first", 409);
   if (record.confirmed) throw new AuthError("AlreadyEnabled", "two-factor authentication is already enabled", 409);
-  const counter = verifyTotp(body.code ?? "", openSecret(ctx, record), { ...totpOptions(ctx), lastUsedCounter: null });
+  const counter = await verifyTotp(ctx.config.crypto, body.code ?? "", await openSecret(ctx, record), { ...totpOptions(ctx), lastUsedCounter: null });
   if (counter === null) throw new AuthError("InvalidCode", "that code is not valid", 401);
-  const codes = generateBackupCodes(ctx.config.twoFactor.backupCodes);
+  const codes = await generateBackupCodes(ctx.config.crypto, ctx.config.twoFactor.backupCodes);
   await adapter.upsertTwoFactor({ ...record, confirmed: true, backupCodes: codes.stored, lastUsedCounter: counter });
   await setFlag(ctx, adapter, session.user.id, true);
   const jar = new ResponseCookies();
@@ -143,7 +143,7 @@ async function enable(ctx: RequestContext): Promise<Response> {
 async function disable(ctx: RequestContext): Promise<Response> {
   const adapter = adapterFor(ctx);
   const body = await parseBody(ctx.request);
-  assertCsrf(ctx, body.csrfToken);
+  await assertCsrf(ctx, body.csrfToken);
   const { session } = await requireSession(ctx);
   limit(ctx, "2fa-disable", session.user.id, 5);
   const result = await checkCode(ctx, adapter, session.user.id, body.code ?? "", true);
@@ -159,12 +159,12 @@ async function disable(ctx: RequestContext): Promise<Response> {
 async function regenerate(ctx: RequestContext): Promise<Response> {
   const adapter = adapterFor(ctx);
   const body = await parseBody(ctx.request);
-  assertCsrf(ctx, body.csrfToken);
+  await assertCsrf(ctx, body.csrfToken);
   const { session } = await requireSession(ctx);
   limit(ctx, "2fa-backup", session.user.id, 5);
   const result = await checkCode(ctx, adapter, session.user.id, body.code ?? "", false);
   if (!result?.ok) throw new AuthError("InvalidCode", "that code is not valid", 401);
-  const codes = generateBackupCodes(ctx.config.twoFactor.backupCodes);
+  const codes = await generateBackupCodes(ctx.config.crypto, ctx.config.twoFactor.backupCodes);
   await adapter.upsertTwoFactor({ ...result.record, backupCodes: codes.stored });
   return jsonResponse({ backupCodes: codes.plain });
 }
@@ -173,7 +173,7 @@ async function verifyPending(ctx: RequestContext): Promise<Response> {
   const { config, cookies } = ctx;
   const adapter = adapterFor(ctx);
   const body = await parseBody(ctx.request);
-  assertCsrf(ctx, body.csrfToken);
+  await assertCsrf(ctx, body.csrfToken);
   const raw = requestCookies(ctx.request)[cookies.pendingTwoFactor.name];
   const pending = raw ? ((await config.decode({ token: raw, secret: ctx.secrets, salt: cookies.pendingTwoFactor.name })) as (PendingTwoFactor & Record<string, unknown>) | null) : null;
   if (!pending?.uid) throw new AuthError("SessionExpired", "the sign in expired, start again", 401);

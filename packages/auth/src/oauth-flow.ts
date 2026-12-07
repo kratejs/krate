@@ -63,7 +63,7 @@ function checkCookieOptions(provider: OAuthConfig, base: CookieSpec): CookieOpti
 // body, no CSRF token).
 export async function startOAuth(ctx: RequestContext, provider: OAuthConfig, direct?: { callbackUrl?: string; params?: Record<string, string> }): Promise<Response> {
   const body = direct ? { callbackUrl: direct.callbackUrl } : await parseBody(ctx.request);
-  if (!direct) assertCsrf(ctx, (body as Record<string, string>).csrfToken);
+  if (!direct) await assertCsrf(ctx, (body as Record<string, string>).csrfToken);
   limit(ctx, "oauth-start");
   if (!provider.clientId) throw new AuthError("Configuration", `missing client id for ${provider.id} (set AUTH_${provider.id.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_ID)`, 500);
   const resolved = await discover(provider);
@@ -83,20 +83,20 @@ export async function startOAuth(ctx: RequestContext, provider: OAuthConfig, dir
   const seal = (claims: Record<string, unknown>, name: string) => config.encode({ token: claims, secret: ctx.secrets, salt: name, maxAge: 900 });
 
   if (checks.includes("state") || usesFormPost(resolved)) {
-    const state = randomToken(24);
+    const state = randomToken(24, ctx.config.crypto.randomBytes);
     url.searchParams.set("state", state);
     jar.set(cookies.state.name, await seal({ state, callbackUrl }, cookies.state.name), checkCookieOptions(provider, cookies.state));
   } else {
     jar.set(cookies.state.name, await seal({ callbackUrl }, cookies.state.name), checkCookieOptions(provider, cookies.state));
   }
   if (checks.includes("pkce")) {
-    const verifier = randomToken(32);
-    url.searchParams.set("code_challenge", b64urlEncode(sha256Bytes(verifier)));
+    const verifier = randomToken(32, ctx.config.crypto.randomBytes);
+    url.searchParams.set("code_challenge", b64urlEncode(await sha256Bytes(ctx.config.crypto, verifier)));
     url.searchParams.set("code_challenge_method", "S256");
     jar.set(cookies.pkceCodeVerifier.name, await seal({ verifier }, cookies.pkceCodeVerifier.name), checkCookieOptions(provider, cookies.pkceCodeVerifier));
   }
   if (checks.includes("nonce") && resolved.type === "oidc") {
-    const nonce = randomToken(24);
+    const nonce = randomToken(24, ctx.config.crypto.randomBytes);
     url.searchParams.set("nonce", nonce);
     jar.set(cookies.nonce.name, await seal({ nonce }, cookies.nonce.name), checkCookieOptions(provider, cookies.nonce));
   }

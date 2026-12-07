@@ -11,15 +11,15 @@ import { readSession, requestCookies } from "./session.js";
 import { assertCsrf, handleCredentials, handleSignOut, parseBody, resolveCallbackUrl } from "./signin.js";
 import type { CredentialsConfig, EmailConfig, OAuthConfig } from "./types.js";
 
-export function csrfFor(ctx: RequestContext, jar: ResponseCookies): string {
-  const existing = verifyCsrfCookie(requestCookies(ctx.request)[ctx.cookies.csrfToken.name], ctx.secrets);
+export async function csrfFor(ctx: RequestContext, jar: ResponseCookies): Promise<string> {
+  const existing = await verifyCsrfCookie(ctx.config.crypto, requestCookies(ctx.request)[ctx.cookies.csrfToken.name], ctx.secrets);
   if (existing?.valid) return existing.token;
-  const fresh = createCsrfToken(ctx.secret);
+  const fresh = await createCsrfToken(ctx.config.crypto, ctx.secret);
   jar.set(ctx.cookies.csrfToken.name, fresh.cookieValue, ctx.cookies.csrfToken.options);
   return fresh.token;
 }
 
-function actionSegments(ctx: RequestContext): string[] | null {
+function actionSegments(ctx: { config: ResolvedConfig; url: URL }): string[] | null {
   const base = ctx.config.basePath.replace(/\/+$/, "");
   const path = ctx.url.pathname;
   const idx = path.indexOf(base + "/");
@@ -45,6 +45,9 @@ export async function handleAuth(request: Request, config: ResolvedConfig): Prom
   let ctx: RequestContext | null = null;
   try {
     if (!config.enabled) return jsonResponse({ error: "Disabled" }, { status: 404 });
+    // The public key set needs no session, secret or trusted host.
+    const jwks = await jwksRoute(config, request);
+    if (jwks) return jwks;
     ctx = createContext(config, request);
     const segments = actionSegments(ctx);
     if (!segments) return jsonResponse({ error: "NotFound" }, { status: 404 });
@@ -53,6 +56,21 @@ export async function handleAuth(request: Request, config: ResolvedConfig): Prom
   } catch (err) {
     return failure(ctx, request, err);
   }
+}
+
+const JWKS_HEADERS = { "content-type": "application/jwk-set+json", "cache-control": "public, max-age=300" };
+
+// GET {basePath}/jwks, and {basePath}/jwks/pq when post-quantum keys are served apart.
+async function jwksRoute(config: ResolvedConfig, request: Request): Promise<Response | null> {
+  const { tokens } = config;
+  if (request.method.toUpperCase() !== "GET") return null;
+  const segments = actionSegments({ config, url: new URL(request.url) });
+  if (!segments || segments[0] !== "jwks" || segments.length > 2) return null;
+  const pq = segments[1] === "pq";
+  if (segments.length === 2 && !(pq && tokens.separatePostQuantum)) return null;
+  if (!tokens.configured || !tokens.jwksEnabled) return null;
+  const set = await tokens.jwks(tokens.separatePostQuantum ? { postQuantum: pq } : undefined);
+  return new Response(JSON.stringify(set), { status: 200, headers: JWKS_HEADERS });
 }
 
 async function route(ctx: RequestContext, segments: string[]): Promise<Response | null> {
@@ -67,7 +85,7 @@ async function route(ctx: RequestContext, segments: string[]): Promise<Response 
     case "csrf": {
       if (method !== "GET") return null;
       const jar = new ResponseCookies();
-      return jsonResponse({ csrfToken: csrfFor(ctx, jar) }, { jar });
+      return jsonResponse({ csrfToken: await csrfFor(ctx, jar) }, { jar });
     }
     case "session": {
       const jar = new ResponseCookies();
@@ -77,7 +95,7 @@ async function route(ctx: RequestContext, segments: string[]): Promise<Response 
       }
       if (method === "POST") {
         const body = (await request.json().catch(() => ({}))) as { csrfToken?: string; data?: unknown };
-        assertCsrf(ctx, body.csrfToken);
+        await assertCsrf(ctx, body.csrfToken);
         const state = await readSession(ctx, jar, { update: body.data });
         return jsonResponse(state.session, { jar });
       }
@@ -94,7 +112,7 @@ async function route(ctx: RequestContext, segments: string[]): Promise<Response 
           if (err) target.searchParams.set("error", err);
           return redirectResponse(ctx, target.toString(), jar);
         }
-        const token = csrfFor(ctx, jar);
+        const token = await csrfFor(ctx, jar);
         const page = signInPage({ ctx, csrfToken: token, callbackUrl, error: ctx.url.searchParams.get("error") });
         jar.apply(page.headers);
         return page;
@@ -127,7 +145,7 @@ async function route(ctx: RequestContext, segments: string[]): Promise<Response 
       if (method === "GET") {
         const jar = new ResponseCookies();
         const callbackUrl = await sanitizeRedirect(ctx, ctx.url.searchParams.get("callbackUrl"));
-        const page = signOutPage({ ctx, csrfToken: csrfFor(ctx, jar), callbackUrl });
+        const page = signOutPage({ ctx, csrfToken: await csrfFor(ctx, jar), callbackUrl });
         jar.apply(page.headers);
         return page;
       }
@@ -145,7 +163,7 @@ async function route(ctx: RequestContext, segments: string[]): Promise<Response 
       if (method === "GET") {
         const jar = new ResponseCookies();
         const callbackUrl = await sanitizeRedirect(ctx, ctx.url.searchParams.get("callbackUrl"));
-        const page = twoFactorPage(ctx, csrfFor(ctx, jar), callbackUrl, ctx.url.searchParams.get("error"));
+        const page = twoFactorPage(ctx, await csrfFor(ctx, jar), callbackUrl, ctx.url.searchParams.get("error"));
         jar.apply(page.headers);
         return page;
       }

@@ -6,7 +6,7 @@ import { clearDiscoveryCache } from "./oauth-flow";
 import { genericOAuth } from "./providers/oauth";
 import { email } from "./providers/email";
 import { resetRateLimits } from "./ratelimit";
-import { ORIGIN, makeClient, type Client } from "./test-utils";
+import { ORIGIN, makeClient, testSuite, type Client } from "./test-utils";
 import type { AuthOptions } from "./types";
 
 interface IdpCall {
@@ -121,7 +121,7 @@ describe("oauth sign in", () => {
 
     const token = idp.calls.find((call) => call.url.pathname === "/token")!;
     const verifier = token.body.get("code_verifier")!;
-    expect(b64urlEncode(sha256Bytes(verifier))).toBe(url.searchParams.get("code_challenge"));
+    expect(b64urlEncode(await sha256Bytes(testSuite, verifier))).toBe(url.searchParams.get("code_challenge"));
     expect(token.body.get("code")).toBe("auth-code");
     expect(token.body.get("grant_type")).toBe("authorization_code");
     expect(new Headers(token.init.headers).get("authorization")).toBe(`Basic ${btoa("client-id:client-secret")}`);
@@ -430,7 +430,7 @@ describe("email magic links", () => {
     expect(sent[0]!.identifier).toBe("ada@example.com");
     expect(adapter.store.tokens).toHaveLength(1);
     expect(adapter.store.tokens[0]!.token).not.toBe(sent[0]!.token);
-    expect(adapter.store.tokens[0]!.token).toBe(hex(sha256Bytes(`${sent[0]!.token}${"test-secret-with-plenty-of-entropy-0123456789"}`)));
+    expect(adapter.store.tokens[0]!.token).toBe(hex(await sha256Bytes(testSuite, `${sent[0]!.token}${"test-secret-with-plenty-of-entropy-0123456789"}`)));
 
     const link = new URL(sent[0]!.url);
     const done = await c.request(link.pathname + link.search);

@@ -1,5 +1,8 @@
 import type { CookieOptions } from "./cookies.js";
 import type { Secret, TokenClaims } from "./crypto.js";
+import type { AccountOptions } from "./accounts.js";
+import type { TokenOptions } from "./tokens/types.js";
+import type { CryptoOptions, SignatureAlg } from "./crypto/types.js";
 
 export type Awaitable<T> = T | Promise<T>;
 
@@ -330,6 +333,11 @@ export interface PasskeyOptions {
   residentKey?: "required" | "preferred" | "discouraged";
   attestation?: "none" | "indirect" | "direct" | "enterprise";
   timeout?: number;
+  /**
+   * Signature algorithms to offer and accept, in preference order.
+   * Defaults to ["ES256", "EdDSA", "RS256"]. The ML-DSA entries need a post-quantum provider in `crypto.providers`.
+   */
+  algorithms?: SignatureAlg[];
 }
 
 export interface ProtectRule {
@@ -353,6 +361,12 @@ export interface AuthOptions {
   trustHost?: boolean;
   debug?: boolean;
   logger?: Partial<Logger>;
+  /** Cryptography providers. Programmatic only. */
+  crypto?: CryptoOptions;
+  /** Signed tokens (JWS) other services verify with public keys, and the JWKS endpoint. Programmatic only. */
+  tokens?: TokenOptions;
+  /** Sealing of the OAuth tokens stored with a linked account. Programmatic only. */
+  accounts?: AccountOptions;
   session?: SessionOptions;
   jwt?: JwtOptions;
   pages?: PagesOptions;
@@ -376,7 +390,7 @@ export interface DeclarativeProvider {
   options?: Record<string, any>;
 }
 
-export interface DeclarativeConfig extends Omit<AuthOptions, "providers" | "adapter" | "callbacks" | "events" | "logger" | "secret" | "jwt"> {
+export interface DeclarativeConfig extends Omit<AuthOptions, "providers" | "adapter" | "callbacks" | "events" | "logger" | "secret" | "jwt" | "crypto" | "tokens" | "accounts"> {
   providers?: DeclarativeProvider[];
   adapter?: { dialect?: "sqlite" | "postgres" | "mysql"; tables?: Record<string, string> };
 }
