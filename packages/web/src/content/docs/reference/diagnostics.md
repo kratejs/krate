@@ -1276,6 +1276,12 @@ forbidden() and unauthorized() answer one request with a 403 or 401 page, so the
 
 `cacheLife`, `cacheTag`, `updateTag` and `refresh` from `next/cache` have no Krate equivalent, so importing one is a build error that names the file and the import (the alternative is bundling the real `next` package, which fails inside it). The `"use cache"` directive is not implemented either: the function still runs, on every render instead of being cached, so it is a warning. Replace them with `export const revalidate` on the page, the `revalidate` and `tags` options of `fetch`, or `unstable_cache(fn, keys, { revalidate, tags })`.
 
+### KR8606
+
+**Pages Router data export is never called**
+
+`getStaticProps`, `getStaticPaths`, `getServerSideProps` and `getInitialProps` are Next.js Pages Router data functions. Krate does not call them, so the page component renders without the props they would have returned, which usually shows as an empty list or a TypeError such as `Cannot read properties of undefined` when the page builds. Fetch the data in the page itself: make the default export `async` and read the data there (add `export const revalidate = 60` for ISR, or `export const dynamic = "force-dynamic"` to render per request), and replace `getStaticPaths` with `export function generateStaticParams()`. This is a warning.
+
 ### KR8701
 
 **3D scene runs on the runtime path**

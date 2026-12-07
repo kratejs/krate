@@ -609,9 +609,13 @@ aid, not a full React runtime - see
 
 ## What is intentionally different
 
-- No `getServerSideProps` / `getStaticProps` - use render modes
+- No `getServerSideProps` / `getStaticProps` / `getStaticPaths` /
+  `getInitialProps` - use render modes
   (`export const config = { ssr: true }`, or Next-style `export const dynamic` /
-  `revalidate`) and async server components.
+  `revalidate`), async server components and `generateStaticParams`. The
+  build never calls these exports, so a page that still has one renders
+  without its props; the build warns about each one (KR8606) and names the
+  replacement.
 - Catch-all params (`[...slug]`) are a `/`-joined string in the page's `params`
   prop, not `string[]`. `useParams()` returns the array, like Next.js. The
   migrator drops a `slug.join("/")` on such a param and lists any other array use
