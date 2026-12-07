@@ -129,3 +129,85 @@ func TestBrowserThreeChunks(t *testing.T) {
 	}
 	t.Logf("%s", out)
 }
+
+// The @krate/konva Stage is a renderer component with a vendored engine like
+// the @krate/three Canvas: behind lazy(), Konva and the engine load with the
+// chunk and the page script ships without them.
+func TestKonvaStageBehindLazyCarriesTheEngine(t *testing.T) {
+	t.Parallel()
+	e2eEnv(t)
+	repo, err := repoRootPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeSrc := filepath.Join(repo, "packages", "runtime")
+	if _, err := os.Stat(filepath.Join(runtimeSrc, "dist", "krate-runtime.js")); err != nil {
+		requireE2E(t, "the runtime package is not built: %v", err)
+		t.Skip("runtime dist not available")
+	}
+	konvaPkg := filepath.Join(repo, "packages", "konva")
+	konvaLib := filepath.Join(konvaPkg, "node_modules", "konva")
+	if _, err := os.Stat(filepath.Join(konvaLib, "package.json")); err != nil {
+		requireE2E(t, "konva is not installed for packages/konva (run pnpm install): %v", err)
+		t.Skip("konva not installed")
+	}
+	root := t.TempDir()
+	writeProjectFile(t, root, "package.json", `{"name":"konva-lazy","private":true,"type":"module"}`)
+	writeProjectFile(t, root, "src/parts/board.tsx", `import { Layer, Rect, Stage } from "@krate/konva";
+
+export function Board(props: { fill: string }) {
+  return (
+    <Stage width={200} height={100}>
+      <Layer>
+        <Rect x={10} y={10} width={50} height={50} fill={props.fill} />
+      </Layer>
+    </Stage>
+  );
+}
+`)
+	writeProjectFile(t, root, "src/pages/index.tsx", `import { lazy } from "react";
+import { createSignal, Suspense } from "@krate/runtime";
+
+const Board = lazy(() => import("../parts/board").then((m) => ({ default: m.Board })));
+
+export default function Page() {
+  const [fill, setFill] = createSignal("red");
+  return (
+    <main>
+      <button id="go" onClick={() => setFill("blue")}>{fill()}</button>
+      <Suspense fallback={<p>loading</p>}>
+        <Board fill={fill()} />
+      </Suspense>
+    </main>
+  );
+}
+`)
+	modules := filepath.Join(root, "node_modules")
+	if err := os.MkdirAll(filepath.Join(modules, "@krate"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{
+		filepath.Join(modules, "@krate", "runtime"): runtimeSrc,
+		filepath.Join(modules, "@krate", "konva"):   konvaPkg,
+		filepath.Join(modules, "konva"):             konvaLib,
+	} {
+		if err := os.Symlink(target, link); err != nil {
+			t.Skipf("cannot link %s: %v", target, err)
+		}
+	}
+	cfg := config.Default()
+	cfg.PagesDir = filepath.Join(root, "src", "pages")
+	cfg.OutDir = filepath.Join(root, "dist")
+	cfg.Minify = true
+	if out, err := captureBuild(New(root, cfg)); err != nil {
+		t.Fatalf("BuildAll: %v\n%s", err, out)
+	}
+	page, chunk := oneFile(t, cfg.OutDir, "index.*.js"), oneFile(t, cfg.OutDir, "lazy-Board.*.js")
+	const engine = "Konva"
+	if strings.Contains(page, engine) || len(page) > 4096 {
+		t.Errorf("the page script is %d bytes and holds Konva: %v", len(page), strings.Contains(page, engine))
+	}
+	if !strings.Contains(chunk, engine) {
+		t.Errorf("the lazy chunk (%d bytes) does not hold Konva", len(chunk))
+	}
+}
