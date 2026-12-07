@@ -91,3 +91,50 @@ func summarizeBundleError(msg string) string {
 	}
 	return strings.Join(other, "; ")
 }
+
+// failureRepeats collapses build failures that carry the same message for
+// many pages: the first page's failure is reported in full, and flush names
+// how many more pages failed the same way.
+type failureRepeats struct {
+	seen  map[string][]string
+	order []string
+}
+
+// first reports whether key (a failure's message) is new; label names the page
+// otherwise recorded as a repeat.
+func (f *failureRepeats) first(key, label string) bool {
+	if pages, ok := f.seen[key]; ok {
+		f.seen[key] = append(pages, label)
+		return false
+	}
+	if f.seen == nil {
+		f.seen = map[string][]string{}
+	}
+	f.seen[key] = nil
+	f.order = append(f.order, key)
+	return true
+}
+
+// flush returns one note for every failure that repeated, and forgets all
+// failures.
+func (f *failureRepeats) flush() []string {
+	var notes []string
+	for _, k := range f.order {
+		pages := f.seen[k]
+		if len(pages) == 0 {
+			continue
+		}
+		shown := pages
+		if len(shown) > 3 {
+			shown = shown[:3]
+		}
+		list := strings.Join(shown, ", ")
+		if len(pages) > len(shown) {
+			list += fmt.Sprintf(" and %d more", len(pages)-len(shown))
+		}
+		notes = append(notes, fmt.Sprintf("the error above also failed %d more %s (identical messages hidden): %s",
+			len(pages), plural(len(pages), "page", "pages"), list))
+	}
+	f.seen, f.order = nil, nil
+	return notes
+}
