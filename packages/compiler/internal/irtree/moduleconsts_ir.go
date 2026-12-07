@@ -243,40 +243,42 @@ func collectModuleLets(prog *ast.Program) map[string]bool {
 }
 
 // moduleConstOrder sorts the used constants so each one follows the
-// constants its initializer reads (alphabetical among independent ones).
+// constants its initializer reads, directly or through the functions it calls
+// (`const w = [weight(0)]` runs weight where it is declared, so what weight
+// calls is declared first). Independent ones stay alphabetical.
 func (b *builder) moduleConstOrder(used map[string]bool) []string {
-	names := make([]string, 0, len(used))
-	for name := range used {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	var out []string
-	state := map[string]int{} // 1 visiting, 2 done
-	var visit func(string)
-	visit = func(name string) {
-		if state[name] != 0 {
-			return
+	reads := map[string][]string{}
+	var follow func(key string, refs map[string]bool, self string)
+	follow = func(key string, refs map[string]bool, self string) {
+		names := make([]string, 0, len(refs))
+		for ref := range refs {
+			if ref != self {
+				names = append(names, ref)
+			}
 		}
-		state[name] = 1
-		if js := b.moduleInitJS(name); js != "" {
-			deps := make([]string, 0)
-			for ref := range b.moduleInitRefs(name, js) {
-				if used[ref] && ref != name {
-					deps = append(deps, ref)
+		sort.Strings(names)
+		reads[key] = names
+		for _, ref := range names {
+			if used[ref] {
+				continue
+			}
+			if _, done := reads["fn "+ref]; done {
+				continue
+			}
+			if fn := b.pageFn(ref); fn != nil && !b.isModuleBinding(ref) {
+				if js := b.fnJS(ref, fn); js != "" {
+					reads["fn "+ref] = nil
+					follow("fn "+ref, jsIdentRefs(js), ref)
 				}
 			}
-			sort.Strings(deps)
-			for _, d := range deps {
-				visit(d)
-			}
 		}
-		state[name] = 2
-		out = append(out, name)
 	}
-	for _, name := range names {
-		visit(name)
+	for name := range used {
+		if js := b.moduleInitJS(name); js != "" {
+			follow(name, b.moduleInitRefs(name, js), name)
+		}
 	}
-	return out
+	return hoistOrder(used, reads)
 }
 
 // moduleInitRefs returns the identifiers a module binding's initializer
