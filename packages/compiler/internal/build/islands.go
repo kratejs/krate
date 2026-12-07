@@ -1536,16 +1536,15 @@ func injectIslandTagsFrom(src, spec string) string {
 // its title and meta tags.
 func islandTagsPlugin(root string) api.Plugin {
 	const ns = "krate-island-tags"
-	// Head and Image are the boundary versions, which a client component's
+	// Head, Image and Link are the boundary versions, which a client component's
 	// server render module also uses (see boundaryLinkShim), so both renders
 	// agree.
 	contents := `import { h, Fragment } from "preact";
 const none = () => null;
-export { Head, Image } from "krate-boundary-tags";
+export { Head, Image, Link } from "krate-boundary-tags";
 export const Script = none, Style = none, Icon = none;
 export const Suspense = (p) => h(Fragment, null, p.children);
 export const SyntaxHighlight = (p) => h("pre", null, h("code", null, p.children));
-export const Link = (p) => { const { children, prefetch, replace, scroll, ...rest } = p; return h("a", rest, children); };
 `
 	return api.Plugin{
 		Name: "krate-island-tags",
