@@ -310,7 +310,7 @@ export function injectFlashNotice(page: string, cookieValue: string, p: FlashPay
   const m = msgs.length > 0 ? re.exec(page) : null;
   if (!m) {
     const end = page.toLowerCase().lastIndexOf("</body");
-    if (end < 0) return null;
+    if (end === -1) return null;
     const carrier = '<template data-krate-action="' + escapeHTML(p.a) + '" data-krate-flash="' + escapeHTML(cookieValue) + '"></template>';
     return page.slice(0, end) + carrier + page.slice(end);
   }
