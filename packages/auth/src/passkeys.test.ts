@@ -5,9 +5,11 @@ import { encodeCbor } from "./cbor";
 import { credentials } from "./providers/credentials";
 import { passkey } from "./providers/passkey";
 import { resetRateLimits } from "./ratelimit";
-import { Client, ORIGIN, makeClient } from "./test-utils";
+import { AuthError } from "./errors";
+import { node } from "./crypto/node";
+import { pqc } from "./pqc/index";
+import { Client, ORIGIN, makeAuth, makeClient, totpCode } from "./test-utils";
 import { VirtualAuthenticator, type Alg, type Tamper } from "./test-authenticator";
-import { totp } from "./totp";
 import type { AuthOptions } from "./types";
 
 beforeEach(() => resetRateLimits());
@@ -370,7 +372,7 @@ describe("with two-factor authentication", () => {
     await register(c, authn, { email: "ada@example.com" });
     const user = (await adapter.getUserByEmail("ada@example.com"))!;
     const setup2fa = (await (await jpost(c, "/api/auth/2fa/setup")).json()) as { secret: string };
-    expect((await jpost(c, "/api/auth/2fa/enable", { code: totp(setup2fa.secret, { digits: 6, period: 30, algorithm: "SHA1" }) })).status).toBe(200);
+    expect((await jpost(c, "/api/auth/2fa/enable", { code: await totpCode(setup2fa.secret, { digits: 6, period: 30, algorithm: "SHA1" }) })).status).toBe(200);
     return { base, authn, user };
   }
 
@@ -400,5 +402,133 @@ describe("encoding", () => {
     const options = (await (await jpost(c, "/api/auth/passkey/register/options", { email: "a@example.com" })).json()) as any;
     expect(b64urlDecode(options.challenge)).toHaveLength(32);
     expect(new TextDecoder().decode(b64urlDecode(options.user.id))).toMatch(/^[0-9a-f-]{36}$/);
+  });
+});
+
+describe("configurable algorithms", () => {
+  const LEVELS: Array<[Alg, "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87", number, number]> = [
+    [-48, "ML-DSA-44", 1312, 2420],
+    [-49, "ML-DSA-65", 1952, 3309],
+    [-50, "ML-DSA-87", 2592, 4627],
+  ];
+  const pq = (extra: AuthOptions = {}): AuthOptions => ({ crypto: { providers: [pqc()] }, ...extra });
+  const nodeSupportsDsa = node().signature?.("ML-DSA-65") !== undefined;
+
+  for (const [alg, name] of LEVELS) {
+    it(`registers and authenticates with ${name}`, async () => {
+      const { c, adapter } = setup(pq({ passkeys: { algorithms: [name, "ES256"] } }));
+      const authn = new VirtualAuthenticator({ alg });
+      const { options, verifyRes } = await register(c, authn, { email: "pq@example.com" });
+      expect(options.pubKeyCredParams.map((p: any) => p.alg)).toEqual([alg, -7]);
+      expect(verifyRes!.status).toBe(200);
+      const fresh = makeClient({ providers: [passkey()], adapter, session: { strategy: "jwt" }, ...pq({ passkeys: { algorithms: [name] } }) });
+      const { res } = await login(fresh, authn);
+      expect(res.status).toBe(200);
+      expect((await fresh.session()).user.email).toBe("pq@example.com");
+      expect((await adapter.getAuthenticator!(authn.id))?.counter).toBe(1);
+    });
+
+    it.skipIf(!nodeSupportsDsa)(`verifies ${name} with the node provider first in the list`, async () => {
+      const options = { crypto: { providers: [node(), pqc()] }, passkeys: { algorithms: [name] } } satisfies AuthOptions;
+      const { c, adapter } = setup(options);
+      const authn = new VirtualAuthenticator({ alg });
+      expect((await register(c, authn, { email: "n@example.com" })).verifyRes!.status).toBe(200);
+      expect(c.auth.config().crypto.providerFor("signature", name)).toBe("node");
+      const fresh = makeClient({ providers: [passkey()], adapter, session: { strategy: "jwt" }, ...options });
+      expect((await login(fresh, authn)).res.status).toBe(200);
+    });
+
+    it(`rejects a ${name} key or signature of the wrong length`, async () => {
+      const { c, adapter } = setup(pq({ passkeys: { algorithms: [name] } }));
+      const authn = new VirtualAuthenticator({ alg });
+      const keyLength = LEVELS.find((l) => l[0] === alg)![2];
+      const shortKey = encodeCbor(new Map<any, any>([[1, 7], [3, alg], [-1, new Uint8Array(keyLength - 1)]]));
+      const badKey = await register(c, authn, { email: "short@example.com" }, { coseOverride: shortKey });
+      expect(badKey.verifyRes!.status).toBe(401);
+      const wrongKty = encodeCbor(new Map<any, any>([[1, 3], [3, alg], [-1, new Uint8Array(keyLength)]]));
+      expect((await register(c, authn, { email: "kty@example.com" }, { coseOverride: wrongKty })).verifyRes!.status).toBe(401);
+      expect(adapter.store.authenticators.size).toBe(0);
+
+      expect((await register(c, authn, { email: "ok@example.com" })).verifyRes!.status).toBe(200);
+      const fresh = () => makeClient({ providers: [passkey()], adapter, session: { strategy: "jwt" }, ...pq({ passkeys: { algorithms: [name] } }) });
+      const sigLength = LEVELS.find((l) => l[0] === alg)![3];
+      for (const resize of [(s: Uint8Array) => s.subarray(0, sigLength - 1), (s: Uint8Array) => new Uint8Array([...s, 0])]) {
+        const c2 = fresh();
+        expect((await login(c2, authn, { signature: resize })).res.status).toBe(401);
+        expect(await c2.session()).toBeNull();
+      }
+      const flipped = fresh();
+      expect((await login(flipped, authn, { signature: (s) => Uint8Array.from(s, (b, i) => (i === 10 ? b ^ 1 : b)) })).res.status).toBe(401);
+      expect((await login(fresh(), authn)).res.status).toBe(200);
+    });
+  }
+
+  it("sends pubKeyCredParams in the configured preference order", async () => {
+    const { c } = setup(pq({ passkeys: { algorithms: ["EdDSA", "ML-DSA-65", "ES256"] } }));
+    const { options } = await register(c, new VirtualAuthenticator({ alg: -8 }), { email: "o@example.com" });
+    expect(options.pubKeyCredParams).toEqual([
+      { type: "public-key", alg: -8 },
+      { type: "public-key", alg: -49 },
+      { type: "public-key", alg: -7 },
+    ]);
+  });
+
+  it("defaults to ES256, EdDSA and RS256", async () => {
+    const { c } = setup();
+    const { options } = await register(c, new VirtualAuthenticator(), { email: "d@example.com" });
+    expect(options.pubKeyCredParams.map((p: any) => p.alg)).toEqual([-7, -8, -257]);
+    expect(c.auth.config().passkeys.algorithms).toEqual(["ES256", "EdDSA", "RS256"]);
+  });
+
+  it("rejects a credential whose algorithm was not offered", async () => {
+    const { c, adapter } = setup(pq({ passkeys: { algorithms: ["ML-DSA-65"] } }));
+    const { verifyRes } = await register(c, new VirtualAuthenticator({ alg: -7 }), { email: "es@example.com" });
+    expect(verifyRes!.status).toBe(401);
+    expect(adapter.store.authenticators.size).toBe(0);
+    expect(adapter.store.users.size).toBe(0);
+    const other = await register(c, new VirtualAuthenticator({ alg: -48 }), { email: "lvl@example.com" });
+    expect(other.verifyRes!.status).toBe(401);
+  });
+
+  it("stops authenticating a stored credential once its algorithm leaves the list", async () => {
+    const { c, adapter } = setup();
+    const authn = new VirtualAuthenticator();
+    expect((await register(c, authn, { email: "ada@example.com" })).verifyRes!.status).toBe(200);
+    const narrowed = makeClient({ providers: [passkey()], adapter, session: { strategy: "jwt" }, passkeys: { algorithms: ["EdDSA", "RS256"] } });
+    const { res } = await login(narrowed, authn);
+    expect(res.status).toBe(401);
+    expect(await narrowed.session()).toBeNull();
+    const original = makeClient({ providers: [passkey()], adapter, session: { strategy: "jwt" } });
+    expect((await login(original, authn)).res.status).toBe(200);
+  });
+
+  it("fails at config resolution when a post-quantum algorithm has no provider", () => {
+    const auth = makeAuth({ crypto: { providers: [] }, passkeys: { algorithms: ["ES256", "ML-DSA-65"] } });
+    let error: unknown;
+    try {
+      auth.config();
+    } catch (err) {
+      error = err;
+    }
+    expect(error).toBeInstanceOf(AuthError);
+    expect((error as AuthError).code).toBe("UnsupportedAlgorithm");
+    expect((error as AuthError).message).toContain("passkeys.algorithms");
+    expect((error as AuthError).message).toContain("ML-DSA-65");
+    expect((error as AuthError).message).toContain("@krate/auth/pqc");
+  });
+
+  it("rejects an empty list, duplicates and unknown names", () => {
+    for (const algorithms of [[], ["ES256", "ES256"], ["ES384"]]) {
+      const auth = makeAuth({ passkeys: { algorithms: algorithms as any } });
+      expect(() => auth.config()).toThrow(AuthError);
+    }
+    expect(() => makeAuth({ passkeys: { algorithms: [] } }).config()).toThrow(/non-empty/);
+    expect(() => makeAuth({ passkeys: { algorithms: ["ES256", "ES256"] } }).config()).toThrow(/more than once/);
+    expect(() => makeAuth({ passkeys: { algorithms: ["ES384" as any] } }).config()).toThrow(/unknown algorithm/);
+  });
+
+  it("takes the list from the declarative config", () => {
+    const auth = makeAuth(pq(), { passkeys: { algorithms: ["ML-DSA-44", "ES256"] } });
+    expect(auth.config().passkeys.algorithms).toEqual(["ML-DSA-44", "ES256"]);
   });
 });

@@ -83,7 +83,11 @@ type AuthPasskeys struct {
 	ResidentKey      string   `json:"residentKey,omitempty"`
 	Attestation      string   `json:"attestation,omitempty"`
 	Timeout          int      `json:"timeout,omitempty"`
+	Algorithms       []string `json:"algorithms,omitempty"`
 }
+
+// authPasskeyAlgorithms are the signature algorithms @krate/auth can verify for passkeys.
+var authPasskeyAlgorithms = []string{"ES256", "EdDSA", "RS256", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87"}
 
 type AuthProtect struct {
 	Source   string   `json:"source"`
@@ -339,6 +343,21 @@ func (a AuthConfig) validate() (warnings []string, err error) {
 	}
 	if pk.Timeout < 0 {
 		return nil, fmt.Errorf("auth.passkeys.timeout must be >= 0 milliseconds")
+	}
+	if pk.Algorithms != nil {
+		if len(pk.Algorithms) == 0 {
+			return nil, fmt.Errorf("auth.passkeys.algorithms must list at least one of %s", strings.Join(authPasskeyAlgorithms, ", "))
+		}
+		seen := map[string]bool{}
+		for _, alg := range pk.Algorithms {
+			if !authContains(authPasskeyAlgorithms, alg) {
+				return nil, fmt.Errorf("auth.passkeys.algorithms entry must be one of %s, got %q", strings.Join(authPasskeyAlgorithms, ", "), alg)
+			}
+			if seen[alg] {
+				return nil, fmt.Errorf("auth.passkeys.algorithms lists %q twice", alg)
+			}
+			seen[alg] = true
+		}
 	}
 
 	for i, r := range a.Protect {

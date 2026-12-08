@@ -170,25 +170,28 @@ export function middleware(request: Request) {
   return auth.middleware(request);
 }
 `,
-		"src/api/webauthn.ts": `import { verifyRegistration, verifyAuthentication } from "` + imp + `/webauthn.js";
+		"src/api/webauthn.ts": `import { createCryptoSuite } from "` + imp + `/index.js";
+import { verifyRegistration, verifyAuthentication } from "` + imp + `/webauthn.js";
 const fixtures = ` + string(fixtures) + `;
 // One case per request (?case=N), so each stays well inside the request
 // budget under -race; all cases without it.
-export function GET(request: Request) {
+export async function GET(request: Request) {
   const n = new URL(request.url).searchParams.get("case");
   const cases = n === null ? fixtures.cases : [fixtures.cases[Number(n)]];
-  const results = cases.map((c: any) => {
-    const common = { origins: [fixtures.origin], rpId: fixtures.rpId, requireUserVerification: true };
-    const reg = verifyRegistration({ credential: c.registration, challenge: c.regChallenge, ...common });
+  const suite = createCryptoSuite();
+  const results = [];
+  for (const c of cases as any[]) {
+    const common = { origins: [fixtures.origin], rpId: fixtures.rpId, requireUserVerification: true, algorithms: ["ES256", "EdDSA", "RS256"] };
+    const reg = await verifyRegistration(suite, { credential: c.registration, challenge: c.regChallenge, ...common });
     let forgedRejected = false;
     try {
-      verifyAuthentication({ credential: c.forged, challenge: c.authChallenge, publicKey: reg.publicKey, storedCounter: 0, ...common });
+      await verifyAuthentication(suite, { credential: c.forged, challenge: c.authChallenge, publicKey: reg.publicKey, storedCounter: 0, ...common });
     } catch {
       forgedRejected = true;
     }
-    const auth = verifyAuthentication({ credential: c.authentication, challenge: c.authChallenge, publicKey: reg.publicKey, storedCounter: 0, ...common });
-    return { name: c.name, credentialID: reg.credentialID, counter: auth.counter, userVerified: auth.userVerified, forgedRejected };
-  });
+    const auth = await verifyAuthentication(suite, { credential: c.authentication, challenge: c.authChallenge, publicKey: reg.publicKey, storedCounter: 0, ...common });
+    results.push({ name: c.name, credentialID: reg.credentialID, counter: auth.counter, userVerified: auth.userVerified, forgedRejected });
+  }
   return Response.json(results);
 }
 `,

@@ -1037,6 +1037,8 @@ export interface AuthPasskeysConfig {
   residentKey?: "required" | "preferred" | "discouraged";
   attestation?: "none" | "indirect" | "direct" | "enterprise";
   timeout?: number;
+  /** Signature algorithms to offer and accept, in preference order. Defaults to ES256, EdDSA, RS256. */
+  algorithms?: Array<"ES256" | "EdDSA" | "RS256" | "ML-DSA-44" | "ML-DSA-65" | "ML-DSA-87">;
 }
 
 export interface AuthProtectRule {

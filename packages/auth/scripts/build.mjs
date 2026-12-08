@@ -12,6 +12,14 @@ await build({
   entryPoints: {
     index: "src/index.ts",
     client: "src/client.ts",
+    "crypto/node": "src/crypto/node.ts",
+    "crypto/webcrypto": "src/crypto/webcrypto.ts",
+    "pqc/index": "src/pqc/index.ts",
+    "pqc/ml-dsa": "src/pqc/ml-dsa.ts",
+    "pqc/ml-kem": "src/pqc/ml-kem.ts",
+    "pqc/x-wing": "src/pqc/x-wing.ts",
+    "tokens/index": "src/tokens/index.ts",
+    seal: "src/seal.ts",
     webauthn: "src/webauthn.ts",
     "adapters/memory": "src/adapters/memory.ts",
     "adapters/drizzle/index": "src/adapters/drizzle/index.ts",
@@ -27,7 +35,7 @@ await build({
   platform: "neutral",
   target: "es2022",
   chunkNames: "chunks/[name]-[hash]",
-  external: ["drizzle-orm", "drizzle-orm/*"],
+  external: ["drizzle-orm", "drizzle-orm/*", "node:crypto"],
   alias: {
     "@noble/hashes/crypto": shim,
     "@noble/ciphers/crypto": shim,

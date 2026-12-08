@@ -7,7 +7,7 @@ import { readSession, requestCookies, requireSession } from "./session.js";
 import { assertCsrf, completeSignIn, limit } from "./signin.js";
 import type { Adapter, Authenticator } from "./types.js";
 import {
-  SUPPORTED_ALGORITHMS,
+  coseNumber,
   WebAuthnError,
   verifyAuthentication,
   verifyRegistration,
@@ -50,8 +50,8 @@ async function readJson(ctx: RequestContext): Promise<Record<string, any>> {
   return body;
 }
 
-function challengeKey(ctx: RequestContext, kind: ChallengeState["kind"]): { identifier: string; hash: (challenge: string) => string } {
-  return { identifier: `webauthn:${kind}`, hash: (challenge) => sha256Hex(`${challenge}${ctx.secret}`) };
+function challengeKey(ctx: RequestContext, kind: ChallengeState["kind"]): { identifier: string; hash: (challenge: string) => Promise<string> } {
+  return { identifier: `webauthn:${kind}`, hash: (challenge) => sha256Hex(ctx.config.crypto, `${challenge}${ctx.secret}`) };
 }
 
 async function storeChallenge(ctx: RequestContext, jar: ResponseCookies, state: ChallengeState): Promise<void> {
@@ -59,7 +59,7 @@ async function storeChallenge(ctx: RequestContext, jar: ResponseCookies, state: 
   const adapter = adapterFor(ctx);
   if (!adapter.createVerificationToken) throw new AuthError("Configuration", "passkeys need an adapter with verification tokens", 500);
   const key = challengeKey(ctx, state.kind);
-  await adapter.createVerificationToken({ identifier: key.identifier, token: key.hash(state.challenge), expires: new Date(Date.now() + 300_000) });
+  await adapter.createVerificationToken({ identifier: key.identifier, token: await key.hash(state.challenge), expires: new Date(Date.now() + 300_000) });
   const token = await ctx.config.encode({ token: { ...state }, secret: ctx.secrets, salt: spec.name, maxAge: 300 });
   jar.set(spec.name, token, { ...spec.options, maxAge: 300 });
 }
@@ -74,7 +74,7 @@ async function takeChallenge(ctx: RequestContext, jar: ResponseCookies, kind: Ch
   }
   const adapter = adapterFor(ctx);
   const key = challengeKey(ctx, kind);
-  const consumed = await adapter.useVerificationToken?.({ identifier: key.identifier, token: key.hash(claims.challenge) });
+  const consumed = await adapter.useVerificationToken?.({ identifier: key.identifier, token: await key.hash(claims.challenge) });
   if (!consumed || consumed.expires.valueOf() < Date.now()) {
     throw new AuthError("ChallengeExpired", "the passkey request expired or was already used, start again", 400);
   }
@@ -121,7 +121,7 @@ async function list(ctx: RequestContext): Promise<Response> {
 async function registerOptions(ctx: RequestContext): Promise<Response> {
   const adapter = adapterFor(ctx);
   const body = await readJson(ctx);
-  assertCsrf(ctx, body.csrfToken);
+  await assertCsrf(ctx, body.csrfToken);
   limit(ctx, "passkey-register-options");
   const rp = relyingParty(ctx);
   const { passkeys } = ctx.config;
@@ -130,7 +130,7 @@ async function registerOptions(ctx: RequestContext): Promise<Response> {
   let userName: string;
   let displayName: string;
   let exclude: Authenticator[] = [];
-  const state: ChallengeState = { challenge: randomToken(32), kind: "register" };
+  const state: ChallengeState = { challenge: randomToken(32, ctx.config.crypto.randomBytes), kind: "register" };
 
   if (current.session) {
     const user = current.session.user;
@@ -149,7 +149,7 @@ async function registerOptions(ctx: RequestContext): Promise<Response> {
     const name = typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 100) : null;
     state.email = email;
     state.name = name;
-    userHandle = randomId();
+    userHandle = randomId(ctx.config.crypto.randomBytes);
     userName = email ?? name ?? "passkey-user";
     displayName = name ?? email ?? "Passkey user";
   }
@@ -161,7 +161,7 @@ async function registerOptions(ctx: RequestContext): Promise<Response> {
       rp: { id: rp.id, name: rp.name },
       user: { id: b64urlEncode(utf8(userHandle)), name: userName, displayName },
       challenge: state.challenge,
-      pubKeyCredParams: SUPPORTED_ALGORITHMS.map((alg) => ({ type: "public-key", alg })),
+      pubKeyCredParams: passkeys.algorithms.map((alg) => ({ type: "public-key", alg: coseNumber(alg) })),
       timeout: passkeys.timeout,
       attestation: passkeys.attestation,
       authenticatorSelection: { residentKey: passkeys.residentKey, requireResidentKey: passkeys.residentKey === "required", userVerification: passkeys.userVerification },
@@ -174,7 +174,7 @@ async function registerOptions(ctx: RequestContext): Promise<Response> {
 async function registerVerify(ctx: RequestContext): Promise<Response> {
   const adapter = adapterFor(ctx);
   const body = await readJson(ctx);
-  assertCsrf(ctx, body.csrfToken);
+  await assertCsrf(ctx, body.csrfToken);
   limit(ctx, "passkey-register-verify");
   const jar = new ResponseCookies();
   const state = await takeChallenge(ctx, jar, "register");
@@ -183,12 +183,13 @@ async function registerVerify(ctx: RequestContext): Promise<Response> {
 
   let verified;
   try {
-    verified = verifyRegistration({
+    verified = await verifyRegistration(ctx.config.crypto, {
       credential: body.credential as RegistrationResponseJSON,
       challenge: state.challenge,
       origins: rp.origins,
       rpId: rp.id,
       requireUserVerification: passkeys.userVerification === "required",
+      algorithms: passkeys.algorithms,
     });
   } catch (err) {
     failure(ctx, err);
@@ -240,10 +241,10 @@ async function registerVerify(ctx: RequestContext): Promise<Response> {
 async function authenticateOptions(ctx: RequestContext): Promise<Response> {
   adapterFor(ctx);
   const body = await readJson(ctx);
-  assertCsrf(ctx, body.csrfToken);
+  await assertCsrf(ctx, body.csrfToken);
   limit(ctx, "passkey-auth-options");
   const rp = relyingParty(ctx);
-  const state: ChallengeState = { challenge: randomToken(32), kind: "authenticate" };
+  const state: ChallengeState = { challenge: randomToken(32, ctx.config.crypto.randomBytes), kind: "authenticate" };
   const jar = new ResponseCookies();
   await storeChallenge(ctx, jar, state);
   return jsonResponse(
@@ -255,7 +256,7 @@ async function authenticateOptions(ctx: RequestContext): Promise<Response> {
 async function authenticateVerify(ctx: RequestContext): Promise<Response> {
   const adapter = adapterFor(ctx);
   const body = await readJson(ctx);
-  assertCsrf(ctx, body.csrfToken);
+  await assertCsrf(ctx, body.csrfToken);
   limit(ctx, "passkey-auth-verify");
   const jar = new ResponseCookies();
   const state = await takeChallenge(ctx, jar, "authenticate");
@@ -269,7 +270,7 @@ async function authenticateVerify(ctx: RequestContext): Promise<Response> {
   const rp = relyingParty(ctx);
   let result;
   try {
-    result = verifyAuthentication({
+    result = await verifyAuthentication(ctx.config.crypto, {
       credential,
       challenge: state.challenge,
       origins: rp.origins,
@@ -277,6 +278,7 @@ async function authenticateVerify(ctx: RequestContext): Promise<Response> {
       requireUserVerification: ctx.config.passkeys.userVerification === "required",
       publicKey: stored.credentialPublicKey,
       storedCounter: stored.counter,
+      algorithms: ctx.config.passkeys.algorithms,
     });
   } catch (err) {
     failure(ctx, err);
@@ -297,7 +299,7 @@ async function authenticateVerify(ctx: RequestContext): Promise<Response> {
 async function remove(ctx: RequestContext): Promise<Response> {
   const adapter = adapterFor(ctx);
   const body = await readJson(ctx);
-  assertCsrf(ctx, body.csrfToken);
+  await assertCsrf(ctx, body.csrfToken);
   const { session } = await requireSession(ctx);
   const id = typeof body.credentialID === "string" ? body.credentialID : "";
   const stored = id ? await adapter.getAuthenticator(id) : null;

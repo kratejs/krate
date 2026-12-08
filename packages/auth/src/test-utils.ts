@@ -1,6 +1,25 @@
 import { defineAuth, type AuthInstance } from "./index";
 import { resolveConfig } from "./config";
+import { node } from "./crypto/node";
+import { createCryptoSuite } from "./crypto/suite";
+import type { CryptoProvider } from "./crypto/types";
+import { webcrypto } from "./crypto/webcrypto";
+import { totp, type TotpOptions } from "./totp";
 import type { AuthOptions, DeclarativeConfig } from "./types";
+
+/** KRATE_AUTH_TEST_CRYPTO=node|webcrypto runs the whole suite on that provider instead of the built-in one. */
+export function testProviders(): CryptoProvider[] {
+  const mode = process.env.KRATE_AUTH_TEST_CRYPTO;
+  if (mode === "node") return [node()];
+  if (mode === "webcrypto") return [webcrypto()];
+  return [];
+}
+
+export const testSuite = createCryptoSuite(testProviders());
+
+export function totpCode(secret: string, options: TotpOptions, now?: number): Promise<string> {
+  return totp(testSuite, secret, options, now);
+}
 
 export const ORIGIN = "http://localhost:3000";
 export const SECRET = "test-secret-with-plenty-of-entropy-0123456789";
@@ -62,11 +81,11 @@ export class Client {
 }
 
 export function makeAuth(options: AuthOptions = {}, declarative?: DeclarativeConfig): AuthInstance {
-  const instance = defineAuth({ secret: SECRET, ...options });
+  const instance = defineAuth({ secret: SECRET, crypto: { providers: testProviders() }, ...options });
   if (declarative) {
     const original = instance.config;
     let cached: ReturnType<typeof original> | null = null;
-    instance.config = () => (cached ??= resolveConfig({ secret: SECRET, ...options }, declarative));
+    instance.config = () => (cached ??= resolveConfig({ secret: SECRET, crypto: { providers: testProviders() }, ...options }, declarative));
     const handle = (request: Request) => import("./handler").then((m) => m.handleAuth(request, instance.config()));
     instance.handlers = { GET: handle, POST: handle };
     instance.GET = handle;

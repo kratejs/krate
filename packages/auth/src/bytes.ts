@@ -101,10 +101,18 @@ export function randomBytes(length: number): Uint8Array {
   return out;
 }
 
-export function randomToken(length = 32): string {
-  return b64urlEncode(randomBytes(length));
+export type RandomSource = (length: number) => Uint8Array;
+
+export function randomToken(length = 32, rng: RandomSource = randomBytes): string {
+  return b64urlEncode(rng(length));
 }
 
-export function randomId(): string {
-  return globalThis.crypto.randomUUID();
+/** A random UUID v4. Pass a suite's randomBytes to draw from its providers. */
+export function randomId(rng?: RandomSource): string {
+  if (!rng) return globalThis.crypto.randomUUID();
+  const b = rng(16);
+  b[6] = (b[6]! & 0x0F) | 0x40;
+  b[8] = (b[8]! & 0x3F) | 0x80;
+  const h = hex(b);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }

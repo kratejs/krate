@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
-import { b64urlDecode, b64urlEncode, fromHex, hex, timingSafeEqual } from "./bytes";
+import { describe, expect, it, vi } from "vitest";
+import { resolveConfig } from "./config";
+import { b64urlDecode, b64urlDecodeString, b64urlEncode, fromHex, hex, timingSafeEqual, utf8 } from "./bytes";
 import { ResponseCookies, defaultCookies, parseCookies, readChunked, serializeCookie } from "./cookies";
-import { createCsrfToken, decodeToken, encodeToken, sealString, unsealString, verifyCsrfCookie } from "./crypto";
+import { createCsrfToken, decodeToken, deriveKey, encodeToken, keyId, sealString, unsealString, verifyCsrfCookie } from "./crypto";
+import { testSuite } from "./test-utils";
 
 describe("bytes", () => {
   it("round-trips base64url for every length", () => {
@@ -85,29 +87,154 @@ describe("tokens", () => {
     }
   });
 
-  it("seals and unseals strings", () => {
-    const sealed = sealString("JBSWY3DPEHPK3PXP", secret, "totp");
+  it("seals and unseals strings", async () => {
+    const sealed = await sealString(testSuite, "JBSWY3DPEHPK3PXP", secret, "totp");
     expect(sealed).not.toContain("JBSWY");
-    expect(unsealString(sealed, secret, "totp")).toBe("JBSWY3DPEHPK3PXP");
-    expect(unsealString(sealed, secret, "other")).toBeNull();
-    expect(unsealString(sealed, "wrong", "totp")).toBeNull();
-    expect(unsealString("short", secret, "totp")).toBeNull();
-    expect(unsealString(sealed, ["wrong", secret], "totp")).toBe("JBSWY3DPEHPK3PXP");
+    expect(await unsealString(testSuite, sealed, secret, "totp")).toBe("JBSWY3DPEHPK3PXP");
+    expect(await unsealString(testSuite, sealed, secret, "other")).toBeNull();
+    expect(await unsealString(testSuite, sealed, "wrong", "totp")).toBeNull();
+    expect(await unsealString(testSuite, "short", secret, "totp")).toBeNull();
+    expect(await unsealString(testSuite, sealed, ["wrong", secret], "totp")).toBe("JBSWY3DPEHPK3PXP");
+  });
+});
+
+describe("key ids", () => {
+  const suite = testSuite;
+  const secret = "key-id-secret-0123456789-abcdefghijkl";
+
+  it("derives a stable 6 byte id from HKDF-SHA-256 with salt kid", async () => {
+    const expected = b64urlEncode((await suite.hash("SHA-256").hkdf(utf8(secret), utf8("kid"), utf8("Krate Auth Key Id"), 32)).subarray(0, 6));
+    expect(await keyId(suite, secret)).toBe(expected);
+    expect(await keyId(suite, secret)).toBe(expected);
+    expect(b64urlDecode(expected)).toHaveLength(6);
+    expect(await keyId(suite, "another-secret-0123456789-abcdefghijkl")).not.toBe(expected);
+  });
+
+  it("puts the kid in the protected header", async () => {
+    const token = await encodeToken({ crypto: suite, token: { sub: "u1" }, secret: ["new-secret", "old-secret"], salt: "s" });
+    expect(JSON.parse(b64urlDecodeString(token.split(".")[0]!))).toEqual({ alg: "dir", enc: "A256GCM", typ: "JWT", kid: await keyId(suite, "new-secret") });
+  });
+
+  it("decodes with the secret that matches the kid, and with no other", async () => {
+    const token = await encodeToken({ crypto: suite, token: { sub: "u1" }, secret: "old-secret", salt: "s" });
+    expect(await decodeToken({ crypto: suite, token, secret: ["new-secret", "old-secret"], salt: "s" })).toMatchObject({ sub: "u1" });
+    expect(await decodeToken({ crypto: suite, token, secret: ["new-secret"], salt: "s" })).toBeNull();
+  });
+
+  it("returns null when the header kid matches no secret, even if a secret would decrypt", async () => {
+    const token = await encodeToken({ crypto: suite, token: { sub: "u1" }, secret, salt: "s" });
+    const parts = token.split(".");
+    // Rewriting the header changes the AAD too, so rebuild a token whose kid is wrong but whose AAD is consistent.
+    const header = b64urlEncode(JSON.stringify({ alg: "dir", enc: "A256GCM", typ: "JWT", kid: "AAAAAAAA" }));
+    const key = await deriveKey(suite, secret, "s");
+    const iv = suite.randomBytes(12);
+    const sealed = await suite.aead("A256GCM").seal(key, iv, utf8(JSON.stringify({ sub: "u1" })), utf8(header));
+    const forged = [header, "", b64urlEncode(iv), b64urlEncode(sealed.subarray(0, -16)), b64urlEncode(sealed.subarray(-16))].join(".");
+    expect(await decodeToken({ crypto: suite, token: forged, secret, salt: "s" })).toBeNull();
+    expect(await decodeToken({ crypto: suite, token: parts.join("."), secret, salt: "s" })).toMatchObject({ sub: "u1" });
+  });
+
+  it("still decodes a token without a kid by trying every secret", async () => {
+    const header = b64urlEncode(JSON.stringify({ alg: "dir", enc: "A256GCM", typ: "JWT" }));
+    const iv = suite.randomBytes(12);
+    const sealed = await suite.aead("A256GCM").seal(await deriveKey(suite, "old-secret", "s"), iv, utf8(JSON.stringify({ sub: "legacy" })), utf8(header));
+    const legacy = [header, "", b64urlEncode(iv), b64urlEncode(sealed.subarray(0, -16)), b64urlEncode(sealed.subarray(-16))].join(".");
+    expect(await decodeToken({ crypto: suite, token: legacy, secret: ["new-secret", "old-secret"], salt: "s" })).toMatchObject({ sub: "legacy" });
+  });
+
+  it("mints tokens the previous decoder accepts", async () => {
+    // The previous implementation, reduced to its essentials: parse the header, require dir and A256GCM,
+    // then AES-GCM open with the header string as AAD for each secret.
+    async function previousDecode(token: string, secrets: string[], salt: string) {
+      const [header, encryptedKey, ivPart, ctPart, tagPart] = token.split(".") as [string, string, string, string, string];
+      if (token.split(".").length !== 5 || encryptedKey !== "") return null;
+      const parsed = JSON.parse(b64urlDecodeString(header)) as { alg?: string; enc?: string };
+      if (parsed.alg !== "dir" || parsed.enc !== "A256GCM") return null;
+      const sealed = new Uint8Array([...b64urlDecode(ctPart), ...b64urlDecode(tagPart)]);
+      for (const s of secrets) {
+        try {
+          const plain = await suite.aead("A256GCM").open(await deriveKey(suite, s, salt), b64urlDecode(ivPart), sealed, utf8(header));
+          return JSON.parse(new TextDecoder().decode(plain)) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+      }
+      return null;
+    }
+    const token = await encodeToken({ crypto: suite, token: { sub: "u9" }, secret: ["current-secret", "older-secret"], salt: "session" });
+    expect(await previousDecode(token, ["older-secret", "current-secret"], "session")).toMatchObject({ sub: "u9" });
+  });
+});
+
+describe("sealed strings", () => {
+  const suite = testSuite;
+  const secret = "seal-secret-0123456789-abcdefghijklmnop";
+
+  it("uses the versioned k1 format with the prefix as AAD", async () => {
+    const sealed = await sealString(suite, "totp-secret", secret, "totp");
+    const [version, kid, body] = sealed.split(".") as [string, string, string];
+    expect(sealed.split(".")).toHaveLength(3);
+    expect(version).toBe("k1");
+    expect(kid).toBe(await keyId(suite, secret));
+    const bytes = b64urlDecode(body);
+    const plain = await suite.aead("A256GCM").open(await deriveKey(suite, secret, "totp"), bytes.subarray(0, 12), bytes.subarray(12), utf8(`k1.${kid}`));
+    expect(new TextDecoder().decode(plain)).toBe("totp-secret");
+    const noAad = deriveKey(suite, secret, "totp").then((k) => suite.aead("A256GCM").open(k, bytes.subarray(0, 12), bytes.subarray(12)));
+    await expect(noAad).rejects.toThrow();
+  });
+
+  it("rejects a rewritten prefix, an unknown version and a kid for another secret", async () => {
+    const sealed = await sealString(suite, "totp-secret", secret, "totp");
+    const [, kid, body] = sealed.split(".") as [string, string, string];
+    expect(await unsealString(suite, `k2.${kid}.${body}`, secret, "totp")).toBeNull();
+    expect(await unsealString(suite, `k1.${kid}.${body}.extra`, secret, "totp")).toBeNull();
+    expect(await unsealString(suite, `k1.AAAAAAAA.${body}`, secret, "totp")).toBeNull();
+    expect(await unsealString(suite, `.${kid}.${body}`, secret, "totp")).toBeNull();
+  });
+
+  it("selects the secret by kid during rotation", async () => {
+    const sealed = await sealString(suite, "rotating", "old-seal-secret", "totp");
+    expect(await unsealString(suite, sealed, ["new-seal-secret", "old-seal-secret"], "totp")).toBe("rotating");
+    expect(await unsealString(suite, sealed, ["new-seal-secret"], "totp")).toBeNull();
+  });
+
+  it("opens the legacy format, which has no dot", async () => {
+    const iv = suite.randomBytes(12);
+    const sealed = await suite.aead("A256GCM").seal(await deriveKey(suite, secret, "totp"), iv, utf8("legacy-value"));
+    const legacy = b64urlEncode(new Uint8Array([...iv, ...sealed]));
+    expect(legacy).not.toContain(".");
+    expect(await unsealString(suite, legacy, [secret], "totp")).toBe("legacy-value");
+  });
+});
+
+describe("weak secrets", () => {
+  it("logs one WeakSecret warning for a short secret and still resolves", () => {
+    const warn = vi.fn();
+    const config = resolveConfig({ secret: ["short", "a-long-enough-secret-0123456789-abcdef"], logger: { warn } });
+    expect(config.secret).toEqual(["short", "a-long-enough-secret-0123456789-abcdef"]);
+    expect(warn.mock.calls.filter((c) => c[0] === "WeakSecret")).toHaveLength(1);
+  });
+
+  it("stays quiet for secrets of 32 characters or more, or none", () => {
+    const warn = vi.fn();
+    resolveConfig({ secret: "x".repeat(32), logger: { warn } });
+    resolveConfig({ secret: "", logger: { warn } });
+    expect(warn).not.toHaveBeenCalled();
   });
 });
 
 describe("csrf", () => {
-  it("verifies a cookie it issued", () => {
-    const { token, cookieValue } = createCsrfToken("s3cret");
-    expect(verifyCsrfCookie(cookieValue, "s3cret")).toEqual({ token, valid: true });
+  it("verifies a cookie it issued", async () => {
+    const { token, cookieValue } = await createCsrfToken(testSuite, "s3cret");
+    expect(await verifyCsrfCookie(testSuite, cookieValue, "s3cret")).toEqual({ token, valid: true });
   });
 
-  it("flags forged or foreign cookies", () => {
-    const { cookieValue } = createCsrfToken("s3cret");
-    expect(verifyCsrfCookie(cookieValue, "other")?.valid).toBe(false);
-    expect(verifyCsrfCookie("abc|def", "s3cret")?.valid).toBe(false);
-    expect(verifyCsrfCookie("nopipe", "s3cret")).toBeNull();
-    expect(verifyCsrfCookie(undefined, "s3cret")).toBeNull();
+  it("flags forged or foreign cookies", async () => {
+    const { cookieValue } = await createCsrfToken(testSuite, "s3cret");
+    expect((await verifyCsrfCookie(testSuite, cookieValue, "other"))?.valid).toBe(false);
+    expect((await verifyCsrfCookie(testSuite, "abc|def", "s3cret"))?.valid).toBe(false);
+    expect(await verifyCsrfCookie(testSuite, "nopipe", "s3cret")).toBeNull();
+    expect(await verifyCsrfCookie(testSuite, undefined, "s3cret")).toBeNull();
   });
 });
 

@@ -1,9 +1,6 @@
-import { hmac } from "@noble/hashes/hmac";
-import { sha1 } from "@noble/hashes/sha1";
-import { sha256 } from "@noble/hashes/sha256";
-import { sha512 } from "@noble/hashes/sha512";
-import { randomBytes, randomToken, timingSafeEqual, utf8 } from "./bytes.js";
+import { randomToken, timingSafeEqual, utf8 } from "./bytes.js";
 import { sha256Hex } from "./crypto.js";
+import type { CryptoSuite, HashAlg } from "./crypto/types.js";
 
 export type TotpAlgorithm = "SHA1" | "SHA256" | "SHA512";
 
@@ -51,24 +48,24 @@ export function base32Decode(input: string): Uint8Array {
   return Uint8Array.from(out);
 }
 
-const HASHES = { SHA1: sha1, SHA256: sha256, SHA512: sha512 } as const;
+const HASHES: Record<TotpAlgorithm, HashAlg> = { SHA1: "SHA-1", SHA256: "SHA-256", SHA512: "SHA-512" };
 
 export function secretLength(algorithm: TotpAlgorithm): number {
   return algorithm === "SHA1" ? 20 : algorithm === "SHA256" ? 32 : 64;
 }
 
-export function generateSecret(algorithm: TotpAlgorithm = "SHA1"): string {
-  return base32Encode(randomBytes(secretLength(algorithm)));
+export function generateSecret(suite: CryptoSuite, algorithm: TotpAlgorithm = "SHA1"): string {
+  return base32Encode(suite.randomBytes(secretLength(algorithm)));
 }
 
-export function hotp(secret: Uint8Array, counter: number, options: Pick<TotpOptions, "digits" | "algorithm">): string {
+export async function hotp(suite: CryptoSuite, secret: Uint8Array, counter: number, options: Pick<TotpOptions, "digits" | "algorithm">): Promise<string> {
   const message = new Uint8Array(8);
   let c = counter;
   for (let i = 7; i >= 0; i--) {
     message[i] = c % 256;
     c = Math.floor(c / 256);
   }
-  const digest = hmac(HASHES[options.algorithm], secret, message);
+  const digest = await suite.hash(HASHES[options.algorithm]).hmac(secret, message);
   const offset = digest[digest.length - 1]! & 0x0F;
   const binary = ((digest[offset]! & 0x7F) << 24) | (digest[offset + 1]! << 16) | (digest[offset + 2]! << 8) | digest[offset + 3]!;
   return String(binary % 10 ** options.digits).padStart(options.digits, "0");
@@ -78,16 +75,17 @@ export function totpCounter(now: number, period: number): number {
   return Math.floor(now / 1000 / period);
 }
 
-export function totp(secretBase32: string, options: TotpOptions, now = Date.now()): string {
-  return hotp(base32Decode(secretBase32), totpCounter(now, options.period), options);
+export async function totp(suite: CryptoSuite, secretBase32: string, options: TotpOptions, now = Date.now()): Promise<string> {
+  return hotp(suite, base32Decode(secretBase32), totpCounter(now, options.period), options);
 }
 
-export function verifyTotp(
+export async function verifyTotp(
+  suite: CryptoSuite,
   code: string,
   secretBase32: string,
   options: TotpOptions & { window: number; lastUsedCounter?: number | null },
   now = Date.now(),
-): number | null {
+): Promise<number | null> {
   const cleaned = code.replace(/\s+/g, "");
   if (!new RegExp(`^[0-9]{${options.digits}}$`).test(cleaned)) return null;
   const secret = base32Decode(secretBase32);
@@ -96,7 +94,7 @@ export function verifyTotp(
   for (let step = -options.window; step <= options.window; step++) {
     const counter = current + step;
     if (counter < 0) continue;
-    if (timingSafeEqual(hotp(secret, counter, options), cleaned) && matched === null) matched = counter;
+    if (timingSafeEqual(await hotp(suite, secret, counter, options), cleaned) && matched === null) matched = counter;
   }
   if (matched === null) return null;
   if (options.lastUsedCounter !== undefined && options.lastUsedCounter !== null && matched <= options.lastUsedCounter) return null;
@@ -115,14 +113,14 @@ export function otpauthUrl(params: { secret: string; account: string; issuer: st
   return `otpauth://totp/${label}?${query.toString()}`;
 }
 
-export function generateBackupCodes(count: number): { plain: string[]; stored: string[] } {
+export async function generateBackupCodes(suite: CryptoSuite, count: number): Promise<{ plain: string[]; stored: string[] }> {
   const plain: string[] = [];
   const stored: string[] = [];
   for (let i = 0; i < count; i++) {
-    const raw = base32Encode(randomBytes(7)).slice(0, 10);
+    const raw = base32Encode(suite.randomBytes(7)).slice(0, 10);
     const code = `${raw.slice(0, 5)}-${raw.slice(5)}`;
     plain.push(code);
-    stored.push(hashBackupCode(code));
+    stored.push(await hashBackupCode(suite, code));
   }
   return { plain, stored };
 }
@@ -131,18 +129,18 @@ export function normalizeBackupCode(input: string): string {
   return input.replace(/[\s-]/g, "").toUpperCase();
 }
 
-export function hashBackupCode(code: string): string {
-  const salt = randomToken(9);
-  return `${salt}$${sha256Hex(`${salt}${normalizeBackupCode(code)}`)}`;
+export async function hashBackupCode(suite: CryptoSuite, code: string): Promise<string> {
+  const salt = randomToken(9, suite.randomBytes);
+  return `${salt}$${await sha256Hex(suite,`${salt}${normalizeBackupCode(code)}`)}`;
 }
 
-export function consumeBackupCode(input: string, stored: string[]): string[] | null {
+export async function consumeBackupCode(suite: CryptoSuite, input: string, stored: string[]): Promise<string[] | null> {
   const normalized = normalizeBackupCode(input);
   if (normalized.length !== 10) return null;
   let index = -1;
   for (let i = 0; i < stored.length; i++) {
     const [salt, hash] = stored[i]!.split("$");
-    if (salt && hash && timingSafeEqual(utf8(hash), utf8(sha256Hex(`${salt}${normalized}`))) && index < 0) index = i;
+    if (salt && hash && timingSafeEqual(utf8(hash), utf8(await sha256Hex(suite, `${salt}${normalized}`))) && index < 0) index = i;
   }
   if (index < 0) return null;
   return stored.filter((_, i) => i !== index);

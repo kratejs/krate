@@ -298,7 +298,7 @@ auth: {
 | `cookies` | `{ prefix, secure, sameSite, domain }` | `krate-auth`, secure on https, `lax` |
 | `adapter` | `{ dialect, tables }` | none |
 | `twoFactor` | `{ enabled, required, issuer, digits, period, algorithm, window, backupCodes }` | off |
-| `passkeys` | `{ enabled, allowSignUp, rpName, rpId, origins, userVerification, residentKey, attestation, timeout }` | off |
+| `passkeys` | `{ enabled, allowSignUp, rpName, rpId, origins, userVerification, residentKey, attestation, timeout, algorithms }` | off |
 | `protect` | `{ source, roles?, redirect?, status? }[]` | `[]` |
 | `rateLimit` | `{ enabled, max, window }` | 20 per 60 seconds |
 | `redirects` | `{ signedIn, signedOut, allowed }` | none |
@@ -310,6 +310,11 @@ Provider options may not contain secrets (`clientSecret`, `secret`,
 "database"`, `twoFactor.enabled` and `passkeys.enabled` require
 `adapter.dialect`. An unknown provider id is a warning unless `type` is
 `"oauth"` or `"oidc"`.
+
+The cryptography providers (`crypto`), signed tokens (`tokens`) and sealing of
+stored OAuth tokens (`accounts`) hold keys and functions, so they are options
+of `defineAuth()` only. `passkeys.algorithms` is data and can be set here. See
+[Cryptography providers](/docs/features/authentication/#cryptography-providers).
 
 ## Images
 

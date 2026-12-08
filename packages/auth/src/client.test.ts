@@ -20,9 +20,8 @@ import { credentials } from "./providers/credentials";
 import { genericOAuth } from "./providers/oauth";
 import { passkey } from "./providers/passkey";
 import { resetRateLimits } from "./ratelimit";
-import { ORIGIN, makeClient, type Client } from "./test-utils";
+import { ORIGIN, makeClient, type Client, totpCode } from "./test-utils";
 import { VirtualAuthenticator } from "./test-authenticator";
-import { totp } from "./totp";
 import type { AuthOptions } from "./types";
 
 const navigated: string[] = [];
@@ -171,7 +170,7 @@ describe("two-factor client", () => {
     const setup = await twoFactor.setup();
     expect(setup.ok).toBe(true);
     expect((await twoFactor.enable("000000")).error).toBe("InvalidCode");
-    const enabled = await twoFactor.enable(totp(setup.data.secret, { digits: 6, period: 30, algorithm: "SHA1" }));
+    const enabled = await twoFactor.enable(await totpCode(setup.data.secret, { digits: 6, period: 30, algorithm: "SHA1" }));
     expect(enabled.ok).toBe(true);
     expect(enabled.data.backupCodes).toHaveLength(10);
     expect((await twoFactor.status()).data).toMatchObject({ enabled: true, backupCodesRemaining: 10 });

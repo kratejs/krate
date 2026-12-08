@@ -1,10 +1,16 @@
-import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { b64urlDecode, b64urlEncode, concat, utf8 } from "./bytes";
 import { encodeCbor } from "./cbor";
-import { sha256Bytes } from "./crypto";
+import type { SignatureAlg } from "./crypto/types";
+import { mlDsa } from "./pqc/ml-dsa";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "./webauthn";
 
-export type Alg = -7 | -8 | -257;
+const sha256Bytes = (input: string | Uint8Array): Uint8Array => new Uint8Array(createHash("sha256").update(input).digest());
+
+export type Alg = -7 | -8 | -257 | -48 | -49 | -50;
+
+const ML_DSA: Partial<Record<Alg, SignatureAlg>> = { [-48]: "ML-DSA-44", [-49]: "ML-DSA-65", [-50]: "ML-DSA-87" };
+const pq = mlDsa();
 
 export interface AuthenticatorOptions {
   alg?: Alg;
@@ -27,6 +33,8 @@ export interface Tamper {
   counter?: number;
   noAttested?: boolean;
   coseOverride?: Uint8Array;
+  /** Rewrites the raw signature before it is sent, e.g. to truncate it. */
+  signature?: (sig: Uint8Array) => Uint8Array;
   signWith?: VirtualAuthenticator;
 }
 
@@ -34,14 +42,22 @@ export class VirtualAuthenticator {
   readonly alg: Alg;
   readonly credentialId: Uint8Array;
   counter = 0;
-  private privateKey: KeyObject;
+  private privateKey!: KeyObject;
+  private seed?: Uint8Array;
   readonly cose: Uint8Array;
 
   constructor(private options: AuthenticatorOptions = {}) {
     this.alg = options.alg ?? -7;
     this.credentialId = crypto.getRandomValues(new Uint8Array(32));
     let publicJwk: JsonWebKey;
-    if (this.alg === -7) {
+    const pqAlg = ML_DSA[this.alg];
+    if (pqAlg) {
+      // Pure JS, so ML-DSA virtual authenticators work on runtimes without native support.
+      const scheme = pq.signature!(pqAlg)!;
+      this.seed = crypto.getRandomValues(new Uint8Array(32));
+      const publicKey = (scheme.generateKey!(this.seed) as { publicKey: Uint8Array }).publicKey;
+      this.cose = encodeCbor(new Map<any, any>([[1, 7], [3, this.alg], [-1, publicKey]]));
+    } else if (this.alg === -7) {
       const pair = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
       this.privateKey = pair.privateKey;
       publicJwk = pair.publicKey.export({ format: "jwk" });
@@ -95,7 +111,9 @@ export class VirtualAuthenticator {
     return utf8(JSON.stringify({ type, challenge, origin, crossOrigin: false }));
   }
 
-  private signData(data: Uint8Array, key: KeyObject = this.privateKey, alg: Alg = this.alg): Uint8Array {
+  private signData(data: Uint8Array, key: KeyObject = this.privateKey, alg: Alg = this.alg, seed: Uint8Array | undefined = this.seed): Uint8Array {
+    const pqAlg = ML_DSA[alg];
+    if (pqAlg) return pq.signature!(pqAlg)!.sign!(seed!, data) as Uint8Array;
     return new Uint8Array(sign(alg === -8 ? null : "sha256", Buffer.from(data), key));
   }
 
@@ -119,7 +137,8 @@ export class VirtualAuthenticator {
     const authData = this.authData(tamper.rpId ?? options.rpId ?? this.rpId, false, uv, tamper.counter ?? this.counter, this.cose);
     const clientDataJSON = this.clientData(tamper.type ?? "webauthn.get", tamper.challenge ?? options.challenge, tamper.origin ?? this.origin);
     const signer = tamper.signWith ?? this;
-    const signature = this.signData(concat(authData, sha256Bytes(clientDataJSON)), signer.privateKey, signer.alg);
+    const raw = this.signData(concat(authData, sha256Bytes(clientDataJSON)), signer.privateKey, signer.alg, signer.seed);
+    const signature = tamper.signature ? tamper.signature(raw) : raw;
     return {
       id: tamper.idOverride ?? this.id,
       rawId: this.id,

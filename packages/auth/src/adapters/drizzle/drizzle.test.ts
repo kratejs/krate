@@ -65,6 +65,15 @@ describe("mysql", () => {
     expect(sql).toContain("ON DELETE CASCADE");
   });
 
+  it("keeps the token columns long enough for sealed values", () => {
+    const sql = authTablesSql("mysql").join("\n");
+    for (const column of ["access_token", "refresh_token", "id_token"]) {
+      expect(sql).toContain(`  \`${column}\` TEXT`);
+    }
+    const accounts = createMysqlSchema().accounts as unknown as Record<string, { getSQLType(): string }>;
+    for (const column of ["access_token", "refresh_token", "id_token"]) expect(accounts[column]!.getSQLType()).toBe("text");
+  });
+
   it("refuses a schema with missing tables", () => {
     expect(() => DrizzleAdapter({}, { users: {} } as any)).toThrow("schema.accounts");
   });

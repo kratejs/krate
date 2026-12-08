@@ -1,7 +1,7 @@
 {
   "name": "@krate/auth",
   "version": "0.1.0",
-  "description": "Authentication for Krate: OAuth providers, credentials, magic links, Drizzle adapters, two-factor authentication and passkeys.",
+  "description": "Authentication for Krate: OAuth providers, credentials, magic links, Drizzle adapters, two-factor authentication, passkeys, signed tokens and optional post-quantum cryptography.",
   "license": "Apache-2.0",
   "type": "module",
   "homepage": "https://krate.js.org",
@@ -22,17 +22,54 @@
     "webauthn",
     "2fa",
     "totp",
-    "drizzle"
+    "drizzle",
+    "jwks",
+    "post-quantum",
+    "ml-dsa",
+    "ml-kem"
   ],
   "engines": {
     "node": ">=20"
   },
+  "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./crypto/node": {
+      "types": "./dist/crypto/node.d.ts",
+      "default": "./dist/crypto/node.js"
+    },
+    "./crypto/webcrypto": {
+      "types": "./dist/crypto/webcrypto.d.ts",
+      "default": "./dist/crypto/webcrypto.js"
+    },
+    "./pqc": {
+      "types": "./dist/pqc/index.d.ts",
+      "default": "./dist/pqc/index.js"
+    },
+    "./pqc/ml-dsa": {
+      "types": "./dist/pqc/ml-dsa.d.ts",
+      "default": "./dist/pqc/ml-dsa.js"
+    },
+    "./pqc/ml-kem": {
+      "types": "./dist/pqc/ml-kem.d.ts",
+      "default": "./dist/pqc/ml-kem.js"
+    },
+    "./pqc/x-wing": {
+      "types": "./dist/pqc/x-wing.d.ts",
+      "default": "./dist/pqc/x-wing.js"
+    },
+    "./tokens": {
+      "types": "./dist/tokens/index.d.ts",
+      "default": "./dist/tokens/index.js"
+    },
+    "./seal": {
+      "types": "./dist/seal.d.ts",
+      "default": "./dist/seal.js"
     },
     "./client": {
       "types": "./dist/client.d.ts",
@@ -76,7 +113,8 @@
   "dependencies": {
     "@noble/ciphers": "^1.3.0",
     "@noble/curves": "^1.9.0",
-    "@noble/hashes": "^1.8.0"
+    "@noble/hashes": "^1.8.0",
+    "@noble/post-quantum": "^0.7.1"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.3.0",

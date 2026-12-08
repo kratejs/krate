@@ -17,7 +17,9 @@ protection driven by config, and a browser client.
 - JWT sessions (encrypted, stored in a cookie) or database sessions.
 - Drizzle adapter for SQLite, PostgreSQL and MySQL.
 - TOTP two-factor authentication with backup codes.
-- Passkeys (WebAuthn) with ES256, EdDSA and RS256.
+- Passkeys (WebAuthn) with ES256, EdDSA and RS256, and optionally ML-DSA.
+- Signed tokens other services verify with a public JWKS, and sealing to a public key.
+- Pluggable cryptography: a native provider for speed, and opt-in post-quantum algorithms.
 - Runs in Krate's embedded runtime, so API routes and middleware need no Node.js process.
 
 ## Quick start
@@ -91,7 +93,8 @@ The compiler validates it (unknown keys are warned about, invalid values fail
 the build) and delivers it to your API routes, middleware, server actions and
 server-rendered pages, even when the block only sets options such as `pages`
 or `session` for providers defined in code. Anything that needs a function
-stays in `defineAuth()`. When both set the same option, the
+stays in `defineAuth()`, which includes `crypto`, `tokens` and `accounts`
+(they hold providers, keys and functions). When both set the same option, the
 code wins. Lists such as `protect` are merged.
 
 | Key | Default | Description |
@@ -130,6 +133,7 @@ itself is created in code, as shown below.
 | Variable | Purpose |
 |----------|---------|
 | `AUTH_SECRET` | Required. Encrypts sessions and signs state. A list is accepted in code for rotation |
+| `AUTH_SIGNING_KEYS` | Private keys for [signed tokens](#signed-tokens): a JWK Set (`{"keys":[...]}`) or an array of JWKs |
 | `AUTH_URL` | Public URL of the app. Set it in production |
 | `AUTH_TRUST_HOST` | `true` to trust the request host (behind a proxy you control) |
 | `AUTH_<PROVIDER>_ID` | OAuth client id, for example `AUTH_GITHUB_ID` |
@@ -544,7 +548,10 @@ Details that matter:
   just used cannot be replayed.
 - The shared secret is encrypted at rest with a key derived from `AUTH_SECRET`.
   Changing the secret without keeping the old one in the rotation list makes
-  enrolled secrets unreadable.
+  enrolled secrets unreadable. Secrets written after you upgrade use a new
+  `k1.` format that an older `@krate/auth` version cannot read, so rolling back
+  loses access to the 2FA secrets enrolled since the upgrade (session cookies
+  are not affected).
 - Backup codes are stored as salted hashes and each works once.
 - Verification attempts are limited to 5 per window for each user.
 - With `twoFactor.required`, signed-in users who have not enrolled get
@@ -584,6 +591,385 @@ Known limits: attestation statements are not verified (the server records the
 format and trusts the credential, which is how sign-in passkeys are normally
 used), and an anonymous registration for an email that already has an account
 answers `409` so the person signs in and adds the passkey from their account.
+
+### Passkey algorithms
+
+`passkeys.algorithms` lists the signature algorithms the server offers when a
+passkey is created and accepts when one signs in, most preferred first. The
+default is `["ES256", "EdDSA", "RS256"]`. The ML-DSA entries (`ML-DSA-44`,
+`ML-DSA-65`, `ML-DSA-87`) use the COSE identifiers -48, -49 and -50 from
+RFC 9964 and need a provider that supplies them, see
+[Post-quantum cryptography](#post-quantum-cryptography).
+
+```typescript
+import { defineAuth } from "@krate/auth";
+import { node } from "@krate/auth/crypto/node";
+import { pqc } from "@krate/auth/pqc";
+
+export const auth = defineAuth({
+  crypto: { providers: [node(), pqc()] },
+  passkeys: {
+    enabled: true,
+    rpName: "My App",
+    algorithms: ["ES256", "EdDSA", "ML-DSA-65", "RS256"],
+  },
+});
+```
+
+The list governs both registration and sign-in. Removing an algorithm stops
+existing passkeys of that type from signing in, so only shrink it when you
+are sure no user holds one. Very few authenticators create ML-DSA passkeys
+today, so keep the classical algorithms in the list: an authenticator picks
+the first entry it supports, and a list of ML-DSA alone leaves most devices
+unable to register.
+
+## Cryptography providers
+
+Everything `@krate/auth` does with keys, hashes and ciphers goes through a
+small set of providers. With no configuration it uses a pure JavaScript one
+that ships in the package and runs everywhere, so most apps need nothing here.
+List other providers when you want a faster native implementation or an
+algorithm the built-in one does not have:
+
+```typescript
+import { defineAuth } from "@krate/auth";
+import { node } from "@krate/auth/crypto/node";
+
+export const auth = defineAuth({
+  crypto: { providers: [node()] },
+});
+```
+
+| Provider | Import | Use it on |
+|----------|--------|-----------|
+| Built-in | nothing | Anywhere. The default, always tried last. Classical algorithms only |
+| `node()` | `@krate/auth/crypto/node` | Node.js and Bun. The fastest option, it uses `node:crypto` |
+| `webcrypto()` | `@krate/auth/crypto/webcrypto` | Cloudflare Workers, Deno and other runtimes with the Web Crypto API |
+| `pqc()` | `@krate/auth/pqc` | Any runtime, to add post-quantum algorithms in pure JavaScript |
+
+The first provider in the list that supplies an algorithm wins, and the
+built-in one comes last. A provider only serves what its runtime supports, so
+`[node(), pqc()]` uses Node's native ML-DSA where it exists and the JavaScript
+version where it does not. The wire formats are identical under every
+provider: a session sealed with `node()` opens with the built-in provider, and
+a token signed by one verifies with another.
+
+If your config needs an algorithm that no provider supplies, the instance
+throws an `UnsupportedAlgorithm` error that names the import to add. It does
+this when the config is resolved (the first time the instance is used), not in
+the middle of a sign-in. The signing keys of [signed tokens](#signed-tokens)
+are checked the first time a token is issued or verified. `crypto` is an
+option of `defineAuth()` only, not of `krate.config.ts`.
+
+## Post-quantum cryptography
+
+Turning nothing on here is a reasonable position. Sessions, the OAuth check
+cookies and sealed TOTP secrets are AES-256-GCM with keys derived through
+HKDF-SHA-256, and a quantum computer does not break those. What a quantum
+attacker could break is public-key cryptography, and the parts of
+`@krate/auth` that use it are passkey signatures, signed tokens, and sealing
+to a public key. Those are the three places you can opt in:
+
+- ML-DSA (FIPS 204) signatures at three sizes, `ML-DSA-44`, `ML-DSA-65` and
+  `ML-DSA-87`, for [passkeys](#passkey-algorithms) and
+  [signed tokens](#signed-tokens).
+- ML-KEM (FIPS 203) in `ML-KEM-768` and `ML-KEM-1024`, and the hybrid X-Wing
+  (ML-KEM-768 with X25519), for [sealing](#sealing).
+
+There are two ways to get them. `@krate/auth/pqc` is pure JavaScript
+(`@noble/post-quantum`) and works on every runtime. It is only loaded when you
+import it, so apps that do not opt in pay nothing. `node()` and `webcrypto()`
+supply ML-DSA and ML-KEM natively where the runtime has them: Node.js 24.7 or
+later built against OpenSSL 3.5, and Cloudflare Workers behind the
+`webcrypto_modern_algorithms` compatibility flag. Put the native provider
+first and the JavaScript one after it:
+
+```typescript
+import { defineAuth } from "@krate/auth";
+import { node } from "@krate/auth/crypto/node";
+import { pqc } from "@krate/auth/pqc";
+
+export const auth = defineAuth({
+  crypto: { providers: [node(), pqc()] },
+});
+```
+
+`@krate/auth/pqc` also has the narrower entry points `/ml-dsa`, `/ml-kem` and
+`/x-wing`, each exporting the provider for just that family (`mlDsa()`,
+`mlKem()`, `xWing()`). The native providers never supply X-Wing, so it always
+comes from `pqc()`.
+
+Things to know:
+
+- `@noble/post-quantum` has not been independently audited.
+- Pure JavaScript signing is not constant time, and it is roughly an order of
+  magnitude slower than a native implementation. Prefer a native provider for
+  anything that signs, such as token issuing.
+- ML-KEM-512 is not offered.
+
+## Signed tokens
+
+The session cookie is for the browser and only your app can read it. Signed
+tokens are for the other side of the fence: when another service, or a Go API
+route, has to know who the user is without holding `AUTH_SECRET`, the app
+issues a short-lived JWS signed with a private key, and the service checks it
+with the public key it fetches from a JWKS endpoint. They are not a
+replacement for the session cookie, which stays the way users stay signed in.
+
+Generate a key once and keep the private half in the environment:
+
+```typescript
+import { generateSigningKey } from "@krate/auth/tokens";
+
+const { privateJwk, publicJwk } = await generateSigningKey("EdDSA");
+console.log(JSON.stringify({ keys: [privateJwk] }));
+```
+
+Store that JSON as `AUTH_SIGNING_KEYS`. `generateSigningKey` takes `EdDSA`,
+`ES256`, `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87` (the ML-DSA ones need a
+provider, pass it as `{ crypto: [pqc()] }`). Keys are never derived from
+`AUTH_SECRET`: a leaked session secret must not let anyone mint tokens that
+other services trust.
+
+Issue a token from a server action, a route handler or any code that knows the
+user:
+
+```typescript
+import { defineAuth } from "@krate/auth";
+
+export const auth = defineAuth({
+  tokens: {
+    issuer: "https://app.example.com",
+    audience: "billing",
+    maxAge: 300,
+  },
+});
+
+// In a route handler, for the signed-in user:
+const token = await auth.issueToken({ claims: { plan: "pro" } });
+// Anywhere, for a known user:
+const other = await auth.issueToken({ subject: "user-42", audience: "reports" });
+```
+
+| `tokens` option | Default | Description |
+|-----------------|---------|-------------|
+| `keys` | `AUTH_SIGNING_KEYS` | The key ring: private JWKs, public JWKs (verify only) or `ExternalSigner` objects. The first entry signs |
+| `issuer` | origin of `AUTH_URL` | The `iss` claim. Set it explicitly in production |
+| `audience` | none | Default `aud` for issued tokens, and the one `verifyToken` expects |
+| `maxAge` | `300` | Lifetime of issued tokens, in seconds. Must be a finite number above 0 |
+| `clockTolerance` | `5` | Allowed clock skew when verifying, in seconds. Must be a finite number, 0 or more |
+| `jwks.enabled` | `true` | Serve the key set at `{basePath}/jwks` |
+| `jwks.separatePostQuantum` | `false` | Serve ML-DSA keys at `{basePath}/jwks/pq` instead of in `/jwks` |
+
+`issueToken` without a `subject` uses the signed-in user and throws an
+`AuthError` with code `Unauthenticated` when there is none. It refuses extra
+claims named `iss`, `sub`, `aud`, `iat`, `nbf`, `exp` or `jti`. The matching
+`auth.verifyToken(token, { audience })` resolves to the claims, or `null` for
+any invalid token, and `auth.jwks()` returns the public key set that
+`GET /api/auth/jwks` serves (cached for five minutes).
+
+A service that receives the token needs only `@krate/auth/tokens` and the URL:
+
+```typescript
+import { createTokenVerifier } from "@krate/auth/tokens";
+
+const verify = createTokenVerifier({
+  jwks: "https://app.example.com/api/auth/jwks",
+  algorithms: ["EdDSA"],
+  issuer: "https://app.example.com",
+  audience: "billing",
+});
+
+export async function handle(request: Request) {
+  const token = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
+  const claims = await verify(token);
+  if (!claims) return new Response("unauthorized", { status: 401 });
+  return Response.json({ user: claims.sub });
+}
+```
+
+`algorithms` is a required allowlist. A token whose `alg` is not listed, or
+whose key is of another algorithm, is rejected. The verifier throws when
+creating it if an algorithm in the list has no provider (add `{ crypto: [pqc()] }`
+for ML-DSA). The key set is fetched over https (the response is read through a
+1 MB cap), cached for `cacheTtl` seconds (300), and refetched at most every 30
+seconds when a token names an unknown key. If refreshing keeps failing, the
+last good set stays in use for `maxStale` more seconds (3600). After that the
+verifier returns `null` for every token until a fetch succeeds, so a retired
+key is not trusted forever while the endpoint is unreachable. `clockTolerance`,
+`cacheTtl` and `maxStale` must be finite numbers of 0 or more, or creating the
+verifier throws. Any other language can verify the same tokens with a JOSE
+library and the JWKS URL.
+
+### Rotating keys
+
+The key ring is ordered: the first key signs, and every key is published.
+Rotate in this order so no verifier ever sees a token it cannot check:
+
+1. Generate the new key and add it at the end of `AUTH_SIGNING_KEYS`. It is
+   published but does not sign yet.
+2. Wait for the JWKS caches to refresh (five minutes by default).
+3. Move the new key to the front. New tokens use it.
+4. After the longest token lifetime has passed, remove the old key.
+
+### Keys in a KMS or HSM
+
+A key that must not enter the process is an `ExternalSigner`. Give it the raw
+public key and a `sign` function:
+
+```typescript
+import { defineAuth } from "@krate/auth";
+import type { ExternalSigner } from "@krate/auth";
+import { kms, loadPublicKey } from "./lib/kms";
+
+const signer: ExternalSigner = {
+  alg: "ES256",
+  kid: "kms-2026-01",
+  publicKey: await loadPublicKey(), // 65-byte uncompressed point
+  sign: (message) => kms.sign(message), // 64-byte r||s
+};
+
+export const auth = defineAuth({ tokens: { keys: [signer], issuer: "https://app.example.com" } });
+```
+
+Signatures must be in the JOSE encoding: for ES256 that is the raw 64-byte
+`r || s`, not the DER form most KMS APIs return (convert it, `issueToken`
+rejects a DER signature with a message that says so). EdDSA signatures are 64
+bytes and ML-DSA signatures have the fixed FIPS 204 sizes. `kid` defaults to
+the RFC 7638 thumbprint of the public key.
+
+### Post-quantum tokens
+
+Tokens signed with ML-DSA carry large signatures: about 3.5K characters for
+`ML-DSA-44`, 4.7K for `ML-DSA-65` and 6.5K for `ML-DSA-87`. They do not fit a
+cookie, so send them in an `Authorization` header, and check the header size
+limits of every proxy between the caller and the service, since many default
+to 4 KB or 8 KB.
+
+ML-DSA keys are published as JWKs of type `AKP`, a format that is still an
+IETF draft, and some JWKS parsers reject a whole set that contains a key type
+they do not know. If verifiers you do not control read the set, set
+`tokens.jwks.separatePostQuantum`: `/jwks` then lists only the classical keys
+and `/jwks/pq` the ML-DSA ones, and a verifier that wants them fetches the
+second URL. `jwkThumbprint(jwk)` from `@krate/auth/tokens` computes the
+RFC 7638 `kid` of a key.
+
+## Sealing
+
+`@krate/auth/seal` encrypts a value to a public key, so that a system which
+only holds the public half can write data it cannot read back. Create a key
+pair once, keep the private key where the reader runs, and give the public key
+to the writer:
+
+```typescript
+import { generateKemKey, openSealedString, sealTo } from "@krate/auth/seal";
+import { pqc } from "@krate/auth/pqc";
+
+const crypto = [pqc()];
+const key = await generateKemKey("X-Wing", { crypto });
+
+const sealed = await sealTo({ alg: key.alg, publicKey: key.publicKey }, "the secret", {
+  crypto,
+  context: "export:42",
+});
+
+const plain = await openSealedString({ alg: key.alg, privateKey: key.privateKey }, sealed, {
+  crypto,
+  context: "export:42",
+});
+```
+
+`sealTo` takes a string or bytes. `openSealedString` returns a string and
+`openSealed` the bytes. Both return `null` for anything that does not open:
+a wrong key, a different `context`, a changed byte, or input that is not a
+sealed value. They throw only for a mistake you have to fix, namely an
+algorithm no provider supplies, or a key of the wrong length. The `context` is
+bound into the key derivation, so use a different one for each kind of value
+and a value cannot be moved from one place to another.
+
+Use `X-Wing`. It combines ML-KEM-768 with X25519, so the value stays safe even
+if one of them turns out to be weak. `ML-KEM-768` and `ML-KEM-1024` are the
+plain FIPS 203 choices when a standard algorithm is a requirement, and
+ML-KEM-512 is not offered. A sealed value adds about 1.5 KB to the plaintext
+with `X-Wing` and `ML-KEM-768`, and about 2.1 KB with `ML-KEM-1024`, plus
+four thirds of the plaintext size for the base64url encoding.
+
+The result is a string of the form `kx1.<alg>.<kem ciphertext>.<ciphertext>`
+(AES-256-GCM under a key from HKDF-SHA-256). It is a Krate format and not JWE,
+because no identifier for ML-KEM in JOSE is final yet, and inventing one would
+make a value that looks interoperable and is not.
+
+### Sealing stored OAuth tokens
+
+By default the access, refresh and ID tokens of a linked OAuth account reach
+the adapter as plain text. `accounts.sealTokens` encrypts those three columns
+before they are stored:
+
+```typescript
+import { defineAuth } from "@krate/auth";
+
+export const auth = defineAuth({
+  adapter,
+  accounts: { sealTokens: true },
+});
+```
+
+`true` seals with `AUTH_SECRET` (AES-256-GCM), and the old secret keeps
+working while it stays in the rotation list. Callbacks and events such as
+`signIn`, `jwt` and `linkAccount` still receive the plain values, and only the
+adapter sees the sealed ones. Read a stored value back by passing the account
+row and the column to `openAccountToken`:
+
+```typescript
+const account = await adapter.getAccount?.("42", "github");
+const accessToken = await auth.openAccountToken(account, "access_token");
+```
+
+`account` is an adapter account row (it needs `provider`, `providerAccountId`
+and the token columns), and `field` is `"access_token"`, `"refresh_token"` or
+`"id_token"`. It returns `null` for a missing value or a sealed one that does
+not open, and returns a value that was never sealed unchanged, so rows written
+before you turned the option on keep working. The provider, the provider
+account id and the column are all part of what is sealed, so a value copied
+into another column or another account's row does not open.
+
+Set `accounts.requireSealed: true` to make `openAccountToken` return `null` for
+a value that is not sealed instead of passing plain text through. Turn it on
+after existing rows have been re-sealed or re-linked, so nothing unsealed can
+be accepted in place of a sealed value.
+
+To keep the web tier from being able to read tokens at all, seal to a public
+key. The app that handles sign-ins gets only the public key and can write
+tokens it cannot read back, and a separate worker that calls the providers
+holds the private key:
+
+```typescript
+import { defineAuth } from "@krate/auth";
+import { pqc } from "@krate/auth/pqc";
+
+// Web tier: write only.
+export const auth = defineAuth({
+  adapter,
+  crypto: { providers: [pqc()] },
+  accounts: { sealTokens: { alg: "X-Wing", publicKey: process.env.TOKEN_SEAL_PUBLIC_KEY! } },
+});
+
+// Worker: can read.
+export const reader = defineAuth({
+  adapter,
+  crypto: { providers: [pqc()] },
+  accounts: { unsealKey: { alg: "X-Wing", privateKey: process.env.TOKEN_SEAL_PRIVATE_KEY! } },
+});
+```
+
+Values sealed this way start with `kx1.`. `openAccountToken` on an instance
+without `unsealKey` throws an `AuthError` with code `MissingUnsealKey` for
+them. The configuration is checked when the instance is resolved: the key
+must be well formed, a provider must supply its algorithm, and `unsealKey`
+must use the same algorithm as `sealTokens`. The token columns are `TEXT`, which
+holds sealed values (an X-Wing sealed 2 KB token is about 4.5 KB of text). If
+you wrote your own MySQL tables, do not use a short `VARCHAR` for them.
+`accounts` is an option of `defineAuth()` only.
 
 ## Browser client
 

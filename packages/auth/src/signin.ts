@@ -45,10 +45,10 @@ export function assertSameOrigin(ctx: RequestContext): void {
   }
 }
 
-export function assertCsrf(ctx: RequestContext, supplied: string | undefined): void {
+export async function assertCsrf(ctx: RequestContext, supplied: string | undefined): Promise<void> {
   assertSameOrigin(ctx);
   const cookie = requestCookies(ctx.request)[ctx.cookies.csrfToken.name];
-  const verified = verifyCsrfCookie(cookie, ctx.secrets);
+  const verified = await verifyCsrfCookie(ctx.config.crypto, cookie, ctx.secrets);
   const header = ctx.request.headers.get("x-csrf-token") ?? undefined;
   const token = supplied ?? header;
   if (!verified?.valid || !token || token !== verified.token) {
@@ -164,7 +164,7 @@ export async function finalizeSignIn(ctx: RequestContext, jar: ResponseCookies, 
  */
 export async function handleCredentials(ctx: RequestContext, provider: CredentialsConfig, direct?: Record<string, string>): Promise<Response> {
   const body = direct ?? (await parseBody(ctx.request));
-  if (!direct) assertCsrf(ctx, body.csrfToken);
+  if (!direct) await assertCsrf(ctx, body.csrfToken);
   const identifier = body.email ?? body.username ?? body.identifier;
   limit(ctx, "credentials", identifier);
   const submitted: Record<string, string> = {};
@@ -188,7 +188,7 @@ export async function handleCredentials(ctx: RequestContext, provider: Credentia
 
 export async function handleSignOut(ctx: RequestContext, direct?: Record<string, string>): Promise<Response> {
   const body = direct ?? (await parseBody(ctx.request));
-  if (!direct) assertCsrf(ctx, body.csrfToken);
+  if (!direct) await assertCsrf(ctx, body.csrfToken);
   const jar = new ResponseCookies();
   const state = await destroySession(ctx, jar);
   if (ctx.config.events.signOut) await ctx.config.events.signOut({ session: state.session, token: state.token });

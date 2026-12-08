@@ -7,15 +7,15 @@ import { assertCsrf, completeSignIn, limit, parseBody, resolveCallbackUrl } from
 import { resolveEmailUser } from "./users.js";
 import type { EmailConfig } from "./types.js";
 
-function hashToken(ctx: RequestContext, token: string): string {
-  return sha256Hex(`${token}${ctx.secret}`);
+async function hashToken(ctx: RequestContext, token: string): Promise<string> {
+  return sha256Hex(ctx.config.crypto, `${token}${ctx.secret}`);
 }
 
 export async function startEmail(ctx: RequestContext, provider: EmailConfig, direct?: Record<string, string>): Promise<Response> {
   const adapter = ctx.config.adapter;
   if (!adapter?.createVerificationToken) throw new AuthError("Configuration", "the email provider needs an adapter with verification tokens", 500);
   const body = direct ?? (await parseBody(ctx.request));
-  if (!direct) assertCsrf(ctx, body.csrfToken);
+  if (!direct) await assertCsrf(ctx, body.csrfToken);
   let identifier: string;
   try {
     identifier = (provider.normalizeIdentifier ?? ((v: string) => v.trim().toLowerCase()))(body.email ?? "");
@@ -35,13 +35,13 @@ export async function startEmail(ctx: RequestContext, provider: EmailConfig, dir
     if (decision === false) return errorRedirect(ctx, "AccessDenied");
   }
 
-  const token = provider.generateVerificationToken ? await provider.generateVerificationToken() : randomToken(32);
+  const token = provider.generateVerificationToken ? await provider.generateVerificationToken() : randomToken(32, ctx.config.crypto.randomBytes);
   const expires = new Date(Date.now() + provider.maxAge * 1000);
   const url = new URL(`${ctx.baseUrl}${ctx.config.basePath}/callback/${provider.id}`);
   url.searchParams.set("callbackUrl", callbackUrl);
   url.searchParams.set("token", token);
   url.searchParams.set("email", identifier);
-  await adapter.createVerificationToken({ identifier, token: hashToken(ctx, token), expires });
+  await adapter.createVerificationToken({ identifier, token: await hashToken(ctx, token), expires });
   try {
     await provider.sendVerificationRequest({ identifier, url: url.toString(), token, expires, provider, request: ctx.request });
   } catch (err) {
@@ -65,7 +65,7 @@ export async function finishEmail(ctx: RequestContext, provider: EmailConfig): P
     return errorRedirect(ctx, "Verification");
   }
   limit(ctx, "email-verify", identifier);
-  const record = await adapter.useVerificationToken({ identifier, token: hashToken(ctx, token) });
+  const record = await adapter.useVerificationToken({ identifier, token: await hashToken(ctx, token) });
   if (!record || record.expires.valueOf() < Date.now() || record.identifier !== identifier) return errorRedirect(ctx, "Verification");
   const result = await resolveEmailUser(ctx, identifier, provider.id);
   const callbackUrl = await resolveCallbackUrl(ctx, ctx.url.searchParams.get("callbackUrl"));

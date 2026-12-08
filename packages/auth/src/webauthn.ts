@@ -1,8 +1,8 @@
-import { ed25519 } from "@noble/curves/ed25519";
-import { p256 } from "@noble/curves/p256";
 import { b64urlDecode, b64urlDecodeString, b64urlEncode, concat, fromUtf8, timingSafeEqual } from "./bytes.js";
+import { rsaSpki } from "./der.js";
 import { decodeCbor, type CborValue } from "./cbor.js";
 import { sha256Bytes } from "./crypto.js";
+import { SIGNATURE_ALGS, type CryptoSuite, type SignatureAlg } from "./crypto/types.js";
 
 export class WebAuthnError extends Error {
   readonly code: string;
@@ -13,8 +13,33 @@ export class WebAuthnError extends Error {
   }
 }
 
-export const SUPPORTED_ALGORITHMS = [-7, -8, -257] as const;
-export type CoseAlgorithm = (typeof SUPPORTED_ALGORITHMS)[number];
+/** The one mapping between COSE algorithm numbers (RFC 9053, RFC 9964) and our algorithm names. */
+export const COSE_ALGORITHMS: Readonly<Record<SignatureAlg, number>> = {
+  ES256: -7,
+  EdDSA: -8,
+  RS256: -257,
+  "ML-DSA-44": -48,
+  "ML-DSA-65": -49,
+  "ML-DSA-87": -50,
+};
+
+export function coseNumber(alg: SignatureAlg): number {
+  return COSE_ALGORITHMS[alg];
+}
+
+export function algFromCose(cose: number): SignatureAlg | undefined {
+  return SIGNATURE_ALGS.find((alg) => COSE_ALGORITHMS[alg] === cose);
+}
+
+/** Public key and signature lengths for the ML-DSA levels (FIPS 204). */
+const ML_DSA_SIZES: Partial<Record<SignatureAlg, { publicKey: number; signature: number }>> = {
+  "ML-DSA-44": { publicKey: 1312, signature: 2420 },
+  "ML-DSA-65": { publicKey: 1952, signature: 3309 },
+  "ML-DSA-87": { publicKey: 2592, signature: 4627 },
+};
+
+/** COSE key type for the AKP (algorithm key pair) family used by ML-DSA. */
+const KTY_AKP = 7;
 
 export interface RegistrationResponseJSON {
   id: string;
@@ -128,84 +153,99 @@ export function coseAlgorithm(bytes: Uint8Array): number {
   return readCose(bytes).alg;
 }
 
-export function assertSupportedKey(bytes: Uint8Array): void {
+function unsupportedAlgorithm(cose: number): WebAuthnError {
+  return new WebAuthnError("UnsupportedAlgorithm", `COSE algorithm ${cose} is not supported or not enabled in passkeys.algorithms`);
+}
+
+/** Throws unless the key is well formed and its algorithm is in `allowed`. Returns the algorithm. */
+export function assertSupportedKey(bytes: Uint8Array, allowed: readonly SignatureAlg[]): SignatureAlg {
   const key = readCose(bytes);
-  if (!(SUPPORTED_ALGORITHMS as readonly number[]).includes(key.alg)) throw new WebAuthnError("UnsupportedAlgorithm", `COSE algorithm ${key.alg} is not supported`);
+  const alg = algFromCose(key.alg);
+  if (alg === undefined || !allowed.includes(alg)) throw unsupportedAlgorithm(key.alg);
   const bin = (k: number): Uint8Array => {
     const v = key.map.get(k);
     if (!(v instanceof Uint8Array)) throw new WebAuthnError("InvalidPublicKey", `COSE parameter ${k} is missing`);
     return v;
   };
-  if (key.alg === -7) {
+  const sizes = ML_DSA_SIZES[alg];
+  if (alg === "ES256") {
     if (key.kty !== 2 || key.map.get(-1) !== 1 || bin(-2).length !== 32 || bin(-3).length !== 32) throw new WebAuthnError("InvalidPublicKey", "expected a P-256 key");
-  } else if (key.alg === -8) {
+  } else if (alg === "EdDSA") {
     if (key.kty !== 1 || key.map.get(-1) !== 6 || bin(-2).length !== 32) throw new WebAuthnError("InvalidPublicKey", "expected an Ed25519 key");
+  } else if (sizes) {
+    if (key.kty !== KTY_AKP || bin(-1).length !== sizes.publicKey) throw new WebAuthnError("InvalidPublicKey", `expected an ${alg} key of ${sizes.publicKey} bytes`);
   } else if (key.kty !== 3 || bin(-1).length < 256 || bin(-2).length > 8) {
     throw new WebAuthnError("InvalidPublicKey", "expected an RSA key of at least 2048 bits");
   }
+  return alg;
 }
 
-function bytesToBigInt(bytes: Uint8Array): bigint {
-  let out = 0n;
-  for (const b of bytes) out = (out << 8n) | BigInt(b);
-  return out;
-}
-
-function modPow(base: bigint, exponent: bigint, modulus: bigint): bigint {
-  let result = 1n;
-  let b = base % modulus;
-  let e = exponent;
-  while (e > 0n) {
-    if (e & 1n) result = (result * b) % modulus;
-    e >>= 1n;
-    b = (b * b) % modulus;
+/** Converts an ASN.1 DER ECDSA signature to the 64-byte r||s form, or null when it is malformed. */
+function derToRawSignature(der: Uint8Array): Uint8Array | null {
+  let pos = 0;
+  const byte = () => der[pos++]!;
+  const length = (): number => {
+    const first = byte();
+    if (first < 0x80) return first;
+    const n = first & 0x7F;
+    if (n < 1 || n > 2 || pos + n > der.length) return -1;
+    let len = 0;
+    for (let i = 0; i < n; i++) len = (len << 8) | byte();
+    return len < 0x80 ? -1 : len;
+  };
+  if (der.length < 8 || byte() !== 0x30) return null;
+  if (length() !== der.length - pos) return null;
+  const out = new Uint8Array(64);
+  for (let part = 0; part < 2; part++) {
+    if (pos + 2 > der.length || byte() !== 0x02) return null;
+    const len = length();
+    if (len < 1 || pos + len > der.length) return null;
+    let int = der.subarray(pos, pos + len);
+    pos += len;
+    if (int[0]! & 0x80) return null;
+    if (int.length > 1 && int[0] === 0) {
+      if (!(int[1]! & 0x80)) return null;
+      int = int.subarray(1);
+    }
+    if (int.length > 32) return null;
+    out.set(int, part * 32 + 32 - int.length);
   }
-  return result;
+  return pos === der.length ? out : null;
 }
 
-const SHA256_DIGEST_INFO = Uint8Array.from([0x30, 0x31, 0x30, 0x0D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20]);
-
-function verifyRsa(n: Uint8Array, e: Uint8Array, data: Uint8Array, signature: Uint8Array): boolean {
-  const modulus = bytesToBigInt(n);
-  const k = n.length;
-  if (signature.length !== k) return false;
-  const s = bytesToBigInt(signature);
-  if (s >= modulus) return false;
-  const m = modPow(s, bytesToBigInt(e), modulus);
-  const em = new Uint8Array(k);
-  let rest = m;
-  for (let i = k - 1; i >= 0; i--) {
-    em[i] = Number(rest & 0xFFn);
-    rest >>= 8n;
-  }
-  const digest = sha256Bytes(data);
-  const tLength = SHA256_DIGEST_INFO.length + digest.length;
-  if (k < tLength + 11) return false;
-  const expected = new Uint8Array(k);
-  expected[1] = 0x01;
-  expected.fill(0xFF, 2, k - tLength - 1);
-  expected.set(concat(SHA256_DIGEST_INFO, digest), k - tLength);
-  return timingSafeEqual(em, expected);
-}
-
-export function verifySignature(coseBytes: Uint8Array, data: Uint8Array, signature: Uint8Array): boolean {
+/** Verifies a WebAuthn assertion signature. Throws UnsupportedAlgorithm when the key's algorithm is not in `allowed`. */
+export async function verifySignature(
+  suite: CryptoSuite,
+  coseBytes: Uint8Array,
+  data: Uint8Array,
+  signature: Uint8Array,
+  allowed: readonly SignatureAlg[] = SIGNATURE_ALGS,
+): Promise<boolean> {
   const key = readCose(coseBytes);
+  const alg = algFromCose(key.alg);
+  if (alg === undefined || !allowed.includes(alg)) throw unsupportedAlgorithm(key.alg);
   const bin = (k: number): Uint8Array => {
     const v = key.map.get(k);
     if (!(v instanceof Uint8Array)) throw new WebAuthnError("InvalidPublicKey", `COSE parameter ${k} is missing`);
     return v;
   };
+  const sizes = ML_DSA_SIZES[alg];
   try {
-    if (key.alg === -7) {
+    if (alg === "ES256") {
       const publicKey = concat(Uint8Array.of(0x04), bin(-2), bin(-3));
-      return p256.verify(signature, sha256Bytes(data), publicKey, { lowS: false, format: "der", prehash: false });
+      const raw = derToRawSignature(signature);
+      return raw !== null && (await suite.signature("ES256").verify(publicKey, data, raw));
     }
-    if (key.alg === -8) return ed25519.verify(signature, data, bin(-2));
-    if (key.alg === -257) return verifyRsa(bin(-1), bin(-2), data, signature);
+    if (alg === "EdDSA") return await suite.signature("EdDSA").verify(bin(-2), data, signature);
+    if (sizes) {
+      const publicKey = bin(-1);
+      if (key.kty !== KTY_AKP || publicKey.length !== sizes.publicKey || signature.length !== sizes.signature) return false;
+      return await suite.signature(alg).verify(publicKey, data, signature);
+    }
+    return await suite.signature("RS256").verify(rsaSpki(bin(-1), bin(-2)), data, signature);
   } catch {
     return false;
   }
-  throw new WebAuthnError("UnsupportedAlgorithm", `COSE algorithm ${key.alg} is not supported`);
 }
 
 export interface VerifiedRegistration {
@@ -219,13 +259,14 @@ export interface VerifiedRegistration {
   transports: string[];
 }
 
-export function verifyRegistration(params: {
+export async function verifyRegistration(suite: CryptoSuite, params: {
   credential: RegistrationResponseJSON;
   challenge: string;
   origins: string[];
   rpId: string;
   requireUserVerification: boolean;
-}): VerifiedRegistration {
+  algorithms: readonly SignatureAlg[];
+}): Promise<VerifiedRegistration> {
   const { credential } = params;
   if (!credential || credential.type !== "public-key" || typeof credential.id !== "string" || !credential.response) {
     throw new WebAuthnError("InvalidCredential", "the credential is malformed");
@@ -251,13 +292,13 @@ export function verifyRegistration(params: {
   const authDataBytes = attestation.get("authData");
   if (typeof fmt !== "string" || !(authDataBytes instanceof Uint8Array)) throw new WebAuthnError("InvalidAttestation", "the attestation object lacks fmt or authData");
   const authData = parseAuthData(authDataBytes);
-  if (!timingSafeEqual(authData.rpIdHash, sha256Bytes(params.rpId))) throw new WebAuthnError("InvalidRpId", "the relying party id hash does not match");
+  if (!timingSafeEqual(authData.rpIdHash, await sha256Bytes(suite, params.rpId))) throw new WebAuthnError("InvalidRpId", "the relying party id hash does not match");
   if (!authData.flags.up) throw new WebAuthnError("UserNotPresent", "user presence was not asserted");
   if (params.requireUserVerification && !authData.flags.uv) throw new WebAuthnError("UserNotVerified", "user verification is required");
   if (!authData.attested) throw new WebAuthnError("InvalidAuthData", "no attested credential data");
   const credentialID = b64urlEncode(authData.attested.credentialId);
   if (credentialID !== credential.id) throw new WebAuthnError("InvalidCredential", "the credential id does not match the attested id");
-  assertSupportedKey(authData.attested.publicKey);
+  assertSupportedKey(authData.attested.publicKey, params.algorithms);
   if (fmt === "none") {
     const stmt = attestation.get("attStmt");
     if (!(stmt instanceof Map) || stmt.size !== 0) throw new WebAuthnError("InvalidAttestation", "a none attestation must have an empty statement");
@@ -280,7 +321,7 @@ export interface VerifiedAuthentication {
   backedUp: boolean;
 }
 
-export function verifyAuthentication(params: {
+export async function verifyAuthentication(suite: CryptoSuite, params: {
   credential: AuthenticationResponseJSON;
   challenge: string;
   origins: string[];
@@ -288,7 +329,8 @@ export function verifyAuthentication(params: {
   requireUserVerification: boolean;
   publicKey: string;
   storedCounter: number;
-}): VerifiedAuthentication {
+  algorithms: readonly SignatureAlg[];
+}): Promise<VerifiedAuthentication> {
   const { credential } = params;
   if (!credential || credential.type !== "public-key" || !credential.response) throw new WebAuthnError("InvalidCredential", "the credential is malformed");
   let clientData: Uint8Array;
@@ -303,11 +345,11 @@ export function verifyAuthentication(params: {
   }
   verifyClientData(clientData, { type: "webauthn.get", challenge: params.challenge, origins: params.origins });
   const authData = parseAuthData(authDataBytes);
-  if (!timingSafeEqual(authData.rpIdHash, sha256Bytes(params.rpId))) throw new WebAuthnError("InvalidRpId", "the relying party id hash does not match");
+  if (!timingSafeEqual(authData.rpIdHash, await sha256Bytes(suite, params.rpId))) throw new WebAuthnError("InvalidRpId", "the relying party id hash does not match");
   if (!authData.flags.up) throw new WebAuthnError("UserNotPresent", "user presence was not asserted");
   if (params.requireUserVerification && !authData.flags.uv) throw new WebAuthnError("UserNotVerified", "user verification is required");
-  const signed = concat(authDataBytes, sha256Bytes(clientData));
-  if (!verifySignature(b64urlDecode(params.publicKey), signed, signature)) throw new WebAuthnError("InvalidSignature", "the signature is not valid");
+  const signed = concat(authDataBytes, await sha256Bytes(suite, clientData));
+  if (!(await verifySignature(suite, b64urlDecode(params.publicKey), signed, signature, params.algorithms))) throw new WebAuthnError("InvalidSignature", "the signature is not valid");
   if ((authData.signCount !== 0 || params.storedCounter !== 0) && authData.signCount <= params.storedCounter) {
     throw new WebAuthnError("CounterRegression", "the signature counter did not increase; the authenticator may be cloned");
   }
