@@ -162,6 +162,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Restore the icon cache
+        uses: ./.github/actions/icon-cache-restore
+
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
@@ -285,6 +288,10 @@ jobs:
         if: always() && matrix.shard == 0
         uses: ./.github/actions/go-cache-save
 
+      - name: Save the icon cache
+        if: always()
+        uses: ./.github/actions/icon-cache-save
+
   # Installs the packed packages with npm and runs the installed compiler. It
   # needs a version nothing on npm has, as at release time. macOS and Windows
   # matter here: the exec bit, the .exe path, .cmd shims and spaces in paths
@@ -307,6 +314,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+
+      - name: Restore the icon cache
+        uses: ./.github/actions/icon-cache-restore
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -350,6 +360,10 @@ jobs:
       - name: Install and run the packages
         run: node scripts/smoke-install.mjs
 
+      - name: Save the icon cache
+        if: always()
+        uses: ./.github/actions/icon-cache-save
+
   # The musl binary is the one Alpine users get. The packages are built here and
   # installed inside node:alpine, where @krate/core picks core-linux-x64-musl.
   install-smoke-musl:
@@ -357,6 +371,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Restore the icon cache
+        uses: ./.github/actions/icon-cache-restore
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -393,10 +410,18 @@ jobs:
         env:
           KRATE_ONLY_PLATFORM: core-linux-x64-musl
 
+      # The icon cache is the workspace's, at its path in the container. The
+      # container runs as root: what it fetched is handed back to the runner's
+      # user so icon-cache-save can write beside it.
       - name: Install and run the packages on Alpine
         run: |
-          docker run --rm -v "$PWD:/repo" -w /repo node:22-alpine sh -c \
-            'npm install --global pnpm@11.9.0 >/dev/null && node scripts/smoke-install.mjs'
+          docker run --rm -v "$PWD:/repo" -w /repo \
+            -e KRATE_ICON_CACHE_DIR=/repo/.krate/icon-cache -e HOST_OWNER="$(id -u):$(id -g)" node:22-alpine sh -c \
+            'npm install --global pnpm@11.9.0 >/dev/null && node scripts/smoke-install.mjs; status=$?; chown -R "$HOST_OWNER" .krate/icon-cache; exit $status'
+
+      - name: Save the icon cache
+        if: always()
+        uses: ./.github/actions/icon-cache-save
 
   # The Go tests on macOS and Windows, split into shards like go-test.
   go-matrix:
@@ -418,6 +443,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+
+      - name: Restore the icon cache
+        uses: ./.github/actions/icon-cache-restore
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -510,6 +538,10 @@ jobs:
       - name: Save the Go caches
         if: always() && matrix.shard == 0
         uses: ./.github/actions/go-cache-save
+
+      - name: Save the icon cache
+        if: always()
+        uses: ./.github/actions/icon-cache-save
 
   # The shards list the tests from source (go-test-list.go). This job builds
   # every test binary and checks go test -list names the same tests on each
@@ -737,6 +769,10 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           RUNNER: ${{ matrix.os }}
+
+      - name: Restore the icon cache
+        if: env.RUN == 'true'
+        uses: ./.github/actions/icon-cache-restore
 
       - name: Set up Go
         if: env.RUN == 'true'
@@ -1275,6 +1311,10 @@ jobs:
         if: env.RUN == 'true' && (always())
         uses: ./.github/actions/go-cache-save
 
+      - name: Save the icon cache
+        if: env.RUN == 'true' && (always())
+        uses: ./.github/actions/icon-cache-save
+
   node-versions:
     name: Node ${{ matrix.node }}
     runs-on: ubuntu-latest
@@ -1381,6 +1421,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Restore the icon cache
+        uses: ./.github/actions/icon-cache-restore
+
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
@@ -1458,6 +1501,10 @@ jobs:
           path: ${{ runner.temp }}/react-browser-${{ matrix.browser }}.txt
           if-no-files-found: ignore
 
+      - name: Save the icon cache
+        if: always()
+        uses: ./.github/actions/icon-cache-save
+
   preact-conformance:
     name: Preact ${{ matrix.preact }}
     runs-on: ubuntu-latest
@@ -1467,6 +1514,9 @@ jobs:
         preact: ["10.20.0", "10.24.0", "10.29.8"]
     steps:
       - uses: actions/checkout@v4
+
+      - name: Restore the icon cache
+        uses: ./.github/actions/icon-cache-restore
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -1513,3 +1563,7 @@ jobs:
           KRATE_REQUIRE_E2E: "1"
           KRATE_HYDRATION_BUDGET_MS: "2500"
           KRATE_ECOSYSTEM_INSTALL: "1"
+
+      - name: Save the icon cache
+        if: always()
+        uses: ./.github/actions/icon-cache-save
