@@ -292,6 +292,33 @@ describe('components and hooks', () => {
     expect(gl.render).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a Clock-shaped state.clock without building a THREE.Clock', async () => {
+    // three r183 logs "THREE.Clock: This module has been deprecated" for every new THREE.Clock.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const deltas: number[] = [];
+      const { store } = await mount(() => [h('mesh', { name: 'm' })], { frameloop: 'always' });
+      const clock = store.getState().clock;
+      expect(warn.mock.calls.filter((c) => /Clock/.test(String(c[0])))).toEqual([]);
+      for (const k of ['start', 'stop', 'getDelta', 'getElapsedTime']) expect(typeof (clock as any)[k]).toBe('function');
+      expect(clock.running).toBe(true);
+      expect(clock.getDelta()).toBeGreaterThanOrEqual(0);
+      expect(clock.getElapsedTime()).toBeGreaterThanOrEqual(0);
+      // frameloop "never": advance(timestamp) drives elapsedTime and the delta given to subscribers.
+      store.getState().setFrameloop('never');
+      expect(clock.running).toBe(false);
+      expect(clock.elapsedTime).toBe(0);
+      const state = store.getState();
+      state.internal.subscribe({ current: (_s: RootState, d: number) => deltas.push(d) } as any, 0, store as any);
+      state.advance(1);
+      state.advance(1.5);
+      expect(deltas).toEqual([1, 0.5]);
+      expect(clock.elapsedTime).toBe(1.5);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('throws when hooks are used outside a scene', () => {
     expect(() => useThree()).toThrow(/within the Canvas/);
   });
