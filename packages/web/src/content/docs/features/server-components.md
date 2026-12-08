@@ -52,8 +52,11 @@ When the page component itself is async:
   with a note instead of failing the build.
 - Pages with `export const revalidate = 60` (or
   `export const config = { isr: true, revalidate: 60 }`) keep **ISR**
-  revalidation at request time, and `generateStaticParams` entries seed their
-  initial HTML with the prerendered page instead of an empty shell.
+  revalidation at request time. `generateStaticParams` entries are prerendered
+  into their static file instead of an empty shell, but a request is still
+  rendered by the SSR renderer, so the first request after a deploy renders the
+  page and a render that fails answers 500 (see
+  [when an ISR page is first rendered](/docs/guides/caching-and-revalidation/#when-an-isr-page-is-first-rendered)).
 - Other async pages (dynamic routes without `generateStaticParams`, or
   non-dynamic async pages without `output: "static"` / `dynamic = "force-static"`)
   render per request (**SSR**): the static shell contains the layout around an

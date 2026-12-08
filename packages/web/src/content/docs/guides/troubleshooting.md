@@ -91,6 +91,9 @@ See [Quality Checks](/docs/features/quality-checks/) for the rule list.
 - Missing or slow refreshes: check the terminal for `ISR revalidation failed`.
 - The cache persists to `dist/.krate/isr-cache.json`; delete it to force a cold
   start.
+- A 500 on the first visit of an ISR page after a deploy is a failed first
+  render: Krate does not serve the HTML baked at build. See
+  [when an ISR page is first rendered](/docs/guides/caching-and-revalidation/#when-an-isr-page-is-first-rendered).
 
 ## Port already in use
 
