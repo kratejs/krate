@@ -29,7 +29,7 @@ func resetRuntimeBundleMemo() {
 	defer runtimeBundleMemo.mu.Unlock()
 	runtimeBundleMemo.m = make(map[string]string)
 	shakenRuntimeMemo.mu.Lock()
-	shakenRuntimeMemo.m = make(map[string]string)
+	shakenRuntimeMemo.m = make(map[string]shakenResult)
 	shakenRuntimeMemo.mu.Unlock()
 }
 
@@ -59,9 +59,24 @@ type runtimeChunkOptions struct {
 	Trim bool
 	// Usage is what the site's client code needs from the runtime.
 	Usage runtimeUsage
+	// NoViewTransitions drops the router's View Transitions code (the site
+	// config turns them off).
+	NoViewTransitions bool
+	// SplitRouter writes the SPA router as a chunk of its own, loaded after
+	// the page has settled, instead of putting it in the runtime chunk.
+	SplitRouter bool
+	// Router, when set, receives the router chunk of a split runtime.
+	Router *routerChunk
 	// Features, when set, receives the optional features the trimmed runtime
 	// includes (nil when the runtime is not trimmed).
 	Features *[]string
+}
+
+// routerChunk is the separately loaded SPA router of a runtime.
+type routerChunk struct {
+	// File is the name in chunks/, "" when the runtime holds the router.
+	File string
+	JS   string
 }
 
 // compatRefs are the React compatibility APIs that live in
@@ -283,6 +298,12 @@ func writeRuntimeChunk(outDir string, shouldMinify bool, projectRoot string, opt
 	hash := hashContent([]byte(runtimeToWrite))
 	filename := "chunks/runtime." + hash + ".js"
 
+	if opts.Router != nil && opts.Router.File != "" {
+		if err := writeOutput(filepath.Join(outDir, "chunks", opts.Router.File), []byte(opts.Router.JS)); err != nil {
+			return "", err
+		}
+	}
+
 	if err := writeOutput(filepath.Join(outDir, filename), []byte(runtimeToWrite)); err != nil {
 		return "", err
 	}
@@ -359,12 +380,15 @@ func (b *Builder) runtimeChunkOptions(results []*PageResult) runtimeChunkOptions
 		usage.Unknown = true
 	}
 	return runtimeChunkOptions{
-		SPA:      b.Cfg.SPAEnabled(),
-		Compat:   runtimeNeedsCompat(usage),
-		Suspense: runtimeNeedsSuspense(usage),
-		Trim:     !b.DevMode,
-		Usage:    usage,
-		Features: &b.runtimeFeatures,
+		SPA:               b.Cfg.SPAEnabled(),
+		Compat:            runtimeNeedsCompat(usage),
+		Suspense:          runtimeNeedsSuspense(usage),
+		Trim:              !b.DevMode,
+		Usage:             usage,
+		NoViewTransitions: b.viewTransitionsOff(),
+		Features:          &b.runtimeFeatures,
+		Router:            &routerChunk{},
+		SplitRouter:       b.Cfg.SPAEnabled() && !b.NativeTarget && !usage.Unknown,
 	}
 }
 

@@ -33,6 +33,19 @@ defined. A counter page ships about 21 KB of gzipped JS (about
 10 KB with `spa: false`); each extra piece adds between 1 and 5 KB gzipped.
 `krate dev` always serves the full runtime.
 
+The SPA router is not in the runtime chunk when the build can see all of the
+site's client code. It is a chunk of its own (`chunks/router.<hash>.js`, about
+11 KB gzipped) that the runtime loads once the page has settled, or at the
+first pointer, touch, key or focus event, whichever comes first. The page
+hydrates without waiting for it, which takes about half of the JS off the
+path to an interactive page. Until the router has loaded, a link click is a
+normal page load and `krateRouter.push()` and `navigate()` do the same; calls
+that need the router (`krateRouter.prefetch()`, `subscribe`, a revalidation)
+wait for it. A page with a client island, HTML rendered per request, or client
+code the build cannot read keeps the router in the runtime chunk. Because the
+router is a second file, a site downloads a little more in total (about 2 KB
+gzipped) in exchange for the shorter path.
+
 Only code and markup count as a reference: a call in client code, or a
 server action form in the HTML. A heading, a code sample or any other text
 that names an API (`requestFormReset`, `Children`, `"use server"`) does not, so

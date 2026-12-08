@@ -16,14 +16,25 @@ import type { SwapOptions } from './island-swap.js';
  * re-executed on every visit (against the freshly swapped DOM), so they are
  * removed before loading a new page and re-appended.
  */
-const RUNTIME_CHUNK_RE = /\/chunks\/runtime\.[^/]+\.js$/;
+const RUNTIME_CHUNK_RE = /\/chunks\/(?:runtime|router)\.[^/]+\.js$/;
 
 /**
  * Scripts that stay loaded across navigations: the runtime and the shared
  * component chunks (chunks/c/), which only register the hydration code page
  * scripts call. Each runs once per document.
  */
-const PERSISTENT_SCRIPT_RE = /\/chunks\/(?:runtime\.[^/]+|c\/[^/]+)\.js$/;
+const PERSISTENT_SCRIPT_RE = /\/chunks\/(?:(?:runtime|router)\.[^/]+|c\/[^/]+)\.js$/;
+
+/**
+ * A production build that knows the site has no intercepting routes, or has
+ * View Transitions off, bundles the runtime with these names defined as true,
+ * so the code behind the checks is dropped (see the compiler's
+ * runtime_shake.go). Left undefined, as in the prebuilt bundles, everything
+ * stays. The checks are written out at each use: esbuild folds a bare typeof
+ * of a defined name there, but does not inline a constant that holds it.
+ */
+declare const __KRATE_NO_INTERCEPT__: true | undefined;
+declare const __KRATE_NO_VIEW_TRANSITIONS__: true | undefined;
 
 function runtimeConfig(): KrateRuntimeConfig {
   return siteConfig();
@@ -760,6 +771,7 @@ function prefersReducedMotion(): boolean {
 
 /** Whether native View Transitions should wrap the SPA mutation. */
 function supportsViewTransitions(): boolean {
+  if (typeof __KRATE_NO_VIEW_TRANSITIONS__ !== 'undefined') return false;
   if (runtimeConfig().viewTransitions === false) return false;
   if (prefersReducedMotion()) return false;
   return typeof (document as any).startViewTransition === 'function';
@@ -804,6 +816,7 @@ function endTransition(): void {
  * instead of cross-fading.
  */
 function applyViewTransitionNames(root: ParentNode): void {
+  if (typeof __KRATE_NO_VIEW_TRANSITIONS__ !== 'undefined') return;
   root.querySelectorAll('[data-view-transition]').forEach((el) => {
     const name = (el as HTMLElement).getAttribute('data-view-transition');
     if (name) (el as HTMLElement).style.viewTransitionName = name;
@@ -1653,7 +1666,7 @@ function refocus(el: HTMLElement, sel: [number, number] | null): void {
  * run), so callers can touch the new DOM, history and focus afterwards.
  */
 function runMutation(mutate: () => void, animate = true): Promise<void> {
-  if (!animate || !supportsViewTransitions()) {
+  if (typeof __KRATE_NO_VIEW_TRANSITIONS__ !== 'undefined' || !animate || !supportsViewTransitions()) {
     mutate();
     return Promise.resolve();
   }
@@ -1946,6 +1959,7 @@ export function compareRouteSpecificity(a: string, b: string): number {
 }
 
 function findIntercept(url: string): InterceptHit | null {
+  if (typeof __KRATE_NO_INTERCEPT__ !== 'undefined') return null;
   const path = stripBase(new URL(url, location.href).pathname).replace(/^\/+|\/+$/g, '');
   let best: { hit: InterceptHit; pattern: string } | null = null;
   for (const entry of currentChain) {
@@ -2205,7 +2219,7 @@ function start(req: NavRequest): Promise<void> {
     hashNavigate(u.href, req);
     return Promise.resolve();
   }
-  if (req.kind === 'push' || req.kind === 'replace') {
+  if (typeof __KRATE_NO_INTERCEPT__ === 'undefined' && (req.kind === 'push' || req.kind === 'replace')) {
     const hit = findIntercept(u.href);
     if (hit) return runIntercept(req, hit);
   }
@@ -2298,16 +2312,18 @@ function popstateHandler(e: PopStateEvent): void {
     emit();
     return;
   }
-  // Back to the page an intercept was opened from.
-  const snap = key ? interceptSnapshots.get(key) : undefined;
-  if (snap && key && snap.path === pathOf(url) && snap.path === docPath && restoreSnapshot(snap, key)) return;
-  // Back/forward to an intercepted entry while its base page is still shown.
-  const kint = e.state && typeof e.state === 'object' ? (e.state as any).__kint : null;
-  if (kint && kint.base === docPath) {
-    const hit = findIntercept(url);
-    if (hit && hit.slot.key === kint.key) {
-      void runIntercept({ url, kind: 'pop', scroll: false, restoreKey: key }, hit);
-      return;
+  if (typeof __KRATE_NO_INTERCEPT__ === 'undefined') {
+    // Back to the page an intercept was opened from.
+    const snap = key ? interceptSnapshots.get(key) : undefined;
+    if (snap && key && snap.path === pathOf(url) && snap.path === docPath && restoreSnapshot(snap, key)) return;
+    // Back/forward to an intercepted entry while its base page is still shown.
+    const kint = e.state && typeof e.state === 'object' ? (e.state as any).__kint : null;
+    if (kint && kint.base === docPath) {
+      const hit = findIntercept(url);
+      if (hit && hit.slot.key === kint.key) {
+        void runIntercept({ url, kind: 'pop', scroll: false, restoreKey: key }, hit);
+        return;
+      }
     }
   }
   void runNavigation({ url, kind: 'pop', scroll: true, restoreKey: key });
@@ -2359,7 +2375,7 @@ function refresh(): Promise<void> {
     if (typeof location !== 'undefined') location.reload();
     return Promise.resolve();
   }
-  if (renderedPath !== docPath) {
+  if (typeof __KRATE_NO_INTERCEPT__ === 'undefined' && renderedPath !== docPath) {
     // The URL shows an intercepted route: refresh the slot content.
     const hit = findIntercept(location.href);
     if (hit && hit.slot.src === 'intercept') {

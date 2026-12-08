@@ -227,8 +227,27 @@ func pageLoadOf(outDir, base, html string) pageLoad {
 		data, err := os.ReadFile(abs)
 		return string(data), err == nil
 	})
+	// The runtime chunk loads its router chunk by script element, which no
+	// import in the code shows.
+	for _, src := range all {
+		if !strings.Contains(src, "/chunks/runtime.") {
+			continue
+		}
+		abs := resolveOutURL(outDir, base, src)
+		data, err := os.ReadFile(abs)
+		if err != nil {
+			continue
+		}
+		if m := routerChunkRe.FindSubmatch(data); m != nil {
+			all = append(all, src[:strings.LastIndex(src, "/")+1]+string(m[1]))
+		}
+	}
 	return pageLoad{OwnScripts: scripts, Scripts: all, Styles: styles, ThirdParty: strings.Contains(html, cspCDNOrigin+"/")}
 }
+
+// routerChunkRe finds the router chunk a runtime chunk names (see
+// bundleShaken).
+var routerChunkRe = regexp.MustCompile(`"(router\.[a-z0-9]{6}\.js)"`)
 
 // fileMeasurer measures files once each: raw and gzipped size.
 type fileMeasurer map[string]summaryFile

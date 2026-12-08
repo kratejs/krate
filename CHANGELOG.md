@@ -18,6 +18,17 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
   (`2000`, not `2e3`). As in `.jsx` files, esbuild no longer evaluates expressions such as `1 === 1` or
   `!0` first, or removes code behind a literal `false`; string literals joined by `+` and `import()`
   specifiers are still rewritten the way esbuild does.
+- The SPA router is a chunk of its own (`chunks/router.<hash>.js`). The runtime chunk that every interactive
+  page loads before it hydrates is about 44% smaller (a counter page: 21 KB to 12 KB gzipped); the router,
+  about 11 KB gzipped, loads when the page has settled or at the first pointer, touch, key or focus event.
+  Until it has, a link click is a normal page load and calls that need the router wait for it. A site
+  downloads about 2 KB gzipped more in total. Pages with client islands, HTML rendered per request, or client
+  code the build cannot read keep the router in the runtime chunk, and so do dev builds, native builds and
+  `spa: false` sites.
+- Production builds drop router code the site cannot reach: the intercepting-route code when no page has an
+  intercepting slot, and the View Transitions code when `viewTransitions` is off. A site with neither
+  ships about 1.4 kB less gzipped runtime. A build that cannot see all client code (islands, pages rendered
+  per request, `clientRuntime.exports`) keeps all of it, and so do dev builds.
 - Fixed: return types such as `(): (() => void) =>`, type predicates on arrows inside a conditional,
   `x! / 2`, JSX type arguments before attributes, and named imports of string names (`import { "a-b" as c }`).
 - Fixed: what the page script declares once (a module's top-level `let`/`var` state and, since 0.5.0-rc.19,

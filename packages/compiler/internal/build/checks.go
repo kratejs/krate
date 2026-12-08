@@ -180,6 +180,10 @@ func (b *Builder) loadBuiltPages() ([]check.Page, error) {
 		return nil, err
 	}
 	runtimeBytes := fileSize(filepath.Join(b.Cfg.OutDir, manifest.runtimeJS()))
+	if manifest.RouterJS != "" {
+		// The runtime loads the router chunk on every page that loads it.
+		runtimeBytes += fileSize(filepath.Join(b.Cfg.OutDir, "chunks", manifest.RouterJS))
+	}
 
 	var pages []check.Page
 	err = filepath.WalkDir(b.Cfg.OutDir, func(path string, d os.DirEntry, err error) error {
@@ -360,6 +364,7 @@ func fileSize(path string) int {
 type manifestInfo struct {
 	Pages            []manifestPageInfo `json:"pages"`
 	RuntimeJS        string             `json:"runtimeJS"`
+	RouterJS         string             `json:"routerJS"`
 	StaticOnlyRoutes []string           `json:"staticOnlyRoutes"`
 }
 

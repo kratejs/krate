@@ -232,6 +232,10 @@ type Builder struct {
 	// runtimeResultsHook, when set by a test, receives the page results the
 	// runtime chunk is derived from.
 	runtimeResultsHook func([]*PageResult)
+
+	// routerJS is the router chunk of the last build (a file name in
+	// chunks/), "" when the runtime chunk holds the router.
+	routerJS string
 	// DebugGo builds the native Go host for a debugger: no optimizations or
 	// inlining, and source paths as they are on disk (see compileGoHost).
 	DebugGo bool
@@ -1136,10 +1140,12 @@ func (b *Builder) BuildPages(pages []string) ([]*PageResult, error) {
 	}
 
 	// Write shared runtime chunk (extracted from per-page bundles)
-	runtimeJS, err := writeRuntimeChunk(b.Cfg.OutDir, b.shouldMinifyJS(), b.Root, b.runtimeChunkOptions(results))
+	chunkOpts := b.runtimeChunkOptions(results)
+	runtimeJS, err := writeRuntimeChunk(b.Cfg.OutDir, b.shouldMinifyJS(), b.Root, chunkOpts)
 	if err != nil {
 		return results, err
 	}
+	b.routerJS = chunkOpts.Router.File
 	warnMissingRuntime(runtimeJS, results)
 	if b.DevMode {
 		if _, err := writeDevChunk(b.Cfg.OutDir, b.Root); err != nil {
@@ -1713,10 +1719,12 @@ func (b *Builder) BuildAll() error {
 	runtimeJS := ""
 	if anyPageHasJS {
 		var err error
-		runtimeJS, err = writeRuntimeChunk(b.Cfg.OutDir, b.shouldMinifyJS(), b.Root, b.runtimeChunkOptions(results))
+		chunkOpts := b.runtimeChunkOptions(results)
+		runtimeJS, err = writeRuntimeChunk(b.Cfg.OutDir, b.shouldMinifyJS(), b.Root, chunkOpts)
 		if err != nil {
 			failOutput(err)
 		}
+		b.routerJS = chunkOpts.Router.File
 
 		warnMissingRuntime(runtimeJS, results)
 	}
@@ -1909,6 +1917,7 @@ func (b *Builder) BuildAll() error {
 		manifestCSS = globalCSS[0]
 	}
 	manifest := BuildManifest(results, manifestCSS, runtimeJS)
+	manifest.RouterJS = b.routerJS
 	manifest.StaticOnlyRoutes = append([]string(nil), b.staticOnlyRoutes...)
 	hasMiddleware := findMiddlewareSource(b.Root) != ""
 	manifest.Middleware = &hasMiddleware

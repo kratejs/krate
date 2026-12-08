@@ -176,6 +176,8 @@ func TestTrimmedRuntimeDefinesEmittedNames(t *testing.T) {
 		switch {
 		case strings.HasPrefix(d.Name(), "runtime.") && strings.HasSuffix(d.Name(), ".js"):
 			runtimeJS = string(data)
+		case strings.HasPrefix(d.Name(), "router.") && strings.HasSuffix(d.Name(), ".js"):
+			// The router chunk is runtime code, not page code.
 		case strings.HasSuffix(d.Name(), ".js"):
 			pageJS.Write(data)
 			pageJS.WriteByte('\n')
