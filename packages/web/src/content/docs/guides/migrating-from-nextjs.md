@@ -559,6 +559,18 @@ Pages Router code that imports `next/router` is pointed at a generated
   helper; `Router.events.on("routeChangeStart" | "routeChangeComplete" |
   "routeChangeError", fn)` listens to the `krate:navigate-start`, `-end` and
   `-error` window events.
+- `router.query` and `router.isReady` differ on the first render of a statically
+  prerendered page. Next.js renders that page without the URL's query string:
+  `router.query` holds only the route params (empty on a page with none) and
+  `isReady` is `false` until the page has hydrated, then `query` is filled and
+  `isReady` becomes `true`. Krate reads the URL as soon as the script runs, so
+  the first client render already has `query` with the query string
+  (`/?ticket=7` gives `{ ticket: "7" }`) and `isReady` is always `true`; the
+  static HTML is still built without it, and the attributes and text that depend
+  on it are patched when the page starts. Code that waits for `isReady`
+  before reading `query` works unchanged. Code that relies on an empty first
+  render, to match the static HTML, sees the query one render earlier;
+  read it in an effect if it must not.
 - `router.pathname` is the URL path, not the route pattern (`/posts/[id]`);
   `locale`, `isFallback` and `beforePopState` are placeholders.
 - In a prerendered page `router.asPath` is the page's own path, as
