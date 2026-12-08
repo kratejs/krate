@@ -192,7 +192,7 @@ func (b *builder) hoistToPage(roots []string, replay bool) {
 	for _, i := range stmts {
 		key := stmtKey(i)
 		b.sharedSeen[key] = true
-		b.sharedModuleVars = append(b.sharedModuleVars, "__krateModule("+strconv.Quote(key)+",function(){"+b.moduleStmtJS()[i]+"})")
+		b.sharedModuleVars = append(b.sharedModuleVars, "__krateModule("+b.moduleKey(key)+",function(){"+b.moduleStmtJS()[i]+"})")
 	}
 }
 

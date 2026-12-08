@@ -121,7 +121,7 @@ func (b *builder) referencedModuleConstVars(node *ComponentNode) []string {
 	}
 	for i, js := range stmtJS {
 		if replay[i] {
-			decls = append(decls, "__krateModule("+strconv.Quote("#stmt"+strconv.Itoa(i))+",function(){"+js+"})")
+			decls = append(decls, "__krateModule("+b.moduleKey("#stmt"+strconv.Itoa(i))+",function(){"+js+"})")
 		}
 	}
 	return decls
@@ -189,7 +189,7 @@ func (b *builder) moduleVarDecl(name string) string {
 		return ""
 	}
 	if init != nil && runsCode(init) {
-		js = "__krateModule(" + strconv.Quote(name) + ",function(){return " + js + ";})"
+		js = "__krateModule(" + b.moduleKey(name) + ",function(){return " + js + ";})"
 	}
 	return "var " + name + "=" + js
 }

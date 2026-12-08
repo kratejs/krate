@@ -2586,6 +2586,10 @@ func rewriteDynamicImportJSXChild(child ast.JSXChild, b *Bundler, importer strin
 	return child
 }
 
+// dynamicChunkFormat names the compilation of import() chunks: 2 since
+// modules with JSX or runtime imports are compiled like page code.
+const dynamicChunkFormat = "krate-chunk-2\n"
+
 // rewriteDynamicImportCallee resolves a dynamic import target to a registered
 // chunk URL and replaces the argument with the URL literal.
 func rewriteDynamicImportCallee(arg *ast.Expr, b *Bundler, importer string) {
@@ -2622,7 +2626,9 @@ func rewriteDynamicImportCallee(arg *ast.Expr, b *Bundler, importer string) {
 	if err != nil {
 		return
 	}
-	url := "/chunks/" + name + "-" + hashBytes(data) + ".js"
+	// The salt gives chunks a new URL whenever the way they are compiled
+	// changes, so a cached copy from an older build is never reused.
+	url := "/chunks/" + name + "-" + hashBytes(append([]byte(dynamicChunkFormat), data...)) + ".js"
 	if existing, ok := b.dynImports[abs]; ok {
 		url = existing
 	} else {

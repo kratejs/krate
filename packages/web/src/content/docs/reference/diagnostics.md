@@ -516,7 +516,7 @@ A relative or package `@import` in a stylesheet could not be resolved, for examp
 
 **Build output references a chunk that was not written**
 
-After writing the output, Krate checks that every quoted `/chunks/...` URL in the page HTML, page and island scripts, server bundles and manifests names a file in the `chunks` directory. A missing chunk means the browser gets a 404 for it, so the island or page script that imports it never runs. This points at a bug in Krate, not in the app: the build fails instead of shipping the broken page. Files copied from the public directory are not checked. Report the error with the URLs it lists. This is an error.
+After writing the output, Krate checks that every quoted `/chunks/...` URL in the page HTML, page and island scripts, server bundles and manifests names a file in the `chunks` directory. A missing chunk means the browser gets a 404 for it, so the island or page script that imports it never runs. This points at a bug in Krate, not in the app: the build fails instead of shipping the broken page. When the missing file is the chunk of a module loaded with `import()`, the message names that module. Files copied from the public directory are not checked. Report the error with the URLs it lists. This is an error.
 
 ### KR7147
 
@@ -529,6 +529,12 @@ A page or layout links a `.css` file that lives in `public/` with `<link rel="st
 **Dynamic route has no page to serve**
 
 A dynamic route whose params are closed (`export const dynamicParams = false`, or `output: "static"`) is served only by the pages `generateStaticParams` lists: prerendered files, or server routes when the page or one of its layouts renders per request. Without a `generateStaticParams` the build can name no param, so the route would answer 404 for every URL and nothing would be written. This is a build error. Export `generateStaticParams` from the page (as a function or a const), or remove `dynamicParams = false` so the route renders any param on demand.
+
+### KR7149
+
+**Module loaded with import() cannot be compiled into a chunk**
+
+A project module that page code loads with `import("./module")` and that has JSX or imports `@krate/runtime` (itself or through the modules it imports) is compiled by Krate into an ES module chunk: its exports and everything they reach. The message names the module and what could not be compiled. The exports must be functions, components, classes or top-level `const`, `let` or `var` values declared in the project; a default export without a name, `export *`, a binding re-exported from a package, or a module without exports cannot be carried. Export a function that does the work (for example `export function show(el) { mount(() => <Scene />, el); }`) and call it from the code that imports the module. This is a build error: the chunk is not written, so the import would fail in the browser.
 
 ### KR7150
 

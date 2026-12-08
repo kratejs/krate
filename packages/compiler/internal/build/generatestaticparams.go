@@ -1050,8 +1050,13 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 		sharedJS := sharedScopesJS(sharedScopes)
 		b.warnShippedCollections(spp.PagePath, entryModule.Program, joinJS(hydrationJS, sharedJS), 2)
 		dceJS = append(dceJS, hydrationJS, sharedJS)
-		var lazyErr error
-		if hydrationJS, lazyFiles, lazyErr = b.writeLazyChunkFiles(hydrationJS, emitResult.LazyChunks, pageDir, spp.OutPath); lazyErr != nil {
+		// The lazy chunks get the npm bindings their code reads before they
+		// are written (their file names hash their content).
+		lazyChunks, lazyShare, lazyErr := b.lazyChunkVendor(joinJS(hydrationJS, islandJS), emitResult.LazyChunks, vendor, tree.ExternalComponents, b.vendorChunksOn(renderMode), spp.OutPath)
+		if lazyErr != nil {
+			return nil, "", lazyErr
+		}
+		if hydrationJS, lazyFiles, lazyErr = b.writeLazyChunkFiles(hydrationJS, lazyChunks, pageDir, spp.OutPath); lazyErr != nil {
 			return nil, "", lazyErr
 		}
 		if islandJS != "" {
@@ -1060,7 +1065,7 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 		if strings.TrimSpace(hydrationJS) != "" {
 			hydrationJS = neutralizeClientEnv(hydrationJS)
 			var verr error
-			if hydrationJS, vendorEntries, verr = b.withVendorImports(hydrationJS, vendor, tree.ExternalComponents, b.vendorChunksOn(renderMode)); verr != nil {
+			if hydrationJS, vendorEntries, verr = b.withVendorImportsFor(hydrationJS, vendor, tree.ExternalComponents, b.vendorChunksOn(renderMode), lazyShare); verr != nil {
 				return nil, "", verr
 			}
 			if len(vendorEntries) > 0 {
@@ -1076,7 +1081,7 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 				hydrationJS = minifyJS(hydrationJS)
 				minified = hydrationJS
 			}
-			runtimeRefs = withSharedRefs(recordRuntimeRefs(rawJS, minified, emitResult.LazyChunks), sharedJS)
+			runtimeRefs = withSharedRefs(recordRuntimeRefs(rawJS, minified, lazyChunks), sharedJS)
 			finalJS := strings.TrimSpace(hydrationJS)
 			jsHash := hashContent([]byte(finalJS))
 			jsFile = "index." + jsHash + ".js"

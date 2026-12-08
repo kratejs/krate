@@ -37,7 +37,7 @@ const context: Array<EffectState | null> = [];
 // current when it was registered, so an onCleanup inside the callback belongs
 // to that owner instead of the page root, and the error-boundary owner its
 // errors are routed to.
-const mountQueue: Array<{ fn: () => void; owner: EffectState | null | undefined; boundary: unknown; scope: string | null }> = [];
+const mountQueue: Array<{ fn: () => void; owner: EffectState | null | undefined; boundary: unknown; scope: string | null; component: unknown }> = [];
 let mountScheduled = false;
 
 /**
@@ -1442,17 +1442,26 @@ export function onMount(fn: () => void): void {
   // The route scope is captured now: by the time the queue flushes, the
   // hydration code of a kept layout has left its scope, and the cleanups the
   // callback registers must still survive navigations that keep the layout.
-  mountQueue.push({ fn, owner: context[context.length - 1], boundary: ownerHooks ? ownerHooks.current() : null, scope: krateCurrentScope() });
+  mountQueue.push({ fn, owner: context[context.length - 1], boundary: ownerHooks ? ownerHooks.current() : null, scope: krateCurrentScope(), component: currentOwner });
   if (!mountScheduled) {
     mountScheduled = true;
     queueMicrotask(flushMounts);
   }
 }
 
+// Decides when the onMount callbacks of a hydrated component run. effects.ts
+// installs one that holds them while the component sits in hidden content.
+let mountGate: ((component: unknown, run: () => void) => void) | null = null;
+
+/** Installs (or with null removes) the onMount gate (internal, used by effects.ts). */
+export function krateSetMountGate(gate: ((component: unknown, run: () => void) => void) | null): void {
+  mountGate = gate;
+}
+
 function flushMounts(): void {
   mountScheduled = false;
   const queue = mountQueue.splice(0);
-  for (const { fn, owner, boundary, scope } of queue) {
+  for (const { fn, owner, boundary, scope, component } of queue) {
     const run = (): void => {
       if (!owner) {
         const prev = routeScope;
@@ -1478,8 +1487,12 @@ function flushMounts(): void {
       }
       for (const cleanup of collector.cleanups) addOwnerCleanup(owner, cleanup);
     };
-    if (boundary && ownerHooks) ownerHooks.run(boundary, run);
-    else run();
+    const go = (): void => {
+      if (boundary && ownerHooks) ownerHooks.run(boundary, run);
+      else run();
+    };
+    if (mountGate && component != null) mountGate(component, go);
+    else go();
   }
 }
 

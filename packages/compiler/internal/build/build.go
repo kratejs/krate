@@ -358,6 +358,11 @@ type Builder struct {
 
 	chunkMu sync.Mutex
 	chunks  map[string]string // dynamic-import source path -> hashed site URL (/chunks/...)
+	// dynChunkBuilds holds this build's compiled import() chunks by source
+	// path (*dynChunkBuild), see dynchunk.go. dynImportSources maps every
+	// import() chunk URL a bundle named to its module, written or not.
+	dynChunkBuilds   sync.Map
+	dynImportSources sync.Map
 
 	// Plugin hook errors are collected here (page builds run in parallel
 	// goroutines) so a failing plugin - e.g. a Go plugin whose binary is
@@ -1196,6 +1201,12 @@ func (b *Builder) BuildPages(pages []string) ([]*PageResult, error) {
 	b.writeHTMLPages(results, globalCSS, runtimeJS)
 	dl.Lap("8-html")
 
+	// The import() chunks of the rebuilt pages: an edit can give one a new
+	// URL, or change the code of one that keeps its URL.
+	if err := b.writeDynamicChunkBundles(); err != nil {
+		return results, err
+	}
+
 	// Refresh the sidecar artifacts this subset of pages owns: an SSR/streaming
 	// page's server bundle, and any runtime components it references. Done here
 	// (rather than by rebuilding the whole site) so a dev-mode edit stays a
@@ -1277,6 +1288,11 @@ func (b *Builder) BuildAll() error {
 	b.resetBuildCaches()
 	defer b.repeats.flush(b.stderr())
 	b.dropClientChunks()
+	// Every page and layout registers its import() chunks again; one that
+	// nothing imports any more is not compiled.
+	b.chunkMu.Lock()
+	b.chunks = nil
+	b.chunkMu.Unlock()
 	b.islandMemo, b.ssrMemo = nil, nil
 	b.resetIslandEntries()
 	// A full build re-records every dependency; entries for deleted pages must
@@ -2561,7 +2577,7 @@ func (b *Builder) writeHTMLPages(results []*PageResult, cssFiles []string, runti
 				runtimeJSFile = ""
 				sharedJS = nil
 			}
-			chunkPreloads := b.islandPreloads(dynamicChunkURLs(r.HydrationJS, b.Cfg.BaseURLPath()))
+			chunkPreloads := b.islandPreloads(b.preloadableChunks(dynamicChunkURLs(r.HydrationJS, b.Cfg.BaseURLPath())))
 			chunkPreloads = append(chunkPreloads, lazyChunkPreloads(r.HydrationJS, b.Cfg.BaseURLPath())...)
 			if b.NativeTarget && !b.DevMode {
 				// Chunks are read from disk on demand: preloading would
@@ -3536,8 +3552,13 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		}
 		b.warnShippedCollections(page, entryModule.Program, joinJS(rawJS, sharedJS), 1)
 		dceJS = append(dceJS, rawJS, sharedJS)
-		var lazyErr error
-		if rawJS, lazyFiles, lazyErr = b.writeLazyChunkFiles(rawJS, emitResult.LazyChunks, pageDir, outName); lazyErr != nil {
+		// The lazy chunks get the npm bindings their code reads before they
+		// are written (their file names hash their content).
+		lazyChunks, lazyShare, lazyErr := b.lazyChunkVendor(joinJS(rawJS, islandJS), emitResult.LazyChunks, vendor, tree.ExternalComponents, b.vendorChunksOn(renderMode), outName)
+		if lazyErr != nil {
+			return nil, "", lazyErr
+		}
+		if rawJS, lazyFiles, lazyErr = b.writeLazyChunkFiles(rawJS, lazyChunks, pageDir, outName); lazyErr != nil {
 			return nil, "", lazyErr
 		}
 		if islandJS != "" {
@@ -3546,7 +3567,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		if rawJS != "" {
 			rawJS = neutralizeClientEnv(rawJS)
 			var verr error
-			if rawJS, vendorEntries, verr = b.withVendorImports(rawJS, vendor, tree.ExternalComponents, b.vendorChunksOn(renderMode)); verr != nil {
+			if rawJS, vendorEntries, verr = b.withVendorImportsFor(rawJS, vendor, tree.ExternalComponents, b.vendorChunksOn(renderMode), lazyShare); verr != nil {
 				return nil, "", verr
 			}
 			if len(vendorEntries) > 0 {
@@ -3580,7 +3601,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 			if finalJS != rawJS {
 				minified = finalJS
 			}
-			runtimeRefs = withSharedRefs(recordRuntimeRefs(rawJS, minified, emitResult.LazyChunks), sharedJS)
+			runtimeRefs = withSharedRefs(recordRuntimeRefs(rawJS, minified, lazyChunks), sharedJS)
 
 			// Write page-specific hydration code only (runtime is in a shared chunk)
 			finalJS = strings.TrimSpace(finalJS)
@@ -3640,7 +3661,19 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		return nil, "", fmt.Errorf("writing assets for %s: %w", page, err)
 	}
 	b.registerWorkers(bundle.WorkerFiles, bundle.WorkerEsm)
-	b.registerDynamicChunks(referencedDynamicChunks(bundle.DynImportFiles, hydrationJS))
+	// The import() calls of the page's client code: its script, the component
+	// code it shares with other pages and its lazy chunks. The kept set is
+	// also what the disk cache replays.
+	b.noteDynamicImports(bundle.DynImportFiles)
+	bundle.DynImportFiles = referencedDynamicChunks(bundle.DynImportFiles,
+		strings.Join(append(lazyChunkSources(emitResult.LazyChunks), hydrationJS, sharedScopesJS(sharedScopes)), "\n"))
+	b.registerDynamicChunks(bundle.DynImportFiles)
+	// The page depends on the modules of its import() chunks: a dev edit of
+	// one rebuilds the page, which writes the chunk again.
+	if chunkDeps := b.dynamicChunkDeps(bundle.DynImportFiles); len(chunkDeps) > 0 {
+		deps = append(deps, chunkDeps...)
+		b.recordDeps(page, deps)
+	}
 
 	printResult(outName, jsFile, pageBase)
 
@@ -3779,7 +3812,7 @@ func (b *Builder) tryDiskReplayFor(id, page, owner string) (*PageResult, string,
 		}
 	}
 	b.registerWorkers(e.WorkerFiles, trueSet(e.WorkerEsm))
-	b.registerDynamicChunks(referencedDynamicChunks(e.DynImports, string(e.JSBytes)))
+	b.registerDynamicChunks(e.DynImports)
 	b.setIslandEntries(owner, e.IslandEntries)
 	b.recordDeps(page, e.Deps)
 	c.markHit()
@@ -4060,6 +4093,7 @@ func (b *Builder) resetBuildCaches() {
 	// server components read it (SOURCE_DATE_EPOCH when set).
 	jsvalue.StartBuildClock()
 	b.resetMetadataStatic()
+	b.dynChunkBuilds.Clear()
 	layoutEmitCache.Clear()
 	b.modCSS.clear()
 	loadingEmitCache.Clear()
@@ -4202,6 +4236,9 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 		return nil, "", nil, false, fmt.Errorf("bundling layout %s: %w", layoutPath, err)
 	}
 	b.noteAssetSources(layoutBundle.AssetFiles)
+	// A layout's client code runs in the script of every page it wraps.
+	b.noteDynamicImports(layoutBundle.DynImportFiles)
+	b.registerDynamicChunks(layoutBundle.DynImportFiles)
 	if err := layoutBundle.SyncActionError(); err != nil {
 		return nil, "", nil, false, fmt.Errorf("bundling layout %s: %w", layoutPath, err)
 	}
@@ -5479,10 +5516,35 @@ func (b *Builder) writeDynamicChunkBundles() error {
 			continue
 		}
 		outPath := filepath.Join(b.Cfg.OutDir, filepath.FromSlash(rel))
+		if _, err := os.Stat(src); err != nil {
+			// The module was deleted since a page registered it (a dev
+			// session): nothing can import it any more.
+			b.chunkMu.Lock()
+			delete(b.chunks, src)
+			b.chunkMu.Unlock()
+			continue
+		}
+		// A module with JSX or runtime imports is compiled like page code;
+		// any other keeps the plain bundle below. A compiled chunk is written
+		// on every build: its URL hashes the module's own source, and the
+		// modules it imports may have changed.
+		c := b.dynamicChunk(src)
+		if c.err != nil {
+			return b.dynamicChunkError(src, url, c.err)
+		}
+		parent := filepath.Dir(outPath)
+		if c.compiled {
+			if err := os.MkdirAll(parent, 0755); err != nil {
+				return err
+			}
+			if err := writeOutput(outPath, []byte(c.js)); err != nil {
+				return err
+			}
+			continue
+		}
 		if _, err := os.Stat(outPath); err == nil {
 			continue
 		}
-		parent := filepath.Dir(outPath)
 		if err := os.MkdirAll(parent, 0755); err != nil {
 			return err
 		}

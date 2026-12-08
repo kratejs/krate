@@ -66,6 +66,12 @@ func isRendererDirective(body []ast.Stmt) bool {
 // instead of h() arguments.
 type reactifier struct {
 	isRenderer func(name string) bool
+	// refVars are the ref variables of the component being lowered (see
+	// componentRefVars); nil outside a component body.
+	refVars map[string]bool
+	// mountRoots lowers the JSX handed to mount() like a component's (see
+	// mountroots.go); set for module chunks.
+	mountRoots bool
 }
 
 // plainReactifier knows no renderer components.
@@ -78,7 +84,10 @@ func (r *reactifier) rendererComponent(name string) bool {
 // reactifier returns the builder's reactifier, which resolves renderer
 // components against the bundled functions.
 func (b *builder) reactifier() *reactifier {
-	return &reactifier{isRenderer: func(name string) bool { return IsRendererFn(b.functions[name]) }}
+	return &reactifier{
+		isRenderer: func(name string) bool { return IsRendererFn(b.functions[name]) },
+		mountRoots: b.moduleKeyPrefix != "",
+	}
 }
 
 // rendererChildren compiles renderer children to `() => [child, ...]`, or nil

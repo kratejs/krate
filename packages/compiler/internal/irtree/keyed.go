@@ -635,6 +635,10 @@ func (r *reactifier) reactifyElement(el *ast.JSXElement, root bool) ast.Expr {
 		case name == RendererSuspenseTag && attr.Name == "fallback" && containsJSX(attr.Value):
 			// A JSX fallback is passed as descriptors the renderer mounts.
 			opening.Attributes = append(opening.Attributes, &ast.JSXAttr{Position: attr.Position, Name: attr.Name, Value: r.reactifyExpr(attr.Value)})
+		case attr.Name == "ref" && r.isRefVar(attr.Value):
+			// `let el; ... <div ref={el}>`: the variable receives the element,
+			// as it does when the component hydrates server markup.
+			opening.Attributes = append(opening.Attributes, &ast.JSXAttr{Position: attr.Position, Name: attr.Name, Value: adaptiveRef(unparen(attr.Value))})
 		case attr.Name == "ref", attr.Name == "dangerouslySetInnerHTML", isOnEvent(attr.Name),
 			name == "Link" && linkLiteralAttrs[attr.Name], isStaticJSXValue(attr.Value):
 			opening.Attributes = append(opening.Attributes, attr)
@@ -803,6 +807,9 @@ func (r *reactifier) renderFnDeclJS(fn *ast.FnDecl, signals map[string]ast.Expr)
 	if rf := r.reactiveComponentFn(fn); rf != nil {
 		return renderStmtJS(rf, signals)
 	}
+	if r != nil && r.mountRoots && fn != nil {
+		fn = r.mountRootFn(fn)
+	}
 	return renderStmtJS(fn, signals)
 }
 
@@ -829,8 +836,49 @@ func (r *reactifier) reactiveComponentFn(fn *ast.FnDecl) *ast.FnDecl {
 			cp.Params = []*ast.Param{{Position: fn.Params[0].Position, Name: reactivePropsParam}}
 		}
 	}
-	cp.Body = r.reactifyReturns(inlineComponentLocals(liveContextReads(body)))
+	body = inlineComponentLocals(liveContextReads(body))
+	if vars := componentRefVars(body); len(vars) > 0 {
+		withRefs := *r
+		withRefs.refVars = vars
+		r = &withRefs
+	}
+	cp.Body = r.reactifyReturns(body)
 	return &cp
+}
+
+// componentRefVars returns the ref variables of a component body: top-level
+// `let` and `var` declarations without an initializer (`let el: HTMLElement |
+// undefined;`), which `ref={el}` assigns the element to. A const or an
+// initialized variable holds a callback or a {current} object and is passed
+// to the runtime as it is.
+func componentRefVars(body []ast.Stmt) map[string]bool {
+	var out map[string]bool
+	for _, stmt := range body {
+		vs, ok := stmt.(*ast.VarStmt)
+		if !ok || (vs.Kind != ast.VarLet && vs.Kind != ast.VarVar) {
+			continue
+		}
+		for _, d := range vs.Decls {
+			if d == nil || d.Name == "" || d.Init != nil || d.IsDestructuring {
+				continue
+			}
+			if out == nil {
+				out = map[string]bool{}
+			}
+			out[d.Name] = true
+		}
+	}
+	return out
+}
+
+// isRefVar reports whether a ref attribute value names a ref variable of
+// the component being lowered.
+func (r *reactifier) isRefVar(e ast.Expr) bool {
+	if r == nil || len(r.refVars) == 0 {
+		return false
+	}
+	id, ok := unparen(e).(*ast.Identifier)
+	return ok && r.refVars[id.Name]
 }
 
 // liveContextReads rewrites the derived context reads of a row component

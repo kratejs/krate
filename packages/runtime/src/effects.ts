@@ -38,6 +38,7 @@ import {
   krateCurrentScope,
   krateTagOwner,
   krateScopeOfId,
+  krateSetMountGate,
 } from './signal.js';
 
 /** Effect phase: React's useEffect, useLayoutEffect and useInsertionEffect. */
@@ -61,6 +62,8 @@ interface Owner {
   record: MountRecord | null;
   /** Route scope (layout id) the component belongs to; null for page code. */
   scope: string | null;
+  /** onMount callbacks waiting for the component to be shown. */
+  mounts?: Array<() => void>;
 }
 
 /**
@@ -412,10 +415,36 @@ function showTree(owner: Owner): void {
   for (const hook of owner.hooks) {
     markDirty(hook);
   }
+  if (owner.mounts) {
+    const mounts = owner.mounts;
+    owner.mounts = undefined;
+    for (const run of mounts) queueMicrotask(run);
+  }
   for (const child of owner.children) {
     if (child.shown && !child.disposed) showTree(child);
   }
 }
+
+// A component hydrated inside hidden content (the content of a Suspense
+// boundary that still shows its fallback, such as a lazy() component whose
+// chunk just ran) is not in the document and its refs are not attached. Its
+// onMount callbacks wait until the content is shown, as its effects do.
+krateSetMountGate((component, run) => {
+  const owner = ownerOf(component);
+  let hidden = false;
+  for (let o: Owner | null = owner; o; o = o.parent) {
+    if (o.disposed) {
+      hidden = false;
+      break;
+    }
+    if (!o.shown) hidden = true;
+  }
+  if (!hidden) {
+    run();
+    return;
+  }
+  (owner.mounts || (owner.mounts = [])).push(run);
+});
 
 function depsEqual(a: unknown[] | undefined, b: unknown[] | undefined): boolean {
   if (!a || !b || a.length !== b.length) return false;

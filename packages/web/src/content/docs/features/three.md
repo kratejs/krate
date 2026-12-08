@@ -590,6 +590,113 @@ on the runtime path, for example to compare behavior or when you move the
 `scene` itself (the world matrices of a compiled subtree are frozen against an
 untransformed scene).
 
+## Loading a scene later
+
+A page that imports a scene statically ships three.js and the engine in its
+page script (about 790 KB, 205 KB gzipped, for a minimal scene). Two ways move
+them into a chunk that is fetched separately.
+
+**`lazy()`** keeps the canvas in the page's HTML and loads the scene as soon as
+the page hydrates, without blocking the page script:
+
+```tsx
+// src/pages/index.tsx
+import { lazy } from 'react';
+import { createSignal, Suspense } from '@krate/runtime';
+
+const Scene = lazy(() => import('../parts/scene').then((m) => ({ default: m.Scene })));
+
+export default function Page() {
+  const [color, setColor] = createSignal('red');
+  return (
+    <main>
+      <button onClick={() => setColor('blue')}>{color()}</button>
+      <Suspense fallback={<p>Loading the scene</p>}>
+        <Scene color={color()} />
+      </Suspense>
+    </main>
+  );
+}
+```
+
+```tsx
+// src/parts/scene.tsx
+import { Canvas } from '@krate/three';
+
+export function Scene(props: { color: string }) {
+  return (
+    <Canvas>
+      <mesh>
+        <boxGeometry />
+        <meshBasicMaterial color={props.color} />
+      </mesh>
+    </Canvas>
+  );
+}
+```
+
+The page script is a few hundred bytes. `lazy-Scene.<hash>.js` holds the
+scene, the engine and three.js; the page links it with
+`<link rel="modulepreload">`, so it downloads while the page loads and runs
+when the page hydrates. `color` stays reactive.
+
+**`import()`** fetches the scene only when your code asks for it, for example
+when the visitor scrolls to it or presses a button:
+
+```tsx
+// src/parts/panel.tsx
+import { createSignal, onMount } from '@krate/runtime';
+
+export function Panel() {
+  const [color, setColor] = createSignal('red');
+  let slot: HTMLDivElement | undefined;
+  onMount(() => {
+    const seen = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) {
+        seen.disconnect();
+        import('./entry').then((m) => m.show(slot!, () => color()));
+      }
+    });
+    seen.observe(slot!);
+  });
+  return (
+    <section>
+      <button onClick={() => setColor('blue')}>{color()}</button>
+      <div ref={slot} style={{ height: '300px' }}></div>
+    </section>
+  );
+}
+```
+
+```tsx
+// src/parts/entry.tsx
+import { mount } from '@krate/runtime';
+import { Scene } from './scene';
+
+export function show(el: HTMLElement, color: () => string) {
+  mount(() => <Scene color={color()} />, el);
+}
+```
+
+Nothing of three.js is requested until `import()` runs. The chunk
+(`/chunks/entry-<hash>.js`) is compiled like page code and uses the page's
+runtime, so the `color` signal of the page drives the material in the chunk.
+Pass signals as functions (`() => color()`): a bare `color` is read at the
+call.
+
+Both ways need the page script itself to stay free of three.js:
+
+- Import `@krate/three`, `@krate/three/drei` and `three` only from the modules
+  behind the `lazy()` or the `import()`. A page or layout that also calls one
+  of them keeps the package in the page script, and the chunk reads it from
+  there (the scene still works, but nothing is saved).
+- With `lazy()`, two lazy scenes on one page share one copy of three.js, which
+  then stays in the page script. Put them in one lazy component, or use
+  `import()`.
+
+See [lazy() and import()](/docs/guides/react-compatibility/#suspense-lazy-use-and-transitions)
+for the rules of both. `@krate/konva` scenes load the same way.
+
 ## Rendering on demand and by hand
 
 - `frameloop="demand"` renders only after a change: an updated prop, a mounted

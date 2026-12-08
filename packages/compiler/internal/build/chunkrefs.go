@@ -182,6 +182,10 @@ func (b *Builder) checkChunkRefs() error {
 			from += fmt.Sprintf(" and %d other file(s)", len(m.Files)-1)
 		}
 		fmt.Fprintf(&sb, "\n  %s (referenced from %s)", m.URL, from)
+		if src := b.dynamicImportSource(m.URL); src != "" {
+			// Not a bare URL: name the module, and why it was not built.
+			fmt.Fprintf(&sb, ": the import() chunk of %s, which no page script, shared component code or lazy chunk was seen to import, so it was not built", b.relPath(src))
+		}
 	}
 	file := filepath.Join(b.Cfg.OutDir, filepath.FromSlash(missing[0].Files[0]))
 	return diag.Diagnostic{
