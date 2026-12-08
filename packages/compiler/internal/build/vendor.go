@@ -174,19 +174,14 @@ func isStylePath(p string) bool {
 	return false
 }
 
-// withVendorImports prepends a bundled preamble to the hydration script for
+// withVendorImportsFor prepends a bundled preamble to the hydration script for
 // every npm binding the script references. Bindings used as island components
 // are excluded (islands bundle their own copy). With shared set, a binding of
 // a shared vendor package is read from its chunk instead (vendorchunks.go);
-// the entries the script reads are returned.
-func (b *Builder) withVendorImports(js string, candidates []vendorImport, islands []irtree.ExternalComponent, shared bool) (string, []vendorEntryRef, error) {
-	return b.withVendorImportsFor(js, candidates, islands, shared, nil)
-}
-
-// withVendorImportsFor is withVendorImports for a page script whose lazy
-// chunks read some of the page's bindings: the bindings named by lazy are
-// part of the preamble whether or not the script reads them, and the script
-// publishes them for the chunks (see lazyVendorShare).
+// the entries the script reads are returned. When the page's lazy chunks read
+// some of its bindings, the bindings named by lazy are part of the preamble
+// whether or not the script reads them, and the script publishes them for the
+// chunks (see lazyVendorShare).
 func (b *Builder) withVendorImportsFor(js string, candidates []vendorImport, islands []irtree.ExternalComponent, shared bool, lazy *lazyVendorShare) (string, []vendorEntryRef, error) {
 	if len(candidates) == 0 {
 		return js, nil, nil
