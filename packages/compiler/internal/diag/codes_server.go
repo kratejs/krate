@@ -77,8 +77,8 @@ func init() {
 				"`output: \"static\"` or with `export const dynamic = \"force-static\"` or `generateStaticParams`) " +
 				"runs at build time and writes its GET response to `dist/`. Under `output: \"static\"` and in " +
 				"`src/pages/**/route.ts` it must export `GET` only (no POST, PUT, PATCH, DELETE or default handler); " +
-				"a `src/api` route with `dynamic = \"force-static\"` may also export POST, PUT, PATCH or DELETE, " +
-				"which are served at request time while GET is prerendered, as in Next.js. It must provide " +
+				"a `src/api` route that also exports POST, PUT, PATCH, DELETE or OPTIONS is not prerendered at all " +
+				"(as in Next.js) and runs at request time. It must provide " +
 				"`generateStaticParams` for any dynamic segment, " +
 				"return a 2xx Response or ImageResponse, and avoid reading request-only APIs (`headers()`, " +
 				"`cookies()`, `request.headers`, `request.cookies`, `searchParams`). For request-time handlers, " +

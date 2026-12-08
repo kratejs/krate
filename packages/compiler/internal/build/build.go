@@ -1563,12 +1563,25 @@ func (b *Builder) BuildAll() error {
 		failureErrs = append(failureErrs, err)
 	}
 
+	// A problem shared by many pages (one broken import in a layout) is printed
+	// once, with the pages it repeated for listed after the loop.
+	var repeatedFailures failureRepeats
+	flushRepeatedFailures := func() {
+		for _, note := range repeatedFailures.flush() {
+			fmt.Fprintf(b.stderr(), "  %sx Error:%s %s\n", cRed, cReset, note)
+			failureMessages = append(failureMessages, "  "+note)
+		}
+	}
+
 	for res := range resultsCh {
 		if res.err != nil {
 			detail := errWithHint(res.err)
+			failureErrs = append(failureErrs, res.err)
+			if !repeatedFailures.first(detail, res.page) {
+				continue
+			}
 			fmt.Fprintf(b.stderr(), "\n  %sx Error (%s):%s %s\n", cRed, res.page, cReset, detail)
 			failureMessages = append(failureMessages, fmt.Sprintf("  %s: %s", res.page, detail))
-			failureErrs = append(failureErrs, res.err)
 			continue
 		}
 
@@ -1597,6 +1610,7 @@ func (b *Builder) BuildAll() error {
 		result.HTML = afterPageCtx.HTML
 		result.HeadHTML = afterPageCtx.HeadHTML
 	}
+	flushRepeatedFailures()
 	bl.Lap("pages")
 
 	staticParamPages, gspErr := b.resolveStaticParamsPages(pages)
@@ -1610,10 +1624,13 @@ func (b *Builder) BuildAll() error {
 		for _, spp := range staticParamPages {
 			result, _, err := b.buildStaticParamsPage(spp)
 			if err != nil {
+				failureErrs = append(failureErrs, fmt.Errorf("generateStaticParams page %s: %w", spp.OutPath, err))
+				if !repeatedFailures.first(err.Error(), spp.OutPath) {
+					continue
+				}
 				msg := fmt.Sprintf("generateStaticParams page %s: %v", spp.OutPath, err)
 				fmt.Fprintf(b.stderr(), "  %sx Error:%s %v\n", cRed, cReset, msg)
 				failureMessages = append(failureMessages, "  "+msg)
-				failureErrs = append(failureErrs, fmt.Errorf("generateStaticParams page %s: %w", spp.OutPath, err))
 				continue
 			}
 			results = append(results, result)
@@ -1638,6 +1655,7 @@ func (b *Builder) BuildAll() error {
 		}
 	}
 
+	flushRepeatedFailures()
 	b.recordDevWarnings(results, nil, true)
 
 	// Static-only dynamic routes: drop their canonical `[param]` fallback
@@ -2204,6 +2222,7 @@ func (b *Builder) tailwindOptions() css.TailwindOptions {
 		ScanDirs:         b.Cfg.Tailwind.ScanDirs,
 		ContentOverrides: b.Cfg.Tailwind.Content,
 		Preflight:        b.Cfg.Tailwind.Preflight,
+		PreflightSet:     b.Cfg.Tailwind.PreflightSet,
 		Strict:           b.Cfg.Tailwind.Strict,
 		DarkMode:         b.Cfg.Tailwind.DarkMode,
 		ExecuteConfig:    b.Cfg.Tailwind.ExecuteConfig,
@@ -6117,23 +6136,25 @@ func (b *Builder) buildJSAPIWithStatic() ([]staticRouteSource, error) {
 	var dynamicRoutes []string
 	var staticRoutes []staticRouteSource
 	for _, r := range jsRoutes {
+		// Next.js does not prerender a route module that also exports POST,
+		// PUT, PATCH, DELETE or OPTIONS, even with dynamic = "force-static": the
+		// whole route is served per request. Under output: "static" such an
+		// export is reported by the static route build (KR7135).
+		if !staticOutput && exportsNonGetMethod(r) {
+			dynamicRoutes = append(dynamicRoutes, r)
+			continue
+		}
 		if shouldBuildStaticAPIRoute(r, staticOutput) {
 			pat, perr := apiFileToURLPattern(apiSrcDir, r)
 			if perr != nil {
 				return nil, perr
 			}
-			// Without output: "static" a sidecar serves the methods that
-			// cannot be prerendered, as Next.js does for force-static.
-			alsoDynamic := !staticOutput && exportsNonGetMethod(r)
 			staticRoutes = append(staticRoutes, staticRouteSource{
-				Path:        r,
-				URLPattern:  pat,
-				FromAPI:     true,
-				AlsoDynamic: alsoDynamic,
+				Path:       r,
+				URLPattern: pat,
+				FromAPI:    true,
 			})
-			if !alsoDynamic {
-				continue
-			}
+			continue
 		}
 		dynamicRoutes = append(dynamicRoutes, r)
 	}

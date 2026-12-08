@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
+	"github.com/kratejs/krate/packages/compiler/internal/environ"
 )
 
 const emptyPageRegionMarker = "<!--suspense:page--><!--/suspense:page-->"
@@ -173,10 +174,7 @@ func (b *Builder) prerenderAsyncPages(results []*PageResult, serverBundles map[s
 		timeoutMs = 30000
 	}
 	srv.SetTuning(timeoutMs, 0)
-	env := make(map[string]string, len(b.Env)+1)
-	for k, v := range b.Env {
-		env[k] = v
-	}
+	env := environ.Extra(b.Env)
 	env["KRATE_PRERENDER"] = "1"
 	srv.SetEnv(env)
 

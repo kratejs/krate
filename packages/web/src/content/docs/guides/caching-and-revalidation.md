@@ -54,6 +54,30 @@ renders are keyed on the whole request (every header included, so only an
 identical request hits). A component without a `kr.Request` parameter shares one
 entry.
 
+## When an ISR page is first rendered
+
+Next.js renders an ISR page at build time and serves that baked page until it
+is regenerated. Krate does not serve the build's HTML for an ISR page:
+
+- `krate build` renders the initial HTML only for the entries of
+  `generateStaticParams`, and writes it into the page's static file. A request
+  does not use it: it goes to the SSR renderer. A page with no
+  `generateStaticParams` is not rendered at build; its file is the layout around
+  an empty page region.
+- The first request that finds no cache entry renders the page. That is the
+  first request after a deploy, and the first request after a restart unless the
+  entry was persisted: a single renderer writes its ISR cache to
+  `dist/.krate/isr-cache.json` shortly after each render and reads it at start,
+  but with `ssr.rendererWorkers` above 1 (or a shared cache) the entries are not
+  restored from that file.
+- If that first render throws, the request is answered with the route's
+  `error.tsx` page (or a bare 500) and nothing is cached, so the next request
+  renders again. Next.js would still serve the page it baked at build.
+
+To keep the first visitor from paying for the render, or from seeing an error
+when a data source is down at that moment, request the ISR pages once after a
+deploy (a `curl` per route in your deploy step).
+
 ## Choosing a render mode
 
 A page picks its mode with the `config` object or with Next.js-style segment

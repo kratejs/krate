@@ -117,8 +117,10 @@ func (cb ClientBoundary) resolveDir() string {
 // contains(node) test, for tools and tests (there is no element to mark).
 //
 // An island inside another island's server children mounts after it, so it
-// finds the context the outer island provides there (see islandcontext.go).
-// The chunks still load in parallel.
+// finds the context the outer island provides there (see islandcontext.go),
+// and after the handle's ready promise when the outer island has one: server
+// children below a component that suspended while it hydrated are not placed
+// before. The chunks still load in parallel.
 //
 // A chunk's mount returns the island's handle (update, unmount, and for a
 // Preact island the server children it adopted), kept on the record as
@@ -160,6 +162,7 @@ var up=r.parent,ready=up&&up.mounted?up.mounted.catch(function(){}):null;
 r.mounted=Promise.all([import(r.src),ready]).then(function(m){return r.gone?null:m[0].mount(r.el||r)}).then(function(h){
 r.handle=h||null;if(r.gone){if(h&&h.unmount)h.unmount();return}
 r.status="hydrated";try{W.dispatchEvent(new CustomEvent("krate:island",{detail:r}))}catch(e){}
+return h&&h.ready
 }).catch(function(e){console.error("krate client component:",e);r.status="error";if(r.el)r.el.setAttribute("data-krate-island-error","")});
 if(r.el)r.el.__krateMount=r.mounted});
 W.__krateIslandsReady=Promise.all(found.map(function(r){return r.mounted}))})();
@@ -1261,7 +1264,9 @@ function __resolve(name) {
 export function component(name) { return __resolve(name); }
 // mount hydrates the island the loader found: the nodes between its two
 // comments (see clientIslandLoaderJS), under a stand-in parent that confines
-// Preact to them. It returns the island's handle: update re-renders the same
+// Preact to them. The server children among them stay in the document (see
+// preactSlotJS). It returns the island's handle: ready is a promise while
+// server children wait for a component that suspended, update re-renders the same
 // root with new server props (pool holds the nodes of server children the
 // props now refer to), unmount renders nothing into it, and slots lists the
 // server children adopted from the document, in document order.
@@ -1293,10 +1298,12 @@ export async function mount(island) {
     // The root is a Suspense boundary, as in React: a lazy() or use() with no
     // boundary of its own waits there (keeping the server HTML) instead of
     // throwing its promise out of the island.
-    (hydrating ? hydrate : __krateRender)(__krateInScope(island.start, h(__KrateSuspense, { fallback: null }, h(C, props))), root);
+    var node = __krateInScope(island.start, h(__KrateSuspense, { fallback: null }, h(C, props)));
+    if (hydrating) return __krateHydrate(pool, root, function () { hydrate(node, root); });
+    __krateRender(node, root);
   }
-  show(island.props || {}, true);
   return {
+    ready: show(island.props || {}, true),
     slots: slots.map(function (s) { return { id: s.id, html: s.html, set: (pool[s.id] || [])[0] || [] }; }),
     update: function (raw, more) {
       if (more) for (var k in more) pool[k] = more[k];
@@ -1339,7 +1346,7 @@ func (b *Builder) clientChunkOptions(guard *unavailableGuard) (api.BuildOptions,
 		External:          []string{"preact", "preact/compat", "preact/hooks", "preact/jsx-runtime"},
 		Inject:            []string{shim},
 		Metafile:          true,
-		Plugins:           []api.Plugin{purePrunePlugin(b.Root), guard.plugin(), islandCSSPlugin(b.newIslandSink()), clientOnlyMarkersPlugin(true), actionServerBundlePlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), reactDOMHintsPlugin(b.Root), reactCompatPlugin(b.Root), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin(), realpathImportsPlugin()},
+		Plugins:           []api.Plugin{purePrunePlugin(b.Root), guard.plugin(), islandCSSPlugin(b.newIslandSink()), clientOnlyMarkersPlugin(true), preactIslandActionPlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), reactDOMHintsPlugin(b.Root), reactCompatPlugin(b.Root), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin(), realpathImportsPlugin()},
 		LogLevel:          api.LogLevelSilent,
 	}
 	if err := withContextKeys(&opts, b.Root, filepath.Join(b.Cfg.OutDir, ".krate")); err != nil {
@@ -2044,7 +2051,7 @@ func (c *clientSSRImpls) options(plugin *api.Plugin, guard *unavailableGuard) (a
 	// The modules share their options, so the pure-module plugin shares its
 	// resolutions across them.
 	plugins := []api.Plugin{purePrunePluginMemo(c.root, &c.memo), guard.plugin(), serverCSSPlugin(c.root, c.basePath, c.res), *plugin}
-	plugins = append(plugins, clientOnlyMarkersPlugin(false), actionServerBundlePlugin(c.res, c.actions, c.basePath), pathAliasPlugin(c.res), reactDOMHintsPlugin(c.root), reactServerCompatPlugin(c.root), routerHooksPlugin(c.root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin(), preactRequirePlugin(true), realpathImportsPlugin())
+	plugins = append(plugins, clientOnlyMarkersPlugin(false), preactIslandActionPlugin(c.res, c.actions, c.basePath), pathAliasPlugin(c.res), reactDOMHintsPlugin(c.root), reactServerCompatPlugin(c.root), routerHooksPlugin(c.root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin(), preactRequirePlugin(true), realpathImportsPlugin())
 	shim, err := boundaryShims(filepath.Dir(c.bundleDir))
 	if err != nil {
 		return api.BuildOptions{}, err

@@ -17,7 +17,8 @@ During `krate build`, `<Image>` compiles each source file into variants written
 to `.krate/cache/images/` and copied to `<outDir>/_krate/images/` (served at
 `/_krate/images/...`). The rendered markup is a `<picture>` element:
 
-- **WebP + fallback pair** - every size is emitted twice: a
+- **WebP + fallback pair** - every size is emitted twice (WebP is left out when it
+  is not smaller, see below): a
   `<source type="image/webp">` with a lossy WebP variant, and a `<source>` in
   the original codec (JPEG, or PNG when the source has transparency). The
   `<img>` falls back to the untouched original file for browsers without
@@ -64,11 +65,21 @@ instead of shipping a broken image:
   its props through to `<Image>` (`<Image {...props} />` or `src={src}`) is
   resolved for each call site, so it works when every call site passes such a
   value. `alt`, `sizes` and `className` may be expressions.
-  This applies to pages rendered at build time. In a page rendered per request
-  (an `async` page, or data fetched at run time) a `src` only known at run time
-  cannot be optimised: the `<Image>` renders a plain `<img>` with the props you
-  passed (`className`, `style`, `width`, `height`, `data-*`), lazy loading unless
-  `priority` is set, and no resizing, `srcset` or blur placeholder.
+  This applies to pages rendered at build time. A page rendered per request (an
+  `async` page, a page with `config = { ssr: true }`, or data fetched at run time)
+  is not lowered at build time at all, and neither are the components it imports:
+  every `<Image>` in it, even one with a literal `src="/hero.png"`, renders a plain
+  `<img>` of the file as it is in `public/` with the props you passed
+  (`className`, `style`, `width`, `height`, `data-*`), lazy loading unless
+  `priority` is set, and no resizing, `srcset`, WebP or blur placeholder. To get
+  the optimised `<picture>` for an image that sits on such a page, render the
+  `<Image>` in a statically generated page, or resize the file yourself
+  (export a WebP at the width you show it) before it goes into `public/`.
+- A WebP variant is written only when it is smaller than the fallback of the same
+  width at every width of the image. Flat graphics and screenshots (few colours,
+  sharp edges) compress better as a paletted PNG than as lossy WebP from the
+  pure-Go encoder, and a browser takes the first `<source>` it can decode: for such
+  an image the `<picture>` has the original-codec source only.
 - `KR8804` (warning) - no `alt`. Write `alt=""` for decorative images.
 
 With a `basePath`, the generated `src` and `srcset` URLs are prefixed with it.

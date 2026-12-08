@@ -17,6 +17,8 @@ type googleFontSpec struct {
 	display  string
 	variable string
 	fallback []string
+	// noAdjust is adjustFontFallback: false.
+	noAdjust bool
 }
 
 type googleFontOut struct {
@@ -26,16 +28,20 @@ type googleFontOut struct {
 	class string
 	// Rendered literal that replaces the call.
 	literal string
+	// face is the metric-adjusted fallback face, when the project's next
+	// package has the family's metrics.
+	face *fallbackFace
 }
 
 type googleFonts struct {
-	byKey map[string]*googleFontOut
-	ids   map[string]bool
-	order []*googleFontOut
+	byKey   map[string]*googleFontOut
+	ids     map[string]bool
+	order   []*googleFontOut
+	metrics *fontMetricsSource
 }
 
-func newGoogleFonts() *googleFonts {
-	return &googleFonts{byKey: map[string]*googleFontOut{}, ids: map[string]bool{}}
+func newGoogleFonts(metrics *fontMetricsSource) *googleFonts {
+	return &googleFonts{byKey: map[string]*googleFontOut{}, ids: map[string]bool{}, metrics: metrics}
 }
 
 var googleWeightOK = regexp.MustCompile(`^\d{1,4}$`)
@@ -120,6 +126,9 @@ func parseGoogleFontCall(family, arg string) (googleFontSpec, error) {
 		}
 		spec.variable = v
 	}
+	if v, ok := obj["adjustFontFallback"].(bool); ok && !v {
+		spec.noAdjust = true
+	}
 	if fb, ok := obj["fallback"].([]any); ok {
 		for _, x := range fb {
 			s, ok := x.(string)
@@ -202,6 +211,11 @@ func (g *googleFonts) add(spec googleFontSpec) *googleFontOut {
 	}
 	g.ids[id] = true
 	out := &googleFontOut{spec: spec, id: id, url: googleCSSURL(spec), class: "krate-font-" + id}
+	if !spec.noAdjust {
+		if face, ok := g.metrics.fallbackFor(spec.family); ok {
+			out.face = &face
+		}
+	}
 	out.literal = out.makeLiteral()
 	g.byKey[key] = out
 	g.order = append(g.order, out)
@@ -209,6 +223,14 @@ func (g *googleFonts) add(spec googleFontSpec) *googleFontOut {
 }
 
 func (o *googleFontOut) fallbackCSS() string {
+	adjusted := ""
+	if o.face != nil {
+		adjusted = `"` + o.face.name + `", `
+	}
+	return adjusted + o.genericFallbackCSS()
+}
+
+func (o *googleFontOut) genericFallbackCSS() string {
 	fallback := o.spec.fallback
 	if len(fallback) == 0 {
 		fallback = []string{"ui-sans-serif", "system-ui", "sans-serif"}

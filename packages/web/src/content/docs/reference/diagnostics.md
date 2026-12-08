@@ -474,7 +474,7 @@ A `sitemap.ts`, `robots.ts` or `manifest.ts` that exports `dynamic = "force-dyna
 
 **Static route handler failed or needs request-time execution**
 
-A build-time route handler (`src/pages/**/route.ts`, or a `src/api/**` route under `output: "static"` or with `export const dynamic = "force-static"` or `generateStaticParams`) runs at build time and writes its GET response to `dist/`. Under `output: "static"` and in `src/pages/**/route.ts` it must export `GET` only (no POST, PUT, PATCH, DELETE or default handler); a `src/api` route with `dynamic = "force-static"` may also export POST, PUT, PATCH or DELETE, which are served at request time while GET is prerendered, as in Next.js. It must provide `generateStaticParams` for any dynamic segment, return a 2xx Response or ImageResponse, and avoid reading request-only APIs (`headers()`, `cookies()`, `request.headers`, `request.cookies`, `searchParams`). For request-time handlers, place the file in `src/api/` without `output: "static"` or `dynamic = "force-static"`.
+A build-time route handler (`src/pages/**/route.ts`, or a `src/api/**` route under `output: "static"` or with `export const dynamic = "force-static"` or `generateStaticParams`) runs at build time and writes its GET response to `dist/`. Under `output: "static"` and in `src/pages/**/route.ts` it must export `GET` only (no POST, PUT, PATCH, DELETE or default handler); a `src/api` route that also exports POST, PUT, PATCH, DELETE or OPTIONS is not prerendered at all (as in Next.js) and runs at request time. It must provide `generateStaticParams` for any dynamic segment, return a 2xx Response or ImageResponse, and avoid reading request-only APIs (`headers()`, `cookies()`, `request.headers`, `request.cookies`, `searchParams`). For request-time handlers, place the file in `src/api/` without `output: "static"` or `dynamic = "force-static"`.
 
 ### KR7140
 
@@ -1281,6 +1281,12 @@ forbidden() and unauthorized() answer one request with a 403 or 401 page, so the
 **next/cache API or "use cache" Krate does not implement**
 
 `cacheLife`, `cacheTag`, `updateTag` and `refresh` from `next/cache` have no Krate equivalent, so importing one is a build error that names the file and the import (the alternative is bundling the real `next` package, which fails inside it). The `"use cache"` directive is not implemented either: the function still runs, on every render instead of being cached, so it is a warning. Replace them with `export const revalidate` on the page, the `revalidate` and `tags` options of `fetch`, or `unstable_cache(fn, keys, { revalidate, tags })`.
+
+### KR8606
+
+**Pages Router data export is never called**
+
+`getStaticProps`, `getStaticPaths`, `getServerSideProps` and `getInitialProps` are Next.js Pages Router data functions. Krate does not call them, so the page component renders without the props they would have returned, which usually shows as an empty list or a TypeError such as `Cannot read properties of undefined` when the page builds. Fetch the data in the page itself: make the default export `async` and read the data there (add `export const revalidate = 60` for ISR, or `export const dynamic = "force-dynamic"` to render per request), and replace `getStaticPaths` with `export function generateStaticParams()`. This is a warning.
 
 ### KR8701
 

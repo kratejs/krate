@@ -233,6 +233,9 @@ func TestStaticIconsCopiedAndLinked(t *testing.T) {
 	if !strings.Contains(body, `rel=\"icon\" href=\"/icon.svg\" type=\"image/svg+xml\"`) || !strings.Contains(body, `rel=\"apple-touch-icon\" href=\"/apple-icon.png\"`) {
 		t.Errorf("head links missing from config:\n%s", body)
 	}
+	if !strings.Contains(body, `rel=\"icon\" href=\"/favicon.ico\" type=\"image/x-icon\"`) {
+		t.Errorf("root favicon.ico not linked:\n%s", body)
+	}
 	if strings.Contains(body, "blog/icon.png") {
 		t.Errorf("segment icon must not be linked site-wide:\n%s", body)
 	}

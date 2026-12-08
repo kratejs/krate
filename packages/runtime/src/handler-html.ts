@@ -147,30 +147,25 @@ export interface FlashPayload {
   r: unknown;
 }
 
-function b64urlDecode(s: string): string | null {
-  try {
-    const b64 = s.replace(/=+$/, "").replace(/-/g, "+").replace(/_/g, "/");
-    const bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return new TextDecoder().decode(bytes);
-  } catch {
-    return null;
-  }
-}
-
-// Flash cookies are signed with HMAC-SHA256 through Web Crypto, which every
+// Flash cookies are sealed with AES-256-GCM through Web Crypto, which every
 // target has (Workers, Vercel, Netlify, Node), so instances that share
-// KRATE_FLASH_SECRET accept each other's cookies. The format matches the Go
-// host (serve_flash.go signFlashValue): payload + "." + base64url(HMAC(secret,
-// "krate-flash\0" + payload)), without padding.
+// KRATE_FLASH_SECRET accept each other's cookies and the returned state is not
+// readable from the cookie. The format matches the Go host (serve_flash.go) and
+// the Node action sidecar: "f1." + base64url(iv || ciphertext || tag), a 12 byte
+// random iv, "krate-flash" as associated data, key SHA-256("krate-flash-seal\0"
+// + secret). The cookie is also HttpOnly: only the server ever reads it.
+
+export const FLASH_SEAL_PREFIX = "f1.";
+const FLASH_AAD = new TextEncoder().encode("krate-flash");
 
 const flashKeys = new Map<string, Promise<CryptoKey>>();
 
 function flashKey(secret: string): Promise<CryptoKey> {
   let key = flashKeys.get(secret);
   if (!key) {
-    key = crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+    key = crypto.subtle
+      .digest("SHA-256", new TextEncoder().encode("krate-flash-seal\0" + secret))
+      .then((raw) => crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]));
     if (flashKeys.size > 8) flashKeys.clear();
     flashKeys.set(secret, key);
   }
@@ -195,27 +190,37 @@ function b64urlDecodeBytes(s: string): Uint8Array | null {
   }
 }
 
-/** The cookie value for a flash payload (already base64url): payload.signature. */
-export async function signFlash(secret: string, payload: string): Promise<string> {
-  const mac = await crypto.subtle.sign("HMAC", await flashKey(secret), new TextEncoder().encode("krate-flash\0" + payload));
-  return payload + "." + b64urlEncodeBytes(new Uint8Array(mac));
+/** The cookie value for a flash state: the sealed JSON of {a: action, r: result}. */
+export async function sealFlash(secret: string, action: string, result: unknown, iv?: Uint8Array): Promise<string> {
+  const nonce = iv ?? crypto.getRandomValues(new Uint8Array(12));
+  const json = new TextEncoder().encode(JSON.stringify({ a: action, r: result }));
+  const body = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce as BufferSource, additionalData: FLASH_AAD as BufferSource }, await flashKey(secret), json as BufferSource));
+  const out = new Uint8Array(nonce.length + body.length);
+  out.set(nonce);
+  out.set(body, nonce.length);
+  return FLASH_SEAL_PREFIX + b64urlEncodeBytes(out);
 }
 
-/** The payload of a signed flash cookie value, or null when the signature does not verify. */
-export async function verifyFlash(secret: string, value: string): Promise<string | null> {
-  const dot = value.indexOf(".");
-  if (dot <= 0) return null;
-  const payload = value.slice(0, dot);
-  const sig = b64urlDecodeBytes(value.slice(dot + 1));
-  if (!sig || sig.length !== 32) return null;
-  const ok = await crypto.subtle.verify("HMAC", await flashKey(secret), sig as BufferSource, new TextEncoder().encode("krate-flash\0" + payload) as BufferSource);
-  return ok ? payload : null;
+/** The JSON text of a sealed flash cookie value, or null when it does not open under secret. */
+export async function openFlash(secret: string, value: string): Promise<string | null> {
+  if (!value.startsWith(FLASH_SEAL_PREFIX)) return null;
+  const buf = b64urlDecodeBytes(value.slice(FLASH_SEAL_PREFIX.length));
+  if (!buf || buf.length < 12 + 16) return null;
+  try {
+    const plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: buf.slice(0, 12) as BufferSource, additionalData: FLASH_AAD as BufferSource },
+      await flashKey(secret),
+      buf.slice(12) as BufferSource,
+    );
+    return new TextDecoder().decode(plain);
+  } catch {
+    return null;
+  }
 }
 
-/** base64url of the flash JSON, the payload that gets signed. */
-export function flashPayloadOf(action: string, result: unknown): string {
-  const bytes = new TextEncoder().encode(JSON.stringify({ a: action, r: result }));
-  return b64urlEncodeBytes(bytes);
+/** base64url of the flash JSON: what a page carries in data-krate-flash for the hydrated form. */
+function flashPayloadOf(json: string): string {
+  return b64urlEncodeBytes(new TextEncoder().encode(json));
 }
 
 function flashCookieValue(cookieHeader: string): string {
@@ -241,26 +246,29 @@ export function hasFlashCookie(cookieHeader: string | null): boolean {
 }
 
 /**
- * Decodes the flash cookie of a Cookie header. The cookie must carry a valid
- * signature for secret: an unsigned or forged value (a sibling subdomain can
+ * Decodes the flash cookie of a Cookie header. The cookie must open under
+ * secret: an unsealed, tampered or foreign-key value (a sibling subdomain can
  * set cookies for this host) is never trusted. Without a secret nothing is.
+ * `raw` is the payload the page carries for the hydrated form.
  */
 export async function requestFlash(cookieHeader: string | null, secret: string | null): Promise<{ raw: string; payload: FlashPayload } | null> {
   if (!cookieHeader || !secret) return null;
-  const raw = flashCookieValue(cookieHeader);
-  if (raw === "") return null;
-  const payloadPart = await verifyFlash(secret, raw);
-  if (payloadPart === null) return null;
-  const text = b64urlDecode(payloadPart);
+  const value = flashCookieValue(cookieHeader);
+  if (value === "") return null;
+  const text = await openFlash(secret, value);
   if (text === null) return null;
   try {
     const p = JSON.parse(text) as FlashPayload;
     if (!p || typeof p.a !== "string" || p.a === "") return null;
-    return { raw: payloadPart, payload: p };
+    return { raw: flashPayloadOf(text), payload: p };
   } catch {
     return null;
   }
 }
+
+// Keys of returned state whose value is a secret (a login action that echoes the
+// typed fields back): never notice text. Same pattern as serve_flash.go.
+const FLASH_SECRET_KEY = /password|passwd|passphrase|passcode|^pass$|pwd|secret|token|cvc|cvv|^otp$|api[-_]?key/i;
 
 /** The human-readable strings of an action's returned state, in a stable order. */
 export function flashMessages(value: unknown): string[] {
@@ -275,6 +283,7 @@ export function flashMessages(value: unknown): string[] {
     } else if (v && typeof v === "object") {
       const obj = v as Record<string, unknown>;
       for (const k of Object.keys(obj).sort()) {
+        if (FLASH_SECRET_KEY.test(k)) continue;
         const x = obj[k];
         if (typeof x === "string" || Array.isArray(x) || (x && typeof x === "object")) walk(x, depth + 1);
       }
@@ -288,13 +297,23 @@ function regexpQuote(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Inserts the notice after the opening tag of the form that produced the flash. */
+/**
+ * Puts the flash state into the page: a notice after the opening tag of the
+ * form that produced it, or, when the page has no such form or the state has no
+ * text to show, a hidden carrier at the end of the body. Either holds the
+ * payload in data-krate-flash, which the hydrated form starts from (the browser
+ * never reads the HttpOnly cookie). Null only for a page that can hold neither.
+ */
 export function injectFlashNotice(page: string, cookieValue: string, p: FlashPayload): string | null {
   const msgs = flashMessages(p.r);
-  if (msgs.length === 0) return null;
   const re = new RegExp("<form\\b[^>]*?\\baction\\s*=\\s*[\"']?[^\"'\\s>]*/__krate/action/" + regexpQuote(p.a) + "[^>]*>", "i");
-  const m = re.exec(page);
-  if (!m) return null;
+  const m = msgs.length > 0 ? re.exec(page) : null;
+  if (!m) {
+    const end = page.toLowerCase().lastIndexOf("</body");
+    if (end === -1) return null;
+    const carrier = '<template data-krate-action="' + escapeHTML(p.a) + '" data-krate-flash="' + escapeHTML(cookieValue) + '"></template>';
+    return page.slice(0, end) + carrier + page.slice(end);
+  }
   const end = m.index + m[0].length;
   let n = '<div class="krate-flash" role="alert" data-krate-action="' + escapeHTML(p.a) + '" data-krate-flash="' + escapeHTML(cookieValue) + '">';
   for (const msg of msgs) n += "<p>" + escapeHTML(msg) + "</p>";

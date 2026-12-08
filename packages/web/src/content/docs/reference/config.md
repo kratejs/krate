@@ -88,7 +88,10 @@ site: {
 ```
 
 A page without a `<title>` gets one from `name` (shaped by `titleTemplate`), the
-same fallback `og:title` uses. `icon` is optional: without it no icon link is
+same fallback `og:title` uses. A page with no head content at all and no `name`
+gets `<title>Krate App</title>`; export `metadata.title` from the root layout or
+set `name` to use your own. (`krate migrate nextjs` notes this when the root
+layout sets no title: Next.js emits no `<title>` there.) `icon` is optional: without it no icon link is
 emitted, and browsers find a `public/favicon.ico` on their own.
 
 `htmlAttributes` and `bodyAttributes` take strings, numbers and booleans (`true`
@@ -431,12 +434,17 @@ tailwind: {
   enabled: false,
   scanDirs: ["src"],       // directories to scan (or use `content` globs)
   content: [],             // Tailwind-style content globs; wins over scanDirs
-  preflight: true,         // emit the Tailwind base reset (default; false to opt out)
+  preflight: true,         // emit the Tailwind base reset (default; see below; false to opt out)
   strict: false,           // warn about classes that produce no rule
   darkMode: "media",       // "media" | "class" | "selector"
   executeConfig: false,    // evaluate tailwind.config in-process (else static parse)
 }
 ```
+
+`preflight` is on by default, except that a stylesheet which selects Tailwind's
+parts and leaves out the base reset (`@tailwind components; @tailwind utilities;`
+without `@tailwind base`, or `tailwindcss/utilities` without `tailwindcss/preflight`)
+gets no reset, as in Tailwind. Set `preflight` explicitly to force either way.
 
 ## Content Security Policy
 
@@ -698,7 +706,7 @@ trailingSlash: "always", // "always" (default) | "never" | "ignore"
 The URL form of pages, honoured the same way by `krate serve`/`krate start` and the
 `node`, `vercel`, `netlify` and `cloudflare` targets:
 
-- `"always"`: `/history` answers `301` to `/history/`.
+- `"always"`: `/history` answers `301` to `/history/` (Next.js answers `308` for `trailingSlash: true`, for every method; Krate redirects `GET` and `HEAD` only, with a relative `Location`).
 - `"never"`: `/history/` answers `308` to `/history` (the site root stays `/`).
 - `"ignore"`: no redirect in either direction; both URLs serve the page. Set it when
   the platform or another layer owns canonicalization, or when you want to link

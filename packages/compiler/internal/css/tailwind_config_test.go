@@ -71,3 +71,38 @@ func TestExtendColorsMergesDefaultPalette(t *testing.T) {
 		}
 	}
 }
+
+func TestStaticTailwindConfigIgnoresComments(t *testing.T) {
+	dir := t.TempDir()
+	src := `export default {
+  // darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        // The brand's palette differs from the default
+        brand: { 500: '#112233' },
+        /* a block comment, with a quote ' and a "pair" */
+        accent: { 500: '#445566' }, // trailing note: don't drop me
+        url: { 500: 'http://example.com/a//b' },
+      },
+    },
+  },
+};
+`
+	path := filepath.Join(dir, "tailwind.config.ts")
+	if err := os.WriteFile(path, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, ok := ParseTailwindConfigStatic(path)
+	if !ok {
+		t.Fatal("static parse failed")
+	}
+	for name, want := range map[string]string{"brand": "#112233", "accent": "#445566", "url": "http://example.com/a//b"} {
+		if got := cfg.Theme.Colors[name]["500"]; got != want {
+			t.Errorf("colors.%s.500 = %q, want %q", name, got, want)
+		}
+	}
+	if cfg.Theme.DarkMode == "class" {
+		t.Errorf("a commented-out darkMode was applied")
+	}
+}

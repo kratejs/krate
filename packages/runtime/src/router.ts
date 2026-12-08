@@ -493,7 +493,9 @@ function watchUnload(): () => void {
   return () => {
     if (released) return;
     released = true;
-    if (--unloadWatchers === 0) window.removeEventListener('beforeunload', onBeforeUnload);
+    // The release can run from a timer after the document is gone (a test
+    // environment torn down, a frame removed), when there is no window.
+    if (--unloadWatchers === 0 && typeof window !== 'undefined') window.removeEventListener('beforeunload', onBeforeUnload);
   };
 }
 

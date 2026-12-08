@@ -326,16 +326,7 @@ var serverGlobalTags = []string{"Head", "Suspense", "Script", "Style", "Link", "
 // module already declares or imports is left alone, which makes the injection
 // safe to apply twice.
 func injectServerGlobals(source string) string {
-	var names []string
-	for _, tag := range serverGlobalTags {
-		if !strings.Contains(source, "<"+tag) && !strings.Contains(source, tag+">") {
-			continue
-		}
-		if declaresBinding(source, tag) || importsBinding(source, tag) {
-			continue
-		}
-		names = append(names, tag)
-	}
+	source, names := tagImports(source, serverGlobalTags)
 	if len(names) == 0 {
 		return source
 	}

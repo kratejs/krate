@@ -52,8 +52,11 @@ When the page component itself is async:
   with a note instead of failing the build.
 - Pages with `export const revalidate = 60` (or
   `export const config = { isr: true, revalidate: 60 }`) keep **ISR**
-  revalidation at request time, and `generateStaticParams` entries seed their
-  initial HTML with the prerendered page instead of an empty shell.
+  revalidation at request time. `generateStaticParams` entries are prerendered
+  into their static file instead of an empty shell, but a request is still
+  rendered by the SSR renderer, so the first request after a deploy renders the
+  page and a render that fails answers 500 (see
+  [when an ISR page is first rendered](/docs/guides/caching-and-revalidation/#when-an-isr-page-is-first-rendered)).
 - Other async pages (dynamic routes without `generateStaticParams`, or
   non-dynamic async pages without `output: "static"` / `dynamic = "force-static"`)
   render per request (**SSR**): the static shell contains the layout around an
@@ -151,7 +154,13 @@ export default async function Home() {
   hydrates it adopts the server-rendered nodes where it renders the slot, so
   the children are in the page once, re-renders leave them in place, and a
   slot the component hides and shows again gets the same nodes back (with
-  any islands inside them still running). The nodes sit directly inside the
+  any islands inside them still running). The nodes stay in the document while
+  the component hydrates, so content the browser painted from the server HTML
+  is not painted a second time and the page's largest contentful paint is the
+  first one. That holds below a component that suspends while it hydrates
+  (a `lazy()` part, a pending `use()`) too: its server children stay where they
+  are, and the client components inside them hydrate once it has rendered, so
+  they find its context. The nodes sit directly inside the
   element the component renders them in, with no wrapper element (comment
   markers bound a slot in the server HTML), so child-combinator CSS such as
   Tailwind's `has-[>svg]:`, `*:` or `space-y-*` matches them as in React. A

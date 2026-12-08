@@ -199,35 +199,48 @@ export function GET() { return Response.json({ static: true }); }
 	}
 }
 
-// A force-static handler that also exports POST prerenders GET and leaves
-// POST to the API sidecar, as Next.js builds it.
-func TestStaticRouteForceStaticWithPostStaysDynamicForPost(t *testing.T) {
+// Next.js does not prerender a route module that also exports POST (PUT, PATCH,
+// DELETE or OPTIONS), even with dynamic = "force-static": the whole module is
+// served per request, so a GET that reads the request body does not fail the
+// build.
+func TestStaticRouteForceStaticWithNonGetMethodIsRequestTime(t *testing.T) {
 	t.Parallel()
 	root, cfg := staticRouteTestProject(t, map[string]string{
 		"src/pages/index.tsx": `export default function Home() { return <main>Home</main>; }`,
 		"src/api/signup.ts": `export const dynamic = "force-static";
-const handler = (req: Request) => Response.json({ method: req.method });
+async function handler(req: Request) {
+  const { email } = await req.json();
+  return Response.json({ email });
+}
 export { handler as GET, handler as POST };
 `,
 		"src/api/ping.ts": `export const dynamic = "force-static";
 export async function POST() { return Response.json({ pong: true }); }
+`,
+		"src/api/opts.ts": `export const dynamic = "force-static";
+export function GET() { return Response.json({ n: 1 }); }
+export function OPTIONS() { return new Response(null, { status: 204 }); }
+`,
+		"src/api/frozen.ts": `export const dynamic = "force-static";
+export function GET() { return Response.json({ static: true }); }
 `,
 	}, false)
 
 	if err := New(root, cfg).BuildAll(); err != nil {
 		t.Fatalf("BuildAll: %v", err)
 	}
-	data, err := os.ReadFile(filepath.Join(root, "dist", "api", "signup"))
-	if err != nil || !strings.Contains(string(data), `"method":"GET"`) {
-		t.Fatalf("dist/api/signup = %q, err=%v", string(data), err)
-	}
-	for _, name := range []string{"signup.js", "ping.js"} {
-		if _, err := os.Stat(filepath.Join(root, "dist", ".krate", "api", name)); err != nil {
-			t.Errorf("runtime bundle %s for the non-GET methods missing: %v", name, err)
+	for _, name := range []string{"signup", "ping", "opts"} {
+		if _, err := os.Stat(filepath.Join(root, "dist", ".krate", "api", name+".js")); err != nil {
+			t.Errorf("runtime bundle %s.js missing: %v", name, err)
+		}
+		if _, err := os.Stat(filepath.Join(root, "dist", "api", name)); !os.IsNotExist(err) {
+			t.Errorf("dist/api/%s: a route with a non-GET export must not be prerendered (err=%v)", name, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(root, "dist", "api", "ping")); !os.IsNotExist(err) {
-		t.Errorf("a POST-only route has no GET to prerender, got dist/api/ping (err=%v)", err)
+	// A GET-only force-static route is still prerendered.
+	data, err := os.ReadFile(filepath.Join(root, "dist", "api", "frozen"))
+	if err != nil || !strings.Contains(string(data), `"static":true`) {
+		t.Fatalf("dist/api/frozen = %q, err=%v", string(data), err)
 	}
 }
 

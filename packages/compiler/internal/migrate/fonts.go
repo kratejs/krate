@@ -24,7 +24,7 @@ var (
 // calls.
 func migrateNextFonts(rep *Report, root string) {
 	lf := newLocalFonts(root, rep)
-	gf := newGoogleFonts()
+	gf := newGoogleFonts(newFontMetricsSource(root))
 	fonts := map[string]bool{}
 	helperUse := map[string]string{} // export names still needing the runtime helper
 	n := len(rep.Files)
@@ -73,6 +73,9 @@ func migrateNextFonts(rep *Report, root string) {
 		}
 	}
 	rep.Files = append(rep.Files, lf.pending...)
+	for _, u := range lf.preload {
+		rep.headLinks = append(rep.headLinks, `<link rel="preload" href="`+u+`" as="font" type="font/woff2" crossorigin>`)
+	}
 	if len(fonts) == 0 && !lf.used() {
 		return
 	}
@@ -96,6 +99,13 @@ func migrateNextFonts(rep *Report, root string) {
 	}
 	if len(gf.order) > 0 {
 		css.WriteString("\n/* Google fonts loaded by the migration helper. */\n")
+	}
+	faces := map[string]bool{}
+	for _, o := range gf.order {
+		if o.face != nil && !faces[o.face.name] {
+			faces[o.face.name] = true
+			css.WriteString(o.face.css())
+		}
 	}
 	for _, o := range gf.order {
 		css.WriteString(o.css())
@@ -146,6 +156,20 @@ func migrateNextFonts(rep *Report, root string) {
 	if len(names) > 0 {
 		rep.Files = append(rep.Files, PlannedFile{Kind: KindAsset, Target: nextFontHelper, Content: []byte(helper.String()), Rewrites: []string{"generated next/font helper"}})
 		rep.Warnings = append(rep.Warnings, "next/font/google fonts load from fonts.googleapis.com at runtime (the migrator does not download font files, unlike next/font which self-hosts them); to self-host, download the font files, declare them with @font-face in src/migrated/next-fonts.css (or migrate to next/font/local) and remove the @import lines")
+		rep.headLinks = append(rep.headLinks, `<link rel="preconnect" href="https://fonts.googleapis.com">`, `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>`)
+		noFace := []string{}
+		for _, o := range gf.order {
+			if o.face == nil && !o.spec.noAdjust {
+				noFace = append(noFace, o.spec.family)
+			}
+		}
+		if len(noFace) > 0 {
+			rep.Manual = append(rep.Manual, ManualItem{
+				Source: nextFontCSS,
+				Reason: "next/font adds a metric-adjusted fallback face and preloads the font files; the migration could not write the fallback face for " + strings.Join(noFace, ", ") + " (the project has no next package with font metrics) and does not preload files it has not downloaded",
+				Hint:   "for each family add a face that takes the same space as the web font, so text does not jump when it arrives: @font-face { font-family: \"Inter Fallback\"; src: local(\"Arial\"); size-adjust: 107%; ascent-override: 90%; descent-override: 22%; line-gap-override: 0%; } (Times New Roman for a serif family; take the numbers from the font's metrics, for example with capsize) and list it after the family in the font stack; once the files are self-hosted add <link rel=\"preload\" as=\"font\" type=\"font/woff2\" crossorigin href=\"/fonts/Inter.woff2\"> to the head config",
+			})
+		}
 	}
 }
 

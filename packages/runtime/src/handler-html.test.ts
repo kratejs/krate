@@ -4,7 +4,7 @@ import {
   injectFlashNotice,
   regionReplaceScript,
   requestFlash,
-  signFlash,
+  sealFlash,
 } from "./handler-html.js";
 
 
@@ -30,30 +30,43 @@ describe("regionReplaceScript", () => {
 
 const SECRET = "krate-test-flash-secret-0123456789";
 
-// The same vector is pinned in internal/build/serve_flash_test.go: what the Go
-// host signs verifies here, and what is signed here verifies there.
-const VECTOR_PAYLOAD = "eyJhIjoiYWN0MSIsInIiOnsiZXJyb3IiOiJOYW1lIGlzIHJlcXVpcmVkIn19";
-const VECTOR_COOKIE = VECTOR_PAYLOAD + ".zLQd73rhp1HN8J0vNvSeLqvlCqquygUX-mXuuN24dlY";
+// The same vector is pinned in internal/build/action_sidecar_test.go: what the
+// Node sidecar and the Go host seal opens here, and what is sealed here (with
+// the same iv) is byte for byte the same value.
+const VECTOR_COOKIE = "f1.AAECAwQFBgcICQoLNMRqCThoX8jTTgQJBzm6CSFrKuLVl_9iDJExT5uNXk3I_WTb2uDyajXIkC9AXd7Lejj4BmIVdktPbWGmzQ";
+const VECTOR_IV = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
 
-async function flashCookie(payload: unknown, secret: string | null = SECRET): Promise<string> {
-  const b64 = Buffer.from(JSON.stringify(payload), "utf-8").toString("base64url");
-  return secret === null ? b64 : signFlash(secret, b64);
-}
-
-describe("requestFlash", () => {
+describe("sealed flash cookie", () => {
   const payload = { a: "act1", r: { error: "Name is required" } };
 
-  it("never trusts an unsigned, forged or foreign-signed cookie", async () => {
-    const unsigned = await flashCookie(payload, null);
-    expect(await requestFlash(`krate_flash=${unsigned}`, SECRET)).toBeNull();
-    expect(await requestFlash(`krate_flash=${unsigned}.`, SECRET)).toBeNull();
-    expect(await requestFlash(`krate_flash=${unsigned}.deadbeef`, SECRET)).toBeNull();
-    expect(await requestFlash(`krate_flash=${await flashCookie(payload, "another-secret-another-secret")}`, SECRET)).toBeNull();
-    // A valid signature does not carry over to a different payload.
-    const sig = VECTOR_COOKIE.slice(VECTOR_COOKIE.indexOf(".") + 1);
-    const other = Buffer.from(JSON.stringify({ a: "act1", r: { error: "Injected notice" } })).toString("base64url");
-    expect(await requestFlash(`krate_flash=${other}.${sig}`, SECRET)).toBeNull();
-    // Without a secret nothing is trusted, signed or not.
+  it("matches the vector the Go host and the Node sidecar produce", async () => {
+    expect(await sealFlash(SECRET, "act1", payload.r, VECTOR_IV)).toBe(VECTOR_COOKIE);
+    const flash = await requestFlash(`krate_flash=${VECTOR_COOKIE}`, SECRET);
+    expect(flash?.payload).toEqual(payload);
+  });
+
+  it("does not expose the returned state in the value, readable or as base64", async () => {
+    const value = await sealFlash(SECRET, "act1", { error: "Nope", password: "S3cretPassw0rd" });
+    for (const secret of ["S3cretPassw0rd", "Nope"]) {
+      for (const form of [secret, Buffer.from(secret).toString("base64"), Buffer.from(secret).toString("base64url")]) {
+        expect(value).not.toContain(form);
+      }
+    }
+    const body = Buffer.from(value.slice(3), "base64url").toString("latin1");
+    expect(body).not.toContain("S3cretPassw0rd");
+    expect((await requestFlash(`krate_flash=${value}`, SECRET))?.payload.r).toEqual({ error: "Nope", password: "S3cretPassw0rd" });
+  });
+
+  it("never trusts an unsealed, tampered or foreign-key cookie", async () => {
+    const plain = Buffer.from(JSON.stringify(payload), "utf-8").toString("base64url");
+    expect(await requestFlash(`krate_flash=${plain}`, SECRET)).toBeNull();
+    expect(await requestFlash(`krate_flash=${plain}.deadbeef`, SECRET)).toBeNull();
+    expect(await requestFlash(`krate_flash=f1.${plain}`, SECRET)).toBeNull();
+    expect(await requestFlash(`krate_flash=${await sealFlash("another-secret-another-secret", "act1", payload.r)}`, SECRET)).toBeNull();
+    const flipped = VECTOR_COOKIE.slice(0, -3) + (VECTOR_COOKIE.endsWith("zQ") ? "AA" : "zQ") + VECTOR_COOKIE.slice(-1);
+    expect(await requestFlash(`krate_flash=${flipped}`, SECRET)).toBeNull();
+    expect(await requestFlash(`krate_flash=${VECTOR_COOKIE.slice(0, -10)}`, SECRET)).toBeNull();
+    // Without a secret nothing is trusted, sealed or not.
     expect(await requestFlash(`krate_flash=${VECTOR_COOKIE}`, null)).toBeNull();
     expect(await requestFlash(`krate_flash=${VECTOR_COOKIE}`, "")).toBeNull();
   });
@@ -71,5 +84,26 @@ describe("injectFlashNotice", () => {
     expect(out).not.toContain("<img src=x");
     expect(out).toContain("&lt;script&gt;");
     expect(out).toContain('role="alert"');
+  });
+
+  it("renders a notice in the form that posted and skips secret-named fields", () => {
+    const out = injectFlashNotice(
+      `<html><body><form action="/__krate/action/act1"></form></body></html>`,
+      "RAW",
+      { a: "act1", r: { error: "Invalid", password: "S3cretPassw0rd", apiKey: "k" } },
+    )!;
+    expect(out).toContain("<p>Invalid</p>");
+    expect(out).not.toContain("<p>S3cretPassw0rd</p>");
+    expect(out).not.toContain("<p>k</p>");
+    expect(out).toContain('data-krate-flash="RAW"');
+  });
+
+  it("holds the state in a hidden carrier when there is no form or nothing to show", () => {
+    const noForm = injectFlashNotice(`<html><body><p>x</p></body></html>`, "RAW", { a: "act1", r: { error: "Invalid" } })!;
+    expect(noForm).toBe(`<html><body><p>x</p><template data-krate-action="act1" data-krate-flash="RAW"></template></body></html>`);
+    const noText = injectFlashNotice(`<body><form action="/__krate/action/act1"></form></body>`, "RAW", { a: "act1", r: { count: 3 } })!;
+    expect(noText).not.toContain("krate-flash\"");
+    expect(noText).toContain('<template data-krate-action="act1" data-krate-flash="RAW">');
+    expect(injectFlashNotice(`<p>no body</p>`, "RAW", { a: "act1", r: { count: 3 } })).toBeNull();
   });
 });

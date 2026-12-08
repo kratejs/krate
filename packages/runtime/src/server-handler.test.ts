@@ -318,7 +318,7 @@ describe("trailingSlash redirect", () => {
   });
 });
 
-describe("signed flash cookies", () => {
+describe("sealed flash cookies", () => {
   const shell =
     "<html><head><title>t</title></head><body><!--suspense:page-->baked<!--/suspense:page--></body></html>";
   const mk = (target: "node" | "vercel" | "cloudflare", flashSecret?: string) =>
@@ -338,19 +338,50 @@ describe("signed flash cookies", () => {
             default: () => jsx("main", { children: jsx("form", { action: "/__krate/action/act9", method: "post", children: jsx("button", { children: "go" }) }) }),
           },
         },
-        actions: { acts: { bad: () => ({ error: "Name is required" }) } },
+        actions: { acts: { bad: (fd: FormData) => ({ error: "Name is required", email: fd.get("email"), password: fd.get("password") }) } },
       },
     });
   const page = (h: ReturnType<typeof mk>, cookie: string) => h(new Request("http://localhost/form/", { headers: { cookie } }));
+  const secret = "a-shared-flash-secret-for-this-test";
 
-  it("ignores a cookie planted without a valid signature", async () => {
-    const h = mk("node", "a-shared-flash-secret-for-this-test");
+  it("ignores a cookie planted without a valid seal", async () => {
+    const h = mk("node", secret);
     const planted = Buffer.from(JSON.stringify({ a: "act9", r: { error: "Your account was suspended" } })).toString("base64url");
-    for (const cookie of [planted, planted + ".", planted + ".AAAA", "x." + planted]) {
-      const body = await (await page(h, "krate_flash=" + cookie)).text();
+    for (const cookie of [planted, planted + ".", planted + ".AAAA", "x." + planted, "f1." + planted]) {
+      const res = await page(h, "krate_flash=" + cookie);
+      const body = await res.text();
       expect(body, cookie).not.toContain("suspended");
       expect(body, cookie).not.toContain("krate-flash");
+      expect(res.headers.get("set-cookie"), cookie).toBeNull();
     }
+  });
+
+  it("sets an HttpOnly cookie without the returned data, and the next render shows the result", async () => {
+    const h = mk("node", secret);
+    const post = await h(
+      new Request("https://localhost/__krate/action/act9", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", origin: "https://localhost", "x-forwarded-proto": "https", referer: "https://localhost/form/" },
+        body: "email=a%40b.co&password=S3cretPassw0rd",
+      }),
+    );
+    expect(post.status).toBe(303);
+    const set = post.headers.get("set-cookie")!;
+    expect(set).toMatch(/^krate_flash=f1\./);
+    for (const attr of ["; HttpOnly", "; SameSite=Lax", "; Max-Age=60", "; Path=/", "; Secure"]) expect(set).toContain(attr);
+    const value = set.split(";")[0].slice("krate_flash=".length);
+    for (const s of ["S3cretPassw0rd", "a@b.co", "Name is required"]) {
+      for (const form of [s, Buffer.from(s).toString("base64"), Buffer.from(s).toString("base64url")]) expect(value).not.toContain(form);
+    }
+
+    const res = await page(h, "krate_flash=" + value);
+    const body = await res.text();
+    expect(body).toContain("<p>Name is required</p>");
+    expect(body).not.toContain("<p>S3cretPassw0rd</p>");
+    expect(res.headers.get("set-cookie")).toMatch(/krate_flash=;.*Max-Age=0.*HttpOnly/);
+    // A cookie sealed under another key is ignored.
+    const other = mk("node", "another-flash-secret-for-this-test!");
+    expect(await (await page(other, "krate_flash=" + value)).text()).not.toContain("Name is required");
   });
 });
 

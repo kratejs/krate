@@ -69,7 +69,9 @@ builds, it says what it is rebuilding; with errors it shows their count, with
 only build warnings an amber **N warnings** badge, and when the dev server goes
 away it says it is reconnecting. A stylesheet-only
 edit swaps the CSS in place and a short toast confirms it. Drag the dock to
-another corner, or click the Krate mark to collapse or expand it.
+another corner, or click the Krate mark to collapse or expand it. If the
+collapsed mark covers a control in your layout, drag it to a free corner (the
+choice is remembered in the browser) or set `devServer.toolbar: false`.
 
 Click the route to open the panel:
 

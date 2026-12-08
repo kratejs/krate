@@ -1145,6 +1145,7 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 			case "preflight":
 				if b, ok := v.(bool); ok {
 					cfg.Tailwind.Preflight = b
+					cfg.Tailwind.PreflightSet = true
 				}
 			case "strict":
 				if b, ok := v.(bool); ok {

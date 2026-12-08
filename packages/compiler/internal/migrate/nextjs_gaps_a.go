@@ -203,7 +203,7 @@ var iconMime = map[string]string{".ico": "image/x-icon", ".png": "image/png", ".
 
 // planStaticIcon handles app-router icon files: favicon.ico, icon.* and
 // apple-icon.* static images are copied to public/ and, at the app root,
-// linked from the site head. It reports whether the file was one of these.
+// linked from the site head (Next links favicon.ico too). It reports whether the file was one of these.
 func planStaticIcon(root, prefix, rel string, rep *Report) bool {
 	name := filepath.Base(rel)
 	ext := strings.ToLower(filepath.Ext(name))
@@ -229,18 +229,16 @@ func planStaticIcon(root, prefix, rel string, rep *Report) bool {
 		return true
 	}
 	rewrites := []string{"copied unchanged"}
-	if !isFavicon {
-		href := "/" + target
-		rel := "icon"
-		if strings.HasPrefix(stem, "apple-icon") {
-			rel = "apple-touch-icon"
-		}
-		if urlRoute == "." || urlRoute == "" {
-			rep.headLinks = append(rep.headLinks, `<link rel="`+rel+`" href="`+href+`" type="`+mime+`">`)
-			rewrites = append(rewrites, "added a <"+rel+"> link to the site head config")
-		} else {
-			rep.Warnings = append(rep.Warnings, source+": copied to public/"+target+", but only app-root icons are linked; add a <link rel=\""+rel+"\" href=\""+href+"\"> to that segment's layout or page")
-		}
+	href := "/" + target
+	linkRel := "icon"
+	if strings.HasPrefix(stem, "apple-icon") {
+		linkRel = "apple-touch-icon"
+	}
+	if urlRoute == "." || urlRoute == "" {
+		rep.headLinks = append(rep.headLinks, `<link rel="`+linkRel+`" href="`+href+`" type="`+mime+`">`)
+		rewrites = append(rewrites, "added a <"+linkRel+"> link to the site head config")
+	} else {
+		rep.Warnings = append(rep.Warnings, source+": copied to public/"+target+", but only app-root icons are linked; add a <link rel=\""+linkRel+"\" href=\""+href+"\"> to that segment's layout or page")
 	}
 	rep.Files = append(rep.Files, PlannedFile{Kind: KindPublic, Source: source, Target: "public/" + target, Content: data, Rewrites: rewrites})
 	return true
@@ -329,6 +327,108 @@ func flagInlineUseServer(rep *Report) {
 			Reason: fmt.Sprintf(`inline "use server" function (line %d) in a "use client" module fails the build with KR7001`, pos.Line),
 			Hint:   `move the function into a server component, or into a module whose first statement is "use server", export it, and import it where it is used`,
 		})
+	}
+}
+
+// defaultNotFoundPage is the page Next.js serves for an unknown URL when the
+// app has no not-found file, in Krate's root 404 page role.
+const defaultNotFoundPage = `export const metadata = { title: "404: This page could not be found." };
+
+const css = ` + "`" + `
+.krate-404 { font-family: system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; height: 100vh; text-align: center; display: flex; flex-direction: column; align-items: center; justify-content: center; color: #000; background: #fff; }
+.krate-404 h1 { display: inline-block; margin: 0 20px 0 0; padding: 0 23px 0 0; font-size: 24px; font-weight: 500; vertical-align: top; line-height: 49px; border-right: 1px solid rgba(0, 0, 0, 0.3); }
+.krate-404 h2 { display: inline-block; margin: 0; font-size: 14px; font-weight: 400; line-height: 49px; }
+@media (prefers-color-scheme: dark) {
+  .krate-404 { color: #fff; background: #000; }
+  .krate-404 h1 { border-right-color: rgba(255, 255, 255, 0.3); }
+}
+` + "`" + `;
+
+export default function NotFound() {
+  return (
+    <div className="krate-404">
+      <style>{css}</style>
+      <div>
+        <h1>404</h1>
+        <h2>This page could not be found.</h2>
+      </div>
+    </div>
+  );
+}
+`
+
+var rootNotFoundTarget = regexp.MustCompile(`^src/pages/(404|not-found)\.(tsx|ts|jsx|js)$`)
+
+// planDefaultNotFound writes src/pages/404.tsx for an app that has no root
+// not-found page. Next.js answers an unknown URL with its own HTML 404 page;
+// without a root one Krate answers plain text.
+func planDefaultNotFound(root string, rep *Report) {
+	for _, f := range rep.Files {
+		if rootNotFoundTarget.MatchString(f.Target) {
+			return
+		}
+	}
+	for _, name := range []string{"404", "not-found"} {
+		for _, ext := range []string{".tsx", ".ts", ".jsx", ".js"} {
+			if fileExists(filepath.Join(root, "src", "pages", name+ext)) {
+				return
+			}
+		}
+	}
+	rep.Files = append(rep.Files, PlannedFile{
+		Kind: KindNotFound, Target: "src/pages/404.tsx", Content: []byte(defaultNotFoundPage),
+		Rewrites: []string{"generated: the app has no not-found page, and Next.js serves a default HTML 404 page where Krate would answer plain text"},
+	})
+}
+
+var titleInSource = regexp.MustCompile(`\btitle\b|generateMetadata`)
+
+// noteDefaultTitle tells the user that a page whose head is empty gets
+// Krate's generic <title> where Next.js emitted none. It applies when the root
+// layout sets no title (a page or a segment layout may still set its own).
+func noteDefaultTitle(rep *Report) {
+	for _, f := range rep.Files {
+		if f.Kind == KindLayout && f.Target == "src/pages/_layout.tsx" && titleInSource.Match(f.Content) {
+			return
+		}
+	}
+	rep.Info = append(rep.Info, "the root layout sets no title: a page with no <title> and no other head content gets `<title>Krate App</title>` where Next.js emitted none; export metadata.title from the root layout, or set site.name in krate.config.ts, to use your own")
+}
+
+var svgDefaultImport = regexp.MustCompile(`import\s+([A-Za-z_$][\w$]*)\s+from\s+["']([^"']+\.svg)["']`)
+
+// flagSVGComponentImports adds a manual item for every copied module that
+// renders an SVG default import as a component (`import Logo from "./x.svg"`,
+// then `<Logo />`): Next.js apps get a component from SVGR, but an SVG import
+// is the file URL in Krate and the build stops with KR8009.
+func flagSVGComponentImports(rep *Report) {
+	for _, f := range rep.Files {
+		switch f.Kind {
+		case KindPage, KindLayout, KindLoading, KindAsset, KindModule, KindNotFound, KindForbidden, KindUnauthorized, KindError:
+		default:
+			continue
+		}
+		src := string(f.Content)
+		if !strings.Contains(src, ".svg") {
+			continue
+		}
+		source := f.Source
+		if source == "" {
+			source = f.Target
+		}
+		seen := map[string]bool{}
+		for _, m := range svgDefaultImport.FindAllStringSubmatch(src, -1) {
+			name := m[1]
+			if seen[name] || !regexp.MustCompile(`<`+regexp.QuoteMeta(name)+`[\s/>]`).MatchString(src) {
+				continue
+			}
+			seen[name] = true
+			rep.Manual = append(rep.Manual, ManualItem{
+				Source: source,
+				Reason: fmt.Sprintf("%s is imported from %q and rendered as a component (<%s />); an SVG import is the file URL in Krate and the build fails with KR8009", name, m[2], name),
+				Hint:   fmt.Sprintf(`Next.js gets a component from SVGR here. Render the file with <img src={%s} alt="" />, or paste the SVG markup into a component (icons that take props or inherit currentColor need the markup inline)`, name),
+			})
+		}
 	}
 }
 

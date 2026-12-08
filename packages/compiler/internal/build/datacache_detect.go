@@ -270,6 +270,7 @@ func (b *Builder) resolvePageRenderMode(page string, entry *bundler.Module, mods
 	for _, is := range cfg.issues {
 		issues = append(issues, warnAt(page, entry.SourceCode, is.pos, diag.CodeSegmentExportValue, is.message, is.hint))
 	}
+	issues = append(issues, pagesDataExportWarnings(page, entry.SourceCode, entry.Program)...)
 	b.printWarningsOnce(issues)
 
 	usage := pageDataCacheUsage(mods, entry, resolve)

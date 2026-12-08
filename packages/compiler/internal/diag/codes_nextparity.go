@@ -6,6 +6,10 @@ const (
 	// built page or in a layout, where the call can never run per request.
 	CodeStaticAccessDenied Code = "KR8604"
 
+	// CodePagesDataExport: a Pages Router data export (getStaticProps,
+	// getStaticPaths, getServerSideProps, getInitialProps) that is never called.
+	CodePagesDataExport Code = "KR8606"
+
 	// CodeMetadataRoute: a sitemap, robots, manifest or image route file failed to build.
 	CodeMetadataRoute Code = "KR7130"
 	// CodeImageUnsupported: ImageResponse used something the renderer cannot draw.
@@ -61,6 +65,17 @@ func init() {
 				"`revalidate` runs per request on the server. This one sits in a dynamic segment (`blog/[slug]/`), where " +
 				"a per-request route has no URL to answer, so it still runs once at build time and the export is ignored. " +
 				"Move the file to a static directory or remove the export. This is a warning.",
+		},
+		CodeInfo{
+			Code:  CodePagesDataExport,
+			Title: "Pages Router data export is never called",
+			Explanation: "`getStaticProps`, `getStaticPaths`, `getServerSideProps` and `getInitialProps` are Next.js " +
+				"Pages Router data functions. Krate does not call them, so the page component renders without the props " +
+				"they would have returned, which usually shows as an empty list or a TypeError such as " +
+				"`Cannot read properties of undefined` when the page builds. Fetch the data in the page itself: make " +
+				"the default export `async` and read the data there (add `export const revalidate = 60` for ISR, or " +
+				"`export const dynamic = \"force-dynamic\"` to render per request), and replace `getStaticPaths` with " +
+				"`export function generateStaticParams()`. This is a warning.",
 		},
 		CodeInfo{
 			Code:  CodeStaticAccessDenied,

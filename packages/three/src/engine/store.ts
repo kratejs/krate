@@ -4,6 +4,7 @@
 // and makes selections reactive with Krate signals.
 
 import * as THREE from 'three';
+import { Clock } from './clock.js';
 import type { DomEvent, EventManager, PointerCaptureTarget, ThreeEvent } from './events.js';
 import { hasRuntime, rt } from './runtime.js';
 import { calculateDpr, isOrthographicCamera, updateCamera, type Camera } from './utils.js';
@@ -97,7 +98,7 @@ export interface RootState {
   /** Default raycaster */
   raycaster: THREE.Raycaster;
   /** Default clock */
-  clock: THREE.Clock;
+  clock: Clock;
   /** Event layer interface, contains the event handler and the node they're connected to */
   events: EventManager<any>;
   /** XR interface */
@@ -278,7 +279,7 @@ export const createStore = (
       linear: false,
       flat: false,
       controls: null,
-      clock: new THREE.Clock(),
+      clock: new Clock(),
       pointer,
       mouse: pointer,
 

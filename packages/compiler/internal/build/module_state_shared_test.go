@@ -262,3 +262,127 @@ export default function Page() { return <main><Counter /></main>; }
 		t.Errorf("total should start at compute(), got %s:\n%s", got, js)
 	}
 }
+
+// runPageScript runs a whole page script with stand-ins for the runtime and
+// returns the errors its component scopes reported, the text binding before
+// and after the first click handler ran.
+func runPageScript(t *testing.T, js string) string {
+	t.Helper()
+	if _, err := exec.LookPath("node"); err != nil {
+		requireE2E(t, "node is not installed")
+		t.Skip("node is not installed")
+	}
+	script := `var window = globalThis, errors = [], texts = [], handlers = [];
+window.__krateModule = function (k, f) { var m = window.__mod || (window.__mod = {}); if (!(k in m)) m[k] = f(); return m[k]; };
+window.__ku = function (k, a) { return window.__krate_c[k](a); };
+function refreshSlots() {}
+function __krateScopeErr(e) { errors.push(String(e)); }
+function createSignal(v) { return [function () { return v; }, function (n) { v = n; }]; }
+function kbindText(id, fn) { texts.push(fn); }
+function kbindHandler(id, name, fn) { handlers.push(fn); }
+` + js + `
+var before = texts.map(function (f) { return f(); });
+handlers.forEach(function (f) { f(); });
+console.log(JSON.stringify({ errors: errors, before: before, after: texts.map(function (f) { return f(); }) }));
+`
+	file := filepath.Join(t.TempDir(), "page.js")
+	if err := os.WriteFile(file, []byte(script), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("node", file).CombinedOutput()
+	if err != nil {
+		t.Fatalf("the page script threw: %v\n%s\n%s", err, out, js)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// A module constant built at load by a hoisted function that calls an
+// exported arrow function declared in the same module: the arrow is declared
+// ahead of the constant in the page script, as in the module. The page itself
+// is the only component, so the module state stays in its scope.
+func TestModuleStateInitializerCallsExportedArrowThroughHoistedFunction(t *testing.T) {
+	t.Parallel()
+	site := buildSharedSite(t, t.TempDir(), map[string]string{
+		"src/lib/table.ts": `export const at = (list: number[], i: number) => list[i % list.length];
+const BASE = [10, 20, 30];
+function weight(i: number) { return at(BASE, i) * 2; }
+export const WEIGHTS = [weight(0), weight(1), weight(4)];
+export function total() { return WEIGHTS.reduce((a, b) => a + b, 0); }
+`,
+		"src/pages/index.tsx": `import { createSignal } from '@krate/runtime';
+import { WEIGHTS, total } from '../lib/table';
+export default function Page() {
+  const [n, setN] = createSignal(0);
+  return <main><button onClick={() => setN(n() + total())}>{WEIGHTS.join(',')} {n()}</button></main>;
+}
+`,
+	}, false)
+	js := site.pageJS(t, "index.html")
+	if got := runPageScript(t, js); got != `{"errors":[],"before":[0],"after":[100]}` {
+		t.Errorf("the module constant should be built from the arrow function, got %s:\n%s", got, js)
+	}
+}
+
+// The same module read by two components is declared once ahead of the
+// component scopes; the arrow function still precedes the constant that a
+// hoisted function builds with it.
+func TestSharedModuleStateInitializerCallsExportedArrowThroughHoistedFunction(t *testing.T) {
+	t.Parallel()
+	site := buildSharedSite(t, t.TempDir(), map[string]string{
+		"src/lib/table.ts": `export const at = (list: number[], i: number) => list[i % list.length];
+const BASE = [10, 20, 30];
+function weight(i: number) { return at(BASE, i) * 2; }
+export const WEIGHTS = [weight(0), weight(1), weight(4)];
+export function total() { return WEIGHTS.reduce((a, b) => a + b, 0); }
+`,
+		"src/components/first.tsx": `import { createSignal } from '@krate/runtime';
+import { WEIGHTS, total } from '../lib/table';
+export default function First() {
+  const [n, setN] = createSignal(0);
+  return <button onClick={() => setN(n() + total())}>{WEIGHTS.join(',')} {n()}</button>;
+}
+`,
+		"src/components/second.tsx": `import { createSignal } from '@krate/runtime';
+import { WEIGHTS } from '../lib/table';
+export default function Second() {
+  const [n, setN] = createSignal(0);
+  return <button onClick={() => setN(n() + WEIGHTS.length)}>{n()}</button>;
+}
+`,
+		"src/pages/index.tsx": `import First from '../components/first';
+import Second from '../components/second';
+export default function Page() { return <main><First /><Second /></main>; }
+`,
+	}, false)
+	js := site.pageJS(t, "index.html")
+	if got := runPageScript(t, js); !strings.HasPrefix(got, `{"errors":[],`) {
+		t.Errorf("the shared module constant should be built from the arrow function, got %s:\n%s", got, js)
+	}
+}
+
+// A module-level `const { api, read } = make(...)` where make returns an object
+// keyed `api` and `read`: the destructured names are declared after the record
+// the call is stored in, even though make's text mentions them (as object
+// keys), so the record is not pushed behind them.
+func TestModuleDestructuredFactoryResultKeepsItsRecordFirst(t *testing.T) {
+	t.Parallel()
+	site := buildSharedSite(t, t.TempDir(), map[string]string{
+		"src/pages/index.tsx": `import { createSignal } from '@krate/runtime';
+function make(start: number) {
+  let value = start;
+  const bump = () => { value += 1; };
+  function read() { return value; }
+  return { api: { bump }, read };
+}
+const { api, read } = make(5);
+export default function Page() {
+  const [n, setN] = createSignal(0);
+  return <main><button onClick={() => { api.bump(); setN(read()); }}>{n()}</button></main>;
+}
+`,
+	}, false)
+	js := site.pageJS(t, "index.html")
+	if got := runPageScript(t, js); got != `{"errors":[],"before":[0],"after":[6]}` {
+		t.Errorf("the destructured names should follow the stored result, got %s:\n%s", got, js)
+	}
+}

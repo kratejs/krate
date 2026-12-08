@@ -37,7 +37,7 @@ func TestProcessImageGeneratesWebpAndFallback(t *testing.T) {
 	srcRel := filepath.Join("public", "photo.png")
 	srcPath := filepath.Join(root, srcRel)
 	_ = os.MkdirAll(filepath.Dir(srcPath), 0755)
-	writeTestPNG(t, srcPath, testImage(1600, 1000))
+	writeTestPNG(t, srcPath, photoImage(1600, 1000))
 
 	res, err := ProcessImage(root, srcPath, 800, 500, 82, true)
 	if err != nil {

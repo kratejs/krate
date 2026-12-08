@@ -200,8 +200,12 @@ func stmtKey(i int) string { return "#stmt" + strconv.Itoa(i) }
 
 // hoistOrder sorts binds so each binding follows the bindings its initializer
 // reads, directly or through the functions it names: `const p = make()` runs
-// make at its declaration, so what make reads is declared first. A cycle
-// (which only a deferred read can form) keeps the direct reads first.
+// make at its declaration, so what make reads is declared first. A direct
+// read is certain and a read through a function is not (the scan of a
+// function's text also sees object keys and local names), so a through edge
+// that contradicts a direct read is dropped: with `const {a} = make()`
+// (a reads the module record make's result is stored in) and make returning
+// `{a: ...}`, the record still goes before a.
 func hoistOrder(binds map[string]bool, reads map[string][]string) []string {
 	// through returns the bindings reached from name's reads through functions.
 	through := func(name string) []string {
@@ -239,6 +243,26 @@ func hoistOrder(binds map[string]bool, reads map[string][]string) []string {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	// direct reports whether from reads to, directly or through other
+	// bindings' direct reads.
+	direct := func(from, to string) bool {
+		seen := map[string]bool{from: true}
+		stack := []string{from}
+		for len(stack) > 0 {
+			cur := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			for _, ref := range reads[cur] {
+				if ref == to {
+					return true
+				}
+				if binds[ref] && !seen[ref] {
+					seen[ref] = true
+					stack = append(stack, ref)
+				}
+			}
+		}
+		return false
+	}
 	var out []string
 	state := map[string]int{} // 1 visiting, 2 done
 	var visit func(string)
@@ -253,6 +277,9 @@ func hoistOrder(binds map[string]bool, reads map[string][]string) []string {
 			}
 		}
 		for _, ref := range through(name) {
+			if direct(ref, name) {
+				continue
+			}
 			visit(ref)
 		}
 		state[name] = 2

@@ -283,6 +283,17 @@ func jsxAttrExprs(attrs map[string]ast.Expr) []ast.Expr {
 	return out
 }
 
+// restExprs lists the value expressions of a rest parameter's attributes.
+func restExprs(rest map[string]ast.Expr) []ast.Expr {
+	var out []ast.Expr
+	for _, e := range rest {
+		if e != nil {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // callerScope collects the build-time values of the caller's names that exprs
 // mention. JSX written in the caller's scope is rendered in the callee's, so
 // these travel with it. Every identifier counts, which only adds names.

@@ -127,6 +127,12 @@ export default async function Image({ params }: { params: Promise<{ slug: string
   `summary_large_image`. They apply to the segment and everything below it, and the
   `metadata.openGraph.images` or `metadata.twitter.images` a segment sets itself wins there. Set
   `metadataBase` (or `seo.baseUrl`) so the URLs are absolute.
+- An `opengraph-image` file with no `twitter-image` file (and no `twitter.images` of
+  its own) also feeds the Twitter tags, as in Next.js: `twitter:card` is
+  `summary_large_image` and `twitter:image` is the same image, with `twitter:title`
+  from the page title. The page `description` is not copied into `og:description` or
+  `twitter:description` (see [Metadata](/docs/features/metadata/)): set
+  `openGraph.description` for them.
 
 ## What ImageResponse draws
 
@@ -191,6 +197,6 @@ at build time with an `opengraph-image` file instead.
 segment of `src/pages` with `next/og` rewritten to `@krate/runtime/og`; static
 `robots.txt`, `sitemap.xml` and manifest files go to `public/`; static
 `opengraph-image.png` files are copied beside their page. Static `favicon.ico`,
-`icon.*` and `apple-icon.*` files go to `public/` and the root ones are linked from
-the generated `head` config. Dynamic `icon.tsx` and `apple-icon.tsx` modules, and
+`icon.*` and `apple-icon.*` files go to `public/` and the root ones, `favicon.ico`
+included, are linked from the generated `head` config. Dynamic `icon.tsx` and `apple-icon.tsx` modules, and
 `opengraph-image.alt.txt` (export `alt` instead), are still listed as manual items.

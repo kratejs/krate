@@ -61,3 +61,17 @@ func TestLoadPrecedence(t *testing.T) {
 		t.Error("development mode leaked a production file")
 	}
 }
+
+func TestExtraAddsNodeEnvWhenTheShellLacksIt(t *testing.T) {
+	unsetEnv(t, "NODE_ENV")
+	if _, err := Load(t.TempDir(), "production"); err != nil {
+		t.Fatal(err)
+	}
+	if got := Extra(map[string]string{"A": "1"}); got["NODE_ENV"] != "production" || got["A"] != "1" {
+		t.Errorf("Extra = %v, want NODE_ENV=production and A=1", got)
+	}
+	t.Setenv("NODE_ENV", "test")
+	if got := Extra(nil); got["NODE_ENV"] != "" {
+		t.Errorf("a shell NODE_ENV is inherited, not overlaid: %v", got)
+	}
+}

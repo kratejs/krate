@@ -895,6 +895,10 @@ func (b *Builder) buildIslandBundle(src, resolveDir string, ssr bool, plugin *ap
 		if plugin != nil {
 			opts.Plugins = append(opts.Plugins, *plugin)
 		}
+		// A CommonJS dependency (use-sync-external-store/shim, which Radix's
+		// hydration check reads) must see the same server React as the
+		// island's own imports, as in the request-time render.
+		opts.Plugins = append(opts.Plugins, preactRequirePlugin(true))
 	} else {
 		opts.External = []string{"preact", "preact/compat", "preact/hooks", "preact/jsx-runtime"}
 		opts.Plugins = append(opts.Plugins, islandRequirePlugin())
@@ -1514,20 +1518,51 @@ func injectIslandTags(src string) string { return injectIslandTagsFrom(src, "kra
 
 // injectIslandTagsFrom is injectIslandTags importing from another module.
 func injectIslandTagsFrom(src, spec string) string {
+	src, names := tagImports(src, islandTagNames)
+	if len(names) == 0 {
+		return src
+	}
+	return "import { " + strings.Join(names, ", ") + " } from \"" + spec + "\"; " + src
+}
+
+// tagImports returns the import specifiers for the tags a module uses and
+// does not bind itself, and the module with its tags renamed to match.
+//
+// A module that also reads one of the names as a plain value (`new Image()` is
+// the DOM constructor, as in any other module) gets the tag under an alias
+// and its JSX tags rewritten to it: importing it under its own name would
+// shadow the browser global.
+func tagImports(src string, tags []string) (string, []string) {
 	var names []string
-	for _, tag := range islandTagNames {
+	for _, tag := range tags {
 		if !strings.Contains(src, "<"+tag) && !strings.Contains(src, tag+">") {
 			continue
 		}
 		if declaresBinding(src, tag) || importsBinding(src, tag) {
 			continue
 		}
+		if islandTagReadAsValue(src, tag) {
+			src = islandTagRe(tag).ReplaceAllString(src, "<${1}"+islandTagAlias+tag+"${2}")
+			names = append(names, tag+" as "+islandTagAlias+tag)
+			continue
+		}
 		names = append(names, tag)
 	}
-	if len(names) == 0 {
-		return src
-	}
-	return "import { " + strings.Join(names, ", ") + " } from \"" + spec + "\"; " + src
+	return src, names
+}
+
+const islandTagAlias = "__krateTag_"
+
+// islandTagRe matches the opening and closing JSX tags of name.
+func islandTagRe(name string) *regexp.Regexp {
+	return regexp.MustCompile(`<(/?)` + regexp.QuoteMeta(name) + `([\s/>])`)
+}
+
+// islandTagReadAsValue reports whether src mentions name outside a JSX tag
+// an import clause or a property access (a global read like `new Image()`).
+func islandTagReadAsValue(src, name string) bool {
+	rest := importClauseRe.ReplaceAllString(islandTagRe(name).ReplaceAllString(src, "<${2}"), "import from '")
+	return regexp.MustCompile(`(^|[^.\w$])` + regexp.QuoteMeta(name) + `\b`).MatchString(rest)
 }
 
 // islandTagsPlugin serves the module injectIslandTags imports. On the server
@@ -1536,16 +1571,15 @@ func injectIslandTagsFrom(src, spec string) string {
 // its title and meta tags.
 func islandTagsPlugin(root string) api.Plugin {
 	const ns = "krate-island-tags"
-	// Head and Image are the boundary versions, which a client component's
+	// Head, Image and Link are the boundary versions, which a client component's
 	// server render module also uses (see boundaryLinkShim), so both renders
 	// agree.
 	contents := `import { h, Fragment } from "preact";
 const none = () => null;
-export { Head, Image } from "krate-boundary-tags";
+export { Head, Image, Link } from "krate-boundary-tags";
 export const Script = none, Style = none, Icon = none;
 export const Suspense = (p) => h(Fragment, null, p.children);
 export const SyntaxHighlight = (p) => h("pre", null, h("code", null, p.children));
-export const Link = (p) => { const { children, prefetch, replace, scroll, ...rest } = p; return h("a", rest, children); };
 `
 	return api.Plugin{
 		Name: "krate-island-tags",

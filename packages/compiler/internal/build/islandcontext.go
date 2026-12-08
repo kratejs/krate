@@ -144,15 +144,22 @@ export function __krateScopeSubscribe(s) {
 // carries the slot's scope (__krateScope).
 //
 // A slot with an id (r) is already in the document: the server rendered its
-// nodes between <!--krate-slot:id--> and <!--/krate-slot:id-->. Before
-// hydrating, mount takes the nodes of each of the island's server slots out of
-// the document (__krateServerSlots) and leaves an empty text node for each,
-// which the slot's text vnodes hydrate, so hydration neither claims nor
-// removes the server nodes. The slot that renders them takes them back, and a
-// slot rendered again after a hide takes back the same nodes, so nested
-// islands keep their state. When every copy is in use (the slot rendered once
-// more than the server did), it gets a clone. A slot without an id parses
-// the HTML its props carry.
+// nodes between <!--krate-slot:id--> and <!--/krate-slot:id-->. They stay
+// there while the island mounts: a node that leaves the document and comes
+// back is painted again, and the browser reports text that changed size in
+// between (a web font arrived) as a new largest contentful paint. Before
+// hydrating, mount holds the nodes of each of the island's server slots
+// (__krateServerSlots, __krateHold): it puts an empty text node before each,
+// which the slot's text vnodes hydrate, and hides the node itself from
+// Preact, which reads what is there from childNodes and steps along
+// nextSibling. So hydration neither claims nor removes the server nodes.
+// The slot that renders them points its vnodes at them and drops the text
+// nodes (__krateSlotPlace). A held node the first render did not ask for
+// leaves the document once hydration is over (__krateHydrate). A slot
+// rendered again after a hide takes back the same nodes, so nested islands
+// keep their state. When every copy is in use (the slot rendered once more
+// than the server did), it gets a clone. A slot without an id parses the
+// HTML its props carry.
 //
 // An island has no element of its own: it is the nodes between its
 // <!--krate-island:...--> and <!--/krate-island--> comments. __krateRangeRoot
@@ -189,7 +196,7 @@ function __krateRangeRoot(island) {
     get namespaceURI() { return parent().namespaceURI; },
     get ownerSVGElement() { return parent().ownerSVGElement; },
     get firstChild() { var n = start.nextSibling; return n === end ? null : n; },
-    get childNodes() { return island.nodes(); },
+    get childNodes() { return island.nodes().filter(function (n) { return !n.__krateHeld; }); },
     contains: function (n) { return island.contains(n); },
     insertBefore: function (n, ref) {
       // Preact walks on past the last node it knows (over comments): a node
@@ -206,6 +213,81 @@ function __krateNodesHTML(nodes) {
   // Must match nodesHTML in the runtime's island-swap.ts.
   for (var s = "", i = 0; i < nodes.length; i++) { var n = nodes[i]; s += n.nodeType === 1 ? n.outerHTML : n.nodeType === 8 ? "<!--" + n.data + "-->" : n.textContent || ""; }
   return s;
+}
+// __krateHold keeps a server node in the document through hydration: an empty
+// text node before it stands in for it (__krateHeld), and Preact does not see
+// the node itself. The text node's nextSibling skips held nodes, and so does
+// childNodes of host, the element around the node (none for a node directly in
+// the island: its parent is the range root).
+var __krateDomGets = {};
+function __krateDomGet(k) { return __krateDomGets[k] || (__krateDomGets[k] = Object.getOwnPropertyDescriptor(Node.prototype, k).get); }
+function __krateHold(n, host) {
+  var next = __krateDomGet("nextSibling"), t = document.createTextNode("");
+  n.parentNode.insertBefore(t, n);
+  Object.defineProperty(t, "nextSibling", { configurable: true, get: function () {
+    for (var x = next.call(this); x && x.__krateHeld; x = next.call(x));
+    return x;
+  } });
+  t.__krateSpot = host || true;
+  n.__krateHeld = t;
+  if (!host) return;
+  if (!host.__krateHolds) {
+    var kids = __krateDomGet("childNodes");
+    Object.defineProperty(host, "childNodes", { configurable: true, get: function () {
+      return Array.prototype.filter.call(kids.call(this), function (x) { return !x.__krateHeld; });
+    } });
+  }
+  host.__krateHolds = (host.__krateHolds || 0) + 1;
+}
+function __krateFree(n) {
+  var t = n.__krateHeld, host = t && t.__krateSpot;
+  if (!t) return;
+  n.__krateHeld = null;
+  if (t.parentNode) t.parentNode.removeChild(t);
+  if (host !== true && !--host.__krateHolds) delete host.childNodes;
+}
+// __krateSlotSettle ends the holds a hydration left and tells whether there
+// were any. A node still held was not asked for: it goes out of the document,
+// as Preact removes server nodes its render did not claim (the pool keeps it
+// for a later render). With keep (the hydration threw) it stays. With peek
+// nothing changes.
+function __krateSlotSettle(pool, keep, peek) {
+  var any = false;
+  for (var id in pool) pool[id].forEach(function (set) {
+    set.forEach(function (n) {
+      if (!n.__krateHeld) return;
+      any = true;
+      if (peek) return;
+      __krateFree(n);
+      if (!keep && n.parentNode) n.parentNode.removeChild(n);
+    });
+  });
+  return any;
+}
+// __krateHydrate runs a hydration and settles the pool after it. A component
+// that suspends keeps its server nodes and renders later, and a slot below
+// it with them: the nodes of such a slot stay held, and the pool is settled
+// once every promise thrown under the island's root (__krateOptions.__e in
+// __krateSlotHooks) has settled and the render after it is through. Then
+// the promise returned resolves; the loader mounts the islands inside this
+// one after it, so they find their nodes placed and the context of the slot
+// around them.
+var __krateWaiting = [];
+function __krateHydrate(pool, root, run) {
+  var w = { root: root, n: 0, done: null };
+  function over(keep) {
+    __krateWaiting.splice(__krateWaiting.indexOf(w), 1);
+    __krateSlotSettle(pool, keep);
+  }
+  __krateWaiting.push(w);
+  try {
+    run();
+  } catch (e) {
+    over(true);
+    throw e;
+  }
+  if (w.n && __krateSlotSettle(pool, false, true)) return new Promise(function (r) { w.done = function () { over(); r(); }; });
+  over();
 }
 function __krateServerSlots(island, order) {
   var pool = {}, opens = [], depth = 0;
@@ -228,8 +310,8 @@ function __krateServerSlots(island, order) {
     for (; n && !(n.nodeType === 8 && n.data === close); n = n.nextSibling) nodes.push(n);
     if (!n) return;
     if (order) order.push({ id: id, html: __krateNodesHTML(nodes) });
-    var parent = c.parentNode;
-    nodes.forEach(function (x) { parent.replaceChild(document.createTextNode(""), x); });
+    var parent = c.parentNode, host = parent === island.start.parentNode ? null : parent;
+    nodes.forEach(function (x) { __krateHold(x, host); });
     parent.removeChild(c);
     parent.removeChild(n);
     (pool[id] = pool[id] || []).push(nodes);
@@ -264,7 +346,8 @@ function __krateSlotSync(set, drop) {
     for (; n; n = n.nextSibling) {
       if (__krateIslandOpen(n)) d++;
       else if (__krateIslandClose(n)) { if (!d) break; d--; }
-      cur.push(n);
+      // Not the text node of a held node (see __krateHold).
+      if (!n.__krateSpot) cur.push(n);
     }
     var j = n ? set.indexOf(n, i + 1) : -1;
     if (j < 0) continue;
@@ -292,7 +375,9 @@ function __krateSlotPlace(c) {
     // Each node has a keyed fragment holding one text vnode.
     var k = kids[i], t = k && k.__k && k.__k[0], old = t && t.__e;
     if (!old || old === set[i] || !old.parentNode) continue;
-    old.parentNode.replaceChild(set[i], old);
+    // A held node is where its text node is: it stays, the text node goes.
+    if (set[i].__krateHeld !== old || __krateDomGet("nextSibling").call(old) !== set[i]) old.parentNode.replaceChild(set[i], old);
+    __krateFree(set[i]);
     t.__e = set[i];
     k.__e = set[i];
     moved = true;
@@ -321,7 +406,22 @@ var __krateRenderSeq = 0;
 function __krateSlotHooks() {
   if (__krateSlotHooked) return;
   __krateSlotHooked = true;
-  var diffed = __krateOptions.diffed, unmount = __krateOptions.unmount, diff = __krateOptions.__b;
+  var diffed = __krateOptions.diffed, unmount = __krateOptions.unmount, diff = __krateOptions.__b, caught = __krateOptions.__e;
+  // A promise thrown below the root of an island whose hydration is not over
+  // (Preact's _catchError, mangled __e; the root vnode is the range root's
+  // __k): the island waits for it.
+  __krateOptions.__e = function (e, v, o, i) {
+    if (e && e.then && __krateWaiting.length) {
+      for (var top = v; top && top.__; top = top.__);
+      __krateWaiting.forEach(function (w) {
+        if (w.root.__k !== top) return;
+        w.n++;
+        var seen = function () { setTimeout(function () { if (!--w.n && w.done) w.done(); }, 0); };
+        Promise.resolve(e).then(seen, seen);
+      });
+    }
+    return caught(e, v, o, i);
+  };
   // A slot renders whenever the island around it does: Preact skips a vnode
   // it rendered before (the slot comes from the island's props, so every
   // render passes the same one) and places its old children again, which put

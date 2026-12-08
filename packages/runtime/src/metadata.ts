@@ -214,6 +214,8 @@ interface Merged {
   openGraphTemplate?: string;
   twitterTemplate?: string;
   base?: string;
+  /** The openGraph.images an opengraph-image file set, to feed twitter when nothing else does. */
+  ogFileImages?: unknown;
 }
 
 function mergeSegment(acc: Merged, next: Metadata): Merged {
@@ -301,6 +303,12 @@ export async function resolveMetadata(segments: MetadataSegment[], rawProps: Met
     }
     if (seg.files) acc = mergeFiles(acc, fillParams(seg.files, rawProps.params), own);
   }
+  // Like Next.js, an opengraph-image file with no twitter image anywhere also
+  // feeds twitter: a large card with the same image.
+  const tw = acc.metadata.twitter;
+  if (acc.ogFileImages !== undefined && acc.metadata.openGraph?.images === acc.ogFileImages && tw?.images === undefined) {
+    acc.metadata.twitter = { card: 'summary_large_image', ...tw, images: acc.ogFileImages as Twitter['images'] };
+  }
   return { metadata: acc.metadata, templates: { openGraph: acc.openGraphTemplate, twitter: acc.twitterTemplate }, errors };
 }
 
@@ -324,6 +332,7 @@ function mergeFiles(acc: Merged, files: Metadata, own: Metadata | null | undefin
   const out: Merged = { ...acc, metadata: { ...acc.metadata } };
   if (files.openGraph && files.openGraph.images !== undefined && !(own && own.openGraph && own.openGraph.images !== undefined)) {
     out.metadata.openGraph = { ...out.metadata.openGraph, images: files.openGraph.images };
+    out.ogFileImages = files.openGraph.images;
   }
   if (files.twitter && files.twitter.images !== undefined && !(own && own.twitter && own.twitter.images !== undefined)) {
     out.metadata.twitter = { card: 'summary_large_image', ...out.metadata.twitter, images: files.twitter.images };

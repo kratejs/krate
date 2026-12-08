@@ -51,10 +51,6 @@ type staticRouteSource struct {
 	Path       string
 	URLPattern string // slash-separated, no leading slash (e.g. "llms.txt", "og/docs/[...slug]", "api/info")
 	FromAPI    bool
-	// AlsoDynamic marks a src/api route whose GET is prerendered while its
-	// other methods are served by the API sidecar, as Next.js does for a
-	// force-static route handler that also exports POST.
-	AlsoDynamic bool
 }
 
 var (
@@ -74,7 +70,7 @@ func isPagesRouteHandlerFile(base string) bool {
 
 var (
 	routeHandlerMethodRe = regexp.MustCompile(`(?m)^\s*export\s+(?:(?:async\s+)?function\s*\*?|const|let|var)\s+(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\b|^\s*export\s*\{[^}]*\b(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\b[^}]*\}`)
-	nonGetMethodExportRe = regexp.MustCompile(`(?m)^\s*export\s+(?:(?:async\s+)?function\s*\*?|const|let|var)\s+(?:POST|PUT|PATCH|DELETE)\b|^\s*export\s*\{[^}]*\b(?:POST|PUT|PATCH|DELETE)\b[^}]*\}`)
+	nonGetMethodExportRe = regexp.MustCompile(`(?m)^\s*export\s+(?:(?:async\s+)?function\s*\*?|const|let|var)\s+(?:POST|PUT|PATCH|DELETE|OPTIONS)\b|^\s*export\s*\{[^}]*\b(?:POST|PUT|PATCH|DELETE|OPTIONS)\b[^}]*\}`)
 	defaultExportRe      = regexp.MustCompile(`(?m)^\s*export\s+default\b|^\s*export\s*\{[^}]*\bas\s+default\b`)
 )
 
@@ -152,7 +148,8 @@ func shouldBuildStaticAPIRoute(file string, staticOutput bool) bool {
 }
 
 // exportsNonGetMethod reports whether a route handler file exports POST, PUT,
-// PATCH or DELETE.
+// PATCH, DELETE or OPTIONS, the methods Next.js cannot generate statically: a
+// module that has one is never prerendered, GET included.
 func exportsNonGetMethod(file string) bool {
 	data, err := os.ReadFile(file)
 	return err == nil && nonGetMethodExportRe.Match(data)
@@ -347,7 +344,7 @@ func (b *Builder) evalStaticRoute(src staticRouteSource, bnd *bundler.Bundler) (
 		return nil, err
 	}
 
-	run, err := b.runStaticRouteBundle(abs, staticRouteBootstrapJS(abs, b.Root, src.URLPattern, src.AlsoDynamic), bnd)
+	run, err := b.runStaticRouteBundle(abs, staticRouteBootstrapJS(abs, b.Root, src.URLPattern), bnd)
 	if err != nil {
 		return nil, b.staticRouteErr(src,
 			"running static route handler failed: "+err.Error(),
@@ -377,7 +374,7 @@ func (b *Builder) evalStaticRoute(src staticRouteSource, bnd *bundler.Bundler) (
 	case "":
 	case "NON_GET":
 		methods := strings.Join(envelope.Methods, ", ")
-		hint := "a static route handler here supports GET only; remove the non-GET exports, or move the handler to src/api/ with `dynamic = \"force-static\"` and without `output: \"static\"`, so GET is prerendered and the other methods run at request time"
+		hint := "a static route handler here supports GET only; remove the non-GET exports, or move the handler to src/api/ without `output: \"static\"` so it runs at request time (a module that exports POST is never prerendered, as in Next.js)"
 		return nil, b.staticRouteErr(src,
 			fmt.Sprintf("static route handler exports %s, which cannot be statically generated", methods),
 			hint)
@@ -499,10 +496,7 @@ func (b *Builder) runStaticRouteBundle(abs, source string, bnd *bundler.Bundler)
 	} else {
 		cmd.Dir = filepath.Dir(abs)
 	}
-	env := make(map[string]string, len(b.Env)+1)
-	for k, v := range b.Env {
-		env[k] = v
-	}
+	env := environ.Extra(b.Env)
 	env["KRATE_PRERENDER"] = "1"
 	cmd.Env = append(os.Environ(), environ.KVList(env)...)
 
@@ -519,10 +513,9 @@ func (b *Builder) runStaticRouteBundle(abs, source string, bnd *bundler.Bundler)
 // staticRouteBootstrapJS generates the Node entry that validates exports,
 // expands generateStaticParams, guards against request-dependent API reads,
 // invokes GET, and serializes each response (or ImageResponse spec) as JSON.
-func staticRouteBootstrapJS(abs, root, urlPattern string, otherMethodsDynamic bool) string {
+func staticRouteBootstrapJS(abs, root, urlPattern string) string {
 	rootJSON, _ := json.Marshal(root)
 	patternJSON, _ := json.Marshal(urlPattern)
-	dynJSON, _ := json.Marshal(otherMethodsDynamic)
 	return fmt.Sprintf(`import * as mod from %q;
 import { inlineImages } from "@krate/runtime/og";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -530,7 +523,6 @@ import { writeSync } from "node:fs";
 
 const root = %s;
 const pattern = %s;
-const otherMethodsDynamic = %s;
 const emit = (obj) => {
   // Write synchronously and in full: process.exit() would cut a large async pipe write short.
   const buf = Buffer.from(JSON.stringify(obj) + "\n");
@@ -547,10 +539,10 @@ for (const m of ["POST", "PUT", "PATCH", "DELETE"]) {
   if (typeof mod[m] === "function") nonGet.push(m);
 }
 if (typeof mod.default === "function") nonGet.push("default");
-if (nonGet.length > 0 && !otherMethodsDynamic) emit({ errorCode: "NON_GET", methods: nonGet });
+if (nonGet.length > 0) emit({ errorCode: "NON_GET", methods: nonGet });
 
 const GET = mod.GET || (mod.default && typeof mod.default === "object" && mod.default.GET);
-if (typeof GET !== "function") emit(otherMethodsDynamic ? { results: [] } : { errorCode: "NO_GET" });
+if (typeof GET !== "function") emit({ errorCode: "NO_GET" });
 
 const parseSeg = (seg) => {
   if (seg.startsWith("[[...") && seg.endsWith("]]")) return { kind: "opt", name: seg.slice(5, -2) };
@@ -707,7 +699,7 @@ for (const entry of entries) {
   }
 }
 emit({ results });
-`, filepath.ToSlash(abs), rootJSON, patternJSON, dynJSON)
+`, filepath.ToSlash(abs), rootJSON, patternJSON)
 }
 
 // staticHostNeedsContentType reports whether a static host needs an explicit

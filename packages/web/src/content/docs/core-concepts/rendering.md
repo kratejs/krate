@@ -83,6 +83,10 @@ ISR responses are cacheable: Krate emits
 fresh HTML while the sidecar revalidates stale entries in the background.
 `revalidate` defaults to 60 seconds when omitted.
 
+Unlike Next.js, an ISR page is not served from the HTML baked at build: the first
+request that finds no cache entry renders it (see
+[when an ISR page is first rendered](/docs/guides/caching-and-revalidation/#when-an-isr-page-is-first-rendered)).
+
 For **dynamic routes** with `generateStaticParams`
 ([Data Fetching](/docs/features/data-fetching/)), known variants are baked as
 static files at build time. Unknown variants render on demand through the page

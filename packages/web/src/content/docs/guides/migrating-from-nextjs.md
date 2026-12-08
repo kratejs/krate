@@ -142,7 +142,14 @@ The first pass:
   optimises images during the build, so an `<Image src={...}>` whose src is only
   known at run time (a field of fetched data, state) is listed as manual work:
   render `<img>` there. A wrapper that passes its own `src` prop on is not
-  listed; the build resolves it per call site;
+  listed; the build resolves it per call site. Next.js resizes every
+  `next/image` source at request time; Krate does it at build time, for pages
+  rendered at build time only: an `<Image>` in an `async` or otherwise per-request
+  page (or in a component it imports) is a plain `<img>` of the original file, so
+  a large hero in such a page ships at full size. Keep the `<Image>` in a statically
+  generated page, or resize the file in `public/` to the size you show. Krate also
+  leaves out a WebP variant that is bigger than the PNG or JPEG next to it
+  (screenshots, flat graphics);
 - translates static `next.config.*` redirects, rewrites, headers, `basePath`, and
   image breakpoints/formats/remote patterns into the generated config (also when
   `redirects()`, `rewrites()` or `headers()` is an `async` function that returns a
@@ -334,11 +341,16 @@ The first pass:
   `@krate/runtime/server` in pages and layouts as well as route handlers;
 - writes `trailingSlash: "never"` into `krate.config.ts` (Next's URL form: `/store`
   answers 200, `/store/` redirects), or `"always"` when `next.config` sets
-  `trailingSlash: true`, and `tailwind: { enabled: true }` when `postcss.config.*`
+  `trailingSlash: true` (also when `next.config` is a function that folds plugins
+  over a base object: `plugins.reduce((acc, next) => next(acc), { ... })` reads
+  the base object and warns that the plugins' own changes are not migrated; a
+  config that cannot be read at all gets `"never"` and a manual item that says so),
+  and `tailwind: { enabled: true }` when `postcss.config.*`
   uses `@tailwindcss/postcss` or `tailwindcss`, and `compress: { brotli: true,
   gzip: true }` (Next.js compresses responses unless `next.config` sets
   `compress: false`): `krate build` writes `.br` and best-ratio `.gz` siblings
   of the assets, which `krate start` sends, instead of gzipping on the fly;
+- writes `src/pages/404.tsx`, a copy of Next.js's default "404 | This page could not be found." page, when the app has no root `not-found`/`404` page: Next.js answers an unknown URL with that HTML page, and Krate answers plain text without a root one. An app that has its own page keeps it, and so does one that only has a not-found page in a segment (that page answers inside its segment; the generated one answers everywhere else);
 - writes `viewTransitions: "off"` into `krate.config.ts`, unless `next.config`
   sets `experimental: { viewTransition: true }`: Next.js changes pages without
   a View Transition, and Krate wraps every client navigation in one by
@@ -368,7 +380,16 @@ The first pass:
   are not downloaded: unlike `next/font`, which self-hosts, they load from
   `fonts.googleapis.com` at runtime, and the report says so. To self-host, download
   the font files and declare them with `@font-face` (or use `next/font/local`).
-  A call with computed options keeps the generated helper and is reported as
+  Next.js also adds a metric-adjusted fallback face (`Inter Fallback`, a `local("Arial")`
+  face with `size-adjust` and the `ascent-override`, `descent-override` and
+  `line-gap-override` values of the family) so text does not jump when the font
+  arrives. When the project's installed `next` package has the family's metrics
+  (`node_modules/next/dist/server/capsize-font-metrics.json`, read locally, nothing is
+  downloaded) the migration writes the same face into `next-fonts.css` and puts it
+  after the family in the font stack; `adjustFontFallback: false` turns it off, as in
+  Next.js. Without those metrics a manual item names the families and shows the CSS
+  to write. `preconnect` hints for `fonts.googleapis.com` and `fonts.gstatic.com` are
+  added to the `head` config for the runtime stylesheet. A call with computed options keeps the generated helper and is reported as
   manual work. It also maps
   `next/font/local` plus `geist/font/sans` and `geist/font/mono` to self-hosted
   `@font-face` CSS: each `localFont({ src, weight, style, variable, display,
@@ -377,8 +398,12 @@ The first pass:
   object, the font files are copied to `public/migrated-fonts/`, and the rules go
   to `src/migrated/next-fonts.css`, which the file imports. `GeistSans` and
   `GeistMono` use the variable font files shipped in the installed `geist`
-  package. `adjustFontFallback` and `preload` are ignored (Krate does not
-  generate size-adjusted fallbacks). A call with a computed option or an
+  package. Each copied `.woff2` file is preloaded from the `head` config
+  (`<link rel="preload" as="font" type="font/woff2" crossorigin>`, as Next.js does;
+  `preload: false` skips it, and the preload is site-wide, not per route).
+  `adjustFontFallback` is ignored for local fonts: Next.js measures the font file
+  to write that face and Krate does not, so add a `size-adjust` fallback face by hand
+  if the font shifts the layout. A call with a computed option or an
   imported `src` stays on `next/font/local` and is reported as manual work;
   the other Geist fonts (`pixel`, `serif`, `*-non-variable`) are not mapped;
 - keeps `export const maxDuration = N` in API routes: Krate reads it as the
@@ -488,7 +513,7 @@ layouts (move the data fetching into an async child component), `next/cache`
 exports without an equivalent (`updateTag`, `cacheLife`, `cacheTag`, `"use cache"`),
 `fetchCache` route segment config, a `default.tsx` outside a parallel-route slot, nested
 `not-found`, unresolved relative imports, and function/plugin
-`next.config.*` files (or keys of one), Tailwind `@plugin` directives, a contentlayer setup (run
+`next.config.*` files (or keys of one), Tailwind `@plugin` directives, a Tailwind v3 project (Krate generates v4 output: see below), an SVG imported as a component (`import Logo from "./logo.svg"` then `<Logo />`: Next.js gets a component from SVGR, an SVG import is the file URL in Krate, so render it with `<img src={Logo} alt="" />` or inline the markup), a contentlayer setup (run
 `contentlayer2 build` before `krate build`) and next-intl hooks in modules without `"use client"`
 are not rewritten automatically. Resolve those before
 running `krate build`: an import of `cacheLife`, `cacheTag`, `updateTag` or `refresh` from
@@ -498,6 +523,29 @@ file calls them; a hook called from a shared component counts from the root.
 
 Client components rendered inside async server components hydrate with Preact:
 the package update adds it (with `--no-update-package`, install `preact`).
+
+### Tailwind v3 projects
+
+Krate generates Tailwind v4 output. A project on `tailwindcss` 3.x migrates and builds,
+and the migrator reports a manual item naming what changes, because the same classes then
+look slightly different:
+
+- The default border colour is `currentcolor`, not `gray-200`, so a bare `border` is as dark
+  as the text. Restore it with
+  `@layer base { *, ::after, ::before, ::backdrop, ::file-selector-button { border-color: var(--color-gray-200, currentcolor); } }`.
+- `shadow-sm` is the old `shadow-xs` and `shadow` is the old `shadow-sm`; `rounded-sm`,
+  `blur-sm` and `ring` changed the same way (`ring` is 1px `currentcolor`, `ring-3` is the old
+  width), and `outline-none` is now `outline-hidden`. `outline-2` and the other outline
+  widths also set `outline-style: solid`.
+- The default palette is written in `oklch` and some shades differ slightly from the v3 hex
+  values; pin a shade that has to stay exact in `theme.extend.colors`.
+- JS plugins in `tailwind.config` (`@tailwindcss/forms`, `@tailwindcss/typography`, ...) are
+  not run, so the classes and base styles they add are missing; write them by hand.
+- Preflight, the base reset, follows your stylesheet: with only `@tailwind components;` and
+  `@tailwind utilities;` (no `@tailwind base`) none is emitted, as in Tailwind v3.
+
+The first four are listed with their renames in
+[Upgrading](/docs/guides/upgrading/#tailwind-output-follows-v4).
 
 ### next/router
 
@@ -511,8 +559,23 @@ Pages Router code that imports `next/router` is pointed at a generated
   helper; `Router.events.on("routeChangeStart" | "routeChangeComplete" |
   "routeChangeError", fn)` listens to the `krate:navigate-start`, `-end` and
   `-error` window events.
+- `router.query` and `router.isReady` differ on the first render of a statically
+  prerendered page. Next.js renders that page without the URL's query string:
+  `router.query` holds only the route params (empty on a page with none) and
+  `isReady` is `false` until the page has hydrated, then `query` is filled and
+  `isReady` becomes `true`. Krate reads the URL as soon as the script runs, so
+  the first client render already has `query` with the query string
+  (`/?ticket=7` gives `{ ticket: "7" }`) and `isReady` is always `true`; the
+  static HTML is still built without it, and the attributes and text that depend
+  on it are patched when the page starts. Code that waits for `isReady`
+  before reading `query` works unchanged. Code that relies on an empty first
+  render, to match the static HTML, sees the query one render earlier;
+  read it in an effect if it must not.
 - `router.pathname` is the URL path, not the route pattern (`/posts/[id]`);
   `locale`, `isFallback` and `beforePopState` are placeholders.
+- In a prerendered page `router.asPath` is the page's own path, as
+  `usePathname()` is, so a `<meta property="og:url">` built from it has its
+  content in the static HTML; the browser then follows the URL.
 - `withRouter(Component)` renders the component with a `router` prop and is
   listed for review; other names (`SingletonRouter`, a namespace import) stay on
   `next/router` and are listed as manual work.
@@ -530,7 +593,10 @@ though the build succeeds. The migrator lists each place as manual work:
 
 - in the `[locale]` layout, read the locale from `(await params).locale`, load
   the messages (``(await import(`../messages/${locale}.json`)).default``) and pass
-  both to `<NextIntlClientProvider locale={locale} messages={messages}>`;
+  both to `<NextIntlClientProvider locale={locale} messages={messages} timeZone="UTC">`
+  (use your own IANA time zone): next-intl logs an `ENVIRONMENT_FALLBACK` error when
+  no time zone is configured, and the request config that can set one does not
+  run in Krate; the `timeZone` prop avoids it;
 - in server components, replace `getTranslations(namespace)` with
   `createTranslator({ locale, messages, namespace })` from `next-intl`;
 - `next/root-params` has no equivalent: use the page or layout `params`;
@@ -609,13 +675,30 @@ aid, not a full React runtime - see
 
 ## What is intentionally different
 
-- No `getServerSideProps` / `getStaticProps` - use render modes
+- No `getServerSideProps` / `getStaticProps` / `getStaticPaths` /
+  `getInitialProps` - use render modes
   (`export const config = { ssr: true }`, or Next-style `export const dynamic` /
-  `revalidate`) and async server components.
+  `revalidate`), async server components and `generateStaticParams`. The
+  build never calls these exports, so a page that still has one renders
+  without its props; the build warns about each one (KR8606) and names the
+  replacement.
 - Catch-all params (`[...slug]`) are a `/`-joined string in the page's `params`
   prop, not `string[]`. `useParams()` returns the array, like Next.js. The
   migrator drops a `slug.join("/")` on such a param and lists any other array use
   (`slug.map`, `slug[0]`) as manual work.
+- Redirect statuses. `trailingSlash: "never"` (what the migrator writes unless
+  `next.config` sets `trailingSlash: true`) answers `308`, as Next does.
+  `trailingSlash: "always"` answers `301` for `GET` and `HEAD` only, where Next
+  sends `308` for every method, and its `Location` is relative (`./about/`, which
+  also keeps a base path correct) where Next's is root-relative. A request that
+  `@krate/auth` middleware sends to the sign-in page, and the other Auth.js flow
+  redirects, answer `302`; Next's `auth` middleware answers `307` for the
+  sign-in redirect, so a non-`GET` request to a protected page is sent on as a
+  `GET` here and as the same method there. To keep Next's `307` there, return it
+  from the `authorized` callback (`return Response.redirect(signInUrl, 307)`).
+  `redirect()`, `permanentRedirect()`, the migrated `NextResponse.redirect` and
+  migrated config `redirects` already use Next's statuses
+  (`307`/`308`).
 - `usePathname()` never has a trailing slash (`/` stays), whatever URL the
   server canonicalizes to.
 - Layouts are built once and cannot call `forbidden()` or `unauthorized()` (see

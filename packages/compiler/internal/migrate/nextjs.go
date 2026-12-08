@@ -247,7 +247,7 @@ func ScanNextWithOptions(root string, opts ScanOptions) (*Report, error) {
 			rep.Manual = append(rep.Manual, ManualItem{
 				Source: filepath.Base(nextConfig),
 				Reason: "Next.js configuration could not be proven static and was not translated",
-				Hint:   "move redirects/rewrites/headers/images/env into krate.config.ts",
+				Hint:   "move redirects/rewrites/headers/images/env into krate.config.ts; trailingSlash (written as \"never\"), basePath and compress were not read either, so set them there if the app uses them",
 			})
 		}
 	}
@@ -293,6 +293,7 @@ func ScanNextWithOptions(root string, opts ScanOptions) (*Report, error) {
 	migrateNextRouter(rep)
 	flagNextIntl(abs, rep)
 	flagTailwindPlugins(abs, rep)
+	flagTailwindV3(abs, rep)
 	flagContentlayer(abs, rep)
 	migrateReactKonva(rep, abs)
 	migrateFramerMotion(rep, abs)
@@ -310,6 +311,11 @@ func ScanNextWithOptions(root string, opts ScanOptions) (*Report, error) {
 	rewriteMetadataTypes(rep)
 	rewriteTestImports(rep)
 	flagInlineUseServer(rep)
+	flagSVGComponentImports(rep)
+	if hasApp || hasPages {
+		planDefaultNotFound(abs, rep)
+		noteDefaultTitle(rep)
+	}
 	// Before pruning, so modules routes import count as migrated.
 	warnUnmigratedSources(abs, rep)
 	pruneUnchangedModules(rep)

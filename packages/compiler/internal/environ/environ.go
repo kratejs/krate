@@ -71,18 +71,23 @@ func Merge(files map[string]string) map[string]string {
 	return out
 }
 
-// Overlay returns what a child process needs on top of the shell environment it
+// Extra returns what a child process needs on top of the shell environment it
 // already inherits: the project's .env values and NODE_ENV when the shell does
-// not set it, as sorted KEY=VALUE entries.
-func Overlay(files map[string]string) []string {
+// not set it.
+func Extra(files map[string]string) map[string]string {
 	merged := Merge(files)
 	extra := map[string]string{}
 	for k, v := range merged {
-		if _, shell := os.LookupEnv(k); !shell {
+		if _, shell := os.LookupEnv(k); !shell || (k == "NODE_ENV" && os.Getenv(k) == "") {
 			extra[k] = v
 		}
 	}
-	return KVList(extra)
+	return extra
+}
+
+// Overlay is Extra as sorted KEY=VALUE entries.
+func Overlay(files map[string]string) []string {
+	return KVList(Extra(files))
 }
 
 // Mode resolves the environment mode: KRATE_ENV wins, then NODE_ENV, then the
