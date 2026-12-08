@@ -78,6 +78,17 @@ export default function Home() {
 }
 `;
 
+const imageApp = `
+export default function Home() {
+  return (
+    <main>
+      <Image src="/a.png" alt="a" width={32} height={32} />
+      <Link href="/">home</Link>
+    </main>
+  );
+}
+`;
+
 const plainApp = `
 export default function Home() {
   return <main><Link href="/">home</Link><Head><title>t</title></Head><div>hi</div></main>;
@@ -110,6 +121,20 @@ describe('@krate/runtime/react-types', () => {
       expect(check(nodeApp, { mode, react: true, bridge: true })).toEqual([]);
     });
   }
+
+  // The global <Image> is the DOM Image constructor (its instance type carries
+  // __jsxProps). The bridge's ElementType must accept it in the preserve mode
+  // that `krate migrate nextjs` writes. Under react-jsx the DOM constructor has
+  // no `props` member to type its attributes, so the built-in <Image> is not
+  // usable there with or without the bridge.
+  it('accepts the global <Image> with the bridge (jsx: preserve)', () => {
+    expect(check(imageApp, { mode: 'preserve', react: true, bridge: true })).toEqual([]);
+  });
+
+  it('still rejects wrong <Image> props with the bridge', () => {
+    const bad = `export const A = () => <Image src={3} alt="a" />;`;
+    expect(check(bad, { mode: 'preserve', react: true, bridge: true }).length).toBeGreaterThan(0);
+  });
 
   it('leaves plain Krate apps (no React types) unchanged', () => {
     expect(check(plainApp, { mode: 'preserve', react: false, bridge: false })).toEqual([]);

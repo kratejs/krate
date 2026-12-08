@@ -37,7 +37,10 @@ declare global {
     type ElementType =
       | string
       | ((props: any) => React.ReactNode | Promise<React.ReactNode>)
-      | (new (props: any) => React.Component<any, any>);
+      | (new (props: any) => React.Component<any, any>)
+      // The global <Image> is the DOM Image constructor; its instance type
+      // carries the JSX props (HTMLImageElement.__jsxProps in jsx-types).
+      | (new (props: any) => HTMLImageElement);
   }
 }
 
