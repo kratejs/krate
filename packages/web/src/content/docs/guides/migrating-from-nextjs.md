@@ -380,7 +380,16 @@ The first pass:
   are not downloaded: unlike `next/font`, which self-hosts, they load from
   `fonts.googleapis.com` at runtime, and the report says so. To self-host, download
   the font files and declare them with `@font-face` (or use `next/font/local`).
-  A call with computed options keeps the generated helper and is reported as
+  Next.js also adds a metric-adjusted fallback face (`Inter Fallback`, a `local("Arial")`
+  face with `size-adjust` and the `ascent-override`, `descent-override` and
+  `line-gap-override` values of the family) so text does not jump when the font
+  arrives. When the project's installed `next` package has the family's metrics
+  (`node_modules/next/dist/server/capsize-font-metrics.json`, read locally, nothing is
+  downloaded) the migration writes the same face into `next-fonts.css` and puts it
+  after the family in the font stack; `adjustFontFallback: false` turns it off, as in
+  Next.js. Without those metrics a manual item names the families and shows the CSS
+  to write. `preconnect` hints for `fonts.googleapis.com` and `fonts.gstatic.com` are
+  added to the `head` config for the runtime stylesheet. A call with computed options keeps the generated helper and is reported as
   manual work. It also maps
   `next/font/local` plus `geist/font/sans` and `geist/font/mono` to self-hosted
   `@font-face` CSS: each `localFont({ src, weight, style, variable, display,
@@ -389,8 +398,12 @@ The first pass:
   object, the font files are copied to `public/migrated-fonts/`, and the rules go
   to `src/migrated/next-fonts.css`, which the file imports. `GeistSans` and
   `GeistMono` use the variable font files shipped in the installed `geist`
-  package. `adjustFontFallback` and `preload` are ignored (Krate does not
-  generate size-adjusted fallbacks). A call with a computed option or an
+  package. Each copied `.woff2` file is preloaded from the `head` config
+  (`<link rel="preload" as="font" type="font/woff2" crossorigin>`, as Next.js does;
+  `preload: false` skips it, and the preload is site-wide, not per route).
+  `adjustFontFallback` is ignored for local fonts: Next.js measures the font file
+  to write that face and Krate does not, so add a `size-adjust` fallback face by hand
+  if the font shifts the layout. A call with a computed option or an
   imported `src` stays on `next/font/local` and is reported as manual work;
   the other Geist fonts (`pixel`, `serif`, `*-non-variable`) are not mapped;
 - keeps `export const maxDuration = N` in API routes: Krate reads it as the

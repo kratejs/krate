@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -44,6 +45,8 @@ type localFontSpec struct {
 	fallback    []string
 	declaration [][2]string
 	family      string // preferred family name; derived from the first file when empty
+	// noPreload is preload: false.
+	noPreload bool
 }
 
 // localFontOut is the generated equivalent of one next/font/local call.
@@ -60,6 +63,8 @@ type localFonts struct {
 	css     strings.Builder
 	manual  map[string]bool
 	pending []PlannedFile
+	// preload lists the URLs of woff2 files next/font preloads.
+	preload []string
 }
 
 func newLocalFonts(root string, rep *Report) *localFonts {
@@ -310,7 +315,11 @@ func (l *localFonts) generate(source string, spec localFontSpec) (*localFontOut,
 		if !ok {
 			return nil, fmt.Errorf("unsupported font format %s", ext)
 		}
-		faces = append(faces, planned{url: l.publicFont(filepath.Base(abs), data), format: format, weight: faceWeight, style: faceStyle})
+		url := l.publicFont(filepath.Base(abs), data)
+		if format == "woff2" && !spec.noPreload && !slices.Contains(l.preload, url) {
+			l.preload = append(l.preload, url)
+		}
+		faces = append(faces, planned{url: url, format: format, weight: faceWeight, style: faceStyle})
 	}
 
 	family := spec.family
@@ -457,6 +466,9 @@ func parseLocalFontCall(arg string) (localFontSpec, error) {
 		return ""
 	}
 	spec.weight, spec.style, spec.variable, spec.display = str("weight"), str("style"), str("variable"), str("display")
+	if pre, ok := obj["preload"].(bool); ok && !pre {
+		spec.noPreload = true
+	}
 	switch src := obj["src"].(type) {
 	case string:
 		spec.faces = []fontFace{{file: src}}
