@@ -574,8 +574,7 @@ export function installActionForms(doc: Document | undefined = typeof document !
 
 function decodeFlash(value: string): { a?: string; r?: unknown } | null {
   try {
-    // The server signs the cookie as "<payload>.<signature>"; only the payload decodes.
-    const raw = value.split('.')[0].replace(/-/g, '+').replace(/_/g, '/');
+    const raw = value.replace(/-/g, '+').replace(/_/g, '/');
     const bin = atob(raw + '='.repeat((4 - (raw.length % 4)) % 4));
     return JSON.parse(decodeURIComponent(escape(bin))) as { a?: string; r?: unknown };
   } catch {
@@ -584,24 +583,15 @@ function decodeFlash(value: string): { a?: string; r?: unknown } | null {
 }
 
 /**
- * Reads and clears the flash state a native form post left for action `id`:
- * the `krate_flash` cookie the action endpoint sets, or, when the server
- * already rendered it into the page (a no-JS style notice carrying the same
- * payload in `data-krate-flash`), that element, which is removed because the
- * form state now shows it.
+ * Reads and clears the flash state a native form post left for action `id`.
+ * The `krate_flash` cookie is HttpOnly: only the server reads it, and the page
+ * it renders carries the state in `data-krate-flash` (on the notice at the top
+ * of the form that posted, or on a hidden carrier when there is nothing to
+ * show). That element is read here and removed, because the form state now
+ * shows it.
  */
 export function takeFlash(id: string): { found: boolean; value?: unknown } {
   if (typeof document === 'undefined') return { found: false };
-  const m = /(?:^|;\s*)krate_flash=([^;]*)/.exec(document.cookie || '');
-  if (m) {
-    const payload = decodeFlash(m[1]);
-    if (payload && payload.a === id) {
-      document.cookie = 'krate_flash=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; SameSite=Lax';
-      removeFlashNotices(id);
-      return { found: true, value: payload.r };
-    }
-    return { found: false };
-  }
   const notices = document.querySelectorAll('[data-krate-flash]');
   for (let i = 0; i < notices.length; i++) {
     const payload = decodeFlash(notices[i].getAttribute('data-krate-flash') || '');

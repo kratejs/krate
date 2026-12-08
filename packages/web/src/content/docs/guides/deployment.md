@@ -575,14 +575,15 @@ about functions, so check that header on your site before you rely on it.
 ### Flash cookie secret
 
 The no-JS form feedback cookie (`krate_flash`, see
-[Server Actions](/docs/guides/server-actions/)) is signed with HMAC-SHA256 and an
-unsigned or forged one is never read. `krate start` uses a per-process secret; set
+[Server Actions](/docs/guides/server-actions/)) is `HttpOnly` and sealed with
+AES-256-GCM (encrypted and authenticated), and an unsealed, tampered or forged
+one is never read. `krate start` uses a per-process secret; set
 `KRATE_FLASH_SECRET` to a random string of at least 32 bytes to share the key
 between instances (replicas behind a load balancer, serverless instances). It is
 read by the Go host, the Node action sidecar and the portable handler, so a cookie
 one instance wrote is accepted by the others. When it is not set:
 
-- the Node target and `krate start` sign with a random per-process key (no-JS
+- the Node target and `krate start` seal with a random per-process key (no-JS
   feedback works on a single instance; behind several replicas without a shared
   key a redirect that lands on another replica shows no notice);
 - Vercel, Netlify and Cloudflare carry no flash state at all (the action still

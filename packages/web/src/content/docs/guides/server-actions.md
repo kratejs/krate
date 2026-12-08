@@ -153,17 +153,29 @@ export default function Todos() {
   state (evaluated at build time) as the previous state, and the server
   redirects to the optional `permalink` (third argument, a same-origin path) or
   back to the page. The state the action returned travels across that redirect
-  in a short-lived (60 s), single-use `krate_flash` cookie (HMAC-signed, so
-  another origin cannot plant one; set `KRATE_FLASH_SECRET` to share the key between
-  instances, see [Deployment](/docs/guides/deployment/#flash-cookie-secret)), and a
-  `useActionState` for the same action that mounts on the next page starts from
-  it, so validation errors appear as soon as the page hydrates.
+  in a short-lived (60 s), single-use `krate_flash` cookie. The cookie is
+  `HttpOnly` (scripts on the page cannot read it), `SameSite=Lax`, `Secure`
+  over https, and its value is encrypted and authenticated with AES-256-GCM
+  (so the returned state is not readable from it, and a cookie another origin
+  planted, a sibling subdomain for example, or one sealed under another key is
+  ignored). Set `KRATE_FLASH_SECRET` to share the key between instances, see
+  [Deployment](/docs/guides/deployment/#flash-cookie-secret). Only the server
+  reads the cookie: it opens it while rendering the next page and puts the state
+  in that page (below), so a `useActionState` for the same action that mounts
+  there starts from it and validation errors appear as soon as the page
+  hydrates. The state is in that one response only, never in a cookie a script
+  can read; still, do not return secrets from an action (echoing a typed
+  password back to refill a form puts it in the page), return the field names
+  that failed instead.
   Pages are pre-rendered HTML, so a browser that never runs the script would
   still see the build-time initial state. To give it feedback, the server
   renders the strings of the returned state (a string, or the string values of
   an object such as `{ error: "..." }` or `{ errors: { name: "..." } }`) into
   `<div class="krate-flash" role="alert">` at the top of the form that posted,
-  and clears the cookie. This is a notice built from the returned text, not a
+  and clears the cookie. Values under keys named like secrets (`password`,
+  `token`, `secret`, `apiKey` and similar) are left out of the notice text. When
+  the page has no such form, or the state has no text to show, the state rides
+  in a hidden `<template data-krate-flash>` at the end of the body instead. This is a notice built from the returned text, not a
   re-render of your component: markup that depends on the state (conditional
   elements, lists) stays as built until the script runs, and when it does the
   form starts from the same state and removes the notice. Style

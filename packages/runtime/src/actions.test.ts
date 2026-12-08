@@ -9,6 +9,7 @@ import {
   isServerAction,
   setActionTransitionRunner,
   stripActionURL,
+  takeFlash,
 } from './actions.js';
 
 
@@ -100,5 +101,31 @@ describe('server action proxies', () => {
     expect(err.message).toBe('An error occurred');
     expect(err.digest).toBe('d1');
     expect(err.status).toBe(500);
+  });
+});
+
+describe('takeFlash', () => {
+  const carrier = (a: string, r: unknown) => Buffer.from(JSON.stringify({ a, r })).toString('base64url');
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+    document.cookie = 'krate_flash=; Path=/; Max-Age=0';
+  });
+
+  it('reads the state the server rendered into the page and removes the element', () => {
+    document.body.innerHTML =
+      '<form><div class="krate-flash" data-krate-action="a1" data-krate-flash="' + carrier('a1', { error: 'Bad' }) + '"><p>Bad</p></div></form>' +
+      '<template data-krate-action="a2" data-krate-flash="' + carrier('a2', { n: 2 }) + '"></template>';
+    expect(takeFlash('a2')).toEqual({ found: true, value: { n: 2 } });
+    expect(document.querySelector('template')).toBeNull();
+    expect(document.querySelector('.krate-flash')).not.toBeNull();
+    expect(takeFlash('a1')).toEqual({ found: true, value: { error: 'Bad' } });
+    expect(document.querySelector('[data-krate-flash]')).toBeNull();
+    expect(takeFlash('a1')).toEqual({ found: false });
+  });
+
+  it('does not read document.cookie: the flash cookie is HttpOnly and sealed', () => {
+    document.cookie = 'krate_flash=' + carrier('a1', { error: 'from a cookie' }) + '; Path=/';
+    expect(takeFlash('a1')).toEqual({ found: false });
   });
 });

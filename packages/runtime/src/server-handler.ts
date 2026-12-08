@@ -28,12 +28,11 @@ import {
   allSuspense,
   canStreamOutOfOrder,
   FLASH_COOKIE,
-  flashPayloadOf,
   injectFlashNotice,
   parseRegionShell,
   regionReplaceScript,
   requestFlash,
-  signFlash,
+  sealFlash,
   spliceShell,
   splitBodyScripts,
   type RegionBoundary,
@@ -254,10 +253,10 @@ export interface HandlerOptions {
   /** Hex sha256 for error digests; defaults to the portable implementation. */
   sha256Hex?(input: string): string;
   /**
-   * Key the no-JS flash cookie is signed with. Defaults to the
-   * KRATE_FLASH_SECRET environment variable. Without a key the node target
-   * signs with a random per-process key and the serverless targets carry no
-   * flash state at all; an unsigned flash cookie is never trusted.
+   * Key the no-JS flash cookie is sealed with (AES-256-GCM, HttpOnly).
+   * Defaults to the KRATE_FLASH_SECRET environment variable. Without a key the
+   * node target seals with a random per-process key and the serverless targets
+   * carry no flash state at all; an unsealed flash cookie is never trusted.
    */
   flashSecret?: string;
 }
@@ -432,8 +431,8 @@ const MIN_FLASH_SECRET = 16;
 let warnedFlashSecret = false;
 
 /**
- * The key flash cookies are signed with, or null when this deployment cannot
- * sign them reliably. A configured key (option or KRATE_FLASH_SECRET) is shared
+ * The key flash cookies are sealed with, or null when this deployment cannot
+ * seal them reliably. A configured key (option or KRATE_FLASH_SECRET) is shared
  * by every instance. The node target is one long-lived process, so a random
  * key per process is enough (replicas behind a load balancer need the shared
  * key). A serverless instance has no memory the next one shares: without a key
@@ -2240,7 +2239,7 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     const headers = actionHeaders("text/plain; charset=utf-8", ctx.setCookies);
     headers.set("location", redirect || reqHeaders.get("x-krate-return") || "/");
     // The returned state would be lost across the 303; carry it in a short-lived
-    // signed cookie. A page can set cookies for sibling hosts, so an unsigned one
+    // sealed, HttpOnly cookie. A page can set cookies for sibling hosts, so an unsealed one
     // is never read back (see resolveFlashSecret for the deployments without a key).
     if (!redirect && result !== undefined) {
       if (flashSecret === null) {
@@ -2252,10 +2251,9 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
         }
       } else {
         try {
-          const payload = flashPayloadOf(id, result);
-          if (payload.length <= 2800) {
-            const flash = await signFlash(flashSecret, payload);
-            headers.append("set-cookie", FLASH_COOKIE + "=" + flash + "; Path=/; Max-Age=60; SameSite=Lax" + (isHTTPSRequest(reqHeaders) ? "; Secure" : ""));
+          const flash = await sealFlash(flashSecret, id, result);
+          if (flash.length <= 3100) {
+            headers.append("set-cookie", FLASH_COOKIE + "=" + flash + "; Path=/; Max-Age=60; HttpOnly; SameSite=Lax" + (isHTTPSRequest(reqHeaders) ? "; Secure" : ""));
           } else console.warn(`[krate] action ${entry.export} returned state too large to carry across the redirect; it is not shown after a no-JS submit`);
         } catch {
           // unserializable state is not carried
@@ -2307,7 +2305,7 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     outHeaders.set("Cache-Control", "no-store");
     outHeaders.delete("Etag");
     outHeaders.delete("Last-Modified");
-    outHeaders.append("Set-Cookie", FLASH_COOKIE + "=; Path=/; Max-Age=0; SameSite=Lax");
+    outHeaders.append("Set-Cookie", FLASH_COOKIE + "=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax");
     return new Response(injected, { status: 200, headers: outHeaders });
   }
 

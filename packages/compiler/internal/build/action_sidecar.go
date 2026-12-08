@@ -16,7 +16,7 @@ package build
 //	            4xx/5xx {"ok":false,"error":{"message":M,"digest":D?}}
 //	          native form post: 303 to the action's redirect, the sanitized
 //	          X-Krate-Return path, or "/"; a returned state without a
-//	          redirect is carried in a krate_flash cookie (60 s)
+//	          redirect is carried in a sealed, HttpOnly krate_flash cookie (60 s)
 //
 // Actions run inside an AsyncLocalStorage scope published on
 // globalThis[Symbol.for('krate.action.store')]; @krate/runtime/server reads it
@@ -255,14 +255,23 @@ function requestIsHTTPS(headers) {
   return String(headers.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase() === 'https';
 }
 
-// signFlash ties the flash cookie to this server with an HMAC, so a page on a
-// sibling subdomain cannot plant a notice. The key is KRATE_FLASH_SECRET when
-// set (servers behind a load balancer share it), else the per-process internal
-// secret. Without either (the script run on its own) the value stays unsigned.
+// sealFlash seals the flash JSON for the krate_flash cookie: AES-256-GCM under
+// SHA-256("krate-flash-seal\0" + key), "f1." + base64url(iv + ciphertext + tag),
+// "krate-flash" as associated data (the Go host and the portable handler open
+// the same format). A forged or foreign cookie does not open, and the state is
+// not readable from the cookie. The key is KRATE_FLASH_SECRET when set (servers
+// behind a load balancer share it), else the per-process internal secret.
+// Without either (the script run on its own) the value is plain base64url.
 const KRATE_FLASH_KEY = process.env.KRATE_FLASH_SECRET || KRATE_INTERNAL_SECRET;
-function signFlash(payload) {
-  if (!KRATE_FLASH_KEY) return payload;
-  return payload + '.' + createHmac('sha256', KRATE_FLASH_KEY).update('krate-flash\0' + payload).digest('base64url');
+async function sealFlash(json) {
+  if (!KRATE_FLASH_KEY) return Buffer.from(json).toString('base64url');
+  if (!nodeCrypto) nodeCrypto = await import('node:crypto');
+  const key = nodeCrypto.createHash('sha256').update('krate-flash-seal\0' + KRATE_FLASH_KEY).digest();
+  const iv = nodeCrypto.randomBytes(12);
+  const cipher = nodeCrypto.createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(Buffer.from('krate-flash'));
+  const body = Buffer.concat([cipher.update(json, 'utf8'), cipher.final()]);
+  return 'f1.' + Buffer.concat([iv, body, cipher.getAuthTag()]).toString('base64url');
 }
 
 function makeActionContext(req, id, urlPath) {
@@ -511,8 +520,8 @@ async function krateRunAction(req, urlPath, search) {
   // reads for this action (see __krateActionState).
   if (!redirect && result !== undefined) {
     try {
-      const flash = Buffer.from(JSON.stringify({ a: id, r: result })).toString('base64url');
-      if (flash.length <= 3000) headers.append('set-cookie', 'krate_flash=' + signFlash(flash) + '; Path=/; Max-Age=60; SameSite=Lax' + (requestIsHTTPS(req.headers) ? '; Secure' : ''));
+      const json = JSON.stringify({ a: id, r: result });
+      if (Buffer.byteLength(json) * 4 / 3 <= 3000) headers.append('set-cookie', 'krate_flash=' + (await sealFlash(json)) + '; Path=/; Max-Age=60; HttpOnly; SameSite=Lax' + (requestIsHTTPS(req.headers) ? '; Secure' : ''));
       else console.warn('[krate] action ' + entry.export + ' returned state too large to carry across the redirect; it is not shown after a no-JS submit');
     } catch {}
   }

@@ -3,7 +3,8 @@ package build
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -19,34 +20,36 @@ import (
 )
 
 // flashCookie is the cookie the action endpoint sets after a native form post
-// that returned state (see action_sidecar.go).
+// that returned state (see action_sidecar.go). It is HttpOnly and its value is
+// sealed (flashSealPrefix), so page scripts never see the returned state: only
+// the server reads the cookie, and the page it renders carries the state.
 const flashCookie = "krate_flash"
+
+// flashClearCookie expires the flash cookie once a page has consumed it.
+const flashClearCookie = flashCookie + "=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
 
 type flashPayload struct {
 	A string          `json:"a"`
 	R json.RawMessage `json:"r"`
 }
 
-// requestFlash returns the decoded flash cookie of a request.
+// requestFlash returns the decoded flash cookie of a request: the payload as
+// base64url JSON (what the page carries for the hydrated form) and decoded.
 func requestFlash(r *http.Request) (string, flashPayload, bool) {
 	c, err := r.Cookie(flashCookie)
 	if err != nil || c.Value == "" {
 		return "", flashPayload{}, false
 	}
 	secret, _ := r.Context().Value(flashSecretKey{}).(string)
-	value, ok := verifyFlash(secret, c.Value)
+	raw, ok := openFlash(secret, c.Value)
 	if !ok {
-		return "", flashPayload{}, false
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(value, "="))
-	if err != nil {
 		return "", flashPayload{}, false
 	}
 	var p flashPayload
 	if json.Unmarshal(raw, &p) != nil || p.A == "" {
 		return "", flashPayload{}, false
 	}
-	return value, p, true
+	return base64.RawURLEncoding.EncodeToString(raw), p, true
 }
 
 // flashSecretKey holds, in a request context, the secret the action sidecar of
@@ -74,29 +77,66 @@ func flashSecretFor(internal string) string {
 	return internal
 }
 
-// signFlashValue is the sidecar's signFlash: payload.base64url(HMAC-SHA256).
-func signFlashValue(secret, payload string) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte("krate-flash\x00" + payload))
-	return payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+// flashSealPrefix marks a sealed flash cookie value: "f1." followed by
+// base64url(iv || ciphertext || tag), AES-256-GCM with a 12 byte random iv and
+// "krate-flash" as associated data, under the key SHA-256("krate-flash-seal\0" +
+// secret). The Node sidecar, this host and the portable handler (handler-html.ts)
+// share the format, so any instance holding the same secret reads a cookie
+// another wrote, and a cookie planted by another origin does not open.
+const flashSealPrefix = "f1."
+
+const flashSealAAD = "krate-flash"
+
+func flashSealKey(secret string) []byte {
+	sum := sha256.Sum256([]byte("krate-flash-seal\x00" + secret))
+	return sum[:]
 }
 
-// verifyFlash returns the payload part of a flash cookie value. When a secret
-// is configured the value must carry a valid signature, so a cookie planted by
-// another origin (a sibling subdomain) is ignored rather than shown.
-func verifyFlash(secret, value string) (string, bool) {
-	payload, sig, signed := strings.Cut(value, ".")
+func flashGCM(secret string) (cipher.AEAD, error) {
+	block, err := aes.NewCipher(flashSealKey(secret))
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+// sealFlashValue seals the flash JSON into a cookie value (see flashSealPrefix).
+func sealFlashValue(secret string, plain []byte, iv []byte) (string, error) {
+	gcm, err := flashGCM(secret)
+	if err != nil {
+		return "", err
+	}
+	out := gcm.Seal(append([]byte{}, iv...), iv, plain, []byte(flashSealAAD))
+	return flashSealPrefix + base64.RawURLEncoding.EncodeToString(out), nil
+}
+
+// openFlash returns the JSON of a flash cookie value. When a secret is
+// configured the value must be sealed under it: an unsealed, forged or
+// foreign-key value (a sibling subdomain can set cookies for this host) is
+// ignored rather than shown. Without a secret (tests, a sidecar run on its own)
+// the value is plain base64url JSON.
+func openFlash(secret, value string) ([]byte, bool) {
 	if secret == "" {
-		return payload, true
+		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(value, "="))
+		return raw, err == nil
 	}
-	if !signed {
-		return "", false
+	body, ok := strings.CutPrefix(value, flashSealPrefix)
+	if !ok {
+		return nil, false
 	}
-	want := signFlashValue(secret, payload)
-	if !hmac.Equal([]byte(want), []byte(payload+"."+sig)) {
-		return "", false
+	buf, err := base64.RawURLEncoding.DecodeString(body)
+	if err != nil {
+		return nil, false
 	}
-	return payload, true
+	gcm, err := flashGCM(secret)
+	if err != nil || len(buf) < gcm.NonceSize()+gcm.Overhead() {
+		return nil, false
+	}
+	plain, err := gcm.Open(nil, buf[:gcm.NonceSize()], buf[gcm.NonceSize():], []byte(flashSealAAD))
+	if err != nil {
+		return nil, false
+	}
+	return plain, true
 }
 
 // hasFlashCookie reports a page request that carries flash state, which must
@@ -105,6 +145,11 @@ func hasFlashCookie(r *http.Request) bool {
 	_, _, ok := requestFlash(r)
 	return ok
 }
+
+// flashSecretKeyRe matches the keys of returned state whose value is a secret
+// (a login action that echoes the typed fields back): they never become notice
+// text. The hydrated form still starts from the whole state.
+var flashSecretKeyRe = regexp.MustCompile(`(?i)password|passwd|passphrase|passcode|^pass$|pwd|secret|token|cvc|cvv|^otp$|api[-_]?key`)
 
 // flashMessages extracts the human-readable strings of an action's returned
 // state: a string, or the string values of an object (error, message,
@@ -136,6 +181,9 @@ func flashMessages(raw json.RawMessage) []string {
 			}
 			sort.Strings(keys)
 			for _, k := range keys {
+				if flashSecretKeyRe.MatchString(k) {
+					continue
+				}
 				switch t[k].(type) {
 				case string, []any, map[string]any:
 					walk(t[k], depth+1)
@@ -204,7 +252,7 @@ func flashNoticeMiddleware(next http.Handler) http.Handler {
 				buf.h.Set("Cache-Control", "no-store")
 				buf.h.Del("Etag")
 				buf.h.Del("Last-Modified")
-				buf.h.Add("Set-Cookie", flashCookie+"=; Path=/; Max-Age=0; SameSite=Lax")
+				buf.h.Add("Set-Cookie", flashClearCookie)
 			}
 		}
 		for k, v := range buf.h {
@@ -220,25 +268,41 @@ func flashNoticeMiddleware(next http.Handler) http.Handler {
 // action; group 1 is the action id.
 var flashFormRe = regexp.MustCompile(`(?is)<form\b[^>]*?\baction\s*=\s*["']?[^"'\s>]*/__krate/action/([^"'\s>?#&/]*)[^>]*>`)
 
-// injectFlashNotice inserts the notice after the opening tag of the form whose
-// action is the one that produced the flash. It reports false when the page has
-// no such form or the state has nothing to show.
+// injectFlashNotice puts the flash state into the page: a notice after the
+// opening tag of the form whose action produced it, or, when the page has no
+// such form or the state has no text to show, a hidden carrier element at the
+// end of the body. Either holds the payload in data-krate-flash, which the
+// hydrated form starts from; the browser never reads the (HttpOnly) cookie. It
+// reports false only for a page that cannot hold either.
 func injectFlashNotice(page []byte, cookieValue string, p flashPayload) ([]byte, bool) {
 	msgs := flashMessages(p.R)
-	if len(msgs) == 0 {
-		return nil, false
-	}
 	// One compiled pattern for every action id (the id comes from a cookie, so
 	// it must not be compiled into a pattern per request).
 	var loc []int
-	for _, m := range flashFormRe.FindAllSubmatchIndex(page, -1) {
-		if string(page[m[2]:m[3]]) == p.A {
-			loc = m[:2]
-			break
+	if len(msgs) > 0 {
+		for _, m := range flashFormRe.FindAllSubmatchIndex(page, -1) {
+			if string(page[m[2]:m[3]]) == p.A {
+				loc = m[:2]
+				break
+			}
 		}
 	}
 	if loc == nil {
-		return nil, false
+		end := bytes.LastIndex(bytes.ToLower(page), []byte("</body"))
+		if end < 0 {
+			return nil, false
+		}
+		var c strings.Builder
+		c.WriteString(`<template data-krate-action="`)
+		c.WriteString(escape.HTMLAttr(p.A))
+		c.WriteString(`" data-krate-flash="`)
+		c.WriteString(escape.HTMLAttr(cookieValue))
+		c.WriteString(`"></template>`)
+		out := make([]byte, 0, len(page)+c.Len())
+		out = append(out, page[:end]...)
+		out = append(out, c.String()...)
+		out = append(out, page[end:]...)
+		return out, true
 	}
 	var n strings.Builder
 	n.WriteString(`<div class="krate-flash" role="alert" data-krate-action="`)
