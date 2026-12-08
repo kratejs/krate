@@ -1,0 +1,46 @@
+name: Save the icon cache
+description: >-
+  Saves the icons this job fetched into the cache icon-cache-restore reads.
+  Call it with `if: always()`: a job that failed part way still saves what it
+  fetched, so a rerun asks the Iconify API for less. The newest entry is
+  restored on top first, so an entry holds the icons of every job that saved
+  before it, and nothing is saved when this job fetched nothing new. Pull
+  requests save too (into their own scope): an entry is a few hundred
+  kilobytes.
+runs:
+  using: composite
+  steps:
+    - name: Merge the newest icon cache
+      id: newest
+      uses: actions/cache/restore@v4
+      with:
+        path: .krate/icon-cache
+        key: krate-icons-v1-${{ runner.os }}-restore
+        restore-keys: |
+          krate-icons-v1-${{ runner.os }}-
+
+    - name: Compare with the newest icon cache
+      id: state
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        ICONS: ${{ hashFiles('.krate/icon-cache/**/*.svg') }}
+        NEWEST: ${{ steps.newest.outputs.cache-matched-key }}
+      run: |
+        key="krate-icons-v1-${{ runner.os }}-$ICONS"
+        count=$(find .krate/icon-cache -name '*.svg' | wc -l | tr -d ' ')
+        if [ -z "$ICONS" ]; then
+          echo "icon cache - no icons, nothing to save"
+        elif [ "$key" = "$NEWEST" ]; then
+          echo "icon cache - $count icons, all in the newest entry already"
+        else
+          echo "icon cache - $count icons, saving as $key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Save the icon cache
+      if: steps.state.outputs.key != ''
+      uses: actions/cache/save@v4
+      with:
+        path: .krate/icon-cache
+        key: ${{ steps.state.outputs.key }}

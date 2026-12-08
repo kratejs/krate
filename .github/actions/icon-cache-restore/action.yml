@@ -1,0 +1,32 @@
+name: Restore the icon cache
+description: >-
+  Points KRATE_ICON_CACHE_DIR at .krate/icon-cache in the workspace and fills
+  it with the icons earlier runs fetched from the Iconify API, so the builds
+  and tests of this job read them from disk. The API rate limits by address
+  and the runners share theirs: without the cache every test project fetched
+  its icons again and a throttled spell failed the job. Pair it with
+  icon-cache-save at the end of the job.
+runs:
+  using: composite
+  steps:
+    - name: Locate the icon cache
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: |
+        mkdir -p .krate/icon-cache
+        echo "KRATE_ICON_CACHE_DIR=${{ github.workspace }}/.krate/icon-cache" >> "$GITHUB_ENV"
+
+    # The key names no entry: the newest one under the prefix is restored.
+    # Entries are keyed by the hash of their icons (see icon-cache-save).
+    - name: Restore the icon cache
+      uses: actions/cache/restore@v4
+      with:
+        path: .krate/icon-cache
+        key: krate-icons-v1-${{ runner.os }}-restore
+        restore-keys: |
+          krate-icons-v1-${{ runner.os }}-
+
+    - name: Report the icon cache
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      run: echo "icon cache - $(find .krate/icon-cache -name '*.svg' | wc -l | tr -d ' ') icons restored"

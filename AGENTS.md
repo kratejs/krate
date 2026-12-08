@@ -109,6 +109,10 @@ fixture, browser route, or CI job.
   `FuzzParseTypeScript`).
 - Browser conformance in Chromium, Firefox, and WebKit, plus the minimum,
   intermediate, and workspace Preact versions.
+- Jobs that build apps keep the icons fetched from the Iconify API between
+  runs (`.github/actions/icon-cache-restore` and `icon-cache-save`, through
+  `KRATE_ICON_CACHE_DIR`), so a rate limited API does not fail them. Add the
+  pair to a new job that builds an app using `<Icon name="set:name">`.
 
 `.github/workflows/release.yml` gates publishing on `go build/vet/test` and
 `check:docs`, and syncs embedded docs before packaging binaries.

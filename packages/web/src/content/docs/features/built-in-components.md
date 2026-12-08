@@ -181,6 +181,15 @@ Inline CSS is captured into `<head>`.
   or fetches external files, and external `<image>` are stripped.
 - Fetched SVGs are cached on disk (`.krate/cache/icons/`); icon names are
   validated against `[a-zA-Z0-9_.-]` (max 64 chars).
+- A rate limited (429), failing (5xx) or unreachable API is retried up to five
+  times with exponential backoff and jitter, waiting as long as a `Retry-After`
+  header asks (60 seconds per icon at most). Once an icon runs out of retries
+  the rest fail at once for 30 seconds, so a throttled build ends quickly.
+- `KRATE_ICON_CACHE_DIR` names a directory shared by every project on the
+  machine: an icon missing from the project's cache is read from there before
+  the API is asked, and fetched icons are stored in both. Keep that directory
+  between CI runs (for example with `actions/cache`) and a fresh checkout
+  builds without API requests.
 - An icon that is not in `icons/` and cannot be fetched fails the build with
   [KR8840](/docs/reference/diagnostics/) and the file and line of the `<Icon>`.
   Nothing about the failure is written into the page.

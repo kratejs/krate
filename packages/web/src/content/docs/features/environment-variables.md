@@ -163,6 +163,7 @@ limits. All are optional.
 | `KRATE_GOAPI_TIMEOUT` | `15m` | Timeout for `go build` of the Go host (API routes + components). |
 | `KRATE_GOAPI_TIDY_TIMEOUT` | `10m` | Timeout for `go mod tidy` when `go.tidy` is enabled. |
 | `KRATE_GIT_TIMEOUT` | `60s` | Timeout for `git` reads used by `lastUpdated`/sitemap. |
+| `KRATE_ICON_CACHE_DIR` | unset | Directory of fetched `<Icon>` SVGs shared by every project on the machine, read before the Iconify API is asked and written beside the project's `.krate/cache/icons`. See [`<Icon>`](/docs/features/built-in-components/). |
 | `KRATE_INSTALL_TIMEOUT` | `30m` | Timeout for `krate plugin add` package installs. |
 | `KRATE_JS_MEMORY_MB` | `32` | Embedded QuickJS heap limit. |
 | `KRATE_JS_STACK_KB` | `16` | Embedded QuickJS stack limit, at most `32`. The default allows about 16,000 nested calls; past the limit a call throws a catchable error. |
