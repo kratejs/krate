@@ -82,3 +82,4 @@ node src/run.mjs publish                     # copy the run into packages/web (t
 are described in the
 [harness README](https://github.com/kratejs/krate/tree/main/packages/benchmark#options).
 For desktop apps, see the [Krate Native benchmarks](/docs/native/benchmarks/).
+For real apps moved from Next.js, see [Page load on migrated apps](/docs/guides/migration-page-load/).
