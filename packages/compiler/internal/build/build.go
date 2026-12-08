@@ -6065,23 +6065,25 @@ func (b *Builder) buildJSAPIWithStatic() ([]staticRouteSource, error) {
 	var dynamicRoutes []string
 	var staticRoutes []staticRouteSource
 	for _, r := range jsRoutes {
+		// Next.js does not prerender a route module that also exports POST,
+		// PUT, PATCH, DELETE or OPTIONS, even with dynamic = "force-static": the
+		// whole route is served per request. Under output: "static" such an
+		// export is reported by the static route build (KR7135).
+		if !staticOutput && exportsNonGetMethod(r) {
+			dynamicRoutes = append(dynamicRoutes, r)
+			continue
+		}
 		if shouldBuildStaticAPIRoute(r, staticOutput) {
 			pat, perr := apiFileToURLPattern(apiSrcDir, r)
 			if perr != nil {
 				return nil, perr
 			}
-			// Without output: "static" a sidecar serves the methods that
-			// cannot be prerendered, as Next.js does for force-static.
-			alsoDynamic := !staticOutput && exportsNonGetMethod(r)
 			staticRoutes = append(staticRoutes, staticRouteSource{
-				Path:        r,
-				URLPattern:  pat,
-				FromAPI:     true,
-				AlsoDynamic: alsoDynamic,
+				Path:       r,
+				URLPattern: pat,
+				FromAPI:    true,
 			})
-			if !alsoDynamic {
-				continue
-			}
+			continue
 		}
 		dynamicRoutes = append(dynamicRoutes, r)
 	}

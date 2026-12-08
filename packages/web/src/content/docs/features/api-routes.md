@@ -315,9 +315,12 @@ Static route handlers support:
   with a `200` rewrite from `/notes` in `krate serve`, `_redirects`, and
   `vercel.json`.
 
-A `dynamic = "force-static"` route in `src/api/` may also export `POST`, `PUT`,
-`PATCH` or `DELETE`, as in Next.js: `GET` is prerendered and the other methods
-are served at request time by the API sidecar.
+A route in `src/api/` that exports `POST`, `PUT`, `PATCH`, `DELETE` or `OPTIONS`
+is never prerendered, even with `dynamic = "force-static"`: Next.js skips static
+generation for the whole route module, and so does Krate. Every method of that
+file, `GET` included, runs at request time on the API sidecar, so a handler
+exported as both `GET` and `POST` that reads `await req.json()` builds fine. Only
+a route that exports just `GET` (and `HEAD`) is baked at build time.
 
 Under `output: "static"` and in `src/pages/**/route.ts`, non-GET exports
 (`POST`, `PUT`, `PATCH`, `DELETE`, `default`), `export const
