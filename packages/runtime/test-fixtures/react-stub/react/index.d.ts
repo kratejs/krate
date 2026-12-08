@@ -10,6 +10,11 @@ declare namespace React {
     props: P;
     key: string | null;
   }
+  // Like @types/react: a package can widen Key through this interface (the
+  // canary types add a unique symbol).
+  interface DO_NOT_USE_OR_YOU_WILL_BE_FIRED_EXPERIMENTAL_KEY_TYPES {}
+  type Key = string | number | bigint | DO_NOT_USE_OR_YOU_WILL_BE_FIRED_EXPERIMENTAL_KEY_TYPES[keyof DO_NOT_USE_OR_YOU_WILL_BE_FIRED_EXPERIMENTAL_KEY_TYPES];
+  interface Attributes { key?: Key | null | undefined }
   type ReactNode =
     | ReactElement
     | string

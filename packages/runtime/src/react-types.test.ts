@@ -89,6 +89,21 @@ export default function Home() {
 }
 `;
 
+// React's Key can be widened by other packages (canary types add a unique
+// symbol); props typed with it are spread onto intrinsic elements.
+const keyApp = `
+import type * as R from 'react';
+declare module 'react' {
+  interface DO_NOT_USE_OR_YOU_WILL_BE_FIRED_EXPERIMENTAL_KEY_TYPES { readonly optimisticKey: unique symbol }
+}
+export const A = (p: R.Attributes & { className?: string }) => <div {...p} />;
+export const B = (p: R.Attributes & { className?: string }) => <svg {...p}><path d="M0 0" /></svg>;
+`;
+
+const popoverApp = `
+export const A = () => <div popover="hint">x</div>;
+`;
+
 const plainApp = `
 export default function Home() {
   return <main><Link href="/">home</Link><Head><title>t</title></Head><div>hi</div></main>;
@@ -129,6 +144,14 @@ describe('@krate/runtime/react-types', () => {
   // usable there with or without the bridge.
   it('accepts the global <Image> with the bridge (jsx: preserve)', () => {
     expect(check(imageApp, { mode: 'preserve', react: true, bridge: true })).toEqual([]);
+  });
+
+  it('accepts a widened React Key spread onto intrinsic elements (jsx: preserve)', () => {
+    expect(check(keyApp, { mode: 'preserve', react: true, bridge: true })).toEqual([]);
+  });
+
+  it('accepts popover="hint"', () => {
+    expect(check(popoverApp, { mode: 'preserve', react: false, bridge: false })).toEqual([]);
   });
 
   it('still rejects wrong <Image> props with the bridge', () => {

@@ -36,6 +36,8 @@ declare global {
     type RefCallback = Krate.ReactCompat extends { react: true }
       ? (el: any) => unknown
       : (el: globalThis.Element) => void;
+    // React's Key, which other packages can widen (the canary types add a unique symbol).
+    type CompatKey = Krate.ReactCompat extends { key: infer K } ? K : never;
     type CompatStyle = Krate.ReactCompat extends { react: true } ? object : never;
     type TrustedInnerHTML = Krate.ReactCompat extends { react: true } ? string | { toString(): string } : string;
     interface Element extends Node {}
@@ -234,7 +236,7 @@ declare global {
 
     interface DOMAttributes extends IntrinsicAttributes {
       children?: unknown[] | unknown;
-      key?: string | number | bigint | null;
+      key?: string | number | bigint | CompatKey | null;
       /** Assigns the mounted DOM element. Pass a mutable holder (`ref={myRef}`), a callback (`ref={el => ...}`), or an element. */
       ref?: RefCallback | { current: globalThis.Element | null } | globalThis.Element | null;
       slot?: string;
@@ -286,7 +288,7 @@ declare global {
       security?: string;
       unselectable?: 'on' | 'off';
       is?: string;
-      popover?: 'auto' | 'manual' | '' | boolean;
+      popover?: 'auto' | 'manual' | 'hint' | '' | boolean;
       popovertarget?: string;
       popovertargetaction?: 'toggle' | 'show' | 'hide';
       writingSuggestions?: 'mark' | 'suggestion';
@@ -715,7 +717,7 @@ declare global {
 
     interface SVGAttributes extends AriaAttributes, ClipboardEventHandler, CompositionEventHandler, FocusEventHandler, FormEventHandler, KeyboardEventHandler, MouseEventHandler, PointerEventHandler, TouchEventHandler, WheelEventHandler, AnimationEventHandler, TransitionEventHandler, UIEventHandler, MediaEventHandler, DOMAttributes {
       children?: unknown[] | unknown;
-      key?: string | number | bigint | null;
+      key?: string | number | bigint | CompatKey | null;
       ref?: RefCallback | { current: globalThis.Element | null } | globalThis.Element | null;
       style?: CSSProperties | string | CompatStyle;
       class?: string;

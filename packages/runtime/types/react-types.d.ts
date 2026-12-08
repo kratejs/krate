@@ -25,6 +25,7 @@ declare global {
     // React handlers, refs and HTML props use React's wider types; see jsx-types.
     interface ReactCompat {
       react: true;
+      key: React.Key;
     }
   }
 
