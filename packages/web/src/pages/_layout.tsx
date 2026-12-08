@@ -5,6 +5,7 @@ import { DocsSearch } from "@krate/base-docs-theme/search";
 const site = {
   brand: { text: "krate", href: "/", logoUrl: "/logo.svg" },
   nav: [
+    { label: "Why Krate", href: "/why/" },
     { label: "Docs", href: "/docs/" },
     { label: "Plugins", href: "/docs/features/plugins/" },
     { label: "Demos", href: "/demos/" },
@@ -44,6 +45,7 @@ const site = {
         { label: "Demos", href: "/demos/" },
         { label: "Playground", href: "/playground/" },
         { label: "Blog", href: "/blog/" },
+        { label: "Why Krate", href: "/why/" },
         { label: "Showcase", href: "/showcase/" },
         { label: "Compatibility", href: "/docs/guides/compatibility/" },
         { label: "Roadmap", href: "/roadmap/" },
