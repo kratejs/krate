@@ -1,13 +1,16 @@
 package icons
 
 import (
+	"errors"
 	"fmt"
 	"html"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,7 +23,6 @@ var (
 	// viewBoxRegex pulls the viewBox off the source <svg> element so local
 	// icons keep their own geometry instead of inheriting the 24x24 default.
 	viewBoxRegex = regexp.MustCompile(`(?i)\bviewBox\s*=\s*["']([^"']+)["']`)
-	httpClient   = &http.Client{Timeout: 5 * time.Second}
 	fetchMutex   sync.Mutex // Prevents concurrent compilation steps from downloading the same icon simultaneously
 )
 
@@ -102,20 +104,62 @@ func ResolveIcon(root string, fullName string) (Icon, error) {
 	return resolveRemoteIcon(root, fullName)
 }
 
-// readCachedIcon reads and parses a cached icon file. A cache file that cannot
-// be parsed (stale format, corruption) is removed so the caller re-fetches it.
-func readCachedIcon(cachePath string) (Icon, bool) {
+// readCachedIcon reads and parses a cached icon file, returning its raw bytes
+// too. A cache file that cannot be parsed (stale format, corruption) is
+// removed so the caller re-fetches it.
+func readCachedIcon(cachePath string) (Icon, []byte, bool) {
 	data, err := os.ReadFile(cachePath)
 	if err != nil {
-		return Icon{}, false
+		return Icon{}, nil, false
 	}
 	ic, perr := parseSVG(string(data))
 	if perr != nil {
 		// Stale/corrupt cache - drop it and re-fetch on the slow path.
 		_ = os.Remove(cachePath)
-		return Icon{}, false
+		return Icon{}, nil, false
 	}
-	return ic, true
+	return ic, data, true
+}
+
+// writeCachedIcon stores a fetched icon. The file is written beside its final
+// name and renamed into place, so another process sharing the cache never
+// reads a partly written icon. A cache that cannot be written is not an
+// error: the icon is fetched again next time.
+func writeCachedIcon(cachePath string, data []byte) {
+	dir := filepath.Dir(cachePath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(dir, ".icon-*.tmp")
+	if err != nil {
+		return
+	}
+	_, werr := tmp.Write(data)
+	cerr := tmp.Close()
+	if werr == nil && cerr == nil && os.Chmod(tmp.Name(), 0644) == nil && os.Rename(tmp.Name(), cachePath) == nil {
+		return
+	}
+	_ = os.Remove(tmp.Name())
+}
+
+// SharedCacheEnv names a directory that holds fetched icons for every project
+// on the machine, laid out like a project's .krate/cache/icons. A project
+// whose own cache misses reads the icon from there before asking the API, and
+// every fetched icon is stored in both. CI points it at a directory it keeps
+// between runs, so a build with a fresh checkout makes no API requests.
+const SharedCacheEnv = "KRATE_ICON_CACHE_DIR"
+
+// sharedCachePath returns the shared cache file of an icon, or "" when no
+// shared cache is configured.
+func sharedCachePath(prefix, name string) string {
+	dir := strings.TrimSpace(os.Getenv(SharedCacheEnv))
+	if dir == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	return filepath.Join(dir, prefix, name+".svg")
 }
 
 // resolveLocalIcon reads <root>/icons/<name>.svg, extracting the inner markup
@@ -137,7 +181,8 @@ func resolveLocalIcon(root string, name string) (Icon, error) {
 }
 
 // resolveRemoteIcon fetches `set:name` from the Iconify API, caching the raw
-// response under <root>/.krate/cache/icons/<set>/<name>.svg.
+// response under <root>/.krate/cache/icons/<set>/<name>.svg and, when
+// KRATE_ICON_CACHE_DIR is set, in that shared cache too.
 func resolveRemoteIcon(root string, fullName string) (Icon, error) {
 	parts := strings.SplitN(fullName, ":", 2)
 	if len(parts) != 2 {
@@ -148,25 +193,32 @@ func resolveRemoteIcon(root string, fullName string) (Icon, error) {
 		return Icon{}, fmt.Errorf("invalid icon name: %q", fullName)
 	}
 
-	cacheDir := filepath.Join(root, ".krate", "cache", "icons", prefix)
-	cachePath := filepath.Join(cacheDir, name+".svg")
+	cachePath := filepath.Join(root, ".krate", "cache", "icons", prefix, name+".svg")
 
 	// 1. Fast Path: check if it's already cached on disk.
-	if ic, ok := readCachedIcon(cachePath); ok {
+	if ic, _, ok := readCachedIcon(cachePath); ok {
 		return ic, nil
 	}
 
-	// 2. Slow Path: fetch from Iconify API on demand (Thread-safe).
+	// 2. Slow Path: the shared cache, then the Iconify API (Thread-safe).
 	fetchMutex.Lock()
 	defer fetchMutex.Unlock()
 
 	// Double check if another thread downloaded it while we were waiting for
 	// the lock.
-	if ic, ok := readCachedIcon(cachePath); ok {
+	if ic, _, ok := readCachedIcon(cachePath); ok {
 		return ic, nil
 	}
 
-	bodyBytes, err := fetchIconSVG(prefix, name)
+	sharedPath := sharedCachePath(prefix, name)
+	if sharedPath != "" && sharedPath != cachePath {
+		if ic, data, ok := readCachedIcon(sharedPath); ok {
+			writeCachedIcon(cachePath, data)
+			return ic, nil
+		}
+	}
+
+	bodyBytes, err := iconAPI.fetch(prefix, name)
 	if err != nil {
 		return Icon{}, err
 	}
@@ -176,53 +228,176 @@ func resolveRemoteIcon(root string, fullName string) (Icon, error) {
 		return Icon{}, fmt.Errorf("malformed SVG received for %s: %w", fullName, err)
 	}
 
-	// Ensure the cache directory exists and cache the raw response.
-	if err := os.MkdirAll(cacheDir, 0755); err != nil {
-		return Icon{}, err
+	writeCachedIcon(cachePath, bodyBytes)
+	if sharedPath != "" && sharedPath != cachePath {
+		writeCachedIcon(sharedPath, bodyBytes)
 	}
-	_ = os.WriteFile(cachePath, bodyBytes, 0644)
 
 	return ic, nil
 }
 
-// iconFetchAttempts bounds retries of transient API failures (network errors,
-// 429 and 5xx); builds fetch many icons in parallel and a single dropped
-// request should not fail the build.
-const iconFetchAttempts = 3
+// Retry policy for transient Iconify API failures: network errors, 429 and
+// 5xx. The public API rate limits by address, and CI runners share theirs, so
+// a build must ride out a throttled spell without hammering the API.
+const (
+	// iconFetchAttempts is the most requests made for one icon.
+	iconFetchAttempts = 6
+	// iconBackoffBase doubles on every retry up to iconBackoffMax: with
+	// jitter, an icon waits between 7.75s and 15.5s over its five retries.
+	iconBackoffBase = 500 * time.Millisecond
+	iconBackoffMax  = 8 * time.Second
+	// iconWaitBudget is the most one icon waits in total. A Retry-After that
+	// does not fit in what is left of it ends the retries at once.
+	iconWaitBudget = 60 * time.Second
+	// iconOutageCooldown is how long further icons fail without a request
+	// after one ran out of retries. Without it a rate limited build would
+	// retry every icon on every page in turn and take hours to fail.
+	iconOutageCooldown = 30 * time.Second
+)
 
-// fetchIconSVG downloads one icon from the Iconify API, retrying transient
-// failures with a short backoff. A 404 is final.
-func fetchIconSVG(prefix, name string) ([]byte, error) {
-	url := fmt.Sprintf("https://api.iconify.design/%s/%s.svg", prefix, name)
-	var lastErr error
-	for attempt := 0; attempt < iconFetchAttempts; attempt++ {
-		if attempt > 0 {
-			time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
+// iconFetcher downloads icons from the Iconify API. Its fields are seams for
+// the tests; fetch is called with fetchMutex held, which also guards the
+// outage state.
+type iconFetcher struct {
+	baseURL string
+	client  *http.Client
+	sleep   func(time.Duration)
+	now     func() time.Time
+	// random returns a number in [0, 1) that spreads the retry delays.
+	random func() float64
+
+	// outageUntil and outageErr record that an icon ran out of retries: until
+	// then every fetch fails with outageErr and makes no request.
+	outageUntil time.Time
+	outageErr   error
+}
+
+var iconAPI = &iconFetcher{
+	baseURL: "https://api.iconify.design",
+	client:  &http.Client{Timeout: 5 * time.Second},
+	sleep:   time.Sleep,
+	now:     time.Now,
+	random:  rand.Float64,
+}
+
+// transientError is a failure worth retrying. retryAfter is the wait the API
+// asked for, 0 when it sent none.
+type transientError struct {
+	msg        string
+	retryAfter time.Duration
+}
+
+func (e *transientError) Error() string { return e.msg }
+
+// fetch downloads one icon, retrying transient failures with exponential
+// backoff and jitter and honouring a Retry-After header. A 404 and any other
+// client error are final. When the retries run out the error says what the
+// API answered and how long the build waited.
+func (f *iconFetcher) fetch(prefix, name string) ([]byte, error) {
+	if f.outageErr != nil {
+		if f.now().Before(f.outageUntil) {
+			return nil, fmt.Errorf("%w (no request made for %s:%s: the API failed moments ago)", f.outageErr, prefix, name)
 		}
-		resp, err := httpClient.Get(url)
-		if err != nil {
-			lastErr = fmt.Errorf("failed to reach icon API: %w", err)
-			continue
-		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		resp.Body.Close()
-		switch {
-		case resp.StatusCode == http.StatusNotFound:
-			return nil, fmt.Errorf("icon %s:%s not found in registry", prefix, name)
-		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
-			lastErr = fmt.Errorf("api returned status %d", resp.StatusCode)
-			continue
-		case resp.StatusCode != http.StatusOK:
-			return nil, fmt.Errorf("api returned status %d", resp.StatusCode)
-		case err != nil:
-			lastErr = err
-			continue
-		case len(body) == 1<<20:
-			return nil, fmt.Errorf("icon %s:%s response exceeds 1MB", prefix, name)
-		}
-		return body, nil
+		f.outageErr = nil
 	}
-	return nil, lastErr
+
+	url := fmt.Sprintf("%s/%s/%s.svg", f.baseURL, prefix, name)
+	var waited time.Duration
+	for attempt := 1; ; attempt++ {
+		body, err := f.get(url, prefix, name)
+		if err == nil {
+			return body, nil
+		}
+		var transient *transientError
+		if !errors.As(err, &transient) {
+			return nil, err
+		}
+
+		delay := f.retryDelay(attempt, transient.retryAfter)
+		spent := fmt.Sprintf("gave up after %d attempts over %s", attempt, waited.Round(100*time.Millisecond))
+		giveUp := ""
+		switch {
+		case attempt >= iconFetchAttempts:
+			giveUp = spent
+		case waited+delay > iconWaitBudget && transient.retryAfter > 0:
+			giveUp = fmt.Sprintf("%s: the API asked to wait %s", spent, transient.retryAfter.Round(time.Second))
+		case waited+delay > iconWaitBudget:
+			giveUp = fmt.Sprintf("%s: the next retry is %s away", spent, delay.Round(time.Second))
+		}
+		if giveUp != "" {
+			f.outageErr = fmt.Errorf("%s; %s", transient.msg, giveUp)
+			f.outageUntil = f.now().Add(iconOutageCooldown)
+			return nil, f.outageErr
+		}
+
+		f.sleep(delay)
+		waited += delay
+	}
+}
+
+// retryDelay is the wait before the retry that follows the given attempt
+// (1-based): the backoff, halved at most by the jitter. With a Retry-After the
+// wait is never shorter than the API asked, and the jitter is added to it so
+// parallel builds do not all return at the same instant.
+func (f *iconFetcher) retryDelay(attempt int, retryAfter time.Duration) time.Duration {
+	backoff := iconBackoffBase << (attempt - 1)
+	if backoff <= 0 || backoff > iconBackoffMax {
+		backoff = iconBackoffMax
+	}
+	spread := time.Duration(f.random() * float64(backoff/2))
+	if retryAfter > 0 {
+		return retryAfter + spread
+	}
+	return backoff/2 + spread
+}
+
+// get makes one request. A failure worth retrying is a *transientError.
+func (f *iconFetcher) get(url, prefix, name string) ([]byte, error) {
+	resp, err := f.client.Get(url)
+	if err != nil {
+		return nil, &transientError{msg: fmt.Sprintf("failed to reach the Iconify API: %v", err)}
+	}
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	resp.Body.Close()
+	retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"), f.now())
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return nil, fmt.Errorf("icon %s:%s not found in registry", prefix, name)
+	case resp.StatusCode == http.StatusTooManyRequests:
+		return nil, &transientError{msg: "the Iconify API is rate limiting requests (api returned status 429)", retryAfter: retryAfter}
+	case resp.StatusCode >= 500:
+		return nil, &transientError{msg: fmt.Sprintf("api returned status %d", resp.StatusCode), retryAfter: retryAfter}
+	case resp.StatusCode != http.StatusOK:
+		return nil, fmt.Errorf("api returned status %d", resp.StatusCode)
+	case readErr != nil:
+		return nil, &transientError{msg: fmt.Sprintf("failed to read the Iconify API response: %v", readErr)}
+	case len(body) == 1<<20:
+		return nil, fmt.Errorf("icon %s:%s response exceeds 1MB", prefix, name)
+	}
+	return body, nil
+}
+
+// parseRetryAfter reads a Retry-After header: a number of seconds or an HTTP
+// date. It returns 0 for a missing, malformed or past value.
+func parseRetryAfter(v string, now time.Time) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(v); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		// A day is far past any wait the build accepts and keeps the
+		// multiplication from overflowing.
+		return time.Duration(min(secs, 86400)) * time.Second
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		if d := at.Sub(now); d > 0 {
+			return d
+		}
+	}
+	return 0
 }
 
 // parseSVG extracts the inner markup and viewBox from a full SVG document and
