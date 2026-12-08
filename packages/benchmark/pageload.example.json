@@ -1,0 +1,21 @@
+{
+  "krate": "0.5.0-rc.20",
+  "server": { "name": "Northern Virginia", "country": "USA", "lat": 39.04, "lon": -77.49 },
+  "profiles": [
+    { "id": "lighthouse-mobile", "name": "Lighthouse mobile preset", "rttMs": 150, "downKbps": 1638.4, "upKbps": 750, "cpuSlowdown": 4 },
+    { "id": "london", "name": "London", "country": "UK", "lat": 51.51, "lon": -0.13, "rttMs": 76, "downKbps": 1638.4, "upKbps": 750, "cpuSlowdown": 4 }
+  ],
+  "apps": [
+    {
+      "id": "my-app",
+      "name": "My app",
+      "kind": "A company site",
+      "repo": "owner/repo",
+      "commit": "0123abcd",
+      "changes": 0,
+      "native": false,
+      "pages": ["/"],
+      "targets": { "next": "http://127.0.0.1:3001", "krate": "http://127.0.0.1:3002" }
+    }
+  ]
+}

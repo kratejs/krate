@@ -31,6 +31,13 @@ live in `packages/web/src/data/benchmarks.json`, and the docs page
    `--connections` sweep (e.g. `16,64,256`) reports requests/sec per level so
    scaling is visible.
 
+4. **Page load on migrated apps** (`src/pageload.mjs`) - the same pages of an
+   app served by Next.js and by its Krate migration, loaded cold in headless
+   Chromium with the network and CPU throttled through the DevTools protocol.
+   It reports first and largest contentful paint, the time the last request
+   finished, blocking time after first paint, and transferred bytes by type,
+   as the median of N loads. See [Page load on migrated apps](#page-load-on-migrated-apps).
+
 > **Note on installs:** dependencies are installed with `--ignore-scripts`
 > (lifecycle scripts are not needed by any fixture), which also avoids npm
 > 11.16+ / 12 script-blocking (`EALLOWSCRIPTS`). Next.js fixtures declare their
@@ -157,3 +164,45 @@ Two manual benchmarks live in subfolders and are not part of `run.mjs`:
 Absolute numbers depend heavily on the machine, toolchain versions, and
 OS. Treat them as relative comparisons, not fixed facts, and re-run on your own
 hardware before drawing conclusions.
+
+
+## Page load on migrated apps
+
+`src/pageload.mjs` does not build or start anything: you start the two
+production servers yourself and name them in a config file.
+
+```bash
+# In the original app:        next build && next start -p 3001
+# In a copy of it:            krate migrate nextjs --apply && krate build && krate start --port 3002
+node src/pageload.mjs --config pageload.example.json --out results/pageload.json --runs 5
+```
+
+The config (see `pageload.example.json`) has:
+
+- `profiles`: the network conditions to measure under. `rttMs` is the round
+  trip added to every request, `downKbps`/`upKbps` the throughput, and
+  `cpuSlowdown` the CPU throttling rate. The `lighthouse-mobile` values are
+  Lighthouse's mobile preset. A profile with `lat`/`lon` is a visitor city; its
+  `rttMs` should come from a published measurement to the server's region.
+- `apps`: for each app, the `pages` to load and the base URL of each target
+  under `targets`. The other fields (`name`, `kind`, `repo`, `commit`,
+  `changes`) are copied into the output for the page that presents it.
+
+What the numbers are, and are not:
+
+- Every load uses a new browser context with the cache disabled, a
+  412 x 823 mobile viewport, and one discarded warm-up load per target.
+- Within each profile the targets take turns, and the order flips every run, so
+  other load on the machine falls on both alike. Each page row records the
+  machine's 1-minute load average while it was measured (`loadAverage`).
+- DevTools throttling adds the round trip to each request after its headers
+  arrive. It does not model connection setup (DNS, TCP, TLS), which would add
+  the same delay to both targets, and the browser's own time-to-first-byte does
+  not include it, so that metric is not reported.
+- "Fully loaded" is when the last request finished, after one second with no
+  network activity.
+- Both servers run on the machine that runs the browser. A CDN in front of
+  either would shorten the trip for static pages.
+
+The run the docs site shows on [Why use Krate?](https://krate.js.org/why/) is
+published in `packages/web/src/data/migration-pageload.json`.
