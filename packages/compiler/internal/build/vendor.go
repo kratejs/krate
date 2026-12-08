@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -444,7 +445,9 @@ func vendorBundleInputs(metafile string) map[string]bool {
 		return out
 	}
 	for name := range meta.Inputs {
-		if name != "krate-vendor.js" && !strings.HasPrefix(name, "<") {
+		// The entry is named relative to the working directory: under a root
+		// reached through a symlink (macOS temp dirs) it carries a path prefix.
+		if path.Base(filepath.ToSlash(name)) != "krate-vendor.js" && !strings.HasPrefix(name, "<") {
 			out[name] = true
 		}
 	}

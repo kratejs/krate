@@ -154,6 +154,19 @@ func TestLazyChunkCarriesItsPackages(t *testing.T) {
 	}
 }
 
+// The generated entry is not one of a vendor bundle's files, whatever path
+// esbuild names it by: under a project root reached through a symlink (a
+// macOS temp dir) the entry carries a relative prefix, and counting it made
+// every two bundles of a page look like they share a file.
+func TestVendorBundleInputsLeaveOutTheEntry(t *testing.T) {
+	t.Parallel()
+	meta := `{"inputs":{"../../private/var/x/krate-vendor.js":{},"krate-vendor.js":{},"<define:process.env>":{},"node_modules/chunklib/index.js":{}}}`
+	got := vendorBundleInputs(meta)
+	if len(got) != 1 || !got["node_modules/chunklib/index.js"] {
+		t.Errorf("inputs = %v, want only the package file", got)
+	}
+}
+
 // Two bundles of one page never hold the same module: a chunk's package that
 // imports a module the page script's bundle holds moves to the page script.
 func TestLazyChunkPackageSharingAModuleStaysInPage(t *testing.T) {
