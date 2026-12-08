@@ -693,7 +693,7 @@ trailingSlash: "always", // "always" (default) | "never" | "ignore"
 The URL form of pages, honoured the same way by `krate serve`/`krate start` and the
 `node`, `vercel`, `netlify` and `cloudflare` targets:
 
-- `"always"`: `/history` answers `301` to `/history/`.
+- `"always"`: `/history` answers `301` to `/history/` (Next.js answers `308` for `trailingSlash: true`, for every method; Krate redirects `GET` and `HEAD` only, with a relative `Location`).
 - `"never"`: `/history/` answers `308` to `/history` (the site root stays `/`).
 - `"ignore"`: no redirect in either direction; both URLs serve the page. Set it when
   the platform or another layer owns canonicalization, or when you want to link

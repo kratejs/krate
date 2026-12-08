@@ -674,6 +674,19 @@ aid, not a full React runtime - see
   prop, not `string[]`. `useParams()` returns the array, like Next.js. The
   migrator drops a `slug.join("/")` on such a param and lists any other array use
   (`slug.map`, `slug[0]`) as manual work.
+- Redirect statuses. `trailingSlash: "never"` (what the migrator writes unless
+  `next.config` sets `trailingSlash: true`) answers `308`, as Next does.
+  `trailingSlash: "always"` answers `301` for `GET` and `HEAD` only, where Next
+  sends `308` for every method, and its `Location` is relative (`./about/`, which
+  also keeps a base path correct) where Next's is root-relative. A request that
+  `@krate/auth` middleware sends to the sign-in page, and the other Auth.js flow
+  redirects, answer `302`; Next's `auth` middleware answers `307` for the
+  sign-in redirect, so a non-`GET` request to a protected page is sent on as a
+  `GET` here and as the same method there. To keep Next's `307` there, return it
+  from the `authorized` callback (`return Response.redirect(signInUrl, 307)`).
+  `redirect()`, `permanentRedirect()`, the migrated `NextResponse.redirect` and
+  migrated config `redirects` already use Next's statuses
+  (`307`/`308`).
 - `usePathname()` never has a trailing slash (`/` stays), whatever URL the
   server canonicalizes to.
 - Layouts are built once and cannot call `forbidden()` or `unauthorized()` (see
