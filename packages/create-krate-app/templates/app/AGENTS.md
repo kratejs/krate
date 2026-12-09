@@ -6,7 +6,7 @@ __PROJECT_DISPLAY_NAME__ is a [Krate](https://github.com/kratejs/krate) app - a
 Go-native, static-first web framework with signal-based reactivity. Pages are
 TSX/JSX that compile to static HTML at build time by default, and a route can
 opt into SSR, streaming, API routes or server actions. Interactivity is hydrated
-by a tiny signal-based runtime (`@krate/runtime`), not React.
+by a tiny signal-based runtime (`@krate/runtime`) rather than shipping React.
 
 ## Commands
 
@@ -43,9 +43,29 @@ src/
 - Default-export a component from each file in `src/pages/`; the filename becomes
   the route.
 - Use the `Head` component for per-page `<head>` content (title, meta).
-- Import `createSignal` and friends from `@krate/runtime`; this is NOT React -
-  no `useState`, `useEffect`, etc. `onClick={() => setCount(c => c + 1)}` works.
-- Use plain `class=` (not `className`).
+- **React idioms or native signals:** Krate lowers supported React source
+  (`import { useState, useReducer, useEffect, useMemo, useCallback, useRef, useContext, Suspense } from "react"`,
+  `className`, `onClick`, functional updaters, etc.) to Krate signals and plain
+  `class=` HTML at build time with no `react` package, no config flag, and no
+  React runtime shipped. Both `className=` and `class=` work.
+- **Typechecking React imports:** `krate build`/`krate dev` compiles `"react"`
+  imports with no extra dependency, and `className` type-checks out of the box.
+  If you run `npm run typecheck` (`krate typecheck`) on files that import from
+  `"react"`, install `@types/react` as a devDependency and add
+  `import "@krate/runtime/react-types";` in an ambient `.d.ts` (for example
+  `src/krate-react.d.ts`).
+- **Native `@krate/runtime` signals:** Use `createSignal(initial)` ->
+  `[read, write]` (call `read()` to read), `createEffect`, and `createMemo`
+  when you want direct fine-grained signal access, zero `@types/react` setup for
+  `tsc`, or to match `src/components/Counter.tsx`.
+- **Known limits & diagnostics:** Unsupported or divergent React patterns emit
+  coded `KR` diagnostics (`KR2xxx` for effects/hooks, `KR3xxx` for class
+  components/error boundaries, `KR5xxx` for events/forms, `KR6xxx` for list
+  keys, `KR7110`/`KR7115` for client APIs in server/static tiers, `KR8xxx` for
+  islands/compat). Run `krate explain <CODE>` (or MCP `explain_diagnostic`) for
+  the rule. Compiled npm React packages run as Preact islands rather than source
+  lowering. See https://krate.js.org/docs/guides/compatibility/ for the full
+  support matrix.
 - CSS modules: import `styles from './X.module.css'` for component-scoped styles;
   global styles live in `src/styles/global.css`, imported by
   `src/pages/_layout.tsx`, so they go through Krate's CSS pipeline (Tailwind,
@@ -54,14 +74,18 @@ src/
 
 ## Key runtime APIs
 
-- `createSignal(initial)` -> `[read, write]`; call the read fn to get the value.
+- `createSignal(initial)` -> `[read, write]`; call the read fn to get the value
+  (or import React hooks from `"react"`, which compile to signals at build time).
 - `Head`, `Script`, `Link`, `Image` are provided globally for head/link/assets.
 
 ## MCP server
 
 `krate mcp` gives an agent the compiler's view of this app over the Model Context
-Protocol (add `{ "command": "krate", "args": ["mcp"] }` to the client's MCP
-config). Useful tools, in the order you usually need them:
+Protocol. New apps include `.mcp.json` for Claude Code, which starts the local
+krate through `npx --no krate mcp` (run `npm install` first). Run
+`npx krate mcp install` to also configure Cursor (`.cursor/mcp.json`) and VS Code
+(`.vscode/mcp.json`); it takes `--client claude|cursor|vscode`, `--dry-run` and
+`--force`. Useful tools, in the order you usually need them:
 
 - `dev_server_status` / `dev_server` / `get_errors` / `get_logs` - run `krate dev`
   and read its build, browser and server errors with KR codes (`explain_diagnostic`
@@ -93,3 +117,5 @@ Krate docs.
 
 - Krate docs: https://krate.js.org/docs/
 - Getting started: https://krate.js.org/docs/getting-started/
+- React compatibility: https://krate.js.org/docs/guides/react-compatibility/
+- Compatibility matrix: https://krate.js.org/docs/guides/compatibility/

@@ -375,6 +375,10 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Added
 
+- `krate mcp install`: write or merge project-scoped MCP client configs (`.mcp.json`,
+  `.cursor/mcp.json`, `.vscode/mcp.json`) with `--client`, `--dry-run`, and `--force`; newly
+  scaffolded apps (`create-krate-app`) include a `.mcp.json` that starts the local krate through
+  `npx --no krate mcp`.
 - Dev source locations for visual editors: with `devServer.sourceLocations: true` or
   `KRATE_DEV_SOURCE_LOCATIONS=1`, `krate dev` marks every intrinsic element of the project's own JSX
   with `data-krate-src="path:line:col"` (the opening tag's `<`, columns in UTF-16 units), the roots of
@@ -697,6 +701,9 @@ host code runs in the native process. Names and options may change between relea
 
 ### Changed
 
+- Updated scaffolded `AGENTS.md` templates (`create-krate-app`, `create-krate-docs`) to reflect
+  that Krate lowers supported React source idioms (`useState`, `useEffect`, `className`, etc.) to
+  signals with no React runtime, and to document `krate mcp install`.
 - Faster production rebuilds of apps with server components. `krate build` keeps the check build of
   each `"use client"` component in `.krate/cache/build/chunks` and replays it while none of the files it
   read changed, and keeps precompressed `.br`/`.gz` files by content in `.krate/cache/precompress`. A

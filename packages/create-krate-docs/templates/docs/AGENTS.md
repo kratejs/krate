@@ -77,7 +77,13 @@ order: 1
 - Hit pages use the shared `SiteLayout` (`src/pages/_layout.tsx`); docs pages use
   the `@krate/base-docs-theme` layout via the docs plugin (`theme`).
 - `Head`, `Icon`, `Link` are provided globally for head/icon/link content.
-- This is NOT React - use `@krate/runtime` signals, plain `class=`, no React hooks.
+- React source idioms (`useState`, `useEffect`, `className`, etc.) compile to
+  Krate signals with no `react` dependency or runtime shipped (install
+  `@types/react` plus `import "@krate/runtime/react-types";` in an ambient
+  `.d.ts` if you run `tsc` on `"react"` imports). Native `@krate/runtime`
+  signals (`createSignal`) and `class=` also work. See
+  https://krate.js.org/docs/guides/compatibility/ for supported APIs and KR
+  diagnostics.
 
 ## Gotchas
 
