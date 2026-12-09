@@ -156,9 +156,10 @@ func planOutsideStub(abs, hit string, refs []string, moved string, rep *Report) 
 	}
 	rep.Files = append(rep.Files, PlannedFile{Kind: KindStub, Target: old, Content: data, Rewrites: []string{"copy kept for " + refs[0]}})
 	rep.Manual = append(rep.Manual, ManualItem{
-		Source: old,
-		Reason: why + " references " + old + " from outside this project; a copy stays at the old path and the migrated app does not use it",
-		Hint:   "point the reference at a file the migrated app also uses, or keep the copy in sync by hand",
+		Source:   old,
+		Reason:   why + " references " + old + " from outside this project; a copy stays at the old path and the migrated app does not use it",
+		Hint:     "point the reference at a file the migrated app also uses, or keep the copy in sync by hand",
+		Severity: SeverityAdvisory,
 	})
 }
 

@@ -61,6 +61,29 @@ The dry run marks every file that already exists (`tsconfig.json`,
 `middleware.ts`, ...) and says so at the end: `--apply` then needs `--force`.
 The originals are backed up first and `krate migrate rollback` restores them.
 
+### Reading the preflight summary
+
+The top of every dry run prints a `Preflight` block summarizing what the planner
+found before listing individual files:
+
+- **routes**: total migrated routes, how many need no route-level manual
+  follow-up (`auto` and its rounded percentage), plus `manual` and `conflict`
+  counts when non-zero. This counts route entry files; shared components,
+  `next.config.*`, and build tools appear under `blockers` and `advisory`.
+- **files**: total planned files split into new creations (`create`) and
+  existing targets that require `--force` (`overwrite`).
+- **manual**: total manual items split into `blocker` (items that can prevent a
+  working build or request handler, the default) and `advisory` (non-blocking
+  follow-up such as installing updated `package.json` dependencies, font
+  fallback metrics, Tailwind v3-to-v4 styling differences, or libraries kept as
+  React islands).
+- **blockers / advisory**: manual items grouped by kind and ranked by the number
+  of affected files (then affected routes, item count, and kind name).
+
+`krate migrate nextjs --json` and `--report <path>` include the same structured
+data under the top-level `preflight` key, and each entry in `manual` carries a
+`severity` of `"blocker"` or `"advisory"`.
+
 The migration also updates `package.json` (it is backed up like every other
 file, so it never needs `--force`; pass `--no-update-package` to leave it alone,
 and `--update-package` is still accepted). The plan lists each change:

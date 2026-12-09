@@ -172,7 +172,7 @@ func planInstrumentation(abs string, rep *Report) {
 			}
 			src := string(data)
 			if onRequestErrorExport.MatchString(src) {
-				rep.Manual = append(rep.Manual, ManualItem{Source: rel, Reason: "onRequestError is exported but Krate does not call it", Hint: "report errors from the places that catch them (try/catch in an API route, an error boundary), or send them to your error tracker from there"})
+				rep.Manual = append(rep.Manual, ManualItem{Source: rel, Reason: "onRequestError is exported but Krate does not call it", Hint: "report errors from the places that catch them (try/catch in an API route, an error boundary), or send them to your error tracker from there", Severity: SeverityAdvisory})
 			}
 			if planned[rel] {
 				for i := range rep.Files {

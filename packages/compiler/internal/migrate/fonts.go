@@ -165,9 +165,10 @@ func migrateNextFonts(rep *Report, root string) {
 		}
 		if len(noFace) > 0 {
 			rep.Manual = append(rep.Manual, ManualItem{
-				Source: nextFontCSS,
-				Reason: "next/font adds a metric-adjusted fallback face and preloads the font files; the migration could not write the fallback face for " + strings.Join(noFace, ", ") + " (the project has no next package with font metrics) and does not preload files it has not downloaded",
-				Hint:   "for each family add a face that takes the same space as the web font, so text does not jump when it arrives: @font-face { font-family: \"Inter Fallback\"; src: local(\"Arial\"); size-adjust: 107%; ascent-override: 90%; descent-override: 22%; line-gap-override: 0%; } (Times New Roman for a serif family; take the numbers from the font's metrics, for example with capsize) and list it after the family in the font stack; once the files are self-hosted add <link rel=\"preload\" as=\"font\" type=\"font/woff2\" crossorigin href=\"/fonts/Inter.woff2\"> to the head config",
+				Source:   nextFontCSS,
+				Reason:   "next/font adds a metric-adjusted fallback face and preloads the font files; the migration could not write the fallback face for " + strings.Join(noFace, ", ") + " (the project has no next package with font metrics) and does not preload files it has not downloaded",
+				Hint:     "for each family add a face that takes the same space as the web font, so text does not jump when it arrives: @font-face { font-family: \"Inter Fallback\"; src: local(\"Arial\"); size-adjust: 107%; ascent-override: 90%; descent-override: 22%; line-gap-override: 0%; } (Times New Roman for a serif family; take the numbers from the font's metrics, for example with capsize) and list it after the family in the font stack; once the files are self-hosted add <link rel=\"preload\" as=\"font\" type=\"font/woff2\" crossorigin href=\"/fonts/Inter.woff2\"> to the head config",
+				Severity: SeverityAdvisory,
 			})
 		}
 	}

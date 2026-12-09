@@ -562,9 +562,10 @@ func finishPackage(rep *Report, root string, specs *krateSpecs) {
 		hint += " in " + dir + " (the workspace root)"
 	}
 	rep.Manual = append(rep.Manual, ManualItem{
-		Source: "package.json",
-		Reason: "dependencies changed in package.json and are not installed yet",
-		Hint:   hint,
+		Source:   "package.json",
+		Reason:   "dependencies changed in package.json and are not installed yet",
+		Hint:     hint,
+		Severity: SeverityAdvisory,
 	})
 }
 

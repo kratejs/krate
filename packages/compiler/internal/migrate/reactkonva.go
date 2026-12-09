@@ -190,9 +190,10 @@ func migrateReactKonva(rep *Report, root string) {
 		for _, s := range blocked {
 			for _, b := range s.blockers {
 				rep.Manual = append(rep.Manual, ManualItem{
-					Source: fileLabel(s.file),
-					Reason: "react-konva stays (a real-React island that ships React and react-dom): this module " + b,
-					Hint:   "replace that API (konva's own classes work through refs in @krate/konva), then re-run the migration to move the canvas modules to @krate/konva; see https://krate.js.org/docs/features/konva/",
+					Source:   fileLabel(s.file),
+					Reason:   "react-konva stays (a real-React island that ships React and react-dom): this module " + b,
+					Hint:     "replace that API (konva's own classes work through refs in @krate/konva), then re-run the migration to move the canvas modules to @krate/konva; see https://krate.js.org/docs/features/konva/",
+					Severity: SeverityAdvisory,
 				})
 			}
 		}
