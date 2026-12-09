@@ -247,6 +247,10 @@ type Builder struct {
 	// by route source file ("middleware" for the middleware).
 	runtimeCompatMu       sync.Mutex
 	runtimeCompatWarnings map[string][]diag.Diagnostic
+	// apiRuntimeHinted ensures the KR7161 embedded-runtime hint prints once.
+	apiRuntimeHinted atomic.Bool
+	// lookPath, when set by tests, replaces exec.LookPath for PATH checks.
+	lookPath func(string) (string, error)
 
 	// js is the Node or Bun worker pool build-time JavaScript runs on.
 	js buildJS
@@ -6223,6 +6227,7 @@ func (b *Builder) CompileAPIRoutes(routes []string) error {
 		return <-errCh
 	}
 	b.linkNodeRoutes(apiSrcDir, bySource)
+	b.hintEmbeddedAPIRuntime(bySource)
 	return b.mergeAPIRouteMeta(metas)
 }
 

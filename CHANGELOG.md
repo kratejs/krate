@@ -9,6 +9,10 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Compiler
 
+- Production `krate build` prints a one-time `KR7161` warning when `ssr.apiRuntime` is unset, at least one
+  JS/TS API route runs on the embedded QuickJS runtime, `node` or `bun` is on `PATH`, and the deploy target
+  uses `krate serve` (or `docker`), pointing to `ssr.apiRuntime: "node"` / `"bun"` for higher throughput or
+  `"quickjs"` to silence it.
 - TypeScript sources are parsed once. Krate's parser reads `.ts`/`.tsx` directly, including enums,
   namespaces, constructor parameter properties, `export =` and `import x = require()`, and esbuild strips a
   file first only when it has to: decorators, environment substitution, `useDefineForClassFields: false`, a
