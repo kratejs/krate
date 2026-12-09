@@ -58,9 +58,10 @@ const (
 
 // ManualItem is a migration decision the CLI will not make automatically.
 type ManualItem struct {
-	Source string `json:"source,omitempty"`
-	Reason string `json:"reason"`
-	Hint   string `json:"hint,omitempty"`
+	Source   string         `json:"source,omitempty"`
+	Reason   string         `json:"reason"`
+	Hint     string         `json:"hint,omitempty"`
+	Severity ManualSeverity `json:"severity,omitempty"`
 }
 
 // PlannedFile is one file the migrator can copy or generate.
@@ -95,6 +96,8 @@ type Report struct {
 	// and a Next 16 proxy file that --apply moves into the backup directory
 	// after every write succeeds. `krate migrate rollback` moves them back.
 	MoveAside []string `json:"moveAside,omitempty"`
+	// Preflight summarizes route readiness, file counts, and ranked manual items.
+	Preflight *PreflightSummary `json:"preflight,omitempty"`
 
 	specs       *krateSpecs
 	apiRewrites []nextRewrite
@@ -425,12 +428,16 @@ func ScanNextWithOptions(root string, opts ScanOptions) (*Report, error) {
 	}
 	sort.SliceStable(rep.Files, func(i, j int) bool { return rep.Files[i].Target < rep.Files[j].Target })
 	rep.Routes = routeInventory(rep)
+	for i := range rep.Manual {
+		rep.Manual[i].Severity = effectiveSeverity(rep.Manual[i].Severity)
+	}
 	sort.SliceStable(rep.Manual, func(i, j int) bool {
 		if rep.Manual[i].Source != rep.Manual[j].Source {
 			return rep.Manual[i].Source < rep.Manual[j].Source
 		}
 		return rep.Manual[i].Reason < rep.Manual[j].Reason
 	})
+	rep.Preflight = ComputePreflight(rep)
 	return rep, nil
 }
 
@@ -1445,7 +1452,7 @@ func planStaticMetadata(root, appDir, prefix, rel string, rep *Report) bool {
 	case (stem == "opengraph-image" || stem == "twitter-image") && staticMetadataImageExts[ext]:
 		target = segmentFile("src/pages", fsRoute, stem, ext)
 	case name == "opengraph-image.alt.txt" || name == "twitter-image.alt.txt":
-		rep.Manual = append(rep.Manual, ManualItem{Source: source, Reason: "the " + name + " alt text file is not read", Hint: "export const alt = \"...\" from an opengraph-image/twitter-image module, or set metadata.openGraph.images[].alt"})
+		rep.Manual = append(rep.Manual, ManualItem{Source: source, Reason: "the " + name + " alt text file is not read", Hint: "export const alt = \"...\" from an opengraph-image/twitter-image module, or set metadata.openGraph.images[].alt", Severity: SeverityAdvisory})
 		return true
 	default:
 		return false

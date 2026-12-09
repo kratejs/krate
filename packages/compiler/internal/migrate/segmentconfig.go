@@ -130,9 +130,10 @@ func aggregateSegmentConfig(rep *Report) {
 			list = strings.Join(files[:8], ", ") + fmt.Sprintf(" and %d more", len(files)-8)
 		}
 		rep.Manual = append(rep.Manual, ManualItem{
-			Source: files[0],
-			Reason: fmt.Sprintf("route segment config fetchCache is not read by Krate (%d files: %s)", len(files), list),
-			Hint:   "set the cache option on each fetch call (cache: 'no-store' or next: { revalidate }) where the segment default mattered",
+			Source:   files[0],
+			Reason:   fmt.Sprintf("route segment config fetchCache is not read by Krate (%d files: %s)", len(files), list),
+			Hint:     "set the cache option on each fetch call (cache: 'no-store' or next: { revalidate }) where the segment default mattered",
+			Severity: SeverityAdvisory,
 		})
 	}
 }

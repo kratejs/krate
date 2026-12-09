@@ -47,9 +47,10 @@ func flagTailwindPlugins(abs string, rep *Report) {
 	sort.Strings(files)
 	for _, f := range files {
 		rep.Manual = append(rep.Manual, ManualItem{
-			Source: f,
-			Reason: "Tailwind @plugin " + strings.Join(found[f], ", ") + " is not supported: Krate does not run Tailwind JS plugins, removes the directive at build time, and the classes the plugin generates will be missing",
-			Hint:   "write the equivalent CSS by hand (for @tailwindcss/typography, styles for the prose classes), see Styling in the docs",
+			Source:   f,
+			Reason:   "Tailwind @plugin " + strings.Join(found[f], ", ") + " is not supported: Krate does not run Tailwind JS plugins, removes the directive at build time, and the classes the plugin generates will be missing",
+			Hint:     "write the equivalent CSS by hand (for @tailwindcss/typography, styles for the prose classes), see Styling in the docs",
+			Severity: SeverityAdvisory,
 		})
 	}
 }

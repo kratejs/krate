@@ -102,5 +102,5 @@ func flagTailwindV3(abs string, rep *Report) {
 	} else {
 		reason += "; JS plugins in the config, if you add any, are not run"
 	}
-	rep.Manual = append(rep.Manual, ManualItem{Source: source, Reason: reason, Hint: hint})
+	rep.Manual = append(rep.Manual, ManualItem{Source: source, Reason: reason, Hint: hint, Severity: SeverityAdvisory})
 }

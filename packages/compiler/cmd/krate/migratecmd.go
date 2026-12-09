@@ -171,7 +171,14 @@ func printMigrationPlan(rep *migrate.Report) {
 	if len(rep.Detected) > 0 {
 		fmt.Printf("  detected: %v\n", rep.Detected)
 	}
-	fmt.Printf("  %d file(s), %d manual item(s)\n", len(rep.Files), len(rep.Manual))
+	pf := rep.Preflight
+	if pf == nil {
+		pf = migrate.ComputePreflight(rep)
+	}
+	fmt.Print(migrate.FormatPreflight(pf))
+	if len(rep.Files) > 0 {
+		fmt.Println("\nPlanned files:")
+	}
 	for _, f := range rep.Files {
 		marker := "+"
 		if f.Conflict {
@@ -223,7 +230,11 @@ func printMigrationManual(rep *migrate.Report) {
 		if src == "" {
 			src = rep.Root
 		}
-		fmt.Printf("  ! %s: %s\n", src, m.Reason)
+		if m.Severity == migrate.SeverityAdvisory {
+			fmt.Printf("  ! %s (advisory): %s\n", src, m.Reason)
+		} else {
+			fmt.Printf("  ! %s: %s\n", src, m.Reason)
+		}
 		if m.Hint != "" {
 			fmt.Printf("      hint: %s\n", m.Hint)
 		}

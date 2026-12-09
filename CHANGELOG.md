@@ -29,6 +29,7 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
   intercepting slot, and the View Transitions code when `viewTransitions` is off. A site with neither
   ships about 1.4 kB less gzipped runtime. A build that cannot see all client code (islands, pages rendered
   per request, `clientRuntime.exports`) keeps all of it, and so do dev builds.
+- `krate migrate nextjs` prints a `Preflight` summary at the top of dry-run output (route auto percentage, planned file create/overwrite counts, and manual items split into blockers vs advisory and ranked by affected files) and includes it under `preflight` in `--json` and `--report` output.
 - Fixed: return types such as `(): (() => void) =>`, type predicates on arrows inside a conditional,
   `x! / 2`, JSX type arguments before attributes, and named imports of string names (`import { "a-b" as c }`).
 - Fixed: what the page script declares once (a module's top-level `let`/`var` state and, since 0.5.0-rc.19,
