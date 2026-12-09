@@ -5,6 +5,9 @@ const (
 	// CodeAPIRuntimeUnsupported: an API route or middleware references a Web
 	// API or Node global the embedded QuickJS runtime does not provide.
 	CodeAPIRuntimeUnsupported Code = "KR7160"
+	// CodeAPIRuntimeEmbeddedDefault: a production build has JS/TS API routes
+	// running on the default embedded QuickJS runtime while Node or Bun is on PATH.
+	CodeAPIRuntimeEmbeddedDefault Code = "KR7161"
 )
 
 func init() {
@@ -27,5 +30,18 @@ func init() {
 			"and API, since libraries often detect features before using them. A route that imports a " +
 			"`node:` builtin, or exports `runtime = \"nodejs\"`, is served by Node and is not scanned. The " +
 			"full list is in the [API runtime compatibility](/docs/reference/api-runtime-compat/) reference.",
+	})
+	Register(CodeInfo{
+		Code:  CodeAPIRuntimeEmbeddedDefault,
+		Title: "API routes run on the default embedded runtime",
+		Explanation: "When `ssr.apiRuntime` is unset, `krate serve` runs JS/TS API routes that do not require " +
+			"Node in Krate's embedded QuickJS runtime. That keeps a single binary with no Node process, " +
+			"and serves one request at a time by default (`ssr.apiWorkers` defaults to 1, and QuickJS " +
+			"serializes its allocator process-wide). During a production build targeting `krate serve` " +
+			"(or `docker`), when at least one route stays on the embedded runtime and `node` or `bun` is " +
+			"on `PATH`, the build prints this warning once. For higher throughput when the server has " +
+			"Node or Bun, set `ssr.apiRuntime: \"node\"` (or `\"bun\"`) in `krate.config.ts`. To keep " +
+			"the embedded runtime and silence this warning, set `ssr.apiRuntime: \"quickjs\"` explicitly. " +
+			"See [API Routes](/docs/features/api-routes/#runtime-model-and-performance).",
 	})
 }

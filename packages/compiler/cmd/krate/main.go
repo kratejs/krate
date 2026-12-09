@@ -1058,6 +1058,7 @@ func runDeploy(flags cliFlags, args []string) {
 		fmt.Fprintf(os.Stderr, "%sDeploy error:%s %v\n", cRed, cReset, err)
 		exit(1)
 	}
+	cfg.Deploy.Target = target
 
 	fmt.Printf("%s%s  Building %s -> %s%s\n", cBold, cCyan, root, cfg.OutDir, cReset)
 	builder := build.New(root, cfg)
