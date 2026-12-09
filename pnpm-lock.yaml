@@ -495,14 +495,23 @@ importers:
         specifier: workspace:*
         version: link:../base-docs-theme
       '@krate/components':
-        specifier: 0.5.0-rc.15
-        version: 0.5.0-rc.15(@krate/runtime@0.5.0-rc.15)
+        specifier: 0.5.0-rc.21
+        version: 0.5.0-rc.21(@krate/runtime@0.5.0-rc.21)
       '@krate/core':
-        specifier: 0.5.0-rc.15
-        version: 0.5.0-rc.15
+        specifier: 0.5.0-rc.21
+        version: 0.5.0-rc.21
       '@krate/runtime':
-        specifier: 0.5.0-rc.15
-        version: 0.5.0-rc.15
+        specifier: 0.5.0-rc.21
+        version: 0.5.0-rc.21
+      '@krate/three':
+        specifier: 0.5.0-rc.21
+        version: 0.5.0-rc.21(@krate/runtime@0.5.0-rc.21)(three@0.187.0)
+      '@types/three':
+        specifier: ^0.187.0
+        version: 0.187.0
+      three:
+        specifier: ^0.187.0
+        version: 0.187.0
       typescript:
         specifier: ^5.5.0
         version: 5.9.3
@@ -703,19 +712,19 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@krate/components@0.5.0-rc.15':
-    resolution: {integrity: sha512-nlESLG/2gay2g+9ZqO4UrUwT2xVLFVueG5cTlT0pkTMjIeX7jsjRj0Esf3elDZKIGkZHUUyPuWJ8WY2Y6HBpZw==}
+  '@krate/components@0.5.0-rc.21':
+    resolution: {integrity: sha512-H2iL2UnGmmjquXR8rpUW5YvhyFdBA7zCHaoLR/1TJpVS0gQGCt9qFyIMMmiQ7I93c5Va+9Fpt9hyLVXE113f+Q==}
     engines: {node: '>=20'}
     peerDependencies:
-      '@krate/runtime': ^0.5.0-rc.15
+      '@krate/runtime': ^0.5.0-rc.21
 
   '@krate/core-darwin-arm64@0.1.0':
     resolution: {integrity: sha512-mhsXEXej1y7O464dB5i4D3wJK/HHO6GDi1nTgA0a9a9hJGSxeIiCvcKpzYQ+e6/0rz+D0GjM6sgAdFSCtaxp+w==}
     cpu: [arm64]
     os: [darwin]
 
-  '@krate/core-darwin-arm64@0.5.0-rc.15':
-    resolution: {integrity: sha512-h3faRbcxdJbS69MG5tes2XwFxpMXib0tSbg2pGtdl0LkkVmtY4tReEiNqYECj/5iC78tBiioGoCYbN01lR1cAw==}
+  '@krate/core-darwin-arm64@0.5.0-rc.21':
+    resolution: {integrity: sha512-jtsoeV18AFHikWLgjm+4PsMxOCsPgSLgJ0sE/m47M3vUk6fLtMqPDw1y/OYTt8rWRlEYX2DOdaNyq4ZKWR/iBw==}
     cpu: [arm64]
     os: [darwin]
 
@@ -724,8 +733,8 @@ packages:
     cpu: [x64]
     os: [darwin]
 
-  '@krate/core-darwin-x64@0.5.0-rc.15':
-    resolution: {integrity: sha512-yBYG8/qllhYIonvcoyppN4X/R9INoP+ycB5kkVlpOdBO3+97eOnzB7KS+/H63lol2DTA1iZFE640VJrEwTn3Rw==}
+  '@krate/core-darwin-x64@0.5.0-rc.21':
+    resolution: {integrity: sha512-X9UtUHgQySpQZP0M45SNXP9wgMtrp8iqYVnQFTndcJ0RwDB/WcB8w6zWQP0Bvg01WXZRzXJ+m+nDiz+ZIdmxEg==}
     cpu: [x64]
     os: [darwin]
 
@@ -734,8 +743,8 @@ packages:
     cpu: [arm64]
     os: [linux]
 
-  '@krate/core-linux-arm64@0.5.0-rc.15':
-    resolution: {integrity: sha512-GOi9zaqjxjkDWZ7iU1RGkGDTTQTI+JJfLYwKWfGnUtFjH9L6VSmSj5AdcUP5TM8oMfi8pQskNP1hfkZZpi28FQ==}
+  '@krate/core-linux-arm64@0.5.0-rc.21':
+    resolution: {integrity: sha512-hpQKgwuFXh+tZ9DFcPM74XidVgsPS3KHyeO/GpEWISJf2h2l7NNJ+JLtG8Y+4DEpB+KrK/TesDMaTa5DdRp0Lw==}
     cpu: [arm64]
     os: [linux]
 
@@ -744,8 +753,8 @@ packages:
     cpu: [x64]
     os: [linux]
 
-  '@krate/core-linux-x64-musl@0.5.0-rc.15':
-    resolution: {integrity: sha512-B9sqOchpxDogrp0v0FtUf8mQBuNhBLSwYPQ0SxFGJKw80AdPShaqDlI1Kf0LbOhO0Nqw/jhJw/sf2WHTacD4Xg==}
+  '@krate/core-linux-x64-musl@0.5.0-rc.21':
+    resolution: {integrity: sha512-TZBO/taTGzedWLs0MZbG96QC5ovFpeVv1ci/stqIZbplCzDqfc8C9Q82qTsr8av7Q6ne5ghBgHh01bu52waOTw==}
     cpu: [x64]
     os: [linux]
 
@@ -754,8 +763,8 @@ packages:
     cpu: [x64]
     os: [linux]
 
-  '@krate/core-linux-x64@0.5.0-rc.15':
-    resolution: {integrity: sha512-n+p43qaDsyFWWEZh69/OV6/+yExbt4zHlTAoH/0CZ0jH1ABujo3Ka5Mk7M/MfleYyRpbRLqQ88rRqYMnEefRJQ==}
+  '@krate/core-linux-x64@0.5.0-rc.21':
+    resolution: {integrity: sha512-A3TR2swy5I+uM1/9us+yaNnraugQt2gFFoHILhWn2P9n/Rry2PAZp7hYV6H8EYVrnl6HYq1+maW7nYO4gZgoCg==}
     cpu: [x64]
     os: [linux]
 
@@ -764,8 +773,8 @@ packages:
     cpu: [arm64]
     os: [win32]
 
-  '@krate/core-win32-arm64@0.5.0-rc.15':
-    resolution: {integrity: sha512-YQ4tgp21OanavNH8ZNxkqLtjLoXAi9mrD3DwThlgEXqmkNI+i4Y33w9xK2hE1wxLKWgzj44a4VL4Ycf/7Jj+cg==}
+  '@krate/core-win32-arm64@0.5.0-rc.21':
+    resolution: {integrity: sha512-dzoZ2NjlX7GU6dJC6vYiPlBdQYoUAQzuZzreA41wbFfSRth2QWP+tdYe/+sscbckv6iQ35VAOM1OKIs7OFeiiA==}
     cpu: [arm64]
     os: [win32]
 
@@ -774,23 +783,34 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@krate/core-win32-x64@0.5.0-rc.15':
-    resolution: {integrity: sha512-2QRlQziTpQDFKWiFoT55rnLUP6R7oF/qJ2JfI2pBi0nAWNAFCV5fbI+CoV4W2mLw0b5yGMJFCjxY3GJ1F2zx7g==}
+  '@krate/core-win32-x64@0.5.0-rc.21':
+    resolution: {integrity: sha512-kyzlQ99XtPo3epy950p7xmQ+VNugjv/3dWq/9bEQYHpx7VTKSDlxdSRhI/oNizGq5NfIVeGJLII8UG58kI43TQ==}
     cpu: [x64]
     os: [win32]
 
-  '@krate/core@0.5.0-rc.15':
-    resolution: {integrity: sha512-yXn1sFQBUbvkcscfW+wdxL9M3Y7P3Q3g1KrQMEkFjEQoy08E3dfmVA+5WH6eaAIbeepcVc5OwXRL92XzCOfXxQ==}
+  '@krate/core@0.5.0-rc.21':
+    resolution: {integrity: sha512-P7l8o07uZnGKx4Gqft8V4IWAPomKaqzP8GzbWx/4PsXWQhDtPsdlp6h+uLVxIhZp9NXw9eEOiYtH1RUdbzvidQ==}
     engines: {node: '>=20'}
     hasBin: true
 
-  '@krate/plugin@0.5.0-rc.15':
-    resolution: {integrity: sha512-vHAsZ3JXiTToTezyjcnlXnfcOHfpGrOU1WprITVPS5Nv7QCMiQTMuYjlyekbRJzIcHuDLKYsAizu8LYmL94Ttw==}
+  '@krate/plugin@0.5.0-rc.21':
+    resolution: {integrity: sha512-umkSLvdueriDeUzc3Xt4l5kMYyiedcGvGWY/pbv40D9sQ8ok81lVfX8xjKNHUNKd06jgGgHaUd5dVgFQ78yzmg==}
     engines: {node: '>=20'}
 
-  '@krate/runtime@0.5.0-rc.15':
-    resolution: {integrity: sha512-d/79SvrSpwiw8wWf56NCFd7ImGJ0m7WSW9qxNSXhGP95a2bv8yTR+ELux+50/m98v8syprOShaYbeZm2lby0Hg==}
+  '@krate/runtime@0.5.0-rc.21':
+    resolution: {integrity: sha512-VhZqBLVFf4kqHaoeKO8mhA56NgKrGEgn9JfuU9/mVIkD5Y4X+ba1L/aQIAVTKV7BIvTMjGCW4MmWRTZrc3eSng==}
     engines: {node: '>=20'}
+
+  '@krate/three@0.5.0-rc.21':
+    resolution: {integrity: sha512-i6fvGNaygY2rKnO4FyYhqau0qnLDB803MhWLoeOsVpNRDO1LFCKsZCWSJRAeto8jMT14PvsfCwaPFLTIg//fFQ==}
+    engines: {node: '>=20'}
+    peerDependencies:
+      '@krate/runtime': ^0.5.0-rc.21
+      preact: '>=10.20.0'
+      three: '>=0.156'
+    peerDependenciesMeta:
+      preact:
+        optional: true
 
   '@libsql/client@0.15.15':
     resolution: {integrity: sha512-twC0hQxPNHPKfeOv3sNT6u2pturQjLcI+CnpTM0SjRpocEGgfiZ7DWKXLNnsothjyJmDqEsBQJ5ztq9Wlu470w==}
@@ -2897,67 +2917,72 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@krate/components@0.5.0-rc.15(@krate/runtime@0.5.0-rc.15)':
+  '@krate/components@0.5.0-rc.21(@krate/runtime@0.5.0-rc.21)':
     dependencies:
-      '@krate/runtime': 0.5.0-rc.15
+      '@krate/runtime': 0.5.0-rc.21
 
   '@krate/core-darwin-arm64@0.1.0':
     optional: true
 
-  '@krate/core-darwin-arm64@0.5.0-rc.15':
+  '@krate/core-darwin-arm64@0.5.0-rc.21':
     optional: true
 
   '@krate/core-darwin-x64@0.1.0':
     optional: true
 
-  '@krate/core-darwin-x64@0.5.0-rc.15':
+  '@krate/core-darwin-x64@0.5.0-rc.21':
     optional: true
 
   '@krate/core-linux-arm64@0.1.0':
     optional: true
 
-  '@krate/core-linux-arm64@0.5.0-rc.15':
+  '@krate/core-linux-arm64@0.5.0-rc.21':
     optional: true
 
   '@krate/core-linux-x64-musl@0.1.0':
     optional: true
 
-  '@krate/core-linux-x64-musl@0.5.0-rc.15':
+  '@krate/core-linux-x64-musl@0.5.0-rc.21':
     optional: true
 
   '@krate/core-linux-x64@0.1.0':
     optional: true
 
-  '@krate/core-linux-x64@0.5.0-rc.15':
+  '@krate/core-linux-x64@0.5.0-rc.21':
     optional: true
 
   '@krate/core-win32-arm64@0.1.0':
     optional: true
 
-  '@krate/core-win32-arm64@0.5.0-rc.15':
+  '@krate/core-win32-arm64@0.5.0-rc.21':
     optional: true
 
   '@krate/core-win32-x64@0.1.0':
     optional: true
 
-  '@krate/core-win32-x64@0.5.0-rc.15':
+  '@krate/core-win32-x64@0.5.0-rc.21':
     optional: true
 
-  '@krate/core@0.5.0-rc.15':
+  '@krate/core@0.5.0-rc.21':
     dependencies:
-      '@krate/plugin': 0.5.0-rc.15
+      '@krate/plugin': 0.5.0-rc.21
     optionalDependencies:
-      '@krate/core-darwin-arm64': 0.5.0-rc.15
-      '@krate/core-darwin-x64': 0.5.0-rc.15
-      '@krate/core-linux-arm64': 0.5.0-rc.15
-      '@krate/core-linux-x64': 0.5.0-rc.15
-      '@krate/core-linux-x64-musl': 0.5.0-rc.15
-      '@krate/core-win32-arm64': 0.5.0-rc.15
-      '@krate/core-win32-x64': 0.5.0-rc.15
+      '@krate/core-darwin-arm64': 0.5.0-rc.21
+      '@krate/core-darwin-x64': 0.5.0-rc.21
+      '@krate/core-linux-arm64': 0.5.0-rc.21
+      '@krate/core-linux-x64': 0.5.0-rc.21
+      '@krate/core-linux-x64-musl': 0.5.0-rc.21
+      '@krate/core-win32-arm64': 0.5.0-rc.21
+      '@krate/core-win32-x64': 0.5.0-rc.21
 
-  '@krate/plugin@0.5.0-rc.15': {}
+  '@krate/plugin@0.5.0-rc.21': {}
 
-  '@krate/runtime@0.5.0-rc.15': {}
+  '@krate/runtime@0.5.0-rc.21': {}
+
+  '@krate/three@0.5.0-rc.21(@krate/runtime@0.5.0-rc.21)(three@0.187.0)':
+    dependencies:
+      '@krate/runtime': 0.5.0-rc.21
+      three: 0.187.0
 
   '@libsql/client@0.15.15':
     dependencies:
