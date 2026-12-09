@@ -83,6 +83,7 @@ type cliFlags struct {
 	Roots           []string
 	AllowTasks      []string
 	MCPTools        string
+	MCPClient       string
 	CPUProfile      string
 	MemProfile      string
 	NativeOut       string
@@ -322,7 +323,8 @@ func printCommandUsage(w io.Writer, cmd string) {
 		fmt.Fprintf(w, "Scaffold a new Krate project (alias: create).\n")
 		fmt.Fprintf(w, "Provided by the @krate/core npm wrapper, which delegates to create-krate-app.\n")
 	case "mcp":
-		fmt.Fprintf(w, "Usage: krate mcp [dir] [--http] [--host 127.0.0.1] [--port 7331] [--token TOKEN]\n\n")
+		fmt.Fprintf(w, "Usage: krate mcp [dir] [--http] [--host 127.0.0.1] [--port 7331] [--token TOKEN]\n")
+		fmt.Fprintf(w, "       krate mcp install [dir] [--client claude|cursor|vscode|all] [--dry-run] [--force]\n\n")
 		fmt.Fprintf(w, "Run the MCP server (Model Context Protocol) over stdio by default.\n")
 		fmt.Fprintf(w, "  --http        Serve Streamable HTTP at /mcp instead\n")
 		fmt.Fprintf(w, "  --host H      HTTP bind host (default 127.0.0.1; non-loopback needs --token)\n")
@@ -330,7 +332,12 @@ func printCommandUsage(w io.Writer, cmd string) {
 		fmt.Fprintf(w, "  --token T     Bearer token (or KRATE_MCP_TOKEN)\n")
 		fmt.Fprintf(w, "  --root N=P    Add a read/index workspace root (repeatable; paths use N:path)\n")
 		fmt.Fprintf(w, "  --allow-tasks L  Enable tools that run project code: dev, browser, typecheck, format, test (comma list; adds to allowTasks in .krate/mcp.json)\n")
-		fmt.Fprintf(w, "  --tools P     Tool profile to list: core (default) or all\n")
+		fmt.Fprintf(w, "  --tools P     Tool profile to list: core (default) or all\n\n")
+		fmt.Fprintf(w, "Subcommands:\n")
+		fmt.Fprintf(w, "  install       Write project MCP client config (.mcp.json, .cursor/mcp.json, .vscode/mcp.json)\n")
+		fmt.Fprintf(w, "    --client C  Client to configure: claude, cursor, vscode, or all (default: all)\n")
+		fmt.Fprintf(w, "    --dry-run   Print planned changes without writing files\n")
+		fmt.Fprintf(w, "    --force     Replace an existing differing \"krate\" entry\n")
 	default:
 		printUsage(w)
 	}
@@ -401,7 +408,7 @@ func parseFlags(args []string) (cliFlags, []string) {
 // valuedFlags take a value, as `--flag value` or `--flag=value`.
 var valuedFlags = map[string]bool{
 	"--config": true, "--out-dir": true, "--target": true, "--mode": true,
-	"--report": true, "--token": true, "--root": true, "--allow-tasks": true, "--tools": true, "--cpuprofile": true,
+	"--report": true, "--token": true, "--root": true, "--allow-tasks": true, "--tools": true, "--client": true, "--cpuprofile": true,
 	"--memprofile": true, "--host": true, "--port": true, "--out": true, "--shell": true, "--layout": true,
 	"--scriptc-fail-on": true, "--idle": true, "--grep": true, "--workers": true, "--debug-addr": true, "--debug-config": true,
 }
@@ -486,6 +493,11 @@ func parseFlagsChecked(args []string) (cliFlags, []string, error) {
 					return flags, nil, fmt.Errorf("--tools must be core or all, got %q", val)
 				}
 				flags.MCPTools = val
+			case "--client":
+				if val != "claude" && val != "cursor" && val != "vscode" && val != "all" {
+					return flags, nil, fmt.Errorf("--client must be claude, cursor, vscode, or all, got %q", val)
+				}
+				flags.MCPClient = val
 			case "--cpuprofile":
 				flags.CPUProfile = val
 			case "--memprofile":
@@ -1394,6 +1406,10 @@ func runClean(flags cliFlags, args []string) {
 // for the rest of the session. An optional trailing arg selects the project
 // root (defaults to the current directory).
 func runMCP(flags cliFlags, args []string) {
+	if len(args) >= 2 && args[1] == "install" {
+		runMCPInstall(flags, args[2:])
+		return
+	}
 	// Reserve the real stdout for JSON-RPC, redirect incidental output to stderr.
 	protocolOut := os.Stdout
 	os.Stdout = os.Stderr

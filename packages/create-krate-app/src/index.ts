@@ -1,20 +1,17 @@
 #!/usr/bin/env node
 import {
   existsSync,
-  mkdirSync,
   readdirSync,
   readFileSync,
-  copyFileSync,
   statSync,
-  writeFileSync,
 } from 'node:fs';
-import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { escapeDisplayName } from './escape.js';
 import { projectNames } from './names.js';
 import { ask } from './prompt.js';
 import { commandSpec } from './spawn.js';
+import { copyTemplate } from './template.js';
 import { krateRange } from './version.js';
 import { stdin as input, stdout as output } from 'node:process';
 
@@ -133,53 +130,6 @@ function parseArgs(argv: string[]): Partial<Options> & { positional: string[] } 
 
 function promptProjectName(): Promise<string> {
   return ask(`${c.bold}What is your project named?${c.reset} `, input, output);
-}
-
-const SKIP_DIRS = new Set(['node_modules', 'dist', '.krate']);
-const TEXT_EXT = new Set([
-  '', '.json', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.md', '.mdx',
-  '.css', '.html', '.htm', '.svg', '.txt', '.yml', '.yaml', '.toml', '.xml',
-  '.map', '.webmanifest', '.go', '.mod', '.sum',
-]);
-
-function walkDir(dir: string): string[] {
-  const out: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.isDirectory() && SKIP_DIRS.has(entry.name)) continue;
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...walkDir(full));
-    else out.push(full);
-  }
-  return out;
-}
-
-function copyTemplate(
-  templateDir: string,
-  destDir: string,
-  vars: Record<string, string>,
-): void {
-  if (!existsSync(templateDir)) {
-    fail(`Template directory not found: ${templateDir}`);
-  }
-  for (const src of walkDir(templateDir)) {
-    const rel = relative(templateDir, src);
-    // npm renames `.gitignore` to `.npmignore` when packing, so templates ship
-    // a dotless `gitignore` file and we restore the leading dot here.
-    const destRel = basename(rel) === 'gitignore' ? join(dirname(rel), '.gitignore') : rel;
-    const dest = join(destDir, destRel);
-    mkdirSync(dirname(dest), { recursive: true });
-    if (!TEXT_EXT.has(extname(src).toLowerCase())) {
-      copyFileSync(src, dest);
-      continue;
-    }
-    let content = readFileSync(src, 'utf-8');
-    const ext = extname(src);
-    for (const [key, value] of Object.entries(vars)) {
-      const v = key === '__PROJECT_DISPLAY_NAME__' ? escapeDisplayName(ext, value) : value;
-      content = content.split(key).join(v);
-    }
-    writeFileSync(dest, content);
-  }
 }
 
 function isEmptyDir(dir: string): boolean {

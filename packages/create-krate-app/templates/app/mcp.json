@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "krate": {
+      "command": "krate",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}

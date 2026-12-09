@@ -19,8 +19,38 @@ dependencies**.
 
 ## Setup
 
-Register the server once in your agent/editor config. The working directory (or
-a trailing path argument) selects the project root.
+### Quick setup (`krate mcp install`)
+
+Write project-scoped MCP client configs in one command:
+
+```sh
+krate mcp install
+```
+
+By default this writes all three project-scoped conventions:
+
+- `.mcp.json` (Claude Code: `mcpServers.krate`)
+- `.cursor/mcp.json` (Cursor: `mcpServers.krate`)
+- `.vscode/mcp.json` (VS Code: `servers.krate` with `"type": "stdio"`)
+
+Existing files are merged in place, preserving other servers and top-level keys.
+If a `"krate"` entry already exists with different settings, it is left
+untouched with a notice unless you pass `--force`. Invalid JSON files are never
+overwritten.
+
+```sh
+krate mcp install --client claude    # claude, cursor, vscode, or all
+krate mcp install --dry-run          # preview without writing
+krate mcp install --force            # replace an existing differing krate entry
+```
+
+Newly scaffolded apps from `create-krate-app` include `.mcp.json` out of the
+box.
+
+### Manual and HTTP setup
+
+You can also register the server manually in your agent/editor config. The
+working directory (or a trailing path argument) selects the project root.
 
 For clients that support **Streamable HTTP** instead of stdio:
 
