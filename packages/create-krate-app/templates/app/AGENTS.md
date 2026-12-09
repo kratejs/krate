@@ -81,9 +81,10 @@ src/
 ## MCP server
 
 `krate mcp` gives an agent the compiler's view of this app over the Model Context
-Protocol. New apps include `.mcp.json` for Claude Code; run `krate mcp install`
-to configure Claude Code, Cursor (`.cursor/mcp.json`), and VS Code
-(`.vscode/mcp.json`), or pass `--client claude|cursor|vscode`, `--dry-run`, or
+Protocol. New apps include `.mcp.json` for Claude Code, which starts the local
+krate through `npx --no krate mcp` (run `npm install` first). Run
+`npx krate mcp install` to also configure Cursor (`.cursor/mcp.json`) and VS Code
+(`.vscode/mcp.json`); it takes `--client claude|cursor|vscode`, `--dry-run` and
 `--force`. Useful tools, in the order you usually need them:
 
 - `dev_server_status` / `dev_server` / `get_errors` / `get_logs` - run `krate dev`

@@ -4,6 +4,7 @@ import {
   readdirSync,
   readFileSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { projectNames } from './names.js';
 import { ask } from './prompt.js';
 import { commandSpec } from './spawn.js';
-import { copyTemplate } from './template.js';
+import { copyTemplate, mcpConfig } from './template.js';
 import { krateRange } from './version.js';
 import { stdin as input, stdout as output } from 'node:process';
 
@@ -199,6 +200,7 @@ async function main(): Promise<void> {
     __PROJECT_DISPLAY_NAME__: names.display,
     __KRATE_VERSION__: krateRange(pkg.version),
   });
+  writeFileSync(join(targetDir, '.mcp.json'), mcpConfig(process.platform));
 
   const installed = !skipInstall;
   if (installed) installDependencies(packageManager, targetDir);

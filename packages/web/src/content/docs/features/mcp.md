@@ -33,6 +33,12 @@ By default this writes all three project-scoped conventions:
 - `.cursor/mcp.json` (Cursor: `mcpServers.krate`)
 - `.vscode/mcp.json` (VS Code: `servers.krate` with `"type": "stdio"`)
 
+The entry runs `krate mcp` when `krate` is on your PATH. When the project has
+`@krate/core` installed locally it runs `npx --no krate mcp` instead (wrapped in
+`cmd /c` on Windows), so clients find the project's own binary; `--no` stops npx
+from installing anything, because the npm package named `krate` is unrelated.
+Run it as `npx krate mcp install` if `krate` is not on your PATH.
+
 Existing files are merged in place, preserving other servers and top-level keys.
 If a `"krate"` entry already exists with different settings, it is left
 untouched with a notice unless you pass `--force`. Invalid JSON files are never
@@ -44,8 +50,8 @@ krate mcp install --dry-run          # preview without writing
 krate mcp install --force            # replace an existing differing krate entry
 ```
 
-Newly scaffolded apps from `create-krate-app` include `.mcp.json` out of the
-box.
+Newly scaffolded apps from `create-krate-app` include a `.mcp.json` that uses
+the `npx --no` form.
 
 ### Manual and HTTP setup
 

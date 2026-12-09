@@ -377,7 +377,8 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 - `krate mcp install`: write or merge project-scoped MCP client configs (`.mcp.json`,
   `.cursor/mcp.json`, `.vscode/mcp.json`) with `--client`, `--dry-run`, and `--force`; newly
-  scaffolded apps (`create-krate-app`) include `.mcp.json` out of the box.
+  scaffolded apps (`create-krate-app`) include a `.mcp.json` that starts the local krate through
+  `npx --no krate mcp`.
 - Dev source locations for visual editors: with `devServer.sourceLocations: true` or
   `KRATE_DEV_SOURCE_LOCATIONS=1`, `krate dev` marks every intrinsic element of the project's own JSX
   with `data-krate-src="path:line:col"` (the opening tag's `<`, columns in UTF-16 units), the roots of

@@ -450,3 +450,55 @@ func TestMCPInstallCLI(t *testing.T) {
 		t.Errorf("invalid JSON: exit %d, out:\n%s", code, out)
 	}
 }
+
+func TestMCPLauncher(t *testing.T) {
+	t.Parallel()
+	onPath := func(string) (string, error) { return "/usr/local/bin/krate", nil }
+	offPath := func(string) (string, error) { return "", errors.New("not found") }
+
+	bare := t.TempDir()
+	local := t.TempDir()
+	pkg := filepath.Join(local, "node_modules", "@krate", "core")
+	if err := os.MkdirAll(pkg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkg, "package.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name     string
+		root     string
+		goos     string
+		lookPath func(string) (string, error)
+		command  string
+		args     []string
+	}{
+		{"global krate", bare, "linux", onPath, "krate", []string{"mcp"}},
+		{"local install wins over PATH", local, "linux", onPath, "npx", []string{"--no", "krate", "mcp"}},
+		{"nothing installed", bare, "darwin", offPath, "npx", []string{"--no", "krate", "mcp"}},
+		{"local install on windows", local, "windows", offPath, "cmd", []string{"/c", "npx", "--no", "krate", "mcp"}},
+	}
+	for _, tc := range cases {
+		command, args := mcpLauncher(tc.root, tc.goos, tc.lookPath)
+		if command != tc.command || !reflect.DeepEqual(args, tc.args) {
+			t.Errorf("%s: got %s %v, want %s %v", tc.name, command, args, tc.command, tc.args)
+		}
+	}
+}
+
+func TestMCPInstallUsesLauncherOverride(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	opts := mcpInstallOptions{Client: "vscode", Command: "npx", Args: []string{"--no", "krate", "mcp"}}
+	if _, errs := installMCPConfigs(dir, opts); len(errs) > 0 {
+		t.Fatalf("install: %v", errs)
+	}
+	got := readJSONMap(t, filepath.Join(dir, ".vscode", "mcp.json"))
+	want := map[string]any{"servers": map[string]any{"krate": map[string]any{
+		"type": "stdio", "command": "npx", "args": []any{"--no", "krate", "mcp"},
+	}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}

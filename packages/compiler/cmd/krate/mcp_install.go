@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
@@ -66,6 +68,31 @@ type mcpInstallOptions struct {
 	Client string
 	DryRun bool
 	Force  bool
+	// Command and Args override the launcher in every entry; empty keeps
+	// the target's default (`krate mcp`).
+	Command string
+	Args    []string
+}
+
+// mcpLauncher picks the command an MCP client runs to start `krate mcp`.
+// A krate installed only in the project's node_modules is not on PATH, so it
+// goes through `npx --no`, which runs the local bin and never installs: the
+// unrelated npm package named "krate" must not be fetched. Windows clients
+// cannot spawn npx.cmd directly, so it is wrapped in `cmd /c` there.
+func mcpLauncher(root, goos string, lookPath func(string) (string, error)) (string, []string) {
+	npx := func() (string, []string) {
+		if goos == "windows" {
+			return "cmd", []string{"/c", "npx", "--no", "krate", "mcp"}
+		}
+		return "npx", []string{"--no", "krate", "mcp"}
+	}
+	if _, err := os.Stat(filepath.Join(root, "node_modules", "@krate", "core", "package.json")); err == nil {
+		return npx()
+	}
+	if _, err := lookPath("krate"); err == nil {
+		return "krate", []string{"mcp"}
+	}
+	return npx()
 }
 
 type mcpInstallResult struct {
@@ -115,10 +142,13 @@ func runMCPInstall(flags cliFlags, rest []string) {
 	}
 	requireConfigFlag(absRoot, flags)
 
+	command, args := mcpLauncher(absRoot, runtime.GOOS, exec.LookPath)
 	opts := mcpInstallOptions{
-		Client: flags.MCPClient,
-		DryRun: flags.DryRun,
-		Force:  flags.Force,
+		Client:  flags.MCPClient,
+		DryRun:  flags.DryRun,
+		Force:   flags.Force,
+		Command: command,
+		Args:    args,
 	}
 	results, errs := installMCPConfigs(absRoot, opts)
 	if len(errs) > 0 {
@@ -157,6 +187,10 @@ func installMCPConfigs(root string, opts mcpInstallOptions) ([]mcpInstallResult,
 	var results []mcpInstallResult
 	var errs []error
 	for _, t := range targets {
+		if opts.Command != "" {
+			t.Entry.Command = opts.Command
+			t.Entry.Args = opts.Args
+		}
 		res, terr := planMCPConfigFile(root, t, opts.Force)
 		if terr != nil {
 			errs = append(errs, terr)

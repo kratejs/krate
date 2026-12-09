@@ -3,19 +3,18 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { copyTemplate, templateDestRel } from '../src/template.js';
+import { copyTemplate, mcpConfig, templateDestRel } from '../src/template.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const appTemplateDir = join(__dirname, '..', 'templates', 'app');
 
 describe('template dotfile renames', () => {
-  it('restores leading dots for gitignore and mcp.json', () => {
+  it('restores the leading dot for gitignore', () => {
     expect(templateDestRel('gitignore')).toBe('.gitignore');
-    expect(templateDestRel('mcp.json')).toBe('.mcp.json');
     expect(templateDestRel('src/pages/index.tsx')).toBe('src/pages/index.tsx');
   });
 
-  it('scaffolds .gitignore and .mcp.json into the destination directory', () => {
+  it('scaffolds .gitignore and an AGENTS.md that points at krate mcp install', () => {
     const dest = mkdtempSync(join(tmpdir(), 'create-krate-app-test-'));
     try {
       copyTemplate(appTemplateDir, dest, {
@@ -26,18 +25,6 @@ describe('template dotfile renames', () => {
 
       expect(existsSync(join(dest, '.gitignore'))).toBe(true);
       expect(existsSync(join(dest, 'gitignore'))).toBe(false);
-      expect(existsSync(join(dest, '.mcp.json'))).toBe(true);
-      expect(existsSync(join(dest, 'mcp.json'))).toBe(false);
-
-      const mcp = JSON.parse(readFileSync(join(dest, '.mcp.json'), 'utf-8'));
-      expect(mcp).toEqual({
-        mcpServers: {
-          krate: {
-            command: 'krate',
-            args: ['mcp'],
-          },
-        },
-      });
 
       const agents = readFileSync(join(dest, 'AGENTS.md'), 'utf-8');
       expect(agents).toContain('Demo App');
@@ -45,5 +32,21 @@ describe('template dotfile renames', () => {
     } finally {
       rmSync(dest, { recursive: true, force: true });
     }
+  });
+});
+
+describe('mcpConfig', () => {
+  it('starts the local krate through npx without installing', () => {
+    expect(JSON.parse(mcpConfig('linux'))).toEqual({
+      mcpServers: { krate: { command: 'npx', args: ['--no', 'krate', 'mcp'] } },
+    });
+  });
+
+  it('wraps npx in cmd /c on Windows', () => {
+    expect(JSON.parse(mcpConfig('win32'))).toEqual({
+      mcpServers: {
+        krate: { command: 'cmd', args: ['/c', 'npx', '--no', 'krate', 'mcp'] },
+      },
+    });
   });
 });
