@@ -70,10 +70,9 @@ func (b *Builder) embeddedAPIRuntimeHint(bySource map[string]apiRouteMeta) (diag
 	} else {
 		msg = fmt.Sprintf("%d API routes (e.g. %s) run on the embedded runtime, which serves one request at a time by default", len(embedded), example)
 	}
+	// A build-wide note, so no file location: the route is named in the
+	// message instead, and other warnings for that file keep their own count.
 	return diag.Diagnostic{
-		File:     example,
-		Line:     1,
-		Col:      1,
 		Severity: diag.SeverityWarning,
 		Code:     diag.CodeAPIRuntimeEmbeddedDefault,
 		Message:  msg,

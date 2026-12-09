@@ -58,8 +58,8 @@ func TestEmbeddedAPIRuntimeHintConditions(t *testing.T) {
 		if d.Severity != diag.SeverityWarning {
 			t.Errorf("severity = %q, want warning", d.Severity)
 		}
-		if d.File != "src/api/hello.ts" {
-			t.Errorf("file = %q, want src/api/hello.ts", d.File)
+		if d.File != "" {
+			t.Errorf("file = %q, want none (build-wide note)", d.File)
 		}
 		if !strings.Contains(d.Message, "1 API route (src/api/hello.ts)") {
 			t.Errorf("unexpected message: %s", d.Message)
