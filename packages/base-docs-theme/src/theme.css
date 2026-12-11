@@ -7,8 +7,9 @@
 
 /* Plain :root (0-1-0), not :root[data-theme="light"]: the light values need no
    extra weight (the dark rules exclude data-theme="light"), and at 0-2-0 they
-   outranked the phone rule that raises --toc-bar-height and a design system
-   mapping --krate-* at :root. */
+   would outrank a design system mapping --krate-* at :root. --toc-bar-height
+   stays 0: the page contents button sits in the navbar, so the sticky chrome
+   is the navbar alone. It is kept for stylesheets that still read it. */
 :root {
     color-scheme: light;
     --sidebar-width: 280px;
@@ -195,8 +196,8 @@
 }
 
 html {
-    /* Anchored headings must not hide beneath the sticky chrome;
-       --chrome-height includes the mobile TOC bar. */
+    /* Anchored headings must not hide beneath the sticky chrome. Headings
+       take no scroll-margin of their own: the two offsets would add up. */
     scroll-padding-top: calc(var(--chrome-height) + 1rem);
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
@@ -356,8 +357,7 @@ a:hover {
 .social-link,
 .sidebar-close,
 .sidebar-toggle,
-.theme-toggle,
-.toc-mobile-toggle {
+.theme-toggle {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -380,8 +380,7 @@ a:hover {
 .social-link:hover,
 .sidebar-close:hover,
 .sidebar-toggle:hover,
-.theme-toggle:hover,
-.toc-mobile-toggle:hover {
+.theme-toggle:hover {
     background: var(--color-muted-bg);
     border-color: color-mix(in srgb, var(--color-border) 60%, var(--color-fg));
     color: var(--color-fg);
@@ -966,7 +965,6 @@ a:hover {
     position: relative;
     color: var(--color-fg);
     text-wrap: balance;
-    scroll-margin-top: calc(var(--chrome-height) + 1rem);
 }
 
 .docs-content h1 {
@@ -1874,7 +1872,9 @@ a.docs-tag:hover {
     opacity: 1;
 }
 
-.toc-mobile-shell {
+/* Page contents inside the mobile drawer; the right-hand TOC covers wide
+   screens. */
+.sidebar-toc {
     display: none;
 }
 
@@ -1933,18 +1933,10 @@ pre.mermaid,
 
 /* Responsive */
 
-/* Tablet and mobile: drawer sidebar, TOC sheet under a sticky bar. */
+/* Tablet and mobile: one navbar row and a drawer that holds the page
+   contents above the site nav. The navbar is the only sticky layer, so
+   --chrome-height stays at its :root value. */
 @media (max-width: 1023px) {
-    :root {
-        --toc-bar-height: 48px;
-        --chrome-height: calc(var(--header-height) + var(--toc-bar-height));
-    }
-
-    /* No TOC on this page: do not reserve space for the absent bar. */
-    html:not(:has(.toc-mobile-toggle)) {
-        --toc-bar-height: 0px;
-    }
-
     .sidebar-overlay,
     .toc-overlay {
         z-index: 102;
@@ -1969,41 +1961,21 @@ pre.mermaid,
         flex-direction: column;
     }
 
-    .toc-mobile-shell {
-        display: block;
-        position: sticky;
-        top: var(--header-height);
-        z-index: 97;
-        background: var(--navbar-bg);
-        backdrop-filter: blur(var(--blur-intensity));
-        -webkit-backdrop-filter: blur(var(--blur-intensity));
-        border-bottom: 1px solid var(--color-border);
+    .toc {
+        display: none;
     }
 
-    .toc-mobile-toggle {
-        width: 100%;
-        height: var(--toc-bar-height);
-        padding: 0 1.5rem;
-        padding-left: max(1.5rem, env(safe-area-inset-left));
-        padding-right: max(1.5rem, env(safe-area-inset-right));
-        border: none;
-        border-radius: 0;
-        justify-content: space-between;
-    }
-
-    .toc-mobile-toggle:hover {
-        background: transparent;
-    }
-
-    .toc-mobile-copy {
+    .sidebar-toc {
         display: flex;
+        flex: none;
         flex-direction: column;
-        align-items: flex-start;
-        min-width: 0;
-        text-align: left;
+        margin: 1rem 0.75rem 0;
+        padding-bottom: 0.75rem;
+        border-bottom: 1px solid var(--color-sidebar-border);
     }
 
-    .toc-mobile-label {
+    .sidebar-toc-label {
+        padding: 0.25rem 0.75rem 0.375rem;
         font-size: 0.6875rem;
         font-weight: 650;
         letter-spacing: 0.04em;
@@ -2011,60 +1983,32 @@ pre.mermaid,
         color: var(--color-muted);
     }
 
-    .toc-current {
-        max-width: 70vw;
-        overflow: hidden;
+    .sidebar-toc-link {
+        display: flex;
+        align-items: center;
+        min-height: 40px;
+        padding: 0.375rem 0.75rem;
+        border-radius: var(--radius);
+        border-left: 2px solid transparent;
         font-size: 0.875rem;
-        font-weight: 600;
+        line-height: 1.35;
+        color: var(--color-muted);
+    }
+
+    .sidebar-toc-sub {
+        padding-left: 1.5rem;
+    }
+
+    .sidebar-toc-link:hover {
+        background: var(--color-muted-bg);
         color: var(--color-fg);
-        white-space: nowrap;
-        text-overflow: ellipsis;
     }
 
-    /* The TOC becomes a top sheet anchored below the sticky chrome. */
-    .toc {
-        display: block;
-        position: fixed;
-        top: var(--chrome-height);
-        left: 0;
-        right: 0;
-        width: auto;
-        padding: 0;
-        z-index: 96;
-        background: var(--color-bg);
-        border-bottom: 1px solid var(--color-border);
-        box-shadow: 0 16px 32px -12px rgba(0, 0, 0, 0.2);
-        overflow: hidden;
-        opacity: 0;
-        max-height: 0;
-        visibility: hidden;
-        transition: max-height 0.25s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, visibility 0.25s;
-    }
-
-    .toc.open {
-        opacity: 1;
-        visibility: visible;
-        max-height: min(70vh, 30rem);
-        max-height: min(70dvh, 30rem);
-    }
-
-    .toc-panel {
-        position: static;
-        height: auto;
-        max-height: inherit;
-        overflow-y: auto;
-        padding: 0.75rem 1.5rem 1rem;
-        padding-left: max(1.5rem, env(safe-area-inset-left));
-        padding-right: max(1.5rem, env(safe-area-inset-right));
-    }
-
-    .toc-header {
-        display: none;
-    }
-
-    .toc-nav {
-        max-height: none;
-        overflow: visible;
+    .sidebar-toc-link.active {
+        border-left-color: var(--color-primary);
+        border-radius: 0 var(--radius) var(--radius) 0;
+        color: var(--color-primary);
+        font-weight: 500;
     }
 
     .docs-main {
@@ -2072,8 +2016,16 @@ pre.mermaid,
         padding-bottom: max(3.5rem, env(safe-area-inset-bottom));
     }
 
+    /* The actions fill the row after the title and sit at its right edge. */
     .navbar-actions {
         flex: 1 1 auto;
+        justify-content: flex-end;
+    }
+
+    .navbar-title {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
     }
 
     /* Switchers and the theme toggle move into the drawer; the navbar keeps
@@ -2096,6 +2048,12 @@ pre.mermaid,
         min-height: 44px;
     }
 
+    /* Navbar icon buttons: one 44px square each, matching search. */
+    .docs-navbar :is(.sidebar-toggle, .social-link) {
+        width: 44px;
+        height: 44px;
+    }
+
     .toc-link {
         display: flex;
         align-items: center;
@@ -2112,9 +2070,16 @@ pre.mermaid,
         height: 44px;
     }
 
-    .krate-search-trigger {
+    .krate-docs-search-trigger {
         min-width: 44px;
         min-height: 44px;
+    }
+
+    /* Keep the anchor inside the narrow page gutter. */
+    .docs-content .heading-anchor {
+        left: -1rem;
+        width: 1rem;
+        font-size: 0.75em;
     }
 
     .krate-switcher > summary {
@@ -2130,10 +2095,6 @@ pre.mermaid,
         padding: 0 1rem;
         padding-left: max(1rem, env(safe-area-inset-left));
         padding-right: max(1rem, env(safe-area-inset-right));
-    }
-
-    .toc-mobile-toggle {
-        padding: 0 1rem;
     }
 
     .docs-main {
@@ -2157,13 +2118,6 @@ pre.mermaid,
     }
 
     .docs-content h1 { font-size: 1.9rem; }
-
-    /* Keep the anchor inside the narrow page gutter. */
-    .docs-content .heading-anchor {
-        left: -1rem;
-        width: 1rem;
-        font-size: 0.75em;
-    }
 
     .docs-content pre,
     .docs-content .krate-code-block pre {
@@ -2204,7 +2158,6 @@ pre.mermaid,
 
 @media (min-width: 1024px) {
     .sidebar-toggle,
-    .toc-mobile-shell,
     .sidebar-close,
     .sidebar-header,
     .sidebar-overlay,
@@ -2287,7 +2240,6 @@ pre.mermaid,
     .sidebar-overlay,
     .toc,
     .toc-overlay,
-    .toc-mobile-shell,
     .docs-nav,
     .docs-feedback,
     .docs-edit-link,

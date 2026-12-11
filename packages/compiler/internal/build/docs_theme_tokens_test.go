@@ -106,9 +106,10 @@ func declSelectors(css, decl string) []string {
 
 // TestBaseDocsThemeTokensAndFonts checks the docs theme's tokens (layout,
 // fonts, the --krate-* bridge) are declared on plain :root, never under a
-// data-theme selector, so the phone rule raises --toc-bar-height in light
-// mode too and a design system mapping --krate-* at :root is not outranked;
-// and that the theme's fonts are still declared and preloaded.
+// data-theme selector, so a design system mapping --krate-* at :root is not
+// outranked; that the narrow-screen header is one row (no sticky contents
+// bar, the page contents live in the drawer); and that the theme's fonts are
+// still declared and preloaded.
 func TestBaseDocsThemeTokensAndFonts(t *testing.T) {
 	html, css := buildBaseDocsThemeSite(t)
 	for _, decl := range []string{"--toc-bar-height: 0px", "--krate-primary: var(--color-action)", "--font-sans:"} {
@@ -117,8 +118,11 @@ func TestBaseDocsThemeTokensAndFonts(t *testing.T) {
 			t.Errorf("%s is declared under %q, want :root and no data-theme selector", decl, sels)
 		}
 	}
-	if !strings.Contains(css, "--toc-bar-height: 48px") {
-		t.Error("the phone rule for --toc-bar-height is missing")
+	if strings.Contains(css, "--toc-bar-height: 48px") || strings.Contains(html, "toc-mobile-shell") {
+		t.Error("narrow screens should not get a second sticky bar for the page contents")
+	}
+	if !strings.Contains(html, `class="sidebar-toc"`) || !strings.Contains(html, `href="#part"`) {
+		t.Errorf("the drawer should list the page contents:\n%.2000s", html)
 	}
 	if !strings.Contains(html, `rel="preload"`) || !strings.Contains(html, "inter") {
 		t.Errorf("the theme should preload its fonts:\n%.2000s", html)

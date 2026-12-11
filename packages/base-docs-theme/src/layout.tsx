@@ -162,16 +162,13 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
   const heroActions = props.hero && props.hero.actions && props.hero.actions.length > 0 ? props.hero.actions : null;
   const [theme, setTheme] = createSignal("light");
   const [sidebarOpen, setSidebarOpen] = createSignal(false);
-  const [tocOpen, setTocOpen] = createSignal(false);
 
   var themeBtnRef: HTMLElement | null = null;
   var themeSideBtnRef: HTMLElement | null = null;
   var sideBtnRef: HTMLElement | null = null;
   var overlayRef: HTMLElement | null = null;
   var sidebarRef: HTMLElement | null = null;
-  var tocBtnRef: HTMLElement | null = null;
-  var tocRef: HTMLElement | null = null;
-  var tocOverlayRef: HTMLElement | null = null;
+  var drawerTocRef: HTMLElement | null = null;
 
   onMount(function () {
     var saved = "";
@@ -182,10 +179,7 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
 
     var mq = window.matchMedia("(min-width: 1024px)");
     function onDesktop(e: MediaQueryListEvent) {
-      if (e.matches) {
-        setSidebarOpen(false);
-        setTocOpen(false);
-      }
+      if (e.matches) setSidebarOpen(false);
     }
     if (mq.addEventListener) mq.addEventListener("change", onDesktop);
     else if (mq.addListener) mq.addListener(onDesktop);
@@ -215,40 +209,44 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
     }
   });
 
+  // The drawer lists the page contents above the site nav on narrow screens.
+  // The desktop TOC tracks the current section; copy it when the drawer opens.
+  function markDrawerToc() {
+    if (!drawerTocRef) return;
+    var active = document.querySelector(".toc .toc-link.active");
+    var href = active ? active.getAttribute("href") : null;
+    var links = drawerTocRef.querySelectorAll(".sidebar-toc-link");
+    for (var i = 0; i < links.length; i++) {
+      var hit = href !== null && links[i].getAttribute("href") === href;
+      links[i].classList.toggle("active", hit);
+      if (hit) links[i].setAttribute("aria-current", "location");
+      else links[i].removeAttribute("aria-current");
+    }
+  }
+
   createEffect(function () {
     var open = sidebarOpen();
     if (sidebarRef) sidebarRef.classList.toggle("open", open);
     if (overlayRef) overlayRef.classList.toggle("open", open);
     if (sideBtnRef) sideBtnRef.setAttribute("aria-expanded", open ? "true" : "false");
-    if (open) setTocOpen(false);
+    if (open) markDrawerToc();
   });
 
-  createEffect(function () {
-    var open = tocOpen();
-    if (tocRef) tocRef.classList.toggle("open", open);
-    if (tocOverlayRef) tocOverlayRef.classList.toggle("open", open);
-    if (tocBtnRef) tocBtnRef.setAttribute("aria-expanded", open ? "true" : "false");
-    if (open) setSidebarOpen(false);
-  });
-
-  // Lock background scrolling while a mobile drawer/sheet is open. The drawer
-  // and TOC never open together (each closes the other), so either flag is
-  // enough to decide the lock.
+  // Lock background scrolling while the mobile drawer is open.
   createEffect(function () {
     if (typeof document === "undefined" || !document.body) return;
-    document.body.classList.toggle("krc-nav-open", sidebarOpen() || tocOpen());
+    document.body.classList.toggle("krc-nav-open", sidebarOpen());
   });
 
   function onKeydown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      setSidebarOpen(false);
-      setTocOpen(false);
-    }
+    if (e.key !== "Escape" || !sidebarOpen()) return;
+    // Hand focus back to the button that opened the drawer.
+    setSidebarOpen(false);
+    if (sideBtnRef) sideBtnRef.focus({ preventScroll: true });
   }
 
   function closeNav() {
     setSidebarOpen(false);
-    setTocOpen(false);
   }
 
   function toggleTheme() {
@@ -328,23 +326,7 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
         </div>
       </header>
 
-      {showToc && (
-        <div class="toc-mobile-shell">
-          <button class="toc-mobile-toggle" id="toc-toggle" ref={tocBtnRef} aria-label="Toggle table of contents" aria-controls="toc" aria-expanded="false" onClick={() => setTocOpen(!tocOpen())}>
-            <span class="toc-mobile-copy">
-              <span class="toc-mobile-label">{tocHeading}</span>
-              <span class="toc-current" id="toc-current"></span>
-            </span>
-            <Icon name="tabler:chevron-down" width="18" height="18" />
-          </button>
-        </div>
-      )}
-
       <div class="sidebar-overlay" id="sidebar-overlay" ref={overlayRef} onClick={closeNav}></div>
-
-      {showToc && (
-        <div class="toc-overlay" id="toc-overlay" ref={tocOverlayRef} onClick={closeNav}></div>
-      )}
 
       <nav class="sidebar" id="sidebar" aria-label="Documentation" ref={sidebarRef}>
         <div class="sidebar-header">
@@ -392,6 +374,20 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
             </button>
           </div>
         </div>
+        {showToc && (
+          <nav class="sidebar-toc" aria-labelledby="sidebar-toc-label" ref={drawerTocRef}>
+            <div class="sidebar-toc-label" id="sidebar-toc-label">{tocHeading}</div>
+            {tocItems.map((item) => (
+              <a
+                class={`sidebar-toc-link${item.depth <= 2 ? "" : " sidebar-toc-sub"}`}
+                href={`#${item.id}`}
+                onClick={closeNav}
+              >
+                {item.html ? <span dangerouslySetInnerHTML={{ __html: item.html }} /> : item.title}
+              </a>
+            ))}
+          </nav>
+        )}
         <SidebarNav items={props.sidebarItems} currentPath={props.currentPath} onNavigate={closeNav} />
       </nav>
 
@@ -401,7 +397,8 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
           {props.titleHTML && (
             <div class="docs-content docs-title" data-pagefind-body dangerouslySetInnerHTML={{ __html: props.titleHTML }} />
           )}
-          {description && <p class="docs-description">{description}</p>}
+          {/* A hero page shows its tagline instead of the description lead. */}
+          {description && !(isHero && heroTagline) && <p class="docs-description">{description}</p>}
           {isHero && (
             <section class="docs-hero">
               <h1 class="docs-hero-title">{heroTitle}</h1>
@@ -485,7 +482,7 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
         </main>
 
         {showToc && (
-          <aside class="toc" id="toc" ref={tocRef}>
+          <aside class="toc" id="toc">
             <div class="toc-panel">
               <div class="toc-header">
                 <Icon name="lucide:text-align-start" width="16" height="16" />
