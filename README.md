@@ -2,17 +2,17 @@
 
 # Krate
 
-**Write the React and Next.js code you already write. Ship static HTML and a small signals runtime.**
+**Write React and Next.js. Ship no React.**
 
-Krate is a Go-native web framework. You write React-style TSX components
-(`useState`, `useEffect`, `className`, and the rest of the common hooks) and
-Next.js-style pages, or let `krate migrate nextjs` move an App Router or Pages
-Router project over. The Krate compiler lowers them to static HTML plus a
-small signal-based hydration bundle (about 22 KB gzipped for a counter page),
-with no React on the page. One Go binary does the work: no bundler subprocess
-and no Node.js required for core compilation. When you need a server, Krate adds
-SSR, ISR, streaming, API routes and server actions on top of the same pages. The
-same compiler also targets desktop apps (Krate Native).
+Krate is a Go-native, static-first web framework. You write React-style TSX
+components (`useState`, `useEffect`, `className`, and the rest of the common
+hooks) and Next.js-style pages, or let `krate migrate nextjs` move an App Router
+or Pages Router project over. Pages prerender to HTML by default, and any route
+can switch to SSR, ISR, streaming SSR or partial prerendering, with API routes
+and server actions alongside. The browser gets a small signal-based runtime
+(about 22 KB gzipped for a counter page) instead of React. One Go binary does
+the work: no bundler subprocess and no Node.js required for core compilation.
+The same compiler also targets desktop apps (Krate Native).
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26+-00ADD8.svg)](https://go.dev/)
@@ -24,8 +24,8 @@ same compiler also targets desktop apps (Krate Native).
 
 - **Go-native compiler** - custom lexer, parser, bundler, CSS pipeline and renderer in one binary.
 - **React and Next.js code in, no React out** - most React components compile as written (hooks, context, refs, events, Suspense, class components; see the [compatibility matrix](https://krate.js.org/docs/guides/compatibility/)), and compiled React packages run as small Preact islands. Underneath is fine-grained reactivity with `createSignal` / `createEffect` / `createMemo`, which you can also use directly. Production builds ship only the runtime features a site references.
-- **Static-first** - every page is pre-rendered to HTML. Hydration binds signals to the DOM via `data-k`/`data-kh` markers.
-- **Server when you want it** - SSR, ISR (`revalidate`) and per-region streaming, plus [server actions](https://krate.js.org/docs/guides/server-actions/) (`"use server"`) and [caching and revalidation](https://krate.js.org/docs/guides/caching-and-revalidation/).
+- **Static-first, not static-only** - pages pre-render to HTML by default; switch a route to SSR, ISR, streaming or partial prerendering when it needs a server. Hydration binds signals to the DOM via `data-k`/`data-kh` markers.
+- **Server when you want it** - SSR, ISR (`revalidate`), per-region streaming and [partial prerendering](https://krate.js.org/docs/reference/config/#partial-prerendering-ppr) (`ppr`), plus [server actions](https://krate.js.org/docs/guides/server-actions/) (`"use server"`) and [caching and revalidation](https://krate.js.org/docs/guides/caching-and-revalidation/).
 - **API routes in TypeScript or Go** - `src/api/` routes run on an embedded QuickJS runtime by default, or on a Node, Bun or Deno sidecar. Go routes compile into the same `/api/*` namespace. See [API routes](https://krate.js.org/docs/features/api-routes/).
 - **File-based routing** - `src/pages/` maps to URLs, with nested routes, dynamic segments (`[param]`), and `_layout.tsx` layouts.
 - **Component tiers** - static, client, server (`@server`) and runtime (`@runtime`, rendered at request time by the sidecar) components in one page. Server and runtime components can also be written in Go.

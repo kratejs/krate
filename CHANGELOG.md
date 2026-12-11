@@ -47,7 +47,7 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 ### Docs and scaffolds
 
 - The benchmarks table names the runtime on every Krate TypeScript API row (`Krate - TS API route (node)`, `Krate - TS API route (QuickJS, embedded default)`), lists Krate's rows first, and notes that self-hosted servers with Node or Bun should set `ssr.apiRuntime: "node"`.
-- The README and the site landing page lead with writing the React and Next.js code you already write, compiled to static HTML and a small signals runtime with no React on the page.
+- The README, the site landing page and the `@krate/core` description lead with "Write React and Next.js. Ship no React." and describe Krate as static-first, not static-only: pages prerender by default and any route can switch to SSR, ISR, streaming SSR or partial prerendering.
 - `create-krate-app` and `create-krate-docs` scaffold a `CLAUDE.md` that imports `AGENTS.md`, so Claude Code picks up the same guidance.
 
 ### Smaller client JavaScript

@@ -18,18 +18,18 @@ export default function Home() {
     <>
       <Head>
         <title>Krate - Go-native web framework</title>
-        <meta name="description" content="Write the React and Next.js code you already write. Krate compiles it to static HTML and a small signals runtime, with no React on the page." />
+        <meta name="description" content="Write React and Next.js. Ship no React. Static-first pages with SSR, ISR, streaming and PPR per route, compiled by one Go binary." />
       </Head>
 
       <section class="hero">
-        <h1 class="hero-title">Web applications with the power of a compiler.</h1>
+        <h1 class="hero-title">Write React and Next.js. Ship no React.</h1>
         <p class="hero-subtitle">
-          Write the React and Next.js code you and your agents already write.
-          Krate compiles it to static HTML and a small signal-based hydration
-          bundle (about {kb(krateBuild.clientJsGzipBytes!)} gzipped for a counter page), with no React on the
-          page, from one Go binary. File-based routing, SSR/ISR/streaming, a CSS
-          pipeline and a plugin system come with it, and you can drop into Go for
-          server components and API routes whenever you want.
+          Static-first: pages prerender to HTML by default, and any route can
+          switch to SSR, ISR, streaming SSR or partial prerendering. One Go binary
+          compiles it all, shipping a small signals runtime (about {kb(krateBuild.clientJsGzipBytes!)} gzipped
+          for a counter page) instead of React. File-based routing, a CSS pipeline
+          and a plugin system come with it, and you can drop into Go for
+server components and API routes whenever you want.
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary" href="/docs/">Read the docs</a>
