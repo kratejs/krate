@@ -324,7 +324,7 @@ func printCommandUsage(w io.Writer, cmd string) {
 		fmt.Fprintf(w, "Provided by the @krate/core npm wrapper, which delegates to create-krate-app.\n")
 	case "mcp":
 		fmt.Fprintf(w, "Usage: krate mcp [dir] [--http] [--host 127.0.0.1] [--port 7331] [--token TOKEN]\n")
-		fmt.Fprintf(w, "       krate mcp install [dir] [--client claude|cursor|vscode|all] [--dry-run] [--force]\n\n")
+		fmt.Fprintf(w, "       krate mcp install [dir] [--client claude|cursor|vscode|all] [--allow-tasks L] [--dry-run] [--force]\n\n")
 		fmt.Fprintf(w, "Run the MCP server (Model Context Protocol) over stdio by default.\n")
 		fmt.Fprintf(w, "  --http        Serve Streamable HTTP at /mcp instead\n")
 		fmt.Fprintf(w, "  --host H      HTTP bind host (default 127.0.0.1; non-loopback needs --token)\n")
@@ -336,6 +336,7 @@ func printCommandUsage(w io.Writer, cmd string) {
 		fmt.Fprintf(w, "Subcommands:\n")
 		fmt.Fprintf(w, "  install       Write project MCP client config (.mcp.json, .cursor/mcp.json, .vscode/mcp.json)\n")
 		fmt.Fprintf(w, "    --client C  Client to configure: claude, cursor, vscode, or all (default: all)\n")
+		fmt.Fprintf(w, "    --allow-tasks L  Add --allow-tasks L to the written server args (dev, browser, typecheck, format, test)\n")
 		fmt.Fprintf(w, "    --dry-run   Print planned changes without writing files\n")
 		fmt.Fprintf(w, "    --force     Replace an existing differing \"krate\" entry\n")
 	default:

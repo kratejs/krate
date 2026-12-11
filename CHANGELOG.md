@@ -9,6 +9,9 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Compiler
 
+- New apps scaffolded by `create-krate-app` ship a `.mcp.json` that starts `krate mcp` with
+  `--allow-tasks typecheck`, so agents get the MCP `typecheck` tool from the first session, and
+  `krate mcp install --allow-tasks <list>` writes the same opt-in into the client configs of existing projects.
 - Production `krate build` prints a one-time `KR7161` warning when `ssr.apiRuntime` is unset, at least one
   JS/TS API route runs on the embedded QuickJS runtime, `node` or `bun` is on `PATH`, and the deploy target
   uses `krate serve` (or `docker`), pointing to `ssr.apiRuntime: "node"` / `"bun"` for higher throughput or

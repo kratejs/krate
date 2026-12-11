@@ -38,14 +38,22 @@ describe('template dotfile renames', () => {
 describe('mcpConfig', () => {
   it('starts the local krate through npx without installing', () => {
     expect(JSON.parse(mcpConfig('linux'))).toEqual({
-      mcpServers: { krate: { command: 'npx', args: ['--no', 'krate', 'mcp'] } },
+      mcpServers: {
+        krate: {
+          command: 'npx',
+          args: ['--no', 'krate', 'mcp', '--allow-tasks', 'typecheck'],
+        },
+      },
     });
   });
 
   it('wraps npx in cmd /c on Windows', () => {
     expect(JSON.parse(mcpConfig('win32'))).toEqual({
       mcpServers: {
-        krate: { command: 'cmd', args: ['/c', 'npx', '--no', 'krate', 'mcp'] },
+        krate: {
+          command: 'cmd',
+          args: ['/c', 'npx', '--no', 'krate', 'mcp', '--allow-tasks', 'typecheck'],
+        },
       },
     });
   });

@@ -72,6 +72,41 @@ type mcpInstallOptions struct {
 	// the target's default (`krate mcp`).
 	Command string
 	Args    []string
+	// AllowTasks adds `--allow-tasks <list>` to every entry's args so the
+	// client starts the server with those gated tools enabled.
+	AllowTasks []string
+}
+
+// mcpInstallTasks are the gated task names `--allow-tasks` accepts.
+var mcpInstallTasks = []string{"dev", "browser", "typecheck", "format", "test"}
+
+// normalizeMCPAllowTasks validates and de-duplicates task names, keeping the
+// order they were given in.
+func normalizeMCPAllowTasks(tasks []string) ([]string, error) {
+	var out []string
+	seen := map[string]bool{}
+	for _, t := range tasks {
+		t = strings.TrimSpace(t)
+		if t == "" || seen[t] {
+			continue
+		}
+		valid := false
+		for _, v := range mcpInstallTasks {
+			if t == v {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return nil, diag.Diagnostic{
+				Message: fmt.Sprintf("unknown task %q for --allow-tasks", t),
+				Hint:    "use a comma list of: " + strings.Join(mcpInstallTasks, ", "),
+			}
+		}
+		seen[t] = true
+		out = append(out, t)
+	}
+	return out, nil
 }
 
 // mcpLauncher picks the command an MCP client runs to start `krate mcp`.
@@ -104,7 +139,7 @@ type mcpInstallResult struct {
 }
 
 func printMCPInstallUsage(w io.Writer) {
-	writeHelp(w, "Usage: krate mcp install [dir] [--client claude|cursor|vscode|all] [--dry-run] [--force]\n\n")
+	writeHelp(w, "Usage: krate mcp install [dir] [--client claude|cursor|vscode|all] [--allow-tasks L] [--dry-run] [--force]\n\n")
 	writeHelp(w, "Write project-scoped MCP client config files for `krate mcp`.\n")
 	writeHelp(w, "Merges into existing JSON files, preserving other servers and top-level keys.\n\n")
 	writeHelp(w, "Clients:\n")
@@ -114,6 +149,7 @@ func printMCPInstallUsage(w io.Writer) {
 	writeHelp(w, "  all       All of the above (default)\n\n")
 	writeHelp(w, "Flags:\n")
 	writeHelp(w, "  --client C  Client to configure: claude, cursor, vscode, or all (default: all)\n")
+	writeHelp(w, "  --allow-tasks L  Start the server with gated tools enabled: dev, browser, typecheck, format, test (comma list)\n")
 	writeHelp(w, "  --dry-run   Print planned changes without writing files\n")
 	writeHelp(w, "  --force     Replace an existing differing \"krate\" entry\n")
 }
@@ -149,6 +185,8 @@ func runMCPInstall(flags cliFlags, rest []string) {
 		Force:   flags.Force,
 		Command: command,
 		Args:    args,
+
+		AllowTasks: flags.AllowTasks,
 	}
 	results, errs := installMCPConfigs(absRoot, opts)
 	if len(errs) > 0 {
@@ -184,12 +222,21 @@ func installMCPConfigs(root string, opts mcpInstallOptions) ([]mcpInstallResult,
 		return nil, []error{err}
 	}
 
+	tasks, err := normalizeMCPAllowTasks(opts.AllowTasks)
+	if err != nil {
+		return nil, []error{err}
+	}
+
 	var results []mcpInstallResult
 	var errs []error
 	for _, t := range targets {
 		if opts.Command != "" {
 			t.Entry.Command = opts.Command
 			t.Entry.Args = opts.Args
+		}
+		if len(tasks) > 0 {
+			args := append([]string(nil), t.Entry.Args...)
+			t.Entry.Args = append(args, "--allow-tasks", strings.Join(tasks, ","))
 		}
 		res, terr := planMCPConfigFile(root, t, opts.Force)
 		if terr != nil {

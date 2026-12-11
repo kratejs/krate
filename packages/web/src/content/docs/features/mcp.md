@@ -48,7 +48,15 @@ overwritten.
 krate mcp install --client claude    # claude, cursor, vscode, or all
 krate mcp install --dry-run          # preview without writing
 krate mcp install --force            # replace an existing differing krate entry
+krate mcp install --allow-tasks typecheck   # also enable gated tools (dev, browser, typecheck, format, test)
 ```
+
+New apps from `create-krate-app` already ship a `.mcp.json` that starts the server
+with `--allow-tasks typecheck`, so agents have the `typecheck` tool from the first
+session. The opt-in lives in the committed client config because `.krate/mcp.json`
+is gitignored in scaffolds. For an existing project, `krate mcp install
+--allow-tasks typecheck` writes the same flag into each client config (an existing
+`"krate"` entry that differs only by this flag needs `--force` to be replaced).
 
 Newly scaffolded apps from `create-krate-app` include a `.mcp.json` that uses
 the `npx --no` form.
@@ -578,7 +586,9 @@ file itself. Those require an explicit `allow` entry. A committed policy at
   `dev` enables `dev_server`, `typecheck` enables the `typecheck` tool, and
   `browser` enables `page_check` and `browser_eval`. The default is `build` and
   `check`. `krate mcp --allow-tasks dev,browser` adds tasks for one session on
-  top of this list. A gated tool that is not enabled is left out of
+  top of this list; new scaffolds pass `--allow-tasks typecheck` in `.mcp.json`,
+  and `krate mcp install --allow-tasks typecheck` does the same for existing
+  projects. A gated tool that is not enabled is left out of
   `tools/list`, and calling it returns what to enable. Generated/output trees
   (`node_modules`, `dist`, `.krate`, `build`) are never writable.
 - **`tools`** selects the listed tool profile: `core` (default) or `all`.
