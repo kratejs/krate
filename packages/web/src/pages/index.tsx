@@ -18,7 +18,7 @@ export default function Home() {
     <>
       <Head>
         <title>Krate - Go-native web framework</title>
-        <meta name="description" content="Krate compiles the React and Next.js code you already write to static HTML and a small signals runtime, with no React on the page. SSR, streaming and TS or Go API routes when needed." />
+        <meta name="description" content="Write the React and Next.js code you already write. Krate compiles it to static HTML and a small signals runtime, with no React on the page." />
       </Head>
 
       <section class="hero">
