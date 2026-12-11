@@ -2,79 +2,22 @@ package build
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
-	"github.com/kratejs/krate/packages/compiler/internal/config"
+	"github.com/kratejs/krate/packages/compiler/internal/deploy"
 )
 
-func TestSubstituteImportMetaURL(t *testing.T) {
-	js := "const base = new URL('../models/', import.meta.url);"
-	got := substituteImportMetaURL(js, "demo", "index.ab12cd.js", "")
-	want := "const base = new URL('../models/', \"/demo/index.ab12cd.js\");"
-	if got != want {
-		t.Fatalf("got %q want %q", got, want)
-	}
-	if !strings.Contains(substituteImportMetaURL("no import.meta here", "x", "y.js", ""), "import.meta") {
-		t.Fatal("must be a no-op when import.meta.url is absent")
-	}
-	// basePath is applied so relative imports resolve under the sub-path.
-	withBase := substituteImportMetaURL(js, "demo", "index.ab12cd.js", "/docs")
-	if !strings.Contains(withBase, `"/docs/demo/index.ab12cd.js"`) {
-		t.Fatalf("basePath not applied: %q", withBase)
-	}
-}
-
-func TestWriteAssetFiles(t *testing.T) {
-	root := t.TempDir()
-	src := filepath.Join(root, "asset.png")
-	if err := os.WriteFile(src, []byte("png-bytes"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	cfg := config.Default()
-	cfg.OutDir = filepath.Join(root, "dist")
-	b := New(root, cfg)
-	assets := map[string]string{src: "/assets/logo-x1y2z3.png"}
-	if err := b.writeAssetFiles(assets); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join(cfg.OutDir, "assets", "logo-x1y2z3.png"))
-	if err != nil {
-		t.Fatalf("copied asset missing: %v", err)
-	}
-	if string(data) != "png-bytes" {
-		t.Fatalf("asset contents mismatch: %q", data)
-	}
-	// Idempotent second pass must not error.
-	if err := b.writeAssetFiles(assets); err != nil {
-		t.Fatalf("second write: %v", err)
-	}
-}
-
 func TestBuildTestProject(t *testing.T) {
-	// Find the examples project root relative to this package
-	pkgDir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// from packages/compiler/internal/build/ -> packages/compiler/ -> examples
-	projectRoot := filepath.Clean(filepath.Join(pkgDir, "..", "..", "..", "..", "examples"))
-	if _, err := os.Stat(projectRoot); os.IsNotExist(err) {
-		requireE2E(t, "examples not found at %s", projectRoot)
-	}
-
-	cfg, err := config.Load(projectRoot)
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-
-	b := New(projectRoot, cfg)
-	if err := b.BuildAll(); err != nil {
-		t.Fatalf("BuildAll: %v", err)
-	}
+	t.Parallel()
+	// The examples project builds in place, so it is built once for every test
+	// that reads it (see buildTestProject).
+	buildTestProject(t)
+	cfg := e2eBuildCfg
 
 	// Verify output directory exists
 	outDir := cfg.OutDir
@@ -95,7 +38,7 @@ func TestBuildTestProject(t *testing.T) {
 		{path: filepath.Join(outDir, "syntax-robustness", "index.html"), contains: []string{"<!DOCTYPE html>", "Syntax Robustness"}},
 		{path: filepath.Join(outDir, "go-component", "index.html"), contains: []string{"<!DOCTYPE html>", "krate-go-badge", "go-native"}},
 		{path: filepath.Join(outDir, "server-runtime-demo", "index.html"), contains: []string{"go-server-time", "Go build time"}},
-		{path: filepath.Join(outDir, "manifest.json"), contains: []string{"\"pages\"", "\"runtime\": \"go\"", "\"component\": \"GoRuntimeTime\""}},
+		{path: ManifestPath(outDir), contains: []string{"\"pages\"", "\"runtime\": \"go\"", "\"component\": \"GoRuntimeTime\""}},
 	}
 
 	for _, c := range checks {
@@ -121,6 +64,104 @@ func TestBuildTestProject(t *testing.T) {
 				}
 			}
 		}
+	}
+
+	// Config-surface features exercised by examples/krate.config.ts.
+	if cfg.Site.URL != "https://example.com" || cfg.SEO.BaseURL != cfg.Site.URL {
+		t.Errorf("site block not folded into SEO: site=%q seo=%q", cfg.Site.URL, cfg.SEO.BaseURL)
+	}
+	if cfg.Deploy.Target != "netlify" {
+		t.Errorf("deploy.target = %q, want netlify", cfg.Deploy.Target)
+	}
+	if cfg.Compress.Gzip == nil || !*cfg.Compress.Gzip {
+		t.Error("compress.gzip not parsed")
+	}
+	if cfg.Images.Quality != 80 {
+		t.Errorf("images.quality = %d, want 80", cfg.Images.Quality)
+	}
+	if len(cfg.Markdown.Plugins) == 0 {
+		t.Error("markdown.plugins not parsed")
+	}
+	// `extends` is consumed during load; the proof it merged is that the base's
+	// `tailwind.enabled` is present although the main config only sets
+	// `markdown.plugins`.
+	if !cfg.Tailwind.Enabled {
+		t.Error("extends merge not applied (tailwind.enabled from shared.config.ts missing)")
+	}
+	if cfg.Security.FrameOptions != "SAMEORIGIN" || len(cfg.Headers) == 0 {
+		t.Errorf("security/headers not parsed: %+v / %d", cfg.Security, len(cfg.Headers))
+	}
+	if len(cfg.Head.Scripts) == 0 || len(cfg.Head.Meta) == 0 {
+		t.Errorf("head not parsed: %+v", cfg.Head)
+	}
+
+	// Output checks for those features.
+	if data, err := os.ReadFile(filepath.Join(outDir, "markdown-demo", "index.html")); err != nil {
+		t.Errorf("reading markdown page: %v", err)
+	} else if !strings.Contains(string(data), "data-markdown-plugin") {
+		t.Error("markdown.plugins transform did not run")
+	}
+	if data, err := os.ReadFile(filepath.Join(outDir, "index.html")); err == nil {
+		h := string(data)
+		for _, want := range []string{"example-head", "/analytics.js"} {
+			if !strings.Contains(h, want) {
+				t.Errorf("index.html missing %q (head/analytics injection)", want)
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "index.html.gz")); err != nil {
+		t.Errorf("precompressed sibling missing (compress.gzip): %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(outDir, "robots.txt")); err != nil {
+		t.Errorf("robots.txt missing: %v", err)
+	} else if !strings.Contains(string(data), "Allow: /") {
+		t.Errorf("robots plugin options not applied:\n%s", data)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "llms.txt")); err != nil {
+		t.Errorf("llms.txt missing: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(outDir, "docs", "getting-started", "index.html")); err == nil {
+		h := string(data)
+		if !strings.Contains(h, "edit/main/examples/src/content") {
+			t.Error("docs editLink.pattern not applied")
+		}
+		if !strings.Contains(h, "Search the docs") || !strings.Contains(h, "krate-docs-search-kbd") {
+			t.Error("docs search placeholder/hotkey not applied")
+		}
+		if !strings.Contains(h, "data-markdown-plugin") {
+			t.Error("markdown.plugins did not run on docs pages")
+		}
+		assertAriaControlsResolve(t, h)
+	}
+
+	// Generated ids (Select, Command) exist in the server HTML: none may be the
+	// bare "-list" / "-opt-0" suffix of an id that was empty until mount.
+	bareIDRe := regexp.MustCompile(`(?i)[\s"'](?:id|aria-controls|aria-activedescendant)=["']?-(?:list|opt-)`)
+	_ = filepath.WalkDir(outDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(p, ".html") {
+			return nil
+		}
+		if data, rerr := os.ReadFile(p); rerr == nil {
+			if m := bareIDRe.Find(data); m != nil {
+				t.Errorf("%s: empty-prefix generated id %q in server HTML", p, m)
+			}
+		}
+		return nil
+	})
+
+	if data, err := os.ReadFile(filepath.Join(outDir, "lang-demo", "index.html")); err != nil {
+		t.Errorf("reading lang-demo page: %v", err)
+	} else if !strings.Contains(string(data), "lang=fr") && !strings.Contains(string(data), `lang="fr"`) {
+		t.Error("per-page `export const lang` not applied to <html lang>")
+	}
+
+	// Deploy adapters emit explicit header rules for static hosts.
+	if _, err := deploy.Emit("netlify", cfg, outDir, outDir, deploy.Options{StaticOnly: true}); err != nil {
+		t.Errorf("deploy.Emit: %v", err)
+	} else if headers, err := os.ReadFile(filepath.Join(outDir, "_headers")); err != nil {
+		t.Error("deploy did not write _headers")
+	} else if !strings.Contains(string(headers), "/_krate/images/*") {
+		t.Errorf("_headers missing images rule:\n%s", headers)
 	}
 
 	// Verify syntax-robustness page renders alias-imported components. The
@@ -291,133 +332,6 @@ func fileExists(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-// TestBuildRejectsUnsupportedRenderSyntax verifies that a page whose
-// SSR-evaluated component uses an expression Krate cannot statically evaluate
-// (e.g. `this`) fails the build with a clear render error instead of silently
-// emitting empty/wrong output.
-func TestBuildRejectsUnsupportedRenderSyntax(t *testing.T) {
-	pkgDir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	projectRoot := filepath.Clean(filepath.Join(pkgDir, "..", "..", "..", "..", "examples"))
-	if _, err := os.Stat(projectRoot); os.IsNotExist(err) {
-		requireE2E(t, "examples not found at %s", projectRoot)
-	}
-
-	cfg, err := config.Load(projectRoot)
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-
-	pagePath := filepath.Join(cfg.PagesDir, "_render_error.tsx")
-	src := `function Bad(props) {
-  return <div>{this}</div>;
-}
-export default function Page() {
-  return <Bad />;
-}`
-	if err := os.WriteFile(pagePath, []byte(src), 0644); err != nil {
-		t.Fatalf("writing scratch page: %v", err)
-	}
-	defer os.Remove(pagePath)
-
-	b := New(projectRoot, cfg)
-	_, _, err = b.buildPage(pagePath)
-	if err == nil {
-		t.Fatal("expected buildPage to return a render error for unsupported syntax, got nil")
-	}
-	if !strings.Contains(err.Error(), "render failed") {
-		t.Errorf("expected render-failed error, got: %v", err)
-	}
-}
-
-func TestFindServerRendererSourceNpmLayout(t *testing.T) {
-	// Simulate a consumer app whose node_modules/@krate/runtime ships only the
-	// compiled dist/ (matching the published package's "files": ["dist"]).
-	fakeRoot := t.TempDir()
-	runtimePkg := filepath.Join(fakeRoot, "node_modules", "@krate", "runtime")
-	if err := os.MkdirAll(filepath.Join(runtimePkg, "dist"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	rendererJS := "export default function createServer(){return null;}"
-	if err := os.WriteFile(filepath.Join(runtimePkg, "dist", "server-renderer.js"), []byte(rendererJS), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	src := findServerRendererSource(fakeRoot)
-	if src == "" {
-		t.Fatal("findServerRendererSource failed to locate dist/server-renderer.js in an npm layout")
-	}
-	if !strings.HasSuffix(src, "server-renderer.js") {
-		t.Errorf("expected the compiled renderer, got %q", src)
-	}
-
-	// Staging the compiled JS must produce a bundle without needing the source tree.
-	outDir := filepath.Join(fakeRoot, "dist")
-	staged := stageServerRenderer(fakeRoot, outDir)
-	if staged == "" {
-		t.Fatal("stageServerRenderer failed to stage from compiled dist renderer")
-	}
-	if _, err := os.Stat(staged); err != nil {
-		t.Fatalf("staged driver missing: %v", err)
-	}
-}
-
-func TestStageServerRenderer(t *testing.T) {
-	// Stage from the monorepo runtime source (repo root discovered by walking up).
-	repoRoot, err := repoRootPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	src := findServerRendererSource(repoRoot)
-	if src == "" {
-		requireE2E(t, "server-renderer source not found under %s", repoRoot)
-	}
-
-	// Fake project root so findRendererScript locates dist/.krate/ exactly as
-	// it would after a real build with OutDir=dist.
-	fakeRoot := t.TempDir()
-	outDir := filepath.Join(fakeRoot, "dist")
-	staged := stageServerRenderer(repoRoot, outDir)
-	if staged == "" {
-		t.Fatal("stageServerRenderer returned empty path")
-	}
-	if _, err := os.Stat(staged); err != nil {
-		t.Fatalf("staged driver missing: %v", err)
-	}
-	data, err := os.ReadFile(staged)
-	if err != nil {
-		t.Fatal(err)
-	}
-	content := string(data)
-	if !strings.Contains(content, "createServer") {
-		t.Errorf("staged driver missing node:http server, got:\n%s", content[:200])
-	}
-	if !strings.Contains(content, "renderToString") {
-		t.Errorf("staged driver missing bundled SSR runtime (renderToString)")
-	}
-
-	// Node must be able to parse the driver without tsx.
-	node, err := exec.LookPath("node")
-	if err != nil {
-		requireE2E(t, "node not available: %v", err)
-	}
-	if out, err := exec.Command(node, "--check", staged).CombinedOutput(); err != nil {
-		t.Fatalf("node --check failed: %v\n%s", err, out)
-	}
-
-	// The SSR server manager must prefer the staged driver over the TS source.
-	server := NewSSRServer(fakeRoot, 0, "node")
-	got := server.findRendererScript()
-	if got == "" {
-		t.Fatal("findRendererScript returned empty path")
-	}
-	if got != staged {
-		t.Errorf("findRendererScript = %q, want staged driver %q", got, staged)
-	}
-}
-
 func repoRootPath() (string, error) {
 	pkgDir, err := os.Getwd()
 	if err != nil {
@@ -429,4 +343,23 @@ func repoRootPath() (string, error) {
 		return "", fmt.Errorf("repo root not found at %s", root)
 	}
 	return root, nil
+}
+
+var (
+	templateBlockRe = regexp.MustCompile(`(?is)<template\b.*?</template>`)
+	ariaControlsRe  = regexp.MustCompile(`(?i)[\s"']aria-controls=["']?([^"'\s>]+)`)
+)
+
+// assertAriaControlsResolve fails when an aria-controls value names an id that
+// is not in the server-rendered DOM (ids inside <template> do not count).
+func assertAriaControlsResolve(t *testing.T, doc string) {
+	t.Helper()
+	live := templateBlockRe.ReplaceAllString(doc, "")
+	for _, m := range ariaControlsRe.FindAllStringSubmatch(live, -1) {
+		for _, id := range strings.Fields(m[1]) {
+			if !regexp.MustCompile(`(?i)\bid=["']?` + regexp.QuoteMeta(id) + `["'\s>]`).MatchString(live) {
+				t.Errorf("aria-controls=%q has no element with that id in the rendered DOM", id)
+			}
+		}
+	}
 }

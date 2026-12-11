@@ -4,12 +4,18 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  copyFileSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { createInterface } from 'node:readline/promises';
+import { escapeDisplayName } from './escape.js';
+import { projectNames } from './names.js';
+import { ask } from './prompt.js';
+import { commandSpec } from './spawn.js';
+import { krateRange } from './version.js';
 import { stdin as input, stdout as output } from 'node:process';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -22,13 +28,13 @@ const pkg = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf-8'))
 };
 
 const c = {
-  reset: '\x1b[0m',
-  bold: '\x1b[1m',
-  dim: '\x1b[2m',
-  red: '\x1b[31m',
-  green: '\x1b[32m',
-  yellow: '\x1b[33m',
-  cyan: '\x1b[36m',
+  reset: '\x1B[0m',
+  bold: '\x1B[1m',
+  dim: '\x1B[2m',
+  red: '\x1B[31m',
+  green: '\x1B[32m',
+  yellow: '\x1B[33m',
+  cyan: '\x1B[36m',
 };
 
 type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
@@ -40,7 +46,7 @@ interface Options {
 }
 
 const HELP = `
-${c.bold}create-krate-docs${c.reset} — scaffold a new Krate documentation site
+${c.bold}create-krate-docs${c.reset} - scaffold a new Krate documentation site
 
 ${c.bold}Usage${c.reset}
   ${c.cyan}create-krate-docs${c.reset} [project-directory] [options]
@@ -67,26 +73,6 @@ function version(): void {
 function fail(message: string): never {
   process.stderr.write(`${c.red}Error:${c.reset} ${message}\n`);
   process.exit(1);
-}
-
-function toValidPackageName(name: string): string {
-  const cleaned = name
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, '-')
-    .replace(/[^a-z0-9-_]/g, '')
-    .replace(/^[^a-z]+/, '');
-  return cleaned || 'krate-docs';
-}
-
-function toDisplayName(name: string): string {
-  return (
-    name
-      .split(/[-_ ]+/)
-      .filter(Boolean)
-      .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-      .join(' ') || 'My Docs'
-  );
 }
 
 function detectPackageManager(): PackageManager {
@@ -143,21 +129,21 @@ function parseArgs(argv: string[]): Partial<Options> & { positional: string[] } 
   return opts;
 }
 
-async function promptProjectName(): Promise<string> {
-  const rl = createInterface({ input, output });
-  try {
-    const answer = await rl.question(
-      `${c.bold}What is your project named?${c.reset} `,
-    );
-    return answer.trim();
-  } finally {
-    rl.close();
-  }
+function promptProjectName(): Promise<string> {
+  return ask(`${c.bold}What is your project named?${c.reset} `, input, output);
 }
+
+const SKIP_DIRS = new Set(['node_modules', 'dist', '.krate']);
+const TEXT_EXT = new Set([
+  '', '.json', '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.md', '.mdx',
+  '.css', '.html', '.htm', '.svg', '.txt', '.yml', '.yaml', '.toml', '.xml',
+  '.map', '.webmanifest', '.go', '.mod', '.sum',
+]);
 
 function walkDir(dir: string): string[] {
   const out: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory() && SKIP_DIRS.has(entry.name)) continue;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) out.push(...walkDir(full));
     else out.push(full);
@@ -179,11 +165,17 @@ function copyTemplate(
     // a dotless `gitignore` file and we restore the leading dot here.
     const destRel = basename(rel) === 'gitignore' ? join(dirname(rel), '.gitignore') : rel;
     const dest = join(destDir, destRel);
-    let content = readFileSync(src, 'utf-8');
-    for (const [key, value] of Object.entries(vars)) {
-      content = content.split(key).join(value);
-    }
     mkdirSync(dirname(dest), { recursive: true });
+    if (!TEXT_EXT.has(extname(src).toLowerCase())) {
+      copyFileSync(src, dest);
+      continue;
+    }
+    let content = readFileSync(src, 'utf-8');
+    const ext = extname(src);
+    for (const [key, value] of Object.entries(vars)) {
+      const v = key === '__PROJECT_DISPLAY_NAME__' ? escapeDisplayName(ext, value) : value;
+      content = content.split(key).join(v);
+    }
     writeFileSync(dest, content);
   }
 }
@@ -197,9 +189,13 @@ function installDependencies(pm: PackageManager, dir: string): void {
   process.stdout.write(
     `\n${c.bold}Installing dependencies with ${pm}...${c.reset}\n\n`,
   );
-  const result = spawnSync(pm, ['install'], { stdio: 'inherit', cwd: dir });
+  const spec = commandSpec(pm, ['install']);
+  const result = spawnSync(spec.command, spec.args, { stdio: 'inherit', cwd: dir, shell: spec.shell });
+  if (result.error) {
+    fail(`Could not run \`${pm} install\` (${result.error.message}). The project was created in ${dir}; run the install there yourself.`);
+  }
   if (result.status !== 0) {
-    fail(`Dependency installation failed. Run \`${pm} install\` manually.`);
+    fail(`Dependency installation failed. The project was created in ${dir}; fix the problem above and run \`${pm} install\` there.`);
   }
 }
 
@@ -220,7 +216,7 @@ async function main(): Promise<void> {
   let projectName = parsed.positional[0];
   if (!projectName) {
     projectName = await promptProjectName();
-    if (!projectName) fail('A project name is required.');
+    if (!projectName) fail('A project name is required. Pass one as an argument, for example `create-krate-docs my-project`.');
   }
 
   const packageManager: PackageManager =
@@ -229,8 +225,11 @@ async function main(): Promise<void> {
   const git = parsed.git ?? true;
 
   const targetDir = resolve(process.cwd(), projectName);
-  const validName = toValidPackageName(basename(projectName));
+  const names = projectNames(targetDir, { pkg: 'krate-docs', display: 'My Docs' });
 
+  if (existsSync(targetDir) && !statSync(targetDir).isDirectory()) {
+    fail(`${targetDir} already exists and is a file. Choose a different name.`);
+  }
   if (existsSync(targetDir) && !isEmptyDir(targetDir)) {
     fail(
       `Directory ${targetDir} is not empty. Choose a different name or empty the directory first.`,
@@ -244,8 +243,9 @@ async function main(): Promise<void> {
   );
 
   copyTemplate(templateDir, targetDir, {
-    __PROJECT_NAME__: validName,
-    __PROJECT_DISPLAY_NAME__: toDisplayName(projectName),
+    __PROJECT_NAME__: names.pkg,
+    __PROJECT_DISPLAY_NAME__: names.display,
+    __KRATE_VERSION__: krateRange(pkg.version),
   });
 
   const installed = !skipInstall;
@@ -257,7 +257,7 @@ async function main(): Promise<void> {
 
   process.stdout.write(`\n${c.bold}${c.green}Success!${c.reset} Created ${cdDir}\n\n`);
   process.stdout.write(`${c.bold}Next steps:${c.reset}\n`);
-  process.stdout.write(`  cd ${cdDir}\n`);
+  process.stdout.write(`  cd ${/\s/.test(cdDir) ? JSON.stringify(cdDir) : cdDir}\n`);
   if (!installed) process.stdout.write(`  ${packageManager} install\n`);
   process.stdout.write(`  ${run} dev\n\n`);
 }

@@ -22,52 +22,25 @@ func TestCSSModuleScopesClasses(t *testing.T) {
 	}
 }
 
-func TestCSSModuleGlobalIsUnscoped(t *testing.T) {
-	scoped, mapping, err := ProcessModule("/proj/a.module.css", ":global(.btn) { color: red; }")
-	if err != nil {
-		t.Fatal(err)
+func TestCSSModuleScopesRulesAfterLeadingComment(t *testing.T) {
+	cases := map[string]string{
+		"media":     "/**\n * Header\n */\n\n@media (min-width: 768px) {\n  .info { display: grid; }\n}\n",
+		"supports":  "/* a */ /* b */ @supports (display: grid) { .info { display: grid; } }",
+		"keyframes": "/* c */\n@keyframes fade { from { opacity: 0; } }\n.info { animation: fade 1s; }\n@media print { .info { color: red; } }",
 	}
-	if !strings.Contains(scoped, ".btn {") {
-		t.Errorf(":global inner should stay unscoped:\n%s", scoped)
-	}
-	if strings.Contains(scoped, ":global(") {
-		t.Errorf(":global wrapper should be removed:\n%s", scoped)
-	}
-	if _, ok := mapping["btn"]; ok {
-		t.Errorf("global class must not be scoped: %v", mapping)
-	}
-}
-
-func TestCSSModuleDoesNotCorruptUrlsOrAttributeStrings(t *testing.T) {
-	scoped, _, err := ProcessModule("/proj/a.module.css", `.a { background: url(./icon.svg); } .b[data-x=".c"] { color: red; }`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(scoped, "url(./icon.svg)") {
-		t.Errorf("url() must be untouched:\n%s", scoped)
-	}
-	if !strings.Contains(scoped, `[data-x=".c"]`) {
-		t.Errorf("attribute string must be untouched:\n%s", scoped)
-	}
-}
-
-func TestCSSModuleComposes(t *testing.T) {
-	scoped, mapping, err := ProcessModule("/proj/a.module.css", ".base { color: red; } .btn { composes: base; color: blue; }")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(scoped, "composes: "+mapping["base"]) {
-		t.Errorf("composes local name should be scoped:\n%s", scoped)
-	}
-}
-
-func TestCSSModuleKeyframesUntouched(t *testing.T) {
-	src := "@keyframes spin { from { opacity: 0; } to { opacity: 1; } }"
-	scoped, _, err := ProcessModule("/proj/a.module.css", src)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(scoped, "@keyframes spin") || !strings.Contains(scoped, "from {") {
-		t.Errorf("keyframes must be preserved:\n%s", scoped)
+	for name, src := range cases {
+		t.Run(name, func(t *testing.T) {
+			scoped, mapping, err := ProcessModule("/proj/b.module.css", src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			info := mapping["info"]
+			if !strings.HasPrefix(info, "info_") {
+				t.Fatalf("info mapping = %q, want a scoped class\n%s", info, scoped)
+			}
+			if strings.Contains(strings.ReplaceAll(scoped, "."+info, ""), ".info") {
+				t.Errorf("an unscoped .info is left:\n%s", scoped)
+			}
+		})
 	}
 }

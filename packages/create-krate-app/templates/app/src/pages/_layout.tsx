@@ -1,19 +1,20 @@
+import "../styles/global.css";
+
 export default function SiteLayout({ children }: { children: any }) {
   return (
     <div class="site-shell">
       <Head>
-        <link rel="stylesheet" href="/global.css" />
         <link rel="icon" href="/favicon.svg" />
       </Head>
 
       <header class="site-navbar">
-        <a class="site-navbar-brand" href="/">
+        <Link class="site-navbar-brand" href="/">
           <span class="site-logo">k</span>
           <span>__PROJECT_DISPLAY_NAME__</span>
-        </a>
+        </Link>
         <nav class="site-nav">
-          <a href="/">Home</a>
-          <a href="/about">About</a>
+          <Link href="/">Home</Link>
+          <Link href="/about">About</Link>
         </nav>
       </header>
 
@@ -21,7 +22,7 @@ export default function SiteLayout({ children }: { children: any }) {
 
       <footer class="site-footer">
         <div class="site-footer-inner">
-          <span>© {new Date().getFullYear()} __PROJECT_DISPLAY_NAME__</span>
+          <span>(c) {new Date().getFullYear()} __PROJECT_DISPLAY_NAME__</span>
           <span>Built with Krate</span>
         </div>
       </footer>

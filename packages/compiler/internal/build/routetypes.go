@@ -65,7 +65,7 @@ func GenerateTypes(root string, cfg *config.Config) []error {
 func (b *Builder) writeRouteTypes(results []*PageResult) error {
 	routes := make([]routetypes.Route, 0, len(results))
 	for _, r := range results {
-		if r == nil || r.IsErrorPage {
+		if r == nil || r.IsErrorPage || isFragmentOut(r.OutName) {
 			continue
 		}
 		src := r.SourcePath
@@ -75,7 +75,7 @@ func (b *Builder) writeRouteTypes(results []*PageResult) error {
 		// 404/500 pages are served at the root as error handlers, not as
 		// navigable routes.
 		base := strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))
-		if base == "404" || base == "500" {
+		if isSegmentPageBase(base) {
 			continue
 		}
 		// SourcePath is already project-relative; only relativize if absolute.

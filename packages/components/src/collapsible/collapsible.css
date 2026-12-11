@@ -6,14 +6,14 @@
   align-items: center;
   gap: 8px;
   cursor: pointer;
-  color: var(--krate-text, #09090b);
+  color: var(--krate-text, #0a0a0a);
 }
 .krate-collapsible-trigger:focus-visible {
-  outline: 2px solid var(--krate-focus-ring, #3b82f6);
+  outline: 2px solid var(--krate-focus-ring, #c2410c);
   outline-offset: 2px;
 }
 .krate-collapsible-content {
   padding-top: 8px;
-  color: var(--krate-text-muted, #71717a);
+  color: var(--krate-text-muted, #737373);
   line-height: 1.6;
 }

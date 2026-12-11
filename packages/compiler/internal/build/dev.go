@@ -1,10 +1,16 @@
 package build
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/pprof"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +19,10 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
 	"github.com/kratejs/krate/packages/compiler/internal/safe"
 )
+
+// ErrDevRestart is returned by Watch and the dev server when a config or env
+// file changed and the caller should rebuild everything from the new settings.
+var ErrDevRestart = errors.New("dev server restart requested")
 
 // Watch watches the builder's project root for filesystem changes using native
 // OS events (inotify, FSEvents, kqueue, ReadDirectoryChangesW via fsnotify).
@@ -24,22 +34,27 @@ import (
 // rebuild only the affected pages/APIs, and the rebuilt routes are sent on
 // reload. debounceDelay is the coalescing window: a single save (or an
 // atomic-rename editor) can emit many events in a burst, so only one rebuild
-// runs per burst. It returns an error only if the watcher fails to start.
+// runs per burst. It returns an error only if the watcher fails to start, or
+// ErrDevRestart when Builder.DevReload accepted a config/env change. It returns
+// nil when the context from Builder.SetContext is cancelled.
 func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 	// DevMode is owned by the caller (`krate dev` sets it so output stays
 	// readable); `krate build --watch` leaves it off and keeps minifying.
 	root := b.Root
 	cfg := b.Cfg
 
-	// Safety net: if the builder has no dependency graph yet (no initial
-	// BuildAll ran), do one now so partial rebuilds work instead of every
-	// change taking the full-rebuild fallback in processChanges.
+	// Safety net: if no full build ran yet, do one now so partial rebuilds
+	// work instead of every change taking the full-rebuild fallback in
+	// processChanges. A build that already ran and failed leaves the graph
+	// empty too; it is not repeated, and a failure here keeps the watcher
+	// alive: the error is shown on the page (overlay) and the next save
+	// rebuilds.
 	b.depMu.Lock()
-	needsInitialBuild := len(b.depGraph) == 0
+	needsInitialBuild := len(b.depGraph) == 0 && !b.buildAttempted.Load()
 	b.depMu.Unlock()
 	if needsInitialBuild {
-		if err := b.BuildAll(); err != nil {
-			return fmt.Errorf("initial build: %w", err)
+		if err := RunInitialDevBuild(b, hub); err != nil {
+			fmt.Fprintf(b.stderr(), "  %sBuild error:%s %s\n", cRed, cReset, BuildErrorSummary(err))
 		}
 	}
 
@@ -58,6 +73,9 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 		outDir = filepath.Join(root, outDir)
 	}
 	outDir = filepath.Clean(outDir)
+	ignores := newGitIgnores(root)
+
+	publicDir := b.publicDir()
 
 	// Register every non-ignored directory so new and renamed files in any
 	// tracked location are observed without a full-tree rescan on each tick.
@@ -65,13 +83,68 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 	if err != nil {
 		return fmt.Errorf("scanning directories to watch: %w", err)
 	}
+	watched := make(map[string]bool, len(dirs))
 	for _, d := range dirs {
 		if err := watcher.Add(d); err != nil {
 			return fmt.Errorf("watching %s: %w", d, err)
 		}
+		watched[d] = true
 	}
 
-	fmt.Printf("%s  Watching %s for changes...%s\n", cBlue, root, cReset)
+	// addTree watches dir and every subdirectory and returns the files found.
+	// A directory created (or renamed in) after startup may already hold files
+	// whose own create events fired before the watch existed, so they are
+	// returned for the caller to queue.
+	addTree := func(dir string) []string {
+		var files []string
+		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				if skippedDir(p) || isWithin(p, outDir) {
+					return filepath.SkipDir
+				}
+				if !watched[p] {
+					if watcher.Add(p) == nil {
+						watched[p] = true
+					}
+				}
+				return nil
+			}
+			files = append(files, p)
+			return nil
+		})
+		return files
+	}
+	// dropTree stops watching dir and everything beneath it.
+	dropTree := func(dir string) bool {
+		found := false
+		for d := range watched {
+			if d == dir || isWithin(d, dir) {
+				_ = watcher.Remove(d)
+				delete(watched, d)
+				found = true
+			}
+		}
+		return found
+	}
+
+	// Dependencies outside the project root (a stylesheet shared from a
+	// sibling workspace package) get their directory watched, non-recursively.
+	watchExternalDeps := func() {
+		for _, d := range b.externalDepDirs() {
+			if !watched[d] && watcher.Add(d) == nil {
+				watched[d] = true
+			}
+		}
+	}
+	watchExternalDeps()
+
+	printf("%s  Watching %s for changes...%s\n", cBlue, root, cReset)
+	if b.DevOnWatching != nil {
+		b.DevOnWatching()
+	}
 
 	debounce := debounceDelay
 	if debounce <= 0 {
@@ -79,26 +152,126 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 	}
 
 	var pending []string
+	var publicOps []string
+	var restartReasons []string
 	var timer *time.Timer
 	var timerC <-chan time.Time
 
-	flush := func() {
+	arm := func() {
+		if timer == nil {
+			timer = time.NewTimer(debounce)
+			timerC = timer.C
+			return
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(debounce)
+	}
+
+	flush := func() error {
 		if timer != nil {
 			timer.Stop()
 			timer = nil
 		}
 		timerC = nil
-		if len(pending) == 0 {
-			return
+		if len(restartReasons) > 0 {
+			reasons := uniqueStrings(restartReasons)
+			restartReasons = nil
+			if b.DevReload == nil {
+				printf("  %s%s changed; restart the process to apply it.%s\n", cYellow, strings.Join(reasons, ", "), cReset)
+			} else {
+				act, restore := b.beginDevActivity(hub, reasons)
+				act.SetKind(BuildKindConfigRestart)
+				accepted := b.DevReload(strings.Join(reasons, ", "))
+				if accepted && hub != nil {
+					hub.finishActivity(act, nil, 0, true)
+				}
+				act.End()
+				restore()
+				if accepted {
+					if hub != nil {
+						hub.RequestRestart()
+					}
+					return ErrDevRestart
+				}
+			}
 		}
 		changed := uniqueStrings(pending)
 		pending = nil
-		b.processChanges(changed, hub)
-		fmt.Printf("%s  Watching %s for changes...%s\n", cBlue, root, cReset)
+		ops := uniqueStrings(publicOps)
+		publicOps = nil
+		if len(changed) == 0 && len(ops) == 0 {
+			return nil
+		}
+		act, restore := b.beginDevActivity(hub, append(append([]string(nil), changed...), ops...))
+		defer restore()
+		publicChanged := false
+		if len(ops) > 0 {
+			stop := b.devTimer.time("public")
+			publicChanged = b.syncPublic(publicDir, ops)
+			stop()
+		}
+		if len(changed) == 0 {
+			if publicChanged && hub != nil {
+				act.SetKind(BuildKindPublicOnly)
+				hub.Publish(DevEvent{Type: "reload"})
+			}
+			act.End()
+			return nil
+		}
+		func() {
+			if hub != nil {
+				hub.BeginBuild()
+				defer hub.EndBuild()
+			}
+			if b.DevHandleChanges != nil {
+				b.DevHandleChanges(changed, hub)
+			} else {
+				b.processChanges(changed, hub)
+			}
+		}()
+		act.End()
+		watchExternalDeps()
+		printf("%s  Watching %s for changes...%s\n", cBlue, root, cReset)
+		return nil
 	}
 
+	var stop <-chan struct{}
+	if b.ctx != nil {
+		stop = b.ctx.Done()
+	}
+	// A restart asked for elsewhere (the terminal's r key, the overlay) ends
+	// the loop like a config change does, so the caller that waits for both
+	// the server and the watcher sees both return.
+	var restartCh <-chan struct{}
+	var actions <-chan DevAction
+	if hub != nil {
+		restartCh = hub.RestartRequested()
+		var unwatch func()
+		actions, unwatch = hub.watchActions()
+		defer unwatch()
+	}
 	for {
 		select {
+		case <-stop:
+			return nil
+		case <-restartCh:
+			return ErrDevRestart
+		case a := <-actions:
+			switch a.Kind {
+			case "rebuild-page":
+				pending = append(pending, a.File)
+				if err := flush(); err != nil {
+					return err
+				}
+			case "rebuild-all", "clear-cache":
+				b.rebuildAllForDev(hub, a.Kind == "clear-cache")
+				printf("%s  Watching %s for changes...%s\n", cBlue, root, cReset)
+			}
 		case ev, ok := <-watcher.Events:
 			if !ok {
 				return nil
@@ -106,6 +279,36 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 			if !managedPath(ev.Name, outDir) {
 				continue
 			}
+			if reason := restartTrigger(root, ev.Name); reason != "" {
+				restartReasons = append(restartReasons, reason)
+				arm()
+				continue
+			}
+			isDirEvent := false
+			if ev.Op.Has(fsnotify.Create) && isDir(ev.Name) {
+				isDirEvent = true
+			}
+			removed := ev.Op.Has(fsnotify.Remove) || ev.Op.Has(fsnotify.Rename)
+			wasDir := false
+			if removed {
+				wasDir = dropTree(ev.Name)
+			}
+
+			// public/ is mirrored into the output directory rather than
+			// compiled, and dotfiles there (.well-known) are real assets.
+			if publicDir != "" && ev.Name != publicDir && isWithin(ev.Name, publicDir) {
+				if isDirEvent {
+					publicOps = append(publicOps, addTree(ev.Name)...)
+				}
+				publicOps = append(publicOps, ev.Name)
+				arm()
+				continue
+			}
+
+			if filepath.Base(ev.Name) == ".gitignore" {
+				ignores.reset()
+			}
+
 			// Skip krate's own internal artifacts: files whose basename starts
 			// with '_' or '.' are private/convention-skipped everywhere else in
 			// the compiler (private API files, _layout.*, runtime-component
@@ -116,30 +319,39 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 			if (internalName(ev.Name) && !layoutOrLoadingFile(ev.Name)) || generatedDeclaration(ev.Name) {
 				continue
 			}
+			// A git-ignored file or directory no build depends on is runtime
+			// data or output (an API route's log, a media job's progress file
+			// or video segments): writing it must not rebuild the site.
+			if (isDirEvent || wasDir || b.watchedFile(ev.Name)) && b.ignoredChange(ignores, ev.Name, isDirEvent || wasDir) {
+				continue
+			}
 			// Keep the recursive watch in sync as directories are created,
-			// removed, or renamed (editors and atomic renames produce these).
-			if ev.Op.Has(fsnotify.Create) && isDir(ev.Name) {
-				_ = watcher.Add(ev.Name)
+			// removed, or renamed (editors and atomic renames produce these),
+			// and queue the files already inside a new directory.
+			if isDirEvent {
+				for _, f := range addTree(ev.Name) {
+					if (internalName(f) && !layoutOrLoadingFile(f)) || generatedDeclaration(f) {
+						continue
+					}
+					if b.watchedFile(f) {
+						pending = append(pending, f)
+					}
+				}
+				arm()
+				continue
 			}
-			if (ev.Op.Has(fsnotify.Remove) || ev.Op.Has(fsnotify.Rename)) && isDir(ev.Name) {
-				_ = watcher.Remove(ev.Name)
+			if wasDir {
+				// A removed or renamed directory takes its pages with it; the
+				// directory path itself marks the batch as structural.
+				pending = append(pending, ev.Name)
+				arm()
+				continue
 			}
-			if !trackedFile(ev.Name) {
+			if !b.watchedFile(ev.Name) {
 				continue
 			}
 			pending = append(pending, ev.Name)
-			if timer == nil {
-				timer = time.NewTimer(debounce)
-				timerC = timer.C
-			} else {
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-				timer.Reset(debounce)
-			}
+			arm()
 
 		case err, ok := <-watcher.Errors:
 			if !ok {
@@ -150,21 +362,112 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 			}
 
 		case <-timerC:
-			flush()
+			if err := flush(); err != nil {
+				return err
+			}
 		}
 	}
 }
 
-// isManagedGoFile reports whether a Go file is one krate compiles (an API route
-// under src/api or a Go component under a configured component dir).
+// restartTrigger reports a human-readable reason when path is a project file
+// whose change cannot be applied by an incremental rebuild: the krate and
+// tailwind configs, tsconfig.json, and .env files at the project root.
+func restartTrigger(root, p string) string {
+	if filepath.Dir(p) != filepath.Clean(root) {
+		return ""
+	}
+	base := filepath.Base(p)
+	switch {
+	case strings.HasPrefix(base, "krate.config."), strings.HasPrefix(base, "tailwind.config."), base == "tsconfig.json":
+		return base
+	case base == ".env" || strings.HasPrefix(base, ".env."):
+		return base
+	}
+	return ""
+}
+
+// publicDir returns the absolute public directory, or "" when it is unset or
+// would swallow the whole project.
+func (b *Builder) publicDir() string {
+	dir := b.Cfg.PublicDir
+	if dir == "" {
+		dir = "public"
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(b.Root, dir)
+	}
+	dir = filepath.Clean(dir)
+	if dir == filepath.Clean(b.Root) || isWithin(b.Root, dir) {
+		return ""
+	}
+	return dir
+}
+
+// syncPublic mirrors changed public/ entries into the output directory (copy
+// when the source exists, delete when it is gone) and reports whether anything
+// was applied.
+func (b *Builder) syncPublic(publicDir string, paths []string) bool {
+	if publicDir == "" {
+		return false
+	}
+	out := b.Cfg.OutDir
+	if !filepath.IsAbs(out) {
+		out = filepath.Join(b.Root, out)
+	}
+	applied := false
+	for _, p := range paths {
+		rel, err := filepath.Rel(publicDir, p)
+		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			continue
+		}
+		dst := filepath.Join(out, rel)
+		info, err := os.Stat(p)
+		switch {
+		case err != nil:
+			if rmErr := os.RemoveAll(dst); rmErr == nil {
+				applied = true
+			}
+		case info.IsDir():
+			if mkErr := os.MkdirAll(dst, 0755); mkErr == nil {
+				applied = true
+			}
+		default:
+			data, rdErr := os.ReadFile(p)
+			if rdErr != nil {
+				continue
+			}
+			if mkErr := os.MkdirAll(filepath.Dir(dst), 0755); mkErr != nil {
+				continue
+			}
+			if wrErr := os.WriteFile(dst, data, 0644); wrErr != nil {
+				fmt.Fprintf(b.stderr(), "  %sWarning: copying public/%s:%s %v\n", cYellow, filepath.ToSlash(rel), cReset, wrErr)
+				continue
+			}
+			applied = true
+		}
+		if applied {
+			printf("  %s*%s public/%s synced\n", cCyan, cReset, filepath.ToSlash(rel))
+		}
+	}
+	return applied
+}
+
+// isManagedGoFile reports whether a Go file is one krate compiles: an API
+// route under a configured go.apiDirs entry (default src/api) or a Go
+// component under a configured component dir.
 func (b *Builder) isManagedGoFile(p string) bool {
 	slash := filepath.ToSlash(p)
-	if strings.Contains(slash, "src/api/") {
-		return true
-	}
-	for _, d := range b.Cfg.Go.ComponentDirList() {
+	eg := b.Cfg.EffectiveGo()
+	dirs := append(append([]string{}, eg.APIDirList()...), eg.ComponentDirList()...)
+	for _, d := range dirs {
 		dd := strings.Trim(filepath.ToSlash(d), "/")
 		if dd == "" {
+			continue
+		}
+		if filepath.IsAbs(d) {
+			if isWithin(p, filepath.Clean(d)) {
+				return true
+			}
 			continue
 		}
 		if strings.Contains(slash, "/"+dd+"/") || strings.HasSuffix(slash, "/"+dd) {
@@ -174,15 +477,77 @@ func (b *Builder) isManagedGoFile(p string) bool {
 	return false
 }
 
+// isStructuralChange reports whether the batch adds, removes or renames
+// pages/directories, which a dependency-graph rebuild cannot express: removed
+// files must lose their outputs and new files have no graph entry yet.
+func (b *Builder) isStructuralChange(changed []string) bool {
+	b.depMu.Lock()
+	defer b.depMu.Unlock()
+	for _, p := range changed {
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() {
+			return true
+		}
+		if len(b.depGraph[p]) == 0 && len(b.pageDeps[p]) == 0 && isWithin(p, b.Cfg.PagesDir) {
+			return true
+		}
+	}
+	return false
+}
+
+// devRouteLabel names the route a changed page serves, for logs and reload
+// events. Error pages are labelled by file ("/404") instead of the root.
+func devRouteLabel(page, pagesDir string) string {
+	name := strings.TrimSuffix(filepath.Base(page), filepath.Ext(page))
+	if kind, ok := segmentKindOfBase(name); ok {
+		if key := segmentURLDir(segmentDirKey(page, pagesDir)); key != "" {
+			return "/" + key + "/" + strings.TrimSuffix(kind.htmlName(), ".html")
+		}
+		return "/" + strings.TrimSuffix(kind.htmlName(), ".html")
+	}
+	route := pageToOutput(page, pagesDir)
+	if route == "." {
+		return "/"
+	}
+	return "/" + route
+}
+
 // processChanges routes a batch of changed files through the dependency graph
 // and rebuilds exactly what depends on them, falling back to a full rebuild when
 // nothing matches dependency tracking. Rebuilt routes are sent to reload.
 func (b *Builder) processChanges(changed []string, hub *DevHub) {
+	defer boostDevGC()()
+	if os.Getenv("KRATE_DEV_PROFILE") != "" {
+		started := time.Now()
+		b.Prof = NewProfiler(true)
+		if dir := os.Getenv("KRATE_DEV_CPUPROFILE"); dir != "" {
+			if f, err := os.Create(filepath.Join(dir, fmt.Sprintf("cpu-%d.prof", started.UnixNano()))); err == nil {
+				runtime.SetBlockProfileRate(1000)
+				runtime.SetMutexProfileFraction(5)
+				if pprof.StartCPUProfile(f) == nil {
+					defer func() {
+						pprof.StopCPUProfile()
+						_ = f.Close()
+						for _, name := range []string{"block", "mutex"} {
+							if g, err := os.Create(f.Name() + "." + name); err == nil {
+								_ = pprof.Lookup(name).WriteTo(g, 0)
+								_ = g.Close()
+							}
+						}
+					}()
+				}
+			}
+		}
+		defer func() {
+			fmt.Fprintf(b.stderr(), "\n  dev rebuild took %s", time.Since(started).Round(time.Millisecond))
+			b.Prof.Report(b.stderr())
+		}()
+	}
 	// A panic during an incremental rebuild must not kill the dev server; report
 	// it and keep watching.
 	defer func() {
 		if rec := recover(); rec != nil {
-			fmt.Fprintf(os.Stderr, "  %sDev rebuild error:%s %v\n", cRed, cReset, safe.Recover(rec))
+			fmt.Fprintf(b.stderr(), "  %sDev rebuild error:%s %v\n", cRed, cReset, safe.Recover(rec))
 		}
 	}()
 
@@ -204,6 +569,7 @@ func (b *Builder) processChanges(changed []string, hub *DevHub) {
 	var apiToBuild []string
 	var pagesToBuild []string
 	var goAPIChanged bool
+	structural := b.isStructuralChange(changed)
 
 	for _, p := range changed {
 		if strings.HasSuffix(p, ".go") {
@@ -213,18 +579,20 @@ func (b *Builder) processChanges(changed []string, hub *DevHub) {
 		if strings.Contains(filepath.ToSlash(p), "src/api/") {
 			// Only compile files that are direct endpoints (ignore private
 			// files starting with '_').
-			if !strings.HasPrefix(filepath.Base(p), "_") && (strings.HasSuffix(p, ".ts") || strings.HasSuffix(p, ".js")) {
+			if !strings.HasPrefix(filepath.Base(p), "_") && isAPIRouteSource(p) {
 				apiToBuild = append(apiToBuild, p)
 			}
 		}
 	}
 
-	affectedEntries := b.affectedPages(changed)
-	for _, entry := range affectedEntries {
-		if strings.Contains(filepath.ToSlash(entry), "src/api/") {
-			apiToBuild = append(apiToBuild, entry)
-		} else {
-			pagesToBuild = append(pagesToBuild, entry)
+	if !structural {
+		affectedEntries := b.affectedPages(changed)
+		for _, entry := range affectedEntries {
+			if strings.Contains(filepath.ToSlash(entry), "src/api/") {
+				apiToBuild = append(apiToBuild, entry)
+			} else {
+				pagesToBuild = append(pagesToBuild, entry)
+			}
 		}
 	}
 
@@ -242,53 +610,116 @@ func (b *Builder) processChanges(changed []string, hub *DevHub) {
 		}
 	}
 
-	if len(pagesToBuild) > 0 {
-		for _, p := range pagesToBuild {
-			route := pageToOutput(p, b.Cfg.PagesDir)
-			if route == "." {
-				route = "/"
-			} else {
-				route = "/" + route
-			}
-			routes = append(routes, route)
+	if structural {
+		printf("  %sFiles or directories were added, removed or renamed; rebuilding all...%s\n", cYellow, cReset)
+		b.devAct.SetKind(BuildKindFull)
+		if err := b.BuildAll(); err != nil {
+			fmt.Fprintf(b.stderr(), "  %sError: %v%s\n", cRed, err, cReset)
+			addDiags("", err)
 		}
-		fmt.Printf("  %sAffected pages:%s %v\n", cBlue, cReset, routes)
+		stopAPI := b.devTimer.time("api")
+		if err := b.BuildAllAPI(); err != nil {
+			fmt.Fprintf(b.stderr(), "  %sError: %v%s\n", cRed, err, cReset)
+			addDiags("", err)
+		}
+		stopAPI()
+		b.devAct.SetPages(b.builtPageCount())
+		if hub != nil {
+			hub.Publish(DevEvent{Type: "reload", Diagnostics: diags})
+		}
+		return
+	}
+
+	cssOnly := len(changed) > 0
+	for _, p := range changed {
+		if strings.ToLower(filepath.Ext(p)) != ".css" {
+			cssOnly = false
+			break
+		}
+	}
+
+	if len(pagesToBuild) > 0 {
+		seen := map[string]bool{}
+		for _, p := range pagesToBuild {
+			route := devRouteLabel(p, b.Cfg.PagesDir)
+			if !seen[route] {
+				seen[route] = true
+				routes = append(routes, route)
+			}
+		}
+		printf("  %sAffected pages:%s %v\n", cBlue, cReset, routes)
+		if cssOnly {
+			b.devAct.SetKind(BuildKindCSSOnly)
+		} else {
+			b.devAct.SetKind(BuildKindPartial)
+		}
+		b.devAct.SetPages(len(pagesToBuild))
 		if _, err := b.BuildPages(pagesToBuild); err != nil {
-			fmt.Fprintf(os.Stderr, "  %sUI Compilation Error: %v%s\n", cRed, err, cReset)
+			fmt.Fprintf(b.stderr(), "  %sUI Compilation Error: %v%s\n", cRed, err, cReset)
 			addDiags("UI: ", err)
 		}
 	}
 
+	if b.needFullRebuild.Swap(false) {
+		printf("  %sA page changed between static and request-time rendering; rebuilding all...%s\n", cYellow, cReset)
+		b.devAct.SetKind(BuildKindFull)
+		if err := b.BuildAll(); err != nil {
+			fmt.Fprintf(b.stderr(), "  %sError: %v%s\n", cRed, err, cReset)
+			addDiags("", err)
+		}
+		stopAPI := b.devTimer.time("api")
+		if err := b.BuildAllAPI(); err != nil {
+			fmt.Fprintf(b.stderr(), "  %sError: %v%s\n", cRed, err, cReset)
+			addDiags("", err)
+		}
+		stopAPI()
+		b.devAct.SetPages(b.builtPageCount())
+		if hub != nil {
+			hub.Publish(DevEvent{Type: "reload", Diagnostics: diags})
+		}
+		return
+	}
+
 	if len(apiToBuild) > 0 {
-		fmt.Printf("  %sCompiling changed API endpoints...%s\n", cCyan, cReset)
+		printf("  %sCompiling changed API endpoints...%s\n", cCyan, cReset)
+		b.devAct.SetKindIfUnset(BuildKindPartial)
+		stopAPI := b.devTimer.time("api")
 		if err := b.CompileAPIRoutes(apiToBuild); err != nil {
-			fmt.Fprintf(os.Stderr, "  %sAPI Compilation Error: %v%s\n", cRed, err, cReset)
+			fmt.Fprintf(b.stderr(), "  %sAPI Compilation Error: %v%s\n", cRed, err, cReset)
 			addDiags("API: ", err)
 		}
+		stopAPI()
 	}
 
 	if goAPIChanged {
-		fmt.Printf("  %sCompiling changed Go API routes...%s\n", cCyan, cReset)
+		printf("  %sCompiling changed Go API routes...%s\n", cCyan, cReset)
+		b.devAct.SetKindIfUnset(BuildKindPartial)
+		stopGo := b.devTimer.time("go-api")
 		if err := b.BuildAllGoAPI(); err != nil {
-			fmt.Fprintf(os.Stderr, "  %sGo API Compilation Error: %v%s\n", cRed, err, cReset)
+			fmt.Fprintf(b.stderr(), "  %sGo API Compilation Error: %v%s\n", cRed, err, cReset)
 			addDiags("Go API: ", err)
 		}
+		stopGo()
 	}
 
 	if len(pagesToBuild) == 0 && len(apiToBuild) == 0 && !goAPIChanged {
-		fmt.Printf("  %sNo dependency tracking matches; rebuilding all...%s\n", cYellow, cReset)
+		printf("  %sNo dependency tracking matches; rebuilding all...%s\n", cYellow, cReset)
+		b.devAct.SetKind(BuildKindFull)
 		if err := b.BuildAll(); err != nil {
-			fmt.Fprintf(os.Stderr, "  %sError: %v%s\n", cRed, err, cReset)
+			fmt.Fprintf(b.stderr(), "  %sError: %v%s\n", cRed, err, cReset)
 			addDiags("", err)
 		}
+		stopAPI := b.devTimer.time("api")
 		if err := b.BuildAllAPI(); err != nil {
-			fmt.Fprintf(os.Stderr, "  %sError: %v%s\n", cRed, err, cReset)
+			fmt.Fprintf(b.stderr(), "  %sError: %v%s\n", cRed, err, cReset)
 			addDiags("", err)
 		}
+		stopAPI()
+		b.devAct.SetPages(b.builtPageCount())
 	}
 
 	if hub != nil {
-		hub.Publish(DevEvent{Type: "reload", Routes: routes, Diagnostics: diags})
+		hub.Publish(DevEvent{Type: "reload", Routes: routes, Diagnostics: diags, CSSOnly: cssOnly && len(diags) == 0})
 	}
 }
 
@@ -362,6 +793,11 @@ func layoutOrLoadingFile(path string) bool {
 			return true
 		}
 	}
+	for _, name := range templateNames {
+		if base == name {
+			return true
+		}
+	}
 	return false
 }
 
@@ -386,6 +822,56 @@ func skippedDir(path string) bool {
 		}
 	}
 	return false
+}
+
+// watchedFile reports whether a change to path should trigger a rebuild: a
+// tracked source extension, or any file (such as a url() image or font) that a
+// built page recorded as a dependency.
+func (b *Builder) watchedFile(path string) bool {
+	if trackedFile(path) {
+		return true
+	}
+	b.depMu.Lock()
+	defer b.depMu.Unlock()
+	return len(b.depGraph[path]) > 0
+}
+
+// ignoredChange reports whether a change to path (a directory when isDir) is
+// git-ignored and outside every build's dependencies.
+func (b *Builder) ignoredChange(ign *gitIgnores, path string, isDir bool) bool {
+	b.depMu.Lock()
+	dep := len(b.depGraph[path]) > 0
+	if isDir && !dep {
+		for f := range b.depGraph {
+			if isWithin(f, path) {
+				dep = true
+				break
+			}
+		}
+	}
+	b.depMu.Unlock()
+	return !dep && ign.ignored(path, isDir)
+}
+
+// externalDepDirs lists the directories of known dependencies that live outside
+// the project root and outside node_modules.
+func (b *Builder) externalDepDirs() []string {
+	root := filepath.Clean(b.Root)
+	b.depMu.Lock()
+	defer b.depMu.Unlock()
+	seen := map[string]bool{}
+	var dirs []string
+	for f := range b.depGraph {
+		if !filepath.IsAbs(f) || isWithin(f, root) || strings.Contains(filepath.ToSlash(f), "/node_modules/") {
+			continue
+		}
+		if d := filepath.Dir(f); !seen[d] {
+			seen[d] = true
+			dirs = append(dirs, d)
+		}
+	}
+	sort.Strings(dirs)
+	return dirs
 }
 
 // trackedFile reports whether path has an extension krate rebuilds on.
@@ -414,4 +900,40 @@ func isWithin(path, dir string) bool {
 		return true
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// bindServerListener binds the HTTP listener. A port that is already taken is
+// an error naming the options that change it. With autoMove (the dev server
+// on a port nobody asked for by flag) it moves to the next free port and says
+// so instead, since a second dev server in another terminal is common.
+func bindServerListener(host string, port int, autoMove bool) (net.Listener, error) {
+	try := func(p int) (net.Listener, error) {
+		addr := fmt.Sprintf(":%d", p)
+		if host != "" {
+			addr = net.JoinHostPort(host, strconv.Itoa(p))
+		}
+		return net.Listen("tcp", addr)
+	}
+	ln, err := try(port)
+	if err == nil {
+		return ln, nil
+	}
+	if !autoMove || port == 0 || !isAddrInUse(err) {
+		if isAddrInUse(err) {
+			return nil, fmt.Errorf("port %d is already in use (%w); stop the other process or choose another port with --port, server.port or devServer.port", port, err)
+		}
+		return nil, fmt.Errorf("listen on port %d: %w", port, err)
+	}
+	for next := port + 1; next <= port+50 && next <= 65535; next++ {
+		if ln, nerr := try(next); nerr == nil {
+			fmt.Fprintf(os.Stderr, "  %s! Port %d is in use, using %d instead%s\n", cYellow, port, next, cReset)
+			return ln, nil
+		}
+	}
+	return nil, fmt.Errorf("port %d is already in use and no free port was found in %d-%d; set devServer.port to a free port", port, port+1, port+50)
+}
+
+func isAddrInUse(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "address already in use") ||
+		err != nil && strings.Contains(strings.ToLower(err.Error()), "only one usage of each socket address")
 }

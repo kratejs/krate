@@ -5,12 +5,12 @@ import (
 	"strings"
 )
 
-// unwrapArbitrary returns the inner text of an arbitrary `[..]` value with
-// underscores converted to spaces (Tailwind's convention), and whether v was a
+// unwrapArbitrary returns the inner text of an arbitrary `[..]` value,
+// normalized like Tailwind v4 (see normalizeArbitrary), and whether v was a
 // bracketed arbitrary value.
 func unwrapArbitrary(v string) (string, bool) {
-	if len(v) >= 2 && v[0] == '[' && v[len(v)-1] == ']' {
-		return strings.ReplaceAll(v[1:len(v)-1], "_", " "), true
+	if isArbitrary(v) {
+		return normalizeArbitrary(v[1 : len(v)-1]), true
 	}
 	return "", false
 }
@@ -28,11 +28,77 @@ func arbitraryValue(v string) (val, hint string, ok bool) {
 		switch h {
 		case "color", "length", "size", "image", "position", "url", "number",
 			"percentage", "family", "angle", "line-width", "shadow", "transform",
-			"string", "integer", "custom":
+			"string", "integer", "custom", "bg-size", "family-name", "generic-name",
+			"absolute-size", "relative-size", "ratio", "vector":
 			return strings.TrimSpace(inner[i+1:]), h, true
 		}
 	}
 	return inner, "", true
+}
+
+// isArbitrary reports whether key is a bracketed arbitrary value.
+// The opening bracket must be the one the final bracket closes: "[#fff]/[.5]"
+// is a value with a modifier, not one arbitrary value.
+func isArbitrary(key string) bool {
+	if len(key) < 2 || key[0] != '[' || key[len(key)-1] != ']' {
+		return false
+	}
+	depth := 0
+	var quote byte
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		switch {
+		case c == '\\':
+			i++
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '"' || c == '\'':
+			quote = c
+		case c == '[':
+			depth++
+		case c == ']':
+			depth--
+			if depth == 0 {
+				return i == len(key)-1
+			}
+		}
+	}
+	return false
+}
+
+// arbType returns the value of an arbitrary key and its data type: the type
+// hint when one is given, else the first of types the value can be read as
+// (Tailwind's inferDataType), else "". ok is false when key is not bracketed.
+func arbType(key string, types ...string) (val, typ string, ok bool) {
+	val, hint, ok := arbitraryValue(key)
+	if !ok {
+		return "", "", false
+	}
+	if hint != "" {
+		return val, hint, true
+	}
+	return val, twInfer(val, types...), true
+}
+
+// arbColor resolves an arbitrary key with an optional /alpha modifier
+// ("[a_b]/50") as a color whatever its type, the way Tailwind's color
+// utilities and the color fallback of mixed utilities treat it.
+func arbColor(key string) (string, bool) {
+	base, mod := splitColorModifier(key)
+	inner, _, isArb := arbitraryValue(base)
+	if !isArb {
+		return "", false
+	}
+	if mod == "" {
+		return inner, true
+	}
+	a, ok := resolveAlpha(mod)
+	if !ok {
+		return "", false
+	}
+	return withAlpha(inner, a), true
 }
 
 // looksLikeColor reports whether a bare CSS value is most likely a color, used
@@ -56,45 +122,7 @@ func looksLikeColor(v string) bool {
 		return true
 	}
 	if strings.HasPrefix(lv, "var(") {
-		return strings.Contains(lv, "color")
-	}
-	return false
-}
-
-// looksLikeLength reports whether a bare CSS value is most likely a length or
-// number (as opposed to a color or keyword).
-func looksLikeLength(v string) bool {
-	lv := strings.ToLower(strings.TrimSpace(v))
-	if lv == "" {
-		return false
-	}
-	for _, p := range []string{"calc(", "min(", "max(", "clamp(", "length:"} {
-		if strings.HasPrefix(lv, p) {
-			return true
-		}
-	}
-	if strings.HasPrefix(lv, "var(") {
-		return !strings.Contains(lv, "color")
-	}
-	i := 0
-	for i < len(lv) && (lv[i] >= '0' && lv[i] <= '9' || lv[i] == '.' || lv[i] == '-' || lv[i] == '+') {
-		i++
-	}
-	if i == 0 {
-		return false
-	}
-	rest := lv[i:]
-	if rest == "" || rest == "%" {
-		return true
-	}
-	for _, u := range []string{
-		"px", "rem", "em", "ex", "ch", "vh", "vw", "vmin", "vmax", "svh", "lvh",
-		"dvh", "svw", "lvw", "dvw", "pt", "pc", "in", "cm", "mm", "fr", "cqw",
-		"cqh", "cqi", "cqb", "cqmin", "cqmax", "turn", "deg", "rad", "grad", "s", "ms",
-	} {
-		if rest == u {
-			return true
-		}
+		return isVarOnly(lv)
 	}
 	return false
 }
@@ -110,12 +138,6 @@ func isDigits(s string) bool {
 		}
 	}
 	return true
-}
-
-// formatRem formats a numeric spacing multiple (n x 0.25rem) without float
-// noise: 13 -> "3.25rem", 13.5 -> "3.375rem", 0.5 -> "0.125rem".
-func formatRem(n float64) string {
-	return strconv.FormatFloat(n/4, 'f', -1, 64) + "rem"
 }
 
 // angleValue resolves a rotate/skew value: arbitrary values pass through; bare
@@ -140,75 +162,4 @@ func scaleFactor(key string) string {
 		return strconv.FormatFloat(f/100, 'f', -1, 64)
 	}
 	return key
-}
-
-// heightValue resolves a height utility key, mapping `screen` to 100vh (not
-// 100vw) and supporting the dynamic viewport units.
-func heightValue(key string, theme TailwindTheme) string {
-	switch key {
-	case "screen":
-		return "100vh"
-	case "svh":
-		return "100svh"
-	case "lvh":
-		return "100lvh"
-	case "dvh":
-		return "100dvh"
-	case "auto":
-		return "auto"
-	case "min":
-		return "min-content"
-	case "max":
-		return "max-content"
-	case "fit":
-		return "fit-content"
-	}
-	if v, ok := unwrapArbitrary(key); ok {
-		return v
-	}
-	return sizingValue(key, theme)
-}
-
-// gradientStop resolves a gradient color-stop utility (`from-*`, `via-*`,
-// `to-*`) to a CSS color. It accepts named colors, shade colors, an optional
-// alpha modifier (`/50`, `/[0.42]`), and arbitrary values. A bare percentage
-// (`from-10%`) is a position, not a color, and is not handled here.
-func gradientStop(cls, prefix string, theme TailwindTheme) (string, bool) {
-	rest, ok := strings.CutPrefix(cls, prefix+"-")
-	if !ok || rest == "" {
-		return "", false
-	}
-	if v, hint, isArb := arbitraryValue(rest); isArb {
-		if hint == "color" {
-			return v, true
-		}
-		if looksLikeColor(v) || !looksLikeLength(v) {
-			return v, true
-		}
-		return "", false
-	}
-	key, alpha := splitColorModifier(rest)
-	if v, ok := colorValue(key, alpha, theme); ok {
-		return v, true
-	}
-	return "", false
-}
-
-// widthValue resolves a width utility key, supporting the viewport-relative
-// dynamic units in addition to the shared sizing scale.
-func widthValue(key string, theme TailwindTheme) string {
-	switch key {
-	case "screen":
-		return "100vw"
-	case "svw":
-		return "100svw"
-	case "lvw":
-		return "100lvw"
-	case "dvw":
-		return "100dvw"
-	}
-	if v, ok := unwrapArbitrary(key); ok {
-		return v
-	}
-	return sizingValue(key, theme)
 }

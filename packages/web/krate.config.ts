@@ -23,12 +23,29 @@ export default defineConfig({
     mermaid: true,
   },
 
-  seo: {
-    baseUrl: "https://krate.js.org",
-    siteName: "Krate",
-    description: "A Go-native static site generator with signal-based reactivity.",
+  // Canonical site metadata (supersedes `seo`).
+  site: {
+    url: "https://krate.js.org",
+    name: "Krate",
+    description: "Write React and Next.js. Ship no React. A Go-native, static-first web framework with SSR, ISR, streaming and PPR per route.",
     image: "https://krate.js.org/og.png",
+    titleTemplate: "%s | Krate",
+    twitter: "kratejs",
+    themeColor: "#0a0a0a",
+    locale: "en",
   },
+
+  // `krate native build` packages the docs as a desktop app (offline docs).
+  native: {
+    appId: "js.krate.docs",
+    productName: "Krate Docs",
+    version: "0.1.0",
+    window: { width: 1180, height: 820, resizable: true },
+  },
+
+  // Build-time precompression + deploy adapter for Cloudflare Pages.
+  compress: { brotli: true, gzip: true },
+  deploy: { target: "cloudflare" },
 
   redirects: [
     { source: "/docs/guides/contributing/", destination: "/docs/contributing/", permanent: true },
@@ -44,11 +61,20 @@ export default defineConfig({
         date: { type: "date", required: true },
         author: "string",
         tags: "string[]",
-        draft: "boolean",
         order: { type: "number", required: true },
+        status: { type: "string", enum: ["draft", "published"], default: "draft" },
       },
     },
   }),
+
+  // Per-route budgets calibrated from the current docs output with headroom.
+  checks: {
+    a11y: "error",
+    seo: "error",
+    perf: "warning",
+    budget: { js: 180, hydration: 90, islandJS: 20, route: 450 },
+    failOn: "error",
+  },
 
   plugins: [
     sitemap({ baseUrl: "https://krate.js.org", changeFreq: "daily", priority: "0.8" }),
@@ -67,11 +93,16 @@ export default defineConfig({
       theme: baseDocsTheme({
         feedback: { repo: "kratejs/krate", label: "Was this page helpful?" },
       }),
-      editLinkBase: "https://github.com/kratejs/krate/blob/main/packages/web",
+      editLink: { pattern: "https://github.com/kratejs/krate/blob/main/packages/web/:path" },
+      sidebar: "auto",
+      toc: true,
+      pagination: true,
       search: {
         enabled: true,
         engine: "pagefind",
         maxResults: 8,
+        placeholder: "Search the docs",
+        hotkey: "mod+k",
       },
       links: [
         { icon: "lucide:github", url: "https://github.com/kratejs/krate", name: "GitHub" },

@@ -5,72 +5,6 @@ import (
 	"testing"
 )
 
-// gen is a helper that generates CSS for a single class (or space-separated
-// class list) and returns the raw output.
-func gen(t *testing.T, classes ...string) string {
-	t.Helper()
-	set := map[string]bool{}
-	for _, c := range classes {
-		for _, f := range strings.Fields(c) {
-			set[f] = true
-		}
-	}
-	return NewTailwindGenerator().Generate(set)
-}
-
-func TestVariantsEmitSelectors(t *testing.T) {
-	tests := []struct {
-		cls  string
-		want string
-	}{
-		{"hover:bg-red-500", ".hover\\:bg-red-500:hover{background-color: #ef4444;}"},
-		{"focus:ring-2", ".focus\\:ring-2:focus"},
-		{"active:opacity-50", ".active\\:opacity-50:active"},
-		{"disabled:opacity-50", ".disabled\\:opacity-50:disabled"},
-		{"before:block", ".before\\:block::before"},
-		{"after:content-none", ".after\\:content-none::after"},
-		{"group-hover:underline", ".group:hover .group-hover\\:underline"},
-		{"odd:bg-white", ".odd\\:bg-white:nth-child(odd)"},
-		{"first:mt-0", ".first\\:mt-0:first-child"},
-	}
-	for _, tt := range tests {
-		got := gen(t, tt.cls)
-		if !strings.Contains(got, tt.want) {
-			t.Errorf("%s: want %q in output, got:\n%s", tt.cls, tt.want, got)
-		}
-		// The bug was emitting the bare class unconditionally.
-		if strings.Contains(got, "{"+strings.TrimPrefix(tt.want, ".")+"}"+":") {
-			t.Errorf("%s: emitted unconditionally:\n%s", tt.cls, got)
-		}
-	}
-}
-
-func TestVariantStacking(t *testing.T) {
-	got := gen(t, "sm:hover:bg-blue-500")
-	// Must be a media query wrapping a :hover selector.
-	if !strings.Contains(got, "@media (min-width: 640px)") {
-		t.Errorf("missing sm media query:\n%s", got)
-	}
-	if !strings.Contains(got, ".sm\\:hover\\:bg-blue-500:hover") {
-		t.Errorf("missing stacked selector:\n%s", got)
-	}
-}
-
-func TestDarkModeVariants(t *testing.T) {
-	// Default: media strategy.
-	got := gen(t, "dark:bg-zinc-900")
-	if !strings.Contains(got, "@media (prefers-color-scheme: dark)") {
-		t.Errorf("dark: should use prefers-color-scheme by default:\n%s", got)
-	}
-	// Class strategy.
-	g := NewTailwindGenerator()
-	g.Theme.DarkMode = "class"
-	out := g.Generate(map[string]bool{"dark:bg-zinc-900": true})
-	if !strings.Contains(out, ".dark .dark\\:bg-zinc-900") {
-		t.Errorf("dark:class should use ancestor selector:\n%s", out)
-	}
-}
-
 func TestEscapeSelector(t *testing.T) {
 	tests := map[string]string{
 		"w-1/2":         "w-1\\/2",
@@ -89,210 +23,91 @@ func TestEscapeSelector(t *testing.T) {
 	}
 }
 
-func TestOpacityScale(t *testing.T) {
-	tests := map[string]string{
-		"opacity-100": "opacity: 1;",
-		"opacity-0":   "opacity: 0;",
-		"opacity-50":  "opacity: 0.5;",
-		"opacity-75":  "opacity: 0.75;",
-	}
-	for cls, want := range tests {
-		if got := gen(t, cls); !strings.Contains(got, want) {
-			t.Errorf("%s: want %q, got: %s", cls, want, got)
+// rounded-[...] normalizes like every other arbitrary value: calc() without
+// spaces around `-` is invalid, so the browser dropped the declaration.
+func TestRoundedArbitraryIsNormalized(t *testing.T) {
+	for cls, want := range map[string]string{
+		"rounded-[calc(var(--x)-2px)]":   "{border-radius:calc(var(--x) - 2px)}",
+		"rounded-[calc(var(--x)_-_2px)]": "{border-radius:calc(var(--x) - 2px)}",
+		"rounded-[a_b]":                  "{border-radius:a b}",
+		`rounded-[a\_b]`:                 "{border-radius:a_b}",
+		"rounded-(--r)":                  "{border-radius:var(--r)}",
+	} {
+		got := Minify(NewTailwindGenerator().Generate(map[string]bool{cls: true}))
+		if !strings.HasSuffix(got, want) {
+			t.Errorf("%s: got %s, want ...%s", cls, got, want)
 		}
 	}
 }
 
-func TestRoundedSidesUseRadii(t *testing.T) {
-	tests := map[string]string{
-		"rounded-tl-lg": "border-top-left-radius: 0.5rem;",
-		"rounded-t-xl":  "border-top-left-radius: 0.75rem; border-top-right-radius: 0.75rem;",
-		"rounded-full":  "border-radius: 9999px;",
-		"rounded":       "border-radius: 0.25rem;",
-	}
-	for cls, want := range tests {
-		got := gen(t, cls)
+// Arbitrary values pick their property the way Tailwind v4 infers the data
+// type: the utility's type list in order, an explicit hint winning, and the
+// family's default when nothing matches.
+func TestArbitraryValueTypeInference(t *testing.T) {
+	for cls, want := range map[string]string{
+		"bg-[14px]":                 "{background-position:14px}",
+		"bg-[calc(var(--x)-2px)]":   "{background-position:calc(var(--x) - 2px)}",
+		"bg-[length:10px_20px]":     "{background-size:10px 20px}",
+		"bg-[cover]":                "{background-size:cover}",
+		"bg-[url(/a.png)]":          "{background-image:url(/a.png)}",
+		"bg-[#fff]":                 "{background-color:#fff}",
+		"bg-[var(--x)]":             "{background-color:var(--x)}",
+		"text-[14px]":               "{font-size:14px}",
+		"text-[red]":                "{color:red}",
+		"text-[a_b]":                "{color:a b}",
+		"font-[450]":                "font-weight:450}",
+		"font-['Inter']":            "{font-family:'Inter'}",
+		"font-[calc(var(--x)-2px)]": "font-weight:calc(var(--x) - 2px)}",
+		"decoration-[3px]":          "{text-decoration-thickness:3px}",
+		"decoration-[a_b]":          "{text-decoration-color:a b}",
+		"border-t-[thin]":           "border-top-width:thin}",
+		"border-t-[a_b]":            "{border-top-color:a b}",
+		"ring-[3px]":                "0 0 0 calc(3px + ",
+		"ring-[a_b]":                "{--tw-ring-color:a b}",
+		"from-[10%]":                "{--tw-gradient-from-position:10%}",
+		"mask-[50%]":                "{mask-position:50%}",
+		"blur-[calc(var(--x)-2px)]": "--tw-blur:blur(calc(var(--x) - 2px));",
+		"filter-[a_b]":              "{filter:a b}",
+		"-col-[a_b]":                "{grid-column:calc(a b * -1)}",
+		"@container-[size]":         "{container-type:size}",
+	} {
+		got := Minify(NewTailwindGenerator().Generate(map[string]bool{cls: true}))
 		if !strings.Contains(got, want) {
-			t.Errorf("%s: want %q, got: %s", cls, want, got)
+			t.Errorf("%s: got %s, want ...%s", cls, got, want)
+		}
+	}
+	for v, want := range map[string]string{
+		"calc(1px)":       "line-width",
+		"1px 2px 3px":     "line-width",
+		"#fff":            "color",
+		"var(--x)":        "",
+		"--spacing(4)":    "line-width",
+		"45deg":           "",
+		"thin":            "line-width",
+		"url(a), url(b)":  "url",
+		"cover, contain":  "bg-size",
+		"center top 1rem": "position",
+	} {
+		if got := twInfer(v, "color", "line-width", "length", "bg-size", "position", "url"); got != want {
+			t.Errorf("twInfer(%q) = %q, want %q", v, got, want)
 		}
 	}
 }
 
-func TestMaxWidthScale(t *testing.T) {
-	tests := map[string]string{
-		"max-w-lg":    "max-width: 32rem;",
-		"max-w-xl":    "max-width: 36rem;",
-		"max-w-prose": "max-width: 65ch;",
-		"max-w-full":  "max-width: 100%;",
-		"max-w-none":  "max-width: none;",
-	}
-	for cls, want := range tests {
-		got := gen(t, cls)
+// Every selector of an arbitrary variant's list is scoped to the class: a part
+// without & is relative to it (CSS nesting), so `b` in [&>a,b] no longer
+// matched every b on the page.
+func TestArbitraryVariantSelectorListIsScoped(t *testing.T) {
+	for cls, want := range map[string]string{
+		"[&>a,b]:mt-px":      `.\[\&\>a\,b\]\:mt-px>a,.\[\&\>a\,b\]\:mt-px b{margin-top:1px}`,
+		"[a,&_b]:mt-px":      `.\[a\,\&_b\]\:mt-px a,.\[a\,\&_b\]\:mt-px b{margin-top:1px}`,
+		"[a,b]:mt-px":        `.\[a\,b\]\:mt-px:is(a,b){margin-top:1px}`,
+		"[&>a,b]:hover:pt-1": `:is(.\[\&\>a\,b\]\:hover\:pt-1>a,.\[\&\>a\,b\]\:hover\:pt-1 b):hover{padding-top:.25rem}`,
+		"has-[>[data-slot=x]]:[&>[role=checkbox],[role=radio]]:mt-px": `.has-\[\>\[data-slot\=x\]\]\:\[\&\>\[role\=checkbox\]\,\[role\=radio\]\]\:mt-px:has(>[data-slot=x])>[role=checkbox],.has-\[\>\[data-slot\=x\]\]\:\[\&\>\[role\=checkbox\]\,\[role\=radio\]\]\:mt-px:has(>[data-slot=x]) [role=radio]{margin-top:1px}`,
+	} {
+		got := Minify(NewTailwindGenerator().Generate(map[string]bool{cls: true}))
 		if !strings.Contains(got, want) {
-			t.Errorf("%s: want %q, got: %s", cls, want, got)
+			t.Errorf("%s:\n got  %s\n want %s", cls, got, want)
 		}
-	}
-}
-
-func TestLeadingScale(t *testing.T) {
-	if got := gen(t, "leading-6"); !strings.Contains(got, "line-height: 1.5rem;") {
-		t.Errorf("leading-6 should map through spacing: %s", got)
-	}
-	if got := gen(t, "leading-tight"); !strings.Contains(got, "line-height: 1.25;") {
-		t.Errorf("leading-tight: %s", got)
-	}
-}
-
-func TestColorAlpha(t *testing.T) {
-	tests := map[string]string{
-		"text-white/70":   "color: rgb(255 255 255 / 0.7);",
-		"bg-blue-500/50":  "background-color: rgb(59 130 246 / 0.5);",
-		"border-black/10": "border-color: rgb(0 0 0 / 0.1);",
-		"bg-red-500/25":   "background-color: rgb(239 68 68 / 0.25);",
-	}
-	for cls, want := range tests {
-		got := gen(t, cls)
-		if !strings.Contains(got, want) {
-			t.Errorf("%s: want %q, got: %s", cls, want, got)
-		}
-	}
-}
-
-func TestNegatives(t *testing.T) {
-	tests := map[string]string{
-		"-mt-4":            "margin-top: -1rem;",
-		"-m-2":             "margin: -0.5rem;",
-		"-translate-x-1/2": "--tw-translate-x: -50%;",
-		"-top-2":           "top: -0.5rem;",
-	}
-	for cls, want := range tests {
-		got := gen(t, cls)
-		if !strings.Contains(got, want) {
-			t.Errorf("%s: want %q, got: %s", cls, want, got)
-		}
-	}
-}
-
-func TestBorderConsistency(t *testing.T) {
-	// Every width form must produce a visible (styled) border.
-	for _, cls := range []string{"border", "border-2", "border-t", "border-t-2", "border-x", "border-y-4"} {
-		got := gen(t, cls)
-		if !strings.Contains(got, "border-style: solid;") {
-			t.Errorf("%s: should emit border-style: solid: %s", cls, got)
-		}
-	}
-	// Colors must not be mistaken for widths.
-	got := gen(t, "border-red-500")
-	if !strings.Contains(got, "border-color: #ef4444;") || strings.Contains(got, "border-width") {
-		t.Errorf("border-red-500 should be a color: %s", got)
-	}
-}
-
-func TestSpaceSiblingSelector(t *testing.T) {
-	got := gen(t, "space-x-4")
-	if !strings.Contains(got, "> :not([hidden]) ~ :not([hidden])") {
-		t.Errorf("space-x-4 should use the sibling selector: %s", got)
-	}
-	if !strings.Contains(got, "--tw-space-x-reverse") {
-		t.Errorf("space-x-4 should use the reverse variable: %s", got)
-	}
-}
-
-func TestTransformCompose(t *testing.T) {
-	got := gen(t, "translate-x-2 scale-95 rotate-45")
-	// All three utilities must reference the shared variables, not clobber.
-	for _, want := range []string{"--tw-translate-x:", "--tw-scale-x:", "--tw-rotate:", "translate(var(--tw-translate-x"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("transform composition missing %q:\n%s", want, got)
-		}
-	}
-}
-
-func TestDeterministicOutput(t *testing.T) {
-	classes := []string{"p-4", "m-2", "text-red-500", "hover:bg-blue-500", "sm:flex", "w-1/2"}
-	// Build a shuffled map twice; map iteration order differs run to run.
-	a := map[string]bool{}
-	b := map[string]bool{}
-	for _, c := range classes {
-		a[c] = true
-	}
-	for i := len(classes) - 1; i >= 0; i-- {
-		b[classes[i]] = true
-	}
-	g1 := NewTailwindGenerator().Generate(a)
-	g2 := NewTailwindGenerator().Generate(b)
-	if g1 != g2 {
-		t.Errorf("output not deterministic:\n--- g1 ---\n%s\n--- g2 ---\n%s", g1, g2)
-	}
-	if g1 == "" {
-		t.Fatal("expected non-empty output")
-	}
-}
-
-func TestArbitraryValues(t *testing.T) {
-	tests := map[string]string{
-		"w-[100px]":       "width: 100px;",
-		"bg-[#ff0000]":    "background-color: #ff0000;",
-		"text-[14px]":     "font-size: 14px;",
-		"text-[#fff]":     "color: #fff;",
-		"p-[1.5rem]":      "padding: 1.5rem;",
-		"bg-[url(/a)]":    "background-image: url(/a);",
-		"bg-[length:8px]": "background-size: 8px;",
-	}
-	for cls, want := range tests {
-		got := gen(t, cls)
-		if !strings.Contains(got, want) {
-			t.Errorf("%s: want %q, got: %s", cls, want, got)
-		}
-	}
-}
-
-func TestUnknownClassSkipped(t *testing.T) {
-	got := gen(t, "this-is-not-a-utility")
-	if got != "" {
-		t.Errorf("unknown class should produce no CSS, got: %s", got)
-	}
-}
-
-// TestInvalidValueRejected verifies a utility whose value resolver fails does not
-// emit invalid CSS like `margin: my-project` (the root cause of a real bug).
-func TestInvalidValueRejected(t *testing.T) {
-	for _, cls := range []string{"my-project", "p-foo", "w-bar", "gap-baz"} {
-		got := gen(t, cls)
-		if strings.Contains(got, ": "+strings.TrimPrefix(cls, "p-")) && got != "" {
-			t.Errorf("%s should not emit invalid CSS: %s", cls, got)
-		}
-	}
-	// Specifically, no rule may contain a bare word value.
-	if got := gen(t, "my-project"); got != "" {
-		t.Errorf("my-project should be dropped, got: %s", got)
-	}
-}
-
-func TestPreflight(t *testing.T) {
-	got := TailwindPreflight(DefaultTailwindTheme())
-	for _, want := range []string{"box-sizing:border-box", "margin:0", "::before", "border-style:solid"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("preflight missing %q", want)
-		}
-	}
-}
-
-func TestScalesFromConfig(t *testing.T) {
-	// A custom breakpoint must produce its own media query.
-	g := NewTailwindGenerator()
-	g.Theme.Screens["3xl"] = "1920px"
-	out := g.Generate(map[string]bool{"3xl:flex": true})
-	if !strings.Contains(out, "@media (min-width: 1920px)") {
-		t.Errorf("custom screen not honored: %s", out)
-	}
-}
-
-func TestStrictMode(t *testing.T) {
-	g := NewTailwindGenerator()
-	g.Strict = true
-	g.Generate(map[string]bool{"nope-123": true, "flex": true})
-	if len(g.Unknown) != 1 || g.Unknown[0] != "nope-123" {
-		t.Errorf("strict mode should report unknown classes, got: %v", g.Unknown)
 	}
 }

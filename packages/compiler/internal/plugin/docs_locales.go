@@ -13,6 +13,9 @@ type altLink struct {
 	Code  string `json:"code,omitempty"`
 	Label string `json:"label"`
 	URL   string `json:"url"`
+	// Fallback marks a locale with no translation of this page: URL is that
+	// locale's home, not an equivalent page, so it never becomes an hreflang.
+	Fallback bool `json:"fallback,omitempty"`
 }
 
 // docsLocaleInfo carries the per-page i18n/versioning context into the generated
@@ -144,25 +147,56 @@ func docsRoute(locale, defaultLocale, version, currentVersion, path string) stri
 	return route
 }
 
-// localeSwitchLinks builds the LocaleSwitcher entries for a page from a
-// translation map (locale -> URL), falling back to each locale's docs root.
-func localeSwitchLinks(locales []string, defaultLocale string, byLocale map[string]string) []altLink {
+// slashLinks puts switcher URLs in the site's trailing-slash form.
+func slashLinks(links []altLink, mode string) []altLink {
+	if mode != "never" {
+		return links
+	}
+	for i := range links {
+		links[i].URL = docs.ApplyTrailingSlash(links[i].URL, mode)
+	}
+	return links
+}
+
+// localeSwitchLinksWithLabels builds the LocaleSwitcher entries for a page from
+// a translation map (locale -> URL), falling back to each locale's docs root.
+// Per-locale labels (i18n.localeLabels) override the built-in endonyms.
+//
+// roots maps a locale to the URL of its landing page. When given, a locale
+// without a translation of this page links to its landing page (marked
+// Fallback) or, with no landing page either, is left out of the switcher.
+func localeSwitchLinksWithLabels(locales []string, defaultLocale string, byLocale, labels map[string]string, roots ...map[string]string) []altLink {
 	out := make([]altLink, 0, len(locales))
+	var rootBy map[string]string
+	if len(roots) > 0 {
+		rootBy = roots[0]
+	}
 	for _, loc := range locales {
 		url := byLocale[loc]
+		fallback := false
 		if url == "" {
-			url = docs.LocaleURL(loc, defaultLocale, "index")
+			if rootBy != nil {
+				url = rootBy[loc]
+				if url == "" {
+					continue
+				}
+				fallback = true
+			} else {
+				url = docs.LocaleURL(loc, defaultLocale, "index")
+			}
 		}
-		out = append(out, altLink{Code: loc, Label: localeLabel(loc), URL: url})
+		label := localeLabel(loc)
+		if l := labels[loc]; l != "" {
+			label = l
+		}
+		out = append(out, altLink{Code: loc, Label: label, URL: url, Fallback: fallback})
 	}
 	return out
 }
 
-// versionSwitchLinks builds the VersionSwitcher entries for a page. Each entry
-// links to the SAME page in the target version when it exists; otherwise it
-// falls back to that version's root (its first page), so switching never lands
-// on the current version's page (the previous hardcoded "/docs/" fallback).
-func versionSwitchLinks(versions []string, currentVersion, locale, defaultLocale string, byVersion, rootByVersion map[string]string) []altLink {
+// versionSwitchLinksWithLabels is versionSwitchLinks with per-version display
+// labels (versions.labels) overriding the raw version code.
+func versionSwitchLinksWithLabels(versions []string, currentVersion, locale, defaultLocale string, byVersion, rootByVersion, labels map[string]string) []altLink {
 	out := make([]altLink, 0, len(versions))
 	for _, ver := range versions {
 		url := byVersion[ver]
@@ -177,7 +211,11 @@ func versionSwitchLinks(versions []string, currentVersion, locale, defaultLocale
 		if url == "" {
 			url = docsURL(locale, defaultLocale, ver, currentVersion, "index")
 		}
-		out = append(out, altLink{Code: ver, Label: ver, URL: url})
+		label := ver
+		if l := labels[ver]; l != "" {
+			label = l
+		}
+		out = append(out, altLink{Code: ver, Label: label, URL: url})
 	}
 	return out
 }

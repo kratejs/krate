@@ -16,7 +16,7 @@ import (
 // walking huge dependency trees).
 var listIgnoreDirs = map[string]bool{
 	".git": true, "node_modules": true, "dist": true, "build": true,
-	"out": true, ".next": true, ".cache": true, "coverage": true,
+	"out": true, ".next": true, ".cache": true, "coverage": true, ".krate": true,
 }
 
 // maxListFiles caps list_files output so a huge tree cannot flood context.
@@ -29,57 +29,110 @@ func (s *Service) toolListFiles(ctx context.Context, args map[string]any) (ToolR
 	glob := argString(args, "glob")
 	recursive := argBool(args, "recursive", true)
 	includeDenied := argBool(args, "includeDenied", false)
+	offset, err := decodeCursor(argString(args, "cursor"))
+	if err != nil {
+		return ErrorResult(err.Error()), nil
+	}
+	limit := argInt(args, "limit", 500)
+	if limit <= 0 {
+		limit = 500
+	}
+	if limit > maxListFiles {
+		limit = maxListFiles
+	}
 
-	base := s.root
+	type listTarget struct {
+		root workspaceRoot
+		base string
+	}
+	var targets []listTarget
 	if dir != "" {
-		abs, _, err := s.resolveProjectPath(dir)
+		abs, _, rootName, err := s.resolveWorkspacePath(dir)
 		if err != nil {
 			return ErrorResult(err.Error()), nil
 		}
-		base = abs
+		targets = []listTarget{{root: workspaceRoot{Name: rootName, Path: s.workspacePath(rootName)}, base: abs}}
+	} else {
+		rootFilter := argString(args, "root")
+		for _, root := range s.workspaceRoots() {
+			if rootFilter != "" && root.Name != rootFilter {
+				continue
+			}
+			targets = append(targets, listTarget{root: root, base: root.Path})
+		}
 	}
 
 	var files []string
 	truncated := false
-	walkErr := filepath.WalkDir(base, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil
+	for _, target := range targets {
+		if truncated {
+			break
 		}
-		if d.IsDir() {
-			if p != base && listIgnoreDirs[d.Name()] {
-				return filepath.SkipDir
+		// A linked package directory (node_modules/<pkg> -> elsewhere) is
+		// walked at its real location and reported under its project path.
+		walkBase := target.base
+		if real, err := filepath.EvalSymlinks(target.base); err == nil {
+			walkBase = real
+		}
+		walkErr := filepath.WalkDir(walkBase, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
 			}
-			if !recursive && p != base {
-				return filepath.SkipDir
+			if d.IsDir() {
+				if p != walkBase && listIgnoreDirs[d.Name()] {
+					return filepath.SkipDir
+				}
+				if !recursive && p != walkBase {
+					return filepath.SkipDir
+				}
+				return nil
 			}
+			inBase, relErr := filepath.Rel(walkBase, p)
+			if relErr != nil {
+				return nil
+			}
+			rel, relErr := filepath.Rel(target.root.Path, filepath.Join(target.base, inBase))
+			if relErr != nil {
+				return nil
+			}
+			relSlash := filepath.ToSlash(rel)
+			if !includeDenied && s.policy != nil && s.policy.denied(relSlash) {
+				return nil
+			}
+			if glob != "" && !globMatch(glob, relSlash) {
+				return nil
+			}
+			if len(files) >= maxListFiles {
+				truncated = true
+				return filepath.SkipAll
+			}
+			files = append(files, indexPathLabel(target.root.Name, relSlash))
 			return nil
+		})
+		if walkErr != nil {
+			return ErrorResult("listing files: " + walkErr.Error()), nil
 		}
-		rel, relErr := filepath.Rel(s.root, p)
-		if relErr != nil {
-			return nil
-		}
-		relSlash := filepath.ToSlash(rel)
-		if !includeDenied && s.policy != nil && s.policy.denied(relSlash) {
-			return nil
-		}
-		if glob != "" && !globMatch(glob, relSlash) {
-			return nil
-		}
-		if len(files) >= maxListFiles {
-			truncated = true
-			return filepath.SkipAll
-		}
-		files = append(files, relSlash)
-		return nil
-	})
-	if walkErr != nil {
-		return ErrorResult("listing files: " + walkErr.Error()), nil
 	}
 	sort.Strings(files)
+	total := len(files)
+	next := ""
+	if offset > total {
+		offset = total
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	page := files[offset:end]
+	if end < total {
+		next = encodeCursor(end)
+	}
 	return JSONResult(map[string]any{
-		"files":     files,
-		"count":     len(files),
-		"truncated": truncated,
+		"files":      page,
+		"count":      len(page),
+		"total":      total,
+		"truncated":  truncated || end < total,
+		"nextCursor": next,
 	})
 }
 
@@ -90,23 +143,27 @@ func (s *Service) toolReadFile(ctx context.Context, args map[string]any) (ToolRe
 	if target == "" {
 		return ErrorResult("provide path (project-relative)"), nil
 	}
-	abs, rel, err := s.resolveProjectPath(target)
+	if rootName := argString(args, "root"); rootName != "" && !strings.Contains(target, ":") {
+		target = rootName + ":" + target
+	}
+	abs, rel, rootName, err := s.resolveWorkspacePath(target)
 	if err != nil {
 		return ErrorResult(err.Error()), nil
 	}
+	label := indexPathLabel(rootName, rel)
 	if s.policy != nil && s.policy.denied(rel) {
-		return ErrorResult("refusing to read " + rel + ": it " + s.policy.deniedReason(rel)), nil
+		return ErrorResult("refusing to read " + label + ": it " + s.policy.deniedReason(rel)), nil
 	}
 	data, readErr := os.ReadFile(abs)
 	if readErr != nil {
 		if os.IsNotExist(readErr) {
-			return ErrorResult("file not found: " + rel), nil
+			return ErrorResult("file not found: " + label), nil
 		}
-		return ErrorResult("reading " + rel + ": " + readErr.Error()), nil
+		return ErrorResult("reading " + label + ": " + readErr.Error()), nil
 	}
 	if isBinary(data) {
 		return JSONResult(map[string]any{
-			"path": rel, "binary": true, "bytes": len(data),
+			"path": label, "root": rootName, "binary": true, "bytes": len(data),
 			"message": "binary file; content not returned",
 		})
 	}
@@ -118,7 +175,8 @@ func (s *Service) toolReadFile(ctx context.Context, args map[string]any) (ToolRe
 		truncated = true
 	}
 	return JSONResult(map[string]any{
-		"path":      rel,
+		"path":      label,
+		"root":      rootName,
 		"language":  languageForPath(rel),
 		"bytes":     len(data),
 		"truncated": truncated,
@@ -127,7 +185,7 @@ func (s *Service) toolReadFile(ctx context.Context, args map[string]any) (ToolRe
 }
 
 // toolCreateFile creates a new file. It refuses to overwrite an existing file
-// (use edit_page for edits), validates the write policy, and parse-gates
+// (use edit_file for edits), validates the write policy, and parse-gates
 // editable source.
 func (s *Service) toolCreateFile(ctx context.Context, args map[string]any) (ToolResult, *rpcError) {
 	target := argString(args, "path")
@@ -141,7 +199,7 @@ func (s *Service) toolCreateFile(ctx context.Context, args map[string]any) (Tool
 		return ErrorResult(err.Error()), nil
 	}
 	if _, statErr := os.Stat(abs); statErr == nil {
-		return ErrorResult("file already exists: " + rel + " (use edit_page to modify it)"), nil
+		return ErrorResult("file already exists: " + rel + " (use edit_file to modify it)"), nil
 	}
 	if gate := parseGate(rel, content); gate != "" {
 		return ErrorResult(gate), nil
@@ -150,11 +208,12 @@ func (s *Service) toolCreateFile(ctx context.Context, args map[string]any) (Tool
 	if !apply {
 		return TextResult("Dry run (would create " + rel + "; apply: true to write).\n\n" + diff), nil
 	}
-	if err := os.MkdirAll(filepath.Dir(abs), 0755); err != nil {
-		return ErrorResult("creating the directory for " + rel + ": " + err.Error()), nil
+	tx := newFileTransaction(s)
+	if err := tx.stageWrite(abs, rel, content, ""); err != nil {
+		return ErrorResult(err.Error()), nil
 	}
-	if err := os.WriteFile(abs, []byte(content), 0644); err != nil {
-		return ErrorResult("writing " + rel + ": " + err.Error()), nil
+	if err := tx.commit(); err != nil {
+		return ErrorResult(err.Error()), nil
 	}
 	return TextResult("Created " + rel + "\n\n" + diff), nil
 }
@@ -177,11 +236,19 @@ func (s *Service) toolDeleteFile(ctx context.Context, args map[string]any) (Tool
 	if info.IsDir() {
 		return ErrorResult("refusing to delete a directory: " + rel + " (files only)"), nil
 	}
-	if !apply {
-		return TextResult("Dry run (would delete " + rel + "; apply: true to delete)."), nil
+	warning := ""
+	if importers := s.importersOf(rel); len(importers) > 0 {
+		warning = "\n\nWarning: still imported by " + strings.Join(importers, ", ") + "; those imports will break."
 	}
-	if err := os.Remove(abs); err != nil {
-		return ErrorResult("deleting " + rel + ": " + err.Error()), nil
+	if !apply {
+		return TextResult("Dry run (would delete " + rel + "; apply: true to delete)." + warning), nil
+	}
+	tx := newFileTransaction(s)
+	if err := tx.stageDelete(abs, rel, ""); err != nil {
+		return ErrorResult(err.Error()), nil
+	}
+	if err := tx.commit(); err != nil {
+		return ErrorResult(err.Error()), nil
 	}
 	return TextResult("Deleted " + rel), nil
 }
@@ -208,16 +275,53 @@ func (s *Service) toolMoveFile(ctx context.Context, args map[string]any) (ToolRe
 	if _, statErr := os.Stat(toAbs); statErr == nil {
 		return ErrorResult("destination already exists: " + toRel), nil
 	}
+	data, readErr := os.ReadFile(fromAbs)
+	if readErr != nil {
+		return ErrorResult("reading " + fromRel + ": " + readErr.Error()), nil
+	}
+	rewrites := s.rewritesForMove(fromRel, toRel, string(data))
+	var updated []string
+	for file := range rewrites {
+		if file != toRel {
+			updated = append(updated, file)
+		}
+	}
+	sort.Strings(updated)
+	summary := ""
+	if len(updated) > 0 {
+		summary = "\n\nImports updated in: " + strings.Join(updated, ", ")
+	}
 	if !apply {
-		return TextResult("Dry run (would move " + fromRel + " -> " + toRel + "; apply: true to move)."), nil
+		preview := "Dry run (would move " + fromRel + " -> " + toRel + "; apply: true to move)."
+		if len(updated) > 0 {
+			preview += "\n\nWould update imports in: " + strings.Join(updated, ", ")
+		}
+		return TextResult(preview), nil
 	}
-	if err := os.MkdirAll(filepath.Dir(toAbs), 0755); err != nil {
-		return ErrorResult("creating the destination directory: " + err.Error()), nil
+	tx := newFileTransaction(s)
+	moved := string(data)
+	if v, ok := rewrites[toRel]; ok {
+		moved = v
 	}
-	if err := os.Rename(fromAbs, toAbs); err != nil {
-		return ErrorResult("moving " + fromRel + " -> " + toRel + ": " + err.Error()), nil
+	if err := tx.stageWrite(toAbs, toRel, moved, ""); err != nil {
+		return ErrorResult(err.Error()), nil
 	}
-	return TextResult("Moved " + fromRel + " -> " + toRel), nil
+	if err := tx.stageDelete(fromAbs, fromRel, hashString(string(data))); err != nil {
+		return ErrorResult(err.Error()), nil
+	}
+	for _, file := range updated {
+		abs, rel, err := s.resolveEditTarget(file)
+		if err != nil {
+			return ErrorResult("cannot update imports in " + file + ": " + err.Error()), nil
+		}
+		if err := tx.stageWrite(abs, rel, rewrites[file], ""); err != nil {
+			return ErrorResult(err.Error()), nil
+		}
+	}
+	if err := tx.commit(); err != nil {
+		return ErrorResult(err.Error()), nil
+	}
+	return TextResult("Moved " + fromRel + " -> " + toRel + summary), nil
 }
 
 // createComponentKinds are the accepted component tiers for create_component.
@@ -266,20 +370,24 @@ func (s *Service) toolCreateComponent(ctx context.Context, args map[string]any) 
 	if !apply {
 		return TextResult("Dry run (would create " + tsxRelNorm + "; apply: true to write).\n\n" + diff), nil
 	}
-	if err := os.MkdirAll(filepath.Dir(tsxAbs), 0755); err != nil {
-		return ErrorResult("creating the directory: " + err.Error()), nil
-	}
-	if err := os.WriteFile(tsxAbs, []byte(tsxSrc), 0644); err != nil {
-		return ErrorResult("writing " + tsxRelNorm + ": " + err.Error()), nil
+	tx := newFileTransaction(s)
+	if err := tx.stageWrite(tsxAbs, tsxRelNorm, tsxSrc, ""); err != nil {
+		return ErrorResult(err.Error()), nil
 	}
 	created := []string{tsxRelNorm}
 	if withCss {
 		cssAbs, cssRelNorm, err := s.resolveEditTarget(cssRel)
-		if err == nil {
-			if err := os.WriteFile(cssAbs, []byte(componentCSS(name)), 0644); err == nil {
-				created = append(created, cssRelNorm)
-			}
+		if err != nil {
+			return ErrorResult(err.Error()), nil
 		}
+		cssSrc := componentCSS(name)
+		if err := tx.stageWrite(cssAbs, cssRelNorm, cssSrc, ""); err != nil {
+			return ErrorResult(err.Error()), nil
+		}
+		created = append(created, cssRelNorm)
+	}
+	if err := tx.commit(); err != nil {
+		return ErrorResult(err.Error()), nil
 	}
 	return TextResult("Created " + strings.Join(created, ", ") + "\n\n" + diff), nil
 }
@@ -287,7 +395,7 @@ func (s *Service) toolCreateComponent(ctx context.Context, args map[string]any) 
 // parseGate returns a non-empty message when an editable source file would fail
 // to parse after the change.
 func parseGate(rel, content string) string {
-	if !isEditablePageExt(rel) {
+	if !isEditableSourceExt(rel) {
 		return ""
 	}
 	if _, perrs, _ := astprint.Parse(content); len(perrs) > 0 {
@@ -349,7 +457,8 @@ func languageForPath(p string) string {
 
 // isComponentName reports whether name is a valid PascalCase component name.
 func isComponentName(name string) bool {
-	if name == "" {
+	// JSX treats a lowercase tag as an HTML element, not a component.
+	if name == "" || name[0] < 'A' || name[0] > 'Z' {
 		return false
 	}
 	for i, r := range name {

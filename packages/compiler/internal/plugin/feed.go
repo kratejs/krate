@@ -106,7 +106,7 @@ func generateFeeds(ctx *BuildResultHookCtx) error {
 	pages, err := docs.Scan(docs.Config{
 		ContentDir:     contentDir,
 		Root:           ctx.Root,
-		MDConfig:       cfg.Markdown,
+		MDConfig:       siteMarkdown(cfg, cfg.Markdown),
 		GitLastUpdated: true,
 	})
 	if err != nil {
@@ -118,7 +118,7 @@ func generateFeeds(ctx *BuildResultHookCtx) error {
 		if p.Draft {
 			continue
 		}
-		url := baseURL + docsPageURL(prefix, p.Path)
+		url := CanonicalURLMode(baseURL, cfg.BaseURLPath(), feedPagePath(cfg, prefix, p.Path), cfg.TrailingSlashMode())
 		date := p.Date
 		if date == "" {
 			date = p.Updated
@@ -143,6 +143,7 @@ func generateFeeds(ctx *BuildResultHookCtx) error {
 		items = items[:count]
 	}
 
+	siteBase := feedSiteBase(baseURL, cfg.BaseURLPath())
 	kind := strings.ToLower(strings.TrimSpace(opts.Type))
 	if kind == "" {
 		kind = "all"
@@ -154,17 +155,17 @@ func generateFeeds(ctx *BuildResultHookCtx) error {
 		return nil
 	}
 	if kind == "rss" || kind == "all" {
-		if err := write("feed.xml", renderRSS(baseURL, title, description, language, items)); err != nil {
+		if err := write("feed.xml", renderRSS(siteBase, title, description, language, items)); err != nil {
 			return err
 		}
 	}
 	if kind == "atom" || kind == "all" {
-		if err := write("atom.xml", renderAtom(baseURL, title, description, items)); err != nil {
+		if err := write("atom.xml", renderAtom(siteBase, title, description, items)); err != nil {
 			return err
 		}
 	}
 	if kind == "json" || kind == "all" {
-		if err := write("feed.json", renderJSONFeed(baseURL, title, description, items)); err != nil {
+		if err := write("feed.json", renderJSONFeed(siteBase, title, description, items)); err != nil {
 			return err
 		}
 	}
@@ -213,7 +214,7 @@ func toRFC3339(s string) string {
 	return s
 }
 
-func renderRSS(baseURL, title, description, language string, items []feedItem) string {
+func renderRSS(siteBase, title, description, language string, items []feedItem) string {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
 	b.WriteString(`<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">` + "\n")
@@ -225,10 +226,10 @@ func renderRSS(baseURL, title, description, language string, items []feedItem) s
 		b.WriteString("    <" + tag + ">" + escape.HTML(val) + "</" + tag + ">\n")
 	}
 	el("title", title)
-	el("link", baseURL+"/")
+	el("link", siteBase+"/")
 	el("description", description)
 	el("language", language)
-	b.WriteString(fmt.Sprintf("    <atom:link href=%q rel=\"self\" type=\"application/rss+xml\"/>\n", escape.HTMLAttr(baseURL+"/feed.xml")))
+	b.WriteString(fmt.Sprintf("    <atom:link href=%q rel=\"self\" type=\"application/rss+xml\"/>\n", escape.HTMLAttr(siteBase+"/feed.xml")))
 	for _, it := range items {
 		b.WriteString("    <item>\n")
 		b.WriteString("      <title>" + escape.HTML(it.Title) + "</title>\n")
@@ -248,14 +249,14 @@ func renderRSS(baseURL, title, description, language string, items []feedItem) s
 	return b.String()
 }
 
-func renderAtom(baseURL, title, description string, items []feedItem) string {
+func renderAtom(siteBase, title, description string, items []feedItem) string {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="utf-8"?>` + "\n")
 	b.WriteString(`<feed xmlns="http://www.w3.org/2005/Atom">` + "\n")
 	b.WriteString("  <title>" + escape.HTML(title) + "</title>\n")
-	b.WriteString(fmt.Sprintf("  <link href=%q rel=\"self\"/>\n", escape.HTMLAttr(baseURL+"/atom.xml")))
-	b.WriteString(fmt.Sprintf("  <link href=%q/>\n", escape.HTMLAttr(baseURL+"/")))
-	b.WriteString("  <id>" + escape.HTML(baseURL+"/") + "</id>\n")
+	b.WriteString(fmt.Sprintf("  <link href=%q rel=\"self\"/>\n", escape.HTMLAttr(siteBase+"/atom.xml")))
+	b.WriteString(fmt.Sprintf("  <link href=%q/>\n", escape.HTMLAttr(siteBase+"/")))
+	b.WriteString("  <id>" + escape.HTML(siteBase+"/") + "</id>\n")
 	if description != "" {
 		b.WriteString("  <subtitle>" + escape.HTML(description) + "</subtitle>\n")
 	}
@@ -285,37 +286,19 @@ func renderAtom(baseURL, title, description string, items []feedItem) string {
 
 // docsHeadExtras returns JSX head markup for the docs page: <link rel=alternate>
 // feed discovery (when the feed plugin is configured) and JSON-LD structured
-// data (when seo.baseUrl is set). Emitted inside the page's <Head> block.
-func docsHeadExtras(cfg *config.Config, page docs.Page, siteTitle string) string {
+// data (when seo.baseUrl is set), plus the mermaid and KaTeX loaders when the
+// site uses them. Emitted inside the page's <Head> block.
+func docsHeadExtras(cfg *config.Config, page docs.Page, siteTitle string, use docsAssetUse) string {
 	baseURL := strings.TrimRight(cfg.SEO.BaseURL, "/")
 
 	var sb strings.Builder
 
-	// Math: load KaTeX from a CDN and auto-render the `.krate-math` spans the
-	// markdown pipeline emits. Only emitted when markdown.math is enabled.
-	if cfg.Markdown.Math {
-		const katex = "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist"
-		sb.WriteString("        <link rel=\"stylesheet\" href=\"" + katex + "/katex.min.css\" />\n")
-		sb.WriteString("        <script src=\"" + katex + "/katex.min.js\" defer={true}></script>\n")
-		sb.WriteString("        <script src=\"" + katex + "/contrib/auto-render.min.js\" defer={true}></script>\n")
-		sb.WriteString("        <script>{`document.addEventListener('DOMContentLoaded',function(){if(window.renderMathInElement){renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}],ignoredTags:['pre','code','script','style'],throwOnError:false});}});`}</script>\n")
+	if use.math && cfg.Markdown.Math {
+		sb.WriteString(mathHeadMarkup(page))
 	}
-
-	// Mermaid: load the renderer and (re)render diagrams on load + SPA nav.
-	if cfg.Markdown.Mermaid {
-		script := "import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';" +
-			"function __krateTheme(){return document.documentElement.getAttribute('data-theme')==='dark'?'dark':'neutral';}" +
-			"var __krateThemeSeen=__krateTheme();" +
-			"function __krateMermaidRun(){" +
-			"document.querySelectorAll('.mermaid').forEach(function(el){if(!el.getAttribute('data-src')){el.setAttribute('data-src',el.textContent);}});" +
-			"document.querySelectorAll('.mermaid').forEach(function(el){if(el.getAttribute('data-processed')){el.removeAttribute('data-processed');var s=el.getAttribute('data-src');if(s!=null){el.textContent=s;}}});" +
-			"mermaid.initialize({startOnLoad:false,theme:__krateTheme()});" +
-			"try{var __p=mermaid.run({querySelector:'.mermaid'});if(__p&&__p.catch){__p.catch(function(){});}}catch(e){}}" +
-			"if(document.readyState!=='loading'){__krateMermaidRun();}else{document.addEventListener('DOMContentLoaded',__krateMermaidRun);}" +
-			"window.addEventListener('krate:navigate',function(){setTimeout(__krateMermaidRun,60);});" +
-			"new MutationObserver(function(){var t=__krateTheme();if(t===__krateThemeSeen){return;}__krateThemeSeen=t;__krateMermaidRun();}).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});"
+	if use.mermaid && cfg.Markdown.Mermaid {
 		sb.WriteString("        <script type=\"module\">{`")
-		sb.WriteString(escapeTemplateLit(script))
+		sb.WriteString(escapeTemplateLit(mermaidLoaderScript))
 		sb.WriteString("`}</script>\n")
 	}
 
@@ -331,7 +314,7 @@ func docsHeadExtras(cfg *config.Config, page docs.Page, siteTitle string) string
 			}
 			add := func(href, typ, title string) {
 				sb.WriteString("        <link rel=\"alternate\" href=")
-				sb.WriteString(jsxAttrExpr(feedBase + href))
+				sb.WriteString(jsxAttrExpr(feedSiteBase(feedBase, cfg.BaseURLPath()) + href))
 				sb.WriteString(" type=")
 				sb.WriteString(jsxAttrExpr(typ))
 				sb.WriteString(" title=")
@@ -360,7 +343,7 @@ func docsHeadExtras(cfg *config.Config, page docs.Page, siteTitle string) string
 			"@context": "https://schema.org",
 			"@type":    typ,
 			"headline": page.Title,
-			"url":      baseURL + docsPageURL("/docs", page.Path),
+			"url":      docsJSONLDURL(cfg, baseURL, page),
 		}
 		if page.Description != "" {
 			ld["description"] = page.Description
@@ -405,12 +388,12 @@ type jsonFeedItem struct {
 	DateModified  string `json:"date_modified,omitempty"`
 }
 
-func renderJSONFeed(baseURL, title, description string, items []feedItem) string {
+func renderJSONFeed(siteBase, title, description string, items []feedItem) string {
 	feed := jsonFeed{
 		Version:     "https://jsonfeed.org/version/1.1",
 		Title:       title,
-		HomePageURL: baseURL + "/",
-		FeedURL:     baseURL + "/feed.json",
+		HomePageURL: siteBase + "/",
+		FeedURL:     siteBase + "/feed.json",
 		Description: description,
 	}
 	for _, it := range items {
@@ -425,4 +408,137 @@ func renderJSONFeed(baseURL, title, description string, items []feedItem) string
 	}
 	data, _ := json.MarshalIndent(feed, "", "  ")
 	return string(data) + "\n"
+}
+
+// feedSiteBase is the absolute URL of the site root without a trailing slash:
+// origin plus base path, not doubled when the origin already ends with it.
+func feedSiteBase(origin, basePath string) string {
+	return strings.TrimRight(CanonicalURL(origin, basePath, "/"), "/")
+}
+
+// docsJSONLDURL is the absolute URL of a docs page for structured data. It uses
+// the page's own locale- and version-aware URL (set by the docs plugin) so a
+// translated page does not point at the English one.
+func docsJSONLDURL(cfg *config.Config, baseURL string, page docs.Page) string {
+	u := page.URL
+	if u == "" {
+		u = docsPageURL("/docs", page.Path)
+	}
+	return CanonicalURLMode(baseURL, cfg.BaseURLPath(), u, cfg.TrailingSlashMode())
+}
+
+// feedPagePath maps a content file path (which includes locale and version
+// directories) to the URL path the docs plugin serves it at: the locale
+// prefixes the whole URL (/fr/docs/guide/) and a non-current version sits under
+// the docs prefix (/docs/v1/guide/).
+func feedPagePath(cfg *config.Config, prefix, pagePath string) string {
+	locales, defLocale := resolveLocales(cfg.I18n)
+	versions, curVersion := resolveVersions(cfg.Versions)
+	parts := strings.Split(pagePath, "/")
+	locale, version := "", ""
+	if len(parts) > 1 && parts[0] != defLocale {
+		for _, l := range locales {
+			if l != "" && l == parts[0] {
+				locale, parts = l, parts[1:]
+				break
+			}
+		}
+	}
+	if len(parts) > 1 {
+		for _, v := range versions {
+			if v != "" && v != curVersion && v == parts[0] {
+				version, parts = v, parts[1:]
+				break
+			}
+		}
+	}
+	u := prefix
+	if version != "" {
+		u += "/" + version
+	}
+	u = docsPageURL(u, strings.Join(parts, "/"))
+	if locale != "" {
+		u = "/" + locale + u
+	}
+	return u
+}
+
+const (
+	// mermaidVersion and katexVersion are pinned so a CDN release cannot change
+	// rendering under a built site.
+	mermaidVersion = "11.17.2"
+	katexVersion   = "0.16.11"
+
+	mermaidModuleURL = "https://cdn.jsdelivr.net/npm/mermaid@" + mermaidVersion + "/dist/mermaid.esm.min.mjs"
+	katexBaseURL     = "https://cdn.jsdelivr.net/npm/katex@" + katexVersion + "/dist"
+)
+
+// docsAssetUse records which CDN-backed markdown features some page of the
+// site uses. The loaders are emitted on every page of a site that uses a
+// feature (client navigation does not re-run head scripts, so a page without
+// a diagram must still be able to render the next one) but they fetch nothing
+// until a matching element is on screen.
+type docsAssetUse struct {
+	mermaid, math bool
+}
+
+// docsPageUse reports what one rendered page needs.
+func docsPageUse(html string) docsAssetUse {
+	return docsAssetUse{
+		mermaid: strings.Contains(html, `class="mermaid"`),
+		math:    strings.Contains(html, "krate-math"),
+	}
+}
+
+// docsSiteUse reports what any of the pages needs.
+func docsSiteUse(pages []docs.Page) docsAssetUse {
+	var u docsAssetUse
+	for _, pg := range pages {
+		pu := docsPageUse(pg.Content)
+		u.mermaid = u.mermaid || pu.mermaid
+		u.math = u.math || pu.math
+	}
+	return u
+}
+
+// mermaidLoaderScript imports mermaid only when a .mermaid element exists, on
+// load, on client navigation and on theme change.
+const mermaidLoaderScript = "var __krateMermaidP;" +
+	"function __krateTheme(){return document.documentElement.getAttribute('data-theme')==='dark'?'dark':'neutral';}" +
+	"var __krateThemeSeen=__krateTheme();" +
+	"function __krateMermaidRun(){" +
+	"if(!document.querySelector('.mermaid')){return;}" +
+	"document.querySelectorAll('.mermaid').forEach(function(el){if(!el.getAttribute('data-src')){el.setAttribute('data-src',el.textContent);}});" +
+	"document.querySelectorAll('.mermaid').forEach(function(el){if(el.getAttribute('data-processed')){el.removeAttribute('data-processed');var s=el.getAttribute('data-src');if(s!=null){el.textContent=s;}}});" +
+	"if(!__krateMermaidP){__krateMermaidP=import('" + mermaidModuleURL + "').then(function(m){return m.default;});}" +
+	"__krateMermaidP.then(function(mermaid){" +
+	"mermaid.initialize({startOnLoad:false,theme:__krateTheme()});" +
+	"var __p=mermaid.run({querySelector:'.mermaid'});if(__p&&__p.catch){__p.catch(function(){});}" +
+	"}).catch(function(){__krateMermaidP=null;});}" +
+	"if(document.readyState!=='loading'){__krateMermaidRun();}else{document.addEventListener('DOMContentLoaded',__krateMermaidRun);}" +
+	"window.addEventListener('krate:navigate',function(){setTimeout(__krateMermaidRun,60);});" +
+	"new MutationObserver(function(){var t=__krateTheme();if(t===__krateThemeSeen){return;}__krateThemeSeen=t;__krateMermaidRun();}).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});"
+
+// katexLoaderScript loads KaTeX CSS and scripts only when a .krate-math span
+// exists, then renders on load and on client navigation.
+const katexLoaderScript = "var __krateKatexP;" +
+	"function __krateAdd(tag,attrs){return new Promise(function(res,rej){var e=document.createElement(tag);for(var k in attrs){e[k]=attrs[k];}e.onload=res;e.onerror=rej;document.head.appendChild(e);});}" +
+	"function __krateMathRun(){" +
+	"if(!document.querySelector('.krate-math')){return;}" +
+	"if(!__krateKatexP){var b='" + katexBaseURL + "';" +
+	"var css=document.querySelector('link[data-krate-katex]')?Promise.resolve():__krateAdd('link',{rel:'stylesheet',href:b+'/katex.min.css'});" +
+	"__krateKatexP=Promise.all([css,__krateAdd('script',{src:b+'/katex.min.js'})]).then(function(){return __krateAdd('script',{src:b+'/contrib/auto-render.min.js'});});}" +
+	"__krateKatexP.then(function(){if(window.renderMathInElement){renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}],ignoredTags:['pre','code','script','style'],throwOnError:false});}}).catch(function(){__krateKatexP=null;});}" +
+	"if(document.readyState!=='loading'){__krateMathRun();}else{document.addEventListener('DOMContentLoaded',__krateMathRun);}" +
+	"window.addEventListener('krate:navigate',function(){setTimeout(__krateMathRun,60);});"
+
+// mathHeadMarkup returns the KaTeX loader. A page that has math also links the
+// stylesheet directly so first paint is styled; other pages fetch nothing.
+func mathHeadMarkup(page docs.Page) string {
+	var sb strings.Builder
+	if docsPageUse(page.Content).math {
+		sb.WriteString("        <link rel=\"stylesheet\" href=\"" + katexBaseURL + "/katex.min.css\" data-krate-katex=\"\" />\n")
+	}
+	sb.WriteString("        <script>{`" + escapeTemplateLit(katexLoaderScript) + "`}</script>\n")
+	return sb.String()
 }

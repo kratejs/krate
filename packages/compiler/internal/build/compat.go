@@ -1,6 +1,7 @@
 package build
 
 import (
+	"github.com/kratejs/krate/packages/compiler/ast"
 	"github.com/kratejs/krate/packages/compiler/internal/css"
 	"github.com/kratejs/krate/packages/compiler/internal/csssignals"
 	"github.com/kratejs/krate/packages/compiler/internal/irtree"
@@ -43,10 +44,39 @@ func (b *Builder) compatStyleMode() csssignals.StyleMode {
 // including the compat style mode.
 func (b *Builder) irBuildOptions() irtree.BuildOptions {
 	return irtree.BuildOptions{
-		CodeTheme:     b.Cfg.Markdown.CodeTheme,
-		AggressiveDCE: b.aggressiveDCE(),
-		Compat:        b.compatStyleMode(),
+		CodeTheme:      b.Cfg.Markdown.CodeTheme,
+		AggressiveDCE:  b.aggressiveDCE(),
+		Compat:         b.compatStyleMode(),
+		EvalJS:         b.jsExprEvaluator(),
+		BasePath:       b.Cfg.BaseURLPath(),
+		TransformImage: b.lowerImageLate,
+		// Dev and source-mapped builds map the hydration scopes' statements
+		// back to their lines.
+		SourcePositions: b.hydrationMaps(),
 	}
+}
+
+// buildTree builds the IR for prog. <Icon> elements whose name only becomes
+// known after folding are compiled here, and an icon that cannot be resolved
+// is returned as a build error with its position.
+func (b *Builder) buildTree(prog *ast.Program, ann *irtree.Annotations, opts irtree.BuildOptions) *irtree.ComponentTree {
+	var iconErrs []error
+	opts.TransformIcon = func(el *ast.JSXElement) *ast.JSXElement {
+		if el == nil || el.Opening == nil || !iconNameIsLiteral(el) {
+			return nil
+		}
+		svg, err := b.compileIconToSVG(el)
+		if err != nil {
+			iconErrs = append(iconErrs, imageDiagError("", b.iconDiag(el, err)))
+			return nil
+		}
+		return svg
+	}
+	tree := irtree.BuildWithOptions(prog, ann, opts)
+	if tree != nil {
+		tree.Errors = append(tree.Errors, iconErrs...)
+	}
+	return tree
 }
 
 // legacyDocEnabled reports whether per-page UA sibling documents should be
@@ -57,6 +87,11 @@ func (b *Builder) legacyDocEnabled() bool {
 	return b.Cfg.Compat.ModeOrDefault() == "hybrid" && b.Cfg.Compat.UserAgent
 }
 
+// bootScriptOpen opens an inline script the client router must also run after a
+// soft navigation to a page that carries it (the page is parsed, not loaded).
+// The scripts are idempotent, so the router runs each distinct one once.
+const bootScriptOpen = "<script data-krate-boot>"
+
 // compatShimHTML returns the inline script that drives class-based CSS signals
 // for the configured compat mode:
 //   - modern: none (zero JS).
@@ -65,7 +100,7 @@ func (b *Builder) legacyDocEnabled() bool {
 func (b *Builder) compatShimHTML() string {
 	switch b.Cfg.Compat.ModeOrDefault() {
 	case "legacy":
-		return "<script>" + renderer.LegacyHasJS + "</script>"
+		return bootScriptOpen + renderer.LegacyHasJS + "</script>"
 	case "hybrid":
 		return hybridShimScriptTag()
 	}
@@ -76,10 +111,10 @@ func (b *Builder) compatShimHTML() string {
 // document. The UA siblings swap it for the unconditional shim (legacy) or drop
 // it (modern).
 func hybridShimScriptTag() string {
-	return "<script>if(!(window.CSS&&CSS.supports&&CSS.supports('selector(:has(*))'))){" + renderer.LegacyHasJS + "}</script>"
+	return bootScriptOpen + "if(!(window.CSS&&CSS.supports&&CSS.supports('selector(:has(*))'))){" + renderer.LegacyHasJS + "}</script>"
 }
 
 // legacyShimScriptTag is the unconditional shim script for the legacy sibling.
 func legacyShimScriptTag() string {
-	return "<script>" + renderer.LegacyHasJS + "</script>"
+	return bootScriptOpen + renderer.LegacyHasJS + "</script>"
 }

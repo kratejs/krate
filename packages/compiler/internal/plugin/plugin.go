@@ -121,6 +121,10 @@ type Route struct {
 type GeneratedPage struct {
 	Path  string `json:"path"`  // absolute filesystem path to the generated .tsx file
 	Route string `json:"route"` // URL path e.g. "docs/getting-started"
+	// RootLayout wraps the page in the app's root layout (pagesDir/_layout.*),
+	// as an ordinary page under pagesDir would be. Generated pages otherwise
+	// get only layouts found in their own tree.
+	RootLayout bool `json:"rootLayout,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -169,6 +173,8 @@ type PageHookCtx struct {
 	HTML     string `json:"html"`     // mutable - plugin can modify final HTML
 	HeadHTML string `json:"headHTML"` // mutable - plugin can inject head content
 	HasJS    bool   `json:"hasJS"`
+	// IsErrorPage marks 404/500 pages, which are not part of the site's URL space.
+	IsErrorPage bool `json:"isErrorPage,omitempty"`
 }
 
 // BuildResultHookCtx is passed to AfterBuild hook after all pages are built.
@@ -188,6 +194,8 @@ type PageResult struct {
 	HTML     string `json:"html"`
 	HeadHTML string `json:"headHTML"`
 	HasJS    bool   `json:"hasJS"`
+	// IsErrorPage marks 404/500 pages, which are not part of the site's URL space.
+	IsErrorPage bool `json:"isErrorPage,omitempty"`
 }
 
 // ---------------------------------------------------------------------------
@@ -313,9 +321,14 @@ func runHookTimeout(name, hook string, timeout time.Duration, fn func() error) e
 	return err
 }
 
-// RunBeforeBuild runs all BeforeBuild hooks sorted by order.
+// RunBeforeBuild runs the BeforeBuild hooks of the default registry.
 func RunBeforeBuild(ctx *BuildHookCtx) error {
-	for _, p := range DefaultRegistry.Sorted() {
+	return DefaultRegistry.RunBeforeBuild(ctx)
+}
+
+// RunBeforeBuild runs the BeforeBuild hooks of the plugins in r, sorted by order.
+func (r *Registry) RunBeforeBuild(ctx *BuildHookCtx) error {
+	for _, p := range r.Sorted() {
 		h := p.Hooks()
 		if h.BeforeBuild == nil {
 			continue
@@ -327,9 +340,14 @@ func RunBeforeBuild(ctx *BuildHookCtx) error {
 	return nil
 }
 
-// RunAfterParse runs all AfterParse hooks sorted by order.
+// RunAfterParse runs the AfterParse hooks of the default registry.
 func RunAfterParse(ctx *ParseHookCtx) error {
-	for _, p := range DefaultRegistry.Sorted() {
+	return DefaultRegistry.RunAfterParse(ctx)
+}
+
+// RunAfterParse runs the AfterParse hooks of the plugins in r, sorted by order.
+func (r *Registry) RunAfterParse(ctx *ParseHookCtx) error {
+	for _, p := range r.Sorted() {
 		h := p.Hooks()
 		if h.AfterParse == nil {
 			continue
@@ -341,9 +359,14 @@ func RunAfterParse(ctx *ParseHookCtx) error {
 	return nil
 }
 
-// RunAfterMarkdownParse runs all AfterMarkdownParse hooks sorted by order.
+// RunAfterMarkdownParse runs the AfterMarkdownParse hooks of the default registry.
 func RunAfterMarkdownParse(ctx *MarkdownHookCtx) error {
-	for _, p := range DefaultRegistry.Sorted() {
+	return DefaultRegistry.RunAfterMarkdownParse(ctx)
+}
+
+// RunAfterMarkdownParse runs the AfterMarkdownParse hooks of the plugins in r, sorted by order.
+func (r *Registry) RunAfterMarkdownParse(ctx *MarkdownHookCtx) error {
+	for _, p := range r.Sorted() {
 		h := p.Hooks()
 		if h.AfterMarkdownParse == nil {
 			continue
@@ -355,9 +378,14 @@ func RunAfterMarkdownParse(ctx *MarkdownHookCtx) error {
 	return nil
 }
 
-// RunAfterRender runs all AfterRender hooks sorted by order.
+// RunAfterRender runs the AfterRender hooks of the default registry.
 func RunAfterRender(ctx *RenderHookCtx) error {
-	for _, p := range DefaultRegistry.Sorted() {
+	return DefaultRegistry.RunAfterRender(ctx)
+}
+
+// RunAfterRender runs the AfterRender hooks of the plugins in r, sorted by order.
+func (r *Registry) RunAfterRender(ctx *RenderHookCtx) error {
+	for _, p := range r.Sorted() {
 		h := p.Hooks()
 		if h.AfterRender == nil {
 			continue
@@ -369,10 +397,16 @@ func RunAfterRender(ctx *RenderHookCtx) error {
 	return nil
 }
 
-// RunGenerateRoutes runs all GenerateRoutes hooks and returns combined routes.
+// RunGenerateRoutes runs the GenerateRoutes hooks of the default registry and
+// returns the combined routes.
 func RunGenerateRoutes(ctx *BuildHookCtx) ([]Route, error) {
+	return DefaultRegistry.RunGenerateRoutes(ctx)
+}
+
+// RunGenerateRoutes runs the GenerateRoutes hooks of the plugins in r, sorted by order.
+func (r *Registry) RunGenerateRoutes(ctx *BuildHookCtx) ([]Route, error) {
 	var allRoutes []Route
-	for _, p := range DefaultRegistry.Sorted() {
+	for _, p := range r.Sorted() {
 		h := p.Hooks()
 		if h.GenerateRoutes == nil {
 			continue
@@ -390,9 +424,14 @@ func RunGenerateRoutes(ctx *BuildHookCtx) ([]Route, error) {
 	return allRoutes, nil
 }
 
-// RunAfterPage runs all AfterPage hooks sorted by order.
+// RunAfterPage runs the AfterPage hooks of the default registry.
 func RunAfterPage(ctx *PageHookCtx) error {
-	for _, p := range DefaultRegistry.Sorted() {
+	return DefaultRegistry.RunAfterPage(ctx)
+}
+
+// RunAfterPage runs the AfterPage hooks of the plugins in r, sorted by order.
+func (r *Registry) RunAfterPage(ctx *PageHookCtx) error {
+	for _, p := range r.Sorted() {
 		h := p.Hooks()
 		if h.AfterPage == nil {
 			continue
@@ -404,9 +443,14 @@ func RunAfterPage(ctx *PageHookCtx) error {
 	return nil
 }
 
-// RunAfterBuild runs all AfterBuild hooks sorted by order.
+// RunAfterBuild runs the AfterBuild hooks of the default registry.
 func RunAfterBuild(ctx *BuildResultHookCtx) error {
-	for _, p := range DefaultRegistry.Sorted() {
+	return DefaultRegistry.RunAfterBuild(ctx)
+}
+
+// RunAfterBuild runs the AfterBuild hooks of the plugins in r, sorted by order.
+func (r *Registry) RunAfterBuild(ctx *BuildResultHookCtx) error {
+	for _, p := range r.Sorted() {
 		h := p.Hooks()
 		if h.AfterBuild == nil {
 			continue
@@ -450,7 +494,12 @@ func DefaultContributedCollections(cfg *config.Config) map[string]content.Collec
 // When true, page output may depend on plugin side effects the disk build cache
 // cannot replay, so callers disable page-level caching.
 func HasPerPageHooks() bool {
-	for _, p := range DefaultRegistry.Sorted() {
+	return DefaultRegistry.HasPerPageHooks()
+}
+
+// HasPerPageHooks reports whether any plugin in r has a per-page hook.
+func (r *Registry) HasPerPageHooks() bool {
+	for _, p := range r.Sorted() {
 		h := p.Hooks()
 		if h.AfterParse != nil || h.AfterMarkdownParse != nil || h.AfterRender != nil || h.AfterPage != nil {
 			return true

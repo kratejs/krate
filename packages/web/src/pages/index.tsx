@@ -1,55 +1,62 @@
-import { Code } from "@krate/components";
-import { CounterDemo } from "../components/counter-demo";
+import { Code } from "@krate/components/code";
+import { HeroTabs, Pipeline, BenchChart } from "../home/sections";
+import { DemoTeasers } from "../home/panes";
+import "../styles/demos.css";
+import "../styles/home.css";
+import benchmarks from "../data/benchmarks.json";
+
+// Scores come from the published benchmark run (packages/benchmark, `publish`).
+const krateBuild = benchmarks.build.find((r) => r.id === "krate")!;
+const nextBuild = benchmarks.build.find((r) => r.id === "nextjs")!;
+const goApi = benchmarks.api.find((r) => r.id === "krate-go")!;
+const kb = (n: number) => `${Math.round(n / 1024)} KB`;
+const thousands = (n: number) => `${Math.round(n / 1000)}k`;
+const buildTime = (n: number) => (n < 1000 ? `${Math.round(n)} ms` : `${(n / 1000).toFixed(1)} s`);
 
 export default function Home() {
   return (
     <>
       <Head>
         <title>Krate - Go-native web framework</title>
-        <meta name="description" content="Krate compiles TSX pages to static HTML with a tiny signal runtime. Write server components and API routes in Go - one binary, no Node required to build." />
+        <meta name="description" content="Write React and Next.js. Ship no React. Static-first pages with SSR, ISR, streaming and PPR per route, compiled by one Go binary." />
       </Head>
 
       <section class="hero">
-        <h1 class="hero-title">Web applications with the power of a compiler.</h1>
+        <h1 class="hero-title">Write React and Next.js. Ship no React.</h1>
         <p class="hero-subtitle">
-          Krate compiles TSX/JSX into static HTML at build time and ships a tiny
-          signal-based hydration bundle. Fine-grained reactivity, file-based
-          routing, SSR/ISR/streaming, a CSS pipeline, and a plugin system - all
-          driven by a custom Go compiler. Drop into Go for server components and
-          API routes whenever you want.
+          Static-first: pages prerender to HTML by default, and any route can
+          switch to SSR, ISR, streaming SSR or partial prerendering. One Go binary
+          compiles it all, shipping a small signals runtime (about {kb(krateBuild.clientJsGzipBytes!)} gzipped
+          for a counter page) instead of React. File-based routing, a CSS pipeline
+          and a plugin system come with it, and you can drop into Go for
+server components and API routes whenever you want.
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary" href="/docs/">Read the docs</a>
-          <a class="btn btn-secondary" href="/docs/getting-started/">Getting started</a>
-          <a class="btn btn-secondary" href="/blog/">Blog</a>
+          <a class="btn btn-secondary" href="/demos/">Live demos</a>
+          <a class="btn btn-secondary" href="/playground/">Playground</a>
         </div>
-        <div class="hero-demo">
-          <div class="hero-demo-code"><Code lang="typescript" showCopy title="counter.tsx">{`export default function Counter() {
-  const [count, setCount] = createSignal(0);
-  return (
-    <div>
-      <span>{count()}</span>
-      <button onClick={() => setCount(c => c + 1)}>+</button>
-    </div>
-  );
-}`}</Code></div>
-          <div class="hero-demo-live">
-            <span class="hero-demo-live-label">Live preview</span>
-            <CounterDemo />
-            <span class="hero-demo-live-note">Signals update the DOM directly - no virtual DOM.</span>
-          </div>
-        </div>
+        <HeroTabs />
       </section>
 
-      <section class="features">
+      <section class="section">
+        <h2 class="section-title">From TSX to a few hundred bytes.</h2>
+        <p class="section-lede">
+          Step through what the compiler does to a counter. This is real output, built with the
+          same compiler that runs in the <a href="/playground/">playground</a>.
+        </p>
+        <Pipeline />
+      </section>
+
+      <section class="features bento">
         <h2 class="sr-only">Features</h2>
         <a class="feature-card" href="/docs/core-concepts/reactivity/">
-          <h3>Signals, not React</h3>
-          <p>Fine-grained reactivity with <code>createSignal</code>, <code>createEffect</code> and <code>createMemo</code> - React syntax is transpiled automatically.</p>
+          <h3>React in, signals out</h3>
+          <p>Most React components compile as written: <code>useState</code> and <code>useEffect</code> become signals and effects, with no React runtime. Use <code>createSignal</code>, <code>createEffect</code> and <code>createMemo</code> directly when you want the native API.</p>
         </a>
         <a class="feature-card" href="/docs/core-concepts/rendering/">
-          <h3>SSG-first rendering</h3>
-          <p>Every page pre-rendered to static HTML. Add SSR, ISR and Suspense-based streaming when you need it.</p>
+          <h3>Static-first, not static-only</h3>
+          <p>Every page pre-renders to static HTML by default. Switch a route to SSR, ISR or Suspense-based streaming, or add API routes and server actions, when it needs a server.</p>
         </a>
         <a class="feature-card" href="/docs/features/go-components/">
           <h3>Go components</h3>
@@ -78,12 +85,22 @@ export default function Home() {
       </section>
 
       <section class="section">
+        <h2 class="section-title">See it run.</h2>
+        <p class="section-lede">
+          Eleven live demos, each with its source and a one-click link into the playground:
+          reactivity you can watch, widgets that work without JavaScript, view transitions, a canvas and more.{" "}
+          <a href="/demos/">Browse all demos</a>.
+        </p>
+        <DemoTeasers />
+      </section>
+
+      <section class="section">
         <h2 class="section-title">How Krate compares</h2>
         <p class="section-lede">
           A Go-native compiler with whole-program knowledge, a signal runtime,
           and a static-first default.
         </p>
-        <div class="table-wrap">
+        <div class="table-wrap" role="region" aria-label="Framework comparison" tabindex={0}>
           <table class="compare">
             <thead>
               <tr><th>Capability</th><th>Krate</th><th>Astro</th><th>Next.js</th></tr>
@@ -104,25 +121,29 @@ export default function Home() {
       <section class="section">
         <h2 class="section-title">Built for speed</h2>
         <p class="section-lede">
-          A Go API route saturates a core; a runtime Go component renders on a
-          compiled host with no Node in the path. <a href="https://github.com/kratejs/krate/tree/main/packages/benchmark">See the benchmarks</a>.
+          A cold build in {buildTime(krateBuild.medianMs)} against {buildTime(nextBuild.medianMs)} for
+          Next.js on the same page, and Go API routes compiled into a native
+          sidecar. <a href="/docs/guides/benchmarks/">See the benchmarks</a>.
         </p>
+        <BenchChart />
         <div class="stats">
-          <div class="stat"><div class="stat-value">46k</div><div class="stat-label">req/s, Go API route</div></div>
+          <div class="stat"><div class="stat-value">{buildTime(krateBuild.medianMs)}</div><div class="stat-label">Cold build, counter page</div></div>
+          <div class="stat"><div class="stat-value">{thousands(goApi.rps)}</div><div class="stat-label">req/s, Go API route</div></div>
+          <div class="stat"><div class="stat-value">{kb(krateBuild.clientJsGzipBytes!)}</div><div class="stat-label">JS gzipped, counter page</div></div>
           <div class="stat"><div class="stat-value">0 kB</div><div class="stat-label">JS on static pages</div></div>
-          <div class="stat"><div class="stat-value">1</div><div class="stat-label">Binary, no Node</div></div>
-          <div class="stat"><div class="stat-value">ES2020</div><div class="stat-label">Output baseline</div></div>
         </div>
       </section>
 
       <section class="cta-band">
-        <h2>Build something great.</h2>
-        <p>Install the CLI and scaffold a project in seconds.</p>
+        <div class="cta-copy">
+          <h2>Build something great.</h2>
+          <p>Install the CLI and scaffold a project in seconds.</p>
+          <a class="btn btn-primary" href="/docs/getting-started/">Get started</a>
+        </div>
         <Code lang="bash" showCopy>{`npm install -g @krate/core
 mkdir my-app && cd my-app
 krate init
 krate dev`}</Code>
-        <a class="btn btn-primary" href="/docs/getting-started/">Get started</a>
       </section>
     </>
   );

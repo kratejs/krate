@@ -74,17 +74,11 @@ func (a *Analyzer) validateJSX(el *ast.JSXElement, names map[string]bool) string
 		if !CanBeLabel(el.Opening.Name) {
 			return "trigger <" + el.Opening.Name + "> cannot become a <label>; use <button> (or switch to createSignal)"
 		}
-		if !hasStaticClass(el) {
-			return "trigger <" + el.Opening.Name + "> has a dynamic class; use a static string class (or switch to createSignal)"
-		}
-	} else if isPanel {
-		if !hasStaticClass(el) {
-			return "panel <" + el.Opening.Name + "> has a dynamic class; use a static string class (or switch to createSignal)"
-		}
+		// A dynamic class is fine: the builder concatenates the scope class
+		// onto whatever the expression produces.
 	}
-	// A dynamic class on the component root is fine: the scope class is then
-	// applied to a display:contents wrapper by the builder. Only triggers and
-	// panels (which need the class inline) require a static class.
+	// A dynamic class on a panel or the component root is fine too: the scope
+	// class lives on a display:contents wrapper the builder adds.
 
 	for _, attr := range el.Opening.Attributes {
 		if attr == nil || attr.Value == nil || attr.Spread {
@@ -95,6 +89,9 @@ func (a *Analyzer) validateJSX(el *ast.JSXElement, names map[string]bool) string
 				continue
 			}
 			if referencesCSS(attr.Value, names) {
+				if attr.Name != "onClick" {
+					return "the setter is used in " + attr.Name + "; CSS state can only be set from an onClick trigger (hover, focus and key events need client JS)"
+				}
 				return "the setter is called outside a recognised `() => set(...)` handler"
 			}
 			continue
@@ -130,12 +127,58 @@ func (a *Analyzer) validateJSX(el *ast.JSXElement, names map[string]bool) string
 			if isScopeHelperCall(c.Expression, names) {
 				continue // scope handle: x.current() live text
 			}
+			if body, ok := mapCallbackJSX(c.Expression); ok {
+				if reason := a.validateJSXValue(body, names); reason != "" {
+					return reason
+				}
+				continue
+			}
 			if referencesCSS(c.Expression, names) {
 				return "the state is rendered as text; only showIf panels and onClick triggers are supported"
 			}
 		}
 	}
 	return ""
+}
+
+// mapCallbackJSX returns the JSX a `list.map(item => <jsx/>)` callback
+// returns. Rows built that way are checked like the markup around them, so a
+// row may hold triggers and panels of the component's scopes.
+func mapCallbackJSX(expr ast.Expr) (ast.Expr, bool) {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok || len(call.Args) == 0 {
+		return nil, false
+	}
+	mem, ok := call.Callee.(*ast.MemberExpr)
+	if !ok || mem.Computed {
+		return nil, false
+	}
+	if prop, ok := mem.Property.(*ast.Identifier); !ok || prop.Name != "map" {
+		return nil, false
+	}
+	fn, ok := call.Args[0].(*ast.ArrowFn)
+	if !ok || len(fn.Body) != 1 {
+		return nil, false
+	}
+	var body ast.Expr
+	switch s := fn.Body[0].(type) {
+	case *ast.ReturnStmt:
+		body = s.Value
+	case *ast.ExprStmt:
+		body = s.Expression
+	}
+	for {
+		p, ok := body.(*ast.ParenExpr)
+		if !ok {
+			break
+		}
+		body = p.Expr
+	}
+	switch body.(type) {
+	case *ast.JSXElement, *ast.JSXFragment:
+		return body, true
+	}
+	return nil, false
 }
 
 func (a *Analyzer) validateFragment(frag *ast.JSXFragment, names map[string]bool) string {
@@ -162,22 +205,6 @@ func (a *Analyzer) validateFragment(frag *ast.JSXFragment, names map[string]bool
 		}
 	}
 	return ""
-}
-
-// hasStaticClass reports whether the element's class (if present) is a static
-// string literal.
-func hasStaticClass(el *ast.JSXElement) bool {
-	for _, attr := range el.Opening.Attributes {
-		if attr == nil || (attr.Name != "class" && attr.Name != "className") {
-			continue
-		}
-		if attr.Value == nil {
-			return true
-		}
-		lit, ok := attr.Value.(*ast.Literal)
-		return ok && lit.Kind == ast.StringLit
-	}
-	return true
 }
 
 // validateStmts rejects any use of the state outside the return JSX and the
@@ -282,7 +309,7 @@ func (a *Analyzer) validateStmts(stmts []ast.Stmt, skip *ast.ReturnStmt, names m
 }
 
 // isScopeHelperCall reports whether expr is `X.<helper>(...)` where X is one of
-// the component's scope vars — the first-class scope-handle API (`x.current()`
+// the component's scope vars - the first-class scope-handle API (`x.current()`
 // live text; `x.trigger/panel/close` are normally spreads).
 func isScopeHelperCall(expr ast.Expr, names map[string]bool) bool {
 	call, ok := expr.(*ast.CallExpr)

@@ -1,8 +1,9 @@
-import { readFileSync } from 'fs';
-import { join, dirname } from 'path';
-import { fileURLToPath } from 'url';
-import { spawn } from 'child_process';
-import { execBinary } from './binary.js';
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawn } from 'node:child_process';
+import { execBinary, exitLikeChild, printVersion, scaffoldTag } from './binary.js';
+import { commandSpec } from './spawn.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const version = JSON.parse(
@@ -11,18 +12,20 @@ const version = JSON.parse(
 
 // scaffold delegates `krate init` / `krate create` to create-krate-app, the
 // official scaffold CLI. It lives in the JS wrapper (not the Go binary) so it
-// works on every platform and always pulls the latest published scaffold.
+// works on every platform and follows the core package's release channel.
 function scaffold(args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
-    const npxCmd = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-    const npxArgs = ['--yes', 'create-krate-app@latest'];
-    const dir = args[1];
-    if (dir) npxArgs.push(dir);
+    const npxArgs = ['--yes', 'create-krate-app@' + scaffoldTag(version), ...args.slice(1)];
 
-    const proc = spawn(npxCmd, npxArgs, { stdio: 'inherit' });
+    const spec = commandSpec('npx', npxArgs);
+    const proc = spawn(spec.command, spec.args, { stdio: 'inherit', shell: spec.shell });
     proc.on('close', (code) => {
       if (code === 0) resolve();
-      else reject(new Error(`create-krate-app exited with code ${code}`));
+      else {
+        const err = new Error(`create-krate-app exited with code ${code}`) as Error & { exitCode?: number };
+        err.exitCode = code ?? 1;
+        reject(err);
+      }
     });
     proc.on('error', (err) => {
       reject(new Error(`Failed to run create-krate-app: ${err.message}`));
@@ -41,7 +44,16 @@ async function main() {
     console.log('  dev       Start development server');
     console.log('  serve     Build and serve for preview');
     console.log('  types     Generate route/content TypeScript declarations');
+    console.log('  typecheck Generate types and run tsc');
     console.log('  check     Run compiler-enforced quality gates (a11y/SEO/perf)');
+    console.log('  fix       Apply safe source fixes');
+    console.log('  migrate   Plan or apply a framework migration');
+    console.log('  inspect   Print the compiled site model');
+    console.log('  deploy    Build and write host adapter files');
+    console.log('  clean     Remove build output and caches');
+    console.log('  doctor    Print a diagnostic summary');
+    console.log('  config    Print the resolved configuration');
+    console.log('  go:init   Set up Go module helpers');
     console.log('  plugin    Manage plugins (e.g. `krate plugin add <pkg>`)');
     console.log('  init      Scaffold a new project (alias: create)');
     console.log('  version   Show version');
@@ -62,25 +74,37 @@ async function main() {
         await scaffold(args);
       } catch (err: any) {
         console.error(err.message);
-        process.exit(1);
+        process.exit(err.exitCode || 1);
       }
       break;
     case 'version':
-      console.log(`krate v${version}`);
+      try {
+        await printVersion(args, version);
+      } catch (err: any) {
+        console.error(err.message);
+        process.exit(1);
+      }
       break;
     case '--help':
     case '-h':
     case 'help':
-      console.log('Usage: krate <command> [options]');
-      console.log('');
-      console.log('Commands: build, dev, serve, types, check, plugin, init, mcp, version');
+      // Forward help so command-specific help and the canonical command list
+      // come from the native binary instead of drifting here.
+      try {
+        await execBinary(args, undefined, version);
+      } catch (err: any) {
+        // A signal stop is the expected way to end `krate dev`/`start`.
+        if (!err.signal) console.error(err.message);
+        exitLikeChild(err);
+      }
       break;
     default:
       try {
-        await execBinary(args);
+        await execBinary(args, undefined, version);
       } catch (err: any) {
-        console.error(err.message);
-        process.exit(1);
+        // A signal stop is the expected way to end `krate dev`/`start`.
+        if (!err.signal) console.error(err.message);
+        exitLikeChild(err);
       }
   }
 }

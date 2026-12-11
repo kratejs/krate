@@ -9,6 +9,12 @@ declare global {
    */
   namespace Krate {
     interface TypedRoutes {}
+
+    /**
+     * Set by `@krate/runtime/react-types` (`{ react: true }`) so props typed
+     * with React's types (event handlers, refs, HTML props) are accepted.
+     */
+    interface ReactCompat {}
   }
 
   /**
@@ -23,7 +29,17 @@ declare global {
       : string
     : string;
 
+  /** A server action imported from a "use server" module, or a URL. */
+  type KrateFormAction = string | ((formData: FormData) => unknown | Promise<unknown>);
+
   namespace JSX {
+    type RefCallback = Krate.ReactCompat extends { react: true }
+      ? (el: any) => unknown
+      : (el: globalThis.Element) => void;
+    // React's Key, which other packages can widen (the canary types add a unique symbol).
+    type CompatKey = Krate.ReactCompat extends { key: infer K } ? K : never;
+    type CompatStyle = Krate.ReactCompat extends { react: true } ? object : never;
+    type TrustedInnerHTML = Krate.ReactCompat extends { react: true } ? string | { toString(): string } : string;
     interface Element extends Node {}
     interface ElementChildrenAttribute { children: {} }
 
@@ -38,6 +54,12 @@ declare global {
       showIf?: unknown;
       /** Alias of `showIf`. */
       visibleIf?: unknown;
+      /** On a compiled package component (an island): mount it when it scrolls into view. */
+      'client:visible'?: boolean;
+      /** On a compiled package component (an island): mount it when the browser is idle. */
+      'client:idle'?: boolean;
+      /** On a compiled package component (an island): mount it at load (the default). */
+      'client:load'?: boolean;
     }
 
     type Booleanish = boolean | 'true' | 'false';
@@ -79,7 +101,7 @@ declare global {
       'aria-posinset'?: number;
       'aria-pressed'?: boolean | 'false' | 'mixed' | 'true';
       'aria-readonly'?: Booleanish;
-      'aria-relevant'?: 'additions' | 'additions text' | 'all' | 'removals' | 'text';
+      'aria-relevant'?: 'additions' | 'additions text' | 'additions removals' | 'all' | 'removals' | 'removals additions' | 'removals text' | 'text' | 'text additions' | 'text removals';
       'aria-required'?: Booleanish;
       'aria-roledescription'?: string;
       'aria-rowcount'?: number;
@@ -94,7 +116,9 @@ declare global {
       'aria-valuetext'?: string;
     }
 
-    interface EventHandler<E extends Event = Event> { (event: E): void }
+    type EventHandler<E extends Event = Event> = Krate.ReactCompat extends { react: true }
+      ? { bivarianceHack(event: any): void }['bivarianceHack']
+      : (event: E) => void;
 
     interface ClipboardEventHandler {
       onCopy?: EventHandler<ClipboardEvent>;
@@ -212,11 +236,11 @@ declare global {
 
     interface DOMAttributes extends IntrinsicAttributes {
       children?: unknown[] | unknown;
-      key?: string | number;
+      key?: string | number | bigint | CompatKey | null;
       /** Assigns the mounted DOM element. Pass a mutable holder (`ref={myRef}`), a callback (`ref={el => ...}`), or an element. */
-      ref?: ((el: globalThis.Element) => void) | { current: globalThis.Element | null } | globalThis.Element | null;
+      ref?: RefCallback | { current: globalThis.Element | null } | globalThis.Element | null;
       slot?: string;
-      style?: CSSProperties | string;
+      style?: CSSProperties | string | CompatStyle;
       part?: string;
       exportparts?: string;
     }
@@ -226,8 +250,8 @@ declare global {
       accesskey?: string;
       class?: string;
       className?: string;
-      contentEditable?: Booleanish | 'inherit' | 'false' | 'true';
-      contenteditable?: Booleanish | 'inherit' | 'false' | 'true';
+      contentEditable?: Booleanish | 'inherit' | 'plaintext-only' | 'false' | 'true';
+      contenteditable?: Booleanish | 'inherit' | 'plaintext-only' | 'false' | 'true';
       contextMenu?: string;
       contextmenu?: string;
       dir?: string;
@@ -264,7 +288,7 @@ declare global {
       security?: string;
       unselectable?: 'on' | 'off';
       is?: string;
-      popover?: 'auto' | 'manual' | boolean;
+      popover?: 'auto' | 'manual' | 'hint' | '' | boolean;
       popovertarget?: string;
       popovertargetaction?: 'toggle' | 'show' | 'hide';
       writingSuggestions?: 'mark' | 'suggestion';
@@ -272,7 +296,7 @@ declare global {
       placeholder?: string;
       // Raw HTML injected verbatim (trusted). Used by Markdown/MDX rendering and
       // content-collection bodies: `dangerouslySetInnerHTML={{ __html: html }}`.
-      dangerouslySetInnerHTML?: { __html: string };
+      dangerouslySetInnerHTML?: { __html: TrustedInnerHTML };
     }
 
     interface AnchorHTMLAttributes extends HTMLAttributes {
@@ -281,7 +305,7 @@ declare global {
       hrefLang?: string;
       media?: string;
       ping?: string;
-      referrerPolicy?: 'no-referrer' | 'no-referrer-when-downgrade' | 'origin' | 'origin-when-cross-origin' | 'same-origin' | 'strict-origin' | 'strict-origin-when-cross-origin' | 'unsafe-url';
+      referrerPolicy?: '' | 'no-referrer' | 'no-referrer-when-downgrade' | 'origin' | 'origin-when-cross-origin' | 'same-origin' | 'strict-origin' | 'strict-origin-when-cross-origin' | 'unsafe-url';
       rel?: string;
       target?: string;
       type?: string;
@@ -398,10 +422,14 @@ declare global {
       autofocus?: boolean;
       capture?: boolean | string;
       checked?: boolean | string;
+      /** Initial checked state of an uncontrolled checkbox or radio. */
+      defaultChecked?: boolean;
+      /** Initial value of an uncontrolled input. */
+      defaultValue?: string | number | readonly string[];
       crossOrigin?: string;
       disabled?: boolean | string;
       form?: string;
-      formAction?: string;
+      formAction?: KrateFormAction;
       formaction?: string;
       formEncType?: string;
       formMethod?: string;
@@ -426,10 +454,10 @@ declare global {
       src?: string;
       step?: number | string;
       type?: string;
-      value?: string | number;
+      value?: string | number | readonly string[];
       width?: number | string;
-      onChange?: (event: Event & { target: HTMLInputElement; currentTarget: HTMLInputElement }) => void;
-      onInput?: (event: Event & { target: HTMLInputElement; currentTarget: HTMLInputElement }) => void;
+      onChange?: EventHandler<Event & { target: HTMLInputElement; currentTarget: HTMLInputElement }>;
+      onInput?: EventHandler<Event & { target: HTMLInputElement; currentTarget: HTMLInputElement }>;
     }
 
     interface SelectHTMLAttributes extends Omit<HTMLAttributes, 'onChange'> {
@@ -443,8 +471,8 @@ declare global {
       name?: string;
       required?: boolean | string;
       size?: number;
-      value?: string | number;
-      onChange?: (event: Event & { target: HTMLSelectElement; currentTarget: HTMLSelectElement }) => void;
+      value?: string | number | readonly string[];
+      onChange?: EventHandler<Event & { target: HTMLSelectElement; currentTarget: HTMLSelectElement }>;
     }
 
     interface TextareaHTMLAttributes extends Omit<HTMLAttributes, 'onChange' | 'onInput'> {
@@ -466,17 +494,17 @@ declare global {
       readonly?: boolean;
       required?: boolean | string;
       rows?: number;
-      value?: string | number;
+      value?: string | number | readonly string[];
       wrap?: string;
-      onChange?: (event: Event & { target: HTMLTextAreaElement; currentTarget: HTMLTextAreaElement }) => void;
-      onInput?: (event: Event & { target: HTMLTextAreaElement; currentTarget: HTMLTextAreaElement }) => void;
+      onChange?: EventHandler<Event & { target: HTMLTextAreaElement; currentTarget: HTMLTextAreaElement }>;
+      onInput?: EventHandler<Event & { target: HTMLTextAreaElement; currentTarget: HTMLTextAreaElement }>;
     }
 
     interface ButtonHTMLAttributes extends Omit<HTMLAttributes, 'onClick'> {
       autoFocus?: boolean;
       disabled?: boolean | string;
       form?: string;
-      formAction?: string;
+      formAction?: KrateFormAction;
       formEncType?: string;
       formMethod?: string;
       formNoValidate?: boolean;
@@ -486,13 +514,13 @@ declare global {
       popovertargetaction?: 'toggle' | 'show' | 'hide';
       required?: boolean | string;
       type?: 'submit' | 'reset' | 'button';
-      value?: string;
-      onClick?: (event: MouseEvent & { target: HTMLButtonElement; currentTarget: HTMLButtonElement }) => void;
+      value?: string | number | readonly string[];
+      onClick?: EventHandler<MouseEvent & { target: HTMLButtonElement; currentTarget: HTMLButtonElement }>;
     }
 
     interface FormHTMLAttributes extends Omit<HTMLAttributes, 'onSubmit' | 'onReset'> {
       acceptCharset?: string;
-      action?: string;
+      action?: KrateFormAction;
       autoComplete?: string;
       encType?: string;
       method?: string;
@@ -500,8 +528,8 @@ declare global {
       noValidate?: boolean;
       rel?: string;
       target?: string;
-      onSubmit?: (event: Event & { target: HTMLFormElement; currentTarget: HTMLFormElement }) => void;
-      onReset?: (event: Event & { target: HTMLFormElement; currentTarget: HTMLFormElement }) => void;
+      onSubmit?: EventHandler<Event & { target: HTMLFormElement; currentTarget: HTMLFormElement }>;
+      onReset?: EventHandler<Event & { target: HTMLFormElement; currentTarget: HTMLFormElement }>;
     }
 
     interface InsHTMLAttributes extends HTMLAttributes {
@@ -516,7 +544,7 @@ declare global {
     }
 
     interface LiHTMLAttributes extends HTMLAttributes {
-      value?: string | number;
+      value?: string | number | readonly string[];
       type?: string;
     }
 
@@ -566,7 +594,7 @@ declare global {
       max?: number | string;
       min?: number | string;
       optimum?: number;
-      value?: string | number;
+      value?: string | number | readonly string[];
     }
 
     interface ObjectHTMLAttributes extends HTMLAttributes {
@@ -595,7 +623,7 @@ declare global {
       disabled?: boolean | string;
       label?: string;
       selected?: boolean | string;
-      value?: string | number;
+      value?: string | number | readonly string[];
     }
 
     interface OutputHTMLAttributes extends HTMLAttributes {
@@ -606,7 +634,7 @@ declare global {
 
     interface ProgressHTMLAttributes extends HTMLAttributes {
       max?: number | string;
-      value?: string | number;
+      value?: string | number | readonly string[];
     }
 
     interface QuoteHTMLAttributes extends HTMLAttributes { cite?: string }
@@ -665,7 +693,7 @@ declare global {
       headers?: string;
       rowSpan?: number;
       rowspan?: number;
-      scope?: 'col' | 'colgroup' | 'row' | 'rowgroup';
+      scope?: 'col' | 'colgroup' | 'row' | 'rowgroup' | (string & {});
       width?: number | string;
     }
 
@@ -687,11 +715,11 @@ declare global {
       disablePictureInPicture?: boolean;
     }
 
-    interface SVGAttributes extends AriaAttributes, IntrinsicAttributes {
+    interface SVGAttributes extends AriaAttributes, ClipboardEventHandler, CompositionEventHandler, FocusEventHandler, FormEventHandler, KeyboardEventHandler, MouseEventHandler, PointerEventHandler, TouchEventHandler, WheelEventHandler, AnimationEventHandler, TransitionEventHandler, UIEventHandler, MediaEventHandler, DOMAttributes {
       children?: unknown[] | unknown;
-      key?: string | number;
-      ref?: ((el: globalThis.Element) => void) | { current: globalThis.Element | null } | globalThis.Element | null;
-      style?: CSSProperties | string;
+      key?: string | number | bigint | CompatKey | null;
+      ref?: RefCallback | { current: globalThis.Element | null } | globalThis.Element | null;
+      style?: CSSProperties | string | CompatStyle;
       class?: string;
       className?: string;
       id?: string;
@@ -936,6 +964,41 @@ declare global {
       yChannelSelector?: string;
       z?: number | string;
       zoomAndPan?: string;
+      // Namespace declarations and namespaced attributes found in pasted SVGs
+      // (Figma, Illustrator, Inkscape exports). The camelCase forms are React's
+      // spelling; the compiler emits the XML names.
+      xmlns?: string;
+      xmlnsXlink?: string;
+      'xmlns:xlink'?: string;
+      xmlSpace?: 'default' | 'preserve' | (string & {});
+      'xml:space'?: 'default' | 'preserve';
+      xmlLang?: string;
+      'xml:lang'?: string;
+      xmlBase?: string;
+      'xml:base'?: string;
+      xlinkHref?: string;
+      'xlink:href'?: string;
+      xlinkTitle?: string;
+      'xlink:title'?: string;
+      xlinkActuate?: string;
+      'xlink:actuate'?: string;
+      xlinkArcrole?: string;
+      'xlink:arcrole'?: string;
+      xlinkRole?: string;
+      'xlink:role'?: string;
+      xlinkShow?: string;
+      'xlink:show'?: string;
+      xlinkType?: string;
+      'xlink:type'?: string;
+      type?: string;
+      target?: string;
+      crossOrigin?: 'anonymous' | 'use-credentials' | '';
+      mixBlendMode?: string;
+      isolation?: string;
+      transformOrigin?: string;
+      transformBox?: string;
+      color?: string;
+      dangerouslySetInnerHTML?: { __html: TrustedInnerHTML };
     }
 
     interface IntrinsicElements {
@@ -1058,6 +1121,57 @@ declare global {
       circle: SVGAttributes;
       rect: SVGAttributes;
       g: SVGAttributes;
+      animate: SVGAttributes;
+      animateMotion: SVGAttributes;
+      animateTransform: SVGAttributes;
+      clipPath: SVGAttributes;
+      defs: SVGAttributes;
+      desc: SVGAttributes;
+      ellipse: SVGAttributes;
+      feBlend: SVGAttributes;
+      feColorMatrix: SVGAttributes;
+      feComponentTransfer: SVGAttributes;
+      feComposite: SVGAttributes;
+      feConvolveMatrix: SVGAttributes;
+      feDiffuseLighting: SVGAttributes;
+      feDisplacementMap: SVGAttributes;
+      feDistantLight: SVGAttributes;
+      feDropShadow: SVGAttributes;
+      feFlood: SVGAttributes;
+      feFuncA: SVGAttributes;
+      feFuncB: SVGAttributes;
+      feFuncG: SVGAttributes;
+      feFuncR: SVGAttributes;
+      feGaussianBlur: SVGAttributes;
+      feImage: SVGAttributes;
+      feMerge: SVGAttributes;
+      feMergeNode: SVGAttributes;
+      feMorphology: SVGAttributes;
+      feOffset: SVGAttributes;
+      fePointLight: SVGAttributes;
+      feSpecularLighting: SVGAttributes;
+      feSpotLight: SVGAttributes;
+      feTile: SVGAttributes;
+      feTurbulence: SVGAttributes;
+      filter: SVGAttributes;
+      foreignObject: SVGAttributes;
+      image: SVGAttributes;
+      linearGradient: SVGAttributes;
+      marker: SVGAttributes;
+      mask: SVGAttributes;
+      metadata: SVGAttributes;
+      mpath: SVGAttributes;
+      pattern: SVGAttributes;
+      radialGradient: SVGAttributes;
+      set: SVGAttributes;
+      stop: SVGAttributes;
+      switch: SVGAttributes;
+      symbol: SVGAttributes;
+      text: SVGAttributes;
+      textPath: SVGAttributes;
+      tspan: SVGAttributes;
+      use: SVGAttributes;
+      view: SVGAttributes;
     }
 
     interface ImageProps {
@@ -1076,13 +1190,26 @@ declare global {
       href: KrateHref;
       className?: string;
       external?: boolean;
+      /**
+       * `false` links to a URL served outside this site on the same domain
+       * (for example the marketing site at `/` while Krate runs under a base
+       * path): the href is used as written and the link is a normal navigation.
+       */
+      basePath?: false;
       children?: any;
-      /** Prefetch the target page on hover/focus/viewport entry (default: true). */
-      prefetch?: boolean;
+      /**
+       * Prefetch the target page. Default (`true`): on hover, focus or touch.
+       * `"viewport"` also prefetches once the link scrolls near the viewport
+       * (at most 5 per page). `false` never prefetches. Nothing is prefetched
+       * when Save-Data is on or the connection is 2g.
+       */
+      prefetch?: boolean | "viewport";
       /** Replace the current history entry instead of pushing a new one. */
       replace?: boolean;
       /** Scroll to the top on navigation (default: true). */
       scroll?: boolean;
+      /** Accepted for Next.js code and ignored: the anchor always carries the href. */
+      passHref?: boolean;
       /** Open in a new tab. */
       target?: "_blank" | "_self" | "_parent" | "_top" | string;
       rel?: string;
@@ -1095,11 +1222,12 @@ declare global {
     }
   }
 
-  function Icon(props: { name: string } & JSX.SVGAttributes): JSX.Element;
+  /** A build-time inlined SVG icon. `size` sets both `width` and `height`. */
+  function Icon(props: { name: string; size?: number | string } & JSX.SVGAttributes): JSX.Element;
   function Head(props: { children?: any }): JSX.Element;
   function Suspense(props: { children?: any; fallback?: any }): JSX.Element;
   function Link(props: JSX.LinkProps): JSX.Element;
-  function SyntaxHighlight(props: { lang?: string; children?: any }): JSX.Element;
+  function SyntaxHighlight(props: { lang?: string; highlight?: string; children?: any }): JSX.Element;
   interface HTMLImageElement {
     __jsxProps: JSX.ImageProps;
   }

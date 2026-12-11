@@ -11,20 +11,64 @@ The `krate` CLI is the single entry point for building and serving Krate sites.
 | Command | Description |
 |---------|-------------|
 | `krate build [dir]` | Production build |
-| `krate dev [dir]` | Build + dev server (port 3000) + hot reload |
-| `krate serve [dir]` | Build + static HTTP server (production preview) |
+| `krate dev [dir]` | Build + dev server (port 3000) + hot reload; restarts on config/env changes |
+| `krate serve [dir]` | Build + HTTP server (production preview); `--no-build` serves the existing output |
+| `krate start [dir]` | Serve the existing build output without rebuilding (production start) |
+| `krate init [dir]` | Scaffold a new project (alias: `create`; via the npm wrapper) |
 | `krate types [dir]` | Generate route/content TypeScript declarations only |
+| `krate typecheck [dir]` | Generate types, then run `tsc --noEmit` without its errors about tier decorators |
 | `krate go:init [dir]` | Set up `go.mod`/`go.work` + vendored helpers for Go intellisense |
 | `krate check [dir]` | Build and run quality gates (a11y/SEO/perf); non-zero on failure |
+| `krate fix [dir]` | Apply conservative, parse-gated source fixes (dry-run unless `--apply`) |
+| `krate migrate nextjs [dir]` | Plan or apply a conservative Next.js migration |
 | `krate inspect [dir]` | Build and print the compiled site model (`--json`) |
-| `krate deploy [dir]` | Build, then write host adapter files (`--target`) |
+| `krate deploy [dir]` | Build, then write host adapter files (`--target`, `--static-only`) |
 | `krate clean [dir]` | Remove build output and the compiler cache |
-| `krate mcp [dir]` | Start the MCP (Model Context Protocol) server over stdio |
+| `krate doctor [dir]` | Print a diagnostic summary of the project and toolchain |
+| `krate upgrade [version]` | Upgrade the project's `@krate/*` packages to the latest or a given version (`--global`, `--dry-run`) |
+| `krate info [dir]` | Print a paste-ready environment report for bug reports (`--json`) |
+| `krate explain <code>` | Print the cause, the fix and a docs link for a diagnostic code |
+| `krate config [dir]` | Print the fully resolved configuration (`--schema` for the JSON Schema) |
+| `krate plugin add <pkg>` | Install a plugin and register it in the config |
+| `krate mcp [dir]` | Start the MCP (Model Context Protocol) server (stdio, or `--http`) |
 | `krate version` | Print the version |
+| `krate help [command]` | Print usage; `krate <command> --help` prints one command's usage |
+
+Flags that apply to more than one command: `--config <path>` (an explicit path
+that does not exist fails the command with an error naming the path, rather than
+falling back to the defaults; with no `--config`, a project without a config file
+uses the defaults), `--out-dir <path>`,
+`--mode <name>` (environment mode, like `KRATE_ENV`; selects `.env.<name>` and is
+passed to a function-form `defineConfig`), `--verbose`, `--precompress`,
+`--sourcemap`, `--no-dce`, `--json`, and `--apply` (for `fix` and `migrate`).
+
+## `krate init`
+
+Scaffolds a new project from `create-krate-app`. The command lives in the
+`@krate/core` npm wrapper (not the native binary) so it works on every platform
+and delegates to the same release channel as the running core package.
+
+```sh
+krate init my-app
+krate create my-app            # alias
+npx create-krate-app@latest my-app
+```
+
+| Flag | Description |
+|------|-------------|
+| `--use-npm` / `--use-pnpm` / `--use-yarn` / `--use-bun` | Choose the package manager |
+| `--skip-install` (`--no-install`) | Skip dependency installation |
+| `--no-git` | Do not initialize a git repository |
+
+For a documentation site, use `create-krate-docs` instead.
 
 ## `krate build`
 
-Builds the site into `outDir` (default `dist`).
+Builds the site into `outDir` (default `dist`). The build empties `outDir` first,
+so it stops with `KR8350`, before deleting anything, when `outDir` is, or
+contains, the project root, `pagesDir` or `publicDir` (for example `outDir: ".."`
+or `"."`). A directory outside the project that holds none of those, such as
+`../site-dist`, is fine.
 
 ```sh
 krate build
@@ -33,28 +77,85 @@ krate build ./my-site
 
 | Flag | Description |
 |------|-------------|
-| `--config <path>` | Path to a config file (default `krate.config.ts`) |
+| `--config <path>` | Path to a config file (default `krate.config.ts`). Relative paths resolve against the project directory; a path that does not exist is an error |
 | `--out-dir <path>` | Override the output directory |
 | `--watch` | Rebuild when files change |
 | `--verbose` | Print diagnostic detail during the build (e.g. reactive validation warnings) |
-| `--profile` | Print per-phase build timings and disk-cache hits/misses |
+| `--profile` | Print where the build spends its time (see below) and disk-cache hits/misses |
 | `--sourcemap` | Emit source maps for generated JS (also disables the build cache) |
 | `--no-dce` | Disable CSS/JS dead-code elimination |
+| `--precompress` | Write `.br` + `.gz` siblings for compressible assets even if `compress` turns them off (both are on by default) |
+| `--no-summary` | Do not print the per-route size table |
+
+With `--profile`, the build prints its phases (`build:*`, which add up to the
+total), then each phase's steps under it with the time no step accounts for as
+`(untracked)`: the write and tools phases, every step of a page summed over the
+pages (`page:*`, which add up to `page:total`; pages build in parallel, so the
+sums exceed the wall time), and the island steps. Work that runs beside the
+pages is listed as `parallel:*` (API routes, server render modules, server
+bundles) and `batch:*` (the batched check builds of client components and the
+resource-hint renders), followed by every esbuild call, counted and timed by
+the function that made it. `--cpuprofile <path>` writes a Go CPU profile whose
+samples carry `phase` and `esbuild` labels (`go tool pprof -tags`).
+
+After a successful build, `krate build` prints a table with one row per built
+page: its mode, and the gzipped size of the HTML, of the scripts it loads and of
+the stylesheets it loads. The script column counts the whole load: the scripts the
+page names plus the chunks they import (shared modules, import-mapped packages and
+island chunks), not only the files in the HTML. Mermaid and KaTeX are fetched from a
+CDN on demand and are not counted; a footnote says how many routes can load them. A `vs last` column shows how each route's total changed
+since the previous build (`new` for a route that was not there), and a footer
+lists routes that disappeared and the change in everything shipped, with shared
+files counted once. The previous build's sizes are kept in
+`.krate/build-summary.json`, which `krate clean --all` removes. Sites with more
+than 25 routes show the 25 heaviest. SSR pages with no emitted document appear
+with zero size.
+| `--mode <name>` | Set the environment mode (like `KRATE_ENV`); loads `.env.<name>` and is passed to a function-form `defineConfig` |
 
 During the build the compiler:
 
 1. Runs plugin `BeforeBuild` hooks (the docs plugin generates pages here).
 2. Builds every page in parallel (SSR evaluation + hydration codegen).
 3. Merges CSS, inlines `@import`s, folds duplicate declarations (always), and runs minification when enabled.
-4. Writes hashed JS chunks, the shared runtime chunk, and `manifest.json`.
+4. Writes hashed JS chunks, the shared runtime chunk, and `.krate/manifest.json`.
 5. Copies `publicDir` assets, compiles API routes, middleware, and runtime components.
+
+A file the build cannot write (a full disk, an unwritable `outDir`) fails the
+build with a non-zero exit and an error naming the path, rather than leaving
+HTML that links a stylesheet or script that does not exist.
 
 ## Build caching
 
 `krate build` keeps a cross-run cache under `.krate/cache/build/`. On a rebuild,
 any page whose inputs (source, imports, layouts, generated content, and config)
-are byte-for-byte unchanged is replayed from the cache — bundling, compilation
-and emit are skipped — which makes repeat and CI builds dramatically faster.
+are byte-for-byte unchanged is replayed from the cache - bundling, compilation
+and emit are skipped - which makes repeat and CI builds dramatically faster.
+This covers pages that render at request time and each page that
+`generateStaticParams` expands, not only static pages.
+
+The site-wide steps after the pages are kept the same way, each replayed when
+what it depends on and every file it read are unchanged:
+
+- the check build of every `"use client"` component (`.krate/cache/build/chunks/`):
+  it bundles the component with its whole import graph;
+- the server render modules of client components, each page's server bundle,
+  the linking of the server bundles, and the island chunks
+  (`.krate/cache/build/esbuild/`);
+- the prerender of an async page that turned out to need request-time rendering
+  (it calls `headers()`, `cookies()` and the like): it is not rendered again
+  while its server code is unchanged. A page whose prerender produced HTML is
+  always rendered again, since that HTML may come from data read at build time;
+- the `.br` and `.gz` siblings of precompressed assets (`.krate/cache/precompress/`),
+  by the content they encode.
+
+So an edit rebuilds only the pages that import the edited file, and the
+site-wide steps that read it. Installed packages are covered by the lockfile
+(`pnpm-lock.yaml`, `package-lock.json`, `yarn.lock` or `bun.lock`) rather than
+by their files, so after editing a file under `node_modules` by hand, run
+`krate clean --cache` or build with `KRATE_NO_BUILD_CACHE=1`. To keep the cache between CI or Docker builds,
+persist `.krate/cache` (for example as a BuildKit cache mount). Environment
+values reach the keys only as hashes, but the cache holds copies of build
+output, server bundles included: protect it as you would `dist`.
 
 The cache is transparent and always produces identical output. It is disabled
 automatically when a page can't be faithfully replayed:
@@ -68,18 +169,105 @@ automatically when a page can't be faithfully replayed:
 Set `KRATE_NO_BUILD_CACHE=1` to force a clean build, and run `krate clean` to
 remove the cache.
 
+### Change report
+
+After each production build, `krate build` writes `dist/.krate/changes.json`,
+which lists the output files that were added, changed or removed since the
+previous build of the same project and `outDir`:
+
+```json
+{
+  "version": 1,
+  "baseline": false,
+  "outDir": "dist",
+  "added": [],
+  "changed": ["dist/legal/privacy/index.html", "dist/.krate/server-bundles/legal/privacy.server.mjs"],
+  "removed": [],
+  "unchanged": 4830,
+  "startupChanged": true,
+  "startupFiles": ["dist/.krate/server-bundles/legal/privacy.server.mjs"],
+  "restartRequired": true
+}
+```
+
+Paths are relative to the project root. `baseline` is `true` when there was no
+previous build to compare with; every file is then listed as added.
+`startupFiles` are the changed files that server code loads once at startup:
+everything under `dist/.krate` (manifests, route tables, server and API
+bundles) and the server files under the project's `.krate` (actions,
+middleware, instrumentation, API route tables, the Go API host).
+
+`restartRequired` is `true` whenever anything changed. `krate start` indexes
+every output file when it starts and keeps small files in memory once served,
+so swapping files under a running server is not reliable, static files
+included: a new file is not found, and a replaced one can still be served from
+memory or with its old size until the server restarts. A deploy can skip the
+restart only when nothing changed.
+
 ## `krate dev`
 
 Starts a build + HTTP dev server with hot reload.
 
 ```sh
 krate dev
+krate dev --open                # open the browser once the server is up
+krate dev --host 0.0.0.0        # listen on the network and print a LAN URL
+krate dev --host 0.0.0.0 --qr   # ...and a QR code a phone can scan
+krate dev --repl                # terminal shortcuts: r restart, o open, c clear, h help
+krate dev --port 4000           # fails with an error if 4000 is busy
 ```
 
-- Serves the site on port 3000 (configurable via `devServer.port`).
-- Watches source files and rebuilds changed pages.
-- Uses SSE hot reload to push updates to open tabs.
-- Shows compilation errors inline via the dev error overlay.
+- Writes and serves its output from `.krate/dev-out`, not `outDir`, so `krate build`
+  (or a `pnpm verify` that builds) can run while the dev server is up without
+  replacing the chunks the dev pages import. `krate build`, `start`, `serve` and
+  the deploy adapters keep using `outDir`; a dev edit never touches it. `--out-dir`
+  on `krate dev` still picks the directory explicitly.
+- Prints the network URL when the server listens beyond loopback; with `--qr`, in
+  a terminal, also a QR code for it so a phone on the same network can scan it.
+  With the default loopback bind it prints a hint instead. `--open` (or
+  `devServer.open`) opens the browser once; a restart does not open another tab.
+- With `--repl`, in a terminal, type a letter and press Enter: `r` restarts the
+  server (reloading the config), `o` opens the browser, `c` clears the screen and
+  `h` prints the list. Without the flag the dev server does not read the terminal
+  and prints a one-line hint.
+- Serves the site on port 3000 (configurable via `devServer.port`, which wins
+  over `server.port` in dev), bound to `127.0.0.1` only. Use `devServer.host` to
+  expose it on the network. If that port is taken and you did not pass `--port`,
+  the next free one is used and the terminal says which. With `--port <n>` a
+  busy port is an error and nothing starts, as with `krate serve`. The sidecars
+  (API, Go API, renderer) listen on loopback ports the OS picks, not on ports
+  next to the dev server's, so dev servers on neighbouring ports do not collide.
+- Watches source files, including new, renamed and deleted pages and
+  directories, and rebuilds only what changed. `public/` edits are mirrored into
+  the output immediately.
+- Editing `krate.config.*`, `tailwind.config.*`, `tsconfig.json` or `.env*`
+  reloads the settings and restarts the dev server in place (open tabs reload by
+  themselves). A config that fails to load keeps the previous server running and
+  shows the error in the overlay.
+- Uses SSE hot reload to push updates to open tabs after a short (75 ms)
+  debounce; stylesheet-only edits swap the CSS without reloading the page.
+- When the SSR renderer, a Node or Go API sidecar or the middleware fails, the
+  overlay shows what failed with its stack (for middleware), its exit code and
+  the last 40 console lines, with a button that restarts the sidecar, and names the file with the full output: `.krate/dev.log`, or
+  the run log when [`logs`](/docs/reference/config/#logs) is enabled. A sidecar
+  that is still down is shown again after a page reload, and the entry goes away
+  once it restarts. The same entries are listed as `kind: "server"` errors in
+  `/__krate/state`.
+- Shows compilation errors inline via the dev error overlay. If the first build
+  fails, the browser shows an error page with the overlay and recovers on the
+  next successful build. Safe fixes can be applied from the overlay.
+- Adds a dev dock to every page with the route, its render mode and the last
+  rebuild, a panel (route details, component inspector, build activity, logs,
+  settings) and a command menu (`Alt+K`) for routes and dev actions such as
+  rebuilding a page, restarting the dev server or clearing the cache. See
+  [the dev overlay](/docs/guides/error-handling/#the-dev-overlay).
+- Writes `.krate/dev-server.json` (URL and pid, removed on exit) and mirrors the
+  console output, one timestamped line per line, to `.krate/dev.log`. The
+  [MCP server](/docs/features/mcp/) uses them, and the loopback-only
+  `/__krate/state` endpoint, to report build and browser errors to agents.
+- With `KRATE_DEV_SOURCE_LOCATIONS=1` (or `devServer.sourceLocations`), marks
+  every element of the project's JSX with `data-krate-src="path:line:col"` for
+  visual editors. See [Dev Source Locations](/docs/features/source-locations/).
 
 ## `krate serve`
 
@@ -87,16 +275,50 @@ Builds the site and serves the production output over HTTP.
 
 ```sh
 krate serve
+krate serve --no-build     # serve the existing dist/ without rebuilding
 ```
 
 Useful for previewing `dist/` exactly as a static host would serve it.
+`preview` is an alias.
+
+## `krate start`
+
+Serves an existing build without rebuilding - the command to run in a
+container or on a server after `krate build`. It exits with an error and a hint
+when there is no build output.
+
+```sh
+krate build
+krate start
+```
+
+`krate start` reads the output once: it indexes every file when it starts and
+keeps small files in memory once served. Restart it after copying a new build
+into `outDir`; until then it serves the old files and does not find new ones
+(see the [change report](#change-report) and its `restartRequired`).
+
+### Port and host
+
+`dev`, `serve` and `start` accept `--port <n>` and `--host <addr>`. For `serve`
+and `start` the port is resolved as: `--port`, then `KRATE_SERVE_PORT`, then
+`PORT`, then `server.port` / `devServer.port` (default 3000); `krate dev` uses
+`--port` then the config. `KRATE_SERVE_HOST` sets the bind address the same
+way. An invalid value (`--port abc`, `PORT=70000`) is an error. A busy port is an
+error for `serve` and `start`, and for `krate dev --port <n>`; `krate dev` without
+`--port` moves to the next free port and prints the one it chose. Internal
+sidecars pick free ports automatically (in dev, never next to the server port).
+
+On `SIGINT`/`SIGTERM`/`SIGHUP` the server drains in-flight requests (see
+`server.shutdownTimeout`), stops its sidecars and exits with status 0. The npm
+`krate` launcher forwards these signals to the native binary, so stopping the
+launcher's pid (for example from a process manager) stops the server too.
 
 ## `krate check`
 
 Builds the site and runs the compiler-enforced quality gates
 (accessibility, SEO, performance) against the emitted HTML. Exits non-zero
 when a finding meets the configured `checks.failOn` severity (default
-`error`) — ideal for CI.
+`error`) - ideal for CI.
 
 ```sh
 krate check
@@ -105,9 +327,81 @@ krate check
 See [Quality Checks](/docs/features/quality-checks/) for configuration and the
 built-in rule list.
 
+## `krate fix`
+
+Applies safe codemods for diagnostics with an unambiguous rewrite. Dry-run by
+default; `--apply` writes atomically. Files that fail to parse are skipped and
+never partially rewritten. Fixes include `KR5002` lowercase event names on
+built-in elements (`onclick` -> `onClick`) and `KR7125`, the `tsconfig.json`
+`baseUrl` of a 0.4 project (`"./src"` -> `"."`).
+
+```sh
+krate fix
+krate fix --apply
+krate fix ./my-site --apply
+```
+
+See [Safe Fixes](/docs/guides/safe-fixes/) for the rewrite list and the manual
+path for every other diagnostic.
+
+## `krate migrate`
+
+Plans a framework migration. Nothing is written until `--apply`; overwriting
+existing targets requires `--force`. Every apply creates a rollback manifest
+under `.krate/migrate/<framework>-<timestamp>/`.
+
+```sh
+krate migrate nextjs
+krate migrate nextjs ./my-site
+krate migrate nextjs --apply
+krate migrate nextjs --apply --force
+krate migrate nextjs --apply --verify
+krate migrate rollback .krate/migrate/nextjs-20261027-190904
+```
+
+| Flag | Description |
+|------|-------------|
+| `--apply` | Write the plan atomically, then move the original Next route trees (`app/`, `src/app/`, `pages/`) into the backup; rollback moves them back |
+| `--verify` | After applying, build, run checks, and diff the route inventory. Stops before writing when `@krate/core` does not resolve from the project (install the dependencies first) |
+| `--force` | Allow overwriting existing target files |
+| `--no-update-package` | Leave `package.json` alone. By default the migration rewrites its scripts, adds the `@krate/*` dependencies and removes `next`, `next-auth` and `@next/env` once nothing imports them (`--update-package` is accepted and does nothing) |
+| `--report <path>` | Write the plan as JSON before applying |
+| `--json` | Print the plan (or apply result) as JSON |
+
+The Next.js migrator copies App Router and Pages Router pages, layouts, loading
+and 404 files, and API route handlers into `src/pages` and `src/api`. App-local
+relative imports are copied under `src/migrated/` and their specifiers are
+rewritten. It keeps `"use client"` (Krate honors it as a client boundary inside
+server component trees) and strips default imports for `next/link`,
+`next/image`, and `next/head` (Krate provides those as globals), keeps route
+groups, `@slot` directories, `default.tsx` and intercepting `(.)x` segments in
+place (the file router understands them), turns `template.tsx` into
+`_template.tsx`, maps `next/cache` to `@krate/runtime/server`, translates static
+`next.config.*` redirects/rewrites/headers/basePath/images, maps static root metadata to
+`site` config, wraps static page metadata in `<Head>`, and rewrites
+`middleware.ts` to the web `Request`/`Response` API, including static matchers
+and cookie/IP/geo shims. `next/navigation` hooks are generated into a
+compatibility helper on the Krate router (`notFound`/`redirect` get a hook-free
+server helper), `next/headers` maps to `@krate/runtime/server`, and common
+`next/server` API helpers become `Request`/`Response`, simple `next/dynamic`
+loaders become React `lazy()`, and `next/font/google` imports use a generated
+helper/stylesheet. It generates
+`krate.config.ts` when missing, merges missing Next-derived keys into an existing
+config, merges/generates `tsconfig.json`, rewrites project modules reached from routes
+(including through tsconfig path aliases) in place, renames `NEXT_PUBLIC_*` reads
+to `KRATE_PUBLIC_*` without copying values, and
+reports everything it will not rewrite. It also updates `package.json` (Krate
+scripts, the `@krate/*` dependencies the migrated code imports, and the removal of
+`next`, `next-auth` and `@next/env` when nothing imports them; the file is backed up
+and never needs `--force`) and prints the install command as the last manual step.
+Other existing targets require `--force`. A file in a moved route tree that a
+sibling workspace package references (a shared stylesheet, say) stays at its old path
+as a stub that imports or re-exports the moved file. It never deletes the
+original Next.js tree. See [Migrating from Next.js](/docs/guides/migrating-from-nextjs/).
+
 ## `krate inspect`
 
-Builds the site and prints its machine-readable model — every route with its
+Builds the site and prints its machine-readable model - every route with its
 render mode, source file, dependency/dependent edges, and emitted output files:
 
 ```sh
@@ -137,7 +431,19 @@ The `--json` form emits a single JSON document on stdout:
 
 `files` maps each depended-on source file to the routes that reference it (what
 links here). The same model backs the MCP `explain` tool and the
-`krate://graph` resource — see [MCP Server](/docs/features/mcp/).
+`krate://graph` resource - see [MCP Server](/docs/features/mcp/).
+
+## `krate config`
+
+```sh
+krate config [dir] [--mode <mode>] [--config <path>] [--schema]
+```
+
+Prints the fully resolved configuration (defaults applied, `site` folded into
+`seo`, plugin options, absolute paths) as JSON. `--schema` prints a JSON Schema
+for `krate.config.*` instead; builds also write `.krate/config.schema.json` so
+editors can use it via `$schema`. Config files may be `krate.config.ts`, `.js`,
+`.mjs`, or `.json`.
 
 ## `krate deploy`
 
@@ -148,23 +454,124 @@ krate deploy --target netlify
 krate deploy --target vercel
 krate deploy --target cloudflare
 krate deploy --target gh-pages
+krate deploy --target docker
+krate deploy --target node
 ```
 
 | Target | Files written |
 |--------|---------------|
-| `netlify`, `cloudflare` | `_redirects` (from `redirects`/`rewrites`) |
-| `vercel` | `vercel.json` (redirects + rewrites) |
+| `netlify`, `cloudflare` | `_redirects` (from `redirects`/`rewrites`), `_headers` (from `headers`) |
+| `vercel` | `vercel.json` at the project root (redirects, rewrites, headers, `outputDirectory`) |
 | `gh-pages` | `.nojekyll`, `404.html` |
+| `docker` | `Dockerfile` + `.dockerignore` at the project root (runs `krate serve`) |
+| `node` | `dist/.krate/server/server.mjs`, a plain Node server (SSR, ISR, API routes, actions, middleware; no Go binary) |
+
+For a project with server features, `vercel`, `netlify` and `cloudflare` write
+the server as well: `.vercel/output/` (Build Output API v3, with a Node.js
+function), `netlify/functions/krate.mjs` + `netlify/server/krate-server.mjs` + `netlify.toml`, and
+`.krate/deploy/cloudflare/worker.mjs` + `wrangler.jsonc`.
+
+Go API routes, Go components and a custom API sidecar cannot run on the
+serverless targets: `krate deploy` fails naming them (use `--target docker`).
+Static-only hosts (`gh-pages`) fail for projects with server features unless you
+pass `--static-only`, which publishes only the static pages.
+
+An unknown `--target` fails before the build starts, listing the valid targets.
 
 See [Deployment](/docs/guides/deployment/) for details.
 
-## `krate clean`
+## `krate doctor`
 
-Removes the output directory (`dist`) and the compiler cache (`.krate/cache`):
+Prints the krate and toolchain versions, the resolved config, runtimes, and the
+cache directory. It exits with status 1 when the config does not load or the
+cache directory cannot be written, so it can gate a CI step; missing optional
+tools only print. It also warns when the installed `@krate/core` and the running
+binary are different versions.
+
+`krate doctor --fix` repairs what it can and says what it did:
+
+| Problem | Fix |
+|---------|-----|
+| Installed `@krate/core` is older than the running binary | Runs [`krate upgrade`](#krate-upgrade) to the binary's version. A newer package is not downgraded; use `krate upgrade --global` to update the binary |
+| `.krate` or the output directory is missing from `.gitignore` | Appends the missing entries (only inside a git repository) |
+| The `.krate` page cache was filled by another krate version, or has unreadable entries | Removes `.krate/cache` |
+
+Without `--fix`, doctor lists the issues it could fix. A fix that fails makes the
+command exit with status 1.
+
+## `krate upgrade`
+
+Moves every `@krate/*` package your `package.json` declares to one version, so
+the packages never drift apart:
 
 ```sh
-krate clean
+krate upgrade                 # latest
+krate upgrade 0.5.1           # a specific version
+krate upgrade next            # a dist-tag
+krate upgrade --dry-run       # show the plan and the commands, change nothing
+krate upgrade --global        # upgrade the globally installed CLI instead
 ```
+
+It resolves a dist-tag such as `latest` with the npm registry (the one in
+`npm_config_registry`, else the public registry), prints each package's installed
+version next to the target, and runs your package manager (found from the
+`packageManager` field or the lockfile): `npm install`, `pnpm add`, `yarn add` or
+`bun add`, once for dependencies and once for dev dependencies. In a pnpm
+workspace root it adds `-w`. Packages already at the target are left alone. A
+project that declares no `@krate/*` package is pointed to `--global`.
+
+Passing a directory (`krate upgrade ./site`) targets another project. See
+[Upgrading](/docs/guides/upgrading/) for what changes between versions.
+
+## `krate info`
+
+Prints a Markdown report to paste into a bug report: the krate version, OS and
+architecture, Go and Node versions, the package manager and its version, the
+installed `@krate/*` package versions, and a short config summary (output mode,
+runtime, directories, base path, plugin names).
+
+```sh
+krate info
+krate info --json
+```
+
+The report holds no environment variables and no config values beyond those
+structural settings, and the home directory is shown as `~`. A config that fails
+to load is reported instead of failing the command.
+
+## `krate explain`
+
+Prints what a diagnostic code means and how to fix it, with a link to its entry in
+the [diagnostics reference](/docs/reference/diagnostics/):
+
+```sh
+krate explain KR7110
+krate explain 7110 --json
+```
+
+The code is case-insensitive and the `KR` prefix is optional. An unknown code
+fails and lists the nearest registered codes. `--json` prints the code, title,
+explanation and docs URL as JSON.
+
+## `krate clean`
+
+Removes the output directory (`dist`) and the compiler cache (`.krate/cache`),
+and prints how much space each removal freed:
+
+```sh
+krate clean           # dist and .krate/cache
+krate clean --dist    # only the build output
+krate clean --cache   # only the compiler cache
+krate clean --all     # dist and the whole .krate directory
+```
+
+`--all` also removes the generated types, sidecar manifests and run logs under
+`.krate`; the next `krate dev`, `build` or `types` writes the types again. Do not
+run it while `krate dev` is running.
+
+`krate clean` refuses to run when `outDir` is, or contains, the project root,
+`pagesDir` or `publicDir` (for example `outDir: "."`), so a misconfigured
+output directory cannot delete your sources. `krate build` applies the same check.
 
 ## `krate go:init`
 
@@ -187,7 +594,10 @@ user-authored workspace. See
 
 ## `krate version`
 
-Prints the compiler version:
+Prints the version of the native compiler binary (`krate v<version>`), which is
+the code that actually runs. `krate --version` and `krate -v` do the same. When
+it differs from the `@krate/core` npm package, a warning goes to stderr; reinstall
+to get the matching platform package.
 
 ## `krate mcp`
 
@@ -197,7 +607,18 @@ agents (tools, resources, and structured diagnostics).
 ```sh
 krate mcp
 krate mcp ./my-site
+krate mcp --allow-tasks dev,browser     # enable dev_server, page_check, browser_eval
+krate mcp --tools all                   # list every tool, not just the core profile
+krate mcp install --allow-tasks typecheck   # write client configs that start the server with typecheck enabled
 ```
+
+| Flag | Description |
+|------|-------------|
+| `--http` | Serve Streamable HTTP at `/mcp` instead of stdio |
+| `--host`, `--port`, `--token` | HTTP bind address, port (default 7331) and bearer token |
+| `--root N=P` | Add a read/index workspace root (repeatable) |
+| `--allow-tasks L` | Enable tools that run project code (`dev`, `browser`, `typecheck`, `format`, `test`); adds to `allowTasks` in `.krate/mcp.json` |
+| `--tools P` | Tool profile: `core` (default) or `all` |
 
 See [MCP Server](/docs/features/mcp/) for client setup and the tool/resource
 reference.
@@ -211,8 +632,9 @@ dist/
   index.html                 # pre-rendered pages (one per route)
   docs/...                   # plugin-generated pages (e.g. the docs site)
   index.<hash>.js            # per-page hydration bundles
-  styles.<hash>.css          # merged, deduplicated CSS
+  styles.<hash>.css          # page CSS, one file per shared source (theme, components, page)
   chunks/runtime.<hash>.js   # shared runtime chunk
-  manifest.json              # page + SSR/ISR metadata
+  chunks/router.<hash>.js    # SPA router, loaded by the runtime once the page has settled
+  .krate/manifest.json       # page + SSR/ISR metadata (build metadata, not published)
   _krate/images/...          # processed <Image> variants
 ```

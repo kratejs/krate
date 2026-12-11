@@ -1,7 +1,7 @@
 {
   "name": "@krate/runtime",
   "version": "0.1.0",
-  "description": "Client-side runtime for Krate — signals, hydration, SPA router, resources, and context.",
+  "description": "Client-side runtime for Krate - signals, hydration, SPA router, resources, and context.",
   "license": "Apache-2.0",
   "type": "module",
   "homepage": "https://krate.js.org",
@@ -34,6 +34,26 @@
       "types": "./dist/server.d.ts",
       "default": "./dist/server.js"
     },
+    "./highlight": {
+      "types": "./dist/highlight.d.ts",
+      "default": "./dist/highlight.js"
+    },
+    "./hints": {
+      "types": "./dist/hints.d.ts",
+      "default": "./dist/hints.js"
+    },
+    "./react-compat": {
+      "types": "./dist/react-compat.d.ts",
+      "default": "./dist/react-compat.js"
+    },
+    "./navigation-react": {
+      "types": "./dist/navigation-react.d.ts",
+      "default": "./dist/navigation-react.js"
+    },
+    "./cache": {
+      "types": "./dist/cache.d.ts",
+      "default": "./dist/cache.js"
+    },
     "./server/jsx-runtime": {
       "types": "./dist/server-jsx-runtime.d.ts",
       "default": "./dist/server-jsx-runtime.js"
@@ -49,16 +69,70 @@
     "./jsx-types": {
       "types": "./dist/jsx-types.d.ts",
       "default": "./dist/jsx-types.js"
+    },
+    "./react-types": {
+      "types": "./dist/react-types.d.ts",
+      "default": "./dist/react-types.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "default": "./dist/react.js"
+    },
+    "./react-server": {
+      "types": "./dist/react-server.d.ts",
+      "default": "./dist/react-server.js"
+    },
+    "./react/jsx-runtime": {
+      "types": "./dist/react-jsx-runtime.d.ts",
+      "default": "./dist/react-jsx-runtime.js"
+    },
+    "./slot": {
+      "types": "./dist/slot.d.ts",
+      "default": "./dist/slot.js"
+    },
+    "./server-handler": {
+      "types": "./dist/server-handler.d.ts",
+      "default": "./dist/server-handler.js"
+    },
+    "./node-server": {
+      "types": "./dist/node-server.d.ts",
+      "default": "./dist/node-server.js"
+    },
+    "./cloudflare-workers": {
+      "types": "./dist/cloudflare-workers.d.ts",
+      "default": "./dist/cloudflare-workers.js"
+    },
+    "./assets-static": {
+      "types": "./dist/assets-static.d.ts",
+      "default": "./dist/assets-static.js"
+    },
+    "./cache-adapter": {
+      "types": "./dist/cache-adapter.d.ts",
+      "default": "./dist/cache-adapter.js"
+    },
+    "./cache-redis": {
+      "types": "./dist/cache-redis.d.ts",
+      "default": "./dist/cache-redis.js"
+    },
+    "./og": {
+      "types": "./dist/og.d.ts",
+      "default": "./dist/og.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "!dist/**/*.test.*",
+    "NOTICE"
   ],
   "scripts": {
     "build": "tsc && node bundle.cjs",
     "dev": "tsc --watch",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "node ../../node_modules/typescript7/bin/tsc --noEmit"
   },
   "devDependencies": {
     "@types/node": "^26.2.0",

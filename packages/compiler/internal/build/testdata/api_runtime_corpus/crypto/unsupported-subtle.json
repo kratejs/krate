@@ -1,0 +1,24 @@
+{
+  "description": "SubtleCrypto operations beyond digest, HMAC and PBKDF2.",
+  "requests": [
+    {
+      "method": "GET"
+    }
+  ],
+  "divergence": {
+    "reason": "Only digest, HMAC importKey/sign/verify, raw HMAC exportKey and PBKDF2 deriveBits/deriveKey are implemented; other SubtleCrypto operations are documented as unsupported and reject with NotSupportedError.",
+    "nodeVersion": "v24.22.2",
+    "quickjs": [
+      {
+        "status": 200,
+        "body": "{\"generateKey\":\"DOMException:NotSupportedError\",\"aes\":\"DOMException:NotSupportedError\"}"
+      }
+    ],
+    "node": [
+      {
+        "status": 200,
+        "body": "{\"generateKey\":\"ok\",\"aes\":\"ok\"}"
+      }
+    ]
+  }
+}

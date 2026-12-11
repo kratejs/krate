@@ -1,6 +1,7 @@
 package irtree
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/kratejs/krate/packages/compiler/ast"
@@ -40,9 +41,25 @@ func (b *builder) rewriteCSSSignalElement(el *ast.JSXElement) ast.Expr {
 
 	// Trigger: an element whose handler calls one of our setters.
 	if trigger, ok := a.MatchTrigger(el); ok {
+		b.rejectDroppedHandlers(el, "onClick")
 		return b.buildCSSTrigger(el, trigger)
 	}
 	return nil
+}
+
+// rejectDroppedHandlers reports an error for every event handler on a CSS
+// trigger other than the one that is the trigger itself (keep, may be empty).
+// The trigger becomes a <label>, which carries no handlers, so they would be
+// dropped without a trace.
+func (b *builder) rejectDroppedHandlers(el *ast.JSXElement, keep string) {
+	for _, attr := range el.Opening.Attributes {
+		if attr == nil || attr.Spread || !isOnEvent(attr.Name) || attr.Name == keep {
+			continue
+		}
+		b.cssErrs = append(b.cssErrs, fmt.Errorf(
+			"%s on a CSS trigger at line %d would be dropped: a trigger compiles to a <label> that only reacts to a click. Remove the handler, move it to another element, or use createSignal for client JS",
+			attr.Name, el.Position.Line))
+	}
 }
 
 // buildCSSTrigger rewrites a trigger element into a `<label>`.
@@ -88,14 +105,18 @@ func (b *builder) buildCSSTriggerAt(el *ast.JSXElement, t csssignals.Trigger, no
 	if t.Scope.Kind == csssignals.KindGroup && t.Scope.Sentinel == "" && t.Option != "" {
 		return b.buildGroupTrigger(clone, t)
 	}
-	appendClass(clone, t.Scope.TriggerClass(t.Option))
+	mark := markOpen
+	if t.Scope.Kind == csssignals.KindGroup && t.Option == t.Scope.Sentinel {
+		mark = markClose
+	}
+	appendClassAny(clone, t.Scope.TriggerClass(t.Option))
 	// A null/closed group option has no controller input; clicking it cannot
 	// point at one, so close via the sentinel's hidden radio.
 	clone.Opening.Attributes = append(clone.Opening.Attributes, &ast.JSXAttr{
 		Name:  "for",
 		Value: &ast.Literal{Kind: ast.StringLit, Value: t.Scope.ControlID(b.cssToken, t.Option)},
 	})
-	b.applyTriggerARIA(clone, t)
+	b.applyTriggerARIA(clone, t, mark)
 	return clone
 }
 
@@ -105,15 +126,15 @@ func (b *builder) buildCSSTriggerAt(el *ast.JSXElement, t csssignals.Trigger, no
 func (b *builder) buildGroupTrigger(base *ast.JSXElement, t csssignals.Trigger) ast.Expr {
 	s := t.Scope
 	selectLabel := shallowCloneJSX(base)
-	appendClass(selectLabel, s.TriggerClass(t.Option))
+	appendClassAny(selectLabel, s.TriggerClass(t.Option))
 	selectLabel.Opening.Attributes = append(selectLabel.Opening.Attributes, strJSXAttr("for", s.ControlID(b.cssToken, t.Option)))
-	b.applyTriggerARIA(selectLabel, t)
+	b.applyTriggerARIA(selectLabel, t, markOpen)
 
 	closeLabel := shallowCloneJSX(base)
-	appendClass(closeLabel, s.TriggerClass(t.Option))
-	appendClass(closeLabel, s.TriggerAltClass(t.Option))
+	appendClassAny(closeLabel, s.TriggerClass(t.Option))
+	appendClassAny(closeLabel, s.TriggerAltClass(t.Option))
 	closeLabel.Opening.Attributes = append(closeLabel.Opening.Attributes, strJSXAttr("for", s.ControlID(b.cssToken, s.Sentinel)))
-	b.applyTriggerARIA(closeLabel, t)
+	b.applyTriggerARIA(closeLabel, t, markAlt)
 
 	return &ast.JSXFragment{Children: []ast.JSXChild{
 		&ast.JSXElementChild{Element: selectLabel},
@@ -141,12 +162,12 @@ func (b *builder) buildRangeStepper(clone *ast.JSXElement, t csssignals.Trigger)
 			j = i
 		}
 		lbl := shallowCloneJSX(clone)
-		appendClass(lbl, s.TriggerClass(s.Options[i]))
+		appendClassAny(lbl, s.TriggerClass(s.Options[i]))
 		lbl.Opening.Attributes = append(lbl.Opening.Attributes, &ast.JSXAttr{
 			Name:  "for",
 			Value: &ast.Literal{Kind: ast.StringLit, Value: s.ControlID(b.cssToken, s.Options[j])},
 		})
-		b.applyTriggerARIA(lbl, t)
+		b.applyTriggerARIA(lbl, t, markOpen)
 		children = append(children, &ast.JSXElementChild{Element: lbl})
 	}
 	return wrapWithClassOnly(children, s.Class+"-st-"+t.StackAction)
@@ -162,7 +183,7 @@ func (b *builder) buildStackPopTrigger(clone *ast.JSXElement, t csssignals.Trigg
 			target = parent
 		}
 	}
-	appendClass(clone, s.TriggerClass(target))
+	appendClassAny(clone, s.TriggerClass(target))
 	clone.Opening.Attributes = append(clone.Opening.Attributes, &ast.JSXAttr{
 		Name:  "for",
 		Value: &ast.Literal{Kind: ast.StringLit, Value: s.ControlID(b.cssToken, target)},
@@ -170,10 +191,19 @@ func (b *builder) buildStackPopTrigger(clone *ast.JSXElement, t csssignals.Trigg
 	return clone
 }
 
+// Trigger marks (the data-ka attribute) tell the enhancer what a label does:
+// "t" opens/selects, "a" is the alternate label shown while open (closes), and
+// "c" closes or selects through the closed sentinel (menu items, Close buttons).
+const (
+	markOpen  = "t"
+	markAlt   = "a"
+	markClose = "c"
+)
+
 // applyTriggerARIA adds structural ARIA attributes to a trigger label based on
-// the scope's resolved role. Zero-JS presets only; stateful attributes
-// (aria-selected/aria-expanded) are left to the micro-runtime.
-func (b *builder) applyTriggerARIA(clone *ast.JSXElement, t csssignals.Trigger) {
+// the scope's resolved role. Stateful attributes (aria-selected/aria-expanded)
+// get their initial value here and are kept in sync by the enhancer.
+func (b *builder) applyTriggerARIA(clone *ast.JSXElement, t csssignals.Trigger, mark string) {
 	if t.Scope.IsDisabled(t.Option) {
 		clone.Opening.Attributes = append(clone.Opening.Attributes, strJSXAttr("aria-disabled", "true"))
 	}
@@ -181,22 +211,80 @@ func (b *builder) applyTriggerARIA(clone *ast.JSXElement, t csssignals.Trigger) 
 	if r.Trigger == "" {
 		return
 	}
-	// The role goes on the label, but a <label> whose `for` points at a radio
-	// keeps native activation. role=tab/button replaces the label semantics.
-	clone.Opening.Attributes = append(clone.Opening.Attributes, strJSXAttr("role", r.Trigger))
+	attrs := &clone.Opening.Attributes
+	set := func(name, value string) {
+		if !hasAttr(clone, name) {
+			*attrs = append(*attrs, strJSXAttr(name, value))
+		}
+	}
+	set("data-ka", mark)
+	// The role goes on the label, which the enhancer makes focusable; the
+	// hidden controller input is removed from the accessibility tree.
+	if mark == markClose {
+		item := r.Item
+		if item == "" {
+			item = "button"
+		}
+		set("role", item)
+		return
+	}
+	set("role", r.Trigger)
 	if r.Haspopup != "" {
-		clone.Opening.Attributes = append(clone.Opening.Attributes, strJSXAttr("aria-haspopup", r.Haspopup))
+		set("aria-haspopup", r.Haspopup)
 	}
 	if r.SyncExpanded {
 		// Initial state reflects whether this option starts selected; the
-		// micro-runtime keeps it in sync afterwards.
+		// enhancer keeps it in sync afterwards.
 		expanded := "false"
-		if t.Option == t.Scope.Initial {
+		if mark == markAlt || t.Option == b.initialFor(t.Scope, b.cssToken) {
 			expanded = "true"
 		}
-		clone.Opening.Attributes = append(clone.Opening.Attributes, strJSXAttr("aria-expanded", expanded))
+		set("aria-expanded", expanded)
 	}
-	_ = t
+	if t.Scope.Kind == csssignals.KindGroup || t.Scope.Kind == csssignals.KindChoice {
+		set("aria-controls", t.Scope.PanelID(b.cssToken, t.Option))
+	}
+}
+
+// hasAttr reports whether el carries an attribute with the given name.
+func hasAttr(el *ast.JSXElement, name string) bool {
+	for _, a := range el.Opening.Attributes {
+		if a != nil && !a.Spread && a.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// decoratePanel adds the ARIA surface to a panel element built from a scope
+// handle: its id (for aria-controls), the preset's role, aria-modal, and a
+// programmatic focus target for the enhancer.
+func (b *builder) decoratePanel(clone *ast.JSXElement, s *csssignals.Scope, opt string) {
+	r := s.Role
+	if !r.NeedsRuntime() {
+		return
+	}
+	set := func(name, value string) {
+		if !hasAttr(clone, name) {
+			clone.Opening.Attributes = append(clone.Opening.Attributes, strJSXAttr(name, value))
+		}
+	}
+	set("id", s.PanelID(b.cssToken, opt))
+	set("data-ka", "p")
+	if r.Panel == "" {
+		return
+	}
+	set("role", r.Panel)
+	if r.Modal && (r.Panel == "dialog" || r.Panel == "alertdialog") {
+		set("aria-modal", "true")
+	}
+	switch r.Panel {
+	case "dialog", "alertdialog", "menu":
+		set("tabindex", "-1")
+		if s.Label != "" {
+			set("aria-label", s.Label)
+		}
+	}
 }
 
 // buildCSSPanel rewrites a panel element: strip the showIf condition, add the
@@ -298,16 +386,45 @@ func wrapWithScopeAnchor(children []ast.JSXChild, class string, controls []ast.J
 // style, so the generated stylesheet fully controls the wrapper. Used for CSS
 // signal panel wrappers, which the stylesheet toggles between `display:none`
 // and `display:contents`.
+// A wrapper around phrasing content is a <span>, so a panel inside a <p>
+// stays valid HTML.
 func wrapWithClassOnly(children []ast.JSXChild, class string) *ast.JSXElement {
+	tag := "div"
+	if phrasingChildren(children) {
+		tag = "span"
+	}
 	wrapper := &ast.JSXElement{
 		Opening: &ast.JSXOpening{
-			Name:       "div",
+			Name:       tag,
 			Attributes: []*ast.JSXAttr{strJSXAttr("class", class)},
 		},
-		Closing: &ast.JSXClosing{Name: "div"},
+		Closing: &ast.JSXClosing{Name: tag},
 	}
 	wrapper.Children = append(wrapper.Children, children...)
 	return wrapper
+}
+
+// phrasingTags are the elements a <span> wrapper may hold.
+var phrasingTags = map[string]bool{
+	"a": true, "abbr": true, "b": true, "bdi": true, "bdo": true, "br": true, "button": true,
+	"cite": true, "code": true, "data": true, "dfn": true, "em": true, "i": true, "img": true,
+	"input": true, "kbd": true, "label": true, "mark": true, "output": true, "q": true, "s": true,
+	"samp": true, "small": true, "span": true, "strong": true, "sub": true, "sup": true,
+	"svg": true, "time": true, "u": true, "var": true, "wbr": true,
+}
+
+// phrasingChildren reports whether children are only phrasing elements.
+func phrasingChildren(children []ast.JSXChild) bool {
+	if len(children) == 0 {
+		return false
+	}
+	for _, c := range children {
+		ec, ok := c.(*ast.JSXElementChild)
+		if !ok || ec.Element == nil || ec.Element.Opening == nil || !phrasingTags[ec.Element.Opening.Name] {
+			return false
+		}
+	}
+	return true
 }
 
 // prepareCSSRoot returns a copy of the component's return expression with the
@@ -356,6 +473,14 @@ func (b *builder) prepareCSSRoot(ret ast.Expr, scopes []*csssignals.Scope, token
 // ARIA synchroniser.
 func applyContainerARIA(el *ast.JSXElement, scopes []*csssignals.Scope) {
 	for _, s := range scopes {
+		if s.Role.NeedsRuntime() {
+			// Marks the anchor the enhancer scopes its keyboard and focus
+			// handling to; the value is the preset name.
+			el.Opening.Attributes = append(el.Opening.Attributes, strJSXAttr("data-kz", s.Role.Name))
+			break
+		}
+	}
+	for _, s := range scopes {
 		if s.Role.Container == "" {
 			continue
 		}
@@ -378,7 +503,7 @@ func (b *builder) controllerChildren(scopes []*csssignals.Scope, token string) [
 		switch s.Kind {
 		case csssignals.KindChoice, csssignals.KindGroup, csssignals.KindRange, csssignals.KindStack:
 			for _, opt := range s.Options {
-				out = append(out, controllerInput(s, token, opt, "radio", opt == s.Initial))
+				out = append(out, controllerInput(s, token, opt, "radio", opt == b.initialFor(s, token)))
 			}
 		case csssignals.KindToggle:
 			out = append(out, controllerInput(s, token, "on", "checkbox", s.Initial == "true"))
@@ -413,6 +538,17 @@ func controllerInput(s *csssignals.Scope, token, opt, inputType string, checked 
 	}
 	if s.IsChoiceLike() {
 		attrs = append(attrs, strJSXAttr("value", opt))
+	}
+	if s.Role.NeedsRuntime() {
+		// The label triggers carry the semantics; the controller is neither
+		// focusable nor announced.
+		attrs = append(attrs, strJSXAttr("aria-hidden", "true"), strJSXAttr("tabindex", "-1"))
+		if s.Kind == csssignals.KindGroup && opt == s.Sentinel {
+			attrs = append(attrs, strJSXAttr("data-ka", "x"))
+		}
+	}
+	if s.Role.Control != "" && s.Kind == csssignals.KindToggle {
+		attrs = append(attrs, strJSXAttr("role", s.Role.Control))
 	}
 	if s.IsDisabled(opt) {
 		attrs = append(attrs, &ast.JSXAttr{Name: "disabled", Value: &ast.Literal{Kind: ast.BoolLit, Value: "true"}})
@@ -511,4 +647,42 @@ func appendClass(el *ast.JSXElement, cls string) bool {
 		Value: &ast.Literal{Kind: ast.StringLit, Value: cls},
 	})
 	return true
+}
+
+// appendClassAny is appendClass that also accepts a dynamic class expression,
+// which it extends by string concatenation. Triggers become <label>s whose
+// class the author may compute (a forwarded `class` prop, for example).
+func appendClassAny(el *ast.JSXElement, cls string) {
+	if appendClass(el, cls) {
+		return
+	}
+	for _, attr := range el.Opening.Attributes {
+		if attr == nil || (attr.Name != "class" && attr.Name != "className") || attr.Value == nil {
+			continue
+		}
+		attr.Value = &ast.BinaryExpr{
+			Op: "+",
+			Left: &ast.BinaryExpr{
+				Op:    "+",
+				Left:  &ast.ParenExpr{Expr: attr.Value},
+				Right: &ast.Literal{Kind: ast.StringLit, Value: " "},
+			},
+			Right: &ast.Literal{Kind: ast.StringLit, Value: cls},
+		}
+		return
+	}
+}
+
+// initialFor returns the initially selected option of a scope for one instance:
+// the call site's defaultValue/defaultOpen when it names one of the scope's
+// options, else the scope's own initial.
+func (b *builder) initialFor(s *csssignals.Scope, token string) string {
+	if v, ok := b.instanceInitial[token]; ok && s.IsChoiceLike() {
+		for _, o := range s.Options {
+			if o == v {
+				return v
+			}
+		}
+	}
+	return s.Initial
 }

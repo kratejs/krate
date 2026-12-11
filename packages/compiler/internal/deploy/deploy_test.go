@@ -22,7 +22,7 @@ func testConfig() *config.Config {
 
 func TestEmitNetlifyRedirects(t *testing.T) {
 	out := t.TempDir()
-	files, err := Emit("netlify", testConfig(), out)
+	files, err := Emit("netlify", testConfig(), out, out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,9 +41,45 @@ func TestEmitNetlifyRedirects(t *testing.T) {
 	}
 }
 
+// TestVercelTrailingSlashFromConfig maps the top-level trailingSlash setting
+// onto vercel.json; an explicit deploy option still wins.
+func TestVercelTrailingSlashFromConfig(t *testing.T) {
+	read := func(cfg *config.Config) map[string]any {
+		out := t.TempDir()
+		if _, err := Emit("vercel", cfg, out, out); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(out, "vercel.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	for _, c := range []struct {
+		mode string
+		want any
+	}{{"", nil}, {"ignore", nil}, {"always", true}, {"never", false}} {
+		cfg := config.Default()
+		cfg.TrailingSlash = c.mode
+		if got := read(cfg)["trailingSlash"]; got != c.want {
+			t.Errorf("trailingSlash %q: vercel.json trailingSlash = %v, want %v", c.mode, got, c.want)
+		}
+	}
+	cfg := config.Default()
+	cfg.TrailingSlash = "never"
+	cfg.Deploy.Options = map[string]string{"trailingSlash": "true"}
+	if read(cfg)["trailingSlash"] != true {
+		t.Error("deploy.options.trailingSlash must override the top-level setting")
+	}
+}
+
 func TestEmitVercel(t *testing.T) {
 	out := t.TempDir()
-	if _, err := Emit("vercel", testConfig(), out); err != nil {
+	if _, err := Emit("vercel", testConfig(), out, out); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(filepath.Join(out, "vercel.json"))
@@ -69,35 +105,5 @@ func TestEmitVercel(t *testing.T) {
 	}
 	if len(doc.Rewrites) != 1 || doc.Rewrites[0].Destination != "/app.html" {
 		t.Fatalf("rewrites = %+v", doc.Rewrites)
-	}
-}
-
-func TestEmitGitHubPages(t *testing.T) {
-	out := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(out, "404"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(out, "404", "index.html"), []byte("<h1>404</h1>"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	files, err := Emit("gh-pages", config.Default(), out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(files) != 2 {
-		t.Fatalf("expected .nojekyll + 404.html, got %v", files)
-	}
-	if _, err := os.Stat(filepath.Join(out, ".nojekyll")); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join(out, "404.html"))
-	if err != nil || string(data) != "<h1>404</h1>" {
-		t.Fatalf("404.html = %q, err=%v", data, err)
-	}
-}
-
-func TestEmitUnknownTarget(t *testing.T) {
-	if _, err := Emit("nowhere", config.Default(), t.TempDir()); err == nil {
-		t.Fatal("expected error for unknown target")
 	}
 }

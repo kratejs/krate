@@ -75,6 +75,9 @@ type Scope struct {
 	// Options is the ordered option universe: choice values, ["on"] for a
 	// toggle, or flag names for flags.
 	Options []string
+	// NS namespaces the root class for scopes built by independent units
+	// (layouts); empty for the page itself.
+	NS string
 	// Index is the page-unique scope index; the root class is ClassPrefix+index.
 	Index int
 	// Class is the scope's root class, shared by every instance.
@@ -131,7 +134,7 @@ func (s *Scope) IsDisabled(option string) bool {
 }
 
 // base returns the scope's root class (e.g. "krc0").
-func (s *Scope) base() string { return ClassPrefix + encodeIndex(s.Index) }
+func (s *Scope) base() string { return ClassPrefix + s.NS + encodeIndex(s.Index) }
 
 // RadioClass returns the class marking the controller input for a choice
 // option.
@@ -163,6 +166,12 @@ func (s *Scope) TriggerClass(option string) string {
 // (accordion item, dropdown/popover trigger).
 func (s *Scope) TriggerAltClass(option string) string {
 	return s.Class + "-ta-" + sanitizeToken(option)
+}
+
+// PanelID returns the DOM id of the panel element shown for an option. It is
+// the target of the opening trigger's aria-controls.
+func (s *Scope) PanelID(token, option string) string {
+	return s.ControlName(token, option) + "--" + sanitizeToken(option)
 }
 
 // ScopeClass is the class the builder adds to the scope anchor.
@@ -301,7 +310,13 @@ type indexFor func(component, variable string) int
 // When a declaration is present but not compilable, Errors lists the reasons
 // (the build must fail; there is no fallback).
 func Analyze(component string, body []ast.Stmt, index indexFor) *Analyzer {
-	return analyzeBody(component, body, index, nil, "")
+	return analyzeBody("", component, body, index, nil, "")
+}
+
+// AnalyzeIn is Analyze with the scope classes namespaced by ns (for example a
+// layout's id prefix), so scopes built by independent units never share a class.
+func AnalyzeIn(ns, component string, body []ast.Stmt, index indexFor) *Analyzer {
+	return analyzeBody(ns, component, body, index, nil, "")
 }
 
 // AnalyzeParts is Analyze with an explicit option universe and initial value
@@ -309,10 +324,15 @@ func Analyze(component string, body []ast.Stmt, index indexFor) *Analyzer {
 // components (<Tabs><Tabs.Trigger value="a">...) whose options are literals at
 // the call site rather than in the root's own body.
 func AnalyzeParts(component string, body []ast.Stmt, index indexFor, options []string, initial string) *Analyzer {
-	return analyzeBody(component, body, index, options, initial)
+	return analyzeBody("", component, body, index, options, initial)
 }
 
-func analyzeBody(component string, body []ast.Stmt, index indexFor, partsOptions []string, partsInitial string) *Analyzer {
+// AnalyzePartsIn is AnalyzeParts with namespaced scope classes (see AnalyzeIn).
+func AnalyzePartsIn(ns, component string, body []ast.Stmt, index indexFor, options []string, initial string) *Analyzer {
+	return analyzeBody(ns, component, body, index, options, initial)
+}
+
+func analyzeBody(ns, component string, body []ast.Stmt, index indexFor, partsOptions []string, partsInitial string) *Analyzer {
 	a := &Analyzer{
 		bySetter:      make(map[string]*Scope),
 		byVar:         make(map[string]*Scope),
@@ -357,7 +377,7 @@ func analyzeBody(component string, body []ast.Stmt, index indexFor, partsOptions
 			} else if !contains(options, initial) {
 				options = append([]string{initial}, options...)
 			}
-			initial, options = a.useParts(initial, options, false)
+			initial, options = a.useParts(initial, options, false, len(d.Options) > 0)
 			a.addScope(&Scope{Kind: KindChoice, Var: d.Name, Setter: d.Setter, Initial: initial, Options: options, Role: roleFor(KindChoice, d.As, d.Aria, d.AriaAttrs), Label: d.Label, FormName: d.FormName, Disabled: d.Disabled, Anchor: d.Anchor, Transition: d.Transition, Vars: d.Vars})
 		case sigutil.CSSKindToggle:
 			if d.VarErr != "" {
@@ -387,7 +407,7 @@ func analyzeBody(component string, body []ast.Stmt, index indexFor, partsOptions
 				a.errs = append(a.errs, "createCSSFlags needs a literal array of flag names and a setter")
 				continue
 			}
-			_, flagOptions := a.useParts("", d.Options, false)
+			_, flagOptions := a.useParts("", d.Options, false, len(d.Options) > 0)
 			a.addScope(&Scope{Kind: KindFlags, Var: d.Name, Setter: d.Setter, Options: flagOptions, Role: roleFor(KindFlags, d.As, d.Aria, d.AriaAttrs), Label: d.Label, FormName: d.FormName, Disabled: d.Disabled, Anchor: d.Anchor, Transition: d.Transition, Vars: d.Vars})
 		case sigutil.CSSKindGroup:
 			if d.VarErr != "" {
@@ -414,7 +434,7 @@ func analyzeBody(component string, body []ast.Stmt, index indexFor, partsOptions
 					options = append(options, o)
 				}
 			}
-			initial, options = a.useParts(initial, options, true)
+			initial, options = a.useParts(initial, options, true, len(d.Options) > 0)
 			closed := initial == closedOption
 			if !contains(options, closedOption) {
 				options = append(options, closedOption)
@@ -519,11 +539,12 @@ func analyzeBody(component string, body []ast.Stmt, index indexFor, partsOptions
 	// Assign stable indices/classes now that we know the component compiles.
 	for _, s := range a.scopes {
 		s.Index = index(component, s.Var)
+		s.NS = ns
 		s.Class = s.base()
 		// Only menus/popovers anchor their panel to the trigger; dialogs and
 		// sheets are fixed/centered (never anchored), so they are excluded.
 		if s.Anchor == "" && s.Kind == KindGroup {
-			if s.Role.Container == "menu" || s.Role.Container == "menubar" || s.Role.Panel == "group" {
+			if s.Role.Anchored {
 				s.Anchor = "bottom-start"
 			}
 		}
@@ -539,14 +560,22 @@ func analyzeBody(component string, body []ast.Stmt, index indexFor, partsOptions
 }
 
 // useParts returns the effective (initial, options) for the first choice-like
-// scope, substituting the call-site part-supplied option universe when present.
-// Subsequent choice-like scopes are untouched (a scope root has one primary
+// scope, substituting the call-site part-supplied option universe when present
+// and the scope declares no options of its own (explicit). Subsequent choice-like scopes are untouched (a scope root has one primary
 // enumerated scope).
-func (a *Analyzer) useParts(initial string, options []string, zeroIsClosed bool) (string, []string) {
+func (a *Analyzer) useParts(initial string, options []string, zeroIsClosed, explicit bool) (string, []string) {
 	if a.partsOptions == nil || a.partsApplied {
 		return initial, options
 	}
 	a.partsApplied = true
+	if explicit {
+		// Declared options are the universe; the call site only picks the
+		// initial value among them.
+		if a.partsInitial != "" && contains(options, a.partsInitial) {
+			initial = a.partsInitial
+		}
+		return initial, options
+	}
 	opts := append([]string(nil), a.partsOptions...)
 	ini := initial
 	if a.partsInitial != "" {
@@ -612,14 +641,15 @@ func (a *Analyzer) names() map[string]bool {
 	return set
 }
 
-// MatchTrigger matches an element whose event handler is a valid setter call
-// for one of this component's scopes.
+// MatchTrigger matches an element whose onClick handler is a valid setter call
+// for one of this component's scopes. A trigger compiles to a <label>, so no
+// other event can drive it.
 func (a *Analyzer) MatchTrigger(el *ast.JSXElement) (Trigger, bool) {
 	if el == nil || el.Opening == nil {
 		return Trigger{}, false
 	}
 	for _, attr := range el.Opening.Attributes {
-		if attr == nil || attr.Value == nil || !isOnEvent(attr.Name) {
+		if attr == nil || attr.Value == nil || attr.Name != "onClick" {
 			continue
 		}
 		if t, ok := a.matchHandler(attr.Value); ok {

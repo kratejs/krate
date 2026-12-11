@@ -1,23 +1,34 @@
 packages:
   - packages/*
   - examples
+  - examples/native-tasks
+  - examples/native-media
+  - examples/native-views
+  - examples/native-from-electron
+  - examples/native-procs
+  - examples/native-files
+  - examples/native-chrome
+  - examples/native-page
+  - examples/native-plugin
+  - examples/native-remote
 
 allowBuilds:
   '@krate/core': true
   'esbuild': true
 
 minimumReleaseAgeExclude:
-  - '@krate/components@0.4.0-beta.1 || 0.4.0-beta.2 || 0.4.0-rc.4 || 0.4.0-rc.6'
-  - '@krate/core-darwin-arm64@0.4.0-beta.1 || 0.4.0-beta.2 || 0.4.0-rc.4 || 0.4.0-rc.6'
-  - '@krate/core-darwin-x64@0.4.0-beta.1 || 0.4.0-rc.4 || 0.4.0-rc.6'
-  - '@krate/core-linux-arm64@0.4.0-beta.1 || 0.4.0-beta.2 || 0.4.0-rc.4 || 0.4.0-rc.6'
-  - '@krate/core-linux-x64-musl@0.4.0-beta.1 || 0.4.0-rc.4 || 0.4.0-rc.6'
-  - '@krate/core-linux-x64@0.4.0-beta.1 || 0.4.0-beta.2 || 0.4.0-rc.4 || 0.4.0-rc.6'
-  - '@krate/core-win32-arm64@0.4.0-beta.1 || 0.4.0-beta.2 || 0.4.0-rc.4 || 0.4.0-rc.6'
-  - '@krate/core-win32-x64@0.4.0-beta.1 || 0.4.0-beta.2 || 0.4.0-rc.4 || 0.4.0-rc.6'
-  - '@krate/core@0.4.0-beta.1 || 0.4.0-beta.2 || 0.4.0-rc.4 || 0.4.0-rc.6'
-  - '@krate/plugin@0.4.0-beta.1 || 0.4.0-beta.2 || 0.4.0-rc.4 || 0.4.0-rc.6'
-  - '@krate/runtime@0.4.0-beta.1 || 0.4.0-beta.2 || 0.4.0-rc.4 || 0.4.0-rc.6'
+  - '@krate/components@0.4.0-beta.1 || 0.4.0-beta.2 || 0.4.0-rc.4 || 0.4.0-rc.6 || 0.5.0-alpha.2 || 0.5.0-alpha.4 || 0.5.0-beta.3 || 0.5.0-rc.14 || 0.5.0-rc.15 || 0.5.0-rc.21'
+  - '@krate/core-darwin-arm64@0.4.0-beta.1 || 0.4.0-beta.2 || 0.4.0-rc.4 || 0.4.0-rc.6 || 0.5.0-alpha.2 || 0.5.0-alpha.4 || 0.5.0-beta.3 || 0.5.0-rc.14 || 0.5.0-rc.15 || 0.5.0-rc.21'
+  - '@krate/core-darwin-x64@0.4.0-beta.1 || 0.4.0-rc.4 || 0.4.0-rc.6 || 0.5.0-alpha.2 || 0.5.0-alpha.4 || 0.5.0-beta.3 || 0.5.0-rc.14 || 0.5.0-rc.15 || 0.5.0-rc.21'
+  - '@krate/core-linux-arm64@0.4.0-beta.1 || 0.4.0-beta.2 || 0.4.0-rc.4 || 0.4.0-rc.6 || 0.5.0-alpha.2 || 0.5.0-alpha.4 || 0.5.0-beta.3 || 0.5.0-rc.14 || 0.5.0-rc.15 || 0.5.0-rc.21'
+  - '@krate/core-linux-x64-musl@0.4.0-beta.1 || 0.4.0-rc.4 || 0.4.0-rc.6 || 0.5.0-alpha.2 || 0.5.0-alpha.4 || 0.5.0-beta.3 || 0.5.0-rc.14 || 0.5.0-rc.15 || 0.5.0-rc.21'
+  - '@krate/core-linux-x64@0.4.0-beta.1 || 0.4.0-beta.2 || 0.4.0-rc.4 || 0.4.0-rc.6 || 0.5.0-alpha.2 || 0.5.0-alpha.4 || 0.5.0-beta.3 || 0.5.0-rc.14 || 0.5.0-rc.15 || 0.5.0-rc.21'
+  - '@krate/core-win32-arm64@0.4.0-beta.1 || 0.4.0-beta.2 || 0.4.0-rc.4 || 0.4.0-rc.6 || 0.5.0-alpha.2 || 0.5.0-alpha.4 || 0.5.0-beta.3 || 0.5.0-rc.14 || 0.5.0-rc.15 || 0.5.0-rc.21'
+  - '@krate/core-win32-x64@0.4.0-beta.1 || 0.4.0-beta.2 || 0.4.0-rc.4 || 0.4.0-rc.6 || 0.5.0-alpha.2 || 0.5.0-alpha.4 || 0.5.0-beta.3 || 0.5.0-rc.14 || 0.5.0-rc.15 || 0.5.0-rc.21'
+  - '@krate/core@0.4.0-beta.1 || 0.4.0-beta.2 || 0.4.0-rc.4 || 0.4.0-rc.6 || 0.5.0-alpha.2 || 0.5.0-alpha.4 || 0.5.0-beta.3 || 0.5.0-rc.14 || 0.5.0-rc.15 || 0.5.0-rc.21'
+  - '@krate/plugin@0.4.0-beta.1 || 0.4.0-beta.2 || 0.4.0-rc.4 || 0.4.0-rc.6 || 0.5.0-alpha.2 || 0.5.0-alpha.4 || 0.5.0-beta.3 || 0.5.0-rc.14 || 0.5.0-rc.15 || 0.5.0-rc.21'
+  - '@krate/three@0.5.0-rc.21'
+  - '@krate/runtime@0.4.0-beta.1 || 0.4.0-beta.2 || 0.4.0-rc.4 || 0.4.0-rc.6 || 0.5.0-alpha.2 || 0.5.0-alpha.4 || 0.5.0-beta.3 || 0.5.0-rc.14 || 0.5.0-rc.15 || 0.5.0-rc.21'
 
 supportedArchitectures:
   os:

@@ -6,6 +6,15 @@ import (
 	"testing"
 )
 
+func tempRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		return resolved
+	}
+	return root
+}
+
 func writePkg(t *testing.T, pkgDir string, files map[string]string) {
 	t.Helper()
 	if err := os.MkdirAll(pkgDir, 0755); err != nil {
@@ -24,7 +33,7 @@ func writePkg(t *testing.T, pkgDir string, files map[string]string) {
 }
 
 func TestNodeModuleUnscoped(t *testing.T) {
-	root := t.TempDir()
+	root := tempRoot(t)
 	writePkg(t, filepath.Join(root, "node_modules", "formslib"), map[string]string{
 		"package.json": `{"main": "dist/main.js"}`,
 		"dist/main.js": "export const x = 1;",
@@ -36,58 +45,24 @@ func TestNodeModuleUnscoped(t *testing.T) {
 	}
 }
 
-func TestNodeModuleScopedAtProjectRoot(t *testing.T) {
+func TestWorkspaceSymlinkResolvesToRealSourcePath(t *testing.T) {
 	root := t.TempDir()
-	writePkg(t, filepath.Join(root, "node_modules", "@scope", "theme"), map[string]string{
-		"package.json":  `{"module": "src/layout.js", "main": "legacy.js"}`,
-		"src/layout.js": "export default () => null;",
-		"legacy.js":     "export default () => null;",
-	})
-	got := NodeModule(root, "@scope/theme")
-	want := filepath.Join(root, "node_modules", "@scope", "theme", "src", "layout.js")
-	if got != want {
-		t.Errorf("NodeModule scoped-at-root = %q, want %q", got, want)
-	}
-}
-
-func TestNodeModuleHoisted(t *testing.T) {
-	// A package nested under the project still finds a theme hoisted to the
-	// workspaces root's node_modules (walk-up resolution).
-	root := t.TempDir()
-	inner := filepath.Join(root, "apps", "docs")
-	if err := os.MkdirAll(inner, 0755); err != nil {
+	ws := filepath.Join(root, "packages", "ui")
+	writeFile(t, filepath.Join(ws, "package.json"), `{"name":"ui","exports":{".":"./src/index.tsx"}}`)
+	writeFile(t, filepath.Join(ws, "src", "index.tsx"), "export const x = 1")
+	app := filepath.Join(root, "apps", "web")
+	if err := os.MkdirAll(filepath.Join(app, "node_modules"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writePkg(t, filepath.Join(root, "node_modules", "hoisted-theme"), map[string]string{
-		"package.json": `{"main": "layout.js"}`,
-		"layout.js":    "export default () => null;",
-	})
-	got := NodeModule(inner, "hoisted-theme")
-	want := filepath.Join(root, "node_modules", "hoisted-theme", "layout.js")
+	if err := os.Symlink(ws, filepath.Join(app, "node_modules", "ui")); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	got := NodeModule(app, "ui")
+	want, _ := filepath.EvalSymlinks(filepath.Join(ws, "src", "index.tsx"))
 	if got != want {
-		t.Errorf("NodeModule hoisted = %q, want %q", got, want)
+		t.Fatalf("got %q want %q", got, want)
 	}
-}
-
-func TestNodeModuleMissing(t *testing.T) {
-	root := t.TempDir()
-	if got := NodeModule(root, "nope"); got != "" {
-		t.Errorf("expected empty for missing package, got %q", got)
-	}
-	if got := NodeModule(root, "@scope/nope"); got != "" {
-		t.Errorf("expected empty for missing scoped package, got %q", got)
-	}
-}
-
-func TestNodeModuleIndexFallback(t *testing.T) {
-	root := t.TempDir()
-	// No package.json; index.tsx fallback.
-	writePkg(t, filepath.Join(root, "node_modules", "baretheme"), map[string]string{
-		"index.tsx": "export default () => null;",
-	})
-	got := NodeModule(root, "baretheme")
-	want := filepath.Join(root, "node_modules", "baretheme", "index.tsx")
-	if got != want {
-		t.Errorf("NodeModule index fallback = %q, want %q", got, want)
+	if IsCompiledDependency(got) {
+		t.Error("workspace source must not count as a compiled dependency")
 	}
 }

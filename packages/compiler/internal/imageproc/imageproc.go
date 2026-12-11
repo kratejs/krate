@@ -4,17 +4,23 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"image"
 	"image/color"
-	"image/draw"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 
 	webpenc "github.com/skrashevich/go-webp"
+	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/webp"
 )
 
@@ -73,7 +79,7 @@ func DecodeImage(r *os.File) (image.Image, string, error) {
 		img, err := webp.Decode(r)
 		return img, "webp", err
 	case ".gif":
-		img, _, err := image.Decode(r)
+		img, err := gif.Decode(r)
 		return img, "gif", err
 	default:
 		img, _, err := image.Decode(r)
@@ -97,10 +103,60 @@ func EncodeJPEG(img image.Image, quality int) ([]byte, error) {
 	return buf.Bytes(), err
 }
 
+var pngEncoder = png.Encoder{CompressionLevel: png.BestCompression}
+
+// EncodePNG encodes img with best compression. Images that use at most 256
+// opaque colours are written as 8-bit paletted PNGs, which is lossless and far
+// smaller than truecolour for flat graphics.
 func EncodePNG(img image.Image) ([]byte, error) {
+	if pal := toPaletted(img); pal != nil {
+		img = pal
+	}
 	var buf bytes.Buffer
-	err := png.Encode(&buf, img)
+	err := pngEncoder.Encode(&buf, img)
 	return buf.Bytes(), err
+}
+
+// toPaletted returns img as a paletted image when it is opaque and uses at
+// most 256 distinct colours, and nil otherwise. A paletted input is returned
+// as is.
+func toPaletted(img image.Image) *image.Paletted {
+	if p, ok := img.(*image.Paletted); ok {
+		return p
+	}
+	b := img.Bounds()
+	index := map[color.RGBA]uint8{}
+	var pal color.Palette
+	out := image.NewPaletted(b, nil)
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			r, g, bl, a := img.At(x, y).RGBA()
+			if a != 0xffff {
+				return nil
+			}
+			c := color.RGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(bl >> 8), A: 255}
+			i, ok := index[c]
+			if !ok {
+				if len(pal) == 256 {
+					return nil
+				}
+				i = uint8(len(pal))
+				index[c] = i
+				pal = append(pal, c)
+			}
+			out.SetColorIndex(x, y, i)
+		}
+	}
+	out.Palette = pal
+	return out
+}
+
+// quantizeTo redraws img with the palette of a paletted source so a resized
+// variant of an indexed image stays indexed.
+func quantizeTo(img image.Image, pal color.Palette) *image.Paletted {
+	out := image.NewPaletted(img.Bounds(), pal)
+	xdraw.FloydSteinberg.Draw(out, out.Bounds(), img, img.Bounds().Min)
+	return out
 }
 
 // hasAlpha samples the image for transparent pixels. A stride of 8 keeps this
@@ -118,75 +174,43 @@ func hasAlpha(img image.Image) bool {
 	return false
 }
 
-func ResizeBilinear(img image.Image, targetW, targetH int) image.Image {
-	bounds := img.Bounds()
-	srcW := bounds.Dx()
-	srcH := bounds.Dy()
-
-	if targetW == srcW && targetH == srcH {
-		dst := image.NewRGBA(bounds)
-		draw.Draw(dst, bounds, img, bounds.Min, draw.Src)
-		return dst
+// resize scales img to targetWxtargetH using Catmull-Rom resampling
+// (golang.org/x/image/draw). This replaces a hand-rolled bilinear loop with a
+// faster, higher-quality filter.
+func resize(img image.Image, targetW, targetH int) *image.RGBA {
+	if targetW < 1 {
+		targetW = 1
 	}
-
+	if targetH < 1 {
+		targetH = 1
+	}
 	dst := image.NewRGBA(image.Rect(0, 0, targetW, targetH))
-
-	for y := 0; y < targetH; y++ {
-		for x := 0; x < targetW; x++ {
-			srcXf := float64(x) * float64(srcW-1) / float64(targetW-1)
-			srcYf := float64(y) * float64(srcH-1) / float64(targetH-1)
-
-			x0 := int(srcXf)
-			y0 := int(srcYf)
-			x1 := x0 + 1
-			y1 := y0 + 1
-
-			if x1 >= srcW {
-				x1 = srcW - 1
-			}
-			if y1 >= srcH {
-				y1 = srcH - 1
-			}
-
-			fx := srcXf - float64(x0)
-			fy := srcYf - float64(y0)
-
-			c00 := img.At(bounds.Min.X+x0, bounds.Min.Y+y0)
-			c10 := img.At(bounds.Min.X+x1, bounds.Min.Y+y0)
-			c01 := img.At(bounds.Min.X+x0, bounds.Min.Y+y1)
-			c11 := img.At(bounds.Min.X+x1, bounds.Min.Y+y1)
-
-			r, g, b, a := bilinearBlend(c00, c10, c01, c11, fx, fy)
-			dst.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: a})
-		}
-	}
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), img, img.Bounds(), xdraw.Src, nil)
 	return dst
 }
 
-func bilinearBlend(c00, c10, c01, c11 color.Color, fx, fy float64) (uint8, uint8, uint8, uint8) {
-	r00, g00, b00, a00 := c00.RGBA()
-	r10, g10, b10, a10 := c10.RGBA()
-	r01, g01, b01, a01 := c01.RGBA()
-	r11, g11, b11, a11 := c11.RGBA()
-
-	topR := lerp(int(r00), int(r10), fx)
-	topG := lerp(int(g00), int(g10), fx)
-	topB := lerp(int(b00), int(b10), fx)
-	topA := lerp(int(a00), int(a10), fx)
-
-	botR := lerp(int(r01), int(r11), fx)
-	botG := lerp(int(g01), int(g11), fx)
-	botB := lerp(int(b01), int(b11), fx)
-	botA := lerp(int(a01), int(a11), fx)
-
-	return uint8(lerp(topR, botR, fy) >> 8),
-		uint8(lerp(topG, botG, fy) >> 8),
-		uint8(lerp(topB, botB, fy) >> 8),
-		uint8(lerp(topA, botA, fy) >> 8)
+// variantWorkers bounds per-image resize/encode concurrency. Page builds already
+// run in parallel, so keep this modest to avoid oversubscribing the CPU.
+func variantWorkers() int {
+	n := runtime.GOMAXPROCS(0)
+	if n > 4 {
+		n = 4
+	}
+	if n < 1 {
+		n = 1
+	}
+	return n
 }
 
-func lerp(a, b int, t float64) int {
-	return int(float64(a)*(1-t) + float64(b)*t)
+// widthQuality lowers the encode quality for small variants (which are shown on
+// small screens and hide artifacts well), keeping larger variants at base.
+func widthQuality(base, width int) int {
+	if width < 768 {
+		if q := base - 8; q >= 50 {
+			return q
+		}
+	}
+	return base
 }
 
 // boxBlur applies a separable box blur to an RGBA image.
@@ -241,7 +265,8 @@ func boxBlur(img *image.RGBA, radius int) *image.RGBA {
 
 // GeneratePlaceholder produces a tiny, blurred, base64-encoded placeholder
 // image used as a low-quality-image placeholder (LQIP) until the real image
-// loads. PNG is used for sources with transparency, JPEG otherwise.
+// loads. PNG is used for sources with transparency, and otherwise whichever of
+// PNG and JPEG is smaller.
 func GeneratePlaceholder(img image.Image) string {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
@@ -254,17 +279,17 @@ func GeneratePlaceholder(img image.Image) string {
 	if ph < 1 {
 		ph = 1
 	}
-	tiny := ResizeBilinear(img, pw, ph).(*image.RGBA)
+	tiny := resize(img, pw, ph)
 	blurred := boxBlur(tiny, 2)
 
-	var data []byte
-	var mime string
-	if hasAlpha(img) {
-		data, _ = EncodePNG(blurred)
-		mime = "image/png"
-	} else {
-		data, _ = EncodeJPEG(blurred, 50)
-		mime = "image/jpeg"
+	// A 16 px image is smaller as PNG when it is flat and as JPEG when it is a
+	// photo; keep whichever is shorter. Transparency needs PNG.
+	data, _ := EncodePNG(blurred)
+	mime := "image/png"
+	if !hasAlpha(img) {
+		if j, err := EncodeJPEG(blurred, 50); err == nil && len(j) < len(data) {
+			data, mime = j, "image/jpeg"
+		}
 	}
 	if len(data) == 0 {
 		return ""
@@ -272,16 +297,93 @@ func GeneratePlaceholder(img image.Image) string {
 	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
 }
 
+// DefaultBreakpoints are the responsive widths used when none are configured.
+var DefaultBreakpoints = []int{640, 768, 1024, 1280, 1536}
+
+// Options controls responsive image generation.
+type Options struct {
+	// Quality is the base encode quality (default 82).
+	Quality int
+	// Breakpoints are the target widths (ascending). Default: DefaultBreakpoints.
+	Breakpoints []int
+	// Placeholder emits a blur-up data-URI placeholder.
+	Placeholder bool
+	// Formats selects output formats: any of "webp", "original". Nil = both.
+	Formats []string
+}
+
+// BreakpointList returns the configured breakpoints or the defaults.
+func (o Options) BreakpointList() []int {
+	if len(o.Breakpoints) > 0 {
+		return o.Breakpoints
+	}
+	return DefaultBreakpoints
+}
+
+func (o Options) formatEnabled(name string) bool {
+	if len(o.Formats) == 0 {
+		return true
+	}
+	for _, f := range o.Formats {
+		if strings.EqualFold(strings.TrimSpace(f), name) {
+			return true
+		}
+	}
+	return false
+}
+
+// optionsKey is a stable hash of the options that affect the generated variant
+// set. It is folded into the meta-cache filename so a breakpoint/format change
+// is never served from a stale meta.
+func (o Options) optionsKey(reqW, reqH int) string {
+	h := fnv.New32a()
+	// v3: PNG variants use best compression and palettes, and may be the source file.
+	fmt.Fprintf(h, "v3,%dx%d,", reqW, reqH)
+	for _, bp := range o.BreakpointList() {
+		fmt.Fprintf(h, "%d,", bp)
+	}
+	if o.formatEnabled("webp") {
+		h.Write([]byte("w"))
+	}
+	if o.formatEnabled("original") {
+		h.Write([]byte("o"))
+	}
+	return strconv.FormatUint(uint64(h.Sum32()), 16)
+}
+
+// ComputeSrcsetWidths returns widths for the default breakpoints.
 func ComputeSrcsetWidths(origWidth int) []int {
-	breakpoints := []int{640, 768, 1024, 1280, 1536}
+	return computeSrcsetWidths(DefaultBreakpoints, origWidth)
+}
+
+func computeSrcsetWidths(breakpoints []int, origWidth int) []int {
 	var widths []int
 	for _, bp := range breakpoints {
-		if bp < origWidth {
+		if bp > 0 && bp < origWidth {
 			widths = append(widths, bp)
 		}
 	}
 	if len(widths) == 0 || widths[len(widths)-1] != origWidth {
 		widths = append(widths, origWidth)
+	}
+	return widths
+}
+
+// densityWidths returns the variant widths for an image shown at displayW CSS
+// pixels: 1x and 2x, each capped at the source width. Anything wider than 2x
+// would never be picked by a browser, so it is not generated.
+func densityWidths(displayW, origW int) []int {
+	if displayW < 1 {
+		displayW = 1
+	}
+	var widths []int
+	for _, w := range []int{displayW, displayW * 2} {
+		if w > origW {
+			w = origW
+		}
+		if len(widths) == 0 || widths[len(widths)-1] != w {
+			widths = append(widths, w)
+		}
 	}
 	return widths
 }
@@ -330,6 +432,16 @@ var passthroughFormats = map[string]string{
 	".heif": "image/heif",
 }
 
+// animatedGIF reports whether data is a GIF with more than one frame, along
+// with its logical screen size.
+func animatedGIF(data []byte) (bool, int, int) {
+	g, err := gif.DecodeAll(bytes.NewReader(data))
+	if err != nil || len(g.Image) < 2 {
+		return false, 0, 0
+	}
+	return true, g.Config.Width, g.Config.Height
+}
+
 // aspectRatio returns the width/height ratio, or 0 when height is unknown.
 func aspectRatio(w, h int) float64 {
 	if h <= 0 {
@@ -346,12 +458,86 @@ func isPassthroughSrc(srcPath string) (bool, string) {
 	return ok, mime
 }
 
+// imageMeta is the cached outcome of processing one source image, stored beside
+// the variants so a later build can return the result without decoding, resizing
+// or re-encoding. Variants are named by (cacheKey, quality, width); the meta by
+// (cacheKey, quality).
+type imageMeta struct {
+	OrigW          int           `json:"origW"`
+	OrigH          int           `json:"origH"`
+	FallbackMime   string        `json:"fallbackMime"`
+	HasPlaceholder bool          `json:"hasPlaceholder"`
+	Placeholder    string        `json:"placeholder,omitempty"`
+	WebP           []SrcsetEntry `json:"webp"`
+	Fallback       []SrcsetEntry `json:"fallback"`
+}
+
+func imageMetaPath(outDir, cacheKey string, quality int, optsKey string) string {
+	return filepath.Join(outDir, fmt.Sprintf("%s_q%d_%s.meta.json", cacheKey, quality, optsKey))
+}
+
+// loadImageMeta returns a cached result for the source when the meta exists, the
+// requested placeholder is present, and every referenced variant file still
+// exists on disk.
+func loadImageMeta(outDir, cacheKey string, quality int, optsKey string, wantPlaceholder bool) (*ImageResult, bool) {
+	data, err := os.ReadFile(imageMetaPath(outDir, cacheKey, quality, optsKey))
+	if err != nil {
+		return nil, false
+	}
+	var m imageMeta
+	if json.Unmarshal(data, &m) != nil || m.OrigW <= 0 || m.OrigH <= 0 {
+		return nil, false
+	}
+	if wantPlaceholder && !m.HasPlaceholder {
+		return nil, false
+	}
+	for _, e := range append(append([]SrcsetEntry{}, m.WebP...), m.Fallback...) {
+		if _, err := os.Stat(filepath.Join(outDir, filepath.Base(e.FilePath))); err != nil {
+			return nil, false
+		}
+	}
+	return &ImageResult{
+		WebP:         m.WebP,
+		Fallback:     m.Fallback,
+		Width:        m.OrigW,
+		Height:       m.OrigH,
+		FallbackMime: m.FallbackMime,
+		Placeholder:  m.Placeholder,
+	}, true
+}
+
+// displayDims applies a requested width/height while preserving aspect ratio.
+func displayDims(origW, origH, reqW, reqH int) (int, int) {
+	switch {
+	case reqW > 0 && reqH > 0:
+		return reqW, reqH
+	case reqW > 0:
+		return reqW, ComputeHeight(origW, origH, reqW)
+	case reqH > 0:
+		return ComputeHeight(origH, origW, reqH), reqH
+	default:
+		return origW, origH
+	}
+}
+
+// ProcessImage processes a raster source with default options.
 func ProcessImage(root, srcPath string, reqW, reqH, quality int, wantPlaceholder bool) (*ImageResult, error) {
+	return ProcessImageWith(root, srcPath, reqW, reqH, Options{Quality: quality, Placeholder: wantPlaceholder})
+}
+
+// ProcessImageWith decodes the source image and generates WebP + original-format
+// responsive variants plus an optional blur placeholder, honoring the given
+// Options (breakpoints, formats, quality).
+func ProcessImageWith(root, srcPath string, reqW, reqH int, opts Options) (*ImageResult, error) {
+	quality := opts.Quality
 	if quality <= 0 {
 		quality = 82
 	}
+	wantPlaceholder := opts.Placeholder
+	optsKey := opts.optionsKey(reqW, reqH)
+	wantWebP := opts.formatEnabled("webp")
+	wantOriginal := opts.formatEnabled("original")
 
-	origW, origH := 0, 0
 	if vector, mime := isPassthroughSrc(srcPath); vector {
 		return &ImageResult{
 			Width:        reqW,
@@ -361,26 +547,60 @@ func ProcessImage(root, srcPath string, reqW, reqH, quality int, wantPlaceholder
 		}, nil
 	}
 
+	outDir := getCacheDir(root)
+
+	data, err := os.ReadFile(srcPath)
+	if err != nil {
+		return nil, fmt.Errorf("reading image %s: %w", srcPath, err)
+	}
+	cacheKey := ComputeCacheKey(data)
+
+	// Re-encoding would flatten an animated GIF to one frame, so it is served
+	// as is.
+	if strings.EqualFold(filepath.Ext(srcPath), ".gif") {
+		if anim, w, h := animatedGIF(data); anim {
+			outW, outH := displayDims(w, h, reqW, reqH)
+			return &ImageResult{
+				Width:        outW,
+				Height:       outH,
+				AspectRatio:  aspectRatio(outW, outH),
+				FallbackMime: "image/gif",
+			}, nil
+		}
+	}
+
+	// Cache hit: reuse the previous result without decoding/resizing/encoding.
+	if res, ok := loadImageMeta(outDir, cacheKey, quality, optsKey, wantPlaceholder); ok {
+		outW, outH := displayDims(res.Width, res.Height, reqW, reqH)
+		res.Width, res.Height = outW, outH
+		res.AspectRatio = aspectRatio(outW, outH)
+		// The placeholder is caller-gated: a source cached with a placeholder must
+		// not leak it into a usage that opted out (placeholder="empty").
+		if !wantPlaceholder {
+			res.Placeholder = ""
+		}
+		return res, nil
+	}
+
 	f, err := os.Open(srcPath)
 	if err != nil {
 		return nil, fmt.Errorf("opening image %s: %w", srcPath, err)
 	}
-	defer f.Close()
-
 	img, origFmt, err := DecodeImage(f)
+	_ = f.Close()
 	if err != nil {
 		return nil, fmt.Errorf("decoding image %s: %w", srcPath, err)
 	}
 
+	if origFmt == "jpeg" {
+		// Phone photos store rotation in EXIF. The variants are re-encoded
+		// without it, so rotate the pixels here and report the upright size.
+		img = applyOrientation(img, jpegOrientation(data))
+	}
 	bounds := img.Bounds()
-	origW = bounds.Dx()
-	origH = bounds.Dy()
+	origW, origH := bounds.Dx(), bounds.Dy()
 
-	outDir := getCacheDir(root)
 	_ = os.MkdirAll(outDir, 0755)
-
-	data, _ := os.ReadFile(srcPath)
-	cacheKey := ComputeCacheKey(data)
 
 	alpha := hasAlpha(img)
 	fallbackMime := "image/jpeg"
@@ -390,49 +610,129 @@ func ProcessImage(root, srcPath string, reqW, reqH, quality int, wantPlaceholder
 		fallbackExt = ".png"
 	}
 
-	srcsetWidths := ComputeSrcsetWidths(origW)
-	var webpSet, fallbackSet []SrcsetEntry
-
-	for _, sw := range srcsetWidths {
-		sh := ComputeHeight(origW, origH, sw)
-		resized := ResizeBilinear(img, sw, sh)
-
-		webpBytes, err := EncodeWebP(resized, quality)
-		if err != nil {
-			return nil, fmt.Errorf("encoding %dw webp: %w", sw, err)
-		}
-		webpName := fmt.Sprintf("%s_%d.webp", cacheKey, sw)
-		if err := writeFileAtomic(filepath.Join(outDir, webpName), webpBytes); err != nil {
-			return nil, fmt.Errorf("writing %s: %w", webpName, err)
-		}
-		webpSet = append(webpSet, SrcsetEntry{Width: sw, FilePath: outputPrefix + "/" + webpName})
-
-		var fbBytes []byte
-		if fallbackExt == ".png" {
-			fbBytes, err = EncodePNG(resized)
-		} else {
-			fbBytes, err = EncodeJPEG(resized, quality)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("encoding %dw fallback: %w", sw, err)
-		}
-		fbName := fmt.Sprintf("%s_%d%s", cacheKey, sw, fallbackExt)
-		if err := writeFileAtomic(filepath.Join(outDir, fbName), fbBytes); err != nil {
-			return nil, fmt.Errorf("writing %s: %w", fbName, err)
-		}
-		fallbackSet = append(fallbackSet, SrcsetEntry{Width: sw, FilePath: outputPrefix + "/" + fbName})
+	var srcPal color.Palette
+	if p, ok := img.(*image.Paletted); ok && !alpha {
+		srcPal = p.Palette
 	}
 
-	// Display dimensions: honor the requested width (or height) but always
-	// preserve the image's intrinsic aspect ratio so the layout box matches the
-	// rendered pixels (no distortion) and CLS is mitigated via aspect-ratio.
-	outW, outH := origW, origH
-	if reqW > 0 {
-		outW = reqW
-		outH = ComputeHeight(origW, origH, reqW)
-	} else if reqH > 0 {
-		outH = reqH
-		outW = ComputeHeight(origH, origW, reqH)
+	var srcsetWidths []int
+	if reqW > 0 || reqH > 0 {
+		dispW, _ := displayDims(origW, origH, reqW, reqH)
+		srcsetWidths = densityWidths(dispW, origW)
+	} else {
+		srcsetWidths = computeSrcsetWidths(opts.BreakpointList(), origW)
+	}
+
+	// Generate variants in parallel (bounded): decode once, then resize + encode
+	// each width concurrently. img is only read, so concurrent Scale is safe.
+	type variantResult struct {
+		webp    SrcsetEntry
+		fb      SrcsetEntry
+		hasWebP bool
+		hasFB   bool
+		// webpBytes is held until every width is encoded: the WebP set is
+		// written only when it beats the fallback.
+		webpBytes []byte
+		fbSize    int
+		err       error
+	}
+	results := make([]variantResult, len(srcsetWidths))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, variantWorkers())
+	for i, sw := range srcsetWidths {
+		i, sw := i, sw
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+
+			sh := ComputeHeight(origW, origH, sw)
+			// The full-size variant is the decoded source itself; resampling
+			// it would only add noise.
+			var resized image.Image = img
+			full := sw == origW && sh == origH
+			if !full {
+				resized = resize(img, sw, sh)
+			}
+			q := widthQuality(quality, sw)
+
+			if wantWebP {
+				webpBytes, werr := EncodeWebP(resized, q)
+				if werr != nil {
+					results[i].err = fmt.Errorf("encoding %dw webp: %w", sw, werr)
+					return
+				}
+				webpName := fmt.Sprintf("%s_q%d_%d.webp", cacheKey, quality, sw)
+				results[i].webpBytes = webpBytes
+				results[i].webp = SrcsetEntry{Width: sw, FilePath: outputPrefix + "/" + webpName}
+				results[i].hasWebP = true
+			}
+
+			if wantOriginal {
+				var fbBytes []byte
+				var ferr error
+				if fallbackExt == ".png" {
+					fbImg := resized
+					if srcPal != nil && !full {
+						fbImg = quantizeTo(resized, srcPal)
+					}
+					fbBytes, ferr = EncodePNG(fbImg)
+					// A PNG source that is already smaller than its re-encode
+					// is served as is.
+					if ferr == nil && full && origFmt == "png" && len(data) < len(fbBytes) {
+						fbBytes = data
+					}
+				} else {
+					fbBytes, ferr = EncodeJPEG(resized, q)
+				}
+				if ferr != nil {
+					results[i].err = fmt.Errorf("encoding %dw fallback: %w", sw, ferr)
+					return
+				}
+				fbName := fmt.Sprintf("%s_q%d_%d%s", cacheKey, quality, sw, fallbackExt)
+				if ferr := writeFileAtomic(filepath.Join(outDir, fbName), fbBytes); ferr != nil {
+					results[i].err = fmt.Errorf("writing %s: %w", fbName, ferr)
+					return
+				}
+				results[i].fb = SrcsetEntry{Width: sw, FilePath: outputPrefix + "/" + fbName}
+				results[i].fbSize = len(fbBytes)
+				results[i].hasFB = true
+			}
+		}()
+	}
+	wg.Wait()
+
+	// A browser takes the first <source> it can decode, so a WebP set that is
+	// not smaller than the fallback at every width (flat screenshots compress
+	// better as a paletted PNG than as lossy WebP) would cost the visitor
+	// more than the plain file: leave it out.
+	keepWebP := wantWebP
+	for i := range results {
+		if results[i].err != nil {
+			return nil, results[i].err
+		}
+		if results[i].hasWebP && results[i].hasFB && len(results[i].webpBytes) >= results[i].fbSize {
+			keepWebP = false
+		}
+	}
+	var webpSet, fallbackSet []SrcsetEntry
+	for i := range results {
+		if results[i].hasWebP {
+			path := filepath.Join(outDir, filepath.Base(results[i].webp.FilePath))
+			if keepWebP {
+				if werr := writeFileAtomic(path, results[i].webpBytes); werr != nil {
+					return nil, fmt.Errorf("writing %s: %w", filepath.Base(path), werr)
+				}
+				webpSet = append(webpSet, results[i].webp)
+			} else {
+				// A variant of an earlier build must not ship either.
+				_ = os.Remove(path)
+			}
+		}
+		if results[i].hasFB {
+			fallbackSet = append(fallbackSet, results[i].fb)
+		}
 	}
 
 	placeholder := ""
@@ -440,17 +740,28 @@ func ProcessImage(root, srcPath string, reqW, reqH, quality int, wantPlaceholder
 		placeholder = GeneratePlaceholder(img)
 	}
 
-	aspect := 1.0
-	if outH > 0 {
-		aspect = float64(outW) / float64(outH)
+	// Persist the result so a later build skips decode/resize/encode.
+	meta := imageMeta{
+		OrigW:          origW,
+		OrigH:          origH,
+		FallbackMime:   fallbackMime,
+		HasPlaceholder: placeholder != "",
+		Placeholder:    placeholder,
+		WebP:           webpSet,
+		Fallback:       fallbackSet,
 	}
+	if metaBytes, merr := json.Marshal(meta); merr == nil {
+		_ = writeFileAtomic(imageMetaPath(outDir, cacheKey, quality, optsKey), metaBytes)
+	}
+
+	outW, outH := displayDims(origW, origH, reqW, reqH)
 
 	return &ImageResult{
 		WebP:         webpSet,
 		Fallback:     fallbackSet,
 		Width:        outW,
 		Height:       outH,
-		AspectRatio:  aspect,
+		AspectRatio:  aspectRatio(outW, outH),
 		FallbackMime: fallbackMime,
 		Placeholder:  placeholder,
 	}, nil

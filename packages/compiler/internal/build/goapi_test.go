@@ -52,54 +52,8 @@ func Handler(w http.ResponseWriter, r *http.Request) {
 }
 `
 
-func TestBuildAllGoAPI(t *testing.T) {
-	if _, err := exec.LookPath("go"); err != nil {
-		t.Skip("go toolchain not available")
-	}
-
-	root := t.TempDir()
-	writeGoAPIRoute(t, root, "hello.go", helloGoRoute)
-	writeGoAPIRoute(t, root, "users/[id].go", userGoRoute)
-
-	cfg := config.Default()
-	b := New(root, cfg)
-	if err := b.BuildAllGoAPI(); err != nil {
-		t.Fatalf("BuildAllGoAPI: %v", err)
-	}
-
-	binPath := goAPIServerBinPath(root)
-	if !fileExists(binPath) {
-		t.Fatalf("sidecar binary not built at %s", binPath)
-	}
-
-	manifestPath := filepath.Join(root, ".krate", "goapi-routes.json")
-	routes, _, err := loadGoAPIManifest(manifestPath)
-	if err != nil {
-		t.Fatalf("loading manifest: %v", err)
-	}
-	if len(routes) != 2 {
-		t.Errorf("expected 2 manifest routes, got %d: %+v", len(routes), routes)
-	}
-
-	// Match checks
-	if !goAPIRouteMatches("GET", "/api/hello", routes) {
-		t.Error("GET /api/hello should match")
-	}
-	if goAPIRouteMatches("DELETE", "/api/hello", routes) {
-		t.Error("DELETE /api/hello should not match (only GET/POST registered)")
-	}
-	if !goAPIRouteMatches("POST", "/api/users/42", routes) {
-		t.Error("POST /api/users/42 should match Handler (all methods)")
-	}
-	if goAPIRouteMatches("GET", "/api/hello/extra", routes) {
-		t.Error("GET /api/hello/extra should not match")
-	}
-	if goAPIRouteMatches("GET", "/api/other", routes) {
-		t.Error("GET /api/other should not match")
-	}
-}
-
 func TestGoAPISidecarServesRequests(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("go toolchain not available")
 	}

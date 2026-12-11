@@ -3,449 +3,26 @@ package irtree
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/kratejs/krate/packages/compiler/ast"
-	"github.com/kratejs/krate/packages/compiler/internal/csssignals"
+	"github.com/kratejs/krate/packages/compiler/internal/astprint"
+	"github.com/kratejs/krate/packages/compiler/internal/diag"
 	"github.com/kratejs/krate/packages/compiler/internal/escape"
+	"github.com/kratejs/krate/packages/compiler/internal/htmlspec"
+	"github.com/kratejs/krate/packages/compiler/internal/jsvalue"
+	"github.com/kratejs/krate/packages/compiler/internal/jsxsrc"
 	"github.com/kratejs/krate/packages/compiler/internal/lexer"
 	"github.com/kratejs/krate/packages/compiler/internal/parser"
+	"github.com/kratejs/krate/packages/compiler/internal/resolver"
 	"github.com/kratejs/krate/packages/compiler/internal/sigutil"
+	"github.com/kratejs/krate/packages/compiler/internal/sitepath"
 	"github.com/kratejs/krate/packages/compiler/internal/syntaxhighlight"
 )
-
-// buildComponentNode
-
-func (b *builder) buildComponentNode(fn *ast.FnDecl, parentID string) *ComponentNode {
-	if fn == nil {
-		return &ComponentNode{Name: "_nil", Tier: TierStatic}
-	}
-
-	// Scope handles are component-scoped: only this component's own declarations
-	// and its scope-valued props are visible while building it.
-	savedHandles := b.scopeHandles
-	savedPendingScope := b.pendingScopeProps
-	b.scopeHandles = make(map[string]scopeRef)
-	// A component that provides a CSS scope via context must render its
-	// call-site children through the slot tree (not SSR-eval), so it stays off
-	// the static tier like part roots.
-	_, _, providesScope := providedScopeContext(fn)
-	defer func() {
-		b.scopeHandles = savedHandles
-		b.pendingScopeProps = savedPendingScope
-	}()
-
-	id := joinSlotID(parentID, fn.Name)
-	tier := b.ann.ComponentTiers[fn.Name]
-	if tier == TierUnknown {
-		tier = TierClient
-	}
-
-	// Instance disambiguation: append _cN to prevent slot ID collisions
-	// when the same component appears multiple times.
-	instanceIdx := b.instanceCounts[fn.Name]
-	b.instanceCounts[fn.Name]++
-	id = SlotID(string(id) + "_c" + itoa(instanceIdx))
-
-	node := &ComponentNode{
-		ID:         id,
-		Name:       fn.Name,
-		Tier:       tier,
-		Fn:         fn,
-		SourceFile: b.ann.SourceFile,
-		Line:       fn.Position.Line,
-	}
-
-	node.Signals = b.collectSignalDecls(fn)
-	node.BodyUses = b.collectBodySignalUses(fn.Body, node.Signals)
-
-	// Set component-local signal context before collecting effects/memos/extra
-	// vars: component's own signals take precedence over the global annotation
-	// map so signal reads resolve to the correct initial value even with name
-	// collisions across components - and signal-referencing classifications for
-	// extra vars see the current component's signals, not just the parent's.
-	savedLocalSignals := b.localSignals
-	if len(node.Signals) > 0 {
-		merged := make(map[string]ast.Expr, len(b.ann.Signals)+len(node.Signals))
-		for k, v := range b.ann.Signals {
-			merged[k] = v
-		}
-		for _, sig := range node.Signals {
-			if sig.InitialExpr != nil {
-				merged[sig.Name] = sig.InitialExpr
-			}
-		}
-		b.localSignals = merged
-	}
-
-	// Client-only: effects, memos, extra vars
-	if tier == TierClient {
-		node.InstanceID = deriveInstanceID(string(id))
-		node.Effects = b.collectEffectJS(fn.Body)
-		node.Memos = b.collectMemoJS(fn.Body)
-		node.PreSignalVars, node.ExtraVars = b.collectExtraVarJS(fn.Body)
-		node.ExtraVars = append(node.ExtraVars, b.collectResourceJS(fn.Body)...)
-	}
-
-	// Reset element tag counters for fresh walk
-	for k := range b.elementCounts {
-		delete(b.elementCounts, k)
-	}
-
-	// Save parent's pending handlers so child component processing doesn't overwrite them
-	savedHandlers := b.pendingHandlers
-	b.pendingHandlers = nil
-
-	// Save parent's pending attr bindings for the same reason
-	savedAttrs := b.pendingAttrs
-	b.pendingAttrs = nil
-
-	// Save parent's pending ref bindings for the same reason
-	savedRefs := b.pendingRefs
-	b.pendingRefs = nil
-
-	// Save parent's pending props registrations for the same reason
-	savedPropsRegs := b.pendingPropsRegs
-	b.pendingPropsRegs = nil
-
-	// Set local function body context for handler resolution
-	savedLocalFnBody := b.localFnBody
-	b.localFnBody = fn.Body
-
-	// Track which local variables are useRef {current:...} objects so a
-	// `ref={myRef}` binding assigns `.current` instead of clobbering the object.
-	savedRefObjectVars := b.refObjectVars
-	b.refObjectVars = collectRefObjectVars(fn.Body)
-
-	// Track which local names hold functions (named function declarations or
-	// variables initialized to an arrow/function). `ref={setRef}` where setRef
-	// is such a function is a callback ref - kbindRef(id, setRef) invokes it
-	// with the node - NOT an assignment target (which would overwrite the
-	// function variable with the element, breaking onMount readers).
-	savedRefCallbackVars := b.refCallbackVars
-	b.refCallbackVars = collectFunctionRefVars(fn.Body)
-
-	// Named memos (const doubled = createMemo(() => ...)) are treated as local
-	// reactive getters: mapping the getter to its arrow body expression lets
-	// JSX text reads like {doubled()} resolve to a reactive text binding with a
-	// computed SSR initial value (b.sigMap() is consulted for both reactivity
-	// detection and initial evaluation).
-	if tier == TierClient && b.localSignals != nil {
-		for name, arrow := range b.collectNamedMemos(fn.Body) {
-			if bodyExpr := arrowBodyExpr(arrow); bodyExpr != nil {
-				b.localSignals[name] = bodyExpr
-			}
-		}
-		// Resource getters (const [user, actions] = createResource(...)) are
-		// registered as reactive getters with a sentinel initial expression so
-		// reads like {user.loading} / {user.state} resolve their correct initial
-		// value during SSR while still emitting live bindings at hydration.
-		for _, name := range b.collectResourceNames(fn.Body) {
-			b.localSignals[name] = resourceSentinel
-		}
-	}
-
-	// Set component-local props: resolved call-site attribute values so that
-	// prop reads (props.X and bare param identifiers) resolve during the walk.
-	// buildComponentSlot populates b.localProps before invoking this method.
-	savedLocalProps := b.localProps
-	savedParamNames := b.localParamNames
-	// Record the component's parameter names (including destructured members)
-	// and fold any absent one to "undefined" (or its default), so an omitted
-	// prop like `className` in `cn("base", className)` resolves as a known
-	// undefined rather than leaking the identifier.
-	b.localParamNames = make(map[string]bool)
-	for _, name := range extractParamNames(fn) {
-		b.localParamNames[name] = true
-		if b.localProps == nil {
-			b.localProps = make(map[string]string)
-		}
-		if _, exists := b.localProps[name]; !exists {
-			b.localProps[name] = b.paramDefaultValue(fn, name)
-		}
-	}
-	// The entry component is built with an empty parent ID and has no call
-	// site; any non-empty parent ID means we are a child with call-site props.
-	// The distinction matters below: root locals are folded for build-time
-	// evaluation but must NOT force the root out of its static tier.
-	isPageRoot := parentID == ""
-	savedLocalFuncProps := b.localFuncProps
-	if b.localFuncProps != nil {
-		node.FuncProps = b.localFuncProps
-	}
-
-	// Fold module-level constants (const X = <literal>) into the component's
-	// local-prop scope so JSX text referencing them (e.g. {hexNum}) resolves to
-	// their value at build time instead of leaking the identifier name. Local
-	// props/vars take precedence, so module consts are only added as defaults.
-	if len(b.moduleConsts) > 0 {
-		if b.localProps == nil {
-			b.localProps = make(map[string]string)
-		}
-		for k, v := range b.moduleConsts {
-			if _, exists := b.localProps[k]; !exists {
-				b.localProps[k] = v
-			}
-		}
-	}
-
-	// Seed `createContext(default)` bindings under a reserved key so
-	// `Ctx.useContext()` folds to the default at build time (no Provider exists
-	// during SSG). Without this the local `const v = Ctx.useContext()` cannot be
-	// folded and hydration would reference an undefined context object.
-	if len(b.contextDefaults) > 0 {
-		if b.localProps == nil {
-			b.localProps = make(map[string]string)
-		}
-		for k, v := range b.contextDefaults {
-			key := contextMarkerPrefix + k
-			if _, exists := b.localProps[key]; !exists {
-				b.localProps[key] = v
-			}
-		}
-	}
-
-	// Resolve component local variables (var lang = props.lang || "", etc.) to
-	// build-time constants. Folded into localProps for SSR initial evaluation
-	// and emitted as var declarations in the hydration bundle so bindings that
-	// reference them don't throw ReferenceError. Locals that alias a function
-	// prop (`var onNavigate = props.onNavigate`) cannot be const-folded (the
-	// value is a live function reference, not a literal): they're emitted as a
-	// runtime read of the __krate_props registry instead.
-	var funcPropAliases []string
-	// A page root starts with a nil localProps map, but its local variables
-	// still need folding so slot initials resolve to their values rather than
-	// leaking the identifier name into output (e.g. a root `const title = "..."`
-	// rendered inside <Head><title>{title}</title></Head>).
-	if b.localProps == nil {
-		b.localProps = make(map[string]string)
-	}
-	// useId() resolves to a per-component-instance build-time literal. The
-	// instance ID is stable across SSR and hydration, so `<Label htmlFor={id}>`
-	// / `<Input id={id}>` agree without any runtime state (and without the
-	// SSR/hydration divergence React's runtime counter risks). Multiple calls
-	// within one instance get distinct suffixes.
-	useIdBase := "krate-" + strings.ReplaceAll(string(id), ".", "-")
-	useIdN := 0
-	nextUseId := func() string {
-		n := useIdN
-		useIdN++
-		if n == 0 {
-			return useIdBase
-		}
-		return useIdBase + "-" + itoa(n)
-	}
-	locals, useIdLocals, localInits, localOrder, localLeaked := collectLocalVars(fn.Body, b.sigMap(), b.localProps, nextUseId)
-	if b.localFuncProps != nil && tier == TierClient {
-		// Remove function-prop aliases from the fold set so they aren't
-		// serialized as the function's name string, and re-declare them as
-		// live reads below.
-		for name := range locals {
-			if prop := funcPropAliasOf(fn.Body, name, b.localFuncProps); prop != "" {
-				funcPropAliases = append(funcPropAliases, name+"=props."+prop)
-				delete(locals, name)
-			}
-		}
-	}
-	// useId locals are referenced by SSR-resolved attributes and any client
-	// bindings, so emit them as extra vars for every client component -
-	// including the page root (whose ordinary locals are intentionally left
-	// unemitted to allow static promotion).
-	if tier == TierClient {
-		declared := declaredLocalNames(node, fn)
-		for _, name := range sortedKeys(useIdLocals) {
-			if declared[name] {
-				continue
-			}
-			node.ExtraVars = append(node.ExtraVars, "var "+name+"="+jsLiteralFor(useIdLocals[name]))
-		}
-	}
-	if len(locals) > 0 {
-		for k, v := range locals {
-			// Leaked locals have no known value; leaving them OUT of localProps
-			// makes guards/tests referencing them fold as unknown (so a
-			// ConditionalSlot is emitted) instead of treating "" as a
-			// definitive falsy value and dropping the branch.
-			if localLeaked[k] {
-				continue
-			}
-			if _, exists := b.localProps[k]; !exists {
-				b.localProps[k] = v
-			}
-		}
-		// Emit ExtraVars for children only. collectExtraVarJS already excludes
-		// props-derived locals for every component specifically so a purely
-		// presentational root can auto-promote to TierStatic; re-adding them
-		// here for the root would block that promotion and flip the page to
-		// client (losing build-time evaluability).
-		if tier == TierClient && !isPageRoot {
-			declared := declaredLocalNames(node, fn)
-			// Emit locals in SOURCE (declaration) order, not alphabetical order:
-			// a local may reference an earlier local (e.g. `basePath` derives
-			// from `themeOptions`), and alphabetical emission would assign the
-			// dependent before its dependency, yielding `undefined`.
-			var preLocals []string
-			for _, name := range localOrder {
-				if _, ok := locals[name]; !ok {
-					continue
-				}
-				if declared[name] {
-					continue
-				}
-				// A local whose initializer reads props OR another local must be
-				// re-evaluated at runtime (`var items=props.items||[]`) so its
-				// dependencies have already been assigned. Folding is only safe
-				// for build-time constants; emitting a folded array/object
-				// literal there previously quoted the JS source into a string.
-				init := localInits[name]
-				decl := ""
-				// Emit as a runtime expression when the value depends on props,
-				// on another local, is a reference to a function/object binding,
-				// or could not be folded at all (`locals[name] == ""` marks a
-				// leaked/unresolvable value). Reference initializers must be
-				// rendered from the AST (as `SomeIdent`) rather than the folded
-				// string, which cannot be told apart from a string constant.
-				if init != nil && (referencesProps(init) || referencesAnyLocal(init, b.sigMap(), locals) || isReferenceInit(init) || locals[name] == "") {
-					if js := generateExprJS(init, b.sigMap()); js != "" {
-						decl = "var " + name + "=" + js
-					}
-				}
-				if decl == "" {
-					decl = "var " + name + "=" + jsLiteralFor(locals[name])
-				}
-				// Signal-referencing locals must be declared after the signal
-				// declarations; everything else goes BEFORE collectExtraVarJS's
-				// pre-vars so a local that depends on a props-derived local
-				// (emitted here) is ordered correctly.
-				if init != nil && b.referencesSignal(init) {
-					node.ExtraVars = append(node.ExtraVars, decl)
-				} else {
-					preLocals = append(preLocals, decl)
-				}
-			}
-			if len(preLocals) > 0 {
-				node.PreSignalVars = append(preLocals, node.PreSignalVars...)
-			}
-		}
-	}
-	if len(funcPropAliases) > 0 && tier == TierClient {
-		// The alias reads props.<funcProp>, so the component must bind props to
-		// the registry entry registered by its parent (emitted ahead of these in
-		// newhydrate). Declared AFTER the registry read to preserve correctness.
-		node.FuncPropAliases = append(node.FuncPropAliases, funcPropAliases...)
-	}
-
-	// Find return statement and build children
-	// Handlers are accumulated in b.pendingHandlers during this walk.
-	returnStmt := findReturnStmt(fn.Body)
-	if returnStmt != nil && returnStmt.Value != nil {
-		// CSS components render through the normal slot pipeline: the analyzer
-		// drives trigger/panel rewrites and the controller inputs are injected
-		// into the component's scope anchor. Set the component-local analyzer +
-		// per-instance token for the duration of the walk.
-		analyzer := b.cssAnalyzer(fn)
-		if analyzer != nil && analyzer.HaveAny() && !analyzer.OK() {
-			// Hard error: no fallback. The declaration is not compiled to
-			// signals either, so a broken component must fail the build.
-			for _, reason := range analyzer.Errors() {
-				b.collectCSSErr(fn.Name, returnStmt.Position.Line, reason)
-			}
-		}
-
-		// Scope-valued props from the parent are visible to this component
-		// whether or not it declares its own scope.
-		for k, ref := range b.pendingScopeProps {
-			b.scopeHandles[k] = ref
-		}
-		b.pendingScopeProps = nil
-		// Context-provided scope handles (`const s = Ctx.useContext()`).
-		b.registerContextReads(fn)
-		// Scope handles are compile-time state: never emit them as runtime vars.
-		node.PreSignalVars = dropVarDecls(node.PreSignalVars, b.scopeHandles)
-		node.ExtraVars = dropVarDecls(node.ExtraVars, b.scopeHandles)
-
-		savedChoice, savedToken := b.cssSignals, b.cssToken
-		retExpr := returnStmt.Value
-		if analyzer != nil && analyzer.OK() {
-			b.cssSignals = analyzer
-			b.cssToken = csssignals.SanitizeToken(string(id))
-			for _, s := range analyzer.Scopes() {
-				b.collectCSSScope(s)
-			}
-			b.registerScopeLocals(fn, analyzer, b.cssToken)
-			for _, c := range analyzer.Conditions() {
-				b.collectCSSCondition(c)
-			}
-			if analyzer.NeedsARIA() {
-				b.cssNeedsARIA = true
-			}
-			// Inject the scope class + controller inputs into the component's
-			// root (or a display:contents wrapper when there is no single
-			// intrinsic root). Done on a copy so multiple instances don't
-			// accumulate classes/inputs in the shared AST.
-			retExpr = b.prepareCSSRoot(retExpr, analyzer.Scopes(), b.cssToken)
-		}
-
-		node.Children = b.buildSlotNodes(retExpr, string(id))
-
-		b.cssSignals, b.cssToken = savedChoice, savedToken
-	}
-
-	// Restore context
-	b.localFnBody = savedLocalFnBody
-	b.localSignals = savedLocalSignals
-	b.localProps = savedLocalProps
-	b.localParamNames = savedParamNames
-	b.localFuncProps = savedLocalFuncProps
-	b.refObjectVars = savedRefObjectVars
-	b.refCallbackVars = savedRefCallbackVars
-
-	// Read accumulated handlers from slot building walk
-	if tier == TierClient {
-		node.Handlers = b.pendingHandlers
-		node.AttrBindings = b.pendingAttrs
-		node.RefBindings = b.pendingRefs
-		// Props registrations for child components must run in this
-		// component's scope (their values reference this component's
-		// signals), and before child component IIFEs read the registry.
-		if len(b.pendingPropsRegs) > 0 {
-			node.ExtraVars = append(node.ExtraVars, b.pendingPropsRegs...)
-		}
-		// Scan handlers/effects/memos (and dynamic list slot expressions, which
-		// may be nested in call-site children of signal-less wrappers) for local
-		// and module-level function references, and include those function
-		// declarations in extra vars so the hydration code has access to them.
-		localFnDecls := b.collectReferencedFunctions(node, fn.Body)
-		for _, fnDecl := range localFnDecls {
-			fnJS := renderStmtJS(fnDecl, b.sigMap())
-			if fnJS != "" {
-				node.ExtraVars = append(node.ExtraVars, fnJS)
-			}
-		}
-
-		// Auto-promote to TierStatic: if the component has no signals,
-		// effects, memos, handlers, attr bindings, or extra vars, it is
-		// purely static (props-in, JSX-out) and can be SSR-evaluated at
-		// build time with zero client JS. This covers layout components
-		// ({children} passthrough), presentational components, and any
-		// function that only composes JSX from its props.
-		if len(node.Signals) == 0 && len(node.Effects) == 0 &&
-			len(node.Memos) == 0 && len(node.ExtraVars) == 0 &&
-			len(node.PreSignalVars) == 0 &&
-			len(node.Handlers) == 0 && len(node.AttrBindings) == 0 &&
-			len(node.RefBindings) == 0 && !providesScope {
-			node.Tier = TierStatic
-		}
-	}
-	b.pendingHandlers = savedHandlers
-	b.pendingAttrs = savedAttrs
-	b.pendingRefs = savedRefs
-	b.pendingPropsRegs = savedPropsRegs
-
-	return node
-}
 
 // collectReferencedFunctions returns the function declarations a client
 // component must have in scope at hydration time: local helper functions plus
@@ -473,21 +50,92 @@ func (b *builder) collectReferencedFunctions(node *ComponentNode, body []ast.Stm
 		if b.ann.UsedComponents[name] {
 			continue
 		}
+		// Compiled external packages (Radix, etc.) are bundled into islands by
+		// esbuild. Their parsed function declarations must never be re-emitted
+		// into the page hydration bundle: they are not valid Krate codegen input
+		// (e.g. hyphenated object keys), and they would duplicate the island.
+		// Workspace @krate packages are Krate source and stay eligible.
+		if isCompiledSource(b, name) {
+			continue
+		}
+		if fn.Name != name {
+			// An import alias (`import { plain as pp }`): emit the helper under
+			// the name the hydration code calls it by.
+			renamed := *fn
+			renamed.Name = name
+			fn = &renamed
+		}
 		candidates[name] = fn
 	}
-	if len(candidates) == 0 {
+	var rendererRegs []string
+	for _, ev := range node.ExtraVars {
+		if b.rendererRegs[ev] {
+			rendererRegs = append(rendererRegs, ev)
+		}
+	}
+	if len(candidates) == 0 && len(rendererRegs) == 0 && len(b.functions) == 0 {
 		return nil
 	}
 
 	referenced := make(map[string]bool)
 	var queue []string
-	scan := func(code string) {
-		for name := range candidates {
-			if !referenced[name] && codeContainsIdent(code, name) {
-				referenced[name] = true
-				queue = append(queue, name)
-			}
+	// Dynamic list slot expressions (e.g. {items().map(x => <Item onSelect={fn}/>)})
+	// reference local functions too; without hoisting them the runtime re-render
+	// of the list would throw ReferenceError. The ListSlot may be nested inside
+	// a signal-less child wrapper's call-site slots (e.g. <ToastViewport>{list}</ToastViewport>),
+	// so walk the built slot tree transitively.
+	// A component reached only from renderer children is declared in its
+	// renderer form (see rendererModeFn); one a DOM list renders too keeps the
+	// DOM form.
+	const scannedRenderer, scannedDOM = 1, 2
+	scannedComponents := map[string]int{}
+	var scanComponentBodyAs func(name string, mode int)
+	scanComponentBodyAs = func(name string, mode int) {
+		fn := b.functions[name]
+		if fn == nil || scannedComponents[name] >= mode {
+			return
 		}
+		scannedComponents[name] = mode
+		// Declare the component in this scope (its body then resolves this
+		// scope's helpers); the queue below scans its body transitively.
+		if mode == scannedRenderer && !IsRendererFn(fn) {
+			candidates[name] = rendererModeFn(fn)
+		} else {
+			candidates[name] = fn
+		}
+		if !referenced[name] {
+			referenced[name] = true
+			queue = append(queue, name)
+		}
+		code := renderStmtJS(fn, nil)
+		scanJSIdents(code, func(id string) {
+			if id != name && isComponentName(id) && b.functions[id] != nil {
+				scanComponentBodyAs(id, mode)
+			}
+		})
+	}
+	scanComponentBody := func(name string) { scanComponentBodyAs(name, scannedDOM) }
+	// Tokenize each code fragment once; string literals, comments and
+	// property names (`obj.helper`) never count as references. A same-module
+	// component that hydration code calls directly (h(Glyph,..), or a recursive
+	// h(Tree,..)) is not a candidate; declare it on first use.
+	pullComponents := true
+	scan := func(code string) {
+		if code == "" {
+			return
+		}
+		scanJSIdents(code, func(name string) {
+			if _, ok := candidates[name]; ok {
+				if !referenced[name] {
+					referenced[name] = true
+					queue = append(queue, name)
+				}
+				return
+			}
+			if pullComponents && isComponentName(name) && b.functions[name] != nil && !isCompiledSource(b, name) {
+				scanComponentBody(name)
+			}
+		})
 	}
 
 	// Always emit the component's own local function declarations. Parts of the
@@ -508,6 +156,12 @@ func (b *builder) collectReferencedFunctions(node *ComponentNode, body []ast.Stm
 	for _, h := range node.Handlers {
 		scan(h.Body)
 	}
+	// Callback refs (including bound form actions) run at hydration and can
+	// call local or imported helpers.
+	for _, r := range node.RefBindings {
+		scan(r.Callback)
+		scan(r.Target)
+	}
 	for _, eff := range node.Effects {
 		scan(eff)
 	}
@@ -520,36 +174,64 @@ func (b *builder) collectReferencedFunctions(node *ComponentNode, body []ast.Stm
 	for _, a := range node.AttrBindings {
 		scan(a.ExprSource)
 	}
-	// Signal factory calls (e.g. createReducer's reducer function) may reference
+	// Signal factory calls (e.g. createReducer's reducer function) and runtime
+	// initializers (a lazy useState(loadDraft) call) may reference
 	// local/module functions that must be hoisted into the hydration scope.
 	for _, s := range node.Signals {
 		if s.FactoryJS != "" {
 			scan(s.FactoryJS)
 		}
+		if s.RawInit != "" {
+			scan(s.RawInit)
+		}
 	}
 	// Props registrations (__krate_props["<id>"]={onClick:clear,...}) reference
 	// local functions from the parent scope; hoist them so the child's forwarded
 	// handlers resolve at runtime.
+	// Renderer registrations declare their components in renderer form below.
 	for _, ev := range node.ExtraVars {
+		pullComponents = !b.rendererRegs[ev]
 		scan(ev)
 	}
-	// Dynamic list slot expressions (e.g. {items().map(x => <Item onSelect={fn}/>)})
-	// reference local functions too; without hoisting them the runtime re-render
-	// of the list would throw ReferenceError. The ListSlot may be nested inside
-	// a signal-less child wrapper's call-site slots (e.g. <ToastViewport>{list}</ToastViewport>),
-	// so walk the built slot tree transitively.
+	pullComponents = true
+	// Replayed body statements (e.g. a custom hook call `useTitle("x")`).
+	for _, ev := range node.PreSignalVars {
+		scan(ev)
+	}
+	// Components rendered by renderer children registered in this scope.
+	for _, reg := range rendererRegs {
+		scanJSIdents(reg, func(id string) {
+			if isComponentName(id) && b.functions[id] != nil {
+				scanComponentBodyAs(id, scannedRenderer)
+			}
+		})
+	}
 	var scanSlots func(slots []SlotNode)
 	scanSlots = func(slots []SlotNode) {
 		for _, child := range slots {
 			switch s := child.(type) {
+			case *ExprSlot:
+				// Text/expression bindings are emitted as kbindContent(...)
+				// closures in hydration JS, so helpers they call must be in
+				// scope too (e.g. <kbd>{hotkeyLabel(props.hotkey)}</kbd>).
+				scan(s.ExprSource)
 			case *ListSlot:
 				scan(s.ExprSource)
+				// Components a list row renders run in this scope at runtime,
+				// so the helpers their bodies call must be declared here too.
+				for _, name := range s.Components {
+					scanComponentBody(name)
+				}
 			case *ComponentSlot:
 				if s.Component != nil {
 					scanSlots(s.Component.Children)
 					scanSlots(s.Component.CallSiteSlots)
 				}
 			case *ConditionalSlot:
+				// ExprSource is the full ternary kept only for compatibility;
+				// hydration uses TestJS. Scanning it would pull component
+				// render helpers into this scope.
+				scan(s.TestJS)
 				scanSlots(s.Consequent)
 				scanSlots(s.Alternate)
 			}
@@ -582,27 +264,26 @@ func (b *builder) collectReferencedFunctions(node *ComponentNode, body []ast.Stm
 	return result
 }
 
-// codeContainsIdent reports whether code contains name as a standalone
-// identifier (not a substring of a longer identifier). Used to detect local
-// function references in generated JS like `var handler=handleClickOutside`.
+func isCompiledSource(b *builder, name string) bool {
+	return resolver.IsCompiledDependency(filepath.ToSlash(b.ann.ComponentSources[name]))
+}
+
+// codeContainsIdent reports whether JS code references name as an identifier.
+// Used to detect local function references in generated JS like
+// `var handler=handleClickOutside`. The scan is token-based: occurrences
+// inside string literals, template text, comments and property names
+// (`x.name`) are not references.
 func codeContainsIdent(code, name string) bool {
-	if name == "" || code == "" {
+	if name == "" || code == "" || !strings.Contains(code, name) {
 		return false
 	}
-	start := 0
-	for {
-		idx := strings.Index(code[start:], name)
-		if idx < 0 {
-			return false
+	found := false
+	scanJSIdents(code, func(word string) {
+		if word == name {
+			found = true
 		}
-		i := start + idx
-		beforeOK := i == 0 || !isIdentChar(code[i-1])
-		afterOK := i+len(name) >= len(code) || !isIdentChar(code[i+len(name)])
-		if beforeOK && afterOK {
-			return true
-		}
-		start = i + len(name)
-	}
+	})
+	return found
 }
 
 // collectHandlerLocalFunctions scans handler bodies for local function references
@@ -629,8 +310,13 @@ func collectHandlerLocalFunctions(handlers []HandlerDecl, body []ast.Stmt) []*as
 		}
 	}
 
-	var result []*ast.FnDecl
+	names := make([]string, 0, len(referenced))
 	for name := range referenced {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	result := make([]*ast.FnDecl, 0, len(names))
+	for _, name := range names {
 		result = append(result, localFns[name])
 	}
 	return result
@@ -657,22 +343,26 @@ func (b *builder) buildSlotNodes(expr ast.Expr, parentID string) []SlotNode {
 		if nodes := b.tryResolveConditional(e, parentID); len(nodes) > 0 {
 			return nodes
 		}
+		if merged, ok := b.mergeSameTypeBranches(e); ok {
+			return b.buildSlotNodes(merged, parentID)
+		}
 		return []SlotNode{b.buildConditionalSlot(e, parentID)}
 	case *ast.BinaryExpr:
 		if e.Op == "&&" || e.Op == "||" || e.Op == "??" {
 			return []SlotNode{b.buildExprSlot(e, parentID)}
 		}
-		if slot := b.buildStaticTextSlot(e, parentID); slot != nil {
-			return []SlotNode{slot}
-		}
-		return nil
+		return []SlotNode{b.buildStaticTextSlot(e, parentID)}
 	case *ast.CallExpr:
 		return b.buildCallExprSlots(e, parentID)
-	case *ast.Literal, *ast.Identifier, *ast.MemberExpr, *ast.TemplateExpr, *ast.UnaryExpr, *ast.ArrayExpr:
-		if slot := b.buildStaticTextSlot(e, parentID); slot != nil {
-			return []SlotNode{slot}
+	case *ast.Identifier, *ast.MemberExpr:
+		// `return control` with JSX held in a local or module constant
+		// builds that JSX, so the components in it keep their hydration.
+		if nodes, ok := b.moduleJSXChild(e, parentID, true); ok {
+			return nodes
 		}
-		return nil
+		return []SlotNode{b.buildStaticTextSlot(e, parentID)}
+	case *ast.Literal, *ast.TemplateExpr, *ast.UnaryExpr, *ast.ArrayExpr:
+		return []SlotNode{b.buildStaticTextSlot(e, parentID)}
 	case *ast.ArrowFn:
 		bodyExpr := arrowBodyExpr(e)
 		if bodyExpr != nil {
@@ -681,28 +371,57 @@ func (b *builder) buildSlotNodes(expr ast.Expr, parentID string) []SlotNode {
 		return nil
 	case *ast.TypeAssertion:
 		return b.buildSlotNodes(e.Expr, parentID)
+	case *ast.NewExpr, *ast.AwaitExpr, *ast.ThisExpr, *ast.DynamicImport, *ast.ImportMetaExpr:
+		// Render like the same expression in a JSX child position: folded
+		// statically when possible, otherwise a runtime expression slot.
+		return b.buildExprContainerChildrenMode(&ast.JSXExprContainer{Expression: e}, parentID, true)
+	case *ast.ObjectExpr:
+		b.errorAt(e.Position, "an object literal is rendered as JSX content, which is not valid (React rejects objects as children)",
+			"render one of its properties (e.g. {obj.label}), JSON.stringify(obj), or map it to elements")
+		return nil
 	default:
+		b.errorAt(expr.Pos(), fmt.Sprintf("this expression (%T) cannot be rendered as JSX content", expr),
+			"wrap it in a JSX expression the compiler supports, such as a string, number, element, conditional or .map() call")
 		return nil
 	}
 }
 
 // buildCallExprSlots handles call expressions - detects .map() calls and falls back to ExprSlot.
 func (b *builder) buildCallExprSlots(call *ast.CallExpr, parentID string) []SlotNode {
+	if content, container, ok := portalCall(call); ok {
+		return b.buildPortal(content, container, call.Position, parentID)
+	}
 	if isMapCall(call) {
 		return []SlotNode{b.buildListSlot(call, parentID)}
 	}
 	if b.referencesSignal(call) {
 		return []SlotNode{b.buildExprSlot(call, parentID)}
 	}
-	if slot := b.buildStaticTextSlot(call, parentID); slot != nil {
-		return []SlotNode{slot}
-	}
-	return nil
+	return []SlotNode{b.buildStaticTextSlot(call, parentID)}
 }
 
 // buildJSXSlot - lowercase HTML or uppercase component
 
 func (b *builder) buildJSXSlot(el *ast.JSXElement, parentID string) []SlotNode {
+	if el == nil || el.Opening == nil {
+		return nil
+	}
+	// A key that reads reactive state remounts the element when it changes.
+	// A lowered class remounts itself (its runtime instance reads the key),
+	// which keeps it and its children in the error-boundary owner tree.
+	if key := jsxKeyAttr(el); key != nil && b.referencesSignal(key) && !b.ann.IsLoweredClass(el.Opening.Name) {
+		return b.buildKeyedSlot(el, key, parentID)
+	}
+	// Built-in <Portal>: render children inline with a marker, then move the
+	// node to document.body on the client (see HydrationBootstrapJS).
+	if el.Opening != nil && el.Opening.Name == "Portal" {
+		return b.buildPortalSlot(el, parentID)
+	}
+	// Built-in <Slot> (shadcn `asChild`): merge the Slot's props onto its single
+	// child element.
+	if el.Opening != nil && (el.Opening.Name == "Slot" || el.Opening.Name == "Slot.Root" || el.Opening.Name == "Slot.Slot") {
+		return b.buildSlotSlots(el, parentID)
+	}
 	// CSS interception. When the component currently being walked declares a
 	// zero-JS CSS primitive, a trigger (a setter handler) becomes a `<label for>`
 	// and a panel (a scope condition in showIf) becomes a wrapper-toggled
@@ -739,19 +458,44 @@ func (b *builder) buildJSXSlot(el *ast.JSXElement, parentID string) []SlotNode {
 
 	name := el.Opening.Name
 
-	// Special components - route to metadata output
+	// Special components - route to metadata output. Lowercase <script> and
+	// <style> are ordinary elements rendered in place (e.g. a <style> inside
+	// an <svg>); the documented <Head>/<Script>/<Style> are hoisted, and so is
+	// React 19 document metadata (<title>/<meta>/<link>, see metadata.go).
 	switch name {
-	case "Head", "head", "Script", "script", "Style", "style":
+	case "Head", "head", "Script", "Style":
 		return []SlotNode{b.buildMetaSlot(el, parentID)}
 	case "Link":
 		b.hasLinks = true
 		return b.buildLinkSlots(el, parentID)
 	case "SyntaxHighlight":
 		return b.buildSyntaxHighlightSlots(el, parentID)
-	case "Icon", "Image":
+	case "Icon":
+		if b.transformIcon != nil {
+			if transformed := b.transformIcon(el); transformed != nil && transformed != el {
+				return b.buildSlotNodes(transformed, parentID)
+			}
+		}
+		return []SlotNode{&StaticHTML{HTML: ""}}
+	case "Image":
+		if b.transformImage != nil {
+			transformed, ds := b.transformImage(b.resolveImageProps(el))
+			for _, d := range ds {
+				b.hookDiagAt(el.Position, d)
+			}
+			if transformed != nil && transformed != el {
+				return b.buildSlotNodes(transformed, parentID)
+			}
+			if len(ds) == 0 {
+				b.errorAt(el.Position, "<Image> could not be lowered at build time",
+					"Pass src as a string known at build time.")
+			}
+		}
 		return []SlotNode{&StaticHTML{HTML: ""}}
 	case "Suspense":
 		return []SlotNode{b.buildSuspenseSlot(el, parentID)}
+	case ActivityTag:
+		return b.buildActivitySlot(el, parentID)
 	}
 
 	// A tag name bound to a local variable (e.g. `const Comp = asChild ? Slot :
@@ -765,29 +509,97 @@ func (b *builder) buildJSXSlot(el *ast.JSXElement, parentID string) []SlotNode {
 		return b.buildSlotNodes(&cloned, parentID)
 	}
 
+	// A tag read from a module-level table of components lowers to a
+	// conditional over its members.
+	if cond := b.dynamicTagSwitch(el); cond != nil {
+		return b.buildSlotNodes(cond, parentID)
+	}
+
+	// External components (including `Namespace.Provider`) are islands. Their
+	// provider context must live inside the island, so do not flatten them as
+	// Krate context providers.
+	if root := name; root != "" {
+		if i := strings.IndexByte(root, '.'); i >= 0 {
+			root = root[:i]
+		}
+		if _, external := b.externalImports[root]; external {
+			if slot, ok := b.buildExternalComponentSlot(name, el); ok {
+				return []SlotNode{slot}
+			}
+		}
+		if _, directive := clientDirectiveOf(el); directive != "" {
+			b.warnCodeAt(el.Position, diag.CodeClientDirective, "`"+directive+"` only applies to a compiled package component rendered as an island; <"+name+"> is not one",
+				"remove the directive, or render the package component directly")
+		}
+	}
+
 	// Context provider: render children (a display:contents passthrough). When
 	// the provided `value` is a CSS scope handle, make it the active scope for
-	// the subtree so descendant `Ctx.useContext()` reads resolve to it.
-	if strings.HasSuffix(name, ".Provider") {
-		ctx := strings.TrimSuffix(name, ".Provider")
+	// the subtree so descendant `Ctx.useContext()` reads resolve to it. A literal
+	// value is also folded into the subtree's context marker so static rendering
+	// sees the provided value instead of the context default.
+	if ctx, ok := b.consumerContext(name); ok {
+		return b.buildContextConsumer(el, ctx, parentID)
+	}
+	if ctx, ok := b.providerContext(name); ok {
 		var valueExpr ast.Expr
 		for _, attr := range el.Opening.Attributes {
 			if attr != nil && attr.Name == "value" {
 				valueExpr = attr.Value
 			}
 		}
-		saved := b.contextScopes
+		savedScope := b.contextScopes
+		savedProps := b.localProps
+		savedValues := b.contextValues
+		savedInitials := b.contextInitials
+		isScope := false
 		if ref, ok := b.resolveScopeExpr(valueExpr); ok {
-			b.contextScopes = cloneScopeMap(saved)
+			isScope = true
+			b.contextScopes = cloneScopeMap(savedScope)
 			b.contextScopes[ctx] = ref
 		}
+		if initial, ok := b.staticContextValue(valueExpr); ok && !isScope {
+			// A build-time constant (literal, folded local, serializable
+			// object) shadows any outer dynamic provider of the same context.
+			b.localProps = cloneStringMap(savedProps)
+			b.localProps[contextMarkerPrefix+ctx] = initial
+			if _, outer := savedValues[ctx]; outer {
+				b.contextValues = cloneExprMap(savedValues)
+				delete(b.contextValues, ctx)
+			}
+		} else if valueExpr != nil && !isScope {
+			// A dynamic value (signal/prop expression): substitute it for
+			// `Ctx.useContext()` reads while building the subtree.
+			b.contextValues = cloneExprMap(savedValues)
+			b.contextValues[ctx] = valueExpr
+			// Static rendering (SSREval) still folds reads from this marker, so
+			// seed it with the value's build-time initial as a fallback.
+			initial := evalConstValue(valueExpr, b.sigMap(), savedProps)
+			b.contextInitials = make(map[string]jsvalue.Value, len(savedInitials)+1)
+			for k, v := range savedInitials {
+				b.contextInitials[k] = v
+			}
+			b.contextInitials[ctx] = initial
+			if !initial.ContainsUnknown() {
+				b.localProps = cloneStringMap(savedProps)
+				b.localProps[contextMarkerPrefix+ctx] = initial
+			}
+		}
 		slots := b.buildFragmentSlots(&ast.JSXFragment{Children: el.Children}, parentID)
-		b.contextScopes = saved
+		b.contextScopes = savedScope
+		b.localProps = savedProps
+		b.contextValues = savedValues
+		b.contextInitials = savedInitials
 		return slots
 	}
 
-	// Uppercase = component
+	// Uppercase = component.
 	if len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z' {
+		// A bare-package import is an external React component: mount the whole
+		// subtree as a runtime island (Preact) instead of statically rendering it.
+		if slot, ok := b.buildExternalComponentSlot(name, el); ok {
+			return []SlotNode{slot}
+		}
 		// Go component imported from a `.go` file (import { Card } from "./card.go").
 		if ref, ok := b.goComponents[name]; ok {
 			return b.buildGoComponentSlot(el, ref, parentID)
@@ -795,11 +607,17 @@ func (b *builder) buildJSXSlot(el *ast.JSXElement, parentID string) []SlotNode {
 		if slots := b.buildComponentSlot(el, parentID); len(slots) > 0 {
 			return slots
 		}
-		// Unknown component - render as empty span
+		// Unknown component - render as empty span, but warn instead of failing
+		// silently. Class components get a specific, actionable message naming
+		// the unsupported member.
+		b.warnUnrenderedComponent(name, el)
 		return []SlotNode{&StaticHTML{HTML: "<span></span>"}}
 	}
 
-	// Lowercase = HTML element
+	// Lowercase = HTML element. React 19 document metadata moves to <head>.
+	if b.hoistsMetadata(el) {
+		return b.buildHoistedMetadata(el, parentID)
+	}
 	return b.buildStaticElementSlots(el, parentID)
 }
 
@@ -836,7 +654,9 @@ func (b *builder) buildSuspenseSlot(el *ast.JSXElement, parentID string) *Suspen
 
 	// Resolve the primary region: a possible top-level runtime component plus
 	// the mode and the buildable static content to bake when static.
+	b.suspenseDepth++
 	primary, mode, resolved := b.resolveSuspensePrimary(el.Children, string(id))
+	b.suspenseDepth--
 	s.Primary = primary
 	s.Mode = mode
 	s.Resolved = resolved
@@ -875,7 +695,7 @@ func (b *builder) resolveSuspensePrimary(children []ast.JSXChild, parentID strin
 
 	for _, c := range children {
 		elc, ok := c.(*ast.JSXElementChild)
-		if !ok {
+		if !ok || elc.Element == nil || elc.Element.Opening == nil {
 			directStatic = append(directStatic, c)
 			continue
 		}
@@ -888,18 +708,22 @@ func (b *builder) resolveSuspensePrimary(children []ast.JSXChild, parentID strin
 		if b.ann.ComponentTiers[name] == TierRuntime {
 			childID := joinSlotID(parentID, name)
 			attrs := extractPropsAST(elc.Element)
+			if fn.Async {
+				b.checkServerComponentCall(elc.Element, attrs)
+			}
 			props := make(map[string]any, len(attrs))
 			for pn, pe := range attrs {
 				props[pn] = evalConstWithSignals(pe, b.sigMap(), b.localProps)
 			}
 			node := &ComponentNode{
-				ID:           childID,
-				Name:         name,
-				Tier:         TierRuntime,
-				Props:        attrs,
-				RuntimeProps: props,
-				SourceFile:   b.ann.ComponentSources[name],
-				Line:         fn.Position.Line,
+				ID:              childID,
+				Name:            name,
+				Tier:            TierRuntime,
+				Props:           attrs,
+				RuntimeProps:    props,
+				ServerComponent: fn.Async,
+				SourceFile:      b.ann.ComponentSources[name],
+				Line:            fn.Position.Line,
 			}
 			// Build the remaining (static) children as resolved fallback-in-place
 			// content so a shell without the runtime region still shows them.
@@ -940,7 +764,7 @@ func (b *builder) buildSuspenseResolved(children []ast.JSXChild, parentID string
 			out = append(out, b.buildExprContainerChildren(ch, parentID)...)
 		case *ast.JSXText:
 			if ch.Value != "" {
-				out = append(out, &StaticHTML{HTML: ch.Value})
+				out = append(out, &StaticHTML{HTML: escape.Text(ch.Value)})
 			}
 		}
 	}
@@ -1059,7 +883,7 @@ func findSuspenseFallback(el *ast.JSXElement) (bool, ast.Expr) {
 // buildLinkSlots - <Link> -> <a> with SPA navigation
 // buildLinkSlots compiles <Link> into a real <a> element wired for client-side
 // navigation (data-krate-link) with Next.js-style props:
-// - prefetch (default true) -> data-prefetch (hover + viewport prefetch)
+// - prefetch (default true) -> data-prefetch (intent; "viewport" opts into viewport prefetch)
 // - replace (default false) -> data-krate-replace (history.replaceState)
 // - scroll (default true) -> data-krate-scroll="false" disables scroll-to-top
 //   - target/rel/className/title/aria-label/id forwarded as anchor attributes
@@ -1071,6 +895,7 @@ func findSuspenseFallback(el *ast.JSXElement) (bool, ast.Expr) {
 func (b *builder) buildLinkSlots(el *ast.JSXElement, parentID string) []SlotNode {
 	href := ""
 	prefetch := true // prefetch local links by default, like Next.js
+	viewport := false
 	replace := false
 	scroll := true
 	className := ""
@@ -1080,6 +905,7 @@ func (b *builder) buildLinkSlots(el *ast.JSXElement, parentID string) []SlotNode
 	ariaLabel := ""
 	id := ""
 	external := false
+	noBase := false
 	var forwarded []*ast.JSXAttr
 
 	for _, attr := range el.Opening.Attributes {
@@ -1089,6 +915,7 @@ func (b *builder) buildLinkSlots(el *ast.JSXElement, parentID string) []SlotNode
 		}
 		if attr.Value == nil {
 			switch attr.Name {
+			case "basePath":
 			case "prefetch":
 				prefetch = true
 			case "replace":
@@ -1105,13 +932,16 @@ func (b *builder) buildLinkSlots(el *ast.JSXElement, parentID string) []SlotNode
 		case "href":
 			href = val
 		case "prefetch":
-			prefetch = val == "true" || val == "1"
+			prefetch = val == "true" || val == "1" || val == "viewport"
+			viewport = val == "viewport"
 		case "replace":
 			replace = val == "true"
 		case "scroll":
 			scroll = val != "false"
 		case "external":
 			external = val == "true"
+		case "basePath":
+			noBase = val == "false"
 		case "className":
 			className = val
 		case "target":
@@ -1132,14 +962,20 @@ func (b *builder) buildLinkSlots(el *ast.JSXElement, parentID string) []SlotNode
 		}
 	}
 
-	local := !external && isLocalHref(href) && target != "_blank"
+	// basePath={false}: the URL belongs to another app on the host, so it is
+	// used as written and the router never takes it over.
+	local := !external && !noBase && isLocalHref(href) && target != "_blank"
 
 	var aAttrs []*ast.JSXAttr
 	aAttrs = append(aAttrs, &ast.JSXAttr{Name: "href", Value: &ast.Literal{Kind: ast.StringLit, Value: href}})
 	if local {
 		aAttrs = append(aAttrs, &ast.JSXAttr{Name: "data-krate-link", Value: nil})
 		if prefetch {
-			aAttrs = append(aAttrs, &ast.JSXAttr{Name: "data-prefetch", Value: nil})
+			var pv ast.Expr
+			if viewport {
+				pv = &ast.Literal{Kind: ast.StringLit, Value: "viewport"}
+			}
+			aAttrs = append(aAttrs, &ast.JSXAttr{Name: "data-prefetch", Value: pv})
 		}
 		if replace {
 			aAttrs = append(aAttrs, &ast.JSXAttr{Name: "data-krate-replace", Value: nil})
@@ -1149,6 +985,9 @@ func (b *builder) buildLinkSlots(el *ast.JSXElement, parentID string) []SlotNode
 		}
 	} else {
 		aAttrs = append(aAttrs, &ast.JSXAttr{Name: "data-krate-external", Value: nil})
+		if noBase {
+			aAttrs = append(aAttrs, &ast.JSXAttr{Name: "data-krate-no-base", Value: nil})
+		}
 	}
 	if className != "" {
 		aAttrs = append(aAttrs, &ast.JSXAttr{Name: "class", Value: &ast.Literal{Kind: ast.StringLit, Value: className}})
@@ -1172,6 +1011,9 @@ func (b *builder) buildLinkSlots(el *ast.JSXElement, parentID string) []SlotNode
 		aAttrs = append(aAttrs, &ast.JSXAttr{Name: "id", Value: &ast.Literal{Kind: ast.StringLit, Value: id}})
 	}
 	aAttrs = append(aAttrs, forwarded...)
+	if h, ok := b.linkHrefWithBase(el); ok && !noBase {
+		aAttrs = SetHrefAttr(aAttrs, h)
+	}
 
 	a := &ast.JSXElement{
 		Opening:  &ast.JSXOpening{Name: "a", Attributes: aAttrs, SelfClosing: el.Opening.SelfClosing},
@@ -1179,6 +1021,36 @@ func (b *builder) buildLinkSlots(el *ast.JSXElement, parentID string) []SlotNode
 		Closing:  &ast.JSXClosing{Name: "a"},
 	}
 	return b.buildStaticElementSlots(a, parentID)
+}
+
+// SetHrefAttr replaces an element's href. The new attribute goes last, so it
+// also wins over a spread that carries one.
+func SetHrefAttr(attrs []*ast.JSXAttr, href string) []*ast.JSXAttr {
+	out := make([]*ast.JSXAttr, 0, len(attrs)+1)
+	for _, a := range attrs {
+		if a.Spread || a.Name != "href" {
+			out = append(out, a)
+		}
+	}
+	return append(out, &ast.JSXAttr{Name: "href", Value: &ast.Literal{Kind: ast.StringLit, Value: href}})
+}
+
+// linkHrefWithBase resolves a <Link>'s href, including one forwarded through a
+// spread, and adds the base path. ok is false when there is nothing to prefix.
+func (b *builder) linkHrefWithBase(el *ast.JSXElement) (string, bool) {
+	if b.basePath == "" {
+		return "", false
+	}
+	attrs, _ := b.expandForwardedSpreadAttrs(el.Opening.Attributes)
+	for i := len(attrs) - 1; i >= 0; i-- {
+		if a := attrs[i]; !a.Spread && a.Name == "href" && a.Value != nil {
+			if h := b.evalAttrValue(a.Value); sitepath.IsRootRelative(h) {
+				return b.basePath + h, true
+			}
+			return "", false
+		}
+	}
+	return "", false
 }
 
 // isLocalHref reports whether an href should be treated as an internal SPA link.
@@ -1229,10 +1101,14 @@ func (b *builder) resolveCallSiteChildrenText() (string, bool) {
 		case *ast.JSXText:
 			sb.WriteString(c.Value)
 		case *ast.JSXExprContainer:
-			if c.Expression == nil || b.referencesSignal(c.Expression) || !b.testFullyKnown(c.Expression) {
+			if c.Expression == nil || b.referencesSignal(c.Expression) {
 				return "", false
 			}
-			sb.WriteString(evalConstWithSignals(c.Expression, b.sigMap(), b.localProps))
+			text, ok := childText(b.evalValue(c.Expression))
+			if !ok {
+				return "", false
+			}
+			sb.WriteString(text)
 		default:
 			// JSX elements / fragments at the call site can't become plain text.
 			return "", false
@@ -1242,13 +1118,22 @@ func (b *builder) resolveCallSiteChildrenText() (string, bool) {
 }
 
 func (b *builder) buildSyntaxHighlightSlots(el *ast.JSXElement, parentID string) []SlotNode {
-	lang := ""
+	lang, lines := "", ""
+	hasLines := false
 	for _, attr := range el.Opening.Attributes {
 		if attr.Spread || attr.Value == nil {
 			continue
 		}
-		if attr.Name == "lang" {
+		switch attr.Name {
+		case "lang":
 			lang = evalConstWithSignals(attr.Value, b.sigMap(), b.localProps)
+		case "highlight":
+			// undefined or null (a Code without the prop) leaves lines bare.
+			v := evalConstValue(attr.Value, b.sigMap(), b.localProps)
+			if !v.IsNullish() && !v.ContainsUnknown() {
+				lines = legacyConstString(attr.Value, v)
+				hasLines = true
+			}
 		}
 	}
 
@@ -1272,15 +1157,19 @@ func (b *builder) buildSyntaxHighlightSlots(el *ast.JSXElement, parentID string)
 					continue
 				}
 			}
-			val := evalConstWithSignals(c.Expression, b.sigMap(), b.localProps)
-			if id, ok := c.Expression.(*ast.Identifier); ok && val == id.Name {
-				// Unresolvable identifier - can't highlight at compile time.
+			if b.referencesSignal(c.Expression) {
+				// A signal's current value is not the code: it changes at run
+				// time, so the text is highlighted in the browser.
 				canHighlight = false
 				break
 			}
-			if val != "" {
-				code.WriteString(val)
+			val, ok := childText(b.evalValue(c.Expression))
+			if !ok {
+				// Not known at build time - can't highlight at compile time.
+				canHighlight = false
+				break
 			}
+			code.WriteString(val)
 		}
 	}
 
@@ -1288,8 +1177,13 @@ func (b *builder) buildSyntaxHighlightSlots(el *ast.JSXElement, parentID string)
 		codeStr := strings.TrimSpace(code.String())
 		var html strings.Builder
 		if normalizedLang != "" {
-			highlighted := syntaxhighlight.HighlightTheme(codeStr, normalizedLang, b.codeTheme)
-			fmt.Fprintf(&html, "<pre class=\"chroma\"><code class=\"language-%s\">%s</code></pre>", lang, highlighted)
+			// A set highlight prop wraps every line, even when it marks none.
+			highlighted := syntaxhighlight.HighlightBlock(codeStr, normalizedLang, b.codeTheme, lines, hasLines)
+			attr := ""
+			if lines != "" {
+				attr = " data-highlight-lines=\"" + escape.HTMLAttr(lines) + "\""
+			}
+			fmt.Fprintf(&html, "<pre class=\"chroma\"%s><code class=\"language-%s\">%s</code></pre>", attr, lang, highlighted)
 		} else {
 			escaped := escape.HTML(codeStr)
 			fmt.Fprintf(&html, "<pre><code>%s</code></pre>", escaped)
@@ -1297,11 +1191,16 @@ func (b *builder) buildSyntaxHighlightSlots(el *ast.JSXElement, parentID string)
 		return []SlotNode{&StaticHTML{HTML: html.String()}}
 	}
 
-	// Children are dynamic (e.g. {children} in a component body). Emit the
-	// <pre><code> wrapper as static HTML, build children as normal slot nodes,
-	// then close the tags. Chroma highlighting is skipped - the server stub
-	// applies plain escaping.
-	openTag := "<pre class=\"chroma\"><code class=\"language-" + escape.HTML(lang) + "\">"
+	// Children are dynamic (e.g. {children} in a component body, or a signal).
+	// Emit the <pre><code> wrapper as static HTML, build children as normal
+	// slot nodes, then close the tags. The text is written as is and, when
+	// the language is known, data-krate-hl tells the runtime to highlight it
+	// in the browser whenever it changes.
+	openTag := "<pre class=\"chroma\"><code class=\"language-" + escape.HTML(lang) + "\""
+	if lang != "" {
+		openTag += " data-krate-hl=\"" + escape.HTMLAttr(lang) + "\""
+	}
+	openTag += ">"
 	closeTag := "</code></pre>"
 
 	var result []SlotNode
@@ -1328,6 +1227,8 @@ func (b *builder) buildSyntaxHighlightSlots(el *ast.JSXElement, parentID string)
 func (b *builder) buildMetaSlot(el *ast.JSXElement, parentID string) *MetaSlot {
 	name := strings.ToLower(el.Opening.Name)
 	var children []SlotNode
+	b.metaDepth++
+	defer func() { b.metaDepth-- }()
 
 	// <Script>/<style> and <Style> elements need their element tag preserved
 	// (including a src attribute) so they land in the body as valid markup;
@@ -1344,13 +1245,25 @@ func (b *builder) buildMetaSlot(el *ast.JSXElement, parentID string) *MetaSlot {
 		switch c := child.(type) {
 		case *ast.JSXText:
 			if c.Value != "" {
-				children = append(children, &StaticHTML{HTML: c.Value})
+				if name == "script" || name == "style" {
+					children = append(children, &StaticHTML{HTML: htmlspec.RawText(name, c.Value)})
+				} else {
+					children = append(children, &StaticHTML{HTML: escape.Text(c.Value)})
+				}
 			}
 		case *ast.JSXExprContainer:
 			// Meta content (Head/Script/Style) is intentionally raw HTML - a
 			// template literal inside <Script>{...}</Script> must NOT be
-			// HTML-escaped or the inline script would be corrupted.
+			// HTML-escaped or the inline script would be corrupted. Only the
+			// closing-tag sequence is neutralized inside script/style.
 			childNodes := b.buildMetaExprContainerChildren(c, parentID)
+			if name == "script" || name == "style" {
+				for i, n := range childNodes {
+					if st, ok := n.(*StaticHTML); ok {
+						childNodes[i] = &StaticHTML{HTML: htmlspec.RawText(name, st.HTML)}
+					}
+				}
+			}
 			children = append(children, childNodes...)
 		case *ast.JSXElementChild:
 			childNodes := b.buildSlotNodes(c.Element, parentID)
@@ -1377,23 +1290,14 @@ func (b *builder) buildMetaOpeningTag(el *ast.JSXElement, tag string) string {
 	var buf strings.Builder
 	buf.WriteByte('<')
 	buf.WriteString(tag)
-	for _, attr := range el.Opening.Attributes {
-		if attr.Spread || attr.Value == nil || attr.Name == "dangerouslySetInnerHTML" {
+	// A spread the build can resolve (`{...dataAttributes}`) becomes
+	// attributes; one it cannot is still skipped.
+	attrs, _ := b.expandSpreadAttrs(el.Opening.Attributes)
+	for _, attr := range attrs {
+		if attr.Spread || attr.Name == "dangerouslySetInnerHTML" {
 			continue
 		}
-		val := b.evalAttrValue(attr.Value)
-		if isBooleanAttr(attr.Name) {
-			if val == "true" {
-				buf.WriteByte(' ')
-				buf.WriteString(ast.HTMLAttrName(attr.Name))
-			}
-			continue
-		}
-		buf.WriteByte(' ')
-		buf.WriteString(ast.HTMLAttrName(attr.Name))
-		buf.WriteString(`="`)
-		buf.WriteString(escape.HTML(val))
-		buf.WriteByte('"')
+		buf.WriteString(RenderAttr(tag, attr, b.evalAttrInitial, b.evalAttrInitialString))
 	}
 	buf.WriteByte('>')
 	return buf.String()
@@ -1402,23 +1306,23 @@ func (b *builder) buildMetaOpeningTag(el *ast.JSXElement, tag string) string {
 // evalInnerHTMLAttr extracts the statically-resolvable __html value from a
 // dangerouslySetInnerHTML={{__html: expr}} attribute. Returns ok=false when the
 // attribute is absent or the value cannot be resolved at build time.
-func (b *builder) evalInnerHTMLAttr(el *ast.JSXElement) (string, bool) {
+func (b *builder) evalInnerHTMLAttr(el *ast.JSXElement) (string, ast.Expr, bool) {
 	for _, attr := range el.Opening.Attributes {
 		if attr.Spread || attr.Name != "dangerouslySetInnerHTML" || attr.Value == nil {
 			continue
 		}
 		obj, ok := attr.Value.(*ast.ObjectExpr)
 		if !ok {
-			return "", false
+			return "", nil, false
 		}
 		for _, prop := range obj.Properties {
-			if prop.Spread || prop.Key != "__html" || prop.Value == nil {
+			if prop.Spread || prop.Computed || prop.Key != "__html" || prop.Value == nil {
 				continue
 			}
-			return evalConstWithSignals(prop.Value, b.sigMap(), b.localProps), true
+			return evalConstWithSignals(prop.Value, b.sigMap(), b.localProps), prop.Value, true
 		}
 	}
-	return "", false
+	return "", nil, false
 }
 
 // buildGoComponentSlot lowers `<Card/>` where Card is a Go component imported
@@ -1500,265 +1404,12 @@ func (b *builder) buildGoComponentSlot(el *ast.JSXElement, ref GoComponentRef, p
 // constJSON serializes a call-site prop expression to JSON, resolving
 // signal/prop reads to their build-time values.
 func (b *builder) constJSON(expr ast.Expr) string {
+	if js, ok := jsvalue.JSONStringify(b.evalValue(expr)); ok {
+		return js
+	}
 	return SerializeJSON(expr, func(e ast.Expr) (string, bool) {
 		return evalConstWithSignals(e, b.sigMap(), b.localProps), true
 	})
-}
-
-// buildComponentSlot - recursive component build
-
-func (b *builder) buildComponentSlot(el *ast.JSXElement, parentID string) []SlotNode {
-	childName := el.Opening.Name
-	childFn := b.functions[childName]
-	if childFn == nil {
-		return nil
-	}
-
-	childID := joinSlotID(parentID, childName)
-
-	// Scope root: resolve its option universe from the call site (an explicit
-	// literal `options` array, or the descendant `value` literals) before it is
-	// built, so its controller inputs match the parts.
-	if b.declaresCSSTScope(childFn) {
-		if spec := b.collectScopeSpec(el); len(spec.options) > 0 {
-			b.setScopeOverride(childFn, spec)
-		}
-	}
-	// Context-providing component: if its return wraps a scope handle in
-	// `<Ctx.Provider value={handle}>`, make that scope active while building the
-	// call-site children, so descendant `Ctx.useContext()` reads resolve.
-	provCtx := ""
-	var provRef scopeRef
-	provOK := false
-	if ctxName, localVar, ok := providedScopeContext(childFn); ok {
-		if a := b.cssAnalyzer(childFn); a != nil && a.OK() {
-			if sc := a.ScopeByVar(localVar); sc != nil {
-				provCtx = ctxName
-				provRef = scopeRef{analyzer: a, scope: sc, token: b.cssTokenFor(childID, childName)}
-				provOK = true
-			}
-		}
-	}
-
-	// Runtime-tier components are NOT rendered at build time. The emitter
-	// produces a krate-id placeholder + props entry so the serve-time renderer
-	// evaluates them (via QuickJS/streaming) at request time with fresh values.
-	if childTier := b.ann.ComponentTiers[childName]; childTier == TierRuntime {
-		instanceIdx := b.instanceCounts[childName]
-		b.instanceCounts[childName]++
-		id := SlotID(string(childID) + "_c" + itoa(instanceIdx))
-		attrs := extractPropsAST(el)
-		props := make(map[string]any, len(attrs))
-		for name, expr := range attrs {
-			props[name] = evalConstWithSignals(expr, b.sigMap(), b.localProps)
-		}
-		return []SlotNode{&ComponentSlot{
-			ID: id,
-			Component: &ComponentNode{
-				ID:           id,
-				Name:         childName,
-				Tier:         TierRuntime,
-				Props:        attrs,
-				RuntimeProps: props,
-				SourceFile:   b.ann.ComponentSources[childName],
-				Line:         childFn.Position.Line,
-			},
-		}}
-	}
-
-	childSignals := b.collectSignalDecls(childFn)
-	attrs := extractPropsAST(el)
-	// CSS signal components must go through buildComponentNode so their
-	// analyzer is installed and triggers/panels are rewritten. A panels-only
-	// component has no signals/handlers and would otherwise take the SSREval
-	// shortcut, which bypasses the interception and breaks the panels. The same
-	// applies to components using first-class scope-handle spreads.
-	if len(childSignals) == 0 && !b.cssSignalsOK(childFn) && !hasScopeHelperSpread(childFn) {
-		if !b.componentNeedsClient(childFn, attrs) {
-			// Inline signal-derived props: a signal-less component that renders
-			// a parent's signal value (e.g. <Display value={display()}/>) must
-			// stay reactive, so its return JSX is inlined with the props
-			// substituted by their call-site expressions.
-			if b.componentHasSignalProps(attrs) {
-				return b.inlineSignalPropsComponent(el, childFn, childID, attrs)
-			}
-			// Pure prop-driven component - mark for SSR evaluation at emit time.
-			// Extract prop bindings from the JSX call site so the emitter can
-			// evaluate the component's return statement with those bindings.
-			// Disambiguate multiple instances (_cN) so CSS-choice radio names are
-			// unique across repeated use of the same component.
-			instanceIdx := b.instanceCounts[childName]
-			b.instanceCounts[childName]++
-			childID = SlotID(string(childID) + "_c" + itoa(instanceIdx))
-
-			paramNames := extractParamNames(childFn)
-			bindings := b.buildPropBindings(paramNames, attrs, childFn)
-
-			childNode := &ComponentNode{
-				ID:               childID,
-				Name:             childName,
-				Tier:             TierStatic,
-				Fn:               childFn,
-				SSREvalBindings:  bindings,
-				IsSSREval:        true,
-				CallSiteChildren: el.Children,
-				RestProps:        restProps(childFn, attrs),
-				RestPropsName:    fnRestParamName(childFn),
-			}
-
-			// Recursively discover sub-components within call-site children.
-			// Even though this component has no signals itself, its children
-			// may contain interactive components that need their own hydration.
-			savedCS := b.callSiteChildren
-			b.callSiteChildren = el.Children
-			// When the call-site children are fully static text, keep the raw
-			// text so SSREval can chroma-highlight <SyntaxHighlight> content.
-			if text, ok := b.resolveCallSiteChildrenText(); ok {
-				childNode.CallSiteChildrenText = text
-			}
-			childNode.Children = b.buildCallSiteChildSlots(el.Children, string(childID))
-			b.callSiteChildren = savedCS
-
-			// Also discover sub-components inside the component's OWN return JSX.
-			// A signal-less wrapper function (e.g. a demo wrapper) may return JSX
-			// containing interactive client components; those must be emitted
-			// through the tree path too or they'd be SSR'd as flat static HTML
-			// with no hydration.
-			// The child's own params are installed as local props and the
-			// pending handler/attr/ref accumulators are saved and restored so
-			// the child's internal bindings never leak into the parent's
-			// signature (the slots here are only used to locate nested client
-			// components, never emitted directly).
-			if ret := findReturnStmt(childFn.Body); ret != nil && ret.Value != nil {
-				savedHandlers, savedAttrs, savedRefs := b.pendingHandlers, b.pendingAttrs, b.pendingRefs
-				b.pendingHandlers, b.pendingAttrs, b.pendingRefs = nil, nil, nil
-				savedProps := b.localProps
-				savedRest := b.restProps
-				savedFnBody := b.localFnBody
-				b.localProps = b.propBindingsToLocalProps(childFn, attrs, savedProps)
-				b.restProps = b.restPropsFor(fnRestParamName(childFn), childFn, attrs)
-				b.localFnBody = childFn.Body
-				childNode.ReturnSlots = b.buildSlotNodes(ret.Value, string(childID))
-				b.localProps = savedProps
-				b.restProps = savedRest
-				b.localFnBody = savedFnBody
-				b.pendingHandlers, b.pendingAttrs, b.pendingRefs = savedHandlers, savedAttrs, savedRefs
-			}
-
-			return []SlotNode{&ComponentSlot{
-				ID:        childID,
-				Component: childNode,
-			}}
-		}
-	}
-
-	// Provide resolved call-site prop values to the child component walk so
-	// props.X reads and bare param identifiers evaluate to their SSR initial.
-	savedProps := b.localProps
-	savedFuncProps := b.localFuncProps
-	savedRestProps := b.restProps
-	b.localProps = make(map[string]string, len(attrs))
-	var funcProps map[string]bool
-	for name, expr := range attrs {
-		if b.isFuncReference(expr) {
-			if funcProps == nil {
-				funcProps = make(map[string]bool)
-			}
-			funcProps[name] = true
-			// Function props have no const value; keep them absent from the
-			// child's localProps so a `var X = props.<fn>` alias isn't folded to
-			// a function-name string.
-			continue
-		}
-		b.localProps[name] = evalConstWithSignals(expr, b.sigMap(), savedProps)
-	}
-	b.localFuncProps = funcProps
-	// Record what a rest parameter collects: every call-site attr not bound by
-	// a named/destructured parameter.
-	if restName := fnRestParamName(childFn); restName != "" {
-		bound := make(map[string]bool)
-		for _, n := range extractParamNames(childFn) {
-			bound[n] = true
-		}
-		rest := make(map[string]ast.Expr)
-		for name, expr := range attrs {
-			if !bound[name] {
-				rest[name] = expr
-			}
-		}
-		b.restProps = map[string]map[string]ast.Expr{restName: rest}
-	} else {
-		b.restProps = nil
-	}
-	savedCallSite := b.callSiteChildren
-	b.callSiteChildren = el.Children
-
-	// Flow any scope-valued props (e.g. scope={tab}) into the child build so its
-	// `props.scope.trigger(...)` spreads resolve to the parent's handle.
-	scopeProps := make(map[string]scopeRef)
-	for name, expr := range attrs {
-		if ref, ok := b.resolveScopeExpr(expr); ok {
-			scopeProps["props."+name] = ref
-			scopeProps[name] = ref
-		}
-	}
-	b.pendingScopeProps = scopeProps
-
-	childNode := b.buildComponentNode(childFn, string(childID))
-	b.localProps = savedProps
-	b.localFuncProps = savedFuncProps
-	b.restProps = savedRestProps
-	childNode.Props = extractProps(el)
-	childNode.CallSiteChildren = el.Children
-	if provOK {
-		saved := b.contextScopes
-		b.contextScopes = cloneScopeMap(saved)
-		b.contextScopes[provCtx] = provRef
-		childNode.CallSiteSlots = b.buildCallSiteChildSlots(el.Children, string(childID))
-		b.contextScopes = saved
-	} else {
-		childNode.CallSiteSlots = b.buildCallSiteChildSlots(el.Children, string(childID))
-	}
-	b.callSiteChildren = savedCallSite
-
-	// Auto-promoted SSR-evaluated components need prop bindings so that
-	// {props.X} resolves at build time during SSREval. The bindings are
-	// built from call-site attrs (not node.Props which is the raw AST)
-	// and the component's parameter names.
-	if childNode.IsSSREval && childNode.SSREvalBindings == nil {
-		paramNames := extractParamNames(childFn)
-		childNode.SSREvalBindings = b.buildPropBindings(paramNames, attrs, childFn)
-	}
-
-	// Hoist props for handlers that reference props.X. The props object
-	// values may reference THIS component's signals (e.g. checked={checked1()}),
-	// so it must be built in the parent's scope and shared with the child via
-	// the __krate_props registry instead of inlining it into the child IIFE
-	// (which would reference out-of-scope identifiers). Even with no call-site
-	// props the child handlers may read props.X (e.g. props.onOpenChange), so
-	// an empty {} registration is emitted to keep `props` defined.
-	if childNode.Tier == TierClient && (len(childNode.Handlers) > 0 || len(childNode.Effects) > 0 || len(childNode.Memos) > 0 || len(childNode.Signals) > 0) {
-		if handlersOrLocalsReferenceProps(childNode.Handlers, childFn.Body) ||
-			compiledRefsProps(childNode.Effects) || compiledRefsProps(childNode.Memos) ||
-			signalsReferenceProps(childNode.Signals) || len(childNode.FuncPropAliases) > 0 ||
-			// A child that reads props only inside rendered JSX (e.g. a list
-			// binding `props.items.map(...)`) still needs the registry so
-			// `props` resolves at hydration.
-			bodyReferencesProps(childFn.Body) {
-			reg := b.buildChildPropsRegDecl(string(childNode.ID), childNode.Props)
-			b.pendingPropsRegs = append(b.pendingPropsRegs, reg)
-			childNode.ExtraVars = append([]string{"var props=__krate_props[" + strconv.Quote(string(childNode.ID)) + "]"}, childNode.ExtraVars...)
-		}
-	}
-
-	// Walk children and update TextSlot initials with resolved values
-	// (buildTextSlot uses resolveSignal which can't resolve props.X at build time)
-	updateTextSlotInitials(childNode.Children, childNode.Signals)
-
-	return []SlotNode{&ComponentSlot{
-		ID:        childID,
-		Component: childNode,
-	}}
 }
 
 // inlineSignalPropsComponent inlines a signal-less component whose props read
@@ -1776,6 +1427,11 @@ func (b *builder) inlineSignalPropsComponent(el *ast.JSXElement, childFn *ast.Fn
 		return nil
 	}
 	substituted := substitutePropExprs(ret.Value, attrs)
+	if el.Src != "" {
+		// Dev source locations: the inlined copy's root elements name the
+		// call site (substitutePropExprs copied them).
+		markCallSiteRoots(substituted, jsxsrc.CompToken(el.Opening.Name, el.Src))
+	}
 	return b.buildSlotNodes(substituted, string(id))
 }
 
@@ -1823,7 +1479,7 @@ func substitutePropExprs(expr ast.Expr, props map[string]ast.Expr) ast.Expr {
 	case *ast.ObjectExpr:
 		out := make([]*ast.ObjectProp, len(e.Properties))
 		for i, p := range e.Properties {
-			out[i] = &ast.ObjectProp{Key: p.Key, Value: substitutePropExprs(p.Value, props), Shorthand: p.Shorthand, Spread: p.Spread, Method: p.Method}
+			out[i] = cloneObjectProp(p, func(x ast.Expr) ast.Expr { return substitutePropExprs(x, props) })
 		}
 		return &ast.ObjectExpr{Position: e.Position, Properties: out}
 	case *ast.TypeAssertion:
@@ -1855,6 +1511,9 @@ func substitutePropExprList(list []ast.Expr, props map[string]ast.Expr) []ast.Ex
 }
 
 func substitutePropExprsJSXElement(el *ast.JSXElement, props map[string]ast.Expr) *ast.JSXElement {
+	if el == nil || el.Opening == nil {
+		return el
+	}
 	opening := &ast.JSXOpening{Name: el.Opening.Name, SelfClosing: el.Opening.SelfClosing}
 	for _, attr := range el.Opening.Attributes {
 		if attr.Spread || attr.Value == nil {
@@ -1868,6 +1527,8 @@ func substitutePropExprsJSXElement(el *ast.JSXElement, props map[string]ast.Expr
 		Opening:  opening,
 		Children: substitutePropExprsJSXChildren(el.Children, props),
 		Closing:  el.Closing,
+		End:      el.End,
+		Src:      el.Src,
 	}
 }
 
@@ -1888,183 +1549,6 @@ func substitutePropExprsJSXChildren(children []ast.JSXChild, props map[string]as
 	return out
 }
 
-// buildStaticElementSlots - HTML element, returns []SlotNode
-// When the element has component or dynamic children, the result is split:
-//   [StaticHTML(opening+pre), ComponentSlot, StaticHTML(post+closing)]
-// When all children are static, returns a single StaticHTML.
-
-func (b *builder) buildStaticElementSlots(el *ast.JSXElement, parentID string) []SlotNode {
-	logicalID := joinSlotID(parentID, b.nextElementTag(el.Opening.Name, parentID))
-	id := b.assignSlotID(logicalID)
-	var children []SlotNode
-	var handlers []HandlerDecl
-	var attrs []AttrBinding
-
-	// dangerouslySetInnerHTML={{__html: "..."}} injects raw, pre-rendered HTML
-	// (e.g. build-time markdown). When statically resolvable, the whole element
-	// becomes a single StaticHTML slot so the value is never HTML-escaped.
-	if rawHTML, ok := b.evalInnerHTMLAttr(el); ok {
-		openingTag := b.buildElementOpening(el, nil, nil, nil, string(id))
-		return []SlotNode{&StaticHTML{HTML: openingTag + ">" + rawHTML + "</" + el.Opening.Name + ">"}}
-	}
-
-	// Process attributes: handlers, bindings, static attrs. A spread whose
-	// value is a known rest parameter (`{...props}`) is expanded to the
-	// collected call-site attributes so forwarded props reach the element.
-	var refs []RefBinding
-	attributes, _ := b.expandSpreadAttrs(el.Opening.Attributes)
-	for _, attr := range attributes {
-		if attr.Spread {
-			continue
-		}
-		// React-only directives (key, suppressHydrationWarning) carry no DOM
-		// meaning and must not become attributes or hydration bindings.
-		if isReactDirectiveAttr(attr.Name) {
-			continue
-		}
-		if attr.Name == "ref" {
-			if attr.Value != nil {
-				// Callback ref: ref={(el) => {...}}. The arrow function is the
-				// callback itself - it receives the mounted element directly
-				// (React-style). Render it as-is instead of treating it as an
-				// assignment target.
-				if fn, ok := attr.Value.(*ast.ArrowFn); ok {
-					if cb := renderArrowFn(fn, b.sigMap()); cb != "" {
-						refs = append(refs, RefBinding{ElementSlotID: id, Callback: cb})
-					}
-					continue
-				}
-				target := generateExprJS(attr.Value, b.sigMap())
-				if target != "" {
-					// ref={fnName} where fnName is a function declared in this
-					// component is a callback ref: pass the function to kbindRef so
-					// it is INVOKED with the mounted element. Falling through to the
-					// assignment target would emit el=>{fnName=el;} - overwriting
-					// the function variable and breaking later calls/reads.
-					if refID, ok := attr.Value.(*ast.Identifier); ok && b.refCallbackVars != nil && b.refCallbackVars[refID.Name] {
-						refs = append(refs, RefBinding{ElementSlotID: id, Callback: refID.Name})
-						continue
-					}
-					// An identifier ref may be a `{current}` object (useRef), a
-					// callback, or a ref forwarded through props/params. Emit an
-					// adaptive setter that handles all three, so `ref={inputRef}`
-					// works whether inputRef is an object or a function.
-					if _, ok := attr.Value.(*ast.Identifier); ok {
-						refs = append(refs, RefBinding{ElementSlotID: id, Target: target, Adaptive: true})
-						continue
-					}
-					refs = append(refs, RefBinding{ElementSlotID: id, Target: target})
-				}
-			}
-			continue
-		}
-		if isOnEvent(attr.Name) {
-			h := b.buildHandlerDecl(attr, string(id))
-			if h != nil {
-				handlers = append(handlers, *h)
-			}
-		} else if isAttrBinding(attr) {
-			a := b.buildAttrBinding(attr, string(id))
-			if a != nil {
-				attrs = append(attrs, *a)
-			}
-		}
-	}
-
-	// Accumulate handlers for the component node
-	b.pendingHandlers = append(b.pendingHandlers, handlers...)
-	b.pendingAttrs = append(b.pendingAttrs, attrs...)
-	b.pendingRefs = append(b.pendingRefs, refs...)
-
-	// Process children
-	for _, child := range el.Children {
-		switch c := child.(type) {
-		case *ast.JSXText:
-			if c.Value != "" {
-				children = append(children, &StaticHTML{HTML: c.Value})
-			}
-		case *ast.JSXExprContainer:
-			childNodes := b.buildExprContainerChildren(c, string(id))
-			children = append(children, childNodes...)
-		case *ast.JSXElementChild:
-			childNodes := b.buildSlotNodes(c.Element, string(id))
-			children = append(children, childNodes...)
-		case *ast.JSXFragmentChild:
-			childNodes := b.buildFragmentSlots(c.Fragment, string(id))
-			children = append(children, childNodes...)
-		}
-	}
-
-	// Check if any children are ComponentSlots or other dynamic non-StaticHTML slots
-	hasDynamicChildren := false
-	for _, child := range children {
-		if child == nil {
-			continue
-		}
-		switch child.(type) {
-		case *StaticHTML, *ChildrenSlot:
-			// These are OK to inline
-		default:
-			hasDynamicChildren = true
-		}
-	}
-
-	openingTag := b.buildElementOpening(el, handlers, attrs, refs, string(id))
-	closingTag := "</" + el.Opening.Name + ">"
-
-	// Self-closing: void HTML elements can use />, others need full </tagName>
-	if el.Opening.SelfClosing {
-		if isVoidElement(el.Opening.Name) {
-			return []SlotNode{&StaticHTML{HTML: openingTag + " />"}}
-		}
-		return []SlotNode{&StaticHTML{HTML: openingTag + "></" + el.Opening.Name + ">"}}
-	}
-
-	// No dynamic children - everything fits in one StaticHTML
-	if !hasDynamicChildren {
-		var buf strings.Builder
-		buf.WriteString(openingTag)
-		buf.WriteByte('>')
-		for _, child := range children {
-			if s, ok := child.(*StaticHTML); ok {
-				buf.WriteString(s.HTML)
-			} else if _, ok := child.(*ChildrenSlot); ok {
-				buf.WriteString("<!--__children__-->")
-			}
-		}
-		buf.WriteString(closingTag)
-		return []SlotNode{&StaticHTML{HTML: buf.String()}}
-	}
-
-	// Has dynamic children - split into StaticHTML segments around them
-	var result []SlotNode
-	var preBuf strings.Builder
-	preBuf.WriteString(openingTag)
-	preBuf.WriteByte('>')
-
-	for _, child := range children {
-		if child == nil {
-			continue
-		}
-		switch c := child.(type) {
-		case *StaticHTML:
-			preBuf.WriteString(c.HTML)
-		case *ChildrenSlot:
-			preBuf.WriteString("<!--__children__-->")
-		default:
-			// Flush pre-buffer as StaticHTML, then add the dynamic child
-			result = append(result, &StaticHTML{HTML: preBuf.String()})
-			preBuf.Reset()
-			result = append(result, child)
-		}
-	}
-	// Flush remaining pre-buffer + closing tag
-	preBuf.WriteString(closingTag)
-	result = append(result, &StaticHTML{HTML: preBuf.String()})
-
-	return result
-}
-
 // buildElementOpening builds the opening tag string with attributes.
 func (b *builder) buildElementOpening(el *ast.JSXElement, handlers []HandlerDecl, attrs []AttrBinding, refs []RefBinding, elementSlotID string) string {
 	var buf strings.Builder
@@ -2082,15 +1566,55 @@ func (b *builder) buildElementOpening(el *ast.JSXElement, handlers []HandlerDecl
 	}
 
 	// Static attributes (spread rest params expanded to concrete attributes).
-	attrsForOpening, _ := b.expandSpreadAttrs(el.Opening.Attributes)
+	attrsForOpening, _ := b.expandForwardedSpreadAttrs(el.Opening.Attributes)
+	// Spreads applied by the runtime still render their initial attributes.
+	attrsForOpening, _ = MergeSpreadAttrs(attrsForOpening, func(attr *ast.JSXAttr) SpreadExpansion {
+		return b.constObjectSpreadInitial(attr)
+	})
+	// actionAttrs maps an action prop that names a server action (directly or
+	// through a useActionState dispatch) to its native POST target, so the
+	// form still submits without JavaScript.
+	actionAttrs := make(map[*ast.JSXAttr]string)
+	hasMethod := false
+	hasFormMethod := false
+	for _, attr := range attrsForOpening {
+		switch attr.Name {
+		case "method":
+			hasMethod = true
+		case "formmethod", "formMethod":
+			hasFormMethod = true
+		case "action", "formAction", "formaction":
+			if u, ok := b.actionAttrURL(attr.Value); ok {
+				actionAttrs[attr] = u
+			} else if id, ok := attr.Value.(*ast.Identifier); ok {
+				if u, ok := b.actionStateURL(id.Name); ok {
+					actionAttrs[attr] = u
+				}
+			}
+		}
+	}
+	// Inside <select value>, an option's selection comes from the select.
+	inSelect := false
+	optionSelected := false
+	if name == "option" && len(b.selectStack) > 0 && b.selectStack[len(b.selectStack)-1] != nil {
+		inSelect = true
+		optionSelected = OptionSelected(b.selectStack[len(b.selectStack)-1], OptionValue(el, b.evalAttrConst))
+	}
 	for _, attr := range attrsForOpening {
 		if attr.Spread || attr.Name == "ref" || attr.Name == "dangerouslySetInnerHTML" {
 			continue
 		}
-		if isReactDirectiveAttr(attr.Name) {
+		if isReactDirectiveAttr(attr.Name) || shadowedFormDefault(attrsForOpening, attr.Name) {
 			continue
 		}
 		if isOnEvent(attr.Name) {
+			continue
+		}
+		if u, ok := actionAttrs[attr]; ok {
+			buf.WriteString(RenderActionAttr(name, attr.Name, u))
+			continue
+		}
+		if isFormActionAttr(attr.Name) && attr.Value != nil && b.isFunctionAction(attr.Value) {
 			continue
 		}
 		// Dynamic bindings are emitted below (with SSR initial + marker).
@@ -2099,65 +1623,111 @@ func (b *builder) buildElementOpening(el *ast.JSXElement, handlers []HandlerDecl
 		if isAttrBinding(attr) && !b.isStaticResolvable(attr.Value) {
 			continue
 		}
-		if attr.Value != nil {
-			val := b.evalAttrValue(attr.Value)
-			// Boolean attributes: omit when falsy, emit bare name when true.
-			if isBooleanAttr(attr.Name) {
-				if val == "true" {
-					buf.WriteByte(' ')
-					buf.WriteString(ast.HTMLAttrName(attr.Name))
-					buf.WriteString(`="true"`)
+		if skipFormValueAttr(name, attr.Name, inSelect) {
+			continue
+		}
+		buf.WriteString(RenderAttr(name, attr, b.evalAttrInitial, b.evalAttrInitialString))
+	}
+	if optionSelected {
+		buf.WriteString(" selected")
+	}
+	if len(actionAttrs) > 0 {
+		if name == "form" && !hasMethod {
+			buf.WriteString(` method="post"`)
+		}
+		if !hasFormMethod {
+			for attr := range actionAttrs {
+				if attr.Name == "formAction" || attr.Name == "formaction" {
+					buf.WriteString(` formmethod="post"`)
+					break
 				}
-				continue
 			}
-			// undefined/null attributes are omitted entirely (React semantics)
-			// instead of rendering `value="undefined"`. A string literal
-			// "null"/"undefined" is real text and is kept.
-			if !isStringLiteral(attr.Value) && (val == "undefined" || val == "null") {
-				continue
-			}
-			buf.WriteByte(' ')
-			buf.WriteString(ast.HTMLAttrName(attr.Name))
-			buf.WriteString(`="`)
-			buf.WriteString(escape.HTML(val))
-			buf.WriteByte('"')
-		} else {
-			buf.WriteByte(' ')
-			buf.WriteString(ast.HTMLAttrName(attr.Name))
 		}
 	}
 
 	// Dynamic attributes: emit the SSR initial value plus the hydration marker.
 	for _, a := range attrs {
-		// Boolean attributes: omit when false/unset, emit bare name when true.
-		// All other attributes: emit when the initial value is non-empty.
-		if isBooleanAttr(a.AttrName) {
-			if a.Initial == "true" {
-				buf.WriteByte(' ')
-				buf.WriteString(ast.HTMLAttrName(a.AttrName))
-				buf.WriteString(`="true"`)
-			}
-		} else if a.Initial != "" && (a.Initial != "undefined" && a.Initial != "null" || isStringLiteral(a.InitialExpr)) {
-			buf.WriteByte(' ')
-			buf.WriteString(ast.HTMLAttrName(a.AttrName))
-			buf.WriteString(`="`)
-			buf.WriteString(escape.HTML(a.Initial))
-			buf.WriteByte('"')
+		if a.HydrateOnly || a.AttrName == InnerHTMLAttr || a.AttrName == TextContentAttr || a.AttrName == SpreadAttr {
+			continue
 		}
-		buf.WriteString(fmt.Sprintf(` data-kattr-%s="k:%s"`, a.AttrName, a.ElementSlotID))
+		// The SSR initial value goes through the same table as static
+		// attributes; an empty non-boolean initial is omitted.
+		switch {
+		case skipFormValueAttr(name, a.AttrName, inSelect):
+		case a.AttrName == "style":
+			if css, ok := StyleCSS(a.InitialExpr, b.evalAttrInitial); ok {
+				buf.WriteString(` style="` + escape.HTMLAttr(css) + `"`)
+			}
+		case htmlspec.IsBoolean(a.AttrName) || a.Initial != "":
+			buf.WriteString(htmlspec.Attr(name, a.AttrName, JSAttrValue(b.evalAttrInitial(a.InitialExpr), a.Initial)))
+		}
+		if !htmlspec.ValidAttrName(a.AttrName) {
+			continue
+		}
+		buf.WriteString(` data-kattr-` + a.AttrName + `="k:` + escape.HTMLAttr(string(a.ElementSlotID)) + `"`)
 	}
 
 	return buf.String()
 }
 
-// isBooleanAttr reports whether an HTML attribute is a boolean attribute whose
-// presence alone is meaningful (an empty/false value would still be truthy).
-func isBooleanAttr(name string) bool {
-	switch name {
-	case "disabled", "required", "readonly", "checked", "selected", "multiple", "autofocus", "hidden", "inert", "novalidate", "open", "async", "defer", "autoplay", "controls", "loop", "muted", "playsinline", "truespeed", "allowfullscreen", "default", "ismap", "itemscope", "nohref", "noresize", "noshade", "nowrap", "reversed", "scoped", "seamless", "sortable", "translate":
+// actionAttrURL resolves a JSX value that names a server action to its POST
+// endpoint. Actions arrive as identifiers from the import rewrite, or as string
+// literals after a parent forwards an action prop.
+func (b *builder) actionAttrURL(expr ast.Expr) (string, bool) {
+	switch e := expr.(type) {
+	case *ast.Identifier:
+		if u, ok := b.actionURLs[e.Name]; ok {
+			return u, true
+		}
+		// A destructured action prop (function Form({ action })) folds to
+		// the endpoint the parent passed.
+		if raw, ok := b.localProps[e.Name]; ok && !b.isSignalName(e.Name) {
+			return ActionEndpoint(raw)
+		}
+	case *ast.MemberExpr:
+		if id, ok := e.Object.(*ast.Identifier); ok && id.Name == "props" && !e.Computed {
+			if prop, ok := e.Property.(*ast.Identifier); ok {
+				if raw, ok := b.localProps[prop.Name]; ok && raw.Kind() == jsvalue.KindString {
+					val := strings.Trim(raw.StringValue(), `"'`)
+					if strings.Contains(val, "/__krate/action/") {
+						return val, true
+					}
+				}
+			}
+		}
+	case *ast.Literal:
+		if e.Kind == ast.StringLit && strings.Contains(e.Value, "/__krate/action/") {
+			return e.Value, true
+		}
+	}
+	return "", false
+}
+
+// skipFormValueAttr reports attributes rendered as content or selection
+// instead of an attribute: value/defaultValue on <textarea> and <select>, and
+// an option's own selected flag inside a <select value>.
+func skipFormValueAttr(tag, name string, inSelect bool) bool {
+	if htmlspec.ContentValue(tag, name) || htmlspec.SelectValueProp(tag, name) {
 		return true
 	}
-	return false
+	return inSelect && name == "selected"
+}
+
+// addMarkupErrs records markup diagnostics once (an element can be built more
+// than once, e.g. for each instance of a component).
+func (b *builder) addMarkupErrs(errs []error) {
+	for _, err := range errs {
+		dup := false
+		for _, have := range b.markupErrs {
+			if have.Error() == err.Error() {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			b.markupErrs = append(b.markupErrs, err)
+		}
+	}
 }
 
 // buildExprContainerChildren - build slots from {expr} in JSX
@@ -2172,144 +1742,6 @@ func (b *builder) buildMetaExprContainerChildren(ec *ast.JSXExprContainer, paren
 	return b.buildExprContainerChildrenMode(ec, parentID, false)
 }
 
-// buildExprContainerChildrenMode routes a {expr} JSX container child to the
-// correct slot type. When `doEscape` is true the statically-evaluated result is
-// HTML-escaped because it sits in a JSX text position (a template literal like
-// <Code>{`function App() { return <h1>...</h1>; }`}</Code> must not leak real
-// markup). Meta content passes doEscape=false so inline scripts stay raw.
-func (b *builder) buildExprContainerChildrenMode(ec *ast.JSXExprContainer, parentID string, doEscape bool) []SlotNode {
-	if ec.Expression == nil {
-		return nil
-	}
-
-	// Special: {children} placeholder for layouts
-	if id, ok := ec.Expression.(*ast.Identifier); ok && id.Name == "children" {
-		return []SlotNode{&ChildrenSlot{}}
-	}
-
-	// Special: {props.children} - same children placeholder
-	if mem, ok := ec.Expression.(*ast.MemberExpr); ok {
-		if id, ok := mem.Object.(*ast.Identifier); ok && id.Name == "props" {
-			if pid, ok := mem.Property.(*ast.Identifier); ok && pid.Name == "children" {
-				return []SlotNode{&ChildrenSlot{}}
-			}
-		}
-	}
-
-	// CSS signal live text: a bare `{getter()}` read of a compiled scope renders
-	// the inherited `--krate-current` custom property via `.krc-live::after`,
-	// with zero JS (the value updates through the `:has()` variable rules).
-	if b.cssSignals != nil && b.cssSignals.OK() {
-		if _, ok := b.cssSignals.MatchText(ec.Expression); ok {
-			return []SlotNode{&StaticHTML{HTML: `<span class="krc-live"></span>`}}
-		}
-	}
-	// Live text via a scope handle: `{scope.current()}` renders the selected
-	// value through the inherited `--krate-current` custom property.
-	if name, ref, _, ok := b.helperCall(ec.Expression); ok && name == "current" {
-		ref.scope.LiveText = true
-		return []SlotNode{&StaticHTML{HTML: `<span class="krc-live"></span>`}}
-	}
-
-	// .map() call - always try to resolve at build time (even without signals)
-	if isMapCall(ec.Expression) {
-		return []SlotNode{b.buildListSlot(ec.Expression, parentID)}
-	}
-
-	// Ternary with JSX in branches: {cond() ? <A/> : <B/>}
-	// This must be checked BEFORE the static value path, otherwise
-	// unresolved variables (e.g. title, showCopy from props) cause
-	// evalConst to fall through to a null alternate and emit "null".
-	if cond, ok := ec.Expression.(*ast.ConditionalExpr); ok {
-		// Statically-known test -> build the winning branch directly so SSR
-		// renders real content (e.g. a checkmark SVG or children label).
-		if nodes := b.tryResolveConditional(cond, parentID); len(nodes) > 0 {
-			return nodes
-		}
-		if isTernaryWithJSX(ec.Expression) {
-			return []SlotNode{b.buildConditionalSlot(ec.Expression, parentID)}
-		}
-	}
-
-	// Boolean short-circuit with JSX on the right: {left && <A/>} and
-	// {left || <A/>}.  The static-value path const-evaluates the right
-	// operand via evalConst, which cannot serialize JSX to HTML (returns "")
-	// so client-tier layouts (e.g. the docs theme shell) that gate sections
-	// on props would silently lose that markup.  Route guards through the
-	// conditional-slot machinery instead: statically-known tests fold to
-	// the winning branch so SSR renders real content; reactive guards
-	// become hidable ConditionalSlots.
-	if bin, ok := ec.Expression.(*ast.BinaryExpr); ok && (bin.Op == "&&" || bin.Op == "||") {
-		if hasJSXInExpr(bin.Right) {
-			if nodes, resolved := b.tryResolveGuard(bin, parentID); resolved {
-				return nodes
-			}
-			return []SlotNode{b.buildGuardSlot(bin, parentID)}
-		}
-	}
-
-	// Check if expression references any signal
-	if !b.referencesSignal(ec.Expression) {
-		// Simple identifiers that reference local variables (not signals,
-		// not children) must go through the dynamic expr slot so they
-		// are evaluated at hydration time. Otherwise evalConst would
-		// return the variable name as literal text ("inputElements").
-		// First check for a for-loop-built JSX array so components like
-		// OTPField can render their imperatively-pushed element lists.
-		if id, ok := ec.Expression.(*ast.Identifier); ok {
-			if nodes := b.tryResolveForLoopArray(ec.Expression, parentID); len(nodes) > 0 {
-				return nodes
-			}
-			// Module-level constants (const X = <literal>) resolve to their
-			// value at build time; render them statically instead of deferring
-			// to a hydration binding that would reference an out-of-scope
-			// identifier (which would render the raw name as text).
-			if id.Name != "children" {
-				if v, isConst := b.moduleConsts[id.Name]; isConst {
-					if doEscape {
-						return []SlotNode{&StaticHTML{HTML: escape.HTML(v)}}
-					}
-					return []SlotNode{&StaticHTML{HTML: v}}
-				}
-				// Local variables resolved via collectLocalVars (var X = expr)
-				// have known values at build time; render statically.
-				if v, ok := b.localProps[id.Name]; ok {
-					if doEscape {
-						return []SlotNode{&StaticHTML{HTML: escape.HTML(v)}}
-					}
-					return []SlotNode{&StaticHTML{HTML: v}}
-				}
-			}
-			return []SlotNode{b.buildExprSlot(ec.Expression, parentID)}
-		}
-		slot := b.buildStaticValueSlot(ec.Expression, parentID)
-		if slot != nil {
-			if doEscape {
-				return []SlotNode{&StaticHTML{HTML: escape.HTML(slot.HTML)}}
-			}
-			return []SlotNode{slot}
-		}
-		return nil
-	}
-
-	// Simple signal read: {count()}
-	if isSimpleSignalRead(ec.Expression) {
-		slot := b.buildTextSlot(ec.Expression, parentID)
-		if slot != nil {
-			return []SlotNode{slot}
-		}
-		return nil
-	}
-
-	// .map() call
-	if isMapCall(ec.Expression) {
-		return []SlotNode{b.buildListSlot(ec.Expression, parentID)}
-	}
-
-	// Fallback: complex expression (binary, member chain, template, etc.)
-	return []SlotNode{b.buildExprSlot(ec.Expression, parentID)}
-}
-
 // buildTextSlot - simple signal read
 
 func (b *builder) buildTextSlot(expr ast.Expr, parentID string) *TextSlot {
@@ -2320,7 +1752,7 @@ func (b *builder) buildTextSlot(expr ast.Expr, parentID string) *TextSlot {
 
 	id := b.assignSlotID(b.nextDynamicSlot(parentID, "text"))
 	decl := b.resolveSignal(signalName)
-	initial := evalConstWithSignals(decl.InitialExpr, b.sigMap(), b.localProps)
+	initial, _ := childText(b.evalValue(decl.InitialExpr))
 
 	return &TextSlot{
 		ID:      id,
@@ -2334,15 +1766,68 @@ func (b *builder) buildTextSlot(expr ast.Expr, parentID string) *TextSlot {
 func (b *builder) buildExprSlot(expr ast.Expr, parentID string) *ExprSlot {
 	id := b.assignSlotID(b.nextDynamicSlot(parentID, "expr"))
 	signals := b.collectSignalReads(expr)
-	exprSource := generateExprJS(expr, b.sigMap())
-	initial := evalConstWithSignals(expr, b.sigMap(), b.localProps)
-
-	return &ExprSlot{
+	exprSource := b.bindLoopVars(generateExprJS(expr, b.sigMap()))
+	if strings.Contains(exprSource, "createPortal(") {
+		// Only a portal that is a child, or a branch of a conditional child,
+		// is lowered; anywhere else the call would reach the browser as is,
+		// where createPortal does not exist.
+		b.warnCompat(expr.Pos(), diag.CodePortalNotLowered,
+			"createPortal is only supported as a child or as a branch of a conditional child; here it is left as a runtime call that fails with \"createPortal is not defined\"",
+			"render the portal as {createPortal(...)}, {open && createPortal(...)} or {open ? createPortal(...) : null}, or use <Portal container={...}>")
+	}
+	// The SSR initial is the value rendered as child text (React semantics:
+	// false/null/undefined render nothing); the emitter escapes it.
+	value := b.evalValueVolatile(expr)
+	initial, _ := childText(value)
+	if len(signals) == 0 {
+		b.warnHeadDeferred(expr, value)
+		b.warnLocaleDeferred(expr, value)
+	}
+	slot := &ExprSlot{
 		ID:         id,
 		ExprSource: exprSource,
 		Signals:    signals,
 		Initial:    initial,
+		File:       b.sourceLoc(),
+		Pos:        expr.Pos(),
+		Unresolved: value.ContainsUnknown(),
+		Volatile:   len(signals) == 0 && !value.ContainsUnknown(),
 	}
+	if p, ok := b.jsxPropRead(expr); ok {
+		slot.PropJSX, slot.PropScope = p.expr, p.scope
+		b.propExprSlots = append(b.propExprSlots, slot)
+	}
+	// A value holding JSX renders as markup, not as escaped text.
+	if html, ok := renderChildValue(value); ok && html != escape.Text(initial) {
+		slot.InitialHTML = html
+	}
+	return slot
+}
+
+// signalHoldsJSX reports whether a derived render value (a `const x = cond ?
+// <a/> : <b/>` the bundler lowered to krateDerived) can hold JSX, so a child
+// `{x}` must render as content, not as text.
+func (b *builder) signalHoldsJSX(name string) bool {
+	init, ok := b.sigMap()[name]
+	if !ok || init == nil {
+		return false
+	}
+	call, ok := init.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	if _, derived := call.Callee.(*ast.CallExpr); !derived {
+		return false
+	}
+	found := false
+	WalkAST(call.Callee, func(n any) bool {
+		switch n.(type) {
+		case *ast.JSXElement, *ast.JSXFragment:
+			found = true
+		}
+		return !found
+	})
+	return found
 }
 
 // tryResolveForLoopArray detects the `var NAME = []; for (...) { NAME.push(<JSX/>) }`
@@ -2414,9 +1899,9 @@ func (b *builder) tryResolveForLoopArray(expr ast.Expr, parentID string) []SlotN
 // evalForLoopArray statically iterates a for-loop, binding the loop variable
 // into the props context, and builds each pushed JSX element as a slot node.
 func (b *builder) evalForLoopArray(fs *ast.ForStmt, pushArgs []ast.Expr, parentID string) []SlotNode {
-	loopVars := make(map[string]string)
-	evalProps := func() map[string]string {
-		m := make(map[string]string, len(b.localProps)+len(loopVars))
+	loopVars := make(valueMap)
+	evalProps := func() valueMap {
+		m := make(valueMap, len(b.localProps)+len(loopVars))
 		for k, v := range b.localProps {
 			m[k] = v
 		}
@@ -2430,33 +1915,40 @@ func (b *builder) evalForLoopArray(fs *ast.ForStmt, pushArgs []ast.Expr, parentI
 		for _, decl := range vs.Decls {
 			if decl.Name != "" {
 				if decl.Init != nil {
-					loopVars[decl.Name] = evalConstWithSignals(decl.Init, b.sigMap(), evalProps())
+					loopVars[decl.Name] = evalConstValue(decl.Init, b.sigMap(), evalProps())
 				} else {
-					loopVars[decl.Name] = ""
+					loopVars[decl.Name] = jsvalue.Undefined()
 				}
 			}
 		}
 	}
 
-	savedProps := b.localProps
-	defer func() { b.localProps = savedProps }()
+	savedProps, savedLoop := b.localProps, b.loopBindings
+	defer func() { b.localProps, b.loopBindings = savedProps, savedLoop }()
 
 	var nodes []SlotNode
 	for iter := 0; iter < 1000; iter++ {
-		if isFalsyValue(evalConstWithSignals(fs.Test, b.sigMap(), evalProps())) {
+		if truthy, known := evalConstValue(fs.Test, b.sigMap(), evalProps()).Truthy(); !known || !truthy {
 			break
 		}
 		b.localProps = evalProps()
+		b.loopBindings = make(valueMap, len(loopVars)+len(savedLoop))
+		for k, v := range savedLoop {
+			b.loopBindings[k] = v
+		}
+		for k, v := range loopVars {
+			b.loopBindings[k] = v
+		}
 		for _, arg := range pushArgs {
 			nodes = append(nodes, b.buildSlotNodes(arg, parentID)...)
 		}
 		if upd, ok := fs.Update.(*ast.UnaryExpr); ok && (upd.Op == "++" || upd.Op == "--") {
 			if id, ok := upd.Arg.(*ast.Identifier); ok {
-				if n, ok := parseNumeric(loopVars[id.Name]); ok {
+				if cur := loopVars[id.Name]; cur.Kind() == jsvalue.KindNumber {
 					if upd.Op == "++" {
-						loopVars[id.Name] = trimFloat(n + 1)
+						loopVars[id.Name] = jsvalue.Number(cur.NumberValue() + 1)
 					} else {
-						loopVars[id.Name] = trimFloat(n - 1)
+						loopVars[id.Name] = jsvalue.Number(cur.NumberValue() - 1)
 					}
 				}
 			}
@@ -2482,7 +1974,7 @@ func (b *builder) tryResolveConditional(cond *ast.ConditionalExpr, parentID stri
 		return nil
 	}
 	var branch ast.Expr
-	if isTruthyValue(val) {
+	if val.ToBoolean() {
 		branch = cond.Consequent
 	} else {
 		branch = cond.Alternate
@@ -2493,8 +1985,23 @@ func (b *builder) tryResolveConditional(cond *ast.ConditionalExpr, parentID stri
 	case *ast.JSXFragment:
 		return b.buildSlotNodes(br, parentID)
 	default:
-		v := evalConstWithSignals(branch, b.sigMap(), b.localProps)
-		return []SlotNode{&StaticHTML{HTML: v}}
+		// A non-JSX branch renders as a child value (strings escaped,
+		// null/false empty); a branch holding JSX goes through the slot
+		// pipeline.
+		if !hasJSXInExpr(branch) {
+			if nodes, ok := staticChildNodes(b.evalValue(branch), true); ok {
+				if nodes[0].(*StaticHTML).HTML == "" {
+					// Keep a node so the resolved (empty) branch is not
+					// mistaken for an unresolved test.
+					return []SlotNode{&StaticHTML{HTML: ""}}
+				}
+				return nodes
+			}
+		}
+		if nodes := b.buildSlotNodes(branch, parentID); len(nodes) > 0 {
+			return nodes
+		}
+		return []SlotNode{&StaticHTML{HTML: ""}}
 	}
 }
 
@@ -2574,22 +2081,27 @@ func (b *builder) tryResolveGuard(bin *ast.BinaryExpr, parentID string) ([]SlotN
 	if !known {
 		return nil, false
 	}
-	truthy := isTruthyValue(val)
+	truthy := val.ToBoolean()
 	// && renders the right operand when the left is truthy;
 	// || renders the right operand when the left is falsy.
 	renderJSX := (bin.Op == "&&") == truthy
 	if !renderJSX {
-		// Guard renders nothing emit nothing (nil slice).
+		// The guard evaluates to its left operand, which renders as a child:
+		// `{0 && <A/>}` shows 0 (React semantics), false/null/"" show nothing.
+		if nodes, ok := staticChildNodes(val, true); ok && nodes[0].(*StaticHTML).HTML != "" {
+			return nodes, true
+		}
 		return nil, true
 	}
 	return b.buildSlotNodes(bin.Right, parentID), true
 }
 
 // buildGuardSlot converts a BinaryExpr guard ({A && B} / {A || B}) to a
-// ConditionalSlot.  For {A && B} the equivalent ternary is A ? B : <empty>;
-// for {A || B} it is A ? <empty> : B.
+// ConditionalSlot.  For {A && B} the equivalent ternary is A ? B : A; for
+// {A || B} it is A ? A : B. The operand that is not the JSX branch renders
+// as a child like React does (0 and NaN show as text, ""/null/false nothing),
+// unless A is statically boolean, where that branch is empty.
 func (b *builder) buildGuardSlot(bin *ast.BinaryExpr, parentID string) *ConditionalSlot {
-	// Normalize: {A && B} -> A ? B : <empty/nil>, {A || B} -> A ? nil : B.
 	var consequent, alternate ast.Expr
 	if bin.Op == "&&" {
 		consequent = bin.Right
@@ -2597,164 +2109,114 @@ func (b *builder) buildGuardSlot(bin *ast.BinaryExpr, parentID string) *Conditio
 		alternate = bin.Right
 	}
 	norm := &ast.ConditionalExpr{Test: bin.Left, Consequent: consequent, Alternate: alternate}
-	return b.buildConditionalSlot(norm, parentID)
+	slot := b.buildConditionalSlot(norm, parentID)
+	if isBooleanExpr(bin.Left) || !isPureChildRead(bin.Left) {
+		return slot
+	}
+	b.branchDepth++
+	defer func() { b.branchDepth-- }()
+	left := &ast.JSXExprContainer{Expression: bin.Left}
+	if bin.Op == "&&" {
+		slot.Alternate = b.buildExprContainerChildren(left, string(slot.ID)+".a")
+	} else {
+		slot.Consequent = b.buildExprContainerChildren(left, string(slot.ID)+".c")
+	}
+	return slot
+}
+
+// isBooleanExpr reports an expression whose value is always a boolean, so a
+// guard on it never renders its own value.
+func isBooleanExpr(e ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.ParenExpr:
+		return isBooleanExpr(x.Expr)
+	case *ast.Literal:
+		return x.Kind == ast.BoolLit
+	case *ast.UnaryExpr:
+		return x.Op == "!"
+	case *ast.BinaryExpr:
+		switch x.Op {
+		case "==", "!=", "===", "!==", "<", ">", "<=", ">=", "in", "instanceof":
+			return true
+		case "&&", "||":
+			return isBooleanExpr(x.Left) && isBooleanExpr(x.Right)
+		}
+	case *ast.CallExpr:
+		if id, ok := x.Callee.(*ast.Identifier); ok && id.Name == "Boolean" {
+			return true
+		}
+	}
+	return false
+}
+
+// isPureChildRead reports a guard operand that can be evaluated a second time
+// as a child: an identifier or a member chain of identifiers and literals.
+func isPureChildRead(e ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.Identifier:
+		return true
+	case *ast.ParenExpr:
+		return isPureChildRead(x.Expr)
+	case *ast.MemberExpr:
+		if x.Computed {
+			if _, ok := x.Property.(*ast.Literal); !ok {
+				return false
+			}
+		}
+		return isPureChildRead(x.Object)
+	case *ast.CallExpr:
+		// A zero-argument call on an identifier (a state getter such as count()).
+		if id, ok := x.Callee.(*ast.Identifier); ok && len(x.Args) == 0 {
+			return id.Name != ""
+		}
+	}
+	return false
 }
 
 // knownTestValue resolves a ternary test to a value and reports whether the
 // resolution is authoritative (no unresolvable identifiers leaked).
-func (b *builder) knownTestValue(test ast.Expr) (string, bool) {
+func (b *builder) knownTestValue(test ast.Expr) (jsvalue.Value, bool) {
 	// {props.children ? <A/> : <B/>} - truthiness comes from call-site children.
 	if mem, ok := test.(*ast.MemberExpr); ok {
 		if id, ok := mem.Object.(*ast.Identifier); ok && id.Name == "props" {
 			if prop, ok := mem.Property.(*ast.Identifier); ok && prop.Name == "children" {
-				if b.hasCallSiteChildren() {
-					return "true", true
-				}
-				return "", true
+				return jsvalue.Bool(b.hasCallSiteChildren()), true
 			}
 		}
 	}
-	v := evalConstWithSignals(test, b.sigMap(), b.localProps)
-	if b.testFullyKnown(test) || b.propsReadsClosed(test) {
-		return v, true
+	// A prop the caller wrote as a JSX element is always truthy.
+	if p, ok := b.jsxPropRead(test); ok {
+		switch unwrapTypeWrappers(p.expr).(type) {
+		case *ast.JSXElement, *ast.JSXFragment:
+			return jsvalue.Bool(true), true
+		}
 	}
-	return v, false
+	// A typed value that folded completely is authoritative: Unknown
+	// propagates through every operator, so only fully-resolved leaves (or a
+	// short-circuit that never reads the unknown side) produce a known value.
+	v := b.evalValue(test)
+	if _, known := v.Truthy(); !known {
+		return v, false
+	}
+	if isPropsMemberOfFuncProp(test, b.localFuncProps) {
+		return v, false
+	}
+	return v, true
 }
 
-// propsReadsClosed reports whether every leaf of a guard/ternary test is
-// either resolvable at build time or a direct `props.<name>` member read.
-// A component's props are closed at the call site: any name not present in
-// localProps is a definitive undefined, so `{props.optional && <X/>}` folds to
-// nothing instead of degrading to a hydration-only ConditionalSlot.
-func (b *builder) propsReadsClosed(e ast.Expr) bool {
-	switch x := e.(type) {
-	case nil:
-		return true
-	case *ast.Literal:
-		return true
-	case *ast.Identifier:
-		if _, ok := b.sigMap()[x.Name]; ok {
-			return true
-		}
-		if _, ok := b.localProps[x.Name]; ok {
-			return true
-		}
-		if _, ok := b.moduleConsts[x.Name]; ok {
-			return true
-		}
-		return false
-	case *ast.MemberExpr:
-		// A direct props.<name> read is always closed: present in localProps or
-		// a definitive undefined. Function props have no build-time value.
-		if id, ok := x.Object.(*ast.Identifier); ok && id.Name == "props" {
-			if prop, ok := x.Property.(*ast.Identifier); ok {
-				if b.localFuncProps != nil && b.localFuncProps[prop.Name] {
-					return false
-				}
-				return true
-			}
-		}
-		// Deeper chains (props.a.b, props.a.length) are closed only when they
-		// fully const-fold against the call-site props.
-		if _, ok := resolveMemberChainValue(x, b.localProps); ok {
-			return true
-		}
-		return false
-	case *ast.BinaryExpr:
-		return b.propsReadsClosed(x.Left) && b.propsReadsClosed(x.Right)
-	case *ast.UnaryExpr:
-		return b.propsReadsClosed(x.Arg)
-	case *ast.ConditionalExpr:
-		return b.propsReadsClosed(x.Test) && b.propsReadsClosed(x.Consequent) && b.propsReadsClosed(x.Alternate)
-	case *ast.TemplateExpr:
-		for _, p := range x.Parts {
-			if !b.propsReadsClosed(p) {
-				return false
-			}
-		}
-		return true
-	case *ast.TypeAssertion:
-		return b.propsReadsClosed(x.Expr)
-	}
-	return false
-}
-
-func (b *builder) testFullyKnown(e ast.Expr) bool {
-	if e == nil {
+// isPropsMemberOfFuncProp reports a direct `props.<fn>` read of a function
+// prop, which has no build-time value.
+func isPropsMemberOfFuncProp(e ast.Expr, funcProps map[string]bool) bool {
+	mem, ok := e.(*ast.MemberExpr)
+	if !ok || funcProps == nil {
 		return false
 	}
-	switch x := e.(type) {
-	case *ast.Literal:
-		return true
-	case *ast.Identifier:
-		if _, ok := b.sigMap()[x.Name]; ok {
-			return true
-		}
-		if _, ok := b.localProps[x.Name]; ok {
-			return true
-		}
-		if _, ok := b.moduleConsts[x.Name]; ok {
-			return true
-		}
+	id, ok := mem.Object.(*ast.Identifier)
+	if !ok || id.Name != "props" {
 		return false
-	case *ast.CallExpr:
-		if id, ok := x.Callee.(*ast.Identifier); ok {
-			if _, ok := b.sigMap()[id.Name]; ok {
-				return true
-			}
-			// Pure built-in constructors: String(), Number(), Boolean()
-			if (id.Name == "String" || id.Name == "Number" || id.Name == "Boolean") && len(x.Args) == 1 {
-				return b.testFullyKnown(x.Args[0])
-			}
-		}
-		return false
-	case *ast.MemberExpr:
-		if id, ok := x.Object.(*ast.Identifier); ok && id.Name == "props" {
-			if prop, ok := x.Property.(*ast.Identifier); ok {
-				if prop.Name == "children" {
-					return true
-				}
-				_, ok := b.localProps[prop.Name]
-				return ok
-			}
-		}
-		// Nested chains rooted at props (props.a.b, props.a.length) are known
-		// whenever the whole chain const-folds against the call-site props.
-		if _, ok := resolveMemberChainValue(x, b.localProps); ok {
-			return true
-		}
-		return false
-	case *ast.BinaryExpr:
-		return b.testFullyKnown(x.Left) && b.testFullyKnown(x.Right)
-	case *ast.UnaryExpr:
-		return b.testFullyKnown(x.Arg)
-	case *ast.ConditionalExpr:
-		return b.testFullyKnown(x.Test) && b.testFullyKnown(x.Consequent) && b.testFullyKnown(x.Alternate)
-	case *ast.TemplateExpr:
-		for _, p := range x.Parts {
-			if !b.testFullyKnown(p) {
-				return false
-			}
-		}
-		return true
-	case *ast.ArrayExpr:
-		for _, el := range x.Elements {
-			if el != nil && !b.testFullyKnown(el) {
-				return false
-			}
-		}
-		return true
-	case *ast.ObjectExpr:
-		for _, prop := range x.Properties {
-			if !prop.Spread && prop.Value != nil && !b.testFullyKnown(prop.Value) {
-				return false
-			}
-		}
-		return true
-	case *ast.TypeAssertion:
-		return b.testFullyKnown(x.Expr)
 	}
-	return false
+	prop, ok := mem.Property.(*ast.Identifier)
+	return ok && funcProps[prop.Name]
 }
 
 func (b *builder) hasCallSiteChildren() bool {
@@ -2775,6 +2237,13 @@ func (b *builder) hasCallSiteChildren() bool {
 }
 
 func (b *builder) buildConditionalSlot(expr ast.Expr, parentID string) *ConditionalSlot {
+	if ce, ok := expr.(*ast.ConditionalExpr); ok {
+		if folded, ok := foldStructuralReact(ce.Test); ok {
+			cp := *ce
+			cp.Test = folded
+			expr = &cp
+		}
+	}
 	id := b.assignSlotID(b.nextDynamicSlot(parentID, "cond"))
 	signals := b.collectSignalReads(expr)
 	exprSource := generateExprJS(expr, b.sigMap())
@@ -2785,7 +2254,7 @@ func (b *builder) buildConditionalSlot(expr ast.Expr, parentID string) *Conditio
 	active := false
 	if cond != nil {
 		testJS = generateExprJS(cond.Test, b.sigMap())
-		active = isTruthyValue(evalConstWithSignals(cond.Test, b.sigMap(), b.localProps))
+		active = b.evalValue(cond.Test).ToBoolean()
 	}
 
 	slot := &ConditionalSlot{
@@ -2795,19 +2264,66 @@ func (b *builder) buildConditionalSlot(expr ast.Expr, parentID string) *Conditio
 		Initial:       initial,
 		InitialActive: active,
 		Signals:       signals,
+		SVG:           b.svgDepth > 0,
 	}
 	if cond != nil {
 		// Build branches under branch-scoped parents so nested slots in the
 		// consequent and alternate branches never share slot IDs.
+		b.branchDepth++
+		mark := b.markRowBindings()
 		slot.Consequent = b.buildSlotNodes(cond.Consequent, string(id)+".c")
+		if testJS != "" {
+			b.tagBranchAttrs(mark, testJS)
+		}
+		mark = b.markRowBindings()
 		slot.Alternate = b.buildSlotNodes(cond.Alternate, string(id)+".a")
+		if testJS != "" {
+			b.tagBranchAttrs(mark, "!("+testJS+")")
+		}
+		b.branchDepth--
 	}
 	return slot
+}
+
+// buildMapSlots renders a .map() call. A fully known, non-reactive source is
+// flattened directly into static slots: no list markers, no list binding and
+// no hydration runtime. Reactive sources keep the ListSlot path.
+func (b *builder) buildMapSlots(expr ast.Expr, parentID string) []SlotNode {
+	if nodes, ok := b.buildStaticMapSlots(expr, parentID); ok {
+		return nodes
+	}
+	return []SlotNode{b.buildListSlot(expr, parentID)}
+}
+
+func (b *builder) buildStaticMapSlots(expr ast.Expr, parentID string) ([]SlotNode, bool) {
+	_, mem, ok := mapCallParts(expr)
+	if !ok || b.referencesSignal(mem.Object) || b.dynamicListRows > 0 {
+		return nil, false
+	}
+	arr := b.resolveArrayLiteralExpr(expr)
+	if arr == nil {
+		return nil, false
+	}
+	id := b.assignSlotID(b.nextDynamicSlot(parentID, "list"))
+	items, ok := b.tryResolveArrayItems(arr, expr, string(id), true)
+	if !ok {
+		return nil, false
+	}
+	var nodes []SlotNode
+	for _, item := range items {
+		nodes = append(nodes, item.Contents...)
+	}
+	if len(nodes) == 0 {
+		nodes = []SlotNode{&StaticHTML{HTML: ""}}
+	}
+	return nodes, true
 }
 
 // buildListSlot - .map() with key detection
 
 func (b *builder) buildListSlot(expr ast.Expr, parentID string) *ListSlot {
+	b.branchDepth++
+	defer func() { b.branchDepth-- }()
 	id := b.assignSlotID(b.nextDynamicSlot(parentID, "list"))
 	exprSource := generateExprJS(expr, b.sigMap())
 
@@ -2816,21 +2332,74 @@ func (b *builder) buildListSlot(expr ast.Expr, parentID string) *ListSlot {
 	// is resolved by evaluating the array source expression to a literal and
 	// parsing it back, so client components still SSR their initial list
 	// content instead of rendering an empty slot until hydration.
+	b.dynamicListRows++
 	items := b.tryResolveItems(expr, string(id))
 	if len(items) == 0 {
 		if arr := b.resolveArrayLiteralExpr(expr); arr != nil {
-			items = b.tryResolveArrayItems(arr, expr, string(id))
+			items, _ = b.tryResolveArrayItems(arr, expr, string(id), false)
 		}
 	}
+	b.dynamicListRows--
 
-	return &ListSlot{
+	slot := &ListSlot{
 		ID:         id,
 		ExprSource: exprSource,
 		Items:      items,
-		Keyed:      false,
 		Signals:    b.collectSignalReads(expr),
 		Components: collectListComponents(expr),
 	}
+	if call, ok := expr.(*ast.CallExpr); ok {
+		if len(call.Args) > 0 && hasScopeSpreadIn(call.Args[0]) {
+			b.errorAt(call.Position, "a CSS-signal trigger or panel is spread in the rows of a list that changes in the browser",
+				"CSS-signal parts are unrolled at build time: map over an array known at build time (a literal or a module constant), or use createSignal for state that rows rendered in the browser need")
+		}
+		if plan := b.reactifier().planMapCall(call); plan != nil {
+			slot.Keyed = plan.KeyJS != ""
+			slot.Bind = &ListBinding{Source: plan.SourceJS, Key: plan.KeyJS, Render: b.wrapRowContext(plan.RenderJS, call.Args[0]), Accessor: plan.Accessor}
+			b.checkListKeys(call, plan)
+		}
+	}
+	return slot
+}
+
+// arrayHasSpread reports whether an array literal has a `...x` element, which
+// stands for any number of items.
+func arrayHasSpread(arr *ast.ArrayExpr) bool {
+	for _, el := range arr.Elements {
+		if u, ok := el.(*ast.UnaryExpr); ok && u.Op == "..." {
+			return true
+		}
+	}
+	return false
+}
+
+// arrayFromMapCall rewrites `Array.from(source, mapFn)` to the equivalent
+// `Array.from(source).map(mapFn)` so it takes the same list path as `.map()`.
+func arrayFromMapCall(expr ast.Expr) (ast.Expr, bool) {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok || len(call.Args) != 2 || call.Optional {
+		return nil, false
+	}
+	mem, ok := call.Callee.(*ast.MemberExpr)
+	if !ok || mem.Computed || mem.Optional {
+		return nil, false
+	}
+	obj, _ := mem.Object.(*ast.Identifier)
+	prop, _ := mem.Property.(*ast.Identifier)
+	if obj == nil || prop == nil || obj.Name != "Array" || prop.Name != "from" {
+		return nil, false
+	}
+	switch call.Args[1].(type) {
+	case *ast.ArrowFn:
+	default:
+		return nil, false
+	}
+	from := &ast.CallExpr{Position: call.Position, Callee: call.Callee, Args: []ast.Expr{call.Args[0]}}
+	return &ast.CallExpr{
+		Position: call.Position,
+		Callee:   &ast.MemberExpr{Position: mem.Position, Object: from, Property: &ast.Identifier{Name: "map"}},
+		Args:     []ast.Expr{call.Args[1]},
+	}, true
 }
 
 // resolveArrayLiteralExpr returns the ArrayExpr a .map() call iterates over,
@@ -2846,38 +2415,82 @@ func (b *builder) resolveArrayLiteralExpr(expr ast.Expr) *ast.ArrayExpr {
 	if !ok {
 		return nil
 	}
-	if prop, ok := mem.Property.(*ast.Identifier); !ok || prop.Name != "map" {
+	if prop, ok := mem.Property.(*ast.Identifier); !ok || (prop.Name != "map" && prop.Name != "flatMap") {
 		return nil
 	}
-	// Resolve the array object expression to a JS source literal.
-	var source string
-	switch obj := mem.Object.(type) {
-	case *ast.ArrayExpr:
+	if obj, ok := mem.Object.(*ast.ArrayExpr); ok && !arrayHasSpread(obj) {
 		return obj
-	case *ast.Identifier:
-		if v, isConst := b.moduleConsts[obj.Name]; isConst {
-			source = v
-		} else if v, ok := b.localProps[obj.Name]; ok {
-			source = v
+	}
+	// Fold the receiver (a prop, local, module const, signal initial, or a
+	// chain such as items.filter(...).slice(0, 3)) to a typed array value and
+	// turn its elements back into literals for item substitution.
+	v := b.evalValue(mem.Object)
+	if !v.IsArray() || v.ContainsUnknown() {
+		// A module array holding JSX has no folded value; use its literal.
+		if arr, ok := b.resolveModuleJSX(mem.Object, 0).(*ast.ArrayExpr); ok && !arrayHasSpread(arr) {
+			return arr
 		}
-	case *ast.MemberExpr:
-		source = evalConstWithSignals(obj, b.sigMap(), b.localProps)
-	}
-	if source == "" {
-		return nil
-	}
-	prog := parseExprAsProgram(source)
-	if prog == nil {
-		return nil
-	}
-	for _, stmt := range prog.Body {
-		if es, ok := stmt.(*ast.ExprStmt); ok {
-			if arr, ok := es.Expression.(*ast.ArrayExpr); ok {
+		// So does an array literal holding JSX that the caller wrote in a prop.
+		if p, ok := b.jsxPropRead(mem.Object); ok {
+			if arr, ok := unwrapTypeWrappers(p.expr).(*ast.ArrayExpr); ok && !arrayHasSpread(arr) && b.portableCallerLiteral(arr) {
 				return arr
 			}
 		}
+		return nil
 	}
-	return nil
+	arr, _ := jsvalue.ToASTRef(v).(*ast.ArrayExpr)
+	return arr
+}
+
+// portableCallerLiteral reports whether a literal the caller wrote reads only
+// module-level names (and element or component tags) that mean the same in
+// the component rendering it, so it can be rendered there.
+func (b *builder) portableCallerLiteral(lit ast.Expr) bool {
+	ok := true
+	module := func(name string) bool {
+		if b.isShadowed(name) || b.isSignalName(name) || b.declaredInComponent(name) {
+			return false
+		}
+		return b.ann.Functions[name] != nil || b.isModuleBinding(name) || name == "undefined"
+	}
+	WalkAST(lit, func(n any) bool {
+		if !ok {
+			return false
+		}
+		switch x := n.(type) {
+		case *ast.MemberExpr:
+			WalkAST(x.Object, func(m any) bool {
+				if id, isID := m.(*ast.Identifier); isID && !module(id.Name) {
+					ok = false
+				}
+				return ok
+			})
+			if x.Computed {
+				WalkAST(x.Property, func(m any) bool {
+					if id, isID := m.(*ast.Identifier); isID && !module(id.Name) {
+						ok = false
+					}
+					return ok
+				})
+			}
+			return false
+		case *ast.Identifier:
+			if !module(x.Name) {
+				ok = false
+			}
+		case *ast.ArrowFn, *ast.FnDecl:
+			ok = false
+		case *ast.JSXElement:
+			if x.Opening != nil && !isIntrinsicTag(x) {
+				root, _, _ := strings.Cut(x.Opening.Name, ".")
+				if !module(root) {
+					ok = false
+				}
+			}
+		}
+		return ok
+	})
+	return ok
 }
 
 // tryResolveArrayItems renders a list slot's SSR items from an already-resolved
@@ -2886,40 +2499,63 @@ func (b *builder) resolveArrayLiteralExpr(expr ast.Expr) *ast.ArrayExpr {
 // clone of the map body, and the concrete body is built through the full slot
 // pipeline - so nested components recurse with their own hydration markers and
 // member reads (item.title) fold to the element's real literal values.
-func (b *builder) tryResolveArrayItems(arr *ast.ArrayExpr, mapExpr ast.Expr, listID string) []*ListItem {
+func (b *builder) tryResolveArrayItems(arr *ast.ArrayExpr, mapExpr ast.Expr, listID string, requireStatic bool) ([]*ListItem, bool) {
 	call, ok := mapExpr.(*ast.CallExpr)
 	if !ok || len(call.Args) != 1 {
-		return nil
+		return nil, false
 	}
-	arrow, ok := call.Args[0].(*ast.ArrowFn)
+	arrow := b.resolveMapCallback(call.Args[0])
+	if arrow == nil {
+		return nil, false
+	}
+	bodyExpr, ok := staticMapCallbackBody(arrow)
 	if !ok {
-		return nil
+		return nil, false
 	}
-	var paramName string
-	var indexName string
-	if len(arrow.Params) >= 1 {
-		paramName = arrow.Params[0].Name
-	}
-	if len(arrow.Params) >= 2 {
-		indexName = arrow.Params[1].Name
-	}
-	bodyExpr := arrowBodyExpr(arrow)
-	if bodyExpr == nil {
-		return nil
-	}
-	if paramName == "" {
-		return nil
-	}
+	keyExpr := keyExprOf(bodyExpr)
+	seenKeys := map[string]int{}
 
-	var items []*ListItem
+	items := make([]*ListItem, 0, len(arr.Elements))
 	for i, elem := range arr.Elements {
 		key := itoa(i)
-		concrete := substituteListParam(bodyExpr, paramName, elem)
-		if indexName != "" {
-			concrete = substituteListParam(concrete, indexName, &ast.Literal{Position: elem.Pos(), Kind: ast.NumberLit, Value: itoa(i)})
+		if elem == nil {
+			// An array hole (`[a, , b]`) maps like undefined.
+			elem = undefinedExpr()
+		}
+		bindings := mapCallbackBindings(arrow, elem, i, arr)
+		concrete, ok := b.substituteCallbackLocalsBound(arrow, bodyExpr, bindings, requireStatic)
+		if !ok {
+			return nil, false
+		}
+		keyBindings := mapCallbackBindings(arrow, elem, i, arr)
+		if keyExpr != nil {
+			// The server-rendered row is marked with the item's real key so
+			// hydration adopts it by key. Duplicates get the same occurrence
+			// suffix the runtime uses.
+			k, ok := b.substituteCallbackLocalsBound(arrow, keyExpr, keyBindings, requireStatic)
+			if !ok {
+				return nil, false
+			}
+			if folded, ok := b.foldListKey(k); ok {
+				key = "$" + folded
+				if n, dup := seenKeys[key]; dup {
+					seenKeys[key] = n + 1
+					b.warnListDuplicateKey(keyExpr, folded)
+					key += "\x00" + itoa(n)
+				} else {
+					seenKeys[key] = 1
+				}
+			}
 		}
 		itemID := joinSlotIDKey(SlotID(listID), key)
+		restore := b.pushShadow(blockBindingNames(arrow.Body))
+		mark := b.markRowBindings()
+		savedRow := b.useIDRow
+		b.useIDRow = &useIDRow{prefix: string(itemID)}
 		contents := b.buildSlotNodes(concrete, string(itemID))
+		b.useIDRow = savedRow
+		b.tagRowBindings(mark, SlotID(listID))
+		restore()
 		if len(contents) == 0 {
 			contents = []SlotNode{&StaticHTML{HTML: ""}}
 		}
@@ -2928,7 +2564,47 @@ func (b *builder) tryResolveArrayItems(arr *ast.ArrayExpr, mapExpr ast.Expr, lis
 			Contents: contents,
 		})
 	}
-	return items
+	return items, true
+}
+
+// substituteCallbackLocals substitutes the simple `const name = init` locals a
+// block-bodied map callback declares before its return into the rendered
+// body. Each init has the loop parameter (and index) substituted first.
+func substituteCallbackLocals(arrow *ast.ArrowFn, body ast.Expr, param string, elem ast.Expr, indexName string, index ast.Expr) ast.Expr {
+	if arrow == nil || arrow.Expression {
+		return body
+	}
+	type local struct {
+		name string
+		init ast.Expr
+	}
+	var locals []local
+	for _, stmt := range arrow.Body {
+		if _, ok := stmt.(*ast.ReturnStmt); ok {
+			break
+		}
+		vs, ok := stmt.(*ast.VarStmt)
+		if !ok || vs.Kind != ast.VarConst {
+			continue
+		}
+		for _, d := range vs.Decls {
+			if d == nil || d.IsDestructuring || d.Name == "" || d.Init == nil {
+				continue
+			}
+			init := substituteListParam(d.Init, param, elem)
+			if index != nil {
+				init = substituteListParam(init, indexName, index)
+			}
+			for _, prev := range locals {
+				init = substituteListParam(init, prev.name, prev.init)
+			}
+			locals = append(locals, local{name: d.Name, init: init})
+		}
+	}
+	for i := len(locals) - 1; i >= 0; i-- {
+		body = substituteListParam(body, locals[i].name, locals[i].init)
+	}
+	return body
 }
 
 // substituteListParam returns a deep clone of body with every reference to the
@@ -2947,6 +2623,10 @@ func substituteListParam(body ast.Expr, param string, elem ast.Expr) ast.Expr {
 type listParamSubstituter struct {
 	param string
 	elem  ast.Expr
+	// keepSpread leaves JSX spread attributes (`{...rest}`) untouched.
+	keepSpread bool
+	// tagTo renames a JSX tag named param to this identifier.
+	tagTo string
 }
 
 func (s *listParamSubstituter) sub(expr ast.Expr) ast.Expr {
@@ -2966,9 +2646,19 @@ func (s *listParamSubstituter) sub(expr ast.Expr) ast.Expr {
 				return cloneExpr(v)
 			}
 		}
-		return &ast.MemberExpr{Position: e.Position, Object: obj, Property: e.Property, Computed: e.Computed, Optional: e.Optional}
+		prop := e.Property
+		if e.Computed {
+			prop = s.sub(e.Property)
+		}
+		return &ast.MemberExpr{Position: e.Position, Object: obj, Property: prop, Computed: e.Computed, Optional: e.Optional}
 	case *ast.CallExpr:
-		return &ast.CallExpr{Position: e.Position, Callee: s.sub(e.Callee), Args: subExprList(s, e.Args)}
+		return &ast.CallExpr{Position: e.Position, Callee: s.sub(e.Callee), Args: subExprList(s, e.Args), Optional: e.Optional}
+	case *ast.NewExpr:
+		return &ast.NewExpr{Position: e.Position, Callee: s.sub(e.Callee), Args: subExprList(s, e.Args)}
+	case *ast.AwaitExpr:
+		return &ast.AwaitExpr{Position: e.Position, Arg: s.sub(e.Arg)}
+	case *ast.DynamicImport:
+		return &ast.DynamicImport{Position: e.Position, Arg: s.sub(e.Arg)}
 	case *ast.BinaryExpr:
 		return &ast.BinaryExpr{Position: e.Position, Left: s.sub(e.Left), Op: e.Op, Right: s.sub(e.Right)}
 	case *ast.UnaryExpr:
@@ -2978,24 +2668,173 @@ func (s *listParamSubstituter) sub(expr ast.Expr) ast.Expr {
 	case *ast.TemplateExpr:
 		return &ast.TemplateExpr{Position: e.Position, Parts: subExprList(s, e.Parts), Raw: e.Raw}
 	case *ast.ArrayExpr:
+		if e.Ref != nil {
+			// A literal made from a build-time value has no free names.
+			return e
+		}
 		return &ast.ArrayExpr{Position: e.Position, Elements: subExprList(s, e.Elements)}
 	case *ast.ObjectExpr:
+		if e.Ref != nil {
+			return e
+		}
 		out := make([]*ast.ObjectProp, len(e.Properties))
 		for i, p := range e.Properties {
-			out[i] = &ast.ObjectProp{Key: p.Key, Value: s.sub(p.Value), Shorthand: p.Shorthand, Spread: p.Spread, Method: p.Method}
+			cp := *p
+			cp.Value = s.sub(p.Value)
+			if p.Computed && p.KeyExpr != nil {
+				cp.KeyExpr = s.sub(p.KeyExpr)
+			}
+			// `{ item }` must expand to `{ item: <replacement> }` once the
+			// value is no longer the bare identifier.
+			if p.Shorthand {
+				if id, ok := cp.Value.(*ast.Identifier); !ok || id.Name != p.Key {
+					cp.Shorthand = false
+				}
+			}
+			out[i] = &cp
 		}
 		return &ast.ObjectExpr{Position: e.Position, Properties: out}
+	case *ast.ParenExpr:
+		return &ast.ParenExpr{Position: e.Position, Expr: s.sub(e.Expr)}
+	case *ast.TaggedTemplateExpr:
+		cp := *e
+		cp.Tag = s.sub(e.Tag)
+		if q, ok := s.sub(e.Quasi).(*ast.TemplateExpr); ok {
+			cp.Quasi = q
+		}
+		return &cp
 	case *ast.JSXElement:
 		return substituteListParamJSX(e, s)
 	case *ast.JSXFragment:
-		return &ast.JSXFragment{Position: e.Position, Children: subJSXChildrenList(s, e.Children)}
+		return &ast.JSXFragment{Position: e.Position, Children: subJSXChildrenList(s, e.Children), Key: s.sub(e.Key)}
 	case *ast.ArrowFn:
-		return e // map bodies are expressions; nested arrows capture their own scope
+		// A nested function (e.g. `onClick={() => rm(item.id)}`) closes over
+		// the loop parameter, which no longer exists once the item is
+		// rendered on its own, so it is substituted too - unless the function
+		// rebinds the name (a parameter or local of the same name).
+		if bindingScopeDeclares(functionScopeNames(e.Params, e.Body), s.param) {
+			return e
+		}
+		cp := *e
+		cp.Body = s.subStmts(e.Body)
+		return &cp
 	case *ast.TypeAssertion:
 		return &ast.TypeAssertion{Position: e.Position, Expr: s.sub(e.Expr), TypeRef: e.TypeRef}
 	default:
 		return expr
 	}
+}
+
+// subStmts substitutes the loop parameter in a nested function body,
+// stopping at nested scopes that rebind it.
+func (s *listParamSubstituter) subStmts(stmts []ast.Stmt) []ast.Stmt {
+	if len(stmts) == 0 {
+		return stmts
+	}
+	out := make([]ast.Stmt, len(stmts))
+	for i, stmt := range stmts {
+		out[i] = s.subStmt(stmt)
+	}
+	return out
+}
+
+func (s *listParamSubstituter) subStmt(stmt ast.Stmt) ast.Stmt {
+	switch st := stmt.(type) {
+	case *ast.ExprStmt:
+		return &ast.ExprStmt{Position: st.Position, Expression: s.sub(st.Expression)}
+	case *ast.ReturnStmt:
+		return &ast.ReturnStmt{Position: st.Position, Value: s.sub(st.Value)}
+	case *ast.ThrowStmt:
+		return &ast.ThrowStmt{Position: st.Position, Value: s.sub(st.Value)}
+	case *ast.VarStmt:
+		decls := make([]*ast.VarDecl, len(st.Decls))
+		for i, d := range st.Decls {
+			if d == nil {
+				continue
+			}
+			cp := *d
+			cp.Init = s.sub(d.Init)
+			decls[i] = &cp
+		}
+		return &ast.VarStmt{Position: st.Position, Kind: st.Kind, Decls: decls}
+	case *ast.IfStmt:
+		return &ast.IfStmt{Position: st.Position, Test: s.sub(st.Test), Consequent: s.subBlock(st.Consequent), Alternate: s.subBlock(st.Alternate)}
+	case *ast.BlockStmt:
+		return &ast.BlockStmt{Position: st.Position, Body: s.subBlock(st.Body)}
+	case *ast.WhileStmt:
+		return &ast.WhileStmt{Position: st.Position, Test: s.sub(st.Test), Body: s.subBlock(st.Body)}
+	case *ast.DoWhileStmt:
+		return &ast.DoWhileStmt{Position: st.Position, Body: s.subBlock(st.Body), Test: s.sub(st.Test)}
+	case *ast.ForInStmt:
+		cp := *st
+		cp.Right = s.sub(st.Right)
+		if !bindingScopeDeclares(forInBindingNames(st), s.param) {
+			cp.Body = s.subBlock(st.Body)
+		}
+		return &cp
+	case *ast.ForStmt:
+		if vs, ok := st.Init.(*ast.VarStmt); ok && vs.Kind != ast.VarVar {
+			for _, d := range vs.Decls {
+				if bindingScopeDeclares(varDeclBindingNames(d), s.param) {
+					return st
+				}
+			}
+		}
+		cp := *st
+		if st.Init != nil {
+			cp.Init = s.subStmt(st.Init)
+		}
+		cp.Test = s.sub(st.Test)
+		cp.Update = s.sub(st.Update)
+		cp.Body = s.subBlock(st.Body)
+		return &cp
+	case *ast.SwitchStmt:
+		cases := make([]*ast.CaseClause, len(st.Cases))
+		for i, c := range st.Cases {
+			if c == nil {
+				continue
+			}
+			cases[i] = &ast.CaseClause{Position: c.Position, Test: s.sub(c.Test), Body: s.subBlock(c.Body)}
+		}
+		return &ast.SwitchStmt{Position: st.Position, Discriminant: s.sub(st.Discriminant), Cases: cases}
+	case *ast.TryStmt:
+		cp := *st
+		cp.Body = s.subBlock(st.Body)
+		cp.Finally = s.subBlock(st.Finally)
+		if st.Catch != nil && !bindingScopeDeclares(catchBindingNames(st.Catch), s.param) {
+			c := *st.Catch
+			c.Body = s.subBlock(st.Catch.Body)
+			cp.Catch = &c
+		}
+		return &cp
+	case *ast.FnDecl:
+		if bindingScopeDeclares(functionScopeNames(st.Params, st.Body), s.param) {
+			return st
+		}
+		cp := *st
+		cp.Body = s.subStmts(st.Body)
+		return &cp
+	}
+	// Statements the substituter does not model (for loops with their own
+	// bindings, labels, ...) are kept as-is.
+	return stmt
+}
+
+// subBlock substitutes a nested block unless it declares the parameter name.
+func (s *listParamSubstituter) subBlock(stmts []ast.Stmt) []ast.Stmt {
+	if bindingScopeDeclares(blockBindingNames(stmts), s.param) {
+		return stmts
+	}
+	return s.subStmts(stmts)
+}
+
+func bindingScopeDeclares(names []string, name string) bool {
+	for _, n := range names {
+		if n == name {
+			return true
+		}
+	}
+	return false
 }
 
 func subExprList(s *listParamSubstituter, list []ast.Expr) []ast.Expr {
@@ -3015,7 +2854,7 @@ func subJSXChildrenList(s *listParamSubstituter, children []ast.JSXChild) []ast.
 		case *ast.JSXElementChild:
 			out = append(out, &ast.JSXElementChild{Element: substituteListParamJSX(c.Element, s)})
 		case *ast.JSXFragmentChild:
-			out = append(out, &ast.JSXFragmentChild{Fragment: &ast.JSXFragment{Position: c.Fragment.Position, Children: subJSXChildrenList(s, c.Fragment.Children)}})
+			out = append(out, &ast.JSXFragmentChild{Fragment: &ast.JSXFragment{Position: c.Fragment.Position, Children: subJSXChildrenList(s, c.Fragment.Children), Key: s.sub(c.Fragment.Key)}})
 		default:
 			out = append(out, child)
 		}
@@ -3024,21 +2863,87 @@ func subJSXChildrenList(s *listParamSubstituter, children []ast.JSXChild) []ast.
 }
 
 func substituteListParamJSX(el *ast.JSXElement, s *listParamSubstituter) *ast.JSXElement {
+	if el == nil || el.Opening == nil {
+		return el
+	}
 	opening := &ast.JSXOpening{Name: el.Opening.Name, SelfClosing: el.Opening.SelfClosing}
+	closing := el.Closing
+	if s.tagTo != "" && el.Opening.Name == s.param {
+		opening.Name = s.tagTo
+		if closing != nil {
+			c := *closing
+			c.Name = s.tagTo
+			closing = &c
+		}
+	}
+	// A tag named by the parameter (`<Block/>`, `<b.component/>`) whose value
+	// is a known component or element name renders that tag.
+	if tag, ok := substitutedTagName(el.Opening.Name, s.param, s.elem); ok {
+		opening.Name = tag
+		if closing != nil {
+			c := *closing
+			c.Name = tag
+			closing = &c
+		}
+	}
+	// A member tag rooted at a row accessor (`<item.view/>`) reads through it.
+	if call, ok := s.elem.(*ast.CallExpr); ok && len(call.Args) == 0 && strings.HasPrefix(el.Opening.Name, s.param+".") {
+		if id, ok := call.Callee.(*ast.Identifier); ok && id.Name == s.param {
+			opening.Name = s.param + "()" + el.Opening.Name[len(s.param):]
+			if closing != nil {
+				c := *closing
+				c.Name = opening.Name
+				closing = &c
+			}
+		}
+	}
 	for _, attr := range el.Opening.Attributes {
-		if attr.Spread || attr.Value == nil {
+		if attr == nil || attr.Value == nil || (attr.Spread && s.keepSpread) {
 			opening.Attributes = append(opening.Attributes, attr)
 			continue
 		}
-		opening.Attributes = append(opening.Attributes, &ast.JSXAttr{Position: attr.Position, Name: attr.Name, Value: s.sub(attr.Value)})
+		opening.Attributes = append(opening.Attributes, &ast.JSXAttr{Position: attr.Position, Name: attr.Name, Value: s.sub(attr.Value), Spread: attr.Spread})
 	}
 	return &ast.JSXElement{
 		Position: el.Position,
 		Opening:  opening,
 		Children: subJSXChildrenList(s, el.Children),
-		Closing:  el.Closing,
+		Closing:  closing,
+		End:      el.End,
+		Src:      el.Src,
 	}
 }
+
+// substitutedTagName returns the tag a JSX tag named param, or a member path
+// rooted at it, stands for when param is bound to elem: an identifier (a
+// component) or a string literal holding an element name.
+func substitutedTagName(name, param string, elem ast.Expr) (string, bool) {
+	if name != param && !strings.HasPrefix(name, param+".") {
+		return "", false
+	}
+	v := elem
+	if name != param {
+		for _, prop := range strings.Split(name[len(param)+1:], ".") {
+			if v = memberASTOf(unwrapTypeWrappers(v), &ast.Identifier{Name: prop}); v == nil {
+				return "", false
+			}
+		}
+	}
+	switch x := unwrapTypeWrappers(v).(type) {
+	case *ast.Identifier:
+		if x.Name == param {
+			return "", false
+		}
+		return x.Name, true
+	case *ast.Literal:
+		if x.Kind == ast.StringLit && htmlTagNameRe.MatchString(x.Value) {
+			return x.Value, true
+		}
+	}
+	return "", false
+}
+
+var htmlTagNameRe = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 
 // cloneExpr returns a shallow structural clone of an AST expression so a
 // substituted element can appear in multiple items without aliasing.
@@ -3049,15 +2954,15 @@ func cloneExpr(expr ast.Expr) ast.Expr {
 	case *ast.ObjectExpr:
 		out := make([]*ast.ObjectProp, len(e.Properties))
 		for i, p := range e.Properties {
-			out[i] = &ast.ObjectProp{Key: p.Key, Value: cloneExpr(p.Value), Shorthand: p.Shorthand, Spread: p.Spread, Method: p.Method}
+			out[i] = cloneObjectProp(p, cloneExpr)
 		}
-		return &ast.ObjectExpr{Position: e.Position, Properties: out}
+		return &ast.ObjectExpr{Position: e.Position, Properties: out, Ref: e.Ref}
 	case *ast.ArrayExpr:
 		out := make([]ast.Expr, len(e.Elements))
 		for i, el := range e.Elements {
 			out[i] = cloneExpr(el)
 		}
-		return &ast.ArrayExpr{Position: e.Position, Elements: out}
+		return &ast.ArrayExpr{Position: e.Position, Elements: out, Ref: e.Ref}
 	case *ast.MemberExpr:
 		return &ast.MemberExpr{Position: e.Position, Object: cloneExpr(e.Object), Property: e.Property, Computed: e.Computed, Optional: e.Optional}
 	default:
@@ -3082,6 +2987,11 @@ func memberASTOf(binding ast.Expr, prop ast.Expr) ast.Expr {
 		for _, p := range src.Properties {
 			if p.Spread {
 				continue
+			}
+			if p.Computed {
+				// Which key it names is not known here, so neither is whether
+				// the property being read is overridden.
+				return nil
 			}
 			if p.Key == propName {
 				return p.Value
@@ -3135,7 +3045,7 @@ func collectListComponents(expr ast.Expr) []string {
 				}
 			}
 		case *ast.JSXElement:
-			if len(v.Opening.Name) > 0 && v.Opening.Name[0] >= 'A' && v.Opening.Name[0] <= 'Z' {
+			if v.Opening != nil && len(v.Opening.Name) > 0 && v.Opening.Name[0] >= 'A' && v.Opening.Name[0] <= 'Z' {
 				if !seen[v.Opening.Name] {
 					seen[v.Opening.Name] = true
 					names = append(names, v.Opening.Name)
@@ -3173,10 +3083,11 @@ func (b *builder) tryResolveItems(expr ast.Expr, listID string) []*ListItem {
 		return nil
 	}
 	arr, ok := mem.Object.(*ast.ArrayExpr)
-	if !ok {
+	if !ok || arrayHasSpread(arr) {
 		return nil
 	}
-	return b.tryResolveArrayItems(arr, expr, listID)
+	items, _ := b.tryResolveArrayItems(arr, expr, listID, false)
+	return items
 }
 
 // buildFragmentSlots - flatten fragments
@@ -3193,45 +3104,123 @@ func (b *builder) buildFragmentSlots(frag *ast.JSXFragment, parentID string) []S
 			result = append(result, b.buildExprContainerChildren(c, parentID)...)
 		case *ast.JSXText:
 			if c.Value != "" {
-				result = append(result, &StaticHTML{HTML: c.Value})
+				result = append(result, &StaticHTML{HTML: escape.Text(c.Value)})
 			}
 		}
 	}
 	return result
 }
 
+// handlerPropAbsent reports a handler that reads an optional prop its call
+// site did not pass (`onChange={props.onChange}`, or a destructured
+// `onChange`). It binds nothing, so a component that needs no script without
+// the handler stays script-free: Slider takes onChange, and only the sliders
+// that pass one hydrate.
+func (b *builder) handlerPropAbsent(e ast.Expr) bool {
+	switch x := e.(type) {
+	case *ast.Identifier:
+		if !b.localParamNames[x.Name] || (b.localFuncProps != nil && b.localFuncProps[x.Name]) {
+			return false
+		}
+	case *ast.MemberExpr:
+		obj, ok := x.Object.(*ast.Identifier)
+		if x.Computed || !ok || obj.Name != "props" {
+			return false
+		}
+		if prop, ok := x.Property.(*ast.Identifier); !ok || (b.localFuncProps != nil && b.localFuncProps[prop.Name]) {
+			return false
+		}
+	default:
+		return false
+	}
+	k := b.evalValue(e).Kind()
+	return k == jsvalue.KindUndefined || k == jsvalue.KindNull
+}
+
 // buildHandlerDecl - extract event handler
 
 func (b *builder) buildHandlerDecl(attr *ast.JSXAttr, elementID string) *HandlerDecl {
+	if b.handlerPropAbsent(attr.Value) {
+		return nil
+	}
 	eventName, capture, direct := reactEventName(attr.Name)
+	// A handler forwarded as a prop must invoke the function from the child's
+	// props registry (created in the parent scope), not an inlined parent-local
+	// expression (which is undefined inside the child IIFE).
+	if id, ok := attr.Value.(*ast.Identifier); ok && b.localFuncProps != nil && b.localFuncProps[id.Name] {
+		return &HandlerDecl{ElementSlotID: SlotID(elementID), Prop: attr.Name, Event: eventName, Body: "props." + id.Name, Capture: capture, Direct: direct}
+	}
+	if mem, ok := attr.Value.(*ast.MemberExpr); ok && !mem.Computed {
+		if obj, ok := mem.Object.(*ast.Identifier); ok && obj.Name == "props" {
+			if prop, ok := mem.Property.(*ast.Identifier); ok && b.localFuncProps != nil && b.localFuncProps[prop.Name] {
+				return &HandlerDecl{ElementSlotID: SlotID(elementID), Prop: attr.Name, Event: eventName, Body: "props." + prop.Name, Capture: capture, Direct: direct}
+			}
+		}
+	}
 	body := b.extractHandlerBody(attr.Value)
 	if body == "" {
 		return nil
 	}
+	inline := body
+	body = b.bindLoopVars(body)
+	local := ""
+	if body == inline {
+		local = b.localHandlerName(attr.Value)
+	}
 	signals := b.collectSignalReads(attr.Value)
 
+	pos := attr.Position
+	if attr.Value != nil && attr.Value.Pos().Line > 0 {
+		pos = attr.Value.Pos()
+	}
 	return &HandlerDecl{
 		ElementSlotID: SlotID(elementID),
+		Prop:          attr.Name,
 		Event:         eventName,
 		Body:          body,
 		Signals:       signals,
 		Capture:       capture,
 		Direct:        direct,
+		File:          b.sourceLoc(),
+		Pos:           pos,
+		local:         local,
 	}
+}
+
+// localHandlerName returns the name of the component-body function a handler
+// expression names (`onClick={handleCopy}`, a function declaration or a
+// const arrow), or "" when the expression is anything else or the name is
+// rebound at this position (a list callback parameter).
+func (b *builder) localHandlerName(expr ast.Expr) string {
+	if ta, ok := expr.(*ast.TypeAssertion); ok {
+		return b.localHandlerName(ta.Expr)
+	}
+	id, ok := expr.(*ast.Identifier)
+	if !ok || b.localFnBody == nil || b.isShadowed(id.Name) {
+		return ""
+	}
+	if _, bound := b.loopBindings[id.Name]; bound {
+		return ""
+	}
+	if findLocalFunction(id.Name, b.localFnBody) == nil && findLocalConstFn(id.Name, b.localFnBody) == nil {
+		return ""
+	}
+	return id.Name
 }
 
 // buildAttrBinding - extract dynamic attribute
 
 func (b *builder) buildAttrBinding(attr *ast.JSXAttr, elementID string) *AttrBinding {
-	// Fully static values need no hydration binding - emit them statically
-	// so the bundle doesn't re-evaluate loop vars (e.g. String(i)) at runtime.
 	if b.isStaticResolvable(attr.Value) {
 		return nil
 	}
 	signalName := b.extractSignalName(attr.Value)
 	exprSource := ""
 	if signalName == "" {
-		exprSource = generateExprJS(attr.Value, b.sigMap())
+		exprSource = b.bindLoopVars(generateExprJS(attr.Value, b.sigMap()))
+	}
+	if !b.referencesSignal(attr.Value) {
+		b.warnHeadDeferred(attr.Value, b.evalAttrConst(attr.Value))
 	}
 
 	return &AttrBinding{
@@ -3242,44 +3231,81 @@ func (b *builder) buildAttrBinding(attr *ast.JSXAttr, elementID string) *AttrBin
 		AttrName:    ast.HTMLAttrName(attr.Name),
 		SignalName:  signalName,
 		ExprSource:  exprSource,
-		Initial:     b.evalAttrValue(attr.Value),
+		Initial:     b.evalAttrInitialString(attr.Value),
 		InitialExpr: attr.Value,
 		IsString:    isStringType(attr.Value, b.sigMap()),
+		Prop:        formDefaultProp(attr.Name),
 	}
+}
+
+// formDefaultProp returns the JSX name of an uncontrolled form default
+// (defaultValue/defaultChecked). Those share their HTML attribute with
+// value/checked but must update the default, never the live value.
+func formDefaultProp(name string) string {
+	if name == "defaultValue" || name == "defaultChecked" {
+		return name
+	}
+	return ""
 }
 
 // buildStaticValueSlot - expression with no signals
 
-func (b *builder) buildStaticValueSlot(expr ast.Expr, parentID string) *StaticHTML {
-	val := evalConstWithSignals(expr, b.sigMap(), b.localProps)
-	// An expression that resolves to undefined/null renders nothing (React
-	// semantics) rather than the literal text "undefined". A string literal
-	// "null"/"undefined" is real text and is kept.
-	if !isStringLiteral(expr) && (val == "undefined" || val == "null") {
-		return &StaticHTML{HTML: ""}
-	}
-	return &StaticHTML{HTML: val}
-}
-
 // buildStaticTextSlot is buildStaticValueSlot for JSX text positions: the
 // statically-evaluated result is HTML-escaped so a template literal or string
 // expression cannot inject real markup (e.g. <Code>{`return <h1>x</h1>`}</Code>).
-func (b *builder) buildStaticTextSlot(expr ast.Expr, parentID string) *StaticHTML {
-	val := evalConstWithSignals(expr, b.sigMap(), b.localProps)
-	if !isStringLiteral(expr) && (val == "undefined" || val == "null") {
-		return &StaticHTML{HTML: ""}
+func (b *builder) buildStaticTextSlot(expr ast.Expr, parentID string) SlotNode {
+	v := b.evalValue(expr)
+	if nodes, ok := staticChildNodes(v, true); ok {
+		return nodes[0].(*StaticHTML)
 	}
-	return &StaticHTML{HTML: escape.HTML(val)}
+	if v.ContainsUnknown() && b.locateOnly == 0 {
+		// No build-time value: a slot lets the client compute it, and the
+		// emitter warns when there is no client code to do so.
+		return b.buildExprSlot(expr, parentID)
+	}
+	return &StaticHTML{HTML: escape.HTML(legacyConstString(expr, v))}
+}
+
+// staticChildNodes renders a build-time value in JSX child position with React
+// semantics (null/undefined/booleans render nothing, numbers and strings are
+// text, arrays concatenate). escapeText=false keeps text raw for meta content
+// (inline <script>/<style>). ok=false when the value is not statically known
+// or not renderable as static text.
+func staticChildNodes(v jsvalue.Value, escapeText bool) ([]SlotNode, bool) {
+	if v.ContainsUnknown() {
+		return nil, false
+	}
+	if escapeText {
+		html, ok := renderChildValue(v)
+		if !ok {
+			return nil, false
+		}
+		return []SlotNode{&StaticHTML{HTML: html}}, true
+	}
+	text, ok := childText(v)
+	if !ok {
+		return nil, false
+	}
+	return []SlotNode{&StaticHTML{HTML: text}}, true
 }
 
 // Signal resolution helpers
+
+// setterNameFor derives the conventional setter name (`count` gives
+// `setCount`); an empty name has no setter.
+func setterNameFor(name string) string {
+	if name == "" {
+		return ""
+	}
+	return "set" + strings.ToUpper(name[:1]) + name[1:]
+}
 
 func (b *builder) resolveSignal(name string) SignalDecl {
 	if initial, ok := b.sigMap()[name]; ok {
 		return SignalDecl{
 			Name:        name,
-			SetterName:  "set" + strings.ToUpper(name[:1]) + name[1:],
-			Initial:     evalConst(initial),
+			SetterName:  setterNameFor(name),
+			Initial:     legacyConstString(initial, b.evalValue(initial)),
 			IsString:    isStringType(initial, b.sigMap()),
 			InitialExpr: initial,
 		}
@@ -3293,11 +3319,13 @@ func (b *builder) referencesSignal(expr ast.Expr) bool {
 	}
 	switch e := expr.(type) {
 	case *ast.Identifier:
-		_, ok := b.sigMap()[e.Name]
-		return ok
+		return b.isSignalName(e.Name)
 	case *ast.CallExpr:
 		if id, ok := e.Callee.(*ast.Identifier); ok {
-			if _, ok := b.sigMap()[id.Name]; ok {
+			if ok := b.isSignalName(id.Name); ok {
+				return true
+			}
+			if b.localFnReadsSignal(id.Name) {
 				return true
 			}
 		}
@@ -3311,11 +3339,20 @@ func (b *builder) referencesSignal(expr ast.Expr) bool {
 		}
 		return false
 	case *ast.MemberExpr:
+		if b.isLivePropRead(e) {
+			return true
+		}
+		// `tabs[index()]` reads a signal in its computed key.
+		if e.Computed && b.referencesSignal(e.Property) {
+			return true
+		}
 		return b.referencesSignal(e.Object)
 	case *ast.BinaryExpr:
 		return b.referencesSignal(e.Left) || b.referencesSignal(e.Right)
 	case *ast.ConditionalExpr:
 		return b.referencesSignal(e.Test) || b.referencesSignal(e.Consequent) || b.referencesSignal(e.Alternate)
+	case *ast.ParenExpr:
+		return b.referencesSignal(e.Expr)
 	case *ast.ArrayExpr:
 		for _, el := range e.Elements {
 			if b.referencesSignal(el) {
@@ -3325,7 +3362,7 @@ func (b *builder) referencesSignal(expr ast.Expr) bool {
 		return false
 	case *ast.ObjectExpr:
 		for _, p := range e.Properties {
-			if b.referencesSignal(p.Value) {
+			if b.referencesSignal(p.Value) || (p.Computed && b.referencesSignal(p.KeyExpr)) {
 				return true
 			}
 		}
@@ -3333,7 +3370,10 @@ func (b *builder) referencesSignal(expr ast.Expr) bool {
 	case *ast.ArrowFn:
 		// Arrow bodies execute immediately in some positions (e.g. inside
 		// createMemo(() => count() * 2) or createEffect), so a signal read
-		// inside the thunk matters for dependency ordering.
+		// inside the thunk matters for dependency ordering. Parameters and
+		// body-level declarations shadow component signals of the same name
+		// (`items.map(count => count)` does not read a `count` signal).
+		defer b.pushShadow(functionScopeNames(e.Params, e.Body))()
 		for _, s := range e.Body {
 			if stmtReferenceSignal(s, b) {
 				return true
@@ -3375,13 +3415,69 @@ func (b *builder) referencesSignal(expr ast.Expr) bool {
 	return false
 }
 
+// localFnReadsSignal reports whether name is an unshadowed plain local
+// function (arrow or declaration in the component body) whose body reads a
+// signal, so a call to it in a text or attribute expression must stay a live
+// binding. Results are cached per component; recursion counts as non-reactive.
+func (b *builder) localFnReadsSignal(name string) bool {
+	if name == "" || b.isShadowed(name) || len(b.localFnBody) == 0 {
+		return false
+	}
+	key := localFnKey{&b.localFnBody[0], name}
+	if v, ok := b.localFnReactive[key]; ok {
+		return v
+	}
+	var params []*ast.Param
+	var body []ast.Stmt
+	if fn := findLocalFunction(name, b.localFnBody); fn != nil {
+		params, body = fn.Params, fn.Body
+	} else if arrow := findLocalConstFn(name, b.localFnBody); arrow != nil {
+		params, body = arrow.Params, arrow.Body
+	} else {
+		return false
+	}
+	if b.localFnReactive == nil {
+		b.localFnReactive = map[localFnKey]bool{}
+	}
+	// Mark in-progress so a recursive call terminates.
+	b.localFnReactive[key] = false
+	// Analyze the body in its own scope, not the caller's.
+	saved := b.shadow
+	b.shadow = nil
+	b.shadow = b.shadow.with(functionScopeNames(params, body))
+	reads := false
+	for _, s := range body {
+		if stmtReferenceSignal(s, b) {
+			reads = true
+			break
+		}
+	}
+	b.shadow = saved
+	b.localFnReactive[key] = reads
+	return reads
+}
+
+// isLivePropRead reports whether e reads a getter-registered prop
+// (`props.title` where the caller passed a signal-derived value).
+func (b *builder) isLivePropRead(e *ast.MemberExpr) bool {
+	if len(b.liveProps) == 0 || b.livePropsParam == "" || e.Computed {
+		return false
+	}
+	obj, ok := e.Object.(*ast.Identifier)
+	if !ok || obj.Name != b.livePropsParam || b.isShadowed(obj.Name) {
+		return false
+	}
+	prop, ok := e.Property.(*ast.Identifier)
+	return ok && b.liveProps[prop.Name]
+}
+
 func isSimpleSignalRead(expr ast.Expr) bool {
 	switch e := expr.(type) {
 	case *ast.Identifier:
 		return len(e.Name) > 0 && e.Name[0] >= 'a' && e.Name[0] <= 'z'
 	case *ast.CallExpr:
 		// count() - call to a signal getter function
-		if id, ok := e.Callee.(*ast.Identifier); ok {
+		if id, ok := e.Callee.(*ast.Identifier); ok && len(e.Args) == 0 {
 			return len(id.Name) > 0 && id.Name[0] >= 'a' && id.Name[0] <= 'z'
 		}
 	}
@@ -3403,6 +3499,12 @@ func hasJSXInExpr(expr ast.Expr) bool {
 	switch e := expr.(type) {
 	case *ast.JSXElement, *ast.JSXFragment:
 		return true
+	case *ast.CallExpr:
+		// A portal is a branch of JSX content in `{open && createPortal(...)}`.
+		_, _, ok := portalCall(e)
+		return ok
+	case *ast.ParenExpr:
+		return hasJSXInExpr(e.Expr)
 	case *ast.BinaryExpr:
 		return hasJSXInExpr(e.Left) || hasJSXInExpr(e.Right)
 	case *ast.ConditionalExpr:
@@ -3479,12 +3581,37 @@ func (b *builder) collectSignalDecls(fn *ast.FnDecl) []SignalDecl {
 		}
 		isStr := isStringType(d.Initial, b.sigMap())
 		rawInit := signalRawInit(d.Initial, initial, b.sigMap(), b.localProps)
+		// A Map, Set or Date folds to its string form, which is not the value.
+		if b.evalValue(d.Initial).ContainsRuntimeObject() {
+			initial, isStr, rawInit = "", false, generateExprJS(d.Initial, b.sigMap())
+		}
+		// An identifier initializer the build cannot resolve (a module
+		// constant or binding only known at run time) must be evaluated on
+		// the client, not emitted as its own name.
+		if id, ok := d.Initial.(*ast.Identifier); ok && rawInit == "" && operandLeaks(d.Initial, b.sigMap(), b.localProps) {
+			rawInit = id.Name
+		}
 		// Array/object initializers must be emitted as real JS literals (their
 		// folded value is JS source, not a string), so keep the source verbatim.
 		if rawInit == "" {
-			switch d.Initial.(type) {
+			switch init := d.Initial.(type) {
 			case *ast.ArrayExpr, *ast.ObjectExpr:
 				rawInit = generateExprJS(d.Initial, b.sigMap())
+			case *ast.CallExpr:
+				// A signal seeded from an earlier signal (`createSignal(items())`,
+				// e.g. lowered useOptimistic) reads it at hydration; its folded
+				// SSR value may be an array or object rendered as text.
+				if id, ok := init.Callee.(*ast.Identifier); ok && len(init.Args) == 0 && !isResourceSentinelExpr(init, b.sigMap()) {
+					if _, isSig := b.sigMap()[id.Name]; isSig {
+						rawInit = generateExprJS(d.Initial, b.sigMap())
+					}
+				}
+				// A call that folded to an object or array (Object.assign,
+				// a class's getDerivedStateFromProps) runs on the client too:
+				// the folded source would otherwise be emitted as a string.
+				if rawInit == "" && (strings.HasPrefix(initial, "{") || strings.HasPrefix(initial, "[")) {
+					rawInit = generateExprJS(d.Initial, b.sigMap())
+				}
 			}
 		}
 		decls = append(decls, SignalDecl{
@@ -3516,7 +3643,16 @@ func (b *builder) reducerFactoryJS(d sigutil.Decl) string {
 	if initial == "" {
 		initial = "undefined"
 	}
-	return "createReducer(" + reducer + "," + initial + ")"
+	// Further arguments (React's init function, signal options) pass through.
+	extra := ""
+	for _, a := range d.Args[2:] {
+		js := generateExprJS(a, b.sigMap())
+		if js == "" {
+			js = "undefined"
+		}
+		extra += "," + js
+	}
+	return "createReducer(" + reducer + "," + initial + extra + ")"
 }
 
 // signalOptionsJS renders the options argument of `createSignal(value, opts)`
@@ -3536,7 +3672,7 @@ func signalOptionsJS(d sigutil.Decl, signals map[string]ast.Expr) string {
 // should evaluate the real expression. This returns the JS source of the
 // initializer when it's a genuine runtime expression we can't fold, and ""
 // otherwise (so newhydrate emits the folded literal).
-func signalRawInit(expr ast.Expr, folded string, signals map[string]ast.Expr, props map[string]string) string {
+func signalRawInit(expr ast.Expr, folded string, signals map[string]ast.Expr, props valueMap) string {
 	if expr == nil {
 		return ""
 	}
@@ -3646,7 +3782,7 @@ func collectRefObjectVars(body []ast.Stmt) map[string]bool {
 			switch init := decl.Init.(type) {
 			case *ast.ObjectExpr:
 				for _, prop := range init.Properties {
-					if prop != nil && !prop.Spread && prop.Key == "current" {
+					if prop != nil && !prop.Spread && !prop.Computed && prop.Key == "current" {
 						refs[decl.Name] = true
 						break
 					}
@@ -3694,7 +3830,7 @@ func (b *builder) collectBodySignalUses(body []ast.Stmt, decls []SignalDecl) []s
 		switch v := e.(type) {
 		case *ast.CallExpr:
 			if id, ok := v.Callee.(*ast.Identifier); ok {
-				if _, isSig := b.sigMap()[id.Name]; isSig {
+				if isSig := b.isSignalName(id.Name); isSig {
 					mark(id.Name) // signalName() read
 				} else if sigName := setterToSignal[id.Name]; sigName != "" {
 					mark(sigName) // setSignalName() write
@@ -3721,7 +3857,9 @@ func (b *builder) collectBodySignalUses(body []ast.Stmt, decls []SignalDecl) []s
 				walkExpr(p)
 			}
 		case *ast.ArrowFn:
+			restore := b.pushShadow(functionScopeNames(v.Params, v.Body))
 			walkStmt(v.Body)
+			restore()
 		case *ast.AwaitExpr:
 			walkExpr(v.Arg)
 		case *ast.DynamicImport:
@@ -3811,7 +3949,9 @@ func (b *builder) collectBodySignalUses(body []ast.Stmt, decls []SignalDecl) []s
 			case *ast.ThrowStmt:
 				walkExpr(s.Value)
 			case *ast.FnDecl:
+				restore := b.pushShadow(functionScopeNames(s.Params, s.Body))
 				walkStmt(s.Body)
+				restore()
 			}
 		}
 	}
@@ -3826,7 +3966,7 @@ func (b *builder) collectBodySignalUses(body []ast.Stmt, decls []SignalDecl) []s
 // switch/try/blocks) so effects nested inside conditionals are still emitted -
 // a top-level-only walk silently drops them, leaving the callback to never run
 // during hydration.
-func (b *builder) collectEffectJS(body []ast.Stmt) []string {
+func (b *builder) collectEffectJS(body []ast.Stmt, node *ComponentNode) []string {
 	var effects []string
 	var walk func(stmts []ast.Stmt)
 	walk = func(stmts []ast.Stmt) {
@@ -3840,11 +3980,13 @@ func (b *builder) collectEffectJS(body []ast.Stmt) []string {
 							if len(call.Args) >= 1 {
 								js := generateExprJS(call.Args[0], b.sigMap())
 								effects = append(effects, "createEffect("+js+")")
+								b.noteStmtPos(node, effects[len(effects)-1], s.Pos())
 							}
 						case "onMount":
 							if len(call.Args) >= 1 {
 								js := generateExprJS(call.Args[0], b.sigMap())
 								effects = append(effects, "onMount("+js+")")
+								b.noteStmtPos(node, effects[len(effects)-1], s.Pos())
 							}
 						case "onCleanup":
 							// Top-level onCleanup registers a root-scoped cleanup
@@ -3852,6 +3994,16 @@ func (b *builder) collectEffectJS(body []ast.Stmt) []string {
 							if len(call.Args) >= 1 {
 								js := generateExprJS(call.Args[0], b.sigMap())
 								effects = append(effects, "onCleanup("+js+")")
+								b.noteStmtPos(node, effects[len(effects)-1], s.Pos())
+							}
+						case "createEffectDeps", "useImperativeHandle":
+							// React useEffect/useLayoutEffect with a non-empty
+							// dependency list: the deps thunk is the second arg.
+							// useImperativeHandle attaches a ref handle (the
+							// hydration emitter runs it in the ref phase).
+							if len(call.Args) >= 1 {
+								effects = append(effects, generateExprJS(call, b.sigMap()))
+								b.noteStmtPos(node, effects[len(effects)-1], s.Pos())
 							}
 						}
 					}
@@ -3892,8 +4044,8 @@ func (b *builder) collectEffectJS(body []ast.Stmt) []string {
 // getter and actions object are in scope at hydration time - slot bindings and
 // handlers reference user()/user.loading/actions.refetch() and would otherwise
 // throw ReferenceError because createResource was previously dropped entirely.
-func (b *builder) collectResourceJS(body []ast.Stmt) []string {
-	var out []string
+func (b *builder) collectResourceJS(body []ast.Stmt, order *bodyOrder) []bodyJS {
+	var out []bodyJS
 	for _, stmt := range body {
 		vs, ok := stmt.(*ast.VarStmt)
 		if !ok {
@@ -3911,7 +4063,10 @@ func (b *builder) collectResourceJS(body []ast.Stmt) []string {
 			if !ok || id.Name != "createResource" {
 				continue
 			}
-			out = append(out, renderStmtJS(&ast.VarStmt{Kind: vs.Kind, Decls: []*ast.VarDecl{decl}}, b.sigMap()))
+			out = append(out, bodyJS{
+				ord: order.of(decl),
+				js:  renderStmtJS(&ast.VarStmt{Kind: vs.Kind, Decls: []*ast.VarDecl{decl}}, b.sigMap()),
+			})
 		}
 	}
 	return out
@@ -3963,7 +4118,7 @@ func (b *builder) collectNamedMemos(body []ast.Stmt) map[string]*ast.ArrowFn {
 				continue
 			}
 			id, ok := call.Callee.(*ast.Identifier)
-			if !ok || id.Name != "createMemo" {
+			if !ok || (id.Name != "createMemo" && id.Name != "createMemoDeps") {
 				continue
 			}
 			if len(call.Args) < 1 {
@@ -4008,95 +4163,6 @@ func (b *builder) collectMemoJS(body []ast.Stmt) []string {
 	return memos
 }
 
-// collectExtraVarJS from function body
-
-// collectExtraVarJS walks top-level value declarations and returns them split
-// into two groups: pre (declarations that reference NO signal getters, safe to
-// emit before signal declarations) and post (declarations that read signals,
-// which must come after the signal decls they depend on). Signal initializers
-// like createSignal(initial.value) evaluate local values at hydration time, so
-// a plain local object placed in `pre` is declared first - matching source
-// order.
-func (b *builder) collectExtraVarJS(body []ast.Stmt) (pre, post []string) {
-	for _, stmt := range body {
-		switch s := stmt.(type) {
-		case *ast.VarStmt:
-			for _, decl := range s.Decls {
-				if decl.Init != nil {
-					// useId() is resolved to a per-instance literal by the
-					// caller (collectLocalVars) and emitted from there, so it is
-					// skipped here to avoid emitting the raw marker.
-					if isUseIdCall(decl.Init) {
-						continue
-					}
-					// A context read folds to its default value (SSR) and is
-					// emitted as a folded local, so skip the raw call here -
-					// emitting `var x=Ctx.useContext()` would reference an
-					// undefined context object at hydration time.
-					if isContextRead(decl.Init) {
-						continue
-					}
-					// A first-class scope handle is compile-time state, never a
-					// runtime local.
-					if isCSSFactoryCall(decl.Init) {
-						continue
-					}
-					if call, ok := decl.Init.(*ast.CallExpr); ok {
-						if id, ok := call.Callee.(*ast.Identifier); ok {
-							// createMemo stays an extra var so the named getter
-							// (const doubled = createMemo(...)) is declared with
-							// its real name, letting slot bindings reference it
-							// as () => doubled(). Signals/resources/effects are
-							// handled by their own collection passes.
-							switch id.Name {
-							case "createSignal", "createResource", "createEffect":
-								continue
-							}
-						}
-					}
-					if !decl.IsDestructuring && !referencesProps(decl.Init) {
-						js := generateExprJS(decl.Init, b.sigMap())
-						if b.referencesSignal(decl.Init) {
-							post = append(post, "var "+decl.Name+"="+js)
-						} else {
-							pre = append(pre, "var "+decl.Name+"="+js)
-						}
-					}
-				}
-			}
-		case *ast.BlockStmt:
-			p, po := b.collectExtraVarJS(s.Body)
-			pre = append(pre, p...)
-			post = append(post, po...)
-		case *ast.IfStmt:
-			// Render early-return guards (`if (!items || items.length === 0)
-			// return <span/>`) are a render-time decision already captured by the
-			// SSR slot output. Re-emitting them at hydration as a top-level
-			// statement that can `return` would abort the component IIFE BEFORE
-			// its refs/effects register (the guard also runs before any local
-			// `var items = props.items` declaration it reads, because those
-			// locals are appended to ExtraVars afterwards). Skip them here.
-			if ifEndsInReturn(s) {
-				continue
-			}
-			if stmtsReferenceSignal(s.Consequent, b) || stmtsReferenceSignal(s.Alternate, b) {
-				post = append(post, renderStmtJS(s, b.sigMap()))
-			} else {
-				pre = append(pre, renderStmtJS(s, b.sigMap()))
-			}
-		case *ast.ForStmt:
-			renderLoopStmt(&pre, &post, s, b)
-		case *ast.ForInStmt:
-			renderLoopStmt(&pre, &post, s, b)
-		case *ast.WhileStmt:
-			renderLoopStmt(&pre, &post, s, b)
-		case *ast.DoWhileStmt:
-			renderLoopStmt(&pre, &post, s, b)
-		}
-	}
-	return pre, post
-}
-
 // ifEndsInReturn reports whether the if statement is a render early-return
 // guard: any of its branches (directly or inside a wrapping block) contains a
 // `return` statement.
@@ -4122,15 +4188,6 @@ func stmtsContainReturn(stmts []ast.Stmt) bool {
 	return false
 }
 
-func renderLoopStmt(pre, post *[]string, s ast.Stmt, b *builder) {
-	js := renderStmtJS(s, b.sigMap())
-	if stmtsReferenceSignal([]ast.Stmt{s}, b) {
-		*post = append(*post, js)
-	} else {
-		*pre = append(*pre, js)
-	}
-}
-
 // stmtsReferenceSignal reports whether any statement in the list reads a
 // signal getter, either directly or nested in blocks/control flow.
 func stmtsReferenceSignal(stmts []ast.Stmt, b *builder) bool {
@@ -4151,6 +4208,7 @@ func stmtReferenceSignal(stmt ast.Stmt, b *builder) bool {
 			}
 		}
 	case *ast.BlockStmt:
+		defer b.pushShadow(blockBindingNames(s.Body))()
 		if stmtsReferenceSignal(s.Body, b) {
 			return true
 		}
@@ -4162,11 +4220,22 @@ func stmtReferenceSignal(stmt ast.Stmt, b *builder) bool {
 		if s.Init != nil && stmtReferenceSignal(s.Init, b) {
 			return true
 		}
+		if vs, ok := s.Init.(*ast.VarStmt); ok && vs.Kind != ast.VarVar {
+			var names []string
+			for _, d := range vs.Decls {
+				names = append(names, varDeclBindingNames(d)...)
+			}
+			defer b.pushShadow(names)()
+		}
 		if b.referencesSignal(s.Test) || b.referencesSignal(s.Update) || stmtsReferenceSignal(s.Body, b) {
 			return true
 		}
 	case *ast.ForInStmt:
-		if b.referencesSignal(s.Right) || stmtsReferenceSignal(s.Body, b) {
+		if b.referencesSignal(s.Right) {
+			return true
+		}
+		defer b.pushShadow(forInBindingNames(s))()
+		if stmtsReferenceSignal(s.Body, b) {
 			return true
 		}
 	case *ast.WhileStmt:
@@ -4190,8 +4259,13 @@ func stmtReferenceSignal(stmt ast.Stmt, b *builder) bool {
 		if stmtsReferenceSignal(s.Body, b) || stmtsReferenceSignal(s.Finally, b) {
 			return true
 		}
-		if s.Catch != nil && stmtsReferenceSignal(s.Catch.Body, b) {
-			return true
+		if s.Catch != nil {
+			restore := b.pushShadow(catchBindingNames(s.Catch))
+			hit := stmtsReferenceSignal(s.Catch.Body, b)
+			restore()
+			if hit {
+				return true
+			}
 		}
 	case *ast.ExprStmt:
 		if b.referencesSignal(s.Expression) {
@@ -4223,7 +4297,7 @@ func (b *builder) collectSignalReads(expr ast.Expr) []string {
 		}
 		switch v := e.(type) {
 		case *ast.Identifier:
-			if _, ok := b.sigMap()[v.Name]; ok && !seen[v.Name] {
+			if ok := b.isSignalName(v.Name); ok && !seen[v.Name] {
 				seen[v.Name] = true
 				reads = append(reads, v.Name)
 			}
@@ -4261,11 +4335,13 @@ func (b *builder) collectSignalReads(expr ast.Expr) []string {
 				walkJSXChild(child)
 			}
 		case *ast.ArrowFn:
+			restore := b.pushShadow(functionScopeNames(v.Params, v.Body))
 			for _, stmt := range v.Body {
 				if ret, ok := stmt.(*ast.ReturnStmt); ok {
 					walk(ret.Value)
 				}
 			}
+			restore()
 		}
 	}
 	walkJSXChild = func(child ast.JSXChild) {
@@ -4306,15 +4382,41 @@ func (b *builder) extractHandlerBody(expr ast.Expr) string {
 		if _, ok := b.functions[e.Name]; ok && !b.ann.UsedComponents[e.Name] {
 			return e.Name
 		}
-		return ""
+		// Any other binding (an imported function, a module const, a
+		// destructured prop): resolve it when the event fires. `typeof` keeps
+		// an unbound name from throwing, and a non-function value is ignored
+		// the way React ignores it.
+		return "function(e){if(typeof " + e.Name + "===\"function\")return " + e.Name + ".call(this,e);}"
 	case *ast.MemberExpr:
 		// A function prop forwarded directly, e.g. onClick={props.onClick}.
 		// Render it as a live reference resolved through the child's props
 		// object (var props = __krate_props[...]) at hydration time.
 		return generateExprJS(e, b.sigMap())
+	case *ast.TypeAssertion:
+		return b.extractHandlerBody(e.Expr)
+	case nil:
+		return ""
 	default:
+		return b.guardedHandlerJS(expr)
+	}
+}
+
+// guardedHandlerJS emits a handler for an arbitrary function-valued
+// expression (`flag ? a : b`, `makeHandler(id)`, `handlers[kind]`). An
+// expression that reads signals is evaluated on every event so it sees the
+// current state; any other expression is evaluated once when the handler is
+// bound (so `debounce(fn)` keeps one debounced instance, as in React). The
+// result is invoked only when it is a function.
+func (b *builder) guardedHandlerJS(expr ast.Expr) string {
+	js := generateExprJS(expr, b.sigMap())
+	if js == "" {
 		return ""
 	}
+	const call = "if(typeof __h===\"function\")return __h.call(this,e);"
+	if b.referencesSignal(expr) {
+		return "function(e){var __h=(" + js + ");" + call + "}"
+	}
+	return "(function(){var __h=(" + js + ");return function(e){" + call + "};})()"
 }
 
 // findLocalFunction finds a function declaration by name in the given body.
@@ -4329,6 +4431,9 @@ func (b *builder) isFuncReference(expr ast.Expr) bool {
 	case *ast.ArrowFn:
 		return true
 	case *ast.Identifier:
+		if b.signalSetters != nil && b.signalSetters[e.Name] {
+			return true
+		}
 		if b.localFnBody != nil {
 			if findLocalFunction(e.Name, b.localFnBody) != nil {
 				return true
@@ -4380,7 +4485,14 @@ func findLocalConstFn(name string, body []ast.Stmt) *ast.ArrowFn {
 // renderFnAsHandler renders a function declaration as a handler function expression.
 func renderFnAsHandler(fn *ast.FnDecl, signals map[string]ast.Expr) string {
 	var b strings.Builder
-	b.WriteString("function(")
+	if fn.Async {
+		b.WriteString("async ")
+	}
+	b.WriteString("function")
+	if fn.Generator {
+		b.WriteByte('*')
+	}
+	b.WriteByte('(')
 	for i, p := range fn.Params {
 		if i > 0 {
 			b.WriteString(", ")
@@ -4399,20 +4511,785 @@ func renderFnAsHandler(fn *ast.FnDecl, signals map[string]ast.Expr) string {
 	return b.String()
 }
 
-// extractProps from JSX element
-
-func extractProps(el *ast.JSXElement) map[string]ast.Expr {
-	props := make(map[string]ast.Expr)
-	for _, attr := range el.Opening.Attributes {
-		if attr.Spread || isShowIfAttr(attr.Name) || isReactDirectiveAttr(attr.Name) {
-			continue
-		}
-		// A bare attribute (`<Child disabled />`) means boolean true.
-		if attr.Value == nil {
-			props[attr.Name] = &ast.Literal{Kind: ast.BoolLit, Value: "true"}
-			continue
-		}
-		props[attr.Name] = attr.Value
+// cloneStringMap copies a string map so a provider can override context
+// markers for its subtree without leaking them to siblings.
+func cloneStringMap(m valueMap) valueMap {
+	out := make(valueMap, len(m)+1)
+	for k, v := range m {
+		out[k] = v
 	}
-	return props
+	return out
+}
+
+// buildExternalComponentSlot captures an unresolved component imported from a
+// bare npm package as a runtime island: it emits a placeholder and records the
+// whole JSX subtree, which the build bundles against Preact.
+func (b *builder) buildExternalComponentSlot(name string, el *ast.JSXElement) (SlotNode, bool) {
+	root := name
+	var members []string
+	if i := strings.IndexByte(name, '.'); i >= 0 {
+		root = name[:i]
+		members = strings.Split(name[i+1:], ".")
+	}
+	imp, ok := b.externalImports[root]
+	if !ok || !(imp.ReactIsland || isExternalPackageSpecifier(imp.Source)) {
+		return nil, false
+	}
+	// A component that resolved to Krate source (for example a path-aliased
+	// local module) is compiled normally. Only components whose implementation
+	// lives in node_modules become runtime islands; unresolved ones (no function)
+	// fall through to the bare-import island path. A React island module is
+	// Krate source that is bundled for Preact on purpose.
+	if fn, known := b.functions[name]; known && fn != nil && !imp.ReactIsland {
+		src := b.ann.ComponentSources[fn.Name]
+		if !resolver.IsCompiledDependency(strings.ReplaceAll(src, "\\", "/")) {
+			return nil, false
+		}
+	}
+	if imp.Namespace && len(members) == 0 {
+		return nil, false
+	}
+	id := "island-" + b.idPrefix + strconv.Itoa(len(b.externals)+1)
+	// client:visible / client:idle / client:load choose when the island mounts.
+	// They are directives for Krate, never props of the component.
+	hydrate := ""
+	fallback := clientFallbackText(el)
+	el, hydrate = splitClientDirective(el)
+	b.checkIslandScopeProps(el, root)
+	// Replace page-scope signal reads with island props and collect their value
+	// expressions for the page hydration boot. Copy-on-write so shared cached
+	// ASTs are never mutated across concurrent page builds.
+	usedSignals := map[string]bool{}
+	el = b.bridgeIslandExpr(el, usedSignals)
+	subtree := astprint.PrintExpr(el)
+	if subtree == "" {
+		return nil, false
+	}
+	propsJS := ""
+	ssrPropsJS := "{}"
+	ssrKnown := true
+	if len(usedSignals) > 0 {
+		names := make([]string, 0, len(usedSignals))
+		for n := range usedSignals {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		parts := make([]string, 0, len(names))
+		ssrParts := make([]string, 0, len(names))
+		for _, n := range names {
+			if strings.HasPrefix(n, "fn:") {
+				base := strings.TrimPrefix(n, "fn:")
+				parts = append(parts, strconv.Quote(base)+":"+base)
+				continue
+			}
+			parts = append(parts, strconv.Quote(n)+":"+generateExprJS(&ast.CallExpr{Callee: &ast.Identifier{Name: n}}, b.sigMap()))
+			v := b.evalValue(&ast.Identifier{Name: n})
+			src, ok := jsvalue.JSSource(v)
+			if !ok || v.ContainsUnknown() || v.IsFunction() || v.IsJSX() {
+				ssrKnown = false
+				continue
+			}
+			ssrParts = append(ssrParts, strconv.Quote(n)+":"+src)
+		}
+		propsJS = "{" + strings.Join(parts, ",") + "}"
+		ssrPropsJS = "{" + strings.Join(ssrParts, ",") + "}"
+	}
+	if propsJS != "" && b.currentNode != nil {
+		b.currentNode.IslandBoot = append(b.currentNode.IslandBoot,
+			"(globalThis.__krate_island_values||(globalThis.__krate_island_values={}))["+strconv.Quote(id)+"]=function(){return ("+propsJS+");};",
+			"(globalThis.__krate_island_subscribe||(globalThis.__krate_island_subscribe={}))["+strconv.Quote(id)+"]=function(cb){return createEffect(function(){ (globalThis.__krate_island_values["+strconv.Quote(id)+"])(); cb(); });};",
+		)
+	}
+	// Same-file local functions live in the page's Krate runtime, which is a
+	// different runtime from the island's Preact tree. Imported local modules
+	// are bundled; inline functions need an explicit diagnostic, never a
+	// silently blank island.
+	fnNames := make([]string, 0, len(b.functions))
+	for name := range b.functions {
+		fnNames = append(fnNames, name)
+	}
+	sort.Strings(fnNames)
+	for _, name := range fnNames {
+		fn := b.functions[name]
+		if fn == nil || name == root || !rendersTag(subtree, name) {
+			continue
+		}
+		if _, external := b.externalImports[name]; external {
+			continue
+		}
+		if b.localImports[name] {
+			continue
+		}
+		src := strings.ReplaceAll(b.ann.ComponentSources[fn.Name], "\\", "/")
+		if src != "" && resolver.IsCompiledDependency(src) {
+			continue
+		}
+		pos := el.Position
+		if inner := findJSXElementNamed(el, name); inner != nil {
+			pos = inner.Position
+		}
+		b.warnCodeAt(pos, diag.CodeIslandLocalComponent, "external island for <"+root+"> references same-file local component <"+name+">, which cannot cross the Krate/Preact island boundary",
+			"move <"+name+"> into its own module and import it, or render it outside the island")
+	}
+
+	props := map[string]any{}
+	if el.Opening != nil {
+		for _, attr := range el.Opening.Attributes {
+			if attr == nil || attr.Spread || attr.Name == "" || attr.Value == nil {
+				continue
+			}
+			lit, ok := attr.Value.(*ast.Literal)
+			if !ok {
+				continue
+			}
+			switch lit.Kind {
+			case ast.StringLit:
+				props[attr.Name] = lit.Value
+			case ast.NumberLit:
+				props[attr.Name] = lit.Value
+			case ast.BoolLit:
+				props[attr.Name] = lit.Value == "true"
+			}
+		}
+	}
+	b.externals = append(b.externals, ExternalComponent{
+		ID: id, Source: imp.Source, Local: root, Members: members,
+		Namespace: imp.Namespace, Props: props, Subtree: subtree, PropsJS: propsJS,
+		SSRPropsJS: ssrPropsJS, SSRPropsKnown: ssrKnown,
+		ReactIsland: imp.ReactIsland, ClientOnly: imp.ClientOnly, Hydrate: hydrate,
+		RealReact: imp.RealReact, Fallback: fallback,
+		File: b.ann.SourceFile, Line: el.Position.Line, Col: el.Position.Col, Offset: el.Position.Offset,
+	})
+	html := `<div data-krate-island="` + id + `" style="display:contents"></div>`
+	return &StaticHTML{HTML: html}, true
+}
+
+// clientDirectiveOf returns the first `client:*` attribute of an element.
+func clientDirectiveOf(el *ast.JSXElement) (*ast.JSXAttr, string) {
+	if el == nil || el.Opening == nil {
+		return nil, ""
+	}
+	for _, attr := range el.Opening.Attributes {
+		if attr != nil && !attr.Spread && strings.HasPrefix(attr.Name, "client:") {
+			return attr, attr.Name
+		}
+	}
+	return nil, ""
+}
+
+// clientFallbackText returns the string literal of a `client:fallback`
+// attribute: the text a real-React island shows before it mounts.
+func clientFallbackText(el *ast.JSXElement) string {
+	if el == nil || el.Opening == nil {
+		return ""
+	}
+	for _, attr := range el.Opening.Attributes {
+		if attr == nil || attr.Spread || attr.Name != "client:fallback" {
+			continue
+		}
+		if lit, ok := attr.Value.(*ast.Literal); ok && lit.Kind == ast.StringLit {
+			return lit.Value
+		}
+	}
+	return ""
+}
+
+// splitClientDirective removes the `client:*` directive from an island root and
+// returns the hydration strategy it names ("" for load, "visible" or "idle").
+// The element is copied, never modified: the same JSX may be built again.
+func splitClientDirective(el *ast.JSXElement) (*ast.JSXElement, string) {
+	if el == nil || el.Opening == nil {
+		return el, ""
+	}
+	strategy := ""
+	found := false
+	var kept []*ast.JSXAttr
+	for _, attr := range el.Opening.Attributes {
+		if attr != nil && !attr.Spread && strings.HasPrefix(attr.Name, "client:") {
+			found = true
+			switch attr.Name {
+			case "client:visible":
+				strategy = "visible"
+			case "client:idle":
+				strategy = "idle"
+			}
+			continue
+		}
+		kept = append(kept, attr)
+	}
+	if !found {
+		return el, ""
+	}
+	cp := *el
+	opening := *el.Opening
+	opening.Attributes = kept
+	cp.Opening = &opening
+	return &cp, strategy
+}
+
+// isExternalPackageSpecifier reports whether src is a bare npm package import
+// (not relative, and not a Krate virtual/workspace package).
+func isExternalPackageSpecifier(src string) bool {
+	if src == "" {
+		return false
+	}
+	if strings.HasPrefix(src, ".") || strings.HasPrefix(src, "/") {
+		return false
+	}
+	if strings.HasPrefix(src, "krate/") || strings.HasPrefix(src, "@krate/") {
+		return false
+	}
+	return true
+}
+
+// activeContextValue returns the provider's value expression when expr is a
+// context read inside a dynamic provider subtree.
+func (b *builder) activeContextValue(expr ast.Expr) (ast.Expr, bool) {
+	if len(b.contextValues) == 0 || !isContextRead(expr) {
+		return nil, false
+	}
+	ctx, ok := contextReadTarget(expr)
+	if !ok {
+		return nil, false
+	}
+	v, found := b.contextValues[ctx]
+	if !found || v == nil {
+		return nil, false
+	}
+	return v, true
+}
+
+// staticContextValue folds a provider value that is a build-time constant:
+// it reads no signal and evaluates to a serializable value (no functions, no
+// unknowns), so consumers can fold it like a context default.
+func (b *builder) staticContextValue(expr ast.Expr) (jsvalue.Value, bool) {
+	if expr == nil {
+		return jsvalue.Value{}, false
+	}
+	if s, ok := literalString(expr); ok {
+		return jsvalue.String(s), true
+	}
+	if b.referencesSignal(expr) {
+		return jsvalue.Value{}, false
+	}
+	v := evalConstValue(expr, b.sigMap(), b.localProps)
+	if v.ContainsUnknown() {
+		return jsvalue.Value{}, false
+	}
+	if _, ok := jsvalue.JSSource(v); !ok {
+		return jsvalue.Value{}, false
+	}
+	return v, true
+}
+
+// contextReadTarget returns the context identifier of `Ctx.useContext()` /
+// `useContext(Ctx)`.
+func contextReadTarget(expr ast.Expr) (string, bool) {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok {
+		return "", false
+	}
+	if mem, ok := call.Callee.(*ast.MemberExpr); ok {
+		if id, ok := mem.Object.(*ast.Identifier); ok {
+			return id.Name, true
+		}
+	}
+	if id, ok := call.Callee.(*ast.Identifier); ok && (id.Name == "useContext" || id.Name == "use") && len(call.Args) == 1 {
+		if arg, ok := call.Args[0].(*ast.Identifier); ok {
+			return arg.Name, true
+		}
+	}
+	return "", false
+}
+
+// cloneExprMap copies a map of context value expressions so a provider can
+// override one entry for its subtree without leaking to siblings.
+func cloneExprMap(m map[string]ast.Expr) map[string]ast.Expr {
+	out := make(map[string]ast.Expr, len(m)+1)
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+// buildPortalSlot builds the built-in <Portal container={...}> (container
+// defaults to document.body).
+func (b *builder) buildPortalSlot(el *ast.JSXElement, parentID string) []SlotNode {
+	var container ast.Expr
+	for _, attr := range el.Opening.Attributes {
+		if attr != nil && !attr.Spread && attr.Name == "container" {
+			container = attr.Value
+		}
+	}
+	return b.buildPortal(&ast.JSXFragment{Children: el.Children}, container, el.Position, parentID)
+}
+
+// bridgeIslandExpr rewrites page-scope signal reads in an external island
+// subtree to island props, collecting the signal names used (their values are
+// evaluated in the page's hydration scope and handed to the island at mount).
+// Returns a cloned element so shared cached ASTs are never mutated.
+func (b *builder) bridgeIslandExpr(el *ast.JSXElement, used map[string]bool) *ast.JSXElement {
+	if el == nil {
+		return nil
+	}
+	cp := *el
+	if el.Opening != nil {
+		op := *el.Opening
+		if len(el.Opening.Attributes) > 0 {
+			op.Attributes = make([]*ast.JSXAttr, len(el.Opening.Attributes))
+			for i, attr := range el.Opening.Attributes {
+				if attr == nil {
+					continue
+				}
+				ac := *attr
+				if attr.Value != nil {
+					ac.Value = b.bridgeScopeExpr(attr.Value, used)
+				}
+				op.Attributes[i] = &ac
+			}
+		}
+		cp.Opening = &op
+	}
+	if len(el.Children) > 0 {
+		cp.Children = make([]ast.JSXChild, len(el.Children))
+		for i, child := range el.Children {
+			switch c := child.(type) {
+			case *ast.JSXExprContainer:
+				cc := *c
+				cc.Expression = b.bridgeScopeExpr(c.Expression, used)
+				cp.Children[i] = &cc
+			case *ast.JSXElementChild:
+				cc := *c
+				cc.Element = b.bridgeIslandExpr(c.Element, used)
+				cp.Children[i] = &cc
+			case *ast.JSXFragmentChild:
+				cc := *c
+				cc.Fragment = b.bridgeIslandFragment(c.Fragment, used)
+				cp.Children[i] = &cc
+			default:
+				cp.Children[i] = child
+			}
+		}
+	}
+	return &cp
+}
+
+func (b *builder) bridgeIslandFragment(frag *ast.JSXFragment, used map[string]bool) *ast.JSXFragment {
+	if frag == nil {
+		return nil
+	}
+	cp := *frag
+	if len(frag.Children) > 0 {
+		cp.Children = make([]ast.JSXChild, len(frag.Children))
+		for i, child := range frag.Children {
+			switch c := child.(type) {
+			case *ast.JSXExprContainer:
+				cc := *c
+				cc.Expression = b.bridgeScopeExpr(c.Expression, used)
+				cp.Children[i] = &cc
+			case *ast.JSXElementChild:
+				cc := *c
+				cc.Element = b.bridgeIslandExpr(c.Element, used)
+				cp.Children[i] = &cc
+			case *ast.JSXFragmentChild:
+				cc := *c
+				cc.Fragment = b.bridgeIslandFragment(c.Fragment, used)
+				cp.Children[i] = &cc
+			default:
+				cp.Children[i] = child
+			}
+		}
+	}
+	return &cp
+}
+
+func (b *builder) bridgeScopeExpr(expr ast.Expr, used map[string]bool) ast.Expr {
+	switch e := expr.(type) {
+	case *ast.Identifier:
+		if ok := b.isSignalName(e.Name); ok {
+			used[e.Name] = true
+			return &ast.MemberExpr{Object: &ast.Identifier{Name: "props"}, Property: &ast.Identifier{Name: e.Name}}
+		}
+		if b.isFuncReference(e) {
+			used["fn:"+e.Name] = true
+			return &ast.MemberExpr{Object: &ast.Identifier{Name: "props"}, Property: &ast.Identifier{Name: e.Name}}
+		}
+		if v, ok := b.localProps[e.Name]; ok && e.Name != "props" && e.Name != "children" && !strings.HasPrefix(e.Name, "__krate_") {
+			if lit := jsvalue.ToAST(v); lit != nil {
+				return lit
+			}
+		}
+		return expr
+	case *ast.CallExpr:
+		if id, ok := e.Callee.(*ast.Identifier); ok && len(e.Args) == 0 {
+			if sig := b.isSignalName(id.Name); sig {
+				used[id.Name] = true
+				return &ast.MemberExpr{Object: &ast.Identifier{Name: "props"}, Property: &ast.Identifier{Name: id.Name}}
+			}
+		}
+		cp := *e
+		cp.Callee = b.bridgeScopeExpr(e.Callee, used)
+		if len(e.Args) > 0 {
+			cp.Args = make([]ast.Expr, len(e.Args))
+			for i := range e.Args {
+				cp.Args[i] = b.bridgeScopeExpr(e.Args[i], used)
+			}
+		}
+		return &cp
+	case *ast.MemberExpr:
+		if id, ok := e.Object.(*ast.Identifier); ok && id.Name == "props" && !e.Computed {
+			if pid, ok := e.Property.(*ast.Identifier); ok && b.localFuncProps != nil && b.localFuncProps[pid.Name] {
+				used["fn:"+pid.Name] = true
+				return &ast.MemberExpr{Object: &ast.Identifier{Name: "props"}, Property: &ast.Identifier{Name: pid.Name}}
+			}
+		}
+		cp := *e
+		cp.Object = b.bridgeScopeExpr(e.Object, used)
+		if e.Computed {
+			cp.Property = b.bridgeScopeExpr(e.Property, used)
+		}
+		return &cp
+	case *ast.BinaryExpr:
+		cp := *e
+		cp.Left = b.bridgeScopeExpr(e.Left, used)
+		cp.Right = b.bridgeScopeExpr(e.Right, used)
+		return &cp
+	case *ast.UnaryExpr:
+		cp := *e
+		cp.Arg = b.bridgeScopeExpr(e.Arg, used)
+		return &cp
+	case *ast.ConditionalExpr:
+		cp := *e
+		cp.Test = b.bridgeScopeExpr(e.Test, used)
+		cp.Consequent = b.bridgeScopeExpr(e.Consequent, used)
+		cp.Alternate = b.bridgeScopeExpr(e.Alternate, used)
+		return &cp
+	case *ast.ArrayExpr:
+		cp := *e
+		if len(e.Elements) > 0 {
+			cp.Elements = make([]ast.Expr, len(e.Elements))
+			for i := range e.Elements {
+				cp.Elements[i] = b.bridgeScopeExpr(e.Elements[i], used)
+			}
+		}
+		return &cp
+	case *ast.ObjectExpr:
+		cp := *e
+		if len(e.Properties) > 0 {
+			cp.Properties = make([]*ast.ObjectProp, len(e.Properties))
+			for i, p := range e.Properties {
+				if p == nil {
+					continue
+				}
+				pc := *p
+				pc.Value = b.bridgeScopeExpr(p.Value, used)
+				if p.Computed && p.KeyExpr != nil {
+					pc.KeyExpr = b.bridgeScopeExpr(p.KeyExpr, used)
+				}
+				cp.Properties[i] = &pc
+			}
+		}
+		return &cp
+	case *ast.TemplateExpr:
+		cp := *e
+		if len(e.Parts) > 0 {
+			cp.Parts = make([]ast.Expr, len(e.Parts))
+			for i := range e.Parts {
+				cp.Parts[i] = b.bridgeScopeExpr(e.Parts[i], used)
+			}
+		}
+		return &cp
+	case *ast.ParenExpr:
+		cp := *e
+		cp.Expr = b.bridgeScopeExpr(e.Expr, used)
+		return &cp
+	case *ast.TypeAssertion:
+		cp := *e
+		cp.Expr = b.bridgeScopeExpr(e.Expr, used)
+		return &cp
+	case *ast.ArrowFn:
+		cp := *e
+		cp.Body = b.bridgeScopeStmts(e.Body, used)
+		return &cp
+	case *ast.JSXElement:
+		return b.bridgeIslandExpr(e, used)
+	case *ast.JSXFragment:
+		return b.bridgeIslandFragment(e, used)
+	}
+	return expr
+}
+
+func (b *builder) bridgeScopeStmts(stmts []ast.Stmt, used map[string]bool) []ast.Stmt {
+	if len(stmts) == 0 {
+		return stmts
+	}
+	out := make([]ast.Stmt, len(stmts))
+	for i, stmt := range stmts {
+		switch s := stmt.(type) {
+		case *ast.ReturnStmt:
+			cp := *s
+			cp.Value = b.bridgeScopeExpr(s.Value, used)
+			out[i] = &cp
+		case *ast.ExprStmt:
+			cp := *s
+			cp.Expression = b.bridgeScopeExpr(s.Expression, used)
+			out[i] = &cp
+		case *ast.VarStmt:
+			cp := *s
+			if len(s.Decls) > 0 {
+				cp.Decls = make([]*ast.VarDecl, len(s.Decls))
+				for j, d := range s.Decls {
+					if d == nil {
+						continue
+					}
+					dc := *d
+					dc.Init = b.bridgeScopeExpr(d.Init, used)
+					cp.Decls[j] = &dc
+				}
+			}
+			out[i] = &cp
+		case *ast.IfStmt:
+			cp := *s
+			cp.Test = b.bridgeScopeExpr(s.Test, used)
+			cp.Consequent = b.bridgeScopeStmts(s.Consequent, used)
+			cp.Alternate = b.bridgeScopeStmts(s.Alternate, used)
+			out[i] = &cp
+		case *ast.BlockStmt:
+			cp := *s
+			cp.Body = b.bridgeScopeStmts(s.Body, used)
+			out[i] = &cp
+		case *ast.ForStmt:
+			cp := *s
+			if s.Init != nil {
+				cp.Init = b.bridgeScopeStmts([]ast.Stmt{s.Init}, used)[0]
+			}
+			cp.Test = b.bridgeScopeExpr(s.Test, used)
+			cp.Update = b.bridgeScopeExpr(s.Update, used)
+			cp.Body = b.bridgeScopeStmts(s.Body, used)
+			out[i] = &cp
+		case *ast.WhileStmt:
+			cp := *s
+			cp.Test = b.bridgeScopeExpr(s.Test, used)
+			cp.Body = b.bridgeScopeStmts(s.Body, used)
+			out[i] = &cp
+		case *ast.DoWhileStmt:
+			cp := *s
+			cp.Body = b.bridgeScopeStmts(s.Body, used)
+			cp.Test = b.bridgeScopeExpr(s.Test, used)
+			out[i] = &cp
+		default:
+			out[i] = stmt
+		}
+	}
+	return out
+}
+
+// foldLocalConsts folds a component's local constants using the cva/cn-aware
+// attribute evaluator, returning name -> value and extending props with them.
+func (b *builder) foldLocalConsts(fn *ast.FnDecl, props valueMap, nextUseId func() string) valueMap {
+	origProps := keySet(props)
+	scope := make(valueMap, len(props)+len(b.moduleConsts)+len(b.routeHooks)+len(b.contextDefaults))
+	for k, v := range props {
+		scope[k] = v
+	}
+	for k, v := range b.moduleConsts {
+		if _, exists := scope[k]; !exists {
+			scope[k] = v
+		}
+	}
+	for k, v := range b.routeHooks {
+		if _, exists := scope[k]; !exists {
+			scope[k] = v
+		}
+	}
+	for k, v := range b.contextDefaults {
+		key := contextMarkerPrefix + k
+		if _, exists := scope[key]; !exists {
+			scope[key] = v
+		}
+	}
+	saved, savedKeys := b.localProps, b.propKeys
+	b.localProps, b.propKeys = scope, origProps
+	defer func() {
+		b.localProps = saved
+		b.propKeys = savedKeys
+	}()
+	fold := collectLocalVarsWithBuilder(fn.Body, b.sigMap(), scope, nextUseId, b)
+	b.localJSXInits = fold.jsxInits
+	b.reportFoldNotes(fold)
+	locals, inits := fold.locals, fold.inits
+	destructured := destructNames(fold.destructs)
+	// Walk locals in source declaration order so chained locals that depend
+	// on earlier locals evaluate deterministically.
+	for _, name := range fold.order {
+		if fold.leaked[name] {
+			if !origProps[name] {
+				delete(scope, name)
+			}
+		} else if v, ok := locals[name]; ok && !v.ContainsUnknown() && !v.IsFunction() && !v.IsJSX() {
+			scope[name] = v
+			if !origProps[name] {
+				props[name] = v
+			}
+		}
+		init := inits[name]
+		if init == nil || fold.changed[name] || destructured[name] {
+			continue
+		}
+		switch init.(type) {
+		case *ast.ArrayExpr, *ast.ObjectExpr, *ast.JSXElement, *ast.JSXFragment, *ast.ArrowFn:
+			continue
+		}
+		if v := b.evalAttrConst(init); !v.ContainsUnknown() && !v.IsFunction() && !v.IsJSX() {
+			locals[name] = v
+			delete(fold.leaked, name)
+			scope[name] = v
+			if !origProps[name] {
+				props[name] = v
+			}
+		}
+	}
+	return locals
+}
+
+// hasComponentChildren reports whether call-site children include a component
+// element. Such wrappers must take the IR path so nested client components keep
+// their hydration markers; the SSREval shortcut would flatten them.
+func hasComponentChildren(children []ast.JSXChild) bool {
+	for _, child := range children {
+		switch c := child.(type) {
+		case *ast.JSXElementChild:
+			if c.Element == nil || c.Element.Opening == nil {
+				continue
+			}
+			name := c.Element.Opening.Name
+			if name != "" && name[0] >= 'A' && name[0] <= 'Z' && !isNonClientBuiltinTag(name) {
+				return true
+			}
+			if c.Element.Opening != nil && hasComponentChildren(c.Element.Children) {
+				return true
+			}
+		case *ast.JSXFragmentChild:
+			if hasComponentChildren(c.Fragment.Children) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// resolveImageProps returns el with the props a component passes through to
+// <Image> resolved for this call site: rest and props spreads expand to the
+// call-site attributes, and an attribute whose value folds to a string,
+// number or boolean becomes that literal, so the lowering hook sees
+// `<Img src="/a.png"/>` through `<Image {...props}/>` or `src={src}`.
+func (b *builder) resolveImageProps(el *ast.JSXElement) *ast.JSXElement {
+	attrs, _ := b.expandForwardedSpreadAttrs(el.Opening.Attributes)
+	out := make([]*ast.JSXAttr, 0, len(attrs))
+	changed := len(attrs) != len(el.Opening.Attributes)
+	for _, a := range attrs {
+		if a == nil || a.Spread || a.Value == nil {
+			out = append(out, a)
+			continue
+		}
+		if _, isLit := a.Value.(*ast.Literal); isLit {
+			out = append(out, a)
+			continue
+		}
+		// A value that reads state keeps its initial value only; it stays
+		// dynamic so the lowering reports it.
+		if b.referencesSignal(a.Value) || b.readsLiveProp(a.Value) || b.namesLiveProp(a.Value) {
+			out = append(out, a)
+			continue
+		}
+		if lit := ScalarLiteral(b.evalValue(a.Value), a.Value.Pos()); lit != nil {
+			cp := *a
+			cp.Value = lit
+			out = append(out, &cp)
+			changed = true
+			continue
+		}
+		out = append(out, a)
+	}
+	if !changed {
+		return el
+	}
+	cp := *el
+	opening := *el.Opening
+	opening.Attributes = out
+	cp.Opening = &opening
+	return &cp
+}
+
+// namesLiveProp reports whether expr reads a live prop through its
+// destructured parameter name (`({ src }) => <Image src={src}/>`).
+func (b *builder) namesLiveProp(expr ast.Expr) bool {
+	if len(b.liveProps) == 0 {
+		return false
+	}
+	found := false
+	WalkAST(expr, func(n any) bool {
+		if id, ok := n.(*ast.Identifier); ok && b.liveProps[id.Name] {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// ScalarLiteral is the literal for a known string, number or boolean value.
+func ScalarLiteral(v jsvalue.Value, pos ast.Pos) ast.Expr {
+	switch v.Kind() {
+	case jsvalue.KindString:
+		return &ast.Literal{Position: pos, Kind: ast.StringLit, Value: v.StringValue()}
+	case jsvalue.KindNumber:
+		return &ast.Literal{Position: pos, Kind: ast.NumberLit, Value: jsvalue.NumberToString(v.NumberValue())}
+	case jsvalue.KindBool:
+		val := "false"
+		if v.BoolValue() {
+			val = "true"
+		}
+		return &ast.Literal{Position: pos, Kind: ast.BoolLit, Value: val}
+	}
+	return nil
+}
+
+// isNonClientBuiltinTag reports tags the compiler handles itself (meta, media,
+// icon) and which do not require a client component boundary.
+func isNonClientBuiltinTag(name string) bool {
+	switch name {
+	case "Head", "head", "Script", "script", "Style", "style", "Link", "Icon", "Image", "Suspense":
+		return true
+	}
+	return false
+}
+
+// keySet returns the keys of m as a set.
+func keySet(m valueMap) map[string]bool {
+	out := make(map[string]bool, len(m))
+	for k := range m {
+		out[k] = true
+	}
+	return out
+}
+
+// rendersTag reports whether source opens a <name> element. A longer tag that
+// only starts with name, such as <Popover for P, does not count.
+func rendersTag(source, name string) bool {
+	tag := "<" + name
+	for i := 0; ; {
+		at := strings.Index(source[i:], tag)
+		if at < 0 {
+			return false
+		}
+		i += at + len(tag)
+		if i == len(source) {
+			return true
+		}
+		switch c := source[i]; {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_', c == '$':
+		default:
+			return true
+		}
+	}
 }

@@ -7,7 +7,7 @@ order: 3
 # Component Library
 
 `@krate/components` is a shadcn/ui-style set of accessible UI components built
-on the Krate runtime. To recolour them, override `--krate-primary` — see
+on the Krate runtime. To recolour them, override `--krate-primary` - see
 [Theming Components](/docs/guides/theming/).
 
 ```tsx
@@ -16,78 +16,78 @@ import { Button, Card, CardGrid, Badge, Aside, Steps, Tabs, Tooltip } from '@kra
 
 ## Layout & content
 
-| Component | Description |
-|-----------|-------------|
-| `Card` | Card container with title and children |
-| `CardGrid` | Responsive grid of cards |
-| `LinkCard` | Card that renders as a link |
-| `LinkButton` | Button that renders as a link |
-| `Button` | `<button>` with variants, sizes, and `asChild` |
-| `Badge` | Small status/label pill (variants + sizes) |
-| `Code` | Inline/code block with highlighting |
-| `Aside` | Callout / aside box |
-| `Alert` | Inline alert with title/description and variants |
-| `FileTree` | File tree display (`FileTree.Item`/`FileTree.Folder`) |
-| `Steps` | Ordered steps (`Steps.Step`) with numbered indicators |
-| `Tabs` | Tabbed panels (`Tabs.List`/`Tabs.Trigger`/`Tabs.Content`) |
-| `Table` | Accessible table (`Table.Header`/`Table.Body`/`Table.Row`/`Table.Head`/`Table.Cell`/`Table.Caption`/`Table.Footer`) |
-| `Breadcrumb` | Breadcrumb trail (`Breadcrumb.List`/`Breadcrumb.Item`/`Breadcrumb.Link`/`Breadcrumb.Page`/`Breadcrumb.Separator`) |
-| `Pagination` | Prev/next + page links (pair with `paginationRange`) |
-| `Skeleton` | CSS shimmer placeholder |
+| Component | Description | Props |
+|-----------|-------------|-------|
+| `Card` | Card container with title and children | `title`, `titleAs`, `class`, `className`, `id` |
+| `CardGrid` | Responsive grid of cards | `class`, `className`, `id` |
+| `LinkCard` | Card that renders as a link | `title`, `href`, `icon`, `class`, `className`, `id` |
+| `LinkButton` | Button that renders as a link | `href`, `variant`, `size`, `icon`, `iconPosition`, `class`, `className`, `id` |
+| `Button` | `<button>` with variants, sizes, and `asChild` | `variant`, `size`, `type`, `disabled`, `asChild`, `class`, `onClick` |
+| `Badge` | Small status/label pill (variants + sizes) | `variant`, `size`, `class`, `className`, `id` |
+| `Code` | Code block with highlighting that follows light and dark, also for text that changes at run time ([guide](/docs/guides/code-highlighting/)) | `lang`, `title`, `showCopy`, `highlight` |
+| `Aside` | Callout / aside box | `type`, `title`, `icon`, `class`, `className` |
+| `Alert` | Inline alert with title/description and variants | `variant`, `title`, `class`, `className`, `id` |
+| `FileTree` | File tree display (`FileTree.Item`/`FileTree.Folder`) | `class`, `className` |
+| `Steps` | Ordered steps (`Steps.Step`) with numbered indicators | `class`, `className` |
+| `Tabs` | Tabbed panels (`Tabs.List`/`Tabs.Trigger`/`Tabs.Content`) | `defaultValue`, `class`, `className` |
+| `Table` | Accessible table (`Table.Header`/`Table.Body`/`Table.Row`/`Table.Head`/`Table.Cell`/`Table.Caption`/`Table.Footer`) | `class` |
+| `Breadcrumb` | Breadcrumb trail (`Breadcrumb.List`/`Breadcrumb.Item`/`Breadcrumb.Link`/`Breadcrumb.Page`/`Breadcrumb.Separator`) | `class` |
+| `Pagination` | Prev/next + page links (pair with `paginationRange`) | `page`, `total`, `window`, `hrefPrefix`, `param`, `class`, `id`, `className` |
+| `Skeleton` | CSS shimmer placeholder | `class` |
 
 ## Form controls
 
-| Component | Description |
-|-----------|-------------|
-| `Checkbox` | Checkbox input |
-| `RadioGroup` | Grouped radio inputs |
-| `Switch` | Toggle switch |
-| `Slider` | Range slider |
-| `Select` / `NativeSelect` | Searchable select / native `<select>` |
-| `Input` | Text input |
-| `Textarea` | Multi-line text input |
-| `Label` | Form label |
-| `Form` | Form container (`Form.Field`/`Form.Input`/`Form.Textarea`/`Form.Submit`) |
-| `OTPField` | One-time-password input |
-| `PasswordToggleField` | Password input with visibility toggle |
-| `Toggle` / `ToggleGroup` | Toggle button(s) |
+| Component | Description | Props |
+|-----------|-------------|-------|
+| `Checkbox` | Checkbox input | `name`, `value`, `defaultChecked`, `disabled`, `required`, `id`, `class`, `className`, `label` |
+| `RadioGroup` | Grouped radio inputs | `defaultValue`, `label`, `class`, `className`, `id` |
+| `Switch` | Toggle switch | `label`, `name`, `value`, `defaultChecked`, `disabled`, `required`, `id`, `class`, `className` |
+| `Slider` | Range slider | `min`, `max`, `step`, `defaultValue`, `label`, `name`, `disabled`, `id`, `class`, `className`, `onChange`, `onInput` (optional: only a slider that passes a handler hydrates) |
+| `Select` / `NativeSelect` | Searchable select / native `<select>` | Select: `options`, `placeholder`, `name`, `label`, `defaultValue`, `disabled`, `id`, `class`, `className`; NativeSelect: `name`, `label`, `placeholder`, `options`, `defaultValue`, `disabled`, `id`, `required`, `class`, `className` |
+| `Input` | Text input | `type`, `value`, `placeholder`, `name`, `id`, `disabled`, `required`, `readonly`, `autocomplete`, `class`, `onInput` |
+| `Textarea` | Multi-line text input | `value`, `placeholder`, `name`, `id`, `rows`, `disabled`, `required`, `readonly`, `class`, `onInput` |
+| `Label` | Form label | `htmlFor`, `disabled`, `required`, `class`, `className`, `id` |
+| `Form` | Form container (`Form.Field`/`Form.Input`/`Form.Textarea`/`Form.Submit`) | `action`, `method`, `class`, `className`, `id` |
+| `OTPField` | One-time-password input | `length`, `value`, `name`, `onValueChange`, `disabled`, `label`, `autoFocus`, `onComplete` |
+| `PasswordToggleField` | Password input with visibility toggle | `placeholder`, `value`, `disabled`, `id`, `name`, `showToggle`, `required`, `autoComplete`, `class`, `className` |
+| `Toggle` / `ToggleGroup` | Toggle button(s) | Toggle: `variant`, `size`, `label`, `id`, `class`, `className`; ToggleGroup: `defaultValue`, `label`, `class`, `className` |
 
 ## Overlays & navigation
 
-| Component | Description |
-|-----------|-------------|
-| `Accordion` | Collapsible sections |
-| `Collapsible` | Collapsible container |
-| `Dialog` | Modal dialog |
-| `AlertDialog` | Confirmation dialog |
-| `Popover` | Floating popover |
-| `Sheet` | Edge-anchored dialog/drawer (`Sheet.Trigger`/`Sheet.Content`/`Sheet.Close`/`Sheet.Title`/`Sheet.Description`) |
-| `Command` | Filterable command list / palette |
-| `HoverCard` | Card revealed on hover |
-| `DropdownMenu` | Menu triggered by a button |
-| `ContextMenu` | Right-click menu |
-| `MenuBar` | Horizontal menu bar |
-| `NavigationMenu` | Navigation menu |
-| `Tooltip` | Hover tooltip |
-| `Toast` | Toast notifications |
+| Component | Description | Props |
+|-----------|-------------|-------|
+| `Accordion` | Collapsible sections | `defaultValue`, `label`, `class`, `className` |
+| `Collapsible` | Collapsible container | `defaultValue`, `label`, `class`, `className` |
+| `Dialog` | Modal dialog | `label`, `defaultValue`, `defaultOpen`, `open`, `onOpenChange`, `id`, `class`, `className` |
+| `AlertDialog` | Confirmation dialog | `label`, `defaultValue`, `defaultOpen`, `open`, `onOpenChange`, `id`, `class`, `className` |
+| `Popover` | Floating popover | `label`, `defaultValue`, `defaultOpen`, `open`, `onOpenChange`, `id`, `class`, `className` |
+| `Sheet` | Edge-anchored dialog/drawer (`Sheet.Trigger`/`Sheet.Content`/`Sheet.Close`/`Sheet.Title`/`Sheet.Description`) | `label`, `defaultValue`, `defaultOpen`, `open`, `onOpenChange`, `id`, `class`, `className` |
+| `Command` | Filterable command list / palette | `items`, `placeholder`, `emptyText`, `label`, `class`, `id`, `onSelect` |
+| `HoverCard` | Card revealed on hover | `id`, `class`, `className` |
+| `DropdownMenu` | Menu triggered by a button | `label`, `defaultValue`, `defaultOpen`, `open`, `onOpenChange`, `id`, `class`, `className` |
+| `ContextMenu` | Right-click menu | `class`, `className` |
+| `MenuBar` | Horizontal menu bar | `label`, `class`, `className` |
+| `NavigationMenu` | Navigation menu | `label`, `class`, `className` |
+| `Tooltip` | Hover tooltip | `id`, `class`, `className` |
+| `Toast` | Toast notifications | `variant` |
 
 ## Feedback & display
 
-| Component | Description |
-|-----------|-------------|
-| `Progress` | Progress indicator |
-| `Avatar` | Avatar image/fallback |
-| `Separator` | Horizontal/vertical divider |
-| `AspectRatio` | Fixed aspect-ratio box |
-| `ScrollArea` | Styled scroll container |
-| `VisuallyHidden` | Accessible hidden content |
-| `Toolbar` | Toolbar of controls |
+| Component | Description | Props |
+|-----------|-------------|-------|
+| `Progress` | Progress indicator | `value`, `max`, `label`, `class`, `className`, `id` |
+| `Avatar` | Avatar image/fallback | `src`, `alt`, `fallback`, `size`, `class`, `className`, `id` |
+| `Separator` | Horizontal/vertical divider | `orientation`, `decorative`, `style`, `class`, `className`, `id` |
+| `AspectRatio` | Fixed aspect-ratio box | `ratio`, `class`, `className`, `id` |
+| `ScrollArea` | Styled scroll container | `orientation`, `maxHeight`, `label`, `class`, `className`, `id` |
+| `VisuallyHidden` | Accessible hidden content | `class`, `className`, `id` |
+| `Toolbar` | Toolbar of controls | `label`, `class`, `className` |
 
 ## Zero-JS compound components
 
 The interactive components use Krate's compiler-erased CSS signals and a
-namespaced part API, so they ship **no client JavaScript**. Compose them with
-dotted parts and literal `value`s:
+namespaced part API, so they ship **no page JavaScript bundle**. Compose them
+with dotted parts and literal `value`s:
 
 ```tsx
 <Accordion defaultValue="q1">
@@ -99,17 +99,147 @@ dotted parts and literal `value`s:
 ```
 
 This applies to `Tabs`, `Accordion`/`AccordionMultiple`, `Collapsible`,
-`RadioGroup`, `ToggleGroup`/`ToggleGroupMultiple`, `DropdownMenu`, `Popover`,
-`Dialog`, `AlertDialog`, and `Sheet`. See
+`RadioGroup`, `ToggleGroup`/`ToggleGroupMultiple`, `DropdownMenu`, `MenuBar`,
+`NavigationMenu`, `Popover`, `Dialog`, `AlertDialog`, `Sheet`, and `Toast`. See
 [CSS Scopes](/docs/core-concepts/css-signals/) for the model.
 
-`Switch`, `Checkbox`, `Progress`, `Select`, `Tooltip`, and `HoverCard` are
-built on native elements or pure CSS and need no signals at all.
+`Switch`, `Checkbox`, `Progress`, and `NativeSelect` are built on native elements
+or pure CSS. `Select`, `ContextMenu`, `Command`, `OTPField`,
+`PasswordToggleField`, `Pagination`, `Tooltip`, and `HoverCard` use runtime
+signals or event handlers and hydrate on the page (the tooltip and the hover card
+need them for Escape dismissal).
 
-Every compound component is used **namespaced** — `Breadcrumb.List`,
+Every compound component is used **namespaced** - `Breadcrumb.List`,
 `Table.Row`, `Steps.Step`, `Form.Field`, `FileTree.Folder`, `Tabs.Trigger`,
-`Dialog.Content`, and so on. The flat exports (`BreadcrumbList`, `TableRow`, …)
-still work as deprecated aliases.
+`Dialog.Content`, `Toolbar.Button`, and so on. The flat exports
+(`BreadcrumbList`, `TableRow`, ...) still work as deprecated aliases.
 
-For data-driven option sets (options known only at runtime), use the native
-`<Select options={…}/>` component rather than a scope component.
+An instance's `value`s must be literals. Each instance on a page gets its own
+option set, so two `Dialog`s can use different content `value`s.
+
+A trigger and a content may leave `value` off. Those without a value are paired
+with each other, so `<Dialog.Trigger>` and `<Dialog.Content>` with no values open
+each other (the same goes for `Sheet`, `Popover` and `DropdownMenu`). A trigger
+that no content can answer, because every content in the widget has a value and
+the trigger does not (or the other way round), is reported as `KR8351` rather
+than silently never opening.
+
+Parts generated by mapping over an array that is known at build time work like
+parts written out by hand. For options known only at runtime, use the native
+`<Select options={...}/>` component rather than a scope component; a part whose
+`value` cannot be read at build time is reported as `KR8820`.
+
+## Accessibility and keyboard
+
+Overlay and disclosure components work with a pointer through CSS alone. Pages
+that use one also inline a small (about 3 KB) keyboard and ARIA enhancer, so the
+same components are fully keyboard operable:
+
+| Component | Keyboard | ARIA |
+|-----------|----------|------|
+| `Dialog`, `AlertDialog`, `Sheet` | Enter/Space on the trigger opens and moves focus into the dialog; Tab and Shift+Tab stay inside; Escape or `Close` closes and returns focus to the trigger | trigger: `role=button`, `aria-haspopup=dialog`, `aria-expanded`, `aria-controls`; panel: `role=dialog` (`alertdialog` for `AlertDialog`), `aria-modal`, `aria-labelledby` from `*.Title`, `aria-describedby` from `*.Description` (or `label`) |
+| `Popover` | Enter/Space opens and moves focus in; Escape closes and restores focus | as above, non-modal |
+| `DropdownMenu` | Enter/Space/ArrowDown opens and focuses the first item; Up/Down/Home/End move; Escape or activating an item closes and restores focus | trigger `aria-haspopup=menu`; panel `role=menu`; items `role=menuitem` |
+| `MenuBar` | as `DropdownMenu`, plus Left/Right between menus | as `DropdownMenu` |
+| `NavigationMenu`, `Accordion`, `Collapsible` | Enter/Space toggles and keeps focus | trigger `role=button`, `aria-expanded`, `aria-controls` |
+| `Tabs` | Roving tabindex; Left/Right/Home/End select | `role=tablist` > `role=tab` with `aria-selected` |
+| `Switch`, `Checkbox` | Space toggles (a native checkbox) | `role=switch` on the Switch input, named by `label`; both submit under `name`/`value` |
+| `Select` | Enter, Space or the arrows on the button open it and focus the search field; Up/Down/Home/End move the active option, Enter chooses, Escape closes and returns to the button, Tab closes | button `role=combobox`; search field `role=combobox` with `aria-activedescendant`; options `role=option` |
+| `Command` | Up/Down/Home/End move the active option (kept in view), Enter chooses (ignored while an IME is composing) | input `role=combobox`, `aria-expanded` follows the results, `aria-activedescendant` |
+| `ContextMenu` | The trigger is focusable; the ContextMenu key or Shift+F10 opens the menu on its first item; Up/Down/Home/End move, Enter/Space choose, Escape closes and returns to the trigger | panel `role=menu`; items `role=menuitem`, `aria-disabled` for disabled ones |
+| `Tooltip`, `HoverCard` | Shown on focus and hover; Escape hides them; the pointer can move onto the tip. `asChild` on the trigger describes a real button or link without a second tab stop | trigger `aria-describedby` the content (`role=tooltip`; `role=group` for the card) |
+| `OTPField` | Typing moves to the next box; Backspace on an empty box clears the previous digit; arrows, Home and End move; paste and one-time-code autofill fill all boxes | group labelled by `label`; first box `autocomplete=one-time-code` |
+
+The hidden controller inputs are `aria-hidden` and out of the tab order, so
+nothing unnamed is announced. With JavaScript disabled, mouse and touch still
+work; keyboard operation needs the enhancer.
+
+`OTPField` names each digit ("Verification code digit 1 of 6"; set `label` to
+change the prefix) and `Command` names its input and list (`label`).
+
+### Contrast
+
+The default `--krate-primary` is `#c2410c`, which keeps white text on every
+primary `Button`, `Badge`, `LinkButton`, and active `Pagination` page at 4.5:1 or
+better (AA). `--krate-primary-text` is the same hue as readable *text* on the
+page background (lighter in dark mode), and `--krate-danger-text`,
+`--krate-success-text`, and `--krate-warning-text` do the same for status text.
+See [Theming Components](/docs/guides/theming/).
+
+### Right-to-left
+
+Component CSS uses logical properties (`margin-inline-start`,
+`inset-inline-end`, `border-inline-start`, `text-align: start`), so setting
+`dir="rtl"` on `<html>` mirrors `Steps`, `LinkCard`, `Label`,
+`PasswordToggleField`, `Table`, `Switch`, `Tooltip`, `HoverCard`, and `Popover`.
+
+A modal `Dialog`, `AlertDialog` or `Sheet` also dims the page behind it, makes it
+`inert`, locks page scrolling and, for `Dialog` and `Sheet`, closes when the
+backdrop is clicked. Set `--krate-backdrop` to change the colour.
+
+`Form.Field` links its `description` and `error` to the control inside with
+`aria-describedby` and sets `aria-invalid` when there is an error; give two fields
+with the same label different `id`s. `Card` renders its title as a heading (`h3`;
+`titleAs` changes the level), and `ScrollArea` is a named region.
+
+## Props every component takes
+
+Every component accepts `class` (with `className` as an alias) for extra classes on
+its root element, and form-like ones accept `id`. `Checkbox` and `Switch` are native
+inputs: `name`, `value`, `defaultChecked`, `disabled`, `required` and `id` go on the
+input, so they submit with a form and pair with `<Label htmlFor>`.
+
+## Controlling overlays
+
+`Dialog`, `AlertDialog`, `Sheet`, `Popover`, and `DropdownMenu` accept:
+
+| Prop | Meaning |
+|------|---------|
+| `defaultOpen` | Open the first content on load (a literal, no JS) |
+| `defaultValue` | Open the content with this literal `value` on load (no JS) |
+| `open` | Controlled state; `true` opens the first content, `false` closes it |
+| `onOpenChange` | Called with `true`/`false` whenever the overlay opens or closes |
+| `id` | Element id, a handle for the functions below |
+
+Passing `open` or `onOpenChange` hydrates a small bridge for that overlay only;
+overlays that use neither stay free of page JS.
+
+```tsx
+const [open, setOpen] = createSignal(false);
+
+<Dialog open={open()} onOpenChange={setOpen}>
+  <Dialog.Content value="c">
+    <Dialog.Title>Edit profile</Dialog.Title>
+    <Dialog.Close>Close</Dialog.Close>
+  </Dialog.Content>
+</Dialog>
+```
+
+From any client code, `openOverlay('#id', value?)`, `closeOverlay('#id')`,
+`setOverlayOpen('#id', open)`, `isOverlayOpen('#id')`, and
+`onOverlayChange('#id', cb)` drive an overlay that has an `id` (or any element
+inside it). They return `false` when the target is not an overlay.
+
+### Toasts
+
+`<Toast>` renders a toast in the page. For notifications from event handlers,
+call `toast()`; it appends to an `aria-live="polite"` region at the bottom
+corner and uses the same styles:
+
+```tsx
+import { toast } from '@krate/components';
+
+toast({ title: 'Saved', description: 'Your changes were saved.', variant: 'success' });
+```
+
+Options: `title`, `description`, `variant` (`default`, `success`, `destructive`),
+and `duration` in milliseconds (default 5000; `0` keeps it until closed).
+`toast()` returns `{ id, dismiss }` and is client-only; calling it during
+server rendering throws. It needs no `<Toast>` or other host on the page: it
+creates its own region and ships the toast styles itself, so importing `toast`
+is enough.
+
+## Not yet included
+
+These larger components are planned and not part of the library yet: Combobox,
+DatePicker/Calendar, DataTable, Carousel.

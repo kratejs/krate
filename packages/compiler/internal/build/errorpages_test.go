@@ -13,6 +13,7 @@ import (
 // emitted at the output root as 404.html/500.html: the friendly-fallback
 // documents the dev server and client router serve on render failures.
 func TestBuildErrorPages(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	pagesDir := filepath.Join(root, "src", "pages")
 	if err := os.MkdirAll(pagesDir, 0755); err != nil {
@@ -57,7 +58,7 @@ func TestBuildErrorPages(t *testing.T) {
 	}
 
 	// Manifest must not list error pages.
-	if data, err := os.ReadFile(filepath.Join(cfg.OutDir, "manifest.json")); err == nil {
+	if data, err := os.ReadFile(ManifestPath(cfg.OutDir)); err == nil {
 		if strings.Contains(string(data), "\"404\"") || strings.Contains(string(data), "\"500\"") {
 			t.Fatalf("error pages leaked into manifest:\n%.800s", data)
 		}

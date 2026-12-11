@@ -1,0 +1,7 @@
+{
+  "description": "A body over config.api.bodyParser.sizeLimit is answered 413 before the handler runs.",
+  "requests": [
+    { "method": "POST", "headers": { "Content-Type": "text/plain" }, "body": "short" },
+    { "method": "POST", "headers": { "Content-Type": "text/plain" }, "body": "this body is longer than sixteen bytes", "status": 413 }
+  ]
+}

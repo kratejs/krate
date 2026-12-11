@@ -5,18 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/kratejs/krate/packages/compiler/internal/environ"
 	"github.com/kratejs/krate/packages/compiler/internal/execx"
-	"github.com/kratejs/krate/packages/compiler/internal/tsexec"
 )
 
 // errSSRNotRunning is the shared sentinel returned by SSR operations that need a
@@ -32,14 +34,112 @@ type SSRServer struct {
 	env             []string
 	cmd             *exec.Cmd
 	done            chan struct{} // closed when the sidecar process exits
+	startedAt       time.Time     // when the current process was launched
+	lastExit        *int          // exit code of the last process, nil when killed
+	restarting      bool          // the exit was asked for by Restart
 	mu              sync.Mutex
 	running         bool
+	closed          bool // set by Shutdown: Start refuses to launch again
 	manifest        *ServerManifest
-	timeout         int // per-render timeout (ms); 0 = sidecar default
-	maxCacheSize    int // ISR cache entries; 0 = sidecar default
+	pageIdx         atomic.Pointer[pageIndex] // lookup index for manifest
+	timeout         int                       // per-render timeout (ms); 0 = sidecar default
+	maxCacheSize    int                       // ISR cache entries; 0 = sidecar default
+	cacheBytes      int64                     // render/data cache budget; 0 = sidecar default
+	nodeHeapFlag    string                    // --max-old-space-size for a node renderer, or ""
 	ppr             bool
 	pprRevalidate   int
 	rendererWorkers int
+	outDir          string
+	manifestPath    string
+	// secret authenticates the mutating internal endpoints
+	// (/__krate/ssr/revalidate, /refresh, /invalidate, /cache-invalidate).
+	secret string
+}
+
+// SetInternalSecret sets the shared secret exported to the sidecar as
+// KRATE_INTERNAL_SECRET and sent on every internal request.
+func (s *SSRServer) SetInternalSecret(secret string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.secret = secret
+}
+
+// InternalSecret returns the per-process secret used for authenticated
+// sidecar requests.
+func (s *SSRServer) InternalSecret() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.secret
+}
+
+// internalPost POSTs a JSON body to an authenticated sidecar endpoint.
+func (s *SSRServer) internalPost(endpoint string, payload any) error {
+	if !s.IsRunning() {
+		return errSSRNotRunning
+	}
+	body, _ := json.Marshal(payload)
+	req, err := http.NewRequest(http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d%s", s.port, endpoint), bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	s.mu.Lock()
+	secret := s.secret
+	s.mu.Unlock()
+	if secret != "" {
+		req.Header.Set(internalSecretHeader, secret)
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("%s: status %d: %s", endpoint, resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	return nil
+}
+
+// InvalidateDev drops a changed page's module and caches in the renderer (dev).
+func (s *SSRServer) InvalidateDev(route, source, bundlePath string) error {
+	return s.internalPost("/__krate/ssr/invalidate", map[string]string{"route": route, "source": source, "bundlePath": bundlePath})
+}
+
+// InvalidateDevRoutes refreshes the server manifest after a dev rebuild and
+// drops the renderer's cached modules for the rebuilt routes (every request-time
+// page when routes is empty, as after a full rebuild). It runs once per rebuild
+// regardless of how many browser tabs are connected.
+func (s *SSRServer) InvalidateDevRoutes(routes []string) {
+	want := make(map[string]bool, len(routes))
+	for _, r := range routes {
+		want[r] = true
+	}
+	s.mu.Lock()
+	if err := s.loadManifestLocked(); err != nil && !errors.Is(err, errServerManifestMissing) {
+		fmt.Fprintf(os.Stderr, "  %sSSR manifest not reloaded, keeping the last good one:%s %v\n", cYellow, cReset, err)
+	}
+	var pages []ManifestPage
+	if s.manifest != nil {
+		for _, p := range s.manifest.Pages {
+			if p.Source != "" && (len(want) == 0 || want[p.Route]) {
+				pages = append(pages, p)
+			}
+		}
+	}
+	s.mu.Unlock()
+	// The renderer re-reads its manifest on every invalidation, so pages
+	// added by this rebuild resolve. Send one even when no known page matches
+	// (a rebuild that adds the first request-time page).
+	if len(pages) == 0 {
+		_ = s.InvalidateDev("", "", "")
+	}
+	for _, p := range pages {
+		if err := s.InvalidateDev(p.Route, p.Source, p.BundlePath); err != nil && !errors.Is(err, errSSRNotRunning) {
+			fmt.Fprintf(os.Stderr, "  %sSSR invalidation failed (%s):%s %v\n", cYellow, p.Route, cReset, err)
+		}
+	}
 }
 
 // SetTuning configures the render timeout (ms) and ISR cache size exported to
@@ -49,6 +149,22 @@ func (s *SSRServer) SetTuning(timeoutMs, maxCacheSize int) {
 	defer s.mu.Unlock()
 	s.timeout = timeoutMs
 	s.maxCacheSize = maxCacheSize
+}
+
+// SetNodeHeapFlag sets the heap limit flag a node renderer starts with (see
+// nodeHeapArg); "" leaves V8's default.
+func (s *SSRServer) SetNodeHeapFlag(flag string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nodeHeapFlag = flag
+}
+
+// SetCacheBytes sets the memory budget of the renderer's caches, exported as
+// KRATE_SSR_CACHE_BYTES. 0 keeps the renderer's default.
+func (s *SSRServer) SetCacheBytes(n int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cacheBytes = n
 }
 
 // SetPPR configures partial-prerendering region caching for non-ISR pages,
@@ -66,6 +182,35 @@ func (s *SSRServer) SetRendererWorkers(n int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.rendererWorkers = n
+}
+
+// SetOutDir points the renderer at a custom build output directory.
+func (s *SSRServer) SetOutDir(dir string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.outDir = dir
+}
+
+// SetManifestPath overrides the server-manifest.json path read by the sidecar.
+func (s *SSRServer) SetManifestPath(path string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.manifestPath = path
+}
+
+func (s *SSRServer) manifestPathLocked() string {
+	if s.manifestPath != "" {
+		return s.manifestPath
+	}
+	return ResolveManifestPath(s.outputDirLocked(), "server-manifest.json")
+}
+
+// outputDirLocked returns the build output directory. The caller must hold s.mu.
+func (s *SSRServer) outputDirLocked() string {
+	if s.outDir != "" {
+		return s.outDir
+	}
+	return filepath.Join(s.root, "dist")
 }
 
 // SetEnv provides environment variables for the sidecar process.
@@ -95,16 +240,41 @@ func (s *SSRServer) LoadManifest() error {
 	return s.loadManifestLocked()
 }
 
-// loadManifestLocked reads the server manifest into s.manifest. The caller must
-// hold s.mu.
-func (s *SSRServer) loadManifestLocked() error {
-	manifestPath := filepath.Join(s.root, "dist", "server-manifest.json")
-	if _, err := os.Stat(manifestPath); os.IsNotExist(err) {
-		return fmt.Errorf("server-manifest.json not found in dist/ - no SSR/ISR pages to render")
+// errServerManifestMissing marks an app with no request-time pages: the build
+// writes server-manifest.json only when there is something to render. Any other
+// error from loading the manifest means it exists but cannot be used.
+var errServerManifestMissing = errors.New("server-manifest.json not found in dist/ - no SSR/ISR pages to render")
+
+// readServerManifest loads and parses the server manifest under outDir. A
+// missing file wraps errServerManifestMissing; an unreadable or corrupt one
+// returns an error naming the path.
+func readServerManifestFile(path string) (*ServerManifest, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, fmt.Errorf("%w (looked for %s)", errServerManifestMissing, path)
+		}
+		return nil, fmt.Errorf("reading SSR manifest %s: %w\n  hint: check the file permissions, or run `krate build` to regenerate it", path, err)
 	}
-	data, _ := os.ReadFile(manifestPath)
-	s.manifest = &ServerManifest{}
-	_ = json.Unmarshal(data, s.manifest)
+	m := &ServerManifest{}
+	if err := json.Unmarshal(data, m); err != nil {
+		return nil, fmt.Errorf("SSR manifest %s is corrupt: %w\n  hint: run `krate build` to regenerate it; serving would otherwise return the stale build HTML for request-time pages", path, err)
+	}
+	return m, nil
+}
+
+func readServerManifest(outDir string) (*ServerManifest, error) {
+	return readServerManifestFile(ResolveManifestPath(outDir, "server-manifest.json"))
+}
+
+// loadManifestLocked reads the server manifest into s.manifest. The caller must
+// hold s.mu. On any error the previously loaded manifest is kept.
+func (s *SSRServer) loadManifestLocked() error {
+	m, err := readServerManifestFile(s.manifestPathLocked())
+	if err != nil {
+		return err
+	}
+	s.manifest = m
 	return nil
 }
 
@@ -142,40 +312,38 @@ func (s *SSRServer) NeedsNodeRenderer() bool {
 
 // Start launches the SSR renderer server process under the configured runtime
 // (node | bun | deno). Prefers the staged driver (.krate/server-renderer.mjs)
-// bundled at build time so plain runtimes work without tsx.
+// bundled at build time so plain runtimes can execute it directly.
 func (s *SSRServer) Start() error {
 	s.mu.Lock()
 
+	if s.closed {
+		s.mu.Unlock()
+		return errors.New("SSR renderer is shut down")
+	}
 	if s.running {
 		s.mu.Unlock()
 		return nil
 	}
 
-	rendererPath := s.findRendererScript()
+	rendererPath := s.findRendererScriptLocked()
 	if rendererPath == "" {
 		s.mu.Unlock()
-		return fmt.Errorf("krate SSR renderer not found — ensure @krate/runtime is installed")
+		return fmt.Errorf("krate SSR renderer not found - ensure @krate/runtime is installed")
 	}
 
 	if err := s.loadManifestLocked(); err != nil {
 		s.mu.Unlock()
 		return err
 	}
-	manifestPath := filepath.Join(s.root, "dist", "server-manifest.json")
+	manifestPath := s.manifestPathLocked()
 
 	runtimeCmd, runtimeArgs, err := ssrRuntimeCommand(s.runtime, rendererPath)
+	if runtimeCmd == "node" {
+		runtimeArgs = withNodeHeapArg(runtimeArgs, s.nodeHeapFlag)
+	}
 	if err != nil {
 		s.mu.Unlock()
 		return err
-	}
-
-	// The legacy unstaged path launches the renderer via `npx tsx`, which shares
-	// tsx's npx install dir with every other npx caller. Hold the machine-wide
-	// npx lock across the install + startup so concurrent renderers/builds don't
-	// race on the same install (ENOTEMPTY). Released when Start returns.
-	if runtimeCmd == "npx" {
-		release := tsexec.AcquireExecLock(4 * time.Minute)
-		defer release()
 	}
 
 	env := os.Environ()
@@ -184,6 +352,8 @@ func (s *SSRServer) Start() error {
 		fmt.Sprintf("KRATE_SSR_PORT=%d", s.port),
 		fmt.Sprintf("KRATE_MANIFEST=%s", manifestPath),
 		fmt.Sprintf("KRATE_ROOT=%s", s.root),
+		fmt.Sprintf("KRATE_OUT_DIR=%s", s.outputDirLocked()),
+		fmt.Sprintf("KRATE_PARENT_PID=%d", os.Getpid()),
 	)
 	if s.timeout > 0 {
 		env = append(env, fmt.Sprintf("KRATE_SSR_TIMEOUT=%d", s.timeout))
@@ -191,8 +361,14 @@ func (s *SSRServer) Start() error {
 	if s.maxCacheSize > 0 {
 		env = append(env, fmt.Sprintf("KRATE_SSR_MAX_CACHE=%d", s.maxCacheSize))
 	}
+	if s.cacheBytes > 0 {
+		env = append(env, fmt.Sprintf("KRATE_SSR_CACHE_BYTES=%d", s.cacheBytes))
+	}
 	if s.rendererWorkers > 1 {
 		env = append(env, fmt.Sprintf("KRATE_SSR_WORKERS=%d", s.rendererWorkers))
+	}
+	if s.secret != "" {
+		env = append(env, "KRATE_INTERNAL_SECRET="+s.secret)
 	}
 	if s.ppr {
 		env = append(env, "KRATE_PPR=1")
@@ -202,33 +378,48 @@ func (s *SSRServer) Start() error {
 	}
 
 	s.cmd = exec.Command(runtimeCmd, runtimeArgs...)
+	noteSidecarRuntime("SSR renderer", runtimeCmd)
+	execx.ConfigureTree(s.cmd)
 	s.cmd.Env = env
-	s.cmd.Stdout = os.Stdout
-	s.cmd.Stderr = os.Stderr
-
-	if err := s.cmd.Start(); err != nil {
+	after := attachSidecarOutput(s.cmd, LogSrcSSR)
+	err = s.cmd.Start()
+	after()
+	if err != nil {
 		s.mu.Unlock()
 		return fmt.Errorf("starting SSR renderer: %w", err)
 	}
 
 	s.running = true
-	s.done = make(chan struct{})
+	s.startedAt = time.Now()
+	done := make(chan struct{})
+	s.done = done
 
-	// Wait for server to be ready
+	// The goroutine owns this process: a later restart gets its own cmd/done, so
+	// it must only clear the running flag when it is still the current process.
+	cmd := s.cmd
 	go func() {
-		_ = s.cmd.Wait()
+		werr := cmd.Wait()
 		s.mu.Lock()
-		s.running = false
+		if s.cmd == cmd {
+			s.running = false
+			s.lastExit = exitCodeOf(werr)
+		}
 		s.mu.Unlock()
-		close(s.done)
+		close(done)
 	}()
 	s.mu.Unlock()
 
 	// Poll for readiness
 	ready := false
 	for i := 0; i < 50; i++ { // 5 seconds max
-		time.Sleep(100 * time.Millisecond)
-		resp, err := sidecarClient.Get(fmt.Sprintf("http://localhost:%d/__krate/ssr/health", s.port))
+		select {
+		case <-done:
+			// The process died while starting (bad script, port in use).
+			s.Stop()
+			return fmt.Errorf("SSR renderer exited during startup")
+		case <-time.After(100 * time.Millisecond):
+		}
+		resp, err := sidecarClient.Get(fmt.Sprintf("http://127.0.0.1:%d/__krate/ssr/health", s.port))
 		if err == nil && resp.StatusCode == 200 {
 			ready = true
 			resp.Body.Close()
@@ -279,6 +470,92 @@ func (s *SSRServer) Stop() {
 	s.mu.Unlock()
 }
 
+// Shutdown stops the renderer for good: no supervisor restart or later Start
+// brings it back.
+func (s *SSRServer) Shutdown() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	s.Stop()
+}
+
+// Supervise restarts the renderer when it exits unexpectedly, with a growing
+// delay between attempts, until stop is closed. It blocks, so run it in a
+// goroutine after a successful Start. The renderer keeps its port and secret,
+// so everything holding the SSRServer sees the new process without re-registering.
+func (s *SSRServer) Supervise(stop <-chan struct{}) {
+	delay := 100 * time.Millisecond
+	for {
+		s.mu.Lock()
+		done := s.done
+		started := s.startedAt
+		s.mu.Unlock()
+		if done == nil {
+			return
+		}
+		select {
+		case <-stop:
+			return
+		case <-done:
+		}
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		s.mu.Lock()
+		asked, code := s.restarting, s.lastExit
+		s.restarting = false
+		s.mu.Unlock()
+		if time.Since(started) > 10*time.Second || asked {
+			delay = 100 * time.Millisecond
+		}
+		if asked {
+			printf("  %s*%s SSR renderer restarting\n", cCyan, cReset)
+		} else {
+			fmt.Fprintf(os.Stderr, "  %s! SSR renderer exited unexpectedly; restarting in %s%s\n", cYellow, delay, cReset)
+			reportServerCrashExit("SSR renderer", "exited unexpectedly", "", code)
+		}
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(delay):
+			}
+			if delay < 5*time.Second {
+				delay *= 2
+			}
+			err := s.Start()
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if err == nil {
+				fmt.Fprintf(os.Stderr, "  %s+%s SSR renderer restarted\n", cGreen, cReset)
+				clearServerCrash("SSR renderer")
+				break
+			}
+			fmt.Fprintf(os.Stderr, "  %s! SSR renderer restart failed:%s %v\n", cYellow, cReset, err)
+			reportServerCrash("SSR renderer", "restart failed: "+err.Error(), "")
+		}
+	}
+}
+
+// Restart stops the running renderer so Supervise starts it again, without
+// reporting a crash. It returns false when no renderer runs.
+func (s *SSRServer) Restart() bool {
+	s.mu.Lock()
+	if s.closed || !s.running || s.cmd == nil {
+		s.mu.Unlock()
+		return false
+	}
+	s.restarting = true
+	s.mu.Unlock()
+	s.Stop()
+	return true
+}
+
 // IsRunning returns whether the SSR server process is alive.
 func (s *SSRServer) IsRunning() bool {
 	s.mu.Lock()
@@ -291,22 +568,7 @@ func (s *SSRServer) IsRunning() bool {
 // explicit invalidation only. For time-based ISR regeneration use RefreshPage,
 // which re-renders cached variants in place without evicting them.
 func (s *SSRServer) RevalidatePage(route string) error {
-	if !s.IsRunning() {
-		return errSSRNotRunning
-	}
-
-	body, _ := json.Marshal(map[string]string{"route": route})
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Post(
-		fmt.Sprintf("http://localhost:%d/__krate/ssr/revalidate", s.port),
-		"application/json",
-		bytes.NewReader(body),
-	)
-	if err != nil {
-		return err
-	}
-	resp.Body.Close()
-	return nil
+	return s.internalPost("/__krate/ssr/revalidate", map[string]string{"route": route})
 }
 
 // RefreshPage triggers a non-destructive time-based ISR refresh for a route:
@@ -315,22 +577,7 @@ func (s *SSRServer) RevalidatePage(route string) error {
 // RevalidatePage - invalidation would clear dynamic variants and turn the next
 // request into a cache miss.
 func (s *SSRServer) RefreshPage(route string) error {
-	if !s.IsRunning() {
-		return errSSRNotRunning
-	}
-
-	body, _ := json.Marshal(map[string]string{"route": route})
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Post(
-		fmt.Sprintf("http://localhost:%d/__krate/ssr/refresh", s.port),
-		"application/json",
-		bytes.NewReader(body),
-	)
-	if err != nil {
-		return err
-	}
-	resp.Body.Close()
-	return nil
+	return s.internalPost("/__krate/ssr/refresh", map[string]string{"route": route})
 }
 
 // IsSSRPage checks if a route needs server-side rendering based on the manifest.
@@ -384,7 +631,7 @@ func (s *SSRServer) GetISRPages() []ISRPage {
 	}
 	var pages []ISRPage
 	for _, p := range s.manifest.Pages {
-		if p.Mode == "isr" {
+		if p.Mode == "isr" && !p.Segment {
 			reval := p.Revalidate
 			if reval <= 0 {
 				reval = 60
@@ -398,8 +645,88 @@ func (s *SSRServer) GetISRPages() []ISRPage {
 	return pages
 }
 
-// findPage returns the ManifestPage for a given route, or nil if not found.
-func (s *SSRServer) findPage(route string) *ManifestPage {
+// FindPageForRoute matches a URL path against route patterns (including [param] segments)
+// and returns the matching page with extracted params. Returns nil if no match.
+func (s *SSRServer) FindPageForRoute(urlPath string) (*ManifestPage, map[string]string) {
+	if s.manifest == nil {
+		return nil, nil
+	}
+	idx := s.pageIndexFor(s.manifest)
+	var buf [16]string
+	parts := splitURLPath(urlPath, buf[:])
+	for _, e := range idx.order {
+		if params, ok := e.pattern.match(parts); ok {
+			p := &idx.manifest.Pages[e.page]
+			if len(params) == 0 {
+				if len(p.Params) > 0 {
+					params = make(map[string]string, len(p.Params))
+					for k, v := range p.Params {
+						params[k] = v
+					}
+				} else {
+					params = idx.patternParams(p, parts)
+				}
+			}
+			return p, params
+		}
+	}
+	return nil, nil
+}
+
+// pageIndex is the request-time lookup structure for one manifest: the
+// matchable pages in specificity order with their patterns compiled, and the
+// dynamic pages grouped by source for patternParams.
+type pageIndex struct {
+	manifest *ServerManifest
+	// order lists non-segment pages, most specific first: static > [param] >
+	// [...catchAll] > [[...optional]].
+	order    []pageIndexEntry
+	bySource map[string][]pageIndexEntry
+}
+
+type pageIndexEntry struct {
+	page    int
+	pattern *routePattern
+}
+
+func buildPageIndex(m *ServerManifest) *pageIndex {
+	idx := &pageIndex{manifest: m, bySource: map[string][]pageIndexEntry{}}
+	all := make([]pageIndexEntry, len(m.Pages))
+	for i := range m.Pages {
+		all[i] = pageIndexEntry{page: i, pattern: compileRoutePattern(m.Pages[i].Route)}
+	}
+	sorted := append([]pageIndexEntry(nil), all...)
+	sort.SliceStable(sorted, func(a, b int) bool {
+		return compareRouteSpecificity(m.Pages[sorted[a].page].Route, m.Pages[sorted[b].page].Route) < 0
+	})
+	for _, e := range sorted {
+		if !m.Pages[e.page].Segment {
+			idx.order = append(idx.order, e)
+		}
+	}
+	// Manifest order, matching the scan patternParams replaces.
+	for _, e := range all {
+		if q := &m.Pages[e.page]; strings.Contains(q.Route, "[") {
+			idx.bySource[q.Source] = append(idx.bySource[q.Source], e)
+		}
+	}
+	return idx
+}
+
+// pageIndexFor returns the index for m, rebuilding it when the manifest was
+// replaced (dev rebuilds reload it under s.mu).
+func (s *SSRServer) pageIndexFor(m *ServerManifest) *pageIndex {
+	if idx := s.pageIdx.Load(); idx != nil && idx.manifest == m {
+		return idx
+	}
+	idx := buildPageIndex(m)
+	s.pageIdx.Store(idx)
+	return idx
+}
+
+// pageByRoute returns the manifest page with exactly this route, segment pages
+// included.
+func (s *SSRServer) pageByRoute(route string) *ManifestPage {
 	if s.manifest == nil {
 		return nil
 	}
@@ -411,44 +738,49 @@ func (s *SSRServer) findPage(route string) *ManifestPage {
 	return nil
 }
 
-// FindPageForRoute matches a URL path against route patterns (including [param] segments)
-// and returns the matching page with extracted params. Returns nil if no match.
-func (s *SSRServer) FindPageForRoute(urlPath string) (*ManifestPage, map[string]string) {
-	if s.manifest == nil {
-		return nil, nil
-	}
-	for i := range s.manifest.Pages {
-		p := &s.manifest.Pages[i]
-		if params, ok := matchRoute(urlPath, p.Route); ok {
-			return p, params
+// patternParams returns the dynamic params of a pre-generated page (a
+// generateStaticParams variant such as "/blog/hello", whose route is a plain
+// path) from the [param] route its source file also serves. Without them the
+// page would render with empty params at request time.
+func (idx *pageIndex) patternParams(page *ManifestPage, parts []string) map[string]string {
+	for _, e := range idx.bySource[page.Source] {
+		if idx.manifest.Pages[e.page].Route == page.Route {
+			continue
+		}
+		if params, ok := e.pattern.match(parts); ok {
+			return params
 		}
 	}
-	return nil, nil
+	return nil
 }
 
-func (s *SSRServer) findRendererScript() string {
-	// Prefer the bundled driver staged into dist by the build (runs with plain
-	// node, no npx/tsx dependency at serve time).
-	staged := filepath.Join(s.root, "dist", ".krate", "server-renderer.mjs")
-	if _, err := os.Stat(staged); err == nil {
-		abs, _ := filepath.Abs(staged)
-		return abs
+// findRendererScriptLocked resolves the renderer script. The caller must hold
+// s.mu.
+func (s *SSRServer) findRendererScriptLocked() string {
+	// Prefer the bundled driver staged into dist by the build. If it is missing
+	// (for example an older dist), bundle the renderer now so serve never needs
+	// a TypeScript runtime.
+	outDir := s.outputDirLocked()
+	staged := filepath.Join(outDir, ".krate", "server-renderer.mjs")
+	if _, err := os.Stat(staged); err != nil {
+		staged = stageServerRenderer(childStderr(), s.root, outDir)
+		if staged == "" {
+			return ""
+		}
 	}
-	return findServerRendererSource(s.root)
+	abs, _ := filepath.Abs(staged)
+	return abs
 }
 
-// ssrRuntimeCommand returns the exec command + args that launch the SSR
+// ssrRuntimeCommand returns the exec command + args that launch the bundled SSR
 // renderer script under the configured runtime. bun and deno get the flags the
 // renderer needs (network to listen, filesystem to read dist + the ISR cache).
-// When the script is raw TypeScript source (no staged driver), node runs it via
-// tsx (legacy dev path).
 func ssrRuntimeCommand(runtime, rendererPath string) (string, []string, error) {
-	isTS := strings.HasSuffix(strings.ToLower(rendererPath), ".ts")
+	if strings.EqualFold(filepath.Ext(rendererPath), ".ts") {
+		return "", nil, fmt.Errorf("SSR renderer must be bundled JavaScript, got %s", rendererPath)
+	}
 	switch runtime {
 	case "", "node":
-		if isTS {
-			return "npx", []string{"--yes", "tsx", rendererPath}, nil
-		}
 		return "node", []string{rendererPath}, nil
 	case "bun":
 		return "bun", append([]string{"run"}, rendererPath), nil
@@ -509,9 +841,9 @@ func findServerRendererSource(root string) string {
 // stageServerRenderer bundles the @krate/runtime server-renderer entrypoint into
 // a standalone node-runnable ESM driver at <outDir>/.krate/server-renderer.mjs.
 // The driver bundles the SSR runtime (server.ts) so `krate serve` only needs a
-// plain `node <driver>` process instead of `npx tsx <source>.ts`. Returns the
-// absolute staged path, or "" if the source couldn't be located or bundled.
-func stageServerRenderer(root, outDir string) string {
+// plain runtime process. Returns the absolute staged path, or "" if the source
+// couldn't be located or bundled.
+func stageServerRenderer(stderr io.Writer, root, outDir string) string {
 	source := findServerRendererSource(root)
 	if source == "" {
 		return ""
@@ -523,7 +855,7 @@ func stageServerRenderer(root, outDir string) string {
 	}
 	outPath := filepath.Join(stageDir, "server-renderer.mjs")
 
-	result := api.Build(api.BuildOptions{
+	result := esbuildBuild(api.BuildOptions{
 		AbsWorkingDir: root,
 		Bundle:        true,
 		Format:        api.FormatESModule,
@@ -541,7 +873,7 @@ func stageServerRenderer(root, outDir string) string {
 
 	if len(result.Errors) > 0 {
 		for _, e := range result.Errors {
-			fmt.Fprintf(os.Stderr, "  %sSSR renderer bundle error:%s %s\n", cYellow, cReset, e.Text)
+			fmt.Fprintf(stderr, "  %sSSR renderer bundle error:%s %s\n", cYellow, cReset, e.Text)
 		}
 		return ""
 	}
@@ -559,22 +891,54 @@ func readFileString(path string) string {
 }
 
 func matchRoute(urlPath, pattern string) (map[string]string, bool) {
-	urlParts := strings.Split(strings.Trim(urlPath, "/"), "/")
-	patParts := strings.Split(strings.Trim(pattern, "/"), "/")
+	return matchRoutePattern(urlPath, pattern)
+}
 
-	if len(urlParts) != len(patParts) {
-		return nil, false
+// stageCacheRuntime bundles the @krate/runtime data-cache runtime (the
+// Next-style fetch wrapper and the shared cache state) into
+// <outDir>/.krate/cache-runtime.mjs for the Node API/action sidecar, which
+// imports it at startup (KRATE_CACHE_RUNTIME) so fetch cache options and tag
+// invalidation work in API routes and server actions. Returns "" (after
+// printing why) when the runtime source cannot be found or bundled.
+func stageCacheRuntime(root, outDir string) string {
+	source := findServerRendererSource(root)
+	if source == "" {
+		eprintf("  %sWarning: @krate/runtime not found; fetch cache options are not applied in Node API routes and actions%s\n", cYellow, cReset)
+		return ""
 	}
-
-	params := make(map[string]string)
-	for i, pp := range patParts {
-		if strings.HasPrefix(pp, "[") && strings.HasSuffix(pp, "]") {
-			paramName := pp[1 : len(pp)-1]
-			params[paramName] = urlParts[i]
-		} else if pp != urlParts[i] {
-			return nil, false
+	stageDir := filepath.Join(outDir, ".krate")
+	if err := os.MkdirAll(stageDir, 0755); err != nil {
+		return ""
+	}
+	outPath := filepath.Join(stageDir, "cache-runtime.mjs")
+	result := esbuildBuild(api.BuildOptions{
+		AbsWorkingDir: root,
+		Bundle:        true,
+		Format:        api.FormatESModule,
+		Platform:      api.PlatformNode,
+		Outfile:       outPath,
+		Write:         true,
+		LogLevel:      api.LogLevelSilent,
+		Stdin: &api.StdinOptions{
+			Loader: api.LoaderTS,
+			Contents: "import { patchFetch, cacheRuntime } from './cache-scope.js';\n" +
+				"import { loadCacheAdapter, installCacheAdapter, cacheSpecFromEnv } from './cache-adapter.js';\n" +
+				"cacheRuntime();\npatchFetch();\n" +
+				"const spec = cacheSpecFromEnv(process.env);\n" +
+				"if (spec && spec.adapter && spec.adapter !== 'memory') {\n" +
+				"  try { const adapter = await loadCacheAdapter(spec); if (adapter) installCacheAdapter(adapter, spec); }\n" +
+				"  catch (e) { console.error('[krate] cache adapter failed to start; using the in-process data cache:', e); }\n" +
+				"}\n",
+			ResolveDir: filepath.Dir(source),
+			Sourcefile: "krate-cache-runtime.ts",
+		},
+	})
+	if len(result.Errors) > 0 {
+		for _, e := range result.Errors {
+			eprintf("  %sCache runtime bundle error:%s %s\n", cYellow, cReset, e.Text)
 		}
+		return ""
 	}
-
-	return params, true
+	abs, _ := filepath.Abs(outPath)
+	return abs
 }

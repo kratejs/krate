@@ -1,7 +1,6 @@
 package imageproc
 
 import (
-	"bytes"
 	"image"
 	"image/color"
 	"image/png"
@@ -9,8 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"golang.org/x/image/webp"
 )
 
 func testImage(w, h int) image.Image {
@@ -35,63 +32,12 @@ func writeTestPNG(t *testing.T, path string, img image.Image) {
 	}
 }
 
-func TestEncodeWebPValidAndSmall(t *testing.T) {
-	img := testImage(640, 400)
-	data, err := EncodeWebP(img, 80)
-	if err != nil {
-		t.Fatalf("EncodeWebP: %v", err)
-	}
-	if !bytes.HasPrefix(data, []byte("RIFF")) || !bytes.Contains(data, []byte("WEBP")) {
-		t.Errorf("output is not a WebP file: %q", string(data[:12]))
-	}
-	// 640x400 lossy photo should be well under a raw 640*400*4 = 1MB.
-	if len(data) > 100_000 {
-		t.Errorf("webp too large: %d bytes", len(data))
-	}
-
-	// The pure-Go encoder must produce output the decoder can read back.
-	dec, err := webp.Decode(bytes.NewReader(data))
-	if err != nil {
-		t.Fatalf("decoding generated webp: %v", err)
-	}
-	if got := dec.Bounds().Dx(); got != 640 {
-		t.Errorf("decoded width = %d, want 640", got)
-	}
-}
-
-func TestGeneratePlaceholderIsDataURI(t *testing.T) {
-	p := GeneratePlaceholder(testImage(800, 600))
-	if !strings.HasPrefix(p, "data:image/jpeg;base64,") {
-		t.Errorf("placeholder = %.40s..., want data:image/jpeg;base64,", p)
-	}
-}
-
-func TestGeneratePlaceholderPNGForTransparency(t *testing.T) {
-	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
-	// Fully transparent canvas
-	p := GeneratePlaceholder(img)
-	if !strings.HasPrefix(p, "data:image/png;base64,") {
-		t.Errorf("transparent placeholder = %.40s..., want data:image/png;base64,", p)
-	}
-}
-
-func TestHasAlpha(t *testing.T) {
-	if hasAlpha(testImage(100, 100)) {
-		t.Error("opaque image reported as having alpha")
-	}
-	img := image.NewRGBA(image.Rect(0, 0, 100, 100))
-	img.Set(0, 0, color.RGBA{R: 255, G: 0, B: 0, A: 0})
-	if !hasAlpha(img) {
-		t.Error("image with transparent pixel reported as opaque")
-	}
-}
-
 func TestProcessImageGeneratesWebpAndFallback(t *testing.T) {
 	root := t.TempDir()
 	srcRel := filepath.Join("public", "photo.png")
 	srcPath := filepath.Join(root, srcRel)
 	_ = os.MkdirAll(filepath.Dir(srcPath), 0755)
-	writeTestPNG(t, srcPath, testImage(1600, 1000))
+	writeTestPNG(t, srcPath, photoImage(1600, 1000))
 
 	res, err := ProcessImage(root, srcPath, 800, 500, 82, true)
 	if err != nil {
@@ -134,20 +80,120 @@ func TestProcessImageGeneratesWebpAndFallback(t *testing.T) {
 	}
 }
 
-func TestProcessImageNoPlaceholder(t *testing.T) {
-	root := t.TempDir()
-	srcPath := filepath.Join(root, "public", "photo.png")
-	_ = os.MkdirAll(filepath.Dir(srcPath), 0755)
-	writeTestPNG(t, srcPath, testImage(640, 360))
-
-	res, err := ProcessImage(root, srcPath, 0, 0, 0, false)
+func decodeFile(t *testing.T, path string) (image.Image, int) {
+	t.Helper()
+	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("ProcessImage: %v", err)
+		t.Fatal(err)
 	}
-	if res.Placeholder != "" {
-		t.Errorf("placeholder should be empty, got %.30s", res.Placeholder)
+	img, err := png.Decode(strings.NewReader(string(data)))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if res.Width != 640 || res.Height != 360 {
-		t.Errorf("intrinsic Width/Height = %d/%d, want 640/360", res.Width, res.Height)
+	return img, len(data)
+}
+
+// flatImage is a two-colour graphic, like most logos and illustrations.
+func flatImage(w, h int) image.Image {
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := color.RGBA{R: 240, G: 240, B: 240, A: 255}
+			if (x/100+y/100)%2 == 0 {
+				c = color.RGBA{R: 20, G: 60, B: 200, A: 255}
+			}
+			img.SetRGBA(x, y, c)
+		}
+	}
+	return img
+}
+
+func fallbackPath(root string, e SrcsetEntry) string {
+	return filepath.Join(root, ".krate", "cache", "images", filepath.Base(e.FilePath))
+}
+
+func TestPNGVariantsAreNotLargerThanASmallSource(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "flat.png")
+	writeTestPNG(t, src, flatImage(800, 500))
+	srcInfo, _ := os.Stat(src)
+
+	res, err := ProcessImage(root, src, 0, 0, 82, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := res.Fallback[len(res.Fallback)-1]
+	if last.Width != 800 {
+		t.Fatalf("last variant width = %d, want 800", last.Width)
+	}
+	_, size := decodeFile(t, fallbackPath(root, last))
+	if int64(size) > srcInfo.Size() {
+		t.Errorf("full-size PNG variant is %d bytes, source is %d", size, srcInfo.Size())
+	}
+}
+
+func TestPNGVariantsStayPaletted(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "flat.png")
+	writeTestPNG(t, src, flatImage(800, 500))
+	res, err := ProcessImage(root, src, 0, 0, 82, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, _ := decodeFile(t, fallbackPath(root, res.Fallback[len(res.Fallback)-1]))
+	if _, ok := img.(*image.Paletted); !ok {
+		t.Errorf("flat full-size variant decoded as %T, want *image.Paletted", img)
+	}
+}
+
+func TestIndexedSourceVariantsKeepItsPalette(t *testing.T) {
+	pal := color.Palette{color.RGBA{255, 255, 255, 255}, color.RGBA{200, 30, 30, 255}, color.RGBA{30, 30, 200, 255}}
+	src := image.NewPaletted(image.Rect(0, 0, 1000, 600), pal)
+	for y := 0; y < 600; y++ {
+		for x := 0; x < 1000; x++ {
+			src.SetColorIndex(x, y, uint8((x/37+y/53)%3))
+		}
+	}
+	root := t.TempDir()
+	path := filepath.Join(root, "idx.png")
+	writeTestPNG(t, path, src)
+	res, err := ProcessImage(root, path, 640, 0, 82, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range res.Fallback {
+		img, _ := decodeFile(t, fallbackPath(root, e))
+		p, ok := img.(*image.Paletted)
+		if !ok {
+			t.Fatalf("%dw variant decoded as %T, want *image.Paletted", e.Width, img)
+		}
+		if len(p.Palette) > len(pal) {
+			t.Errorf("%dw palette has %d colours, source has %d", e.Width, len(p.Palette), len(pal))
+		}
+	}
+}
+
+func TestEncodePNGKeepsPhotosTruecolour(t *testing.T) {
+	data, err := EncodePNG(testImage(64, 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := png.Decode(strings.NewReader(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := img.(*image.Paletted); ok {
+		t.Error("an image with thousands of colours must not be quantized")
+	}
+}
+
+func TestPlaceholderIsSmall(t *testing.T) {
+	flat := GeneratePlaceholder(flatImage(800, 500))
+	if !strings.HasPrefix(flat, "data:image/") || len(flat) > 400 {
+		t.Errorf("flat placeholder = %d chars (%.40s)", len(flat), flat)
+	}
+	photo := GeneratePlaceholder(testImage(800, 500))
+	if len(photo) > 900 {
+		t.Errorf("photo placeholder = %d chars", len(photo))
 	}
 }

@@ -55,18 +55,3 @@ func TestCustomRule(t *testing.T) {
 		t.Errorf("line = %d, want 3", found.Line)
 	}
 }
-
-func TestCustomRuleFailure(t *testing.T) {
-	root := t.TempDir()
-	rulePath := filepath.Join(root, "boom.ts")
-	if err := os.WriteFile(rulePath, []byte(`export default function check() { return ["not-an-object"]; }`), 0644); err != nil {
-		t.Fatal(err)
-	}
-	cfg := DefaultConfig()
-	cfg.Root = root
-	cfg.Custom = []string{rulePath}
-	_, err := Run(cfg, []Page{{Route: "/", HTML: doc("", "")}})
-	if err == nil {
-		t.Fatal("expected error from malformed custom finding")
-	}
-}

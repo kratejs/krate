@@ -9,7 +9,6 @@ import (
 
 	"github.com/kratejs/krate/packages/compiler/ast"
 	"github.com/kratejs/krate/packages/compiler/internal/bundler"
-	"github.com/kratejs/krate/packages/compiler/internal/config"
 	"github.com/kratejs/krate/packages/compiler/internal/gohost"
 	"github.com/kratejs/krate/packages/compiler/internal/gotsgen"
 	"github.com/kratejs/krate/packages/compiler/internal/irtree"
@@ -25,12 +24,13 @@ func loadGoAPIManifest(path string) ([]gohost.RouteEntry, time.Time, error) {
 	return gohost.LoadManifest(path)
 }
 
-func goAPIRouteMatches(method, path string, routes []gohost.RouteEntry) bool {
-	return gohost.RouteMatches(method, path, routes)
+// goAPIAllowedMethods lists the methods Go routes define for a path.
+func goAPIAllowedMethods(path string, routes []gohost.RouteEntry) ([]string, bool) {
+	return gohost.AllowedMethods(path, routes)
 }
 
-func writeGoAPIModule(modDir, apiSrcDir, root string, cfg config.GoCfg) (string, error) {
-	return gohost.WriteModule(modDir, apiSrcDir, root, cfg)
+func goAPIRouteMatches(method, path string, routes []gohost.RouteEntry) bool {
+	return gohost.RouteMatches(method, path, routes)
 }
 
 // goInitHinted guards the one-time `krate go:init` nudge per process.
@@ -49,10 +49,10 @@ func (b *Builder) BuildAllGoAPI() error {
 		_ = os.Remove(gohost.RoutesManifestPath(b.Root))
 		return nil
 	}
-	fmt.Printf("  %s▶%s Go host %d route(s), %d component(s) → %s\n", cGreen, cReset, len(info.Routes), info.Components, info.BinPath)
+	printf("  %s>%s Go host %d route(s), %d component(s) -> %s\n", cGreen, cReset, len(info.Routes), info.Components, info.BinPath)
 	if !goInitHinted && gohost.SetupMissing(b.Root) {
 		goInitHinted = true
-		fmt.Fprintf(os.Stderr, "  %s·%s Go editor intellisense isn't set up yet - run %skrate go:init%s\n", cYellow, cReset, cCyan, cReset)
+		fmt.Fprintf(b.stderr(), "  %s-%s Go editor intellisense isn't set up yet - run %skrate go:init%s\n", cYellow, cReset, cCyan, cReset)
 	}
 	return nil
 }

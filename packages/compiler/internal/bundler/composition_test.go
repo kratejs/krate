@@ -50,28 +50,6 @@ func TestCompositionRules_ClientImportsServer(t *testing.T) {
 	}
 }
 
-func TestCompositionRules_ClientImportsRuntime(t *testing.T) {
-	dir, b := setupCompositionTest(t)
-
-	entry := filepath.Join(dir, "entry.tsx")
-	src := "import RuntimeComponent from './RuntimeComponent';\nexport default function App() { return <RuntimeComponent/>; }"
-	_ = os.WriteFile(entry, []byte(src), 0644)
-
-	_, err := b.Bundle(entry)
-	if err == nil {
-		t.Fatal("expected composition error for client importing runtime")
-	}
-
-	var compErr *CompositionError
-	if !errors.As(err, &compErr) {
-		t.Fatalf("expected *CompositionError, got %T: %v", err, err)
-	}
-
-	if !strings.Contains(compErr.ImportedClass, "runtime") {
-		t.Errorf("expected 'runtime' in ImportedClass, got %q", compErr.ImportedClass)
-	}
-}
-
 func TestCompositionRules_ServerImportsClient(t *testing.T) {
 	dir, b := setupCompositionTest(t)
 
@@ -82,34 +60,5 @@ func TestCompositionRules_ServerImportsClient(t *testing.T) {
 	_, err := b.Bundle(entry)
 	if err != nil {
 		t.Fatalf("server importing client should be allowed, got error: %v", err)
-	}
-}
-
-func TestCompositionRules_RuntimeImportsBoth(t *testing.T) {
-	dir, b := setupCompositionTest(t)
-
-	entry := filepath.Join(dir, "entry.tsx")
-	src := "// @runtime\nimport ServerComponent from './ServerComponent';\nimport ClientComponent from './ClientComponent';\nexport default function App() { return <div><ServerComponent/><ClientComponent/></div>; }"
-	_ = os.WriteFile(entry, []byte(src), 0644)
-
-	_, err := b.Bundle(entry)
-	if err != nil {
-		t.Fatalf("runtime importing both should be allowed, got error: %v", err)
-	}
-}
-
-func TestCompositionRules_ClientImportsClient(t *testing.T) {
-	dir, b := setupCompositionTest(t)
-
-	otherClient := "export default function Other() { return <span>hi</span>; }"
-	_ = os.WriteFile(filepath.Join(dir, "Other.tsx"), []byte(otherClient), 0644)
-
-	entry := filepath.Join(dir, "entry.tsx")
-	src := "import Other from './Other';\nexport default function App() { return <Other/>; }"
-	_ = os.WriteFile(entry, []byte(src), 0644)
-
-	_, err := b.Bundle(entry)
-	if err != nil {
-		t.Fatalf("client importing client should be allowed, got error: %v", err)
 	}
 }

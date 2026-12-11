@@ -22,6 +22,9 @@
     "node": ">=20"
   },
   "main": "src/index.ts",
+  "sideEffects": [
+    "*.css"
+  ],
   "exports": {
     ".": "./src/index.ts",
     "./accordion": "./src/accordion/accordion.tsx",
@@ -37,6 +40,7 @@
     "./card-grid": "./src/card-grid/card-grid.tsx",
     "./checkbox": "./src/checkbox/checkbox.tsx",
     "./code": "./src/code/code.tsx",
+    "./code.css": "./src/code/code.css",
     "./collapsible": "./src/collapsible/collapsible.tsx",
     "./command": "./src/command/command.tsx",
     "./context-menu": "./src/context-menu/context-menu.tsx",
@@ -79,14 +83,15 @@
     "*.ts",
     "*.tsx",
     "*.css",
-    "src"
+    "src",
+    "NOTICE"
   ],
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "node ../../node_modules/typescript7/bin/tsc --noEmit"
   },
   "peerDependencies": {
-    "@krate/runtime": "^0.0.1"
+    "@krate/runtime": "^0.1.0"
   },
   "devDependencies": {
     "@krate/runtime": "workspace:*",

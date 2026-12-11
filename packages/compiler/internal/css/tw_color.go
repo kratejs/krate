@@ -49,11 +49,15 @@ func resolveAlpha(a string) (string, bool) {
 // the theme and returns the CSS color. When alpha is set and the color is a hex
 // value it is re-emitted as `rgb(r g b / a)`.
 func colorValue(key, alpha string, theme TailwindTheme) (string, bool) {
-	if v, ok := theme.BgColors[key]; ok {
+	resolved := func(v string) (string, bool) {
+		v = theme.themeRef("color-"+key, v)
 		if a, ok := resolveAlpha(alpha); ok {
 			return withAlpha(v, a), true
 		}
 		return v, true
+	}
+	if v, ok := theme.BgColors[key]; ok {
+		return resolved(v)
 	}
 	// shade form: <name>-<shade>. Shade names may be numeric (500) or custom
 	// (light), so split on the last hyphen rather than requiring digits.
@@ -61,65 +65,47 @@ func colorValue(key, alpha string, theme TailwindTheme) (string, bool) {
 		name, shade := key[:i], key[i+1:]
 		if shades, ok := theme.Colors[name]; ok {
 			if hex, ok := shades[shade]; ok {
-				if a, ok := resolveAlpha(alpha); ok {
-					return withAlpha(hex, a), true
-				}
-				return hex, true
+				return resolved(hex)
 			}
 		}
 	}
 	// flat / DEFAULT: `bg-brand` -> colors.brand.DEFAULT
 	if shades, ok := theme.Colors[key]; ok {
 		if hex, ok := shades["DEFAULT"]; ok {
-			if a, ok := resolveAlpha(alpha); ok {
-				return withAlpha(hex, a), true
-			}
-			return hex, true
+			return resolved(hex)
 		}
 	}
 	// arbitrary: [#ff0000]/[rgb(...)]
-	if strings.HasPrefix(key, "[") && strings.HasSuffix(key, "]") {
-		val := key[1 : len(key)-1]
-		if a, ok := resolveAlpha(alpha); ok {
-			return withAlpha(val, a), true
+	if inner, hint, ok := arbitraryValue(key); ok {
+		if hint != "" && hint != "color" {
+			return "", false
 		}
-		return val, true
+		return resolved(inner)
 	}
 	return "", false
 }
 
-// withAlpha converts a hex or rgb color to an `rgb(r g b / a)` form when the
-// input is a 3/6-digit hex; other values are returned unchanged.
+// withAlpha applies an alpha component to a color. 3/6-digit hex colors become
+// `rgb(r g b / a)`; any other color (oklch, var(), named, ...) is mixed with
+// transparent so the alpha is never silently dropped.
 func withAlpha(color, alpha string) string {
 	hex := strings.TrimPrefix(color, "#")
 	if len(hex) == 3 {
 		hex = string([]byte{hex[0], hex[0], hex[1], hex[1], hex[2], hex[2]})
 	}
-	if len(hex) != 6 {
-		return color
+	if strings.HasPrefix(color, "#") && len(hex) == 6 {
+		r, err1 := strconv.ParseUint(hex[0:2], 16, 8)
+		g, err2 := strconv.ParseUint(hex[2:4], 16, 8)
+		b, err3 := strconv.ParseUint(hex[4:6], 16, 8)
+		if err1 == nil && err2 == nil && err3 == nil {
+			return "rgb(" + strconv.Itoa(int(r)) + " " + strconv.Itoa(int(g)) + " " + strconv.Itoa(int(b)) + " / " + alpha + ")"
+		}
 	}
-	r, err1 := strconv.ParseUint(hex[0:2], 16, 8)
-	g, err2 := strconv.ParseUint(hex[2:4], 16, 8)
-	b, err3 := strconv.ParseUint(hex[4:6], 16, 8)
-	if err1 != nil || err2 != nil || err3 != nil {
-		return color
+	pct := alpha
+	if f, err := strconv.ParseFloat(alpha, 64); err == nil {
+		pct = formatNum(f*100) + "%"
 	}
-	return "rgb(" + strconv.Itoa(int(r)) + " " + strconv.Itoa(int(g)) + " " + strconv.Itoa(int(b)) + " / " + alpha + ")"
-}
-
-// transparentVersion returns the color at zero alpha, used as the automatic
-// fallback for gradient stops (Tailwind emits the same hue at 0 alpha rather
-// than plain `transparent`, which would fade toward black). Returns
-// `transparent` for color forms it cannot rewrite.
-func transparentVersion(color string) string {
-	if a := withAlpha(color, "0"); a != color {
-		return a
-	}
-	c := strings.TrimSpace(color)
-	if strings.HasPrefix(c, "rgb(") && strings.HasSuffix(c, ")") {
-		return strings.TrimSuffix(c, ")") + " / 0)"
-	}
-	return "transparent"
+	return "color-mix(in oklab, " + color + " " + pct + ", transparent)"
 }
 
 // negateValue returns the negated form of a length/number value, preserving

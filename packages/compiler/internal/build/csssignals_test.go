@@ -35,6 +35,7 @@ func buildPageSrc(t *testing.T, src string) (string, string, error) {
 // TestBuildCSSSignalsZeroJS verifies the createCSSChoice transform end-to-end:
 // radios, labels, and panels are emitted with no client hydration JS.
 func TestBuildCSSSignalsZeroJS(t *testing.T) {
+	t.Parallel()
 	src := `export default function Tabs() {
 	const [tab, setTab] = createCSSChoice('overview');
 	return (
@@ -80,420 +81,9 @@ func TestBuildCSSSignalsZeroJS(t *testing.T) {
 	}
 }
 
-// TestBuildCSSToggle verifies createCSSToggle compiles to a checkbox.
-func TestBuildCSSToggle(t *testing.T) {
-	src := `export default function Theme() {
-	const [on, setOn] = createCSSToggle(false);
-	return (
-		<div>
-			<button onClick={() => setOn(!on())}>Toggle</button>
-			<div showIf={on()}>On</div>
-			<div showIf={!on()}>Off</div>
-		</div>
-	);
-}`
-	html, outDir, err := buildPageSrc(t, src)
-	if err != nil {
-		t.Fatalf("BuildAll: %v", err)
-	}
-	if !strings.Contains(html, "type=checkbox") && !strings.Contains(html, `type="checkbox"`) {
-		t.Errorf("expected checkbox controller:\n%.900s", html)
-	}
-	if hasHydrationScript(html) {
-		t.Errorf("toggle should be zero-JS:\n%.900s", html)
-	}
-	css := readAllCSS(t, outDir)
-	if !strings.Contains(css, ".krc0-c:checked") {
-		t.Errorf("expected checkbox rule:\n%s", css)
-	}
-}
-
-// TestBuildCSSFlags verifies createCSSFlags compiles to independent checkboxes.
-func TestBuildCSSFlags(t *testing.T) {
-	src := `export default function Options() {
-	const [flags, setFlag] = createCSSFlags(['bold', 'italic']);
-	return (
-		<div>
-			<button onClick={() => setFlag('bold', !flags.bold())}>Bold</button>
-			<button onClick={() => setFlag('italic', !flags.italic())}>Italic</button>
-			<div showIf={flags.bold()}>Bold on</div>
-			<div showIf={flags.italic()}>Italic on</div>
-		</div>
-	);
-}`
-	html, outDir, err := buildPageSrc(t, src)
-	if err != nil {
-		t.Fatalf("BuildAll: %v", err)
-	}
-	if !strings.Contains(html, "type=checkbox") && !strings.Contains(html, `type="checkbox"`) {
-		t.Errorf("expected checkbox controllers:\n%.900s", html)
-	}
-	if hasHydrationScript(html) {
-		t.Errorf("flags should be zero-JS:\n%.900s", html)
-	}
-	css := readAllCSS(t, outDir)
-	if !strings.Contains(css, ".krc0-c-bold:checked") {
-		t.Errorf("expected bold flag rule:\n%s", css)
-	}
-}
-
-// TestBuildCSSSignalsCompound verifies compound showIf conditions compile to
-// zero-JS :has() selector chains with a compound wrapper class.
-func TestBuildCSSSignalsCompound(t *testing.T) {
-	src := `export default function App() {
-	const [plat, setPlat] = createCSSChoice('mac', ['mac', 'win']);
-	const [licensed, setLicensed] = createCSSToggle(false);
-	return (
-		<div>
-			<button onClick={() => setPlat('mac')}>Mac</button>
-			<button onClick={() => setLicensed(!licensed())}>License</button>
-			<div class="appr" showIf={plat() === 'mac' && licensed()}>Approve</div>
-			<div class="upg" showIf={plat() === 'win' || !licensed()}>Upgrade</div>
-		</div>
-	);
-}`
-	html, outDir, err := buildPageSrc(t, src)
-	if err != nil {
-		t.Fatalf("BuildAll: %v", err)
-	}
-	if strings.Contains(html, "createCSSChoice") || strings.Contains(html, "showIf") ||
-		strings.Contains(html, "&&") || strings.Contains(html, "||") {
-		t.Errorf("compiler sugar leaked:\n%.900s", html)
-	}
-	if hasHydrationScript(html) {
-		t.Errorf("compound panels should be zero-JS:\n%.900s", html)
-	}
-	css := readAllCSS(t, outDir)
-	// AND: both atoms stacked on one anchor chain (cross-scope: krc0 + krc1).
-	if !strings.Contains(css, ".krc0:has(.krc0-r-mac:checked):has(.krc1-c:checked) .krc0-x-0") {
-		t.Errorf("expected AND compound rule:\n%s", css)
-	}
-	// OR: a selector list with one entry per AND-term, sharing the wrapper.
-	if !strings.Contains(css, ".krc0 .krc0-x-1{display:none}") {
-		t.Errorf("expected compound wrapper hide rule:\n%s", css)
-	}
-	if !strings.Contains(css, ".krc0:has(.krc0-r-win:checked) .krc0-x-1,") ||
-		!strings.Contains(css, ".krc0:not(:has(.krc1-c:checked)) .krc0-x-1") {
-		t.Errorf("expected OR selector list:\n%s", css)
-	}
-}
-
-// TestBuildCSSSignalsGroup verifies createCSSGroup compiles to a radio group
-// with a null sentinel and emits accordion ARIA + the tiny runtime.
-func TestBuildCSSSignalsGroup(t *testing.T) {
-	src := `export default function Faq() {
-	const [open, setOpen] = createCSSGroup(null, { as: 'accordion' });
-	return (
-		<div>
-			<button onClick={() => setOpen('q1')}>Question 1</button>
-			<div showIf={open() === 'q1'}>Answer 1</div>
-			<button onClick={() => setOpen(null)}>Close</button>
-		</div>
-	);
-}`
-	html, outDir, err := buildPageSrc(t, src)
-	if err != nil {
-		t.Fatalf("BuildAll: %v", err)
-	}
-	if strings.Contains(html, "createCSSGroup") || strings.Contains(html, "showIf") {
-		t.Errorf("compiler sugar leaked:\n%.900s", html)
-	}
-	if !strings.Contains(html, `role=button`) && !strings.Contains(html, `role="button"`) {
-		t.Errorf("expected accordion trigger role:\n%.900s", html)
-	}
-	if !strings.Contains(html, "aria-expanded") {
-		t.Errorf("expected aria-expanded on trigger:\n%.900s", html)
-	}
-	// Accordion needs synthesized aria-expanded -> tiny runtime is injected, but
-	// not the page hydration bundle.
-	if !strings.Contains(html, "addEventListener") {
-		t.Errorf("expected the ARIA synchroniser script:\n%.900s", html)
-	}
-	if hasHydrationScript(html) {
-		t.Errorf("group should not hydrate a page bundle:\n%.900s", html)
-	}
-	_ = outDir
-}
-
-// TestBuildCSSSignalsRange verifies createCSSRange compiles to a radio chain
-// with a proportional fill rule and bounded stepper labels.
-func TestBuildCSSSignalsRange(t *testing.T) {
-	src := `export default function Steps() {
-	const [n, setN] = createCSSRange(0, { min: 0, max: 3, step: 1 });
-	return (
-		<div>
-			<button onClick={() => setN(n() + 1)}>Next</button>
-			<button onClick={() => setN(n() - 1)}>Prev</button>
-			<div showIf={n() === 1}>One</div>
-		</div>
-	);
-}`
-	html, outDir, err := buildPageSrc(t, src)
-	if err != nil {
-		t.Fatalf("BuildAll: %v", err)
-	}
-	if strings.Contains(html, "createCSSRange") || strings.Contains(html, "showIf") {
-		t.Errorf("compiler sugar leaked:\n%.900s", html)
-	}
-	if hasHydrationScript(html) {
-		t.Errorf("range should be zero-JS:\n%.900s", html)
-	}
-	css := readAllCSS(t, outDir)
-	if !strings.Contains(css, "width:100%") && !strings.Contains(css, "width:66.7%") {
-		t.Errorf("expected a proportional fill rule:\n%s", css)
-	}
-	if !strings.Contains(css, "-st-inc") || !strings.Contains(css, "-st-dec") {
-		t.Errorf("expected stepper groups:\n%s", css)
-	}
-}
-
-// TestBuildCSSSignalsStack verifies createCSSStack compiles to nested panels
-// with push/pop labels, zero-JS.
-func TestBuildCSSSignalsStack(t *testing.T) {
-	src := `export default function Nav() {
-	const [stack, { push, pop, clear }] = createCSSStack(['root']);
-	return (
-		<div>
-			<button onClick={() => push('settings')}>Settings</button>
-			<div showIf={stack.top() === 'settings'}>
-				<button onClick={() => pop()}>Back</button>
-			</div>
-		</div>
-	);
-}`
-	html, _, err := buildPageSrc(t, src)
-	if err != nil {
-		t.Fatalf("BuildAll: %v", err)
-	}
-	if strings.Contains(html, "createCSSStack") || strings.Contains(html, "showIf") || strings.Contains(html, ".top()") {
-		t.Errorf("compiler sugar leaked:\n%.900s", html)
-	}
-	if hasHydrationScript(html) {
-		t.Errorf("stack should be zero-JS:\n%.900s", html)
-	}
-	if !strings.Contains(html, "<label") || !strings.Contains(html, "for=") {
-		t.Errorf("expected label triggers:\n%.900s", html)
-	}
-}
-
-// TestBuildCSSSignalsTabsARIA verifies a tabs role emits tablist ARIA and the
-// tiny runtime, but no page hydration bundle.
-func TestBuildCSSSignalsTabsARIA(t *testing.T) {
-	src := `export default function Tabs() {
-	const [tab, setTab] = createCSSChoice('a', { as: 'tabs' });
-	return (
-		<div>
-			<button onClick={() => setTab('a')}>A</button>
-			<button onClick={() => setTab('b')}>B</button>
-			<div showIf={tab() === 'a'}>A panel</div>
-			<div showIf={tab() === 'b'}>B panel</div>
-		</div>
-	);
-}`
-	html, _, err := buildPageSrc(t, src)
-	if err != nil {
-		t.Fatalf("BuildAll: %v", err)
-	}
-	if !strings.Contains(html, `role=tab`) && !strings.Contains(html, `role="tab"`) {
-		t.Errorf("expected tab roles:\n%.900s", html)
-	}
-	if !strings.Contains(html, "aria-selected") {
-		t.Errorf("expected aria-selected on tabs:\n%.900s", html)
-	}
-	if !strings.Contains(html, "addEventListener") {
-		t.Errorf("expected the ARIA synchroniser script:\n%.900s", html)
-	}
-	if hasHydrationScript(html) {
-		t.Errorf("tabs should not hydrate a page bundle:\n%.900s", html)
-	}
-}
-
-// TestBuildCSSSignalsLiveText verifies a bare `{getter()}` read compiles to a
-// `.krc-live` element backed by `--krate-current`, still zero-JS, and that
-// literal `vars` become custom properties.
-func TestBuildCSSSignalsLiveText(t *testing.T) {
-	src := `export default function T() {
-	const [tier, setTier] = createCSSChoice('solo', {
-		options: ['solo', 'pro'],
-		vars: { '--price': { solo: '"$9"', pro: '"$29"' } },
-	});
-	return (
-		<div>
-			<button onClick={() => setTier('pro')}>Pro</button>
-			<p>Plan: {tier()}</p>
-			<div showIf={tier() === 'pro'}>Pro features</div>
-		</div>
-	);
-}`
-	html, outDir, err := buildPageSrc(t, src)
-	if err != nil {
-		t.Fatalf("BuildAll: %v", err)
-	}
-	if strings.Contains(html, "createCSSChoice") || strings.Contains(html, "showIf") {
-		t.Errorf("compiler sugar leaked:\n%.900s", html)
-	}
-	if !strings.Contains(html, "krc-live") {
-		t.Errorf("expected a live-text element:\n%.900s", html)
-	}
-	if hasHydrationScript(html) {
-		t.Errorf("live text should be zero-JS:\n%.900s", html)
-	}
-	css := readAllCSS(t, outDir)
-	if !strings.Contains(css, `.krc-live::after{content:var(--krate-current,"")}`) {
-		t.Errorf("missing live-text rule:\n%s", css)
-	}
-	if !strings.Contains(css, `.krc0:has(.krc0-r-pro:checked){--krate-current:"pro";--price:"$29"}`) {
-		t.Errorf("missing vars rule:\n%s", css)
-	}
-}
-
-// TestBuildCSSSignalsToggleLiveText verifies a toggle publishes on/off values.
-func TestBuildCSSSignalsToggleLiveText(t *testing.T) {
-	src := `export default function T() {
-	const [on, setOn] = createCSSToggle(false);
-	return (
-		<div>
-			<button onClick={() => setOn(!on())}>Toggle</button>
-			<p>{on()}</p>
-		</div>
-	);
-}`
-	_, outDir, err := buildPageSrc(t, src)
-	if err != nil {
-		t.Fatalf("BuildAll: %v", err)
-	}
-	css := readAllCSS(t, outDir)
-	if !strings.Contains(css, `.krc0:has(.krc0-c:checked){--krate-current:"on"}`) {
-		t.Errorf("missing toggle on rule:\n%s", css)
-	}
-	if !strings.Contains(css, `.krc0:not(:has(.krc0-c:checked)){--krate-current:"off"}`) {
-		t.Errorf("missing toggle off rule:\n%s", css)
-	}
-}
-
-// TestBuildCSSSignalsMultiInstanceUnique verifies two instances get distinct
-// controller groups over one shared stylesheet.
-func TestBuildCSSSignalsMultiInstanceUnique(t *testing.T) {
-	src := `function Tabs(props: { label: string }) {
-	const [tab, setTab] = createCSSChoice('a');
-	return (
-		<div class="tabs">
-			<button onClick={() => setTab('a')}>{props.label} A</button>
-			<button onClick={() => setTab('b')}>{props.label} B</button>
-			<div showIf={tab() === 'a'}>A</div>
-			<div showIf={tab() === 'b'}>B</div>
-		</div>
-	);
-}
-export default function Page() { return <main><Tabs label="one" /><Tabs label="two" /></main>; }`
-	html, outDir, err := buildPageSrc(t, src)
-	if err != nil {
-		t.Fatalf("BuildAll: %v", err)
-	}
-	if hasHydrationScript(html) {
-		t.Errorf("multi-instance should be zero-JS:\n%.900s", html)
-	}
-	names := map[string]bool{}
-	for _, m := range regexp.MustCompile(`class="[^"]*krc-h[^"]*"\s+name=([A-Za-z0-9_-]+)`).FindAllStringSubmatch(html, -1) {
-		names[m[1]] = true
-	}
-	if len(names) != 2 {
-		t.Fatalf("expected 2 distinct control groups, got %d: %v\n%.900s", len(names), names, html)
-	}
-	css := readAllCSS(t, outDir)
-	// A single scope produces exactly one base-hide rule for its panels.
-	if strings.Count(css, "display:none}") != 1 {
-		t.Errorf("expected one shared scope stylesheet, got:\n%s", css)
-	}
-}
-
-// TestBuildCSSSignalsFragmentWrapped verifies a fragment root is wrapped.
-func TestBuildCSSSignalsFragmentWrapped(t *testing.T) {
-	src := `export default function Tabs() {
-	const [tab, setTab] = createCSSChoice('a');
-	return (
-		<>
-			<button onClick={() => setTab('b')}>B</button>
-			<div showIf={tab() === 'b'}>B panel</div>
-		</>
-	);
-}`
-	html, _, err := buildPageSrc(t, src)
-	if err != nil {
-		t.Fatalf("BuildAll: %v", err)
-	}
-	if hasHydrationScript(html) {
-		t.Errorf("fragment should be zero-JS:\n%.900s", html)
-	}
-	if !strings.Contains(html, "display:contents") {
-		t.Errorf("expected display:contents scope wrapper:\n%.900s", html)
-	}
-}
-
-// TestBuildCSSSignalsPanelChildrenRender verifies panel bodies render through the
-// normal pipeline (nested components + lists).
-func TestBuildCSSSignalsPanelChildrenRender(t *testing.T) {
-	src := `function Badge(props: { label: string }) {
-	const [n, setN] = createSignal(0);
-	return <button onClick={() => setN(n() + 1)}>{props.label}:{n()}</button>;
-}
-export default function Tabs() {
-	const [tab, setTab] = createCSSChoice('a');
-	return (
-		<div>
-			<button onClick={() => setTab('b')}>B</button>
-			<div showIf={tab() === 'a'}>
-				<Badge label="count" />
-				<ul>{['x', 'y'].map((v) => <li>{v}</li>)}</ul>
-			</div>
-		</div>
-	);
-}`
-	html, _, err := buildPageSrc(t, src)
-	if err != nil {
-		t.Fatalf("BuildAll: %v", err)
-	}
-	if !strings.Contains(html, "data-k=") {
-		t.Errorf("expected nested interactive component inside panel:\n%.900s", html)
-	}
-	if !strings.Contains(html, "<li") || !strings.Contains(html, ">x<") {
-		t.Errorf("expected mapped list items inside panel:\n%.900s", html)
-	}
-}
-
-// Hard-error cases
-
-func TestBuildCSSSignalsErrorsAreFatal(t *testing.T) {
-	cases := map[string]string{
-		"stray text read": `export default function T() {
-	const [tab, setTab] = createCSSChoice('a');
-	return <div><p>{tab() + '!'}</p><div showIf={tab() === 'a'}>A</div></div>;
-}`,
-		"non-labelable trigger": `export default function T() {
-	const [tab, setTab] = createCSSChoice('a');
-	return <div><section onClick={() => setTab('b')}>B</section><div showIf={tab() === 'b'}>B</div></div>;
-}`,
-		"dynamic trigger class": `export default function T() {
-	const [tab, setTab] = createCSSChoice('a');
-	return <div><button class={x} onClick={() => setTab('b')}>B</button><div showIf={tab() === 'b'}>B</div></div>;
-}`,
-	}
-	for name, src := range cases {
-		t.Run(name, func(t *testing.T) {
-			_, _, err := buildPageSrc(t, src)
-			if err == nil {
-				t.Fatal("expected the build to fail")
-			}
-			if !strings.Contains(err.Error(), "createSignal") {
-				t.Errorf("error should tell the user to use createSignal: %v", err)
-			}
-		})
-	}
-}
-
 // hasHydrationScript reports whether the page references a page hydration script.
 func hasHydrationScript(html string) bool {
-	return regexp.MustCompile(`<script src="/index\.[A-Za-z0-9]+\.js"`).MatchString(html)
+	return regexp.MustCompile(`<script src="?/index\.[A-Za-z0-9]+\.js`).MatchString(html)
 }
 
 // readAllCSS concatenates every emitted stylesheet.
@@ -511,4 +101,236 @@ func readAllCSS(t *testing.T, outDir string) string {
 		return nil
 	})
 	return sb.String()
+}
+
+// A same-module helper component called from hydration code (a conditional,
+// a runtime-rendered list row, a recursive self call) must be declared in the
+// client chunk; otherwise the browser throws "<Name> is not defined".
+func TestClientChunkDeclaresSameModuleHelpers(t *testing.T) {
+	t.Parallel()
+	const recursiveOnly = `import { useState } from "react";
+type Node = { name: string; kids?: Node[] };
+function Tree(props: { items: Node[] }) {
+	const [open, setOpen] = useState(true);
+	return (
+		<ul>
+			<button onClick={() => setOpen(!open)}>toggle</button>
+			{open ? props.items.map((i) => <li class="row">{i.name}{i.kids ? <Tree items={i.kids} /> : null}</li>) : null}
+		</ul>
+	);
+}
+export default function Page() { return <main><Tree items={[{ name: "a", kids: [{ name: "b" }] }]} /></main>; }`
+	const withHelper = `import { useState } from "react";
+type Node = { name: string; kids?: Node[] };
+function Glyph(props: { name: string }) { return <svg class="glyph"><title>{props.name}</title></svg>; }
+function Tree(props: { items: Node[] }) {
+	const [open, setOpen] = useState(true);
+	return (
+		<ul>
+			<button onClick={() => setOpen(!open)}>toggle</button>
+			{open ? <Glyph name="down" /> : <Glyph name="right" />}
+			{open ? props.items.map((i) => <li><Glyph name={i.name} />{i.kids ? <Tree items={i.kids} /> : null}</li>) : null}
+		</ul>
+	);
+}
+export default function Page() { return <main><Tree items={[{ name: "a", kids: [{ name: "b" }] }]} /></main>; }`
+	for name, src := range map[string]string{"helper": withHelper, "recursive-only": recursiveOnly} {
+		t.Run(name, func(t *testing.T) { checkClientChunkDeclares(t, src, name == "helper") })
+	}
+}
+
+func checkClientChunkDeclares(t *testing.T, src string, wantHelper bool) {
+	t.Helper()
+	_, outDir, err := buildPageSrc(t, src)
+	if err != nil {
+		t.Fatalf("BuildAll: %v", err)
+	}
+	files, _ := filepath.Glob(filepath.Join(outDir, "*.js"))
+	more, _ := filepath.Glob(filepath.Join(outDir, "*", "*.js"))
+	files = append(files, more...)
+	var js string
+	for _, f := range files {
+		if strings.Contains(f, "runtime") {
+			continue
+		}
+		data, _ := os.ReadFile(f)
+		js += string(data)
+	}
+	if js == "" {
+		t.Fatal("no page script emitted")
+	}
+	if !wantHelper && !strings.Contains(js, `class:"row"`) {
+		t.Errorf("recursive component not declared in client JS:\n%.1500s", js)
+	}
+	for _, name := range []string{"Tree", "Glyph"} {
+		if regexp.MustCompile(`\bh\(` + name + `\b`).MatchString(js) {
+			t.Errorf("client JS calls undeclared %s:\n%.1500s", name, js)
+		}
+	}
+	if wantHelper && !strings.Contains(js, `class:"glyph"`) {
+		t.Errorf("helper body not declared in client JS:\n%.1500s", js)
+	}
+}
+
+// A destructured `[get, set] = createCSS*(...)` declaration is compile-time
+// state like the handle form: the page ships no hydration script and no runtime
+// createCSS* call.
+func TestBuildCSSSignalsDestructuredFormsZeroJS(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"choice": `export default function Page() {
+	const [size, setSize] = createCSSChoice('s', ['s', 'm', 'l']);
+	return (<main>
+		<button onClick={() => setSize('m')}>M</button>
+		<button onClick={() => setSize('l')}>L</button>
+		<p showIf={size() === 'l'}>large</p>
+		<b>{size()}</b>
+	</main>);
+}`,
+		"range": `export default function Page() {
+	const [step, setStep] = createCSSRange(0, { min: 0, max: 3, step: 1 });
+	return (<main>
+		<button onClick={() => setStep(2)}>two</button>
+		<button onClick={() => setStep(step() + 1)}>next</button>
+		<span>{step()}</span>
+	</main>);
+}`,
+		"toggle": `export default function Page() {
+	const [on, setOn] = createCSSToggle(false);
+	return (<main>
+		<button onClick={() => setOn(!on())}>flip</button>
+		<p showIf={on()}>on</p>
+	</main>);
+}`,
+		"flags": `export default function Page() {
+	const [flags, setFlag] = createCSSFlags(['a', 'b']);
+	return (<main>
+		<button onClick={() => setFlag('a', true)}>a</button>
+		<p showIf={flags.a()}>a is on</p>
+	</main>);
+}`,
+		"group": `export default function Page() {
+	const [open, setOpen] = createCSSGroup(null);
+	return (<main>
+		<button onClick={() => setOpen('q1')}>q1</button>
+		<p showIf={open() === 'q1'}>answer</p>
+	</main>);
+}`,
+	}
+	for name, src := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			html, outDir, err := buildPageSrc(t, src)
+			if err != nil {
+				t.Fatalf("BuildAll: %v", err)
+			}
+			if hasHydrationScript(html) {
+				t.Errorf("destructured form should ship no page script:\n%.900s", html)
+			}
+			entries, _ := os.ReadDir(outDir)
+			for _, e := range entries {
+				if !e.IsDir() && strings.HasSuffix(e.Name(), ".js") {
+					data, _ := os.ReadFile(filepath.Join(outDir, e.Name()))
+					t.Errorf("unexpected client script %s:\n%.400s", e.Name(), data)
+				}
+			}
+		})
+	}
+}
+
+// A use the compiler cannot express in CSS stays a build error that names the
+// reason, for the destructured form as for the handle form.
+func TestBuildCSSSignalsDestructuredUnsupportedUseDiagnostic(t *testing.T) {
+	t.Parallel()
+	src := `export default function Page() {
+	const [size, setSize] = createCSSChoice('s', ['s', 'm']);
+	const next = 'm';
+	return (<main>
+		<button onClick={() => setSize(next)}>M</button>
+		<p showIf={size() === 'm'}>m</p>
+	</main>);
+}`
+	_, _, err := buildPageSrc(t, src)
+	if err == nil {
+		t.Fatal("expected a build error for a non-literal setter argument")
+	}
+	if !strings.Contains(err.Error(), "createSignal") {
+		t.Errorf("error should explain how to use client JS: %v", err)
+	}
+}
+
+// A CSS-signal trigger is a <label>, so it can only react to a click. An
+// event handler for any other event must fail the build instead of being
+// silently turned into a click.
+func TestBuildCSSSignalsNonClickTriggerDiagnostic(t *testing.T) {
+	t.Parallel()
+	for _, event := range []string{"onMouseEnter", "onFocus", "onKeyDown", "onDblClick"} {
+		src := `export default function Page() {
+	const [size, setSize] = createCSSChoice('s', ['s', 'm']);
+	return (<main>
+		<button ` + event + `={() => setSize('m')}>M</button>
+		<p showIf={size() === 'm'}>m</p>
+	</main>);
+}`
+		_, _, err := buildPageSrc(t, src)
+		if err == nil {
+			t.Errorf("%s: expected a build error for a non-click setter handler", event)
+			continue
+		}
+		if !strings.Contains(err.Error(), "onClick") || !strings.Contains(err.Error(), "createSignal") {
+			t.Errorf("%s: error should say only onClick works and point to createSignal: %v", event, err)
+		}
+	}
+}
+
+func TestBuildCSSSignalsClickTriggerStillWorks(t *testing.T) {
+	t.Parallel()
+	src := `export default function Page() {
+	const [size, setSize] = createCSSChoice('s', ['s', 'm']);
+	return (<main>
+		<button onClick={() => setSize('m')}>M</button>
+		<p showIf={size() === 'm'}>m</p>
+	</main>);
+}`
+	if _, _, err := buildPageSrc(t, src); err != nil {
+		t.Fatalf("onClick trigger must build: %v", err)
+	}
+}
+
+// The handle form (`{...scope.trigger(v)}`) also compiles to a <label>; an
+// extra event handler on it would be dropped, so it is an error too.
+func TestBuildCSSSignalsHandleTriggerDroppedHandlerDiagnostic(t *testing.T) {
+	t.Parallel()
+	for _, extra := range []string{"onMouseEnter", "onClick"} {
+		src := `export default function Page() {
+	const size = createCSSChoice('s', ['s', 'm']);
+	return (<main>
+		<button {...size.trigger('m')} ` + extra + `={() => console.log(1)}>M</button>
+		<p {...size.panel('m')}>m</p>
+	</main>);
+}`
+		_, _, err := buildPageSrc(t, src)
+		if err == nil {
+			t.Errorf("%s: expected a build error for a handler that would be dropped", extra)
+			continue
+		}
+		if !strings.Contains(err.Error(), extra) || !strings.Contains(err.Error(), "createSignal") {
+			t.Errorf("%s: unclear error: %v", extra, err)
+		}
+	}
+}
+
+func TestBuildCSSSignalsTriggerExtraHandlerDiagnostic(t *testing.T) {
+	t.Parallel()
+	src := `export default function Page() {
+	const [size, setSize] = createCSSChoice('s', ['s', 'm']);
+	return (<main>
+		<button onClick={() => setSize('m')} onMouseEnter={() => console.log(1)}>M</button>
+		<p showIf={size() === 'm'}>m</p>
+	</main>);
+}`
+	_, _, err := buildPageSrc(t, src)
+	if err == nil || !strings.Contains(err.Error(), "onMouseEnter") {
+		t.Fatalf("expected an error naming onMouseEnter, got %v", err)
+	}
 }

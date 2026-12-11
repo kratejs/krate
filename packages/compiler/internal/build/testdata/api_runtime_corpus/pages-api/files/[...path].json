@@ -1,0 +1,6 @@
+{
+  "description": "A catch-all segment is an array in req.query, as in Next.",
+  "requests": [
+    { "method": "GET", "path": "/api/pages-api/files/a/b/c" }
+  ]
+}

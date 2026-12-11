@@ -1,8 +1,10 @@
 package build
 
 import (
+	"errors"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
 )
@@ -49,6 +51,49 @@ type multiError struct {
 func (e *multiError) Error() string { return e.summary }
 func (e *multiError) Unwrap() []error {
 	return e.errs
+}
+
+// countLeafErrors counts the individual errors behind errs: a page whose
+// build produced several diagnostics (an errors.Join, a renderError) lists each
+// one, so the "N error(s)" headline has to count them too.
+func countLeafErrors(errs []error) int {
+	n := 0
+	for _, err := range errs {
+		n += leafErrors(err)
+	}
+	return n
+}
+
+func leafErrors(err error) int {
+	switch u := err.(type) {
+	case nil:
+		return 0
+	case interface{ Unwrap() []error }:
+		if n := countLeafErrors(u.Unwrap()); n > 0 {
+			return n
+		}
+	case interface{ Unwrap() error }:
+		if inner := u.Unwrap(); inner != nil {
+			return leafErrors(inner)
+		}
+	}
+	return 1
+}
+
+// BuildErrorSummary is the text the CLI prints after a failed build. The
+// builder prints each failure as it happens, so an aggregate error is reduced
+// to its headline ("build failed: 2 error(s)") instead of repeating every
+// message a second time. Any other error is returned in full.
+func BuildErrorSummary(err error) string {
+	if err == nil {
+		return ""
+	}
+	var me *multiError
+	if !errors.As(err, &me) {
+		return err.Error()
+	}
+	head, _, _ := strings.Cut(me.summary, "\n")
+	return strings.TrimRight(head, ": ") + " (details above)"
 }
 
 // DiagnosticsFromError extracts structured diagnostics from a build error,

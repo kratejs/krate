@@ -73,6 +73,14 @@ type Page struct {
 	// JSBytes is this route's total client JS weight (page hydration + shared
 	// runtime chunk), in bytes.
 	JSBytes int
+	// HydrationBytes is the route's own hydration bundle, excluding the shared
+	// runtime chunk and asynchronous island chunks.
+	HydrationBytes int
+	// IslandBytes is the sum of the asynchronous island chunks referenced by
+	// this route. Shared Preact chunks are counted separately by the runtime.
+	IslandBytes int
+	// CSSBytes is the route's linked CSS weight.
+	CSSBytes int
 	// Program is the page's parsed program. Optional; may be nil for
 	// plugin-generated routes.
 	Program *ast.Program
@@ -149,6 +157,9 @@ var builtinRules = []builtinRule{
 
 	// perf
 	{"perf/js-budget", CategoryPerf, Warning, ruleJSBudget},
+	{"perf/hydration-budget", CategoryPerf, Warning, ruleHydrationBudget},
+	{"perf/island-budget", CategoryPerf, Warning, ruleIslandBudget},
+	{"perf/route-budget", CategoryPerf, Warning, ruleRouteBudget},
 	{"perf/image-dims", CategoryPerf, Warning, ruleImageDims},
 }
 
@@ -176,9 +187,10 @@ func Run(cfg Config, pages []Page) ([]Finding, error) {
 		if p.Route == "" {
 			p.Route = "/"
 		}
+		shell := isRequestShell(p.HTML)
 		for _, r := range builtinRules {
 			active, override := cfg.rulePolicy(r.id, r.category)
-			if !active {
+			if !active || (shell && lintsContent(r)) {
 				continue
 			}
 			for _, f := range r.run(p, &cfg) {
@@ -202,7 +214,13 @@ func Run(cfg Config, pages []Page) ([]Finding, error) {
 
 	// Cross-page rules run once over the whole site.
 	if active, override := cfg.rulePolicy("seo/duplicate-meta", CategorySEO); active {
-		for _, f := range duplicateMetaFindings(pages) {
+		var built []Page
+		for _, p := range pages {
+			if !isRequestShell(p.HTML) {
+				built = append(built, p)
+			}
+		}
+		for _, f := range duplicateMetaFindings(built) {
 			f.Rule = "seo/duplicate-meta"
 			f.Category = CategorySEO
 			if override != Off {
@@ -265,4 +283,20 @@ func Failing(fs []Finding, failOn Severity) bool {
 		}
 	}
 	return false
+}
+
+// emptyPageRegion is the page region of a route rendered on every request: the
+// build ships only a shell around it, so the document has no content to lint.
+const emptyPageRegion = "<!--suspense:page--><!--/suspense:page-->"
+
+// isRequestShell reports whether html is the build-time shell of a page that
+// renders per request (an async page, or a force-dynamic one).
+func isRequestShell(html string) bool {
+	return strings.Contains(html, emptyPageRegion)
+}
+
+// lintsContent reports whether a rule reads the rendered page content (its
+// headings, landmarks, metadata or images) rather than its asset weight.
+func lintsContent(r builtinRule) bool {
+	return r.category == CategoryA11y || r.category == CategorySEO || r.id == "perf/image-dims"
 }

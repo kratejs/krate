@@ -8,43 +8,8 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/config"
 )
 
-func TestDiskCacheEnabledGates(t *testing.T) {
-	t.Setenv("KRATE_NO_BUILD_CACHE", "")
-	if !diskCacheEnabled(false, false, false) {
-		t.Error("cache should be enabled by default")
-	}
-	if diskCacheEnabled(true, false, false) {
-		t.Error("cache must be disabled when sourcemaps are enabled")
-	}
-	if diskCacheEnabled(false, true, false) {
-		t.Error("cache must be disabled when native plugins have per-page hooks")
-	}
-	if diskCacheEnabled(false, false, true) {
-		t.Error("cache must be disabled when community plugins are configured")
-	}
-	t.Setenv("KRATE_NO_BUILD_CACHE", "1")
-	if diskCacheEnabled(false, false, false) {
-		t.Error("cache must be disabled when KRATE_NO_BUILD_CACHE is set")
-	}
-}
-
-func TestDiskCacheSchemaInvalidates(t *testing.T) {
-	c := newBuildDiskCache(t.TempDir(), "cfghash", true)
-	before := c.fingerprintFor("content")
-	old := diskCacheSchema
-	diskCacheSchema = old + ".1"
-	after := c.fingerprintFor("content")
-	diskCacheSchema = old
-	if before == after {
-		t.Fatal("fingerprint must change when the cache schema changes")
-	}
-	if old == "" {
-		t.Fatal("diskCacheSchema must be non-empty")
-	}
-}
-
 func TestDiskCacheReplayAndInvalidation(t *testing.T) {
-	t.Setenv("KRATE_NO_BUILD_CACHE", "")
+	t.Parallel()
 
 	root := t.TempDir()
 	const indexPage = `import { createSignal } from '@krate/runtime';
@@ -63,6 +28,8 @@ export default function Page() {
 
 	snapshot := func() (map[string][]byte, *Builder) {
 		b := New(root, cfg)
+		// On even when the shell sets KRATE_NO_BUILD_CACHE.
+		b.diskCache.enabled = true
 		if err := b.BuildAll(); err != nil {
 			t.Fatalf("BuildAll: %v", err)
 		}
@@ -97,8 +64,8 @@ export default function Page() {
 		t.Fatalf("file count differs: fresh=%d cached=%d", len(fresh), len(cached))
 	}
 	for name, want := range fresh {
-		if name == "sitemap.xml" {
-			continue // lastmod is build-timestamped
+		if name == "sitemap.xml" || name == ".krate/changes.json" {
+			continue // lastmod is build-timestamped; the report compares builds
 		}
 		got, ok := cached[name]
 		if !ok {

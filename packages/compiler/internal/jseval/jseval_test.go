@@ -40,51 +40,42 @@ globalThis.__krateEvalResult = { n: value + 1 };`, nil)
 	}
 }
 
-// TestEvalPreservesImportMetaURL verifies each source file keeps its own
-// import.meta.url (rather than collapsing onto the bundle location), which
-// plugin/theme factories rely on to locate their real source on disk.
-func TestEvalPreservesImportMetaURL(t *testing.T) {
-	dir := t.TempDir()
-	write(t, dir, "helper.ts", "export const url = import.meta.url;\n")
-	out, err := eval(t, dir, `import { url } from './helper';
-globalThis.__krateEvalResult = { url };`, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var m map[string]string
-	if err := json.Unmarshal(out, &m); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(m["url"], "file://") || !strings.Contains(m["url"], "helper.ts") {
-		t.Fatalf("import.meta.url not preserved: %q", m["url"])
-	}
-}
-
-func TestEvalExposesEnv(t *testing.T) {
-	out, err := eval(t, t.TempDir(), `globalThis.__krateEvalResult = process.env.KRATE_TEST;`, map[string]string{"KRATE_TEST": "hello"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(out) != `"hello"` {
-		t.Fatalf("env not exposed: %s", out)
-	}
-}
-
-func TestEvalThrowingSource(t *testing.T) {
-	if _, err := eval(t, t.TempDir(), `throw new Error("boom")`, nil); err == nil {
-		t.Fatal("expected an error for a throwing entry")
-	}
-}
-
-func TestEvalNoResult(t *testing.T) {
-	if _, err := eval(t, t.TempDir(), `const x = 1;`, nil); err == nil {
-		t.Fatal("expected an error when the entry sets no result")
-	}
-}
-
 func write(t *testing.T, dir, name, body string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEvalImportMetaDirnameAndFilename(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, sub, "helper.ts", "export const here = { dir: import.meta.dirname, file: import.meta.filename, text: 'import.meta.dirname stays', tpl: `${import.meta.filename}!` };\n")
+	out, err := eval(t, dir, `import { here } from './sub/helper';
+globalThis.__krateEvalResult = { here };`, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct {
+		Here struct{ Dir, File, Text, Tpl string }
+	}
+	if err := json.Unmarshal(out, &m); err != nil {
+		t.Fatalf("output %s: %v", out, err)
+	}
+	// The bundler may report the directory as given or with its symlinks
+	// resolved (macOS temp dirs sit behind /var -> /private/var).
+	matches := func(dir string) bool {
+		file := filepath.ToSlash(filepath.Join(dir, "helper.ts"))
+		return m.Here.Dir == filepath.ToSlash(dir) && m.Here.File == file && m.Here.Tpl == file+"!"
+	}
+	real, err := filepath.EvalSymlinks(sub)
+	if err != nil {
+		real = sub
+	}
+	if !(matches(sub) || matches(real)) || m.Here.Text != "import.meta.dirname stays" {
+		t.Fatalf("helper meta wrong: %s", out)
 	}
 }

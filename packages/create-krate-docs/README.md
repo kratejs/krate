@@ -2,8 +2,8 @@
 
 Scaffold a new [Krate](https://github.com/kratejs/krate) documentation site in
 seconds. Ships with the same look and feel as the official
-[krate.js.org](https://krate.js.org) docs — sidebar, table of contents,
-breadcrumbs, prev/next navigation, dark/light theme, and WASM search.
+[krate.js.org](https://krate.js.org) docs - sidebar, table of contents,
+breadcrumbs, prev/next navigation, dark/light theme, and full-text search.
 
 ```bash
 npm create krate-docs@latest my-docs
@@ -30,25 +30,45 @@ create-krate-docs [project-directory] [options]
 | `--use-pnpm`    | Install dependencies with pnpm           |
 | `--use-yarn`    | Install dependencies with yarn           |
 | `--use-bun`     | Install dependencies with bun            |
-| `--skip-install`| Skip dependency installation             |
+| `--skip-install`| Skip dependency installation (alias: `--no-install`) |
+| `--git`         | Initialize a git repository and commit (the default) |
 | `--no-git`      | Do not initialize a git repository       |
 | `-h, --help`    | Show help                                |
 | `-v, --version` | Show the CLI version                     |
 
-Run without a project directory to be prompted for a name.
+Run without a project directory to be prompted for a name. Without a
+`--use-*` flag the package manager is taken from the command that launched the
+CLI (pnpm, yarn or bun), and falls back to npm. The target directory must be
+empty or not exist yet.
+
+Then:
+
+```bash
+cd my-docs
+npm run dev      # dev server on http://localhost:3000
+```
 
 ## What you get
 
 A ready-to-run Krate docs site, powered by the `docs` plugin:
 
-- `krate.config.ts` — `docs()` plugin with search, social links, and SEO
-- `tsconfig.json` — TypeScript configuration
-- `src/pages/` — home, `_layout`, and 404 pages
-- `src/content/docs/` — markdown/mdx content (add files here to create pages)
-- `public/` — site styles, favicon, robots.txt
+- `krate.config.ts` - the `docs()` plugin (search, social links), `sitemap()`,
+  Markdown options and site metadata
+- `package.json` - `dev`, `build`, `serve` and `typecheck` scripts
+- `tsconfig.json` - TypeScript configuration
+- `src/pages/` - home, `_layout`, and 404 pages
+- `src/content/docs/` - Markdown/MDX content: a welcome page, getting
+  started, configuration and a `guides/` section (add files here to create
+  pages)
+- `src/styles/site.css` - styles for the site chrome around the docs
+- `public/` - favicon, `robots.txt` and the Inter and JetBrains Mono fonts
+- `AGENTS.md` - guidance for AI agents and contributors working in the site
+- `CLAUDE.md` - imports `AGENTS.md` so Claude Code reads the same guidance
 
 The docs shell (sidebar, table of contents, breadcrumbs, prev/next, theme
-toggle) comes from `@krate/base-docs-theme` via `theme: baseDocsTheme()`.
+toggle) comes from `@krate/base-docs-theme` via `theme: baseDocsTheme()`. See
+that package's README for its options, and swap in
+`@krate/simple-docs-theme` for a zero-JS shell.
 
 ## Writing docs
 
@@ -63,6 +83,12 @@ order: 2
 
 # My Page
 ```
+
+## Docs
+
+- [Customizing docs](https://krate.js.org/docs/guides/customizing-docs/)
+- [Search](https://krate.js.org/docs/features/search/)
+- [Getting started](https://krate.js.org/docs/getting-started/)
 
 ## License
 

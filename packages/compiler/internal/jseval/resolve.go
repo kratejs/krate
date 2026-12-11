@@ -5,10 +5,69 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/evanw/esbuild/pkg/api"
 )
+
+const reactDefaultNS = "krate-react-default"
+
+// reactDOMDefaultNS is reactDefaultNS for react-dom. Both resolve to the same
+// compat module; esbuild keeps one module per path and namespace, so a shared
+// namespace gave every react-dom import the react facade when react was
+// resolved first.
+const reactDOMDefaultNS = "krate-react-dom-default"
+
+// reactDefaultSpecs are the React specifiers a library may import by default.
+var reactDefaultSpecs = map[string]bool{"react": true, "react-dom": true, "react-dom/client": true}
+
+// resolveForwarder lets a caller resolve import specifiers esbuild can't see -
+// virtual modules (`krate/content`) and tsconfig path aliases - to absolute
+// file paths. Returning ok=false defers to esbuild's own resolver (relative
+// paths, node_modules) and to krateResolver (@krate/*).
+func resolveForwarder(fn func(importer, spec string) (string, bool)) api.Plugin {
+	return api.Plugin{
+		Name: "krate-forward-resolve",
+		Setup: func(pb api.PluginBuild) {
+			pb.OnResolve(api.OnResolveOptions{Filter: `.*`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
+				if args.Namespace != "" && args.Namespace != "file" {
+					return api.OnResolveResult{}, nil
+				}
+				if path, ok := fn(args.Importer, args.Path); ok {
+					if reactDefaultSpecs[args.Path] {
+						// Libraries do `import React from "react"`; the compat
+						// runtime only has named exports.
+						ns := reactDefaultNS
+						if strings.HasPrefix(args.Path, "react-dom") {
+							ns = reactDOMDefaultNS
+						}
+						return api.OnResolveResult{Path: path, Namespace: ns}, nil
+					}
+					return api.OnResolveResult{Path: path, Namespace: "file"}, nil
+				}
+				return api.OnResolveResult{}, nil
+			})
+			load := func(args api.OnLoadArgs) (api.OnLoadResult, error) {
+				target := strconv.Quote(filepath.ToSlash(args.Path))
+				contents := "export * from " + target + ";\nimport * as ns from " + target + ";\n"
+				hints := filepath.Join(filepath.Dir(args.Path), "hints.js")
+				if st, err := os.Stat(hints); err == nil && !st.IsDir() && args.Namespace == reactDOMDefaultNS {
+					// The react-dom APIs React 19 removed import fine from a
+					// package and fail with KR8001 when called, as in server
+					// bundles (the runtime's hints module).
+					names := "findDOMNode, render, hydrate, unmountComponentAtNode"
+					contents += "import { " + names + " } from " + strconv.Quote(filepath.ToSlash(hints)) + ";\nexport { " + names + " };\nexport default { ...ns, " + names + " };\n"
+				} else {
+					contents += "export default ns;\n"
+				}
+				return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: filepath.Dir(args.Path)}, nil
+			}
+			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: reactDefaultNS}, load)
+			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: reactDOMDefaultNS}, load)
+		},
+	}
+}
 
 // krateResolver resolves bare `@krate/*` imports through Go instead of esbuild's
 // own resolver. esbuild can fail to read Windows junctions (a monorepo
@@ -39,6 +98,12 @@ func krateResolver() api.Plugin {
 			})
 		},
 	}
+}
+
+// ResolveKratePackage resolves a `@krate/<name>[/<sub>]` specifier from dir the
+// way config evaluation does, so callers can check up front that it will work.
+func ResolveKratePackage(dir, spec string) (string, error) {
+	return resolveKrateEntry(dir, spec)
 }
 
 // resolveKrateEntry resolves a `@krate/<name>[/<sub>]` specifier to the package's

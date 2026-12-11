@@ -42,7 +42,7 @@ func configUsesModules(src string) bool {
 func configNotExecutableError(tsPath string, err error) error {
 	return fmt.Errorf(
 		"parsing config %s: config uses imports/requires but could not be evaluated. "+
-			"This usually means a dependency isn't installed — run `npm install` in the project root. "+
+			"This usually means a dependency isn't installed - run `npm install` in the project root. "+
 			"Underlying error: %w",
 		tsPath, err,
 	)
@@ -55,4 +55,15 @@ func endOfLine(s string, from int) int {
 		}
 	}
 	return len(s)
+}
+
+// ConfigThrownError is returned when the config module itself throws while it
+// is evaluated (a missing environment variable, a failed assertion, a rejected
+// promise). It carries the thrown message and stack verbatim.
+type ConfigThrownError struct {
+	Text string
+}
+
+func (e *ConfigThrownError) Error() string {
+	return "evaluating config: " + e.Text
 }

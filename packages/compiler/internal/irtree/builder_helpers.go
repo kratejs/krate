@@ -7,124 +7,12 @@ import (
 
 	"github.com/kratejs/krate/packages/compiler/ast"
 	"github.com/kratejs/krate/packages/compiler/internal/escape"
+	"github.com/kratejs/krate/packages/compiler/internal/htmlspec"
+	"github.com/kratejs/krate/packages/compiler/internal/jsvalue"
+	"github.com/kratejs/krate/packages/compiler/internal/resolver"
 )
 
 // Helpers
-
-func findReturnStmt(body []ast.Stmt) *ast.ReturnStmt {
-	for _, stmt := range body {
-		if ret, ok := stmt.(*ast.ReturnStmt); ok {
-			return ret
-		}
-	}
-	return nil
-}
-
-// collectLocalVars resolves top-level local variable declarations in a component
-// body to build-time constants (derived from props and other locals). Handles
-// sequential `var x = <expr>` declarations and simple reassignments/mutations
-// (`x = ...`, `x += ...`) across `var`/expression/`if` statements. The result
-// is used to resolve SSR initial values AND to emit `var x = <const>` decls into
-// the hydration bundle so bindings referencing locals don't throw ReferenceError.
-func collectLocalVars(body []ast.Stmt, sigMap map[string]ast.Expr, props map[string]string, nextUseId func() string) (locals, useIds map[string]string, inits map[string]ast.Expr, order []string, leaked map[string]bool) {
-	locals = make(map[string]string)
-	useIds = make(map[string]string)
-	inits = make(map[string]ast.Expr)
-	leaked = make(map[string]bool)
-	working := make(map[string]string, len(props))
-	for k, v := range props {
-		working[k] = v
-	}
-	applyLocalStmts(body, locals, working, sigMap, nextUseId, useIds, inits, &order, leaked)
-	return locals, useIds, inits, order, leaked
-}
-
-func applyLocalStmts(stmts []ast.Stmt, locals, working map[string]string, sigMap map[string]ast.Expr, nextUseId func() string, useIds map[string]string, inits map[string]ast.Expr, order *[]string, leaked map[string]bool) {
-	record := func(name string) {
-		if order == nil {
-			return
-		}
-		for _, n := range *order {
-			if n == name {
-				return
-			}
-		}
-		*order = append(*order, name)
-	}
-	for _, stmt := range stmts {
-		switch s := stmt.(type) {
-		case *ast.VarStmt:
-			for _, decl := range s.Decls {
-				name := decl.Name
-				if name == "" && len(decl.Names) > 0 {
-					name = decl.Names[0]
-				}
-				if name == "" || name == "children" || decl.IsDestructuring {
-					continue
-				}
-				// A first-class scope handle is compile-time state, never a
-				// runtime local. (A `Ctx.useContext()` read that is NOT a scope
-				// handle still folds to the context default here.)
-				if isCSSFactoryCall(decl.Init) {
-					continue
-				}
-				if decl.Init != nil {
-					// useId() resolves to a per-instance build-time literal so
-					// SSR and hydration agree without runtime state.
-					if isUseIdCall(decl.Init) {
-						idLit := ""
-						if nextUseId != nil {
-							idLit = nextUseId()
-						}
-						locals[name] = idLit
-						working[name] = idLit
-						if useIds != nil {
-							useIds[name] = idLit
-						}
-						record(name)
-						continue
-					}
-					// A local whose initializer can't be folded (references an
-					// unknown/unresolvable value, e.g. `tocItems.length` when
-					// tocItems is not statically known) must still be RECORDED so
-					// it is emitted as a runtime read - bindings/handlers may
-					// reference it. Dropping it entirely produced `X is not
-					// defined` at hydration. Its folded value is left unknown ("")
-					// and it is kept out of `working` so dependents also emit as
-					// runtime reads rather than folding against a wrong value.
-					if operandLeaks(decl.Init, sigMap, working) {
-						if _, exists := locals[name]; !exists {
-							locals[name] = ""
-							inits[name] = decl.Init
-							leaked[name] = true
-							record(name)
-						}
-						continue
-					}
-					v := evalConstWithSignals(decl.Init, sigMap, working)
-					locals[name] = v
-					inits[name] = decl.Init
-					working[name] = v
-					record(name)
-				}
-			}
-		case *ast.ExprStmt:
-			applyLocalAssignment(s.Expression, locals, working, sigMap)
-		case *ast.IfStmt:
-			test := evalConstWithSignals(s.Test, sigMap, working)
-			if isTruthyValue(test) {
-				applyLocalStmts(s.Consequent, locals, working, sigMap, nextUseId, useIds, inits, order, leaked)
-				continue
-			}
-			if isFalsyValue(test) {
-				applyLocalStmts(s.Alternate, locals, working, sigMap, nextUseId, useIds, inits, order, leaked)
-				continue
-			}
-		case *ast.BlockStmt:
-			applyLocalStmts(s.Body, locals, working, sigMap, nextUseId, useIds, inits, order, leaked)
-		}
-	}
-}
 
 // isContextRead reports whether expr is a context read: either the React form
 // `useContext(Ctx)` or the Krate member form `Ctx.useContext()`. Such reads fold
@@ -155,126 +43,6 @@ func isUseIdCall(expr ast.Expr) bool {
 	}
 	id, ok := call.Callee.(*ast.Identifier)
 	return ok && id.Name == "__krate_useId"
-}
-
-func applyLocalAssignment(expr ast.Expr, locals, working map[string]string, sigMap map[string]ast.Expr) {
-	bin, ok := expr.(*ast.BinaryExpr)
-	if !ok {
-		return
-	}
-	id, ok := bin.Left.(*ast.Identifier)
-	if !ok {
-		return
-	}
-	name := id.Name
-	cur, exists := working[name]
-	if !exists && !isKnownLocal(name, locals) {
-		return
-	}
-	rhs := evalConstWithSignals(bin.Right, sigMap, working)
-	if rhs == "" {
-		return
-	}
-	switch bin.Op {
-	case "=":
-		locals[name] = rhs
-		working[name] = rhs
-	case "+=", "-=", "*=", "/=", "%=":
-		if cur == "" {
-			return
-		}
-		combined := cur + " " + bin.Op[:1] + " " + rhs
-		if bin.Op == "+=" {
-			combined = cur + rhs
-		}
-		locals[name] = combined
-		working[name] = combined
-	}
-}
-
-func isKnownLocal(name string, locals map[string]string) bool {
-	_, ok := locals[name]
-	return ok
-}
-
-// isTruthyValue reports whether a resolved const string is truthy in JS terms.
-func isTruthyValue(v string) bool {
-	return v != "" && v != "false" && v != "null" && v != "undefined" && v != "0"
-}
-
-// evalBinaryValue computes the value of a binary operation between two resolved
-// const operands. Arithmetic/comparison ops use numeric evaluation when both
-// operands are numeric; string concat uses raw concatenation.
-func evalBinaryValue(op, left, right string) string {
-	lNum, lOk := parseNumeric(left)
-	rNum, rOk := parseNumeric(right)
-	switch op {
-	case "+":
-		if lOk && rOk {
-			return trimFloat(lNum + rNum)
-		}
-		return left + right
-	case "-":
-		if lOk && rOk {
-			return trimFloat(lNum - rNum)
-		}
-	case "*":
-		if lOk && rOk {
-			return trimFloat(lNum * rNum)
-		}
-	case "/":
-		if lOk && rOk && rNum != 0 {
-			return trimFloat(lNum / rNum)
-		}
-	case "%":
-		if lOk && rOk && rNum != 0 {
-			return trimFloat(float64(int(lNum) % int(rNum)))
-		}
-	case "<":
-		if lOk && rOk {
-			return strconv.FormatBool(lNum < rNum)
-		}
-		return strconv.FormatBool(left < right)
-	case "<=":
-		if lOk && rOk {
-			return strconv.FormatBool(lNum <= rNum)
-		}
-		return strconv.FormatBool(left <= right)
-	case ">":
-		if lOk && rOk {
-			return strconv.FormatBool(lNum > rNum)
-		}
-		return strconv.FormatBool(left > right)
-	case ">=":
-		if lOk && rOk {
-			return strconv.FormatBool(lNum >= rNum)
-		}
-		return strconv.FormatBool(left >= right)
-	}
-	return ""
-}
-
-func parseNumeric(s string) (float64, bool) {
-	if s == "" || !isNumericLiteral(s) {
-		return 0, false
-	}
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil {
-		return 0, false
-	}
-	return f, true
-}
-
-func trimFloat(f float64) string {
-	if f == float64(int64(f)) {
-		return strconv.FormatInt(int64(f), 10)
-	}
-	return strconv.FormatFloat(f, 'f', -1, 64)
-}
-
-// isFalsyValue reports whether a resolved const string is falsy in JS terms.
-func isFalsyValue(v string) bool {
-	return v == "" || v == "false" || v == "null" || v == "undefined" || v == "0"
 }
 
 // jsLiteralFor renders a resolved const value as a JS literal. A genuine JS
@@ -314,27 +82,6 @@ func isReferenceInit(expr ast.Expr) bool {
 		return true
 	}
 	return false
-}
-
-// isStringLiteral reports whether expr is a string literal. A folded string
-// value cannot be told apart from the null/undefined keyword (both resolve to
-// the same text), so callers deciding whether to omit a nullish value consult
-// the AST kind: `{"null"}` is real text, `{null}` is not.
-func isStringLiteral(expr ast.Expr) bool {
-	lit, ok := expr.(*ast.Literal)
-	return ok && lit.Kind == ast.StringLit
-}
-
-func isNumericLiteral(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if (r < '0' || r > '9') && r != '.' && r != '-' && r != 'e' && r != 'E' && r != '+' {
-			return false
-		}
-	}
-	return true
 }
 
 func sortedKeys(m map[string]string) []string {
@@ -380,6 +127,7 @@ func declaredLocalNames(node *ComponentNode, fn *ast.FnDecl) map[string]bool {
 
 func extraVarName(ev string) string {
 	s := strings.TrimSpace(ev)
+	s = strings.TrimSpace(strings.TrimPrefix(s, PureVarBegin))
 	if !strings.HasPrefix(s, "var ") {
 		return ""
 	}
@@ -437,7 +185,10 @@ var reactEventAliases = map[string]string{
 var nonBubblingEvents = map[string]bool{
 	"mouseenter": true, "mouseleave": true,
 	"pointerenter": true, "pointerleave": true,
-	"scroll": true, "load": true, "error": true,
+	"scroll": true, "scrollend": true, "load": true, "error": true,
+	"abort": true, "cancel": true, "close": true, "invalid": true, "toggle": true,
+	"play": true, "pause": true, "ended": true, "playing": true, "timeupdate": true,
+	"volumechange": true, "loadeddata": true, "loadedmetadata": true,
 }
 
 // reactEventName resolves a JSX event prop to its DOM event name plus whether it
@@ -446,9 +197,10 @@ var nonBubblingEvents = map[string]bool{
 // attached directly; everything else is delegated.
 func reactEventName(attrName string) (event string, capture, direct bool) {
 	name := attrName
-	if strings.HasSuffix(name, "Capture") {
-		name = strings.TrimSuffix(name, "Capture")
-		capture = true
+	if len(name) > 2 {
+		var base string
+		base, capture = splitEventProp(name)
+		name = "on" + base
 	}
 	if mapped, ok := reactEventAliases[name]; ok {
 		event = mapped
@@ -466,7 +218,57 @@ func reactEventName(attrName string) (event string, capture, direct bool) {
 // reactive), or its return JSX contains event handlers (e.g. a reusable
 // <Button onClick={props.onClick}> wrapper).
 func (b *builder) componentNeedsClient(fn *ast.FnDecl, attrs map[string]ast.Expr) bool {
+	// A ref passed to a component must be bound at hydration time, so the
+	// component cannot be flattened by the SSR evaluator.
+	if _, ok := attrs["ref"]; ok {
+		return true
+	}
 	if hasLifecycleCall(fn.Body) {
+		return true
+	}
+	// use() values, deferred values, external stores and resources are
+	// runtime getters, so their component hydrates.
+	if bodyUsesReactiveFactory(fn.Body) {
+		return true
+	}
+	if containsPortal(fn.Body) {
+		return true
+	}
+	// A hook the compiler cannot see into (a store hook built by a module
+	// level factory, `const useStore = create(...)`) holds state of its own,
+	// so the component hydrates instead of rendering once at build time.
+	if b.callsOpaqueHook(fn.Body) {
+		return true
+	}
+	// A project function that creates state (a hook defined in the project)
+	// gives the component state of its own.
+	if b.callsStateHook(fn.Body) {
+		return true
+	}
+	// Module-level values the build-time interpreter cannot compute are
+	// read at hydration time.
+	if b.readsOpaqueModuleValue(fn) {
+		return true
+	}
+	// A component rendering an external (bare-package) component must take the
+	// IR path so the island placeholder is emitted; the SSREval shortcut would
+	// re-render the source and drop it.
+	if b.componentHasExternalComponent(fn) {
+		return true
+	}
+	// Likewise a component that (transitively) renders a runtime-tier or
+	// async server component: the build-time evaluator would run that
+	// component inline instead of emitting its request-time region.
+	if b.reachesRuntimeComponent(fn) {
+		return true
+	}
+	// A component reading a dynamic context must stay reactive (IR path) so the
+	// provider value can be bound through its synthetic prop.
+	if b.readsActiveContext(fn.Body) || b.readsActiveDerivedContext(fn.Body) {
+		return true
+	}
+	// A custom element's object and function props are set by hydration code.
+	if rendersCustomElementProps(fn.Body) {
 		return true
 	}
 	for _, expr := range attrs {
@@ -474,8 +276,16 @@ func (b *builder) componentNeedsClient(fn *ast.FnDecl, attrs map[string]ast.Expr
 		case *ast.ArrowFn:
 			return true
 		case *ast.Identifier:
+			if _, ok := b.actionURLs[e.Name]; ok {
+				return true
+			}
 			if b.localFnBody != nil {
 				if findLocalFunction(e.Name, b.localFnBody) != nil {
+					return true
+				}
+				// Arrow-function locals and useActionState dispatches (e.g. a
+				// form action forwarded to a child) are live values too.
+				if findLocalConstFn(e.Name, b.localFnBody) != nil || b.actionStateCall(e.Name) != nil {
 					return true
 				}
 			}
@@ -487,6 +297,9 @@ func (b *builder) componentNeedsClient(fn *ast.FnDecl, attrs map[string]ast.Expr
 		}
 	}
 	if ret := findReturnStmt(fn.Body); ret != nil {
+		if hasRefAttrExpr(ret.Value) {
+			return true
+		}
 		return hasEventHandlerExpr(ret.Value)
 	}
 	return false
@@ -506,7 +319,7 @@ func hasLifecycleCall(body []ast.Stmt) bool {
 				if call, ok := s.Expression.(*ast.CallExpr); ok {
 					if id, ok := call.Callee.(*ast.Identifier); ok {
 						switch id.Name {
-						case "createEffect", "onMount", "onCleanup":
+						case "createEffect", "createEffectDeps", "onMount", "onCleanup":
 							return true
 						}
 					}
@@ -609,8 +422,12 @@ func isAttrBinding(attr *ast.JSXAttr) bool {
 		return false
 	}
 	switch attr.Value.(type) {
-	case *ast.Identifier, *ast.CallExpr, *ast.MemberExpr, *ast.ConditionalExpr, *ast.BinaryExpr, *ast.ArrowFn:
+	case *ast.Identifier, *ast.CallExpr, *ast.MemberExpr, *ast.ConditionalExpr, *ast.BinaryExpr, *ast.ArrowFn, *ast.UnaryExpr, *ast.TemplateExpr, *ast.ParenExpr:
 		return true
+	case *ast.ObjectExpr:
+		// A style object that reads a reactive value (`style={{ fontSize:
+		// theme().size }}`); a fully static one is folded by buildAttrBinding.
+		return attr.Name == "style"
 	}
 	return false
 }
@@ -645,102 +462,26 @@ func funcPropAliasOf(body []ast.Stmt, name string, funcProps map[string]bool) st
 	return ""
 }
 
-// isStaticResolvable reports whether an expression can be fully resolved at
-// build time from literals, props, and local bindings - i.e. it contains no
-// signal reads and every identifier is a known prop/local. Statically
-// resolvable attribute values are emitted directly into the SSR HTML with no
-// hydration binding, avoiding runtime evaluation of build-time-only locals
-// like for-loop counters.
+// isStaticResolvable reports whether an expression is fully known and can be
+// emitted into static HTML without a hydration binding. It is the single gate
+// for static attributes and static child values: the typed const interpreter
+// decides everything, instead of a second hand-maintained expression whitelist.
+//
+// Signal reads are deliberately excluded even though the interpreter can read
+// their initial value: the initial is useful for SSR, but the value can change
+// at runtime and the binding must remain.
 func (b *builder) isStaticResolvable(expr ast.Expr) bool {
 	if expr == nil {
 		return true
 	}
-	switch e := expr.(type) {
-	case *ast.Literal:
-		return true
-	case *ast.Identifier:
-		if e.Name == "props" {
-			return false
-		}
-		if _, inSig := b.sigMap()[e.Name]; inSig {
-			return false
-		}
-		_, inProps := b.localProps[e.Name]
-		return inProps
-	case *ast.CallExpr:
-		if id, ok := e.Callee.(*ast.Identifier); ok {
-			if _, inSig := b.sigMap()[id.Name]; inSig {
-				return false
-			}
-			if id.Name == "String" && len(e.Args) == 1 {
-				return b.isStaticResolvable(e.Args[0])
-			}
-			// cn/clsx fold to a static class string when every argument is
-			// resolvable, so no hydration binding is needed.
-			if id.Name == "cn" || id.Name == "clsx" {
-				for _, arg := range e.Args {
-					if !b.isStaticResolvable(arg) {
-						return false
-					}
-				}
-				return true
-			}
-			// A known cva factory call folds when its selection is static.
-			if b.cvaFactories != nil {
-				if _, ok := b.cvaFactories[id.Name]; ok {
-					if len(e.Args) == 0 {
-						return true
-					}
-					if obj, ok := e.Args[0].(*ast.ObjectExpr); ok {
-						return b.isStaticResolvable(obj)
-					}
-				}
-			}
-		}
+	if b.referencesSignal(expr) {
 		return false
-	case *ast.MemberExpr:
-		// A class helper's member read (e.g. cn(...) as part of an expression)
-		// is not static; only props.X resolves.
-		if id, ok := e.Object.(*ast.Identifier); ok && id.Name == "props" {
-			if _, ok := e.Property.(*ast.Identifier); ok {
-				return true
-			}
-		}
-		return false
-	case *ast.BinaryExpr:
-		return b.isStaticResolvable(e.Left) && b.isStaticResolvable(e.Right)
-	case *ast.UnaryExpr:
-		return b.isStaticResolvable(e.Arg)
-	case *ast.ConditionalExpr:
-		return b.isStaticResolvable(e.Test) && b.isStaticResolvable(e.Consequent) && b.isStaticResolvable(e.Alternate)
-	case *ast.TemplateExpr:
-		for _, p := range e.Parts {
-			if !b.isStaticResolvable(p) {
-				return false
-			}
-		}
-		return true
-	case *ast.ObjectExpr:
-		for _, prop := range e.Properties {
-			if prop == nil || prop.Spread || prop.Value == nil {
-				return false
-			}
-			if !b.isStaticResolvable(prop.Value) {
-				return false
-			}
-		}
-		return true
-	case *ast.ArrayExpr:
-		for _, el := range e.Elements {
-			if el != nil && !b.isStaticResolvable(el) {
-				return false
-			}
-		}
-		return true
-	case *ast.TypeAssertion:
-		return b.isStaticResolvable(e.Expr)
 	}
-	return false
+	if id, ok := expr.(*ast.Identifier); ok && id.Name == "props" {
+		return false
+	}
+	v := b.evalAttrConst(expr)
+	return !v.ContainsUnknown() && !v.IsFunction() && !v.IsJSX()
 }
 
 func stmtReferencesProps(stmt ast.Stmt) bool {
@@ -894,7 +635,7 @@ func isStringType(expr ast.Expr, signals map[string]ast.Expr) bool {
 // referencesAnyLocal reports whether expr (rendered to JS) references any of
 // the given local names, so the caller can emit it as a runtime expression in
 // dependency order rather than a folded build-time literal.
-func referencesAnyLocal(expr ast.Expr, sigMap map[string]ast.Expr, locals map[string]string) bool {
+func referencesAnyLocal(expr ast.Expr, sigMap map[string]ast.Expr, locals valueMap) bool {
 	js := generateExprJS(expr, sigMap)
 	if js == "" {
 		return false
@@ -918,7 +659,8 @@ func referencesProps(expr ast.Expr) bool {
 	case *ast.Identifier:
 		return e.Name == "props"
 	case *ast.MemberExpr:
-		return referencesProps(e.Object)
+		// A computed key reads props too: `posts[props.index]`.
+		return referencesProps(e.Object) || (e.Computed && referencesProps(e.Property))
 	case *ast.CallExpr:
 		if referencesProps(e.Callee) {
 			return true
@@ -933,6 +675,8 @@ func referencesProps(expr ast.Expr) bool {
 		return referencesProps(e.Left) || referencesProps(e.Right)
 	case *ast.UnaryExpr:
 		return referencesProps(e.Arg)
+	case *ast.ParenExpr:
+		return referencesProps(e.Expr)
 	case *ast.ConditionalExpr:
 		return referencesProps(e.Test) || referencesProps(e.Consequent) || referencesProps(e.Alternate)
 	case *ast.TemplateExpr:
@@ -951,7 +695,7 @@ func referencesProps(expr ast.Expr) bool {
 		return false
 	case *ast.ObjectExpr:
 		for _, prop := range e.Properties {
-			if referencesProps(prop.Value) {
+			if referencesProps(prop.Value) || (prop.Computed && referencesProps(prop.KeyExpr)) {
 				return true
 			}
 		}
@@ -1016,4 +760,380 @@ func bodyReferencesProps(body []ast.Stmt) bool {
 		}
 	}
 	return false
+}
+
+// componentHasExternalComponent reports whether a component's returned JSX
+// references a bare-package (external) component.
+func (b *builder) componentHasExternalComponent(fn *ast.FnDecl) bool {
+	if fn == nil || len(b.externalImports) == 0 {
+		return false
+	}
+	ret := findReturnStmt(fn.Body)
+	if ret == nil || ret.Value == nil {
+		return false
+	}
+	return b.exprHasExternalComponent(ret.Value)
+}
+
+func (b *builder) exprHasExternalComponent(expr ast.Expr) bool {
+	switch e := expr.(type) {
+	case *ast.JSXElement:
+		root := e.Opening.Name
+		if i := strings.IndexByte(root, '.'); i >= 0 {
+			root = root[:i]
+		}
+		if imp, ok := b.externalImports[root]; ok && (imp.ReactIsland || isExternalPackageSpecifier(imp.Source)) {
+			if fn, known := b.functions[e.Opening.Name]; known && fn != nil && !imp.ReactIsland {
+				src := strings.ReplaceAll(b.ann.ComponentSources[fn.Name], "\\", "/")
+				if !resolver.IsCompiledDependency(src) {
+					// Resolved to local Krate source (e.g. a path alias).
+					root = ""
+				}
+			}
+			if root != "" {
+				return true
+			}
+		}
+		for _, ch := range e.Children {
+			switch c := ch.(type) {
+			case *ast.JSXElementChild:
+				if b.exprHasExternalComponent(c.Element) {
+					return true
+				}
+			case *ast.JSXFragmentChild:
+				if b.exprHasExternalComponent(c.Fragment) {
+					return true
+				}
+			}
+		}
+	case *ast.JSXFragment:
+		for _, ch := range e.Children {
+			switch c := ch.(type) {
+			case *ast.JSXElementChild:
+				if b.exprHasExternalComponent(c.Element) {
+					return true
+				}
+			case *ast.JSXFragmentChild:
+				if b.exprHasExternalComponent(c.Fragment) {
+					return true
+				}
+			}
+		}
+	case *ast.ConditionalExpr:
+		return b.exprHasExternalComponent(e.Test) || b.exprHasExternalComponent(e.Consequent) || b.exprHasExternalComponent(e.Alternate)
+	case *ast.BinaryExpr:
+		return b.exprHasExternalComponent(e.Left) || b.exprHasExternalComponent(e.Right)
+	case *ast.ArrayExpr:
+		for _, el := range e.Elements {
+			if b.exprHasExternalComponent(el) {
+				return true
+			}
+		}
+	case *ast.CallExpr:
+		for _, arg := range e.Args {
+			if b.exprHasExternalComponent(arg) {
+				return true
+			}
+		}
+	case *ast.ObjectExpr:
+		for _, prop := range e.Properties {
+			if prop != nil && b.exprHasExternalComponent(prop.Value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// readsActiveContext reports whether a component's returned JSX reads a context
+// that currently has a dynamic provider value in scope.
+func (b *builder) readsActiveContext(body []ast.Stmt) bool {
+	if len(b.contextValues) == 0 {
+		return false
+	}
+	ret := findReturnStmt(body)
+	if ret == nil || ret.Value == nil {
+		return false
+	}
+	return b.exprReadsActiveContext(ret.Value)
+}
+
+func (b *builder) exprReadsActiveContext(expr ast.Expr) bool {
+	if expr == nil {
+		return false
+	}
+	if isContextRead(expr) {
+		if ctx, ok := contextReadTarget(expr); ok {
+			if _, found := b.contextValues[ctx]; found {
+				return true
+			}
+		}
+	}
+	switch e := expr.(type) {
+	case *ast.JSXElement:
+		for _, ch := range e.Children {
+			switch c := ch.(type) {
+			case *ast.JSXExprContainer:
+				if b.exprReadsActiveContext(c.Expression) {
+					return true
+				}
+			case *ast.JSXElementChild:
+				if b.exprReadsActiveContext(c.Element) {
+					return true
+				}
+			case *ast.JSXFragmentChild:
+				if b.exprReadsActiveContext(c.Fragment) {
+					return true
+				}
+			}
+		}
+	case *ast.JSXFragment:
+		for _, ch := range e.Children {
+			switch c := ch.(type) {
+			case *ast.JSXExprContainer:
+				if b.exprReadsActiveContext(c.Expression) {
+					return true
+				}
+			case *ast.JSXElementChild:
+				if b.exprReadsActiveContext(c.Element) {
+					return true
+				}
+			case *ast.JSXFragmentChild:
+				if b.exprReadsActiveContext(c.Fragment) {
+					return true
+				}
+			}
+		}
+	case *ast.ConditionalExpr:
+		return b.exprReadsActiveContext(e.Test) || b.exprReadsActiveContext(e.Consequent) || b.exprReadsActiveContext(e.Alternate)
+	case *ast.BinaryExpr:
+		return b.exprReadsActiveContext(e.Left) || b.exprReadsActiveContext(e.Right)
+	case *ast.ArrayExpr:
+		for _, el := range e.Elements {
+			if b.exprReadsActiveContext(el) {
+				return true
+			}
+		}
+	case *ast.CallExpr:
+		if b.exprReadsActiveContext(e.Callee) {
+			return true
+		}
+		for _, a := range e.Args {
+			if b.exprReadsActiveContext(a) {
+				return true
+			}
+		}
+	case *ast.ObjectExpr:
+		for _, prop := range e.Properties {
+			if prop != nil && (b.exprReadsActiveContext(prop.Value) || (prop.Computed && b.exprReadsActiveContext(prop.KeyExpr))) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasRefAttrExpr reports whether expr's JSX tree contains an explicit `ref`
+// attribute. A component that passes or renders a ref must stay client-rendered
+// so the ref object can be created and bound at hydration time.
+func hasRefAttrExpr(expr ast.Expr) bool {
+	if expr == nil {
+		return false
+	}
+	switch e := expr.(type) {
+	case *ast.JSXElement:
+		if e.Opening != nil {
+			for _, attr := range e.Opening.Attributes {
+				if attr != nil && !attr.Spread && attr.Name == "ref" {
+					return true
+				}
+			}
+		}
+		return hasRefAttrChildren(e.Children)
+	case *ast.JSXFragment:
+		return hasRefAttrChildren(e.Children)
+	case *ast.ConditionalExpr:
+		return hasRefAttrExpr(e.Consequent) || hasRefAttrExpr(e.Alternate)
+	case *ast.BinaryExpr:
+		return hasRefAttrExpr(e.Left) || hasRefAttrExpr(e.Right)
+	case *ast.TypeAssertion:
+		return hasRefAttrExpr(e.Expr)
+	}
+	return false
+}
+
+func hasRefAttrChildren(children []ast.JSXChild) bool {
+	for _, child := range children {
+		switch c := child.(type) {
+		case *ast.JSXExprContainer:
+			if hasRefAttrExpr(c.Expression) {
+				return true
+			}
+		case *ast.JSXElementChild:
+			if hasRefAttrExpr(c.Element) {
+				return true
+			}
+		case *ast.JSXFragmentChild:
+			if hasRefAttrExpr(c.Fragment) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// bindLoopVars closes generated JS over the values of the unrolled for-loop
+// variables it reads. A statically unrolled `for (let i...)` iteration has no
+// runtime binding for i, so a handler or expression written in the loop body
+// is wrapped as ((i)=>(js))(value) with the iteration's value.
+func (b *builder) bindLoopVars(js string) string {
+	if len(b.loopBindings) == 0 || js == "" {
+		return js
+	}
+	used := map[string]bool{}
+	scanJSIdents(js, func(name string) {
+		if _, ok := b.loopBindings[name]; ok {
+			used[name] = true
+		}
+	})
+	if len(used) == 0 {
+		return js
+	}
+	names := make([]string, 0, len(used))
+	for n := range used {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var vals []string
+	for _, n := range names {
+		src, ok := jsvalue.JSSource(b.loopBindings[n])
+		if !ok {
+			src = "undefined"
+		}
+		vals = append(vals, src)
+	}
+	return "((" + strings.Join(names, ",") + ")=>(" + js + "))(" + strings.Join(vals, ",") + ")"
+}
+
+// callsOpaqueHook reports a body binding that calls a custom hook
+// (`krateHook(useStore(...))`) whose definition is not a function declaration
+// the build can evaluate.
+func (b *builder) callsOpaqueHook(body []ast.Stmt) bool {
+	for _, stmt := range body {
+		vs, ok := stmt.(*ast.VarStmt)
+		if !ok {
+			continue
+		}
+		for _, decl := range vs.Decls {
+			if decl == nil || derivedCallee(decl.Init) != "krateHook" {
+				continue
+			}
+			call, ok := decl.Init.(*ast.CallExpr).Args[0].(*ast.CallExpr)
+			if !ok {
+				continue
+			}
+			if id, ok := call.Callee.(*ast.Identifier); ok {
+				if _, folded := b.routeHooks[id.Name]; folded {
+					continue
+				}
+				if _, known := b.functions[id.Name]; !known {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// readsOpaqueModuleValue reports whether a component's JSX renders an
+// expression built only from module-level values (`{store.get().count}`)
+// that the build-time interpreter cannot fold (a factory using `new Set`, a
+// class instance). Such a component cannot be rendered once at build time, so
+// it takes the client path and the slot is filled at hydration.
+func (b *builder) readsOpaqueModuleValue(fn *ast.FnDecl) bool {
+	if len(b.moduleConstInits) == 0 {
+		return false
+	}
+	ret := findReturnStmt(fn.Body)
+	if ret == nil || ret.Value == nil {
+		return false
+	}
+	local := map[string]bool{}
+	for _, p := range extractParamNames(fn) {
+		local[p] = true
+	}
+	WalkAST(fn.Body, func(n any) bool {
+		if d, ok := n.(*ast.VarDecl); ok {
+			local[d.Name] = true
+			for _, nm := range d.Names {
+				local[nm] = true
+			}
+		}
+		return true
+	})
+	opaque := false
+	check := func(expr ast.Expr) {
+		if opaque || expr == nil {
+			return
+		}
+		switch expr.(type) {
+		case *ast.ArrowFn, *ast.Literal:
+			return
+		}
+		src := GenerateExprJS(expr, nil)
+		mentions := false
+		bad := false
+		scanJSIdents(src, func(name string) {
+			if local[name] {
+				bad = true
+			}
+			if _, ok := b.moduleConstInits[name]; ok {
+				mentions = true
+			}
+		})
+		if !mentions || bad {
+			return
+		}
+		if b.constInterp(nil).Eval(expr).ContainsUnknown() {
+			opaque = true
+		}
+	}
+	WalkAST(ret.Value, func(n any) bool {
+		switch x := n.(type) {
+		case *ast.JSXExprContainer:
+			check(x.Expression)
+			return false
+		case *ast.JSXAttr:
+			if !x.Spread && x.Value != nil && !strings.HasPrefix(x.Name, "on") {
+				check(x.Value)
+			}
+			return false
+		}
+		return !opaque
+	})
+	return opaque
+}
+
+// rendersCustomElementProps reports whether a component renders a custom
+// element with a prop that is not a plain string, number or boolean: those are
+// properties, which only hydration code can set.
+func rendersCustomElementProps(body []ast.Stmt) bool {
+	found := false
+	WalkAST(body, func(n any) bool {
+		el, ok := n.(*ast.JSXElement)
+		if !ok || el.Opening == nil || !htmlspec.IsCustomElement(el.Opening.Name) {
+			return true
+		}
+		for _, a := range el.Opening.Attributes {
+			if a == nil || a.Spread || a.Value == nil || isOnEvent(a.Name) || isReactDirectiveAttr(a.Name) {
+				continue
+			}
+			if lit, ok := a.Value.(*ast.Literal); ok && lit.Kind != ast.NullLit {
+				continue
+			}
+			found = true
+		}
+		return true
+	})
+	return found
 }

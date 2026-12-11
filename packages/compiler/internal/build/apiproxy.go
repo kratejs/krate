@@ -80,7 +80,14 @@ func newAPISidecar(root string, cfg *config.Config) (*apiSidecar, error) {
 		return nil, fmt.Errorf("api.sidecar target %q: %w", rawTarget, err)
 	}
 
-	proxy := httputil.NewSingleHostReverseProxy(target)
+	// The path is kept; the request goes to the sidecar's host, with the
+	// host the client asked for in X-Forwarded-Host.
+	proxy := newForwardingProxy(target, func(pr *httputil.ProxyRequest) {
+		pr.Out.Host = target.Host
+		if pr.Out.Header.Get("X-Forwarded-Host") == "" {
+			pr.Out.Header.Set("X-Forwarded-Host", pr.Out.URL.Host)
+		}
+	})
 	// Stream, don't buffer, and cap how long we wait for response headers so a
 	// hung sidecar cannot pin a request forever.
 	proxy.Transport = newSidecarTransport()
@@ -97,16 +104,6 @@ func newAPISidecar(root string, cfg *config.Config) (*apiSidecar, error) {
 		return nil
 	}
 	proxy.FlushInterval = 100 * time.Millisecond
-
-	// Preserve the original path; add forwarded headers.
-	origDirector := proxy.Director
-	proxy.Director = func(req *http.Request) {
-		origDirector(req)
-		req.Host = target.Host
-		if req.Header.Get("X-Forwarded-Host") == "" {
-			req.Header.Set("X-Forwarded-Host", req.URL.Host)
-		}
-	}
 
 	return &apiSidecar{
 		config: sc,
@@ -143,7 +140,12 @@ func (s *apiSidecar) supervise() {
 		s.cmd = cmd
 		s.mu.Unlock()
 
-		err := cmd.Run()
+		after := attachSidecarOutput(cmd, LogSrcServer)
+		err := cmd.Start()
+		after()
+		if err == nil {
+			err = cmd.Wait()
+		}
 
 		select {
 		case <-s.stopCh:
@@ -151,7 +153,7 @@ func (s *apiSidecar) supervise() {
 		default:
 		}
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "  %s⚠ API sidecar exited:%s %v (restarting in 1s)\n", cYellow, cReset, err)
+			fmt.Fprintf(os.Stderr, "  %s! API sidecar exited:%s %v (restarting in 1s)\n", cYellow, cReset, err)
 		}
 		time.Sleep(time.Second)
 	}
@@ -178,8 +180,6 @@ func (s *apiSidecar) newCmd() *exec.Cmd {
 		env = append(env, k+"="+v)
 	}
 	cmd.Env = env
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
 	return cmd
 }
 

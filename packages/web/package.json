@@ -7,16 +7,25 @@
   "type": "module",
   "scripts": {
     "dev": "krate dev",
-    "build": "krate build",
+    "build": "node scripts/build-playground.mjs && node scripts/build-compiled-demo.mjs && node scripts/build-demo-sources.mjs && krate build && node scripts/check-output.mjs",
+    "build:playground": "node scripts/build-playground.mjs",
+    "test:playground": "node scripts/playground-smoke.mjs",
+    "test:playground:e2e": "node scripts/playground-e2e.mjs",
+    "build:demos": "node scripts/build-compiled-demo.mjs && node scripts/build-demo-sources.mjs",
+    "test:demos:e2e": "node scripts/demos-e2e.mjs",
     "serve": "krate serve",
     "preview": "krate serve",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node ../../node_modules/typescript7/bin/tsc --noEmit",
     "test:docs": "krate build"
   },
   "devDependencies": {
     "@krate/base-docs-theme": "workspace:*",
-    "@krate/components": "0.4.0-rc.6",
-    "@krate/core": "0.4.0-rc.6",
-    "@krate/runtime": "0.4.0-rc.6"
+    "@krate/components": "0.5.0-rc.21",
+    "@krate/core": "0.5.0-rc.21",
+    "@krate/runtime": "0.5.0-rc.21",
+    "@krate/three": "0.5.0-rc.21",
+    "@types/three": "^0.187.0",
+    "three": "^0.187.0",
+    "typescript": "^5.5.0"
   }
 }

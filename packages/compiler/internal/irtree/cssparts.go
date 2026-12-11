@@ -6,10 +6,12 @@ import (
 
 	"github.com/kratejs/krate/packages/compiler/ast"
 	"github.com/kratejs/krate/packages/compiler/internal/csssignals"
+	"github.com/kratejs/krate/packages/compiler/internal/diag"
+	"github.com/kratejs/krate/packages/compiler/internal/jsvalue"
 	"github.com/kratejs/krate/packages/compiler/internal/sigutil"
 )
 
-// dropVarDecls removes `var <name>=…` declarations whose name is a scope handle
+// dropVarDecls removes `var <name>=...` declarations whose name is a scope handle
 // (they are compile-time state, not runtime locals).
 func dropVarDecls(decls []string, names map[string]scopeRef) []string {
 	if len(decls) == 0 || len(names) == 0 {
@@ -69,6 +71,42 @@ func hasScopeHelperSpread(fn *ast.FnDecl) bool {
 	return exprHasScopeSpread(ret.Value)
 }
 
+// rendersScopePart reports whether a component renders, through components of
+// its own, a scope part (a component with a scope-helper spread) without a
+// scope root of its own around it: a wrapper such as
+// `function MyTrigger(p) { return <Tabs.Trigger value={p.value}/> }`. Such a
+// wrapper is built through the slot tree, so the part inside it reads the
+// scope its call site provides instead of rendering as plain markup.
+func (b *builder) rendersScopePart(fn *ast.FnDecl) bool {
+	if fn == nil {
+		return false
+	}
+	if b.scopePartReach == nil {
+		b.scopePartReach = map[*ast.FnDecl]bool{}
+	}
+	if v, ok := b.scopePartReach[fn]; ok {
+		return v
+	}
+	b.scopePartReach[fn] = false
+	found := false
+	for _, name := range jsxElementNames(fn.Body) {
+		child := b.functions[name]
+		if child == nil || child == fn {
+			continue
+		}
+		if b.declaresCSSTScope(child) {
+			// The part is under a root this component renders itself.
+			found = false
+			break
+		}
+		if hasScopeHelperSpread(child) || b.rendersScopePart(child) {
+			found = true
+		}
+	}
+	b.scopePartReach[fn] = found
+	return found
+}
+
 func exprHasScopeSpread(expr ast.Expr) bool {
 	switch e := expr.(type) {
 	case *ast.JSXElement:
@@ -99,6 +137,23 @@ func exprHasScopeSpread(expr ast.Expr) bool {
 		return exprHasScopeSpread(e.Left) || exprHasScopeSpread(e.Right)
 	}
 	return false
+}
+
+// hasScopeSpreadIn reports whether any JSX element under node carries a
+// scope-helper spread.
+func hasScopeSpreadIn(node any) bool {
+	found := false
+	WalkAST(node, func(n any) bool {
+		if el, ok := n.(*ast.JSXElement); ok && el.Opening != nil {
+			for _, attr := range el.Opening.Attributes {
+				if attr != nil && attr.Spread && isScopeHelperExpr(attr.Value) {
+					found = true
+				}
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 func childHasScopeSpread(child ast.JSXChild) bool {
@@ -365,7 +420,7 @@ func (b *builder) rewriteScopeSpread(el *ast.JSXElement) ast.Expr {
 		name, ref, arg, ok := b.helperCall(attr.Value)
 		if !ok {
 			// A scope helper (`.trigger/.panel/.close/.current`) whose handle is
-			// not resolvable — usually a part used outside its `<Provider>`.
+			// not resolvable - usually a part used outside its `<Provider>`.
 			b.cssErrs = append(b.cssErrs, fmt.Errorf(
 				"CSS scope helper spread at line %d is not bound to a scope handle: is there a `<Ctx.Provider value={scope}>` above it, or is the handle passed as a prop?",
 				el.Position.Line))
@@ -383,9 +438,11 @@ func (b *builder) rewriteScopeSpread(el *ast.JSXElement) ast.Expr {
 
 		switch name {
 		case "trigger":
+			b.rejectDroppedHandlers(el, "")
 			opt := b.scopeOption(arg, "on")
 			return b.buildCSSTriggerAt(clone, csssignals.Trigger{Scope: ref.scope, Option: opt}, "")
 		case "close":
+			b.rejectDroppedHandlers(el, "")
 			// A toggle's controller is the single checkbox (option "on"); other
 			// scopes close via their "closed" sentinel.
 			opt := ref.scope.Sentinel
@@ -399,6 +456,10 @@ func (b *builder) rewriteScopeSpread(el *ast.JSXElement) ast.Expr {
 				return wrapWithClassOnly([]ast.JSXChild{&ast.JSXElementChild{Element: clone}}, ref.scope.PanelWrapperClass("on", negated))
 			}
 			opt := b.scopeOption(arg, "")
+			if opt == "" && isUnsetPropValue(arg, b.localProps) {
+				opt = defaultPartOption
+			}
+			b.decoratePanel(clone, ref.scope, opt)
 			return wrapWithClassOnly([]ast.JSXChild{&ast.JSXElementChild{Element: clone}}, ref.scope.PanelWrapperClass(opt, false))
 		case "current":
 			clone.Children = []ast.JSXChild{}
@@ -427,14 +488,70 @@ func (b *builder) scopeOption(arg ast.Expr, fallback string) string {
 		if mem, ok := arg.(*ast.MemberExpr); ok && !mem.Computed {
 			if id, ok := mem.Object.(*ast.Identifier); ok && id.Name == "props" {
 				if prop, ok := mem.Property.(*ast.Identifier); ok {
-					if v, ok := b.localProps[prop.Name]; ok && v != "" {
-						return v
+					if v, ok := b.localProps[prop.Name]; ok {
+						if str := legacyConstString(nil, v); str != "" {
+							return str
+						}
 					}
 				}
 			}
 		}
 	}
 	return fallback
+}
+
+// defaultPartOption is the option a trigger and a panel share when the call
+// site gives neither a `value`: `<Dialog.Trigger>` and `<Dialog.Content>`
+// without values still open each other, as the single toggle of a Dialog
+// would. Before, the trigger fell back to "on" while the panel fell back to
+// the empty (closed) option, so the widget never opened.
+const defaultPartOption = "on"
+
+// isUnsetPropValue reports whether arg is `props.<name>` and the call site
+// binds no value for that prop.
+func isUnsetPropValue(arg ast.Expr, localProps map[string]jsvalue.Value) bool {
+	if ta, ok := arg.(*ast.TypeAssertion); ok {
+		return isUnsetPropValue(ta.Expr, localProps)
+	}
+	mem, ok := arg.(*ast.MemberExpr)
+	if !ok || mem.Computed {
+		return false
+	}
+	obj, ok1 := mem.Object.(*ast.Identifier)
+	prop, ok2 := mem.Property.(*ast.Identifier)
+	if !ok1 || !ok2 || obj.Name != "props" {
+		return false
+	}
+	v, bound := localProps[prop.Name]
+	return !bound || v.Kind() == jsvalue.KindUndefined
+}
+
+// partHelpers reports which scope helpers a compound part's body feeds its
+// `value` prop to: "trigger" (`scope.trigger(props.value)`) and/or "panel".
+func partHelpers(fn *ast.FnDecl) (trigger, panel bool) {
+	if fn == nil {
+		return false, false
+	}
+	WalkAST(fn.Body, func(n any) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		mem, ok := call.Callee.(*ast.MemberExpr)
+		if !ok || mem.Computed || len(call.Args) != 1 || !isUnsetPropValue(call.Args[0], nil) {
+			return true
+		}
+		if prop, ok := mem.Property.(*ast.Identifier); ok {
+			switch prop.Name {
+			case "trigger":
+				trigger = true
+			case "panel":
+				panel = true
+			}
+		}
+		return true
+	})
+	return trigger, panel
 }
 
 // literalBoolIsFalse reports whether an expression is the literal `false`.
@@ -497,6 +614,21 @@ func literalAttr(el *ast.JSXElement, name string) (string, bool) {
 	return "", false
 }
 
+// boolAttrTrue reports whether el carries a bare or literal-true boolean attribute.
+func boolAttrTrue(el *ast.JSXElement, name string) bool {
+	for _, attr := range el.Opening.Attributes {
+		if attr == nil || attr.Spread || attr.Name != name {
+			continue
+		}
+		if attr.Value == nil {
+			return true
+		}
+		lit, ok := attr.Value.(*ast.Literal)
+		return ok && lit.Kind == ast.BoolLit && lit.Value == "true"
+	}
+	return false
+}
+
 // collectScopeSpec determines a scope root's option universe and initial value
 // from its call site: an explicit literal `options` array prop, or every
 // descendant element's literal `value`, plus a literal `defaultValue`/`value`.
@@ -515,49 +647,239 @@ func (b *builder) collectScopeSpec(el *ast.JSXElement) scopeSpec {
 		}
 	}
 	if len(options) == 0 {
-		options = collectValueLiterals(el.Children)
+		options = b.collectPartValues(el)
 	}
 	initial := ""
 	if v, ok := literalAttr(el, "defaultValue"); ok {
 		initial = v
 	} else if v, ok := literalAttr(el, "value"); ok {
 		initial = v
+	} else if boolAttrTrue(el, "defaultOpen") && len(options) > 0 {
+		// defaultOpen opens the first panel of a group scope.
+		initial = options[0]
 	}
 	return scopeSpec{options: options, initial: initial}
 }
 
-// collectValueLiterals gathers the distinct literal `value` attributes of every
-// descendant element (any component or intrinsic tag), in source order.
-func collectValueLiterals(children []ast.JSXChild) []string {
+// collectPartValues gathers the option values of a scope root's parts. Besides
+// literal `value` attributes written in the JSX, it expands a `.map()` over an
+// array known at build time (`faqs.map(f => <Accordion.Item value={f.id}>)`),
+// so data-driven parts get their per-value CSS. A part whose value still is not
+// a literal after that cannot be enumerated and is reported (KR8820).
+func (b *builder) collectPartValues(root *ast.JSXElement) []string {
+	rootName := root.Opening.Name
 	seen := make(map[string]bool)
 	var options []string
-	var walk func([]ast.JSXChild)
-	walk = func(cs []ast.JSXChild) {
-		for _, child := range cs {
-			switch c := child.(type) {
-			case *ast.JSXElementChild:
-				if c.Element == nil || c.Element.Opening == nil {
-					continue
-				}
-				// Only component tags (e.g. <Tabs.Trigger value="a">) contribute
-				// options; an intrinsic <input value="…"> must not.
-				name := c.Element.Opening.Name
-				if len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z' {
-					if v, ok := literalAttr(c.Element, "value"); ok && !seen[v] {
-						seen[v] = true
-						options = append(options, v)
+	add := func(v string) {
+		if !seen[v] {
+			seen[v] = true
+			options = append(options, v)
+		}
+	}
+	reported := make(map[*ast.JSXElement]bool)
+	var defaulted []defaultedPart
+	var explicit partCounts
+	var walkChildren func([]ast.JSXChild, int)
+	var walkExpr func(ast.Expr, int)
+	walkEl := func(el *ast.JSXElement, depth int) {
+		if el == nil || el.Opening == nil {
+			return
+		}
+		name := el.Opening.Name
+		if len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z' && b.isScopePart(name, rootName) {
+			for _, v := range literalHelperOptions(b.functions[name]) {
+				add(v)
+			}
+			if hasAttr(el, "value") && name != rootName && strings.HasPrefix(name, rootName) {
+				if trig, pan := partHelpers(b.functions[name]); trig || pan {
+					if trig {
+						explicit.trigger++
+					}
+					if pan {
+						explicit.panel++
 					}
 				}
-				walk(c.Element.Children)
-			case *ast.JSXFragmentChild:
-				if c.Fragment != nil {
-					walk(c.Fragment.Children)
+			}
+			if v, ok := literalAttr(el, "value"); ok {
+				add(v)
+			} else if v, ok := numberAttr(el, "value"); ok && depth > 0 {
+				add(v)
+			} else if trig, pan := partHelpers(b.functions[name]); !hasAttr(el, "value") && name != rootName && strings.HasPrefix(name, rootName) && (trig || pan) {
+				// A trigger or panel written without a value (see
+				// defaultPartOption).
+				add(defaultPartOption)
+				defaulted = append(defaulted, defaultedPart{el: el, name: name, trigger: trig, panel: pan})
+			} else if hasAttr(el, "value") && strings.HasPrefix(name, rootName) && name != rootName && !reported[el] {
+				reported[el] = true
+				d := b.diagAt(el.Position, diag.SeverityWarning,
+					"<"+name+" value> is not a literal, so the options of <"+rootName+"> cannot be generated",
+					"write the value as a string literal, or map over an array that is known at build time; for data read at runtime use <Select> or a createSignal based component")
+				b.warnings = append(b.warnings, d.WithCode(diag.CodeScopeDynamicOption))
+			}
+		}
+		walkChildren(el.Children, depth)
+	}
+	forwarded := false
+	walkExpr = func(expr ast.Expr, depth int) {
+		if isChildrenPlaceholderExpr(expr) && !forwarded {
+			// A wrapper's `<Tabs>{props.children}</Tabs>`: the parts are the
+			// wrapper's call-site children.
+			forwarded = true
+			walkChildren(b.callSiteChildren, depth)
+			forwarded = false
+			return
+		}
+		switch e := expr.(type) {
+		case *ast.JSXElement:
+			walkEl(e, depth)
+		case *ast.JSXFragment:
+			walkChildren(e.Children, depth)
+		case *ast.ArrayExpr:
+			for _, item := range e.Elements {
+				walkExpr(item, depth)
+			}
+		case *ast.ConditionalExpr:
+			walkExpr(e.Consequent, depth)
+			walkExpr(e.Alternate, depth)
+		case *ast.BinaryExpr:
+			walkExpr(e.Right, depth)
+		case *ast.CallExpr:
+			call, mem, ok := mapCallParts(e)
+			if !ok || b.referencesSignal(mem.Object) {
+				return
+			}
+			arrow := b.resolveMapCallback(call.Args[0])
+			if arrow == nil {
+				return
+			}
+			body, bodyOK := staticMapCallbackBody(arrow)
+			arr := b.resolveArrayLiteralExpr(e)
+			if arr == nil || !bodyOK {
+				// Not expandable: still report parts whose value is dynamic.
+				if bodyOK {
+					walkExpr(body, depth+1)
 				}
+				return
+			}
+			for i, elem := range arr.Elements {
+				bindings := mapCallbackBindings(arrow, elem, i, arr)
+				concrete, ok := b.substituteCallbackLocalsBound(arrow, body, bindings, false)
+				if !ok {
+					return
+				}
+				walkExpr(concrete, depth+1)
 			}
 		}
 	}
-	walk(children)
+	walkChildren = func(cs []ast.JSXChild, depth int) {
+		for _, child := range cs {
+			switch c := child.(type) {
+			case *ast.JSXElementChild:
+				walkEl(c.Element, depth)
+			case *ast.JSXFragmentChild:
+				if c.Fragment != nil {
+					walkChildren(c.Fragment.Children, depth)
+				}
+			case *ast.JSXExprContainer:
+				walkExpr(c.Expression, depth)
+			}
+		}
+	}
+	walkChildren(root.Children, 0)
+	b.warnUnpairedDefaultParts(rootName, defaulted, explicit)
 	return options
+}
+
+// isScopePart reports whether the element named name under a scope root is
+// one of its parts, whose `value` is an option: a namespaced part of the root
+// (`Tabs.Trigger`), or a component that uses a scope helper itself or through
+// a component it renders. Other components' `value` props (a form field in a
+// dialog) are not options.
+func (b *builder) isScopePart(name, rootName string) bool {
+	if name != rootName && strings.HasPrefix(name, rootName) {
+		return true
+	}
+	fn := b.functions[name]
+	return fn != nil && (hasScopeHelperSpread(fn) || b.rendersScopePart(fn))
+}
+
+// literalHelperOptions returns the literal options a part passes to its scope
+// helpers (`s.trigger('on')`, `s.panel('on')`).
+func literalHelperOptions(fn *ast.FnDecl) []string {
+	if fn == nil {
+		return nil
+	}
+	var out []string
+	WalkAST(fn.Body, func(n any) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) != 1 || !isScopeHelperExpr(call) {
+			return true
+		}
+		if prop := call.Callee.(*ast.MemberExpr).Property.(*ast.Identifier); prop.Name != "trigger" && prop.Name != "panel" {
+			return true
+		}
+		if lit, ok := call.Args[0].(*ast.Literal); ok && (lit.Kind == ast.StringLit || lit.Kind == ast.NumberLit) {
+			out = append(out, lit.Value)
+		}
+		return true
+	})
+	return out
+}
+
+// defaultedPart is a trigger or panel part written without a `value`.
+type defaultedPart struct {
+	el      *ast.JSXElement
+	name    string
+	trigger bool
+	panel   bool
+}
+
+// partCounts counts the triggers and panels written with a value.
+type partCounts struct{ trigger, panel int }
+
+// warnUnpairedDefaultParts reports value-less parts that nothing answers: a
+// trigger without a value only opens panels without one, so when the same
+// root has no value-less panel the trigger never opens anything. A value-less
+// panel with no value-less trigger is only unreachable when the root has
+// triggers at all (a controlled dialog with no trigger is opened from code).
+func (b *builder) warnUnpairedDefaultParts(rootName string, parts []defaultedPart, explicit partCounts) {
+	var triggers, panels int
+	for _, p := range parts {
+		if p.trigger {
+			triggers++
+		}
+		if p.panel {
+			panels++
+		}
+	}
+	for _, p := range parts {
+		var missing string
+		switch {
+		case p.trigger && panels == 0:
+			missing = "content without a value"
+		case p.panel && triggers == 0 && explicit.trigger > 0:
+			missing = "trigger without a value"
+		default:
+			continue
+		}
+		d := b.diagAt(p.el.Position, diag.SeverityWarning,
+			"<"+p.name+"> has no value, and <"+rootName+"> has no "+missing+" to pair it with, so it will never open or show anything",
+			"give the trigger and its content the same value, for example `value=\"main\"` on both, or leave the value off both")
+		b.warnings = append(b.warnings, d.WithCode(diag.CodeScopePartUnpaired))
+	}
+}
+
+// numberAttr returns the text of a numeric-literal attribute.
+func numberAttr(el *ast.JSXElement, name string) (string, bool) {
+	for _, attr := range el.Opening.Attributes {
+		if attr == nil || attr.Name != name || attr.Value == nil {
+			continue
+		}
+		if lit, ok := attr.Value.(*ast.Literal); ok && lit.Kind == ast.NumberLit {
+			return lit.Value, true
+		}
+	}
+	return "", false
 }
 
 // rewritePartChildren returns a copy of children with every namespaced part of

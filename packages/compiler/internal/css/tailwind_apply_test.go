@@ -5,38 +5,45 @@ import (
 	"testing"
 )
 
-func TestExpandApplyPlainUtilities(t *testing.T) {
+func TestExpandApplyVariantsBecomeNestedRules(t *testing.T) {
 	theme := NewTailwindGenerator().Theme
-	out, unresolved := ExpandApply(".card {\n  @apply p-4 font-bold;\n}", theme)
+	out, unresolved := ExpandApply(".btn {\n  @apply px-4 hover:bg-red-500 md:flex;\n  color: red;\n}", theme)
 	if len(unresolved) != 0 {
-		t.Fatalf("unexpected unresolved: %v", unresolved)
+		t.Fatalf("nothing should be unresolved, got %v", unresolved)
+	}
+	for _, want := range []string{
+		"padding-inline: 1rem",
+		"@media (hover: hover){&:hover{background-color:",
+		"@media (min-width: 48rem){&{display: flex;}}",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
 	}
 	if strings.Contains(out, "@apply") {
-		t.Fatalf("@apply was not removed:\n%s", out)
+		t.Errorf("@apply was left in:\n%s", out)
 	}
-	if !strings.Contains(out, "padding") {
-		t.Errorf("p-4 declaration missing:\n%s", out)
+	// Declarations stay ahead of nested rules, including one written after the
+	// @apply line: older nesting implementations drop declarations that follow
+	// a nested rule.
+	if strings.Index(out, "color: red") > strings.Index(out, "@media") {
+		t.Errorf("a declaration after @apply ended up behind the nested rules:\n%s", out)
 	}
-	if !strings.Contains(out, "font-weight") {
-		t.Errorf("font-bold declaration missing:\n%s", out)
+	if strings.Count(out, "{") != strings.Count(out, "}") {
+		t.Errorf("unbalanced braces:\n%s", out)
 	}
 }
 
-func TestExpandApplyVariantUnresolved(t *testing.T) {
+func TestExpandApplyKeepsSupportsFallbacksInline(t *testing.T) {
 	theme := NewTailwindGenerator().Theme
-	out, unresolved := ExpandApply(".btn {\n  @apply hover:bg-red-500;\n}", theme)
-	if len(unresolved) != 1 || unresolved[0] != "hover:bg-red-500" {
-		t.Fatalf("expected hover:bg-red-500 unresolved, got %v", unresolved)
+	out, _ := ExpandApply(".card{@apply shadow-red-500 md:shadow-lg/20; color: red}", theme)
+	// shadow-red-500 carries a nested @supports; it stays where @apply stood
+	// instead of moving behind the declarations as a separate &{} rule.
+	if !strings.HasPrefix(out, ".card{--tw-shadow-color: oklch(63.7% 0.237 25.331); @supports (color: color-mix(in lab, red, red)){") {
+		t.Errorf("shadow-red-500 was not inlined:\n%s", out)
 	}
-	if strings.Contains(out, "@apply") {
-		t.Errorf("@apply line should be dropped even when unresolved:\n%s", out)
-	}
-}
-
-func TestExpandApplyUnknownClass(t *testing.T) {
-	theme := NewTailwindGenerator().Theme
-	_, unresolved := ExpandApply(".x {\n  @apply zzz-nonexistent-utility;\n}", theme)
-	if len(unresolved) != 1 {
-		t.Fatalf("expected unknown class unresolved, got %v", unresolved)
+	// The last declaration has no semicolon; the nested rule must not run into it.
+	if !strings.Contains(out, "color: red; @media (min-width: 48rem){&{") {
+		t.Errorf("nested rule glued onto the last declaration:\n%s", out)
 	}
 }

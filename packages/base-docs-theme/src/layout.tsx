@@ -1,6 +1,7 @@
 import { SidebarNav, TOCNav, Breadcrumbs, PrevNext, SocialLinks } from "./chrome";
 import { DocsSearch } from "./search";
 import { createSignal, createEffect, onMount, onCleanup } from "@krate/runtime";
+import { initialTheme } from "./colormode";
 import "./theme.css";
 
 interface SidebarItem {
@@ -17,6 +18,7 @@ interface SidebarItem {
 
 interface TOCItem {
   title: string;
+  html?: string;
   id: string;
   depth: number;
 }
@@ -31,6 +33,11 @@ interface SocialLinkItem {
   icon: string;
   url: string;
   name: string;
+}
+
+interface TaxonomyLink {
+  name: string;
+  url: string;
 }
 
 interface HeroAction {
@@ -50,6 +57,8 @@ interface AltLink {
   code?: string;
   label: string;
   url: string;
+  /** No translation of this page: the link goes to that locale's home. */
+  fallback?: boolean;
 }
 
 interface I18nProps {
@@ -75,7 +84,11 @@ interface BaseDocsLayoutProps {
   nextLink?: string;
   socialLinks: SocialLinkItem[];
   currentPath: string;
+  /** URL prefix the docs are mounted under (default "/docs"). */
+  routeBase?: string;
   description?: string;
+  /** The page's leading <h1>, when the docs plugin passes it separately. */
+  titleHTML?: string;
   template?: "doc" | "hero";
   hero?: HeroData;
   tocHidden?: boolean;
@@ -83,10 +96,15 @@ interface BaseDocsLayoutProps {
   editUrl?: string;
   tags?: string[];
   categories?: string[];
+  tagLinks?: TaxonomyLink[];
+  categoryLinks?: TaxonomyLink[];
   date?: string;
   lastUpdated?: string;
   authors?: string[];
   i18n?: I18nProps;
+  search?: { placeholder?: string; hotkey?: string };
+  /** Colour-mode settings from the docs plugin. */
+  colorMode?: { default?: "light" | "dark" | "system"; prePaint?: boolean; storageKey?: string };
   options?: {
     themeStorageKey?: string;
     feedback?: { repo: string; discussions?: boolean; label?: string };
@@ -109,21 +127,13 @@ function feedbackURL(fb: { repo: string; discussions?: boolean }, title: string,
   );
 }
 
-function taxonomySlug(name: string): string {
-  return name
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-}
-
-
-
 export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
   const pageTitle = props.pageTitle;
   const siteTitle = props.siteTitle;
   const themeOptions = props.options || {};
-  const themeKey = themeOptions.themeStorageKey || "theme";
+  const themeKey = (props.colorMode && props.colorMode.storageKey) || themeOptions.themeStorageKey || "theme";
+  const defaultTheme = props.colorMode && props.colorMode.default;
+  const routeBase = props.routeBase || "/docs";
   const tocItems = props.tocItems || [];
   const showToc = !props.tocHidden && tocItems.length > 0;
   const tocHeading = props.tocLabel || "On this page";
@@ -133,6 +143,8 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
   const hasTags = tags.length > 0;
   const categories = props.categories || [];
   const hasCategories = categories.length > 0;
+  const tagLinks = props.tagLinks || [];
+  const categoryLinks = props.categoryLinks || [];
   const lastUpdated = props.lastUpdated || "";
   const i18n = props.i18n || {};
   const localeLinks = i18n.locales || [];
@@ -150,34 +162,24 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
   const heroActions = props.hero && props.hero.actions && props.hero.actions.length > 0 ? props.hero.actions : null;
   const [theme, setTheme] = createSignal("light");
   const [sidebarOpen, setSidebarOpen] = createSignal(false);
-  const [tocOpen, setTocOpen] = createSignal(false);
 
   var themeBtnRef: HTMLElement | null = null;
   var themeSideBtnRef: HTMLElement | null = null;
   var sideBtnRef: HTMLElement | null = null;
   var overlayRef: HTMLElement | null = null;
   var sidebarRef: HTMLElement | null = null;
-  var tocBtnRef: HTMLElement | null = null;
-  var tocRef: HTMLElement | null = null;
-  var tocOverlayRef: HTMLElement | null = null;
+  var drawerTocRef: HTMLElement | null = null;
 
   onMount(function () {
     var saved = "";
     try {
       saved = localStorage.getItem(themeKey) || "";
-    } catch (e) {}
-    var dark = saved === "dark";
-    if (!dark && saved !== "light") {
-      dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-    }
-    setTheme(dark ? "dark" : "light");
+    } catch {}
+    setTheme(initialTheme(saved, defaultTheme));
 
     var mq = window.matchMedia("(min-width: 1024px)");
     function onDesktop(e: MediaQueryListEvent) {
-      if (e.matches) {
-        setSidebarOpen(false);
-        setTocOpen(false);
-      }
+      if (e.matches) setSidebarOpen(false);
     }
     if (mq.addEventListener) mq.addEventListener("change", onDesktop);
     else if (mq.addListener) mq.addListener(onDesktop);
@@ -207,40 +209,50 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
     }
   });
 
+  // The drawer lists the page contents above the site nav on narrow screens.
+  // The desktop TOC tracks the current section; copy it when the drawer opens.
+  function markDrawerToc() {
+    if (!drawerTocRef) return;
+    var active = document.querySelector(".toc .toc-link.active");
+    var href = active ? active.getAttribute("href") : null;
+    var links = drawerTocRef.querySelectorAll(".sidebar-toc-link");
+    var currentText = "";
+    for (var i = 0; i < links.length; i++) {
+      var hit = href !== null && links[i].getAttribute("href") === href;
+      links[i].classList.toggle("active", hit);
+      if (hit) {
+        links[i].setAttribute("aria-current", "location");
+        currentText = (links[i].textContent || "").trim();
+      } else links[i].removeAttribute("aria-current");
+    }
+    // The collapsed summary names the current section.
+    var current = drawerTocRef.querySelector(".sidebar-toc-current");
+    if (current) current.textContent = currentText;
+  }
+
   createEffect(function () {
     var open = sidebarOpen();
     if (sidebarRef) sidebarRef.classList.toggle("open", open);
     if (overlayRef) overlayRef.classList.toggle("open", open);
     if (sideBtnRef) sideBtnRef.setAttribute("aria-expanded", open ? "true" : "false");
-    if (open) setTocOpen(false);
+    if (open) markDrawerToc();
   });
 
-  createEffect(function () {
-    var open = tocOpen();
-    if (tocRef) tocRef.classList.toggle("open", open);
-    if (tocOverlayRef) tocOverlayRef.classList.toggle("open", open);
-    if (tocBtnRef) tocBtnRef.setAttribute("aria-expanded", open ? "true" : "false");
-    if (open) setSidebarOpen(false);
-  });
-
-  // Lock background scrolling while a mobile drawer/sheet is open. The drawer
-  // and TOC never open together (each closes the other), so either flag is
-  // enough to decide the lock.
+  // Lock background scrolling while the mobile drawer is open.
   createEffect(function () {
     if (typeof document === "undefined" || !document.body) return;
-    document.body.classList.toggle("krc-nav-open", sidebarOpen() || tocOpen());
+    document.body.classList.toggle("krc-nav-open", sidebarOpen());
   });
 
   function onKeydown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      setSidebarOpen(false);
-      setTocOpen(false);
-    }
+    if (e.key !== "Escape" || !sidebarOpen()) return;
+    // Hand focus back to the button that opened the drawer.
+    setSidebarOpen(false);
+    if (sideBtnRef) sideBtnRef.focus({ preventScroll: true });
   }
 
   function closeNav() {
     setSidebarOpen(false);
-    setTocOpen(false);
   }
 
   function toggleTheme() {
@@ -248,7 +260,7 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
     setTheme(next);
     try {
       localStorage.setItem(themeKey, next);
-    } catch (e) {}
+    } catch {}
   }
 
   return (
@@ -256,7 +268,7 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
       <Head>
         <title>{pageTitle} - {siteTitle}</title>
         <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
-        <meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)" />
+        <meta name="theme-color" content="#0a0a0a" media="(prefers-color-scheme: dark)" />
       </Head>
 
       <a class="skip-link" href="#main">Skip to content</a>
@@ -273,7 +285,7 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
       )}
 
       <header class="docs-navbar">
-            <Link className="navbar-title" href="/docs/">{siteTitle}</Link>
+            <Link className="navbar-title" href={routeBase + "/"}>{siteTitle}</Link>
         <div class="navbar-actions">
           <div class="navbar-switchers">
             {versionLinks.length > 1 && (
@@ -298,7 +310,7 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
                 </summary>
                 <div class="krate-switcher-menu">
                   {localeLinks.map((l) => (
-                    <Link class={l.code === i18n.locale ? "active" : ""} href={l.url}>
+                    <Link class={(l.code === i18n.locale ? "active" : "") + (l.fallback ? " fallback" : "")} href={l.url} title={l.fallback ? "Not translated - opens the home page" : undefined}>
                       {l.label}
                     </Link>
                   ))}
@@ -306,7 +318,7 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
               </details>
             )}
           </div>
-          <DocsSearch />
+          <DocsSearch placeholder={props.search?.placeholder} hotkey={props.search?.hotkey} />
           <div class="navbar-social-links">
             <SocialLinks links={props.socialLinks} />
           </div>
@@ -315,39 +327,28 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
             <Icon name="tabler:moon" width="16" height="16" />
           </button>
           <button class="sidebar-toggle" id="sidebar-toggle" ref={sideBtnRef} aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false" onClick={() => setSidebarOpen(!sidebarOpen())}>
-            <Icon name="tabler:menu" width="20" height="20" />
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/></svg>
           </button>
         </div>
       </header>
 
-      {showToc && (
-        <div class="toc-mobile-shell">
-          <button class="toc-mobile-toggle" id="toc-toggle" ref={tocBtnRef} aria-label="Toggle table of contents" aria-controls="toc" aria-expanded="false" onClick={() => setTocOpen(!tocOpen())}>
-            <span class="toc-mobile-copy">
-              <span class="toc-mobile-label">{tocHeading}</span>
-              <span class="toc-current" id="toc-current"></span>
-            </span>
-            <Icon name="tabler:chevron-down" width="18" height="18" />
-          </button>
-        </div>
-      )}
-
       <div class="sidebar-overlay" id="sidebar-overlay" ref={overlayRef} onClick={closeNav}></div>
 
-      {showToc && (
-        <div class="toc-overlay" id="toc-overlay" ref={tocOverlayRef} onClick={closeNav}></div>
-      )}
-
-      <nav class="sidebar" id="sidebar" ref={sidebarRef}>
+      <nav class="sidebar" id="sidebar" aria-label="Documentation" ref={sidebarRef}>
         <div class="sidebar-header">
           <div class="sidebar-header-row">
             <div class="sidebar-social-links">
               <SocialLinks links={props.socialLinks} />
+              <button class="theme-toggle" ref={themeSideBtnRef} aria-label="Toggle color theme" type="button" onClick={toggleTheme}>
+                <Icon name="tabler:sun" width="16" height="16" />
+                <Icon name="tabler:moon" width="16" height="16" />
+              </button>
             </div>
             <button class="sidebar-close" id="sidebar-close" aria-label="Close navigation" onClick={() => setSidebarOpen(false)}>
               <Icon name="tabler:x" width="18" height="18" />
             </button>
           </div>
+          {(versionLinks.length > 1 || localeLinks.length > 1) && (
           <div class="sidebar-switchers">
             {versionLinks.length > 1 && (
               <details class="krate-switcher krate-version-switcher">
@@ -371,26 +372,51 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
                 </summary>
                 <div class="krate-switcher-menu">
                   {localeLinks.map((l) => (
-                    <Link class={l.code === i18n.locale ? "active" : ""} href={l.url}>
+                    <Link class={(l.code === i18n.locale ? "active" : "") + (l.fallback ? " fallback" : "")} href={l.url} title={l.fallback ? "Not translated - opens the home page" : undefined}>
                       {l.label}
                     </Link>
                   ))}
                 </div>
               </details>
             )}
-            <button class="theme-toggle" ref={themeSideBtnRef} aria-label="Toggle color theme" type="button" onClick={toggleTheme}>
-              <Icon name="tabler:sun" width="16" height="16" />
-              <Icon name="tabler:moon" width="16" height="16" />
-            </button>
           </div>
+          )}
         </div>
+        {showToc && (
+          <details class="sidebar-toc" ref={drawerTocRef}>
+            <summary class="sidebar-toc-summary">
+              <span class="sidebar-toc-copy">
+                <span class="sidebar-toc-label" id="sidebar-toc-label">{tocHeading}</span>
+                <span class="sidebar-toc-current"></span>
+              </span>
+              <span class="sidebar-toc-chevron" aria-hidden="true">
+                <Icon name="tabler:chevron-down" width="16" height="16" />
+              </span>
+            </summary>
+            <nav class="sidebar-toc-list" aria-labelledby="sidebar-toc-label">
+            {tocItems.map((item) => (
+              <a
+                class={`sidebar-toc-link${item.depth <= 2 ? "" : " sidebar-toc-sub"}`}
+                href={`#${item.id}`}
+                onClick={closeNav}
+              >
+                {item.html ? <span dangerouslySetInnerHTML={{ __html: item.html }} /> : item.title}
+              </a>
+            ))}
+            </nav>
+          </details>
+        )}
         <SidebarNav items={props.sidebarItems} currentPath={props.currentPath} onNavigate={closeNav} />
       </nav>
 
       <div class="docs-body">
         <main class="docs-main" id="main">
           <Breadcrumbs items={props.breadcrumbs} />
-          {description && <p class="docs-description">{description}</p>}
+          {props.titleHTML && (
+            <div class="docs-content docs-title" data-pagefind-body dangerouslySetInnerHTML={{ __html: props.titleHTML }} />
+          )}
+          {/* A hero page shows its tagline instead of the description lead. */}
+          {description && !(isHero && heroTagline) && <p class="docs-description">{description}</p>}
           {isHero && (
             <section class="docs-hero">
               <h1 class="docs-hero-title">{heroTitle}</h1>
@@ -412,12 +438,16 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
           <div class="docs-content">{props.children}</div>
           {(hasTags || hasCategories) && (
             <div class="docs-tags">
-              {tags.map((tag) => (
-                <Link className="docs-tag" href={"/docs/tags/" + taxonomySlug(tag) + "/"}>{tag}</Link>
-              ))}
-              {categories.map((cat) => (
-                <Link className="docs-tag docs-category" href={"/docs/categories/" + taxonomySlug(cat) + "/"}>{cat}</Link>
-              ))}
+              {tagLinks.length > 0
+                ? tagLinks.map((tag) => (
+                    <Link className="docs-tag" href={tag.url}>{tag.name}</Link>
+                  ))
+                : tags.map((tag) => <span class="docs-tag">{tag}</span>)}
+              {categoryLinks.length > 0
+                ? categoryLinks.map((cat) => (
+                    <Link className="docs-tag docs-category" href={cat.url}>{cat.name}</Link>
+                  ))
+                : categories.map((cat) => <span class="docs-tag docs-category">{cat}</span>)}
             </div>
           )}
           {lastUpdated !== "" && (
@@ -453,7 +483,7 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
                   rel="noopener noreferrer"
                   aria-label="Yes, this page was helpful"
                 >
-                  👍
+                  <Icon name="lucide:thumbs-up" width="16" height="16" />
                 </a>
                 <a
                   class="docs-feedback-btn"
@@ -462,7 +492,7 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
                   rel="noopener noreferrer"
                   aria-label="No, this page was not helpful"
                 >
-                  👎
+                  <Icon name="lucide:thumbs-down" width="16" height="16" />
                 </a>
               </div>
             )}
@@ -470,7 +500,7 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
         </main>
 
         {showToc && (
-          <aside class="toc" id="toc" ref={tocRef}>
+          <aside class="toc" id="toc">
             <div class="toc-panel">
               <div class="toc-header">
                 <Icon name="lucide:text-align-start" width="16" height="16" />

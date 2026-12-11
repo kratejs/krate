@@ -7,18 +7,18 @@
   border: 0;
   border-radius: 9999px;
   overflow: hidden;
-  background: var(--krate-surface-hover, #e4e4e7);
+  background: var(--krate-surface-hover, #e5e5e5);
 }
 .krate-progress::-webkit-progress-bar {
-  background: var(--krate-surface-hover, #e4e4e7);
+  background: var(--krate-surface-hover, #e5e5e5);
   border-radius: 9999px;
 }
 .krate-progress::-webkit-progress-value {
-  background: var(--krate-primary, #3b82f6);
+  background: var(--krate-primary, #c2410c);
   border-radius: 9999px;
   transition: width 0.3s ease;
 }
 .krate-progress::-moz-progress-bar {
-  background: var(--krate-primary, #3b82f6);
+  background: var(--krate-primary, #c2410c);
   border-radius: 9999px;
 }

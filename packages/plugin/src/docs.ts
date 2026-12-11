@@ -80,6 +80,17 @@ export interface DocsSearchOptions {
   engine?: "pagefind" | "docfind" | "json";
   /** Max number of results shown (default: 8). */
   maxResults?: number;
+  /** Search input placeholder (theme-rendered). */
+  placeholder?: string;
+  /** Keyboard shortcut hint shown by the theme (e.g. "/" or "mod+k"). */
+  hotkey?: string;
+  /**
+   * When pages fetch the search module (default `"lazy"`). Lazy leaves it to the
+   * theme's search box, which loads it on first focus, hover or hotkey press;
+   * `"eager"` adds a deferred script to every docs page, for custom themes that
+   * expect `window.__krateSearch` to exist on load.
+   */
+  load?: "lazy" | "eager";
   /** Pagefind options (only used when `engine` is `"pagefind"`). */
   pagefind?: PagefindOptions;
 }
@@ -93,7 +104,12 @@ export interface DocsLayoutProps<Options = DocsThemeOptions> {
   /** Recursive sidebar tree (enriched: active/expanded/collapsible filled in). */
   sidebarItems: DocsSidebarItem[];
   /** Table-of-contents headings extracted from the rendered page. */
-  tocItems: { title: string; id: string; depth: number }[];
+  /**
+   * `title` is plain text; `html` (present only when the heading has inline
+   * formatting) is sanitized inline HTML limited to code, em, strong, kbd,
+   * sub, sup and s.
+   */
+  tocItems: { title: string; id: string; depth: number; html?: string }[];
   /** Breadcrumb trail for the current page. */
   breadcrumbs: { label: string; url: string; isLast: boolean }[];
   /** Previous page title/link in sidebar order. */
@@ -104,10 +120,20 @@ export interface DocsLayoutProps<Options = DocsThemeOptions> {
   nextLink?: string;
   /** `docs({ links })` social links. */
   socialLinks: { icon?: string; url?: string }[];
-  /** Current page path (e.g. "getting-started"). */
+  /** Search UI hints from `docs({ search })`. */
+  search?: { placeholder?: string; hotkey?: string };
+  /** Current page path without a trailing "index" (e.g. "getting-started", "cli" for cli/index; "" for the root). */
   currentPath: string;
+  /** URL prefix the docs are mounted under (default "/docs"). */
+  routeBase?: string;
   /** Page description (from frontmatter) for subtitle/meta rendering. */
   description?: string;
+  /**
+   * The page's leading `<h1>` as rendered HTML. Passed (and removed from
+   * `children`) only to themes whose descriptor sets `titleSlot`, so the layout
+   * can render the title, then the description, then the content.
+   */
+  titleHTML?: string;
   /** Page layout template: "doc" (default) or "hero". */
   template?: "doc" | "hero";
   /** Hero block for `template: hero` pages. */
@@ -122,6 +148,10 @@ export interface DocsLayoutProps<Options = DocsThemeOptions> {
   tags?: string[];
   /** Page categories (rendered as chips linking to category indexes). */
   categories?: string[];
+  /** Precomputed tag links (name + URL under `routeBase`). */
+  tagLinks?: { name: string; url: string }[];
+  /** Precomputed category links (name + URL under `routeBase`). */
+  categoryLinks?: { name: string; url: string }[];
   /** Published date (frontmatter `date`, ISO string). */
   date?: string;
   /** Last-updated date (frontmatter `lastUpdated` or git commit date). */
@@ -138,6 +168,15 @@ export interface DocsLayoutProps<Options = DocsThemeOptions> {
   };
   /** Rendered markdown content. */
   children?: unknown;
+  /** Colour-mode settings from `docs({ defaultTheme, themeScript })`. */
+  colorMode?: {
+    /** Mode used when nothing is stored. */
+    default: "light" | "dark" | "system";
+    /** Whether the plugin injects the pre-paint script (false: the theme owns it). */
+    prePaint: boolean;
+    /** localStorage key the choice is persisted under. */
+    storageKey: string;
+  };
   /** Theme options forwarded when the descriptor declares them. */
   options?: Options;
 }
@@ -166,6 +205,41 @@ export interface DocsOptions {
    * `editUrl` key overrides it per page.
    */
   editLinkBase?: string;
+  /**
+   * "Edit this page" link config. `pattern` supports `:path` (the page's source
+   * path relative to the project root).
+   */
+  editLink?: { base?: string; pattern?: string };
+  /** Custom sidebar override ("auto", "none", an explicit tree, or a JSON file). */
+  sidebar?: DocsSidebarItem[] | "auto" | "none" | { from: "file"; file?: string };
+  /** Show the table of contents (default true). */
+  toc?: boolean;
+  /** Show breadcrumbs (default true). */
+  breadcrumbs?: boolean;
+  /** Show prev/next links (default true). */
+  pagination?: boolean;
+  /** Fill "last updated" from git history (default true). */
+  lastUpdated?: boolean;
+  /**
+   * Wrap every generated docs page in the app's root layout
+   * (`pagesDir/_layout.*`), so its fonts, global CSS and `<html>`/`<body>`
+   * attributes apply. Route-group and nested layouts do not apply. Default
+   * false: the docs theme owns the whole shell. The theme must then render
+   * its shell as a plain element (no `<html>`, `<body>` or document title
+   * chrome of its own).
+   */
+  rootLayout?: boolean;
+  /**
+   * Colour mode used when none is stored: `"light"`, `"dark"` or `"system"`
+   * (default, follows `prefers-color-scheme`).
+   */
+  defaultTheme?: "light" | "dark" | "system";
+  /**
+   * Inject the pre-paint script that sets `data-theme` on `<html>` before
+   * first paint (default true). Set false for a theme or root layout that
+   * manages the colour mode itself.
+   */
+  themeScript?: boolean;
 }
 
 /**
@@ -186,6 +260,13 @@ export interface DocsThemeDescriptor<Options = DocsThemeOptions> {
   layout?: string;
   /** Options forwarded to the layout component as `props.options`. */
   options?: Options;
+  /**
+   * Set when the layout renders `props.titleHTML` itself. The docs plugin then
+   * takes the page's leading `<h1>` out of the content and passes it as
+   * `titleHTML`, so the layout can show the description below the title.
+   * Themes without it keep the heading in the content.
+   */
+  titleSlot?: boolean;
 }
 
 /**

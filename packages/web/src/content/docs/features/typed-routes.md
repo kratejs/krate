@@ -1,14 +1,14 @@
 ---
 title: Typed Routes & Content
 description: End-to-end TypeScript safety for links, route params, and content collections.
-order: 13
+order: 14
 ---
 
 # Typed Routes & Content
 
 Krate knows every route and content entry at build time, so it generates
 TypeScript declarations for them. `<Link href>`, dynamic route params, and
-content collections become fully type-checked — with no configuration and no
+content collections become fully type-checked - with no configuration and no
 runtime cost.
 
 ## Generated files
@@ -23,7 +23,7 @@ Every `krate build` (and the standalone `krate types` command) writes:
 | `src/krate-content.d.ts` | Ambient types for the virtual `krate/content` module |
 | `.krate/gen/content.ts` | Codegen'd `krate/content` module (baked entries + `getCollection`) |
 
-All of these are generated — add them to `.gitignore` and regenerate in CI. The
+All of these are generated - add them to `.gitignore` and regenerate in CI. The
 `.krate/` directory is ignored by default; add `krate-env.d.ts` and
 `krate-content.d.ts` too.
 
@@ -84,7 +84,7 @@ export default defineConfig({
 });
 ```
 
-`defineContent` is an optional identity helper — a plain object works too:
+`defineContent` is an optional identity helper - a plain object works too:
 
 ```ts
 export default defineConfig({
@@ -99,7 +99,16 @@ Field specs are either a shorthand type string (`"string"`, `"number"`,
 an optional `required` flag. Unknown fields are ignored; omitted optional fields
 are fine.
 
-A **required** field that is missing — or a value of the wrong type — fails the
+- `enum: ["draft", "live"]` on a string field restricts the value and types it as
+  the union `"draft" | "live"`.
+- A field with a `default` is filled in for every entry, so it is not optional in
+  the generated type.
+- `date` accepts an ISO 8601 date or date-time (`2024-01-31`,
+  `2024-01-31T09:30:00Z`); anything else is a validation error.
+- Hidden files and folders (editor lock files such as `.#post.md`) are skipped.
+  Two files that share a slug (`post.md` and `post.mdx`) fail the build.
+
+A **required** field that is missing - or a value of the wrong type - fails the
 build (and `krate types` exits non-zero):
 
 ```text
@@ -151,7 +160,7 @@ export default function BlogIndex() {
 ```
 
 Because `getCollection` returns literal data at build time, it **folds into
-static HTML** — the example above ships zero client JavaScript for the list.
+static HTML** - the example above ships zero client JavaScript for the list.
 Supported operations include `filter`, `sort`, `find`, `slice`, and `map`
 (evaluated in the embedded engine at build time). Each entry exposes:
 
@@ -200,22 +209,55 @@ export default function BlogPost(props: { params?: { slug: string } }) {
 ```
 
 `generateStaticParams` bakes one static page per entry (`/blog/hello-collections`,
-…). The route parameter (`props.params.slug`) is substituted before rendering, so
-the `find(...)` lookup folds to the matching entry at build time — no runtime
-data access.
+...). The route parameter is substituted before rendering, so the `find(...)`
+lookup folds to the matching entry at build time - no runtime data access, and a
+page's script carries at most its own post. This holds however the page reads
+the param and the collection:
+
+- `props.params.slug`, `({ params })`, `({ params: { slug } })` and
+  `const { slug } = props.params`;
+- the lookup inline, through `const posts = getCollection("blog")` (in the
+  component or at module level), or in a module-level function or arrow function
+  that only returns the chain (`function getPost(slug) { return
+  getCollection("blog").find(...) }`);
+- a component written as an arrow function;
+- a client component that receives the post (`<Meta post={post} />`) gets that
+  one post only.
+
+The `[slug]` fallback page (see below) is built without a slug, so it carries
+only the entries that have no generated page of their own; when
+`generateStaticParams` returns every entry, it carries none.
+
+A lookup that really runs in the browser (a search box filtering
+`getCollection("blog")` by a signal) ships the entries it needs. Build output then
+says how much, for example `KR8810 collection blog is evaluated in the browser: 40
+entries (about 212.4 KB) copied into the page script`, and only the fields
+the page mentions are included. Shrink it by mentioning fewer fields, or compute
+the list in `generateStaticParams`.
 
 :::note
 Both places that run user TypeScript at build time resolve `krate/content`: the
-Go bundler for page/component code, and `npx tsx` for `generateStaticParams`
-(via the generated `.krate/tsconfig.json`, which also carries your project's own
-path aliases).
+Go bundler for page/component code, and the esbuild bootstrap for
+`generateStaticParams` (which also carries your project's own path aliases).
+The bootstrap is emitted as ESM and run on the configured runtime.
 :::
 
 ## Static output & dynamic params
 
-By default a dynamic route (`[slug].tsx`) keeps a **fallback template**, so any
-URL matching the pattern is answered at request time. When the set of valid
-params is closed, turn that off with `dynamicParams`:
+A dynamic route (`[slug].tsx`) that exports `generateStaticParams` and is
+prerendered (no SSR, ISR or streaming) is built as the concrete pages the
+function returns. Nothing serves the `[param]` template at request time, so it
+is not written to the output (`dist/compare/[item]/index.html` does not exist)
+and other params 404, the same as with `dynamicParams = false`. The dev server
+keeps the template.
+
+A route that is rendered at request time (SSR, ISR, streaming), or that opts in
+with `export const dynamicParams = true`, keeps a **fallback template**, so any
+URL matching the pattern is answered at request time. That answer has status
+200: a slug with no entry renders the page's own not-found branch
+(`if (!post) return <h1>Not found</h1>`), not an HTTP 404. A route with no
+`generateStaticParams` keeps its template too. To close the set explicitly,
+whatever the render mode, use `dynamicParams`:
 
 ```tsx
 // src/pages/blog/[slug].tsx
@@ -228,12 +270,22 @@ generateStaticParams.dynamicParams = false;   // only the baked slugs are valid
 With `dynamicParams = false`:
 
 - The build emits **only** the concrete pages from `generateStaticParams`
-  (`/blog/hello-collections`, …). The `[param]` fallback template is not written.
-- Requests for other params (`/blog/nope`) **404**, with no server required — the
+  (`/blog/hello-collections`, ...). The `[param]` fallback template is not written.
+- Requests for other params (`/blog/nope`) **404**, with no server required - the
   output is safe to host on any static CDN.
 
 The equivalent forms are `export const dynamicParams = false` or
 `export const config = { dynamicParams: false }`.
+
+`generateStaticParams` may be a function or a const (`export const generateStaticParams = () => [...]`).
+
+When the page is async and it, or a layout above it, reads request data
+(`cookies()`, `headers()`), the listed params cannot be prerendered. They stay
+server routes that render per request with their params, and any other param
+404s, as in Next.js. The listed pages work in `krate serve`, the dev server and
+the Node and serverless targets. A closed route that exports no
+`generateStaticParams` would have no page at all, so the build fails with
+`[KR7148]`.
 
 ### Site-wide static output
 
@@ -247,18 +299,22 @@ export default defineConfig({
 
 This does two things:
 
-1. **Dynamic routes are closed by default** — every `[param]` route behaves as
+1. **Dynamic routes are closed by default** - every `[param]` route behaves as
    `dynamicParams = false` unless it opts back in with
    `export const dynamicParams = true`.
-2. **Request-time rendering is disabled** — pages that would have been SSR, ISR,
-   or streaming are built as plain static pages.
+2. **Request-time rendering is disabled** - pages that would have been SSR, ISR,
+   or streaming are built as plain static pages. Async pages without dynamic
+   segments and dynamic async pages with `generateStaticParams` are prerendered
+   at build time (with no SSR server in the output); pages that genuinely need a
+   server (`dynamic = "force-dynamic"`, `headers()`, `cookies()`, `searchParams`,
+   or dynamic async routes without `generateStaticParams`) fail with `[KR7103]`.
 
 `output: "static"` is the way to guarantee that *only* statically renderable
 routes exist in the build.
 
 ## The `krate types` command
 
-Generate declarations without running a full build — useful in CI and editors:
+Generate declarations without running a full build - useful in CI and editors:
 
 ```sh
 krate types          # writes .krate/types + src/krate-env.d.ts + src/krate-content.d.ts
@@ -268,7 +324,7 @@ krate types ./site   # explicit project directory
 A typical CI type-check:
 
 ```sh
-krate types && tsc --noEmit
+krate typecheck
 ```
 
 :::note
@@ -279,4 +335,4 @@ a plugin (for example the [docs plugin](/docs/features/plugins/)), run
 :::
 
 For how route and collection types are generated, see
-[Contributing → Architecture](/docs/contributing/architecture/#typed-routes-content).
+[Contributing -> Architecture](/docs/contributing/architecture/#typed-routes--content).

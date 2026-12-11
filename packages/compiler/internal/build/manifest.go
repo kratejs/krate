@@ -8,11 +8,14 @@ import (
 	"strings"
 )
 
-// Manifest is written to dist/manifest.json and read by the SSR server at runtime.
+// Manifest is written to dist/.krate/manifest.json and read by the SSR server at runtime.
 type Manifest struct {
-	Pages             []PageMeta             `json:"pages"`
-	Stylesheet        string                 `json:"stylesheet,omitempty"`        // global CSS filename
-	RuntimeJS         string                 `json:"runtimeJS,omitempty"`         // shared runtime chunk path (relative to outDir)
+	Pages      []PageMeta `json:"pages"`
+	Stylesheet string     `json:"stylesheet,omitempty"` // global CSS filename
+	RuntimeJS  string     `json:"runtimeJS,omitempty"`  // shared runtime chunk path (relative to outDir)
+	// RouterJS is the name in chunks/ of the SPA router chunk that the runtime
+	// chunk loads after the page has settled; empty when the runtime holds it.
+	RouterJS          string                 `json:"routerJS,omitempty"`
 	Routes            map[string]PageMeta    `json:"-"`                           // URL route -> PageMeta (in-memory only)
 	RuntimeComponents []RuntimeComponentMeta `json:"runtimeComponents,omitempty"` // runtime server components
 	// Regions maps each server-rendered page route to its dynamic regions.
@@ -21,6 +24,21 @@ type Manifest struct {
 	// parameters are closed - the server must 404 for params not baked at build
 	// time. Populated from `output: "static"` or `dynamicParams = false`.
 	StaticOnlyRoutes []string `json:"staticOnlyRoutes,omitempty"`
+	// HashedAssets lists the content-hashed files this build emitted (URL paths
+	// such as "/styles.abc123.css"). Only these are served as immutable; user
+	// files from public/ that merely look hashed are not.
+	HashedAssets []string `json:"hashedAssets,omitempty"`
+	// Segments lists the directories that have their own not-found or error
+	// page (see LookupSegmentPage), sorted by key.
+	Segments []SegmentEntry `json:"segments,omitempty"`
+	// SegmentPages are the segment pages (404, 401, 403) that render per
+	// request. They are not routes: the renderer addresses each one by a
+	// synthetic route (see SegmentRoute) when the server needs it.
+	SegmentPages []PageMeta `json:"segmentPages,omitempty"`
+	// Middleware records whether the app has a middleware module. Nil means
+	// the build predates the record, so `krate serve` cannot tell "no
+	// middleware" from "middleware missing" and only warns.
+	Middleware *bool `json:"middleware,omitempty"`
 }
 
 // RuntimeComponentMeta describes a compiled runtime component bundle.
@@ -37,6 +55,16 @@ type ManifestPage struct {
 	Mode       string `json:"mode"`
 	Revalidate int    `json:"revalidate,omitempty"`
 	BundlePath string `json:"bundlePath"` // path to server bundle (relative to outDir)
+	// ServerComponents marks a page that renders async server components: a
+	// failed render is fatal (500), never the baked placeholder body.
+	ServerComponents bool `json:"serverComponents,omitempty"`
+	// SegDir mirrors PageMeta.SegDir.
+	SegDir string `json:"segDir,omitempty"`
+	// Segment marks a segment page rendered per request. It answers only the
+	// requests the server hands it and is never matched against a URL.
+	Segment bool `json:"segment,omitempty"`
+	// Params mirrors PageMeta.Params.
+	Params map[string]string `json:"params,omitempty"`
 }
 
 // ServerManifest is the on-disk format read by the Node.js renderer server.
@@ -57,8 +85,9 @@ func BuildManifest(results []*PageResult, cssFile string, runtimeJS string) *Man
 	}
 
 	for _, r := range results {
-		// Skip error pages (404/500) from manifest - they're served directly
-		if r.IsErrorPage {
+		// Error pages (404/500) are served directly and are not routes. One that
+		// renders per request is listed apart, for the renderer.
+		if r.IsErrorPage && !r.isDynamicSegment() {
 			continue
 		}
 		meta := PageMeta{
@@ -68,9 +97,16 @@ func BuildManifest(results []*PageResult, cssFile string, runtimeJS string) *Man
 			Revalidate:    r.Revalidate,
 			DynamicParams: r.DynamicParams,
 			StaticOnly:    r.StaticOnly,
+
+			ServerComponents: len(r.ServerExports) > 0 || r.ServerPage,
+			Params:           r.Params,
 		}
-		m.Pages = append(m.Pages, meta)
-		m.Routes[meta.Route] = meta
+		if r.isDynamicSegment() {
+			m.SegmentPages = append(m.SegmentPages, meta)
+		} else {
+			m.Pages = append(m.Pages, meta)
+			m.Routes[meta.Route] = meta
+		}
 
 		// Record dynamic regions for this page (Suspense primaries + runtime
 		// components) so the sidecar knows which regions to render.
@@ -81,13 +117,14 @@ func BuildManifest(results []*PageResult, cssFile string, runtimeJS string) *Man
 			regs := make([]RegionMeta, 0, len(r.Regions))
 			for _, reg := range r.Regions {
 				regs = append(regs, RegionMeta{
-					ID:         reg.ID,
-					Component:  reg.ComponentName,
-					SourcePath: reg.SourcePath,
-					Props:      reg.Props,
-					Suspense:   reg.Suspense,
-					Runtime:    reg.Runtime,
-					Revalidate: reg.Revalidate,
+					ID:           reg.ID,
+					Component:    reg.ComponentName,
+					SourcePath:   reg.SourcePath,
+					Props:        reg.Props,
+					Suspense:     reg.Suspense,
+					Runtime:      reg.Runtime,
+					Revalidate:   reg.Revalidate,
+					ServerExport: reg.ServerExport,
 				})
 			}
 			m.Regions[meta.Route] = regs
@@ -96,12 +133,14 @@ func BuildManifest(results []*PageResult, cssFile string, runtimeJS string) *Man
 
 	// Pages are collected in concurrent-build completion order; sort by route so
 	// manifest.json is byte-identical across builds (stable output hashing).
-	sort.Slice(m.Pages, func(i, j int) bool {
-		if m.Pages[i].Route != m.Pages[j].Route {
-			return m.Pages[i].Route < m.Pages[j].Route
-		}
-		return m.Pages[i].Source < m.Pages[j].Source
-	})
+	for _, pages := range [][]PageMeta{m.Pages, m.SegmentPages} {
+		sort.Slice(pages, func(i, j int) bool {
+			if pages[i].Route != pages[j].Route {
+				return pages[i].Route < pages[j].Route
+			}
+			return pages[i].Source < pages[j].Source
+		})
+	}
 
 	return m
 }
@@ -151,15 +190,18 @@ func WriteManifest(m *Manifest, outDir string, serverBundles map[string]string) 
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(outDir, "manifest.json"), data, 0644); err != nil {
+	if err := os.MkdirAll(ServerOutPath(outDir), 0755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(ManifestPath(outDir), data, 0644); err != nil {
 		return err
 	}
 
 	// Write server manifest for Node.js renderer
-	serverPages := make([]ManifestPage, 0, len(m.Pages))
-	for _, p := range m.Pages {
+	serverPages := make([]ManifestPage, 0, len(m.Pages)+len(m.SegmentPages))
+	add := func(p PageMeta, segment bool) {
 		if p.Mode == RenderSSG {
-			continue // SSG pages don't need the server renderer
+			return // SSG pages don't need the server renderer
 		}
 		bundlePath := serverBundles[p.Source]
 		sp := ManifestPage{
@@ -168,8 +210,19 @@ func WriteManifest(m *Manifest, outDir string, serverBundles map[string]string) 
 			Mode:       p.Mode.String(),
 			Revalidate: p.Revalidate,
 			BundlePath: bundlePath,
+
+			ServerComponents: p.ServerComponents,
+			SegDir:           p.SegDir,
+			Segment:          segment,
+			Params:           p.Params,
 		}
 		serverPages = append(serverPages, sp)
+	}
+	for _, p := range m.Pages {
+		add(p, false)
+	}
+	for _, p := range m.SegmentPages {
+		add(p, true)
 	}
 
 	if len(serverPages) > 0 {
@@ -184,7 +237,7 @@ func WriteManifest(m *Manifest, outDir string, serverBundles map[string]string) 
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(outDir, "server-manifest.json"), smData, 0644); err != nil {
+		if err := os.WriteFile(ServerManifestPath(outDir), smData, 0644); err != nil {
 			return err
 		}
 	}

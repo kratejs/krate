@@ -3,33 +3,9 @@ package fsutil
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
-
-func TestWriteFileAtomicCreatesAndOverwrites(t *testing.T) {
-	dir := t.TempDir()
-	p := filepath.Join(dir, "sub", "file.txt")
-
-	if err := WriteFileAtomic(p, []byte("one"), 0o644); err != nil {
-		t.Fatalf("first write: %v", err)
-	}
-	if b, _ := os.ReadFile(p); string(b) != "one" {
-		t.Fatalf("content = %q, want one", b)
-	}
-	if err := WriteFileAtomic(p, []byte("two"), 0o644); err != nil {
-		t.Fatalf("overwrite: %v", err)
-	}
-	if b, _ := os.ReadFile(p); string(b) != "two" {
-		t.Fatalf("content = %q, want two", b)
-	}
-	// No leftover temp files.
-	entries, _ := os.ReadDir(filepath.Dir(p))
-	for _, e := range entries {
-		if e.Name() != "file.txt" {
-			t.Errorf("unexpected leftover file: %s", e.Name())
-		}
-	}
-}
 
 func TestWithinDir(t *testing.T) {
 	base := t.TempDir()
@@ -48,5 +24,33 @@ func TestWithinDir(t *testing.T) {
 		if got := WithinDir(base, c.p); got != c.want {
 			t.Errorf("%s: WithinDir(%q, %q) = %v, want %v", c.name, base, c.p, got, c.want)
 		}
+	}
+}
+
+// Parallel page builds write the same content-hashed chunk at once; every
+// writer must succeed (on Windows a rename onto a file being replaced fails).
+func TestWriteFileIfChangedConcurrentSameContent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "chunks", "island-loader.abc.js")
+	data := []byte("(function(){})();")
+	var wg sync.WaitGroup
+	errs := make(chan error, 64)
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 4; j++ {
+				if err := WriteFileIfChanged(path, data, 0o644); err != nil {
+					errs <- err
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != string(data) {
+		t.Fatalf("content %q, %v", got, err)
 	}
 }

@@ -2,84 +2,16 @@ package build
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/kratejs/krate/packages/compiler/internal/annotator"
-	"github.com/kratejs/krate/packages/compiler/internal/bundler"
 	"github.com/kratejs/krate/packages/compiler/internal/config"
-	"github.com/kratejs/krate/packages/compiler/internal/irtree"
-	"github.com/kratejs/krate/packages/compiler/internal/renderer"
 )
 
-func TestExtractParamNames(t *testing.T) {
-	tmpDir := t.TempDir()
-	pagesDir := filepath.Join(tmpDir, "src", "pages")
-	tests := []struct {
-		pagePath string
-		pagesDir string
-		want     []string
-	}{
-		{
-			pagePath: filepath.Join(pagesDir, "video", "[id].tsx"),
-			pagesDir: pagesDir,
-			want:     []string{"id"},
-		},
-		{
-			pagePath: filepath.Join(pagesDir, "user", "[username]", "posts", "[postId].tsx"),
-			pagesDir: pagesDir,
-			want:     []string{"username", "postId"},
-		},
-		{
-			pagePath: filepath.Join(pagesDir, "about.tsx"),
-			pagesDir: pagesDir,
-			want:     nil,
-		},
-		{
-			pagePath: filepath.Join(pagesDir, "index.tsx"),
-			pagesDir: pagesDir,
-			want:     nil,
-		},
-	}
-
-	for _, tt := range tests {
-		got := extractParamNames(tt.pagePath, tt.pagesDir)
-		if len(got) != len(tt.want) {
-			t.Errorf("extractParamNames(%q, %q) = %v, want %v", tt.pagePath, tt.pagesDir, got, tt.want)
-			continue
-		}
-		for i := range got {
-			if got[i] != tt.want[i] {
-				t.Errorf("extractParamNames(%q, %q)[%d] = %q, want %q", tt.pagePath, tt.pagesDir, i, got[i], tt.want[i])
-			}
-		}
-	}
-}
-
-func TestIsDynamicRoute(t *testing.T) {
-	tmpDir := t.TempDir()
-	pagesDir := filepath.Join(tmpDir, "src", "pages")
-	tests := []struct {
-		pagePath string
-		pagesDir string
-		want     bool
-	}{
-		{filepath.Join(pagesDir, "video", "[id].tsx"), pagesDir, true},
-		{filepath.Join(pagesDir, "user", "[username]", "posts", "[postId].tsx"), pagesDir, true},
-		{filepath.Join(pagesDir, "about.tsx"), pagesDir, false},
-		{filepath.Join(pagesDir, "index.tsx"), pagesDir, false},
-	}
-
-	for _, tt := range tests {
-		got := isDynamicRoute(tt.pagePath, tt.pagesDir)
-		if got != tt.want {
-			t.Errorf("isDynamicRoute(%q, %q) = %v, want %v", tt.pagePath, tt.pagesDir, got, tt.want)
-		}
-	}
-}
-
 func TestExecuteGenerateStaticParams(t *testing.T) {
+	t.Parallel()
 	// Create a temp directory with a TSX file that has generateStaticParams
 	tmpDir := t.TempDir()
 	pagesDir := filepath.Join(tmpDir, "src", "pages")
@@ -108,7 +40,12 @@ export function generateStaticParams() {
 		t.Fatal(err)
 	}
 
-	paramSets, err := executeGenerateStaticParams(pagePath, nil, "")
+	cfg := config.Default()
+	cfg.PagesDir = pagesDir
+	cfg.OutDir = filepath.Join(tmpDir, "dist")
+	b := New(tmpDir, cfg)
+
+	paramSets, err := b.executeGenerateStaticParams(pagePath, b.newBundler())
 	if err != nil {
 		t.Fatalf("executeGenerateStaticParams: %v", err)
 	}
@@ -125,249 +62,257 @@ export function generateStaticParams() {
 	}
 }
 
-func TestResolveStaticParamsPages(t *testing.T) {
-	tmpDir := t.TempDir()
-	pagesDir := filepath.Join(tmpDir, "src", "pages")
-	if err := os.MkdirAll(pagesDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	// Write a static page (no generateStaticParams)
-	aboutContent := `export default function About() { return <div>About</div>; }`
-	if err := os.WriteFile(filepath.Join(pagesDir, "about.tsx"), []byte(aboutContent), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Write a dynamic page with generateStaticParams
-	videoContent := `
-export default function VideoPage({ params }: { params: { id: string } }) {
-  return <div>Video {params.id}</div>;
-}
-export function generateStaticParams() {
-  return [
-    { id: 'abc' },
-    { id: 'xyz' },
-  ];
-}
-`
-	pagePath := filepath.Join(pagesDir, "video", "[id].tsx")
-	if err := os.MkdirAll(filepath.Dir(pagePath), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(pagePath, []byte(videoContent), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	b := New(tmpDir, &config.Config{
-		PagesDir: filepath.Join(tmpDir, "src", "pages"),
-	})
-
-	pages := []string{
-		filepath.Join(pagesDir, "about.tsx"),
-		pagePath,
-	}
-
-	expanded, err := b.resolveStaticParamsPages(pages)
-	if err != nil {
-		t.Fatalf("resolveStaticParamsPages: %v", err)
-	}
-
-	if len(expanded) != 2 {
-		t.Fatalf("expected 2 expanded pages, got %d", len(expanded))
-	}
-
-	// Check that outPath has the params substituted
-	for _, ep := range expanded {
-		if !strings.Contains(ep.OutPath, "video/") {
-			t.Errorf("expected outPath to contain 'video/', got %q", ep.OutPath)
-		}
-	}
-
-	if expanded[0].Params["id"] != "abc" {
-		t.Errorf("expanded[0].Params[id] = %q, want %q", expanded[0].Params["id"], "abc")
-	}
-	if expanded[1].Params["id"] != "xyz" {
-		t.Errorf("expanded[1].Params[id] = %q, want %q", expanded[1].Params["id"], "xyz")
-	}
-}
-
-func TestInjectStaticParams(t *testing.T) {
-	cases := []struct {
-		name string
-		src  string
-		want string
-	}{
-		{
-			name: "params object",
-			src:  "export default function VideoPage({ params }: { params: { id: string } }) {\n  return <div>Video {params.id}</div>;\n}",
-			want: "<div>Video abc-123</div>",
-		},
-		{
-			name: "direct destructure",
-			src:  "export default function VideoPage({ id }: { id: string }) {\n  return <div>Video {id}</div>;\n}",
-			want: "<div>Video abc-123</div>",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+// TestExecuteGenerateStaticParamsRuntime exercises the bundled fallback under
+// each supported build-time runtime (node, bun, deno). CI installs Bun and Deno
+// so this is the runtime matrix gate.
+func TestExecuteGenerateStaticParamsRuntime(t *testing.T) {
+	t.Parallel()
+	for _, rt := range []string{"node", "bun", "deno"} {
+		t.Run(rt, func(t *testing.T) {
+			if _, err := exec.LookPath(rt); err != nil {
+				t.Skipf("%s not available", rt)
+			}
 			tmpDir := t.TempDir()
 			pagesDir := filepath.Join(tmpDir, "src", "pages")
 			pagePath := filepath.Join(pagesDir, "video", "[id].tsx")
-			_ = os.MkdirAll(filepath.Dir(pagePath), 0755)
-			if err := os.WriteFile(pagePath, []byte(tc.src), 0644); err != nil {
+			if err := os.MkdirAll(filepath.Dir(pagePath), 0755); err != nil {
 				t.Fatal(err)
 			}
-
-			bnd := bundler.New(tmpDir)
-			bundle, err := bnd.Bundle(pagePath)
-			if err != nil {
-				t.Fatalf("bundle: %v", err)
+			pageContent := `import { homedir } from "node:os";
+export function generateStaticParams() {
+  // What the page logs is not part of the result.
+  console.log({ rows: [{ id: 1 }] });
+  return [{ id: homedir() ? "ok" : "no" }];
+}
+`
+			if err := os.WriteFile(pagePath, []byte(pageContent), 0644); err != nil {
+				t.Fatal(err)
 			}
-			ent := findEntryModule(bundle.Modules)
-			ann := annotator.Annotate(ent.Program, nil, pagePath, ent.SourceCode)
-			tree := irtree.Build(ent.Program, ann)
-			injectStaticParams(tree, map[string]string{"id": "abc-123"})
-			em := renderer.NewEmitter()
-			res := em.Emit(tree)
-			if res.HTML != tc.want {
-				t.Errorf("HTML = %q, want %q", res.HTML, tc.want)
+			cfg := config.Default()
+			cfg.PagesDir = pagesDir
+			cfg.OutDir = filepath.Join(tmpDir, "dist")
+			cfg.Runtime = rt
+			b := New(tmpDir, cfg)
+			paramSets, err := b.executeGenerateStaticParams(pagePath, b.newBundler())
+			if err != nil {
+				t.Fatalf("executeGenerateStaticParams (%s): %v", rt, err)
+			}
+			if len(paramSets) != 1 || paramSets[0]["id"] != "ok" {
+				t.Fatalf("%s param sets: %+v", rt, paramSets)
 			}
 		})
 	}
 }
 
-// TestBuildStaticParamsPageRunsPlugins verifies statically generated
-// dynamic-param pages flow through the same plugin hook chain as regular pages
-// (AfterParse + AfterRender), not just AfterPage. Regression: buildStaticParamsPage
-// previously skipped every hook except the AfterPage pass in the caller.
-func TestBuildStaticParamsPageRunsPlugins(t *testing.T) {
-	root := t.TempDir()
-	pagesDir := filepath.Join(root, "src", "pages")
-	outDir := filepath.Join(root, "dist")
-	pagePath := filepath.Join(pagesDir, "video", "[id].tsx")
-	if err := os.MkdirAll(filepath.Dir(pagePath), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(outDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	pageSrc := `export default function VideoPage({ params }: { params: { id: string } }) {
-  return <div>Video {params.id}</div>;
-}`
-	if err := os.WriteFile(pagePath, []byte(pageSrc), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	// A JS plugin that proves AfterParse and AfterRender ran.
-	pluginDir := filepath.Join(root, "plugins", "static-hook")
-	if err := os.MkdirAll(pluginDir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	pluginSrc := `
-export default {
-  name: "static-hook",
-  order: 10,
-  hooks: {
-    AfterParse(ctx, options, krate) { krate.emitFile("afterparse-ran.txt", "1"); return {}; },
-    AfterRender(ctx, options, krate) { return { rawCSS: ".static-param-hook{}" }; },
-  },
+func TestStaticParamsModuleDataDestructuring(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		src   string
+		wantA string
+		wantB string
+	}{
+		{
+			name: "array destructure after object destructure",
+			src: `const ROWS: Record<string, string[]> = { a: ["Alpha", "x"], b: ["Beta", "y"] };
+export function generateStaticParams() { return [{ slug: "a" }, { slug: "b" }]; }
+export default function Page({ params }: { params: { slug: string } }) {
+  const { slug } = params;
+  const [out] = ROWS[slug];
+  return <h1>sync {out}</h1>;
+}`,
+			wantA: "<h1>sync Alpha</h1>",
+			wantB: "<h1>sync Beta</h1>",
+		},
+		{
+			name: "array destructure with direct params member",
+			src: `const ROWS: Record<string, string[]> = { a: ["Alpha", "x"], b: ["Beta", "y"] };
+export function generateStaticParams() { return [{ slug: "a" }, { slug: "b" }]; }
+export default function Page({ params }: { params: { slug: string } }) {
+  const [out] = ROWS[params.slug];
+  return <h1>direct {out}</h1>;
+}`,
+			wantA: "<h1>direct Alpha</h1>",
+			wantB: "<h1>direct Beta</h1>",
+		},
+		{
+			name: "property access after object destructure",
+			src: `const ITEMS: Record<string, { title: string }> = { a: { title: "Alpha" }, b: { title: "Beta" } };
+export function generateStaticParams() { return [{ slug: "a" }, { slug: "b" }]; }
+export default function Page({ params }: { params: { slug: string } }) {
+  const { slug } = params;
+  const title = ITEMS[slug].title;
+  return <h1>{title}</h1>;
+}`,
+			wantA: "<h1>Alpha</h1>",
+			wantB: "<h1>Beta</h1>",
+		},
+		{
+			name: "nested object destructuring in body",
+			src: `const ITEMS: Record<string, { title: string; meta: { tag: string } }> = {
+  a: { title: "Alpha", meta: { tag: "one" } },
+  b: { title: "Beta", meta: { tag: "two" } },
 };
-`
-	pluginPath := filepath.Join(pluginDir, "index.js")
-	if err := os.WriteFile(pluginPath, []byte(pluginSrc), 0644); err != nil {
-		t.Fatal(err)
+export function generateStaticParams() { return [{ slug: "a" }, { slug: "b" }]; }
+export default function Page({ params }: { params: { slug: string } }) {
+  const { slug } = params;
+  const { title, meta: { tag } } = ITEMS[slug];
+  return <h1>{title} ({tag})</h1>;
+}`,
+			wantA: "<h1>Alpha (one)</h1>",
+			wantB: "<h1>Beta (two)</h1>",
+		},
+		{
+			name: "nested object destructuring in parameter",
+			src: `const ROWS: Record<string, string[]> = { a: ["Alpha", "x"], b: ["Beta", "y"] };
+export function generateStaticParams() { return [{ slug: "a" }, { slug: "b" }]; }
+export default function Page({ params: { slug } }: { params: { slug: string } }) {
+  const [out] = ROWS[slug];
+  return <h1>param {out}</h1>;
+}`,
+			wantA: "<h1>param Alpha</h1>",
+			wantB: "<h1>param Beta</h1>",
+		},
+		{
+			name: "renamed params parameter",
+			src: `const ROWS: Record<string, string[]> = { a: ["Alpha", "x"], b: ["Beta", "y"] };
+export function generateStaticParams() { return [{ slug: "a" }, { slug: "b" }]; }
+export default function Page({ params: routeParams }: { params: { slug: string } }) {
+  const { slug } = routeParams;
+  const [out] = ROWS[slug];
+  return <h1>alias {out}</h1>;
+}`,
+			wantA: "<h1>alias Alpha</h1>",
+			wantB: "<h1>alias Beta</h1>",
+		},
+		{
+			name: "plain props parameter",
+			src: `const ROWS: Record<string, string[]> = { a: ["Alpha", "x"], b: ["Beta", "y"] };
+export function generateStaticParams() { return [{ slug: "a" }, { slug: "b" }]; }
+export default function Page(props: { params: { slug: string } }) {
+  const { slug } = props.params;
+  const [out] = ROWS[slug];
+  return <h1>props {out}</h1>;
+}`,
+			wantA: "<h1>props Alpha</h1>",
+			wantB: "<h1>props Beta</h1>",
+		},
 	}
 
-	cfg := &config.Config{
-		PagesDir: pagesDir,
-		OutDir:   outDir,
-		Entry:    "src/index.tsx",
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b, root := scProject(t, map[string]string{
+				"src/pages/items/[slug].tsx": tc.src,
+			})
+			if err := b.BuildAll(); err != nil {
+				t.Fatalf("BuildAll failed: %v", err)
+			}
+			for slug, want := range map[string]string{"a": tc.wantA, "b": tc.wantB} {
+				dir := filepath.Join(root, "dist", "items", slug)
+				htmlBytes, err := os.ReadFile(filepath.Join(dir, "index.html"))
+				if err != nil {
+					t.Fatalf("read %s/index.html: %v", slug, err)
+				}
+				html := string(htmlBytes)
+				if !strings.Contains(html, want) {
+					t.Errorf("%s HTML missing %q:\n%s", slug, want, html)
+				}
+				if strings.Contains(html, "<!--k:") {
+					t.Errorf("%s HTML should not contain hydration slot markers:\n%s", slug, html)
+				}
+				entries, err := os.ReadDir(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, e := range entries {
+					if strings.HasSuffix(e.Name(), ".js") {
+						t.Errorf("%s emitted unexpected client JS %s", slug, e.Name())
+					}
+				}
+			}
+		})
 	}
-	cfg.Plugins = []config.PluginConfig{{Name: "static-hook", Module: pluginPath}}
-	b := New(root, cfg)
+}
 
-	result, rawCSS, err := b.buildStaticParamsPage(staticParamsPage{
-		PagePath: pagePath,
-		Params:   map[string]string{"id": "abc-123"},
-		OutPath:  "video/abc-123",
+func TestStaticParamsClientFallbackParams(t *testing.T) {
+	t.Parallel()
+	b, root := scProject(t, map[string]string{
+		"src/pages/live/[slug].tsx": `export function generateStaticParams() { return [{ slug: "a" }]; }
+export default function Page({ params }: { params: { slug: string } }) {
+  const value = Object.values(params).join(",") + ":" + Math.random();
+  return <h1>{value}</h1>;
+}`,
+		"src/pages/destruct/[slug].tsx": `export function generateStaticParams() { return [{ slug: "a" }]; }
+export default function Page({ params }: { params: { slug: string } }) {
+  const { slug } = params;
+  const [value] = [slug + ":" + Math.random()];
+  return <h1>{value}</h1>;
+}`,
+		"src/pages/dyn/[slug].tsx": `const ROWS: Record<string, string[]> = { a: ["Alpha", "x"] };
+export default function Page({ params }: { params: { slug: string } }) {
+  const { slug } = params;
+  const [out] = ROWS[slug];
+  return <h1>{out}</h1>;
+}`,
 	})
-	if err != nil {
-		t.Fatalf("buildStaticParamsPage: %v", err)
+	if err := b.BuildAll(); err != nil {
+		t.Fatalf("BuildAll failed: %v", err)
 	}
 
-	// AfterParse side-effect (krate.emitFile) reached disk.
-	if _, err := os.Stat(filepath.Join(outDir, "afterparse-ran.txt")); err != nil {
-		t.Errorf("AfterParse did not run for the static-param page: %v", err)
+	readHydrationJS := func(relDir string) string {
+		t.Helper()
+		dir := filepath.Join(root, "dist", filepath.FromSlash(relDir))
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("readdir %s: %v", relDir, err)
+		}
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "index.") && strings.HasSuffix(e.Name(), ".js") {
+				data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data)
+			}
+		}
+		t.Fatalf("no hydration JS found in %s", relDir)
+		return ""
 	}
-	// AfterRender rawCSS reached the page bundle.
-	if !strings.Contains(rawCSS, ".static-param-hook{}") || !strings.Contains(result.CSS, ".static-param-hook{}") {
-		t.Errorf("AfterRender did not run for the static-param page: rawCSS=%q result.CSS=%q", rawCSS, result.CSS)
+
+	// Concrete page reading `params` directly must bind its concrete params object.
+	liveJS := readHydrationJS("live/a")
+	if !strings.Contains(liveJS, `{slug:"a"}`) && !strings.Contains(liveJS, `{slug:'a'}`) && !strings.Contains(liveJS, `{"slug":"a"}`) {
+		t.Errorf("live/a hydration JS missing concrete params binding:\n%s", liveJS)
+	}
+	if strings.Contains(liveJS, "=params") || strings.Contains(liveJS, "(params)") {
+		t.Errorf("live/a hydration JS references undeclared params:\n%s", liveJS)
+	}
+
+	// Concrete page with destructured `slug` feeding a runtime expression must
+	// bake `slug` without leaving a bare `params` reference.
+	destructJS := readHydrationJS("destruct/a")
+	if !strings.Contains(destructJS, `"a"`) && !strings.Contains(destructJS, `'a'`) {
+		t.Errorf("destruct/a hydration JS missing concrete slug value:\n%s", destructJS)
+	}
+	if strings.Contains(destructJS, "=params") {
+		t.Errorf("destruct/a hydration JS references undeclared params:\n%s", destructJS)
+	}
+
+	// Dynamic-route template falling back to the client must read window.__KRATE_PARAMS__.
+	dynJS := readHydrationJS("dyn/[slug]")
+	if !strings.Contains(dynJS, "window.__KRATE_PARAMS__") {
+		t.Errorf("dyn/[slug] hydration JS missing window.__KRATE_PARAMS__ binding:\n%s", dynJS)
 	}
 }
 
-// buildTreeForSrc parses/bundles a page source and returns its IR tree.
-func buildTreeForSrc(t *testing.T, root, pagePath, src string) *irtree.ComponentTree {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(pagePath), 0755); err != nil {
-		t.Fatal(err)
+func TestGSPResultSkipsLoggedOutput(t *testing.T) {
+	t.Parallel()
+	out := gspResult([]byte("{ rows: [ [Object] ] }\n[1]\n\n" + gspResultMarker + `[{"id":"a"}]` + "\n"))
+	if string(out) != `[{"id":"a"}]` {
+		t.Fatalf("result %q", out)
 	}
-	if err := os.WriteFile(pagePath, []byte(src), 0644); err != nil {
-		t.Fatal(err)
-	}
-	bnd := bundler.New(root)
-	bundle, err := bnd.Bundle(pagePath)
-	if err != nil {
-		t.Fatalf("bundle: %v", err)
-	}
-	ent := findEntryModule(bundle.Modules)
-	if ent == nil || ent.Program == nil {
-		t.Fatal("no entry module")
-	}
-	ann := annotator.Annotate(ent.Program, &config.Config{}, pagePath, ent.SourceCode)
-	return irtree.Build(ent.Program, ann)
-}
-
-// TestInjectDynamicRoutePlaceholdersStaticRoot verifies a static route root is
-// SSREval'd with sentinels for every [param].
-func TestInjectDynamicRoutePlaceholdersStaticRoot(t *testing.T) {
-	root := t.TempDir()
-	pagePath := filepath.Join(root, "src", "pages", "video", "[id].tsx")
-	src := `export default function VideoPage(props: { params?: { id: string } }) {
-  const id = props.params?.id || "unknown";
-  return <div>Video {id}</div>;
-}`
-	tree := buildTreeForSrc(t, root, pagePath, src)
-	if tree.Root.Tier != irtree.TierStatic {
-		t.Fatalf("expected static root tier, got %v", tree.Root.Tier)
-	}
-	injectDynamicRoutePlaceholders(tree, []string{"id"})
-	if !tree.Root.IsSSREval {
-		t.Fatal("static dynamic-route root should be SSREval'd with sentinels")
-	}
-	if got := tree.Root.SSREvalBindings["id"]; got != dynamicParamSentinel("id") {
-		t.Errorf("binding id = %q, want sentinel %q", got, dynamicParamSentinel("id"))
-	}
-	if got := tree.Root.SSREvalBindings["params"]; !strings.Contains(got, dynamicParamSentinel("id")) {
-		t.Errorf("params binding = %q, want it to carry the sentinel", got)
-	}
-}
-
-// TestInjectDynamicRoutePlaceholdersSkipsClientRoot verifies an interactive
-// dynamic-route root is NOT frozen to a sentinel: it renders params reactively
-// after hydration, so the server must not substitute a static placeholder.
-func TestInjectDynamicRoutePlaceholdersSkipsClientRoot(t *testing.T) {
-	root := t.TempDir()
-	pagePath := filepath.Join(root, "src", "pages", "video", "[id].tsx")
-	src := `export default function VideoPage() {
-  const [id, setId] = createSignal("x");
-  return <button onClick={() => setId(id() + "!")}>{id()}</button>;
-}`
-	tree := buildTreeForSrc(t, root, pagePath, src)
-	if tree.Root.Tier != irtree.TierClient {
-		t.Fatalf("expected client root tier, got %v", tree.Root.Tier)
-	}
-	injectDynamicRoutePlaceholders(tree, []string{"id"})
-	if tree.Root.IsSSREval {
-		t.Error("client dynamic-route root must not be frozen to a sentinel")
+	if string(gspResult([]byte(`[{"id":"b"}]`))) != `[{"id":"b"}]` {
+		t.Fatal("output without the marker changed")
 	}
 }

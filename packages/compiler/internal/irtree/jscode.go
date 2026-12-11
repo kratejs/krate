@@ -6,6 +6,7 @@ import (
 
 	"github.com/kratejs/krate/packages/compiler/ast"
 	"github.com/kratejs/krate/packages/compiler/internal/escape"
+	"github.com/kratejs/krate/packages/compiler/internal/jsxsrc"
 )
 
 // indentUnit is one level of source indentation. The generated JS is emitted
@@ -49,7 +50,13 @@ func generateExprJS(expr ast.Expr, signals map[string]ast.Expr) string {
 	case *ast.Identifier:
 		return e.Name
 	case *ast.CallExpr:
-		calleeJS := generateExprJS(e.Callee, signals)
+		calleeJS := operandJS(e.Callee, signals)
+		switch e.Callee.(type) {
+		case *ast.BinaryExpr, *ast.ConditionalExpr:
+			if !strings.HasPrefix(calleeJS, "(") {
+				calleeJS = "(" + calleeJS + ")"
+			}
+		}
 		opt := ""
 		if e.Optional {
 			opt = "?."
@@ -60,7 +67,7 @@ func generateExprJS(expr ast.Expr, signals map[string]ast.Expr) string {
 		}
 		return calleeJS + opt + "(" + strings.Join(argsJS, ", ") + ")"
 	case *ast.MemberExpr:
-		objJS := generateExprJS(e.Object, signals)
+		objJS := operandJS(e.Object, signals)
 		if e.Computed {
 			propJS := generateExprJS(e.Property, signals)
 			if e.Optional {
@@ -79,43 +86,71 @@ func generateExprJS(expr ast.Expr, signals map[string]ast.Expr) string {
 		}
 		return objJS + "." + propName
 	case *ast.BinaryExpr:
+		if e.Op == "=" {
+			switch e.Left.(type) {
+			case *ast.ObjectExpr, *ast.ArrayExpr:
+				return "(" + renderPattern(e.Left, signals) + " = " + generateExprJS(e.Right, signals) + ")"
+			}
+		}
 		left := generateExprJS(e.Left, signals)
+		if e.Op == "**" && isPrefixOperator(e.Left) {
+			left = "(" + left + ")"
+		}
 		right := generateExprJS(e.Right, signals)
+		// An arrow function is an assignment-level expression: as an operand
+		// of any other operator it needs parentheses (`a ?? ((x) => x)`).
+		if !isAssignOp(e.Op) {
+			if isArrowExpr(e.Left) {
+				left = "(" + left + ")"
+			}
+			if isArrowExpr(e.Right) {
+				right = "(" + right + ")"
+			}
+		}
 		// Preserve real JS semantics for `&&` (falsy left operand is returned
 		// unchanged rather than collapsed to ''). The runtime and SSR renderer
 		// both skip false/null/undefined, so conditional JSX still renders
 		// nothing when the guard fails - matching React.
 		return "(" + left + " " + e.Op + " " + right + ")"
 	case *ast.UnaryExpr:
-		arg := generateExprJS(e.Arg, signals)
-		if e.Postfix {
-			return arg + e.Op
-		}
-		if e.Op == "typeof" {
-			// typeof is a keyword; concatenating without a space yields an
-			// identifier (`typeofx`) instead of the typeof operator.
-			return "typeof " + arg
-		}
-		return e.Op + arg
+		return renderUnaryJS(e, signals)
 	case *ast.ConditionalExpr:
 		test := generateExprJS(e.Test, signals)
 		consequent := generateExprJS(e.Consequent, signals)
 		alternate := generateExprJS(e.Alternate, signals)
 		return "(" + test + "?" + consequent + ":" + alternate + ")"
 	case *ast.ArrowFn:
+		if e.Function {
+			return renderFunctionExpr(e, signals)
+		}
 		return renderArrowFn(e, signals)
 	case *ast.ArrayExpr:
 		var elems []string
 		for _, el := range e.Elements {
 			elems = append(elems, generateExprJS(el, signals))
 		}
+		// A trailing hole needs its own comma: `[a,,]` has length 2.
+		if n := len(e.Elements); n > 0 && e.Elements[n-1] == nil {
+			elems = append(elems, "")
+		}
 		return "[" + strings.Join(elems, ",") + "]"
+	case *ast.ClassExpr:
+		return "(" + renderClassJS(e.Class, signals, 0) + ")"
+	case *ast.TaggedTemplateExpr:
+		return operandJS(e.Tag, signals) + generateTemplateExpr(e.Quasi, signals)
+	case *ast.MetaProperty:
+		return e.Meta + "." + e.Property
+	case *ast.ParenExpr:
+		return "(" + generateExprJS(e.Expr, signals) + ")"
 	case *ast.ObjectExpr:
 		return generateObjectExpr(e, signals)
 	case *ast.TemplateExpr:
 		return generateTemplateExpr(e, signals)
 	case *ast.NewExpr:
 		calleeJS := generateExprJS(e.Callee, signals)
+		if !isPlainNewCallee(e.Callee) {
+			calleeJS = "(" + calleeJS + ")"
+		}
 		var argsJS []string
 		for _, arg := range e.Args {
 			argsJS = append(argsJS, generateExprJS(arg, signals))
@@ -126,6 +161,9 @@ func generateExprJS(expr ast.Expr, signals map[string]ast.Expr) string {
 	case *ast.AwaitExpr:
 		return "await " + generateExprJS(e.Arg, signals)
 	case *ast.DynamicImport:
+		if e.Options != nil {
+			return "import(" + generateExprJS(e.Arg, signals) + ", " + generateExprJS(e.Options, signals) + ")"
+		}
 		return "import(" + generateExprJS(e.Arg, signals) + ")"
 	case *ast.ImportMetaExpr:
 		return "import.meta"
@@ -143,6 +181,24 @@ func generateExprJS(expr ast.Expr, signals map[string]ast.Expr) string {
 	}
 }
 
+// unaryPrefixJS joins a prefix operator and its rendered operand. Keyword
+// operators (typeof, void, delete, await, yield, new) need a space, or
+// `void foo()` becomes the identifier `voidfoo`. Sign operators need one when
+// the operand starts with the same sign, or `-(-x)` printed as `--x` would be
+// a decrement.
+func unaryPrefixJS(op, arg string) string {
+	if op == "" {
+		return arg
+	}
+	if c := op[len(op)-1]; (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+		return op + " " + arg
+	}
+	if (op == "-" || op == "+") && arg != "" && arg[0] == op[0] {
+		return op + " " + arg
+	}
+	return op + arg
+}
+
 // GenerateExprJS renders an AST expression to JavaScript source. Exported so
 // the renderer's SSR evaluator can hand expressions to the embedded QuickJS
 // engine for evaluation (real JS built-ins: Date, Math, String, Number, ...).
@@ -156,7 +212,9 @@ func renderParam(p *ast.Param) string {
 		return ""
 	}
 	s := p.Name
-	if p.Pattern != "" {
+	if p.Target != nil {
+		s = renderPattern(p.Target, nil)
+	} else if p.Pattern != "" {
 		s = p.Pattern
 	}
 	if p.IsRest {
@@ -189,10 +247,18 @@ func renderArrowFn(fn *ast.ArrowFn, signals map[string]ast.Expr) string {
 	b.WriteString(renderParams(fn.Params))
 	b.WriteString(")=>")
 	if fn.Expression {
-		// Expression body: return the expression
+		// Expression body: return the expression. An object literal must be
+		// parenthesized, otherwise `() => ({...})` becomes a block body.
 		bodyExpr := arrowBodyExpr(fn)
 		if bodyExpr != nil {
-			b.WriteString(generateExprJS(bodyExpr, signals))
+			js := generateExprJS(bodyExpr, signals)
+			if strings.HasPrefix(js, "{") {
+				b.WriteByte('(')
+				b.WriteString(js)
+				b.WriteByte(')')
+			} else {
+				b.WriteString(js)
+			}
 		} else {
 			b.WriteString("{}")
 		}
@@ -217,7 +283,9 @@ func RenderComponentFnJS(fn *ast.FnDecl) string {
 	if fn == nil {
 		return ""
 	}
-	return renderStmtJS(fn, nil)
+	// List rows render components through the runtime h(); the reactive form
+	// keeps their markup in sync with the props getters rows pass.
+	return renderFnDeclJS(fn, nil)
 }
 
 // renderStmtJS renders a top-level statement to JS source.
@@ -250,14 +318,20 @@ func renderStmt(stmt ast.Stmt, signals map[string]ast.Expr, level int) string {
 		}
 		return "return;"
 	case *ast.ExprStmt:
-		return generateExprJS(s.Expression, signals) + ";"
+		js := generateExprJS(s.Expression, signals)
+		if startsAmbiguously(js) {
+			js = "(" + js + ")"
+		}
+		return js + ";"
 	case *ast.VarStmt:
 		var parts []string
 		keyword := varKeyword(s.Kind)
 		for _, decl := range s.Decls {
 			if decl.IsDestructuring {
 				pattern := decl.Pattern
-				if pattern == "" {
+				if decl.Target != nil {
+					pattern = renderPattern(decl.Target, signals)
+				} else if pattern == "" {
 					pattern = "[" + strings.Join(decl.Names, ",") + "]"
 				}
 				parts = append(parts, keyword+" "+pattern+"="+generateExprJS(decl.Init, signals))
@@ -316,7 +390,11 @@ func renderStmt(stmt ast.Stmt, signals map[string]ast.Expr, level int) string {
 		if s.Async {
 			b.WriteString("async ")
 		}
-		b.WriteString("function ")
+		b.WriteString("function")
+		if s.Generator {
+			b.WriteByte('*')
+		}
+		b.WriteByte(' ')
 		b.WriteString(s.Name)
 		b.WriteString("(")
 		b.WriteString(renderParams(s.Params))
@@ -364,8 +442,16 @@ func renderStmt(stmt ast.Stmt, signals map[string]ast.Expr, level int) string {
 			op = "of"
 		}
 		left := generateExprJS(s.Left, signals)
+		switch s.Left.(type) {
+		case *ast.ObjectExpr, *ast.ArrayExpr:
+			left = renderPattern(s.Left, signals)
+		}
 		var b strings.Builder
-		b.WriteString("for (")
+		b.WriteString("for ")
+		if s.Await {
+			b.WriteString("await ")
+		}
+		b.WriteString("(")
 		if s.Keyword != "" {
 			b.WriteString(s.Keyword)
 			b.WriteByte(' ')
@@ -454,9 +540,14 @@ func renderStmt(stmt ast.Stmt, signals map[string]ast.Expr, level int) string {
 		}
 		b.WriteByte('}')
 		if s.Catch != nil {
-			b.WriteString(" catch (")
-			b.WriteString(s.Catch.Param)
-			b.WriteString(") {")
+			switch {
+			case s.Catch.ParamTarget != nil:
+				b.WriteString(" catch (" + renderPattern(s.Catch.ParamTarget, signals) + ") {")
+			case s.Catch.Param != "":
+				b.WriteString(" catch (" + s.Catch.Param + ") {")
+			default:
+				b.WriteString(" catch {")
+			}
 			if len(s.Catch.Body) > 0 {
 				b.WriteByte('\n')
 				b.WriteString(renderStmtBlock(s.Catch.Body, signals, level+1))
@@ -476,6 +567,16 @@ func renderStmt(stmt ast.Stmt, signals map[string]ast.Expr, level int) string {
 		return b.String()
 	case *ast.ThrowStmt:
 		return "throw " + generateExprJS(s.Value, signals) + ";"
+	case *ast.ClassDecl:
+		return renderClassJS(s, signals, level)
+	case *ast.LabeledStmt:
+		return s.Label + ": " + renderStmt(s.Body, signals, level)
+	case *ast.EmptyStmt:
+		return ";"
+	case *ast.DebuggerStmt:
+		return "debugger;"
+	case *ast.WithStmt:
+		return "with (" + generateExprJS(s.Object, signals) + ") " + renderFnBodyJS(s.Body, signals, level)
 	default:
 		return "/*krate:unsupported:" + fmt.Sprintf("%T", stmt) + "*/;"
 	}
@@ -487,6 +588,10 @@ func varKeyword(kind ast.VarKind) string {
 		return "const"
 	case ast.VarLet:
 		return "let"
+	case ast.VarUsing:
+		return "using"
+	case ast.VarAwaitUsing:
+		return "await using"
 	default:
 		return "var"
 	}
@@ -501,14 +606,18 @@ func generateObjectExpr(obj *ast.ObjectExpr, signals map[string]ast.Expr) string
 			continue
 		}
 		if prop.Method {
-			parts = append(parts, generateMethod(prop.Key, prop.Value, signals))
+			if prop.Getter || prop.Setter || prop.Computed || prop.KeyNumeric || isGeneratorFn(prop.Value) {
+				parts = append(parts, generateAccessorMethod(prop, signals))
+			} else {
+				parts = append(parts, generateMethod(prop.Key, prop.Value, signals))
+			}
 			continue
 		}
 		valJS := generateExprJS(prop.Value, signals)
 		if prop.Shorthand {
 			parts = append(parts, prop.Key)
 		} else {
-			parts = append(parts, jsObjectKey(prop.Key)+":"+valJS)
+			parts = append(parts, renderPropKey(prop, signals)+":"+valJS)
 		}
 	}
 	return "{" + strings.Join(parts, ",") + "}"
@@ -590,8 +699,20 @@ func arrowBodyExpr(arrow *ast.ArrowFn) ast.Expr {
 	return nil
 }
 
+// devCompJS marks the root elements a client-created component instance
+// returns with its call site (dev source locations only; see jsxsrc).
+const devCompJS = `(function(n,t){var l=n&&n.nodeType===11?n.childNodes:[n];for(var i=0;i<l.length;i++){var e=l[i];if(e&&e.nodeType===1){var o=e.getAttribute("` + jsxsrc.AttrComp + `");e.setAttribute("` + jsxsrc.AttrComp + `",o?t+"` + jsxsrc.CompSep + `"+o:t)}}return n})`
+
 // generateJSXJS converts a JSXElement AST node to a JavaScript h() call.
 func generateJSXJS(el *ast.JSXElement, signals map[string]ast.Expr) string {
+	js := generateJSXCallJS(el, signals)
+	if el.Src != "" && el.Opening != nil && !jsxsrc.IsIntrinsic(el.Opening.Name) && el.Opening.Name != "Link" {
+		return devCompJS + "(" + js + ",'" + escape.JSString(jsxsrc.CompToken(el.Opening.Name, el.Src)) + "')"
+	}
+	return js
+}
+
+func generateJSXCallJS(el *ast.JSXElement, signals map[string]ast.Expr) string {
 	var b strings.Builder
 	name := el.Opening.Name
 	// The built-in <Link> lowers to an <a> carrying the SPA/prefetch data
@@ -604,7 +725,8 @@ func generateJSXJS(el *ast.JSXElement, signals map[string]ast.Expr) string {
 	// Uppercase tag names are components - reference them as function refs so
 	// the runtime `h()` invokes the component rather than creating a DOM
 	// element with a bogus tag like <Toast>.
-	if len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z' {
+	// A member tag (`<item.view/>`) is a reference whatever its case.
+	if len(name) > 0 && (name[0] >= 'A' && name[0] <= 'Z' || strings.Contains(name, ".")) {
 		b.WriteString("h(")
 		b.WriteString(name)
 	} else {
@@ -671,6 +793,7 @@ func generateLinkJSX(el *ast.JSXElement, signals map[string]ast.Expr) string {
 	prefetch := "true"
 	replace := ""
 	external := false
+	noBase := false
 	scrollFalse := false
 	var props []string
 	for _, attr := range el.Opening.Attributes {
@@ -695,6 +818,10 @@ func generateLinkJSX(el *ast.JSXElement, signals map[string]ast.Expr) string {
 			}
 		case "external":
 			external = true
+		case "basePath":
+			if lit, ok := attr.Value.(*ast.Literal); ok && lit.Value == "false" {
+				noBase, external = true, true
+			}
 		case "scroll":
 			if lit, ok := attr.Value.(*ast.Literal); ok && lit.Value == "false" {
 				scrollFalse = true
@@ -715,6 +842,9 @@ func generateLinkJSX(el *ast.JSXElement, signals map[string]ast.Expr) string {
 	}
 	if external {
 		props = append(props, "'data-krate-external':true")
+		if noBase {
+			props = append(props, "'data-krate-no-base':true")
+		}
 	} else {
 		props = append(props, "'data-krate-link':true")
 		props = append(props, "'data-prefetch':("+prefetch+")")
@@ -779,24 +909,25 @@ func generateJSXFragmentJS(frag *ast.JSXFragment, signals map[string]ast.Expr) s
 
 // renderVarInitJS renders a VarStmt for use as a for-loop init (no trailing semicolon).
 func renderVarInitJS(s *ast.VarStmt, signals map[string]ast.Expr) string {
-	keyword := varKeyword(s.Kind)
 	var parts []string
 	for _, decl := range s.Decls {
 		if decl.IsDestructuring {
 			pattern := decl.Pattern
-			if pattern == "" {
+			if decl.Target != nil {
+				pattern = renderPattern(decl.Target, signals)
+			} else if pattern == "" {
 				pattern = "[" + strings.Join(decl.Names, ",") + "]"
 			}
-			parts = append(parts, keyword+" "+pattern+"="+generateExprJS(decl.Init, signals))
+			parts = append(parts, pattern+"="+generateExprJS(decl.Init, signals))
 		} else if decl.Name != "" {
 			init := ""
 			if decl.Init != nil {
 				init = "=" + generateExprJS(decl.Init, signals)
 			}
-			parts = append(parts, keyword+" "+decl.Name+init)
+			parts = append(parts, decl.Name+init)
 		}
 	}
-	return strings.Join(parts, ", ")
+	return varKeyword(s.Kind) + " " + strings.Join(parts, ", ")
 }
 
 // jsObjectKey renders an object-literal key, quoting it when it is not a
@@ -830,7 +961,10 @@ func isJSIdentifier(s string) bool {
 // is supported by the JS code generator. It guarantees no node is silently
 // dropped: an unsupported statement or expression becomes a hard build error
 // instead of vanishing from the emitted hydration/SSR code.
-func codegenIssues(fn *ast.FnDecl) []error {
+//
+// mk builds the positioned error for a finding; nil falls back to a plain
+// error naming the function.
+func codegenIssues(fn *ast.FnDecl, mk func(pos ast.Pos, msg, hint string) error) []error {
 	if fn == nil {
 		return nil
 	}
@@ -839,15 +973,36 @@ func codegenIssues(fn *ast.FnDecl) []error {
 	if where == "" {
 		where = "<anonymous>"
 	}
+	if mk == nil {
+		mk = func(pos ast.Pos, msg, hint string) error {
+			return fmt.Errorf("%s:%d:%d: %s (hint: %s)", where, pos.Line, pos.Col, msg, hint)
+		}
+	}
 	report := func(pos ast.Pos, kind string, node interface{}) {
-		issues = append(issues, fmt.Errorf(
-			"%s:%d:%d: unsupported %s %T in client code (Krate bug — please report)",
-			where, pos.Line, pos.Col, kind, node))
+		issues = append(issues, mk(pos,
+			fmt.Sprintf("%s: the client code generator cannot emit this %s (%T)", where, kind, node),
+			"this is an internal compiler limitation; please report it with the snippet, and rewrite the construct with plain expressions meanwhile"))
 	}
 
 	var walkExpr func(ast.Expr)
 	var walkStmt func(ast.Stmt)
 	var walkJSXChild func(ast.JSXChild)
+	walkClass := func(c *ast.ClassDecl) {
+		if c == nil {
+			return
+		}
+		walkExpr(c.SuperClass)
+		for _, m := range c.Members {
+			if m == nil {
+				continue
+			}
+			walkExpr(m.KeyExpr)
+			walkExpr(m.Init)
+			for _, s := range m.Body {
+				walkStmt(s)
+			}
+		}
+	}
 
 	walkExpr = func(e ast.Expr) {
 		if e == nil {
@@ -880,6 +1035,9 @@ func codegenIssues(fn *ast.FnDecl) []error {
 			}
 		case *ast.ObjectExpr:
 			for _, p := range v.Properties {
+				if p.Computed {
+					walkExpr(p.KeyExpr)
+				}
 				walkExpr(p.Value)
 			}
 		case *ast.ArrayExpr:
@@ -891,8 +1049,12 @@ func codegenIssues(fn *ast.FnDecl) []error {
 				walkExpr(p)
 			}
 		case *ast.JSXElement:
-			for _, a := range v.Opening.Attributes {
-				walkExpr(a.Value)
+			if v.Opening != nil {
+				for _, a := range v.Opening.Attributes {
+					if a != nil {
+						walkExpr(a.Value)
+					}
+				}
 			}
 			for _, c := range v.Children {
 				walkJSXChild(c)
@@ -910,6 +1072,15 @@ func codegenIssues(fn *ast.FnDecl) []error {
 			walkExpr(v.Arg)
 		case *ast.DynamicImport:
 			walkExpr(v.Arg)
+			walkExpr(v.Options)
+		case *ast.ClassExpr:
+			walkClass(v.Class)
+		case *ast.TaggedTemplateExpr:
+			walkExpr(v.Tag)
+			walkExpr(v.Quasi)
+		case *ast.ParenExpr:
+			walkExpr(v.Expr)
+		case *ast.MetaProperty:
 		default:
 			report(e.Pos(), "expression", e)
 		}
@@ -929,6 +1100,16 @@ func codegenIssues(fn *ast.FnDecl) []error {
 
 	walkStmt = func(s ast.Stmt) {
 		switch v := s.(type) {
+		case nil:
+			// Optional statements (a `for (;;)` without an init).
+		case *ast.ClassDecl:
+			name := v.Name
+			if name == "" {
+				name = "anonymous class"
+			}
+			issues = append(issues, mk(v.Position,
+				fmt.Sprintf("%s: class declaration %s inside a component or helper function is not supported in client code", where, name),
+				"move the class to module scope in a separate module and import it, or replace it with plain objects and functions"))
 		case *ast.ReturnStmt:
 			walkExpr(v.Value)
 		case *ast.ExprStmt:
@@ -998,6 +1179,14 @@ func codegenIssues(fn *ast.FnDecl) []error {
 			}
 		case *ast.ThrowStmt:
 			walkExpr(v.Value)
+		case *ast.LabeledStmt:
+			walkStmt(v.Body)
+		case *ast.WithStmt:
+			walkExpr(v.Object)
+			for _, c := range v.Body {
+				walkStmt(c)
+			}
+		case *ast.EmptyStmt, *ast.DebuggerStmt:
 		case *ast.BreakStmt, *ast.ContinueStmt:
 		default:
 			report(s.Pos(), "statement", s)
@@ -1013,3 +1202,108 @@ func codegenIssues(fn *ast.FnDecl) []error {
 // String literal values are decoded once at parse time (see
 // parser.decodeStringToken -> escape.UnescapeJSString), so consumers here read
 // the literal runtime value directly.
+
+// unwrapTypes strips type-only wrappers that print as their inner expression.
+func unwrapTypes(e ast.Expr) ast.Expr {
+	for {
+		ta, ok := e.(*ast.TypeAssertion)
+		if !ok {
+			return e
+		}
+		e = ta.Expr
+	}
+}
+
+// isPrefixOperator reports a prefix unary (or await) expression, which is
+// not a valid left operand of ** and not a valid member object.
+func isPrefixOperator(e ast.Expr) bool {
+	switch v := unwrapTypes(e).(type) {
+	case *ast.UnaryExpr:
+		return !v.Postfix
+	case *ast.AwaitExpr:
+		return true
+	}
+	return false
+}
+
+// operandJS renders e as the object of a member access, a callee or a tag.
+// The parser drops source parentheses, so the printer restores the ones the
+// grammar needs: unary and await operands, arrow functions, and integer
+// literals (255.x is a syntax error, (255).x is not).
+func operandJS(e ast.Expr, signals map[string]ast.Expr) string {
+	js := generateExprJS(e, signals)
+	wrap := false
+	switch v := unwrapTypes(e).(type) {
+	case *ast.UnaryExpr, *ast.AwaitExpr:
+		wrap = true
+	case *ast.ArrowFn:
+		wrap = !v.Function
+	case *ast.Literal:
+		wrap = v.Kind == ast.NumberLit && isDecimalInteger(v.Value)
+		if v.Kind == ast.NumberLit && strings.HasPrefix(v.Value, "-") {
+			wrap = true
+		}
+	}
+	if wrap {
+		return "(" + js + ")"
+	}
+	return js
+}
+
+func isDecimalInteger(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= '0' && c <= '9') && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// isPlainNewCallee reports whether `new <callee>(...)` parses the callee as
+// written: a name or a member chain with no call, optional link or computed
+// base that would end the callee early.
+func isPlainNewCallee(e ast.Expr) bool {
+	switch v := unwrapTypes(e).(type) {
+	case *ast.Identifier, *ast.ThisExpr, *ast.ImportMetaExpr, *ast.MetaProperty:
+		return true
+	case *ast.MemberExpr:
+		return !v.Optional && isPlainNewCallee(v.Object)
+	case *ast.ClassExpr, *ast.ParenExpr:
+		return true
+	case *ast.ArrowFn:
+		return v.Function
+	}
+	return false
+}
+
+// startsAmbiguously reports statement text that would parse as a block,
+// function declaration or class declaration instead of an expression.
+func startsAmbiguously(js string) bool {
+	if strings.HasPrefix(js, "{") || strings.HasPrefix(js, "let [") {
+		return true
+	}
+	for _, kw := range []string{"function", "class", "async function"} {
+		if strings.HasPrefix(js, kw) {
+			rest := js[len(kw):]
+			if rest == "" {
+				return true
+			}
+			c := rest[0]
+			if !(c == '_' || c == '$' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isArrowExpr reports whether e is an arrow function (not a function
+// expression, which is a primary expression).
+func isArrowExpr(e ast.Expr) bool {
+	a, ok := e.(*ast.ArrowFn)
+	return ok && !a.Function
+}

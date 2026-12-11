@@ -2,7 +2,7 @@ import { getCollection } from "krate/content";
 
 export default function Blog() {
   const posts = getCollection("blog")
-    .filter((p) => !p.data.draft)
+    .filter((p) => p.data.status === "published")
     .sort((a, b) => (a.data.date < b.data.date ? 1 : -1));
 
   return (
@@ -18,7 +18,7 @@ export default function Blog() {
           <li>
             <a href={`/blog/${p.slug}/`}>{p.data.title}</a>
             <span class="site-badge">{p.data.date}</span>
-            <span> - {p.data.description}</span>
+            <span>{p.data.description}</span>
           </li>
         ))}
       </ul>

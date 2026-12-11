@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync/atomic"
 )
 
 // Verbose logs which named env files were found/loaded. Values are never
@@ -26,6 +27,68 @@ var Verbose bool
 // consumers (plugin JS VMs, API route runtime, sidecars) that do not have
 // access to the Builder.
 var Current map[string]string
+
+// Dir, when set (the envDir config key), is read for .env files instead of the
+// project root. It may be outside the project, such as a monorepo root.
+var Dir string
+
+// loadedMode is the mode of the most recent Load call.
+var loadedMode atomic.Value // string
+
+// ScriptEnv returns the environment an in-process JavaScript VM (krate.config.ts,
+// plugin hooks, API routes, middleware) sees as process.env. See Merge.
+func ScriptEnv() map[string]string {
+	return Merge(Current)
+}
+
+// Merge returns the shell environment overlaid with the project's .env values,
+// the shell winning, plus NODE_ENV when the shell does not set it:
+// "development" in development mode, otherwise "production". Embedded VMs have
+// no process of their own, so they get exactly what a child process would.
+func Merge(files map[string]string) map[string]string {
+	out := map[string]string{}
+	for _, kv := range os.Environ() {
+		if i := strings.IndexByte(kv, '='); i > 0 {
+			out[kv[:i]] = kv[i+1:]
+		}
+	}
+	for k, v := range files {
+		if _, shell := out[k]; !shell {
+			out[k] = v
+		}
+	}
+	if out["NODE_ENV"] == "" {
+		mode, _ := loadedMode.Load().(string)
+		if mode == "" {
+			mode = Mode("production")
+		}
+		if mode == "development" {
+			out["NODE_ENV"] = "development"
+		} else {
+			out["NODE_ENV"] = "production"
+		}
+	}
+	return out
+}
+
+// Extra returns what a child process needs on top of the shell environment it
+// already inherits: the project's .env values and NODE_ENV when the shell does
+// not set it.
+func Extra(files map[string]string) map[string]string {
+	merged := Merge(files)
+	extra := map[string]string{}
+	for k, v := range merged {
+		if _, shell := os.LookupEnv(k); !shell || (k == "NODE_ENV" && os.Getenv(k) == "") {
+			extra[k] = v
+		}
+	}
+	return extra
+}
+
+// Overlay is Extra as sorted KEY=VALUE entries.
+func Overlay(files map[string]string) []string {
+	return KVList(Extra(files))
+}
 
 // Mode resolves the environment mode: KRATE_ENV wins, then NODE_ENV, then the
 // command-specific default ("development" for dev, "production" otherwise).
@@ -42,6 +105,10 @@ func Mode(defaultMode string) string {
 // Load reads the project's `.env` files for the given mode and returns the
 // merged result. Shell environment variables are never overridden by files.
 func Load(root, mode string) (map[string]string, error) {
+	loadedMode.Store(mode)
+	if Dir != "" {
+		root = Dir
+	}
 	merged := map[string]string{}
 	files := []string{
 		".env",

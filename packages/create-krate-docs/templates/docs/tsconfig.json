@@ -10,7 +10,8 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "resolveJsonModule": true,
-    "baseUrl": "./src",
+    "plugins": [{ "name": "@krate/ts-plugin" }],
+    "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"]
     }

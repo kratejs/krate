@@ -1,15 +1,19 @@
 #!/usr/bin/env node
 import {
   existsSync,
-  mkdirSync,
   readdirSync,
   readFileSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { createInterface } from 'node:readline/promises';
+import { projectNames } from './names.js';
+import { ask } from './prompt.js';
+import { commandSpec } from './spawn.js';
+import { copyTemplate, mcpConfig } from './template.js';
+import { krateRange } from './version.js';
 import { stdin as input, stdout as output } from 'node:process';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -22,14 +26,14 @@ const pkg = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf-8'))
 };
 
 const c = {
-  reset: '\x1b[0m',
-  bold: '\x1b[1m',
-  dim: '\x1b[2m',
-  red: '\x1b[31m',
-  green: '\x1b[32m',
-  yellow: '\x1b[33m',
-  cyan: '\x1b[36m',
-  magenta: '\x1b[35m',
+  reset: '\x1B[0m',
+  bold: '\x1B[1m',
+  dim: '\x1B[2m',
+  red: '\x1B[31m',
+  green: '\x1B[32m',
+  yellow: '\x1B[33m',
+  cyan: '\x1B[36m',
+  magenta: '\x1B[35m',
 };
 
 type PackageManager = 'npm' | 'pnpm' | 'yarn' | 'bun';
@@ -42,7 +46,7 @@ interface Options {
 }
 
 const HELP = `
-${c.bold}create-krate-app${c.reset} — scaffold a new Krate project
+${c.bold}create-krate-app${c.reset} - scaffold a new Krate project
 
 ${c.bold}Usage${c.reset}
   ${c.cyan}create-krate-app${c.reset} [project-directory] [options]
@@ -69,26 +73,6 @@ function version(): void {
 function fail(message: string): never {
   process.stderr.write(`${c.red}Error:${c.reset} ${message}\n`);
   process.exit(1);
-}
-
-function toValidPackageName(name: string): string {
-  const cleaned = name
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, '-')
-    .replace(/[^a-z0-9-_]/g, '')
-    .replace(/^[^a-z]+/, '');
-  return cleaned || 'krate-app';
-}
-
-function toDisplayName(name: string): string {
-  return (
-    name
-      .split(/[-_ ]+/)
-      .filter(Boolean)
-      .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-      .join(' ') || 'Krate App'
-  );
 }
 
 function detectPackageManager(): PackageManager {
@@ -145,49 +129,8 @@ function parseArgs(argv: string[]): Partial<Options> & { positional: string[] } 
   return opts;
 }
 
-async function promptProjectName(): Promise<string> {
-  const rl = createInterface({ input, output });
-  try {
-    const answer = await rl.question(
-      `${c.bold}What is your project named?${c.reset} `,
-    );
-    return answer.trim();
-  } finally {
-    rl.close();
-  }
-}
-
-function walkDir(dir: string): string[] {
-  const out: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...walkDir(full));
-    else out.push(full);
-  }
-  return out;
-}
-
-function copyTemplate(
-  templateDir: string,
-  destDir: string,
-  vars: Record<string, string>,
-): void {
-  if (!existsSync(templateDir)) {
-    fail(`Template directory not found: ${templateDir}`);
-  }
-  for (const src of walkDir(templateDir)) {
-    const rel = relative(templateDir, src);
-    // npm renames `.gitignore` to `.npmignore` when packing, so templates ship
-    // a dotless `gitignore` file and we restore the leading dot here.
-    const destRel = basename(rel) === 'gitignore' ? join(dirname(rel), '.gitignore') : rel;
-    const dest = join(destDir, destRel);
-    let content = readFileSync(src, 'utf-8');
-    for (const [key, value] of Object.entries(vars)) {
-      content = content.split(key).join(value);
-    }
-    mkdirSync(dirname(dest), { recursive: true });
-    writeFileSync(dest, content);
-  }
+function promptProjectName(): Promise<string> {
+  return ask(`${c.bold}What is your project named?${c.reset} `, input, output);
 }
 
 function isEmptyDir(dir: string): boolean {
@@ -199,9 +142,13 @@ function installDependencies(pm: PackageManager, dir: string): void {
   process.stdout.write(
     `\n${c.bold}Installing dependencies with ${pm}...${c.reset}\n\n`,
   );
-  const result = spawnSync(pm, ['install'], { stdio: 'inherit', cwd: dir });
+  const spec = commandSpec(pm, ['install']);
+  const result = spawnSync(spec.command, spec.args, { stdio: 'inherit', cwd: dir, shell: spec.shell });
+  if (result.error) {
+    fail(`Could not run \`${pm} install\` (${result.error.message}). The project was created in ${dir}; run the install there yourself.`);
+  }
   if (result.status !== 0) {
-    fail(`Dependency installation failed. Run \`${pm} install\` manually.`);
+    fail(`Dependency installation failed. The project was created in ${dir}; fix the problem above and run \`${pm} install\` there.`);
   }
 }
 
@@ -222,7 +169,7 @@ async function main(): Promise<void> {
   let projectName = parsed.positional[0];
   if (!projectName) {
     projectName = await promptProjectName();
-    if (!projectName) fail('A project name is required.');
+    if (!projectName) fail('A project name is required. Pass one as an argument, for example `create-krate-app my-project`.');
   }
 
   const packageManager: PackageManager =
@@ -231,8 +178,11 @@ async function main(): Promise<void> {
   const git = parsed.git ?? true;
 
   const targetDir = resolve(process.cwd(), projectName);
-  const validName = toValidPackageName(basename(projectName));
+  const names = projectNames(targetDir, { pkg: 'krate-app', display: 'Krate App' });
 
+  if (existsSync(targetDir) && !statSync(targetDir).isDirectory()) {
+    fail(`${targetDir} already exists and is a file. Choose a different name.`);
+  }
   if (existsSync(targetDir) && !isEmptyDir(targetDir)) {
     fail(
       `Directory ${targetDir} is not empty. Choose a different name or empty the directory first.`,
@@ -246,9 +196,11 @@ async function main(): Promise<void> {
   );
 
   copyTemplate(templateDir, targetDir, {
-    __PROJECT_NAME__: validName,
-    __PROJECT_DISPLAY_NAME__: toDisplayName(projectName),
+    __PROJECT_NAME__: names.pkg,
+    __PROJECT_DISPLAY_NAME__: names.display,
+    __KRATE_VERSION__: krateRange(pkg.version),
   });
+  writeFileSync(join(targetDir, '.mcp.json'), mcpConfig(process.platform));
 
   const installed = !skipInstall;
   if (installed) installDependencies(packageManager, targetDir);
@@ -259,7 +211,7 @@ async function main(): Promise<void> {
 
   process.stdout.write(`\n${c.bold}${c.green}Success!${c.reset} Created ${cdDir}\n\n`);
   process.stdout.write(`${c.bold}Next steps:${c.reset}\n`);
-  process.stdout.write(`  cd ${cdDir}\n`);
+  process.stdout.write(`  cd ${/\s/.test(cdDir) ? JSON.stringify(cdDir) : cdDir}\n`);
   if (!installed) process.stdout.write(`  ${packageManager} install\n`);
   process.stdout.write(`  ${run} dev\n\n`);
 }

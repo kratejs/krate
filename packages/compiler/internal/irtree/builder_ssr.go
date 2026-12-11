@@ -1,50 +1,32 @@
 package irtree
 
 import (
-	"regexp"
+	"hash/fnv"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/kratejs/krate/packages/compiler/ast"
+	"github.com/kratejs/krate/packages/compiler/internal/diag"
 	"github.com/kratejs/krate/packages/compiler/internal/escape"
+	"github.com/kratejs/krate/packages/compiler/internal/jsvalue"
 )
 
 // SSR expression helpers
 
 // collectModuleConsts scans the module-level (top-of-file) variable
 // declarations and constant-folds those with statically-evaluable initializers
-// into a name -> value map. This lets JSX text like {hexNum} resolve to 255 at
-// build time instead of leaking the identifier name as literal text. Later
-// declarations may reference earlier ones (e.g. const c = a + b).
+// into a name -> value map (legacy string form, for the build's cross-module
+// merge). Later declarations may reference earlier ones (const c = a + b).
 func collectModuleConsts(prog *ast.Program) map[string]string {
-	consts := make(map[string]string)
-	if prog == nil {
-		return consts
-	}
-	for _, stmt := range prog.Body {
-		var vs *ast.VarStmt
-		switch s := stmt.(type) {
-		case *ast.VarStmt:
-			vs = s
-		case *ast.ExportStmt:
-			if v, ok := s.Declaration.(*ast.VarStmt); ok {
-				vs = v
-			}
-		}
-		if vs == nil {
-			continue
-		}
-		for _, decl := range vs.Decls {
-			if decl.Name == "" || decl.Init == nil {
-				continue
-			}
-			if val := evalConstWithSignals(decl.Init, nil, consts); val != "" {
-				consts[decl.Name] = val
-			}
+	out := make(map[string]string)
+	for name, v := range typedModuleConsts(collectModuleConstInits(prog), nil, nil) {
+		if s := legacyConstString(nil, v); s != "" {
+			out[name] = s
 		}
 	}
-	return consts
+	return out
 }
 
 // collectModuleConstInits returns the initializer expression for every
@@ -59,13 +41,23 @@ func collectModuleConstInits(prog *ast.Program) map[string]ast.Expr {
 	}
 	for _, stmt := range prog.Body {
 		var vs *ast.VarStmt
+		var cls *ast.ClassDecl
 		switch s := stmt.(type) {
 		case *ast.VarStmt:
 			vs = s
+		case *ast.ClassDecl:
+			cls = s
 		case *ast.ExportStmt:
-			if v, ok := s.Declaration.(*ast.VarStmt); ok {
-				vs = v
+			switch d := s.Declaration.(type) {
+			case *ast.VarStmt:
+				vs = d
+			case *ast.ClassDecl:
+				cls = d
 			}
+		}
+		if cls != nil && cls.Name != "" && !isComponentClass(cls) {
+			// A plain class is a module value like any other binding.
+			out[cls.Name] = &ast.ClassExpr{Position: cls.Position, Class: cls}
 		}
 		if vs == nil {
 			continue
@@ -73,865 +65,297 @@ func collectModuleConstInits(prog *ast.Program) map[string]ast.Expr {
 		for _, decl := range vs.Decls {
 			if decl.Name != "" && decl.Init != nil {
 				out[decl.Name] = decl.Init
+				continue
 			}
+			addDestructuredModuleConst(out, decl)
 		}
 	}
 	return out
 }
 
-// evalConst evaluates a constant expression to a string value.
-// evalAttrValue resolves a JSX attribute value at build time, folding class
-// helpers (cn/clsx) and cva variant calls in addition to ordinary constants.
-// It is the single entry point for static attribute emission and binding
-// initials so className folds consistently across render paths.
-func (b *builder) evalAttrValue(expr ast.Expr) string {
-	if expr == nil {
-		return ""
-	}
-	if call, ok := expr.(*ast.CallExpr); ok {
-		if v, ok := b.foldCVACall(call); ok {
-			return v
-		}
-	}
-	return evalConstWithSignals(expr, b.sigMap(), b.localProps)
-}
-
-// foldCVACall folds a `X({ variant: ... })` call where X is a known cva factory
-// declared in this program or an imported module. Returns ok=false when X is
-// not a cva factory or the selection is not statically known.
-func (b *builder) foldCVACall(call *ast.CallExpr) (string, bool) {
-	id, ok := call.Callee.(*ast.Identifier)
-	if !ok || b.cvaFactories == nil {
-		return "", false
-	}
-	spec, ok := b.cvaFactories[id.Name]
-	if !ok {
-		return "", false
-	}
-	selection := map[string]string{}
-	extra := ""
-	if len(call.Args) >= 1 {
-		obj, ok := call.Args[0].(*ast.ObjectExpr)
-		if !ok {
-			return "", false
-		}
-		for _, prop := range obj.Properties {
-			if prop == nil || prop.Spread || prop.Key == "" {
-				continue
-			}
-			v := evalConstWithSignals(prop.Value, b.sigMap(), b.localProps)
-			if prop.Value != nil && operandLeaks(prop.Value, b.sigMap(), b.localProps) {
-				return "", false
-			}
-			if v == "undefined" || v == "null" || v == "" {
-				continue
-			}
-			if prop.Key == "class" || prop.Key == "className" {
-				extra = v
-				continue
-			}
-			selection[prop.Key] = v
-		}
-	}
-	return spec.Fold(selection, extra), true
-}
-
-// constArrayItems parses a const-folded array value into its element strings.
-// Values arrive either as the internal \x1f-joined form (arrays built in
-// evaluated code) or as a JS array-literal source string (arrays from props /
-// consts, e.g. `['a','b']`). String elements are unquoted so `arr.join(", ")`
-// yields the element text rather than its quoted source form.
-func constArrayItems(v string) ([]string, bool) {
-	if v == "" {
-		return nil, true
-	}
-	if strings.Contains(v, "\x1f") {
-		return strings.Split(v, "\x1f"), true
-	}
-	if !strings.HasPrefix(strings.TrimSpace(v), "[") {
-		return nil, false
-	}
-	arr, ok := constSourceToAST(v).(*ast.ArrayExpr)
-	if !ok {
-		return nil, false
-	}
-	out := make([]string, 0, len(arr.Elements))
-	for _, el := range arr.Elements {
-		out = append(out, evalConst(el))
-	}
-	return out, true
-}
-
-// sliceConstBounds resolves JS Array/String.prototype.slice arguments
-// (negative offsets and an omitted end) to a clamped [start, end) range.
-func sliceConstBounds(start, end int, hasEnd bool, n int) (int, int) {
-	if start < 0 {
-		start += n
-		if start < 0 {
-			start = 0
-		}
-	}
-	if start > n {
-		start = n
-	}
-	if !hasEnd {
-		end = n
-	}
-	if end < 0 {
-		end += n
-		if end < 0 {
-			end = 0
-		}
-	}
-	if end > n {
-		end = n
-	}
-	if end < start {
-		end = start
-	}
-	return start, end
-}
-
-func evalConst(expr ast.Expr) string {
-	if expr == nil {
-		return ""
-	}
-	switch e := expr.(type) {
-	case *ast.Literal:
-		switch e.Kind {
-		case ast.StringLit:
-			return e.Value
-		case ast.NumberLit:
-			return e.Value
-		case ast.BoolLit:
-			return e.Value
-		case ast.NullLit:
-			return "null"
-		default:
-			return e.Value
-		}
+// isComponentClass reports a class that extends a React component base; those
+// are lowered to function components, not emitted as values.
+func isComponentClass(c *ast.ClassDecl) bool {
+	switch sc := c.SuperClass.(type) {
 	case *ast.Identifier:
-		return e.Name
-	case *ast.UnaryExpr:
-		arg := evalConst(e.Arg)
-		if arg == "" {
-			return ""
-		}
-		return e.Op + arg
-	case *ast.BinaryExpr:
-		left := evalConst(e.Left)
-		right := evalConst(e.Right)
-		// If either side can't be const-evaluated, return empty -
-		// partial stringification produces broken JS like " || false".
-		if left == "" || right == "" {
-			return ""
-		}
-		// Numeric binary expressions (16 / 9, width * 2) must be computed
-		// numerically, not string-concatenated. Otherwise a prop like
-		// ratio={16/9} resolves to the literal "16 / 9", and downstream
-		// arithmetic concatenates it into garbage ("116 / 9100").
-		if _, lOk := parseNumeric(left); lOk {
-			if _, rOk := parseNumeric(right); rOk {
-				if v := evalBinaryValue(e.Op, left, right); v != "" {
-					return v
-				}
-			}
-		}
-		return left + " " + e.Op + " " + right
-	case *ast.ArrayExpr:
-		var parts []string
-		for _, el := range e.Elements {
-			parts = append(parts, constExprToJS(el))
-		}
-		return "[" + strings.Join(parts, ",") + "]"
-	case *ast.ObjectExpr:
-		var parts []string
-		for _, prop := range e.Properties {
-			if prop.Spread {
-				continue
-			}
-			parts = append(parts, prop.Key+`:`+constExprToJS(prop.Value))
-		}
-		return "{" + strings.Join(parts, ",") + "}"
-	case *ast.ConditionalExpr:
-		// Ternary: evaluate test, return appropriate branch
-		test := evalConst(e.Test)
-		if test == "" {
-			// Can't evaluate test - variables or props not resolvable.
-			// Return empty instead of falling through to alternate (which
-			// could be null literal, producing "null" text in output).
-			return ""
-		}
-		if test != "false" && test != "null" && test != "undefined" && test != "0" {
-			return evalConst(e.Consequent)
-		}
-		return evalConst(e.Alternate)
-	case *ast.TemplateExpr:
-		var b strings.Builder
-		for i, raw := range e.Raw {
-			b.WriteString(escape.TemplateRaw(raw))
-			if i < len(e.Parts) {
-				b.WriteString(evalConst(e.Parts[i]))
-			}
-		}
-		return b.String()
-	default:
-		return ""
-	}
-}
-
-// constExprToJS renders a constant expression as valid JavaScript source for
-// embedding in object/array literals. Unlike evalConst (which returns bare
-// values - unquoted strings, raw identifiers), this re-quotes string literals
-// at any nesting depth so the produced text is executable JS (e.g. a nested
-// object prop like {title:"Docs"} survives as a real object, not the invalid
-// {title:Docs}).
-func constExprToJS(expr ast.Expr) string {
-	if expr == nil {
-		return "null"
-	}
-	switch e := expr.(type) {
-	case *ast.Literal:
-		switch e.Kind {
-		case ast.StringLit:
-			return "'" + escape.JSString(e.Value) + "'"
-		case ast.NullLit:
-			return "null"
-		default:
-			// numbers, booleans
-			return e.Value
-		}
-	case *ast.ArrayExpr:
-		var parts []string
-		for _, el := range e.Elements {
-			parts = append(parts, constExprToJS(el))
-		}
-		return "[" + strings.Join(parts, ",") + "]"
-	case *ast.ObjectExpr:
-		var parts []string
-		for _, prop := range e.Properties {
-			if prop.Spread {
-				continue
-			}
-			parts = append(parts, jsObjectKey(prop.Key)+":"+constExprToJS(prop.Value))
-		}
-		return "{" + strings.Join(parts, ",") + "}"
-	case *ast.UnaryExpr:
-		return e.Op + constExprToJS(e.Arg)
-	case *ast.TemplateExpr:
-		// Preserve the template literal as valid JS with interpolated parts.
-		var b strings.Builder
-		b.WriteByte('`')
-		for i, raw := range e.Raw {
-			b.WriteString(raw)
-			if i < len(e.Parts) {
-				b.WriteString("${")
-				b.WriteString(constExprToJS(e.Parts[i]))
-				b.WriteByte('}')
-			}
-		}
-		b.WriteByte('`')
-		return b.String()
-	case *ast.Identifier:
-		// Identifier references can't be const-folded into a literal; fall
-		// back to evalConst so a bare reference (e.g. a hoisted const name)
-		// resolves if possible, otherwise the name itself.
-		if v := evalConst(expr); v != "" {
-			return v
-		}
-		return e.Name
-	default:
-		// Preserve any other expression as valid JS source rather than dropping
-		// it (which previously produced `[]`/`{}` with missing elements).
-		if js := generateExprJS(expr, nil); js != "" {
-			return js
-		}
-		return evalConst(expr)
-	}
-}
-
-// evalConstWithSignals evaluates a constant expression, resolving signal reads
-// (name()) and bare signal identifiers to their initial values. Used to compute
-// the SSR initial value of dynamic attributes like data-state={open() ? "open" : "closed"}.
-// props maps component parameter names to pre-resolved call-site values so
-// props.X reads and bare param identifiers resolve.
-func evalConstWithSignals(expr ast.Expr, signals map[string]ast.Expr, props map[string]string) string {
-	if expr == nil {
-		return ""
-	}
-	switch e := expr.(type) {
-	case *ast.Literal:
-		if e.Kind == ast.NullLit {
-			return ""
-		}
-		if e.Kind == ast.StringLit {
-			return e.Value
-		}
-		return e.Value
-	case *ast.CallExpr:
-		// Array.prototype.join: fold `arr.join(sep)` to a string when `arr` is a
-		// statically-known array (an array literal, a prop binding such as
-		// `props.authors`, or a signal initial). Without this the join only
-		// resolves during hydration, so a client component's build-time static
-		// HTML renders "" and diverges from the hydrated output.
-		if mem, ok := e.Callee.(*ast.MemberExpr); ok {
-			if prop, ok := mem.Property.(*ast.Identifier); ok && prop.Name == "join" {
-				arr := evalConstWithSignals(mem.Object, signals, props)
-				sep := ","
-				if len(e.Args) == 1 {
-					if s := evalConstWithSignals(e.Args[0], signals, props); s != "" {
-						sep = s
-					}
-				}
-				if items, ok := constArrayItems(arr); ok {
-					return strings.Join(items, sep)
-				}
-			}
-			// String/Array.prototype.slice: fold `x.slice(a, b?)` so static text
-			// such as `{lastUpdated.slice(0, 10)}` renders at build time instead
-			// of collapsing to "" (it never re-renders during hydration).
-			if prop, ok := mem.Property.(*ast.Identifier); ok && prop.Name == "slice" {
-				obj := evalConstWithSignals(mem.Object, signals, props)
-				start, end, hasEnd := 0, 0, false
-				if len(e.Args) >= 1 {
-					if n, err := strconv.Atoi(strings.TrimSpace(evalConstWithSignals(e.Args[0], signals, props))); err == nil {
-						start = n
-					}
-				}
-				if len(e.Args) >= 2 {
-					if n, err := strconv.Atoi(strings.TrimSpace(evalConstWithSignals(e.Args[1], signals, props))); err == nil {
-						end = n
-						hasEnd = true
-					}
-				}
-				if items, ok := constArrayItems(obj); ok {
-					s, en := sliceConstBounds(start, end, hasEnd, len(items))
-					return strings.Join(items[s:en], "\x1f")
-				}
-				runes := []rune(obj)
-				s, en := sliceConstBounds(start, end, hasEnd, len(runes))
-				return string(runes[s:en])
-			}
-		}
-		// `Ctx.useContext()` folds to the context default (no Provider exists
-		// during SSG). The default was seeded under a reserved key above.
-		if mem, ok := e.Callee.(*ast.MemberExpr); ok {
-			if prop, ok := mem.Property.(*ast.Identifier); ok && (prop.Name == "useContext" || prop.Name == "use") {
-				if id, ok := mem.Object.(*ast.Identifier); ok {
-					if v, found := props[contextMarkerPrefix+id.Name]; found {
-						return v
-					}
-				}
-			}
-		}
-		if id, ok := e.Callee.(*ast.Identifier); ok {
-			// `useContext(Ctx)` (the @krate/runtime form) folds to the default.
-			if (id.Name == "useContext" || id.Name == "use") && len(e.Args) == 1 {
-				if arg, ok := e.Args[0].(*ast.Identifier); ok {
-					if v, found := props[contextMarkerPrefix+arg.Name]; found {
-						return v
-					}
-				}
-			}
-			if initial, ok := signals[id.Name]; ok {
-				if isResourceSentinel(initial) {
-					return "" // resource getter: no data resolved during SSR
-				}
-				return evalConstWithSignals(initial, signals, props)
-			}
-			if id.Name == "String" && len(e.Args) == 1 {
-				return evalConstWithSignals(e.Args[0], signals, props)
-			}
-			// Pure class helpers (cn/clsx) fold to a literal class string when
-			// every argument is statically known, so className becomes static
-			// HTML with no hydration binding.
-			if id.Name == "cn" || id.Name == "clsx" {
-				if v, ok := foldClassCall(e.Args, signals, props); ok {
-					return v
-				}
-			}
-		}
-		return ""
-	case *ast.Identifier:
-		if e.Name == "__krate_resource__" {
-			return "" // resource sentinel: no data resolved during SSR
-		}
-		if initial, ok := signals[e.Name]; ok {
-			return evalConstWithSignals(initial, signals, props)
-		}
-		if v, ok := props[e.Name]; ok {
-			return v
-		}
-		return e.Name
-	case *ast.ConditionalExpr:
-		test := evalConstWithSignals(e.Test, signals, props)
-		if test == "false" || test == "null" || test == "undefined" || test == "0" || test == "" {
-			return evalConstWithSignals(e.Alternate, signals, props)
-		}
-		return evalConstWithSignals(e.Consequent, signals, props)
-	case *ast.BinaryExpr:
-		switch e.Op {
-		case "||":
-			left := evalConstWithSignals(e.Left, signals, props)
-			if isTruthyValue(left) {
-				return left
-			}
-			return evalConstWithSignals(e.Right, signals, props)
-		case "&&":
-			left := evalConstWithSignals(e.Left, signals, props)
-			if !isTruthyValue(left) {
-				return left
-			}
-			return evalConstWithSignals(e.Right, signals, props)
-		case "==", "===", "!=", "!==":
-			lVal := evalConstWithSignals(e.Left, signals, props)
-			rVal := evalConstWithSignals(e.Right, signals, props)
-			// A literal operand is known even when its resolved value is "".
-			// A non-empty resolved value is also known. Only treat truly
-			// unresolvable operands (unresolved identifier, call, etc.) as unknown.
-			_, lLit := e.Left.(*ast.Literal)
-			_, rLit := e.Right.(*ast.Literal)
-			if !lLit && lVal == "" {
-				return ""
-			}
-			if !rLit && rVal == "" {
-				return ""
-			}
-			switch e.Op {
-			case "==", "===":
-				return strconv.FormatBool(lVal == rVal)
-			default:
-				return strconv.FormatBool(lVal != rVal)
-			}
-		default:
-			left := evalConstWithSignals(e.Left, signals, props)
-			right := evalConstWithSignals(e.Right, signals, props)
-			if operandLeaks(e.Left, signals, props) || operandLeaks(e.Right, signals, props) {
-				return ""
-			}
-			return evalBinaryValue(e.Op, left, right)
-		}
-	case *ast.UnaryExpr:
-		arg := evalConstWithSignals(e.Arg, signals, props)
-		if e.Op == "!" {
-			// Logical negation must fold to a real boolean; returning "!true"
-			// would stringify to a truthy value and invert the guard at SSR.
-			// Callers only trust this value when testFullyKnown is true, so an
-			// empty arg here means a resolved falsy operand (null/""), not an
-			// unresolved leak.
-			return strconv.FormatBool(!isTruthyValue(arg))
-		}
-		if arg == "" {
-			return ""
-		}
-		return e.Op + arg
+		return sc.Name == "Component" || sc.Name == "PureComponent"
 	case *ast.MemberExpr:
-		if v, ok := resolveMemberChainValue(e, props); ok {
-			return v
+		if p, ok := sc.Property.(*ast.Identifier); ok {
+			return p.Name == "Component" || p.Name == "PureComponent"
 		}
-		// Member reads on an object literal (e.g. a list item substituted from a
-		// content-collection entry: post.data.title) fold through the literal.
-		if v, ok := resolveMemberOnLiteral(e, signals, props); ok {
-			return v
-		}
-		if id, ok := e.Object.(*ast.Identifier); ok && id.Name == "props" {
-			if prop, ok := e.Property.(*ast.Identifier); ok {
-				if v, ok := props[prop.Name]; ok {
-					return v
-				}
-				// children resolve through call-site slot machinery, never here.
-				if prop.Name == "children" {
-					return ""
-				}
-				// An absent prop is a definite undefined at runtime. Return the
-				// "undefined" token (not "") so comparisons fold correctly
-				// (undefined !== false === true) and fallbacks via || still
-				// pick the default (undefined is falsy).
-				return "undefined"
-			}
-		} else if id, ok := e.Object.(*ast.Identifier); ok {
-			if initial, ok := signals[id.Name]; ok && isResourceSentinel(initial) {
-				if prop, ok := e.Property.(*ast.Identifier); ok {
-					switch prop.Name {
-					case "loading":
-						return "true"
-					case "state":
-						return "unresolved"
-					case "error":
-						return ""
-					}
-				}
-				return ""
-			}
-		}
-		return ""
-	case *ast.TemplateExpr:
-		var buf strings.Builder
-		for i, raw := range e.Raw {
-			buf.WriteString(escape.TemplateRaw(raw))
-			if i < len(e.Parts) {
-				buf.WriteString(evalConstWithSignals(e.Parts[i], signals, props))
-			}
-		}
-		return buf.String()
-	default:
-		return evalConst(expr)
 	}
+	return false
 }
 
-// foldClassCall evaluates a `cn(...)`/`clsx(...)` call to a literal class
-// string when every argument is a statically-known class value: a string, a
-// number, a boolean/null, a template, a `&&`/ternary guard whose test folds, an
-// array of class values, or an object of `{class: bool}` toggles. Returns
-// ok=false when any argument cannot be resolved, leaving the call to runtime.
-func foldClassCall(args []ast.Expr, signals map[string]ast.Expr, props map[string]string) (string, bool) {
-	var tokens []string
-	for _, arg := range args {
-		vals, ok := foldClassValue(arg, signals, props)
-		if !ok {
-			return "", false
-		}
-		tokens = append(tokens, vals...)
+// addDestructuredModuleConst records the bindings of a module-level
+// destructuring (`const { api, useStore } = create(...)`). The initializer
+// runs once under a synthetic name and each binding reads its member, so a
+// store factory is not instantiated per binding.
+func addDestructuredModuleConst(out map[string]ast.Expr, decl *ast.VarDecl) {
+	if decl == nil || !decl.IsDestructuring || decl.Init == nil || decl.Target == nil {
+		return
 	}
-	return strings.Join(tokens, " "), true
-}
-
-// foldClassValue flattens one argument to zero or more class tokens. The
-// boolean=true return means "statically known"; an empty slice is a valid
-// known-empty result (e.g. a falsy guard).
-func foldClassValue(expr ast.Expr, signals map[string]ast.Expr, props map[string]string) ([]string, bool) {
-	switch e := expr.(type) {
-	case *ast.Literal:
-		switch e.Kind {
-		case ast.StringLit:
-			if e.Value == "" {
-				return nil, true
+	type member struct {
+		name string
+		key  ast.Expr
+	}
+	var members []member
+	switch t := decl.Target.(type) {
+	case *ast.ObjectExpr:
+		for _, p := range t.Properties {
+			if p == nil || p.Spread || p.Computed || p.Method || p.Key == "" {
+				return
 			}
-			return []string{e.Value}, true
-		case ast.NumberLit:
-			return []string{e.Value}, true
-		default:
-			// booleans/null contribute nothing.
-			return nil, true
+			name, isID := p.Value.(*ast.Identifier)
+			if !isID {
+				return
+			}
+			members = append(members, member{name: name.Name, key: &ast.Literal{Kind: ast.StringLit, Value: p.Key}})
 		}
-	case *ast.TemplateExpr:
-		v := evalConstWithSignals(expr, signals, props)
-		if operandLeaks(expr, signals, props) {
-			return nil, false
-		}
-		if v == "" {
-			return nil, true
-		}
-		return []string{v}, true
 	case *ast.ArrayExpr:
-		var out []string
-		for _, el := range e.Elements {
+		for i, el := range t.Elements {
 			if el == nil {
 				continue
 			}
-			toks, ok := foldClassValue(el, signals, props)
-			if !ok {
-				return nil, false
+			name, isID := el.(*ast.Identifier)
+			if !isID {
+				return
 			}
-			out = append(out, toks...)
+			members = append(members, member{name: name.Name, key: &ast.Literal{Kind: ast.NumberLit, Value: strconv.Itoa(i)}})
 		}
-		return out, true
-	case *ast.ObjectExpr:
-		var out []string
-		for _, prop := range e.Properties {
-			if prop == nil || prop.Spread || prop.Key == "" {
-				return nil, false
-			}
-			v := evalConstWithSignals(prop.Value, signals, props)
-			if operandLeaks(prop.Value, signals, props) {
-				return nil, false
-			}
-			if isTruthyValue(v) {
-				out = append(out, prop.Key)
-			}
-		}
-		return out, true
-	case *ast.BinaryExpr:
-		if e.Op == "&&" {
-			left := evalConstWithSignals(e.Left, signals, props)
-			if operandLeaks(e.Left, signals, props) {
-				return nil, false
-			}
-			if !isTruthyValue(left) {
-				return nil, true
-			}
-			return foldClassValue(e.Right, signals, props)
-		}
-		// Other binary operators are not class values.
-		return nil, false
-	case *ast.ConditionalExpr:
-		test := evalConstWithSignals(e.Test, signals, props)
-		if operandLeaks(e.Test, signals, props) {
-			return nil, false
-		}
-		if isTruthyValue(test) {
-			return foldClassValue(e.Consequent, signals, props)
-		}
-		return foldClassValue(e.Alternate, signals, props)
-	case *ast.Identifier:
-		// A bare local/prop that resolves to a string literal.
-		if v, ok := props[e.Name]; ok {
-			if v == "" || v == "undefined" || v == "null" || v == "false" {
-				return nil, true
-			}
-			return []string{v}, true
-		}
-		return nil, false
 	default:
-		return nil, false
+		return
+	}
+	if len(members) == 0 {
+		return
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(GenerateExprJS(decl.Init, nil)))
+	tmp := "__kmod_" + strconv.FormatUint(uint64(h.Sum32()), 16)
+	out[tmp] = decl.Init
+	for _, m := range members {
+		out[m.name] = &ast.MemberExpr{Object: &ast.Identifier{Name: tmp}, Property: m.key, Computed: true}
 	}
 }
 
-// resolveMemberChainValue resolves a member-access chain rooted at `props`
-// (e.g. props.options.accent, props.options?.dark) against the props map.
-// Each intermediate hop must resolve to a literal object whose property value
-// can be const-folded (so `props.theme.colors.primary` works when the theme
-// object is a call-site literal). Returns (value, true) when fully resolvable;
-// (value, false) when the root or any hop cannot be determined.
-func resolveMemberChainValue(expr ast.Expr, props map[string]string) (string, bool) {
-	var names []string
-	cur := expr
-	for {
-		mem, ok := cur.(*ast.MemberExpr)
-		if !ok {
-			break
-		}
-		pid, ok := mem.Property.(*ast.Identifier)
-		if !ok {
-			return "", false
-		}
-		names = append(names, pid.Name)
-		cur = mem.Object
+// evalValue folds expr against the current component scope (signals, props,
+// locals, module constants) with cva factories and server-action URLs.
+func (b *builder) evalValue(expr ast.Expr) jsvalue.Value {
+	if expr == nil {
+		return jsvalue.Undefined()
 	}
-	if len(names) == 0 {
-		return "", false
+	v := b.constInterp(b.localProps).Eval(expr)
+	if !v.ContainsUnknown() {
+		return v
 	}
-	id, ok := cur.(*ast.Identifier)
-	if !ok || id.Name != "props" {
-		return "", false
+	if fallback, ok := b.evalPureWithJS(expr); ok {
+		return fallback
 	}
-	v, ok := props[names[len(names)-1]]
-	if !ok {
-		return "", false
-	}
-	// Hop through each outer member in reverse (innermost to outermost).
-	for i := len(names) - 2; i >= 0; i-- {
-		name := names[i]
-		lit := constSourceToAST(v)
-		// `.length` on a resolved array/string literal (e.g. props.tags.length,
-		// props.hero.actions.length) folds to a number so guards like
-		// `{props.x && props.x.length > 0 && ...}` resolve at build time.
-		if name == "length" {
-			if n, ok := constLength(lit); ok {
-				v = strconv.Itoa(n)
-				continue
-			}
-			return "", false
-		}
-		obj, ok := lit.(*ast.ObjectExpr)
-		if !ok {
-			return "", false
-		}
-		var found bool
-		for _, p := range obj.Properties {
-			if p.Spread || p.Key != name || p.Value == nil {
-				continue
-			}
-			v = evalConst(p.Value)
-			found = true
-			break
-		}
-		if !found {
-			return "", false
-		}
-	}
-	return v, true
+	return v
 }
 
-// resolveMemberOnLiteral folds a member chain against an object/array literal
-// expression. It handles reads like `post.data.title` where `post` is an
-// object literal (e.g. a list item substituted from a content-collection
-// entry), plus `.length` on array literals. Returns (value, true) when the
-// whole chain resolves.
-func resolveMemberOnLiteral(expr *ast.MemberExpr, signals map[string]ast.Expr, props map[string]string) (string, bool) {
-	// Collect the property chain (innermost first) and the base expression.
-	var names []string
-	var cur ast.Expr = expr
-	for {
-		mem, ok := cur.(*ast.MemberExpr)
-		if !ok {
-			break
-		}
-		pid, ok := mem.Property.(*ast.Identifier)
-		if !ok {
-			return "", false
-		}
-		names = append(names, pid.Name)
-		cur = mem.Object
-	}
-	if len(names) == 0 {
-		return "", false
-	}
-
-	// Resolve the base: an object/array literal, or a signal/local binding
-	// whose value is one.
-	base := cur
-	switch b := cur.(type) {
-	case *ast.Identifier:
-		if initial, ok := signals[b.Name]; ok {
-			base = initial
-		} else if v, ok := props[b.Name]; ok {
-			if lit := constSourceToAST(v); lit != nil {
-				base = lit
-			} else {
-				return "", false
-			}
-		} else {
-			return "", false
-		}
-	case *ast.ObjectExpr, *ast.ArrayExpr:
-		// use as-is
-	default:
-		return "", false
-	}
-
-	// Walk outer?inner is not needed; names are innermost-first, so reverse to
-	// resolve outermost property first.
-	for i := len(names) - 1; i >= 0; i-- {
-		name := names[i]
-		if name == "length" {
-			if n, ok := constLength(base); ok {
-				base = &ast.Literal{Kind: ast.NumberLit, Value: strconv.Itoa(n)}
-				continue
-			}
-			return "", false
-		}
-		obj, ok := base.(*ast.ObjectExpr)
-		if !ok {
-			return "", false
-		}
-		var found bool
-		for _, p := range obj.Properties {
-			if p.Spread || p.Key != name || p.Value == nil {
-				continue
-			}
-			base = p.Value
-			found = true
-			break
-		}
-		if !found {
-			return "", false
-		}
-	}
-	return evalConstWithSignals(base, signals, props), true
+// bakesOnly reports whether the component being built ships no code to the
+// browser (a server or static component): everything it computes is final at
+// build time, so the build clock and the random number generator are fair game
+// for every value, locals included.
+func (b *builder) bakesOnly() bool {
+	return b.currentNode != nil && (b.currentNode.Tier == TierServer || b.currentNode.Tier == TierStatic)
 }
-func operandLeaks(expr ast.Expr, signals map[string]ast.Expr, props map[string]string) bool {
-	switch e := expr.(type) {
-	case *ast.Identifier:
-		if e.Name == "props" {
-			return true
-		}
-		if _, ok := signals[e.Name]; ok {
-			return false
-		}
-		_, ok := props[e.Name]
-		return !ok
-	case *ast.MemberExpr:
-		if id, ok := e.Object.(*ast.Identifier); ok && id.Name == "props" {
-			if _, ok := e.Property.(*ast.Identifier); ok {
-				return false
+
+// evalValueVolatile is evalValue for text that is baked into the HTML: it may
+// read the build clock (`new Date()`, `Date.now()`) and `Math.random()`. A
+// value computed this way is wrong as a constant in hydration code, where the
+// expression runs again, so only slot initials and static attribute values
+// use it.
+func (b *builder) evalValueVolatile(expr ast.Expr) jsvalue.Value {
+	if expr == nil {
+		return jsvalue.Undefined()
+	}
+	in := b.constInterp(b.localProps)
+	in.Volatile = true
+	v := in.Eval(expr)
+	if !v.ContainsUnknown() {
+		return v
+	}
+	return b.evalValue(expr)
+}
+
+// constInterp returns a const-folding interpreter over props that also knows
+// the builder's cva factories and server-action URLs.
+func (b *builder) constInterp(props valueMap) *jsvalue.Interp {
+	if b.signalMemo == nil {
+		b.signalMemo = make(signalMemo)
+	}
+	in := newConstInterpMemo(b.sigMap(), props, b.signalMemo)
+	in.Volatile = b.bakesOnly()
+	ident, call := in.Hooks.Ident, in.Hooks.Call
+	callables := map[string]jsvalue.Value{}
+	in.Hooks.Ident = func(name string) (jsvalue.Value, bool) {
+		if u, ok := b.actionURLs[name]; ok {
+			if _, shadowed := props[name]; !shadowed {
+				return jsvalue.String(u), true
 			}
 		}
-		if _, ok := resolveMemberChainValue(e, props); ok {
-			return false
+		if v, ok := ident(name); ok {
+			return v, true
 		}
+		if _, shadowed := props[name]; !shadowed {
+			if v, ok := b.moduleCallable(in, name, callables); ok {
+				return v, true
+			}
+			// A module constant the build could not compute reports why,
+			// rather than reading as an unresolved name.
+			if why, ok := b.moduleConstWhy[name]; ok {
+				if _, local := in.Scope.Lookup(name); !local {
+					return jsvalue.Dynamic(ModuleConstUnknownPrefix + name + " is not known at build time: " + why), true
+				}
+			}
+		}
+		return jsvalue.Value{}, false
+	}
+	member := in.Hooks.Member
+	in.Hooks.Member = func(m *ast.MemberExpr) (jsvalue.Value, bool) {
+		// props.X reads what the call site passed, never a local or module
+		// constant that happens to share the name.
+		if b.propKeys != nil && sameValueMap(props, b.localProps) {
+			if id, ok := m.Object.(*ast.Identifier); ok && id.Name == "props" {
+				if name, ok := staticMemberName(m); ok && !b.propKeys[name] && name != "children" && !strings.HasPrefix(name, "__krate") && !b.localFuncProps[name] {
+					if _, shadowed := in.Scope.Lookup(id.Name); !shadowed {
+						if obj, isObj := props["props"]; !isObj || !obj.IsObject() {
+							return jsvalue.Undefined(), true
+						}
+					}
+				}
+			}
+		}
+		// A function prop passed by the caller has no const value; reading it
+		// as props.X must not look like an omitted prop (undefined), or a
+		// destructuring default would replace it.
+		if len(b.localFuncProps) > 0 && !m.Computed {
+			if id, ok := m.Object.(*ast.Identifier); ok && id.Name == "props" {
+				if p, ok := m.Property.(*ast.Identifier); ok && b.localFuncProps[p.Name] {
+					if _, known := props[p.Name]; !known {
+						if _, shadowed := in.Scope.Lookup(id.Name); !shadowed {
+							return jsvalue.Dynamic("function prop " + p.Name), true
+						}
+					}
+				}
+			}
+		}
+		return member(m)
+	}
+	in.Hooks.Call = func(c *ast.CallExpr) (jsvalue.Value, bool) {
+		if id, ok := c.Callee.(*ast.Identifier); ok {
+			if id.Name == "untrack" && b.programBinds(id.Name) {
+				// The program's own untrack runs as written.
+				return jsvalue.Value{}, false
+			}
+			if spec, ok := b.cvaFactories[id.Name]; ok {
+				return foldCVAValue(in, spec, c.Args), true
+			}
+			if id.Name == "twMerge" {
+				if _, isProp := props[id.Name]; !isProp {
+					return foldClassValues(in, c.Args, true), true
+				}
+			}
+		}
+		return call(c)
+	}
+	return in
+}
+
+// programBinds reports whether name is a function or constant of the
+// program, or an import from a module other than @krate/runtime, so a call
+// of it is not the runtime helper of that name.
+func (b *builder) programBinds(name string) bool {
+	if b.functions[name] != nil {
 		return true
-	case *ast.CallExpr:
-		// Context reads fold to their default and never leak.
-		if mem, ok := e.Callee.(*ast.MemberExpr); ok {
-			if prop, ok := mem.Property.(*ast.Identifier); ok && (prop.Name == "useContext" || prop.Name == "use") {
-				if id, ok := mem.Object.(*ast.Identifier); ok {
-					if _, found := props[contextMarkerPrefix+id.Name]; found {
-						return false
-					}
-				}
-			}
-		}
-		if id, ok := e.Callee.(*ast.Identifier); ok {
-			if (id.Name == "useContext" || id.Name == "use") && len(e.Args) == 1 {
-				if arg, ok := e.Args[0].(*ast.Identifier); ok {
-					if _, found := props[contextMarkerPrefix+arg.Name]; found {
-						return false
-					}
-				}
-			}
-			if _, ok := signals[id.Name]; ok {
-				return false
-			}
-			// Pure class helpers do not leak when every argument is itself
-			// resolvable (e.g. cn("base", className)), so class folding can
-			// proceed for prop-driven components.
-			if id.Name == "cn" || id.Name == "clsx" {
-				for _, arg := range e.Args {
-					if operandLeaks(arg, signals, props) {
-						return true
-					}
-				}
-				return false
-			}
-		}
-		return true
-	case *ast.BinaryExpr:
-		return operandLeaks(e.Left, signals, props) || operandLeaks(e.Right, signals, props)
-	case *ast.UnaryExpr:
-		return operandLeaks(e.Arg, signals, props)
-	case *ast.ConditionalExpr:
-		if operandLeaks(e.Test, signals, props) {
-			return true
-		}
-		tv := evalConstWithSignals(e.Test, signals, props)
-		if isTruthyValue(tv) {
-			return operandLeaks(e.Consequent, signals, props)
-		}
-		return operandLeaks(e.Alternate, signals, props)
-	case *ast.TemplateExpr:
-		for _, p := range e.Parts {
-			if operandLeaks(p, signals, props) {
-				return true
-			}
-		}
-		return false
-	case *ast.TypeAssertion:
-		return operandLeaks(e.Expr, signals, props)
-	default:
-		return false
 	}
+	if _, ok := b.moduleConstInits[name]; ok {
+		return true
+	}
+	if imp, ok := b.externalImports[name]; ok && strings.Trim(imp.Source, "\"'") != "@krate/runtime" {
+		return true
+	}
+	return false
 }
 
-// resolveSignalReadExpr resolves a signal-read expression to its initial value.
-// Handles CallExpr{name()} and Identifier{name} where name is a known signal.
-func resolveSignalReadExpr(expr ast.Expr, signals map[string]ast.Expr) string {
-	if expr == nil || signals == nil {
+// foldCVAValue folds a cva factory call against a statically-known selection.
+func foldCVAValue(in *jsvalue.Interp, spec *CVASpec, args []ast.Expr) jsvalue.Value {
+	if len(args) == 0 {
+		return jsvalue.String(spec.Fold(nil, ""))
+	}
+	obj := in.Eval(args[0])
+	if obj.IsUnknown() {
+		return obj
+	}
+	return spec.FoldValue(obj)
+}
+
+// evalAttrConst resolves a JSX attribute value at build time, folding class
+// helpers (cn/clsx/twMerge), cva variant calls and server-action URLs in
+// addition to ordinary constants.
+func (b *builder) evalAttrConst(expr ast.Expr) jsvalue.Value {
+	if expr == nil {
+		return jsvalue.Undefined()
+	}
+	if mem, ok := expr.(*ast.MemberExpr); ok && !mem.Computed {
+		if obj, ok := mem.Object.(*ast.Identifier); ok && obj.Name == "props" {
+			if prop, ok := mem.Property.(*ast.Identifier); ok {
+				if raw, ok := b.localProps[prop.Name]; ok && raw.Kind() == jsvalue.KindString {
+					if u := strings.Trim(raw.StringValue(), `"'`); strings.Contains(u, "/__krate/action/") {
+						return jsvalue.String(u)
+					}
+				}
+			}
+		}
+	}
+	return b.evalValue(expr)
+}
+
+// evalAttrInitial is evalAttrConst for the value written into the HTML, which
+// may read the build clock (see evalValueVolatile). Folding a local from an
+// attribute value keeps using evalAttrConst.
+func (b *builder) evalAttrInitial(expr ast.Expr) jsvalue.Value {
+	if expr != nil {
+		if v := b.evalAttrConst(expr); !v.ContainsUnknown() {
+			return v
+		}
+	}
+	return b.evalValueVolatile(expr)
+}
+
+// evalAttrInitialString is evalAttrInitial in the legacy string form.
+func (b *builder) evalAttrInitialString(expr ast.Expr) string {
+	return legacyConstString(expr, b.evalAttrInitial(expr))
+}
+
+// evalAttrValue is evalAttrConst in the legacy string form expected by the
+// attribute serialization and binding initials, so className folds
+// consistently across render paths.
+func (b *builder) evalAttrValue(expr ast.Expr) string {
+	return legacyConstString(expr, b.evalAttrConst(expr))
+}
+
+// evalConstWithSignals evaluates a constant expression, resolving signal reads
+// (name()) and bare signal identifiers to their initial values, and returns it
+// in the legacy string form. Used to compute SSR initial values of dynamic
+// attributes like data-state={open() ? "open" : "closed"}. props maps component
+// parameter names (and folded locals) to their build-time values.
+func evalConstWithSignals(expr ast.Expr, signals map[string]ast.Expr, props valueMap) string {
+	if expr == nil {
 		return ""
 	}
-	switch e := expr.(type) {
-	case *ast.CallExpr:
-		if id, ok := e.Callee.(*ast.Identifier); ok {
-			if initial, ok := signals[id.Name]; ok {
-				return evalConst(initial)
-			}
-		}
-	case *ast.Identifier:
-		if initial, ok := signals[e.Name]; ok {
-			return evalConst(initial)
-		}
+	return legacyConstString(expr, evalConstValue(expr, signals, props))
+}
+
+// operandLeaks reports whether expr depends on a value that is not known at
+// build time (an unresolved identifier, an unsupported construct, ...).
+func operandLeaks(expr ast.Expr, signals map[string]ast.Expr, props valueMap) bool {
+	if expr == nil {
+		return false
 	}
-	return ""
+	return evalConstValue(expr, signals, props).ContainsUnknown()
 }
 
 // updateTextSlotInitials walks slot children and updates TextSlot.Initial
@@ -940,7 +364,15 @@ func updateTextSlotInitials(children []SlotNode, signals []SignalDecl) {
 	signalMap := make(map[string]string)
 	for _, sig := range signals {
 		if sig.Initial != "" {
-			signalMap[sig.Name] = sig.Initial
+			initial := sig.Initial
+			if !sig.IsString {
+				// Non-string initials (booleans, null) render with React child
+				// semantics: `{flag()}` with flag=false shows nothing.
+				if t, ok := childText(jsvalue.FromLegacy(initial)); ok {
+					initial = t
+				}
+			}
+			signalMap[sig.Name] = initial
 		}
 	}
 	for _, child := range children {
@@ -978,42 +410,98 @@ func extractPropsAST(el *ast.JSXElement) map[string]ast.Expr {
 }
 
 // expandSpreadAttrs replaces `{...name}` spreads that resolve to a known rest
-// parameter with the call-site attributes it collected. Explicitly-written
-// attributes win over spread-provided ones, matching JSX semantics. Spreads
-// that cannot be resolved are left untouched (and later skipped).
-// The second return value reports whether a rest spread was expanded, so the
-// caller can flow call-site children through it (React includes `children` in
-// the props object, so `<Comp {...props}/>` forwards them).
+// or props parameter with the call-site attributes it collected, in React's
+// order (a later attribute or spread overrides an earlier one). Spreads that
+// cannot be resolved are left untouched (and later skipped). The second
+// return value reports whether such a spread was expanded, so the caller can
+// flow call-site children through it (React includes `children` in the props
+// object, so `<Comp {...props}/>` forwards them).
 func (b *builder) expandSpreadAttrs(attrs []*ast.JSXAttr) ([]*ast.JSXAttr, bool) {
-	var out []*ast.JSXAttr
-	expanded := false
-	// Track which attribute names were written explicitly so spreads don't
-	// override them.
-	explicit := make(map[string]bool)
-	for _, attr := range attrs {
-		if !attr.Spread {
-			explicit[attr.Name] = true
-		}
-	}
-	for _, attr := range attrs {
-		if !attr.Spread || attr.Value == nil {
-			out = append(out, attr)
-			continue
-		}
+	return b.mergeRestSpreads(attrs, false)
+}
+
+// expandForwardedSpreadAttrs is expandSpreadAttrs for an element built in the
+// component that owns the rest parameter. The call-site expressions belong to
+// the parent's scope, so a forwarded value that is not a literal is read
+// through the component's own props object (`props.title`): SSR resolves it
+// from the call-site values and hydration reads the props registry, instead of
+// referencing parent bindings that are not in this component's scope.
+func (b *builder) expandForwardedSpreadAttrs(attrs []*ast.JSXAttr) ([]*ast.JSXAttr, bool) {
+	return b.mergeRestSpreads(attrs, true)
+}
+
+func (b *builder) mergeRestSpreads(attrs []*ast.JSXAttr, viaProps bool) ([]*ast.JSXAttr, bool) {
+	return MergeSpreadAttrs(attrs, func(attr *ast.JSXAttr) SpreadExpansion {
 		rest := b.restAttrs(attr.Value)
 		if rest == nil {
-			out = append(out, attr)
+			return b.constObjectSpread(attr)
+		}
+		exp := SpreadExpansion{Resolved: true, ForwardsChildren: true}
+		for _, name := range sortedKeysExpr(rest) {
+			value := rest[name]
+			if viaProps {
+				value = forwardedPropExpr(name, value)
+			}
+			exp.Attrs = append(exp.Attrs, &ast.JSXAttr{Position: attr.Position, Name: name, Value: value})
+		}
+		return exp
+	})
+}
+
+// constObjectSpread expands a spread whose value folds to a known object at
+// build time into one attribute per own key, each reading `expr[key]`. A
+// nullish value contributes nothing; a key whose value is not known at build
+// time becomes a hydration binding. Scope-helper spreads and values with no
+// build-time value stay unresolved.
+func (b *builder) constObjectSpread(attr *ast.JSXAttr) SpreadExpansion {
+	// A spread that reads state is applied by the runtime (SpreadAttr) so it
+	// re-applies when the state changes.
+	if b.referencesSignal(attr.Value) {
+		return SpreadExpansion{}
+	}
+	return b.constObjectSpreadInitial(attr)
+}
+
+// constObjectSpreadInitial expands a spread by its build-time (initial) value,
+// for the markup rendered before hydration.
+func (b *builder) constObjectSpreadInitial(attr *ast.JSXAttr) SpreadExpansion {
+	if isScopeHelperExpr(attr.Value) {
+		return SpreadExpansion{}
+	}
+	v := b.evalAttrConst(attr.Value)
+	if v.IsNullish() {
+		return SpreadExpansion{Resolved: true}
+	}
+	if !v.IsObject() {
+		return SpreadExpansion{}
+	}
+	exp := SpreadExpansion{Resolved: true}
+	for _, k := range v.Keys() {
+		if k == "children" {
+			exp.ForwardsChildren = true
 			continue
 		}
-		expanded = true
-		for _, name := range sortedKeysExpr(rest) {
-			if explicit[name] {
-				continue
-			}
-			out = append(out, &ast.JSXAttr{Position: attr.Position, Name: name, Value: rest[name]})
-		}
+		exp.Attrs = append(exp.Attrs, &ast.JSXAttr{Position: attr.Position, Name: k, Value: &ast.MemberExpr{
+			Position: attr.Position,
+			Object:   attr.Value,
+			Property: &ast.Literal{Position: attr.Position, Kind: ast.StringLit, Value: k},
+			Computed: true,
+		}})
 	}
-	return out, expanded
+	return exp
+}
+
+// forwardedPropExpr returns the expression a component uses to read a
+// call-site prop it forwards: the literal itself, or `props.<name>`.
+func forwardedPropExpr(name string, callSite ast.Expr) ast.Expr {
+	if _, isLit := callSite.(*ast.Literal); isLit {
+		return callSite
+	}
+	pos := callSite.Pos()
+	if isJSIdentifier(name) {
+		return &ast.MemberExpr{Position: pos, Object: &ast.Identifier{Position: pos, Name: "props"}, Property: &ast.Identifier{Position: pos, Name: name}}
+	}
+	return &ast.MemberExpr{Position: pos, Object: &ast.Identifier{Position: pos, Name: "props"}, Property: &ast.Literal{Position: pos, Kind: ast.StringLit, Value: name}, Computed: true}
 }
 
 // restAttrs resolves a spread value expression to the attribute map of a known
@@ -1042,20 +530,18 @@ func sortedKeysExpr(m map[string]ast.Expr) []string {
 	return keys
 }
 
-// resolveTagAlias resolves a JSX tag name that is bound to a local variable to
-// the concrete tag it aliases, when the binding folds at build time:
+// resolveTagAlias resolves a JSX tag name that is bound to a variable to the
+// concrete tag it names, when the binding folds at build time:
 //
 //	const Comp = asChild ? Slot : "button";  <Comp/>
+//	const Tag = "section";                  <Tag/>   (also a prop or its default)
 //
-// Returns "" when the name is not such an alias or the condition depends on a
-// runtime signal (in which case the component stays unresolved).
+// Returns "" when the name is not such an alias or the value depends on a
+// runtime signal or an unknown input (the caller then reports it).
 func (b *builder) resolveTagAlias(name string) string {
 	// Only uppercase tags are component references; lowercase tags are always
 	// intrinsic HTML elements and must never alias a same-named local.
 	if len(name) == 0 || name[0] < 'A' || name[0] > 'Z' {
-		return ""
-	}
-	if b.localFnBody == nil {
 		return ""
 	}
 	for _, stmt := range b.localFnBody {
@@ -1067,16 +553,71 @@ func (b *builder) resolveTagAlias(name string) string {
 			if decl.Name != name || decl.Init == nil {
 				continue
 			}
-			return b.foldTagExpr(decl.Init)
+			if b.referencesSignal(decl.Init) {
+				// Folded locals keep their build-time initial; a tag read
+				// from a signal must not freeze at it.
+				return ""
+			}
+			if tag := b.foldTagExpr(decl.Init); tag != "" {
+				return tag
+			}
+		}
+	}
+	return b.tagFromScope(name)
+}
+
+// tagFromScope returns the HTML tag a variable holds when the build knows its
+// value: a module constant, a prop passed by the caller, a parameter default
+// or a local that folded.
+func (b *builder) tagFromScope(name string) string {
+	if b.isSignalName(name) {
+		return ""
+	}
+	if v, ok := b.localProps[name]; ok && v.Kind() == jsvalue.KindString {
+		if tag := v.StringValue(); IsHTMLTagName(tag) {
+			return tag
 		}
 	}
 	return ""
 }
 
+// IsHTMLTagName reports whether s can name an intrinsic element: it starts
+// with a lowercase letter, so it is never mistaken for a component.
+func IsHTMLTagName(s string) bool {
+	if s == "" || s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// SlotMemberTag returns "Slot" for `Slot.Root` or `Slot.Slot`, the umbrella
+// radix-ui spelling of the asChild primitive (the compiler binds it to Krate's
+// Slot, see bundler.rewriteRadixSlotImport), and "" for any other member.
+func SlotMemberTag(e *ast.MemberExpr) string {
+	obj, ok1 := e.Object.(*ast.Identifier)
+	prop, ok2 := e.Property.(*ast.Identifier)
+	if ok1 && ok2 && !e.Computed && obj.Name == "Slot" && (prop.Name == "Root" || prop.Name == "Slot") {
+		return "Slot"
+	}
+	return ""
+}
+
 // foldTagExpr resolves a tag expression to a concrete tag name when it is a
-// literal tag string or a conditional whose test folds. Slot/forwardRef-style
-// wrappers fold to themselves. Returns "" when unresolvable.
+// literal tag string, a conditional whose test folds, or any expression whose
+// value folds to a tag string. Slot/forwardRef-style wrappers fold to
+// themselves. Returns "" when unresolvable.
 func (b *builder) foldTagExpr(expr ast.Expr) string {
+	// A tag that reads a signal changes after hydration; the build-time
+	// initial would freeze the element, so it does not fold.
+	if _, lit := expr.(*ast.Literal); !lit && b.referencesSignal(expr) {
+		return ""
+	}
 	switch e := expr.(type) {
 	case *ast.Literal:
 		if e.Kind == ast.StringLit {
@@ -1084,19 +625,34 @@ func (b *builder) foldTagExpr(expr ast.Expr) string {
 		}
 		return ""
 	case *ast.Identifier:
+		if tag := b.tagFromScope(e.Name); tag != "" {
+			return tag
+		}
 		// A component reference (Slot, Button, ...) is already a valid tag.
-		return e.Name
+		if e.Name != "" && e.Name[0] >= 'A' && e.Name[0] <= 'Z' {
+			return e.Name
+		}
+		return ""
 	case *ast.ConditionalExpr:
-		test := evalConstWithSignals(e.Test, b.sigMap(), b.localProps)
-		if operandLeaks(e.Test, b.sigMap(), b.localProps) {
+		testV := b.evalValue(e.Test)
+		if testV.IsUnknown() {
 			return ""
 		}
-		if isTruthyValue(test) {
+		if testV.ToBoolean() {
 			return b.foldTagExpr(e.Consequent)
 		}
 		return b.foldTagExpr(e.Alternate)
+	case *ast.MemberExpr:
+		if tag := SlotMemberTag(e); tag != "" {
+			return tag
+		}
 	case *ast.TypeAssertion:
 		return b.foldTagExpr(e.Expr)
+	case *ast.ParenExpr:
+		return b.foldTagExpr(e.Expr)
+	}
+	if v := b.evalValue(expr); !v.ContainsUnknown() && v.Kind() == jsvalue.KindString && IsHTMLTagName(v.StringValue()) {
+		return v.StringValue()
 	}
 	return ""
 }
@@ -1104,28 +660,22 @@ func (b *builder) foldTagExpr(expr ast.Expr) string {
 // paramDefaultValue returns the build-time value for an omitted parameter: its
 // default expression when the pattern declares one (`asChild = false`), else
 // "undefined".
-func (b *builder) paramDefaultValue(fn *ast.FnDecl, name string) string {
+func (b *builder) paramDefaultValue(fn *ast.FnDecl, name string) jsvalue.Value {
 	for _, p := range fn.Params {
 		if p == nil || p.Name == "" {
 			continue
 		}
 		if p.Name == name && p.Default != nil {
-			if v := evalConstWithSignals(p.Default, b.sigMap(), b.localProps); v != "" {
-				return v
-			}
-			return "undefined"
+			return b.evalValue(p.Default)
 		}
 		// Destructured member with a default: `{ asChild = false }`.
 		if p.Name == "{...}" {
 			if def := destructuredParamDefault(p.Pattern, name); def != nil {
-				if v := evalConstWithSignals(def, b.sigMap(), b.localProps); v != "" {
-					return v
-				}
-				return "undefined"
+				return b.evalValue(def)
 			}
 		}
 	}
-	return "undefined"
+	return jsvalue.Undefined()
 }
 
 // destructuredParamDefault returns the default expression for a binding in a
@@ -1184,17 +734,34 @@ func restProps(fn *ast.FnDecl, attrs map[string]ast.Expr) map[string]ast.Expr {
 	if fnRestParamName(fn) == "" {
 		return nil
 	}
-	bound := make(map[string]bool)
-	for _, n := range extractParamNames(fn) {
-		bound[n] = true
-	}
+	bound := boundParamSet(fn)
 	rest := make(map[string]ast.Expr)
 	for name, expr := range attrs {
-		if !bound[name] {
+		// Context values the compiler passes along with the props are not
+		// props of the component, so they never reach its rest object.
+		if !bound[name] && !strings.HasPrefix(name, contextPropPrefix) {
 			rest[name] = expr
 		}
 	}
 	return rest
+}
+
+// boundParamSet lists the call-site prop names a function binds itself: its
+// parameter names plus the keys a normalized rest parameter excludes (see
+// normalizePropsFn).
+func boundParamSet(fn *ast.FnDecl) map[string]bool {
+	bound := make(map[string]bool)
+	for _, n := range extractParamNames(fn) {
+		bound[n] = true
+	}
+	for _, p := range fn.Params {
+		if p != nil && p.IsRest && p.Pattern != "" {
+			for _, n := range destructuredParamNames(p.Pattern) {
+				bound[n] = true
+			}
+		}
+	}
+	return bound
 }
 
 // restPropsFor builds the rest-parameter map (name -> collected attrs) for a
@@ -1211,17 +778,41 @@ func (b *builder) restPropsFor(restName string, fn *ast.FnDecl, attrs map[string
 }
 
 // propBindingsToLocalProps builds the child component's local-prop scope from
-// its call-site attrs: each parameter name resolves to the evaluated call-site
-// value (or "undefined" when omitted). Used when walking a signal-less
-// component's own return JSX so className={cn(...)} etc. fold correctly.
-func (b *builder) propBindingsToLocalProps(fn *ast.FnDecl, attrs map[string]ast.Expr, parent map[string]string) map[string]string {
-	out := make(map[string]string)
-	for _, name := range extractParamNames(fn) {
-		if expr, ok := attrs[name]; ok {
-			out[name] = evalConstWithSignals(expr, b.sigMap(), parent)
-		} else {
-			out[name] = "undefined"
+// its call-site attrs: whole-props components (`function C(props)`, including
+// components normalized from destructuring) receive every call-site attribute
+// under its key, and destructured parameters resolve each bound name with its
+// default or nested pattern value. Constant context markers from parent are
+// preserved. Used when walking a signal-less component's own return JSX so
+// props, className={cn(...)} etc. fold correctly.
+func (b *builder) propBindingsToLocalProps(fn *ast.FnDecl, attrs map[string]ast.Expr, parent valueMap) valueMap {
+	out := make(valueMap, len(attrs))
+	for k, v := range parent {
+		if strings.HasPrefix(k, contextMarkerPrefix) {
+			out[k] = v
 		}
+	}
+	paramNames := extractParamNames(fn)
+	if len(paramNames) == 1 && paramNames[0] == "props" {
+		for name, expr := range attrs {
+			out[name] = b.resolveBindingValue(expr, parent)
+		}
+		return out
+	}
+	for _, name := range paramNames {
+		if expr, ok := attrs[name]; ok {
+			out[name] = b.resolveBindingValue(expr, parent)
+		} else if fn != nil {
+			out[name] = b.paramDefaultValue(fn, name)
+		} else {
+			out[name] = jsvalue.Undefined()
+		}
+	}
+	propsObj := jsvalue.NewObject()
+	for name, expr := range attrs {
+		propsObj.Set(name, b.resolveBindingValue(expr, parent))
+	}
+	for name, v := range b.nestedPatternValues(fn, propsObj) {
+		out[name] = v
 	}
 	return out
 }
@@ -1233,6 +824,10 @@ func (b *builder) propBindingsToLocalProps(fn *ast.FnDecl, attrs map[string]ast.
 func extractParamNames(fn *ast.FnDecl) []string {
 	var names []string
 	for _, p := range fn.Params {
+		// A normalized rest parameter (see normalizePropsFn) is not a prop.
+		if p.IsRest && p.Pattern != "" {
+			continue
+		}
 		switch p.Name {
 		case "{...}":
 			names = append(names, destructuredParamNames(p.Pattern)...)
@@ -1286,6 +881,33 @@ func fnRestParamName(fn *ast.FnDecl) string {
 	return ""
 }
 
+// plainPropsParamName returns the name of a component's whole-props
+// parameter (`props` in `function Btn(props)`), or "" when the first
+// parameter is destructured or absent.
+func plainPropsParamName(fn *ast.FnDecl) string {
+	if fn == nil || len(fn.Params) == 0 {
+		return ""
+	}
+	p := fn.Params[0]
+	if p.IsRest || p.Pattern != "" || p.Name == "" || p.Name == "{...}" || p.Name == "[...]" {
+		return ""
+	}
+	return p.Name
+}
+
+// callSiteAttrs returns the call-site attributes a props object carries,
+// without the compiler's synthetic context props.
+func callSiteAttrs(attrs map[string]ast.Expr) map[string]ast.Expr {
+	out := make(map[string]ast.Expr, len(attrs))
+	for name, expr := range attrs {
+		if strings.HasPrefix(name, contextPropPrefix) {
+			continue
+		}
+		out[name] = expr
+	}
+	return out
+}
+
 // destructuredParamNames extracts the binding identifiers from a destructuring
 // pattern source string (e.g. "{ className, size, ...rest }" -> [className,
 // size, rest]). Keys with a rename (`{ a: b }`) bind `b`. It is a lightweight
@@ -1309,7 +931,7 @@ func destructuredParamNames(pattern string) []string {
 		if colon := indexTopLevel(part, ":"); colon >= 0 {
 			value := strings.TrimSpace(part[colon+1:])
 			if strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[") {
-				names = append(names, destructuredParamNames(value)...)
+				names = append(names, destructuredParamNames(patternOnly(value))...)
 			} else if eq := strings.Index(value, "="); eq >= 0 {
 				names = append(names, strings.TrimSpace(value[:eq]))
 			} else {
@@ -1319,7 +941,7 @@ func destructuredParamNames(pattern string) []string {
 		}
 		// Nested pattern without rename.
 		if strings.HasPrefix(part, "{") || strings.HasPrefix(part, "[") {
-			names = append(names, destructuredParamNames(part)...)
+			names = append(names, destructuredParamNames(patternOnly(part))...)
 			continue
 		}
 		// Default value (`x = 1`).
@@ -1387,11 +1009,11 @@ func indexTopLevel(s, target string) int {
 //  2. Single props object: function(props) with <Comp items={...} label={...} />
 //     In this case, we flatten the attrs into top-level bindings so the SSREval
 //     can resolve `props.breadcrumbs` by treating "breadcrumbs" as a binding.
-func (b *builder) buildPropBindings(paramNames []string, attrs map[string]ast.Expr, fn *ast.FnDecl) map[string]string {
-	bindings := make(map[string]string)
+func (b *builder) buildPropBindings(paramNames []string, attrs map[string]ast.Expr, fn *ast.FnDecl) map[string]jsvalue.Value {
+	bindings := make(map[string]jsvalue.Value)
 	props := b.localProps
 	if props == nil {
-		props = make(map[string]string)
+		props = make(valueMap)
 	}
 	if len(paramNames) == 1 && paramNames[0] == "props" {
 		// Single props object pattern evaluate each attribute value
@@ -1413,6 +1035,15 @@ func (b *builder) buildPropBindings(paramNames []string, attrs map[string]ast.Ex
 			bindings[name] = b.paramDefaultValue(fn, name)
 		}
 	}
+	// Names inside a renamed or nested pattern come from destructuring the
+	// props, not from attributes of the same name.
+	propsObj := jsvalue.NewObject()
+	for _, name := range sortedKeysExpr(attrs) {
+		propsObj.Set(name, b.resolveBindingValue(attrs[name], props))
+	}
+	for name, v := range b.nestedPatternValues(fn, propsObj) {
+		bindings[name] = v
+	}
 	return bindings
 }
 
@@ -1420,17 +1051,11 @@ func (b *builder) buildPropBindings(paramNames []string, attrs map[string]ast.Ex
 // value. It resolves through the enclosing component's local props (so a
 // `props.foo` passed from a parent resolves), plus signal reads to their
 // initial values, falling back to plain const evaluation.
-func (b *builder) resolveBindingValue(expr ast.Expr, props map[string]string) string {
+func (b *builder) resolveBindingValue(expr ast.Expr, props valueMap) jsvalue.Value {
 	if expr == nil {
-		return ""
+		return jsvalue.Undefined()
 	}
-	if v := evalConstWithSignals(expr, b.sigMap(), props); v != "" {
-		return v
-	}
-	if v := evalConst(expr); v != "" {
-		return v
-	}
-	return resolveSignalReadExpr(expr, b.sigMap())
+	return b.constInterp(props).Eval(expr)
 }
 
 func (b *builder) buildCallSiteChildSlots(children []ast.JSXChild, parentID string) []SlotNode {
@@ -1445,22 +1070,11 @@ func (b *builder) buildCallSiteChildSlots(children []ast.JSXChild, parentID stri
 			result = append(result, b.buildExprContainerChildren(c, parentID)...)
 		case *ast.JSXText:
 			if c.Value != "" {
-				result = append(result, &StaticHTML{HTML: c.Value})
+				result = append(result, &StaticHTML{HTML: escape.Text(c.Value)})
 			}
 		}
 	}
 	return result
-}
-
-// isVoidElement returns true for HTML void elements that can be self-closing.
-// Non-void elements like <div/> must be emitted as <div></div>.
-func isVoidElement(tag string) bool {
-	switch tag {
-	case "area", "base", "br", "col", "embed", "hr", "img", "input",
-		"link", "meta", "param", "source", "track", "wbr":
-		return true
-	}
-	return false
 }
 
 // handlerBodiesReferenceProps checks if any handler body references `props.`
@@ -1492,16 +1106,24 @@ func handlersOrLocalsReferenceProps(handlers []HandlerDecl, body []ast.Stmt) boo
 	return false
 }
 
-// propsIdentRe matches a standalone `props` identifier in compiled JS.
-var propsIdentRe = regexp.MustCompile(`\bprops\b`)
-
 // compiledRefsProps reports whether any compiled JS string references `props`.
 // Effects/memos that read props.X (e.g. controlled-component sync effects like
 // `if (props.checked !== undefined) setChecked(props.checked)`) require the
 // parent-scope props registration so `props` resolves at runtime.
 func compiledRefsProps(js []string) bool {
 	for _, s := range js {
-		if propsIdentRe.MatchString(s) {
+		if codeContainsIdent(s, "props") {
+			return true
+		}
+	}
+	return false
+}
+
+// attrBindingsReferenceProps reports whether any attribute binding reads
+// `props` at hydration time.
+func attrBindingsReferenceProps(bindings []AttrBinding) bool {
+	for _, a := range bindings {
+		if codeContainsIdent(a.ExprSource, "props") {
 			return true
 		}
 	}
@@ -1515,7 +1137,7 @@ func compiledRefsProps(js []string) bool {
 // touches props.
 func signalsReferenceProps(signals []SignalDecl) bool {
 	for _, s := range signals {
-		if propsIdentRe.MatchString(s.RawInit) {
+		if codeContainsIdent(s.RawInit, "props") {
 			return true
 		}
 	}
@@ -1531,30 +1153,123 @@ func signalsReferenceProps(signals []SignalDecl) bool {
 // (a top-of-tree client component like a docs layout has no registry entry of its
 // own). Signal reads (checked={checked1()}) remain live expressions.
 func (b *builder) buildChildPropsRegDecl(id string, props map[string]ast.Expr) string {
-	var sb strings.Builder
-	sb.WriteString("__krate_props[")
-	sb.WriteString(strconv.Quote(id))
-	sb.WriteString("]={")
-	if len(props) == 0 {
-		sb.WriteByte('}')
-		return sb.String()
-	}
-	first := true
-	for name, expr := range props {
-		if !first {
-			sb.WriteByte(',')
+	return b.childPropsReg(id, props).JS(nil)
+}
+
+// childPropsReg builds the registration entries buildChildPropsRegDecl emits.
+func (b *builder) childPropsReg(id string, props map[string]ast.Expr) PropsReg {
+	reg := PropsReg{ID: id}
+	// Keys are emitted in sorted order so the registration (and the hashed
+	// hydration bundle) is byte-identical across builds.
+	for _, name := range sortedKeysExpr(props) {
+		expr := props[name]
+		// A CSS scope handle exists only at build time; the child's helper
+		// spreads were expanded against it, so it has no run-time value.
+		if _, isScope := b.buildTimeScope(expr); isScope {
+			continue
 		}
-		first = false
-		sb.WriteString(name)
-		sb.WriteByte(':')
 		val := b.renderChildPropValue(expr)
+		if js, ok := b.serverPropValue(expr); ok {
+			val = js
+		} else if b.livePropsParam == "props" && b.readsLiveProp(expr) {
+			// Forwarding a live prop (`n={props.n}`) must stay a read of the
+			// parent's own props getter, not its build-time value, so the
+			// grandchild sees updates.
+			val = generateExprJS(expr, b.sigMap())
+		}
+		if b.readsBuildTimeName(val) && !b.referencesSignal(expr) {
+			val = b.buildTimePropValue(name, expr)
+		}
 		if val == "" {
 			val = "undefined"
 		}
-		sb.WriteString(val)
+		// A getter keeps a signal-derived prop live: each child read
+		// re-evaluates it, so effects and bindings that read props.X track
+		// the parent's signals instead of a hydration-time snapshot.
+		reg.Entries = append(reg.Entries, PropsRegEntry{Name: name, Value: val, Getter: b.isSignalDerivedProp(expr)})
 	}
-	sb.WriteByte('}')
-	return sb.String()
+	return reg
+}
+
+// serverPropValue folds a prop a server component passes to a client child to
+// a literal. The server component's locals, params and imports exist only at
+// build time, so the registration must not reference them.
+func (b *builder) serverPropValue(expr ast.Expr) (string, bool) {
+	if b.currentNode == nil || b.currentNode.Tier != TierServer {
+		return "", false
+	}
+	v := b.evalValue(expr)
+	if v.ContainsUnknown() {
+		return "", false
+	}
+	lit := jsvalue.ToAST(v)
+	if lit == nil {
+		return "", false
+	}
+	js := generateExprJS(lit, nil)
+	return js, js != ""
+}
+
+// readsBuildTimeName reports whether a rendered prop value reads a param or
+// local of a build-time-rendered component (see buildTimeNames).
+func (b *builder) readsBuildTimeName(js string) bool {
+	if len(b.buildTimeNames) == 0 || js == "" {
+		return false
+	}
+	found := false
+	scanJSIdents(js, func(name string) {
+		if b.buildTimeNames[name] {
+			found = true
+		}
+	})
+	return found
+}
+
+// buildTimePropValue folds a prop value that reads a build-time-only binding
+// to a literal, since the registration runs where that binding does not
+// exist. A value with no literal form is reported (KR8353) and registered as
+// undefined instead of throwing a ReferenceError during hydration.
+func (b *builder) buildTimePropValue(name string, expr ast.Expr) string {
+	v := b.evalValue(expr)
+	if !v.ContainsUnknown() && !v.IsFunction() && !v.IsJSX() && !v.ContainsJSXNode() {
+		if lit := jsvalue.ToAST(v); lit != nil {
+			if js := generateExprJS(lit, nil); js != "" {
+				return js
+			}
+		}
+	}
+	file, raw := "", ""
+	if b.ann != nil {
+		file, raw = b.ann.ComponentSources[b.buildTimeFn], b.ann.ComponentRaw[b.buildTimeFn]
+		if file == "" {
+			file = b.ann.SourceFile
+		}
+	}
+	pos := expr.Pos()
+	key := file + "\x00" + strconv.Itoa(pos.Line) + ":" + strconv.Itoa(pos.Col) + "\x00" + name
+	if !b.warnedBuildTimeProps[key] {
+		if b.warnedBuildTimeProps == nil {
+			b.warnedBuildTimeProps = make(map[string]bool)
+		}
+		b.warnedBuildTimeProps[key] = true
+		d := diag.New(file, pos.Line, pos.Col,
+			"prop "+name+"={"+generateExprJS(expr, nil)+"} passed to a client component reads a value of a component rendered at build time; the build cannot determine it, so the client component gets undefined after hydration",
+			"pass a value known at build time (a literal, a module constant or a prop with a literal value), or mark the component that computes the value \"use client\" so it exists in the browser",
+			sourceLine(raw, pos.Line))
+		d.Severity = diag.SeverityWarning
+		b.warnings = append(b.warnings, d.WithCode(diag.CodeBuildTimePropUnknown))
+	}
+	return "undefined"
+}
+
+// isSignalDerivedProp reports whether a call-site prop value reads one of the
+// current component's signals (`title={String(count())}`). Functions are live
+// references already and synthetic context props are getters themselves.
+func (b *builder) isSignalDerivedProp(expr ast.Expr) bool {
+	if _, isFn := expr.(*ast.ArrowFn); isFn {
+		return false
+	}
+	return b.referencesSignal(expr)
 }
 
 // renderChildPropValue renders a call-site prop value to self-contained JS for a
@@ -1572,6 +1287,9 @@ func (b *builder) renderChildPropValue(expr ast.Expr) string {
 	// The initializer AST is rendered (not the folded string) so strings stay
 	// quoted and arrays/objects stay real literals.
 	if id, ok := expr.(*ast.Identifier); ok {
+		if u, ok := b.actionURLs[id.Name]; ok {
+			return "'" + escape.JSString(u) + "'"
+		}
 		if init, ok := b.moduleConstInits[id.Name]; ok && init != nil {
 			if js := generateExprJS(init, b.sigMap()); js != "" {
 				return js
@@ -1588,13 +1306,13 @@ func (b *builder) renderChildPropValue(expr ast.Expr) string {
 // resolvePropsMembers rewrites MemberExpr nodes of the form `props.X` into the
 // resolved literal AST for X when X is present in the given props map. Returns
 // nil (leaving the expression untouched) when no props.X member is resolvable.
-func resolvePropsMembers(expr ast.Expr, props map[string]string, signals map[string]ast.Expr) ast.Expr {
+func resolvePropsMembers(expr ast.Expr, props valueMap, signals map[string]ast.Expr) ast.Expr {
 	// Fast path: the whole expression is props.X.
 	if mem, ok := expr.(*ast.MemberExpr); ok {
 		if id, ok := mem.Object.(*ast.Identifier); ok && id.Name == "props" {
 			if pid, ok := mem.Property.(*ast.Identifier); ok {
 				if v, ok := props[pid.Name]; ok {
-					if lit := constSourceToAST(v); lit != nil {
+					if lit := jsvalue.ToAST(v); lit != nil {
 						return lit
 					}
 				}
@@ -1606,7 +1324,7 @@ func resolvePropsMembers(expr ast.Expr, props map[string]string, signals map[str
 }
 
 type propsMemberSubstituter struct {
-	props   map[string]string
+	props   valueMap
 	signals map[string]ast.Expr
 }
 
@@ -1619,7 +1337,7 @@ func (s *propsMemberSubstituter) sub(expr ast.Expr) ast.Expr {
 		if id, ok := e.Object.(*ast.Identifier); ok && id.Name == "props" {
 			if pid, ok := e.Property.(*ast.Identifier); ok {
 				if v, ok := s.props[pid.Name]; ok {
-					if lit := constSourceToAST(v); lit != nil {
+					if lit := jsvalue.ToAST(v); lit != nil {
 						return lit
 					}
 				}
@@ -1639,7 +1357,7 @@ func (s *propsMemberSubstituter) sub(expr ast.Expr) ast.Expr {
 	case *ast.ObjectExpr:
 		out := make([]*ast.ObjectProp, len(e.Properties))
 		for i, p := range e.Properties {
-			out[i] = &ast.ObjectProp{Key: p.Key, Value: s.sub(p.Value), Shorthand: p.Shorthand, Spread: p.Spread, Method: p.Method}
+			out[i] = cloneObjectProp(p, s.sub)
 		}
 		return &ast.ObjectExpr{Position: e.Position, Properties: out}
 	case *ast.TemplateExpr:
@@ -1657,61 +1375,145 @@ func subExprListGeneric(s *propsMemberSubstituter, list []ast.Expr) []ast.Expr {
 	return out
 }
 
-// constSourceToAST converts a resolved const value string back to an AST literal
-// so it can be re-emitted as self-contained JS. Array/object/numeric/boolean
-// sources (valid JS produced by evalConst) are parsed back; a bare string token
-// becomes a string literal. Returns nil when the value is empty.
-func constSourceToAST(v string) ast.Expr {
-	if v == "" {
-		return nil
-	}
-	switch v {
-	case "true", "false", "null", "undefined":
-		return &ast.Literal{Kind: ast.BoolLit, Value: v}
-	}
-	if v[0] == '[' || v[0] == '{' {
-		if expr := singleExprFromProgram(parseExprAsProgram(v)); expr != nil {
-			return expr
+// readsLiveProp reports whether expr reads a live prop of the component being
+// built (see isLivePropRead).
+func (b *builder) readsLiveProp(expr ast.Expr) bool {
+	found := false
+	var walk func(ast.Expr)
+	walk = func(e ast.Expr) {
+		if e == nil || found {
+			return
 		}
-		// A bare object literal parses as a block statement, not an expression.
-		// Wrap in parens so the parser returns the ObjectExpr itself.
-		if expr := singleExprFromProgram(parseExprAsProgram("(" + v + ")")); expr != nil {
-			return expr
+		switch x := e.(type) {
+		case *ast.MemberExpr:
+			if b.isLivePropRead(x) {
+				found = true
+				return
+			}
+			walk(x.Object)
+		case *ast.CallExpr:
+			walk(x.Callee)
+			for _, a := range x.Args {
+				walk(a)
+			}
+		case *ast.BinaryExpr:
+			walk(x.Left)
+			walk(x.Right)
+		case *ast.UnaryExpr:
+			walk(x.Arg)
+		case *ast.ParenExpr:
+			walk(x.Expr)
+		case *ast.ConditionalExpr:
+			walk(x.Test)
+			walk(x.Consequent)
+			walk(x.Alternate)
+		case *ast.TemplateExpr:
+			for _, p := range x.Parts {
+				walk(p)
+			}
+		case *ast.ArrayExpr:
+			for _, el := range x.Elements {
+				walk(el)
+			}
 		}
-		return nil
 	}
-	// A bare scalar (string/number). Number-like values stay numeric tokens.
-	if isNumericLiteral(v) {
-		return &ast.Literal{Kind: ast.NumberLit, Value: v}
-	}
-	return &ast.Literal{Kind: ast.StringLit, Value: v}
+	walk(expr)
+	return found
 }
 
-// constLength returns the `.length` of a resolved const expression: the number
-// of elements for an array literal, or the rune count for a string literal.
-// Returns ok=false for anything else (objects, numbers, unresolved values).
-func constLength(expr ast.Expr) (int, bool) {
-	switch e := expr.(type) {
-	case *ast.ArrayExpr:
-		return len(e.Elements), true
+// moduleCallable exposes a module-level helper (a function declaration or a
+// const arrow, local or imported) to the constant interpreter, so a call such
+// as {shout("hi")} folds into the server HTML. The interpreter only evaluates
+// what it can model: a helper that reads the clock, the DOM or any other
+// unknown value stays unknown and renders on the client as before.
+func (b *builder) moduleCallable(in *jsvalue.Interp, name string, cache map[string]jsvalue.Value) (jsvalue.Value, bool) {
+	if v, ok := cache[name]; ok {
+		return v, true
+	}
+	var params []*ast.Param
+	var body []ast.Stmt
+	var decl any
+	switch fn := b.functions[name]; {
+	case fn != nil && fnReturnsJSX(fn.Body) && b.ann.Functions[name] != nil:
+		// A component is a value (`registry[0].component === Card`), the
+		// same one module constants hold; it is not called at build time.
+		v := jsvalue.Func(name, func([]jsvalue.Value) jsvalue.Value {
+			return jsvalue.Dynamic("component " + name + " is called as a function")
+		}).WithDecl(b.ann.Functions[name])
+		cache[name] = v
+		return v, true
+	case fn != nil && !fn.Async && !fn.Generator && !fnReturnsJSX(fn.Body):
+		// A package helper (pliny's coreContent, a formatter) folds too: the
+		// server renders it in Next.js, and the interpreter leaves what it
+		// cannot model unknown, as for the project's own helpers.
+		params, body = fn.Params, fn.Body
+		decl = b.ann.Functions[name]
+	default:
+		arrow, ok := b.moduleConstInits[name].(*ast.ArrowFn)
+		if !ok || arrow.Async || arrow.Generator || fnReturnsJSX(arrow.Body) {
+			return jsvalue.Value{}, false
+		}
+		params, body = arrow.Params, arrow.Body
+	}
+	saved := in.Scope
+	in.Scope = jsvalue.NewScope(nil)
+	v := in.Closure(name, params, body)
+	if decl != nil {
+		v = v.WithDecl(decl)
+	}
+	in.Scope = saved
+	cache[name] = v
+	return v, true
+}
+
+// cloneObjectProp copies an object property, keeping every flag (computed,
+// getter, quoted key, ...) and mapping its value, and for a computed key its
+// key expression, through sub.
+func cloneObjectProp(p *ast.ObjectProp, sub func(ast.Expr) ast.Expr) *ast.ObjectProp {
+	cp := *p
+	if p.Value != nil {
+		cp.Value = sub(p.Value)
+	}
+	if p.Computed && p.KeyExpr != nil {
+		cp.KeyExpr = sub(p.KeyExpr)
+	}
+	return &cp
+}
+
+// staticMemberName returns the property name of `x.name` or `x["name"]`.
+func staticMemberName(m *ast.MemberExpr) (string, bool) {
+	switch p := m.Property.(type) {
+	case *ast.Identifier:
+		if !m.Computed {
+			return p.Name, true
+		}
 	case *ast.Literal:
-		if e.Kind == ast.StringLit {
-			return len([]rune(e.Value)), true
+		if m.Computed && p.Kind == ast.StringLit {
+			return p.Value, true
 		}
 	}
-	return 0, false
+	return "", false
 }
 
-// singleExprFromProgram returns the single expression statement of a program,
-// or nil when the program is empty or has no leading expression statement.
-func singleExprFromProgram(prog *ast.Program) ast.Expr {
-	if prog == nil {
-		return nil
-	}
-	for _, stmt := range prog.Body {
-		if es, ok := stmt.(*ast.ExprStmt); ok {
-			return es.Expression
+// sameValueMap reports whether a and b are the same map.
+func sameValueMap(a, b valueMap) bool {
+	return a != nil && b != nil && reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer()
+}
+
+// patternOnly returns the nested pattern at the start of s without the
+// default value that follows it (`[a, ...rest] = []` gives `[a, ...rest]`).
+func patternOnly(s string) string {
+	depth := 0
+	for i, r := range s {
+		switch r {
+		case '{', '[', '(':
+			depth++
+		case '}', ']', ')':
+			depth--
+			if depth == 0 {
+				return s[:i+1]
+			}
 		}
 	}
-	return nil
+	return s
 }

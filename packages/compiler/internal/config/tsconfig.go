@@ -58,11 +58,40 @@ func (p *configParser) parseRoot(cfg *Config) error {
 	if err != nil {
 		return err
 	}
+	if err := checkStaticTypes(obj); err != nil {
+		return err
+	}
 	recordUnknownKeys(obj)
 	for _, prop := range obj {
 		if err := applyConfigProp(cfg, prop.key, prop.val); err != nil {
 			return fmt.Errorf("property %q: %w", prop.key, err)
 		}
+	}
+	return nil
+}
+
+// staticTypeError marks a statically parsed value whose type does not match the
+// config schema. Load reports it like the JS-evaluated path does.
+type staticTypeError struct{ err error }
+
+func (e *staticTypeError) Error() string { return e.err.Error() }
+func (e *staticTypeError) Unwrap() error { return e.err }
+
+// checkStaticTypes decodes the parsed object through the same JSON schema the
+// evaluated path uses, so a mistyped nested value (a string where a number or
+// boolean is expected) is an error instead of being skipped by the per-key
+// appliers below.
+func checkStaticTypes(obj []configProp) error {
+	m := make(map[string]interface{}, len(obj))
+	for _, prop := range obj {
+		m[prop.key] = prop.val
+	}
+	data, err := json.Marshal(m)
+	if err != nil {
+		return nil
+	}
+	if err := json.Unmarshal(data, &Config{}); err != nil {
+		return &staticTypeError{err: err}
 	}
 	return nil
 }
@@ -121,7 +150,11 @@ func (p *configParser) parseObject() ([]configProp, error) {
 func (p *configParser) parseKey() (string, error) {
 	t := p.advance()
 	if t.Kind == lexer.String {
-		return t.Value, nil
+		v := t.Value
+		if len(v) >= 2 {
+			v = v[1 : len(v)-1]
+		}
+		return v, nil
 	}
 	// Accept identifiers AND reserved words used as property names (e.g.
 	// `type`, `default`, `class`). Any token whose value is a valid identifier
@@ -325,6 +358,16 @@ func interfaceStrings(arr []interface{}) []string {
 	return out
 }
 
+func interfaceStringMap(m map[string]interface{}) map[string]string {
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		if s, ok := v.(string); ok {
+			out[k] = s
+		}
+	}
+	return out
+}
+
 func applyConfigProp(cfg *Config, key string, val interface{}) error {
 	switch key {
 	case "entry":
@@ -381,6 +424,12 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 			return fmt.Errorf("expected boolean, got %T", val)
 		}
 		cfg.Sourcemap = b
+	case "sharedChunks":
+		b, ok := val.(bool)
+		if !ok {
+			return fmt.Errorf("expected boolean, got %T", val)
+		}
+		cfg.SharedChunks = &b
 	case "basePath":
 		s, ok := val.(string)
 		if !ok {
@@ -403,6 +452,99 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 					cfg.Compat.UserAgent = b
 				}
 			}
+		}
+	case "compress":
+		m, ok := val.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("expected object, got %T", val)
+		}
+		for k, v := range m {
+			switch k {
+			case "brotli":
+				if b, ok := v.(bool); ok {
+					cfg.Compress.Brotli = &b
+				}
+			case "gzip":
+				if b, ok := v.(bool); ok {
+					cfg.Compress.Gzip = &b
+				}
+			}
+		}
+	case "head":
+		data, err := json.Marshal(val)
+		if err != nil {
+			return err
+		}
+		var hc HeadConfig
+		if err := json.Unmarshal(data, &hc); err != nil {
+			return err
+		}
+		cfg.Head = hc
+	case "auth":
+		data, err := json.Marshal(val)
+		if err != nil {
+			return err
+		}
+		var ac AuthConfig
+		if err := json.Unmarshal(data, &ac); err != nil {
+			return fmt.Errorf("auth: %w", err)
+		}
+		cfg.Auth = ac
+	case "security":
+		data, err := json.Marshal(val)
+		if err != nil {
+			return err
+		}
+		var sc SecurityConfig
+		if err := json.Unmarshal(data, &sc); err != nil {
+			return err
+		}
+		cfg.Security = sc
+	case "headers":
+		data, err := json.Marshal(val)
+		if err != nil {
+			return err
+		}
+		var hr []HeaderRule
+		if err := json.Unmarshal(data, &hr); err != nil {
+			return err
+		}
+		cfg.Headers = hr
+	case "images":
+		data, err := json.Marshal(val)
+		if err != nil {
+			return err
+		}
+		var ic ImagesConfig
+		if err := json.Unmarshal(data, &ic); err != nil {
+			return err
+		}
+		cfg.Images = ic
+	case "react":
+		data, err := json.Marshal(val)
+		if err != nil {
+			return err
+		}
+		var rc ReactConfig
+		if err := json.Unmarshal(data, &rc); err != nil {
+			return err
+		}
+		cfg.React = rc
+	case "deploy":
+		data, err := json.Marshal(val)
+		if err != nil {
+			return err
+		}
+		var dc DeployConfig
+		if err := json.Unmarshal(data, &dc); err != nil {
+			return err
+		}
+		cfg.Deploy = dc
+	case "spa":
+		if b, ok := val.(bool); ok {
+			cfg.SPA = &b
+		} else {
+			return fmt.Errorf("spa: expected boolean, got %T", val)
 		}
 	case "viewTransitions":
 		switch v := val.(type) {
@@ -462,6 +604,19 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 				if n, ok := configInt64(v); ok {
 					cfg.Server.MaxBodySize = n
 				}
+			case "trustProxy":
+				if b, ok := v.(bool); ok {
+					cfg.Server.TrustProxy = b
+					cfg.Server.TrustProxySet = true
+				}
+			case "trustedProxies":
+				if n, ok := configInt(v); ok {
+					cfg.Server.TrustedProxies = n
+				}
+			case "shutdownTimeout":
+				if n, ok := configInt(v); ok {
+					cfg.Server.ShutdownTimeout = n
+				}
 			}
 		}
 	case "cors":
@@ -519,6 +674,58 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 				cfg.SEO.Description = s
 			case "image":
 				cfg.SEO.Image = s
+			case "titleTemplate":
+				cfg.SEO.TitleTemplate = s
+			case "twitter":
+				cfg.SEO.Twitter = s
+			case "themeColor":
+				cfg.SEO.ThemeColor = s
+			case "locale":
+				cfg.SEO.Locale = s
+			case "icon":
+				cfg.SEO.Icon = s
+			}
+		}
+	case "site":
+		m, ok := val.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("expected object, got %T", val)
+		}
+		for k, v := range m {
+			s, _ := v.(string)
+			switch k {
+			case "htmlAttributes", "bodyAttributes":
+				obj, ok := v.(map[string]interface{})
+				if !ok {
+					return fmt.Errorf("site.%s: expected an object of attributes, got %T", k, v)
+				}
+				attrs, err := AttrMapFrom(obj)
+				if err != nil {
+					return fmt.Errorf("site.%s: %w", k, err)
+				}
+				if k == "htmlAttributes" {
+					cfg.Site.HTMLAttributes = attrs
+				} else {
+					cfg.Site.BodyAttributes = attrs
+				}
+			case "url":
+				cfg.Site.URL = s
+			case "name":
+				cfg.Site.Name = s
+			case "description":
+				cfg.Site.Description = s
+			case "image":
+				cfg.Site.Image = s
+			case "titleTemplate":
+				cfg.Site.TitleTemplate = s
+			case "twitter":
+				cfg.Site.Twitter = s
+			case "themeColor":
+				cfg.Site.ThemeColor = s
+			case "locale":
+				cfg.Site.Locale = s
+			case "icon":
+				cfg.Site.Icon = s
 			}
 		}
 	case "robots":
@@ -541,6 +748,18 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 		if s, ok := val.(string); ok {
 			cfg.Runtime = s
 		}
+	case "clientRuntime":
+		m, ok := val.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("expected object, got %T", val)
+		}
+		if v, ok := m["exports"]; ok {
+			s, ok := v.(string)
+			if !ok {
+				return fmt.Errorf("clientRuntime.exports: expected string, got %T", v)
+			}
+			cfg.ClientRuntime.Exports = s
+		}
 	case "tsBaseDir":
 		if s, ok := val.(string); ok {
 			cfg.TSBaseDir = s
@@ -555,8 +774,24 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 		cfg.RuntimeComponents = configStrings(cfg.RuntimeComponents, val)
 	case "serverDirs":
 		cfg.ServerDirs = configStrings(cfg.ServerDirs, val)
+	case "cssImportRoots":
+		cfg.CSSImportRoots = configStrings(cfg.CSSImportRoots, val)
 	case "runtimeDirs":
 		cfg.RuntimeDirs = configStrings(cfg.RuntimeDirs, val)
+	case "hostFunctions":
+		cfg.HostFunctions = configStrings(cfg.HostFunctions, val)
+	case "hostDirs":
+		cfg.HostDirs = configStrings(cfg.HostDirs, val)
+	case "native":
+		data, err := json.Marshal(val)
+		if err != nil {
+			return err
+		}
+		var nc NativeConfig
+		if err := json.Unmarshal(data, &nc); err != nil {
+			return fmt.Errorf("native: %w", err)
+		}
+		cfg.Native = &nc
 	case "devServer":
 		m, ok := val.(map[string]interface{})
 		if !ok {
@@ -591,12 +826,40 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 					return fmt.Errorf("devServer.toolbar: expected boolean, got %T", v)
 				}
 				cfg.DevServer.Toolbar = &b
+			case "sourceLocations":
+				b, ok := v.(bool)
+				if !ok {
+					return fmt.Errorf("devServer.sourceLocations: expected boolean, got %T", v)
+				}
+				cfg.DevServer.SourceLocations = b
+			case "host":
+				s, ok := v.(string)
+				if !ok {
+					return fmt.Errorf("devServer.host: expected string, got %T", v)
+				}
+				cfg.DevServer.Host = s
 			case "editor":
 				s, ok := v.(string)
 				if !ok {
 					return fmt.Errorf("devServer.editor: expected string, got %T", v)
 				}
 				cfg.DevServer.Editor = s
+			case "proxy":
+				m2, ok := v.(map[string]interface{})
+				if !ok {
+					return fmt.Errorf("devServer.proxy: expected object, got %T", v)
+				}
+				cfg.DevServer.Proxy = nil
+				for pfx, tv := range m2 {
+					s, ok := tv.(string)
+					if !ok {
+						return fmt.Errorf("devServer.proxy[%q]: expected string, got %T", pfx, tv)
+					}
+					if cfg.DevServer.Proxy == nil {
+						cfg.DevServer.Proxy = map[string]string{}
+					}
+					cfg.DevServer.Proxy[pfx] = s
+				}
 			}
 		}
 	case "emitReact":
@@ -626,9 +889,7 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 					cfg.Markdown.CodeHighlight = b
 				}
 			case "codeTheme":
-				if s, ok := v.(string); ok {
-					cfg.Markdown.CodeTheme = s
-				}
+				cfg.Markdown.SetCodeTheme(v)
 			case "math":
 				if b, ok := v.(bool); ok {
 					cfg.Markdown.Math = b
@@ -636,6 +897,10 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 			case "mermaid":
 				if b, ok := v.(bool); ok {
 					cfg.Markdown.Mermaid = b
+				}
+			case "plugins":
+				if arr, ok := v.([]interface{}); ok {
+					cfg.Markdown.Plugins = interfaceStrings(arr)
 				}
 			}
 		}
@@ -832,6 +1097,10 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 				if s, ok := v.(string); ok {
 					cfg.Fonts.Display = s
 				}
+			case "preloadLimit":
+				if n, ok := v.(float64); ok && n >= 0 {
+					cfg.Fonts.PreloadLimit = int(n)
+				}
 			}
 		}
 	case "tailwind":
@@ -844,6 +1113,7 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 			case "enabled":
 				if b, ok := v.(bool); ok {
 					cfg.Tailwind.Enabled = b
+					cfg.Tailwind.EnabledSet = true
 				}
 			case "scanDirs":
 				arr, ok := v.([]interface{})
@@ -875,6 +1145,7 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 			case "preflight":
 				if b, ok := v.(bool); ok {
 					cfg.Tailwind.Preflight = b
+					cfg.Tailwind.PreflightSet = true
 				}
 			case "strict":
 				if b, ok := v.(bool); ok {
@@ -887,6 +1158,21 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 			case "executeConfig":
 				if b, ok := v.(bool); ok {
 					cfg.Tailwind.ExecuteConfig = b
+				}
+			}
+		}
+	case "highlight":
+		m, ok := val.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("expected object, got %T", val)
+		}
+		for k, v := range m {
+			if k == "languages" {
+				switch l := v.(type) {
+				case string:
+					cfg.Highlight.Languages = StringList{l}
+				case []interface{}:
+					cfg.Highlight.Languages = StringList(interfaceStrings(l))
 				}
 			}
 		}
@@ -904,6 +1190,49 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 			case "directive":
 				if s, ok := v.(string); ok {
 					cfg.CSP.Directive = s
+				}
+			}
+		}
+	case "cache":
+		m, ok := val.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("expected object, got %T", val)
+		}
+		for k, v := range m {
+			switch k {
+			case "adapter":
+				if s, ok := v.(string); ok {
+					cfg.Cache.Adapter = s
+				}
+			case "url":
+				if s, ok := v.(string); ok {
+					cfg.Cache.URL = s
+				}
+			case "urlEnv":
+				if s, ok := v.(string); ok {
+					cfg.Cache.URLEnv = s
+				}
+			case "prefix":
+				if s, ok := v.(string); ok {
+					cfg.Cache.Prefix = s
+				}
+			case "timeoutMs":
+				switch n := v.(type) {
+				case int64:
+					cfg.Cache.TimeoutMs = int(n)
+				case float64:
+					cfg.Cache.TimeoutMs = int(n)
+				}
+			case "ttlSeconds":
+				switch n := v.(type) {
+				case int64:
+					cfg.Cache.TTLSeconds = int(n)
+				case float64:
+					cfg.Cache.TTLSeconds = int(n)
+				}
+			case "options":
+				if o, ok := v.(map[string]interface{}); ok {
+					cfg.Cache.Options = o
 				}
 			}
 		}
@@ -935,6 +1264,20 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 				case float64:
 					cfg.SSR.MaxCacheSize = int(n)
 				}
+			case "nodeHeapLimit":
+				switch n := v.(type) {
+				case int64:
+					cfg.SSR.NodeHeapLimit = int(n)
+				case float64:
+					cfg.SSR.NodeHeapLimit = int(n)
+				}
+			case "cacheMemory":
+				switch n := v.(type) {
+				case int64:
+					cfg.SSR.CacheMemory = int(n)
+				case float64:
+					cfg.SSR.CacheMemory = int(n)
+				}
 			case "middlewareRuntime":
 				if s, ok := v.(string); ok {
 					cfg.SSR.MiddlewareRuntime = s
@@ -942,6 +1285,10 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 			case "apiRuntime":
 				if s, ok := v.(string); ok {
 					cfg.SSR.APIRuntime = s
+				}
+			case "scriptcStrict":
+				if b, ok := v.(bool); ok {
+					cfg.SSR.ScriptcStrict = b
 				}
 			case "apiWorkers":
 				switch n := v.(type) {
@@ -1039,6 +1386,26 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 			if b, ok := m["permanent"].(bool); ok {
 				rd.Permanent = b
 			}
+			if v, ok := m["statusCode"]; ok && v != nil {
+				n, isNum := v.(float64)
+				if !isNum || !IsRedirectStatus(int(n)) || float64(int(n)) != n {
+					return fmt.Errorf("redirects[%d].statusCode: expected 301, 302, 303, 307 or 308, got %v", i, v)
+				}
+				rd.StatusCode = int(n)
+			}
+			if b, ok := m["basePath"].(bool); ok {
+				rd.BasePath = &b
+			}
+			if n, ok := m["statusCode"].(float64); ok {
+				rd.StatusCode = int(n)
+			}
+			var err error
+			if rd.Has, err = routeConditions(m["has"]); err != nil {
+				return fmt.Errorf("redirects[%d].has: %w", i, err)
+			}
+			if rd.Missing, err = routeConditions(m["missing"]); err != nil {
+				return fmt.Errorf("redirects[%d].missing: %w", i, err)
+			}
 			cfg.Redirects = append(cfg.Redirects, rd)
 		}
 	case "rewrites":
@@ -1057,6 +1424,13 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 			}
 			if s, ok := m["destination"].(string); ok {
 				rw.Destination = s
+			}
+			var err error
+			if rw.Has, err = routeConditions(m["has"]); err != nil {
+				return fmt.Errorf("rewrites[%d].has: %w", i, err)
+			}
+			if rw.Missing, err = routeConditions(m["missing"]); err != nil {
+				return fmt.Errorf("rewrites[%d].missing: %w", i, err)
 			}
 			cfg.Rewrites = append(cfg.Rewrites, rw)
 		}
@@ -1083,6 +1457,9 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 		if arr, ok := m["locales"].([]interface{}); ok {
 			cfg.I18n.Locales = interfaceStrings(arr)
 		}
+		if mm, ok := m["localeLabels"].(map[string]interface{}); ok {
+			cfg.I18n.LocaleLabels = interfaceStringMap(mm)
+		}
 		if s, ok := m["routing"].(string); ok {
 			cfg.I18n.Routing = s
 		}
@@ -1097,6 +1474,9 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 		if arr, ok := m["versions"].([]interface{}); ok {
 			cfg.Versions.Versions = interfaceStrings(arr)
 		}
+		if mm, ok := m["labels"].(map[string]interface{}); ok {
+			cfg.Versions.Labels = interfaceStringMap(mm)
+		}
 		if b, ok := m["banner"].(bool); ok {
 			cfg.Versions.Banner = &b
 		}
@@ -1107,7 +1487,49 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 		}
 		cfg.Output = s
 	default:
-		// Unknown config keys are silently ignored for forward compatibility
+		// Keys without a dedicated case are applied by JSON round-trip, so a new
+		// Config field needs no per-key switch entry here. Unknown keys are
+		// ignored (and reported by UnknownKeyWarnings) for forward compatibility.
+		data, err := json.Marshal(map[string]interface{}{key: val})
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(data, cfg); err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
 	}
 	return nil
+}
+
+// applyNormalizedKeys applies the keys whose Config fields are json:"-" because
+// each accepts several forms. Decoding JSON alone would drop them.
+func applyNormalizedKeys(data []byte, cfg *Config) error {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	for _, key := range []string{"viewTransitions", "ppr"} {
+		if val, ok := raw[key]; ok {
+			if err := applyConfigProp(cfg, key, val); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// routeConditions reads a has or missing array of { type, key, value }.
+func routeConditions(v interface{}) ([]RouteCondition, error) {
+	if v == nil {
+		return nil, nil
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var out []RouteCondition
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, fmt.Errorf("expected an array of { type, key, value } objects")
+	}
+	return out, nil
 }

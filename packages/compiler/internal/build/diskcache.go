@@ -8,9 +8,15 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
+	"github.com/kratejs/krate/packages/compiler/internal/diag"
+	"github.com/kratejs/krate/packages/compiler/internal/jsvalue"
+	"github.com/kratejs/krate/packages/compiler/internal/renderer"
+	"github.com/kratejs/krate/packages/compiler/internal/resolver"
 	krateversion "github.com/kratejs/krate/packages/compiler/internal/version"
 )
 
@@ -23,15 +29,34 @@ import (
 // asset copies, worker/chunk registration, dep graph - are re-applied) and the
 // page pipeline is skipped.
 type buildDiskCache struct {
-	dir         string
-	cfgHash     string
-	fingerprint string
-	enabled     bool
+	dir           string
+	pagesDir      string
+	cfgHash       string
+	contentHash   string
+	envHash       string
+	staticRuntime bool
+	fingerprint   string
+	enabled       bool
+	// resolution is projectResolutionStamp; locked reports a lockfile, which
+	// stands for every installed package file (see keyDeps).
+	resolution string
+	locked     bool
+	realPaths  sync.Map
 
-	mu     sync.Mutex
-	memo   map[string]cachedFileHash
-	hits   int64
-	misses int64
+	// perBuild trusts a file's hash for the rest of the build once taken:
+	// a one-shot build reads its inputs while nothing edits them, and the
+	// pages share most of their files.
+	perBuild bool
+	// built holds the hashes taken this build when perBuild is set ("" for
+	// a file that is missing), read without a lock: every page asks for
+	// most of them.
+	built sync.Map
+
+	dirOnce sync.Once
+	mu      sync.Mutex
+	memo    map[string]cachedFileHash
+	hits    int64
+	misses  int64
 }
 
 type cachedFileHash struct {
@@ -41,7 +66,7 @@ type cachedFileHash struct {
 }
 
 // diskPageEntry is the serialized form of a cached page. Program is
-// intentionally omitted (checks treat a nil Program as "AST rules skipped").
+// not stored; quality checks re-parse the source when they need an AST.
 type diskPageEntry struct {
 	Key         string
 	OutName     string
@@ -50,11 +75,22 @@ type diskPageEntry struct {
 	ScriptHTML  string
 	StyleHTML   string
 	HydrationJS string
+	// RuntimeRefs keeps a recorded empty set distinct from nil (not
+	// recorded), so a replay decides runtime features as the cold build did.
+	RuntimeRefs []string
 	JSFile      string
 	JSBytes     []byte
-	CSS         string
-	HasJS       bool
-	HasCSS      bool
+	// MapBytes is the page script's source map of a dev build.
+	MapBytes []byte
+	// SharedScopes are the component templates the page script calls; the
+	// shared chunks are rebuilt from them on every build.
+	SharedScopes []renderer.SharedScope
+	// VendorEntries are the shared vendor entries the page script reads;
+	// their chunks are rebuilt on every build too.
+	VendorEntries []vendorEntryRef
+	CSS           string
+	HasJS         bool
+	HasCSS        bool
 	// HasCSSSignals records whether the page emitted CSS-signal rules. It drives
 	// the per-variant stylesheet split and the UA sibling documents, so a cache
 	// replay without it would silently skip them.
@@ -65,18 +101,51 @@ type diskPageEntry struct {
 	LoadingHTML   string
 	Mode          int
 	Revalidate    int
+	Lang          string
 	SourcePath    string
 
 	DynamicParams     bool
 	StaticOnly        bool
 	IsDynamicTemplate bool
 
+	// Warnings are the page's build warnings, replayed on a cache hit.
+	Warnings []diag.Diagnostic
+
 	Deps        []string
-	DepHashes   []string
 	AssetFiles  map[string]string
 	WorkerFiles map[string]string
 	WorkerEsm   []string
 	DynImports  map[string]string
+	// IslandEntries are the island chunk entries of the page; a replay
+	// registers them so the site-wide island bundle still contains them.
+	IslandEntries []islandEntry
+
+	// What a request-time page hands the server bundle, prerender and
+	// manifest passes.
+	Regions           []Region
+	GoBaked           map[string]string
+	ServerPage        bool
+	Prerender         bool
+	PrerenderRequired bool
+	PrerenderSeedISR  bool
+	ServerExports     []ServerExport
+	MetadataSegments  []metaSegment
+	MetadataPageFiles string
+	ClientBoundaries  []ClientBoundary
+	ServerActions     bool
+	ComposedLayouts   []string
+	IslandStubs       *islandServerStubs
+	// ChunkBoundaries are every boundary whose chunk check the page waited
+	// for (its own and its layouts'). A replay asks for their chunks again,
+	// which registers their island entries the way the build did.
+	ChunkBoundaries []ClientBoundary
+	// LazyFiles are the lazy chunk files written next to the page script,
+	// by name.
+	LazyFiles map[string]string
+	// IslandLoader records that the page wrote the island loader chunk.
+	IslandLoader bool
+	// Params are the params of a generateStaticParams page.
+	Params map[string]string
 }
 
 // diskCacheEnabled reports whether the cross-run page cache is active. It is
@@ -101,6 +170,7 @@ func newBuildDiskCache(root, cfgHash string, enabled bool) *buildDiskCache {
 		enabled: enabled,
 		memo:    map[string]cachedFileHash{},
 	}
+	c.pagesDir = filepath.Join(c.dir, "pages")
 	c.fingerprint = c.fingerprintFor("")
 	return c
 }
@@ -109,14 +179,72 @@ func newBuildDiskCache(root, cfgHash string, enabled bool) *buildDiskCache {
 // fingerprint so content edits invalidate cached pages.
 func (c *buildDiskCache) setContentHash(contentHash string) {
 	c.mu.Lock()
+	c.contentHash = contentHash
 	c.fingerprint = c.fingerprintFor(contentHash)
+	c.mu.Unlock()
+}
+
+// setStaticRuntime folds into the fingerprint whether page scripts call the
+// runtime entry points without probing, which the installed runtime decides.
+func (c *buildDiskCache) setStaticRuntime(static bool) {
+	c.mu.Lock()
+	c.staticRuntime = static
+	c.fingerprint = c.fingerprintFor(c.contentHash)
+	c.mu.Unlock()
+}
+
+// setResolution folds the lockfiles, package.json and tsconfig files into the
+// fingerprint.
+func (c *buildDiskCache) setResolution(root string) {
+	stamp, locked := projectResolutionStamp(root)
+	c.mu.Lock()
+	c.resolution, c.locked = stamp, locked
+	c.fingerprint = c.fingerprintFor(c.contentHash)
+	c.mu.Unlock()
+}
+
+// keyDeps drops from deps the files of installed packages when a lockfile
+// pins them: the lockfile is in the fingerprint, and a page's module graph
+// holds thousands of them. A workspace package or a linked one resolves
+// outside node_modules and stays a dependency.
+func (c *buildDiskCache) keyDeps(deps []string) []string {
+	if !c.locked {
+		return deps
+	}
+	out := make([]string, 0, len(deps))
+	for _, d := range deps {
+		real, ok := c.realPaths.Load(d)
+		if !ok {
+			r, err := filepath.EvalSymlinks(d)
+			if err != nil {
+				r = d
+			}
+			c.realPaths.Store(d, r)
+			real = r
+		}
+		if strings.Contains(filepath.ToSlash(real.(string)), "/node_modules/") {
+			continue
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// setEnvHash folds the environment values that are baked into pages (the
+// KRATE_PUBLIC_ values, the mode and the .env files) into the fingerprint, so
+// changing one rebuilds the pages instead of replaying output built with the
+// old value.
+func (c *buildDiskCache) setEnvHash(envHash string) {
+	c.mu.Lock()
+	c.envHash = envHash
+	c.fingerprint = c.fingerprintFor(c.contentHash)
 	c.mu.Unlock()
 }
 
 // diskCacheSchema is bumped whenever the shape or the semantics of cached page
 // output change (e.g. new emit passes such as DCE or source maps) so entries
 // written by an older pipeline can never be replayed.
-var diskCacheSchema = "3"
+var diskCacheSchema = "9"
 
 var (
 	buildStampOnce  sync.Once
@@ -148,18 +276,42 @@ func compilerBuildStamp() string {
 // fingerprintFor is the build-wide cache namespace: compiler build stamp +
 // cache schema + the resolved config + the content-collection hash.
 func (c *buildDiskCache) fingerprintFor(contentHash string) string {
-	sum := sha256.Sum256([]byte(compilerBuildStamp() + "\x00" + diskCacheSchema + "\x00" + c.cfgHash + "\x00" + contentHash))
+	// A page can bake the build clock (new Date(), Date.now()); the instant
+	// SOURCE_DATE_EPOCH names is part of what it was built from.
+	epoch := ""
+	if t, ok := jsvalue.SourceDateEpoch(); ok {
+		epoch = strconv.FormatInt(t.Unix(), 10)
+	}
+	sum := sha256.Sum256([]byte(compilerBuildStamp() + "\x00" + diskCacheSchema + "\x00" + c.cfgHash + "\x00" + contentHash + "\x00" + epoch + "\x00" + c.envHash + "\x00" + c.resolution + "\x00" + strconv.FormatBool(c.staticRuntime)))
 	return hex.EncodeToString(sum[:])
 }
 
+// Small cached inputs are re-hashed on every lookup: an editor or build step can
+// preserve mtime while changing bytes, and a same-size edit would otherwise
+// replay a stale page.
+const diskCacheVerifyLimit = 512 << 10
+
 func (c *buildDiskCache) hashFile(path string) (string, bool) {
-	fi, err := os.Stat(path)
-	if err != nil || fi.IsDir() {
+	if c.perBuild {
+		if v, ok := c.built.Load(path); ok {
+			h := v.(string)
+			return h, h != ""
+		}
+		h, ok := c.hashFileChecked(path)
+		c.built.Store(path, h)
+		return h, ok
+	}
+	return c.hashFileChecked(path)
+}
+
+func (c *buildDiskCache) hashFileChecked(path string) (string, bool) {
+	s := resolver.StatPath(path)
+	if !s.Exists || s.IsDir {
 		return "", false
 	}
-	mtime, size := fi.ModTime().UnixNano(), fi.Size()
+	mtime, size := s.Mtime.UnixNano(), s.Size
 	c.mu.Lock()
-	if h, ok := c.memo[path]; ok && h.mtime == mtime && h.size == size {
+	if h, ok := c.memo[path]; ok && h.mtime == mtime && h.size == size && (c.perBuild || size > diskCacheVerifyLimit) {
 		c.mu.Unlock()
 		return h.hash, true
 	}
@@ -177,9 +329,9 @@ func (c *buildDiskCache) hashFile(path string) (string, bool) {
 	return hash, true
 }
 
-// computeKey hashes (fingerprint + sorted deps with their content hashes).
-// ok=false when any dep is missing.
-func (c *buildDiskCache) computeKey(deps []string) (key string, sorted, hashes []string, ok bool) {
+// computeKey hashes (fingerprint + route signature + sorted deps with their
+// content hashes). ok=false when any dep is missing.
+func (c *buildDiskCache) computeKey(deps []string, routeSig string) (key string, sorted, hashes []string, ok bool) {
 	sorted = append([]string(nil), deps...)
 	sort.Strings(sorted)
 	hashes = make([]string, len(sorted))
@@ -193,6 +345,8 @@ func (c *buildDiskCache) computeKey(deps []string) (key string, sorted, hashes [
 	h := sha256.New()
 	h.Write([]byte(c.fingerprint))
 	h.Write([]byte{0})
+	h.Write([]byte(routeSig))
+	h.Write([]byte{0})
 	for i := range sorted {
 		h.Write([]byte(sorted[i]))
 		h.Write([]byte{0})
@@ -204,7 +358,7 @@ func (c *buildDiskCache) computeKey(deps []string) (key string, sorted, hashes [
 
 func (c *buildDiskCache) entryPath(page string) string {
 	sum := sha256.Sum256([]byte(filepath.ToSlash(page)))
-	return filepath.Join(c.dir, "pages", hex.EncodeToString(sum[:])+".json")
+	return filepath.Join(c.pagesDir, hex.EncodeToString(sum[:])+".json")
 }
 
 func (c *buildDiskCache) load(page string) (*diskPageEntry, bool) {
@@ -227,9 +381,10 @@ func (c *buildDiskCache) save(page string, e *diskPageEntry) {
 		return
 	}
 	p := c.entryPath(page)
-	if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
-		return
-	}
+	c.dirOnce.Do(func() {
+		_ = os.MkdirAll(c.pagesDir, 0755)
+		writeCacheStamp(c.dir)
+	})
 	data, err := json.Marshal(e)
 	if err != nil {
 		return
@@ -250,4 +405,36 @@ func (c *buildDiskCache) markMiss() { atomic.AddInt64(&c.misses, 1) }
 func (c *buildDiskCache) string() string {
 	h, m := c.stats()
 	return fmt.Sprintf("%d hit / %d miss", h, m)
+}
+
+// loadJSON reads the entry id of a cached step other than a page into v.
+func (c *buildDiskCache) loadJSON(id string, v any) bool {
+	if !c.enabled {
+		return false
+	}
+	data, err := os.ReadFile(c.entryPath(id))
+	if err != nil {
+		return false
+	}
+	return json.Unmarshal(data, v) == nil
+}
+
+// saveJSON writes v as the entry id.
+func (c *buildDiskCache) saveJSON(id string, v any) {
+	if !c.enabled {
+		return
+	}
+	p := c.entryPath(id)
+	c.dirOnce.Do(func() {
+		_ = os.MkdirAll(c.pagesDir, 0755)
+		writeCacheStamp(c.dir)
+	})
+	data, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	tmp := p + ".tmp"
+	if os.WriteFile(tmp, data, 0644) == nil {
+		_ = os.Rename(tmp, p)
+	}
 }

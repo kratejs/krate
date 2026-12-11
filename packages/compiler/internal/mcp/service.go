@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/kratejs/krate/packages/compiler/internal/astjson"
 	"github.com/kratejs/krate/packages/compiler/internal/astprint"
 	"github.com/kratejs/krate/packages/compiler/internal/build"
 	"github.com/kratejs/krate/packages/compiler/internal/check"
@@ -30,20 +29,58 @@ import (
 
 // Options configures a Service.
 type Options struct {
-	Root    string
-	Cfg     *config.Config
-	Env     map[string]string
-	Verbose bool
+	Root string
+	// ExtraRoots are additional read/index workspace roots. The primary Root
+	// remains the build and write root.
+	ExtraRoots []WorkspaceRoot
+	Cfg        *config.Config
+	Env        map[string]string
+	Verbose    bool
+	// AllowTasks enables gated tasks (dev, browser, typecheck, format, test)
+	// on top of the policy file, e.g. from krate mcp --allow-tasks.
+	AllowTasks []string
+	// Tools selects the tool profile: "core" (default) or "all".
+	Tools string
+	// Reload re-reads the project config. When set, the service reloads it
+	// after krate.config.* or tsconfig.json changes on disk.
+	Reload func() (*config.Config, error)
+}
+
+// WorkspaceRoot is an additional multi-root workspace entry.
+type WorkspaceRoot struct {
+	Name string
+	Path string
 }
 
 // Service implements the MCP tools and resources over one in-process Builder.
 type Service struct {
-	root    string
-	cfg     *config.Config
-	env     map[string]string
-	verbose bool
-	builder *build.Builder
-	policy  *Policy
+	root                    string
+	cfg                     *config.Config
+	env                     map[string]string
+	verbose                 bool
+	builder                 *build.Builder
+	policy                  *Policy
+	notifyMu                sync.Mutex
+	notifyResource          []func(string)
+	notifyLog               []func(level, message string)
+	auditMu                 sync.Mutex
+	auditPath               string
+	secretValues            []string
+	policyLiteralRedactions []string
+	roots                   []workspaceRoot
+	index                   *workspaceIndex
+	dev                     devManager
+	ins                     insightState
+
+	// cfgMu guards cfg and builder, which refreshConfig swaps after the
+	// config files change. Tool calls hold it for reading.
+	cfgMu    sync.RWMutex
+	reload   func() (*config.Config, error)
+	cfgStamp string
+	// extraTasks and toolsOption come from the command line.
+	extraTasks  []string
+	toolsOption string
+	cfgErr      error
 
 	// runMu serializes write operations and build/check (which swap os.Stdout
 	// during stdout capture) so concurrent requests never race.
@@ -52,13 +89,43 @@ type Service struct {
 
 // NewService creates a Service and its session Builder.
 func NewService(opts Options) *Service {
+	policy := loadPolicy(opts.Root)
+	roots := []workspaceRoot{{Name: "", Path: opts.Root}}
+	names := map[string]bool{}
+	for _, extra := range opts.ExtraRoots {
+		name := strings.TrimSpace(extra.Name)
+		path := strings.TrimSpace(extra.Path)
+		if path == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
+		if name == "" {
+			name = filepath.Base(filepath.Clean(path))
+		}
+		if name == "" || names[name] {
+			continue
+		}
+		names[name] = true
+		roots = append(roots, workspaceRoot{Name: name, Path: path})
+	}
 	return &Service{
-		root:    opts.Root,
-		cfg:     opts.Cfg,
-		env:     opts.Env,
-		verbose: opts.Verbose,
-		builder: newBuilder(opts),
-		policy:  loadPolicy(opts.Root),
+		root:                    opts.Root,
+		cfg:                     opts.Cfg,
+		env:                     opts.Env,
+		verbose:                 opts.Verbose,
+		builder:                 newBuilder(opts),
+		policy:                  policy,
+		auditPath:               policy.auditLogPath(),
+		secretValues:            secretEnvValues(opts.Env),
+		policyLiteralRedactions: append([]string(nil), policy.Redact...),
+		roots:                   roots,
+		index:                   newWorkspaceIndex(),
+		reload:                  opts.Reload,
+		extraTasks:              opts.AllowTasks,
+		toolsOption:             opts.Tools,
+		cfgStamp:                configStamp(opts.Root, opts.Cfg),
 	}
 }
 
@@ -72,18 +139,138 @@ func newBuilder(opts Options) *build.Builder {
 	return b
 }
 
+func (s *Service) workspaceRoots() []workspaceRoot {
+	return append([]workspaceRoot(nil), s.roots...)
+}
+
+func (s *Service) findWorkspaceRoot(name string) (workspaceRoot, bool) {
+	for _, root := range s.roots {
+		if root.Name == name {
+			return root, true
+		}
+	}
+	return workspaceRoot{}, false
+}
+
+// resolveWorkspacePath resolves a path in the primary root or a secondary root
+// addressed as `name:path`. Absolute paths and traversal are rejected.
+func (s *Service) resolveWorkspacePath(target string) (abs, rel, root string, err error) {
+	if i := strings.IndexByte(target, ':'); i > 0 {
+		rootName := target[:i]
+		if wr, ok := s.findWorkspaceRoot(rootName); ok && rootName != "" {
+			clean := target[i+1:]
+			if clean == "" {
+				return "", "", "", fmt.Errorf("empty path")
+			}
+			abs, rel, err = resolveWithinRoot(wr.Path, clean)
+			return abs, rel, rootName, err
+		}
+	}
+	abs, rel, err = s.resolveProjectPath(target)
+	if err != nil {
+		if la, lr, ok := s.linkedPackagePath(target); ok {
+			return la, lr, "", nil
+		}
+	}
+	return abs, rel, "", err
+}
+
+// linkedPackagePath allows reading inside a package that node_modules links
+// to from outside the project (pnpm workspaces, npm link), so an agent can
+// read a dependency's types and README. Only node_modules/<pkg> or
+// node_modules/@scope/<pkg> links to a directory with a package.json qualify,
+// the path keeps its lexical node_modules/... form for the policy checks, and
+// writes never use this (resolveEditTarget does not call it).
+func (s *Service) linkedPackagePath(target string) (abs, rel string, ok bool) {
+	clean := normalizeRel(filepath.ToSlash(target))
+	if filepath.IsAbs(target) || strings.Contains(clean, "\x00") {
+		return "", "", false
+	}
+	parts := strings.Split(clean, "/")
+	for _, part := range parts {
+		if part == ".." || part == "" {
+			return "", "", false
+		}
+	}
+	if len(parts) < 2 || parts[0] != "node_modules" {
+		return "", "", false
+	}
+	pkgLen := 2
+	if strings.HasPrefix(parts[1], "@") {
+		pkgLen = 3
+	}
+	if len(parts) < pkgLen {
+		return "", "", false
+	}
+	pkgDir := filepath.Join(s.root, filepath.FromSlash(strings.Join(parts[:pkgLen], "/")))
+	info, err := os.Lstat(pkgDir)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return "", "", false
+	}
+	real, err := filepath.EvalSymlinks(pkgDir)
+	if err != nil {
+		return "", "", false
+	}
+	if st, err := os.Stat(filepath.Join(real, "package.json")); err != nil || st.IsDir() {
+		return "", "", false
+	}
+	// Inside the package, links must not lead out of it.
+	full := filepath.Join(real, filepath.FromSlash(strings.Join(parts[pkgLen:], "/")))
+	if resolved, ok := evalDeepest(full); !ok || !withinDir(real, resolved) {
+		return "", "", false
+	}
+	if s.policy != nil && s.policy.deniedLexical(clean) {
+		return "", "", false
+	}
+	return filepath.Join(s.root, filepath.FromSlash(clean)), clean, true
+}
+
+// withinDir reports whether p is dir or below it.
+func withinDir(dir, p string) bool {
+	back, err := filepath.Rel(dir, p)
+	return err == nil && back != ".." && !strings.HasPrefix(back, ".."+string(filepath.Separator))
+}
+
+func resolveWithinRoot(root, target string) (abs, rel string, err error) {
+	if target == "" {
+		return "", "", fmt.Errorf("empty path")
+	}
+	if filepath.IsAbs(target) {
+		return "", "", fmt.Errorf("invalid path: %s", target)
+	}
+	clean := filepath.ToSlash(target)
+	if strings.Contains(clean, "\x00") {
+		return "", "", fmt.Errorf("invalid path: %s", target)
+	}
+	abs, err = pluginapi.SafeJoin(root, clean)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid path (outside the workspace root): %s", target)
+	}
+	pr, relErr := filepath.Rel(root, abs)
+	if relErr != nil {
+		return "", "", fmt.Errorf("invalid path (outside the workspace root): %s", target)
+	}
+	return abs, filepath.ToSlash(pr), nil
+}
+
 // Register installs every tool, resource, template, prompt, and completion on
 // the MCP server.
 func (s *Service) Register(srv *Server) {
+	s.notifyMu.Lock()
+	s.notifyResource = append(s.notifyResource, srv.NotifyResourceUpdated)
+	s.notifyLog = append(s.notifyLog, srv.NotifyLog)
+	s.notifyMu.Unlock()
+	srv.SetRedactor(s.redact)
+	srv.SetAuditHook(s.recordAudit)
 	// read tools
-	srv.RegisterTool(Tool{
+	s.reg(srv, Tool{
 		Name:        "list_routes",
 		Description: "List every route in the project with its source file, render mode, and dynamic params.",
 		InputSchema: objSchema(nil),
 		Annotations: readOnlyAnnotations("List Routes"),
 		Handler:     s.toolListRoutes,
 	})
-	srv.RegisterTool(Tool{
+	s.reg(srv, Tool{
 		Name:        "read_page",
 		Description: "Read a page by route (e.g. /about) or source path. Returns the requested format(s): source (raw file text), ast (kind-tagged document), or html (rendered output when built).",
 		InputSchema: objSchema(map[string]any{
@@ -94,33 +281,44 @@ func (s *Service) Register(srv *Server) {
 		Annotations: readOnlyAnnotations("Read Page"),
 		Handler:     s.toolReadPage,
 	})
-	srv.RegisterTool(Tool{
+	s.reg(srv, Tool{
 		Name:        "search_docs",
-		Description: "Search Krate's own framework documentation (embedded in the compiler) for a query, returning ranked pages with short excerpts. Searches Krate usage — not the current project's content. Read the full page with the krate://docs/{slug} resource, or pass full:true to include each hit's cleaned full text.",
+		Description: "Search Krate's own framework documentation (embedded in the compiler) for a query, returning ranked pages with short excerpts. Searches Krate usage - not the current project's content. Pass slug (from a result) to read that whole page in chunks, or full:true to include the start of each hit's text.",
 		InputSchema: objSchema(map[string]any{
-			"query":    strSchema("Search query"),
+			"query":    strSchema("Search query (required unless slug is given)"),
+			"slug":     strSchema("Read one docs page by slug from an earlier result, e.g. features/server-actions"),
+			"offset":   numSchema("Character offset when reading a page by slug (use nextOffset)"),
 			"limit":    numSchema("Maximum results (default 8)"),
-			"full":     boolSchema("Include each hit's full cleaned text in a content field (default false)"),
+			"full":     boolSchema("Include up to 6000 characters of each hit's cleaned text (24000 in total; default false)"),
 			"maxChars": numSchema("Excerpt window size in characters (default 240; only affects excerpt, not full)"),
-		}, "query"),
+		}),
 		Annotations: readOnlyAnnotations("Search Docs"),
 		Handler:     s.toolSearchDocs,
 	})
-	srv.RegisterTool(Tool{
+	s.reg(srv, Tool{
 		Name:        "build",
 		Description: "Build the site and return diagnostics plus a per-route summary. Read-only with respect to source files.",
 		InputSchema: objSchema(nil),
 		Annotations: rebuildToolAnnotations("Build Site"),
 		Handler:     s.toolBuild,
 	})
-	srv.RegisterTool(Tool{
+	s.reg(srv, Tool{
 		Name:        "check",
 		Description: "Run the compiler-enforced quality gates (a11y/SEO/perf) against the site, building first when needed.",
 		InputSchema: objSchema(nil),
 		Annotations: rebuildToolAnnotations("Run Quality Checks"),
 		Handler:     s.toolCheck,
 	})
-	srv.RegisterTool(Tool{
+	s.reg(srv, Tool{
+		Name:        "run_task",
+		Description: "Run an allowlisted project task: build, check, test, or typecheck. build/check run in-process; test/typecheck run the project's npm script without a shell.",
+		InputSchema: objSchema(map[string]any{
+			"task": enumSchema("Task to run", "build", "check", "test", "typecheck"),
+		}, "task"),
+		Annotations: rebuildToolAnnotations("Run Task"),
+		Handler:     s.toolRunTask,
+	})
+	s.reg(srv, Tool{
 		Name:        "explain",
 		Description: "Explain a route from the compiled site graph: render mode, source, dependencies, dependents, and emitted output files. Builds the site to populate the graph.",
 		InputSchema: objSchema(map[string]any{
@@ -130,8 +328,114 @@ func (s *Service) Register(srv *Server) {
 		Handler:     s.toolExplain,
 	})
 
+	s.reg(srv, Tool{
+		Name:        "search_project",
+		Description: "Search project source and content files (literal or regex) with optional glob, context lines, and pagination.",
+		InputSchema: objSchema(map[string]any{
+			"query":         strSchema("Text or regular expression to find"),
+			"regex":         boolSchema("Treat query as a regular expression (default false)"),
+			"caseSensitive": boolSchema("Case-sensitive search (default false)"),
+			"glob":          strSchema("Optional path glob, e.g. src/**/*.tsx"),
+			"root":          strSchema("Optional workspace root name"),
+			"context":       numSchema("Context lines before and after each match (default 2, max 10)"),
+			"limit":         numSchema("Maximum matches (default 100, max 500)"),
+			"cursor":        strSchema("Opaque cursor from a previous search_project result"),
+		}, "query"),
+		Annotations: readOnlyAnnotations("Search Project"),
+		Handler:     s.toolSearchProject,
+	})
+	s.reg(srv, Tool{
+		Name:        "read_files",
+		Description: "Read several project files in one call, with per-file byte caps and policy checks.",
+		InputSchema: objSchema(map[string]any{
+			"path":  strSchema("Single project-relative path"),
+			"paths": map[string]any{"type": "array", "items": strSchema("Project-relative path")},
+			"root":  strSchema("Optional workspace root name applied to unprefixed paths"),
+		}),
+		Annotations: readOnlyAnnotations("Read Files"),
+		Handler:     s.toolReadFiles,
+	})
+	s.reg(srv, Tool{
+		Name:        "get_diagnostics",
+		Description: "Run a build and then the quality checks, returning structured diagnostics with file, line/column, code, severity, hint and source: \"build\" for compile errors that fail the build, \"check\" for a11y/SEO/perf findings on the built pages. Pass check:false for build errors only.",
+		InputSchema: objSchema(map[string]any{
+			"check": boolSchema("Also run quality checks (default true)"),
+			"route": strSchema("Optional route filter for check findings"),
+		}),
+		Annotations: rebuildToolAnnotations("Get Diagnostics"),
+		Handler:     s.toolGetDiagnostics,
+	})
+	s.reg(srv, Tool{
+		Name:        "find_references",
+		Description: "Find source references to a symbol across project files. Returns file, line, column, and surrounding context.",
+		InputSchema: objSchema(map[string]any{
+			"symbol":            strSchema("Symbol or identifier to find"),
+			"root":              strSchema("Optional workspace root name"),
+			"glob":              strSchema("Optional path glob"),
+			"context":           numSchema("Context lines (default 1)"),
+			"limit":             numSchema("Maximum references (default 100)"),
+			"includeDefinition": boolSchema("Include declaration sites in references (default true)"),
+		}, "symbol"),
+		Annotations: readOnlyAnnotations("Find References"),
+		Handler:     s.toolFindReferences,
+	})
+	s.reg(srv, Tool{
+		Name:        "workspace_symbols",
+		Description: "Search the incremental semantic symbol index across the primary root and configured multi-root workspaces. Returns declarations with kind, exported state, root, path, and location.",
+		InputSchema: objSchema(map[string]any{
+			"query":  strSchema("Case-insensitive name substring (optional)"),
+			"kind":   enumSchema("Declaration kind filter", "function", "class", "variable"),
+			"root":   strSchema("Optional workspace root name"),
+			"glob":   strSchema("Optional path glob inside the root"),
+			"limit":  numSchema("Maximum symbols (default 200, max 1000)"),
+			"cursor": strSchema("Opaque cursor from a previous workspace_symbols result"),
+		}),
+		Annotations: readOnlyAnnotations("Workspace Symbols"),
+		Handler:     s.toolWorkspaceSymbols,
+	})
+	s.reg(srv, Tool{
+		Name:        "impact",
+		Description: "Show routes affected by a source file, or the dependencies and dependents of a route, using the compiled site graph.",
+		InputSchema: objSchema(map[string]any{
+			"path":  strSchema("Project-relative source path"),
+			"route": strSchema("Route path"),
+		}),
+		Annotations: readOnlyAnnotations("Impact Analysis"),
+		Handler:     s.toolImpact,
+	})
+	s.reg(srv, Tool{
+		Name:        "git_diff",
+		Description: "What changed in the working tree since the last commit: branch, HEAD, every modified, added, deleted and untracked file, and a unified diff against HEAD (bounded by maxBytes). Use it for 'what did I just change' and 'my last change broke X'. Files the policy protects are named but never diffed. Outside a git repository it lists the MCP edit history instead.",
+		InputSchema: objSchema(map[string]any{
+			"path":     strSchema("Limit to one project-relative file or directory"),
+			"maxBytes": numSchema("Maximum diff bytes (default 20000)"),
+		}),
+		Annotations: readOnlyAnnotations("Git Diff"),
+		Handler:     s.toolGitDiff,
+	})
+	s.reg(srv, Tool{
+		Name:        "list_changes",
+		Description: "List recent MCP transactions, including their IDs, files, timestamps, and undone state.",
+		InputSchema: objSchema(map[string]any{
+			"limit":  numSchema("Maximum transactions (default 10)"),
+			"cursor": strSchema("Opaque cursor from a previous list_changes result"),
+		}),
+		Annotations: readOnlyAnnotations("List Changes"),
+		Handler:     s.toolListChanges,
+	})
+	s.reg(srv, Tool{
+		Name:        "get_history",
+		Description: "Alias for list_changes: recent transaction history for undo and audit.",
+		InputSchema: objSchema(map[string]any{
+			"limit":  numSchema("Maximum transactions (default 10)"),
+			"cursor": strSchema("Opaque cursor from a previous get_history result"),
+		}),
+		Annotations: readOnlyAnnotations("Get History"),
+		Handler:     s.toolListChanges,
+	})
+
 	// write tools (dry-run by default)
-	srv.RegisterTool(Tool{
+	s.reg(srv, Tool{
 		Name:        "create_page",
 		Description: "Create a new page from a template (static, content-list, detail) + optional content entry and layout. Returns a unified diff unless apply=true.",
 		InputSchema: objSchema(map[string]any{
@@ -147,56 +451,123 @@ func (s *Service) Register(srv *Server) {
 		Annotations: additiveToolAnnotations("Create Page"),
 		Handler:     s.toolCreatePage,
 	})
-	srv.RegisterTool(Tool{
-		Name:        "edit_ast",
-		Description: "Replace a page's AST with an edited kind-tagged document (from read_page). Returns a unified diff unless apply=true. Refuses files containing TypeScript constructs the parser drops.",
+	s.reg(srv, Tool{
+		Name:        "edit_file",
+		Description: "Edit any project file directly (pages, components, CSS, API routes, content, docs): provide content for a full-file replace, or find+replace for a targeted edit. Returns a unified diff unless apply=true. Editable JS/TS source is re-parsed and the edit is refused if it would not parse.",
 		InputSchema: objSchema(map[string]any{
-			"route":  strSchema("Route path or source path"),
-			"source": strSchema("Page source path (alternative to route)"),
-			"ast":    strSchema("Kind-tagged AST document (JSON)"),
-			"apply":  boolSchema("Write the file (default false: dry-run)"),
-		}, "ast"),
-		Annotations: destructiveToolAnnotations("Edit Page AST"),
-		Handler:     s.toolEditAST,
+			"path":           strSchema("Project-relative file path (e.g. src/pages/about.tsx, src/styles/main.css, src/content/blog/hello.md)"),
+			"route":          strSchema("A page route (e.g. /about) instead of path; a project-relative path also works here"),
+			"content":        strSchema("Full new file content (full replace; creates the file when it does not exist)"),
+			"find":           strSchema("Exact text to replace; must match once unless replaceAll is true"),
+			"replace":        strSchema("Replacement text for find"),
+			"replaceAll":     boolSchema("Allow replacing all occurrences of find (default false)"),
+			"expectedSha256": strSchema("Optional SHA-256 of the content the caller read; refuses stale edits"),
+			"expectedMtime":  numSchema("Optional file mtime (Unix seconds); refuses stale edits"),
+			"apply":          boolSchema("Write the file (default false: dry-run)"),
+		}),
+		Annotations: destructiveToolAnnotations("Edit File"),
+		Handler:     s.toolEditFile,
 	})
-	srv.RegisterTool(Tool{
-		Name:        "edit_page",
-		Description: "Edit a page or any project file's source directly (no AST required): provide content for a full-file replace, or find+replace for a targeted in-place edit. Returns a unified diff unless apply=true. Editable source (.ts/.tsx/.js/.jsx) is re-parsed and the edit is refused if it would not parse.",
+	s.reg(srv, Tool{
+		Name:        "apply_patch",
+		Description: "Apply a unified diff to one or many files as one atomic transaction. Context must match exactly. Supports create, modify, delete, and rename. Returns a dry-run diff unless apply=true.",
 		InputSchema: objSchema(map[string]any{
-			"route":      strSchema("Route path (e.g. /about) or a project-relative path (e.g. src/pages/about.tsx, src/styles/main.css, src/content/blog/hello.md)"),
-			"content":    strSchema("Full new file content (full replace; creates the file when it does not exist)"),
-			"find":       strSchema("Exact text to replace; must match once unless replaceAll is true"),
-			"replace":    strSchema("Replacement text for find"),
-			"replaceAll": boolSchema("Allow replacing all occurrences of find (default false)"),
-			"apply":      boolSchema("Write the file (default false: dry-run)"),
-		}, "route"),
-		Annotations: destructiveToolAnnotations("Edit Page Source"),
-		Handler:     s.toolEditPage,
+			"patch":    strSchema("Unified diff text (git-style ---/+++/@@ format)"),
+			"expected": objOnlySchema("Optional map of project-relative path to expected SHA-256"),
+			"apply":    boolSchema("Apply the patch (default false: dry-run)"),
+		}, "patch"),
+		Annotations: destructiveToolAnnotations("Apply Patch"),
+		Handler:     s.toolApplyPatch,
 	})
-	srv.RegisterTool(Tool{
+	s.reg(srv, Tool{
+		Name:        "batch_edit",
+		Description: "Apply a list of source operations (create/replace/delete/move) as one atomic transaction. Each operation may include expectedSha256. Returns a combined diff unless apply=true.",
+		InputSchema: objSchema(map[string]any{
+			"edits": map[string]any{
+				"type":        "array",
+				"description": "Operations: {path, content|find+replace|delete|to, expectedSha256?, replaceAll?}",
+				"items":       objOnlySchema("One file operation"),
+			},
+			"apply": boolSchema("Apply the operations (default false: dry-run)"),
+		}, "edits"),
+		Annotations: destructiveToolAnnotations("Batch Edit"),
+		Handler:     s.toolBatchEdit,
+	})
+	s.reg(srv, Tool{
+		Name:        "undo",
+		Description: "Undo the most recent applied MCP transaction. Refuses if the affected files changed afterward unless force=true.",
+		InputSchema: objSchema(map[string]any{
+			"id":    strSchema("Transaction ID (omit for the most recent)"),
+			"force": boolSchema("Undo even when files changed after the transaction (default false)"),
+		}),
+		Annotations: destructiveToolAnnotations("Undo Last Edit"),
+		Handler:     s.toolUndo,
+	})
+	s.reg(srv, Tool{
+		Name:        "apply_fix",
+		Description: "Apply an explicit repair to a source file (find/replace) with expected-hash protection. Use the diagnostic data from get_diagnostics to choose the edit.",
+		InputSchema: objSchema(map[string]any{
+			"path":           strSchema("Project-relative path"),
+			"route":          strSchema("Route path (alternative to path)"),
+			"find":           strSchema("Exact text to replace"),
+			"replace":        strSchema("Replacement text"),
+			"expectedSha256": strSchema("Optional expected source hash"),
+			"apply":          boolSchema("Apply the fix (default false: dry-run)"),
+		}, "find"),
+		Annotations: destructiveToolAnnotations("Apply Fix"),
+		Handler:     s.toolApplyFix,
+	})
+	s.reg(srv, Tool{
+		Name:        "apply_safe_fixes",
+		Description: "Apply the compiler's conservative codemods through a policy-checked transaction: lowercase events (KR5002), ignored form defaults (KR5005), and contentEditable onChange (KR5007). Dry-run by default; filter by codes and paths.",
+		InputSchema: objSchema(map[string]any{
+			"codes": map[string]any{"type": "array", "items": strSchema("Diagnostic code, e.g. KR5002")},
+			"paths": map[string]any{"type": "array", "items": strSchema("Project-relative path or glob, e.g. src/pages/**")},
+			"apply": boolSchema("Write the fixes (default false: dry-run)"),
+		}),
+		Annotations: destructiveToolAnnotations("Apply Safe Fixes"),
+		Handler:     s.toolApplySafeFixes,
+	})
+	s.reg(srv, Tool{
+		Name:        "format_file",
+		Description: "Format a TypeScript/JavaScript source file with the project's own prettier or biome. Needs \"format\" in allowTasks. Returns a diff unless apply=true.",
+		InputSchema: objSchema(map[string]any{
+			"path":           strSchema("Project-relative path"),
+			"route":          strSchema("Route path (alternative to path)"),
+			"expectedSha256": strSchema("Optional expected source hash"),
+			"apply":          boolSchema("Write the formatted file (default false: dry-run)"),
+		}),
+		Annotations: destructiveToolAnnotations("Format File"),
+		Handler:     s.toolFormatFile,
+	})
+	s.reg(srv, Tool{
 		Name:        "list_files",
 		Description: "List project files (project-relative paths), skipping node_modules/.git/dist by default. Filter with glob (supports * and **). Use this to discover components, styles, and assets before reading or editing.",
 		InputSchema: objSchema(map[string]any{
 			"dir":           strSchema("Directory to list, relative to the project root (default: the whole project)"),
+			"root":          strSchema("Optional workspace root name"),
 			"glob":          strSchema("Optional path glob filter, e.g. src/components/**/*.tsx"),
 			"recursive":     boolSchema("Recurse into subdirectories (default true)"),
 			"includeDenied": boolSchema("Include paths the policy denies (default false)"),
+			"limit":         numSchema("Maximum files per page (default 500)"),
+			"cursor":        strSchema("Opaque cursor from a previous list_files result"),
 		}),
 		Annotations: readOnlyAnnotations("List Files"),
 		Handler:     s.toolListFiles,
 	})
-	srv.RegisterTool(Tool{
+	s.reg(srv, Tool{
 		Name:        "read_file",
 		Description: "Read any project file by project-relative path. Returns text content (with a language hint) or a binary marker. Sensitive paths (environment files, keys) are refused unless allowed in .krate/mcp.json.",
 		InputSchema: objSchema(map[string]any{
 			"path": strSchema("Project-relative path, e.g. src/components/ui/button.tsx"),
+			"root": strSchema("Optional workspace root name for an unprefixed path"),
 		}, "path"),
 		Annotations: readOnlyAnnotations("Read File"),
 		Handler:     s.toolReadFile,
 	})
-	srv.RegisterTool(Tool{
+	s.reg(srv, Tool{
 		Name:        "create_file",
-		Description: "Create a new project file. Refuses to overwrite an existing file (use edit_page to modify), respects the write policy, and parse-gates editable source. Returns a unified diff unless apply=true.",
+		Description: "Create a new project file. Refuses to overwrite an existing file (use edit_file to modify), respects the write policy, and parse-gates editable source. Returns a unified diff unless apply=true.",
 		InputSchema: objSchema(map[string]any{
 			"path":    strSchema("Project-relative path to create"),
 			"content": strSchema("Full file content"),
@@ -205,7 +576,7 @@ func (s *Service) Register(srv *Server) {
 		Annotations: additiveToolAnnotations("Create File"),
 		Handler:     s.toolCreateFile,
 	})
-	srv.RegisterTool(Tool{
+	s.reg(srv, Tool{
 		Name:        "delete_file",
 		Description: "Delete a project file (files only). Respects the write policy. Returns a preview unless apply=true.",
 		InputSchema: objSchema(map[string]any{
@@ -215,7 +586,7 @@ func (s *Service) Register(srv *Server) {
 		Annotations: destructiveToolAnnotations("Delete File"),
 		Handler:     s.toolDeleteFile,
 	})
-	srv.RegisterTool(Tool{
+	s.reg(srv, Tool{
 		Name:        "move_file",
 		Description: "Move or rename a project file. Respects the write policy for both endpoints. Returns a preview unless apply=true.",
 		InputSchema: objSchema(map[string]any{
@@ -226,9 +597,9 @@ func (s *Service) Register(srv *Server) {
 		Annotations: destructiveToolAnnotations("Move File"),
 		Handler:     s.toolMoveFile,
 	})
-	srv.RegisterTool(Tool{
+	s.reg(srv, Tool{
 		Name:        "create_component",
-		Description: "Scaffold a Krate component (client, static, or server) under src/components/<kebab-name>/, optionally with a companion .css file. Returns a unified diff unless apply=true. Use read_file/edit_page for further changes.",
+		Description: "Scaffold a Krate component (client, static, or server) under src/components/<kebab-name>/, optionally with a companion .css file. Returns a unified diff unless apply=true. Use read_file/edit_file for further changes.",
 		InputSchema: objSchema(map[string]any{
 			"name":    strSchema("PascalCase component name, e.g. StatusBadge"),
 			"kind":    enumSchema("Component tier (default client)", "client", "static", "server"),
@@ -239,7 +610,7 @@ func (s *Service) Register(srv *Server) {
 		Annotations: additiveToolAnnotations("Create Component"),
 		Handler:     s.toolCreateComponent,
 	})
-	srv.RegisterTool(Tool{
+	s.reg(srv, Tool{
 		Name:        "read_content",
 		Description: "Read content-collection entries. With only a collection, lists its entries (slug + path + frontmatter). With a slug, returns the full entry: raw content, parsed frontmatter, and markdown body.",
 		InputSchema: objSchema(map[string]any{
@@ -249,7 +620,7 @@ func (s *Service) Register(srv *Server) {
 		Annotations: readOnlyAnnotations("Read Content"),
 		Handler:     s.toolReadContent,
 	})
-	srv.RegisterTool(Tool{
+	s.reg(srv, Tool{
 		Name:        "create_content",
 		Description: "Create a new entry in a content collection (configured under content: in krate.config.ts or contributed by a plugin, e.g. the docs collection). Validates the frontmatter against the collection schema, refuses existing entries, and returns a unified diff unless apply=true.",
 		InputSchema: objSchema(map[string]any{
@@ -262,7 +633,7 @@ func (s *Service) Register(srv *Server) {
 		Annotations: additiveToolAnnotations("Create Content Entry"),
 		Handler:     s.toolCreateContent,
 	})
-	srv.RegisterTool(Tool{
+	s.reg(srv, Tool{
 		Name:        "edit_content",
 		Description: "Edit an existing content entry. Modes: full-file replace via content, frontmatter rewrite via data (body kept unless body is given), or a targeted find+replace. Re-parses the result and refuses edits whose frontmatter violates the collection schema. Returns a unified diff unless apply=true.",
 		InputSchema: objSchema(map[string]any{
@@ -279,6 +650,9 @@ func (s *Service) Register(srv *Server) {
 		Annotations: destructiveToolAnnotations("Edit Content Entry"),
 		Handler:     s.toolEditContent,
 	})
+
+	s.registerInsightTools(srv)
+	s.registerJSXTools(srv)
 
 	// resources
 	srv.RegisterResource(Resource{
@@ -343,7 +717,17 @@ func (s *Service) Register(srv *Server) {
 	srv.RegisterPrompt(s.promptAddPage())
 	srv.RegisterPrompt(s.promptPublishContent())
 	srv.RegisterPrompt(s.promptFixChecks())
+	srv.RegisterPrompt(s.promptRepairDiagnostics())
+	srv.RegisterPrompt(s.promptRefactor())
+	srv.RegisterPrompt(s.promptAuditDependencies())
+	srv.RegisterPrompt(s.promptScaffoldComponent())
 	srv.RegisterPrompt(s.promptExplore())
+	s.registerInsightPrompts(srv)
+	profile, gated := s.hiddenTools()
+	for _, name := range append(profile, gated...) {
+		srv.HideTool(name)
+	}
+	srv.SetInstructions(s.instructions())
 
 	// completions
 	srv.RegisterCompletion("ref/resource", "krate://page/{route}", "route", s.completeRoutes)
@@ -352,7 +736,8 @@ func (s *Service) Register(srv *Server) {
 	srv.RegisterCompletion("ref/prompt", "add-page", "collection", s.completeCollections)
 	srv.RegisterCompletion("ref/prompt", "add-page", "route", s.completeRoutes)
 	srv.RegisterCompletion("ref/prompt", "publish-content", "collection", s.completeCollections)
-	srv.RegisterCompletion("ref/tool", "edit_page", "route", s.completeRoutes)
+	srv.RegisterCompletion("ref/tool", "edit_file", "route", s.completeRoutes)
+	srv.RegisterCompletion("ref/tool", "edit_file", "path", s.completeRoutes)
 	srv.RegisterCompletion("ref/tool", "read_page", "route", s.completeRoutes)
 	srv.RegisterCompletion("ref/tool", "explain", "route", s.completeRoutes)
 	srv.RegisterCompletion("ref/tool", "read_content", "collection", s.completeCollections)
@@ -365,12 +750,32 @@ func (s *Service) Register(srv *Server) {
 
 // read tools
 
+func (s *Service) notifyChangedResources() {
+	s.notifyMu.Lock()
+	fns := append([]func(string){}, s.notifyResource...)
+	s.notifyMu.Unlock()
+	for _, uri := range []string{"krate://manifest", "krate://routes", "krate://graph", "krate://content"} {
+		for _, fn := range fns {
+			fn(uri)
+		}
+	}
+}
+
+func (s *Service) logMessage(level, message string) {
+	s.notifyMu.Lock()
+	fns := append([]func(string, string){}, s.notifyLog...)
+	s.notifyMu.Unlock()
+	for _, fn := range fns {
+		fn(level, message)
+	}
+}
+
 func (s *Service) toolListRoutes(ctx context.Context, _ map[string]any) (ToolResult, *rpcError) {
 	routes, err := s.builder.RouteList()
 	if err != nil {
 		return ErrorResult("listing routes: " + err.Error()), nil
 	}
-	return JSONResult(routes)
+	return JSONResult(map[string]any{"count": len(routes), "routes": routes})
 }
 
 func (s *Service) toolReadPage(ctx context.Context, args map[string]any) (ToolResult, *rpcError) {
@@ -390,17 +795,66 @@ func (s *Service) toolReadPage(ctx context.Context, args map[string]any) (ToolRe
 	if format == "" {
 		format = build.FormatSource
 	}
-	detail, err := s.builder.PageDetailFor(target, format)
+	lookup := target
+	if s.looksLikeSourcePath(target) {
+		if filepath.IsAbs(target) {
+			rel, rerr := filepath.Rel(s.root, target)
+			if rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return ErrorResult("refusing to read outside the project: " + target), nil
+			}
+			target = rel
+		}
+		abs, rel, rerr := s.resolveProjectPath(target)
+		if rerr != nil {
+			return ErrorResult(rerr.Error()), nil
+		}
+		if s.policy != nil && s.policy.denied(rel) {
+			return ErrorResult("refusing to read " + rel + ": it " + s.policy.deniedReason(rel)), nil
+		}
+		lookup = abs
+	}
+	detail, err := s.builder.PageDetailFor(lookup, format)
 	if err != nil {
 		return ErrorResult(err.Error()), nil
+	}
+	if detail.SourcePath != "" {
+		rel, rerr := filepath.Rel(s.root, detail.SourcePath)
+		if rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return ErrorResult("refusing to read outside the project: " + detail.SourcePath), nil
+		}
+		if s.policy != nil && s.policy.denied(rel) {
+			return ErrorResult("refusing to read " + rel + ": it " + s.policy.deniedReason(rel)), nil
+		}
 	}
 	return JSONResult(detail)
 }
 
+func (s *Service) looksLikeSourcePath(target string) bool {
+	if !strings.ContainsAny(target, `/\`) {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(target)) {
+	case ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".md", ".mdx":
+		return true
+	}
+	return false
+}
+
+// Bounds for docs text returned by search_docs, so a result stays well under
+// the tool-output limits of MCP clients.
+const (
+	docsPageChunk  = 12000
+	docsFullPerHit = 6000
+	docsFullBudget = 24000
+)
+
 func (s *Service) toolSearchDocs(ctx context.Context, args map[string]any) (ToolResult, *rpcError) {
-	query, rerr := requireString(args, "query")
-	if rerr != nil {
-		return ToolResult{}, rerr
+	if slug := strings.TrimSpace(argString(args, "slug")); slug != "" {
+		return readDocsPage(slug, argInt(args, "offset", 0))
+	}
+	query := strings.TrimSpace(argString(args, "query"))
+	if query == "" {
+		return ErrorResult("provide query (words to search for) or slug (a page from an earlier result)"), nil
 	}
 	limit := 8
 	if v, ok := args["limit"].(float64); ok && v > 0 {
@@ -423,7 +877,7 @@ func (s *Service) toolSearchDocs(ctx context.Context, args map[string]any) (Tool
 
 	pages := kratedocs.Pages()
 	if len(pages) == 0 {
-		return JSONResult([]any{})
+		return JSONResult(map[string]any{"query": query, "results": []any{}})
 	}
 	results, err := docfind.Search(ctx, docs.BuildSearchDocuments(pages), query, limit)
 	if err != nil {
@@ -444,10 +898,13 @@ func (s *Service) toolSearchDocs(ctx context.Context, args map[string]any) (Tool
 		Resource   string   `json:"resource"`
 		Excerpt    string   `json:"excerpt"`
 		Content    string   `json:"content,omitempty"`
+		Truncated  bool     `json:"contentTruncated,omitempty"`
 		Tags       []string `json:"tags,omitempty"`
 		Categories []string `json:"categories,omitempty"`
 	}
 	hits := make([]hit, 0, len(results))
+	budget := docsFullBudget
+	truncated := false
 	for _, r := range results {
 		h := hit{Title: r.Title, Path: r.Href}
 		if d, ok := byHref[r.Href]; ok {
@@ -455,28 +912,43 @@ func (s *Service) toolSearchDocs(ctx context.Context, args map[string]any) (Tool
 			h.Slug = d.Slug
 			h.Resource = "krate://docs/" + d.Slug
 			h.Excerpt = excerpt(body, query, maxChars)
-			if full {
-				h.Content = body
+			if full && budget > 0 {
+				h.Content, h.Truncated = clipRunes(body, min(docsFullPerHit, budget))
+				budget -= len([]rune(h.Content))
+				truncated = truncated || h.Truncated
+			} else if full {
+				h.Truncated = true
+				truncated = true
 			}
 			h.Tags = d.Page.Tags
 			h.Categories = d.Page.Categories
 		} else {
 			h.Excerpt = excerpt(r.Body, query, maxChars)
-			if full {
-				h.Content = html.UnescapeString(r.Body)
+			if full && budget > 0 {
+				h.Content, h.Truncated = clipRunes(html.UnescapeString(r.Body), min(docsFullPerHit, budget))
+				budget -= len([]rune(h.Content))
+				truncated = truncated || h.Truncated
 			}
 		}
 		hits = append(hits, h)
 	}
-	return JSONResult(hits)
+	out := map[string]any{"query": query, "results": hits}
+	if truncated {
+		out["hint"] = "Long pages are cut; read one whole page with search_docs {slug, offset}."
+	}
+	return JSONResult(out)
 }
 
 func (s *Service) toolBuild(ctx context.Context, _ map[string]any) (ToolResult, *rpcError) {
+	reportProgress(ctx, 0, 1, "building")
+	s.logMessage("info", "building site")
 	out, err := s.runBuild(ctx)
 	if err != nil {
 		return ErrorResult(fmt.Sprintf("build failed: %v\n\n%s", err, out)), nil
 	}
 	routes, _ := s.builder.RouteList()
+	reportProgress(ctx, 1, 1, "build complete")
+	s.logMessage("info", "build complete")
 	return JSONResult(map[string]any{
 		"ok":     true,
 		"routes": len(routes),
@@ -485,8 +957,10 @@ func (s *Service) toolBuild(ctx context.Context, _ map[string]any) (ToolResult, 
 }
 
 func (s *Service) toolCheck(ctx context.Context, _ map[string]any) (ToolResult, *rpcError) {
+	reportProgress(ctx, 0, 1, "running checks")
+	s.logMessage("info", "running quality checks")
 	// Build if the output directory is not present, then evaluate gates.
-	if _, err := os.Stat(filepath.Join(s.cfg.OutDir, "manifest.json")); err != nil {
+	if _, err := os.Stat(build.ResolveManifestPath(s.cfg.OutDir, "manifest.json")); err != nil {
 		if out, buildErr := s.runBuild(ctx); buildErr != nil {
 			return ErrorResult(fmt.Sprintf("build failed: %v\n\n%s", buildErr, out)), nil
 		}
@@ -497,14 +971,18 @@ func (s *Service) toolCheck(ctx context.Context, _ map[string]any) (ToolResult, 
 	var findings []check.Finding
 	var cfg check.Config
 	chk := newBuilder(Options{Root: s.root, Cfg: s.cfg, Env: s.env, Verbose: s.verbose})
+	chk.SetContext(ctx)
+	s.runMu.Lock()
 	_, err := captureStdout(func() error {
 		var e error
 		findings, cfg, e = chk.CheckSite(true)
 		return e
 	})
+	s.runMu.Unlock()
 	if err != nil {
 		return ErrorResult("running checks: " + err.Error()), nil
 	}
+	reportProgress(ctx, 1, 1, "checks complete")
 	errs, warns := check.Counts(findings)
 	if findings == nil {
 		findings = []check.Finding{}
@@ -580,6 +1058,7 @@ func (s *Service) assembleSiteGraph(ctx context.Context) (*build.SiteGraph, stri
 		return nil, "", Errorf("cancelled")
 	}
 	b := newBuilder(Options{Root: s.root, Cfg: s.cfg, Env: s.env, Verbose: s.verbose})
+	b.SetContext(ctx)
 	s.runMu.Lock()
 	out, err := captureStdout(func() error { return b.BuildAll() })
 	s.runMu.Unlock()
@@ -617,8 +1096,8 @@ func (s *Service) toolCreatePage(ctx context.Context, args map[string]any) (Tool
 		return ErrorResult("a non-root route is required"), nil
 	}
 	clean := strings.TrimPrefix(route, "/")
-	if strings.Contains(clean, "..") || filepath.IsAbs(clean) {
-		return ErrorResult("invalid route"), nil
+	if filepath.IsAbs(clean) {
+		return ErrorResult("invalid route: " + routeArg), nil
 	}
 
 	rel, err := routeToPageFile(clean)
@@ -626,6 +1105,7 @@ func (s *Service) toolCreatePage(ctx context.Context, args map[string]any) (Tool
 		return ErrorResult(err.Error()), nil
 	}
 	abs := filepath.Join(s.cfg.PagesDir, filepath.FromSlash(rel))
+	displayRel := s.relToRoot(abs)
 
 	// Scaffold the source. A raw content override wins.
 	content := argString(args, "content")
@@ -670,8 +1150,8 @@ func (s *Service) toolCreatePage(ctx context.Context, args map[string]any) (Tool
 
 	// Compose the full diff for dry-run; report what would happen.
 	var reports []string
-	reports = append(reports, "diff --git a/"+filepath.ToSlash(rel)+" b/"+filepath.ToSlash(rel))
-	reports = append(reports, unifiedDiff(filepath.ToSlash(rel), "", content))
+	reports = append(reports, "diff --git a/"+displayRel+" b/"+displayRel)
+	reports = append(reports, unifiedDiff(displayRel, "", content))
 	if entryRel != "" {
 		reports = append(reports, "diff --git "+filepath.ToSlash(entryRel))
 		reports = append(reports, unifiedDiff(filepath.ToSlash(entryRel), "", entryContent))
@@ -686,35 +1166,59 @@ func (s *Service) toolCreatePage(ctx context.Context, args map[string]any) (Tool
 		return TextResult("Dry run (apply: true to write). Would create:\n\n" + body), nil
 	}
 
+	pageRel, relErr := filepath.Rel(s.root, abs)
+	if relErr != nil {
+		return ErrorResult("invalid page path: " + relErr.Error()), nil
+	}
+	pageRel = filepath.ToSlash(pageRel)
+	abs, pageRel, err = s.resolveEditTarget(pageRel)
+	if err != nil {
+		return ErrorResult(err.Error()), nil
+	}
 	if _, err := os.Stat(abs); err == nil {
-		return ErrorResult("page already exists: " + rel), nil
+		return ErrorResult("page already exists: " + displayRel), nil
 	}
-	if err := os.MkdirAll(filepath.Dir(abs), 0755); err != nil {
-		return ErrorResult("creating directory: " + err.Error()), nil
+	tx := newFileTransaction(s)
+	if err := validateGoSource(pageRel, content); err != nil {
+		return ErrorResult(err.Error()), nil
 	}
-	if err := os.WriteFile(abs, []byte(content), 0644); err != nil {
-		return ErrorResult("writing page: " + err.Error()), nil
+	if err := tx.stageWrite(abs, pageRel, content, ""); err != nil {
+		return ErrorResult(err.Error()), nil
 	}
-	created := []string{rel}
+	created := []string{displayRel}
 	if entryRel != "" {
-		eabs := filepath.Join(s.root, filepath.FromSlash(entryRel))
+		eabs, eRel, err := s.resolveEditTarget(entryRel)
+		if err != nil {
+			return ErrorResult(err.Error()), nil
+		}
 		if _, err := os.Stat(eabs); err == nil {
 			return ErrorResult("content entry already exists: " + entryRel), nil
 		}
-		if err := os.MkdirAll(filepath.Dir(eabs), 0755); err != nil {
-			return ErrorResult("creating entry dir: " + err.Error()), nil
-		}
-		if err := os.WriteFile(eabs, []byte(entryContent), 0644); err != nil {
-			return ErrorResult("writing content entry: " + err.Error()), nil
+		if err := tx.stageWrite(eabs, eRel, entryContent, ""); err != nil {
+			return ErrorResult(err.Error()), nil
 		}
 		created = append(created, entryRel)
 	}
 	if layoutRel != "" {
 		labs := filepath.Join(s.cfg.PagesDir, "_layout.tsx")
-		if err := os.WriteFile(labs, []byte(layoutContent), 0644); err != nil {
-			return ErrorResult("writing layout: " + err.Error()), nil
+		lProj, lErr := filepath.Rel(s.root, labs)
+		if lErr != nil {
+			return ErrorResult("invalid layout path: " + lErr.Error()), nil
+		}
+		labs, lRel, err := s.resolveEditTarget(filepath.ToSlash(lProj))
+		if err != nil {
+			return ErrorResult(err.Error()), nil
+		}
+		if err := validateGoSource(lRel, layoutContent); err != nil {
+			return ErrorResult(err.Error()), nil
+		}
+		if err := tx.stageWrite(labs, lRel, layoutContent, ""); err != nil {
+			return ErrorResult(err.Error()), nil
 		}
 		created = append(created, layoutRel)
+	}
+	if err := tx.commit(); err != nil {
+		return ErrorResult(err.Error()), nil
 	}
 
 	// Regenerate route/content types so the new page is typed immediately.
@@ -775,7 +1279,7 @@ func (s *Service) renderPageTemplate(tmpl pageTemplate, rel string, args map[str
 			b.WriteString("        {posts.map((post) => (\n")
 			b.WriteString("          <li>\n")
 			b.WriteString("            <Link href={")
-			fmt.Fprintf(&b, "`/%s/${post.slug}`", strings.Trim(routeFromRel(rel), "/"))
+			fmt.Fprintf(&b, "`/%s/${post.slug}`", strings.TrimSuffix(strings.TrimSuffix(rel, ".tsx"), "/index"))
 			b.WriteString("}>{post.data.title}</Link>\n")
 			b.WriteString("          </li>\n")
 			b.WriteString("        ))}\n")
@@ -785,10 +1289,10 @@ func (s *Service) renderPageTemplate(tmpl pageTemplate, rel string, args map[str
 			b.WriteString("}\n")
 		} else {
 			b.WriteString("import { getCollection } from 'krate/content';\n\n")
-			fmt.Fprintf(&b, "export function generateStaticParams() {\n  return getCollection(%q).map((p) => ({ params: { id: p.slug } }));\n}\n\n", col)
-			b.WriteString("export default function " + component + "(props) {\n")
-			b.WriteString("  const id = props.params?.id;\n")
-			fmt.Fprintf(&b, "  const item = getCollection(%q).find((p) => p.slug === id);\n", col)
+			param := dynamicParamOf(rel)
+			fmt.Fprintf(&b, "export function generateStaticParams() {\n  return getCollection(%q).map((p) => ({ %s: p.slug }));\n}\n\n", col, param)
+			fmt.Fprintf(&b, "export default function %s({ params }) {\n", component)
+			fmt.Fprintf(&b, "  const item = getCollection(%q).find((p) => p.slug === params.%s);\n", col, param)
 			b.WriteString("\n  if (!item) return <main><h1>Not found</h1></main>;\n\n")
 			b.WriteString("  return (\n    <main>\n      <Head>\n        <title>{item.data.title}</title>\n      </Head>\n      <h1>{item.data.title}</h1>\n      <div class=\"body\" dangerouslySetInnerHTML={{ __html: item.html }}></div>\n    </main>\n  );\n}\n")
 		}
@@ -808,85 +1312,32 @@ func (s *Service) renderContentEntry(col string, m map[string]any) (rel, content
 	}
 	dir := s.collectionDir(col)
 	if dir == "" {
-		return "", "", fmt.Errorf("unknown collection %q — configure it under content: in krate.config.ts or add a plugin that contributes it", col)
+		return "", "", fmt.Errorf("unknown collection %q - configure it under content: in krate.config.ts or add a plugin that contributes it", col)
 	}
 	rel = filepath.ToSlash(filepath.Join(dir, slug+".md"))
 	return rel, renderMarkdownEntry(m, "Content for **"+slug+"**."), nil
 }
 
-func (s *Service) toolEditAST(ctx context.Context, args map[string]any) (ToolResult, *rpcError) {
-	rawAST, rerr := requireString(args, "ast")
-	if rerr != nil {
-		return ToolResult{}, rerr
-	}
-	apply := argBool(args, "apply", false)
-
-	target := argString(args, "route")
-	if target == "" {
-		target = argString(args, "source")
-	}
-	if target == "" {
-		return ErrorResult("provide route or source"), nil
-	}
-
-	src, rel, err := s.resolveSource(target)
-	if err != nil {
-		return ErrorResult(err.Error()), nil
-	}
-
-	original, err := os.ReadFile(src)
-	if err != nil {
-		return ErrorResult("reading page: " + err.Error()), nil
-	}
-
-	// The AST printer cannot reproduce TypeScript constructs the parser drops
-	// (interfaces, type aliases, annotations). Refuse rather than silently
-	// stripping them.
-	if _, _, dropped := astprint.Parse(string(original)); dropped > 0 {
-		return ErrorResult("refusing to edit: " + rel + " contains TypeScript type syntax (interfaces, aliases, or annotations) that the AST cannot round-trip. Use edit_page to edit the source directly."), nil
-	}
-
-	prog, err := astjson.DecodeProgram([]byte(rawAST))
-	if err != nil {
-		return ErrorResult("invalid AST document: " + err.Error()), nil
-	}
-	out := astprint.Print(prog)
-
-	// Validate that the printed source reparses cleanly before touching disk.
-	if _, perrs, _ := astprint.Parse(out); len(perrs) > 0 {
-		msgs := make([]string, 0, len(perrs))
-		for _, e := range perrs {
-			msgs = append(msgs, e.Error())
-		}
-		return ErrorResult("edited AST does not produce valid source:\n" + strings.Join(msgs, "\n")), nil
-	}
-	// Preserve the file's original line ending.
-	if strings.Contains(string(original), "\r\n") {
-		out = strings.ReplaceAll(out, "\n", "\r\n")
-	}
-
-	diff := unifiedDiff(rel, string(original), out)
-	if !apply {
-		return TextResult(diff), nil
-	}
-	if err := os.WriteFile(src, []byte(out), 0644); err != nil {
-		return ErrorResult("writing page: " + err.Error()), nil
-	}
-	return TextResult("Updated " + rel + "\n\n" + diff), nil
-}
-
-// toolEditPage edits a page or any project file directly (no AST required).
+// toolEditFile edits a page or any project file directly (no AST required).
 // Two modes: a full-file replace via content, or a targeted find+replace. The
 // edited source is re-parsed before writing so broken files are never written.
-func (s *Service) toolEditPage(ctx context.Context, args map[string]any) (ToolResult, *rpcError) {
-	target := argString(args, "route")
+func (s *Service) toolEditFile(ctx context.Context, args map[string]any) (ToolResult, *rpcError) {
+	target := argString(args, "path")
 	if target == "" {
-		return ErrorResult("provide route (a page route like /about or a project-relative path like src/pages/about.tsx)"), nil
+		target = argString(args, "route")
+	}
+	if target == "" {
+		return ErrorResult("provide path (a project-relative file like src/pages/about.tsx) or route (a page route like /about)"), nil
 	}
 	content := argString(args, "content")
 	find := argString(args, "find")
 	replace := argString(args, "replace")
 	replaceAll := argBool(args, "replaceAll", false)
+	expectedSHA := argString(args, "expectedSha256")
+	var expectedMtime int64
+	if v, ok := args["expectedMtime"].(float64); ok {
+		expectedMtime = int64(v)
+	}
 	apply := argBool(args, "apply", false)
 
 	if content == "" && find == "" {
@@ -904,9 +1355,20 @@ func (s *Service) toolEditPage(ctx context.Context, args map[string]any) (ToolRe
 	original, exists := "", true
 	if data, readErr := os.ReadFile(abs); readErr == nil {
 		original = string(data)
+		if expectedSHA != "" && hashString(original) != expectedSHA {
+			return ErrorResult(rel + " changed since it was read; refresh and retry"), nil
+		}
+		if expectedMtime != 0 {
+			if info, statErr := os.Stat(abs); statErr != nil || info.ModTime().Unix() != expectedMtime {
+				return ErrorResult(rel + " changed since it was read; refresh and retry"), nil
+			}
+		}
 	} else if os.IsNotExist(readErr) {
 		if find != "" {
 			return ErrorResult("cannot find+replace on a file that does not exist: " + rel), nil
+		}
+		if expectedSHA != "" || expectedMtime != 0 {
+			return ErrorResult(rel + " does not exist but an expected version was supplied"), nil
 		}
 		exists = false
 	} else {
@@ -933,7 +1395,7 @@ func (s *Service) toolEditPage(ctx context.Context, args map[string]any) (ToolRe
 	}
 
 	// Parse gate: editable source must still parse after the edit.
-	if isEditablePageExt(rel) {
+	if isEditableSourceExt(rel) {
 		if _, perrs, _ := astprint.Parse(out); len(perrs) > 0 {
 			msgs := make([]string, 0, len(perrs))
 			for _, e := range perrs {
@@ -943,18 +1405,19 @@ func (s *Service) toolEditPage(ctx context.Context, args map[string]any) (ToolRe
 		}
 	}
 
-	diff := unifiedDiff(rel, original, out)
+	tx := newFileTransaction(s)
+	if err := tx.stageWrite(abs, rel, out, expectedSHA); err != nil {
+		return ErrorResult(err.Error()), nil
+	}
+	diff := tx.diff()
 	if !apply {
 		if !exists {
 			return TextResult("Dry run (would create " + rel + "; apply: true to write).\n\n" + diff), nil
 		}
 		return TextResult("Dry run (apply: true to write).\n\n" + diff), nil
 	}
-	if err := os.MkdirAll(filepath.Dir(abs), 0755); err != nil {
-		return ErrorResult("creating the directory for " + rel + ": " + err.Error()), nil
-	}
-	if err := os.WriteFile(abs, []byte(out), 0644); err != nil {
-		return ErrorResult("writing " + rel + ": " + err.Error()), nil
+	if err := tx.commit(); err != nil {
+		return ErrorResult(err.Error()), nil
 	}
 	verb := "Updated"
 	if !exists {
@@ -1030,10 +1493,12 @@ func (s *Service) toolReadContent(ctx context.Context, args map[string]any) (Too
 	}
 	col := s.collectionCanonical(raw)
 	if col == "" {
-		return ErrorResult("no collection named " + strconv.Quote(raw) + " — configure it under content: in krate.config.ts or add a plugin that contributes it"), nil
+		return ErrorResult("no collection named " + strconv.Quote(raw) + " - configure it under content: in krate.config.ts or add a plugin that contributes it"), nil
 	}
-	dir := s.collectionDir(col)
-	absDir := filepath.Join(s.root, filepath.FromSlash(dir))
+	absDir, dir, derr := s.contentDir(col)
+	if derr != nil {
+		return ErrorResult(derr.Error()), nil
+	}
 	slug := argString(args, "slug")
 
 	if slug == "" {
@@ -1057,15 +1522,30 @@ func (s *Service) toolReadContent(ctx context.Context, args map[string]any) (Too
 		return JSONResult(map[string]any{"collection": col, "entries": entries})
 	}
 
+	if err := validateContentSlug(slug); err != nil {
+		return ErrorResult(err.Error()), nil
+	}
 	candidate := strings.TrimSuffix(slug, filepath.Ext(slug))
 	relFile := candidate + ".md"
-	fileData, readErr := os.ReadFile(filepath.Join(absDir, filepath.FromSlash(relFile)))
+	filePath, jerr := s.contentPath(dir, relFile)
+	if jerr != nil {
+		return ErrorResult("invalid slug " + strconv.Quote(slug)), nil
+	}
+	fileData, readErr := os.ReadFile(filePath)
 	if readErr != nil {
 		relFile = candidate + ".mdx"
-		fileData, readErr = os.ReadFile(filepath.Join(absDir, filepath.FromSlash(relFile)))
+		filePath, jerr = s.contentPath(dir, relFile)
+		if jerr != nil {
+			return ErrorResult("invalid slug " + strconv.Quote(slug)), nil
+		}
+		fileData, readErr = os.ReadFile(filePath)
 	}
 	if readErr != nil {
 		return ErrorResult("no entry " + strconv.Quote(slug) + " in collection " + strconv.Quote(col)), nil
+	}
+	projFile := filepath.ToSlash(filepath.Join(dir, relFile))
+	if s.policy != nil && s.policy.denied(projFile) {
+		return ErrorResult("refusing to read " + projFile + ": it " + s.policy.deniedReason(projFile)), nil
 	}
 	text := string(fileData)
 	data, body := frontmatter.Parse(text)
@@ -1096,7 +1576,7 @@ func (s *Service) toolCreateContent(ctx context.Context, args map[string]any) (T
 	}
 	col := s.collectionCanonical(raw)
 	if col == "" {
-		return ErrorResult("no collection named " + strconv.Quote(raw) + " — configure it under content: in krate.config.ts or add a plugin that contributes it"), nil
+		return ErrorResult("no collection named " + strconv.Quote(raw) + " - configure it under content: in krate.config.ts or add a plugin that contributes it"), nil
 	}
 	slug := argString(args, "slug")
 	if slug == "" {
@@ -1107,13 +1587,19 @@ func (s *Service) toolCreateContent(ctx context.Context, args map[string]any) (T
 	}
 	apply := argBool(args, "apply", false)
 
-	dir := s.collectionDir(col)
-	if dir == "" {
-		return ErrorResult("no collection named " + strconv.Quote(col)), nil
+	_, dir, derr := s.contentDir(col)
+	if derr != nil {
+		return ErrorResult(derr.Error()), nil
 	}
 	clean := strings.TrimSuffix(slug, filepath.Ext(slug))
 	rel := filepath.ToSlash(filepath.Join(dir, clean+".md"))
-	abs := filepath.Join(s.root, filepath.FromSlash(rel))
+	abs, jerr := s.contentPath(dir, clean+".md")
+	if jerr != nil {
+		return ErrorResult("invalid slug " + strconv.Quote(slug)), nil
+	}
+	if s.policy != nil && !s.policy.writable(rel) {
+		return ErrorResult("refusing to create " + rel + ": it " + s.policy.deniedReason(rel)), nil
+	}
 	if _, err := os.Stat(abs); err == nil {
 		return ErrorResult("entry already exists: " + rel), nil
 	}
@@ -1133,11 +1619,12 @@ func (s *Service) toolCreateContent(ctx context.Context, args map[string]any) (T
 	if !apply {
 		return TextResult("Dry run (apply: true to write). Would create:\n\n" + diff), nil
 	}
-	if err := os.MkdirAll(filepath.Dir(abs), 0755); err != nil {
-		return ErrorResult("creating the directory for " + rel + ": " + err.Error()), nil
+	tx := newFileTransaction(s)
+	if err := tx.stageWrite(abs, rel, out, ""); err != nil {
+		return ErrorResult(err.Error()), nil
 	}
-	if err := os.WriteFile(abs, []byte(out), 0644); err != nil {
-		return ErrorResult("writing " + rel + ": " + err.Error()), nil
+	if err := tx.commit(); err != nil {
+		return ErrorResult(err.Error()), nil
 	}
 	return TextResult("Created " + rel + "\n\n" + diff), nil
 }
@@ -1153,7 +1640,7 @@ func (s *Service) toolEditContent(ctx context.Context, args map[string]any) (Too
 	}
 	col := s.collectionCanonical(raw)
 	if col == "" {
-		return ErrorResult("no collection named " + strconv.Quote(raw) + " — configure it under content: in krate.config.ts or add a plugin that contributes it"), nil
+		return ErrorResult("no collection named " + strconv.Quote(raw) + " - configure it under content: in krate.config.ts or add a plugin that contributes it"), nil
 	}
 	slug := argString(args, "slug")
 	if slug == "" {
@@ -1164,17 +1651,25 @@ func (s *Service) toolEditContent(ctx context.Context, args map[string]any) (Too
 	}
 	apply := argBool(args, "apply", false)
 
-	dir := s.collectionDir(col)
-	if dir == "" {
-		return ErrorResult("no collection named " + strconv.Quote(col)), nil
+	_, dir, derr := s.contentDir(col)
+	if derr != nil {
+		return ErrorResult(derr.Error()), nil
 	}
+	expected := argString(args, "expectedSha256")
 	clean := strings.TrimSuffix(slug, filepath.Ext(slug))
-	absDir := filepath.Join(s.root, filepath.FromSlash(dir))
 	relFile := clean + ".md"
-	fileData, readErr := os.ReadFile(filepath.Join(absDir, filepath.FromSlash(relFile)))
+	filePath, jerr := s.contentPath(dir, relFile)
+	if jerr != nil {
+		return ErrorResult("invalid slug " + strconv.Quote(slug)), nil
+	}
+	fileData, readErr := os.ReadFile(filePath)
 	if readErr != nil {
 		relFile = clean + ".mdx"
-		fileData, readErr = os.ReadFile(filepath.Join(absDir, filepath.FromSlash(relFile)))
+		filePath, jerr = s.contentPath(dir, relFile)
+		if jerr != nil {
+			return ErrorResult("invalid slug " + strconv.Quote(slug)), nil
+		}
+		fileData, readErr = os.ReadFile(filePath)
 	}
 	if readErr != nil {
 		return ErrorResult("no entry " + strconv.Quote(slug) + " in collection " + strconv.Quote(col)), nil
@@ -1230,7 +1725,8 @@ func (s *Service) toolEditContent(ctx context.Context, args map[string]any) (Too
 		if body != "" {
 			exBody = body
 		}
-		out = renderMarkdownEntry(exData, exBody)
+		// The renderer adds the blank line after the frontmatter itself.
+		out = renderMarkdownEntry(exData, strings.TrimLeft(exBody, "\r\n"))
 	}
 
 	// Re-parse and validate the resulting frontmatter against the schema.
@@ -1256,8 +1752,19 @@ func (s *Service) toolEditContent(ctx context.Context, args map[string]any) (Too
 	if !apply {
 		return TextResult("Dry run (apply: true to write).\n\n" + diff), nil
 	}
-	if err := os.WriteFile(filepath.Join(absDir, filepath.FromSlash(relFile)), []byte(out), 0644); err != nil {
-		return ErrorResult("writing " + projPath + ": " + err.Error()), nil
+	abs, jerr := s.contentPath(dir, relFile)
+	if jerr != nil {
+		return ErrorResult("invalid slug " + strconv.Quote(slug)), nil
+	}
+	if s.policy != nil && !s.policy.writable(projPath) {
+		return ErrorResult("refusing to edit " + projPath + ": it " + s.policy.deniedReason(projPath)), nil
+	}
+	tx := newFileTransaction(s)
+	if err := tx.stageWrite(abs, projPath, out, expected); err != nil {
+		return ErrorResult(err.Error()), nil
+	}
+	if err := tx.commit(); err != nil {
+		return ErrorResult(err.Error()), nil
 	}
 	return TextResult("Updated " + projPath + "\n\n" + diff), nil
 }
@@ -1318,7 +1825,7 @@ func (s *Service) readContentResource(ctx context.Context, uri string) (Resource
 }
 
 func (s *Service) readManifestResource(ctx context.Context, uri string) (ResourceContents, *rpcError) {
-	data, err := os.ReadFile(filepath.Join(s.cfg.OutDir, "manifest.json"))
+	data, err := os.ReadFile(build.ResolveManifestPath(s.cfg.OutDir, "manifest.json"))
 	if err != nil {
 		return jsonResource(uri, map[string]any{"built": false})
 	}
@@ -1520,15 +2027,15 @@ func (s *Service) promptAddPage() *Prompt {
 		Description: "Add a new page the Krate way: read an existing page for house style, then create_page with the chosen template and content.",
 		Arguments: []PromptArgument{
 			{Name: "route", Description: "Route to create, e.g. /pricing or /blog/[slug]", Required: true},
-			{Name: "title", Description: "Page title for the heading and <title>"},
-			{Name: "template", Description: "static, content-list, detail, or blank"},
-			{Name: "collection", Description: "Content collection backing a content-list/detail page"},
-			{Name: "withLayout", Description: "Create _layout.tsx if missing"},
-			{Name: "apply", Description: "Write the page now (default false: show a diff first)"},
+			{Name: "title", Description: "Page title for the heading and <title>", Default: "the page title"},
+			{Name: "template", Description: "static, content-list, detail, or blank", Default: "static"},
+			{Name: "collection", Description: "Content collection backing a content-list/detail page", Default: "the configured collection"},
+			{Name: "withLayout", Description: "Create _layout.tsx if missing", Default: "false"},
+			{Name: "apply", Description: "Write the page now (default false: show a diff first)", Default: "false"},
 		},
 		Messages: []PromptMessage{{
 			Role:    "user",
-			Content: TextContent("Create a new Krate page at {{route}} using the {{template}} template. First read_page an existing, similar page to match the project's conventions (components, Head/title usage, styling). Then call create_page with the prepared arguments. Unless {{apply}} is true, present the returned diff for approval before writing. After the page exists, run build and check to confirm it compiles and passes the site's quality gates."),
+			Content: TextContent("Create a new Krate page at {{route}} using the {{template}} template, titled {{title}}, with collection {{collection}} and withLayout {{withLayout}}. First read_page an existing, similar page to match the project's conventions (components, Head/title usage, styling). Then call create_page with the prepared arguments. If {{apply}} is \"true\", write after reviewing the diff; otherwise present the returned diff for approval before writing. After the page exists, run build and check to confirm it compiles and passes the site's quality gates."),
 		}},
 	}
 }
@@ -1540,13 +2047,13 @@ func (s *Service) promptPublishContent() *Prompt {
 		Arguments: []PromptArgument{
 			{Name: "collection", Description: "Collection name as configured under content: in krate.config.ts or contributed by a plugin (e.g. docs)", Required: true},
 			{Name: "slug", Description: "Entry slug, e.g. hello-world", Required: true},
-			{Name: "title", Description: "Entry title stored in frontmatter"},
-			{Name: "fields", Description: "Additional frontmatter fields as a JSON object"},
-			{Name: "apply", Description: "Write the entry now (default false: show a diff first)"},
+			{Name: "title", Description: "Entry title stored in frontmatter", Default: "the entry title"},
+			{Name: "fields", Description: "Additional frontmatter fields as a JSON object", Default: "{}"},
+			{Name: "apply", Description: "Write the entry now (default false: show a diff first)", Default: "false"},
 		},
 		Messages: []PromptMessage{{
 			Role:    "user",
-			Content: TextContent("Create a new entry in the {{collection}} content collection with slug {{slug}} and title {{title}}. Use create_content so the frontmatter is validated against the collection schema (read_content or krate://content first to see the schema and house style; add any complex fields under {{fields}}). Unless {{apply}} is true, present the diff before writing."),
+			Content: TextContent("Create a new entry in the {{collection}} content collection with slug {{slug}} and title {{title}}. Use create_content so the frontmatter is validated against the collection schema (read_content or krate://content first to see the schema and house style; add any complex fields under {{fields}}). If {{apply}} is \"true\", write after reviewing the diff; otherwise present the diff before writing."),
 		}},
 	}
 }
@@ -1554,13 +2061,69 @@ func (s *Service) promptPublishContent() *Prompt {
 func (s *Service) promptFixChecks() *Prompt {
 	return &Prompt{
 		Name:        "fix-checks",
-		Description: "Run the quality gates, then fix the worst a11y/SEO/perf findings via edit_page.",
+		Description: "Run the quality gates, then fix the worst a11y/SEO/perf findings via apply_fix or apply_patch.",
 		Arguments: []PromptArgument{
-			{Name: "route", Description: "Scope attention to a single route"},
+			{Name: "route", Description: "Scope attention to a single route", Default: "the whole site"},
 		},
 		Messages: []PromptMessage{{
 			Role:    "user",
-			Content: TextContent("Run the quality gates with the check tool. For each finding (see the findings array), read_page the source of the offending route, then fix it with edit_page, keeping the diff minimal and in the project's style. Re-run check after applying to confirm the fix."),
+			Content: TextContent("Run get_diagnostics with check enabled, scoped to {{route}}. Apply any matching codemods first with apply_safe_fixes (filter by codes and paths; review the dry-run diff). For remaining findings, read the source file, then apply the smallest safe repair with apply_fix (find/replace) or apply_patch. Keep the diff minimal and match the project style. Re-run get_diagnostics or run_task { task: \"check\" } afterward to confirm the fix."),
+		}},
+	}
+}
+
+func (s *Service) promptRepairDiagnostics() *Prompt {
+	return &Prompt{
+		Name:        "repair-diagnostics",
+		Description: "Diagnose build and check failures, then apply minimal repairs and verify.",
+		Arguments: []PromptArgument{
+			{Name: "route", Description: "Optional route to focus on", Default: "the whole site"},
+		},
+		Messages: []PromptMessage{{
+			Role:    "user",
+			Content: TextContent("Run get_diagnostics with check enabled, scoped to {{route}}. Apply the safe codemods it reports first with apply_safe_fixes (dry-run, then apply after review). Read the remaining files involved, then repair the smallest set of issues with apply_fix or apply_patch in dry-run mode first. Apply only after reviewing the diff, then run get_diagnostics and run_task { task: \"build\" } or check again. Report anything that remains unfixable."),
+		}},
+	}
+}
+
+func (s *Service) promptRefactor() *Prompt {
+	return &Prompt{
+		Name:        "refactor",
+		Description: "Plan and apply a safe multi-file refactor using references and impact analysis.",
+		Arguments: []PromptArgument{
+			{Name: "target", Description: "Symbol, component, or file to refactor", Required: true},
+			{Name: "goal", Description: "What should change", Default: "the requested change"},
+		},
+		Messages: []PromptMessage{{
+			Role:    "user",
+			Content: TextContent("Refactor {{target}} so that {{goal}}. Start with search_project, find_references, and impact to map every affected file. Read the relevant files, then propose an apply_patch or batch_edit diff and show it before applying. After applying, run build and check and report the affected routes."),
+		}},
+	}
+}
+
+func (s *Service) promptAuditDependencies() *Prompt {
+	return &Prompt{
+		Name:        "audit-dependencies",
+		Description: "Audit project dependencies and import usage without mutating files.",
+		Arguments:   []PromptArgument{{Name: "scope", Description: "Optional directory or package scope", Default: "the whole project"}},
+		Messages: []PromptMessage{{
+			Role:    "user",
+			Content: TextContent("Audit dependencies in {{scope}}. Read package.json and the lockfile, use search_project and workspace_symbols to map imports to packages, and report unused packages, missing declarations, duplicate versions, and risky or outdated dependencies. Do not modify files; return a prioritized report with exact package names and evidence."),
+		}},
+	}
+}
+
+func (s *Service) promptScaffoldComponent() *Prompt {
+	return &Prompt{
+		Name:        "scaffold-component",
+		Description: "Scaffold a component that matches the project's existing conventions.",
+		Arguments: []PromptArgument{
+			{Name: "name", Description: "Component name", Required: true},
+			{Name: "kind", Description: "client, static, or server", Default: "client"},
+		},
+		Messages: []PromptMessage{{
+			Role:    "user",
+			Content: TextContent("Create the {{name}} component with kind {{kind}}. First read a nearby component and its CSS to learn the house style. Use create_component (dry-run first), then edit_file/apply_patch for any required props or styling. Run build and check afterward."),
 		}},
 	}
 }
@@ -1570,11 +2133,11 @@ func (s *Service) promptExplore() *Prompt {
 		Name:        "explore",
 		Description: "Summarize the project: routes, content collections, config, and outstanding checks.",
 		Arguments: []PromptArgument{
-			{Name: "route", Description: "Drill into one route"},
+			{Name: "route", Description: "Drill into one route", Default: "no specific route"},
 		},
 		Messages: []PromptMessage{{
 			Role:    "user",
-			Content: TextContent("Explore the Krate project: call list_routes and read the krate://routes and krate://config resources to summarize the site structure, then run check to report quality status. If a route is given, read_page it and summarize its structure and rendering mode."),
+			Content: TextContent("Explore the Krate project: call list_routes and read the krate://routes and krate://config resources to summarize the site structure, then run check to report quality status. For route context: {{route}}; if that names a real route, read_page it and summarize its structure and rendering mode."),
 		}},
 	}
 }
@@ -1596,6 +2159,7 @@ func (s *Service) runBuild(ctx context.Context) (string, error) {
 		return "", err
 	}
 	b := newBuilder(Options{Root: s.root, Cfg: s.cfg, Env: s.env, Verbose: s.verbose})
+	b.SetContext(ctx)
 	return captureStdout(func() error {
 		return b.BuildAll()
 	})
@@ -1626,7 +2190,9 @@ func routeToPageFile(route string) (string, error) {
 	}
 	segs := strings.Split(route, "/")
 	for _, seg := range segs {
-		if seg == "" || seg == "." || seg == ".." {
+		// A catch-all such as [...slug] has dots too; only a whole segment or a
+		// path outside brackets can climb out of the pages directory.
+		if seg == "" || seg == "." || seg == ".." || (strings.Contains(seg, "..") && !strings.HasPrefix(seg, "[")) {
 			return "", fmt.Errorf("invalid route segment %q", seg)
 		}
 	}
@@ -1638,6 +2204,17 @@ func defaultLayoutTemplate() string {
 		"  return (\n    <div class=\"layout\">\n" +
 		"      <nav>\n        <Link href=\"/\" prefetch={false}>Home</Link>\n      </nav>\n" +
 		"      <main>{children}</main>\n      <footer>Krate</footer>\n    </div>\n  );\n}\n"
+}
+
+// dynamicParamOf returns the name of a page's last dynamic segment, or "slug".
+func dynamicParamOf(rel string) string {
+	name := "slug"
+	for _, seg := range strings.Split(strings.TrimSuffix(rel, ".tsx"), "/") {
+		if strings.HasPrefix(seg, "[") {
+			name = strings.Trim(seg, "[].")
+		}
+	}
+	return name
 }
 
 // pageComponentName converts a page file path into a PascalCase component name.
@@ -1678,16 +2255,6 @@ func humanizeRoute(p string) string {
 		parts = append(parts, strings.ToUpper(seg[:1])+seg[1:])
 	}
 	return strings.Join(parts, " ")
-}
-
-// routeFromRel converts a page rel path into its route prefix (e.g. blog/[slug].tsx -> /blog).
-func routeFromRel(rel string) string {
-	rel = strings.TrimPrefix(rel, "/")
-	dir := filepath.Dir(filepath.FromSlash(rel))
-	if dir == "." || dir == "" {
-		return ""
-	}
-	return "/" + filepath.ToSlash(dir)
 }
 
 // inferCollectionFromPage guesses the content collection that backs a route by
@@ -1778,6 +2345,35 @@ func (s *Service) collectionDir(name string) string {
 	return col.Dir
 }
 
+// contentDir validates that a collection directory stays inside the project
+// and returns its absolute path and slash relative path.
+// contentPath joins a collection-relative file name onto the project root. It
+// must not use SafeJoin with the collection directory as root: the directory may
+// not exist yet, and SafeJoin resolves symlinks from the deepest existing
+// ancestor of that root.
+func (s *Service) contentPath(relDir, name string) (string, error) {
+	return pluginapi.SafeJoin(s.root, filepath.ToSlash(filepath.Join(relDir, name)))
+}
+
+func (s *Service) contentDir(name string) (absDir, relDir string, err error) {
+	dir := s.collectionDir(name)
+	if dir == "" {
+		return "", "", fmt.Errorf("no collection named %q", name)
+	}
+	relDir = filepath.ToSlash(filepath.Clean(dir))
+	if filepath.IsAbs(dir) || relDir == ".." || strings.HasPrefix(relDir, "../") {
+		return "", "", fmt.Errorf("content collection %q escapes the project: %s", name, dir)
+	}
+	absDir, err = pluginapi.SafeJoin(s.root, relDir)
+	if err != nil {
+		return "", "", fmt.Errorf("content collection %q escapes the project: %s", name, dir)
+	}
+	if s.policy != nil && s.policy.denied(relDir) {
+		return "", "", fmt.Errorf("content collection %q is denied: it %s", name, s.policy.deniedReason(relDir))
+	}
+	return absDir, relDir, nil
+}
+
 // collectionCanonical returns the effective collection name for the given
 // label, or "" when no such collection exists.
 func (s *Service) collectionCanonical(name string) string {
@@ -1790,9 +2386,9 @@ func (s *Service) collectionCanonical(name string) string {
 	return ""
 }
 
-// isEditablePageExt reports whether an edit_page target should be re-parsed
+// isEditableSourceExt reports whether an edit_file target should be re-parsed
 // for validation before writing.
-func isEditablePageExt(rel string) bool {
+func isEditableSourceExt(rel string) bool {
 	l := strings.ToLower(rel)
 	return strings.HasSuffix(l, ".ts") || strings.HasSuffix(l, ".tsx") ||
 		strings.HasSuffix(l, ".js") || strings.HasSuffix(l, ".jsx")
@@ -1847,7 +2443,7 @@ func excerpt(text, query string, n int) string {
 	}
 	if idx < 0 {
 		if len(text) > n {
-			return strings.TrimSpace(text[:n]) + "…"
+			return strings.TrimSpace(text[:n]) + "..."
 		}
 		return strings.TrimSpace(text)
 	}
@@ -1865,10 +2461,10 @@ func excerpt(text, query string, n int) string {
 	end = snapEnd(text, end)
 	out := strings.TrimSpace(text[start:end])
 	if start > 0 {
-		out = "…" + out
+		out = "..." + out
 	}
 	if end < len(text) {
-		out += "…"
+		out += "..."
 	}
 	return out
 }
@@ -1895,6 +2491,42 @@ func isSpaceByte(b byte) bool {
 
 // cleanDocBody returns a framework doc's plain text: rendered HTML stripped and
 // unescaped, with a leading H1 that merely repeats the title removed.
+// readDocsPage returns one framework docs page by slug, in chunks.
+func readDocsPage(slug string, offset int) (ToolResult, *rpcError) {
+	slug = strings.Trim(strings.TrimPrefix(slug, "krate://docs/"), "/")
+	for _, d := range kratedocs.Docs() {
+		if d.Slug != slug {
+			continue
+		}
+		body := []rune(cleanDocBody(d))
+		if offset < 0 || offset > len(body) {
+			offset = 0
+		}
+		end := min(offset+docsPageChunk, len(body))
+		out := map[string]any{
+			"slug":       d.Slug,
+			"title":      d.Page.Title,
+			"offset":     offset,
+			"totalChars": len(body),
+			"content":    string(body[offset:end]),
+		}
+		if end < len(body) {
+			out["nextOffset"] = end
+		}
+		return JSONResult(out)
+	}
+	return ErrorResult(fmt.Sprintf("no docs page with slug %q; search with query to find one", slug)), nil
+}
+
+// clipRunes cuts s to at most n runes and reports whether it was cut.
+func clipRunes(s string, n int) (string, bool) {
+	r := []rune(s)
+	if len(r) <= n {
+		return s, false
+	}
+	return string(r[:n]), true
+}
+
 func cleanDocBody(d kratedocs.Doc) string {
 	text := html.UnescapeString(docs.StripHTMLTags(d.Page.Content))
 	return stripLeadingTitle(text, d.Page.Title)

@@ -1,0 +1,254 @@
+#!/usr/bin/env node
+/**
+ * Installs the packages a release would publish and runs them, the way a user
+ * would. Unit tests and manifest checks all passed for two releases whose
+ * install failed with EACCES, so this checks the outcome instead of a cause:
+ * tarballs made by the publishing pnpm, installed by npm in a clean folder, and
+ * a scaffolded project built by the installed `krate`. Every released package
+ * is then installed together into one more project, where its entry points,
+ * peer ranges and the versions the scaffolders write are checked.
+ *
+ * The version must not be on the registry yet, as at release time. npm would
+ * otherwise install the published platform packages next to these tarballs, so
+ * the result would say nothing about this release.
+ *
+ * Needs built JS packages and dist-platform/ for this machine:
+ *   node scripts/set-version.mjs 0.0.0-smoke.0
+ *   KRATE_ONLY_PLATFORM=core-linux-x64 node scripts/build-platform-packages.mjs
+ *   node scripts/smoke-install.mjs
+ *
+ * On Alpine it picks core-linux-x64-musl, as @krate/core does at run time.
+ * CI runs it on Linux, macOS and Windows, and in node:alpine.
+ */
+
+import { spawnSync } from 'node:child_process';
+import { constants, accessSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { platforms } from './platform-package.mjs';
+import { releasePackages } from './release-packages.mjs';
+import { platformFor, spawnPlan } from './smoke-helpers.mjs';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const isWindows = process.platform === 'win32';
+// The packages the scaffolded projects build with.
+const templateDirs = ['plugin', 'runtime', 'components', 'ts-plugin', 'base-docs-theme', 'core'];
+const templates = [
+  ['create-krate-app/templates/app', 'dist/index.html'],
+  ['create-krate-docs/templates/docs', 'dist/index.html'],
+];
+
+class SmokeError extends Error {}
+
+function fail(message) {
+  throw new SmokeError(message);
+}
+
+function run(command, args, cwd) {
+  const plan = spawnPlan(command, args);
+  const res = spawnSync(plan.command, plan.args, { cwd, encoding: 'utf8', shell: plan.shell });
+  if (res.status !== 0) {
+    const why = res.error ? `\n${res.error.message}` : '';
+    fail(`${command} ${args.join(' ')} failed in ${cwd}${why}\n${res.stdout}\n${res.stderr}`);
+  }
+  return res.stdout;
+}
+
+function pack(dir, dest) {
+  const before = new Set(readdirSync(dest));
+  run('pnpm', ['pack', '--pack-destination', dest], dir);
+  const made = readdirSync(dest).find((f) => !before.has(f));
+  if (!made) fail(`pnpm pack wrote no tarball for ${dir}`);
+  return join(dest, made);
+}
+
+/** The files a manifest points at: main, module, types, bin and exports. */
+function manifestTargets(manifest) {
+  const out = [];
+  const walk = (value, where) => {
+    if (typeof value === 'string') out.push([where, value]);
+    else if (value && typeof value === 'object') for (const [key, inner] of Object.entries(value)) walk(inner, `${where}[${key}]`);
+  };
+  for (const field of ['main', 'module', 'types', 'typings']) if (typeof manifest[field] === 'string') out.push([field, manifest[field]]);
+  walk(manifest.bin, 'bin');
+  walk(manifest.exports, 'exports');
+  return out;
+}
+
+function packageFiles(dir, prefix = '') {
+  const out = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules') continue;
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) out.push(...packageFiles(join(dir, entry.name), rel));
+    else out.push(rel);
+  }
+  return out;
+}
+
+function krateDeps(manifestPath, expected, what) {
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  const deps = Object.entries({ ...manifest.dependencies, ...manifest.devDependencies }).filter(([name]) => name.startsWith('@krate/'));
+  if (deps.length === 0) fail(`${what} wrote no @krate dependencies`);
+  for (const [name, range] of deps) {
+    if (range !== expected) fail(`${what} wrote ${name}@${range}, expected ${expected}`);
+  }
+}
+
+// The scaffolders pin a stable release with a caret and a prerelease exactly
+// (krateRange in create-krate-app/src/version.ts); krate native init always
+// writes the exact version.
+function scaffoldRange(version) {
+  return version.includes('-') ? version : `^${version}`;
+}
+
+// Every released package installed together, as a user adds them. npm stops
+// with ERESOLVE when a peer range does not accept this release, a manifest may
+// point at a file the tarball lacks, and the scaffolders must write this
+// release's version.
+function checkEveryPackage(work, tarballs, version) {
+  const app = join(work, 'all');
+  mkdirSync(app);
+  writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'krate-smoke-all', version: '0.0.0', private: true, type: 'module' }, null, 2));
+  run('npm', ['install', '--no-audit', '--no-fund', ...tarballs], app);
+
+  const importable = [];
+  for (const dir of releasePackages) {
+    const name = JSON.parse(readFileSync(join(root, 'packages', dir, 'package.json'), 'utf8')).name;
+    const pkgDir = join(app, 'node_modules', ...name.split('/'));
+    if (!existsSync(join(pkgDir, 'package.json'))) fail(`${name} was not installed`);
+    const manifest = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'));
+    if (manifest.version !== version) fail(`${name} installed as ${manifest.version}, expected ${version}`);
+    for (const [where, target] of manifestTargets(manifest)) {
+      if (!target.includes('*') && !existsSync(join(pkgDir, target))) fail(`${name}: ${where} is ${target}, which is not in the package`);
+    }
+    for (const file of packageFiles(pkgDir)) {
+      if (/\.test\.(?:d\.ts|[cm]?[jt]sx?)$/.test(file)) fail(`${name} ships the test file ${file}`);
+    }
+    // Packages built to JavaScript load in Node; the others ship TypeScript
+    // source that krate compiles, and scaffolders run their CLI on import.
+    if (name.startsWith('@krate/') && /\.js$/.test(manifest.main ?? '')) importable.push(name);
+  }
+  writeFileSync(join(app, 'import.mjs'), `for (const name of ${JSON.stringify(importable)}) await import(name);\n`);
+  run('node', ['import.mjs'], app);
+
+  run('npx', ['--no', '--', 'create-krate-app', 'scaffold-app', '--skip-install', '--no-git'], app);
+  krateDeps(join(app, 'scaffold-app', 'package.json'), scaffoldRange(version), 'create-krate-app');
+  run('npx', ['--no', '--', 'create-krate-docs', 'scaffold-docs', '--skip-install', '--no-git'], app);
+  krateDeps(join(app, 'scaffold-docs', 'package.json'), scaffoldRange(version), 'create-krate-docs');
+  run('npx', ['--no', 'krate', 'native', 'init', 'scaffold-native'], app);
+  krateDeps(join(app, 'scaffold-native', 'package.json'), version, 'krate native init');
+}
+
+function main() {
+  const target = platformFor(platforms);
+  if (!target) fail(`no platform package for ${process.platform}-${process.arch}`);
+  const platformDir = join(root, 'dist-platform', target.pkg);
+  if (!existsSync(join(platformDir, 'bin', `krate${target.ext}`))) {
+    fail(`${platformDir} has no binary; run KRATE_ONLY_PLATFORM=${target.pkg} node scripts/build-platform-packages.mjs first`);
+  }
+
+  const version = JSON.parse(readFileSync(join(platformDir, 'package.json'), 'utf8')).version;
+  const other = platforms.find((t) => t.pkg !== target.pkg);
+  const lookup = spawnPlan('npm', ['view', `@krate/${other.pkg}@${version}`, 'version']);
+  const published = spawnSync(lookup.command, lookup.args, { encoding: 'utf8', shell: lookup.shell });
+  if (published.status === 0 && published.stdout.trim() !== '') {
+    fail(`@krate/${other.pkg}@${version} is already on npm, so it would be installed instead of this build; run scripts/set-version.mjs with an unpublished version`);
+  }
+  if (published.status !== 0 && !/E404|404/.test(`${published.stderr}${published.stdout}`)) {
+    console.warn(`smoke-install: could not ask npm whether ${version} is published (${(published.stderr || published.error?.message || '').trim().split('\n')[0]}); continuing`);
+  }
+
+  const work = mkdtempSync(join(tmpdir(), 'krate-smoke-'));
+  try {
+    const tarballDir = join(work, 'tarballs');
+    mkdirSync(tarballDir);
+    const platformTarball = pack(platformDir, tarballDir);
+    const packed = new Map(releasePackages.map((dir) => [dir, pack(join(root, 'packages', dir), tarballDir)]));
+    const tarballs = [platformTarball, ...templateDirs.map((dir) => packed.get(dir))];
+
+    for (const [template, output] of templates) {
+      const app = join(work, template.split('/').pop());
+      cpSync(join(root, 'packages', template), app, { recursive: true });
+      renameSync(join(app, 'gitignore'), join(app, '.gitignore'));
+
+      // @krate/* are not on the registry at this version yet, so they come from
+      // the tarballs. Everything else installs as it would for a user.
+      const manifestPath = join(app, 'package.json');
+      const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      manifest.name = 'krate-smoke';
+      for (const field of ['dependencies', 'devDependencies']) {
+        for (const name of Object.keys(manifest[field] ?? {})) {
+          if (name.startsWith('@krate/')) delete manifest[field][name];
+        }
+      }
+      writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+      run('npm', ['install', '--no-audit', '--no-fund', ...tarballs], app);
+
+      // Run the binary directly first: the wrapper repairs a lost exec bit, which
+      // would hide a package published without it.
+      const binary = join(app, 'node_modules', '@krate', target.pkg, 'bin', `krate${target.ext}`);
+      if (!isWindows) {
+        try {
+          accessSync(binary, constants.X_OK);
+        } catch {
+          fail(`${binary} was installed without the executable bit`);
+        }
+      }
+      const direct = run(binary, ['version'], app);
+      if (!direct.includes(version)) fail(`the binary reports ${direct.trim()}, expected ${version}`);
+
+      // The shell sits next to the compiler, and the compiler finds it there.
+      const shell = join(app, 'node_modules', '@krate', target.pkg, 'bin', `krate-shell${target.ext}`);
+      if (!existsSync(shell)) fail(`${shell} is missing from the platform package`);
+      if (!isWindows) {
+        try {
+          accessSync(shell, constants.X_OK);
+        } catch {
+          fail(`${shell} was installed without the executable bit`);
+        }
+      }
+      let shellReport;
+      try {
+        shellReport = JSON.parse(run(shell, ['--doctor'], app));
+      } catch (err) {
+        fail(`krate-shell --doctor did not print JSON: ${err.message}`);
+      }
+      if (shellReport.schema !== 1) fail(`krate-shell --doctor reported schema ${shellReport.schema}`);
+      const doctor = spawnSync(binary, ['native', 'doctor', '--json'], { cwd: app, encoding: 'utf8' });
+      let found;
+      try {
+        found = JSON.parse(doctor.stdout).items.find((i) => i.name === 'krate-shell');
+      } catch (err) {
+        fail(`krate native doctor --json did not print JSON: ${err.message}`);
+      }
+      // The webview may be absent on a CI runner; the shell lookup must not be.
+      if (found?.status !== 'ok') fail(`krate native doctor did not find the shell next to krate: ${JSON.stringify(found)}`);
+
+      const viaNpx = run('npx', ['--no', 'krate', 'version'], app);
+      if (!viaNpx.includes(version)) fail(`npx krate version printed ${viaNpx.trim()}, expected ${version}`);
+      run('npx', ['--no', 'krate', 'build'], app);
+      if (!existsSync(join(app, output))) fail(`${template}: krate build wrote no ${output}`);
+      console.log(`smoke-install: ${template} ok (${target.pkg})`);
+    }
+    checkEveryPackage(work, [platformTarball, ...packed.values()], version);
+    console.log(`smoke-install: ${releasePackages.length} packages ok`);
+  } finally {
+    // Windows can hold a just-run executable for a moment; a leftover temp
+    // folder must not turn a passing run into a failure.
+    try {
+      rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    } catch (err) {
+      console.warn(`smoke-install: could not remove ${work}: ${err.message}`);
+    }
+  }
+}
+
+try {
+  main();
+} catch (err) {
+  if (!(err instanceof SmokeError)) throw err;
+  console.error(`smoke-install: ${err.message}`);
+  process.exit(1);
+}

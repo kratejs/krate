@@ -2,10 +2,11 @@ package css
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/kratejs/krate/packages/compiler/internal/jseval"
@@ -15,6 +16,12 @@ import (
 type TailwindConfig struct {
 	Theme    TailwindTheme `json:"theme"`
 	DarkMode string        `json:"darkMode"`
+	// Warnings lists config constructs Krate cannot honour (unsupported keys,
+	// values the static parser cannot evaluate). The caller prints them.
+	Warnings []string `json:"warnings"`
+	// Extend holds theme.extend values from the evaluated config; they merge
+	// onto the built-in scales instead of replacing them.
+	Extend TailwindTheme `json:"extend"`
 }
 
 // TailwindOptions carries site config that influences generation (scan roots,
@@ -26,6 +33,10 @@ type TailwindOptions struct {
 	ContentOverrides []string
 	// Preflight enables the base reset.
 	Preflight bool
+	// PreflightSet records that the project chose Preflight itself. Without
+	// it, a stylesheet that selects Tailwind's parts and leaves out the base
+	// reset (no `@tailwind base`) turns the reset off, as Tailwind does.
+	PreflightSet bool
 	// Strict collects unrecognized classes.
 	Strict bool
 	// DarkMode overrides the config's dark-mode strategy.
@@ -33,12 +44,21 @@ type TailwindOptions struct {
 	// ExecuteConfig forces in-process config evaluation (esbuild + QuickJS)
 	// instead of the static parser.
 	ExecuteConfig bool
+	// SourceFiles are source files the build compiles (pages, layouts and the
+	// modules they import). With no `content`/`scanDirs` they are scanned
+	// besides the default `src`, so classes in a top-level components/ folder
+	// are found.
+	SourceFiles []string
 }
 
 // configFileNames are the supported tailwind config filenames.
 var configFileNames = []string{
 	"tailwind.config.ts", "tailwind.config.js", "tailwind.config.mjs",
 }
+
+// FindTailwindConfig returns the path of the project's tailwind config file,
+// or "" when there is none.
+func FindTailwindConfig(root string) string { return findTailwindConfig(root) }
 
 // findTailwindConfig returns the first existing config path under root.
 func findTailwindConfig(root string) string {
@@ -94,7 +114,7 @@ func LoadTailwindConfigWithOptions(root string, opts TailwindOptions) *TailwindC
 }
 
 // executeTailwindConfig evaluates the config in-process via jseval (esbuild
-// bundle + embedded QuickJS) - no Node/`npx tsx`. It returns ok=false when the
+// bundle + embedded QuickJS) - no Node subprocess. It returns ok=false when the
 // config can't be bundled or executed, so the caller falls back to the static
 // parser.
 func executeTailwindConfig(root, configPath string) (*TailwindConfig, bool) {
@@ -103,9 +123,8 @@ func executeTailwindConfig(root, configPath string) (*TailwindConfig, bool) {
 		return nil, false
 	}
 	spec := "./" + filepath.ToSlash(rel)
-	bootstrap := fmt.Sprintf(`import cfg from %q;
-var c = (cfg && cfg.default) ? cfg.default : cfg;
-globalThis.%s = { theme: (c && c.theme) || {}, darkMode: (c && c.darkMode) || "" };`, spec, jseval.ResultGlobal)
+	bootstrap := "import cfg from " + strconv.Quote(spec) + ";\n" + execConfigJS +
+		"\nglobalThis." + jseval.ResultGlobal + " = __krateNormalizeConfig(cfg);\n"
 
 	data, err := jseval.Eval(jseval.Options{
 		Source:     bootstrap,
@@ -174,11 +193,89 @@ func mergeTailwindConfig(cfg *TailwindConfig, parsed *TailwindConfig) {
 	if len(t.BgColors) > 0 {
 		cfg.Theme.BgColors = t.BgColors
 	}
+	if len(t.Animation) > 0 {
+		cfg.Theme.Animation = t.Animation
+	}
+	if len(t.Keyframes) > 0 {
+		cfg.Theme.Keyframes = t.Keyframes
+	}
+	if len(t.Tracking) > 0 {
+		cfg.Theme.Tracking = t.Tracking
+	}
+	if len(t.Containers) > 0 {
+		cfg.Theme.Containers = t.Containers
+	}
+	if t.SpacingUnit != "" {
+		cfg.Theme.SpacingUnit = t.SpacingUnit
+	}
+	if t.DarkSelector != "" {
+		cfg.Theme.DarkSelector = t.DarkSelector
+	}
+	if t.Prefix != "" {
+		cfg.Theme.Prefix = t.Prefix
+	}
+	if t.Important != "" {
+		cfg.Theme.Important = t.Important
+	}
+	cfg.Warnings = append(cfg.Warnings, parsed.Warnings...)
+	mergeExtend(&cfg.Theme, &parsed.Extend)
 	if t.DarkMode != "" {
 		cfg.Theme.DarkMode = t.DarkMode
 	}
 	if parsed.DarkMode != "" {
 		cfg.Theme.DarkMode = parsed.DarkMode
+	}
+}
+
+// mergeExtend merges theme.extend maps onto dst.
+func mergeExtend(dst, ext *TailwindTheme) {
+	merge := func(d *map[string]string, s map[string]string) {
+		if len(s) == 0 {
+			return
+		}
+		if *d == nil {
+			*d = map[string]string{}
+		}
+		for k, v := range s {
+			(*d)[k] = v
+		}
+	}
+	merge(&dst.Spacing, ext.Spacing)
+	merge(&dst.Sizing, ext.Sizing)
+	merge(&dst.MaxWidth, ext.MaxWidth)
+	merge(&dst.MinWidth, ext.MinWidth)
+	merge(&dst.LineHeight, ext.LineHeight)
+	merge(&dst.Opacity, ext.Opacity)
+	merge(&dst.Screens, ext.Screens)
+	merge(&dst.TextSizes, ext.TextSizes)
+	merge(&dst.FontWeights, ext.FontWeights)
+	merge(&dst.FontFamily, ext.FontFamily)
+	merge(&dst.Radii, ext.Radii)
+	merge(&dst.Shadows, ext.Shadows)
+	merge(&dst.Animation, ext.Animation)
+	merge(&dst.Keyframes, ext.Keyframes)
+	merge(&dst.Tracking, ext.Tracking)
+	if len(ext.Colors) > 0 {
+		if dst.Colors == nil {
+			dst.Colors = map[string]map[string]string{}
+		}
+		mergeColorShades(dst.Colors, ext.Colors)
+	}
+}
+
+// mergeColorShades deep-merges extend colors into dst: a name that already
+// has shades keeps them and gains or overrides the extended ones. The shade
+// maps are copied so a shared default palette is never mutated.
+func mergeColorShades(dst, ext map[string]map[string]string) {
+	for name, shades := range ext {
+		merged := make(map[string]string, len(dst[name])+len(shades))
+		for k, v := range dst[name] {
+			merged[k] = v
+		}
+		for k, v := range shades {
+			merged[k] = v
+		}
+		dst[name] = merged
 	}
 }
 
@@ -199,23 +296,128 @@ func GenerateTailwind(root string, cfg *TailwindConfig) (string, error) {
 
 // GenerateTailwindWithOptions is GenerateTailwind with explicit options.
 func GenerateTailwindWithOptions(root string, cfg *TailwindConfig, opts TailwindOptions) (string, error) {
-	dirs := resolveScanDirs(root, opts)
+	res, err := GenerateTailwindDirectives(root, cfg, opts, nil)
+	return res.CSS, err
+}
 
-	scanner := NewTailwindScanner(root)
-	classes := scanner.ScanClasses(dirs)
-	if len(classes) == 0 {
-		return "", nil
+// TailwindResult is the output of a Tailwind generation run.
+type TailwindResult struct {
+	// CSS is the layered stylesheet (empty when nothing was generated).
+	CSS string
+	// Unknown lists scanned candidates that produced no rule (strict only).
+	Unknown []string
+	// Dropped lists classes whose rule was dropped as unsafe ("class: reason").
+	Dropped []string
+	// Warnings lists unsupported config or directive constructs.
+	Warnings []string
+}
+
+// GenerateTailwindDirectives scans the project, applies the config and the
+// CSS-first directives (d may be nil), and returns the layered stylesheet:
+// `@layer theme, base, components, utilities;` then theme variables, the
+// preflight and the utilities each in their own layer, then @keyframes. User
+// CSS that is unlayered therefore beats preflight and utilities alike.
+func GenerateTailwindDirectives(root string, cfg *TailwindConfig, opts TailwindOptions, d *TailwindDirectives) (TailwindResult, error) {
+	if d == nil {
+		d = NewTailwindDirectives(root)
+	}
+	var res TailwindResult
+	if !opts.PreflightSet && d.OmitsPreflight() {
+		opts.Preflight = false
 	}
 
 	generator := NewTailwindGenerator()
 	generator.MergeConfig(cfg)
+	d.ApplyTo(&generator.Theme)
 	generator.Strict = opts.Strict
-
-	css := generator.Generate(classes)
-	if opts.Preflight {
-		css = TailwindPreflight(generator.Theme) + css
+	if cfg != nil {
+		res.Warnings = append(res.Warnings, cfg.Warnings...)
 	}
-	return css, nil
+
+	var dirs, files []string
+	if !d.NoAutoSource {
+		dirs = resolveScanDirs(root, opts)
+		if len(opts.ContentOverrides) == 0 && len(opts.ScanDirs) == 0 {
+			files = opts.SourceFiles
+		}
+	}
+	dirs = append(dirs, d.Sources...)
+	scanner := NewTailwindScanner(root)
+	scanner.Exclude = d.Excludes
+	scanner.Names = customUtilityRoots(&generator.Theme)
+	classes := scanner.ScanClasses(dirs, files...)
+	for _, c := range d.Inline {
+		classes[c] = true
+	}
+	userVars := 0
+	for _, v := range d.Theme.Vars {
+		if !v.Reference {
+			userVars++
+		}
+	}
+	res.Warnings = append(res.Warnings, d.Warnings()...)
+	// Preflight is part of the sheet even when no class is used, as in
+	// Tailwind: dropping it left unstyled pages with browser-default buttons.
+	if len(classes) == 0 && userVars == 0 && !opts.Preflight {
+		sort.Strings(res.Warnings)
+		return res, nil
+	}
+
+	for k := range scanner.VarDecls {
+		d.VarDecls[k] = true
+	}
+	generator.Theme.LiveVars = d.LiveVars(&generator.Theme)
+
+	utilities := generator.Generate(classes)
+	res.Unknown = append(res.Unknown, generator.Unknown...)
+	sort.Strings(res.Unknown)
+	res.Dropped = append(res.Dropped, generator.Dropped...)
+	sort.Strings(res.Dropped)
+
+	refs := map[string]bool{}
+	for k := range scanner.VarRefs {
+		refs[k] = true
+	}
+	for k := range d.VarRefs {
+		refs[k] = true
+	}
+	for k := range generator.Theme.LiveVars {
+		refs[k] = true
+	}
+	res.CSS = assembleTailwindSheet(&generator.Theme, &d.Theme, refs, utilities, generator.KeyframesCSS(), opts.Preflight)
+	return res, nil
+}
+
+// assembleTailwindSheet lays the pieces out in cascade layers like Tailwind v4.
+func assembleTailwindSheet(theme *TailwindTheme, at *AtTheme, refs map[string]bool, utilities, keyframes string, preflight bool) string {
+	vars := themeLayerVars(theme, at, refs)
+	if utilities == "" && len(vars) == 0 && keyframes == "" && !preflight {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("@layer theme, base, components, utilities;\n")
+	if len(vars) > 0 {
+		b.WriteString("@layer theme{:root,:host{")
+		for _, v := range vars {
+			b.WriteString("--" + v.Name + ":" + v.Value + ";")
+		}
+		b.WriteString("}}\n")
+	}
+	if preflight {
+		b.WriteString("@layer base{\n")
+		b.WriteString(TailwindPreflight(*theme))
+		b.WriteString("}\n")
+	}
+	if utilities != "" {
+		b.WriteString("@layer utilities{\n")
+		b.WriteString(utilities)
+		b.WriteString("}\n")
+	}
+	b.WriteString(keyframes)
+	if keyframes != "" && !strings.HasSuffix(keyframes, "\n") {
+		b.WriteByte('\n')
+	}
+	return WithPropertiesFallback(b.String())
 }
 
 // resolveScanDirs returns absolute scan roots: `content` wins over `scanDirs`,
@@ -257,6 +459,20 @@ func resolveScanDirs(root string, opts TailwindOptions) []string {
 
 // atTailwindRe matches a `@tailwind base|components|utilities;` directive.
 var atTailwindRe = regexp.MustCompile(`(?m)^[ \t]*@tailwind[^;{}]*;[ \t]*\r?\n?`)
+
+var atTailwindImportRe = regexp.MustCompile(`@import\s+(?:url\(\s*)?["']tailwindcss(?:/[A-Za-z0-9._/-]*)?["']`)
+
+// TailwindDirectiveUse returns the first Tailwind-only directive found in
+// authored CSS (`@tailwind utilities` or `@import "tailwindcss"`), or "".
+func TailwindDirectiveUse(css string) string {
+	if m := atTailwindImportRe.FindString(css); m != "" {
+		return m
+	}
+	if m := atTailwindRe.FindString(css); m != "" {
+		return strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(m), ";"))
+	}
+	return ""
+}
 
 // StripAtTailwind removes `@tailwind base|components|utilities;` directives.
 // Krate generates Tailwind output itself, so a leftover directive would ship as
