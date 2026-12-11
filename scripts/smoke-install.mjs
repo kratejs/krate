@@ -87,13 +87,20 @@ function packageFiles(dir, prefix = '') {
   return out;
 }
 
-function krateDeps(manifestPath, version, what) {
+function krateDeps(manifestPath, expected, what) {
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   const deps = Object.entries({ ...manifest.dependencies, ...manifest.devDependencies }).filter(([name]) => name.startsWith('@krate/'));
   if (deps.length === 0) fail(`${what} wrote no @krate dependencies`);
   for (const [name, range] of deps) {
-    if (range !== version) fail(`${what} wrote ${name}@${range}, expected ${version}`);
+    if (range !== expected) fail(`${what} wrote ${name}@${range}, expected ${expected}`);
   }
+}
+
+// The scaffolders pin a stable release with a caret and a prerelease exactly
+// (krateRange in create-krate-app/src/version.ts); krate native init always
+// writes the exact version.
+function scaffoldRange(version) {
+  return version.includes('-') ? version : `^${version}`;
 }
 
 // Every released package installed together, as a user adds them. npm stops
@@ -127,9 +134,9 @@ function checkEveryPackage(work, tarballs, version) {
   run('node', ['import.mjs'], app);
 
   run('npx', ['--no', '--', 'create-krate-app', 'scaffold-app', '--skip-install', '--no-git'], app);
-  krateDeps(join(app, 'scaffold-app', 'package.json'), version, 'create-krate-app');
+  krateDeps(join(app, 'scaffold-app', 'package.json'), scaffoldRange(version), 'create-krate-app');
   run('npx', ['--no', '--', 'create-krate-docs', 'scaffold-docs', '--skip-install', '--no-git'], app);
-  krateDeps(join(app, 'scaffold-docs', 'package.json'), version, 'create-krate-docs');
+  krateDeps(join(app, 'scaffold-docs', 'package.json'), scaffoldRange(version), 'create-krate-docs');
   run('npx', ['--no', 'krate', 'native', 'init', 'scaffold-native'], app);
   krateDeps(join(app, 'scaffold-native', 'package.json'), version, 'krate native init');
 }
