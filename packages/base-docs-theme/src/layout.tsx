@@ -216,12 +216,18 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
     var active = document.querySelector(".toc .toc-link.active");
     var href = active ? active.getAttribute("href") : null;
     var links = drawerTocRef.querySelectorAll(".sidebar-toc-link");
+    var currentText = "";
     for (var i = 0; i < links.length; i++) {
       var hit = href !== null && links[i].getAttribute("href") === href;
       links[i].classList.toggle("active", hit);
-      if (hit) links[i].setAttribute("aria-current", "location");
-      else links[i].removeAttribute("aria-current");
+      if (hit) {
+        links[i].setAttribute("aria-current", "location");
+        currentText = (links[i].textContent || "").trim();
+      } else links[i].removeAttribute("aria-current");
     }
+    // The collapsed summary names the current section.
+    var current = drawerTocRef.querySelector(".sidebar-toc-current");
+    if (current) current.textContent = currentText;
   }
 
   createEffect(function () {
@@ -321,7 +327,7 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
             <Icon name="tabler:moon" width="16" height="16" />
           </button>
           <button class="sidebar-toggle" id="sidebar-toggle" ref={sideBtnRef} aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false" onClick={() => setSidebarOpen(!sidebarOpen())}>
-            <Icon name="tabler:menu" width="20" height="20" />
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/></svg>
           </button>
         </div>
       </header>
@@ -333,11 +339,16 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
           <div class="sidebar-header-row">
             <div class="sidebar-social-links">
               <SocialLinks links={props.socialLinks} />
+              <button class="theme-toggle" ref={themeSideBtnRef} aria-label="Toggle color theme" type="button" onClick={toggleTheme}>
+                <Icon name="tabler:sun" width="16" height="16" />
+                <Icon name="tabler:moon" width="16" height="16" />
+              </button>
             </div>
             <button class="sidebar-close" id="sidebar-close" aria-label="Close navigation" onClick={() => setSidebarOpen(false)}>
               <Icon name="tabler:x" width="18" height="18" />
             </button>
           </div>
+          {(versionLinks.length > 1 || localeLinks.length > 1) && (
           <div class="sidebar-switchers">
             {versionLinks.length > 1 && (
               <details class="krate-switcher krate-version-switcher">
@@ -368,15 +379,21 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
                 </div>
               </details>
             )}
-            <button class="theme-toggle" ref={themeSideBtnRef} aria-label="Toggle color theme" type="button" onClick={toggleTheme}>
-              <Icon name="tabler:sun" width="16" height="16" />
-              <Icon name="tabler:moon" width="16" height="16" />
-            </button>
           </div>
+          )}
         </div>
         {showToc && (
-          <nav class="sidebar-toc" aria-labelledby="sidebar-toc-label" ref={drawerTocRef}>
-            <div class="sidebar-toc-label" id="sidebar-toc-label">{tocHeading}</div>
+          <details class="sidebar-toc" ref={drawerTocRef}>
+            <summary class="sidebar-toc-summary">
+              <span class="sidebar-toc-copy">
+                <span class="sidebar-toc-label" id="sidebar-toc-label">{tocHeading}</span>
+                <span class="sidebar-toc-current"></span>
+              </span>
+              <span class="sidebar-toc-chevron" aria-hidden="true">
+                <Icon name="tabler:chevron-down" width="16" height="16" />
+              </span>
+            </summary>
+            <nav class="sidebar-toc-list" aria-labelledby="sidebar-toc-label">
             {tocItems.map((item) => (
               <a
                 class={`sidebar-toc-link${item.depth <= 2 ? "" : " sidebar-toc-sub"}`}
@@ -386,7 +403,8 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
                 {item.html ? <span dangerouslySetInnerHTML={{ __html: item.html }} /> : item.title}
               </a>
             ))}
-          </nav>
+            </nav>
+          </details>
         )}
         <SidebarNav items={props.sidebarItems} currentPath={props.currentPath} onNavigate={closeNav} />
       </nav>

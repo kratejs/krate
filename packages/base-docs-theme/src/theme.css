@@ -580,6 +580,11 @@ a:hover {
     min-width: 0;
 }
 
+/* Without switchers the header row is the last thing in the drawer header. */
+.sidebar-header-row:last-child {
+    margin-bottom: 0;
+}
+
 /* i18n/version switchers live in the drawer on mobile; the sidebar header is
    hidden on desktop, so these follow it. */
 .sidebar-switchers {
@@ -1965,22 +1970,83 @@ pre.mermaid,
         display: none;
     }
 
+    /* Collapsed by default so a long page does not push the site nav below
+       the fold; the summary names the current section. */
     .sidebar-toc {
-        display: flex;
+        display: block;
         flex: none;
-        flex-direction: column;
         margin: 1rem 0.75rem 0;
-        padding-bottom: 0.75rem;
+        padding-bottom: 0.5rem;
         border-bottom: 1px solid var(--color-sidebar-border);
     }
 
+    .sidebar-toc-summary {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        min-height: 48px;
+        padding: 0.375rem 0.75rem;
+        border-radius: var(--radius);
+        cursor: pointer;
+        list-style: none;
+    }
+
+    .sidebar-toc-summary::-webkit-details-marker {
+        display: none;
+    }
+
+    .sidebar-toc-summary:hover {
+        background: var(--color-muted-bg);
+    }
+
+    .sidebar-toc-summary:focus-visible {
+        outline: 2px solid var(--color-primary);
+        outline-offset: -2px;
+    }
+
+    .sidebar-toc-copy {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        min-width: 0;
+    }
+
     .sidebar-toc-label {
-        padding: 0.25rem 0.75rem 0.375rem;
         font-size: 0.6875rem;
         font-weight: 650;
         letter-spacing: 0.04em;
         text-transform: uppercase;
         color: var(--color-muted);
+    }
+
+    .sidebar-toc-current {
+        overflow: hidden;
+        font-size: 0.875rem;
+        font-weight: 600;
+        color: var(--color-fg);
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+
+    .sidebar-toc-current:empty {
+        display: none;
+    }
+
+    .sidebar-toc-chevron {
+        display: inline-flex;
+        flex: none;
+        color: var(--color-muted);
+        transition: transform 0.2s ease;
+    }
+
+    .sidebar-toc[open] .sidebar-toc-chevron {
+        transform: rotate(180deg);
+    }
+
+    .sidebar-toc-list {
+        display: flex;
+        flex-direction: column;
+        padding-top: 0.25rem;
     }
 
     .sidebar-toc-link {
