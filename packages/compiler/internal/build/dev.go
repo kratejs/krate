@@ -142,6 +142,9 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 	watchExternalDeps()
 
 	printf("%s  Watching %s for changes...%s\n", cBlue, root, cReset)
+	if b.DevOnWatching != nil {
+		b.DevOnWatching()
+	}
 
 	debounce := debounceDelay
 	if debounce <= 0 {

@@ -363,7 +363,8 @@ type NativeDevOptions struct {
 	Verbose bool
 	// Stderr receives the shell's forwarded output. Default os.Stderr.
 	Stderr io.Writer
-	// OnURL, if set, receives the browser-mode URL once printed.
+	// OnURL, if set, receives the browser-mode URL once it is printed and the
+	// file watcher is running, so an edit made after the call is picked up.
 	OnURL func(url string)
 	// Debug, when set, starts the Go host under Delve and/or the JavaScript
 	// host children with --inspect.
@@ -512,13 +513,12 @@ func runNativeDevOnce(o NativeDevOptions) (bool, error) {
 	case <-ctx.Done():
 		return false, nil
 	}
+	browserURL := ""
 	if o.Browser {
 		select {
 		case u := <-sh.url:
 			printf("%s%s  Native dev (browser): %s%s\n", cBold, cGreen, u, cReset)
-			if o.OnURL != nil {
-				o.OnURL(u)
-			}
+			browserURL = u
 		default:
 		}
 	} else {
@@ -537,6 +537,10 @@ func runNativeDevOnce(o NativeDevOptions) (bool, error) {
 	}()
 
 	b.DevHandleChanges = nd.handleChanges
+	b.DevOnWatching = nil
+	if browserURL != "" && o.OnURL != nil {
+		b.DevOnWatching = func() { o.OnURL(browserURL) }
+	}
 	errc := make(chan error, 1)
 	go func() { errc <- Watch(b, 75*time.Millisecond, hub) }()
 
