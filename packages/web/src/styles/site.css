@@ -1454,37 +1454,11 @@ body .chroma .w {
         grid-template-columns: minmax(0, 1fr);
     }
 
-    /* Wrap the header instead of letting nav + actions overflow: brand and
-       actions share the first row, links flow onto their own row. */
+    /* The nav lives in the menu sheet here (shell.css), so the header stays
+       one row: brand, then search, theme and menu. */
     .site-navbar {
-        flex-wrap: wrap;
-        height: auto;
-        min-height: 56px;
-        padding: 0.5rem 1rem;
         padding-left: max(1rem, env(safe-area-inset-left));
         padding-right: max(1rem, env(safe-area-inset-right));
-        gap: 0.25rem 1rem;
-    }
-
-    .site-nav {
-        order: 3;
-        flex-basis: 100%;
-        margin-left: 0;
-        gap: 0 1.1rem;
-        flex-wrap: wrap;
-    }
-
-    .site-nav a {
-        padding: 0.45rem 0;
-        font-size: 0.88rem;
-    }
-
-    .site-nav a::after {
-        bottom: 0.1rem;
-    }
-
-    .site-navbar-actions {
-        margin-left: auto;
     }
 
     .hero-actions .btn-primary {

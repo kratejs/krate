@@ -3,6 +3,7 @@ import { activeNavLink } from "./nav";
 import { PLATFORM_PREPAINT } from "./platform";
 import { initialTheme, themePrePaintBody } from "./colormode";
 import type { DefaultTheme } from "./colormode";
+import "./shell.css";
 
 /**
  * Shared site shell: header, footer, theme toggle, and the marketing HomeLayout.
@@ -180,18 +181,110 @@ function BrandMark(props: { logo?: string; logoUrl?: string; text: string }) {
   );
 }
 
+/**
+ * Site header: brand, primary nav, social links and the actions passed as
+ * children (search, theme toggle). Below 1100px the nav and social links move
+ * into a sheet under the header, opened by a menu button at the end of the
+ * actions; shell.css holds that layout.
+ */
 export function SiteHeader(props: { site: SiteConfig; currentPath?: string; children?: any }) {
   const site = props.site || {};
   const brand = site.brand || DEFAULT_BRAND;
   const nav = site.nav || [];
   const social = site.social || [];
+  const hasMenu = nav.length > 0 || social.length > 0;
+  const [menuOpen, setMenuOpen] = createSignal(false);
+  var headerRef: HTMLElement | null = null;
+  var panelRef: HTMLElement | null = null;
+  var menuBtnRef: HTMLElement | null = null;
+
+  function closeMenu(returnFocus: boolean) {
+    if (!menuOpen()) return;
+    setMenuOpen(false);
+    if (returnFocus && menuBtnRef) menuBtnRef.focus({ preventScroll: true });
+  }
+
+  onMount(function () {
+    if (!headerRef || !hasMenu) return;
+    var header = headerRef;
+
+    function onKeydown(e: KeyboardEvent) {
+      if (e.key === "Escape" && menuOpen()) {
+        e.preventDefault();
+        closeMenu(true);
+      }
+    }
+    // A tap outside the header closes the menu without activating what was
+    // under it.
+    function onOutsideClick(e: MouseEvent) {
+      if (!menuOpen() || header.contains(e.target as Node)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeMenu(false);
+    }
+    function onPanelClick(e: MouseEvent) {
+      var target = e.target as HTMLElement;
+      if (target && target.closest && target.closest("a")) closeMenu(false);
+    }
+    // Tabbing out of the header closes the menu too.
+    function onFocusOut(e: FocusEvent) {
+      var next = e.relatedTarget as Node | null;
+      if (menuOpen() && next && !header.contains(next)) closeMenu(false);
+    }
+
+    document.addEventListener("keydown", onKeydown);
+    document.addEventListener("click", onOutsideClick, true);
+    header.addEventListener("focusout", onFocusOut);
+    if (panelRef) panelRef.addEventListener("click", onPanelClick);
+    var stop = subscribeNavigation(function () {
+      closeMenu(false);
+    });
+
+    onCleanup(function () {
+      stop();
+      document.removeEventListener("keydown", onKeydown);
+      document.removeEventListener("click", onOutsideClick, true);
+      header.removeEventListener("focusout", onFocusOut);
+      if (panelRef) panelRef.removeEventListener("click", onPanelClick);
+      if (typeof document !== "undefined") document.documentElement.classList.remove("site-menu-open");
+    });
+  });
+
+  createEffect(function () {
+    var open = menuOpen();
+    if (panelRef) panelRef.classList.toggle("open", open);
+    if (headerRef) headerRef.classList.toggle("site-navbar-menu-open", open);
+    if (menuBtnRef) {
+      menuBtnRef.setAttribute("aria-expanded", open ? "true" : "false");
+      menuBtnRef.setAttribute("aria-label", open ? "Close menu" : "Open menu");
+    }
+    if (typeof document !== "undefined" && document.documentElement) {
+      document.documentElement.classList.toggle("site-menu-open", open);
+    }
+    if (open && panelRef) {
+      var first = panelRef.querySelector("a") as HTMLElement | null;
+      if (first) first.focus({ preventScroll: true });
+    }
+  });
 
   return (
-    <header class="site-navbar">
+    <header class="site-navbar" ref={headerRef}>
       <Link className="site-navbar-brand" href={brand.href || "/"}>
         <BrandMark logo={brand.logo} logoUrl={brand.logoUrl} text={brand.text} />
       </Link>
-      <SiteNav items={nav} currentPath={props.currentPath} />
+      <div class="site-nav-panel" id="site-nav-panel" ref={panelRef}>
+        <SiteNav items={nav} currentPath={props.currentPath} />
+        {social.length > 0 && (
+          <div class="site-nav-panel-social">
+            {social.map((s) => (
+              <a href={s.url} rel="noopener noreferrer" target="_blank">
+                <Icon name={s.icon} width="18" height="18" />
+                <span>{s.name || "Social link"}</span>
+              </a>
+            ))}
+          </div>
+        )}
+      </div>
       <div class="site-navbar-actions">
         {social.map((s) => (
           <a class="social-link" href={s.url} aria-label={s.name || "Social link"} rel="noopener noreferrer" target="_blank">
@@ -199,6 +292,20 @@ export function SiteHeader(props: { site: SiteConfig; currentPath?: string; chil
           </a>
         ))}
         {props.children}
+        {hasMenu && (
+          <button
+            class="site-menu-toggle"
+            ref={menuBtnRef}
+            type="button"
+            aria-label="Open menu"
+            aria-controls="site-nav-panel"
+            aria-expanded="false"
+            onClick={() => setMenuOpen(!menuOpen())}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/></svg>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
+        )}
       </div>
     </header>
   );
