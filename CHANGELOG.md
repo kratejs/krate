@@ -7,6 +7,47 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ## Unreleased
 
+### Highlights
+
+Krate 0.5 turns the 0.4 static compiler into a framework for existing React and Next.js code: write React
+and Next.js, ship no React. It is static-first, not static-only: pages prerender by default, and any route can
+switch to SSR, ISR, streaming SSR or partial prerendering (PPR).
+
+- **Next.js migration.** `krate migrate nextjs` maps App Router routing, server components, client
+  boundaries, caching and revalidation, `next.config`, fonts and next-auth to Krate (since 0.5.0-alpha.4;
+  [guide](https://krate.js.org/docs/guides/migrating-from-nextjs/)).
+- **React libraries work.** Compiled React packages run as Preact islands, with React SSR, hooks of npm
+  React libraries, CSS-in-JS and Radix/shadcn primitives; a browser differential suite runs against React 19
+  ([compatibility](https://krate.js.org/docs/guides/react-compatibility/)).
+- **Server features.** Server actions with React 19 action hooks, async pages and layouts, ISR and
+  `revalidatePath`/`revalidateTag`, per-route SSR and streaming, middleware, `after()`, and shared caches such
+  as Redis ([server actions](https://krate.js.org/docs/guides/server-actions/),
+  [caching](https://krate.js.org/docs/guides/caching-and-revalidation/)).
+- **Smaller client JavaScript.** Production builds ship only the runtime features a site references and no
+  runtime chunk on static-only pages. The SPA router is its own chunk that loads once the page has settled,
+  so the runtime a counter page loads before hydrating went from 21 KB to 12 KB gzipped (about 22 KB in all
+  once the router arrives).
+- **Stricter, clearer builds.** Stable `KRxxxx` diagnostic codes, `krate explain <code>`, and errors with a
+  file and a fix for output that used to ship broken
+  ([diagnostics](https://krate.js.org/docs/reference/diagnostics/)).
+- **Tailwind v4 output.** oklch palette, v4 scale names, Preflight on by default and layered CSS.
+- **New packages.** `@krate/auth` (NextAuth-style, from the `auth` config key),
+  `@krate/motion` (Framer Motion API,
+  [docs](https://krate.js.org/docs/features/motion/)), `@krate/scroll` (Lenis API,
+  [docs](https://krate.js.org/docs/features/smooth-scroll/)) and `@krate/three` with drei.
+- **Deploy targets.** `krate deploy` adds a portable server handler for Node, Vercel, Netlify and
+  Cloudflare, a multi-stage Docker target, and `krate build` prints a per-route gzip size table
+  ([deployment](https://krate.js.org/docs/guides/deployment/)).
+- **Tooling for agents and editors.** `krate mcp` with a core profile of 50 tools and
+  `krate mcp install` for project configs ([MCP](https://krate.js.org/docs/features/mcp/)), `krate typecheck`,
+  `krate fix`, `krate upgrade`, `krate doctor --fix` and `@krate/ts-plugin`.
+- **Krate Native (experimental).** `krate native` builds desktop apps from the same pages, with host code in
+  Go or TypeScript, an SDK, and packaging and signing ([docs](https://krate.js.org/docs/native/)). It is
+  experimental and its API can change.
+
+Upgrading from 0.4: see the Breaking list below and
+[From 0.4 to 0.5](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
+
 ### Compiler
 
 - New apps scaffolded by `create-krate-app` ship a `.mcp.json` that starts `krate mcp` with

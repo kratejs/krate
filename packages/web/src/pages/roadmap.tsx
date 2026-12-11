@@ -1,4 +1,4 @@
-const LAST_UPDATED = "October 2026";
+const LAST_UPDATED = "December 2026";
 
 const V1_BAR = [
   {
@@ -57,7 +57,7 @@ const REACT_PHASES = [
     tone: "gate",
     status: "v1 gate",
     title: "Hardening and release",
-    body: "The version matrix is CI-tested, performance budgets are enforced, diagnostic docs and safe codemods are gated, partial compatibility rows document their divergences, and pnpm check:release verifies the whole contract. The v1 gate closes at release.",
+    body: "The version matrix is CI-tested, performance budgets are enforced, diagnostic docs and safe codemods are gated, partial compatibility rows document their divergences, and pnpm check:release verifies the whole contract. The v1 gate closes at the 1.0 release.",
     exit: "The matrix is green, budgets are enforced, and migration paths have no silent failures.",
   },
 ];
@@ -143,7 +143,7 @@ const MIGRATION_PHASES = [
     tone: "gate",
     status: "v1 gate",
     title: "Verification and rollback",
-    body: "Verification is implemented: krate migrate nextjs --verify builds the migrated app, runs checks, diffs the route inventory and API targets, and keeps the rollback manifest. App Router, Pages Router, and client/dynamic reference apps are covered, and the complex app runs browser conformance. The v1 gate closes at release.",
+    body: "Verification is implemented: krate migrate nextjs --verify builds the migrated app, runs checks, diffs the route inventory and API targets, and keeps the rollback manifest. App Router, Pages Router, and client/dynamic reference apps are covered, and the complex app runs browser conformance. The v1 gate closes at the 1.0 release.",
     exit: "Three reference apps migrate with build and check green, zero silent drops, and a working rollback.",
   },
 ];

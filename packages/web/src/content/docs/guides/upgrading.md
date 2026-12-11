@@ -45,6 +45,12 @@ In order, with the one that bites first at the top:
 | 7 | New hard errors | A build that passed on 0.4 fails | [Per-code table](#new-build-errors) |
 | 8 | `bin/krate` is gone from `@krate/core` | `krate: command not found`, or a script runs `node_modules/@krate/core/bin/krate` | Use `krate`, `npx krate` or `node_modules/.bin/krate` |
 | 9 | Server hardening | Middleware runs on more URLs; proxy headers read differently | [See below](#server-behaviour-changes) |
+| 10 | `basePath` is added by `<Link>`, `navigate()` and redirects | Links under a base path get the prefix twice | [Drop the hand-written prefix](#links-add-the-base-path) |
+| 11 | `ssr.apiRuntime` is validated | A config error naming the value | Use `"quickjs"`, `"node"`, `"bun"`, `"deno"` or `"scriptc"`, or remove the key |
+| 12 | Pages under an async `_layout.tsx` render per request | The build lists a static page as server-rendered | [See below](#other-behaviour-changes) |
+| 13 | Inline server actions need `KRATE_ACTION_SECRET` on a deployed server | The deploy warns | Set it in the deployment's environment |
+| 14 | Redirects, `trailingSlash` and `headers` rules follow Next.js | A redirect status, query string or header differs | [See below](#redirects-and-headers) |
+| 15 | More behaviour changes | A script, a CI check or a third-party tool breaks | [Checklist below](#other-behaviour-changes) |
 
 ### `tsconfig.json`: `baseUrl` is strict
 
@@ -202,8 +208,11 @@ logic into a plugin.
 - Pages carry markers the runtime needs: `<script type="application/json"
   id="__krate_route">` and `<!--k:...-->` comments, so HTML is about 15% larger
   (the starter's `index.html` went from 2111 to 2452 bytes), and
-  `window.__KRATE_CFG__` and the view-transition `<style>` moved to the start of
+  the page config and the view-transition `<style>` moved to the start of
   `<head>`. Tests that compare HTML byte for byte need new baselines.
+- Page config is no longer an inline `window.__KRATE_CFG__` script. It is a
+  `<script type="application/json" id="__krate_cfg__">` block, written only when
+  a page needs it. Code that read `window.__KRATE_CFG__` must parse the block.
 - Pages that are only static no longer load the shared runtime chunk. Pages
   with an island or an action form do, as before.
 - A `<Image width={n}>` ships variants of that size (`width={100}` gives 100w and
@@ -240,6 +249,8 @@ full list is in [Diagnostics](/docs/reference/diagnostics/).
 | `KR8013` | A hook of an npm React library (zustand, SWR, ...) in a server component, or a compiled component in a static layout | Add `"use client"` to the module that calls the hook; make the layout `async` |
 | `KR3003`, `KR3007` | A class component with an unsupported `static` member, or `this` in a static | Rewrite the class as a function component |
 | `KR7115` | A tier decorator (`@server`, `@client`, ...) where it cannot apply | Move it to a function, class or the default export |
+| `KR8350` | `outDir` is or contains the project root, pages directory or public directory (such as `".."`); `krate clean` with `outDir: "."` used to delete the project | Point `outDir` at a directory of its own, such as `dist` |
+| `KR8330`, `KR8331` | A CSS scope handle read by browser code or passed to an npm island (`KR8330`), or a CSS getter or setter read by a build-time component (`KR8331`); both crashed at run time | Read the value in a client component, or move the call out of the build-time one |
 | `KR9001`, `KR9002` | Two `404`/`error` files for one segment, or one in a `@slot` | Keep one per directory |
 | `KR8320` | A dynamic tag (`<Tag>`) the build cannot resolve; it used to render an empty `<span>` | Use a const, prop or prop default that folds, or a plain conditional |
 | `KR8321` | `<ui.Button>` where `ui` has no such component; it used to render a literal `<ui.Button>` element | Fix the name, or export the component from the module |
@@ -326,6 +337,86 @@ the old behaviour.
   instead of serving the empty build-time shell.
 - A middleware or config rewrite to a page path without a trailing slash
   (`/feedback`) is served in place instead of answering `301`.
+- The no-JS flash cookie is signed with `KRATE_FLASH_SECRET`. Set it to one
+  value on every instance. Without it the Node target uses a random key per
+  process, and the Vercel, Netlify and Cloudflare targets carry no flash state
+  and log a warning.
+- On Vercel, Netlify and Cloudflare, `server.trustProxy` now decides which
+  forwarded headers are read (Vercel and Netlify used to trust them always).
+  Unset means what each platform guarantees; `true` adds the headers of a proxy
+  of yours; `false` trusts none. A client-written `x-forwarded-for`,
+  `x-real-ip` or `forwarded` no longer reaches middleware or API routes.
+- Deployed servers read the key that seals inline server-action arguments only
+  from `KRATE_ACTION_SECRET`. It is never written into a deploy bundle. Set it
+  in the deployment's environment when inline actions capture values.
+- A QuickJS API route that times out answers `504` (it was `500`) and
+  `request.signal` is aborted.
+
+### Redirects and headers
+
+These match Next.js and can change what an existing site sends:
+
+- `redirect()` in a page answers `307` (it was `302`). The new
+  `permanentRedirect()` answers `308`. A POST is now repeated against the new URL.
+  Config `redirects` rules keep their `301`/`302` or `statusCode`.
+- `trailingSlash: "never"` answers `308` (it was `301`) for `/x/`, before config
+  redirects and middleware run, for every path, API routes and files included.
+  `"always"`, the default, is unchanged.
+- Config redirects keep the request's query string, run before middleware and
+  also answer `/api/*`. Rewrites still run after middleware.
+- A `headers` rule wins over a header the handler set, such as the
+  `Cache-Control` of a public file. Krate's immutable `Cache-Control` on hashed
+  assets is kept.
+- A rule source that contains `:`, `(` or `{` and never matched before now
+  matches (`/:path*` in `headers`, `/store/:slug(regex)` in redirects).
+
+### Other behaviour changes
+
+Check these if they touch your setup:
+
+- **Async layouts.** An async `_layout.tsx` and everything below it run at request
+  time, so a static page beneath one becomes server-rendered (the build lists
+  each). `KR7101` now means a `template.tsx` or `error.tsx` below an async layout;
+  `KR8013` fires only for a React-library hook outside `"use client"` or a
+  compiled component in a synchronous static layout.
+- **`process.env`** in API routes, middleware and build-time evaluators is the
+  shell plus `.env` files, with the shell winning, on every runtime. Code that
+  relied on a shell variable being absent will see it.
+- **Build-time folding.** Expression folding (the JS-engine fallback and
+  `getCollection()` chains) runs in a QuickJS VM with only the ECMAScript
+  built-ins, `structuredClone` and `console`: no `fetch`, `crypto`, timers,
+  `process` or `require`. An expression that uses `localeCompare`,
+  `toLocale*String`, `Date.prototype.toString` or `globalThis` stays a run-time
+  value instead of being folded with the build machine's locale and time zone.
+- **Node server bundles** (API routes, server actions, SSR pages) bundle every
+  import that resolves outside `node_modules`, such as workspace packages and
+  tsconfig `paths`. Before, they stayed external and plain Node could not load them.
+- **API routes on the Node sidecar.** With `ssr.apiRuntime` unset, a route that
+  uses a global the embedded runtime lacks (`Buffer`, `__dirname`,
+  `process.cwd()`, ...) is served by the Node sidecar. The build prints which
+  routes moved. With `ssr.apiRuntime: "quickjs"` the same use is a `KR7160` error.
+  The API sidecar is one process by default; set `ssr.nodeWorkers` to cluster.
+- **Tailwind turns on** when a project stylesheet has `@import "tailwindcss"`
+  and `tailwind.enabled` is not set. `tailwind: { enabled: false }` keeps it off.
+- **`krate dev --port <n>`** fails when the port is busy instead of moving to the
+  next one. Without `--port` a busy port still moves on.
+- **`krate doctor`** exits 1 when the config does not load or the cache is
+  unwritable.
+- **`krate mcp`** lists a core profile of 50 tools instead of 61; the rest stay
+  callable. Use `krate mcp --tools all` or `"tools": "all"` in `.krate/mcp.json`
+  to list all. `list_routes` returns `{ count, routes }` and `search_docs` returns
+  `{ query, results }`.
+- **Shadcn components on `radix-ui`** need Preact 11, because current shadcn
+  passes `ref` as a prop.
+- **`@krate/base-docs-theme`**: `DocsSearch` is a button that opens a modal. A
+  theme that styled `.krate-docs-search-input` or `.krate-docs-search-results`
+  needs updating. The search module has a hashed name and loads on first use
+  (`search.load: "eager"` restores the script tag).
+- **`krate migrate nextjs --apply`** moves the original `app/` (or `src/app/`),
+  a migrated `pages/` tree and a Next 16 `proxy.ts` into the backup, and
+  rewrites project modules that routes import in place, with backups, so it needs
+  `--force` when any are planned. `krate migrate rollback` restores them. It also
+  updates `package.json` (opt out with `--no-update-package`).
 
 ### Code blocks follow light and dark mode
 
@@ -400,6 +491,14 @@ Plain `<a href="/x">` and `<img src="/x">` are not rewritten. They now give a
 - `krate fix`, `krate config`, `krate migrate nextjs`, `krate typecheck` and
   `krate start` are new commands, and `dev`, `serve` and `start` take `--port`
   and `--host`.
+- `krate upgrade` moves the `@krate/*` packages of a project, `krate explain
+  <code>` prints the cause and fix of a diagnostic, `krate info` prints a
+  report for bug reports, `krate doctor --fix` aligns an older `@krate/core` with the binary, and
+  `krate mcp install` writes MCP client configs.
+- New packages: `@krate/auth`, `@krate/motion` (the Framer Motion API),
+  `@krate/scroll` (the Lenis API), `@krate/three` and `@krate/konva`.
+- `krate native` builds desktop apps. It is experimental; see
+  [Krate Native](/docs/native/).
 - `create-krate-app` pins `@krate/*` to its own version instead of `latest`.
 
 ## Prereleases
