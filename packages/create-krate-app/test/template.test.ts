@@ -14,7 +14,7 @@ describe('template dotfile renames', () => {
     expect(templateDestRel('src/pages/index.tsx')).toBe('src/pages/index.tsx');
   });
 
-  it('scaffolds .gitignore and an AGENTS.md that points at krate mcp install', () => {
+  it('scaffolds .gitignore and an AGENTS.md that points at krate mcp install, and a CLAUDE.md that imports it', () => {
     const dest = mkdtempSync(join(tmpdir(), 'create-krate-app-test-'));
     try {
       copyTemplate(appTemplateDir, dest, {
@@ -29,6 +29,9 @@ describe('template dotfile renames', () => {
       const agents = readFileSync(join(dest, 'AGENTS.md'), 'utf-8');
       expect(agents).toContain('Demo App');
       expect(agents).toContain('krate mcp install');
+
+      const claude = readFileSync(join(dest, 'CLAUDE.md'), 'utf-8');
+      expect(claude.split('\n')).toContain('@AGENTS.md');
     } finally {
       rmSync(dest, { recursive: true, force: true });
     }

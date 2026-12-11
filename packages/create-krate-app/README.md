@@ -60,6 +60,7 @@ A ready-to-run Krate project:
 - `src/styles/global.css` - global styles, imported by the layout
 - `public/` - static assets (favicon, `robots.txt`)
 - `AGENTS.md` - guidance for AI agents and contributors working in the app
+- `CLAUDE.md` - imports `AGENTS.md` so Claude Code reads the same guidance
 
 ## Docs
 

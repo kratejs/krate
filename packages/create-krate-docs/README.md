@@ -63,6 +63,7 @@ A ready-to-run Krate docs site, powered by the `docs` plugin:
 - `src/styles/site.css` - styles for the site chrome around the docs
 - `public/` - favicon, `robots.txt` and the Inter and JetBrains Mono fonts
 - `AGENTS.md` - guidance for AI agents and contributors working in the site
+- `CLAUDE.md` - imports `AGENTS.md` so Claude Code reads the same guidance
 
 The docs shell (sidebar, table of contents, breadcrumbs, prev/next, theme
 toggle) comes from `@krate/base-docs-theme` via `theme: baseDocsTheme()`. See
