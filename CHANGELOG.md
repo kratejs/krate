@@ -44,6 +44,12 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
   empty. A `let` initialized by a call (`let total = compute()`) was declared without the function it calls,
   in earlier versions too.
 
+### Docs and scaffolds
+
+- The benchmarks table names the runtime on every Krate TypeScript API row (`Krate - TS API route (node)`, `Krate - TS API route (QuickJS, embedded default)`), lists Krate's rows first, and notes that self-hosted servers with Node or Bun should set `ssr.apiRuntime: "node"`.
+- The README and the site landing page lead with writing the React and Next.js code you already write, compiled to static HTML and a small signals runtime with no React on the page.
+- `create-krate-app` and `create-krate-docs` scaffold a `CLAUDE.md` that imports `AGENTS.md`, so Claude Code picks up the same guidance.
+
 ### Smaller client JavaScript
 
 - A component's props are no longer all shipped to the browser because of a helper nothing calls. A
