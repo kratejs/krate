@@ -18,17 +18,18 @@ export default function Home() {
     <>
       <Head>
         <title>Krate - Go-native web framework</title>
-        <meta name="description" content="Krate is a static-first web framework: TSX compiles to static HTML with a small signal runtime, plus SSR, streaming and TS or Go API routes when needed." />
+        <meta name="description" content="Krate compiles the React and Next.js code you already write to static HTML and a small signals runtime, with no React on the page. SSR, streaming and TS or Go API routes when needed." />
       </Head>
 
       <section class="hero">
         <h1 class="hero-title">Web applications with the power of a compiler.</h1>
         <p class="hero-subtitle">
-          Krate compiles TSX/JSX into static HTML at build time and ships a small
-          signal-based hydration bundle (about {kb(krateBuild.clientJsGzipBytes!)} gzipped for a counter page). Fine-grained reactivity, file-based
-          routing, SSR/ISR/streaming, a CSS pipeline, and a plugin system - all
-          driven by a custom Go compiler. Drop into Go for server components and
-          API routes whenever you want.
+          Write the React and Next.js code you and your agents already write.
+          Krate compiles it to static HTML and a small signal-based hydration
+          bundle (about {kb(krateBuild.clientJsGzipBytes!)} gzipped for a counter page), with no React on the
+          page, from one Go binary. File-based routing, SSR/ISR/streaming, a CSS
+          pipeline and a plugin system come with it, and you can drop into Go for
+          server components and API routes whenever you want.
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary" href="/docs/">Read the docs</a>
@@ -52,8 +53,8 @@ export default function Home() {
       <section class="features bento">
         <h2 class="sr-only">Features</h2>
         <a class="feature-card" href="/docs/core-concepts/reactivity/">
-          <h3>Signals, not React</h3>
-          <p>Fine-grained reactivity with <code>createSignal</code>, <code>createEffect</code> and <code>createMemo</code> - React syntax is transpiled automatically.</p>
+          <h3>React in, signals out</h3>
+          <p>Most React components compile as written: <code>useState</code> and <code>useEffect</code> become signals and effects, with no React runtime. Use <code>createSignal</code>, <code>createEffect</code> and <code>createMemo</code> directly when you want the native API.</p>
         </a>
         <a class="feature-card" href="/docs/core-concepts/rendering/">
           <h3>Static-first, not static-only</h3>
