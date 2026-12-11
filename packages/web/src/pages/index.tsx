@@ -33,10 +33,8 @@ server components and API routes whenever you want.
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary" href="/docs/">Read the docs</a>
-          <a class="btn btn-secondary" href="/docs/getting-started/">Getting started</a>
           <a class="btn btn-secondary" href="/demos/">Live demos</a>
-          <a class="btn btn-secondary" href="/playground/">Try it in the playground</a>
-          <a class="btn btn-secondary" href="/blog/">Blog</a>
+          <a class="btn btn-secondary" href="/playground/">Playground</a>
         </div>
         <HeroTabs />
       </section>
@@ -90,7 +88,7 @@ server components and API routes whenever you want.
         <h2 class="section-title">See it run.</h2>
         <p class="section-lede">
           Eleven live demos, each with its source and a one-click link into the playground:
-          reactivity you can watch, widgets that work without JavaScript, view transitions, a canvas and more.
+          reactivity you can watch, widgets that work without JavaScript, view transitions, a canvas and more.{" "}
           <a href="/demos/">Browse all demos</a>.
         </p>
         <DemoTeasers />

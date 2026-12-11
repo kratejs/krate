@@ -1,14 +1,14 @@
 ---
 title: Welcome to Krate
 order: 1
-description: Krate is a Go-native, static-first web framework. Pages pre-render to static HTML by default; SSR, streaming, API routes and server actions when needed.
+description: "Write React and Next.js. Ship no React. Krate prerenders pages by default; any route can switch to SSR, ISR, streaming SSR or partial prerendering."
 sidebar:
   label: Overview
   order: 1
 template: hero
 hero:
-  title: Krate
-  tagline: A Go-native, static-first web framework with signal-based reactivity. Pages pre-render to static HTML by default; add SSR, streaming, API routes and server actions where you need them.
+  title: Write React and Next.js. Ship no React.
+  tagline: "Static-first: pages prerender to HTML by default, and any route can switch to SSR, ISR, streaming SSR or partial prerendering."
   actions:
     - link: /docs/getting-started/
       text: Get started

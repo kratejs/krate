@@ -1469,6 +1469,13 @@ body .chroma .w {
         flex: 1 1 8rem;
     }
 
+    /* Labels stay on one line; narrower padding keeps two secondaries side
+       by side on a phone. */
+    .hero-actions .btn {
+        padding-inline: 0.75rem;
+        white-space: nowrap;
+    }
+
     .taxonomy-list li {
         grid-template-columns: minmax(0, 1fr);
     }

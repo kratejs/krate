@@ -128,6 +128,8 @@
     font: inherit;
     font-size: 1rem;
 }
+/* A long option must not widen the panel past a phone screen. */
+.wy-site select { width: 100%; min-width: 0; }
 .wy-site select:focus-visible, .wy-calc-in input:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
 
 .wy-lanes { display: grid; gap: 0.9rem; padding-top: 0.25rem; }
