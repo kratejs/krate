@@ -18,24 +18,23 @@ export default function Home() {
     <>
       <Head>
         <title>Krate - Go-native web framework</title>
-        <meta name="description" content="Krate is a static-first web framework: TSX compiles to static HTML with a small signal runtime, plus SSR, streaming and TS or Go API routes when needed." />
+        <meta name="description" content="Write React and Next.js. Ship no React. Static-first pages with SSR, ISR, streaming and PPR per route, compiled by one Go binary." />
       </Head>
 
       <section class="hero">
-        <h1 class="hero-title">Web applications with the power of a compiler.</h1>
+        <h1 class="hero-title">Write React and Next.js. Ship no React.</h1>
         <p class="hero-subtitle">
-          Krate compiles TSX/JSX into static HTML at build time and ships a small
-          signal-based hydration bundle (about {kb(krateBuild.clientJsGzipBytes!)} gzipped for a counter page). Fine-grained reactivity, file-based
-          routing, SSR/ISR/streaming, a CSS pipeline, and a plugin system - all
-          driven by a custom Go compiler. Drop into Go for server components and
-          API routes whenever you want.
+          Static-first: pages prerender to HTML by default, and any route can
+          switch to SSR, ISR, streaming SSR or partial prerendering. One Go binary
+          compiles it all, shipping a small signals runtime (about {kb(krateBuild.clientJsGzipBytes!)} gzipped
+          for a counter page) instead of React. File-based routing, a CSS pipeline
+          and a plugin system come with it, and you can drop into Go for
+server components and API routes whenever you want.
         </p>
         <div class="hero-actions">
           <a class="btn btn-primary" href="/docs/">Read the docs</a>
-          <a class="btn btn-secondary" href="/docs/getting-started/">Getting started</a>
           <a class="btn btn-secondary" href="/demos/">Live demos</a>
-          <a class="btn btn-secondary" href="/playground/">Try it in the playground</a>
-          <a class="btn btn-secondary" href="/blog/">Blog</a>
+          <a class="btn btn-secondary" href="/playground/">Playground</a>
         </div>
         <HeroTabs />
       </section>
@@ -52,8 +51,8 @@ export default function Home() {
       <section class="features bento">
         <h2 class="sr-only">Features</h2>
         <a class="feature-card" href="/docs/core-concepts/reactivity/">
-          <h3>Signals, not React</h3>
-          <p>Fine-grained reactivity with <code>createSignal</code>, <code>createEffect</code> and <code>createMemo</code> - React syntax is transpiled automatically.</p>
+          <h3>React in, signals out</h3>
+          <p>Most React components compile as written: <code>useState</code> and <code>useEffect</code> become signals and effects, with no React runtime. Use <code>createSignal</code>, <code>createEffect</code> and <code>createMemo</code> directly when you want the native API.</p>
         </a>
         <a class="feature-card" href="/docs/core-concepts/rendering/">
           <h3>Static-first, not static-only</h3>
@@ -89,7 +88,7 @@ export default function Home() {
         <h2 class="section-title">See it run.</h2>
         <p class="section-lede">
           Eleven live demos, each with its source and a one-click link into the playground:
-          reactivity you can watch, widgets that work without JavaScript, view transitions, a canvas and more.
+          reactivity you can watch, widgets that work without JavaScript, view transitions, a canvas and more.{" "}
           <a href="/demos/">Browse all demos</a>.
         </p>
         <DemoTeasers />

@@ -64,6 +64,12 @@ The shell pieces let a landing page share the docs look:
 import { ThemePrePaint, ThemeToggle } from '@krate/base-docs-theme/shell';
 ```
 
+`SiteHeader` shows its nav inline on wide screens. Below 1100px the nav and
+social links move into a sheet under the header, opened by a menu button at the
+end of the header actions; search (`DocsSearch`) and `ThemeToggle` become
+matching 44px icon buttons. The layout lives in `shell.css`, which the shell
+imports; the header keeps its `site-navbar*` and `site-nav` class names.
+
 `ThemePrePaint` sets the color mode before first paint to avoid a flash;
 `ThemeToggle` switches it. Both take `storageKey` and `defaultTheme`
 (`"light"`, `"dark"` or `"system"`).

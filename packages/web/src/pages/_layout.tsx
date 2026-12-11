@@ -17,7 +17,7 @@ const site = {
     { icon: "lucide:github", url: "https://github.com/kratejs/krate", name: "GitHub" },
   ],
   footerBrand: {
-    tagline: "A Go-native web framework: TSX in, static HTML and a small runtime out.",
+    tagline: "Write React and Next.js. Ship no React.",
   },
   footerNote: "(c) 2026 kratejs",
   footerLicense: "Apache-2.0 - Built with Krate",
