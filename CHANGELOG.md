@@ -5,7 +5,7 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
 
-## Unreleased
+## 0.5.0 (2026-12-11)
 
 ### Highlights
 
