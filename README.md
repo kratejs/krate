@@ -8,7 +8,7 @@ Krate is a Go-native web framework. You write React-style TSX components
 (`useState`, `useEffect`, `className`, and the rest of the common hooks) and
 Next.js-style pages, or let `krate migrate nextjs` move an App Router or Pages
 Router project over. The Krate compiler lowers them to static HTML plus a
-small signal-based hydration bundle (about 21 KB gzipped for a counter page),
+small signal-based hydration bundle (about 22 KB gzipped for a counter page),
 with no React on the page. One Go binary does the work: no bundler subprocess
 and no Node.js required for core compilation. When you need a server, Krate adds
 SSR, ISR, streaming, API routes and server actions on top of the same pages. The
