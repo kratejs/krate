@@ -283,12 +283,15 @@ type Builder struct {
 	// from the dev watcher instead of processChanges. `krate native dev` uses
 	// it to route host code edits before the UI rebuild.
 	DevHandleChanges func(changed []string, hub *DevHub)
-	ctx              context.Context     // optional cancellation for long builds
-	Env              map[string]string   // resolved .env values (build/serve-time only, never client-facing)
-	depGraph         map[string][]string // file path -> page source paths that depend on it
-	pageDeps         map[string][]string // page source path -> files it depends on
-	depMu            sync.Mutex          // protects depGraph/pageDeps
-	buildAttempted   atomic.Bool         // a full build has run, whether or not it succeeded
+	// DevOnWatching, when set, is called once Watch has registered its
+	// directories, so a file edited after the call is observed.
+	DevOnWatching  func()
+	ctx            context.Context     // optional cancellation for long builds
+	Env            map[string]string   // resolved .env values (build/serve-time only, never client-facing)
+	depGraph       map[string][]string // file path -> page source paths that depend on it
+	pageDeps       map[string][]string // page source path -> files it depends on
+	depMu          sync.Mutex          // protects depGraph/pageDeps
+	buildAttempted atomic.Bool         // a full build has run, whether or not it succeeded
 	// needFullRebuild is set by a partial dev rebuild that finds the build
 	// manifests out of step with the pages it built (a page turned request-time
 	// or static); the watcher then rebuilds everything.

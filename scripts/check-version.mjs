@@ -61,7 +61,9 @@ if (versionsTable !== renderKrateVersions(root)) {
 // @krate dependency to be an exact, consistent version.
 const web = JSON.parse(readFileSync(join(root, "packages/web/package.json"), "utf8"));
 const webKrate = Object.entries(web.devDependencies ?? {}).filter(([name]) => name.startsWith("@krate/") && name !== "@krate/base-docs-theme");
-if (webKrate.length !== 3) failures.push("packages/web: expected components/core/runtime pins");
+for (const name of ["@krate/components", "@krate/core", "@krate/runtime"]) {
+  if (!web.devDependencies?.[name]) failures.push(`packages/web: missing ${name} pin`);
+}
 const webVersions = new Set(webKrate.map(([, range]) => range));
 if (webVersions.size > 1) failures.push("packages/web: @krate dependency versions disagree");
 for (const [name, range] of webKrate) {

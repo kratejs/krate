@@ -31,7 +31,9 @@ function check(source: string): string[] {
     .map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
 }
 
-describe('SVG JSX types', () => {
+// Each case type-checks a whole program against the DOM lib, which can take
+// seconds on a loaded machine.
+describe('SVG JSX types', { timeout: 30_000 }, () => {
   it('accepts a pasted Figma/Illustrator export', () => {
     const errors = check(`
 export const Pasted = () => (
