@@ -82,10 +82,12 @@ src/
 
 `krate mcp` gives an agent the compiler's view of this app over the Model Context
 Protocol. New apps include `.mcp.json` for Claude Code, which starts the local
-krate through `npx --no krate mcp` (run `npm install` first). Run
+krate through `npx --no krate mcp --allow-tasks typecheck` (run `npm install`
+first), so the `typecheck` tool is available from the first session. Run
 `npx krate mcp install` to also configure Cursor (`.cursor/mcp.json`) and VS Code
-(`.vscode/mcp.json`); it takes `--client claude|cursor|vscode`, `--dry-run` and
-`--force`. Useful tools, in the order you usually need them:
+(`.vscode/mcp.json`); it takes `--client claude|cursor|vscode`, `--dry-run`,
+`--force` and `--allow-tasks typecheck` (the same opt-in the scaffolded `.mcp.json`
+has). Useful tools, in the order you usually need them:
 
 - `dev_server_status` / `dev_server` / `get_errors` / `get_logs` - run `krate dev`
   and read its build, browser and server errors with KR codes (`explain_diagnostic`
@@ -99,8 +101,8 @@ krate through `npx --no krate mcp` (run `npm install` first). Run
 - `edit_file` / `apply_patch` / `undo` - edits are a dry-run diff until `apply: true`
   and reversible.
 
-Tools that run project code (`dev_server`, `typecheck`, `page_check`) need
-`allowTasks` entries in `.krate/mcp.json`. Full list: the MCP Server page of the
+Other tools that run project code (`dev_server`, `page_check`) need
+`allowTasks` entries in `.krate/mcp.json` or `--allow-tasks` in the client config. Full list: the MCP Server page of the
 Krate docs.
 
 ## Gotchas

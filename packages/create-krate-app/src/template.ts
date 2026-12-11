@@ -26,12 +26,19 @@ const DOTFILE_RENAMES: Record<string, string> = {
 // dependency, not on PATH, so clients start it through `npx --no`, which runs
 // the local bin and never installs (an unrelated npm package is named
 // "krate"). Windows clients cannot spawn npx.cmd directly, hence `cmd /c`.
-// Keep in sync with mcpLauncher in packages/compiler/cmd/krate/mcp_install.go.
+// Keep the launcher in sync with mcpLauncher in
+// packages/compiler/cmd/krate/mcp_install.go. Unlike `krate mcp install`, the
+// scaffold also passes `--allow-tasks typecheck`: it is the user's own new
+// project, so agents get the typecheck tool from the first session. The
+// per-project policy (.krate/mcp.json) is gitignored, so the opt-in lives here
+// in the committed client config.
+const ALLOW_TASKS = ['--allow-tasks', 'typecheck'];
+
 export function mcpConfig(platform: NodeJS.Platform): string {
   const launch =
     platform === 'win32'
-      ? { command: 'cmd', args: ['/c', 'npx', '--no', 'krate', 'mcp'] }
-      : { command: 'npx', args: ['--no', 'krate', 'mcp'] };
+      ? { command: 'cmd', args: ['/c', 'npx', '--no', 'krate', 'mcp', ...ALLOW_TASKS] }
+      : { command: 'npx', args: ['--no', 'krate', 'mcp', ...ALLOW_TASKS] };
   return `${JSON.stringify({ mcpServers: { krate: launch } }, null, 2)}\n`;
 }
 

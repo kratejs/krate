@@ -609,6 +609,7 @@ krate mcp
 krate mcp ./my-site
 krate mcp --allow-tasks dev,browser     # enable dev_server, page_check, browser_eval
 krate mcp --tools all                   # list every tool, not just the core profile
+krate mcp install --allow-tasks typecheck   # write client configs that start the server with typecheck enabled
 ```
 
 | Flag | Description |

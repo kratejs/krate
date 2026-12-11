@@ -502,3 +502,101 @@ func TestMCPInstallUsesLauncherOverride(t *testing.T) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
+
+func TestMCPInstallAllowTasks(t *testing.T) {
+	t.Parallel()
+
+	// Flag absent: args are unchanged.
+	plain := t.TempDir()
+	if _, errs := installMCPConfigs(plain, mcpInstallOptions{}); len(errs) > 0 {
+		t.Fatalf("install: %v", errs)
+	}
+	for _, rel := range []string{".mcp.json", ".cursor/mcp.json", ".vscode/mcp.json"} {
+		data, err := os.ReadFile(filepath.Join(plain, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "allow-tasks") {
+			t.Errorf("%s mentions allow-tasks without the flag:\n%s", rel, data)
+		}
+	}
+
+	// Flag present: every client gets the extra args, after the launcher args.
+	dir := t.TempDir()
+	opts := mcpInstallOptions{
+		Command:    "npx",
+		Args:       []string{"--no", "krate", "mcp"},
+		AllowTasks: []string{"typecheck", "format", "typecheck"},
+	}
+	if _, errs := installMCPConfigs(dir, opts); len(errs) > 0 {
+		t.Fatalf("install: %v", errs)
+	}
+	wantArgs := []any{"--no", "krate", "mcp", "--allow-tasks", "typecheck,format"}
+	for _, c := range []struct{ rel, key string }{
+		{".mcp.json", "mcpServers"},
+		{".cursor/mcp.json", "mcpServers"},
+		{".vscode/mcp.json", "servers"},
+	} {
+		got := readJSONMap(t, filepath.Join(dir, filepath.FromSlash(c.rel)))
+		entry := got[c.key].(map[string]any)["krate"].(map[string]any)
+		if !reflect.DeepEqual(entry["args"], wantArgs) {
+			t.Errorf("%s args = %#v, want %#v", c.rel, entry["args"], wantArgs)
+		}
+	}
+	if len(opts.Args) != 3 {
+		t.Errorf("caller args mutated: %v", opts.Args)
+	}
+
+	// An entry that differs only by allow-tasks is a conflict; --force replaces it.
+	plainOpts := mcpInstallOptions{Client: "claude", Command: "npx", Args: []string{"--no", "krate", "mcp"}}
+	results, errs := installMCPConfigs(dir, plainOpts)
+	if len(errs) > 0 || len(results) != 1 || results[0].Status != mcpInstallConflict {
+		t.Fatalf("got %+v, %v; want conflict", results, errs)
+	}
+	plainOpts.Force = true
+	results, errs = installMCPConfigs(dir, plainOpts)
+	if len(errs) > 0 || results[0].Status != mcpInstallOverwritten {
+		t.Fatalf("got %+v, %v; want overwritten", results, errs)
+	}
+
+	// A plain existing entry conflicts with a requested allow-tasks entry.
+	results, errs = installMCPConfigs(plain, mcpInstallOptions{Client: "claude", AllowTasks: []string{"test"}})
+	if len(errs) > 0 || results[0].Status != mcpInstallConflict {
+		t.Fatalf("got %+v, %v; want conflict on existing plain entry", results, errs)
+	}
+}
+
+func TestMCPInstallAllowTasksRejectsUnknown(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	_, errs := installMCPConfigs(dir, mcpInstallOptions{AllowTasks: []string{"typecheck", "rm"}})
+	if len(errs) != 1 {
+		t.Fatalf("got errs %v, want one", errs)
+	}
+	var d diag.Diagnostic
+	if !errors.As(errs[0], &d) || !strings.Contains(d.Message, `"rm"`) || !strings.Contains(d.Hint, "typecheck") {
+		t.Errorf("unexpected error: %#v", errs[0])
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".mcp.json")); !os.IsNotExist(err) {
+		t.Errorf("file written despite invalid task")
+	}
+
+	code, out := runKrate(t, "mcp", "install", dir, "--client", "claude", "--allow-tasks", "bogus")
+	if code == 0 || !strings.Contains(out, "bogus") || !strings.Contains(out, "hint:") {
+		t.Errorf("CLI unknown task: exit %d, out:\n%s", code, out)
+	}
+	code, out = runKrate(t, "mcp", "install", dir, "--client", "claude", "--allow-tasks", "typecheck", "--dry-run")
+	if code != 0 || !strings.Contains(out, "would create") {
+		t.Errorf("CLI valid task: exit %d, out:\n%s", code, out)
+	}
+}
+
+func TestFormatMCPInstallErrorsFlagErrorHasNoLocation(t *testing.T) {
+	out := formatMCPInstallErrors([]error{diag.Diagnostic{Message: `unknown task "bogus" for --allow-tasks`, Hint: "use a comma list of: typecheck"}})
+	if strings.Contains(out, "0:0:") {
+		t.Fatalf("flag error printed a location: %q", out)
+	}
+	if !strings.Contains(out, `unknown task "bogus"`) || !strings.Contains(out, "hint: use a comma list of: typecheck") {
+		t.Fatalf("missing message or hint: %q", out)
+	}
+}
