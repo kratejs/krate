@@ -590,3 +590,13 @@ func TestMCPInstallAllowTasksRejectsUnknown(t *testing.T) {
 		t.Errorf("CLI valid task: exit %d, out:\n%s", code, out)
 	}
 }
+
+func TestFormatMCPInstallErrorsFlagErrorHasNoLocation(t *testing.T) {
+	out := formatMCPInstallErrors([]error{diag.Diagnostic{Message: `unknown task "bogus" for --allow-tasks`, Hint: "use a comma list of: typecheck"}})
+	if strings.Contains(out, "0:0:") {
+		t.Fatalf("flag error printed a location: %q", out)
+	}
+	if !strings.Contains(out, `unknown task "bogus"`) || !strings.Contains(out, "hint: use a comma list of: typecheck") {
+		t.Fatalf("missing message or hint: %q", out)
+	}
+}

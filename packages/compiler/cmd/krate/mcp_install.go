@@ -190,10 +190,34 @@ func runMCPInstall(flags cliFlags, rest []string) {
 	}
 	results, errs := installMCPConfigs(absRoot, opts)
 	if len(errs) > 0 {
-		fmt.Fprintf(os.Stderr, "%s\n", diag.FormatDiagnostics(errs))
+		fmt.Fprint(os.Stderr, formatMCPInstallErrors(errs))
 		exit(1)
 	}
 	printMCPInstallResults(os.Stdout, results, opts.DryRun)
+}
+
+// formatMCPInstallErrors renders install errors. Flag errors (an unknown
+// --client or --allow-tasks value) carry no file, so they print as a plain
+// error with their hint instead of a 0:0: location.
+func formatMCPInstallErrors(errs []error) string {
+	var located []error
+	var b strings.Builder
+	for _, err := range errs {
+		d, ok := diag.FromError(err)
+		if !ok || d.File != "" {
+			located = append(located, err)
+			continue
+		}
+		fmt.Fprintf(&b, "%sError:%s %s\n", cRed, cReset, d.Message)
+		if d.Hint != "" {
+			fmt.Fprintf(&b, "  hint: %s\n", d.Hint)
+		}
+	}
+	if len(located) > 0 {
+		b.WriteString(diag.FormatDiagnostics(located))
+		b.WriteString("\n")
+	}
+	return b.String()
 }
 
 func selectMCPInstallTargets(client string) ([]mcpClientTarget, error) {
