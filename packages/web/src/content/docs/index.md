@@ -29,7 +29,7 @@ output, and configuration may change between releases.
 
 **Krate** is a static-first web framework, not a static-only one. It compiles
 TSX/JSX pages into static HTML at build time and generates a small hydration
-bundle (about 21 KB gzipped for a counter page) that makes pages interactive on
+bundle (about 22 KB gzipped for a counter page) that makes pages interactive on
 the client. When a route needs a server, the same pages take SSR, ISR,
 streaming, API routes and server actions, so one project can be a marketing
 site, a dynamic app, or both.
