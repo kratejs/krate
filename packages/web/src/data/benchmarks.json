@@ -93,7 +93,7 @@
     },
     {
       "id": "krate-ts",
-      "name": "Krate - TS API route",
+      "name": "Krate - TS API route (QuickJS, embedded default)",
       "rps": 980,
       "p50": 31,
       "p99": 52,

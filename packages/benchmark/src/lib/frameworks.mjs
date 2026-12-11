@@ -118,7 +118,7 @@ export const API_FRAMEWORKS = [
   },
   {
     id: 'krate-ts',
-    name: 'Krate - TS API route',
+    name: 'Krate - TS API route (QuickJS, embedded default)',
     fixture: 'krate',
     install: false,
     async prepare(ctx) {

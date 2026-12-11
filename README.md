@@ -58,8 +58,11 @@ Measured 2026-12-11 on 12 CPUs (Linux 6.12.118+deb13-amd64); full tables and met
 |---|---:|
 | Krate - Go API route | 57,379 |
 | Krate - TS API route (node) | 7,928 |
-| Krate - TS API route | 980 |
+| Krate - TS API route (QuickJS, embedded default) | 980 |
 | Next.js - route handler | 721 |
+
+Self-hosted servers that have Node or Bun should set `ssr.apiRuntime: "node"`;
+`krate build` prints warning KR7161 to suggest it.
 
 | Runtime component SSR, 32 connections | Requests/s |
 |---|---:|

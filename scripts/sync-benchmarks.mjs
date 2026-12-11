@@ -58,10 +58,16 @@ const build = table(
     .map((r) => [r.id === "krate" ? `**${r.name}**` : r.name, r.version ?? "-", ms(r.medianMs), ms(r.bestMs), bytes(r.outputBytes), bytes(r.clientJsGzipBytes)]),
 );
 
+// Krate's rows first (Go, then TS on node, then TS on QuickJS), then Next.js,
+// then the bare-server baselines. Unknown ids sort last by throughput.
+const apiOrder = ["krate-go", "krate-ts-node", "krate-ts", "krate-ts-scriptc", "nextjs", "node-http", "go-nethttp"];
+const apiRank = (r) => (apiOrder.includes(r.id) ? apiOrder.indexOf(r.id) : apiOrder.length);
+const byApiOrder = (a, b) => apiRank(a) - apiRank(b) || byRps(a, b);
+
 const api = table(
   ["Server", "Requests/s", "p50", "p99", "Errors"],
   ["l", "r", "r", "r", "r"],
-  [...data.api].sort(byRps).map((r) => [r.name, num(r.rps), `${r.p50} ms`, `${r.p99} ms`, String(r.errors)]),
+  [...data.api].sort(byApiOrder).map((r) => [r.name, num(r.rps), `${r.p50} ms`, `${r.p99} ms`, String(r.errors)]),
 );
 
 // Present only in a run that had scriptc installed (the target is optional).
@@ -70,6 +76,9 @@ const scriptcNote = data.api.some((r) => r.id === "krate-ts-scriptc")
   route compiled to a native executable that \`krate serve\` runs as a sidecar.
 `
   : "";
+
+const apiAdvice = `Self-hosted servers that have Node or Bun should set \`ssr.apiRuntime: "node"\`;
+\`krate build\` prints warning KR7161 to suggest it.`;
 
 const levels = data.ssrMeta?.connectionsList?.length ? data.ssrMeta.connectionsList : [...new Set(data.ssr.map((r) => r.connections))];
 const ssrIds = [...new Set(data.ssr.map((r) => r.id))];
@@ -123,12 +132,14 @@ with ${data.apiMeta?.clientWorkers ?? 1} client worker threads so the client is 
 
 ${api}
 
+${apiAdvice}
+
 - **Krate - Go API route** is the compiled Go sidecar, load-tested directly.
-- **Krate - TS API route** runs on the embedded QuickJS runtime behind
-  \`krate serve\` (the default, no Node needed). Its VMs share one allocator lock,
-  so it does not scale with connections.
 - **Krate - TS API route (node)** sets \`ssr.apiRuntime: "node"\`: the same route
   on clustered Node workers behind \`krate serve\`.
+- **Krate - TS API route (QuickJS, embedded default)** runs on the embedded
+  QuickJS runtime behind \`krate serve\` (the default, no Node needed). Its VMs
+  share one allocator lock, so it does not scale with connections.
 ${scriptcNote}- Node \`http\` and Go \`net/http\` are bare servers with no framework, as upper
   bounds.
 
@@ -176,7 +187,9 @@ ${others.map((r) => `| ${r.name} ${r.version} | ${ms(r.medianMs)} | ${bytes(r.cl
 
 | \`GET /api/json\`, ${data.apiMeta?.connections ?? 32} connections | Requests/s |
 |---|---:|
-${["krate-go", "krate-ts-node", "krate-ts", "nextjs"].map(apiRow).filter(Boolean).sort(byRps).map((r) => `| ${r.name} | ${num(r.rps)} |`).join("\n")}
+${["krate-go", "krate-ts-node", "krate-ts", "nextjs"].map(apiRow).filter(Boolean).sort(byApiOrder).map((r) => `| ${r.name} | ${num(r.rps)} |`).join("\n")}
+
+${apiAdvice}
 
 | Runtime component SSR, ${levels[0]} connections | Requests/s |
 |---|---:|

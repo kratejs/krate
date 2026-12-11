@@ -40,18 +40,21 @@ with 4 client worker threads so the client is not the bottleneck.
 | Server | Requests/s | p50 | p99 | Errors |
 |---|---:|---:|---:|---:|
 | Krate - Go API route | 57,379 | 0 ms | 3 ms | 0 |
-| Go net/http (baseline) | 56,122 | 0 ms | 3 ms | 0 |
-| Node http (baseline) | 16,508 | 1 ms | 11 ms | 0 |
 | Krate - TS API route (node) | 7,928 | 3 ms | 15 ms | 0 |
-| Krate - TS API route | 980 | 31 ms | 52 ms | 0 |
+| Krate - TS API route (QuickJS, embedded default) | 980 | 31 ms | 52 ms | 0 |
 | Next.js - route handler | 721 | 41 ms | 89 ms | 0 |
+| Node http (baseline) | 16,508 | 1 ms | 11 ms | 0 |
+| Go net/http (baseline) | 56,122 | 0 ms | 3 ms | 0 |
+
+Self-hosted servers that have Node or Bun should set `ssr.apiRuntime: "node"`;
+`krate build` prints warning KR7161 to suggest it.
 
 - **Krate - Go API route** is the compiled Go sidecar, load-tested directly.
-- **Krate - TS API route** runs on the embedded QuickJS runtime behind
-  `krate serve` (the default, no Node needed). Its VMs share one allocator lock,
-  so it does not scale with connections.
 - **Krate - TS API route (node)** sets `ssr.apiRuntime: "node"`: the same route
   on clustered Node workers behind `krate serve`.
+- **Krate - TS API route (QuickJS, embedded default)** runs on the embedded
+  QuickJS runtime behind `krate serve` (the default, no Node needed). Its VMs
+  share one allocator lock, so it does not scale with connections.
 - Node `http` and Go `net/http` are bare servers with no framework, as upper
   bounds.
 
