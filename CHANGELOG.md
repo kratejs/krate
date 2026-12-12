@@ -5,6 +5,18 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
 
+## 0.5.1 (2026-12-12)
+
+### Fixed
+
+- A component held in a parameter or local named like a built-in tag (`Icon`, `Image`, `Link`, `Head`,
+  `Script`, `Style`, `Suspense`, `SyntaxHighlight`) renders again in pages rendered per request and in client
+  components. Since 0.5.0-rc.21, `function Row({ icon: Icon }) { return <Icon /> }` compiled `<Icon />` to the
+  built-in tag and left an empty `<span>` (or nothing) without a diagnostic. Tags now resolve in the scope they
+  are written in, so a module can also bind such a name in one component and use the built-in tag in another.
+- Krate Native: `krate native` no longer crashes or hangs while it reads Go host code when the installed Go is
+  newer than the one Krate was built with (#137).
+
 ## 0.5.0 (2026-12-11)
 
 ### Highlights

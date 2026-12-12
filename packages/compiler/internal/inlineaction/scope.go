@@ -177,18 +177,27 @@ type finder struct {
 	// thisDepth counts enclosing non-arrow functions entered below the root.
 	thisDepth int
 	funcs     []bool // per scope: whether it is a non-arrow function
+	// onFree, when set, gets every free reference, repeats included. el is the
+	// element whose tag makes the reference, nil for a reference in an expression.
+	onFree func(name string, el *ast.JSXElement)
 }
 
 func newFinder() *finder { return &finder{seen: map[string]bool{}} }
 
-func (f *finder) ref(name string) {
-	if name == "" || f.seen[name] {
+func (f *finder) ref(name string, el *ast.JSXElement) {
+	if name == "" || f.seen[name] && f.onFree == nil {
 		return
 	}
 	for i := len(f.scopes) - 1; i >= 0; i-- {
 		if f.scopes[i][name] {
 			return
 		}
+	}
+	if f.onFree != nil {
+		f.onFree(name, el)
+	}
+	if f.seen[name] {
+		return
 	}
 	f.seen[name] = true
 	f.free = append(f.free, name)
@@ -198,7 +207,7 @@ func (f *finder) visit(root any) {
 	walkNode(root, func(n any) bool {
 		switch x := n.(type) {
 		case *ast.Identifier:
-			f.ref(x.Name)
+			f.ref(x.Name, nil)
 			return false
 		case *ast.MemberExpr:
 			f.visit(x.Object)
@@ -208,7 +217,7 @@ func (f *finder) visit(root any) {
 			return false
 		case *ast.ObjectProp:
 			if x.Shorthand && x.Value == nil {
-				f.ref(x.Key)
+				f.ref(x.Key, nil)
 			}
 		case *ast.ThisExpr:
 			if f.thisDepth == 0 {
@@ -222,7 +231,7 @@ func (f *finder) visit(root any) {
 				} else if name == "" || name[0] < 'A' || name[0] > 'Z' {
 					name = ""
 				}
-				f.ref(name)
+				f.ref(name, x)
 			}
 		default:
 			if params, body, _, name, arrow, ok := fnParts(n); ok {
@@ -251,4 +260,42 @@ func freeNames(n any) ([]string, bool) {
 	f := newFinder()
 	f.visit(n)
 	return f.free, f.usesThis
+}
+
+// TagUses returns the elements of prog whose tag is name and is not bound in
+// the scope the element is in (by the module, a parameter or a local), and
+// whether an expression also reads the unbound name: in
+// `({ icon: Icon }) => <Icon />` the tag is the parameter, and in
+// `new Image()` next to `<Image />` the expression reads the browser's global.
+func TagUses(prog *ast.Program, name string) (tags []*ast.JSXElement, read bool) {
+	module := declaredNames(nil, prog.Body, "")
+	for _, stmt := range prog.Body {
+		imp, ok := stmt.(*ast.ImportStmt)
+		if !ok {
+			continue
+		}
+		module[imp.Default] = true
+		module[imp.Namespace] = true
+		for _, n := range imp.Named {
+			if n.Local != "" {
+				module[n.Local] = true
+			} else {
+				module[n.Remote] = true
+			}
+		}
+	}
+	f := newFinder()
+	f.scopes = append(f.scopes, module)
+	f.onFree = func(ref string, el *ast.JSXElement) {
+		if ref != name {
+			return
+		}
+		if el != nil && el.Opening.Name == name {
+			tags = append(tags, el)
+		} else {
+			read = true
+		}
+	}
+	f.visit(prog.Body)
+	return tags, read
 }
