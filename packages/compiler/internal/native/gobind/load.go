@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/kratejs/krate/packages/compiler/internal/native/goenv"
@@ -23,13 +24,14 @@ import (
 
 // listedPkg is the part of `go list -json` output that gobind reads.
 type listedPkg struct {
-	ImportPath string
-	Dir        string
-	Name       string
-	Export     string
-	GoFiles    []string
-	CgoFiles   []string
-	ImportMap  map[string]string
+	ImportPath      string
+	Dir             string
+	Name            string
+	Export          string
+	GoFiles         []string
+	CompiledGoFiles []string
+	CgoFiles        []string
+	ImportMap       map[string]string
 	// Match lists the command-line patterns that named the package; it maps
 	// a listed directory to its package without comparing path spellings,
 	// which differ on Windows (drive letter case, short names).
@@ -118,8 +120,8 @@ func goList(root string, pats []string, env []string) (map[string]*listedPkg, ma
 	if err != nil {
 		return nil, nil, "", errors.New("the go command was not found on PATH; Go host code needs the Go toolchain")
 	}
-	args := []string{"list", "-e", "-export", "-deps",
-		"-json=ImportPath,Dir,Name,Export,GoFiles,CgoFiles,ImportMap,Match,Module,Error"}
+	args := []string{"list", "-e", "-export", "-compiled", "-deps",
+		"-json=ImportPath,Dir,Name,Export,GoFiles,CompiledGoFiles,CgoFiles,ImportMap,Match,Module,Error"}
 	args = append(args, pats...)
 	cmd := exec.Command(goBin, args...)
 	cmd.Dir = root
@@ -162,8 +164,10 @@ func goList(root string, pats []string, env []string) (map[string]*listedPkg, ma
 }
 
 // exportImporter reads compiler export data for every dependency go list
-// reported.
+// reported, falling back to listedSourceImporter when the go toolchain writes
+// export data newer than this binary's go/types can decode.
 type exportImporter struct {
+	pkgs   map[string]*listedPkg
 	inner  types.Importer
 	source bool
 }
@@ -176,7 +180,7 @@ func newExportImporter(fset *token.FileSet, pkgs map[string]*listedPkg) *exportI
 		}
 		return os.Open(p.Export)
 	}
-	return &exportImporter{inner: importer.ForCompiler(fset, "gc", lookup)}
+	return &exportImporter{pkgs: pkgs, inner: importer.ForCompiler(fset, "gc", lookup)}
 }
 
 // forPackage returns an importer that applies the package's vendor mapping.
@@ -184,20 +188,115 @@ func (e *exportImporter) forPackage(p *listedPkg) types.Importer {
 	return mappedImporter{e: e, m: p.ImportMap, dir: p.Dir}
 }
 
-// useSource switches to type-checking dependencies from source. It is the
-// fallback when the go command writes export data this binary's go/types
-// cannot read (the go command is newer than the Go that built krate).
+// useSource switches to type-checking dependencies from the files go list
+// already reported. Unlike importer.ForCompiler(fset, "source", nil), it never
+// touches go/build.Default (whose baked-in GOROOT points at the CI runner that
+// built krate), spawns no extra go list processes, and skips dependency
+// function bodies.
 func (e *exportImporter) useSource(fset *token.FileSet) {
-	e.inner = importer.ForCompiler(fset, "source", nil)
+	e.inner = newListedSourceImporter(fset, e.pkgs)
 	e.source = true
 }
 
+// listedSourceImporter type-checks dependency packages directly from the
+// CompiledGoFiles returned by go list, skipping function bodies.
+type listedSourceImporter struct {
+	fset    *token.FileSet
+	pkgs    map[string]*listedPkg
+	cache   map[string]*types.Package
+	errs    map[string]error
+	loading map[string]bool
+	sizes   types.Sizes
+}
+
+func newListedSourceImporter(fset *token.FileSet, pkgs map[string]*listedPkg) *listedSourceImporter {
+	return &listedSourceImporter{
+		fset:    fset,
+		pkgs:    pkgs,
+		cache:   map[string]*types.Package{"unsafe": types.Unsafe},
+		errs:    map[string]error{},
+		loading: map[string]bool{},
+		sizes:   types.SizesFor("gc", runtime.GOARCH),
+	}
+}
+
+func (s *listedSourceImporter) Import(path string) (*types.Package, error) {
+	if pkg, ok := s.cache[path]; ok {
+		return pkg, nil
+	}
+	if err, ok := s.errs[path]; ok {
+		return nil, err
+	}
+	if s.loading[path] {
+		return nil, fmt.Errorf("import cycle involving %q", path)
+	}
+	lp := s.pkgs[path]
+	if lp == nil {
+		err := fmt.Errorf("package %q not in go list output", path)
+		s.errs[path] = err
+		return nil, err
+	}
+	s.loading[path] = true
+	defer delete(s.loading, path)
+
+	files := lp.CompiledGoFiles
+	if len(files) == 0 {
+		files = lp.GoFiles
+	}
+	asts := make([]*ast.File, 0, len(files))
+	for _, f := range files {
+		if !filepath.IsAbs(f) {
+			f = filepath.Join(lp.Dir, f)
+		}
+		af, err := parser.ParseFile(s.fset, f, nil, parser.SkipObjectResolution)
+		if af != nil {
+			asts = append(asts, af)
+		} else if err != nil {
+			s.errs[path] = err
+			return nil, err
+		}
+	}
+	// Dependencies have already been compiled by `go list -export`, so any
+	// type-check error here is from syntax newer than the Go that built krate
+	// (e.g., Go 1.27 generic methods in stdlib). Record errors silently so
+	// go/types still returns the populated package for all valid declarations.
+	conf := types.Config{
+		Importer:         listedMappedImporter{s: s, m: lp.ImportMap},
+		IgnoreFuncBodies: true,
+		Sizes:            s.sizes,
+		Error:            func(error) {},
+	}
+	pkg, err := conf.Check(lp.ImportPath, s.fset, asts, nil)
+	if pkg == nil {
+		s.errs[path] = err
+		return nil, err
+	}
+	s.cache[path] = pkg
+	return pkg, nil
+}
+
+type listedMappedImporter struct {
+	s *listedSourceImporter
+	m map[string]string
+}
+
+func (m listedMappedImporter) Import(path string) (*types.Package, error) {
+	if r, ok := m.m[path]; ok {
+		path = r
+	}
+	return m.s.Import(path)
+}
+
+func isExportDataErr(msg string) bool {
+	return strings.Contains(msg, "export data") || strings.Contains(msg, "unsupported version")
+}
+
 // safeCheckPackage is checkPackage that reports an unreadable export data
-// panic as ok=false instead of crashing.
+// panic or error as ok=false instead of crashing.
 func safeCheckPackage(fset *token.FileSet, imp types.Importer, p *listedPkg) (up *userPkg, errs []loadErr, ok bool) {
 	defer func() {
 		if r := recover(); r != nil {
-			if msg := fmt.Sprint(r); strings.Contains(msg, "export data") {
+			if isExportDataErr(fmt.Sprint(r)) {
 				up, errs, ok = nil, nil, false
 				return
 			}
@@ -205,6 +304,11 @@ func safeCheckPackage(fset *token.FileSet, imp types.Importer, p *listedPkg) (up
 		}
 	}()
 	up, errs = checkPackage(fset, imp, p)
+	for _, e := range errs {
+		if isExportDataErr(e.msg) {
+			return nil, nil, false
+		}
+	}
 	return up, errs, true
 }
 
