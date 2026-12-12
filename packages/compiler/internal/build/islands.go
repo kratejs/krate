@@ -18,6 +18,7 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/bundler"
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
 	"github.com/kratejs/krate/packages/compiler/internal/fsutil"
+	"github.com/kratejs/krate/packages/compiler/internal/inlineaction"
 	"github.com/kratejs/krate/packages/compiler/internal/irtree"
 	"github.com/kratejs/krate/packages/compiler/internal/jsxsrc"
 	"github.com/kratejs/krate/packages/compiler/internal/lexer"
@@ -1528,27 +1529,71 @@ func injectIslandTagsFrom(src, spec string) string {
 // tagImports returns the import specifiers for the tags a module uses and
 // does not bind itself, and the module with its tags renamed to match.
 //
-// A module that also reads one of the names as a plain value (`new Image()` is
-// the DOM constructor, as in any other module) gets the tag under an alias
+// A tag is the compiler's only where its name is not bound: in
+// `function Row({ icon: Icon }) { return <Icon /> }` it is the parameter, also
+// when another component of the module renders the built-in <Icon>.
+//
+// A module that also reads one of the names as a global value (`new Image()`
+// is the DOM constructor, as in any other module) gets the tag under an alias
 // and its JSX tags rewritten to it: importing it under its own name would
 // shadow the browser global.
 func tagImports(src string, tags []string) (string, []string) {
 	var names []string
+	var edits []tagEdit
+	var prog *ast.Program
+	parsed := false
 	for _, tag := range tags {
-		if !strings.Contains(src, "<"+tag) && !strings.Contains(src, tag+">") {
+		if !strings.Contains(src, "<"+tag) || importsBinding(src, tag) {
 			continue
 		}
-		if declaresBinding(src, tag) || importsBinding(src, tag) {
+		declared := declaresBinding(src, tag)
+		if !declared && !islandTagReadAsValue(src, tag) {
+			names = append(names, tag)
 			continue
 		}
-		if islandTagReadAsValue(src, tag) {
-			src = islandTagRe(tag).ReplaceAllString(src, "<${1}"+islandTagAlias+tag+"${2}")
-			names = append(names, tag+" as "+islandTagAlias+tag)
+		// The name is also something else here: look at the scopes.
+		if !parsed {
+			parsed = true
+			if p, errs := jsxsrc.Parse("module.tsx", src); len(errs) == 0 {
+				prog = p
+			}
+		}
+		if prog == nil {
+			if !declared {
+				src = islandTagRe(tag).ReplaceAllString(src, "<${1}"+islandTagAlias+tag+"${2}")
+				names = append(names, tag+" as "+islandTagAlias+tag)
+			}
 			continue
 		}
-		names = append(names, tag)
+		els, read := inlineaction.TagUses(prog, tag)
+		if len(els) == 0 {
+			continue
+		}
+		if !read {
+			names = append(names, tag)
+			continue
+		}
+		names = append(names, tag+" as "+islandTagAlias+tag)
+		for _, el := range els {
+			edits = append(edits, tagEdit{el.Position.Offset, tag})
+			if el.Closing != nil {
+				edits = append(edits, tagEdit{el.Closing.Offset, tag})
+			}
+		}
+	}
+	sort.Slice(edits, func(i, j int) bool { return edits[i].at > edits[j].at })
+	for _, e := range edits {
+		at := e.at + strings.Index(src[e.at:], e.tag)
+		src = src[:at] + islandTagAlias + src[at:]
 	}
 	return src, names
+}
+
+// tagEdit puts islandTagAlias before the name of the tag (opening or closing)
+// that starts at the byte offset at.
+type tagEdit struct {
+	at  int
+	tag string
 }
 
 const islandTagAlias = "__krateTag_"
