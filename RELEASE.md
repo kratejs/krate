@@ -100,9 +100,46 @@ workflow run it.
 `krate native build --release` of an app without Go code generates a Go module that
 requires `github.com/kratejs/krate/packages/native` at the compiler's own version
 (`v<version>`). Go resolves a module in a subdirectory by the tag
-`packages/native/v<version>`, so every release tags that path next to `v<version>`.
-`internal/build/nativemod/go.mod.txt` and `go.sum.txt` are copies of
+`packages/native/v<version>`; without it `go list -m` cannot find the version and
+the build fails. `internal/build/nativemod/go.mod.txt` and `go.sum.txt` are copies of
 `packages/native/go.mod` and `go.sum` (a test fails when they drift; `cp` them).
+
+The release workflow creates the tag. After publishing, next to the compiler's
+`packages/compiler/v<version>`, its "Tag native Go module" step runs
+
+```sh
+node scripts/go-module-tag.mjs packages/native "v<version>" --expect "$GITHUB_SHA"
+```
+
+which tags the commit `v<version>` points to as `packages/native/v<version>` and
+pushes it. Every release gets one, prereleases included, the same as the compiler
+tag (`NativeModuleVersion` accepts a prerelease version). The step is safe to
+re-run:
+
+- a tag already on that commit is left alone and the step passes;
+- a tag on any other commit fails the step with both commits in the message. The
+  script never force-pushes, moves or deletes a tag: find out which commit is the
+  release, and if the tag is wrong, a maintainer deletes it on purpose and re-runs
+  the job.
+
+The next step, "Check the native Go module resolves", runs
+`go list -m github.com/kratejs/krate/packages/native@v<version>` with
+`GOPROXY=direct` and fails unless it resolves to the release commit.
+
+To backfill a release that has no tag (0.5.0 has none; 0.5.1's was pushed by hand),
+from a clone with the release tags fetched:
+
+```sh
+git fetch origin --tags
+node scripts/go-module-tag.mjs packages/native v0.5.0 --dry-run   # check, print the commit
+node scripts/go-module-tag.mjs packages/native v0.5.0             # tag and push
+GOPROXY=direct go list -m github.com/kratejs/krate/packages/native@v0.5.0
+```
+
+By hand, the same is `git tag packages/native/v0.5.0 'v0.5.0^{commit}'` and
+`git push origin refs/tags/packages/native/v0.5.0` (never `--force`). Until a
+version is tagged, `KRATE_NATIVE_VERSION=<tagged version>` lets
+`krate native build --release` use another native module version.
 
 ## Deprecation policy
 
