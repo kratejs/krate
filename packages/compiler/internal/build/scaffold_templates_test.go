@@ -40,8 +40,8 @@ func TestScaffoldedTemplatesBuildAndTypecheck(t *testing.T) {
 
 	// dirs are copied in order, like create-krate-app: shared base, then overlay.
 	// The react template needs @types/react, which the workspace does not
-	// install; set KRATE_REACT_TYPES to a node_modules directory holding it to
-	// typecheck that template here.
+	// install. It typechecks against the runtime's React types stub unless
+	// KRATE_REACT_TYPES names a node_modules directory holding the real one.
 	appDirs := func(overlay string) []string {
 		return []string{
 			filepath.Join("create-krate-app", "templates", "base"),
@@ -83,8 +83,12 @@ func TestScaffoldedTemplatesBuildAndTypecheck(t *testing.T) {
 				symlink(t, filepath.Join(repo, "packages", e.Name()), filepath.Join(nm, "@krate", e.Name()))
 			}
 			symlink(t, tsc[0], filepath.Join(nm, "typescript"))
-			if tpl.name == "app-react" && reactTypes != "" {
-				symlink(t, filepath.Join(reactTypes, "@types", "react"), filepath.Join(nm, "@types", "react"))
+			if tpl.name == "app-react" {
+				types := filepath.Join(repo, "packages", "runtime", "test-fixtures", "react-stub", "react")
+				if reactTypes != "" {
+					types = filepath.Join(reactTypes, "@types", "react")
+				}
+				symlink(t, types, filepath.Join(nm, "@types", "react"))
 			}
 			symlink(t, filepath.Join(repo, "packages", "runtime"), filepath.Join(root, "packages", "runtime"))
 
@@ -119,10 +123,6 @@ func TestScaffoldedTemplatesBuildAndTypecheck(t *testing.T) {
 				t.Errorf("dist/.krate/manifest.json missing: %v", err)
 			}
 
-			if tpl.name == "app-react" && reactTypes == "" {
-				t.Log("skipping typecheck: set KRATE_REACT_TYPES to a node_modules holding @types/react")
-				return
-			}
 			out, ok, err := typecheck.Run(root)
 			if err != nil {
 				requireE2E(t, "krate typecheck cannot run: %v", err)
