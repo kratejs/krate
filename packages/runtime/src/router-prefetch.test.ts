@@ -170,7 +170,54 @@ describe('viewport prefetch', () => {
     expect(fetched).toEqual([]);
     a.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
     a.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise((r) => setTimeout(r, 150));
     expect(fetched).toEqual(['/p7']);
+  });
+
+  it('cancels hover prefetch when the pointer or focus leaves before the debounce', async () => {
+    mount(link(8, 'data-prefetch') + link(9, 'data-prefetch'));
+    start();
+    const a8 = document.querySelector('a[href="/p8"]')!;
+    const a9 = document.querySelector('a[href="/p9"]')!;
+    a8.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    a8.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }));
+    a9.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    a9.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: document.body }));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(fetched).toEqual([]);
+  });
+
+  it('does not inject speculation rules that duplicate SPA prefetch fetches', () => {
+    mount(link(1, 'data-prefetch'));
+    start();
+    expect(document.querySelector('script[type="speculationrules"]')).toBeNull();
+  });
+
+  it('learns trailing-slash redirects so later prefetches skip the 301', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string) => {
+        const u = new URL(input, location.href);
+        fetched.push(u.pathname);
+        const finalPath = u.pathname.endsWith('/') ? u.pathname : u.pathname + '/';
+        return {
+          ok: true,
+          status: 200,
+          url: new URL(finalPath, location.href).href,
+          redirected: finalPath !== u.pathname,
+          headers: new Headers({ 'content-type': 'text/html' }),
+          text: async () => '<!doctype html><html><head><title>x</title></head><body><div id="root"></div></body></html>',
+        } as unknown as Response;
+      })
+    );
+    (globalThis as any).__KRATE_CFG__ = { viewTransitions: false, prefetchTTL: 0 };
+    mount(link(10, 'data-prefetch'));
+    start();
+    const a = document.querySelector('a[href="/p10"]')!;
+    a.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+    await new Promise((r) => setTimeout(r, 20));
+    a.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fetched).toEqual(['/p10', '/p10/']);
   });
 });

@@ -39,21 +39,42 @@ func TestRouteInterceptsIn(t *testing.T) {
 
 func TestRouterDefines(t *testing.T) {
 	t.Parallel()
-	known := runtimeChunkOptions{}
-	if d := routerDefines("router", known); d["__KRATE_NO_INTERCEPT__"] != "true" || len(d) != 1 {
-		t.Errorf("a site without intercepts: %v", d)
+	known := runtimeChunkOptions{Trim: true}
+	d := routerDefines("router", known)
+	for _, want := range []string{
+		"__KRATE_NO_DEV__",
+		"__KRATE_NO_INTERCEPT__",
+		"__KRATE_NO_VIEWPORT_PREFETCH__",
+		"__KRATE_NO_GET_FORMS__",
+		"__KRATE_NO_LOADING_OVERLAY__",
+	} {
+		if d[want] != "true" {
+			t.Errorf("plain site missing %s: %v", want, d)
+		}
+	}
+	if len(d) != 5 {
+		t.Errorf("plain site defines = %v, want 5", d)
 	}
 	known.NoViewTransitions = true
-	if d := routerDefines("router", known); len(d) != 2 || d["__KRATE_NO_VIEW_TRANSITIONS__"] != "true" {
+	if d := routerDefines("router", known); len(d) != 6 || d["__KRATE_NO_VIEW_TRANSITIONS__"] != "true" {
 		t.Errorf("view transitions off: %v", d)
 	}
-	withIntercepts := runtimeChunkOptions{Usage: runtimeUsage{Intercepts: true}}
-	if d := routerDefines("router", withIntercepts); d != nil {
-		t.Errorf("a site with intercepts keeps the code: %v", d)
+	allUsed := runtimeChunkOptions{
+		Usage: runtimeUsage{
+			Intercepts:       true,
+			ViewportPrefetch: true,
+			Forms:            true,
+			LoadingOverlay:   true,
+		},
 	}
-	unknown := runtimeChunkOptions{NoViewTransitions: true, Usage: runtimeUsage{Unknown: true}}
-	if d := routerDefines("router", unknown); d != nil {
-		t.Errorf("unseen client code keeps every router feature: %v", d)
+	if d := routerDefines("router", allUsed); d != nil {
+		t.Errorf("a site using every feature keeps all code: %v", d)
+	}
+	// Unseen client code keeps markup-scanned features, but production/config
+	// defines (__KRATE_NO_DEV__, __KRATE_NO_VIEW_TRANSITIONS__) still apply.
+	unknown := runtimeChunkOptions{Trim: true, NoViewTransitions: true, Usage: runtimeUsage{Unknown: true}}
+	if d := routerDefines("router", unknown); len(d) != 2 || d["__KRATE_NO_DEV__"] != "true" || d["__KRATE_NO_VIEW_TRANSITIONS__"] != "true" {
+		t.Errorf("unseen client code defines = %v", d)
 	}
 	if d := routerDefines("router-lite", known); d != nil {
 		t.Errorf("router-lite has no such code: %v", d)
@@ -61,8 +82,8 @@ func TestRouterDefines(t *testing.T) {
 }
 
 // TestShakenRouterDropsUnreachableFeatures bundles the router with and
-// without the defines: the intercepting-route and View Transitions code
-// goes, the rest stays, and the result is smaller.
+// without the defines: unreachable router features go, the rest stays, and
+// the result is smaller.
 func TestShakenRouterDropsUnreachableFeatures(t *testing.T) {
 	t.Parallel()
 	in, load := shakenPlan(t, jsRefs(`createSignal(0);`), nil, false, false)
@@ -70,12 +91,28 @@ func TestShakenRouterDropsUnreachableFeatures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in.Defines = map[string]string{"__KRATE_NO_INTERCEPT__": "true", "__KRATE_NO_VIEW_TRANSITIONS__": "true"}
+	in.Defines = map[string]string{
+		"__KRATE_NO_DEV__":               "true",
+		"__KRATE_NO_INTERCEPT__":         "true",
+		"__KRATE_NO_VIEW_TRANSITIONS__":  "true",
+		"__KRATE_NO_VIEWPORT_PREFETCH__": "true",
+		"__KRATE_NO_GET_FORMS__":         "true",
+		"__KRATE_NO_LOADING_OVERLAY__":   "true",
+	}
 	trimmed, err := bundleShakenRuntime(in, load)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, marker := range []string{"_krate/i", "__kint", "startViewTransition", "viewTransitionName"} {
+	for _, marker := range []string{
+		"_krate/i",
+		"__kint",
+		"startViewTransition",
+		"viewTransitionName",
+		"IntersectionObserver",
+		"data-krate-reload",
+		"data-krate-loading",
+		"[krate router]",
+	} {
 		if !strings.Contains(full, marker) {
 			t.Errorf("the full router lacks %q: update the markers of this test", marker)
 		}
@@ -184,5 +221,16 @@ func TestRouterLoadedAsSeparateChunk(t *testing.T) {
 	}
 	if !strings.Contains(whole, "data-krate-link") {
 		t.Error("the runtime of a site with unscanned client code lost the router")
+	}
+}
+
+func TestPruneUnusedSafetyExports(t *testing.T) {
+	t.Parallel()
+	page := map[string]string{"src/pages/index.tsx": shakeCounterPage}
+	runtime := buildShakeProject(t, page, nil)
+	for _, unused := range []string{"kratePortalScan", "kratePortalReset", "kratePortalFind", "krateCondReset", "krateCondDetached", "krateDisposeScopes"} {
+		if strings.Contains(runtime, unused+":") {
+			t.Errorf("plain counter runtime still exposes unused %s", unused)
+		}
 	}
 }

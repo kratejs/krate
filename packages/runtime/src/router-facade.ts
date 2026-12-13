@@ -61,7 +61,7 @@ function whenLive(fn: (r: RouterApi) => void, urgent = true): void {
   if (r) fn(r);
   else {
     waiting.push(fn);
-    if (urgent) loadRouter();
+    if (urgent) loadRouter(true);
     else schedule();
   }
 }
@@ -75,7 +75,7 @@ function flush(): void {
 let requested = false;
 
 /** Loads the router chunk (once). */
-function loadRouter(): void {
+function loadRouter(urgent = false): void {
   if (requested || typeof document === 'undefined' || typeof __KRATE_ROUTER_CHUNK__ === 'undefined') return;
   let url: string;
   try {
@@ -87,6 +87,7 @@ function loadRouter(): void {
   const s = document.createElement('script');
   s.src = url;
   s.async = true;
+  (s as any).fetchPriority = urgent ? 'high' : 'low';
   s.onload = flush;
   // Without the chunk the page keeps working with full-page navigations.
   s.onerror = () => s.remove();
@@ -108,14 +109,14 @@ function schedule(): void {
   };
   const onInteraction = () => {
     stop();
-    loadRouter();
+    loadRouter(true);
   };
   for (const name of INTERACTION_EVENTS) document.addEventListener(name, onInteraction, { capture: true, passive: true });
   const idle = () => {
     const ric = (globalThis as any).requestIdleCallback as ((fn: () => void, o?: { timeout: number }) => void) | undefined;
     const go = () => {
       stop();
-      loadRouter();
+      loadRouter(false);
     };
     if (typeof ric === 'function') ric(go, { timeout: 2000 });
     else setTimeout(go, 200);

@@ -37,8 +37,14 @@ func loadFeatureManifest(t *testing.T) (string, runtimeFeatureManifest) {
 // optionalProbes are optional-feature names a bootstrap helper only tests for
 // (window.__krateOnError && ...), so the helper works without the feature.
 var optionalProbes = map[string]bool{
-	"__krateOnError": true,
-	"__krateCondPre": true, "__krateCondPost": true,
+	"__krateOnError":    true,
+	"__krateCondPre":    true,
+	"__krateCondPost":   true,
+	"kratePortalFind":   true,
+	"kratePortalScan":   true,
+	"kratePortalReset":  true,
+	"krateCondReset":    true,
+	"krateCondDetached": true,
 }
 
 // TestBootstrapHelperFeatureDeps keeps helperFeatures complete. A bootstrap

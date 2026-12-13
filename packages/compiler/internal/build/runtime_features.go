@@ -65,6 +65,16 @@ type runtimeUsage struct {
 	// Intercepts is set when a page's route info lists a parallel-route slot
 	// that intercepts soft navigations.
 	Intercepts bool
+	// ViewportPrefetch is set when a page opts a link into viewport prefetch.
+	ViewportPrefetch bool
+	// Forms is set when a page renders a <form> element.
+	Forms bool
+	// LoadingOverlay is set when a page emits a <template data-krate-loading>.
+	LoadingOverlay bool
+	// Portals is set when a page emits a <template data-krate-portal>.
+	Portals bool
+	// CondTemplates is set when a page emits a <template data-kc>.
+	CondTemplates bool
 	// Unknown is set when a page runs client code the build did not scan
 	// (islands, dynamically imported modules, HTML rendered per request);
 	// every feature then ships.
@@ -207,10 +217,25 @@ func (u *runtimeUsage) addPage(r *PageResult) {
 		if markup {
 			u.Unknown = u.Unknown || island
 			u.ActionForms = u.ActionForms || actions
+			u.ViewportPrefetch = u.ViewportPrefetch || m.viewportPrefetch
+			u.Forms = u.Forms || m.forms
+			u.LoadingOverlay = u.LoadingOverlay || m.loadingOverlay
+			u.Portals = u.Portals || m.portals
+			u.CondTemplates = u.CondTemplates || m.condTemplates
 		}
 	}
 	scanScripts(r.ScriptHTML, true, false)
 	u.Intercepts = u.Intercepts || routeInterceptsIn(r.ScriptHTML) || routeInterceptsIn(r.HTML)
+	// Conditional client code can create a <form> or viewport-prefetched link
+	// that was not in the initial HTML.
+	if r.HydrationJS != "" {
+		if strings.Contains(r.HydrationJS, "<form") || strings.Contains(r.HydrationJS, `"form"`) || strings.Contains(r.HydrationJS, "'form'") {
+			u.Forms = true
+		}
+		if strings.Contains(r.HydrationJS, "viewport") {
+			u.ViewportPrefetch = true
+		}
+	}
 	// Head scripts are the framework's (theme, CDN loaders); only the files
 	// they load count.
 	scanScripts(r.HeadHTML, false, false)
@@ -235,9 +260,9 @@ func scanPageMarkup(fragment string) (scripts []string, island, actions bool) {
 
 // pageMarkup is what scanMarkup reads from an HTML fragment.
 type pageMarkup struct {
-	scripts         []string
-	srcs            []string // src of the JavaScript script elements
-	island, actions bool
+	scripts                                                                          []string
+	srcs                                                                             []string // src of the JavaScript script elements
+	island, actions, viewportPrefetch, forms, loadingOverlay, portals, condTemplates bool
 }
 
 func scanMarkup(fragment string) (m pageMarkup) {
@@ -267,6 +292,9 @@ func scanMarkup(fragment string) (m pageMarkup) {
 			if tag == islandMarkup {
 				m.island = true
 			}
+			if tag == "form" {
+				m.forms = true
+			}
 			jsType := true
 			src := ""
 			for hasAttr {
@@ -279,6 +307,16 @@ func scanMarkup(fragment string) (m pageMarkup) {
 					if strings.Contains(string(val), "/__krate/action/") {
 						m.actions = true
 					}
+				case "data-prefetch":
+					if string(val) == "viewport" {
+						m.viewportPrefetch = true
+					}
+				case "data-krate-loading":
+					m.loadingOverlay = true
+				case "data-krate-portal":
+					m.portals = true
+				case "data-kc":
+					m.condTemplates = true
 				case "type":
 					jsType = isJSScriptType(string(val))
 				case "src":
