@@ -1,7 +1,7 @@
 ---
 title: Agent eval
 order: 23
-description: How well Claude Code and Codex complete the same 30 web tasks in a Krate app and in a Next.js 16 app, each with its own agent setup, and the method behind the numbers.
+description: How Claude Code and Codex do on the same 30 web tasks in a Krate app and a Next.js 16 app, each with its own agent setup, and how it was measured.
 ---
 
 # Agent eval
