@@ -122,3 +122,9 @@ Krate docs.
 - Getting started: https://krate.js.org/docs/getting-started/
 - React compatibility: https://krate.js.org/docs/guides/react-compatibility/
 - Compatibility matrix: https://krate.js.org/docs/guides/compatibility/
+
+## Krate docs
+
+- With the Krate MCP server, use `search_docs`.
+- Without it, read the docs on disk if `node_modules/@krate/docs` exists. Start at `node_modules/@krate/docs/INDEX.md`.
+- If it does not exist, run `npm i -D @krate/docs@<version of @krate/core>` (optional, not a dependency of this project), or use https://krate.js.org/llms.txt.

@@ -9,6 +9,11 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Added
 
+- `@krate/docs`, a separate optional package that ships the framework docs as Markdown (the same pages the
+  compiler embeds) with an `INDEX.md` and an `llms.txt`, so coding agents without the MCP server can read
+  current docs from `node_modules/@krate/docs`. No scaffold depends on it; the scaffolded `AGENTS.md` files
+  point at it. It is generated at release time and joins the release list. krate.js.org now publishes
+  `/llms.txt` and `/llms-full.txt` for the docs.
 - `krate mcp install --client` takes a name, a comma list or `all`, and supports Gemini CLI
   (`.gemini/settings.json`), opencode (`opencode.json`), OpenAI Codex CLI (`.codex/config.toml`) and Windsurf
   (`~/.codeium/windsurf/mcp_config.json`, user-level, only when named). Defaults stay Claude Code, Cursor and

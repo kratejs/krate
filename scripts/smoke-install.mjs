@@ -129,6 +129,11 @@ function checkEveryPackage(work, tarballs, version) {
     for (const file of packageFiles(pkgDir)) {
       if (/\.test\.(?:d\.ts|[cm]?[jt]sx?)$/.test(file)) fail(`${name} ships the test file ${file}`);
     }
+    if (name === '@krate/docs') {
+      for (const file of ['INDEX.md', 'llms.txt', 'docs/index.md', 'docs/getting-started.md']) {
+        if (!existsSync(join(pkgDir, file))) fail(`${name} does not ship ${file}`);
+      }
+    }
     // Packages built to JavaScript load in Node; the others ship TypeScript
     // source that krate compiles, and scaffolders run their CLI on import.
     if (name.startsWith('@krate/') && /\.js$/.test(manifest.main ?? '')) importable.push(name);

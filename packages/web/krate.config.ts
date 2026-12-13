@@ -87,6 +87,15 @@ export default defineConfig({
         description: "Guides and reference for the Krate Go-native web framework.",
       },
     },
+    {
+      name: "llms",
+      options: {
+        baseUrl: "https://krate.js.org",
+        contentDir: "src/content/docs",
+        title: "Krate",
+        description: "Krate is a Go-native web framework: write React or Krate TSX and ship static HTML with a small hydration runtime, plus SSR, ISR and streaming per route. These are the framework docs.",
+      },
+    },
     docs({
       contentDir: "src/content/docs",
       title: "Krate Docs",

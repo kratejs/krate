@@ -300,6 +300,7 @@ See the [CLI reference](https://krate.js.org/docs/cli/) for every command and fl
 | [`@krate/ts-plugin`](packages/ts-plugin/) | TypeScript language service plugin so editors accept tier decorators |
 | [`create-krate-app`](packages/create-krate-app/) | App scaffolder |
 | [`create-krate-docs`](packages/create-krate-docs/) | Docs-site scaffolder |
+| [`@krate/docs`](packages/docs/) | Optional: the framework docs as Markdown in `node_modules`, for agents without MCP |
 
 Private workspace packages: [`packages/web`](packages/web/) (the krate.js.org
 site, also a build smoke test), [`packages/benchmark`](packages/benchmark/)
@@ -343,6 +344,7 @@ packages/
   plugin/ ts-plugin/   plugin types, TS language service plugin
   base-docs-theme/ simple-docs-theme/        docs themes
   create-krate-app/ create-krate-docs/       scaffolders
+  docs/                @krate/docs, the framework docs as Markdown (generated)
   web/                 the krate.js.org docs site
   benchmark/           cross-framework benchmark harness
   react-oracle/        React differential-test oracle

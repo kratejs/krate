@@ -427,6 +427,14 @@ so it works the same from any project and offline. It is backed by the
 are ranked, and each hit carries a short `excerpt`, a `slug`, and a `resource`
 (`krate://docs/{slug}`) for reading the whole page.
 
+Without MCP, an agent can read the same pages from disk. The optional
+[`@krate/docs`](https://www.npmjs.com/package/@krate/docs) package ships them as
+Markdown in `node_modules/@krate/docs/docs/`, with an index of every page at
+`node_modules/@krate/docs/INDEX.md`. Install it with `npm i -D @krate/docs`, at
+the same version as `@krate/core`. No scaffold or other package depends on it,
+and the scaffolded `AGENTS.md` tells agents to use `search_docs` first, then this
+folder, then https://krate.js.org/llms.txt.
+
 - `limit` caps the number of hits (default 8).
 - `maxChars` sizes the `excerpt` window (default 240); it only affects the
   excerpt, never the full text.
@@ -720,7 +728,7 @@ the Krate tool that covers it.
 | `get_request_insights` | Request timelines and cache behaviour (experimental) | `get_logs` for requests and errors; no request recorder yet |
 | `nextjs_index` | Discover running dev servers and their tools | `dev_server_status`, `tools/list` |
 | `nextjs_call` | Call a runtime tool on a dev server | Not needed: the tools are first-class |
-| `nextjs_docs` | Points at the docs in `node_modules` | `search_docs` and `krate://docs/{slug}` run the search and return the text |
+| `nextjs_docs` | Points at the docs in `node_modules` | `search_docs` and `krate://docs/{slug}` run the search and return the text; `@krate/docs` ships the pages for agents without MCP |
 | `browser_eval` | Points at the `agent-browser` CLI | `browser_eval` and `page_check` run the browser (Playwright) |
 | `init`, `upgrade_nextjs_16`, `enable_cache_components` (removed in 0.4.0) | Setup and upgrade prompts, now skills | `upgrade`, `migrate_nextjs`, and the `upgrade-krate` and `migrate-from-nextjs` prompts |
 

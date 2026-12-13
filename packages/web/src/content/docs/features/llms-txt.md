@@ -39,3 +39,11 @@ export default defineConfig({
 `baseUrl`, `title`, and `description` fall back to `site.url`, `site.name`, and
 `site.description` (or the deprecated `seo.*` aliases, and the docs plugin's
 options) when omitted. Set `full: false` to skip `llms-full.txt`. Draft pages are excluded.
+
+## Krate's own docs
+
+krate.js.org publishes `/llms.txt` and `/llms-full.txt` for the framework docs
+with this plugin. For agents that read files instead of fetching URLs, the
+optional `@krate/docs` package (`npm i -D @krate/docs`, same version as
+`@krate/core`) ships the same pages as Markdown under `node_modules/@krate/docs`,
+with an `INDEX.md` and an `llms.txt` of its own.
