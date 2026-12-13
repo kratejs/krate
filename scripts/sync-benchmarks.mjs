@@ -3,11 +3,13 @@
 // `node packages/benchmark/src/run.mjs publish` writes after a full run. Also
 // generates the page-load docs page from migration-pageload.json, the run
 // that `node packages/benchmark/src/pageload.mjs` wrote.
-// --check fails when either is stale.
+// Also generates the agent eval page from agent-eval.json (see
+// packages/benchmark/agent-eval). --check fails when any output is stale.
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { agentEvalPage } from "./agent-eval-page.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const source = path.join(root, "packages/web/src/data/benchmarks.json");
@@ -215,6 +217,7 @@ are described in the
 [harness README](https://github.com/kratejs/krate/tree/main/packages/benchmark#options).
 For desktop apps, see the [Krate Native benchmarks](/docs/native/benchmarks/).
 For real apps moved from Next.js, see [Page load on migrated apps](/docs/guides/migration-page-load/).
+For how well coding agents do the same tasks in Krate and in Next.js, see the [Agent eval](/docs/guides/agent-eval/).
 `;
 
 const pick = (rows, id) => rows.find((r) => r.id === id);
@@ -408,8 +411,11 @@ The config format and what each profile field means are in the
 [harness README](https://github.com/kratejs/krate/tree/main/packages/benchmark#page-load-on-migrated-apps).
 `;
 
+const agentEvalSource = path.join(root, "packages/web/src/data/agent-eval.json");
+const agentEvalTarget = path.join(root, "packages/web/src/content/docs/guides/agent-eval.md");
 const outputs = [
   [target, page],
+  ...(fs.existsSync(agentEvalSource) ? [[agentEvalTarget, agentEvalPage(JSON.parse(fs.readFileSync(agentEvalSource, "utf8")))]] : []),
   [pageloadTarget, pageloadPage],
   [readme, readmeNext],
 ];

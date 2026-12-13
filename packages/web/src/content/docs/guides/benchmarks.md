@@ -122,3 +122,4 @@ are described in the
 [harness README](https://github.com/kratejs/krate/tree/main/packages/benchmark#options).
 For desktop apps, see the [Krate Native benchmarks](/docs/native/benchmarks/).
 For real apps moved from Next.js, see [Page load on migrated apps](/docs/guides/migration-page-load/).
+For how well coding agents do the same tasks in Krate and in Next.js, see the [Agent eval](/docs/guides/agent-eval/).

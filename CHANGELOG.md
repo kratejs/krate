@@ -9,6 +9,10 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Added
 
+- An agent eval in `packages/benchmark/agent-eval`: 30 framework-neutral web tasks graded by behaviour (build,
+  serve, Playwright and HTTP checks), run with Claude Code and Codex against a Krate app (AGENTS.md and MCP
+  server) and a Next.js 16 app (its own AGENTS.md, bundled docs and `next-devtools-mcp`). The results table is
+  published as the Agent eval guide, generated from `packages/web/src/data/agent-eval.json`.
 - `@krate/docs`, a separate optional package that ships the framework docs as Markdown (the same pages the
   compiler embeds) with an `INDEX.md` and an `llms.txt`, so coding agents without the MCP server can read
   current docs from `node_modules/@krate/docs`. No scaffold depends on it; the scaffolded `AGENTS.md` files

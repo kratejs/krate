@@ -1,0 +1,14 @@
+{
+  "name": "krate-agent-eval",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reproducible coding-agent eval: the same 30 web tasks in a Krate app and a Next.js 16 app. Not a pnpm workspace member and has no dependencies of its own.",
+  "type": "module",
+  "scripts": {
+    "setup": "node src/fixtures.mjs",
+    "eval": "node src/run.mjs",
+    "regrade": "node src/regrade.mjs",
+    "analyze": "node src/analyze.mjs",
+    "test": "node --test test/*.test.mjs"
+  }
+}

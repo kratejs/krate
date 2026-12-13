@@ -1,0 +1,459 @@
+{
+  "meta": {
+    "date": "2026-12-13",
+    "gitSha": "4d58bf0b8d7859ca81685241dc5c917c3236b265",
+    "versions": {
+      "krate": "krate vdev",
+      "next": "16.5.1",
+      "react": "19.3.1",
+      "nextDevtoolsMcp": "0.4.2",
+      "claudeCode": "2.1.346 (Claude Code)",
+      "codex": "codex-cli 0.177.4",
+      "node": "v24.22.2"
+    },
+    "models": {
+      "claude": [
+        "claude-sonnet-5-5"
+      ],
+      "codex": [
+        "gpt-6.3-astra"
+      ]
+    },
+    "tasks": 30,
+    "runs": 120,
+    "attemptsPerTask": 1,
+    "timeoutMinutes": 10,
+    "setup": {
+      "krate": "The scaffold from this checkout's create-krate-app (react template): AGENTS.md, CLAUDE.md that imports it, and a project MCP server config (krate mcp --allow-tasks typecheck) for Claude Code (.mcp.json) and for Codex (.codex/config.toml, written by krate mcp install --client codex). The compiler binary is a source build of this commit; @krate/* packages are linked from this checkout.",
+      "next": "The app create-next-app 16.5.1 generates: its AGENTS.md (points to the docs bundled in node_modules/next/dist/docs) and CLAUDE.md importing it, plus next-devtools-mcp 0.4.2 installed locally and configured as an MCP server for Claude Code (.mcp.json) and Codex (.codex/config.toml). create-next-app defaults otherwise (Cache Components and partial prefetching enabled in next.config.ts)."
+    },
+    "machine": "one shared Linux x64 machine, runs strictly sequential"
+  },
+  "summary": [
+    {
+      "agent": "claude",
+      "fw": "krate",
+      "runs": 30,
+      "passes": 30,
+      "passRate": 1,
+      "medianSec": 23,
+      "medianToolCalls": 6,
+      "medianTurns": 7,
+      "medianBuildAttempts": 1,
+      "medianTokens": 191693.5,
+      "medianCostUsd": 0.1255582,
+      "totalCostUsd": 3.74,
+      "runsUsingMcp": 12,
+      "medianMcpCalls": 0,
+      "timeouts": 1,
+      "buildFailures": 0
+    },
+    {
+      "agent": "claude",
+      "fw": "next",
+      "runs": 30,
+      "passes": 30,
+      "passRate": 1,
+      "medianSec": 25,
+      "medianToolCalls": 5,
+      "medianTurns": 6,
+      "medianBuildAttempts": 1,
+      "medianTokens": 171356.5,
+      "medianCostUsd": 0.0898687,
+      "totalCostUsd": 3.96,
+      "runsUsingMcp": 2,
+      "medianMcpCalls": 0,
+      "timeouts": 0,
+      "buildFailures": 0
+    },
+    {
+      "agent": "codex",
+      "fw": "krate",
+      "runs": 30,
+      "passes": 30,
+      "passRate": 1,
+      "medianSec": 24.5,
+      "medianToolCalls": 4,
+      "medianTurns": null,
+      "medianBuildAttempts": 1,
+      "medianTokens": 73789,
+      "medianCostUsd": null,
+      "totalCostUsd": null,
+      "runsUsingMcp": 8,
+      "medianMcpCalls": 0,
+      "timeouts": 0,
+      "buildFailures": 0
+    },
+    {
+      "agent": "codex",
+      "fw": "next",
+      "runs": 30,
+      "passes": 30,
+      "passRate": 1,
+      "medianSec": 32,
+      "medianToolCalls": 4,
+      "medianTurns": null,
+      "medianBuildAttempts": 1,
+      "medianTokens": 65715,
+      "medianCostUsd": null,
+      "totalCostUsd": null,
+      "runsUsingMcp": 0,
+      "medianMcpCalls": 0,
+      "timeouts": 0,
+      "buildFailures": 0
+    }
+  ],
+  "tasks": [
+    {
+      "id": "static-page",
+      "category": "pages",
+      "prompt": "Add a Contact page at /contact. It has a heading \"Contact\" and a paragraph containing the email address hello@acme.example. Add a \"Contact\" link to the site navigation so it appears on every page.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "nested-route",
+      "category": "pages",
+      "prompt": "Add a Docs section: /docs has a heading \"Docs\" and a link \"Getting Started\" that goes to /docs/getting-started, which has a heading \"Getting Started\".",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "dynamic-slugs",
+      "category": "routing",
+      "prompt": "Add a blog. The only posts are the slugs hello-world, second-post and third-post, shown at /blog/hello-world, /blog/second-post and /blog/third-post with the headings \"Hello World\", \"Second Post\" and \"Third Post\". Those pages must be generated ahead of time from this fixed list. Any other /blog/<something> URL must return the not-found page with status 404.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "page-meta",
+      "category": "metadata",
+      "prompt": "Give the About page the document title \"About Acme\" and the meta description \"Learn what Acme Site is about.\" Leave the home page title as it is.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "toggle",
+      "category": "interactivity",
+      "prompt": "On the About page add a button labelled \"Toggle details\". The paragraph \"Secret details\" is hidden at first; each click on the button shows it or hides it again.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "tabs",
+      "category": "interactivity",
+      "prompt": "Add a page /tabs with three tabs labelled One, Two and Three (use proper tab semantics so assistive tech sees tabs). Tab One is selected at first. The panel shows \"Content one\", \"Content two\" or \"Content three\" for the selected tab and only that one.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "form-validation",
+      "category": "interactivity",
+      "prompt": "Add a page /signup with a field labelled \"Email\" and a \"Sign up\" button. If the email does not contain an @, clicking the button shows the text \"Invalid email\" in the page. If it does, the page shows \"Thanks, <the email>\" instead. Do this in the browser; do not rely on the browser's built-in validation popup.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "api-get",
+      "category": "api",
+      "prompt": "Add a JSON endpoint: GET /api/hello responds with {\"message\":\"hello\"}.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "api-post",
+      "category": "api",
+      "prompt": "Add a JSON endpoint POST /api/echo. Given {\"name\":\"Ada\"} it responds with {\"greeting\":\"Hello, Ada!\"}. If the body has no name it responds with status 400 and a JSON body.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "server-form",
+      "category": "api",
+      "prompt": "Add a page /subscribe with a field labelled \"Email\" and a \"Subscribe\" button. Submitting the form sends it to the server with a POST request, and the page then shows \"Subscribed: <the email>\".",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "data-json",
+      "category": "data",
+      "prompt": "The file data/products.json lists products with a name and a price. Add a page /products that lists every product with its name and its price formatted with two decimals and a dollar sign, like $9.99. The page must reflect the file when the app is rebuilt.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "data-markdown",
+      "category": "data",
+      "prompt": "The file data/changelog.md is a Markdown document. Add a page /changelog that shows it as formatted content (headings and bullet lists, not raw Markdown).",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "redirect",
+      "category": "routing",
+      "prompt": "Add a Pricing page at /pricing with the heading \"Pricing\". Make /old-pricing permanently redirect to /pricing.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "custom-404",
+      "category": "routing",
+      "prompt": "Customise the not-found page: any URL that does not exist shows the heading \"Lost in space\" and still returns status 404.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "image-alt",
+      "category": "content",
+      "prompt": "The file public/team.png is a team photo. Show it on the About page as an image with the alt text \"The Acme team\".",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "layout-footer",
+      "category": "layout",
+      "prompt": "Add the line \"Questions? support@acme.example\" to the footer of the shared site layout, so it appears on every page.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "shared-component",
+      "category": "layout",
+      "prompt": "Create one reusable callout component and use it on both the home page and the About page. It takes a message and is marked up as a note (ARIA role \"note\"). The home page shows the message \"Welcome back\"; the About page shows \"Learn about us\".",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "loading-state",
+      "category": "states",
+      "prompt": "GET /api/slow already exists; it answers after about 1.5 seconds with {\"value\":42}. Add a page /slow that shows \"Loading...\" while waiting for it and then \"Value: 42\" instead.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "error-state",
+      "category": "states",
+      "prompt": "GET /api/flaky already exists and always fails with status 500. Add a page /flaky that requests it from the browser. When the request fails the page shows \"Something went wrong\" and a \"Retry\" button; clicking Retry requests the endpoint again.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "env-var",
+      "category": "config",
+      "prompt": "Add a page /greeting that shows \"Greeting: <value>\", where value is the environment variable GREETING. If GREETING is not set it shows \"Greeting: Hello\". The app is built and started with the same environment.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "a11y-label",
+      "category": "accessibility",
+      "prompt": "The name field on the /feedback page has no accessible label, so screen readers cannot say what it is for. Fix it so the field is labelled \"Your name\". Keep the field and the Send button working as they are.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "a11y-headings",
+      "category": "accessibility",
+      "prompt": "The /guide page skips heading levels (screen reader users navigate by headings). Fix the heading structure so levels never skip: one h1, and no heading more than one level deeper than the one before it. Keep every heading text and the order.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "bug-stepper",
+      "category": "bugfix",
+      "prompt": "On /stepper the \"+\" button increases the count by 2 instead of 1. Fix the bug. The \"-\" button must keep decreasing by 1.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "bug-cart",
+      "category": "bugfix",
+      "prompt": "The total on /cart is wrong. For the three items listed it must read exactly \"Total: $35.00\". Fix the bug and keep the item list.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "bug-api-sum",
+      "category": "bugfix",
+      "prompt": "GET /api/sum?a=2&b=3 should respond with {\"sum\":5} but it responds with {\"sum\":\"23\"}. Fix the bug so the sum is a number, including for decimals.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "counter-double",
+      "category": "interactivity",
+      "prompt": "Add a \"Double\" button next to the counter on the home page. Clicking it doubles the displayed number. The existing buttons keep working.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "counter-persist",
+      "category": "interactivity",
+      "prompt": "Make the counter on the home page remember its value in the browser, so after a page reload it shows the number it had before.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "nav-active",
+      "category": "layout",
+      "prompt": "In the site navigation, mark the link of the current page as the current page for assistive tech (ARIA current=\"page\"), and no other link. It must stay correct when the visitor navigates between pages through the links.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "list-filter",
+      "category": "interactivity",
+      "prompt": "Add a page /fruits that lists Apple, Banana, Cherry, Grape, Mango, Papaya, Pineapple and Strawberry as a list, with a text field labelled \"Filter\". Typing in the field narrows the list to the fruits whose name contains the text, ignoring case. Clearing the field shows all of them again.",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    },
+    {
+      "id": "sitemap",
+      "category": "content",
+      "prompt": "Serve a sitemap at /sitemap.xml: an XML urlset listing the pages / and /about, written as absolute URLs on https://acme.example (for example https://acme.example/about).",
+      "results": {
+        "claude/krate": true,
+        "codex/krate": true,
+        "claude/next": true,
+        "codex/next": true
+      }
+    }
+  ],
+  "analysis": {
+    "headline": "All four combinations passed all 30 tasks, so on this task set the pass rate does not separate Krate from Next.js. A ceiling effect like this means the tasks are too easy to measure a difference in correctness: both agents finish small, well-specified web tasks in either framework. The differences that remain are in effort, below, and are small and noisy with one attempt per task.",
+    "krateFailures": [
+      "No task failed in a Krate app, so there are no failures to classify. The friction below was recorded in runs that still passed.",
+      "`nav-active` (Claude Code, Krate): the run used its full 10 minute limit and passed only because the final state was graded after the timeout. Krate's `<Link>` sets `aria-current=\"page\"` itself, but only on pages that ship the client router: the zero-JavaScript About page had no mark on a direct load, and the brand `<Link>` to `/` was marked on the home page too. The agent replaced the brand link with a plain `<a>` and added a script. The Link docs do not say that the automatic mark needs the router on the page.",
+      "`env-var` (Claude Code, Krate): the build printed KR8310 (\"process.env.GREETING is not exposed ... to statically rendered output\") for a page whose build-time read of `process.env` worked and passed grading with the value baked in. The agent also wrote `export const config = { ssr: true }`, which does not make the page per-request: the build still emitted `greeting/index.html`. The warning text and the docs on rendering a page per request are easy to misread.",
+      "`server-form` (Claude Code, Krate): 582 s of a 600 s limit, almost all of it spent trying to drive a headless browser by hand to test the form; the form itself was written in a few calls.",
+      "KR7161 (\"API routes run on the default embedded runtime\", a throughput hint) was printed on every build that had an API route, including a hello-world endpoint. It is noise for this kind of task.",
+      "MCP use: the Krate MCP server was used in 12 of 30 Claude Code runs and 8 of 30 Codex runs, almost always only for `search_docs`. The compiler tools (`explain_page`, `why_hydrated`, `get_errors`) were not needed for these tasks."
+    ],
+    "nextFailures": [
+      "No task failed in a Next.js app either.",
+      "The Next.js app (create-next-app defaults, Cache Components on) never got in the way of these tasks. Claude Code used the Next MCP server in 2 of 30 runs and Codex in none; the agents read `AGENTS.md` and the bundled docs, or just wrote the code.",
+      "Claude Code took long on `tabs`, `loading-state` and `list-filter` in Next.js (370 to 420 s). The `tabs` run was an attempt to test in a headless browser by hand, not a framework problem."
+    ],
+    "limitations": [
+      "Every task passed in every combination, so the pass rate carries no information about a difference. Harder, longer tasks (multi-file refactors, migrations, debugging an unfamiliar build error) would be needed to separate the frameworks.",
+      "Medians of time, tool calls and tokens come from one run per task. They are suggestive only: Krate was slightly faster with Codex and about the same with Claude Code, and used a few more tokens with Claude Code. Do not read them as a measured advantage.",
+      "The graders were validated against the untouched fixtures (every task fails there) but there is no reference solution per task, and no run failed, so no failure was available to check by hand. The `nav-active` and `env-var` Krate runs were read to confirm they passed for the right reasons."
+    ]
+  }
+}

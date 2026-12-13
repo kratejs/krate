@@ -713,7 +713,9 @@ Next.js 16 serves an MCP endpoint at `/_next/mcp` from its dev server, and the
 of both (checked against the
 [Next.js guide](https://nextjs.org/docs/app/guides/mcp) and the
 [`next-devtools-mcp` README](https://github.com/vercel/next-devtools-mcp)) and
-the Krate tool that covers it.
+the Krate tool that covers it. For how much each setup helps coding agents in
+practice, see the [Agent eval](/docs/guides/agent-eval/): the same 30 tasks, each
+framework with its own agent setup.
 
 | Next.js | What it does | Krate |
 |---------|--------------|-------|
