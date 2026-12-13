@@ -2702,6 +2702,9 @@ func (b *Builder) writeHTMLPages(results []*PageResult, cssFiles []string, runti
 				}
 				b.warnPublicStylesheets(h)
 				h = b.prefixHeadURLs(h)
+				if !r.IsErrorPage {
+					h = markActiveLinks(h, routeFromOutName(r.OutName), b.Cfg.BaseURLPath())
+				}
 				// 2c. The dev component inspector's table (see devcomponents.go).
 				if b.DevMode {
 					h = finishDevComponents(h, b.Root)
@@ -3335,7 +3338,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		if err != nil {
 			return err
 		}
-		env := b.releaseEnvWarnings(envPending, bundle, clientBoundaries, serverPage)
+		env := b.releaseEnvWarnings(envPending, bundle, clientBoundaries, serverPage, renderMode != RenderSSG)
 		pageWarnings = append(pageWarnings[:envAt:envAt], append(env, pageWarnings[envAt:]...)...)
 		if anyBoundaryHydrates(clientBoundaries) {
 			loader, lerr := b.islandLoaderHTML()

@@ -127,3 +127,34 @@ func TestEnvPrefixRejectsUnsafeEntries(t *testing.T) {
 		t.Errorf("prefixes = %v", got)
 	}
 }
+
+func TestEnvReadInSSRAndBuildTimeExportsSuppressesWarning(t *testing.T) {
+	t.Parallel()
+
+	t.Run("sync SSR page via config.ssr does not warn", func(t *testing.T) {
+		t.Parallel()
+		_, _, out := envPrefixProject(t, map[string]string{"GREETING": "Howdy"}, nil, `
+export const config = { ssr: true };
+export default function Greeting() {
+  const g = process.env.GREETING || "Hello";
+  return <main><p>Greeting: {g}</p></main>;
+}`)
+		if strings.Contains(out, "KR8310") {
+			t.Errorf("SSR page should not emit KR8310:\n%s", out)
+		}
+	})
+
+	t.Run("build-time generateMetadata does not warn", func(t *testing.T) {
+		t.Parallel()
+		_, _, out := envPrefixProject(t, map[string]string{"SITE_TITLE": "Baked"}, nil, `
+export function generateMetadata() {
+  return { title: process.env.SITE_TITLE || "Default" };
+}
+export default function Page() {
+  return <main><h1>Hi</h1></main>;
+}`)
+		if strings.Contains(out, "KR8310") {
+			t.Errorf("generateMetadata env read should not emit KR8310:\n%s", out)
+		}
+	})
+}

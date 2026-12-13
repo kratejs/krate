@@ -34,6 +34,7 @@ func TestEmbeddedAPIRuntimeHintConditions(t *testing.T) {
 	newBuilder := func(edit func(*Builder)) *Builder {
 		cfg := config.Default()
 		cfg.OutDir = filepath.Join(root, "dist")
+		cfg.Deploy.Target = "docker"
 		b := New(root, cfg)
 		b.lookPath = fakeLookPath("node")
 		if edit != nil {
@@ -125,7 +126,31 @@ func TestEmbeddedAPIRuntimeHintConditions(t *testing.T) {
 		}
 	})
 
-	for _, target := range []string{"", "docker", "DOCKER"} {
+	t.Run("plain build with default target and single worker suppresses hint", func(t *testing.T) {
+		b := newBuilder(func(b *Builder) { b.Cfg.Deploy.Target = "" })
+		if d, ok := b.embeddedAPIRuntimeHint(oneEmbedded); ok {
+			t.Errorf("expected no hint on plain build with default settings, got %+v", d)
+		}
+	})
+
+	t.Run("tuned apiWorkers or nodeWorkers emits hint on default target", func(t *testing.T) {
+		b := newBuilder(func(b *Builder) {
+			b.Cfg.Deploy.Target = ""
+			b.Cfg.SSR.APIWorkers = 4
+		})
+		if _, ok := b.embeddedAPIRuntimeHint(oneEmbedded); !ok {
+			t.Error("expected hint when apiWorkers > 1")
+		}
+		b2 := newBuilder(func(b *Builder) {
+			b.Cfg.Deploy.Target = ""
+			b.Cfg.SSR.NodeWorkers = 4
+		})
+		if _, ok := b2.embeddedAPIRuntimeHint(oneEmbedded); !ok {
+			t.Error("expected hint when nodeWorkers > 1")
+		}
+	})
+
+	for _, target := range []string{"docker", "DOCKER"} {
 		t.Run("deploy target "+target+" emits hint", func(t *testing.T) {
 			b := newBuilder(func(b *Builder) { b.Cfg.Deploy.Target = target })
 			if _, ok := b.embeddedAPIRuntimeHint(oneEmbedded); !ok {
@@ -152,13 +177,13 @@ func TestEmbeddedAPIRuntimeHintConditions(t *testing.T) {
 }
 
 func TestCompileAPIRoutesEmbeddedHint(t *testing.T) {
-	t.Run("emits once to stderr and not stdout", func(t *testing.T) {
+	t.Run("emits once to stderr and not stdout for docker target", func(t *testing.T) {
 		b, root := compatProject(t, map[string]string{
 			"src/api/a.ts": `export function GET() { return Response.json({ ok: true }); }`,
 			"src/api/b.ts": `export function GET() { return Response.json({ ok: true }); }`,
 			"src/api/c.ts": `export const runtime = "nodejs";
 export function GET() { return Response.json({ ok: true }); }`,
-		}, nil)
+		}, func(c *config.Config) { c.Deploy.Target = "docker" })
 		b.lookPath = fakeLookPath("node")
 		var stderr bytes.Buffer
 		b.SetStderr(&stderr)
@@ -201,10 +226,30 @@ export function GET() { return Response.json({ ok: true }); }`,
 		}
 	})
 
+	t.Run("plain hello-world build produces no hint", func(t *testing.T) {
+		b, root := compatProject(t, map[string]string{
+			"src/api/hello.ts": `export function GET() { return Response.json({ ok: true }); }`,
+		}, nil)
+		b.lookPath = fakeLookPath("node")
+		var stderr bytes.Buffer
+		b.SetStderr(&stderr)
+		captureProgress(t)
+
+		if err := compileRoutes(t, b, root, "src/api/hello.ts"); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(stderr.String(), "KR7161") {
+			t.Errorf("unexpected KR7161 on plain hello-world build:\n%s", stderr.String())
+		}
+	})
+
 	t.Run("explicit quickjs produces no hint", func(t *testing.T) {
 		b, root := compatProject(t, map[string]string{
 			"src/api/hello.ts": `export function GET() { return Response.json({ ok: true }); }`,
-		}, func(c *config.Config) { c.SSR.APIRuntime = "quickjs" })
+		}, func(c *config.Config) {
+			c.Deploy.Target = "docker"
+			c.SSR.APIRuntime = "quickjs"
+		})
 		b.lookPath = fakeLookPath("node")
 		var stderr bytes.Buffer
 		b.SetStderr(&stderr)

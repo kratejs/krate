@@ -67,7 +67,7 @@ Measured 2026-12-13 on 12 CPUs (Linux 6.12.118+deb13-amd64); full tables and met
 | Next.js - route handler (1 next start process) | 1,004 |
 
 Self-hosted servers that have Node or Bun should set `ssr.apiRuntime: "node"`;
-`krate build` prints warning KR7161 to suggest it.
+Docker builds and worker-tuned configs print warning KR7161 to suggest it.
 
 | Runtime component SSR, 32 connections | Requests/s |
 |---|---:|
