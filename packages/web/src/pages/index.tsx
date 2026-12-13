@@ -52,7 +52,7 @@ server components and API routes whenever you want.
         <h2 class="sr-only">Features</h2>
         <a class="feature-card" href="/docs/core-concepts/reactivity/">
           <h3>React in, signals out</h3>
-          <p>Most React components compile as written: <code>useState</code> and <code>useEffect</code> become signals and effects, with no React runtime. Use <code>createSignal</code>, <code>createEffect</code> and <code>createMemo</code> directly when you want the native API.</p>
+          <p>Most React components compile as written: <code>useState</code> and <code>useEffect</code> become signals and effects, with no React runtime. Use <code>createSignal</code>, <code>createEffect</code> and <code>createMemo</code> directly when you want the native API. Libraries that need React's reconciler, such as react-three-fiber, run as React islands.</p>
         </a>
         <a class="feature-card" href="/docs/core-concepts/rendering/">
           <h3>Static-first, not static-only</h3>
@@ -106,13 +106,14 @@ server components and API routes whenever you want.
               <tr><th>Capability</th><th>Krate</th><th>Astro</th><th>Next.js</th></tr>
             </thead>
             <tbody>
-              <tr><td>Compiler language</td><td>Go (custom lexer/parser)</td><td>Vite/esbuild</td><td>SWC/Turbopack</td></tr>
-              <tr><td>Client runtime by default</td><td class="yes">Zero JS</td><td>Per-island</td><td>React runtime</td></tr>
-              <tr><td>Interactivity with no JS</td><td class="yes">CSS signals</td><td class="no">No</td><td class="no">No</td></tr>
-              <tr><td>Node required to build</td><td class="yes">No</td><td>Yes</td><td>Yes</td></tr>
+              <tr><td>Compiler language</td><td>Go (custom lexer/parser)</td><td>Vite</td><td>SWC/Turbopack</td></tr>
+              <tr><td>Client JS on a static page</td><td class="yes">None</td><td>Per-island</td><td>React runtime</td></tr>
+              <tr><td>Write React components</td><td>Most compile as written; React packages run as islands</td><td>As islands, via an integration</td><td class="yes">Native</td></tr>
+              <tr><td>Interactivity with no JS</td><td class="yes">CSS signals</td><td>Hand-written CSS</td><td>Hand-written CSS</td></tr>
+              <tr><td>Node required to build</td><td>Not for static sites</td><td>Yes</td><td>Yes</td></tr>
               <tr><td>Go components &amp; API routes</td><td class="yes">One binary</td><td class="no">No</td><td class="no">No</td></tr>
-              <tr><td>SSR / ISR / streaming</td><td class="yes">Yes (sidecar)</td><td>Yes</td><td>Yes</td></tr>
-              <tr><td>Agent-native (MCP)</td><td class="yes">Yes</td><td class="no">No</td><td class="no">No</td></tr>
+              <tr><td>SSR / ISR / streaming</td><td class="yes">Yes (Node sidecar)</td><td>SSR and streaming; ISR on some hosts</td><td class="yes">Yes</td></tr>
+              <tr><td>MCP server</td><td>Compiler-aware: pages, hydration, bundles, undoable edits; most tools need no dev server</td><td>Docs search</td><td>Dev-server runtime tools and docs</td></tr>
             </tbody>
           </table>
         </div>
@@ -134,16 +135,36 @@ server components and API routes whenever you want.
         </div>
       </section>
 
-      <section class="cta-band">
+      <section class="cta-band cta-dual">
         <div class="cta-copy">
           <h2>Build something great.</h2>
-          <p>Install the CLI and scaffold a project in seconds.</p>
+          <p>Start a new app, or see what it takes to move an existing Next.js one.</p>
           <a class="btn btn-primary" href="/docs/getting-started/">Get started</a>
         </div>
-        <Code lang="bash" showCopy>{`npm install -g @krate/core
-mkdir my-app && cd my-app
-krate init
-krate dev`}</Code>
+        <div class="cta-cards">
+          <div class="cta-card">
+            <h3>New app</h3>
+            <Code lang="bash" showCopy>{`npx create-krate-app@latest my-app
+cd my-app
+npm run dev`}</Code>
+            <p>React by default. Add <code>--template krate</code> for the signals starter.</p>
+          </div>
+          <div class="cta-card">
+            <h3>Existing Next.js app</h3>
+            <Code lang="bash" showCopy>{`npx -p @krate/core krate migrate nextjs .`}</Code>
+            <p>A dry run: it writes nothing until you add <code>--apply</code>. It starts with a preflight summary, for example:</p>
+            <pre class="cta-output" tabindex={0}><code>{`Preflight:
+  routes: 12 total, 11 auto (92%), 1 manual
+  files: 34 planned (33 create, 1 overwrite)
+  manual: 3 item(s) (1 blocker, 2 advisory)
+  blockers:
+    1. next/dynamic - 1 file (app/shop/page.tsx)
+  advisory:
+    1. install updated dependencies - 1 file (package.json)
+    2. next/font fallback metrics - 1 file (app/layout.tsx)`}</code></pre>
+            <p><a href="/docs/guides/migrating-from-nextjs/">Read the migration guide</a>.</p>
+          </div>
+        </div>
       </section>
     </>
   );

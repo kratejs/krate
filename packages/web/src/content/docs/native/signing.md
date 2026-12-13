@@ -6,7 +6,7 @@ description: krate native sign and notarize - macOS codesign and notarytool, Win
 
 # Signing and notarization
 
-> **Experimental.** Part of [Krate Native](/docs/native/), which is under construction.
+> **Labs.** Part of [Krate Native](/docs/native/), which is in [Labs](/docs/guides/labs/) and under construction.
 
 ```sh
 krate native package --sign [--notarize]     # sign while packaging

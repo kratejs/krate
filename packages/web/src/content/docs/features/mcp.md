@@ -663,6 +663,11 @@ Hosted health and metrics endpoints are available alongside `/mcp`:
   - `expectedSha256` or `expectedMtime` refuses stale edits.
 ## Compared with the Next.js MCP server
 
+Astro has an official MCP server too, which searches the Astro docs. Next.js 16's
+server exposes the running dev server and the docs; Krate's is built on the
+compiler, so it can inspect pages, hydration and bundles and make undoable edits,
+and most of its tools work without a dev server.
+
 Next.js 16 serves an MCP endpoint at `/_next/mcp` from its dev server, and the
 `next-devtools-mcp` package connects an agent to it. The table lists every tool
 of both (checked against the

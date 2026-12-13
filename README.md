@@ -12,7 +12,7 @@ can switch to SSR, ISR, streaming SSR or partial prerendering, with API routes
 and server actions alongside. The browser gets a small signal-based runtime
 (about 22 KB gzipped for a counter page) instead of React. One Go binary does
 the work: no bundler subprocess and no Node.js required for core compilation.
-The same compiler also targets desktop apps (Krate Native).
+The same compiler also targets desktop apps (Krate Native, in [Labs](#labs)).
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Go](https://img.shields.io/badge/Go-1.26+-00ADD8.svg)](https://go.dev/)
@@ -23,7 +23,7 @@ The same compiler also targets desktop apps (Krate Native).
 ## Highlights
 
 - **Go-native compiler** - custom lexer, parser, bundler, CSS pipeline and renderer in one binary.
-- **React and Next.js code in, no React out** - most React components compile as written (hooks, context, refs, events, Suspense, class components; see the [compatibility matrix](https://krate.js.org/docs/guides/compatibility/)), and compiled React packages run as small Preact islands. Underneath is fine-grained reactivity with `createSignal` / `createEffect` / `createMemo`, which you can also use directly. Production builds ship only the runtime features a site references.
+- **React and Next.js code in, no React out** - most React components compile as written (hooks, context, refs, events, Suspense, class components; see the [compatibility matrix](https://krate.js.org/docs/guides/compatibility/)), and compiled React packages run as small Preact islands. The exception is libraries that need React's reconciler (such as `@react-three/fiber` or `react-konva`), which run as React islands that load React on the pages that use them. Underneath is fine-grained reactivity with `createSignal` / `createEffect` / `createMemo`, which you can also use directly. Production builds ship only the runtime features a site references.
 - **Static-first, not static-only** - pages pre-render to HTML by default; switch a route to SSR, ISR, streaming or partial prerendering when it needs a server. Hydration binds signals to the DOM via `data-k`/`data-kh` markers.
 - **Server when you want it** - SSR, ISR (`revalidate`), per-region streaming and [partial prerendering](https://krate.js.org/docs/reference/config/#partial-prerendering-ppr) (`ppr`), plus [server actions](https://krate.js.org/docs/guides/server-actions/) (`"use server"`) and [caching and revalidation](https://krate.js.org/docs/guides/caching-and-revalidation/).
 - **API routes in TypeScript or Go** - `src/api/` routes run on an embedded QuickJS runtime by default, or on a Node, Bun or Deno sidecar. Go routes compile into the same `/api/*` namespace. See [API routes](https://krate.js.org/docs/features/api-routes/).
@@ -31,12 +31,13 @@ The same compiler also targets desktop apps (Krate Native).
 - **Component tiers** - static, client, server (`@server`) and runtime (`@runtime`, rendered at request time by the sidecar) components in one page. Server and runtime components can also be written in Go.
 - **Full CSS pipeline** - CSS Modules, Go-native Tailwind, minification, `@import` inlining.
 - **SPA router** - client-side navigation with DOM reconciliation, so state, focus and scroll survive transitions.
-- **Authentication** - `@krate/auth` covers OAuth/OIDC providers, credentials, magic links, Drizzle adapters, two-factor authentication and passkeys.
-- **Animation, scrolling, 2D and 3D** - `@krate/motion` (Framer Motion API), `@krate/scroll` (Lenis API), `@krate/konva` (react-konva API), `@krate/three` (react-three-fiber API) and `@krate/3d` (Filament), all compiled for signals with no React on the page.
+- **Authentication** - `@krate/auth` covers OAuth/OIDC providers, credentials, magic links, Drizzle adapters, two-factor authentication and passkeys. Post-quantum algorithms are optional and in [Labs](#labs).
+- **Animation and scrolling** - `@krate/motion` (Framer Motion API) and `@krate/scroll` (Lenis API), compiled for signals with no React on the page.
+- **2D and 3D (Labs)** - `@krate/konva` (react-konva API), `@krate/three` (react-three-fiber API) and `@krate/3d` (Filament), compiled for signals with no React on the page. See [Labs](#labs).
 - **Next.js migration** - `krate migrate nextjs` plans or applies a conservative move of an App Router or Pages Router project. See [Migrating from Next.js](https://krate.js.org/docs/guides/migrating-from-nextjs/).
 - **Agent-native** - `krate mcp` exposes the compiler, the dev server and the compiled site to AI agents over the Model Context Protocol. See [MCP server](https://krate.js.org/docs/features/mcp/).
 - **Deploy adapters** - `krate deploy` writes host files for Netlify, Vercel, Cloudflare, GitHub Pages, Docker and plain Node.
-- **Krate Native (experimental)** - build a desktop app from the same TSX, with Go or TypeScript host code and the system webview. See [Krate Native](https://krate.js.org/docs/native/).
+- **Krate Native (Labs)** - build a desktop app from the same TSX, with Go or TypeScript host code and the system webview. See [Krate Native](https://krate.js.org/docs/native/).
 - **Plugin system** - Go plugin hooks plus community plugins written in JavaScript, executed inside the embedded QuickJS runtime.
 - **Docs tooling** - a docs plugin with client-side search (Pagefind in production, docfind as the dev-time and fallback engine) and two docs themes.
 
@@ -288,11 +289,11 @@ See the [CLI reference](https://krate.js.org/docs/cli/) for every command and fl
 | [`@krate/auth`](packages/auth/) | OAuth, credentials, magic links, Drizzle adapters, two-factor authentication and passkeys |
 | [`@krate/motion`](packages/motion/) | Animations with the Framer Motion API |
 | [`@krate/scroll`](packages/scroll/) | Smooth scrolling with the Lenis API |
-| [`@krate/three`](packages/three/) | three.js scenes in JSX (react-three-fiber API) |
-| [`@krate/3d`](packages/3d/) | Google Filament 3D scenes in JSX, compiled to engine calls |
-| [`@krate/konva`](packages/konva/) | Konva 2D canvas in JSX (react-konva API) |
-| [`@krate/app`](packages/app/) | Client runtime and host bindings for Krate Native apps, and the test driver |
-| [`packages/native`](packages/native/) | Go module behind Krate Native: shell, SDK, updater, host protocol |
+| [`@krate/three`](packages/three/) | three.js scenes in JSX (react-three-fiber API) (Labs) |
+| [`@krate/3d`](packages/3d/) | Google Filament 3D scenes in JSX, compiled to engine calls (Labs) |
+| [`@krate/konva`](packages/konva/) | Konva 2D canvas in JSX (react-konva API) (Labs) |
+| [`@krate/app`](packages/app/) | Client runtime and host bindings for Krate Native apps, and the test driver (Labs) |
+| [`packages/native`](packages/native/) | Go module behind Krate Native: shell, SDK, updater, host protocol (Labs) |
 | [`@krate/plugin`](packages/plugin/) | Types and helpers for writing plugins and docs themes |
 | [`@krate/base-docs-theme`](packages/base-docs-theme/) | The default docs theme |
 | [`@krate/simple-docs-theme`](packages/simple-docs-theme/) | A zero-JS docs theme built on CSS signals |
@@ -371,8 +372,22 @@ Everything in depth lives at [krate.js.org/docs](https://krate.js.org/docs/):
 
 Krate is early stage but actively developed. The compiler, reactivity,
 SSR/ISR, streaming, plugins and the component library are functional. Krate
-Native is experimental. See the [public roadmap](https://krate.js.org/roadmap/)
+Native is in [Labs](#labs). See the [public roadmap](https://krate.js.org/roadmap/)
 for what's next.
+
+## Labs
+
+Some parts of Krate are in Labs: they work and are tested, but they are outside
+the core stability promise, and their APIs may change in minor releases.
+
+- Krate Native (`packages/native`, `@krate/app`, `krate native`)
+- `@krate/3d`
+- `@krate/three`
+- `@krate/konva`
+- the post-quantum options of `@krate/auth` (`@krate/auth/pqc`); the rest of
+  `@krate/auth` is not in Labs
+
+See [What Labs means](https://krate.js.org/docs/guides/labs/).
 
 ## Contributing
 

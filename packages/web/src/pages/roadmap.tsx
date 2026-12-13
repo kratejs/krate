@@ -176,10 +176,10 @@ const FOUNDATIONS = [
 ];
 
 const NOT_PLANNED = [
-  "A second React island runtime. Preact remains the only island runtime; React 19 support is compiler and compat work.",
+  "A general-purpose second island runtime. Preact is the island runtime; real React islands exist only for libraries that need the React reconciler, such as react-three-fiber and react-konva, or that you list in react.islands. React 19 support is compiler and compat work.",
   "Reimplementing React's reconciler for source components. Krate stays signal-based and reports unsupported semantics.",
   "Bit-for-bit Next.js parity. The migration targets the common App Router surface, not every experimental feature.",
-  "Native desktop or mobile targets. Those remain separate plans.",
+  "Mobile targets. Krate Native covers desktop only and is in Labs: outside the core stability promise, with APIs that may change in minor releases.",
   "Requiring Node.js to build a Krate app.",
   "Silent best-effort migrations. Unsupported code is always reported.",
 ];

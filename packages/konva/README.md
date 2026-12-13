@@ -1,5 +1,7 @@
 # @krate/konva
 
+> **Labs.** `@krate/konva` is in [Labs](https://krate.js.org/docs/guides/labs/): outside the core stability promise, and its API may change in minor releases.
+
 A [Konva](https://konvajs.org) 2D canvas renderer for
 [Krate](https://krate.js.org), with the API of
 [react-konva](https://github.com/konvajs/react-konva): `<Stage>`, `<Layer>`,

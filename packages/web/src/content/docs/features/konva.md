@@ -1,10 +1,14 @@
 ---
 title: 2D canvas with Konva
 description: Draw interactive 2D canvases with @krate/konva, which has the react-konva API (Stage, Layer, shapes, events, Transformer) and ships no React.
+sidebar:
+  label: 2D canvas with Konva (Labs)
 order: 20
 ---
 
 # 2D canvas with Konva
+
+> **Labs.** `@krate/konva` is in [Labs](/docs/guides/labs/): outside the core stability promise, and its API may change in minor releases.
 
 `@krate/konva` renders [Konva](https://konvajs.org) stages from JSX: a
 `<Stage>`, `<Layer>` and every Konva shape as an element, `on*` event props,

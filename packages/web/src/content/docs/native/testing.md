@@ -6,7 +6,7 @@ description: krate native test runs your app in the real shell and drives its pa
 
 # Testing your app
 
-> **Experimental.** Part of [Krate Native](/docs/native/). The driver and the runner
+> **Labs.** Part of [Krate Native](/docs/native/), which is in [Labs](/docs/guides/labs/). The driver and the runner
 > are exercised on Linux (WebKitGTK). The macOS and Windows code paths compile
 > and run in the CI jobs of this repository, but have not been used by hand.
 

@@ -6,7 +6,7 @@ description: Create a Krate Native app with krate native init, build its app dir
 
 # Getting Started
 
-> **Experimental.** Part of [Krate Native](/docs/native/), which is under construction.
+> **Labs.** Part of [Krate Native](/docs/native/), which is in [Labs](/docs/guides/labs/) and under construction.
 
 ## Create an app
 
