@@ -51,11 +51,13 @@ and delegates to the same release channel as the running core package.
 ```sh
 krate init my-app
 krate create my-app            # alias
+krate init my-app --template krate
 npx create-krate-app@latest my-app
 ```
 
 | Flag | Description |
 |------|-------------|
+| `-t`, `--template <react\|krate>` | Starter template: `react` (default) uses React idioms and typechecks out of the box; `krate` uses signals and native `class` |
 | `--use-npm` / `--use-pnpm` / `--use-yarn` / `--use-bun` | Choose the package manager |
 | `--skip-install` (`--no-install`) | Skip dependency installation |
 | `--no-git` | Do not initialize a git repository |
@@ -610,6 +612,7 @@ krate mcp ./my-site
 krate mcp --allow-tasks dev,browser     # enable dev_server, page_check, browser_eval
 krate mcp --tools all                   # list every tool, not just the core profile
 krate mcp install --allow-tasks typecheck   # write client configs that start the server with typecheck enabled
+krate mcp install --client codex,gemini     # also: opencode, windsurf (user-level), all
 ```
 
 | Flag | Description |

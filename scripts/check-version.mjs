@@ -73,7 +73,8 @@ for (const [name, range] of webKrate) {
 }
 
 for (const file of [
-  "packages/create-krate-app/templates/app/package.json",
+  "packages/create-krate-app/templates/react/package.json",
+  "packages/create-krate-app/templates/krate/package.json",
   "packages/create-krate-docs/templates/docs/package.json",
 ]) {
   const template = JSON.parse(readFileSync(join(root, file), "utf8"));

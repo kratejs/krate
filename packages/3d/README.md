@@ -1,5 +1,7 @@
 # @krate/3d
 
+> **Labs.** `@krate/3d` is in [Labs](https://krate.js.org/docs/guides/labs/): outside the core stability promise, and its API may change in minor releases.
+
 Physically based 3D for Krate, rendered by Google's [Filament](https://github.com/google/filament)
 engine (WebGL2). You write Three.js-style JSX; the Krate compiler flattens
 static transforms, batches identical meshes and turns reactive props into

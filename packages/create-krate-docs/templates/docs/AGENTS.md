@@ -97,3 +97,9 @@ order: 1
 
 - Krate docs: https://krate.js.org/docs/
 - Customizing the docs site: https://krate.js.org/docs/guides/customizing-docs/
+
+## Krate docs
+
+- With the Krate MCP server, use `search_docs`.
+- Without it, read the docs on disk if `node_modules/@krate/docs` exists. Start at `node_modules/@krate/docs/INDEX.md`.
+- If it does not exist, run `npm i -D @krate/docs@<version of @krate/core>` (optional, not a dependency of this project), or use https://krate.js.org/llms.txt.

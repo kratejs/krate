@@ -1,10 +1,14 @@
 ---
 title: 3D with three.js
 description: Build three.js scenes in JSX with @krate/three, using Krate signals (createFrame, createThree) or the react-three-fiber API (useFrame, useThree).
+sidebar:
+  label: 3D with three.js (Labs)
 order: 19
 ---
 
 # 3D with three.js
+
+> **Labs.** `@krate/three` is in [Labs](/docs/guides/labs/): outside the core stability promise, and its API may change in minor releases.
 
 `@krate/three` renders [three.js](https://threejs.org) scenes from JSX: a
 `<Canvas>`, every three class as a JSX element, pointer events with

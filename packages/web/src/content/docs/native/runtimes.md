@@ -6,7 +6,7 @@ description: Run TypeScript host code on Node, Bun, Deno or scriptc instead of t
 
 # Host Runtimes
 
-> **Experimental.** Part of [Krate Native](/docs/native/), which is under construction.
+> **Labs.** Part of [Krate Native](/docs/native/), which is in [Labs](/docs/guides/labs/) and under construction.
 > `scriptc` is experimental.
 
 TypeScript [host code](/docs/native/host-code/) runs on an **embedded QuickJS**

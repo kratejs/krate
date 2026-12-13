@@ -7,19 +7,22 @@ description: Move a Next.js App Router or Pages Router site to Krate.
 # Migrating from Next.js
 
 Krate's pages, routing, and `<Link>` semantics mirror Next.js closely, so most
-files need small edits. The biggest conceptual change: **there is no React
-runtime** - components are plain functions returning JSX, and state uses
-signals.
+files need small edits. Your React components stay as they are: `useState`,
+`useEffect`, `useMemo`, `useRef`, context and `className` compile as written,
+and there is no React runtime in the browser. The migration rewrites only the
+Next.js-specific APIs (`next/link`, `next/image`, `next/head`, `next/navigation`,
+`next/cache`, `next/headers`, `next.config.*` and so on). Signals
+(`createSignal`) are an optional native API you can adopt later.
+
+Libraries that need React's reconciler (react-three-fiber, react-konva) are the
+exception: they run as real React islands. See
+[React Compatibility](/docs/guides/react-compatibility/#libraries-built-on-a-react-reconciler-real-react-islands).
 
 ## Concept mapping
 
 | Next.js | Krate |
 |---------|-------|
-| `useState` | `createSignal` (`const [v, setV] = createSignal(0)`) |
-| `useEffect` | `createEffect` |
-| `useMemo` | `createMemo` |
-| `useRef` | `ref={el => ...}` / `useRef` (krate runtime) |
-| `className` | `class` |
+| `useState`, `useEffect`, `useMemo`, `useRef`, `useReducer`, `useContext`, `className` | unchanged: they compile as written (see [React Compatibility](/docs/guides/react-compatibility/)). `createSignal` and `class` are the optional native equivalents |
 | `app/page.tsx` | `src/pages/index.tsx` |
 | `app/blog/[slug]/page.tsx` | `src/pages/blog/[slug].tsx` |
 | `layout.tsx` | `_layout.tsx` (nearest wins; stacks) |
@@ -43,11 +46,16 @@ signals.
 
 ## Use the migration CLI
 
-Start with a dry run from the Next.js project root:
+Start with a dry run from the Next.js project root. You do not need to install
+anything first:
 
 ```sh
-krate migrate nextjs
+npx -p @krate/core krate migrate nextjs .
 ```
+
+The package on npm named `krate` is unrelated to Krate, so do not run
+`npx krate`. With `@krate/core` installed in the project (or globally), plain
+`krate migrate nextjs` works, and the commands below are written that way.
 
 The planner detects App Router (`app/`) and Pages Router (`pages/`) files and
 prints every copy plus every item it will not rewrite. Apply it with:
@@ -83,6 +91,11 @@ found before listing individual files:
 `krate migrate nextjs --json` and `--report <path>` include the same structured
 data under the top-level `preflight` key, and each entry in `manual` carries a
 `severity` of `"blocker"` or `"advisory"`.
+
+Agents get the same summary through MCP. The `migrate_nextjs` tool returns it as
+a `preflight` object and as the formatted `preflightText`, then the plan itself.
+It is listed automatically when the project has a `next.config.*` file or a
+`next` dependency; see [MCP](/docs/features/mcp/).
 
 The migration also updates `package.json` (it is backed up like every other
 file, so it never needs `--force`; pass `--no-update-package` to leave it alone,
@@ -650,26 +663,21 @@ Client components that call `useTranslations` or `useLocale` need `"use client"`
 
    Wrap `app/layout.tsx` content in `src/pages/_layout.tsx`.
 
-3. **Convert state.** Replace hooks:
+3. **Keep your components.** `useState`, `useEffect`, `useMemo`, `useRef`,
+   context and `className` need no change; they compile as written. Check
+   [React Compatibility](/docs/guides/react-compatibility/#what-is-not-supported)
+   for the few cases that behave differently. Use `createSignal` only if you
+   want the native API.
 
-   ```tsx
-   // Next.js
-   const [n, setN] = useState(0);
-   // Krate
-   const [n, setN] = createSignal(0);
-   // read by calling: n()  (not n)
-   ```
-
-4. **Fix attribute names.** `className` -> `class`; `htmlFor` -> `for`.
-
-5. **Links & images.** Replace `next/link` / `next/image` imports with the
-   globals `<Link href="...">` / `<Image src width height alt>`.
+4. **Drop Next-specific imports.** `next/link`, `next/image` and `next/head`
+   become the globals `<Link>`, `<Image>` and `<Head>`; the migration CLI does
+   this for you.
 
 6. **Data fetching.** `async` server components that `await fetch()` work as
    they do in Next.js (they render per request); tag and cache the reads with
    `fetch(url, { next: { tags, revalidate } })` and invalidate them from server
    actions with `revalidateTag` / `revalidatePath`. For client-side data use
-   `createResource`; see [Data Fetching](/docs/features/data-fetching/).
+   `createResource` or your usual React data hook; see [Data Fetching](/docs/features/data-fetching/).
 
 7. **Server actions & API routes.** Move `"use server"` functions to action modules (see [Server Actions](/docs/guides/server-actions/)). Move `app/api/*/route.ts` handlers to `src/api/*.ts`
    exporting `GET`/`POST`/etc. Prefer **Go routes** (`src/api/*.go`) for hot
@@ -686,15 +694,17 @@ Client components that call `useTranslations` or `useLocale` need `"use client"`
    krate build && krate check
    ```
 
-## Gradual adoption via React interop
+## React code is the default
 
-React interop is always on. Krate automatically rewrites React hooks
-(`useState`, `useEffect`, `useMemo`, `useReducer`, `useRef`, `useCallback`,
-`useContext`, `useId`) and `React.*` member calls to signal-based equivalents
-during compilation, and auto-calls bare reads (`{count}` -> `count()`), so files
-deeply tied to React hooks compile without config changes. This is a migration
-aid, not a full React runtime - see
-[React Compatibility](/docs/guides/react-compatibility/).
+React interop is always on. The compiler rewrites React hooks (`useState`,
+`useEffect`, `useMemo`, `useReducer`, `useRef`, `useCallback`, `useContext`,
+`useId` and the rest listed in
+[React Compatibility](/docs/guides/react-compatibility/#hooks)) and `React.*`
+member calls to signal-based equivalents during compilation, and auto-calls
+bare reads (`{count}` becomes `count()`). Components that use hooks compile
+without config changes and without a React runtime. Compiled React packages run
+as small Preact islands, and libraries that need React's reconciler run as real
+React islands.
 
 ## What is intentionally different
 
@@ -726,8 +736,8 @@ aid, not a full React runtime - see
   server canonicalizes to.
 - Layouts are built once and cannot call `forbidden()` or `unauthorized()` (see
   [Forbidden and unauthorized](/docs/core-concepts/routing/#forbidden-and-unauthorized)).
-- React context is supported through React interop; module-level signals and
-  props are still the lowest-overhead option.
+- React context works as written; module-level signals and props are still the
+  lowest-overhead option.
 - Streaming uses `<Suspense>` with region rendering (see
   [Rendering](/docs/core-concepts/rendering/)).
 

@@ -6,7 +6,7 @@ description: krate native build --release links one executable per platform with
 
 # Release builds, derived permissions and PGO
 
-> **Experimental.** Part of [Krate Native](/docs/native/).
+> **Labs.** Part of [Krate Native](/docs/native/), which is in [Labs](/docs/guides/labs/).
 
 `krate native build` produces an app directory that the prebuilt `krate-shell`
 runs. `krate native build --release` produces **one executable per platform**

@@ -47,7 +47,8 @@ export const BOUNCE = [
 
 export const krateBuild = benchmarks.build.find((r) => r.id === "krate")!;
 export const nextBuild = benchmarks.build.find((r) => r.id === "nextjs")!;
-export const goApi = benchmarks.api.find((r) => r.id === "krate-go")!;
+// Both sides are one framework server process answering the route: Krate through `krate serve` (Go route on its sidecar) and a single `next start`.
+export const goApi = benchmarks.api.find((r) => r.id === "krate-go-serve")!;
 export const nextApi = benchmarks.api.find((r) => r.id === "nextjs")!;
 
 export const SOURCES = [

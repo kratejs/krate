@@ -1,6 +1,6 @@
 # github.com/kratejs/krate/packages/native
 
-The Go module behind Krate's desktop target (experimental). Apps are created and built with
+The Go module behind Krate's desktop target. It is in [Labs](https://krate.js.org/docs/guides/labs/): outside the core stability promise, and its APIs may change in minor releases. Apps are created and built with
 `krate native init`, `dev`, `build`, `package` and the other `krate native` commands; start at
 the [Krate Native docs](https://krate.js.org/docs/native/). The UI half of the SDK is the
 `@krate/app` npm package (`packages/app`).

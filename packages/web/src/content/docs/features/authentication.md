@@ -663,6 +663,8 @@ option of `defineAuth()` only, not of `krate.config.ts`.
 
 ## Post-quantum cryptography
 
+> **Labs.** The post-quantum options (`@krate/auth/pqc`, ML-DSA passkeys, ML-KEM and X-Wing sealing) are in [Labs](/docs/guides/labs/): outside the core stability promise, and their API may change in minor releases. The rest of `@krate/auth` is not in Labs.
+
 Turning nothing on here is a reasonable position. Sessions, the OAuth check
 cookies and sealed TOTP secrets are AES-256-GCM with keys derived through
 HKDF-SHA-256, and a quantum computer does not break those. What a quantum

@@ -80,7 +80,7 @@ for usage.
 
 ## Krate Native
 
-Krate Native is experimental: its API, `app.json` fields and SDK can change between
+Krate Native is in [Labs](/docs/guides/labs/): its API, `app.json` fields and SDK can change between
 releases. It targets Linux (GTK 3 and WebKitGTK 4.1 through purego), macOS (WKWebView)
 and Windows (WebView2), on x64 and arm64. The CI `native` job runs the GUI tests on
 all of them and blocks the pull request. A cell says Supported when tests that drive

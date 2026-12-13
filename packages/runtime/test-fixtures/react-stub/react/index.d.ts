@@ -25,6 +25,9 @@ declare namespace React {
     | null
     | undefined
     | Promise<ReactNode>;
+  type SetStateAction<S> = S | ((prev: S) => S);
+  type Dispatch<A> = (value: A) => void;
+  function useState<S>(initial: S | (() => S)): [S, Dispatch<SetStateAction<S>>];
   class Component<P = any, S = any> {
     constructor(props: P);
     props: P;

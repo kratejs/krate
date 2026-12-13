@@ -34,9 +34,12 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const isWindows = process.platform === 'win32';
 // The packages the scaffolded projects build with.
 const templateDirs = ['plugin', 'runtime', 'components', 'ts-plugin', 'base-docs-theme', 'core'];
+// Each entry is [name, template directories copied in order, expected output].
+// create-krate-app templates are the shared base plus one overlay.
 const templates = [
-  ['create-krate-app/templates/app', 'dist/index.html'],
-  ['create-krate-docs/templates/docs', 'dist/index.html'],
+  ['app-react', ['create-krate-app/templates/base', 'create-krate-app/templates/react'], 'dist/index.html'],
+  ['app-krate', ['create-krate-app/templates/base', 'create-krate-app/templates/krate'], 'dist/index.html'],
+  ['docs', ['create-krate-docs/templates/docs'], 'dist/index.html'],
 ];
 
 class SmokeError extends Error {}
@@ -126,6 +129,11 @@ function checkEveryPackage(work, tarballs, version) {
     for (const file of packageFiles(pkgDir)) {
       if (/\.test\.(?:d\.ts|[cm]?[jt]sx?)$/.test(file)) fail(`${name} ships the test file ${file}`);
     }
+    if (name === '@krate/docs') {
+      for (const file of ['INDEX.md', 'llms.txt', 'docs/index.md', 'docs/getting-started.md']) {
+        if (!existsSync(join(pkgDir, file))) fail(`${name} does not ship ${file}`);
+      }
+    }
     // Packages built to JavaScript load in Node; the others ship TypeScript
     // source that krate compiles, and scaffolders run their CLI on import.
     if (name.startsWith('@krate/') && /\.js$/.test(manifest.main ?? '')) importable.push(name);
@@ -168,9 +176,9 @@ function main() {
     const packed = new Map(releasePackages.map((dir) => [dir, pack(join(root, 'packages', dir), tarballDir)]));
     const tarballs = [platformTarball, ...templateDirs.map((dir) => packed.get(dir))];
 
-    for (const [template, output] of templates) {
-      const app = join(work, template.split('/').pop());
-      cpSync(join(root, 'packages', template), app, { recursive: true });
+    for (const [template, dirs, output] of templates) {
+      const app = join(work, template);
+      for (const dir of dirs) cpSync(join(root, 'packages', dir), app, { recursive: true });
       renameSync(join(app, 'gitignore'), join(app, '.gitignore'));
 
       // @krate/* are not on the registry at this version yet, so they come from

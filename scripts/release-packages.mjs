@@ -31,6 +31,7 @@ export const releasePackages = [
   'app',
   'create-krate-app',
   'create-krate-docs',
+  'docs',
   'core',
 ];
 

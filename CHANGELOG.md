@@ -5,6 +5,42 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
 
+## Unreleased
+
+### Added
+
+- An agent eval in `packages/benchmark/agent-eval`: 30 framework-neutral web tasks graded by behaviour (build,
+  serve, Playwright and HTTP checks), run with Claude Code and Codex against a Krate app (AGENTS.md and MCP
+  server) and a Next.js 16 app (its own AGENTS.md, bundled docs and `next-devtools-mcp`). The results table is
+  published as the Agent eval guide, generated from `packages/web/src/data/agent-eval.json`.
+- `@krate/docs`, a separate optional package that ships the framework docs as Markdown (the same pages the
+  compiler embeds) with an `INDEX.md` and an `llms.txt`, so coding agents without the MCP server can read
+  current docs from `node_modules/@krate/docs`. No scaffold depends on it; the scaffolded `AGENTS.md` files
+  point at it. It is generated at release time and joins the release list. krate.js.org now publishes
+  `/llms.txt` and `/llms-full.txt` for the docs.
+- `krate mcp install --client` takes a name, a comma list or `all`, and supports Gemini CLI
+  (`.gemini/settings.json`), opencode (`opencode.json`), OpenAI Codex CLI (`.codex/config.toml`) and Windsurf
+  (`~/.codeium/windsurf/mcp_config.json`, user-level, only when named). Defaults stay Claude Code, Cursor and
+  VS Code. Existing files are merged without touching other entries; a TOML or JSON file that cannot be merged
+  safely is left alone and the snippet to add is printed. `--allow-tasks` applies to every format.
+- The `migrate_nextjs` MCP tool returns the migration preflight (`preflight` and `preflightText`), and it is
+  listed automatically, with a line in the server instructions, when the project has `next.config.*` or a
+  `next` dependency. Other projects keep it outside the core profile.
+
+- `create-krate-app` has two templates. `react` (the default) uses `useState`, `className` and `onClick`, and
+  ships `@types/react` plus the `@krate/runtime/react-types` bridge, so `npm run typecheck` passes on a fresh
+  scaffold. `krate` keeps the signals starter (`createSignal`, `class`). Choose with `--template react|krate`
+  (`-t`), also through `krate init`; an interactive terminal is asked, and without one the default is `react`.
+
+### Changed
+
+- The published framework benchmark is rerun with Next.js 16 (Turbopack, the default bundler). Its headline
+  JavaScript figure is now "JS loaded by the page": the JavaScript a cold load of the counter page downloads in
+  headless Chromium, gzipped. The old "client JS" column, which counted every emitted file, stays as "emitted
+  client JS". API throughput rows now state their process counts: Krate TS on node is reported with one worker
+  (the default) and with eight, Next.js is one `next start` process, and a Go API route through `krate serve` is
+  reported next to the direct sidecar row. The homepage and docs use the new figures.
+
 ## 0.5.1 (2026-12-12)
 
 ### Fixed

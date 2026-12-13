@@ -27,7 +27,7 @@ Write project-scoped MCP client configs in one command:
 krate mcp install
 ```
 
-By default this writes all three project-scoped conventions:
+By default this writes three project-scoped files:
 
 - `.mcp.json` (Claude Code: `mcpServers.krate`)
 - `.cursor/mcp.json` (Cursor: `mcpServers.krate`)
@@ -44,8 +44,29 @@ If a `"krate"` entry already exists with different settings, it is left
 untouched with a notice unless you pass `--force`. Invalid JSON files are never
 overwritten.
 
+Other clients are written only when you name them with `--client` (a name, a
+comma list, or `all` for every project-scoped client below):
+
+| Client | File | Entry |
+|--------|------|-------|
+| `gemini` | `.gemini/settings.json` | `mcpServers.krate` with `command` and `args` |
+| `opencode` | `opencode.json` | `mcp.servers.krate` with `"type": "local"` and `command` as one array |
+| `codex` | `.codex/config.toml` | `[mcp_servers.krate]` table with `command` and `args` (Codex loads project config in trusted projects only) |
+| `windsurf` | `~/.codeium/windsurf/mcp_config.json` | `mcpServers.krate`; user-level, so it is never part of `all` or the default |
+
+`--allow-tasks` is added to the args of every client format. The Codex file is
+TOML and Krate has no TOML parser here, so it only appends a new
+`[mcp_servers.krate]` table (or, with `--force`, replaces an existing krate
+table and its sub-tables) and leaves every other line alone. When it cannot do
+that safely, for example an inline or bare `mcp_servers` table or a multi-line
+string, it writes nothing and prints the snippet to add by hand.
+`windsurf` edits a file under your home directory, so name it explicitly, and
+use `--dry-run` first if you want to see the change.
+
 ```sh
-krate mcp install --client claude    # claude, cursor, vscode, or all
+krate mcp install --client claude    # one client
+krate mcp install --client codex,gemini   # a list
+krate mcp install --client all       # every project-scoped client
 krate mcp install --dry-run          # preview without writing
 krate mcp install --force            # replace an existing differing krate entry
 krate mcp install --allow-tasks typecheck   # also enable gated tools (dev, browser, typecheck, format, test)
@@ -100,13 +121,14 @@ and `workspace_symbols`. Their paths are returned as `root:path`.
 
 Omit the path to use the current working directory: `"args": ["mcp"]`.
 
-### Cursor / VS Code / opencode
+### Cursor / VS Code / Gemini CLI
 
-The shape is the same, under the client's own key:
+The shape is the same, under the client's own key. `krate mcp install` writes
+these files, plus the opencode, Codex and Windsurf formats listed above:
 
 - Cursor - `.cursor/mcp.json`
 - VS Code - `.vscode/mcp.json` (under `"servers"`)
-- opencode - `opencode.json`
+- Gemini CLI - `.gemini/settings.json`
 
 ```json
 {
@@ -136,7 +158,8 @@ server lists the **core** profile and leaves out:
 - tools another tool covers: `get_history` (alias of `list_changes`),
   `list_changes` (use `git_diff`; `undo` still reverts MCP edits), `explain`
   (use `explain_page` and `impact`) and `apply_fix` (use `edit_file`);
-- one-off migrations: `upgrade` and `migrate_nextjs`;
+- one-off migrations: `upgrade`, and `migrate_nextjs` unless the project is a
+  Next.js app (see below);
 - the visual editing tools `jsx_inspect`, `jsx_edit` and `list_components`,
   which visual editors call by name (agents edit code with
   `edit_file`);
@@ -352,6 +375,15 @@ the build step.
 
 `migrate_nextjs` is the `krate migrate nextjs` plan as data. It writes nothing;
 the apply step stays a CLI command because it backs up and overwrites many files.
+The result starts with the same preflight the CLI prints, as a structured
+`preflight` object (route readiness, planned file counts, ranked blockers and
+advisories) and as the formatted `preflightText`, followed by the file list,
+route inventory and manual items.
+
+The tool is outside the core profile, but it is listed automatically, and the
+server instructions mention it, when the project has a `next.config.*` file or a
+`next` dependency in `package.json`. Other projects do not pay for it in context,
+and it stays callable by name.
 
 ### Browser tools
 
@@ -394,6 +426,14 @@ so it works the same from any project and offline. It is backed by the
 (the same engine Krate uses for docs search during development builds): results
 are ranked, and each hit carries a short `excerpt`, a `slug`, and a `resource`
 (`krate://docs/{slug}`) for reading the whole page.
+
+Without MCP, an agent can read the same pages from disk. The optional
+[`@krate/docs`](https://www.npmjs.com/package/@krate/docs) package ships them as
+Markdown in `node_modules/@krate/docs/docs/`, with an index of every page at
+`node_modules/@krate/docs/INDEX.md`. Install it with `npm i -D @krate/docs`, at
+the same version as `@krate/core`. No scaffold or other package depends on it,
+and the scaffolded `AGENTS.md` tells agents to use `search_docs` first, then this
+folder, then https://krate.js.org/llms.txt.
 
 - `limit` caps the number of hits (default 8).
 - `maxChars` sizes the `excerpt` window (default 240); it only affects the
@@ -663,12 +703,19 @@ Hosted health and metrics endpoints are available alongside `/mcp`:
   - `expectedSha256` or `expectedMtime` refuses stale edits.
 ## Compared with the Next.js MCP server
 
+Astro has an official MCP server too, which searches the Astro docs. Next.js 16's
+server exposes the running dev server and the docs; Krate's is built on the
+compiler, so it can inspect pages, hydration and bundles and make undoable edits,
+and most of its tools work without a dev server.
+
 Next.js 16 serves an MCP endpoint at `/_next/mcp` from its dev server, and the
 `next-devtools-mcp` package connects an agent to it. The table lists every tool
 of both (checked against the
 [Next.js guide](https://nextjs.org/docs/app/guides/mcp) and the
 [`next-devtools-mcp` README](https://github.com/vercel/next-devtools-mcp)) and
-the Krate tool that covers it.
+the Krate tool that covers it. For how much each setup helps coding agents in
+practice, see the [Agent eval](/docs/guides/agent-eval/): the same 30 tasks, each
+framework with its own agent setup.
 
 | Next.js | What it does | Krate |
 |---------|--------------|-------|
@@ -683,7 +730,7 @@ the Krate tool that covers it.
 | `get_request_insights` | Request timelines and cache behaviour (experimental) | `get_logs` for requests and errors; no request recorder yet |
 | `nextjs_index` | Discover running dev servers and their tools | `dev_server_status`, `tools/list` |
 | `nextjs_call` | Call a runtime tool on a dev server | Not needed: the tools are first-class |
-| `nextjs_docs` | Points at the docs in `node_modules` | `search_docs` and `krate://docs/{slug}` run the search and return the text |
+| `nextjs_docs` | Points at the docs in `node_modules` | `search_docs` and `krate://docs/{slug}` run the search and return the text; `@krate/docs` ships the pages for agents without MCP |
 | `browser_eval` | Points at the `agent-browser` CLI | `browser_eval` and `page_check` run the browser (Playwright) |
 | `init`, `upgrade_nextjs_16`, `enable_cache_components` (removed in 0.4.0) | Setup and upgrade prompts, now skills | `upgrade`, `migrate_nextjs`, and the `upgrade-krate` and `migrate-from-nextjs` prompts |
 

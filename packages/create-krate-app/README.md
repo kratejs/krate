@@ -23,6 +23,7 @@ create-krate-app [project-directory] [options]
 
 | Option          | Description                              |
 | --------------- | ---------------------------------------- |
+| `-t`, `--template <name>` | Starter template: `react` (default) or `krate` |
 | `--use-npm`     | Install dependencies with npm            |
 | `--use-pnpm`    | Install dependencies with pnpm           |
 | `--use-yarn`    | Install dependencies with yarn           |
@@ -33,7 +34,7 @@ create-krate-app [project-directory] [options]
 | `-h, --help`    | Show help                                |
 | `-v, --version` | Show the CLI version                     |
 
-Run without a project directory to be prompted for a name. Without a
+Run without a project directory to be prompted for a name. Without `--template`, an interactive terminal is asked to choose between "React (recommended)" and "Krate signals"; without a terminal the `react` template is used. Any other value is an error. Without a
 `--use-*` flag the package manager is taken from the command that launched the
 CLI (pnpm, yarn or bun), and falls back to npm. The target directory must be
 empty or not exist yet. The package name and display name are derived from the
@@ -54,9 +55,12 @@ A ready-to-run Krate project:
 - `tsconfig.json` - TypeScript config with `@/*` path aliases
 - `package.json` - `dev`, `build`, `serve` and `typecheck` scripts, with
   `@krate/core`, `@krate/runtime`, `@krate/components` and `@krate/ts-plugin`
+  (plus `@types/react` in the `react` template)
 - `src/pages/` - file-based routes (`index.tsx`, `about.tsx`), a `_layout.tsx`
   shell and a `404.tsx` page
-- `src/components/` - a signal-powered `Counter` example (with CSS Modules)
+- `src/components/` - a `Counter` example with CSS Modules: `useState` and
+  `className` in the `react` template, `createSignal` and `class` in the `krate` template
+- `src/krate-react.d.ts` - (`react` template) bridges `@types/react` and Krate's JSX types so `npm run typecheck` passes
 - `src/styles/global.css` - global styles, imported by the layout
 - `public/` - static assets (favicon, `robots.txt`)
 - `AGENTS.md` - guidance for AI agents and contributors working in the app

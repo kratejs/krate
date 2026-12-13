@@ -251,7 +251,7 @@ jobs:
           node scripts/publish-packages.mjs "${{ needs.preflight.outputs.dist_tag }}"
           packages/runtime packages/components packages/plugin packages/ts-plugin
           packages/base-docs-theme packages/simple-docs-theme packages/auth packages/three packages/konva packages/motion packages/scroll packages/3d
-          packages/app packages/create-krate-app packages/create-krate-docs packages/core
+          packages/app packages/create-krate-app packages/create-krate-docs packages/docs packages/core
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
@@ -320,6 +320,7 @@ jobs:
             printf -- '- `@krate/app@%s`\n' "${VERSION}"
             printf -- '- `create-krate-app@%s`\n' "${VERSION}"
             printf -- '- `create-krate-docs@%s`\n' "${VERSION}"
+            printf -- '- `@krate/docs@%s`\n' "${VERSION}"
             printf -- '- `@krate/core-win32-x64@%s`\n' "${VERSION}"
             printf -- '- `@krate/core-win32-arm64@%s`\n' "${VERSION}"
             printf -- '- `@krate/core-linux-x64@%s`\n' "${VERSION}"

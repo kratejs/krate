@@ -11,10 +11,11 @@ by a tiny signal-based runtime (`@krate/runtime`) rather than shipping React.
 ## Commands
 
 ```bash
-npm install      # install deps (@krate/core CLI + @krate/runtime + @krate/components)
+npm install      # install deps (@krate/core CLI + @krate/runtime + @krate/components + @types/react)
 npm run dev      # dev server with hot reload (native file watching, no polling)
 npm run build    # production build into dist/
 npm run serve    # build and serve the production output
+npm run typecheck # krate typecheck (krate types, then tsc --noEmit)
 ```
 
 The `krate` CLI is the Go binary from `@krate/core`; `npm run dev` starts a
@@ -25,6 +26,7 @@ native fs watcher and rebuilds on change.
 ```
 krate.config.ts      # Krate config: entry, outDir (dist), pagesDir (src/pages), publicDir
 tsconfig.json        # targets ES2022, jsx preserve, @/* -> src/* alias
+src/krate-react.d.ts # bridges @types/react and Krate JSX types (keep it)
 public/              # static assets served at /
 src/
   pages/             # file-based routes: index.tsx -> /, 404.tsx, _layout.tsx shell
@@ -43,21 +45,18 @@ src/
 - Default-export a component from each file in `src/pages/`; the filename becomes
   the route.
 - Use the `Head` component for per-page `<head>` content (title, meta).
-- **React idioms or native signals:** Krate lowers supported React source
-  (`import { useState, useReducer, useEffect, useMemo, useCallback, useRef, useContext, Suspense } from "react"`,
-  `className`, `onClick`, functional updaters, etc.) to Krate signals and plain
-  `class=` HTML at build time with no `react` package, no config flag, and no
-  React runtime shipped. Both `className=` and `class=` work.
-- **Typechecking React imports:** `krate build`/`krate dev` compiles `"react"`
-  imports with no extra dependency, and `className` type-checks out of the box.
-  If you run `npm run typecheck` (`krate typecheck`) on files that import from
-  `"react"`, install `@types/react` as a devDependency and add
-  `import "@krate/runtime/react-types";` in an ambient `.d.ts` (for example
-  `src/krate-react.d.ts`).
-- **Native `@krate/runtime` signals:** Use `createSignal(initial)` ->
-  `[read, write]` (call `read()` to read), `createEffect`, and `createMemo`
-  when you want direct fine-grained signal access, zero `@types/react` setup for
-  `tsc`, or to match `src/components/Counter.tsx`.
+- **React idioms are the default here.** Write components the way you would in
+  React: `import { useState, useReducer, useEffect, useMemo, useCallback, useRef, useContext, Suspense } from "react"`,
+  `className`, `onClick`, functional updaters. Krate lowers them to signals and
+  plain `class=` HTML at build time. There is no `react` runtime dependency and
+  no React runtime shipped; `src/components/Counter.tsx` is the reference.
+- **Typechecking works out of the box.** `@types/react` is a devDependency and
+  `src/krate-react.d.ts` imports `@krate/runtime/react-types`, which makes
+  Krate's JSX types and React's agree. Keep that file; `npm run typecheck`
+  (`krate typecheck`) depends on it.
+- **Native signals are optional.** `createSignal`, `createEffect` and
+  `createMemo` from `@krate/runtime` also work, and `class=` is accepted next to
+  `className=`. Prefer one style per file.
 - **Known limits & diagnostics:** Unsupported or divergent React patterns emit
   coded `KR` diagnostics (`KR2xxx` for effects/hooks, `KR3xxx` for class
   components/error boundaries, `KR5xxx` for events/forms, `KR6xxx` for list
@@ -74,8 +73,8 @@ src/
 
 ## Key runtime APIs
 
-- `createSignal(initial)` -> `[read, write]`; call the read fn to get the value
-  (or import React hooks from `"react"`, which compile to signals at build time).
+- React hooks from `"react"` compile to signals at build time. The native
+  equivalent is `createSignal(initial)` -> `[read, write]` from `@krate/runtime`.
 - `Head`, `Script`, `Link`, `Image` are provided globally for head/link/assets.
 
 ## MCP server
@@ -121,3 +120,9 @@ Krate docs.
 - Getting started: https://krate.js.org/docs/getting-started/
 - React compatibility: https://krate.js.org/docs/guides/react-compatibility/
 - Compatibility matrix: https://krate.js.org/docs/guides/compatibility/
+
+## Krate docs
+
+- With the Krate MCP server, use `search_docs`.
+- Without it, read the docs on disk if `node_modules/@krate/docs` exists. Start at `node_modules/@krate/docs/INDEX.md`.
+- If it does not exist, run `npm i -D @krate/docs@<version of @krate/core>` (optional, not a dependency of this project), or use https://krate.js.org/llms.txt.

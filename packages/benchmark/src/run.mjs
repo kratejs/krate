@@ -22,6 +22,7 @@ import {
   rmrf,
 } from './lib/exec.mjs';
 import { loadTest } from './lib/loadtest.mjs';
+import { measurePageJs } from './lib/pagejs.mjs';
 import { median, formatMs, writeResults, renderMarkdown } from './lib/report.mjs';
 
 const RESULTS_DIR = join(pkgRoot, 'results');
@@ -162,6 +163,7 @@ async function collectMeta() {
     commit: rev.code === 0 ? rev.stdout.trim() + (dirty.stdout.trim() ? '-dirty' : '') : null,
     bun: bun.code === 0 ? bun.stdout.trim() : null,
     date: new Date().toISOString(),
+    loadAverageStart: Math.round(os.loadavg()[0] * 100) / 100,
     node: process.version,
     go: go.stdout.trim().replace(/^go version go/, 'go'),
     os: `${os.type()} ${os.release()}`,
@@ -267,17 +269,34 @@ async function runBuild(opts, krateBin) {
     const version = fw.versionPackage ? await installedVersion(fw.versionPackage, dir) : 'source';
     const outputBytes = await dirSize(join(dir, fw.outDir));
     const clientJsGzipBytes = fw.clientJs ? await jsGzipSize(join(dir, fw.clientJs.dir), fw.clientJs.skip) : null;
+    // JS a visitor downloads on first load of the page, measured in a browser
+    // against the build that was just timed.
+    let page = null;
+    if (fw.serve) {
+      page = await measurePageJs(fw.serve, dir);
+      if (page.error) warn(`${fw.name} page JS not measured: ${page.error}`);
+      else if (!page.hydrated) warn(`${fw.name}: the counter did not update after load; page JS may be incomplete`);
+    }
+    // Next.js 16 builds with Turbopack by default; older versions use webpack.
+    const bundler = fw.id === 'nextjs' && version ? (parseInt(version, 10) >= 16 ? 'Turbopack' : 'webpack') : null;
     rows.push({
       id: fw.id,
       name: fw.name,
       version,
+      bundler,
       medianMs: Math.round(median(times)),
       bestMs: Math.min(...times),
       outputBytes,
       clientJsGzipBytes,
+      pageJsGzipBytes: page?.gzipBytes ?? null,
+      pageJsRawBytes: page?.rawBytes ?? null,
+      pageJsRequests: page?.requests ?? null,
       runs: times,
     });
-    log(`  ${fw.name}: median ${formatMs(median(times))}, best ${formatMs(Math.min(...times))}, output ${outputBytes} B`);
+    log(
+      `  ${fw.name}: median ${formatMs(median(times))}, best ${formatMs(Math.min(...times))}, output ${outputBytes} B, ` +
+        `emitted JS ${clientJsGzipBytes} B gz, page JS ${page?.gzipBytes ?? '-'} B gz in ${page?.requests ?? '-'} requests`,
+    );
   }
   return rows;
 }
@@ -426,6 +445,7 @@ async function publish() {
   // published when a run has them, and never required.
   have(results.api, API_FRAMEWORKS.filter((fw) => !fw.optional));
   have(results.ssr, SSR_FRAMEWORKS);
+  for (const r of results.build ?? []) if (r.pageJsGzipBytes == null) missing.push(`${r.id} page JS`);
   if (results.meta?.filter || missing.length) {
     warn(`refusing to publish a partial run (missing: ${missing.join(', ') || 'filtered run'}); run \`node src/run.mjs all\``);
     process.exit(1);
@@ -436,7 +456,19 @@ async function publish() {
     buildMeta: results.buildMeta,
     apiMeta: results.apiMeta,
     ssrMeta: results.ssrMeta,
-    build: pick(results.build, ['id', 'name', 'version', 'medianMs', 'bestMs', 'outputBytes', 'clientJsGzipBytes']),
+    build: pick(results.build, [
+      'id',
+      'name',
+      'version',
+      'bundler',
+      'medianMs',
+      'bestMs',
+      'outputBytes',
+      'clientJsGzipBytes',
+      'pageJsGzipBytes',
+      'pageJsRawBytes',
+      'pageJsRequests',
+    ]),
     api: pick(results.api, ['id', 'name', 'rps', 'p50', 'p99', 'errors']),
     ssr: pick(results.ssr, ['id', 'name', 'impl', 'sidecar', 'connections', 'rps', 'p50', 'p99', 'errors']),
   };
@@ -495,6 +527,7 @@ async function main() {
     results.ssr = await runSsr(opts, krateBin);
   }
 
+  meta.loadAverageEnd = Math.round(os.loadavg()[0] * 100) / 100;
   const out = await writeResults(results, RESULTS_DIR);
   log('\n' + out.markdown);
 }

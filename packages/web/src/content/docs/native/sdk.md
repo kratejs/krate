@@ -6,7 +6,7 @@ description: The Native SDK for files, SQLite, key-value storage, secrets, netwo
 
 # Native SDK: Data and System
 
-> **Experimental.** Part of [Krate Native](/docs/native/), which is under construction.
+> **Labs.** Part of [Krate Native](/docs/native/), which is in [Labs](/docs/guides/labs/) and under construction.
 > Ids and permission names are fixed; more may be added.
 
 The SDK is a set of Go packages under `packages/native/sdk`. Go host code

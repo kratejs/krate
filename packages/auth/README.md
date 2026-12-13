@@ -62,4 +62,6 @@ Entry points:
 - `@krate/auth/pqc` (plus `/ml-dsa`, `/ml-kem`, `/x-wing`): pure JS ML-DSA, ML-KEM and X-Wing,
   loaded only when imported.
 
+The post-quantum entry points (`@krate/auth/pqc`, `/ml-dsa`, `/ml-kem`, `/x-wing`) are in [Labs](https://krate.js.org/docs/guides/labs/): outside the core stability promise, and their API may change in minor releases. The rest of `@krate/auth` is not in Labs.
+
 Read the full guide at [krate.js.org/docs/features/authentication](https://krate.js.org/docs/features/authentication/).

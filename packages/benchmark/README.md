@@ -12,15 +12,28 @@ live in `packages/web/src/data/benchmarks.json`, and the docs page
    a 100-item list) across Krate, Next.js, Vite + React, Astro, SvelteKit, and
    Remix. Krate's fixture uses a TypeScript API route (mirroring Next.js's route
    handler). Dependencies are installed once; the median of N timed runs is
-   reported, along with the emitted output size and the gzip size of the client
-   JavaScript (Krate: `dist` without `dist/.krate`; Next.js: `.next/static`;
-   Remix: `build/client`; the others: their whole output directory).
+   reported, along with the emitted output size and two JavaScript figures:
+   - **JS loaded by the page** (the headline): after the last timed build, the
+     harness serves the result (static files for Krate, Vite, Astro and
+     SvelteKit; `next start` for Next.js; `remix-serve` for Remix), loads `/`
+     cold in headless Chromium (Playwright, cache off), records every JavaScript
+     response and gzips each body at level 9. It is the median of 3 loads after
+     a warm-up and includes everything the page requests and nothing it does not.
+     It needs Playwright with Chromium (`pnpm exec playwright install chromium`);
+     without it the column is empty and `publish` refuses the run.
+   - **Emitted client JS**: the gzip size of every JavaScript file the build
+     wrote (Krate: `dist` without `dist/.krate`; Next.js: `.next/static`;
+     Remix: `build/client`; the others: their whole output directory). It counts
+     chunks the page never requests, so it is not what a visitor downloads.
 
 2. **API throughput** - `GET /api/json` served by Krate's **Go API routes**
-   (compiled to a native Go sidecar), Krate's **TypeScript API routes** (served
-   by `krate serve`, which runs the compiled route on its embedded JS runtime),
-   and Next.js route handlers - plus two baselines: a plain Node `http` server
-   and a plain Go `net/http` server. Each server is warmed up and load-tested
+   (the compiled Go sidecar hit directly, and the same route through
+   `krate serve`, the normal path), Krate's **TypeScript API routes** (through
+   `krate serve` on the embedded QuickJS runtime, on one Node worker, and on
+   eight Node workers), and a Next.js route handler on a single `next start`
+   process - plus two baselines: a plain Node `http` server and a plain Go
+   `net/http` server. Process counts are part of each row's name; only compare
+   rows with the same count. Each server is warmed up and load-tested
    with a fixed concurrency of keep-alive connections; requests/second and
    p50/p99 latency are reported.
 
@@ -86,7 +99,7 @@ results meta records the commit and whether `packages/compiler`, `runtime` or
 
 | Flag | Description |
 |------|-------------|
-| `--filter <id>` | Run one target: `krate`, `nextjs`, `vite`, `astro`, `sveltekit`, `remix`, `krate-go`, `krate-ts`, `krate-ts-node`, `krate-ts-scriptc` (experimental, needs scriptc and clang; skipped with a warning without them), `node-http`, `go-nethttp`, `krate-ssr-tsx-node`, `krate-ssr-tsx-bun`, `krate-ssr-go` |
+| `--filter <id>` | Run one target: `krate`, `nextjs`, `vite`, `astro`, `sveltekit`, `remix`, `krate-go`, `krate-go-serve`, `krate-ts`, `krate-ts-node`, `krate-ts-node-8`, `krate-ts-scriptc` (experimental, needs scriptc and clang; skipped with a warning without them), `node-http`, `go-nethttp`, `krate-ssr-tsx-node`, `krate-ssr-tsx-bun`, `krate-ssr-go` |
 | `--runs N` | Build timing runs (default `3`) |
 | `--duration ms` | Load-test duration (default `5000`) |
 | `--connections N` | Load-test concurrency; a comma list sweeps the SSR test (e.g. `16,64,256`) |
