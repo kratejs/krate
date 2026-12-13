@@ -223,3 +223,14 @@ func TestRouterLoadedAsSeparateChunk(t *testing.T) {
 		t.Error("the runtime of a site with unscanned client code lost the router")
 	}
 }
+
+func TestPruneUnusedSafetyExports(t *testing.T) {
+	t.Parallel()
+	page := map[string]string{"src/pages/index.tsx": shakeCounterPage}
+	runtime := buildShakeProject(t, page, nil)
+	for _, unused := range []string{"kratePortalScan", "kratePortalReset", "kratePortalFind", "krateCondReset", "krateCondDetached", "krateDisposeScopes"} {
+		if strings.Contains(runtime, unused+":") {
+			t.Errorf("plain counter runtime still exposes unused %s", unused)
+		}
+	}
+}

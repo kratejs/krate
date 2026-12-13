@@ -504,7 +504,7 @@ function storeInitialDocument(key: string, url: string): void {
   const release = watchUnload();
   idle(() => {
     if (historyDocs.has(key) || gen !== cacheGen || unloading) return release();
-    fetch(cacheKey(url), { headers: { Accept: 'text/html' }, credentials: 'same-origin' })
+    fetch(cacheKey(url), { headers: { Accept: 'text/html' }, credentials: 'same-origin', priority: 'low' } as RequestInit)
       .then(async (res) => {
         if (!res.ok || /no-store/i.test(res.headers.get('cache-control') || '')) return;
         const finalUrl = res.url || cacheKey(url);
@@ -613,7 +613,10 @@ function prefetchPage(url: string): Promise<void> {
   if (cached && now() - cached.at <= prefetchTTL()) return Promise.resolve();
   const inflight = prefetchInflight.get(key) || prefetchInflight.get(rawKey);
   if (inflight) return inflight;
-  const p: Promise<void> = fetch(key, { headers: { Accept: 'text/html' }, credentials: 'same-origin' })
+  const headers: Record<string, string> = { Accept: 'text/html' };
+  const kept = keptLayoutHeader(key);
+  if (kept) headers['X-Krate-Keep-Layouts'] = kept;
+  const p: Promise<void> = fetch(key, { headers, credentials: 'same-origin', priority: 'low' } as RequestInit)
     .then(async (res) => {
       // Only cache successful, same-origin HTML documents.
       if (!res.ok) return;
@@ -1053,7 +1056,7 @@ function preloadScripts(doc: Document, baseUrl: string, scripts: PendingScript[]
   const loaded = loadedAssetURLs();
   const links: HTMLLinkElement[] = [];
   const pending: Promise<void>[] = [];
-  const add = (href: string, module: boolean, crossOrigin: string | null) => {
+  const add = (href: string, module: boolean, crossOrigin: string | null, wait: boolean) => {
     if (loaded.has(href)) return;
     loaded.add(href);
     const link = document.createElement('link');
@@ -1066,14 +1069,17 @@ function preloadScripts(doc: Document, baseUrl: string, scripts: PendingScript[]
     }
     if (crossOrigin !== null) link.setAttribute('crossorigin', crossOrigin);
     link.href = href;
-    pending.push(linkSettled(link));
+    // Wait for the page's own scripts so hydration runs immediately after swap,
+    // but let document modulepreload hints (island chunks) warm in the background
+    // without delaying the HTML swap.
+    if (wait) pending.push(linkSettled(link));
     links.push(link);
     document.head.appendChild(link);
   };
-  for (const s of scripts) add(s.src, s.module, null);
+  for (const s of scripts) add(s.src, s.module, null, true);
   doc.querySelectorAll('link[rel="modulepreload"][href]').forEach((l) => {
     try {
-      add(resolveSrc(l.getAttribute('href')!, baseUrl), true, l.getAttribute('crossorigin'));
+      add(resolveSrc(l.getAttribute('href')!, baseUrl), true, l.getAttribute('crossorigin'), false);
     } catch {
       /* ignore */
     }
@@ -1405,12 +1411,18 @@ async function loadDocument(req: NavRequest, signal: AbortSignal): Promise<LoadR
   beginTransition();
   let res: Response;
   try {
+    const headers: Record<string, string> = { Accept: 'text/html' };
+    if (req.kind !== 'refresh') {
+      const kept = keptLayoutHeader(key);
+      if (kept) headers['X-Krate-Keep-Layouts'] = kept;
+    }
     res = await fetch(key, {
-      headers: { Accept: 'text/html' },
+      headers,
       credentials: 'same-origin',
       signal,
       cache: req.bypassCache ? 'no-cache' : 'default',
-    });
+      priority: 'high',
+    } as RequestInit);
   } catch (err) {
     if ((err as any)?.name === 'AbortError' || signal.aborted) return { ok: false, aborted: true };
     // Network failure: apps can cancel the hard-reload fallback (e.g. to show
@@ -1810,6 +1822,22 @@ function segmentKey(url: string, depth: number): string {
   return (depth < 0 ? segs : segs.slice(0, depth)).join('/');
 }
 
+/**
+ * Comma-separated IDs of currently mounted persistable layouts whose URL
+ * segment prefix matches targetUrl, sent via X-Krate-Keep-Layouts so SSR
+ * servers can skip re-rendering regions that live solely in kept layouts.
+ */
+function keptLayoutHeader(targetUrl: string): string {
+  if (currentChain.length === 0) return '';
+  const ids: string[] = [];
+  for (const entry of currentChain) {
+    if (entry.k !== 'layout' || !entry.p) break;
+    if (segmentKey(location.href, entry.d) !== segmentKey(targetUrl, entry.d)) break;
+    ids.push(entry.id);
+  }
+  return ids.join(',');
+}
+
 /** Finds the <!--kl:ID--> ... <!--/kl:ID--> (or ks: slot) sibling pair under root. */
 function findBoundary(root: Node, id: string, kind = 'kl:'): [Comment, Comment] | null {
   const doc = root.ownerDocument || (root as Document);
@@ -2124,7 +2152,8 @@ async function runIntercept(req: NavRequest, hit: InterceptHit): Promise<void> {
       credentials: 'same-origin',
       signal: ctrl.signal,
       cache: req.bypassCache ? 'no-cache' : 'default',
-    });
+      priority: 'high',
+    } as RequestInit);
     html = await res.text();
     ok = res.ok && (isHTMLType(res.headers.get('content-type') || '') || looksLikeHTML(html));
     if (!ok) dispatch('krate:navigate-error', { url: req.url, status: res.status, intercept: hit.slot.n });

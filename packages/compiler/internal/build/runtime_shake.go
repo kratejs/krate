@@ -423,6 +423,9 @@ func shakenRuntime(projectRoot string, m *runtimeFeatureManifest, routerName str
 		return shakenResult{}
 	}
 	in.Defines = routerDefines(routerName, opts)
+	if !opts.Usage.Unknown {
+		in.Expose = pruneUnusedSafetyExports(in.Expose, in.Defines, opts.Usage, refs)
+	}
 	if in.Facade {
 		in.RouterExports = m.ESM[routerModule]
 	}
@@ -506,4 +509,33 @@ func definesKey(defs map[string]string) string {
 	}
 	sort.Strings(names)
 	return strings.Join(names, ",")
+}
+
+// pruneUnusedSafetyExports drops optional global exports that the bootstrap or
+// router probes with `typeof fn === 'function'` when the site has no markup or
+// code that can ever invoke them.
+func pruneUnusedSafetyExports(expose []string, defs map[string]string, usage runtimeUsage, refs map[string]bool) []string {
+	drop := map[string]bool{}
+	if defs["__KRATE_NO_INTERCEPT__"] == "true" && !refs["krateDisposeScopes"] {
+		drop["krateDisposeScopes"] = true
+	}
+	if !usage.Portals && !refs["kratePortalTarget"] && !refs["kratePortalScan"] && !refs["kratePortalReset"] && !refs["kratePortalFind"] {
+		drop["kratePortalScan"] = true
+		drop["kratePortalReset"] = true
+		drop["kratePortalFind"] = true
+	}
+	if !usage.CondTemplates && !refs["kbindCond"] && !refs["krateCondSwap"] && !refs["krateCondReset"] && !refs["krateCondDetached"] {
+		drop["krateCondReset"] = true
+		drop["krateCondDetached"] = true
+	}
+	if len(drop) == 0 {
+		return expose
+	}
+	out := make([]string, 0, len(expose))
+	for _, name := range expose {
+		if !drop[name] {
+			out = append(out, name)
+		}
+	}
+	return out
 }

@@ -291,16 +291,24 @@ export async function writeResponse(req: http.IncomingMessage, res: http.ServerR
   if (cookies.length) res.setHeader("set-cookie", cookies);
 
   const ct = String(res.getHeader("content-type") || "");
-  const wantsGzip =
-    !req.headers.range && acceptsEncoding(String(req.headers["accept-encoding"] || ""), "gzip");
-  let gzip: zlib.Gzip | null = null;
+  const acceptEnc = String(req.headers["accept-encoding"] || "");
+  const wantsBr = !req.headers.range && acceptsEncoding(acceptEnc, "br");
+  const wantsGzip = !wantsBr && !req.headers.range && acceptsEncoding(acceptEnc, "gzip");
+  let comp: (zlib.Gzip | zlib.BrotliCompress) | null = null;
+  let isBr = false;
   if (compressible(ct)) {
     res.setHeader("Vary", appendVary(res.getHeader("vary"), "Accept-Encoding"));
-    if (wantsGzip && !res.getHeader("content-encoding") && response.status !== 206 && !res.getHeader("content-range") && response.body) {
+    if ((wantsBr || wantsGzip) && !res.getHeader("content-encoding") && response.status !== 206 && !res.getHeader("content-range") && response.body) {
       res.removeHeader("content-length");
-      res.setHeader("Content-Encoding", "gzip");
-      gzip = zlib.createGzip();
-      gzip.pipe(res);
+      if (wantsBr) {
+        res.setHeader("Content-Encoding", "br");
+        comp = zlib.createBrotliCompress({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } });
+        isBr = true;
+      } else {
+        res.setHeader("Content-Encoding", "gzip");
+        comp = zlib.createGzip();
+      }
+      comp.pipe(res);
     }
   }
   const socket = res.socket;
@@ -310,7 +318,7 @@ export async function writeResponse(req: http.IncomingMessage, res: http.ServerR
     res.end();
     return;
   }
-  const out: { write(chunk: Uint8Array): boolean; end(): void; once(ev: string, cb: () => void): unknown } = gzip || res;
+  const out: { write(chunk: Uint8Array): boolean; end(): void; once(ev: string, cb: () => void): unknown } = comp || res;
   const reader = response.body.getReader();
   res.on("close", () => {
     reader.cancel().catch(() => {});
@@ -321,7 +329,10 @@ export async function writeResponse(req: http.IncomingMessage, res: http.ServerR
       if (r.done) break;
       if (!out.write(r.value)) await new Promise<void>((ok) => out.once("drain", ok));
       // Streaming pages flush each chunk as soon as it exists.
-      if (gzip) gzip.flush();
+      if (comp) {
+        if (isBr) (comp as zlib.BrotliCompress).flush(zlib.constants.BROTLI_OPERATION_FLUSH);
+        else (comp as zlib.Gzip).flush();
+      }
     }
   } catch (err) {
     if (!res.headersSent) throw err;

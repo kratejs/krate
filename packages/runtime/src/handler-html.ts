@@ -60,6 +60,53 @@ export function canStreamOutOfOrder(all: RegionBoundary[]): boolean {
   return all.every((b) => b.id !== "page" && b.children.length === 0);
 }
 
+/**
+ * Region IDs in shellInfo that lie purely inside a layout the client is
+ * keeping across a soft navigation (X-Krate-Keep-Layouts). Regions inside the
+ * kept layout's children marker (<!--kl:ID-->...<!--/kl:ID-->), inside any
+ * parallel-route slot (<!--ks:...-->), or the coarse "page" region are never
+ * skipped.
+ */
+export function keptLayoutSkipSet(shellInfo: RegionShell, keepHeader: string): Set<string> {
+  const skip = new Set<string>();
+  if (!keepHeader || !shellInfo.ok || shellInfo.all.length === 0) return skip;
+  const ids = keepHeader
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (ids.length === 0) return skip;
+  const shell = shellInfo.shell;
+  let keepRange: [number, number] | null = null;
+  for (let i = ids.length - 1; i >= 0; i--) {
+    const open = `<!--kl:${ids[i]}-->`;
+    const close = `<!--/kl:${ids[i]}-->`;
+    const s = shell.indexOf(open);
+    if (s === -1) continue;
+    const e = shell.indexOf(close, s + open.length);
+    if (e === -1) continue;
+    keepRange = [s, e + close.length];
+    break;
+  }
+  if (!keepRange) return skip;
+  const slotRanges: Array<[number, number]> = [];
+  const slotRe = /<!--ks:([^>]+?)-->/g;
+  let m: RegExpExecArray | null;
+  while ((m = slotRe.exec(shell)) !== null) {
+    const close = `<!--/ks:${m[1]}-->`;
+    const e = shell.indexOf(close, m.index + m[0].length);
+    if (e !== -1) slotRanges.push([m.index, e + close.length]);
+  }
+  const overlaps = (a: [number, number], b: [number, number]) => a[0] < b[1] && b[0] < a[1];
+  for (const b of shellInfo.all) {
+    if (b.id === "page") continue;
+    const r: [number, number] = [b.openStart, b.fbEnd];
+    if (overlaps(r, keepRange)) continue;
+    if (slotRanges.some((sr) => overlaps(r, sr))) continue;
+    skip.add(b.id);
+  }
+  return skip;
+}
+
 export function allSuspense(all: RegionBoundary[]): boolean {
   return all.every((b) => b.kind === "suspense");
 }

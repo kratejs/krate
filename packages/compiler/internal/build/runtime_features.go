@@ -71,6 +71,10 @@ type runtimeUsage struct {
 	Forms bool
 	// LoadingOverlay is set when a page emits a <template data-krate-loading>.
 	LoadingOverlay bool
+	// Portals is set when a page emits a <template data-krate-portal>.
+	Portals bool
+	// CondTemplates is set when a page emits a <template data-kc>.
+	CondTemplates bool
 	// Unknown is set when a page runs client code the build did not scan
 	// (islands, dynamically imported modules, HTML rendered per request);
 	// every feature then ships.
@@ -216,6 +220,8 @@ func (u *runtimeUsage) addPage(r *PageResult) {
 			u.ViewportPrefetch = u.ViewportPrefetch || m.viewportPrefetch
 			u.Forms = u.Forms || m.forms
 			u.LoadingOverlay = u.LoadingOverlay || m.loadingOverlay
+			u.Portals = u.Portals || m.portals
+			u.CondTemplates = u.CondTemplates || m.condTemplates
 		}
 	}
 	scanScripts(r.ScriptHTML, true, false)
@@ -254,9 +260,9 @@ func scanPageMarkup(fragment string) (scripts []string, island, actions bool) {
 
 // pageMarkup is what scanMarkup reads from an HTML fragment.
 type pageMarkup struct {
-	scripts                                                  []string
-	srcs                                                     []string // src of the JavaScript script elements
-	island, actions, viewportPrefetch, forms, loadingOverlay bool
+	scripts                                                                          []string
+	srcs                                                                             []string // src of the JavaScript script elements
+	island, actions, viewportPrefetch, forms, loadingOverlay, portals, condTemplates bool
 }
 
 func scanMarkup(fragment string) (m pageMarkup) {
@@ -307,6 +313,10 @@ func scanMarkup(fragment string) (m pageMarkup) {
 					}
 				case "data-krate-loading":
 					m.loadingOverlay = true
+				case "data-krate-portal":
+					m.portals = true
+				case "data-kc":
+					m.condTemplates = true
 				case "type":
 					jsType = isJSScriptType(string(val))
 				case "src":
