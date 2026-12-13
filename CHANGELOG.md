@@ -28,6 +28,15 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
   scaffold. `krate` keeps the signals starter (`createSignal`, `class`). Choose with `--template react|krate`
   (`-t`), also through `krate init`; an interactive terminal is asked, and without one the default is `react`.
 
+### Changed
+
+- The published framework benchmark is rerun with Next.js 16 (Turbopack, the default bundler). Its headline
+  JavaScript figure is now "JS loaded by the page": the JavaScript a cold load of the counter page downloads in
+  headless Chromium, gzipped. The old "client JS" column, which counted every emitted file, stays as "emitted
+  client JS". API throughput rows now state their process counts: Krate TS on node is reported with one worker
+  (the default) and with eight, Next.js is one `next start` process, and a Go API route through `krate serve` is
+  reported next to the direct sidecar row. The homepage and docs use the new figures.
+
 ## 0.5.1 (2026-12-12)
 
 ### Fixed

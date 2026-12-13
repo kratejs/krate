@@ -8,7 +8,7 @@ import benchmarks from "../data/benchmarks.json";
 // Scores come from the published benchmark run (packages/benchmark, `publish`).
 const krateBuild = benchmarks.build.find((r) => r.id === "krate")!;
 const nextBuild = benchmarks.build.find((r) => r.id === "nextjs")!;
-const goApi = benchmarks.api.find((r) => r.id === "krate-go")!;
+const goApi = benchmarks.api.find((r) => r.id === "krate-go-serve")!;
 const kb = (n: number) => `${Math.round(n / 1024)} KB`;
 const thousands = (n: number) => `${Math.round(n / 1000)}k`;
 const buildTime = (n: number) => (n < 1000 ? `${Math.round(n)} ms` : `${(n / 1000).toFixed(1)} s`);
@@ -26,7 +26,7 @@ export default function Home() {
         <p class="hero-subtitle">
           Static-first: pages prerender to HTML by default, and any route can
           switch to SSR, ISR, streaming SSR or partial prerendering. One Go binary
-          compiles it all, shipping a small signals runtime (about {kb(krateBuild.clientJsGzipBytes!)} gzipped
+          compiles it all, shipping a small signals runtime (about {kb(krateBuild.pageJsGzipBytes!)} gzipped
           for a counter page) instead of React. File-based routing, a CSS pipeline
           and a plugin system come with it, and you can drop into Go for
 server components and API routes whenever you want.
@@ -122,15 +122,15 @@ server components and API routes whenever you want.
       <section class="section">
         <h2 class="section-title">Built for speed</h2>
         <p class="section-lede">
-          A cold build in {buildTime(krateBuild.medianMs)} against {buildTime(nextBuild.medianMs)} for
-          Next.js on the same page, and Go API routes compiled into a native
-          sidecar. <a href="/docs/guides/benchmarks/">See the benchmarks</a>.
+          A cold build of the counter page in {buildTime(krateBuild.medianMs)} against {buildTime(nextBuild.medianMs)} for
+          Next.js {nextBuild.version}{nextBuild.bundler ? ` (${nextBuild.bundler})` : ""}, {kb(krateBuild.pageJsGzipBytes!)} of JavaScript loaded by the page against {kb(nextBuild.pageJsGzipBytes!)},
+          and Go API routes compiled into a native sidecar. <a href="/docs/guides/benchmarks/">See the benchmarks</a>.
         </p>
         <BenchChart />
         <div class="stats">
           <div class="stat"><div class="stat-value">{buildTime(krateBuild.medianMs)}</div><div class="stat-label">Cold build, counter page</div></div>
-          <div class="stat"><div class="stat-value">{thousands(goApi.rps)}</div><div class="stat-label">req/s, Go API route</div></div>
-          <div class="stat"><div class="stat-value">{kb(krateBuild.clientJsGzipBytes!)}</div><div class="stat-label">JS gzipped, counter page</div></div>
+          <div class="stat"><div class="stat-value">{thousands(goApi.rps)}</div><div class="stat-label">req/s, Go API route via krate serve</div></div>
+          <div class="stat"><div class="stat-value">{kb(krateBuild.pageJsGzipBytes!)}</div><div class="stat-label">JS loaded by the counter page, gzipped</div></div>
           <div class="stat"><div class="stat-value">0 kB</div><div class="stat-label">JS on static pages</div></div>
         </div>
       </section>

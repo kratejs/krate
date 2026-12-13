@@ -1,15 +1,17 @@
 {
   "meta": {
-    "commit": "820e8c1a",
+    "commit": "29be4368-dirty",
     "bun": "1.4.2",
-    "date": "2026-12-11T09:57:36.290Z",
+    "date": "2026-12-13T15:56:28.887Z",
+    "loadAverageStart": 1.6,
     "node": "v24.22.2",
     "go": "go1.27.2 linux/amd64",
     "os": "Linux 6.12.118+deb13-amd64",
     "arch": "x64",
     "cpus": 12,
     "model": "AMD EPYC-Rome Processor",
-    "filter": null
+    "filter": null,
+    "loadAverageEnd": 8.08
   },
   "buildMeta": {
     "runs": 3
@@ -31,94 +33,134 @@
       "id": "krate",
       "name": "Krate",
       "version": "source",
-      "medianMs": 530,
-      "bestMs": 515,
-      "outputBytes": 111723,
-      "clientJsGzipBytes": 22576
+      "bundler": null,
+      "medianMs": 424,
+      "bestMs": 388,
+      "outputBytes": 107348,
+      "clientJsGzipBytes": 21738,
+      "pageJsGzipBytes": 21738,
+      "pageJsRawBytes": 61316,
+      "pageJsRequests": 3
     },
     {
       "id": "nextjs",
       "name": "Next.js",
-      "version": "15.5.23",
-      "medianMs": 27692,
-      "bestMs": 27494,
-      "outputBytes": 65709169,
-      "clientJsGzipBytes": 483966
+      "version": "16.5.1",
+      "bundler": "Turbopack",
+      "medianMs": 7402,
+      "bestMs": 7253,
+      "outputBytes": 23090420,
+      "clientJsGzipBytes": 176600,
+      "pageJsGzipBytes": 136796,
+      "pageJsRawBytes": 459213,
+      "pageJsRequests": 6
     },
     {
       "id": "vite",
       "name": "Vite + React",
       "version": "6.4.3",
-      "medianMs": 2445,
-      "bestMs": 2371,
+      "bundler": null,
+      "medianMs": 2278,
+      "bestMs": 2272,
       "outputBytes": 195127,
-      "clientJsGzipBytes": 60859
+      "clientJsGzipBytes": 60859,
+      "pageJsGzipBytes": 60859,
+      "pageJsRawBytes": 194807,
+      "pageJsRequests": 1
     },
     {
       "id": "astro",
       "name": "Astro",
       "version": "5.18.2",
-      "medianMs": 4131,
-      "bestMs": 4092,
-      "outputBytes": 150365,
-      "clientJsGzipBytes": 47401
+      "bundler": null,
+      "medianMs": 4040,
+      "bestMs": 3914,
+      "outputBytes": 150366,
+      "clientJsGzipBytes": 47401,
+      "pageJsGzipBytes": 47401,
+      "pageJsRawBytes": 144508,
+      "pageJsRequests": 3
     },
     {
       "id": "sveltekit",
       "name": "SvelteKit",
       "version": "2.70.4",
-      "medianMs": 6259,
-      "bestMs": 5840,
+      "bundler": null,
+      "medianMs": 5911,
+      "bestMs": 5815,
       "outputBytes": 97269,
-      "clientJsGzipBytes": 38599
+      "clientJsGzipBytes": 38601,
+      "pageJsGzipBytes": 37945,
+      "pageJsRawBytes": 92603,
+      "pageJsRequests": 11
     },
     {
       "id": "remix",
       "name": "Remix",
       "version": "2.17.5",
-      "medianMs": 3932,
-      "bestMs": 3725,
+      "bundler": null,
+      "medianMs": 3724,
+      "bestMs": 3651,
       "outputBytes": 267481,
-      "clientJsGzipBytes": 85995
+      "clientJsGzipBytes": 85995,
+      "pageJsGzipBytes": 85995,
+      "pageJsRawBytes": 262583,
+      "pageJsRequests": 6
     }
   ],
   "api": [
     {
       "id": "krate-go",
-      "name": "Krate - Go API route",
-      "rps": 57379,
+      "name": "Krate - Go API route (sidecar, direct)",
+      "rps": 56554,
       "p50": 0,
       "p99": 3,
       "errors": 0
     },
     {
+      "id": "krate-go-serve",
+      "name": "Krate - Go API route via krate serve",
+      "rps": 15400,
+      "p50": 1,
+      "p99": 8,
+      "errors": 0
+    },
+    {
       "id": "krate-ts",
       "name": "Krate - TS API route (QuickJS, embedded default)",
-      "rps": 980,
-      "p50": 31,
-      "p99": 52,
+      "rps": 1076,
+      "p50": 28,
+      "p99": 40,
       "errors": 0
     },
     {
       "id": "krate-ts-node",
-      "name": "Krate - TS API route (node)",
-      "rps": 7928,
-      "p50": 3,
-      "p99": 15,
+      "name": "Krate - TS API route (node, 1 worker, default)",
+      "rps": 3624,
+      "p50": 7,
+      "p99": 23,
+      "errors": 0
+    },
+    {
+      "id": "krate-ts-node-8",
+      "name": "Krate - TS API route (node, 8 workers)",
+      "rps": 9538,
+      "p50": 2,
+      "p99": 11,
       "errors": 0
     },
     {
       "id": "nextjs",
-      "name": "Next.js - route handler",
-      "rps": 721,
-      "p50": 41,
-      "p99": 89,
+      "name": "Next.js - route handler (1 next start process)",
+      "rps": 1004,
+      "p50": 28,
+      "p99": 65,
       "errors": 0
     },
     {
       "id": "node-http",
       "name": "Node http (baseline)",
-      "rps": 16508,
+      "rps": 18267,
       "p50": 1,
       "p99": 11,
       "errors": 0
@@ -126,9 +168,9 @@
     {
       "id": "go-nethttp",
       "name": "Go net/http (baseline)",
-      "rps": 56122,
+      "rps": 71466,
       "p50": 0,
-      "p99": 3,
+      "p99": 2,
       "errors": 0
     }
   ],
@@ -139,9 +181,9 @@
       "impl": "tsx",
       "sidecar": "node",
       "connections": 32,
-      "rps": 6906,
+      "rps": 8128,
       "p50": 3,
-      "p99": 16,
+      "p99": 13,
       "errors": 0
     },
     {
@@ -150,9 +192,9 @@
       "impl": "tsx",
       "sidecar": "bun",
       "connections": 32,
-      "rps": 6380,
-      "p50": 3,
-      "p99": 22,
+      "rps": 8392,
+      "p50": 2,
+      "p99": 15,
       "errors": 0
     },
     {
@@ -161,9 +203,9 @@
       "impl": "go",
       "sidecar": null,
       "connections": 32,
-      "rps": 5988,
-      "p50": 4,
-      "p99": 20,
+      "rps": 8338,
+      "p50": 3,
+      "p99": 12,
       "errors": 0
     }
   ]

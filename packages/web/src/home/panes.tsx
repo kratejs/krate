@@ -54,9 +54,9 @@ export function BenchTable(props: { metric: string }) {
     m === "build"
       ? [...benchmarks.build].sort((a, b) => a.medianMs - b.medianMs).map((r) => ({ id: r.id, name: r.name, v: r.medianMs, text: ms(r.medianMs) }))
       : m === "js"
-        ? [...benchmarks.build].sort((a, b) => a.clientJsGzipBytes! - b.clientJsGzipBytes!).map((r) => ({ id: r.id, name: r.name, v: r.clientJsGzipBytes!, text: kb(r.clientJsGzipBytes!) }))
+        ? [...benchmarks.build].sort((a, b) => a.pageJsGzipBytes! - b.pageJsGzipBytes!).map((r) => ({ id: r.id, name: r.name, v: r.pageJsGzipBytes!, text: kb(r.pageJsGzipBytes!) }))
         : benchmarks.api
-            .filter((r) => ["krate-go", "go-nethttp", "node-http", "krate-ts-node", "nextjs", "krate-ts"].includes(r.id))
+            .filter((r) => ["krate-go", "krate-go-serve", "go-nethttp", "node-http", "krate-ts-node-8", "krate-ts-node", "nextjs", "krate-ts"].includes(r.id))
             .sort((a, b) => b.rps - a.rps)
             .map((r) => ({ id: r.id, name: r.name, v: r.rps, text: rps(r.rps) }));
   const max = Math.max(...rows.map((r) => r.v));
@@ -64,8 +64,8 @@ export function BenchTable(props: { metric: string }) {
     m === "build"
       ? "Cold build of the same counter page. Shorter is better."
       : m === "js"
-        ? "Client JavaScript shipped for the counter page, gzipped. Smaller is better."
-        : "A JSON API route under 32 connections. Higher is better.";
+        ? "JavaScript the browser downloads to load the counter page, gzipped. Smaller is better."
+        : "A JSON API route under 32 connections. Server process counts are in each name. Higher is better.";
   return (
     <table class="bc-table">
       <caption>{caption}</caption>
@@ -84,7 +84,7 @@ export function BenchTable(props: { metric: string }) {
 }
 
 export function BenchNote() {
-  return <p class="bc-note">Median of {benchmarks.buildMeta.runs} runs on a {benchmarks.meta.cpus}-core machine, from the published benchmark run. <a href="/docs/guides/benchmarks/">Methodology</a>.</p>;
+  return <p class="bc-note">Median of {benchmarks.buildMeta.runs} runs on a {benchmarks.meta.cpus}-core machine, from the published benchmark run. Next.js {benchmarks.build.find((r) => r.id === "nextjs")!.version}. <a href="/docs/guides/benchmarks/">Methodology</a>.</p>;
 }
 
 export function DemoTeasers() {
