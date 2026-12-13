@@ -156,12 +156,11 @@ npm run dev`}</Code>
             <pre class="cta-output" tabindex={0}><code>{`Preflight:
   routes: 12 total, 11 auto (92%), 1 manual
   files: 34 planned (33 create, 1 overwrite)
-  manual: 3 item(s) (1 blocker, 2 advisory)
+  manual: 2 item(s) (1 blocker, 1 advisory)
   blockers:
-    1. next/dynamic - 1 file (app/shop/page.tsx)
+    1. getStaticProps - 1 file, 1 route (pages/posts.tsx)
   advisory:
-    1. install updated dependencies - 1 file (package.json)
-    2. next/font fallback metrics - 1 file (app/layout.tsx)`}</code></pre>
+    1. install updated dependencies - 1 file (package.json)`}</code></pre>
             <p><a href="/docs/guides/migrating-from-nextjs/">Read the migration guide</a>.</p>
           </div>
         </div>
