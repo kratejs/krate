@@ -38,8 +38,8 @@ func hasNodeOrBun(look func(string) (string, error)) bool {
 }
 
 // embeddedAPIRuntimeHint returns the one-time KR7161 warning when a production
-// build leaves JS/TS API routes on the default embedded runtime while Node or
-// Bun is available and the deploy target uses krate serve.
+// build targeting docker or tuning server worker concurrency leaves JS/TS API
+// routes on the default embedded runtime while Node or Bun is available.
 func (b *Builder) embeddedAPIRuntimeHint(bySource map[string]apiRouteMeta) (diag.Diagnostic, bool) {
 	if b.DevMode || b.Cfg == nil {
 		return diag.Diagnostic{}, false
@@ -48,6 +48,14 @@ func (b *Builder) embeddedAPIRuntimeHint(bySource map[string]apiRouteMeta) (diag
 		return diag.Diagnostic{}, false
 	}
 	if strings.EqualFold(strings.TrimSpace(b.Cfg.Output), "static") || !deployTargetUsesKrateServe(b.Cfg.Deploy.Target) {
+		return diag.Diagnostic{}, false
+	}
+	// Do not warn on plain builds with default settings (e.g. small or
+	// hello-world apps); only emit when packaging a Docker image or tuning
+	// API/Node worker concurrency.
+	dockerTarget := strings.EqualFold(strings.TrimSpace(b.Cfg.Deploy.Target), "docker")
+	tunedWorkers := b.Cfg.SSR.APIWorkers > 1 || b.Cfg.SSR.NodeWorkers > 1
+	if !dockerTarget && !tunedWorkers {
 		return diag.Diagnostic{}, false
 	}
 	var embedded []string

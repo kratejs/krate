@@ -88,7 +88,7 @@ const scriptcNote = data.api.some((r) => r.id === "krate-ts-scriptc")
   : "";
 
 const apiAdvice = `Self-hosted servers that have Node or Bun should set \`ssr.apiRuntime: "node"\`;
-\`krate build\` prints warning KR7161 to suggest it.`;
+Docker builds and worker-tuned configs print warning KR7161 to suggest it.`;
 
 const levels = data.ssrMeta?.connectionsList?.length ? data.ssrMeta.connectionsList : [...new Set(data.ssr.map((r) => r.connections))];
 const ssrIds = [...new Set(data.ssr.map((r) => r.id))];

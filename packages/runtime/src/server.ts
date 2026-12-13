@@ -5,7 +5,8 @@ import { ATTR_ALIASES } from './htmlspec-attributes.js';
 import { withBase } from './base-path.js';
 import { highlight as highlightCode, trimSpace } from './highlight.js';
 import { sealBoundArgs } from './action-seal.js';
-import { accessDeniedStatus, isDynamicUsageError, isNotFoundSignal, redirectTarget } from './request-context.js';
+import { accessDeniedStatus, getRequestContext, isDynamicUsageError, isNotFoundSignal, redirectTarget } from './request-context.js';
+import { usePathname } from './navigation-server.js';
 import { sha256Hex } from './sha256.js';
 import { currentRenderScope, markErrorCaught } from './cache-scope.js';
 import { encodeProp, settleThenables } from './flight-props.js';
@@ -1233,6 +1234,34 @@ export function Style(props: Record<string, any>): JSXNode {
   return jsx("style", props);
 }
 
+function normLinkPath(p: string): string {
+  if (!p) return "";
+  const s = p.startsWith("/") ? p : "/" + p;
+  if (s.length > 1 && s.endsWith("/")) {
+    const trimmed = s.replace(/\/+$/, "");
+    return trimmed || "/";
+  }
+  return s;
+}
+
+function linkActiveKind(href: string, currentPath: string): "" | "exact" | "segment" {
+  const trimmed = href.trim();
+  if (!trimmed || trimmed.startsWith("#")) return "";
+  let target = "";
+  try {
+    const base = currentPath.endsWith("/") ? currentPath : currentPath + "/";
+    const u = new URL(trimmed, "https://krate.local" + base);
+    if (u.host !== "krate.local") return "";
+    target = normLinkPath(u.pathname);
+  } catch {
+    return "";
+  }
+  if (!target) return "";
+  if (target === currentPath) return "exact";
+  if (target !== "/" && currentPath.startsWith(target + "/")) return "segment";
+  return "";
+}
+
 // linkAttributes computes the attributes of a <Link> anchor. An empty string
 // stands for a boolean attribute.
 function linkAttributes(props: Record<string, any>): Record<string, string> {
@@ -1257,6 +1286,11 @@ function linkAttributes(props: Record<string, any>): Record<string, string> {
     if (prefetch !== false) attrs["data-prefetch"] = "";
     if (replace) attrs["data-krate-replace"] = "";
     if (scroll === false) attrs["data-krate-scroll"] = "false";
+    if (href && getRequestContext()) {
+      const active = linkActiveKind(href, normLinkPath(usePathname()));
+      if (active === "exact" && rest["aria-current"] === undefined) attrs["aria-current"] = "page";
+      if (active && rest["data-krate-active"] === undefined) attrs["data-krate-active"] = active;
+    }
   }
 
   for (const key of ["target", "rel", "title", "id", "aria-label"]) {

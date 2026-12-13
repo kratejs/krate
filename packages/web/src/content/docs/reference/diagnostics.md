@@ -558,7 +558,7 @@ API routes and middleware run in Krate's embedded QuickJS runtime unless `ssr.ap
 
 **API routes run on the default embedded runtime**
 
-When `ssr.apiRuntime` is unset, `krate serve` runs JS/TS API routes that do not require Node in Krate's embedded QuickJS runtime. That keeps a single binary with no Node process, and serves one request at a time by default (`ssr.apiWorkers` defaults to 1, and QuickJS serializes its allocator process-wide). During a production build targeting `krate serve` (or `docker`), when at least one route stays on the embedded runtime and `node` or `bun` is on `PATH`, the build prints this warning once. For higher throughput when the server has Node or Bun, set `ssr.apiRuntime: "node"` (or `"bun"`) in `krate.config.ts`. To keep the embedded runtime and silence this warning, set `ssr.apiRuntime: "quickjs"` explicitly. See [API Routes](/docs/features/api-routes/#runtime-model-and-performance).
+When `ssr.apiRuntime` is unset, `krate serve` runs JS/TS API routes that do not require Node in Krate's embedded QuickJS runtime. That keeps a single binary with no Node process, and serves one request at a time by default (`ssr.apiWorkers` defaults to 1, and QuickJS serializes its allocator process-wide). During a production build targeting `docker` or when `ssr.apiWorkers` or `ssr.nodeWorkers` is set above 1, if at least one route stays on the embedded runtime and `node` or `bun` is on `PATH`, the build prints this warning once. For higher throughput when the server has Node or Bun, set `ssr.apiRuntime: "node"` (or `"bun"`) in `krate.config.ts`. To keep the embedded runtime and silence this warning, set `ssr.apiRuntime: "quickjs"` explicitly. See [API Routes](/docs/features/api-routes/#runtime-model-and-performance).
 
 ### KR7170
 

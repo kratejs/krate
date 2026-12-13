@@ -31,4 +31,33 @@ describe('<Link basePath={false}>', () => {
     const outside = h('a', { href: '/pricing', 'data-krate-external': true, 'data-krate-no-base': true }, 'a') as unknown as Element;
     expect(outside.getAttribute('href')).toBe('/pricing');
   });
+
+  it('server render: marks exact and segment active links from request context', () => {
+    const key = Symbol.for('krate.request.store');
+    (globalThis as Record<symbol, unknown>)[key] = {
+      getStore: () => ({
+        url: '/docs/intro',
+        method: 'GET',
+        headers: new Headers(),
+        cookies: new Map(),
+        params: {},
+        searchParams: {},
+      }),
+    };
+    try {
+      const exact = renderToString(Link({ href: '/docs/intro', children: 'Intro' }));
+      expect(exact).toContain('aria-current="page"');
+      expect(exact).toContain('data-krate-active="exact"');
+
+      const segment = renderToString(Link({ href: '/docs', children: 'Docs' }));
+      expect(segment).not.toContain('aria-current');
+      expect(segment).toContain('data-krate-active="segment"');
+
+      const home = renderToString(Link({ href: '/', children: 'Home' }));
+      expect(home).not.toContain('aria-current');
+      expect(home).not.toContain('data-krate-active');
+    } finally {
+      delete (globalThis as Record<symbol, unknown>)[key];
+    }
+  });
 });

@@ -103,30 +103,39 @@ func holdEnvWarnings(bundle *bundler.Bundle) []envPending {
 	return held
 }
 
-// releaseEnvWarnings prints the held KR8310 warnings that apply and returns
-// them. A page without a server tree ships all its modules. In a server tree
-// only the modules a client boundary reaches go to the browser; the others run
-// in the server renderer, where process.env is the real environment.
-func (b *Builder) releaseEnvWarnings(held []envPending, bundle *bundler.Bundle, boundaries []ClientBoundary, serverTree bool) []diag.Diagnostic {
+// releaseEnvWarnings prints the held KR8310 and KR7116 warnings that apply and
+// returns them. A static page without a server tree ships all its modules. On a
+// server-rendered page (async server tree, or SSR/ISR/streaming via config or
+// segment exports) only the modules a client boundary reaches go to the
+// browser; the others run in the server renderer, where process.env is the real
+// environment.
+func (b *Builder) releaseEnvWarnings(held []envPending, bundle *bundler.Bundle, boundaries []ClientBoundary, serverTree, serverRendered bool) []diag.Diagnostic {
 	if len(held) == 0 {
 		return nil
 	}
 	var browser map[string]bool
-	if serverTree {
+	if serverTree || serverRendered {
 		browser = b.clientCode(bundle, boundaries, held)
 	}
 	var mods []*bundler.Module
 	var out []diag.Diagnostic
 	for _, h := range held {
-		if browser != nil && !browser[filepath.Clean(h.path)] && !browser[canonicalPath(h.path)] {
-			continue
-		}
-		diags := make([]diag.Diagnostic, len(h.diags))
-		for i, d := range h.diags {
+		inBrowser := browser == nil || browser[filepath.Clean(h.path)] || browser[canonicalPath(h.path)]
+		var diags []diag.Diagnostic
+		for _, d := range h.diags {
+			if d.Code == diag.CodeExportCollision && serverTree && !inBrowser {
+				continue
+			}
+			if d.Code == diag.CodeEnvNotExposed && (serverTree || serverRendered) && !inBrowser {
+				continue
+			}
 			if d.Code == diag.CodeEnvNotExposed {
 				d.Hint = b.envNotExposedHint(d)
 			}
-			diags[i] = d
+			diags = append(diags, d)
+		}
+		if len(diags) == 0 {
+			continue
 		}
 		mods = append(mods, &bundler.Module{Path: h.path, Diagnostics: diags})
 		out = append(out, diags...)

@@ -71,7 +71,7 @@ same shape, so read the notes under the table before comparing two of them.
 | Go net/http (baseline) | 71,466 | 0 ms | 2 ms | 0 |
 
 Self-hosted servers that have Node or Bun should set `ssr.apiRuntime: "node"`;
-`krate build` prints warning KR7161 to suggest it.
+Docker builds and worker-tuned configs print warning KR7161 to suggest it.
 
 - **Krate - Go API route (sidecar, direct)** is the compiled Go sidecar,
   load-tested directly. It bypasses `krate serve`, so it is closer to a bare Go
