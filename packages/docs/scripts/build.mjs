@@ -22,18 +22,12 @@ const siteURL = 'https://krate.js.org';
 /** Group heading for a page: its top-level directory, or "Overview". */
 function section(rel) {
   const i = rel.indexOf('/');
-  if (i < 0) return 'Overview';
+  if (i === -1) return 'Overview';
   const dir = rel.slice(0, i).replace(/-/g, ' ');
   return dir.charAt(0).toUpperCase() + dir.slice(1);
 }
 
-/** The docs site URL of a page, e.g. features/llms-txt.md -> /docs/features/llms-txt/. */
-function siteURLOf(rel) {
-  const slug = rel.replace(/\.mdx?$/, '').replace(/(^|\/)index$/, '');
-  return `${siteURL}/docs/${slug ? `${slug}/` : ''}`;
-}
-
-/** Renders INDEX.md (relative links) and llms.txt (site URLs) from page records. */
+/** Renders INDEX.md and llms.txt, both with links relative to the package, from page records. */
 export function renderIndexes(pages, version) {
   const groups = new Map();
   for (const p of pages) {

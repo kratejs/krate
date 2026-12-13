@@ -109,7 +109,7 @@ async function loadOnce(browser, url) {
     let hydrated = false;
     try {
       await page.click('button', { timeout: 3000 });
-      await page.waitForFunction(() => document.body.innerText.includes('Count: 1'), null, { timeout: 3000 });
+      await page.waitForFunction(() => document.body.textContent.includes('Count: 1'), null, { timeout: 3000 });
       hydrated = true;
     } catch {
       // reported below
