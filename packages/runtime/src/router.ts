@@ -35,6 +35,10 @@ const PERSISTENT_SCRIPT_RE = /\/chunks\/(?:(?:runtime|router)\.[^/]+|c\/[^/]+)\.
  */
 declare const __KRATE_NO_INTERCEPT__: true | undefined;
 declare const __KRATE_NO_VIEW_TRANSITIONS__: true | undefined;
+declare const __KRATE_NO_DEV__: true | undefined;
+declare const __KRATE_NO_VIEWPORT_PREFETCH__: true | undefined;
+declare const __KRATE_NO_GET_FORMS__: true | undefined;
+declare const __KRATE_NO_LOADING_OVERLAY__: true | undefined;
 
 function runtimeConfig(): KrateRuntimeConfig {
   return siteConfig();
@@ -56,6 +60,7 @@ function normPath(p: string): string {
 }
 
 function devWarn(msg: string): void {
+  if (typeof __KRATE_NO_DEV__ !== 'undefined') return;
   if (!runtimeConfig().dev) return;
   try {
     console.warn('[krate router] ' + msg);
@@ -149,6 +154,8 @@ interface CachedDoc {
   url: string;
   status: number;
   at: number;
+  /** Parsed document from prefetch asset warming, reused at commit time. */
+  doc?: Document;
 }
 
 // Router state (module scope, survives reinitRouter).
@@ -217,6 +224,14 @@ const SCROLL_HISTORY_MAX = 50;
 const prefetchedAssets = new Set<string>();
 const PREFETCHED_ASSETS_MAX = 128;
 
+/** Script URLs already loaded in this document (survives the 250-entry resource-timing cap). */
+const loadedAssets = new Set<string>();
+const LOADED_ASSETS_MAX = 512;
+
+/** Trailing-slash redirects learned from responses (requested key -> canonical key). */
+const canonicalUrls = new Map<string, string>();
+const CANONICAL_URLS_MAX = 64;
+
 const errorPageCache = new Map<string, string | null>();
 
 /**
@@ -237,7 +252,7 @@ let loadingTimer: ReturnType<typeof setTimeout> | undefined;
 
 /** Output prefix of intercepting-route fragments (see the compiler's parallel.go). */
 const INTERCEPT_PREFIX = '_krate/i';
-const PREFETCH_DELAY = 200;
+const PREFETCH_DELAY = 65;
 /** How long a navigation must be pending before the loading.tsx UI shows. */
 const LOADING_DELAY_MS = 100;
 /** Attribute set on <html> while a navigation is loading. */
@@ -260,6 +275,36 @@ function cacheKey(url: string): string {
   } catch {
     return url;
   }
+}
+
+/** Resolves a cache key through any learned trailing-slash redirect. */
+function fetchKey(key: string): string {
+  return canonicalUrls.get(key) || key;
+}
+
+/** Records a same-origin trailing-slash redirect so later fetches skip the 301. */
+function noteSlashRedirect(requestedKey: string, finalUrl: string): void {
+  const finalKey = cacheKey(finalUrl);
+  if (finalKey === requestedKey) return;
+  try {
+    const a = new URL(requestedKey);
+    const b = new URL(finalKey);
+    if (a.origin !== b.origin || a.search !== b.search) return;
+    if (normPath(a.pathname) !== normPath(b.pathname)) return;
+  } catch {
+    return;
+  }
+  canonicalUrls.delete(requestedKey);
+  if (canonicalUrls.size >= CANONICAL_URLS_MAX) {
+    const oldest = canonicalUrls.keys().next().value;
+    if (oldest !== undefined) canonicalUrls.delete(oldest);
+  }
+  canonicalUrls.set(requestedKey, finalKey);
+}
+
+function rememberAsset(url: string): void {
+  if (!url || loadedAssets.has(url) || loadedAssets.size >= LOADED_ASSETS_MAX) return;
+  loadedAssets.add(url);
 }
 
 function pathOf(url: string): string {
@@ -424,10 +469,16 @@ export function invalidatePrefetchCache(url?: string): void {
     return;
   }
   const key = cacheKey(url);
+  const canon = fetchKey(key);
   prefetchCache.delete(key);
   prefetchInflight.delete(key);
+  if (canon !== key) {
+    prefetchCache.delete(canon);
+    prefetchInflight.delete(canon);
+  }
   historyDocs.forEach((doc, k) => {
-    if (cacheKey(doc.url) === key) historyDocs.delete(k);
+    const dk = cacheKey(doc.url);
+    if (dk === key || dk === canon) historyDocs.delete(k);
   });
 }
 
@@ -539,8 +590,14 @@ function newStylesheetURLs(doc: Document, baseUrl: string): string[] {
  * navigation imported and that the current head no longer lists.
  */
 function loadedAssetURLs(): Set<string> {
-  const loaded = new Set<string>();
-  document.querySelectorAll('script[src]').forEach((s) => loaded.add((s as HTMLScriptElement).src));
+  const loaded = new Set<string>(loadedAssets);
+  document.querySelectorAll('script[src]').forEach((s) => {
+    const src = (s as HTMLScriptElement).src;
+    if (src) {
+      loaded.add(src);
+      rememberAsset(src);
+    }
+  });
   try {
     for (const e of performance.getEntriesByType('resource')) loaded.add(e.name);
   } catch {
@@ -550,10 +607,11 @@ function loadedAssetURLs(): Set<string> {
 }
 
 function prefetchPage(url: string): Promise<void> {
-  const key = cacheKey(url);
-  const cached = prefetchCache.get(key);
+  const rawKey = cacheKey(url);
+  const key = fetchKey(rawKey);
+  const cached = prefetchCache.get(key) || prefetchCache.get(rawKey);
   if (cached && now() - cached.at <= prefetchTTL()) return Promise.resolve();
-  const inflight = prefetchInflight.get(key);
+  const inflight = prefetchInflight.get(key) || prefetchInflight.get(rawKey);
   if (inflight) return inflight;
   const p: Promise<void> = fetch(key, { headers: { Accept: 'text/html' }, credentials: 'same-origin' })
     .then(async (res) => {
@@ -566,10 +624,15 @@ function prefetchPage(url: string): Promise<void> {
       if (!(isHTMLType(ct) || (ct === '' && looksLikeHTML(html)))) return;
       // Invalidated while in flight: the response is stale.
       if (prefetchInflight.get(key) !== p) return;
-      cachePut(key, { html, url: finalUrl, status: res.status, at: now() });
+      noteSlashRedirect(rawKey, finalUrl);
       // Warm the route's stylesheets and scripts too, so the navigation does
-      // not wait on them before the swap.
+      // not wait on them before the swap. Keep the parsed document so commit
+      // does not parse the same HTML string a second time.
       const doc = new DOMParser().parseFromString(html, 'text/html');
+      const entry: CachedDoc = { html, url: finalUrl, status: res.status, at: now(), doc };
+      cachePut(key, entry);
+      const finalKey = cacheKey(finalUrl);
+      if (finalKey !== key) cachePut(finalKey, entry);
       for (const sheet of newStylesheetURLs(doc, finalUrl)) prefetchAsset(sheet, 'style');
       for (const asset of pageAssetURLs(doc, finalUrl, loadedAssetURLs())) prefetchAsset(asset);
     })
@@ -661,6 +724,22 @@ function prefetchHoverHandler(e: Event): void {
   prefetchTimers.set(a, timer);
 }
 
+// Cancel a pending hover timer when the pointer or focus leaves the link, so
+// sweeping across a navigation list does not fire a burst of SSR requests.
+function prefetchCancelHandler(e: Event): void {
+  const t = e.target as Element | null;
+  if (!t || typeof t.closest !== 'function') return;
+  const a = t.closest('a[data-prefetch]') as HTMLAnchorElement | null;
+  if (!a) return;
+  const related = (e as MouseEvent | FocusEvent).relatedTarget as Node | null;
+  if (related && a.contains(related)) return;
+  const timer = prefetchTimers.get(a);
+  if (timer) {
+    clearTimeout(timer);
+    prefetchTimers.delete(a);
+  }
+}
+
 // A press (touch, or a pointer about to click) is a stronger signal than a
 // hover: prefetch right away, so the click finds the document in flight.
 function prefetchPressHandler(e: Event): void {
@@ -678,6 +757,7 @@ function prefetchPressHandler(e: Event): void {
 const PRESS_EVENTS = ['touchstart', typeof PointerEvent === 'function' ? 'pointerdown' : 'mousedown'];
 
 function observePrefetchLinks(): void {
+  if (typeof __KRATE_NO_VIEWPORT_PREFETCH__ !== 'undefined') return;
   viewportPrefetched = 0;
   if (!prefetchObserver || savingData()) return;
   document.querySelectorAll('a[data-prefetch]').forEach((a) => {
@@ -688,8 +768,10 @@ function observePrefetchLinks(): void {
 function setupPrefetch(): void {
   document.addEventListener('mouseover', prefetchHoverHandler);
   document.addEventListener('focusin', prefetchHoverHandler);
+  document.addEventListener('mouseout', prefetchCancelHandler);
+  document.addEventListener('focusout', prefetchCancelHandler);
   for (const name of PRESS_EVENTS) document.addEventListener(name, prefetchPressHandler, { passive: true });
-  if (typeof IntersectionObserver !== 'undefined') {
+  if (typeof __KRATE_NO_VIEWPORT_PREFETCH__ === 'undefined' && typeof IntersectionObserver !== 'undefined') {
     prefetchObserver = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
@@ -709,51 +791,6 @@ function setupPrefetch(): void {
       { rootMargin: '200px' }
     );
     observePrefetchLinks();
-  }
-}
-
-/**
- * Inject Speculation Rules so the browser prefetches same-origin links ahead
- * of hover, where supported. Falls back to the JS prefetch path elsewhere.
- */
-function setupSpeculationRules(): void {
-  const supports = typeof HTMLScriptElement !== 'undefined' ? (HTMLScriptElement as any).supports : undefined;
-  if (typeof supports !== 'function' || !supports('speculationrules')) return;
-  // An inline speculation-rules script needs a CSP hash or keyword that is not
-  // honoured next to script hashes, so under a CSP meta the JS prefetch path
-  // is used instead of emitting a blocked script.
-  if (document.querySelector('meta[http-equiv="Content-Security-Policy" i]')) return;
-  if (savingData()) return;
-  try {
-    const script = document.createElement('script');
-    script.type = 'speculationrules';
-    const bp = basePath();
-    script.textContent = JSON.stringify({
-      prefetch: [
-        {
-          where: {
-            and: [
-              { href_matches: bp + '/*' },
-              { not: { href_matches: bp + '/__krate/*' } },
-              { not: { href_matches: bp + '/api/*' } },
-            ],
-          },
-          eagerness: 'moderate',
-        },
-      ],
-    });
-    // A CSP sent as a header cannot be read from here: when it blocks the
-    // inline script, drop it and leave prefetching to the JS path.
-    const onViolation = (e: any): void => {
-      if (e && e.blockedURI === 'inline' && String(e.effectiveDirective || e.violatedDirective || '').startsWith('script-src')) {
-        script.remove();
-        document.removeEventListener('securitypolicyviolation', onViolation);
-      }
-    };
-    document.addEventListener('securitypolicyviolation', onViolation);
-    document.head.appendChild(script);
-  } catch {
-    /* ignore */
   }
 }
 
@@ -787,6 +824,7 @@ function appRoot(doc: Document): HTMLElement {
 // interactive). A navigation still pending after LOADING_DELAY_MS overlays the
 // loading.tsx template, if the page has one, so a fast response never flashes it.
 function beginTransition(): void {
+  if (typeof __KRATE_NO_LOADING_OVERLAY__ !== 'undefined') return;
   if (loadingTimer !== undefined) clearTimeout(loadingTimer);
   loadingTimer = setTimeout(() => {
     loadingTimer = undefined;
@@ -801,6 +839,7 @@ function beginTransition(): void {
 }
 
 function endTransition(): void {
+  if (typeof __KRATE_NO_LOADING_OVERLAY__ !== 'undefined') return;
   if (loadingTimer !== undefined) {
     clearTimeout(loadingTimer);
     loadingTimer = undefined;
@@ -1018,6 +1057,8 @@ function preloadScripts(doc: Document, baseUrl: string, scripts: PendingScript[]
     if (loaded.has(href)) return;
     loaded.add(href);
     const link = document.createElement('link');
+    const rel = module ? 'modulepreload' : 'preload';
+    if (link.relList && typeof link.relList.supports === 'function' && !link.relList.supports(rel)) return;
     if (module) link.rel = 'modulepreload';
     else {
       link.rel = 'preload';
@@ -1056,7 +1097,10 @@ function loadScript(script: PendingScript): Promise<boolean> {
     // Only page scripts are disposable across navigations; the shared runtime
     // and component chunks stay in place.
     if (!PERSISTENT_SCRIPT_RE.test(script.src)) s.setAttribute('data-krate-spa', '');
-    s.onload = () => resolve(true);
+    s.onload = () => {
+      rememberAsset(script.src);
+      resolve(true);
+    };
     s.onerror = () => resolve(false);
     document.body.appendChild(s);
   });
@@ -1296,6 +1340,7 @@ interface LoadedDoc {
   html: string;
   url: string;
   status: number;
+  doc?: Document;
 }
 
 type LoadResult = { ok: true; doc: LoadedDoc } | { ok: false; hard: string } | { ok: false; aborted: true };
@@ -1320,21 +1365,38 @@ function historyHit(req: NavRequest): LoadedDoc | undefined {
   return doc && pathOf(doc.url) === pathOf(req.url) ? doc : undefined;
 }
 
+function awaitOrAbort(p: Promise<void>, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    signal.addEventListener('abort', done, { once: true });
+    p.then(done, done);
+  });
+}
+
 async function loadDocument(req: NavRequest, signal: AbortSignal): Promise<LoadResult> {
-  const key = cacheKey(req.url);
+  const rawKey = cacheKey(req.url);
+  const key = fetchKey(rawKey);
   const stored = historyHit(req);
   if (stored) return { ok: true, doc: { html: stored.html, url: req.url, status: stored.status } };
   if (!req.bypassCache) {
-    const inflight = prefetchInflight.get(key);
-    if (inflight) await inflight;
+    const inflight = prefetchInflight.get(key) || prefetchInflight.get(rawKey);
+    if (inflight) await awaitOrAbort(inflight, signal);
     if (signal.aborted) return { ok: false, aborted: true };
-    const hit = cacheTake(key);
+    const hit = cacheTake(key) || (key !== rawKey ? cacheTake(rawKey) : undefined);
     if (hit) {
+      // Remove the alias key too so a consumed prefetch is not returned twice.
+      const finalKey = cacheKey(hit.url);
+      if (finalKey !== key) prefetchCache.delete(finalKey);
+      if (rawKey !== key) prefetchCache.delete(rawKey);
       // The prefetch fetched the URL without its fragment: keep the one the
       // link asked for, so `/docs/page#section` still scrolls to the section.
       const hash = new URL(req.url, location.href).hash;
       const target = hash && !new URL(hit.url, location.href).hash ? hit.url + hash : hit.url;
-      return { ok: true, doc: { html: hit.html, url: target, status: hit.status } };
+      return { ok: true, doc: { html: hit.html, url: target, status: hit.status, doc: hit.doc } };
     }
   }
   // Only a document that has to come from the network can show the loading
@@ -1361,6 +1423,7 @@ async function loadDocument(req: NavRequest, signal: AbortSignal): Promise<LoadR
   if (new URL(finalUrl, location.href).origin !== location.origin) {
     return { ok: false, hard: finalUrl };
   }
+  noteSlashRedirect(rawKey, finalUrl);
   const ct = res.headers.get('content-type') || '';
   let body = '';
   try {
@@ -1434,7 +1497,7 @@ function buildOf(doc: Document): string {
 let loadedBuild: string | undefined;
 
 async function commitDocument(loaded: LoadedDoc, req: NavRequest, seq: number): Promise<void> {
-  const doc = new DOMParser().parseFromString(loaded.html, 'text/html');
+  const doc = loaded.doc || new DOMParser().parseFromString(loaded.html, 'text/html');
   const url = loaded.url;
   // A document of another build (a deploy since this page loaded) brings that
   // build's islands and page scripts. Next to the modules already running (a
@@ -1780,6 +1843,7 @@ function clearBetween(start: Node, end: Node): void {
 }
 
 function syncLoadingTemplate(liveRoot: Element, nextRoot: Element): void {
+  if (typeof __KRATE_NO_LOADING_OVERLAY__ !== 'undefined') return;
   const sel = ':scope > template[data-krate-loading]';
   liveRoot.querySelectorAll(sel).forEach((t) => t.remove());
   nextRoot.querySelectorAll(sel).forEach((t) => liveRoot.appendChild(document.importNode(t, true)));
@@ -2497,13 +2561,12 @@ export function initRouter(): void {
   }
 
   document.addEventListener('click', clickHandler);
-  document.addEventListener('submit', submitHandler as EventListener);
+  if (typeof __KRATE_NO_GET_FORMS__ === 'undefined') document.addEventListener('submit', submitHandler as EventListener);
   window.addEventListener('popstate', popstateHandler);
   window.addEventListener('krate:revalidate', revalidateHandler);
   window.addEventListener('pagehide', pagehideHandler);
   window.addEventListener('pageshow', pageshowHandler);
   setupPrefetch();
-  setupSpeculationRules();
   refreshPageBindings();
 }
 
@@ -2522,13 +2585,15 @@ export function destroyRouter(): void {
   loadedBuild = undefined;
   if ((globalThis as any)[LIVE_ROUTER] === krateRouter) delete (globalThis as any)[LIVE_ROUTER];
   document.removeEventListener('click', clickHandler);
-  document.removeEventListener('submit', submitHandler as EventListener);
+  if (typeof __KRATE_NO_GET_FORMS__ === 'undefined') document.removeEventListener('submit', submitHandler as EventListener);
   window.removeEventListener('popstate', popstateHandler);
   window.removeEventListener('krate:revalidate', revalidateHandler);
   window.removeEventListener('pagehide', pagehideHandler);
   window.removeEventListener('pageshow', pageshowHandler);
   document.removeEventListener('mouseover', prefetchHoverHandler);
   document.removeEventListener('focusin', prefetchHoverHandler);
+  document.removeEventListener('mouseout', prefetchCancelHandler);
+  document.removeEventListener('focusout', prefetchCancelHandler);
   for (const name of PRESS_EVENTS) document.removeEventListener(name, prefetchPressHandler);
   for (const timer of prefetchTimers.values()) clearTimeout(timer);
   prefetchTimers = new Map();
@@ -2541,6 +2606,8 @@ export function destroyRouter(): void {
   navSeq++;
   prefetchCache.clear();
   prefetchInflight.clear();
+  loadedAssets.clear();
+  canonicalUrls.clear();
   historyDocs.clear();
   initialKey = '';
   cacheGen++;

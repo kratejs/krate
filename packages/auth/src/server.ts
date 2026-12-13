@@ -16,6 +16,7 @@ interface AmbientCookies {
 }
 
 interface Ambient {
+  scope: object;
   headers: Headers;
   url: string;
   writable: boolean;
@@ -29,10 +30,18 @@ function readStore(name: string): any {
 
 function ambient(): Ambient | null {
   const action = readStore("krate.action.store");
-  if (action?.headers) return { headers: action.headers, url: String(action.url ?? "/"), writable: true, cookies: action.cookies };
+  if (action?.headers) return { scope: action, headers: action.headers, url: String(action.url ?? "/"), writable: true, cookies: action.cookies };
   const render = readStore("krate.request.store");
-  if (render?.headers) return { headers: render.headers, url: String(render.url ?? "/"), writable: false };
+  if (render?.headers) return { scope: render, headers: render.headers, url: String(render.url ?? "/"), writable: false };
   return null;
+}
+
+// Per-request session memo: calling auth() across generateMetadata, layouts,
+// pages and server components in one request runs readSession() once.
+const sessionMemo = new WeakMap<object, Map<ResolvedConfig, Promise<Session | null>>>();
+
+function clearSessionMemo(scope: object): void {
+  sessionMemo.delete(scope);
 }
 
 const FORWARDED = ["cookie", "host", "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip", "user-agent", "cf-connecting-ip"];
@@ -143,6 +152,7 @@ export interface SignOutOptions {
 // its Location becomes a thrown redirect (or the returned URL with redirect:false).
 async function finish(ctx: RequestContext, amb: Ambient, response: Response, redirect: boolean): Promise<string | undefined> {
   applyCookies(amb, response.headers.getSetCookie());
+  clearSessionMemo(amb.scope);
   const location = response.headers.get("location");
   if (!location) {
     if (response.status >= 400) throw new AuthError("Configuration", `auth responded with ${response.status}`, response.status);
@@ -241,15 +251,29 @@ export async function serverSignOut(config: ResolvedConfig, options: SignOutOpti
 // Server actions and route handlers also pick up a refreshed session cookie.
 export async function scopedSession(config: ResolvedConfig): Promise<Session | null> {
   const amb = requireScope("auth", false);
-  const ctx = createContext(config, scopeRequest(amb));
-  const jar = amb.writable ? new ResponseCookies() : undefined;
-  const state = await readSession(ctx, jar);
-  if (jar) {
-    try {
-      applyCookies(amb, jar.list());
-    } catch (err) {
-      config.logger.debug("SessionCookieSkipped", err);
-    }
+  let byConfig = sessionMemo.get(amb.scope);
+  const cached = byConfig?.get(config);
+  if (cached) return cached;
+  if (!byConfig) {
+    byConfig = new Map();
+    sessionMemo.set(amb.scope, byConfig);
   }
-  return state.session;
+  const p = (async () => {
+    const ctx = createContext(config, scopeRequest(amb));
+    const jar = amb.writable ? new ResponseCookies() : undefined;
+    const state = await readSession(ctx, jar);
+    if (jar) {
+      try {
+        applyCookies(amb, jar.list());
+      } catch (err) {
+        config.logger.debug("SessionCookieSkipped", err);
+      }
+    }
+    return state.session;
+  })();
+  byConfig.set(config, p);
+  p.catch(() => {
+    if (byConfig?.get(config) === p) byConfig.delete(config);
+  });
+  return p;
 }

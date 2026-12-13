@@ -62,6 +62,8 @@ type runtimeChunkOptions struct {
 	// NoViewTransitions drops the router's View Transitions code (the site
 	// config turns them off).
 	NoViewTransitions bool
+	// ViewportPrefetch is true when the site config sets prefetch: "viewport".
+	ViewportPrefetch bool
 	// SplitRouter writes the SPA router as a chunk of its own, loaded after
 	// the page has settled, instead of putting it in the runtime chunk.
 	SplitRouter bool
@@ -386,6 +388,7 @@ func (b *Builder) runtimeChunkOptions(results []*PageResult) runtimeChunkOptions
 		Trim:              !b.DevMode,
 		Usage:             usage,
 		NoViewTransitions: b.viewTransitionsOff(),
+		ViewportPrefetch:  b.Cfg.Prefetch == "viewport",
 		Features:          &b.runtimeFeatures,
 		Router:            &routerChunk{},
 		SplitRouter:       b.Cfg.SPAEnabled() && !b.NativeTarget && !usage.Unknown,

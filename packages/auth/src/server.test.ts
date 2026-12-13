@@ -264,3 +264,40 @@ describe("server-side credentials signIn", () => {
     expect(err.type).toBe("AccessDenied");
   });
 });
+
+describe("scoped auth() memoization", () => {
+  it("reads the session at most once per request scope across concurrent and sequential calls", async () => {
+    let reads = 0;
+    const auth = defineAuth({
+      secret: SECRET,
+      providers: [
+        credentials({
+          async authorize() {
+            return { id: "u1", email: "a@b.c" };
+          },
+        }),
+      ],
+      callbacks: {
+        async session({ session }) {
+          reads++;
+          return session;
+        },
+      },
+    });
+    const login = scope();
+    await login.run(() => auth.signIn("credentials", { email: "a@b.c", redirect: false }));
+    const cookies = Object.fromEntries(login.jar.sets.map((c) => [c.name, c.value]));
+    const req1 = scope(cookies);
+    const [a, b] = await req1.run(() => Promise.all([auth.auth(), auth.auth()]));
+    const c = await req1.run(() => auth.auth());
+    expect(a?.user?.email).toBe("a@b.c");
+    expect(b).toEqual(a);
+    expect(c).toEqual(a);
+    expect(reads).toBe(1);
+    // A separate request scope reads fresh.
+    const req2 = scope(cookies);
+    const d = await req2.run(() => auth.auth());
+    expect(d?.user?.email).toBe("a@b.c");
+    expect(reads).toBe(2);
+  });
+});
