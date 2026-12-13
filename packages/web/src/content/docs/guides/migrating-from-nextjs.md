@@ -92,6 +92,11 @@ found before listing individual files:
 data under the top-level `preflight` key, and each entry in `manual` carries a
 `severity` of `"blocker"` or `"advisory"`.
 
+Agents get the same summary through MCP. The `migrate_nextjs` tool returns it as
+a `preflight` object and as the formatted `preflightText`, then the plan itself.
+It is listed automatically when the project has a `next.config.*` file or a
+`next` dependency; see [MCP](/docs/features/mcp/).
+
 The migration also updates `package.json` (it is backed up like every other
 file, so it never needs `--force`; pass `--no-update-package` to leave it alone,
 and `--update-package` is still accepted). The plan lists each change:

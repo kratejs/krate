@@ -18,12 +18,22 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/pluginapi"
 )
 
-// mcpClientTarget describes one project-scoped MCP client config file.
+// mcpClientTarget describes one MCP client config file.
 type mcpClientTarget struct {
-	Client     string
-	RelPath    string
-	ServersKey string
-	Entry      mcpStdioEntry
+	Client  string
+	RelPath string
+	// ServersPath is the JSON key path to the servers object, for example
+	// {"mcpServers"} or {"mcp", "servers"}. Unused for TOML targets.
+	ServersPath []string
+	// TOML marks a TOML config (Codex), merged by appending a table.
+	TOML bool
+	// UserLevel marks a config that lives under the user's home directory
+	// instead of the project. It is written only when named in --client.
+	UserLevel bool
+	// Default marks the clients written when --client is not given.
+	Default bool
+	// Build returns the JSON entry for the krate server.
+	Build func(command string, args []string) any
 }
 
 type mcpStdioEntry struct {
@@ -32,25 +42,40 @@ type mcpStdioEntry struct {
 	Args    []string `json:"args"`
 }
 
+// mcpOpenCodeEntry is opencode's local server shape: the command is one array.
+type mcpOpenCodeEntry struct {
+	Type    string   `json:"type"`
+	Command []string `json:"command"`
+}
+
+func stdioEntry(typ string) func(string, []string) any {
+	return func(command string, args []string) any {
+		return mcpStdioEntry{Type: typ, Command: command, Args: args}
+	}
+}
+
 var mcpClientTargets = []mcpClientTarget{
+	{Client: "claude", RelPath: ".mcp.json", ServersPath: []string{"mcpServers"}, Default: true, Build: stdioEntry("")},
+	{Client: "cursor", RelPath: ".cursor/mcp.json", ServersPath: []string{"mcpServers"}, Default: true, Build: stdioEntry("")},
+	{Client: "vscode", RelPath: ".vscode/mcp.json", ServersPath: []string{"servers"}, Default: true, Build: stdioEntry("stdio")},
+	{Client: "gemini", RelPath: ".gemini/settings.json", ServersPath: []string{"mcpServers"}, Build: stdioEntry("")},
 	{
-		Client:     "claude",
-		RelPath:    ".mcp.json",
-		ServersKey: "mcpServers",
-		Entry:      mcpStdioEntry{Command: "krate", Args: []string{"mcp"}},
+		Client: "opencode", RelPath: "opencode.json", ServersPath: []string{"mcp", "servers"},
+		Build: func(command string, args []string) any {
+			return mcpOpenCodeEntry{Type: "local", Command: append([]string{command}, args...)}
+		},
 	},
-	{
-		Client:     "cursor",
-		RelPath:    ".cursor/mcp.json",
-		ServersKey: "mcpServers",
-		Entry:      mcpStdioEntry{Command: "krate", Args: []string{"mcp"}},
-	},
-	{
-		Client:     "vscode",
-		RelPath:    ".vscode/mcp.json",
-		ServersKey: "servers",
-		Entry:      mcpStdioEntry{Type: "stdio", Command: "krate", Args: []string{"mcp"}},
-	},
+	{Client: "codex", RelPath: ".codex/config.toml", TOML: true},
+	{Client: "windsurf", RelPath: ".codeium/windsurf/mcp_config.json", ServersPath: []string{"mcpServers"}, UserLevel: true, Build: stdioEntry("")},
+}
+
+// mcpClientNames lists every client name --client accepts, besides "all".
+func mcpClientNames() []string {
+	names := make([]string, len(mcpClientTargets))
+	for i, t := range mcpClientTargets {
+		names[i] = t.Client
+	}
+	return names
 }
 
 // mcpInstallStatus classifies what mcp install does for one client file.
@@ -62,6 +87,9 @@ const (
 	mcpInstallOverwritten mcpInstallStatus = "overwritten"
 	mcpInstallUnchanged   mcpInstallStatus = "unchanged"
 	mcpInstallConflict    mcpInstallStatus = "conflict"
+	// mcpInstallSnippet means the file cannot be merged safely, so nothing is
+	// written and the snippet to add by hand is printed instead.
+	mcpInstallSnippet mcpInstallStatus = "snippet"
 )
 
 type mcpInstallOptions struct {
@@ -75,6 +103,9 @@ type mcpInstallOptions struct {
 	// AllowTasks adds `--allow-tasks <list>` to every entry's args so the
 	// client starts the server with those gated tools enabled.
 	AllowTasks []string
+	// Home is the user's home directory, used by user-level clients such as
+	// windsurf. Empty means os.UserHomeDir.
+	Home string
 }
 
 // mcpInstallTasks are the gated task names `--allow-tasks` accepts.
@@ -136,22 +167,31 @@ type mcpInstallResult struct {
 	AbsPath string
 	Status  mcpInstallStatus
 	Content []byte
+	// Display is the path shown to the user; it is "~/..." for user-level files.
+	Display string
+	// Snippet is the text to add by hand when Status is mcpInstallSnippet.
+	Snippet string
 }
 
 func printMCPInstallUsage(w io.Writer) {
-	writeHelp(w, "Usage: krate mcp install [dir] [--client claude|cursor|vscode|all] [--allow-tasks L] [--dry-run] [--force]\n\n")
-	writeHelp(w, "Write project-scoped MCP client config files for `krate mcp`.\n")
-	writeHelp(w, "Merges into existing JSON files, preserving other servers and top-level keys.\n\n")
-	writeHelp(w, "Clients:\n")
+	writeHelp(w, "Usage: krate mcp install [dir] [--client C[,C...]|all] [--allow-tasks L] [--dry-run] [--force]\n\n")
+	writeHelp(w, "Write MCP client config files for `krate mcp`.\n")
+	writeHelp(w, "Merges into existing files, preserving other servers and keys. A TOML or JSON file that\n")
+	writeHelp(w, "cannot be merged safely is left alone and the snippet to add is printed.\n\n")
+	writeHelp(w, "Clients (project files, written by default unless noted):\n")
 	writeHelp(w, "  claude    .mcp.json (Claude Code)\n")
 	writeHelp(w, "  cursor    .cursor/mcp.json (Cursor)\n")
 	writeHelp(w, "  vscode    .vscode/mcp.json (VS Code)\n")
-	writeHelp(w, "  all       All of the above (default)\n\n")
+	writeHelp(w, "  gemini    .gemini/settings.json (Gemini CLI), only with --client\n")
+	writeHelp(w, "  opencode  opencode.json (opencode), only with --client\n")
+	writeHelp(w, "  codex     .codex/config.toml (OpenAI Codex CLI, trusted projects only), only with --client\n")
+	writeHelp(w, "  windsurf  ~/.codeium/windsurf/mcp_config.json (Windsurf, user-level), only by naming it\n")
+	writeHelp(w, "  all       Every project client above (not windsurf)\n\n")
 	writeHelp(w, "Flags:\n")
-	writeHelp(w, "  --client C  Client to configure: claude, cursor, vscode, or all (default: all)\n")
+	writeHelp(w, "  --client C  Clients to configure: a name or comma list, or all (default: claude,cursor,vscode)\n")
 	writeHelp(w, "  --allow-tasks L  Start the server with gated tools enabled: dev, browser, typecheck, format, test (comma list)\n")
 	writeHelp(w, "  --dry-run   Print planned changes without writing files\n")
-	writeHelp(w, "  --force     Replace an existing differing \"krate\" entry\n")
+	writeHelp(w, "  --force     Replace an existing differing \"krate\" entry (JSON and Codex TOML files)\n")
 }
 
 func runMCPInstall(flags cliFlags, rest []string) {
@@ -220,21 +260,62 @@ func formatMCPInstallErrors(errs []error) string {
 	return b.String()
 }
 
+// validMCPClientFlag reports whether a --client value names known clients.
+func validMCPClientFlag(val string) bool {
+	_, err := selectMCPInstallTargets(val)
+	return err == nil
+}
+
+// selectMCPInstallTargets resolves --client. Empty picks the default
+// clients, "all" every project-scoped client, and a comma list the named ones
+// (user-level clients are reachable only by name).
 func selectMCPInstallTargets(client string) ([]mcpClientTarget, error) {
-	if client == "" || client == "all" {
-		out := make([]mcpClientTarget, len(mcpClientTargets))
-		copy(out, mcpClientTargets)
+	var out []mcpClientTarget
+	switch client {
+	case "":
+		for _, t := range mcpClientTargets {
+			if t.Default {
+				out = append(out, t)
+			}
+		}
+		return out, nil
+	case "all":
+		for _, t := range mcpClientTargets {
+			if !t.UserLevel {
+				out = append(out, t)
+			}
+		}
 		return out, nil
 	}
-	for _, t := range mcpClientTargets {
-		if t.Client == client {
-			return []mcpClientTarget{t}, nil
+	seen := map[string]bool{}
+	for _, name := range strings.Split(client, ",") {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			continue
+		}
+		found := false
+		for _, t := range mcpClientTargets {
+			if t.Client == name {
+				out = append(out, t)
+				seen[name] = true
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, diag.Diagnostic{
+				Message: fmt.Sprintf("unknown MCP client %q", name),
+				Hint:    "pass --client with " + strings.Join(mcpClientNames(), ", ") + ", or all",
+			}
 		}
 	}
-	return nil, diag.Diagnostic{
-		Message: fmt.Sprintf("unknown MCP client %q", client),
-		Hint:    "pass --client claude, cursor, vscode, or all",
+	if len(out) == 0 {
+		return nil, diag.Diagnostic{
+			Message: "empty --client value",
+			Hint:    "pass --client with " + strings.Join(mcpClientNames(), ", ") + ", or all",
+		}
 	}
+	return out, nil
 }
 
 // installMCPConfigs plans and optionally writes MCP config files inside root.
@@ -251,18 +332,42 @@ func installMCPConfigs(root string, opts mcpInstallOptions) ([]mcpInstallResult,
 		return nil, []error{err}
 	}
 
+	command, baseArgs := "krate", []string{"mcp"}
+	if opts.Command != "" {
+		command, baseArgs = opts.Command, opts.Args
+	}
+	args := append([]string(nil), baseArgs...)
+	if len(tasks) > 0 {
+		args = append(args, "--allow-tasks", strings.Join(tasks, ","))
+	}
+
 	var results []mcpInstallResult
 	var errs []error
 	for _, t := range targets {
-		if opts.Command != "" {
-			t.Entry.Command = opts.Command
-			t.Entry.Args = opts.Args
+		base := root
+		if t.UserLevel {
+			base = opts.Home
+			if base == "" {
+				base, err = os.UserHomeDir()
+				if err != nil {
+					errs = append(errs, diag.Diagnostic{
+						Message: fmt.Sprintf("cannot find the home directory for the %s config: %v", t.Client, err),
+						Hint:    "set HOME, or drop " + t.Client + " from --client",
+					})
+					continue
+				}
+			}
 		}
-		if len(tasks) > 0 {
-			args := append([]string(nil), t.Entry.Args...)
-			t.Entry.Args = append(args, "--allow-tasks", strings.Join(tasks, ","))
+		var res mcpInstallResult
+		var terr error
+		if t.TOML {
+			res, terr = planMCPTOMLFile(base, t, command, args, opts.Force)
+		} else {
+			res, terr = planMCPConfigFile(base, t, t.Build(command, args), opts.Force)
 		}
-		res, terr := planMCPConfigFile(root, t, opts.Force)
+		if terr == nil && t.UserLevel {
+			res.Display = "~/" + t.RelPath
+		}
 		if terr != nil {
 			errs = append(errs, terr)
 			continue
@@ -278,7 +383,7 @@ func installMCPConfigs(root string, opts mcpInstallOptions) ([]mcpInstallResult,
 	}
 
 	for _, r := range results {
-		if r.Status == mcpInstallUnchanged || r.Status == mcpInstallConflict {
+		if r.Status == mcpInstallUnchanged || r.Status == mcpInstallConflict || r.Status == mcpInstallSnippet {
 			continue
 		}
 		if err := fsutil.WriteFileAtomic(r.AbsPath, r.Content, 0o644); err != nil {
@@ -292,7 +397,7 @@ func installMCPConfigs(root string, opts mcpInstallOptions) ([]mcpInstallResult,
 	return results, nil
 }
 
-func planMCPConfigFile(root string, target mcpClientTarget, force bool) (mcpInstallResult, error) {
+func planMCPConfigFile(root string, target mcpClientTarget, entry any, force bool) (mcpInstallResult, error) {
 	absPath, err := pluginapi.SafeJoin(root, target.RelPath)
 	if err != nil {
 		return mcpInstallResult{}, diag.Diagnostic{
@@ -309,7 +414,7 @@ func planMCPConfigFile(root string, target mcpClientTarget, force bool) (mcpInst
 		}
 	}
 
-	desiredBytes, err := json.Marshal(target.Entry)
+	desiredBytes, err := json.Marshal(entry)
 	if err != nil {
 		return mcpInstallResult{}, err
 	}
@@ -318,6 +423,7 @@ func planMCPConfigFile(root string, target mcpClientTarget, force bool) (mcpInst
 		Client:  target.Client,
 		RelPath: target.RelPath,
 		AbsPath: absPath,
+		Display: target.RelPath,
 	}
 
 	existing, err := os.ReadFile(absPath)
@@ -329,10 +435,9 @@ func planMCPConfigFile(root string, target mcpClientTarget, force bool) (mcpInst
 				Hint:    fmt.Sprintf("check permissions on %s and re-run `krate mcp install`", target.RelPath),
 			}
 		}
-		top := map[string]any{
-			target.ServersKey: map[string]json.RawMessage{
-				"krate": json.RawMessage(desiredBytes),
-			},
+		var top any = map[string]json.RawMessage{"krate": json.RawMessage(desiredBytes)}
+		for i := len(target.ServersPath) - 1; i >= 0; i-- {
+			top = map[string]any{target.ServersPath[i]: top}
 		}
 		formatted, merr := formatMCPJSON(top)
 		if merr != nil {
@@ -358,46 +463,14 @@ func planMCPConfigFile(root string, target mcpClientTarget, force bool) (mcpInst
 		)
 	}
 
-	var servers map[string]json.RawMessage
-	rawServers, hasServers := top[target.ServersKey]
-	if hasServers {
-		if uerr := json.Unmarshal(rawServers, &servers); uerr != nil || servers == nil {
-			return mcpInstallResult{}, diag.New(
-				target.RelPath,
-				1,
-				1,
-				fmt.Sprintf("%q in %s must be a JSON object", target.ServersKey, target.RelPath),
-				fmt.Sprintf("fix %q in %s so it is a JSON object, then re-run `krate mcp install`", target.ServersKey, target.RelPath),
-				firstSourceLine(existing),
-			)
-		}
-	} else {
-		servers = map[string]json.RawMessage{}
+	status, merr := mergeMCPServer(top, target, target.ServersPath, json.RawMessage(desiredBytes), desiredBytes, force, existing)
+	if merr != nil {
+		return mcpInstallResult{}, merr
 	}
-
-	status := mcpInstallUpdated
-	if existingKrate, hasKrate := servers["krate"]; hasKrate {
-		same, cerr := jsonSemanticallyEqual(existingKrate, desiredBytes)
-		if cerr != nil {
-			return mcpInstallResult{}, invalidJSONDiagnostic(target.RelPath, existing, cerr)
-		}
-		if same {
-			res.Status = mcpInstallUnchanged
-			return res, nil
-		}
-		if !force {
-			res.Status = mcpInstallConflict
-			return res, nil
-		}
-		status = mcpInstallOverwritten
+	if status == mcpInstallUnchanged || status == mcpInstallConflict {
+		res.Status = status
+		return res, nil
 	}
-
-	servers["krate"] = json.RawMessage(desiredBytes)
-	serversRaw, err := json.Marshal(servers)
-	if err != nil {
-		return mcpInstallResult{}, err
-	}
-	top[target.ServersKey] = json.RawMessage(serversRaw)
 
 	formatted, err := formatMCPJSON(top)
 	if err != nil {
@@ -406,6 +479,57 @@ func planMCPConfigFile(root string, target mcpClientTarget, force bool) (mcpInst
 	res.Status = status
 	res.Content = formatted
 	return res, nil
+}
+
+// mergeMCPServer walks path inside obj (creating missing objects), puts the
+// krate entry in the last object and reports what changed. obj is modified in
+// place only when the status is updated or overwritten.
+func mergeMCPServer(obj map[string]json.RawMessage, target mcpClientTarget, path []string, entry json.RawMessage, desired []byte, force bool, existing []byte) (mcpInstallStatus, error) {
+	key := path[0]
+	var child map[string]json.RawMessage
+	raw, has := obj[key]
+	if has {
+		if uerr := json.Unmarshal(raw, &child); uerr != nil || child == nil {
+			return "", diag.New(
+				target.RelPath, 1, 1,
+				fmt.Sprintf("%q in %s must be a JSON object", key, target.RelPath),
+				fmt.Sprintf("fix %q in %s so it is a JSON object, then re-run `krate mcp install`", key, target.RelPath),
+				firstSourceLine(existing),
+			)
+		}
+	} else {
+		child = map[string]json.RawMessage{}
+	}
+
+	status := mcpInstallUpdated
+	if len(path) > 1 {
+		var err error
+		status, err = mergeMCPServer(child, target, path[1:], entry, desired, force, existing)
+		if err != nil || status == mcpInstallUnchanged || status == mcpInstallConflict {
+			return status, err
+		}
+	} else {
+		if existingKrate, hasKrate := child["krate"]; hasKrate {
+			same, cerr := jsonSemanticallyEqual(existingKrate, desired)
+			if cerr != nil {
+				return "", invalidJSONDiagnostic(target.RelPath, existing, cerr)
+			}
+			if same {
+				return mcpInstallUnchanged, nil
+			}
+			if !force {
+				return mcpInstallConflict, nil
+			}
+			status = mcpInstallOverwritten
+		}
+		child["krate"] = entry
+	}
+	childRaw, err := json.Marshal(child)
+	if err != nil {
+		return "", err
+	}
+	obj[key] = json.RawMessage(childRaw)
+	return status, nil
 }
 
 func formatMCPJSON(v any) ([]byte, error) {
@@ -498,28 +622,33 @@ func printMCPInstallResults(w io.Writer, results []mcpInstallResult, dryRun bool
 		case mcpInstallCreated:
 			wouldWrite++
 			if dryRun {
-				fmt.Fprintf(w, "  %s+%s %s (%s): would create\n", cGreen, cReset, r.RelPath, r.Client)
+				fmt.Fprintf(w, "  %s+%s %s (%s): would create\n", cGreen, cReset, r.Display, r.Client)
 			} else {
-				fmt.Fprintf(w, "  %s+%s %s (%s): created\n", cGreen, cReset, r.RelPath, r.Client)
+				fmt.Fprintf(w, "  %s+%s %s (%s): created\n", cGreen, cReset, r.Display, r.Client)
 			}
 		case mcpInstallUpdated:
 			wouldWrite++
 			if dryRun {
-				fmt.Fprintf(w, "  %s+%s %s (%s): would update\n", cGreen, cReset, r.RelPath, r.Client)
+				fmt.Fprintf(w, "  %s+%s %s (%s): would update\n", cGreen, cReset, r.Display, r.Client)
 			} else {
-				fmt.Fprintf(w, "  %s+%s %s (%s): updated\n", cGreen, cReset, r.RelPath, r.Client)
+				fmt.Fprintf(w, "  %s+%s %s (%s): updated\n", cGreen, cReset, r.Display, r.Client)
 			}
 		case mcpInstallOverwritten:
 			wouldWrite++
 			if dryRun {
-				fmt.Fprintf(w, "  %s+%s %s (%s): would update (replace existing \"krate\" entry)\n", cGreen, cReset, r.RelPath, r.Client)
+				fmt.Fprintf(w, "  %s+%s %s (%s): would update (replace existing \"krate\" entry)\n", cGreen, cReset, r.Display, r.Client)
 			} else {
-				fmt.Fprintf(w, "  %s+%s %s (%s): updated (replaced existing \"krate\" entry)\n", cGreen, cReset, r.RelPath, r.Client)
+				fmt.Fprintf(w, "  %s+%s %s (%s): updated (replaced existing \"krate\" entry)\n", cGreen, cReset, r.Display, r.Client)
 			}
 		case mcpInstallUnchanged:
-			fmt.Fprintf(w, "  %s-%s %s (%s): unchanged (already configured)\n", cGray, cReset, r.RelPath, r.Client)
+			fmt.Fprintf(w, "  %s-%s %s (%s): unchanged (already configured)\n", cGray, cReset, r.Display, r.Client)
 		case mcpInstallConflict:
-			fmt.Fprintf(w, "  %s!%s %s (%s): skipped (existing \"krate\" entry differs; re-run with --force to replace)\n", cYellow, cReset, r.RelPath, r.Client)
+			fmt.Fprintf(w, "  %s!%s %s (%s): skipped (existing \"krate\" entry differs; re-run with --force to replace)\n", cYellow, cReset, r.Display, r.Client)
+		case mcpInstallSnippet:
+			fmt.Fprintf(w, "  %s!%s %s (%s): not changed (cannot merge safely); add this by hand:\n", cYellow, cReset, r.Display, r.Client)
+			for _, l := range strings.Split(strings.TrimRight(r.Snippet, "\n"), "\n") {
+				fmt.Fprintf(w, "      %s\n", l)
+			}
 		}
 	}
 	if dryRun && wouldWrite > 0 {

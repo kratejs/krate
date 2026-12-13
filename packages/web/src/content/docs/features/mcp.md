@@ -27,7 +27,7 @@ Write project-scoped MCP client configs in one command:
 krate mcp install
 ```
 
-By default this writes all three project-scoped conventions:
+By default this writes three project-scoped files:
 
 - `.mcp.json` (Claude Code: `mcpServers.krate`)
 - `.cursor/mcp.json` (Cursor: `mcpServers.krate`)
@@ -44,8 +44,29 @@ If a `"krate"` entry already exists with different settings, it is left
 untouched with a notice unless you pass `--force`. Invalid JSON files are never
 overwritten.
 
+Other clients are written only when you name them with `--client` (a name, a
+comma list, or `all` for every project-scoped client below):
+
+| Client | File | Entry |
+|--------|------|-------|
+| `gemini` | `.gemini/settings.json` | `mcpServers.krate` with `command` and `args` |
+| `opencode` | `opencode.json` | `mcp.servers.krate` with `"type": "local"` and `command` as one array |
+| `codex` | `.codex/config.toml` | `[mcp_servers.krate]` table with `command` and `args` (Codex loads project config in trusted projects only) |
+| `windsurf` | `~/.codeium/windsurf/mcp_config.json` | `mcpServers.krate`; user-level, so it is never part of `all` or the default |
+
+`--allow-tasks` is added to the args of every client format. The Codex file is
+TOML and Krate has no TOML parser here, so it only appends a new
+`[mcp_servers.krate]` table (or, with `--force`, replaces an existing krate
+table and its sub-tables) and leaves every other line alone. When it cannot do
+that safely, for example an inline or bare `mcp_servers` table or a multi-line
+string, it writes nothing and prints the snippet to add by hand.
+`windsurf` edits a file under your home directory, so name it explicitly, and
+use `--dry-run` first if you want to see the change.
+
 ```sh
-krate mcp install --client claude    # claude, cursor, vscode, or all
+krate mcp install --client claude    # one client
+krate mcp install --client codex,gemini   # a list
+krate mcp install --client all       # every project-scoped client
 krate mcp install --dry-run          # preview without writing
 krate mcp install --force            # replace an existing differing krate entry
 krate mcp install --allow-tasks typecheck   # also enable gated tools (dev, browser, typecheck, format, test)
@@ -100,13 +121,14 @@ and `workspace_symbols`. Their paths are returned as `root:path`.
 
 Omit the path to use the current working directory: `"args": ["mcp"]`.
 
-### Cursor / VS Code / opencode
+### Cursor / VS Code / Gemini CLI
 
-The shape is the same, under the client's own key:
+The shape is the same, under the client's own key. `krate mcp install` writes
+these files, plus the opencode, Codex and Windsurf formats listed above:
 
 - Cursor - `.cursor/mcp.json`
 - VS Code - `.vscode/mcp.json` (under `"servers"`)
-- opencode - `opencode.json`
+- Gemini CLI - `.gemini/settings.json`
 
 ```json
 {
@@ -136,7 +158,8 @@ server lists the **core** profile and leaves out:
 - tools another tool covers: `get_history` (alias of `list_changes`),
   `list_changes` (use `git_diff`; `undo` still reverts MCP edits), `explain`
   (use `explain_page` and `impact`) and `apply_fix` (use `edit_file`);
-- one-off migrations: `upgrade` and `migrate_nextjs`;
+- one-off migrations: `upgrade`, and `migrate_nextjs` unless the project is a
+  Next.js app (see below);
 - the visual editing tools `jsx_inspect`, `jsx_edit` and `list_components`,
   which visual editors call by name (agents edit code with
   `edit_file`);
@@ -352,6 +375,15 @@ the build step.
 
 `migrate_nextjs` is the `krate migrate nextjs` plan as data. It writes nothing;
 the apply step stays a CLI command because it backs up and overwrites many files.
+The result starts with the same preflight the CLI prints, as a structured
+`preflight` object (route readiness, planned file counts, ranked blockers and
+advisories) and as the formatted `preflightText`, followed by the file list,
+route inventory and manual items.
+
+The tool is outside the core profile, but it is listed automatically, and the
+server instructions mention it, when the project has a `next.config.*` file or a
+`next` dependency in `package.json`. Other projects do not pay for it in context,
+and it stays callable by name.
 
 ### Browser tools
 

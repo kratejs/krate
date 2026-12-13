@@ -324,7 +324,7 @@ func printCommandUsage(w io.Writer, cmd string) {
 		fmt.Fprintf(w, "Provided by the @krate/core npm wrapper, which delegates to create-krate-app.\n")
 	case "mcp":
 		fmt.Fprintf(w, "Usage: krate mcp [dir] [--http] [--host 127.0.0.1] [--port 7331] [--token TOKEN]\n")
-		fmt.Fprintf(w, "       krate mcp install [dir] [--client claude|cursor|vscode|all] [--allow-tasks L] [--dry-run] [--force]\n\n")
+		fmt.Fprintf(w, "       krate mcp install [dir] [--client C[,C...]|all] [--allow-tasks L] [--dry-run] [--force]\n\n")
 		fmt.Fprintf(w, "Run the MCP server (Model Context Protocol) over stdio by default.\n")
 		fmt.Fprintf(w, "  --http        Serve Streamable HTTP at /mcp instead\n")
 		fmt.Fprintf(w, "  --host H      HTTP bind host (default 127.0.0.1; non-loopback needs --token)\n")
@@ -495,8 +495,8 @@ func parseFlagsChecked(args []string) (cliFlags, []string, error) {
 				}
 				flags.MCPTools = val
 			case "--client":
-				if val != "claude" && val != "cursor" && val != "vscode" && val != "all" {
-					return flags, nil, fmt.Errorf("--client must be claude, cursor, vscode, or all, got %q", val)
+				if !validMCPClientFlag(val) {
+					return flags, nil, fmt.Errorf("--client must be a comma list of %s, or all, got %q", strings.Join(mcpClientNames(), ", "), val)
 				}
 				flags.MCPClient = val
 			case "--cpuprofile":

@@ -173,6 +173,17 @@ func ScanNext(root string) (*Report, error) {
 	return ScanNextWithOptions(root, ScanOptions{})
 }
 
+// IsNextProject reports whether root looks like a Next.js app the way the
+// scan decides it: a next.config.* file or a "next" entry in package.json.
+// It is cheap and reads no source files.
+func IsNextProject(root string) bool {
+	if firstExisting(root, "next.config.ts", "next.config.mjs", "next.config.js", "next.config.cjs") != "" {
+		return true
+	}
+	pkg, err := os.ReadFile(filepath.Join(root, "package.json"))
+	return err == nil && strings.Contains(string(pkg), `"next"`)
+}
+
 // ScanNextWithOptions is ScanNext with optional outputs.
 func ScanNextWithOptions(root string, opts ScanOptions) (*Report, error) {
 	abs, err := filepath.Abs(root)

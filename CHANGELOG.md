@@ -9,6 +9,15 @@ from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-t
 
 ### Added
 
+- `krate mcp install --client` takes a name, a comma list or `all`, and supports Gemini CLI
+  (`.gemini/settings.json`), opencode (`opencode.json`), OpenAI Codex CLI (`.codex/config.toml`) and Windsurf
+  (`~/.codeium/windsurf/mcp_config.json`, user-level, only when named). Defaults stay Claude Code, Cursor and
+  VS Code. Existing files are merged without touching other entries; a TOML or JSON file that cannot be merged
+  safely is left alone and the snippet to add is printed. `--allow-tasks` applies to every format.
+- The `migrate_nextjs` MCP tool returns the migration preflight (`preflight` and `preflightText`), and it is
+  listed automatically, with a line in the server instructions, when the project has `next.config.*` or a
+  `next` dependency. Other projects keep it outside the core profile.
+
 - `create-krate-app` has two templates. `react` (the default) uses `useState`, `className` and `onClick`, and
   ships `@types/react` plus the `@krate/runtime/react-types` bridge, so `npm run typecheck` passes on a fresh
   scaffold. `krate` keeps the signals starter (`createSignal`, `class`). Choose with `--template react|krate`
