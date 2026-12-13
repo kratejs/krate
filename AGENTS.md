@@ -2,7 +2,7 @@
 
 Guidance for AI agents and human contributors working on **Krate** itself (the
 monorepo). For the AGENTS.md that ships inside scaffolded apps, see
-`packages/create-krate-app/templates/app/AGENTS.md`.
+`packages/create-krate-app/templates/react/AGENTS.md` (and `templates/krate/AGENTS.md` for the signals scaffold).
 
 Krate is a Go-native web framework. A single Go binary (`krate`) lexes, parses
 and bundles TSX into static HTML plus a small signal-based hydration runtime (about 22 KB gzipped for a counter
