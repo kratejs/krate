@@ -12,7 +12,15 @@ import { spawnSync } from 'node:child_process';
 import { projectNames } from './names.js';
 import { ask } from './prompt.js';
 import { commandSpec } from './spawn.js';
-import { copyTemplate, mcpConfig } from './template.js';
+import {
+  copyScaffold,
+  DEFAULT_TEMPLATE,
+  mcpConfig,
+  parseTemplate,
+  parseTemplateAnswer,
+  TEMPLATE_NAMES,
+  type TemplateName,
+} from './template.js';
 import { krateRange } from './version.js';
 import { stdin as input, stdout as output } from 'node:process';
 
@@ -43,6 +51,7 @@ interface Options {
   packageManager: PackageManager;
   skipInstall: boolean;
   git: boolean;
+  template: TemplateName;
 }
 
 const HELP = `
@@ -52,6 +61,8 @@ ${c.bold}Usage${c.reset}
   ${c.cyan}create-krate-app${c.reset} [project-directory] [options]
 
 ${c.bold}Options${c.reset}
+  -t, --template <name>   Starter template: react (default) or krate
+                          react: React idioms (useState, className); krate: signals (createSignal, class)
   --use-npm               Install dependencies with npm
   --use-pnpm              Install dependencies with pnpm
   --use-yarn              Install dependencies with yarn
@@ -83,6 +94,28 @@ function detectPackageManager(): PackageManager {
   return 'npm';
 }
 
+function templateValue(flag: string, value: string | undefined): TemplateName {
+  const t = value === undefined ? undefined : parseTemplate(value);
+  if (!t) {
+    fail(
+      `Invalid value for ${flag}: ${value === undefined ? '(missing)' : JSON.stringify(value)}. Use one of: ${TEMPLATE_NAMES.join(', ')}.`,
+    );
+  }
+  return t;
+}
+
+async function promptTemplate(): Promise<TemplateName> {
+  process.stdout.write(
+    `${c.bold}Which starter?${c.reset}\n  1) React (recommended) - useState, className, onClick\n  2) Krate signals - createSignal, class\n`,
+  );
+  for (;;) {
+    const answer = await ask(`${c.bold}Choose 1 or 2${c.reset} [1] `, input, output);
+    const t = parseTemplateAnswer(answer);
+    if (t) return t;
+    process.stdout.write(`${c.yellow}Enter 1, 2, react or krate.${c.reset}\n`);
+  }
+}
+
 function parseArgs(argv: string[]): Partial<Options> & { positional: string[] } {
   const opts: Partial<Options> & { positional: string[] } = { positional: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -99,6 +132,10 @@ function parseArgs(argv: string[]): Partial<Options> & { positional: string[] } 
         break;
       case '--use-bun':
         opts.packageManager = 'bun';
+        break;
+      case '-t':
+      case '--template':
+        opts.template = templateValue(arg, argv[++i]);
         break;
       case '--skip-install':
       case '--no-install':
@@ -119,6 +156,10 @@ function parseArgs(argv: string[]): Partial<Options> & { positional: string[] } 
         opts.positional.push('__version__');
         break;
       default:
+        if (arg.startsWith('--template=')) {
+          opts.template = templateValue('--template', arg.slice('--template='.length));
+          break;
+        }
         if (arg.startsWith('-')) {
           fail(`Unknown option: ${arg}`);
         }
@@ -189,13 +230,16 @@ async function main(): Promise<void> {
     );
   }
 
-  const templateDir = join(templatesRoot, 'app');
+  let template = parsed.template;
+  if (!template) {
+    template = input.isTTY && output.isTTY ? await promptTemplate() : DEFAULT_TEMPLATE;
+  }
 
   process.stdout.write(
     `\n${c.bold}Creating a new Krate app in ${c.reset}${targetDir}\n\n`,
   );
 
-  copyTemplate(templateDir, targetDir, {
+  copyScaffold(templatesRoot, template, targetDir, {
     __PROJECT_NAME__: names.pkg,
     __PROJECT_DISPLAY_NAME__: names.display,
     __KRATE_VERSION__: krateRange(pkg.version),

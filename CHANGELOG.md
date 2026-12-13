@@ -5,6 +5,15 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
 
+## Unreleased
+
+### Added
+
+- `create-krate-app` has two templates. `react` (the default) uses `useState`, `className` and `onClick`, and
+  ships `@types/react` plus the `@krate/runtime/react-types` bridge, so `npm run typecheck` passes on a fresh
+  scaffold. `krate` keeps the signals starter (`createSignal`, `class`). Choose with `--template react|krate`
+  (`-t`), also through `krate init`; an interactive terminal is asked, and without one the default is `react`.
+
 ## 0.5.1 (2026-12-12)
 
 ### Fixed

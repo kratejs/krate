@@ -49,7 +49,8 @@ npx create-krate-app@latest my-app
 
 `create-krate-app` scaffolds a complete project - including `krate.config.ts`,
 `tsconfig.json`, `package.json`, a landing page, a layout, and a 404 page. With
-no directory it prompts for a name.
+no directory it prompts for a name. Pass `--template react|krate` to pick the
+starter (`react` is the default; `krate` uses signals).
 
 Add a page:
 

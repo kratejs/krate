@@ -319,7 +319,7 @@ func printCommandUsage(w io.Writer, cmd string) {
 		fmt.Fprintf(w, "Usage: krate plugin add <package> [dir]\n\n")
 		fmt.Fprintf(w, "Manage Krate plugins.\n")
 	case "init", "create":
-		fmt.Fprintf(w, "Usage: krate init [dir] [--use-npm|--use-pnpm|--use-yarn|--use-bun] [--skip-install] [--no-git]\n\n")
+		fmt.Fprintf(w, "Usage: krate init [dir] [--template react|krate] [--use-npm|--use-pnpm|--use-yarn|--use-bun] [--skip-install] [--no-git]\n\n")
 		fmt.Fprintf(w, "Scaffold a new Krate project (alias: create).\n")
 		fmt.Fprintf(w, "Provided by the @krate/core npm wrapper, which delegates to create-krate-app.\n")
 	case "mcp":

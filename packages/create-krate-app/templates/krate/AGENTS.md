@@ -43,9 +43,13 @@ src/
 - Default-export a component from each file in `src/pages/`; the filename becomes
   the route.
 - Use the `Head` component for per-page `<head>` content (title, meta).
-- **React idioms or native signals:** Krate lowers supported React source
+- **Native signals are the convention here.** Use `createSignal(initial)` ->
+  `[read, write]` (call `read()` to read), `createEffect`, and `createMemo` from
+  `@krate/runtime`, with `class=`, as in `src/components/Counter.tsx`. This
+  needs no `@types/react`.
+- **React imports also compile.** Krate lowers supported React source
   (`import { useState, useReducer, useEffect, useMemo, useCallback, useRef, useContext, Suspense } from "react"`,
-  `className`, `onClick`, functional updaters, etc.) to Krate signals and plain
+  `className`, `onClick`, functional updaters, etc.) to signals and plain
   `class=` HTML at build time with no `react` package, no config flag, and no
   React runtime shipped. Both `className=` and `class=` work.
 - **Typechecking React imports:** `krate build`/`krate dev` compiles `"react"`
@@ -53,11 +57,8 @@ src/
   If you run `npm run typecheck` (`krate typecheck`) on files that import from
   `"react"`, install `@types/react` as a devDependency and add
   `import "@krate/runtime/react-types";` in an ambient `.d.ts` (for example
-  `src/krate-react.d.ts`).
-- **Native `@krate/runtime` signals:** Use `createSignal(initial)` ->
-  `[read, write]` (call `read()` to read), `createEffect`, and `createMemo`
-  when you want direct fine-grained signal access, zero `@types/react` setup for
-  `tsc`, or to match `src/components/Counter.tsx`.
+  `src/krate-react.d.ts`). To start from React idioms instead, scaffold with
+  `create-krate-app --template react`.
 - **Known limits & diagnostics:** Unsupported or divergent React patterns emit
   coded `KR` diagnostics (`KR2xxx` for effects/hooks, `KR3xxx` for class
   components/error boundaries, `KR5xxx` for events/forms, `KR6xxx` for list
