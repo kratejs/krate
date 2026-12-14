@@ -84,6 +84,10 @@ func (g *guiPlugin) state() string {
 	return fmt.Sprintf("started=%v dispatched=%v created=%s", g.started, g.dispatched, strings.Join(g.created, ","))
 }
 
+var guiPanelLevel = krate.NewSignal(int64(0))
+var guiPanelEncoding = make(chan struct{}, 1)
+var guiPanelClosed = make(chan struct{}, 1)
+
 func newGUIPlugin() *plugin.Plugin {
 	g := &guiPlugin{}
 	str := func(s func() string) scheme.Func {
@@ -99,10 +103,26 @@ func newGUIPlugin() *plugin.Plugin {
 				{Name: "read", Doc: "read state"}, {Name: "admin", Doc: "administer"},
 			},
 			Ops: []plugin.OpInfo{
+				{Name: "level", Permission: "read"},
 				{Name: "hello", Permission: "read", Manual: true},
 				{Name: "state", Permission: "read", Manual: true},
 				{Name: "open", Manual: true},
 			},
+		},
+		Register: func(r *scheme.Registry) {
+			subscribe := scheme.SignalOf(guiPanelLevel, func(e *wire.Encoder, v int64) {
+				e.Int(v)
+				if v == -1 {
+					guiPanelEncoding <- struct{}{}
+				}
+			})
+			r.Signal("plugin/gt.level", func(onChange func(func(*wire.Encoder))) func() {
+				cancel := subscribe(onChange)
+				return func() {
+					cancel()
+					guiPanelClosed <- struct{}{}
+				}
+			})
 		},
 		Init: func(c *plugin.Context) error {
 			g.ctx = c

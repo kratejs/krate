@@ -120,14 +120,19 @@ func (cs *cssSheet) rewriteURLs(cssText, dir string) string {
 			cs.warn(fmt.Sprintf("url(%s) points outside the project root and was left as written", raw))
 			return "", false
 		}
+		// The absence of a relative asset affects the emitted URL too.
+		// Keep the dependency but do not publish an unresolved result.
+		cs.deps[abs] = true
 		if s := resolver.StatPath(abs); !s.Exists || s.IsDir {
+			b.noteInput(abs, "")
 			cs.warn(fmt.Sprintf("url(%s) not found relative to %s; left as written, so the browser resolves it against the built stylesheet", raw, dir))
 			return "", false
 		}
 		url, ok := b.assets[abs]
 		if !ok {
-			data, err := os.ReadFile(abs)
+			data, err := b.readInput(abs)
 			if err != nil {
+				b.noteInput(abs, "")
 				cs.warn(fmt.Sprintf("url(%s) could not be read: %v", raw, err))
 				return "", false
 			}
@@ -138,7 +143,6 @@ func (cs *cssSheet) rewriteURLs(cssText, dir string) string {
 			b.assets[abs] = url
 		}
 		cs.assets[abs] = url
-		cs.deps[abs] = true
 		return url + frag, true
 	})
 }
@@ -296,24 +300,21 @@ func fileIsRegular(p string) bool {
 }
 
 // snapshotCSSDeps records the current stamp of every dependency file.
-func snapshotCSSDeps(paths map[string]bool) []cssDep {
+func (b *Bundler) snapshotCSSDeps(paths map[string]bool) []cssDep {
 	out := make([]cssDep, 0, len(paths))
 	for _, p := range sortedKeys(paths) {
 		s := resolver.StatPath(p)
-		if !s.Exists || s.IsDir {
-			continue
-		}
-		out = append(out, cssDep{path: p, mtime: s.Mtime, size: s.Size, hash: fileContentHash(p, s.Size)})
+		out = append(out, cssDep{path: p, mtime: s.Mtime, size: s.Size, hash: b.inputs[p]})
 	}
 	return out
 }
 
 // cssDepsCurrent reports whether every dependency still has its recorded stamp.
-func cssDepsCurrent(deps []cssDep) bool {
+func (c *ModuleCache) cssDepsCurrent(deps []cssDep) bool {
 	for _, d := range deps {
 		s := resolver.StatPath(d.path)
 		if !s.Exists || s.IsDir || !s.Mtime.Equal(d.mtime) || s.Size != d.size ||
-			!stampMatches(d.path, d.mtime, d.size, d.hash) {
+			!c.matches(d.path, d.mtime, d.size, d.hash) {
 			return false
 		}
 	}
@@ -323,6 +324,7 @@ func cssDepsCurrent(deps []cssDep) bool {
 func (b *Bundler) resolveCSSModule(path, abs string, mtime time.Time, size int64, statOK bool) error {
 	if statOK {
 		if e, ok := b.cache.getCSS(abs, mtime, size); ok {
+			b.noteCachedInput(abs, e.hash, e.deps)
 			// Composed modules come first so the composing sheet can override.
 			for _, from := range e.composesFrom {
 				if err := b.resolveModule(from, false); err != nil {
@@ -331,7 +333,7 @@ func (b *Bundler) resolveCSSModule(path, abs string, mtime time.Time, size int64
 			}
 			b.addCSS(abs, e.css)
 			if e.isModule {
-				b.cssModules[abs] = &CSSModuleInfo{ResolvedPath: abs, ScopedCSS: e.css, Mappings: e.mapping}
+				b.cssModules[abs] = &CSSModuleInfo{ResolvedPath: abs, ScopedCSS: e.css, Mappings: e.mapping, deps: e.deps}
 			}
 			for k, v := range e.assets {
 				b.assets[k] = v
@@ -344,7 +346,7 @@ func (b *Bundler) resolveCSSModule(path, abs string, mtime time.Time, size int64
 		}
 	}
 
-	data, err := os.ReadFile(abs)
+	data, err := b.readInput(abs)
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", path, err)
 	}
@@ -369,6 +371,7 @@ func (b *Bundler) resolveCSSModule(path, abs string, mtime time.Time, size int64
 		// An imported sheet is balanced before it is spliced in, so it cannot
 		// swallow the rest of the importing sheet.
 		RewriteURLs: func(c, d string) string {
+			b.noteInput(cs.lastRead, inputHash([]byte(c)))
 			cs.checkSyntax(cs.lastRead, c)
 			return css.Balance(cs.rewriteURLs(c, d))
 		},
@@ -394,7 +397,7 @@ func (b *Bundler) resolveCSSModule(path, abs string, mtime time.Time, size int64
 	}
 
 	isModule := strings.Contains(path, ".module.")
-	entry := &cssEntry{mtime: mtime, size: size, isModule: isModule, assets: cs.assets}
+	entry := &cssEntry{hash: b.inputs[abs], mtime: mtime, size: size, isModule: isModule, assets: cs.assets}
 	if isModule {
 		res := css.ProcessModuleWith(abs, text, css.ModuleOptions{
 			Composed: func(spec string) (map[string]string, error) {
@@ -415,7 +418,10 @@ func (b *Bundler) resolveCSSModule(path, abs string, mtime time.Time, size int64
 	for p := range cs.deps {
 		b.cssDeps[p] = true
 	}
-	entry.deps = snapshotCSSDeps(cs.deps)
+	entry.deps = b.snapshotCSSDeps(cs.deps)
+	if isModule {
+		b.cssModules[abs].deps = entry.deps
+	}
 	entry.diags = cs.diags
 	if statOK {
 		b.cache.putCSS(abs, entry)
@@ -460,6 +466,10 @@ func (b *Bundler) composedMapping(from, spec string, cs *cssSheet, entry *cssEnt
 		return nil, fmt.Errorf("%s is not a CSS module (or composes form a cycle)", spec)
 	}
 	cs.deps[resolved] = true
+	// The final class list embeds the complete chain of compositions.
+	for _, d := range info.deps {
+		cs.deps[d.path] = true
+	}
 	entry.composesFrom = append(entry.composesFrom, resolved)
 	return info.Mappings, nil
 }

@@ -33,6 +33,8 @@ func componentsProject(t *testing.T, files map[string]string, routes ...string) 
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	writeProject(t, root, files)
+	// Resolving the components barrel also visits Code's toolbar icons.
+	seedThemeIcons(t, root, filepath.Join(repoRoot, "packages", "components", "src", "code"))
 	cfg := config.Default()
 	cfg.PagesDir = filepath.Join(root, "src", "pages")
 	cfg.OutDir = filepath.Join(root, "dist")

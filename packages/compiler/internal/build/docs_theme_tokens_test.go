@@ -67,7 +67,7 @@ export default defineConfig({
 var themeIconRe = regexp.MustCompile(`"([a-z0-9]+):([a-z0-9-]+)"`)
 
 // seedThemeIcons writes a placeholder SVG into the project's icon cache for
-// every set:name icon the theme sources name, so the build does not call the
+// every set:name icon the theme or project config names, so the build avoids the
 // Iconify API (which rate limits a test run that builds several sites).
 func seedThemeIcons(t *testing.T, root, srcDir string) {
 	t.Helper()
@@ -76,7 +76,7 @@ func seedThemeIcons(t *testing.T, root, srcDir string) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if !strings.HasSuffix(e.Name(), ".tsx") {
+		if !strings.HasSuffix(e.Name(), ".tsx") && e.Name() != "krate.config.ts" {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(srcDir, e.Name()))

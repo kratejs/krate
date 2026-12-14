@@ -118,13 +118,18 @@ func precompressOutput(outDir string, brotliOn, gzipOn bool, cache *precompressC
 		firstErr error
 	)
 	ch := make(chan job)
-	workers := max(1, runtime.GOMAXPROCS(0))
+	workers := min(len(jobs), runtime.GOMAXPROCS(0))
+	if brotliOn {
+		// Each high-quality Brotli writer holds a 64 MiB search tree.
+		workers = min(workers, 8)
+	}
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			var worker compressionWorker
 			for j := range ch {
-				n, err := precompressFile(j.path, j.mod, brotliOn, gzipOn, cache)
+				n, err := worker.precompressFile(j.path, j.mod, brotliOn, gzipOn, cache)
 				mu.Lock()
 				written += n
 				if err != nil && firstErr == nil {
@@ -143,15 +148,22 @@ func precompressOutput(outDir string, brotliOn, gzipOn bool, cache *precompressC
 	return written, firstErr
 }
 
+// A worker reuses one high-quality encoder until the level changes. It is
+// private to a goroutine and released when the current build finishes.
+type compressionWorker struct {
+	level  int
+	writer *brotli.Writer
+}
+
 // precompressFile writes the compressed siblings for one file.
-func precompressFile(path string, srcMod time.Time, brotliOn, gzipOn bool, cache *precompressCache) (int, error) {
+func (w *compressionWorker) precompressFile(path string, srcMod time.Time, brotliOn, gzipOn bool, cache *precompressCache) (int, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return 0, err
 	}
 	written := 0
 	if brotliOn {
-		enc := func(b []byte) ([]byte, error) { return brotliCompressFor(path, b) }
+		enc := func(b []byte) ([]byte, error) { return w.brotliCompressFor(path, b) }
 		ok, err := writePrecompressedSibling(path+".br", data, srcMod, cache.encoder(brotliTag(path), enc))
 		if err != nil {
 			return written, err
@@ -210,8 +222,17 @@ func isUnderKrateDir(outDir, p string) bool {
 // brotliCompressFor encodes a file at its level. A script or stylesheet is also
 // encoded at the fallback level and the smaller result is kept.
 func brotliCompressFor(path string, data []byte) ([]byte, error) {
+	var worker compressionWorker
+	return worker.brotliCompressFor(path, data)
+}
+
+func (w *compressionWorker) brotliCompressFor(path string, data []byte) ([]byte, error) {
 	level := brotliLevelFor(path)
-	out, err := brotliCompressLevel(data, level)
+	if w.writer == nil || w.level != level {
+		w.writer = brotli.NewWriterLevel(nil, level)
+		w.level = level
+	}
+	out, err := encodeBrotli(w.writer, data)
 	if err != nil || level == brotliFallbackLevel {
 		return out, err
 	}
@@ -227,8 +248,12 @@ func brotliCompressFor(path string, data []byte) ([]byte, error) {
 }
 
 func brotliCompressLevel(data []byte, level int) ([]byte, error) {
+	return encodeBrotli(brotli.NewWriterLevel(nil, level), data)
+}
+
+func encodeBrotli(w *brotli.Writer, data []byte) ([]byte, error) {
 	var buf bytes.Buffer
-	w := brotli.NewWriterLevel(&buf, level)
+	w.Reset(&buf)
 	if _, err := w.Write(data); err != nil {
 		return nil, err
 	}

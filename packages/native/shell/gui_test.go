@@ -175,6 +175,63 @@ func TestGUIShell(t *testing.T) {
 	}
 }
 
+// A new webview reusing an old ID gets a fresh subscription. Intermediate
+// updates may coalesce, but the last Set must arrive without another write.
+func TestGUISignalViewReplay(t *testing.T) {
+	if guiCtl == nil {
+		t.Skip("set KRATE_NATIVE_GUI=1 to run GUI tests")
+	}
+	calls := guiSink.wait(t, "calls", nil)
+	guiSink.pending = append(guiSink.pending, calls)
+	action := func(expr string) {
+		t.Helper()
+		if _, err := guiCtl.QueryView("main", expr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	level := func(want int) any {
+		t.Helper()
+		m := guiSink.wait(t, "panel-signal", func(m map[string]any) bool {
+			return m["err"] != nil || asInt(m["v"]) == want
+		})
+		if m["err"] != nil {
+			t.Fatal(m["err"])
+		}
+		return m["loadId"]
+	}
+	var previous any
+	for generation := 1; generation <= 3; generation++ {
+		base := generation * 1000
+		guiPanelLevel.Set(int64(base))
+		action(`call("krate/window.addView", ["main", {id:"signal-panel", path:"/panel/"}])`)
+		id := level(base)
+		if id == nil || id == previous {
+			t.Fatalf("expected a new page, got load ID %v", id)
+		}
+		// Let the host start encoding one update without waiting for the
+		// page to read it. This forces at least two separate writes.
+		guiPanelLevel.Set(-1)
+		select {
+		case <-guiPanelEncoding:
+		case <-time.After(2 * time.Second):
+			t.Fatal("host did not start encoding the update")
+		}
+		for n := 1; n <= 256; n++ {
+			guiPanelLevel.Set(int64(base + n))
+		}
+		if got := level(base + 256); got != id {
+			t.Fatalf("last update reached page %v, want %v", got, id)
+		}
+		previous = id
+		action(`call("krate/window.removeView", ["signal-panel"])`)
+		select {
+		case <-guiPanelClosed:
+		case <-time.After(2 * time.Second):
+			t.Fatal("removed view is still subscribed")
+		}
+	}
+}
+
 const guiPage = `<!doctype html><html><head><meta charset="utf-8"><title>shell</title></head><body>shell<script>
 const loadId = Math.random().toString(36).slice(2);
 const te = new TextEncoder(), td = new TextDecoder();
@@ -257,6 +314,13 @@ async function pluginFlow() {
   await report("plugin", rep);
 }
 (async () => {
+  if (location.pathname.startsWith("/panel")) {
+    const r = await fetch("/__krate/signals?names=plugin/gt.level");
+    for await (const f of frames(r)) {
+      if (f.json.sig) await report("panel-signal", f.json);
+    }
+    return;
+  }
   const rep = {errors: []};
   try {
     rep.hostAdd = (await call("h.add", [2, 3])).ok;

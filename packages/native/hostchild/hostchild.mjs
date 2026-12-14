@@ -693,8 +693,15 @@ function createClient(options = {}) {
     if (e.has && Object.is(e.value, v)) return;
     e.has = true;
     e.value = v;
-    e.write?.(v);
-    for (const fn of [...e.subs]) fn(v);
+    const notify = (fn) => {
+      try {
+        fn(v);
+      } catch (err) {
+        console.error(err);
+      }
+    };
+    if (e.write) notify(e.write);
+    for (const fn of [...e.subs]) notify(fn);
   }
   async function connect() {
     if (closed || sigs2.size === 0) return;

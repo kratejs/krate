@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -139,7 +138,7 @@ func (b *Bundler) dataImportDecl(mod *Module, imp *ast.ImportStmt, spec string) 
 		if imp.Default == "" && imp.Namespace == "" {
 			return nil, b.importDiag(mod, spec, "a ?raw import needs a default binding", "write `import text from "+strconv.Quote(spec)+"`")
 		}
-		data, err := os.ReadFile(abs)
+		data, err := b.readInput(abs)
 		if err != nil {
 			return nil, b.importDiag(mod, spec, "cannot read "+base+": "+err.Error(), "")
 		}
@@ -155,7 +154,7 @@ func (b *Bundler) dataImportDecl(mod *Module, imp *ast.ImportStmt, spec string) 
 			return &ast.Literal{Position: imp.Position, Kind: ast.StringLit, Value: sitepath.Join(b.urlBase, url)}
 		}), nil
 	case !hasQuery && strings.EqualFold(filepath.Ext(base), ".json"):
-		data, err := os.ReadFile(abs)
+		data, err := b.readInput(abs)
 		if err != nil {
 			return nil, b.importDiag(mod, spec, "cannot read "+base+": "+err.Error(), "")
 		}

@@ -203,3 +203,73 @@ func TestJSXInspectAtRenderedLocations(t *testing.T) {
 		}
 	}
 }
+
+func TestJSXEditOptInDryRunSources(t *testing.T) {
+	t.Parallel()
+	const page, component = "src/pages/index.tsx", "src/components/Title.tsx"
+	source := strings.TrimSuffix(strings.ReplaceAll(jsxToolsPage, "\n", "\r\n"), "\r\n")
+	svc := newTestService(t, map[string]string{page: source})
+	args := map[string]any{
+		"file": page, "line": 6, "col": 7, "expectedSha256": hashString(source),
+		"ops": []any{map[string]any{"op": "extractComponent", "name": "Title", "path": component}},
+	}
+	normal, text, failed := jsxCall(t, svc, "jsx_edit", args)
+	if failed || normal["sources"] != nil {
+		t.Fatalf("normal dry run: %s", text)
+	}
+	args["includeSources"] = true
+	args["expectedSha256"] = hashString(source + "newer")
+	if res, msg, failed := jsxCall(t, svc, "jsx_edit", args); !failed || !strings.Contains(msg, "changed since") || res["sources"] != nil {
+		t.Fatalf("stale source accepted: %s", msg)
+	}
+	args["expectedSha256"] = hashString(source)
+	planned, msg, failed := jsxCall(t, svc, "jsx_edit", args)
+	if failed || planned["applied"] != false || planned["diff"] != normal["diff"] || msg != text {
+		t.Fatalf("dry run changed existing response: %s", msg)
+	}
+	sources, ok := planned["sources"].(map[string]any)
+	if !ok || len(sources) != 2 || sources[page] == nil || sources[component] == nil {
+		t.Fatalf("incomplete source plan: %v", sources)
+	}
+	if b, err := os.ReadFile(filepath.Join(svc.root, page)); err != nil || string(b) != source {
+		t.Fatalf("dry run wrote the page: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(svc.root, component)); !os.IsNotExist(err) {
+		t.Fatalf("dry run created the component: %v", err)
+	}
+	args["apply"] = true
+	applied, msg, failed := jsxCall(t, svc, "jsx_edit", args)
+	if failed || applied["applied"] != true || applied["sources"] != nil {
+		t.Fatalf("apply changed: %s", msg)
+	}
+	for _, name := range []string{page, component} {
+		b, err := os.ReadFile(filepath.Join(svc.root, name))
+		if err != nil || string(b) != sources[name] {
+			t.Fatalf("planned %s differed from applied bytes: %v", name, err)
+		}
+	}
+}
+
+func TestJSXSourcePlanHonorsPolicy(t *testing.T) {
+	const page, component = "src/pages/index.tsx", "src/components/Title.tsx"
+	for _, policy := range []string{
+		`{"maxBatchFiles":1}`,
+		`{"maxFileBytes":50}`,
+		`{"readOnly":["src/components/Title.tsx"]}`,
+		`{"redact":["Hello"]}`,
+	} {
+		t.Run(policy, func(t *testing.T) {
+			svc := newTestService(t, map[string]string{page: jsxToolsPage, ".krate/mcp.json": policy})
+			plan, msg, failed := jsxCall(t, svc, "jsx_edit", map[string]any{
+				"file": page, "line": 6, "col": 7, "includeSources": true,
+				"ops": []any{map[string]any{"op": "extractComponent", "name": "Title", "path": component}},
+			})
+			if !failed || plan["sources"] != nil || msg == "" {
+				t.Fatalf("policy did not prevent an unsafe plan: %s", msg)
+			}
+			if _, err := os.Stat(filepath.Join(svc.root, component)); !os.IsNotExist(err) {
+				t.Fatalf("refused extraction touched the target: %v", err)
+			}
+		})
+	}
+}

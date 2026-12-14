@@ -453,6 +453,9 @@ func (b *Builder) clearDevCaches() error {
 	}
 	b.moduleCache = bundler.NewModuleCache()
 	b.cacheContentHash = ""
+	if b.devContent != nil {
+		b.devContent.rendered = nil
+	}
 	if c := b.diskCache; c != nil {
 		b.diskCache = newBuildDiskCache(b.Root, c.cfgHash, c.enabled)
 	}

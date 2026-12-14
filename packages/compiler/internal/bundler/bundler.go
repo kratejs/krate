@@ -71,6 +71,7 @@ func moduleNeedsRewrite(src string, imports []string) bool {
 }
 
 type CSSModuleInfo struct {
+	deps         []cssDep
 	ResolvedPath string
 	ScopedCSS    string
 	Mappings     map[string]string
@@ -84,6 +85,7 @@ type Bundle struct {
 	// CSSDeps are the files the page's CSS was built from beyond its modules:
 	// @import targets, url() assets and composes sources.
 	CSSDeps        []string
+	MarkdownDeps   []string          // local image paths, including unresolved files
 	AssetFiles     map[string]string // resolved source path -> hashed site URL (/assets/...)
 	WorkerFiles    map[string]string // worker source path -> hashed site URL (/workers/...)
 	WorkerEsm      map[string]bool   // worker source path -> true when built with `type: 'module'`
@@ -112,6 +114,8 @@ func (b *Bundle) SyncActionError() error {
 }
 
 type Bundler struct {
+	inputs            map[string]string
+	onInputs          func(map[string]string)
 	root              string
 	srcLocs           bool
 	seen              map[string]bool
@@ -120,6 +124,7 @@ type Bundler struct {
 	cssSrc            []string // source file of each css entry
 	cssModules        map[string]*CSSModuleInfo
 	cssDeps           map[string]bool
+	markdownDeps      map[string]bool
 	assets            map[string]string // resolved source path -> hashed site URL
 	workers           map[string]string // worker source path -> hashed site URL (/workers/...)
 	workerEsm         map[string]bool   // worker source path -> built as ES module
@@ -616,11 +621,13 @@ func packageNameOf(spec string) string {
 
 func (b *Bundler) Bundle(entry string) (*Bundle, error) {
 	b.seen = make(map[string]bool)
+	b.inputs = nil
 	b.order = nil
 	b.css = nil
 	b.cssSrc = nil
 	b.cssModules = make(map[string]*CSSModuleInfo)
 	b.cssDeps = make(map[string]bool)
+	b.markdownDeps = nil
 	b.frontmatter = nil
 	b.actionImports = make(map[string]string)
 	b.actionErr = nil
@@ -667,12 +674,16 @@ func (b *Bundler) Bundle(entry string) (*Bundle, error) {
 		return nil, err
 	}
 
+	if b.onInputs != nil {
+		b.onInputs(b.inputs)
+	}
 	return &Bundle{
 		EntryPath:      entry,
 		Modules:        b.order,
 		CSS:            b.pageCSS(),
 		CSSModules:     b.cssModules,
 		CSSDeps:        sortedKeys(b.cssDeps),
+		MarkdownDeps:   sortedKeys(b.markdownDeps),
 		AssetFiles:     b.assets,
 		WorkerFiles:    b.workers,
 		WorkerEsm:      b.workerEsm,
@@ -813,6 +824,7 @@ func (b *Bundler) resolveJSONModule(path, abs string, mtime time.Time, size int6
 	cacheable := statOK && !isEntry
 	if cacheable {
 		if e, ok := b.cache.getProgram(abs, mtime, size); ok {
+			b.noteCachedInput(abs, e.hash, e.deps)
 			mod := &Module{Path: path, Program: e.program, IsEntry: isEntry}
 			mod.Imports = append([]string(nil), e.imports...)
 			b.order = append(b.order, mod)
@@ -822,7 +834,7 @@ func (b *Bundler) resolveJSONModule(path, abs string, mtime time.Time, size int6
 			return nil
 		}
 	}
-	data, err := os.ReadFile(abs)
+	data, err := b.readInput(abs)
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", path, err)
 	}
@@ -835,7 +847,7 @@ func (b *Bundler) resolveJSONModule(path, abs string, mtime time.Time, size int6
 	b.order = append(b.order, mod)
 	if cacheable {
 		b.cache.putProgram(abs, &programEntry{
-			mtime: mtime, size: size, program: prog, imports: append([]string(nil), mod.Imports...),
+			hash: b.inputs[abs], mtime: mtime, size: size, program: prog, imports: append([]string(nil), mod.Imports...),
 		})
 	}
 	return b.resolveModuleImports(mod)
@@ -844,6 +856,7 @@ func (b *Bundler) resolveJSONModule(path, abs string, mtime time.Time, size int6
 func (b *Bundler) resolveMarkdownModule(path, abs string, mtime time.Time, size int64, statOK bool, isEntry bool) error {
 	if statOK {
 		if e, ok := b.cache.getProgram(abs, mtime, size); ok && e.srcLocs == b.srcLocs {
+			b.noteCachedInput(abs, e.hash, e.deps)
 			if len(e.frontmatter) > 0 {
 				b.frontmatter = e.frontmatter
 			}
@@ -857,15 +870,22 @@ func (b *Bundler) resolveMarkdownModule(path, abs string, mtime time.Time, size 
 		}
 	}
 
-	data, err := os.ReadFile(abs)
+	data, err := b.readInput(abs)
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", path, err)
 	}
 	src := string(data)
 	mcfg := b.markdownConfig()
 	mdImages := 0
-	mcfg.ImageURL = markdown.LocalImageResolver(b.root, abs, b.mdBase, func(imgAbs, siteURL string) {
-		b.assets[imgAbs] = siteURL
+	mcfg.ImageURL = markdown.TrackedLocalImageResolver(b.root, abs, b.mdBase, func(imgAbs, siteURL, digest string) {
+		if b.markdownDeps == nil {
+			b.markdownDeps = make(map[string]bool)
+		}
+		b.markdownDeps[imgAbs] = true
+		b.noteInput(imgAbs, digest)
+		if siteURL != "" {
+			b.assets[imgAbs] = siteURL
+		}
 		mdImages++
 	})
 	mcfg.LinkURL = markdown.RootLinkResolver(b.mdBase)
@@ -910,7 +930,7 @@ func (b *Bundler) resolveMarkdownModule(path, abs string, mtime time.Time, size 
 	// markdown file alone, so a changed image would keep its old hashed URL.
 	if statOK && !mod.Rewritable && mdImages == 0 {
 		b.cache.putProgram(abs, &programEntry{
-			mtime: mtime, size: size, program: prog,
+			hash: b.inputs[abs], mtime: mtime, size: size, program: prog,
 			imports: append([]string(nil), mod.Imports...), frontmatter: result.Frontmatter,
 			srcLocs: b.srcLocs,
 		})
@@ -921,19 +941,20 @@ func (b *Bundler) resolveMarkdownModule(path, abs string, mtime time.Time, size 
 func (b *Bundler) resolveAssetModule(path, abs string, mtime time.Time, size int64, statOK bool) error {
 	if statOK {
 		if e, ok := b.cache.getAsset(abs, mtime, size); ok {
+			b.noteInput(abs, e.hash)
 			b.assets[abs] = e.url
 			b.order = append(b.order, &Module{Path: path, IsExternal: true})
 			return nil
 		}
 	}
-	data, err := os.ReadFile(abs)
+	data, err := b.readInput(abs)
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", path, err)
 	}
 	url := AssetURL(filepath.Base(path), data)
 	b.assets[abs] = url
 	if statOK {
-		b.cache.putAsset(abs, &assetEntry{mtime: mtime, size: size, url: url})
+		b.cache.putAsset(abs, &assetEntry{hash: b.inputs[abs], mtime: mtime, size: size, url: url})
 	}
 	b.order = append(b.order, &Module{Path: path, IsExternal: true})
 	return nil
@@ -955,6 +976,7 @@ func (b *Bundler) resolveTSXModule(path, abs string, mtime time.Time, size int64
 	endParse := func() {}
 	for cacheable {
 		if e, ok := b.cache.getProgram(abs, mtime, size); ok && e.srcLocs == b.srcLocs {
+			b.noteCachedInput(abs, e.hash, e.deps)
 			mod := &Module{Path: path, Program: e.program, IsEntry: isEntry, SourceCode: e.source, ComponentClass: e.compClass, Diagnostics: e.diags}
 			mod.Imports = append([]string(nil), e.imports...)
 			b.order = append(b.order, mod)
@@ -983,7 +1005,7 @@ func (b *Bundler) resolveTSXModule(path, abs string, mtime time.Time, size int64
 	if overlaid {
 		src = overlay
 	} else {
-		data, err := os.ReadFile(abs)
+		data, err := b.readInput(abs)
 		if err != nil {
 			return fmt.Errorf("reading %s: %w", path, err)
 		}
@@ -1054,9 +1076,9 @@ func (b *Bundler) resolveTSXModule(path, abs string, mtime time.Time, size int64
 	b.order = append(b.order, mod)
 	if cacheable && !mod.Rewritable {
 		b.cache.putProgram(abs, &programEntry{
-			mtime: mtime, size: size, program: prog, source: src,
+			hash: b.inputs[abs], mtime: mtime, size: size, program: prog, source: src,
 			imports: append([]string(nil), mod.Imports...), compClass: mod.ComponentClass,
-			diags: reactDiags, deps: snapshotCSSDeps(hookDeps), srcLocs: b.srcLocs,
+			diags: reactDiags, deps: b.snapshotCSSDeps(hookDeps), srcLocs: b.srcLocs,
 		})
 	}
 	// The imports may lead back here: release the claim before them.

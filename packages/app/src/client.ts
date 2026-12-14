@@ -471,8 +471,17 @@ export function createClient(options: ClientOptions = {}): Client {
     if (e.has && Object.is(e.value, v)) return;
     e.has = true;
     e.value = v;
-    e.write?.(v);
-    for (const fn of [...e.subs]) fn(v);
+    // A listener error is local. Reconnecting would lose this notification
+    // for later listeners and interrupt every signal sharing the response.
+    const notify = (fn: (value: unknown) => void) => {
+      try {
+        fn(v);
+      } catch (err) {
+        console.error(err);
+      }
+    };
+    if (e.write) notify(e.write);
+    for (const fn of [...e.subs]) notify(fn);
   }
 
   async function connect(): Promise<void> {

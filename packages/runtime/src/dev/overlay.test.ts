@@ -12,8 +12,8 @@ class FakeEventSource {
   addEventListener(type: string, fn: (e: any) => void) {
     (this.listeners[type] ||= []).push(fn);
   }
-  emit(type: string, data: unknown = {}) {
-    for (const fn of this.listeners[type] || []) fn({ data: JSON.stringify(data) });
+  emit(type: string, data: unknown = {}, lastEventId = '') {
+    for (const fn of this.listeners[type] || []) fn({ data: JSON.stringify(data), lastEventId });
   }
   close() {
     this.readyState = 2;
@@ -168,6 +168,42 @@ describe('dock', () => {
     es.readyState = 1;
     es.emit('connected');
     expect($('.dock')!.classList.contains('off')).toBe(false);
+  });
+
+  it('retries a closed stream with the last delivered revision and stops retrying on teardown', async () => {
+    vi.spyOn(performance, 'getEntriesByType').mockReturnValue([
+      { serverTiming: [{ name: 'krate-revision', description: 'document' }] } as unknown as PerformanceNavigationTiming,
+    ]);
+    await start({ sse: '/__krate/hotreload?existing=yes' });
+    const es = FakeEventSource.last!;
+    expect(new URL(es.url).searchParams.get('since')).toBe('document');
+    es.emit('connected', { resume: true }, 'document');
+    es.emit('reload', { pages: ['/other'] }, 'latest');
+    vi.useFakeTimers();
+    try {
+      es.readyState = 0;
+      es.emit('error');
+      vi.advanceTimersByTime(1200);
+      expect(FakeEventSource.last).toBe(es);
+      es.readyState = 2;
+      es.emit('error');
+      es.emit('error');
+      vi.advanceTimersByTime(1200);
+      const next = FakeEventSource.last!;
+      expect(next).not.toBe(es);
+      expect(new URL(next.url).searchParams.get('existing')).toBe('yes');
+      expect(new URL(next.url).searchParams.get('since')).toBe('latest');
+      next.emit('connected', { resume: true }, 'latest');
+      expect(app!.conn).toBe('open');
+      next.readyState = 2;
+      next.emit('error');
+      app!.destroy();
+      app = undefined;
+      vi.advanceTimersByTime(1200);
+      expect(FakeEventSource.last).toBe(next);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps the host out of the way of page clicks', async () => {

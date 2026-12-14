@@ -39,6 +39,17 @@ func splitRelativeImage(dest string) (path, suffix string, ok bool) {
 // replaced by that URL under base. A root-relative destination is a file in
 // public/ and gets base. Anything else is left alone.
 func LocalImageResolver(root, mdFile, base string, register func(abs, siteURL string)) func(string) (string, bool) {
+	return TrackedLocalImageResolver(root, mdFile, base, func(abs, siteURL, digest string) {
+		if siteURL != "" {
+			register(abs, siteURL)
+		}
+	})
+}
+
+// TrackedLocalImageResolver reports the full digest of the bytes used for a
+// local image URL. An unresolved file still affects the output: report its
+// path with an empty URL and digest so callers can avoid caching that result.
+func TrackedLocalImageResolver(root, mdFile, base string, observe func(abs, siteURL, digest string)) func(string) (string, bool) {
 	dir := filepath.Dir(mdFile)
 	return func(dest string) (string, bool) {
 		if base != "" && sitepath.IsRootRelative(strings.TrimSpace(dest)) {
@@ -53,17 +64,20 @@ func LocalImageResolver(root, mdFile, base string, register func(abs, siteURL st
 			return "", false
 		}
 		if fi, err := os.Stat(abs); err != nil || fi.IsDir() {
+			observe(abs, "", "")
 			return "", false
 		}
 		data, err := os.ReadFile(abs)
 		if err != nil {
+			observe(abs, "", "")
 			return "", false
 		}
 		sum := sha256.Sum256(data)
 		ext := filepath.Ext(abs)
 		name := safeAssetName(strings.TrimSuffix(filepath.Base(abs), ext))
-		siteURL := "/assets/" + name + "-" + hex.EncodeToString(sum[:4]) + ext
-		register(abs, siteURL)
+		digest := hex.EncodeToString(sum[:])
+		siteURL := "/assets/" + name + "-" + digest[:8] + ext
+		observe(abs, siteURL, digest)
 		return strings.TrimRight(base, "/") + siteURL + suffix, true
 	}
 }

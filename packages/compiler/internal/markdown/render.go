@@ -428,6 +428,29 @@ func (r *krateRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
 	reg.Register(ast.KindBlockquote, r.blockquote)
 	reg.Register(kindTableWrap, r.tableWrap)
 	reg.Register(east.KindFootnoteBacklink, r.footnoteBacklink)
+	reg.Register(east.KindTaskCheckBox, r.taskCheckBox)
+}
+
+// Use the current text block so nested tasks have independent names.
+// A label wrapping the whole item could also wrap links and controls.
+func (r *krateRenderer) taskCheckBox(w util.BufWriter, src []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
+	if !entering {
+		return ast.WalkContinue, nil
+	}
+	name := nodeText(n.Parent(), src)
+	if r.d.tokens != nil {
+		name = r.d.tokens.plainText(name)
+	}
+	name = strings.Join(strings.Fields(html.UnescapeString(name)), " ")
+	if name == "" {
+		name = "Task"
+	}
+	checked := ""
+	if n.(*east.TaskCheckBox).IsChecked {
+		checked = ` checked=""`
+	}
+	_, err := fmt.Fprintf(w, `<input%s disabled="" type="checkbox" aria-label="%s"> `, checked, escape.HTMLAttr(name))
+	return ast.WalkContinue, err
 }
 
 // footnoteBacklink writes goldmark's footnote back link with a text name: the

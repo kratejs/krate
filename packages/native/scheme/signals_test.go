@@ -1,10 +1,13 @@
 package scheme
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/kratejs/krate/packages/native/krate"
 	"github.com/kratejs/krate/packages/native/wire"
@@ -65,6 +68,49 @@ func readSig(t testing.TB, r io.Reader) sigFrame {
 
 func intSignal(reg *Registry, name string, s *krate.Signal[int64]) {
 	reg.Signal(name, SignalOf(s, func(e *wire.Encoder, v int64) { e.Int(v) }))
+}
+
+type bufferedSignals struct{ *httptest.ResponseRecorder }
+
+func (bufferedSignals) WaitSignalFlush(context.Context) time.Duration { return time.Second }
+
+func TestSignalFlushAfterBurst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reg := NewRegistry()
+		level := krate.NewSignal(int64(1))
+		intSignal(reg, "m.Level", level)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/__krate/signals?names=m.Level", nil)
+		w := bufferedSignals{httptest.NewRecorder()}
+		go New(Options{Registry: reg}).ServeHTTP(w, req)
+		synctest.Wait()
+		// The burst lasts longer than the delay, but each gap is shorter.
+		for _, v := range []int64{2, 3} {
+			time.Sleep(750 * time.Millisecond)
+			level.Set(v)
+			synctest.Wait()
+		}
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		level.Set(4)
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		time.Sleep(10 * time.Second)
+		for want := int64(1); want <= 3; want++ {
+			if f := readSig(t, w.Body); f.Name != "m.Level" || f.Int != want {
+				t.Fatalf("want %d, got %+v", want, f)
+			}
+		}
+		d := next(t, w.Body)
+		if d.BeginObject() != nil || d.More() || d.EndObject() != nil {
+			t.Fatal("missing empty frame after the burst")
+		}
+		if f := readSig(t, w.Body); f.Int != 4 || w.Body.Len() != 0 {
+			t.Fatalf("expected only the final update before cancellation, got %+v and %d more bytes", f, w.Body.Len())
+		}
+	})
 }
 
 func TestSignalsInitialAndChanges(t *testing.T) {

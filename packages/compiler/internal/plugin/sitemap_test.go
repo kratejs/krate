@@ -24,6 +24,18 @@ func runSitemap(t *testing.T, cfg *config.Config, pages []PageResult) string {
 	return string(data)
 }
 
+func TestSitemapIndependentOfWorkerCompletionOrder(t *testing.T) {
+	cfg := &config.Config{SEO: config.SEOConfig{BaseURL: "https://example.com"}}
+	pages := []PageResult{{OutName: "guide"}, {OutName: "."}, {OutName: "blog"}}
+	first := runSitemap(t, cfg, pages)
+	if pages[0].OutName != "guide" || pages[1].OutName != "." || pages[2].OutName != "blog" {
+		t.Fatal("sitemap changed the page order for other plugins")
+	}
+	if other := runSitemap(t, cfg, []PageResult{pages[2], pages[0], pages[1]}); other != first {
+		t.Fatal("sitemap changed solely because page workers finished in a different order")
+	}
+}
+
 func TestSitemapFiltersEscapesAndPrefixes(t *testing.T) {
 	cfg := &config.Config{
 		BasePath: "/sub",

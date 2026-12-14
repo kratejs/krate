@@ -285,7 +285,7 @@ func (e *editor) extract(f *File, el *ast.JSXElement, op Op) (int, error) {
 
 	start := el.Position.Offset
 	list := []splice{{el.Position.Offset, el.End, "<" + op.Name + " />"}}
-	imp, err := f.importSplices([]ImportSpec{{From: relImport(f.Path, p), Names: []string{op.Name}}})
+	imp, err := f.importSplices(el, []ImportSpec{{From: relImport(f.Path, p), Names: []string{op.Name}}})
 	if err != nil {
 		return 0, err
 	}

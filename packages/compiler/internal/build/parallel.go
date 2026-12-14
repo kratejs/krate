@@ -534,7 +534,7 @@ type slotRenderResult struct {
 // layoutRes: each <krate-slot> placeholder becomes the slot content
 // bracketed by <!--ks:KEY--> markers, and the content's hydration joins the
 // page under its own route scope.
-func (b *Builder) renderSlots(page, layoutPath string, layoutRes *renderer.EmitResult) (slotRenderResult, error) {
+func (b *Builder) renderSlots(page, layoutPath string, layoutRes *renderer.EmitResult, assets map[string]string) (slotRenderResult, error) {
 	var res slotRenderResult
 	layoutDir := filepath.Dir(layoutPath)
 	slots, err := cachedSlots(layoutDir, b.Cfg.PagesDir)
@@ -561,7 +561,7 @@ func (b *Builder) renderSlots(page, layoutPath string, layoutRes *renderer.EmitR
 		if cerr != nil {
 			return res, cerr
 		}
-		slotEmit, slotCSS, slotDeps, slotSignals, perr := b.executeLayoutPipeline(file, "", nil)
+		slotEmit, slotCSS, slotDeps, slotSignals, perr := b.executeLayoutPipeline(file, "", nil, assets)
 		if perr != nil {
 			return res, perr
 		}

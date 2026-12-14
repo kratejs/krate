@@ -70,7 +70,7 @@ func (b *builder) collectReactiveFactoryJS(body []ast.Stmt, order *bodyOrder) (p
 				ord: order.of(decl),
 				js:  "var " + decl.Name + "=" + generateExprJS(decl.Init, b.sigMap()),
 			}
-			if b.referencesSignal(decl.Init) {
+			if b.hydrationRefs().referencesSignal(decl.Init) {
 				post = append(post, frag)
 			} else {
 				pre = append(pre, frag)

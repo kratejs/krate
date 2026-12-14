@@ -51,7 +51,9 @@ Markdown is parsed by [goldmark](https://github.com/yuin/goldmark), a
 CommonMark implementation (the full CommonMark 0.31 example suite is part of
 Krate's tests), with these extensions:
 
-- **GFM** - tables, task lists, strikethrough, and `www.`/URL/email autolinks
+- **GFM** - tables, task lists, strikethrough, and `www.`/URL/email autolinks.
+  Task lists render as disabled checkboxes. Each checkbox gets an
+  `aria-label` from its own task text, excluding nested tasks.
 - **Heading anchors** - every heading gets an `id` for deep-linking and the
   TOC. Ids are built from the heading's visible text (Unicode letters are kept,
   so `## Ünïcödé` and CJK headings work) and repeated headings get `-1`, `-2`

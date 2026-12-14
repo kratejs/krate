@@ -1,7 +1,6 @@
 package bundler
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -137,7 +136,7 @@ func (b *Bundler) reactModule(path string, visiting map[string]bool) reactHookMo
 	m = reactHookModule{deps: []string{abs}}
 	src, overlaid := b.overlays[abs]
 	if !overlaid {
-		data, err := os.ReadFile(abs)
+		data, err := b.readInput(abs)
 		if err != nil {
 			return m
 		}

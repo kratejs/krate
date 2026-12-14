@@ -97,12 +97,34 @@ func (c *krateCapabilities) applyTo(output *communityOutput) {
 	}
 }
 
+// Passing an error through modernc QuickJS's host callback makes it format
+// a Go string as a C vararg and abort under checkptr. Only failures take
+// this path. Hook JSON and file contents cross the bridge as plain strings.
+type pluginHostFailure struct {
+	Message string `json:"__krateFailure"`
+}
+
 // registerKrateHostFuncs installs the Go-backed capability functions on the VM.
 // The invocation script then exposes them as methods on `krate`. The functions
 // read the current invocation's capabilities from vm.cap (set before each hook
 // runs), so they are registered once per pooled VM rather than per invocation.
 func registerKrateHostFuncs(vm *pluginVM) error {
 	rt := vm.rt
+	register := func(name string, call func([]any) (any, error)) error {
+		return rt.RegisterFunc(name, func(args []any) (out any, err error) {
+			// Preserve RegisterFunc's panic containment without returning
+			// a Go error across the same boundary.
+			defer func() {
+				if rec := recover(); rec != nil {
+					err = fmt.Errorf("host function %q panicked: %v", name, rec)
+				}
+				if err != nil {
+					out, err = pluginHostFailure{Message: err.Error()}, nil
+				}
+			}()
+			return call(args)
+		})
+	}
 	currentCap := func() (*krateCapabilities, error) {
 		c := vm.cap
 		if c == nil {
@@ -116,7 +138,7 @@ func registerKrateHostFuncs(vm *pluginVM) error {
 	// known to implement the hook, then parses it with JSON.parse: embedding
 	// the (page-sized, for AfterParse an entire AST) context in the script
 	// source made QuickJS lex and compile it as JavaScript on every call.
-	if err := rt.RegisterFunc("_krate_hookInput", func(args []any) (any, error) {
+	if err := register("_krate_hookInput", func(args []any) (any, error) {
 		cap, err := currentCap()
 		if err != nil {
 			return nil, err
@@ -141,7 +163,7 @@ func registerKrateHostFuncs(vm *pluginVM) error {
 		return err
 	}
 
-	if err := rt.RegisterFunc("_krate_resolveFile", func(args []any) (any, error) {
+	if err := register("_krate_resolveFile", func(args []any) (any, error) {
 		cap, err := currentCap()
 		if err != nil {
 			return nil, err
@@ -155,7 +177,7 @@ func registerKrateHostFuncs(vm *pluginVM) error {
 		return err
 	}
 
-	if err := rt.RegisterFunc("_krate_readFile", func(args []any) (any, error) {
+	if err := register("_krate_readFile", func(args []any) (any, error) {
 		cap, err := currentCap()
 		if err != nil {
 			return nil, err
@@ -169,7 +191,7 @@ func registerKrateHostFuncs(vm *pluginVM) error {
 		return err
 	}
 
-	if err := rt.RegisterFunc("_krate_emitFile", func(args []any) (any, error) {
+	if err := register("_krate_emitFile", func(args []any) (any, error) {
 		cap, err := currentCap()
 		if err != nil {
 			return nil, err
@@ -190,7 +212,7 @@ func registerKrateHostFuncs(vm *pluginVM) error {
 		return err
 	}
 
-	if err := rt.RegisterFunc("_krate_writeFileToRoot", func(args []any) (any, error) {
+	if err := register("_krate_writeFileToRoot", func(args []any) (any, error) {
 		cap, err := currentCap()
 		if err != nil {
 			return nil, err
@@ -211,7 +233,7 @@ func registerKrateHostFuncs(vm *pluginVM) error {
 		return err
 	}
 
-	if err := rt.RegisterFunc("_krate_injectHead", func(args []any) (any, error) {
+	if err := register("_krate_injectHead", func(args []any) (any, error) {
 		cap, err := currentCap()
 		if err != nil {
 			return nil, err
@@ -229,7 +251,7 @@ func registerKrateHostFuncs(vm *pluginVM) error {
 		return err
 	}
 
-	if err := rt.RegisterFunc("_krate_injectCSS", func(args []any) (any, error) {
+	if err := register("_krate_injectCSS", func(args []any) (any, error) {
 		cap, err := currentCap()
 		if err != nil {
 			return nil, err
@@ -250,7 +272,7 @@ func registerKrateHostFuncs(vm *pluginVM) error {
 	// krate.log is diagnostic output (verbose-only); krate.warn is always shown.
 	// Both go through the runtime's console so they carry the [plugin:<name>]
 	// prefix and are indistinguishable from console.* in destination.
-	if err := rt.RegisterFunc("_krate_log", func(args []any) (any, error) {
+	if err := register("_krate_log", func(args []any) (any, error) {
 		if verbose.Load() {
 			rt.Log(args)
 		}
@@ -259,7 +281,7 @@ func registerKrateHostFuncs(vm *pluginVM) error {
 		return err
 	}
 
-	if err := rt.RegisterFunc("_krate_warn", func(args []any) (any, error) {
+	if err := register("_krate_warn", func(args []any) (any, error) {
 		rt.Warn(args)
 		return nil, nil
 	}); err != nil {

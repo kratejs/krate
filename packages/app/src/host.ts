@@ -5,12 +5,25 @@ export type { HostSignal, ReadonlyHostSignal } from "./types.js";
 
 export function hostSignal<T>(initial: T): HostSignal<T> {
   let value = initial;
+  let revision = 0;
   const subs = new Set<(v: T) => void>();
   const sig: HostSignal<T> = {
     get: () => value,
     set(v) {
       value = v;
-      for (const fn of [...subs]) fn(v);
+      const current = ++revision;
+      let failure: { error: unknown } | undefined;
+      for (const fn of [...subs]) {
+        // A nested set has already delivered the newer value.
+        if (revision !== current) break;
+        try {
+          fn(v);
+        } catch (error) {
+          // Keep the synchronous error visible without starving the bridge.
+          failure ??= { error };
+        }
+      }
+      if (failure) throw failure.error;
     },
     update(f) {
       sig.set(f(value));

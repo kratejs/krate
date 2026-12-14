@@ -1,13 +1,16 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/kratejs/krate/packages/compiler/internal/jsxedit"
 )
@@ -52,7 +55,7 @@ func (s *Service) registerJSXTools(srv *Server) {
 			"after":    loc("move: put the element after this sibling"),
 			"position": enumSchema("insert: where the jsx goes", "firstChild", "lastChild", "before", "after"),
 			"jsx":      strSchema("insert: JSX source to insert"),
-			"imports": map[string]any{"type": "array", "description": "insert: imports the jsx needs, merged into the file's imports", "items": objSchema(map[string]any{
+			"imports": map[string]any{"type": "array", "description": "insert: imports to merge. Give only from for a side-effect import such as CSS. Conflicting local names are refused", "items": objSchema(map[string]any{
 				"from":    strSchema("Module specifier"),
 				"names":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 				"default": strSchema("Default import name"),
@@ -73,6 +76,7 @@ func (s *Service) registerJSXTools(srv *Server) {
 			"col":            numSchema("1-based column (UTF-16 units) of the opening tag's `<`"),
 			"ops":            map[string]any{"type": "array", "items": opSchema, "description": "Operations, applied in order"},
 			"apply":          boolSchema("Write the edit (default false: dry-run)"),
+			"includeSources": boolSchema("Dry runs only: include the exact proposed source text keyed by project-relative path"),
 			"expectedSha256": strSchema("Optional SHA-256 of the file as you read it; refuses the edit when it changed"),
 		}, "file", "line", "col", "ops"),
 		Annotations: destructiveToolAnnotations("Edit JSX Element"),
@@ -190,6 +194,28 @@ func (s *Service) toolJSXEdit(ctx context.Context, args map[string]any) (ToolRes
 	}
 	diff := tx.diff()
 	out := map[string]any{"applied": false, "files": res.Order, "diff": diff}
+	if !apply && argBool(args, "includeSources", false) {
+		if tx.count() > tx.maxBatchFiles() {
+			return ErrorResult(fmt.Sprintf("the edit needs %d files, above this project's limit of %d", tx.count(), tx.maxBatchFiles())), nil
+		}
+		if int64(len(data)) > tx.maxFileBytes() {
+			return ErrorResult(fmt.Sprintf("%s is too large to preview (limit %d bytes)", rel, tx.maxFileBytes())), nil
+		}
+		// Return text only after every target has passed the write guards.
+		// Never let JSON or the transport redactor silently rewrite a plan.
+		for _, p := range res.Order {
+			if !utf8.ValidString(res.Files[p]) {
+				return ErrorResult(p + " cannot be returned as UTF-8 source"), nil
+			}
+		}
+		var wire bytes.Buffer
+		enc := json.NewEncoder(&wire)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(res.Files); err != nil || s.redact(wire.String()) != wire.String() {
+			return ErrorResult("the proposed source contains protected text and cannot be returned exactly"), nil
+		}
+		out["sources"] = res.Files
+	}
 	if res.Loc != nil {
 		out["loc"] = res.Loc
 	}

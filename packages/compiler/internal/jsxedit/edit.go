@@ -9,6 +9,7 @@ import (
 
 	"github.com/kratejs/krate/packages/compiler/ast"
 	"github.com/kratejs/krate/packages/compiler/internal/jsxsrc"
+	"github.com/kratejs/krate/packages/compiler/internal/lexer"
 )
 
 // Op is one edit of jsx_edit. Kind selects the operation; the other fields
@@ -833,7 +834,7 @@ func (e *editor) insert(f *File, el *ast.JSXElement, op Op, target int) (int, er
 	default:
 		return 0, fmt.Errorf("give position: firstChild, lastChild, before or after")
 	}
-	imp, err := f.importSplices(op.Imports)
+	imp, err := f.importSplices(el, op.Imports)
 	if err != nil {
 		return 0, err
 	}
@@ -852,66 +853,88 @@ var voidElements = map[string]bool{
 	"input": true, "link": true, "meta": true, "source": true, "track": true, "wbr": true,
 }
 
-// importSplices adds the imports an inserted snippet needs, merging names
-// into an existing declaration of the same module.
-func (f *File) importSplices(specs []ImportSpec) ([]splice, error) {
-	var out []splice
+// importSplices adds imports in first-request order. Collect the whole
+// request before making splices so a module is only patched once.
+func (f *File) importSplices(el *ast.JSXElement, specs []ImportSpec) ([]splice, error) {
+	if len(specs) == 0 {
+		return nil, nil
+	}
 	existing := f.imports()
-	eol := f.eol()
-	var fresh []string
+	modules := map[string]*ast.ImportStmt{}
+	for _, st := range f.Prog.Body {
+		if im, ok := st.(*ast.ImportStmt); ok {
+			from := importSource(im)
+			if prev := modules[from]; prev == nil || prev.Namespace != "" {
+				modules[from] = im
+			}
+		}
+	}
+	locals := f.nonImportBindings(el)
+	type binding struct{ from, remote string }
+	requested := map[string]binding{}
+	add := func(from, local, remote string) (bool, error) {
+		if !validName(local) || strings.ContainsAny(local, "-:") {
+			return false, fmt.Errorf("%q is not an import name", local)
+		}
+		want := binding{from, remote}
+		prev, found := requested[local]
+		if !found {
+			if im, name := f.importOf(local); im != nil {
+				prev, found = binding{importSource(im), name}, true
+			}
+		}
+		if locals[local] || (found && prev != want) {
+			return false, fmt.Errorf("cannot import %s from %q: %s is already bound in %s; choose a different local name", local, from, local, f.Path)
+		}
+		requested[local] = want
+		return !found, nil
+	}
+	pending := map[string]*ImportSpec{}
+	var order []string
 	for _, sp := range specs {
-		if sp.From == "" {
+		if strings.TrimSpace(sp.From) == "" {
 			return nil, fmt.Errorf("an import needs from")
 		}
+		dst := pending[sp.From]
+		if dst == nil {
+			dst = &ImportSpec{From: sp.From}
+			pending[sp.From] = dst
+			order = append(order, sp.From)
+		}
+		if sp.Default != "" {
+			old := dst.Default
+			if im := modules[sp.From]; im != nil && im.Default != "" {
+				old = im.Default
+			}
+			if old != "" && old != sp.Default {
+				return nil, fmt.Errorf("%s is already imported from %q as %s", sp.Default, sp.From, old)
+			}
+			if needed, err := add(sp.From, sp.Default, "default"); err != nil {
+				return nil, err
+			} else if needed {
+				dst.Default = sp.Default
+			}
+		}
 		for _, n := range sp.Names {
-			if !validName(n) || strings.ContainsAny(n, "-:") {
-				return nil, fmt.Errorf("%q is not an import name", n)
+			if needed, err := add(sp.From, n, n); err != nil {
+				return nil, err
+			} else if needed {
+				dst.Names = append(dst.Names, n)
 			}
 		}
-		var match *Import
-		var stmt *ast.ImportStmt
-		for i := range existing {
-			if existing[i].From == sp.From && existing[i].Namespace == "" {
-				match = &existing[i]
-				break
-			}
-		}
-		if match != nil {
-			for _, st := range f.Prog.Body {
-				if im, ok := st.(*ast.ImportStmt); ok && im.Position.Offset == match.Range.Start.Offset {
-					stmt = im
-				}
-			}
-		}
-		if sp.Default != "" && match != nil && match.Default != "" && match.Default != sp.Default {
-			return nil, fmt.Errorf("%s is already imported from %q as %s", sp.Default, sp.From, match.Default)
-		}
-		var missing []string
-		for _, n := range sp.Names {
-			have := false
-			if match != nil {
-				for _, m := range match.Names {
-					if m.Name == n && (m.Local == "" || m.Local == n) {
-						have = true
-					}
-				}
-			}
-			if !have && !contains(missing, n) {
-				missing = append(missing, n)
-			}
-		}
-		needDefault := sp.Default != "" && (match == nil || match.Default == "")
-		if match == nil || stmt == nil {
-			if sp.Default == "" && len(missing) == 0 {
-				continue
-			}
-			fresh = append(fresh, importLine(sp.Default, missing, sp.From))
+	}
+	var out []splice
+	var fresh []string
+	for _, from := range order {
+		sp, im := pending[from], modules[from]
+		if im != nil && sp.Default == "" && len(sp.Names) == 0 {
 			continue
 		}
-		if !needDefault && len(missing) == 0 {
+		if im == nil || im.Namespace != "" {
+			fresh = append(fresh, importLine(sp.Default, sp.Names, from))
 			continue
 		}
-		s, err := f.mergeImport(stmt, needDefault, sp.Default, missing)
+		s, err := f.mergeImport(im, sp.Default, sp.Names)
 		if err != nil {
 			return nil, err
 		}
@@ -919,21 +942,129 @@ func (f *File) importSplices(specs []ImportSpec) ([]splice, error) {
 	}
 	if len(fresh) > 0 {
 		at, prefix, suffix := f.newImportAt(existing)
-		out = append(out, splice{at, at, prefix + strings.Join(fresh, eol) + suffix})
+		out = append(out, splice{at, at, prefix + strings.Join(fresh, f.eol()) + suffix})
 	}
 	return out, nil
 }
 
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
+// nonImportBindings includes names that could hide the requested import
+// at the insertion site. Ignore the bodies of unrelated functions.
+func (f *File) nonImportBindings(el *ast.JSXElement) map[string]bool {
+	scope := f.stacks[el]
+	names := map[string]bool{}
+	var pattern func(ast.Expr)
+	pattern = func(e ast.Expr) {
+		switch p := e.(type) {
+		case *ast.Identifier:
+			names[p.Name] = true
+		case *ast.ObjectExpr:
+			for _, prop := range p.Properties {
+				pattern(prop.Value)
+			}
+		case *ast.ArrayExpr:
+			for _, item := range p.Elements {
+				pattern(item)
+			}
+		case *ast.UnaryExpr:
+			pattern(p.Arg)
+		case *ast.BinaryExpr:
+			pattern(p.Left)
 		}
 	}
-	return false
+	jsxsrc.Walk(f.Prog, func(n any, _ []any) bool {
+		switch v := n.(type) {
+		case *ast.FnDecl:
+			names[v.Name] = true
+			return within(scope, v)
+		case *ast.ClassDecl:
+			names[v.Name] = true
+			return within(scope, v)
+		case *ast.ArrowFn:
+			if !within(scope, v) {
+				return false
+			}
+			names[v.Name] = true
+		case *ast.Param:
+			names[v.Name] = true
+			pattern(v.Target)
+		case *ast.VarDecl:
+			names[v.Name], names[v.RestName] = true, true
+			for _, name := range v.Names {
+				names[name] = true
+			}
+			pattern(v.Target)
+		case *ast.CatchClause:
+			if !within(scope, v) {
+				return false
+			}
+			names[v.Param] = true
+			pattern(v.ParamTarget)
+		case *ast.ForInStmt:
+			if v.Keyword != "" && within(scope, v) {
+				pattern(v.Left)
+			}
+		case *ast.ClassMember, *ast.JSXElement:
+			return within(scope, n)
+		}
+		return true
+	})
+	f.reserveTypeImports(names)
+	return names
+}
+
+// reserveTypeImports includes type-only locals erased by the runtime AST.
+// Adding a value import of the same name would break TypeScript checking.
+func (f *File) reserveTypeImports(names map[string]bool) {
+	toks := f.lexTokens()
+	for i, tok := range toks {
+		if tok.Kind != lexer.Import || i+2 >= len(toks) {
+			continue
+		}
+		j := i + 1
+		typeOnly := toks[j].Kind == lexer.Type_ && toks[j+1].Kind != lexer.From && toks[j+1].Kind != lexer.COMMA
+		if typeOnly {
+			j++
+		}
+		if j+1 < len(toks) && toks[j+1].Kind == lexer.COMMA {
+			j += 2 // skip a value default before named imports
+		}
+		if j >= len(toks) {
+			continue
+		}
+		if toks[j].Kind != lexer.LBRACE {
+			if typeOnly {
+				if toks[j].Kind == lexer.STAR && j+2 < len(toks) {
+					j += 2 // * as Local
+				}
+				names[toks[j].Value] = true
+			}
+			continue
+		}
+		start := j + 1
+		for j = start; j < len(toks); j++ {
+			if toks[j].Kind != lexer.COMMA && toks[j].Kind != lexer.RBRACE {
+				continue
+			}
+			// The last token is the local name even for "type X as Y".
+			if j > start && (typeOnly || (toks[start].Kind == lexer.Type_ && j-start > 1)) {
+				names[toks[j-1].Value] = true
+			}
+			if toks[j].Kind == lexer.RBRACE {
+				break
+			}
+			start = j + 1
+		}
+	}
 }
 
 func importLine(def string, names []string, from string) string {
+	return "import " + importClause(def, names) + jsQuote(from) + ";"
+}
+
+func importClause(def string, names []string) string {
+	if def == "" && len(names) == 0 {
+		return ""
+	}
 	var parts []string
 	if def != "" {
 		parts = append(parts, def)
@@ -941,80 +1072,99 @@ func importLine(def string, names []string, from string) string {
 	if len(names) > 0 {
 		parts = append(parts, "{ "+strings.Join(names, ", ")+" }")
 	}
-	return "import " + strings.Join(parts, ", ") + " from " + jsQuote(from) + ";"
+	return strings.Join(parts, ", ") + " from "
 }
 
 // newImportAt is where a new import declaration goes: after the last import,
 // else at the top of the file (after a directive prologue).
 func (f *File) newImportAt(existing []Import) (int, string, string) {
 	eol := f.eol()
+	end := 0
 	if len(existing) > 0 {
-		end := existing[len(existing)-1].Range.End.Offset
-		return end, eol, ""
-	}
-	if len(f.Prog.Body) > 0 {
-		if es, ok := f.Prog.Body[0].(*ast.ExprStmt); ok {
-			if lit, ok := es.Expression.(*ast.Literal); ok && lit.Kind == ast.StringLit {
-				return f.lineEnd(es.Position.Offset), eol, ""
+		end = existing[len(existing)-1].Range.End.Offset
+	} else {
+		// Keep the whole directive prologue, including multiple directives
+		// on one line. A declaration can follow the last one on that line.
+		last := -1
+		for _, st := range f.Prog.Body {
+			es, ok := st.(*ast.ExprStmt)
+			if !ok {
+				break
+			}
+			if lit, ok := es.Expression.(*ast.Literal); !ok || lit.Kind != ast.StringLit {
+				break
+			}
+			last = es.Position.Offset
+		}
+		if last >= 0 {
+			tokens := f.lexTokens()
+			if i := f.tokensFrom(last); i < len(tokens) && tokens[i].Offset == last {
+				end = tokens[i].End
+				if i+1 < len(tokens) && tokens[i+1].Kind == lexer.SEMI {
+					end = tokens[i+1].End
+				}
 			}
 		}
 	}
-	return 0, "", eol
+	if end == 0 {
+		return 0, "", eol
+	}
+	tail := strings.TrimSpace(f.Src[end:f.lineEnd(end)])
+	if tail == "" || strings.HasPrefix(tail, "//") {
+		return f.lineEnd(end), eol, ""
+	}
+	return end, eol, eol
 }
 
 // mergeImport adds a default and named imports to an existing declaration.
-func (f *File) mergeImport(im *ast.ImportStmt, addDefault bool, def string, names []string) ([]splice, error) {
-	start, end := f.importSpan(im)
-	text := f.Src[start:end]
+func (f *File) mergeImport(im *ast.ImportStmt, def string, names []string) ([]splice, error) {
+	// Patch token boundaries, never text inside a comment attached to a name.
+	toks := f.lexTokens()
+	i := f.tokensFrom(im.Position.Offset)
+	if i+1 >= len(toks) || toks[i].Kind != lexer.Import {
+		return nil, fmt.Errorf("cannot read the import of %q", importSource(im))
+	}
+	j := i + 1
+	if toks[j].Kind == lexer.String {
+		// Upgrade a bare import in place, preserving its quote and attributes.
+		at := toks[j].Offset
+		return []splice{{at, at, importClause(def, names)}}, nil
+	}
+	if im.Default != "" {
+		if j+1 >= len(toks) || toks[j+1].Kind != lexer.COMMA {
+			// import Default from "x"
+			at := toks[j].End
+			return []splice{{at, at, ", { " + strings.Join(names, ", ") + " }"}}, nil
+		}
+		j += 2
+	}
+	if j >= len(toks) || toks[j].Kind != lexer.LBRACE {
+		return nil, fmt.Errorf("cannot read the import of %q", importSource(im))
+	}
 	var out []splice
-	open := strings.IndexByte(text, '{')
-	fromAt := strings.LastIndex(text, " from ")
-	if open >= 0 && fromAt > open {
-		close := strings.LastIndexByte(text[:fromAt], '}')
-		if close < 0 {
-			return nil, fmt.Errorf("cannot read the import of %q", importSource(im))
-		}
-		inner := text[open+1 : close]
-		trimmed := strings.TrimRight(inner, " \t\r\n")
-		switch {
-		case strings.TrimSpace(inner) == "":
-			out = append(out, splice{start + open + 1, start + close, " " + strings.Join(names, ", ") + " "})
-		case strings.HasSuffix(trimmed, ","):
-			at := start + open + 1 + len(trimmed)
-			out = append(out, splice{at, at, " " + strings.Join(names, ", ") + ","})
-		case len(names) > 0:
-			at := start + open + 1 + len(trimmed)
-			out = append(out, splice{at, at, ", " + strings.Join(names, ", ")})
-		}
-		if addDefault {
-			at := start + len("import")
-			out = append(out, splice{at, at, " " + def + ","})
-		}
+	if def != "" {
+		at := toks[i].End
+		out = append(out, splice{at, at, " " + def + ","})
+	}
+	if len(names) == 0 {
 		return out, nil
 	}
-	if fromAt < 0 {
-		// A side-effect import: import "x";
-		q := strings.IndexAny(text, `"'`)
-		if q < 0 {
-			return nil, fmt.Errorf("cannot read the import of %q", importSource(im))
-		}
-		var parts []string
-		if addDefault {
-			parts = append(parts, def)
-		}
-		if len(names) > 0 {
-			parts = append(parts, "{ "+strings.Join(names, ", ")+" }")
-		}
-		out = append(out, splice{start + q, start + q, strings.Join(parts, ", ") + " from "})
-		return out, nil
+	for j++; j < len(toks) && toks[j].Kind != lexer.RBRACE; j++ {
 	}
-	// import Default from "x": add { names } after the default.
-	if addDefault {
-		return nil, fmt.Errorf("%q already has a default import", importSource(im))
+	if j >= len(toks) {
+		return nil, fmt.Errorf("cannot read the import of %q", importSource(im))
 	}
-	at := start + fromAt
-	out = append(out, splice{at, at, ", { " + strings.Join(names, ", ") + " }"})
-	return out, nil
+	last := toks[j-1]
+	all := strings.Join(names, ", ")
+	switch last.Kind {
+	case lexer.LBRACE:
+		all = " " + all + " "
+	case lexer.COMMA:
+		all = " " + all + ","
+	default:
+		all = ", " + all
+	}
+	return append(out, splice{last.End, last.End, all}), nil
 }
 
 // relImport is the import specifier of file to from the directory of from.

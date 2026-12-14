@@ -3313,13 +3313,29 @@ func (b *builder) resolveSignal(name string) SignalDecl {
 	return SignalDecl{Name: name}
 }
 
+// signalRefs checks component bindings with lexical shadowing. Setter
+// references require the signal declaration at hydration, but do not read
+// reactive state (for example, when binding an event handler factory).
+type signalRefs struct {
+	*builder
+	setters bool
+}
+
 func (b *builder) referencesSignal(expr ast.Expr) bool {
+	return signalRefs{builder: b}.referencesSignal(expr)
+}
+
+func (b *builder) hydrationRefs() signalRefs {
+	return signalRefs{builder: b, setters: true}
+}
+
+func (b signalRefs) referencesSignal(expr ast.Expr) bool {
 	if expr == nil {
 		return false
 	}
 	switch e := expr.(type) {
 	case *ast.Identifier:
-		return b.isSignalName(e.Name)
+		return b.isSignalName(e.Name) || (b.setters && b.signalSetters[e.Name] && !b.isShadowed(e.Name))
 	case *ast.CallExpr:
 		if id, ok := e.Callee.(*ast.Identifier); ok {
 			if ok := b.isSignalName(id.Name); ok {
@@ -3419,11 +3435,11 @@ func (b *builder) referencesSignal(expr ast.Expr) bool {
 // function (arrow or declaration in the component body) whose body reads a
 // signal, so a call to it in a text or attribute expression must stay a live
 // binding. Results are cached per component; recursion counts as non-reactive.
-func (b *builder) localFnReadsSignal(name string) bool {
+func (b signalRefs) localFnReadsSignal(name string) bool {
 	if name == "" || b.isShadowed(name) || len(b.localFnBody) == 0 {
 		return false
 	}
-	key := localFnKey{&b.localFnBody[0], name}
+	key := localFnKey{&b.localFnBody[0], name, b.setters}
 	if v, ok := b.localFnReactive[key]; ok {
 		return v
 	}
@@ -4190,7 +4206,7 @@ func stmtsContainReturn(stmts []ast.Stmt) bool {
 
 // stmtsReferenceSignal reports whether any statement in the list reads a
 // signal getter, either directly or nested in blocks/control flow.
-func stmtsReferenceSignal(stmts []ast.Stmt, b *builder) bool {
+func stmtsReferenceSignal(stmts []ast.Stmt, b signalRefs) bool {
 	for _, stmt := range stmts {
 		if stmtReferenceSignal(stmt, b) {
 			return true
@@ -4199,7 +4215,7 @@ func stmtsReferenceSignal(stmts []ast.Stmt, b *builder) bool {
 	return false
 }
 
-func stmtReferenceSignal(stmt ast.Stmt, b *builder) bool {
+func stmtReferenceSignal(stmt ast.Stmt, b signalRefs) bool {
 	switch s := stmt.(type) {
 	case *ast.VarStmt:
 		for _, d := range s.Decls {
