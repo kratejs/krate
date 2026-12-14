@@ -1393,14 +1393,14 @@ func runSubBatches(jobs []*roundJob, size, parallel int, run func([]*roundJob)) 
 }
 
 func (b *Builder) runClientChunkBatch(jobs []*roundJob) {
-	b.runClientChunkBatchWith(jobs, !b.noClientChunkSplit)
+	b.runClientChunkBatchWith(jobs, !b.noClientChunkSplit, true)
 }
 
 // runClientChunkBatchWith checks jobs in one batch, with code splitting when
 // split is set. Entries a split batch cannot stand in for (one that reaches
 // an import(), or that wrapping for another entry changes) are checked again
 // together in an unsplit batch, and the ones that batch flags on their own.
-func (b *Builder) runClientChunkBatchWith(jobs []*roundJob, split bool) {
+func (b *Builder) runClientChunkBatchWith(jobs []*roundJob, split, allowBisect bool) {
 	guard := b.newUnavailableGuard()
 	opts, err := b.clientChunkOptions(guard)
 	if err == nil && len(jobs) > 1 {
@@ -1444,7 +1444,7 @@ func (b *Builder) runClientChunkBatchWith(jobs []*roundJob, split bool) {
 			}
 			if len(unsplit) > 0 {
 				b.Prof.Add("batch:client-chunks-unsplit", 0)
-				b.runClientChunkBatchWith(unsplit, false)
+				b.runClientChunkBatchWith(unsplit, false, allowBisect)
 			}
 			return
 		}
@@ -1463,18 +1463,18 @@ func (b *Builder) runClientChunkBatchWith(jobs []*roundJob, split bool) {
 					}
 				}
 				if len(bad) > 0 && len(good) >= 2 {
-					b.runClientChunkBatchWith(good, split)
+					b.runClientChunkBatchWith(good, split, allowBisect)
 					b.runClientChunkSingles(bad)
 					return
 				}
 			}
 			// Transitive error (location in an imported file, not an entry):
-			// split sequentially into two halves so healthy halves stay batched
-			// without spawning concurrent goroutines.
-			if len(jobs) >= 8 {
+			// split sequentially once into two halves so a healthy half stays
+			// batched without cascading recursive retries when every entry fails.
+			if allowBisect && len(jobs) >= 8 {
 				mid := len(jobs) / 2
-				b.runClientChunkBatchWith(jobs[:mid], split)
-				b.runClientChunkBatchWith(jobs[mid:], split)
+				b.runClientChunkBatchWith(jobs[:mid], split, false)
+				b.runClientChunkBatchWith(jobs[mid:], split, false)
 				return
 			}
 		}
