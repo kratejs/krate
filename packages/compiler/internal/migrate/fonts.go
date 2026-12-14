@@ -91,11 +91,33 @@ func migrateNextFonts(rep *Report, root string) {
 	sort.Strings(names)
 	sort.Slice(gf.order, func(i, j int) bool { return gf.order[i].id < gf.order[j].id })
 	imports := map[string]bool{}
+	var selfHostedCSS strings.Builder
+	var selfHostedFiles []PlannedFile
+	var selfHostedPreloads []string
+	anyRemoteGoogle := false
 	for _, o := range gf.order {
 		if !imports[o.url] {
 			imports[o.url] = true
-			fmt.Fprintf(&css, "@import url(%q);\n", o.url)
+			if localCSS, files, preloads, ok := selfHostGoogleFont(o.url, o.id); ok {
+				selfHostedCSS.WriteString(localCSS)
+				if !strings.HasSuffix(localCSS, "\n") {
+					selfHostedCSS.WriteString("\n")
+				}
+				selfHostedFiles = append(selfHostedFiles, files...)
+				selfHostedPreloads = append(selfHostedPreloads, preloads...)
+			} else {
+				anyRemoteGoogle = true
+				fmt.Fprintf(&css, "@import url(%q);\n", o.url)
+			}
 		}
+	}
+	if selfHostedCSS.Len() > 0 {
+		css.WriteString("\n/* Google fonts self-hosted into public/" + publicFontDir + ". */\n")
+		css.WriteString(selfHostedCSS.String())
+	}
+	rep.Files = append(rep.Files, selfHostedFiles...)
+	for _, u := range selfHostedPreloads {
+		rep.headLinks = append(rep.headLinks, `<link rel="preload" href="`+u+`" as="font" type="font/woff2" crossorigin>`)
 	}
 	if len(gf.order) > 0 {
 		css.WriteString("\n/* Google fonts loaded by the migration helper. */\n")
@@ -155,8 +177,10 @@ func migrateNextFonts(rep *Report, root string) {
 	rep.Files = append(rep.Files, PlannedFile{Kind: KindAsset, Target: nextFontCSS, Content: []byte(css.String()), Rewrites: []string{"generated font CSS"}})
 	if len(names) > 0 {
 		rep.Files = append(rep.Files, PlannedFile{Kind: KindAsset, Target: nextFontHelper, Content: []byte(helper.String()), Rewrites: []string{"generated next/font helper"}})
-		rep.Warnings = append(rep.Warnings, "next/font/google fonts load from fonts.googleapis.com at runtime (the migrator does not download font files, unlike next/font which self-hosts them); to self-host, download the font files, declare them with @font-face in src/migrated/next-fonts.css (or migrate to next/font/local) and remove the @import lines")
-		rep.headLinks = append(rep.headLinks, `<link rel="preconnect" href="https://fonts.googleapis.com">`, `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>`)
+		if anyRemoteGoogle {
+			rep.Warnings = append(rep.Warnings, "next/font/google fonts load from fonts.googleapis.com at runtime (the migrator does not download font files, unlike next/font which self-hosts them); to self-host, download the font files, declare them with @font-face in src/migrated/next-fonts.css (or migrate to next/font/local) and remove the @import lines")
+			rep.headLinks = append(rep.headLinks, `<link rel="preconnect" href="https://fonts.googleapis.com">`, `<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>`)
+		}
 		noFace := []string{}
 		for _, o := range gf.order {
 			if o.face == nil && !o.spec.noAdjust {

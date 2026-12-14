@@ -1269,23 +1269,37 @@ func routerHooksPlugin(root string) api.Plugin {
 				}
 				return api.OnResolveResult{Path: "@krate/runtime", Namespace: ns}, nil
 			})
-			// A package written for Next.js imports next/navigation itself
-			// (the migrator rewrites only the project's imports). Next's hooks
-			// need its App Router mounted and throw "invariant expected app
-			// router to be mounted" here; the runtime has the same hooks.
-			pb.OnResolve(api.OnResolveOptions{Filter: `^next/navigation(\.js)?$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
+			// A package written for Next.js imports next/* itself (the migrator
+			// rewrites only the project's imports). Next's hooks need its App
+			// Router mounted and throw here; the runtime/boundary shims provide
+			// the same surface.
+			pb.OnResolve(api.OnResolveOptions{Filter: `^next/(navigation|link|image|head|router)(\.js)?$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				if args.Kind == api.ResolveJSRequireCall || factoryOnce() == "" {
 					return api.OnResolveResult{}, nil
 				}
-				return api.OnResolveResult{Path: "next/navigation", Namespace: ns}, nil
+				p := strings.TrimSuffix(args.Path, ".js")
+				return api.OnResolveResult{Path: p, Namespace: ns}, nil
 			})
 			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: ns}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 				if args.Path == "krate-boundary-tags" {
 					contents := boundaryLinkShim
 					return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: root}, nil
 				}
-				if args.Path == "next/navigation" {
+				switch args.Path {
+				case "next/navigation":
 					contents := nextNavigationShim
+					return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: root}, nil
+				case "next/link":
+					contents := `export { Link as default, Link } from "krate-boundary-tags";` + "\n"
+					return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: root}, nil
+				case "next/image":
+					contents := `export { Image as default, Image } from "krate-boundary-tags";` + "\n"
+					return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: root}, nil
+				case "next/head":
+					contents := `export { Head as default, Head } from "krate-boundary-tags";` + "\n"
+					return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: root}, nil
+				case "next/router":
+					contents := nextRouterShim
 					return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, ResolveDir: root}, nil
 				}
 				names := []string{"usePathname", "useSearchParams", "useParams", "useRouter", "useSelectedLayoutSegment", "useSelectedLayoutSegments"}
@@ -1323,6 +1337,50 @@ export const RedirectType = { push: "push", replace: "replace" };
 // inserted by its own client code.
 export function useServerInsertedHTML() {}
 export function unstable_rethrow() {}
+`
+
+// nextRouterShim is next/router for a package in a React-model bundle.
+const nextRouterShim = `import { usePathname, useSearchParams, useParams, useRouter as __useNavRouter } from "krate-value-hooks";
+const __noopEvents = { on() {}, off() {}, emit() {} };
+export function useRouter() {
+  const r = __useNavRouter();
+  const pathname = usePathname() || "/";
+  const sp = useSearchParams();
+  const params = useParams() || {};
+  const query = { ...params };
+  if (sp && typeof sp.forEach === "function") {
+    sp.forEach((v, k) => { query[k] = v; });
+  }
+  const qs = sp && typeof sp.toString === "function" ? sp.toString() : "";
+  const asPath = qs ? pathname + "?" + qs : pathname;
+  return {
+    pathname,
+    route: pathname,
+    asPath,
+    query,
+    isReady: true,
+    isFallback: false,
+    isPreview: false,
+    basePath: "",
+    locale: undefined,
+    locales: undefined,
+    defaultLocale: undefined,
+    push: (u) => r.push(typeof u === "string" ? u : (u && u.pathname) || "/"),
+    replace: (u) => r.replace(typeof u === "string" ? u : (u && u.pathname) || "/"),
+    back: () => r.back(),
+    reload: () => { if (typeof location !== "undefined") location.reload(); },
+    prefetch: (u) => Promise.resolve(r.prefetch && r.prefetch(typeof u === "string" ? u : (u && u.pathname) || "/")),
+    events: __noopEvents,
+  };
+}
+const __defaultRouter = {
+  events: __noopEvents,
+  push: (u) => { if (typeof window !== "undefined" && window.krateRouter) return window.krateRouter.push(u); },
+  replace: (u) => { if (typeof window !== "undefined" && window.krateRouter) return window.krateRouter.replace(u); },
+  back: () => { if (typeof history !== "undefined") history.back(); },
+  prefetch: () => Promise.resolve(),
+};
+export default __defaultRouter;
 `
 
 // islandRequirePlugin lets CommonJS code (swr's use-sync-external-store shim,
