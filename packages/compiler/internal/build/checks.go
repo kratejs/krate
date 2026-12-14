@@ -31,30 +31,46 @@ func (b *Builder) checksConfig() (check.Config, error) {
 	return cfg, nil
 }
 
-// runQualityChecks evaluates the configured rules against the built pages,
-// prints findings, and returns an error when any finding meets the fail-on
-// threshold. Called at the end of BuildAll. A no-op when checks are absent.
-func (b *Builder) runQualityChecks(results []*PageResult, runtimeJSFile string) error {
+type preparedQualityChecks struct {
+	cfg   check.Config
+	pages []check.Page
+}
+
+// prepareQualityChecks snapshots the check config and page metrics while
+// OutDir still holds the pre-rename chunk filenames, so the check pass itself
+// can run concurrently with post-HTML build stages without racing on renames.
+func (b *Builder) prepareQualityChecks(results []*PageResult, runtimeJSFile string) (*preparedQualityChecks, error) {
 	cfg, err := b.checksConfig()
 	if err != nil {
-		return fmt.Errorf("checks config: %w", err)
+		return nil, fmt.Errorf("checks config: %w", err)
 	}
 	if !cfg.Active {
-		return nil
+		return nil, nil
 	}
-
 	pages := b.checkPages(results, runtimeJSFile)
-	b.attachPrograms(pages, cfg)
 	cfg.Routes = routeSet(pages)
+	return &preparedQualityChecks{cfg: cfg, pages: pages}, nil
+}
+
+// runPreparedQualityChecks evaluates prepared quality gates and returns any
+// formatted report to print plus an error when findings meet fail-on.
+func (b *Builder) runPreparedQualityChecks(prep *preparedQualityChecks) (string, error) {
+	if prep == nil {
+		return "", nil
+	}
+	cfg := prep.cfg
+	pages := prep.pages
+	b.attachPrograms(pages, cfg)
 	findings, err := check.Run(cfg, pages)
 	if err != nil {
-		return fmt.Errorf("running checks: %w", err)
+		return "", fmt.Errorf("running checks: %w", err)
 	}
+	var out strings.Builder
 	if len(findings) == 0 {
 		if b.Verbose {
-			printf("  %s+%s Quality checks passed (%d pages)\n", cGreen, cReset, len(pages))
+			fmt.Fprintf(&out, "  %s+%s Quality checks passed (%d pages)\n", cGreen, cReset, len(pages))
 		}
-		return nil
+		return out.String(), nil
 	}
 
 	// In-build reporting stays quiet: print only error findings (verbose also
@@ -72,14 +88,29 @@ func (b *Builder) runQualityChecks(results []*PageResult, runtimeJSFile string) 
 		}
 	}
 	if len(shown) > 0 {
-		fmt.Print(check.FormatWith(shown, fopts))
+		out.WriteString(check.FormatWith(shown, fopts))
 	}
-	printf("  %s*%s Checks: %s\n", cCyan, cReset, check.Summary(errs, warns, fopts))
+	fmt.Fprintf(&out, "  %s*%s Checks: %s\n", cCyan, cReset, check.Summary(errs, warns, fopts))
 
 	if check.Failing(findings, cfg.FailOn) {
-		return fmt.Errorf("quality checks failed (%d error(s))", errs)
+		return out.String(), fmt.Errorf("quality checks failed (%d error(s))", errs)
 	}
-	return nil
+	return out.String(), nil
+}
+
+// runQualityChecks evaluates the configured rules against the built pages,
+// prints findings, and returns an error when any finding meets the fail-on
+// threshold. Called at the end of BuildAll. A no-op when checks are absent.
+func (b *Builder) runQualityChecks(results []*PageResult, runtimeJSFile string) error {
+	prep, err := b.prepareQualityChecks(results, runtimeJSFile)
+	if err != nil {
+		return err
+	}
+	report, err := b.runPreparedQualityChecks(prep)
+	if report != "" {
+		fmt.Print(report)
+	}
+	return err
 }
 
 // checkPages converts page results into the check package's page surface,

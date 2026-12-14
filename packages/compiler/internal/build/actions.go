@@ -259,8 +259,31 @@ func (b *Builder) batchActionModules(dir string, mods []*actionModule, memo *res
 			}
 			// The plugins resolve and mark packages only: the action modules
 			// are kept across production builds by their files.
-			outs, _ := esbuildBatchFilesKept(b.esbuildCache(), "actions\x00"+dir, opts, dir, entries)
+			outs, res := esbuildBatchFilesKept(b.esbuildCache(), "actions\x00"+dir, opts, dir, entries)
+			if outs == nil && len(res.Errors) > 0 && len(part) > 2 {
+				badFiles := esbuildErrorFiles(b.Root, res.Errors)
+				var goodPart []int
+				var goodEntries []fileBatchEntry
+				for k, i := range part {
+					if !badFiles[filepath.Clean(mods[i].AbsPath)] {
+						goodPart = append(goodPart, i)
+						goodEntries = append(goodEntries, entries[k])
+					}
+				}
+				if len(goodPart) >= 2 && len(goodPart) < len(part) {
+					if gOuts, _ := esbuildBatchFilesKept(b.esbuildCache(), "actions\x00"+dir, opts, dir, goodEntries); gOuts != nil {
+						for k, i := range goodPart {
+							if writeOutputFiles(gOuts[k].Files) == nil {
+								done[i] = true
+							}
+						}
+					}
+				}
+			}
 			for k, i := range part {
+				if done[i] {
+					continue
+				}
 				if outs != nil && writeOutputFiles(outs[k].Files) == nil {
 					done[i] = true
 				} else {

@@ -320,6 +320,21 @@ type Builder struct {
 	goParseMu    sync.Mutex
 	goParseCache map[string][]gotsgen.Component
 
+	// pureMemoMu guards pureMemo/pureSSRMemo: shared module resolution caches
+	// for purePrunePluginMemo across Preact client-chunk and island esbuild calls.
+	pureMemoMu  sync.Mutex
+	pureMemo    *resolveMemo
+	pureSSRMemo *resolveMemo
+
+	// devRuntimeJS caches the dev-mode runtime chunk path across partial dev
+	// rebuilds so BuildPages does not re-hash and rewrite unchanged chunks.
+	devRuntimeJS string
+	// twCfgMu guards twCfgCached/twCfgLoaded so partial dev rebuilds do not
+	// re-evaluate tailwind.config.* on every file save.
+	twCfgMu     sync.Mutex
+	twCfgCached *css.TailwindConfig
+	twCfgLoaded bool
+
 	// SkipQualityChecks suppresses the in-build quality gates so callers that
 	// run their own check pass (e.g. `krate check`, which re-reads dist/) don't
 	// evaluate and report the same findings twice.
@@ -1016,7 +1031,38 @@ func (b *Builder) printReactiveDiags(diags []reactive.Diagnostic) {
 
 // BuildPages rebuilds only the specified pages (by source path).
 // Unlike BuildAll, it does NOT clean the output directory.
+func pathExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+func (b *Builder) getPureMemo() *resolveMemo {
+	b.pureMemoMu.Lock()
+	defer b.pureMemoMu.Unlock()
+	if b.pureMemo == nil {
+		b.pureMemo = &resolveMemo{}
+	}
+	return b.pureMemo
+}
+
+func (b *Builder) getPureSSRMemo() *resolveMemo {
+	b.pureMemoMu.Lock()
+	defer b.pureMemoMu.Unlock()
+	if b.pureSSRMemo == nil {
+		b.pureSSRMemo = &resolveMemo{}
+	}
+	return b.pureSSRMemo
+}
+
+func (b *Builder) resetPureMemo() {
+	b.pureMemoMu.Lock()
+	b.pureMemo = &resolveMemo{}
+	b.pureSSRMemo = &resolveMemo{}
+	b.pureMemoMu.Unlock()
+}
+
 func (b *Builder) BuildPages(pages []string) ([]*PageResult, error) {
+	b.resetPureMemo()
 	resetCanonicalCache()
 	defer b.closeJSWorker()
 	if len(pages) == 0 {
@@ -1146,17 +1192,26 @@ func (b *Builder) BuildPages(pages []string) ([]*PageResult, error) {
 		return nil, fmt.Errorf("no pages built successfully; check that pagesDir (%s) contains at least one page", b.Cfg.PagesDir)
 	}
 
-	// Write shared runtime chunk (extracted from per-page bundles)
-	chunkOpts := b.runtimeChunkOptions(results)
-	runtimeJS, err := writeRuntimeChunk(b.Cfg.OutDir, b.shouldMinifyJS(), b.Root, chunkOpts)
-	if err != nil {
-		return results, err
-	}
-	b.routerJS = chunkOpts.Router.File
-	warnMissingRuntime(runtimeJS, results)
-	if b.DevMode {
-		if _, err := writeDevChunk(b.Cfg.OutDir, b.Root); err != nil {
+	// Write shared runtime chunk (extracted from per-page bundles). In dev
+	// mode the un-trimmed runtime and dev overlay chunks do not change across
+	// partial rebuilds, so reuse them when still present on disk.
+	var runtimeJS string
+	if b.DevMode && b.devRuntimeJS != "" && pathExists(filepath.Join(b.Cfg.OutDir, b.devRuntimeJS)) && pathExists(filepath.Join(b.Cfg.OutDir, "chunks", "krate-dev.js")) {
+		runtimeJS = b.devRuntimeJS
+	} else {
+		chunkOpts := b.runtimeChunkOptions(results)
+		var err error
+		runtimeJS, err = writeRuntimeChunk(b.Cfg.OutDir, b.shouldMinifyJS(), b.Root, chunkOpts)
+		if err != nil {
 			return results, err
+		}
+		b.routerJS = chunkOpts.Router.File
+		warnMissingRuntime(runtimeJS, results)
+		if b.DevMode {
+			if _, err := writeDevChunk(b.Cfg.OutDir, b.Root); err != nil {
+				return results, err
+			}
+			b.devRuntimeJS = runtimeJS
 		}
 	}
 	dl.Lap("3-runtime-chunk")
@@ -1269,6 +1324,12 @@ func (b *Builder) guardOutDir() error {
 }
 
 func (b *Builder) BuildAll() error {
+	b.resetPureMemo()
+	b.devRuntimeJS = ""
+	b.twCfgMu.Lock()
+	b.twCfgLoaded = false
+	b.twCfgCached = nil
+	b.twCfgMu.Unlock()
 	b.buildAttempted.Store(true)
 	defer b.phase("build:total")()
 	bl := b.Prof.Laps("build:")
@@ -1509,6 +1570,22 @@ func (b *Builder) BuildAll() error {
 		}
 		jsAPIDone <- res
 	})
+	type staticParamsResult struct {
+		pages []staticParamsPage
+		err   error
+	}
+	staticParamsDone := make(chan staticParamsResult, 1)
+	go pprof.Do(context.Background(), pprof.Labels("phase", "static-params"), func(context.Context) {
+		defer b.phase("parallel:static-params")()
+		var res staticParamsResult
+		if perr := safe.Run(func() error {
+			res.pages, res.err = b.resolveStaticParamsPages(pages)
+			return nil
+		}); perr != nil {
+			res.err = perr
+		}
+		staticParamsDone <- res
+	})
 	totalPages := len(pages) + len(routes)
 	resultsCh := make(chan pageBuildResult, totalPages)
 	var wg sync.WaitGroup
@@ -1620,7 +1697,8 @@ func (b *Builder) BuildAll() error {
 	flushRepeatedFailures()
 	bl.Lap("pages")
 
-	staticParamPages, gspErr := b.resolveStaticParamsPages(pages)
+	gspRes := <-staticParamsDone
+	staticParamPages, gspErr := gspRes.pages, gspRes.err
 	if gspErr != nil {
 		fmt.Fprintf(b.stderr(), "  %sx Error:%s %v\n", cRed, cReset, gspErr)
 		failureMessages = append(failureMessages, "  "+gspErr.Error())
@@ -1628,18 +1706,39 @@ func (b *Builder) BuildAll() error {
 	}
 	if len(staticParamPages) > 0 {
 		printf("  %s*%s Building %d statically generated pages from generateStaticParams\n", cCyan, cReset, len(staticParamPages))
-		for _, spp := range staticParamPages {
-			result, _, err := b.buildStaticParamsPage(spp)
-			if err != nil {
-				failureErrs = append(failureErrs, fmt.Errorf("generateStaticParams page %s: %w", spp.OutPath, err))
-				if !repeatedFailures.first(err.Error(), spp.OutPath) {
+		type sppResult struct {
+			result *PageResult
+			err    error
+		}
+		sppOuts := make([]sppResult, len(staticParamPages))
+		var sppWG sync.WaitGroup
+		sppPool := newWorkerPool(buildWorkerLimit())
+		for i, spp := range staticParamPages {
+			sppWG.Add(1)
+			go func(idx int, spp staticParamsPage) {
+				defer sppWG.Done()
+				sppPool.acquire()
+				defer sppPool.release()
+				res, _, err := recoverPage(func() (*PageResult, string, error) {
+					return b.buildStaticParamsPage(spp)
+				})
+				sppOuts[idx] = sppResult{result: res, err: err}
+			}(i, spp)
+		}
+		sppWG.Wait()
+		for i, out := range sppOuts {
+			spp := staticParamPages[i]
+			if out.err != nil {
+				failureErrs = append(failureErrs, fmt.Errorf("generateStaticParams page %s: %w", spp.OutPath, out.err))
+				if !repeatedFailures.first(out.err.Error(), spp.OutPath) {
 					continue
 				}
-				msg := fmt.Sprintf("generateStaticParams page %s: %v", spp.OutPath, err)
+				msg := fmt.Sprintf("generateStaticParams page %s: %v", spp.OutPath, out.err)
 				fmt.Fprintf(b.stderr(), "  %sx Error:%s %v\n", cRed, cReset, msg)
 				failureMessages = append(failureMessages, "  "+msg)
 				continue
 			}
+			result := out.result
 			results = append(results, result)
 			// Run AfterPage plugins for the generated page
 			afterPageCtx := &plugin.PageHookCtx{
@@ -1757,6 +1856,7 @@ func (b *Builder) BuildAll() error {
 		if _, err := writeDevChunk(b.Cfg.OutDir, b.Root); err != nil {
 			failOutput(err)
 		}
+		b.devRuntimeJS = runtimeJS
 	}
 	wl.Lap("runtime")
 
@@ -1826,12 +1926,26 @@ func (b *Builder) BuildAll() error {
 	bl.Lap("write")
 
 	// Compiler-enforced quality gates (opt-in via `checks` in krate.config.ts).
-	// Runs against the final HTML so rules see exactly what ships.
+	// Snapshot page metrics before post-HTML renames, then run rule evaluation
+	// concurrently with tools, manifest, and AfterBuild plugins.
+	type checksResult struct {
+		report string
+		err    error
+	}
+	var checksDone chan checksResult
 	if !b.SkipQualityChecks {
-		if err := b.runQualityChecks(results, runtimeJS); err != nil {
+		prep, err := b.prepareQualityChecks(results, runtimeJS)
+		if err != nil {
 			fmt.Fprintf(b.stderr(), "  %sx Checks:%s %v\n", cRed, cReset, err)
 			failureMessages = append(failureMessages, "  checks: "+err.Error())
 			failureErrs = append(failureErrs, err)
+		} else if prep != nil {
+			checksDone = make(chan checksResult, 1)
+			go func() {
+				defer b.phase("parallel:checks")()
+				report, rerr := b.runPreparedQualityChecks(prep)
+				checksDone <- checksResult{report: report, err: rerr}
+			}()
 		}
 	}
 	bl.Lap("checks")
@@ -2098,6 +2212,17 @@ func (b *Builder) BuildAll() error {
 	}
 
 	bl.Lap("after-build")
+	if checksDone != nil {
+		cr := <-checksDone
+		if cr.report != "" {
+			fmt.Print(cr.report)
+		}
+		if cr.err != nil {
+			fmt.Fprintf(b.stderr(), "  %sx Checks:%s %v\n", cRed, cReset, cr.err)
+			failureMessages = append(failureMessages, "  checks: "+cr.err.Error())
+			failureErrs = append(failureErrs, cr.err)
+		}
+	}
 	if !b.DevMode {
 		stopCR := b.phase("build:chunk-refs")
 		err := b.checkChunkRefs()
@@ -2370,6 +2495,22 @@ func (b *Builder) warnOnce(msg string) {
 	}
 }
 
+func (b *Builder) loadTailwindConfigCached(opts css.TailwindOptions) *css.TailwindConfig {
+	b.twCfgMu.Lock()
+	if b.twCfgLoaded {
+		cfg := b.twCfgCached
+		b.twCfgMu.Unlock()
+		return cfg
+	}
+	b.twCfgMu.Unlock()
+	cfg := css.LoadTailwindConfigWithOptions(b.Root, opts)
+	b.twCfgMu.Lock()
+	b.twCfgCached = cfg
+	b.twCfgLoaded = true
+	b.twCfgMu.Unlock()
+	return cfg
+}
+
 // tailwindCSS generates the site-global Tailwind stylesheet honoring the
 // tailwind config (scanDirs/content, darkMode, preflight, strict) and the
 // CSS-first directives found in project CSS. Returns "" when Tailwind is
@@ -2383,7 +2524,7 @@ func (b *Builder) tailwindCSS() string {
 	}
 	opts := b.tailwindOptions()
 	opts.SourceFiles = b.moduleSourceFiles()
-	twCfg := css.LoadTailwindConfigWithOptions(b.Root, opts)
+	twCfg := b.loadTailwindConfigCached(opts)
 	// v4 CSS-first config: directives from project CSS files plus those seen
 	// in the authored CSS processed so far (covers CSS outside the scan dirs).
 	d := css.NewTailwindDirectives(b.Root)
