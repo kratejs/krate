@@ -127,18 +127,18 @@ func TestPrecompressedLiveServer(t *testing.T) {
 	}
 }
 
-// Scripts and stylesheets are encoded at brotli's maximum level, other text at
-// level 10, unless the fallback level does better.
+// Scripts and stylesheets are encoded at brotliScriptLevel (8), other text at
+// brotliLevel (6).
 func TestPrecompressTextBrotliLevels(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"a.js", "a.css", "a.mjs", "A.JS"} {
-		if got := brotliLevelFor(name); got != 11 {
-			t.Errorf("brotliLevelFor(%q) = %d, want 11", name, got)
+		if got := brotliLevelFor(name); got != brotliScriptLevel {
+			t.Errorf("brotliLevelFor(%q) = %d, want %d", name, got, brotliScriptLevel)
 		}
 	}
 	for _, name := range []string{"a.html", "a.json", "a.xml", "a.svg", "a.txt", "A.HTML"} {
-		if got := brotliLevelFor(name); got != 10 {
-			t.Errorf("brotliLevelFor(%q) = %d, want 10", name, got)
+		if got := brotliLevelFor(name); got != brotliLevel {
+			t.Errorf("brotliLevelFor(%q) = %d, want %d", name, got, brotliLevel)
 		}
 	}
 	dir := t.TempDir()
@@ -155,11 +155,7 @@ func TestPrecompressTextBrotliLevels(t *testing.T) {
 	if _, err := PrecompressOutput(dir, true, false); err != nil {
 		t.Fatal(err)
 	}
-	bestScript := mustBrotli(t, data, brotliScriptLevel)
-	if def := mustBrotli(t, data, brotliFallbackLevel); len(def) < len(bestScript) {
-		bestScript = def
-	}
-	for name, want := range map[string][]byte{"app.js": bestScript, "page.html": mustBrotli(t, data, brotliLevel)} {
+	for name, want := range map[string][]byte{"app.js": mustBrotli(t, data, brotliScriptLevel), "page.html": mustBrotli(t, data, brotliLevel)} {
 		got, err := os.ReadFile(filepath.Join(dir, name+".br"))
 		if err != nil {
 			t.Fatal(err)

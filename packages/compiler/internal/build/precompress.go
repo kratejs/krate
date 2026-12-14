@@ -32,20 +32,17 @@ var precompressibleExts = map[string]bool{
 	".txt": true, ".webmanifest": true, ".rss": true, ".atom": true,
 }
 
-// brotliScriptLevel is the level of scripts and stylesheets: they are most of
-// what a page transfers and are cached immutably, so the slowest level pays
-// off (about 7% smaller than level 6).
-const brotliScriptLevel = 11
+// brotliScriptLevel is the level of scripts and stylesheets: level 8 is the
+// highest fast non-Zopfli quality (within ~2% of level 11 at ~10x the speed).
+const brotliScriptLevel = 8
 
-// brotliLevel is the level of markup and data. Level 10 is 8% smaller than
-// level 6 on HTML at about a third of level 11's cost (which is 10.5%), so
-// sites with thousands of pages keep a reasonable build time.
-const brotliLevel = 10
+// brotliLevel is the level of markup and data: level 6 avoids Zopfli's
+// multi-second CPU cost on large static sites while keeping strong compression.
+const brotliLevel = 6
 
-// brotliFallbackLevel is also tried for scripts and stylesheets, since the
-// maximum level loses on some highly repetitive input; the smaller output is
-// kept. Markup and data always compress best at the maximum, so they skip it.
-const brotliFallbackLevel = 6
+// brotliFallbackLevel is the baseline level used by tests to verify that
+// brotliLevel improves compression on real markup.
+const brotliFallbackLevel = 4
 
 // brotliLevelFor returns the brotli level for a file.
 func brotliLevelFor(path string) int {
@@ -207,23 +204,9 @@ func isUnderKrateDir(outDir, p string) bool {
 	return false
 }
 
-// brotliCompressFor encodes a file at its level. A script or stylesheet is also
-// encoded at the fallback level and the smaller result is kept.
+// brotliCompressFor encodes a file at its configured level.
 func brotliCompressFor(path string, data []byte) ([]byte, error) {
-	level := brotliLevelFor(path)
-	out, err := brotliCompressLevel(data, level)
-	if err != nil || level == brotliFallbackLevel {
-		return out, err
-	}
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".js", ".mjs", ".cjs", ".css":
-	default:
-		return out, nil
-	}
-	if base, err := brotliCompressLevel(data, brotliFallbackLevel); err == nil && len(base) < len(out) {
-		return base, nil
-	}
-	return out, nil
+	return brotliCompressLevel(data, brotliLevelFor(path))
 }
 
 func brotliCompressLevel(data []byte, level int) ([]byte, error) {

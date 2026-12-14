@@ -1346,7 +1346,7 @@ func (b *Builder) clientChunkOptions(guard *unavailableGuard) (api.BuildOptions,
 		External:          []string{"preact", "preact/compat", "preact/hooks", "preact/jsx-runtime"},
 		Inject:            []string{shim},
 		Metafile:          true,
-		Plugins:           []api.Plugin{purePrunePlugin(b.Root), guard.plugin(), islandCSSPlugin(b.newIslandSink()), clientOnlyMarkersPlugin(true), preactIslandActionPlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), reactDOMHintsPlugin(b.Root), reactCompatPlugin(b.Root), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin(), realpathImportsPlugin()},
+		Plugins:           []api.Plugin{purePrunePluginMemo(b.Root, b.getPureMemo()), guard.plugin(), islandCSSPlugin(b.newIslandSink()), clientOnlyMarkersPlugin(true), preactIslandActionPlugin(b.importResolver(), b.actionModules(), b.Cfg.BaseURLPath()), reactDOMHintsPlugin(b.Root), reactCompatPlugin(b.Root), routerHooksPlugin(b.Root), threeIslandPlugin(), konvaIslandPlugin(), motionIslandPlugin(), scrollIslandPlugin(), realpathImportsPlugin()},
 		LogLevel:          api.LogLevelSilent,
 	}
 	if err := withContextKeys(&opts, b.Root, filepath.Join(b.Cfg.OutDir, ".krate")); err != nil {
@@ -1393,14 +1393,14 @@ func runSubBatches(jobs []*roundJob, size, parallel int, run func([]*roundJob)) 
 }
 
 func (b *Builder) runClientChunkBatch(jobs []*roundJob) {
-	b.runClientChunkBatchWith(jobs, !b.noClientChunkSplit)
+	b.runClientChunkBatchWith(jobs, !b.noClientChunkSplit, true)
 }
 
 // runClientChunkBatchWith checks jobs in one batch, with code splitting when
 // split is set. Entries a split batch cannot stand in for (one that reaches
 // an import(), or that wrapping for another entry changes) are checked again
 // together in an unsplit batch, and the ones that batch flags on their own.
-func (b *Builder) runClientChunkBatchWith(jobs []*roundJob, split bool) {
+func (b *Builder) runClientChunkBatchWith(jobs []*roundJob, split, allowBisect bool) {
 	guard := b.newUnavailableGuard()
 	opts, err := b.clientChunkOptions(guard)
 	if err == nil && len(jobs) > 1 {
@@ -1418,6 +1418,7 @@ func (b *Builder) runClientChunkBatchWith(jobs []*roundJob, split bool) {
 		}
 		if len(res.Errors) == 0 {
 			var unsplit []*roundJob
+			var singles []*roundJob
 			for i, j := range jobs {
 				r := j.input.(clientChunkReq)
 				files := outs[i].Files
@@ -1429,7 +1430,7 @@ func (b *Builder) runClientChunkBatchWith(jobs []*roundJob, split bool) {
 					b.Prof.Add("batch:client-chunks-rebuilt", 0)
 				}
 				if len(files) == 0 || outs[i].Unsafe || len(guard.errors(files)) > 0 {
-					j.output = b.buildClientChunk(r)
+					singles = append(singles, j)
 					continue
 				}
 				if split {
@@ -1438,16 +1439,89 @@ func (b *Builder) runClientChunkBatchWith(jobs []*roundJob, split bool) {
 				}
 				j.output = b.recordClientChunk(r, entries[i].Source, batchJS(files), outs[i].Metafile, outs[i].Inputs)
 			}
+			if len(singles) > 0 {
+				b.runClientChunkSingles(singles)
+			}
 			if len(unsplit) > 0 {
 				b.Prof.Add("batch:client-chunks-unsplit", 0)
-				b.runClientChunkBatchWith(unsplit, false)
+				b.runClientChunkBatchWith(unsplit, false, allowBisect)
 			}
 			return
 		}
+		// One failing entry poisons the whole batch. Identify failing entry
+		// files from res.Errors and re-batch the healthy entries together.
+		if len(jobs) > 2 {
+			badFiles := esbuildErrorFiles(b.Root, res.Errors)
+			if len(badFiles) > 0 {
+				var good, bad []*roundJob
+				for _, j := range jobs {
+					r := j.input.(clientChunkReq)
+					if badFiles[filepath.Clean(r.entry)] {
+						bad = append(bad, j)
+					} else {
+						good = append(good, j)
+					}
+				}
+				if len(bad) > 0 && len(good) >= 2 {
+					b.runClientChunkBatchWith(good, split, allowBisect)
+					b.runClientChunkSingles(bad)
+					return
+				}
+			}
+			// Transitive error (location in an imported file, not an entry):
+			// split sequentially once into two halves so a healthy half stays
+			// batched without cascading recursive retries when every entry fails.
+			if allowBisect && len(jobs) >= 8 {
+				mid := len(jobs) / 2
+				b.runClientChunkBatchWith(jobs[:mid], split, false)
+				b.runClientChunkBatchWith(jobs[mid:], split, false)
+				return
+			}
+		}
 	}
+	b.runClientChunkSingles(jobs)
+}
+
+// esbuildErrorFiles returns the cleaned absolute paths of files named in
+// esbuild error locations (used to isolate failing entries from a batch).
+func esbuildErrorFiles(root string, errs []api.Message) map[string]bool {
+	out := make(map[string]bool, len(errs))
+	for _, e := range errs {
+		if e.Location == nil || e.Location.File == "" {
+			continue
+		}
+		f := e.Location.File
+		if !filepath.IsAbs(f) {
+			f = filepath.Join(root, filepath.FromSlash(f))
+		}
+		out[filepath.Clean(f)] = true
+	}
+	return out
+}
+
+// runClientChunkSingles runs individual client-chunk check builds with bounded
+// parallelism (at most 2 per sub-batch, so 3 sub-batches cap at 6 concurrent
+// esbuild calls without blowing the memory budget).
+func (b *Builder) runClientChunkSingles(jobs []*roundJob) {
+	if len(jobs) == 0 {
+		return
+	}
+	if len(jobs) == 1 {
+		jobs[0].output = b.buildClientChunk(jobs[0].input.(clientChunkReq))
+		return
+	}
+	pool := newWorkerPool(2)
+	var wg sync.WaitGroup
 	for _, j := range jobs {
-		j.output = b.buildClientChunk(j.input.(clientChunkReq))
+		wg.Add(1)
+		pool.acquire()
+		go func(j *roundJob) {
+			defer wg.Done()
+			defer pool.release()
+			j.output = b.buildClientChunk(j.input.(clientChunkReq))
+		}(j)
 	}
+	wg.Wait()
 }
 
 // batchJS is the code of an entry of a batched build: its entry output, then

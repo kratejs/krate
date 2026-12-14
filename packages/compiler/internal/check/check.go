@@ -10,8 +10,10 @@ package check
 
 import (
 	"fmt"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/kratejs/krate/packages/compiler/ast"
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
@@ -181,13 +183,17 @@ func Run(cfg Config, pages []Page) ([]Finding, error) {
 		return nil, nil
 	}
 
-	var findings []Finding
 	for i := range pages {
-		p := &pages[i]
-		if p.Route == "" {
-			p.Route = "/"
+		if pages[i].Route == "" {
+			pages[i].Route = "/"
 		}
+	}
+
+	perPage := make([][]Finding, len(pages))
+	evalPage := func(i int) {
+		p := &pages[i]
 		shell := isRequestShell(p.HTML)
+		var out []Finding
 		for _, r := range builtinRules {
 			active, override := cfg.rulePolicy(r.id, r.category)
 			if !active || (shell && lintsContent(r)) {
@@ -207,9 +213,39 @@ func Run(cfg Config, pages []Page) ([]Finding, error) {
 				if f.File == "" {
 					f.File = p.RelSource
 				}
-				findings = append(findings, f)
+				out = append(out, f)
 			}
 		}
+		perPage[i] = out
+	}
+
+	workers := min(len(pages), max(1, runtime.GOMAXPROCS(0)))
+	if workers <= 1 {
+		for i := range pages {
+			evalPage(i)
+		}
+	} else {
+		ch := make(chan int, len(pages))
+		for i := range pages {
+			ch <- i
+		}
+		close(ch)
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range ch {
+					evalPage(i)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	var findings []Finding
+	for _, fs := range perPage {
+		findings = append(findings, fs...)
 	}
 
 	// Cross-page rules run once over the whole site.
