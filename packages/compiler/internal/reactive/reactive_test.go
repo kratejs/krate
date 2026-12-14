@@ -38,3 +38,26 @@ func TestCircularDependency(t *testing.T) {
 		t.Errorf("expected circular dependency diagnostic, got: %+v", diags)
 	}
 }
+
+func TestScanExprForReadsBoundaries(t *testing.T) {
+	g := Build([]irtree.ComponentSignature{sig(
+		[]irtree.SignalDecl{
+			{Name: "count", SetterName: "setCount"},
+			{Name: "unused", SetterName: "setUnused"},
+			{Name: "$theme", SetterName: "setTheme"},
+		},
+		nil, nil,
+		[]string{
+			"var x = mycount() + count () + $theme();",
+		},
+	)})
+	if !g.Signals["count"].Used {
+		t.Errorf("expected count to be marked used")
+	}
+	if !g.Signals["$theme"].Used {
+		t.Errorf("expected $theme to be marked used")
+	}
+	if g.Signals["unused"].Used {
+		t.Errorf("expected unused not to be marked used")
+	}
+}

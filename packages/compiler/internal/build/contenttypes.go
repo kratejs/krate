@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/kratejs/krate/packages/compiler/internal/content"
 	"github.com/kratejs/krate/packages/compiler/internal/docs"
@@ -168,7 +169,13 @@ func discoverContentEntries(root, dir string, mdCfg markdown.Config, warnStatic 
 	if err != nil || !fi.IsDir() {
 		return nil, nil, nil // a declared collection with no dir yet is not an error
 	}
+	type candidate struct {
+		path string
+		ext  string
+		slug string
+	}
 	seenSlugs := map[string]string{}
+	var candidates []candidate
 	walkErr := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -198,52 +205,95 @@ func discoverContentEntries(root, dir string, mdCfg markdown.Config, warnStatic 
 			return nil
 		}
 		seenSlugs[slug] = path
-		src, rerr := os.ReadFile(path)
-		if rerr != nil {
-			errs = append(errs, fmt.Errorf("reading %s: %w", path, rerr))
-			return nil
-		}
-		raw := string(src)
-		data, _ := frontmatter.Parse(raw)
-		if data == nil {
-			data = map[string]any{}
-		}
-		body := docs.StripFrontmatter(raw)
-		projRel := path
-		if pr, rerr := filepath.Rel(root, path); rerr == nil {
-			projRel = pr
-		}
-		entryCfg := mdCfg
-		entryCfg.ImageURL = markdown.LocalImageResolver(root, path, base, func(abs, siteURL string) {
-			assets[abs] = siteURL
-		})
-		// Root-relative links get the base path, as in Markdown pages.
-		entryCfg.LinkURL = markdown.RootLinkResolver(base)
-		compiled := markdown.Compile(raw, entryCfg, markdown.Options{MDX: ext == ".mdx"})
-		html := compiled.StaticHTML(entryCfg)
-		diags := compiled.Diags
-		if ext == ".mdx" && warnStatic {
-			diags = append(diags, compiled.StaticWarnings()...)
-		}
-		for _, d := range diags {
-			err := fmt.Errorf("%s:%d:%d: %s (hint: %s)", filepath.ToSlash(projRel), d.Line, d.Col, d.Msg, d.Hint)
-			if d.Warning {
-				errs = append(errs, err)
-			} else {
-				bad = append(bad, err)
-			}
-		}
-		entries = append(entries, content.Entry{
-			Slug: slug,
-			Path: filepath.ToSlash(projRel),
-			Body: body,
-			HTML: html,
-			Data: content.NormalizeData(data),
-		})
+		candidates = append(candidates, candidate{path: path, ext: ext, slug: slug})
 		return nil
 	})
 	if walkErr != nil {
 		errs = append(errs, fmt.Errorf("walking %s: %w", dir, walkErr))
+	}
+	if len(candidates) == 0 {
+		return entries, errs, bad
+	}
+
+	type parsedItem struct {
+		entry  content.Entry
+		ok     bool
+		errs   []error
+		bad    []error
+		assets map[string]string
+	}
+	parsed := make([]parsedItem, len(candidates))
+	pool := newWorkerPool(buildWorkerLimit())
+	var wg sync.WaitGroup
+	for i, c := range candidates {
+		wg.Add(1)
+		go func(idx int, c candidate) {
+			defer wg.Done()
+			pool.acquire()
+			defer pool.release()
+
+			var item parsedItem
+			src, rerr := os.ReadFile(c.path)
+			if rerr != nil {
+				item.errs = append(item.errs, fmt.Errorf("reading %s: %w", c.path, rerr))
+				parsed[idx] = item
+				return
+			}
+			raw := string(src)
+			data, _ := frontmatter.Parse(raw)
+			if data == nil {
+				data = map[string]any{}
+			}
+			body := docs.StripFrontmatter(raw)
+			projRel := c.path
+			if pr, rerr := filepath.Rel(root, c.path); rerr == nil {
+				projRel = pr
+			}
+			entryCfg := mdCfg
+			entryCfg.ImageURL = markdown.LocalImageResolver(root, c.path, base, func(abs, siteURL string) {
+				if item.assets == nil {
+					item.assets = map[string]string{}
+				}
+				item.assets[abs] = siteURL
+			})
+			// Root-relative links get the base path, as in Markdown pages.
+			entryCfg.LinkURL = markdown.RootLinkResolver(base)
+			compiled := markdown.Compile(raw, entryCfg, markdown.Options{MDX: c.ext == ".mdx"})
+			html := compiled.StaticHTML(entryCfg)
+			diags := compiled.Diags
+			if c.ext == ".mdx" && warnStatic {
+				diags = append(diags, compiled.StaticWarnings()...)
+			}
+			for _, d := range diags {
+				err := fmt.Errorf("%s:%d:%d: %s (hint: %s)", filepath.ToSlash(projRel), d.Line, d.Col, d.Msg, d.Hint)
+				if d.Warning {
+					item.errs = append(item.errs, err)
+				} else {
+					item.bad = append(item.bad, err)
+				}
+			}
+			item.entry = content.Entry{
+				Slug: c.slug,
+				Path: filepath.ToSlash(projRel),
+				Body: body,
+				HTML: html,
+				Data: content.NormalizeData(data),
+			}
+			item.ok = true
+			parsed[idx] = item
+		}(i, c)
+	}
+	wg.Wait()
+
+	for _, item := range parsed {
+		errs = append(errs, item.errs...)
+		bad = append(bad, item.bad...)
+		for k, v := range item.assets {
+			assets[k] = v
+		}
+		if item.ok {
+			entries = append(entries, item.entry)
+		}
 	}
 	return entries, errs, bad
 }

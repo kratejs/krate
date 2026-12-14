@@ -149,15 +149,15 @@ type diskPageEntry struct {
 }
 
 // diskCacheEnabled reports whether the cross-run page cache is active. It is
-// disabled by KRATE_NO_BUILD_CACHE, when sourcemaps are enabled (their sidecar
-// bytes aren't replayed), when a native plugin has per-page hooks, and when any
-// community (JS/TS) plugin is configured - we can't statically prove it lacks
-// per-page hooks, so page output could not be replayed faithfully.
+// disabled by KRATE_NO_BUILD_CACHE, when a native plugin has per-page hooks,
+// and when any community (JS/TS) plugin is configured - we can't statically
+// prove it lacks per-page hooks, so page output could not be replayed faithfully.
 func diskCacheEnabled(sourcemap, hasPerPageHooks, hasCommunityPlugins bool) bool {
 	if os.Getenv("KRATE_NO_BUILD_CACHE") != "" {
 		return false
 	}
-	if sourcemap || hasPerPageHooks || hasCommunityPlugins {
+	_ = sourcemap
+	if hasPerPageHooks || hasCommunityPlugins {
 		return false
 	}
 	return true
@@ -251,19 +251,58 @@ var (
 	buildStampValue string
 )
 
+type compilerStampDisk struct {
+	Exe   string `json:"exe"`
+	Size  int64  `json:"size"`
+	Mtime int64  `json:"mtime"`
+	Hash  string `json:"hash"`
+}
+
+func compilerStampCachePath() string {
+	dir, err := os.UserCacheDir()
+	if err != nil || dir == "" {
+		dir = os.TempDir()
+	}
+	return filepath.Join(dir, "krate", "compiler-stamp.json")
+}
+
 // compilerBuildStamp identifies the running compiler by the content hash of its
 // own executable. Unlike the embedded semantic version - which is "dev" for
 // every unstamped local `go build` - this changes the moment the compiler is
 // rebuilt, so a development binary can never replay output produced by a
 // different compiler, while identical binaries (repeat builds, released
 // compilers, the same binary copied between paths) still share cache entries.
-// Falls back to the semantic version if the executable can't be read.
+// The hash is memoized by (exe, size, mtime) in the user cache dir so warm
+// builds avoid re-hashing the ~80 MB binary on every CLI invocation.
 func compilerBuildStamp() string {
 	buildStampOnce.Do(func() {
 		if exe, err := os.Executable(); err == nil {
-			if data, rerr := os.ReadFile(exe); rerr == nil {
-				sum := sha256.Sum256(data)
-				buildStampValue = hex.EncodeToString(sum[:])
+			if fi, serr := os.Stat(exe); serr == nil {
+				cachePath := compilerStampCachePath()
+				if raw, rerr := os.ReadFile(cachePath); rerr == nil {
+					var cached compilerStampDisk
+					if json.Unmarshal(raw, &cached) == nil &&
+						cached.Exe == exe &&
+						cached.Size == fi.Size() &&
+						cached.Mtime == fi.ModTime().UnixNano() &&
+						cached.Hash != "" {
+						buildStampValue = cached.Hash
+						return
+					}
+				}
+				if data, rerr := os.ReadFile(exe); rerr == nil {
+					sum := sha256.Sum256(data)
+					buildStampValue = hex.EncodeToString(sum[:])
+					if raw, merr := json.Marshal(compilerStampDisk{
+						Exe:   exe,
+						Size:  fi.Size(),
+						Mtime: fi.ModTime().UnixNano(),
+						Hash:  buildStampValue,
+					}); merr == nil {
+						_ = os.MkdirAll(filepath.Dir(cachePath), 0755)
+						_ = os.WriteFile(cachePath, raw, 0644)
+					}
+				}
 			}
 		}
 		if buildStampValue == "" {
