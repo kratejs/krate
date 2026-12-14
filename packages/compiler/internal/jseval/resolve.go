@@ -52,7 +52,7 @@ func resolveForwarder(fn func(importer, spec string) (string, bool)) api.Plugin 
 				target := strconv.Quote(filepath.ToSlash(args.Path))
 				contents := "export * from " + target + ";\nimport * as ns from " + target + ";\n"
 				hints := filepath.Join(filepath.Dir(args.Path), "hints.js")
-				if st, err := os.Stat(hints); err == nil && !st.IsDir() && args.Namespace == reactDOMDefaultNS {
+				if args.Namespace == reactDOMDefaultNS && hintsExportsRemovedReactDOM(hints) {
 					// The react-dom APIs React 19 removed import fine from a
 					// package and fail with KR8001 when called, as in server
 					// bundles (the runtime's hints module).
@@ -67,6 +67,19 @@ func resolveForwarder(fn func(importer, spec string) (string, bool)) api.Plugin 
 			pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: reactDOMDefaultNS}, load)
 		},
 	}
+}
+
+// hintsExportsRemovedReactDOM reports whether hintsPath is a readable hints.js
+// module that exports the React 19 removal-hint stubs. Older @krate/runtime
+// installs ship hints.js without those exports; skipping the re-export keeps
+// react-dom bundling working against them.
+func hintsExportsRemovedReactDOM(hintsPath string) bool {
+	data, err := os.ReadFile(hintsPath)
+	if err != nil {
+		return false
+	}
+	src := string(data)
+	return strings.Contains(src, "unmountComponentAtNode") && strings.Contains(src, "findDOMNode")
 }
 
 // krateResolver resolves bare `@krate/*` imports through Go instead of esbuild's
