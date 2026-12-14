@@ -55,9 +55,13 @@ func (p *DocsPlugin) afterBuild(ctx *BuildResultHookCtx) error {
 		contentDir = "src/content/docs"
 	}
 	hashFile := filepath.Join(ctx.Root, ".krate", "cache", "pagefind.hash")
+	bundleCache := filepath.Join(ctx.Root, ".krate", "cache", "pagefind-bundle")
 	pfOpts := pagefindOptions(opts)
 	inHash := pagefindInputHash(ctx.Root, contentDir, pfOpts)
 	if pagefindUpToDate(hashFile, inHash, ctx.OutDir, pfOpts) {
+		return nil
+	}
+	if restoreCachedPagefind(hashFile, inHash, bundleCache, ctx.OutDir, pfOpts) {
 		return nil
 	}
 
@@ -65,10 +69,74 @@ func (p *DocsPlugin) afterBuild(ctx *BuildResultHookCtx) error {
 		fmt.Fprintf(os.Stderr, "  Docs search warning: pagefind: %v (falling back to JSON search)\n", err)
 		return nil
 	}
+	saveCachedPagefind(bundleCache, ctx.OutDir, pfOpts)
 	if err := os.MkdirAll(filepath.Dir(hashFile), 0755); err == nil {
 		_ = os.WriteFile(hashFile, []byte(inHash), 0644)
 	}
 	return nil
+}
+
+func pagefindSubdir(opts PagefindOptions) string {
+	if opts.OutputSubdir == "" {
+		return "pagefind"
+	}
+	return opts.OutputSubdir
+}
+
+// restoreCachedPagefind copies a previously built pagefind index from
+// .krate/cache/pagefind-bundle into outDir when the content hash matches, so
+// clean-dist warm builds skip spawning npx pagefind.
+func restoreCachedPagefind(hashFile, inHash, bundleCache, outDir string, opts PagefindOptions) bool {
+	data, err := os.ReadFile(hashFile)
+	if err != nil || strings.TrimSpace(string(data)) != inHash {
+		return false
+	}
+	for _, name := range []string{"pagefind.js", "pagefind-entry.json"} {
+		if _, err := os.Stat(filepath.Join(bundleCache, name)); err != nil {
+			return false
+		}
+	}
+	dst := filepath.Join(outDir, pagefindSubdir(opts))
+	if err := copyDirTree(bundleCache, dst); err != nil {
+		return false
+	}
+	return true
+}
+
+func saveCachedPagefind(bundleCache, outDir string, opts PagefindOptions) {
+	src := filepath.Join(outDir, pagefindSubdir(opts))
+	tmp := bundleCache + ".tmp"
+	_ = os.RemoveAll(tmp)
+	if err := copyDirTree(src, tmp); err != nil {
+		_ = os.RemoveAll(tmp)
+		return
+	}
+	_ = os.RemoveAll(bundleCache)
+	_ = os.Rename(tmp, bundleCache)
+}
+
+func copyDirTree(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0755)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0644)
+	})
 }
 
 // pagefindUpToDate reports whether the last run still describes outDir: the

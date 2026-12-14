@@ -3828,6 +3828,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 				if err := writeOutput(jsPath+".map", []byte(sm)); err != nil {
 					return nil, "", err
 				}
+				devMap = []byte(sm)
 				finalJS = appendSourceMappingURL(finalJS, jsFile+".map")
 				if err := writeOutput(jsPath, []byte(finalJS)); err != nil {
 					return nil, "", err
