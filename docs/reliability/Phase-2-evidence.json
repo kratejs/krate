@@ -1,0 +1,362 @@
+{
+  "date": "2026-12-14",
+  "repo": "Krate-JS",
+  "base": "2e5549ed4ec524a566ba74f6b56ee9627b5cfa97",
+  "uncommitted": true,
+  "runtime": "macOS arm64",
+  "compiler": {
+    "passed": 4034,
+    "skipped": 103,
+    "failed": 0,
+    "includesSubtests": true,
+    "skips": [
+      "TestKrateMainHelper",
+      "TestNativePrebuiltShellWithoutGo",
+      "TestConfigureTreeKillsChildWhenParentDies",
+      "TestReleaseBunCompiled",
+      "TestReleaseNodeSEA",
+      "TestLinuxTarGzAndDeb",
+      "TestBrowserConformance",
+      "TestBrowserConformanceDev",
+      "TestBrowserConformanceSharedScopes",
+      "TestComponentsA11yBrowser",
+      "TestMetafileInputPathTakesADriveForAPath",
+      "TestNativeBudgetSizes",
+      "TestNativeBudgetGUI",
+      "TestNativeDebugGoHostRestart",
+      "TestNativeE2EChromeGUI",
+      "TestNativeE2EFilesGUI",
+      "TestNativeE2EPageGUI",
+      "TestNativeE2EProcsGUI",
+      "TestNativeE2ERemoteGUI",
+      "TestNativeE2ESystemGUI",
+      "TestNativeE2EGUI",
+      "TestNativeE2EBrowser",
+      "TestNativeE2EViewsGUI",
+      "TestNativeE2EMediaGUI",
+      "TestNativeMASSandboxGUI",
+      "TestNativeReleaseE2EBrowser",
+      "TestNativeReleaseE2EGUI",
+      "TestNativePluginGUI",
+      "TestNavFlickerBrowser",
+      "TestNodeProcessesStayWithinMemoryBudget",
+      "TestBrowserClientProcessEnv",
+      "TestDenoAPISidecarOutlivesTheParentWatch",
+      "TestBrowserScene3D",
+      "TestScriptcBuildAndServeReal",
+      "TestBrowserIslandFunctionComponentRef",
+      "TestUseIDUniqueAfterHydrationAndNavigation",
+      "TestBrowserThreeIsland",
+      "TestBrowserThreeCompiled",
+      "TestBrowserThreeChunks",
+      "TestBrowserThree",
+      "TestBrowserRealReactIsland",
+      "TestBrowserRealReactIslandAction",
+      "TestReact19Browser",
+      "TestBrowserReactLibraryIslands",
+      "TestUseClientIslandBrowserPortalEffectOrder",
+      "TestReactBrowserDifferential",
+      "TestUseClientIslandBrowserThreeResize",
+      "TestRouterHooksInClientComponentsReturnValues",
+      "TestUseClientIslandBrowserSyncExternalStore",
+      "TestUseClientIslandBrowserMotionTooltip",
+      "TestBrowserModuleStateSharedByComponents",
+      "TestBrowserIslandMarkers",
+      "TestBrowserKonva",
+      "TestBrowserMotion",
+      "TestBrowserScroll",
+      "TestBrowserKeyedIslandsKeepStateAcrossRefresh",
+      "TestBrowserIslandModuleSharedAcrossFlavours",
+      "TestBrowserRuntimeHookAliases",
+      "TestClientPageFormActionRenderedPerRequestBrowser",
+      "TestBrowserHydrationPropsScope",
+      "TestIslandLinkNavigatesClientSideBrowser",
+      "TestIslandDOMImageConstructorBrowser",
+      "TestTrimmedRuntimeBrowser",
+      "TestBrowserIslandSwapKeepsIslands",
+      "TestBrowserClientHeadDoesNotDuplicateLinks",
+      "TestBrowserKeptProviderSlotChangesShape",
+      "TestIslandOnlyPageRouterReplaceIsSoftNavigation",
+      "TestExecuteGenerateStaticParamsRuntime/bun",
+      "TestExecuteGenerateStaticParamsRuntime/deno",
+      "TestUseClientIslandBrowserGlassNavigation",
+      "TestFlashCookieInBrowser",
+      "TestBrowserEcosystemLibraries",
+      "TestReactPackageIslandPathnameBrowser",
+      "TestRouterReadOutsideRenderInIsland",
+      "TestRouterSplitBrowserE2E",
+      "TestCSPSpeculationRulesInBrowser",
+      "TestRouterBrowserE2E",
+      "TestBrowserDiscreteEventEffects",
+      "TestBrowserResourceHints",
+      "TestAPISidecarRouteHandlerScope/bun",
+      "TestBrowserIslandContextFromLayoutProvider",
+      "TestBrowserRealReactIslandTags",
+      "TestUseClientReact19HooksBrowser",
+      "TestCompiledReactComponentsBrowser",
+      "TestBrowserAsChildSoftNav",
+      "TestBrowserAsChildServerChild",
+      "TestUseClientIslandBrowser",
+      "TestBrowserClientBindings",
+      "TestAPISidecarStaticLeafUnderDynamicDir/bun",
+      "TestAPISidecarAfterRunsAfterResponse/bun",
+      "TestBrowserIslandZod",
+      "TestActionSidecarTransport/bun",
+      "TestServerActionPropOfIslandInBrowser",
+      "TestBrowserIslandDynamicImportShared",
+      "TestBrowserIslandServerActions",
+      "TestServerActionRedirectInBrowser",
+      "TestBrowserHookInJSXLocalHydrates",
+      "TestAPIRouteErrorsThatEscapeTheRequestKeepTheSidecarUp/bun",
+      "TestAPIRouteErrorsThatEscapeTheRequestKeepTheSidecarUp/deno",
+      "TestBrowserIslandCycleShared",
+      "TestBuildJSMetadataPerf",
+      "TestBrowserMigratedDynamicLoaders",
+      "TestAPIRuntimeConformance/bun"
+    ]
+  },
+  "standalone": {
+    "reference": "ef56b195f000593f8f48fd41780d6c02352c4b42aa8320a62644aa21d6cd3d72",
+    "candidate": "98327edf2d2e181b96a9eaaad8f7c7101df0f8a14d1415ecddbde2ed25079400",
+    "results": [
+      {
+        "stage": "static",
+        "referenceMs": 62,
+        "candidateMs": 609,
+        "files": 3,
+        "exit": 0
+      },
+      {
+        "stage": "collection",
+        "referenceMs": 133,
+        "candidateMs": 137,
+        "files": 5,
+        "exit": 0
+      },
+      {
+        "stage": "unchanged",
+        "referenceMs": 134,
+        "candidateMs": 137,
+        "files": 5,
+        "exit": 0
+      },
+      {
+        "stage": "body edit",
+        "referenceMs": 136,
+        "candidateMs": 136,
+        "files": 5,
+        "exit": 0
+      },
+      {
+        "stage": "metadata edit",
+        "referenceMs": 135,
+        "candidateMs": 135,
+        "files": 5,
+        "exit": 0
+      },
+      {
+        "stage": "stylesheet edit",
+        "referenceMs": 133,
+        "candidateMs": 135,
+        "files": 5,
+        "exit": 0
+      },
+      {
+        "stage": "add and remove",
+        "referenceMs": 135,
+        "candidateMs": 136,
+        "files": 5,
+        "exit": 0
+      },
+      {
+        "stage": "quality check",
+        "referenceMs": 136,
+        "candidateMs": 136,
+        "files": 5,
+        "exit": 0
+      },
+      {
+        "stage": "reject invalid content",
+        "referenceMs": 58,
+        "candidateMs": 58,
+        "files": 0,
+        "exit": 1
+      },
+      {
+        "stage": "recover",
+        "referenceMs": 134,
+        "candidateMs": 134,
+        "files": 5,
+        "exit": 0
+      },
+      {
+        "stage": "clean rebuild",
+        "referenceMs": 134,
+        "candidateMs": 134,
+        "files": 5,
+        "exit": 0
+      }
+    ],
+    "passed": true
+  },
+  "strataField": {
+    "tier": "field",
+    "pass": true,
+    "reference": {
+      "binary": "ef56b195f000593f8f48fd41780d6c02352c4b42aa8320a62644aa21d6cd3d72",
+      "inputs": {
+        "public": 15964948,
+        "source": 330262
+      },
+      "steps": [
+        {
+          "name": "generate",
+          "elapsedMs": 1031,
+          "code": 0,
+          "peakGroupBytes": 94699520
+        },
+        {
+          "name": "first",
+          "elapsedMs": 4664,
+          "code": 0,
+          "peakGroupBytes": 1965391872
+        },
+        {
+          "name": "unchanged",
+          "elapsedMs": 506,
+          "code": 0,
+          "peakGroupBytes": 356220928
+        },
+        {
+          "name": "changed",
+          "elapsedMs": 4566,
+          "code": 0,
+          "peakGroupBytes": 546193408
+        },
+        {
+          "name": "restored-check",
+          "elapsedMs": 4634,
+          "code": 0,
+          "peakGroupBytes": 426295296
+        }
+      ],
+      "cacheChanges": {
+        "unchanged": {
+          "before": 56,
+          "after": 56,
+          "newNames": 0,
+          "removedNames": 0,
+          "modified": 0,
+          "changedHTML": 0
+        },
+        "edited": {
+          "before": 56,
+          "after": 56,
+          "newNames": 0,
+          "removedNames": 0,
+          "modified": 56,
+          "changedHTML": 1
+        }
+      }
+    },
+    "candidate": {
+      "binary": "98327edf2d2e181b96a9eaaad8f7c7101df0f8a14d1415ecddbde2ed25079400",
+      "inputs": {
+        "public": 15964948,
+        "source": 330262
+      },
+      "steps": [
+        {
+          "name": "generate",
+          "elapsedMs": 1033,
+          "code": 0,
+          "peakGroupBytes": 94158848
+        },
+        {
+          "name": "first",
+          "elapsedMs": 831,
+          "code": 0,
+          "peakGroupBytes": 466370560
+        },
+        {
+          "name": "unchanged",
+          "elapsedMs": 458,
+          "code": 0,
+          "peakGroupBytes": 354074624
+        },
+        {
+          "name": "changed",
+          "elapsedMs": 685,
+          "code": 0,
+          "peakGroupBytes": 356204544
+        },
+        {
+          "name": "restored-check",
+          "elapsedMs": 686,
+          "code": 0,
+          "peakGroupBytes": 267091968
+        }
+      ],
+      "cacheChanges": {
+        "unchanged": {
+          "before": 56,
+          "after": 56,
+          "newNames": 0,
+          "removedNames": 0,
+          "modified": 0,
+          "changedHTML": 0
+        },
+        "edited": {
+          "before": 56,
+          "after": 56,
+          "newNames": 0,
+          "removedNames": 0,
+          "modified": 1,
+          "changedHTML": 1
+        }
+      }
+    },
+    "comparison": {
+      "files": 320,
+      "identical": 317,
+      "changed": [
+        "sitemap.xml",
+        "sitemap.xml.br",
+        "sitemap.xml.gz"
+      ],
+      "referenceDigest": "56bfa3da2de668692b4b5fb3216b5994a7203656ea22f6093b4c7bf98b494658",
+      "candidateDigest": "1a8c010c5f9d9a4ef4ec4dffce8089806f3c52deea1e2e888450c73ef6c708fd",
+      "sitemapRecordDigest": "8829c1f0a0f084bd88f9d705a58f7c26af5878d9a85780786e7c9b581e22c920",
+      "entries": 56,
+      "ordered": true
+    }
+  },
+  "jsxEditComparison": {
+    "variants": [
+      "installed",
+      "reference",
+      "candidate"
+    ],
+    "cases": [
+      "LF",
+      "mixed",
+      "no-final-lf",
+      "remove-CRLF",
+      "extract-CRLF-no-final-lf"
+    ],
+    "passed": 15
+  },
+  "darwin": {
+    "before": {
+      "layoutChanges": 15,
+      "staleConstraints": 45
+    },
+    "after": {
+      "staleConstraints": 0,
+      "racePassed": true
+    }
+  },
+  "priorAttempts": [
+    "One port rebind failed in TestServeDevRestartsOnRequestAndShowsErrorShell. Six focused repetitions and a complete rerun passed."
+  ]
+}

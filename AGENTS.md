@@ -1,5 +1,8 @@
 # AGENTS.md
 
+For this reliability branch, read [HANDOFF.md](HANDOFF.md) for the tested
+checkpoint, commands, known limits and next steps.
+
 Guidance for AI agents and human contributors working on **Krate** itself (the
 monorepo). For the AGENTS.md that ships inside scaffolded apps, see
 `packages/create-krate-app/templates/app/AGENTS.md`.

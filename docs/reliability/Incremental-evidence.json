@@ -1,0 +1,309 @@
+{
+  "date": "2026-12-14",
+  "branch": "main",
+  "base": "2e5549ed4ec524a566ba74f6b56ee9627b5cfa97",
+  "platform": "macOS arm64",
+  "go": "go version go1.26.1 darwin/arm64",
+  "node": "v26.0.0",
+  "toolVersion": "0.5.1 local compatibility label",
+  "paired": {
+    "before": {
+      "cli": "6d53e2065ec799da5daae6d37909b5e3f9026932b0396e25d04a1eb438e48a92",
+      "input": "b0e798ed017439fda560057a4c69109bc76d186733d04859da28e7b9b0e39e2e",
+      "cold": {
+        "ms": 9608,
+        "hits": 0,
+        "misses": 304,
+        "artifacts": 3932,
+        "sha256": "1a773e6994f92400684c0b46c7bf0306df499ec46bc8d687838ee94b595fb260"
+      },
+      "body": {
+        "ms": 6152,
+        "hits": 0,
+        "misses": 304,
+        "artifacts": 3932,
+        "sha256": "9e214ddd8646675a2a74fa02bc5796611853a1edc3d86de5b24cb147a6797ad2"
+      },
+      "changed": [
+        "dist/blog/weekly-reviews/index.html",
+        "dist/blog/weekly-reviews/index.html.br",
+        "dist/blog/weekly-reviews/index.html.gz"
+      ]
+    },
+    "after": {
+      "cli": "4c3df1f702bca9141d419c97d92db2258495fb4d339e2c9541e7061004d1a040",
+      "input": "b0e798ed017439fda560057a4c69109bc76d186733d04859da28e7b9b0e39e2e",
+      "cold": {
+        "ms": 7730,
+        "hits": 0,
+        "misses": 304,
+        "artifacts": 3932,
+        "sha256": "1a773e6994f92400684c0b46c7bf0306df499ec46bc8d687838ee94b595fb260"
+      },
+      "body": {
+        "ms": 2520,
+        "hits": 302,
+        "misses": 2,
+        "artifacts": 3932,
+        "sha256": "9e214ddd8646675a2a74fa02bc5796611853a1edc3d86de5b24cb147a6797ad2"
+      },
+      "changed": [
+        "dist/blog/weekly-reviews/index.html",
+        "dist/blog/weekly-reviews/index.html.br",
+        "dist/blog/weekly-reviews/index.html.gz"
+      ]
+    }
+  },
+  "tests": {
+    "compiler": {
+      "pass": 4080,
+      "skip": 116,
+      "uniquePass": 4080
+    },
+    "race": {
+      "pass": 56,
+      "uniquePass": 28
+    },
+    "browser": {
+      "pass": 1,
+      "uniquePass": 1
+    }
+  },
+  "profiles": {
+    "smoke": {
+      "cleanMatches": 6,
+      "priorInputsAndOutputsMatch": true,
+      "checks": {
+        "errors": 0,
+        "warnings": 0
+      },
+      "manifest": {
+        "version": 1,
+        "tier": "smoke",
+        "posts": 8,
+        "images": 12,
+        "weeklyLines": 100,
+        "cssRules": 128
+      },
+      "cacheHitsAndMisses": {
+        "first": {
+          "hit": 0,
+          "miss": 12
+        },
+        "unchanged": {
+          "hit": 11,
+          "miss": 1
+        },
+        "body": {
+          "hit": 10,
+          "miss": 2
+        },
+        "metadata": {
+          "hit": 8,
+          "miss": 4
+        },
+        "sort": {
+          "hit": 8,
+          "miss": 4
+        },
+        "slug": {
+          "hit": 8,
+          "miss": 4
+        },
+        "schema": {
+          "hit": 0,
+          "miss": 12
+        },
+        "restore": {
+          "hit": 0,
+          "miss": 12
+        }
+      },
+      "edited": {
+        "before": 11,
+        "after": 11,
+        "newNames": 0,
+        "removedNames": 0,
+        "modified": 1,
+        "changedHTML": 1
+      }
+    },
+    "field": {
+      "cleanMatches": 6,
+      "priorInputsAndOutputsMatch": true,
+      "checks": {
+        "errors": 0,
+        "warnings": 3
+      },
+      "manifest": {
+        "version": 1,
+        "tier": "field",
+        "posts": 53,
+        "images": 128,
+        "weeklyLines": 1000,
+        "cssRules": 1000
+      },
+      "cacheHitsAndMisses": {
+        "first": {
+          "hit": 0,
+          "miss": 57
+        },
+        "unchanged": {
+          "hit": 56,
+          "miss": 1
+        },
+        "body": {
+          "hit": 55,
+          "miss": 2
+        },
+        "metadata": {
+          "hit": 53,
+          "miss": 4
+        },
+        "sort": {
+          "hit": 53,
+          "miss": 4
+        },
+        "slug": {
+          "hit": 53,
+          "miss": 4
+        },
+        "schema": {
+          "hit": 0,
+          "miss": 57
+        },
+        "restore": {
+          "hit": 0,
+          "miss": 57
+        }
+      },
+      "edited": {
+        "before": 56,
+        "after": 56,
+        "newNames": 0,
+        "removedNames": 0,
+        "modified": 1,
+        "changedHTML": 1
+      }
+    },
+    "extreme": {
+      "cleanMatches": 3,
+      "priorInputsAndOutputsMatch": true,
+      "checks": {
+        "errors": 0,
+        "warnings": 6
+      },
+      "manifest": {
+        "version": 1,
+        "tier": "extreme",
+        "posts": 300,
+        "images": 3000,
+        "weeklyLines": 10000,
+        "cssRules": 10000
+      },
+      "cacheHitsAndMisses": {
+        "first": {
+          "hit": 0,
+          "miss": 304
+        },
+        "unchanged": {
+          "hit": 303,
+          "miss": 1
+        },
+        "body": {
+          "hit": 302,
+          "miss": 2
+        },
+        "metadata": {
+          "hit": 300,
+          "miss": 4
+        },
+        "restore": {
+          "hit": 300,
+          "miss": 4
+        }
+      },
+      "edited": {
+        "before": 303,
+        "after": 303,
+        "newNames": 0,
+        "removedNames": 0,
+        "modified": 1,
+        "changedHTML": 1
+      }
+    }
+  },
+  "controls": {
+    "standalone": 12,
+    "collections": 13,
+    "collectionReference": "Previous cache with only static route manifest sorting and per-build reset applied.",
+    "exactReferenceMatch": true
+  },
+  "startup": {
+    "baseline-churn": {
+      "restarts": 1,
+      "additionalFullBuildsWithoutRestart": 0,
+      "totalTemplateBuilds": 2
+    },
+    "baseline-source": {
+      "restarts": 0,
+      "additionalFullBuildsWithoutRestart": 1,
+      "totalTemplateBuilds": 2
+    },
+    "final-churn": {
+      "restarts": 0,
+      "additionalFullBuildsWithoutRestart": 0,
+      "totalTemplateBuilds": 1
+    },
+    "final-source": {
+      "restarts": 0,
+      "additionalFullBuildsWithoutRestart": 0,
+      "totalTemplateBuilds": 1
+    },
+    "final-gap": {
+      "restarts": 1,
+      "additionalFullBuildsWithoutRestart": 0,
+      "totalTemplateBuilds": 2
+    }
+  },
+  "immediateStart": {
+    "written": 15,
+    "matched": 15,
+    "misses": [],
+    "matchedBeforeNextWrite": 15,
+    "lastHttpRevision": 15,
+    "finalLatencyMs": 333.344,
+    "p50LatencyMs": 369.856,
+    "maxLatencyMs": 947.575,
+    "minWriteSpacingMs": 1990.307,
+    "maxWriteSpacingMs": 2009.497,
+    "freshGetCount": 267,
+    "failedOrInvalidGets": 0,
+    "regressiveResponses": 0,
+    "observedBuilds": 15,
+    "failedBuilds": 0,
+    "sseReloads": 15,
+    "peakGroupMiB": 213.33,
+    "peakDevMiB": 213.33,
+    "memorySamples": 119,
+    "restarts": 0,
+    "waitBeforeStartSeconds": 0,
+    "processGroupStopped": true,
+    "fixtureRestored": true
+  },
+  "alsoPassed": [
+    "go vet ./...",
+    "gofmt -l .",
+    "pnpm lint",
+    "pnpm check:docs",
+    "pnpm check:version",
+    "pnpm check:matrix",
+    "git diff --check"
+  ],
+  "excluded": [
+    "long-duration tests",
+    "cross-platform validation",
+    "downstream application integration",
+    "release testing"
+  ]
+}
