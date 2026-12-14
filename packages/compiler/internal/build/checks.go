@@ -98,21 +98,6 @@ func (b *Builder) runPreparedQualityChecks(prep *preparedQualityChecks) (string,
 	return out.String(), nil
 }
 
-// runQualityChecks evaluates the configured rules against the built pages,
-// prints findings, and returns an error when any finding meets the fail-on
-// threshold. Called at the end of BuildAll. A no-op when checks are absent.
-func (b *Builder) runQualityChecks(results []*PageResult, runtimeJSFile string) error {
-	prep, err := b.prepareQualityChecks(results, runtimeJSFile)
-	if err != nil {
-		return err
-	}
-	report, err := b.runPreparedQualityChecks(prep)
-	if report != "" {
-		fmt.Print(report)
-	}
-	return err
-}
-
 // checkPages converts page results into the check package's page surface,
 // computing each route's client JS weight (page hydration + shared runtime).
 func (b *Builder) checkPages(results []*PageResult, runtimeJSFile string) []check.Page {
