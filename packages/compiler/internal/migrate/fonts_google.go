@@ -1,12 +1,20 @@
 package migrate
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"testing"
+	"time"
 )
 
 // googleFontSpec is the literal option set of one next/font/google call.
@@ -332,4 +340,111 @@ func (g *googleFonts) rewriteCalls(rep *Report, source, src string, bindings map
 		src = src[:e.start] + e.text + src[e.end:]
 	}
 	return src, left
+}
+
+// googleFontHTTPClient is used by selfHostGoogleFont; tests can replace it to
+// exercise self-hosting without hitting the network.
+var googleFontHTTPClient *http.Client
+
+const googleFontWOFF2UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+var cssURLRe = regexp.MustCompile(`url\(([^)]+)\)`)
+
+// selfHostGoogleFont fetches cssURL from Google Fonts with a WOFF2 user-agent,
+// downloads each referenced font file into public/fonts/, and rewrites the CSS
+// @font-face rules to point at the local /fonts/... URLs. Returns ok=false when
+// offline, under go test (unless googleFontHTTPClient is set), or on any HTTP
+// error so the caller falls back cleanly to @import.
+func selfHostGoogleFont(cssURL, id string) (localCSS string, files []PlannedFile, preloads []string, ok bool) {
+	if os.Getenv("KRATE_OFFLINE_FONTS") != "" {
+		return "", nil, nil, false
+	}
+	client := googleFontHTTPClient
+	if client == nil {
+		if testing.Testing() {
+			return "", nil, nil, false
+		}
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
+	req, err := http.NewRequest(http.MethodGet, cssURL, nil)
+	if err != nil {
+		return "", nil, nil, false
+	}
+	req.Header.Set("User-Agent", googleFontWOFF2UA)
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", nil, nil, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", nil, nil, false
+	}
+	rawCSS, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil || len(rawCSS) == 0 {
+		return "", nil, nil, false
+	}
+	cssText := string(rawCSS)
+	if !strings.Contains(cssText, "@font-face") {
+		return "", nil, nil, false
+	}
+	seenURL := map[string]string{}
+	var downloadErr error
+	rewritten := cssURLRe.ReplaceAllStringFunc(cssText, func(match string) string {
+		if downloadErr != nil {
+			return match
+		}
+		sub := cssURLRe.FindStringSubmatch(match)
+		if len(sub) < 2 {
+			return match
+		}
+		rawURL := strings.TrimSpace(strings.Trim(sub[1], `"'`))
+		if !strings.HasPrefix(rawURL, "https://") && !strings.HasPrefix(rawURL, "http://") {
+			return match
+		}
+		if localURL, exists := seenURL[rawURL]; exists {
+			return "url(" + localURL + ")"
+		}
+		freq, err := http.NewRequest(http.MethodGet, rawURL, nil)
+		if err != nil {
+			downloadErr = err
+			return match
+		}
+		fresp, err := client.Do(freq)
+		if err != nil {
+			downloadErr = err
+			return match
+		}
+		data, rerr := io.ReadAll(io.LimitReader(fresp.Body, 5<<20))
+		fresp.Body.Close()
+		if rerr != nil || fresp.StatusCode != http.StatusOK || len(data) == 0 {
+			downloadErr = fmt.Errorf("font download failed for %s", rawURL)
+			return match
+		}
+		ext := filepath.Ext(rawURL)
+		if i := strings.IndexAny(ext, "?#"); i >= 0 {
+			ext = ext[:i]
+		}
+		if ext == "" {
+			ext = ".woff2"
+		}
+		sum := sha256.Sum256(data)
+		fname := id + "-" + hex.EncodeToString(sum[:4]) + ext
+		target := filepath.ToSlash(filepath.Join("public", publicFontDir, fname))
+		localURL := "/" + publicFontDir + "/" + fname
+		seenURL[rawURL] = localURL
+		files = append(files, PlannedFile{
+			Kind:     KindAsset,
+			Target:   target,
+			Content:  data,
+			Rewrites: []string{"self-hosted Google font " + id},
+		})
+		if ext == ".woff2" && len(preloads) < 2 {
+			preloads = append(preloads, localURL)
+		}
+		return "url(" + localURL + ")"
+	})
+	if downloadErr != nil || len(files) == 0 {
+		return "", nil, nil, false
+	}
+	return rewritten, files, preloads, true
 }

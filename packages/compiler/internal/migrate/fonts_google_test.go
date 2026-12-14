@@ -1,6 +1,8 @@
 package migrate
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -151,5 +153,39 @@ func TestGoogleCSSURL(t *testing.T) {
 		if got := googleCSSURL(c.spec); got != c.want {
 			t.Errorf("%+v:\n got %s\nwant %s", c.spec, got, c.want)
 		}
+	}
+}
+
+func TestSelfHostGoogleFont(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/css2":
+			w.Header().Set("Content-Type", "text/css")
+			_, _ = w.Write([]byte("@font-face {\n  font-family: 'Inter';\n  src: url(http://" + r.Host + "/s/inter/v1/latin.woff2) format('woff2');\n}\n"))
+		case "/s/inter/v1/latin.woff2":
+			w.Header().Set("Content-Type", "font/woff2")
+			_, _ = w.Write([]byte("wOF2-fake-font-bytes"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	prev := googleFontHTTPClient
+	googleFontHTTPClient = srv.Client()
+	defer func() { googleFontHTTPClient = prev }()
+
+	localCSS, files, preloads, ok := selfHostGoogleFont(srv.URL+"/css2?family=Inter", "inter")
+	if !ok {
+		t.Fatalf("expected selfHostGoogleFont to succeed")
+	}
+	if len(files) != 1 || !strings.HasPrefix(files[0].Target, "public/"+publicFontDir+"/inter-") || !strings.HasSuffix(files[0].Target, ".woff2") {
+		t.Fatalf("unexpected files: %+v", files)
+	}
+	if len(preloads) != 1 || !strings.HasPrefix(preloads[0], "/"+publicFontDir+"/inter-") {
+		t.Fatalf("unexpected preloads: %+v", preloads)
+	}
+	if strings.Contains(localCSS, srv.URL) || !strings.Contains(localCSS, "url("+preloads[0]+")") {
+		t.Fatalf("CSS URL was not rewritten locally:\n%s", localCSS)
 	}
 }
