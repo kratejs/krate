@@ -236,3 +236,23 @@ func TestBuildPrecompressesByDefault(t *testing.T) {
 		t.Errorf("dev build: br=%v gz=%v, want none", br, gz)
 	}
 }
+
+func TestPrecompressWorkerResetsBetweenFiles(t *testing.T) {
+	t.Parallel()
+	var worker compressionWorker
+	for i, name := range []string{"a.html", "b.xml", "app.js", "theme.css", "c.html"} {
+		raw := bytes.Repeat([]byte(fmt.Sprintf("document %d with some different text\n", i)), 100*(i+1))
+		got, err := worker.brotliCompressFor(name, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := brotliCompressFor(name, raw)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("%s differs from a fresh encoder, err=%v", name, err)
+		}
+		decoded, err := io.ReadAll(brotli.NewReader(bytes.NewReader(got)))
+		if err != nil || !bytes.Equal(decoded, raw) {
+			t.Fatalf("%s did not round trip, err=%v", name, err)
+		}
+	}
+}

@@ -175,6 +175,10 @@ describe.skipIf(!built)("server-renderer sidecar", () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), "krate-ssr-"));
     out = path.join(tmp, "dist");
     isrFile = path.join(tmp, "isr-cache.json");
+    // The first manifest reload can precede creation of server-bundles.
+    // Node resolves imports through the real directory even in that case.
+    fs.mkdirSync(path.join(tmp, "output"));
+    fs.symlinkSync(path.join(tmp, "output"), out, "junction");
     bundles();
     await start();
   }, 30000);
@@ -212,6 +216,34 @@ describe.skipIf(!built)("server-renderer sidecar", () => {
       expect(frames.find((f) => f.type === "region" || f.html)).toBeTruthy();
       expect(JSON.stringify(frames)).toContain("added 1");
     });
+
+    it("reloads a same-size manifest edit with the same timestamp and keeps the last valid manifest", async () => {
+      const file = path.join(out, ".krate", "server-manifest.json");
+      const previous = fs.readFileSync(file, "utf8");
+      const stamp = new Date("2020-01-01T00:00:00Z");
+      const publish = async (data: string) => {
+        fs.writeFileSync(file, data);
+        fs.utimesSync(file, stamp, stamp);
+        const res = await fetch(url("/__krate/ssr/invalidate"), { method: "POST", headers: secret, body: JSON.stringify({ route: "" }) });
+        expect(res.status).toBe(200);
+      };
+      const probe = { route: "/stamp", url: "/stamp", regions: [{ id: "page", kind: "page" }] };
+      const manifest = JSON.parse(previous);
+      manifest.pages.push({ route: "/stamp", source: "/stamp.tsx", mode: "ssr", bundlePath: "pages/first.mjs" });
+      write("pages/first.mjs", jsxImport + 'export default () => jsx("p", { children: "old entry" });\n');
+      write("pages/later.mjs", jsxImport + 'export default () => jsx("p", { children: "new entry" });\n');
+      try {
+        const first = JSON.stringify(manifest);
+        await publish(first);
+        expect(JSON.stringify((await regions(probe)).frames)).toContain("old entry");
+        await publish(first.replace("pages/first.mjs", "pages/later.mjs"));
+        expect(JSON.stringify((await regions(probe)).frames)).toContain("new entry");
+        await publish('{"pages":null}');
+        expect(JSON.stringify((await regions(probe)).frames)).toContain("new entry");
+      } finally {
+        await publish(previous);
+      }
+    });
   });
 
   describe("page module graph in dev", () => {
@@ -240,6 +272,14 @@ describe.skipIf(!built)("server-renderer sidecar", () => {
       write(".krate/server-bundles/client/dep.mjs", dep("two"));
       expect((await invalidate()).status).toBe(200);
       expect(JSON.stringify((await regions(page)).frames)).toContain("graph two");
+
+      // A full rebuild has no route or bundle key.
+      write(".krate/server-bundles/client/dep.mjs", dep("three"));
+      const full = await fetch(url("/__krate/ssr/invalidate"), {
+        method: "POST", headers: secret, body: JSON.stringify({ route: "", source: "", bundlePath: "" }),
+      });
+      expect(full.status).toBe(200);
+      expect(JSON.stringify((await regions(page)).frames)).toContain("graph three");
     });
   });
 

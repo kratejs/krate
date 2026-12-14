@@ -36,6 +36,8 @@
     "dev": "cd packages/compiler && go run ./cmd/krate dev ../../examples",
     "lint": "oxlint --deny-warnings",
     "test": "pnpm sync:docs && pnpm test:js && cd packages/compiler && go test ./...",
+    "test:collections": "node scripts/collection-control.mjs",
+    "test:standalone": "node scripts/standalone-control.mjs",
     "test:compiler": "pnpm sync:docs && cd packages/compiler && go test ./... -v",
     "test:js": "pnpm -r run test",
     "typecheck": "pnpm --filter @krate/runtime --filter @krate/components --filter @krate/core --filter @krate/plugin --filter @krate/auth --filter @krate/three --filter @krate/konva --filter @krate/motion --filter @krate/scroll --filter @krate/3d --filter @krate/app --filter @krate/ts-plugin --filter @krate/simple-docs-theme --filter @krate/web run typecheck",

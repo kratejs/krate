@@ -155,32 +155,26 @@ function manifestFile(): string {
 
 let manifestStamp = "";
 
-function statStamp(file: string): string {
-  try {
-    const st = fs.statSync(file);
-    return `${st.mtimeMs}:${st.size}`;
-  } catch {
-    return "";
+// Hash the bytes we parsed. A generator can replace the manifest without
+// changing its length or timestamp, even on a symlinked project path.
+function readManifest(): ServerManifest | null {
+  const data = fs.readFileSync(manifestFile(), "utf8");
+  const stamp = createHash("sha256").update(data).digest("hex");
+  if (stamp === manifestStamp) return null;
+  const next = JSON.parse(data) as ServerManifest;
+  if (!Array.isArray(next?.pages) || next.pages.some((page) => typeof page?.route !== "string")) {
+    throw new Error("Invalid server manifest pages");
   }
+  manifestStamp = stamp;
+  return next;
 }
 
-if (manifestPath && fs.existsSync(manifestPath)) {
-  const data = fs.readFileSync(manifestPath, "utf-8");
-  manifest = JSON.parse(data);
+if (fs.existsSync(manifestFile())) {
+  manifest = readManifest();
   console.log(`[krate-ssr] Loaded manifest: ${manifest!.pages.length} SSR/ISR/streaming pages`);
 } else {
-  // Try default location
-  const krateDefault = path.join(OUT_DIR, ".krate", "server-manifest.json");
-  const defaultPath = fs.existsSync(krateDefault) ? krateDefault : path.join(OUT_DIR, "server-manifest.json");
-  if (fs.existsSync(defaultPath)) {
-    const data = fs.readFileSync(defaultPath, "utf-8");
-    manifest = JSON.parse(data);
-    console.log(`[krate-ssr] Loaded manifest: ${manifest!.pages.length} SSR/ISR/streaming pages`);
-  } else {
-    console.error("[krate-ssr] No manifest found. SSR pages will not be served.");
-  }
+  console.error("[krate-ssr] No manifest found. SSR pages will not be served.");
 }
-
 
 // Request-time syntax highlighting: the build writes the lexer tables of the
 // languages the server pages use, and <SyntaxHighlight> highlights with them.
@@ -210,7 +204,8 @@ if (manifestPath && fs.existsSync(manifestPath)) {
 
 // Page Module Loader
 
-const moduleCache = new Map<string, any>();
+const moduleCache = new Map<string, Promise<any>>();
+let bundleRevision = 0;
 
 async function loadPageModule(page: ManifestPage): Promise<any> {
   // Prefer pre-compiled server bundle over raw source
@@ -230,11 +225,14 @@ async function loadPageModule(page: ManifestPage): Promise<any> {
     fileUrl = pathToFileURL(path.resolve(page.source)).href;
   }
 
+  // Cache the pending import so concurrent renders share one graph. An
+  // import finishing after invalidation must never put the old graph back.
+  const pending = import(fileUrl + "?t=" + bundleRevision);
+  moduleCache.set(key, pending);
   try {
-    const mod = await import(fileUrl + "?t=" + Date.now());
-    moduleCache.set(key, mod);
-    return mod;
+    return await pending;
   } catch (err: any) {
+    if (moduleCache.get(key) === pending) moduleCache.delete(key);
     console.error(`[krate-ssr] Failed to load module for ${page.route}:`, err.message);
     throw err;
   }
@@ -272,7 +270,9 @@ function versionBundleGraph() {
     const dir = path.join(OUT_DIR, ".krate", "server-bundles");
     const prefixes = [pathToFileURL(dir).href + "/"];
     try {
-      const real = pathToFileURL(fs.realpathSync(dir)).href + "/";
+      // A manifest can arrive before the first server bundle is emitted.
+      const resolved = fs.existsSync(dir) ? fs.realpathSync(dir) : path.join(fs.realpathSync(path.dirname(dir)), "server-bundles");
+      const real = pathToFileURL(resolved).href + "/";
       if (real !== prefixes[0]) prefixes.push(real);
     } catch {}
     register("data:text/javascript," + encodeURIComponent(hooks), { parentURL: import.meta.url, data: { prefixes } });
@@ -335,20 +335,17 @@ const core = createSSRCore({
 });
 const isrCache = isrMemory.cache;
 const { findPage, renderPage, renderRegion, renderPageRegion } = core;
-manifestStamp = statStamp(manifestFile());
+
 
 // reloadManifest re-reads the server manifest when a dev rebuild changed it,
 // so pages added while `krate dev` runs resolve without a restart. A manifest
 // that cannot be read keeps the last good one.
 function reloadManifest() {
-  const file = manifestFile();
-  const stamp = statStamp(file);
-  if (!stamp || stamp === manifestStamp) return;
   try {
-    const next = JSON.parse(fs.readFileSync(file, "utf-8")) as ServerManifest;
+    const next = readManifest();
+    if (!next) return;
     manifest = next;
     core.setManifest(next);
-    manifestStamp = stamp;
     console.log(`[krate-ssr] Reloaded manifest: ${next.pages.length} SSR/ISR/streaming pages`);
   } catch (err: any) {
     console.error("[krate-ssr] Manifest not reloaded, keeping the last good one:", err.message);
@@ -423,7 +420,8 @@ async function applyInternalOp(op: InternalOp, payload: any): Promise<Record<str
   const { route: targetRoute, source, bundlePath } = payload;
   reloadManifest();
   versionBundleGraph();
-  if (!targetRoute) return { ok: true };
+  bundleRevision++;
+  if (!targetRoute) moduleCache.clear();
   // Invalidate the page and region caches for this route, then the module
   // cache for the source file or bundle.
   const key = bundlePath || source;
@@ -435,7 +433,7 @@ async function applyInternalOp(op: InternalOp, payload: any): Promise<Record<str
   // their render functions are cached for the process lifetime. Clear them
   // so the next region render picks up the new code.
   runtimeBundleCache.clear();
-  core.devInvalidate(targetRoute);
+  core.devInvalidate(targetRoute || "");
   return { ok: true };
 }
 

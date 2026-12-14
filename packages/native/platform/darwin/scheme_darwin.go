@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego/objc"
@@ -18,6 +19,7 @@ import (
 // was stopped; after that no message may be sent to the task.
 type taskState struct {
 	task   objc.ID
+	web    objc.ID
 	done   bool
 	writer *taskWriter
 }
@@ -33,7 +35,7 @@ func (a *App) startTask(webView, task objc.ID) {
 		return
 	}
 	retain(task)
-	st := &taskState{task: task}
+	st := &taskState{task: task, web: webView}
 	a.tasks[task] = st
 
 	req := task.Send(sel("request"))
@@ -65,6 +67,18 @@ func (a *App) startTask(webView, task objc.ID) {
 		}
 		serve(handler, r, w)
 	}()
+}
+
+// WebKit may never stop an open stream when its webview is removed.
+// Cancel only tasks belonging to this instance, even if a replacement
+// will immediately reuse the same logical view ID.
+func (a *App) detachWeb(web objc.ID) {
+	delete(a.byWeb, web)
+	for task, st := range a.tasks {
+		if st.web == web {
+			a.stopTask(task)
+		}
+	}
 }
 
 // stopTask handles webView:stopURLSchemeTask:. After this returns the task
@@ -144,6 +158,21 @@ func (s *nsTaskSink) receiveData(p []byte) {
 		data := cls("NSData").Send(sel("dataWithBytes:length:"), unsafe.Pointer(&p[0]), uint(len(p)))
 		s.st.task.Send(sel("didReceiveData:"), data)
 	})
+}
+
+// WebKit can hold the last chunk of a burst until more data arrives.
+// Start the idle delay after didReceiveData runs, so a busy main queue
+// cannot deliver the update and its flush frame in the same batch.
+// Only the signal handler waits, coalescing updates in its own queue.
+func (*taskWriter) WaitSignalFlush(ctx context.Context) time.Duration {
+	delivered := make(chan struct{})
+	dispatch(func() { close(delivered) })
+	select {
+	case <-delivered:
+		return 25 * time.Millisecond
+	case <-ctx.Done():
+		return 0
+	}
 }
 
 func (s *nsTaskSink) finish() {

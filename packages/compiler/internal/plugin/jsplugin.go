@@ -69,6 +69,12 @@ func pluginGlobalName(absPath string) string {
 // JavaScript.
 const pluginInvokeJS = `
 globalThis.__krateInvoke = function(g, hookName, optionsJSON) {
+  function checked(value) {
+    if (value && typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, '__krateFailure')) {
+      throw new TypeError(value.__krateFailure);
+    }
+    return value;
+  }
   try {
     if (!(g in globalThis)) throw new ReferenceError(g + ' is not defined');
     var mod = globalThis[g] || {};
@@ -79,16 +85,16 @@ globalThis.__krateInvoke = function(g, hookName, optionsJSON) {
     var hooks = (plugin && plugin.hooks) || mod.hooks || plugin || {};
     var fn = hooks[hookName];
     if (typeof fn !== 'function') return JSON.stringify({ skip: true });
-    var input = JSON.parse(_krate_hookInput());
+    var input = JSON.parse(checked(_krate_hookInput()));
     var krate = input.krate;
-    krate.resolveFile = function(spec) { return _krate_resolveFile(String(spec)); };
-    krate.readFile = function(spec) { return _krate_readFile(String(spec)); };
-    krate.emitFile = function(path, content) { _krate_emitFile(String(path), String(content)); };
-    krate.writeFileToRoot = function(rel, content) { _krate_writeFileToRoot(String(rel), String(content)); };
-    krate.injectHead = function(html) { return _krate_injectHead(String(html)); };
-    krate.injectCSS = function(css) { return _krate_injectCSS(String(css)); };
-    krate.log = function() { _krate_log(JSON.stringify(Array.prototype.slice.call(arguments))); };
-    krate.warn = function() { _krate_warn(JSON.stringify(Array.prototype.slice.call(arguments))); };
+    krate.resolveFile = function(spec) { return checked(_krate_resolveFile(String(spec))); };
+    krate.readFile = function(spec) { return checked(_krate_readFile(String(spec))); };
+    krate.emitFile = function(path, content) { checked(_krate_emitFile(String(path), String(content))); };
+    krate.writeFileToRoot = function(rel, content) { checked(_krate_writeFileToRoot(String(rel), String(content))); };
+    krate.injectHead = function(html) { return checked(_krate_injectHead(String(html))); };
+    krate.injectCSS = function(css) { return checked(_krate_injectCSS(String(css))); };
+    krate.log = function() { checked(_krate_log(JSON.stringify(Array.prototype.slice.call(arguments)))); };
+    krate.warn = function() { checked(_krate_warn(JSON.stringify(Array.prototype.slice.call(arguments)))); };
     var out = fn(input.ctx, JSON.parse(optionsJSON), krate);
     if (out && typeof out.then === 'function') {
       __krateResult = undefined;

@@ -259,6 +259,7 @@ func Run(cfg Config, pages []Page) ([]Finding, error) {
 		for _, f := range duplicateMetaFindings(built) {
 			f.Rule = "seo/duplicate-meta"
 			f.Category = CategorySEO
+			f.Severity = Warning
 			if override != Off {
 				f.Severity = override
 			}

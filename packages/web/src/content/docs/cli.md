@@ -129,11 +129,18 @@ HTML that links a stylesheet or script that does not exist.
 ## Build caching
 
 `krate build` keeps a cross-run cache under `.krate/cache/build/`. On a rebuild,
-any page whose inputs (source, imports, layouts, generated content, and config)
-are byte-for-byte unchanged is replayed from the cache - bundling, compilation
-and emit are skipped - which makes repeat and CI builds dramatically faster.
-This covers pages that render at request time and each page that
-`generateStaticParams` expands, not only static pages.
+Krate can skip bundling, compilation and emission for a page when its source,
+imports, layouts, content dependencies and configuration are unchanged.
+The cache covers pages rendered at request time and the concrete pages that
+`generateStaticParams` expands.
+
+Krate validates collections and enumerates routes on every full build. A
+static page that selects one entry by exact slug can reuse its result when
+a different article changes. A list that reads only slugs, paths and metadata
+can also survive a body edit. Pages with dynamic reads, content-dependent
+layouts or unrecognized access patterns keep the broader collection check.
+Use `krate build --profile` to compare page hits and misses. A dynamic route
+template still runs even when all of its concrete pages are cache hits.
 
 The site-wide steps after the pages are kept the same way, each replayed when
 what it depends on and every file it read are unchanged:
@@ -239,15 +246,26 @@ krate dev --port 4000           # fails with an error if 4000 is busy
   busy port is an error and nothing starts, as with `krate serve`. The sidecars
   (API, Go API, renderer) listen on loopback ports the OS picks, not on ports
   next to the dev server's, so dev servers on neighbouring ports do not collide.
-- Watches source files, including new, renamed and deleted pages and
-  directories, and rebuilds only what changed. `public/` edits are mirrored into
-  the output immediately.
+- Watches new, renamed, edited and deleted source files and directories.
+  A collection edit runs validation again. Unchanged Markdown and eligible
+  static pages can reuse their results from the previous build.
+  Edits in `public/` are mirrored into the output immediately.
 - Editing `krate.config.*`, `tailwind.config.*`, `tsconfig.json` or `.env*`
   reloads the settings and restarts the dev server in place (open tabs reload by
   themselves). A config that fails to load keeps the previous server running and
-  shows the error in the overlay.
+  shows the error in the overlay. The watcher checks for settings edited
+  during the initial build and ignores delayed notifications for unchanged
+  settings. You can start the server immediately after generating a project.
 - Uses SSE hot reload to push updates to open tabs after a short (75 ms)
-  debounce; stylesheet-only edits swap the CSS without reloading the page.
+  debounce. Continuous writes trigger periodic builds. Stylesheet-only edits
+  can swap the CSS without reloading the page.
+- Reconnecting tabs use the last event ID to catch up after a missed build.
+  Browsers that expose navigation `Server-Timing` also catch edits between
+  loading the HTML and opening the first event stream. Use the matching
+  development runtime and CLI for this behavior.
+- After a watcher error, Krate rechecks the project. It also checks collection
+  files in batches to catch missed edits that preserve the file size and
+  timestamp. A full scan can take several seconds on large sites.
 - When the SSR renderer, a Node or Go API sidecar or the middleware fails, the
   overlay shows what failed with its stack (for middleware), its exit code and
   the last 40 console lines, with a button that restarts the sidecar, and names the file with the full output: `.krate/dev.log`, or

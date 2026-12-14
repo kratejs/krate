@@ -92,6 +92,12 @@ func TestScaffoldedTemplatesBuildAndTypecheck(t *testing.T) {
 			}
 			symlink(t, filepath.Join(repo, "packages", "runtime"), filepath.Join(root, "packages", "runtime"))
 
+			if tpl.name == "docs" {
+				// Keep template build and typechecking independent of Iconify.
+				seedThemeIcons(t, root, root)
+				seedThemeIcons(t, root, filepath.Join(repo, "packages", "base-docs-theme", "src"))
+				seedThemeIcons(t, root, filepath.Join(repo, "packages", "components", "src", "code"))
+			}
 			cfg, warnings, err := config.LoadWithWarnings(root, config.LoadOptions{})
 			if err != nil {
 				t.Fatalf("config.Load: %v", err)
