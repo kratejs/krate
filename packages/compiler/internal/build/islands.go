@@ -857,7 +857,50 @@ func esbuildRelFile(root, base, file string) string {
 	return filepath.ToSlash(file)
 }
 
+type islandBundleMemo struct {
+	done chan struct{}
+	out  []byte
+	err  error
+	sink *islandCSSSink
+}
+
 func (b *Builder) buildIslandBundle(src, resolveDir string, ssr bool, plugin *api.Plugin, sink *islandCSSSink, prov *islandProviders) ([]byte, error) {
+	if prov == nil && (plugin == nil || ssr) {
+		key := src + "\x00" + resolveDir + "\x00"
+		if ssr {
+			key += "1"
+		} else {
+			key += "0"
+		}
+		b.islandBundleMu.Lock()
+		if b.islandBundleCache == nil {
+			b.islandBundleCache = map[string]*islandBundleMemo{}
+		}
+		if memo, ok := b.islandBundleCache[key]; ok {
+			b.islandBundleMu.Unlock()
+			<-memo.done
+			if memo.err == nil && sink != nil {
+				sink.mergeFrom(memo.sink)
+			}
+			return memo.out, memo.err
+		}
+		memo := &islandBundleMemo{done: make(chan struct{}), sink: b.newIslandSink()}
+		b.islandBundleCache[key] = memo
+		b.islandBundleMu.Unlock()
+
+		out, err := b.buildIslandBundleUncached(src, resolveDir, ssr, plugin, memo.sink, nil)
+		memo.out = out
+		memo.err = err
+		close(memo.done)
+		if err == nil && sink != nil {
+			sink.mergeFrom(memo.sink)
+		}
+		return out, err
+	}
+	return b.buildIslandBundleUncached(src, resolveDir, ssr, plugin, sink, prov)
+}
+
+func (b *Builder) buildIslandBundleUncached(src, resolveDir string, ssr bool, plugin *api.Plugin, sink *islandCSSSink, prov *islandProviders) ([]byte, error) {
 	guard := b.newUnavailableGuard()
 	pureMemo := b.getPureMemo()
 	if ssr {

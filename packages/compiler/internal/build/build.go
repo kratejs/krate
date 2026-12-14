@@ -476,9 +476,11 @@ type Builder struct {
 	diskCache *buildDiskCache
 	// External React islands share one Preact build across every page. The
 	// import map points the bare preact* specifiers at those shared chunks.
-	islandMu        sync.Mutex
-	islandImportMap string
-	preactChunks    map[string]string
+	islandMu          sync.Mutex
+	islandImportMap   string
+	islandBundleMu    sync.Mutex
+	islandBundleCache map[string]*islandBundleMemo
+	preactChunks      map[string]string
 	// preactChunkDeps maps each preact* chunk URL (relative to the base
 	// path) to the bare specifiers it imports.
 	preactChunkDeps map[string][]string
@@ -2212,6 +2214,20 @@ func (b *Builder) BuildAll() error {
 	}
 
 	bl.Lap("after-build")
+	type precompressResult struct {
+		n   int
+		err error
+	}
+	var finalPrecompress chan precompressResult
+	if !b.DevMode && b.shouldPrecompress() && len(failureErrs) == 0 {
+		finalPrecompress = make(chan precompressResult, 1)
+		go func() {
+			stopPC := b.phase("build:precompress")
+			n, err := precompressOutput(b.Cfg.OutDir, b.Cfg.Compress.BrotliOn(), b.Cfg.Compress.GzipOn(), pcCache)
+			stopPC()
+			finalPrecompress <- precompressResult{n: n, err: err}
+		}()
+	}
 	if checksDone != nil {
 		cr := <-checksDone
 		if cr.report != "" {
@@ -2250,6 +2266,9 @@ func (b *Builder) BuildAll() error {
 	}
 
 	if len(failureErrs) > 0 {
+		if finalPrecompress != nil {
+			<-finalPrecompress
+		}
 		return &multiError{
 			summary: fmt.Sprintf("build failed: %d error(s):\n%s", countLeafErrors(failureErrs), strings.Join(failureMessages, "\n")),
 			errs:    failureErrs,
@@ -2265,17 +2284,15 @@ func (b *Builder) BuildAll() error {
 	// Build-time precompression: emit .br/.gz siblings for compressible assets.
 	// Skipped in dev (rebuilds must stay fast); the client/static host only uses
 	// them for production delivery.
-	if !b.DevMode && b.shouldPrecompress() {
-		stopPC := b.phase("build:precompress")
-		n, err := precompressOutput(b.Cfg.OutDir, b.Cfg.Compress.BrotliOn(), b.Cfg.Compress.GzipOn(), pcCache)
-		stopPC()
-		if err != nil {
-			fmt.Fprintf(b.stderr(), "  %sWarning: precompression failed:%s %v\n", cYellow, cReset, err)
+	if finalPrecompress != nil {
+		res := <-finalPrecompress
+		if res.err != nil {
+			fmt.Fprintf(b.stderr(), "  %sWarning: precompression failed:%s %v\n", cYellow, cReset, res.err)
 		} else {
 			pcCache.prune()
 		}
-		if err == nil && n > 0 {
-			printf("  %s*%s Precompressed %d assets\n", cCyan, cReset, n)
+		if res.err == nil && res.n > 0 {
+			printf("  %s*%s Precompressed %d assets\n", cCyan, cReset, res.n)
 		}
 	}
 
@@ -4317,6 +4334,9 @@ func (b *Builder) resetBuildCaches() {
 	b.chunkTextRead = nil
 	b.chunkSigs = nil
 	b.clientChunkMu.Unlock()
+	b.islandBundleMu.Lock()
+	b.islandBundleCache = nil
+	b.islandBundleMu.Unlock()
 	// Filesystem-existence and import-resolution memos are per-build: a file
 	// added/removed between dev rebuilds must not be served from a stale entry.
 	// The parse cache is keyed by mtime+size, so it stays valid and is kept.

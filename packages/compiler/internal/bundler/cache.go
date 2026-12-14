@@ -59,6 +59,9 @@ type ModuleCache struct {
 	// parsing holds the files a bundle is parsing now: bundles that need one
 	// wait for that parse instead of parsing it too.
 	parsing map[string]chan struct{}
+	// reactModules caches custom hook classification across Bundlers,
+	// validated against each dependency's file stamp.
+	reactModules map[string]reactModuleEntry
 }
 
 // beginParse claims the parse of abs. It returns a func that ends the claim,
@@ -304,6 +307,42 @@ func (c *ModuleCache) ResetResolver() {
 	c.res.reset()
 	c.mu.Lock()
 	c.verified = nil
+	c.reactModules = nil
+	c.mu.Unlock()
+}
+
+type reactModuleEntry struct {
+	mod  reactHookModule
+	deps []cssDep
+}
+
+func (c *ModuleCache) getReactModule(abs string) (reactHookModule, bool) {
+	if c == nil {
+		return reactHookModule{}, false
+	}
+	c.mu.Lock()
+	e, ok := c.reactModules[abs]
+	c.mu.Unlock()
+	if !ok || !cssDepsCurrent(e.deps) {
+		return reactHookModule{}, false
+	}
+	return e.mod, true
+}
+
+func (c *ModuleCache) putReactModule(abs string, m reactHookModule) {
+	if c == nil {
+		return
+	}
+	depSet := make(map[string]bool, len(m.deps))
+	for _, d := range m.deps {
+		depSet[d] = true
+	}
+	deps := snapshotCSSDeps(depSet)
+	c.mu.Lock()
+	if c.reactModules == nil {
+		c.reactModules = map[string]reactModuleEntry{}
+	}
+	c.reactModules[abs] = reactModuleEntry{mod: m, deps: deps}
 	c.mu.Unlock()
 }
 

@@ -1468,6 +1468,15 @@ func (b *Builder) runClientChunkBatchWith(jobs []*roundJob, split bool) {
 					return
 				}
 			}
+			// Transitive error (location in an imported file, not an entry):
+			// split sequentially into two halves so healthy halves stay batched
+			// without spawning concurrent goroutines.
+			if len(jobs) >= 8 {
+				mid := len(jobs) / 2
+				b.runClientChunkBatchWith(jobs[:mid], split)
+				b.runClientChunkBatchWith(jobs[mid:], split)
+				return
+			}
 		}
 	}
 	b.runClientChunkSingles(jobs)

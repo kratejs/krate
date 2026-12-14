@@ -131,6 +131,17 @@ func (b *Bundler) reactModule(path string, visiting map[string]bool) reactHookMo
 	if ok {
 		return m
 	}
+	if b.cache != nil && len(b.overlays) == 0 {
+		if m, ok := b.cache.getReactModule(abs); ok {
+			b.reactModulesMu.Lock()
+			if b.reactModules == nil {
+				b.reactModules = map[string]reactHookModule{}
+			}
+			b.reactModules[abs] = m
+			b.reactModulesMu.Unlock()
+			return m
+		}
+	}
 	visiting[abs] = true
 	defer delete(visiting, abs)
 
@@ -165,5 +176,8 @@ func (b *Bundler) reactModule(path string, visiting map[string]bool) reactHookMo
 	}
 	b.reactModules[abs] = m
 	b.reactModulesMu.Unlock()
+	if b.cache != nil && len(b.overlays) == 0 {
+		b.cache.putReactModule(abs, m)
+	}
 	return m
 }
