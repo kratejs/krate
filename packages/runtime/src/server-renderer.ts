@@ -205,6 +205,7 @@ if (fs.existsSync(manifestFile())) {
 // Page Module Loader
 
 const moduleCache = new Map<string, Promise<any>>();
+const moduleRetryCount = new Map<string, number>();
 let bundleRevision = 0;
 
 async function loadPageModule(page: ManifestPage): Promise<any> {
@@ -227,12 +228,21 @@ async function loadPageModule(page: ManifestPage): Promise<any> {
 
   // Cache the pending import so concurrent renders share one graph. An
   // import finishing after invalidation must never put the old graph back.
-  const pending = import(fileUrl + "?t=" + bundleRevision);
+  // A rejected import bumps the per-key attempt so the retry gets a fresh URL
+  // (Node caches module evaluation failures by URL) and versions the bundle
+  // graph so transitive imports under server-bundles retry cleanly too.
+  const attempt = moduleRetryCount.get(key) || 0;
+  const query = attempt > 0 ? `${bundleRevision}-${attempt}` : `${bundleRevision}`;
+  const pending = import(fileUrl + "?t=" + query);
   moduleCache.set(key, pending);
   try {
     return await pending;
   } catch (err: any) {
-    if (moduleCache.get(key) === pending) moduleCache.delete(key);
+    if (moduleCache.get(key) === pending) {
+      moduleCache.delete(key);
+      moduleRetryCount.set(key, attempt + 1);
+      versionBundleGraph();
+    }
     console.error(`[krate-ssr] Failed to load module for ${page.route}:`, err.message);
     throw err;
   }
@@ -421,10 +431,16 @@ async function applyInternalOp(op: InternalOp, payload: any): Promise<Record<str
   reloadManifest();
   versionBundleGraph();
   bundleRevision++;
-  if (!targetRoute) moduleCache.clear();
+  if (!targetRoute) {
+    moduleCache.clear();
+    moduleRetryCount.clear();
+  }
   // Invalidate the page and region caches for this route, then the module
   // cache for the source file or bundle.
   const key = bundlePath || source;
+  if (key) {
+    moduleRetryCount.delete(key);
+  }
   if (key && moduleCache.has(key)) {
     moduleCache.delete(key);
     console.log(`[krate-ssr] Invalidated cache for ${targetRoute} (${key})`);

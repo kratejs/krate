@@ -281,6 +281,63 @@ describe.skipIf(!built)("server-renderer sidecar", () => {
       expect(full.status).toBe(200);
       expect(JSON.stringify((await regions(page)).frames)).toContain("graph three");
     });
+
+    it("retries a top-level import failure with a fresh URL and recovers without invalidation", async () => {
+      const page = { route: "/flaky", url: "/flaky", regions: [{ id: "page", kind: "page" }] };
+      const flag = path.join(out, ".krate", "flaky-ok.flag");
+      write(
+        ".krate/server-bundles/client/flaky-dep.mjs",
+        `import fs from "node:fs";\n` +
+        `if (!fs.existsSync(${JSON.stringify(flag)})) throw new Error("transient init boom");\n` +
+        `export const ready = "recovered-ok";\n`,
+      );
+      write(
+        ".krate/server-bundles/flaky.server.mjs",
+        jsxImport + `import { ready } from "./client/flaky-dep.mjs";\nexport default () => jsx("p", { children: ready });\n`,
+      );
+      const file = path.join(out, ".krate", "server-manifest.json");
+      const manifest = JSON.parse(fs.readFileSync(file, "utf-8"));
+      manifest.pages.push({ route: "/flaky", source: "/flaky.tsx", mode: "ssr", bundlePath: ".krate/server-bundles/flaky.server.mjs" });
+      fs.writeFileSync(file, JSON.stringify(manifest));
+      expect((await fetch(url("/__krate/ssr/invalidate"), {
+        method: "POST",
+        headers: secret,
+        body: JSON.stringify({ route: "/flaky", source: "/flaky.tsx", bundlePath: ".krate/server-bundles/flaky.server.mjs" }),
+      })).status).toBe(200);
+
+      // First request fails during top-level module evaluation.
+      const first = JSON.stringify((await regions(page)).frames);
+      expect(first).not.toContain("recovered-ok");
+
+      // Underlying condition recovers with NO invalidation and NO restart.
+      fs.writeFileSync(flag, "ok");
+      const second = JSON.stringify((await regions(page)).frames);
+      expect(second).toContain("recovered-ok");
+    });
+
+    it("deduplicates concurrent in-flight imports for the same page module", async () => {
+      const page = { route: "/concurrent", url: "/concurrent", regions: [{ id: "page", kind: "page" }] };
+      write(
+        ".krate/server-bundles/concurrent.server.mjs",
+        jsxImport +
+        `await new Promise((r) => setTimeout(r, 40));\n` +
+        `globalThis.__concurrentLoads = (globalThis.__concurrentLoads || 0) + 1;\n` +
+        `export default () => jsx("p", { children: "loads=" + globalThis.__concurrentLoads });\n`,
+      );
+      const file = path.join(out, ".krate", "server-manifest.json");
+      const manifest = JSON.parse(fs.readFileSync(file, "utf-8"));
+      manifest.pages.push({ route: "/concurrent", source: "/concurrent.tsx", mode: "ssr", bundlePath: ".krate/server-bundles/concurrent.server.mjs" });
+      fs.writeFileSync(file, JSON.stringify(manifest));
+      expect((await fetch(url("/__krate/ssr/invalidate"), {
+        method: "POST",
+        headers: secret,
+        body: JSON.stringify({ route: "/concurrent", source: "/concurrent.tsx", bundlePath: ".krate/server-bundles/concurrent.server.mjs" }),
+      })).status).toBe(200);
+
+      const [a, b] = await Promise.all([regions(page), regions(page)]);
+      expect(JSON.stringify(a.frames)).toContain("loads=1");
+      expect(JSON.stringify(b.frames)).toContain("loads=1");
+    });
   });
 
   describe("region frame formats", () => {
