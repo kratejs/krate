@@ -109,16 +109,16 @@ func bodyJSStrings(frags []bodyJS) []string {
 
 // collectExtraVarJS walks a component body's top-level declarations and
 // statements and returns the ones the hydration scope must replay, split into
-// pre (fragments that read NO signal getters, safe to emit before the signal
-// declarations) and post (fragments that read signals and so must follow the
-// signal declarations). Both groups are in source order. Statements other
-// than declarations (expression statements, branches, loops, switch, try) are
+// pre (safe to emit before the signal declarations) and post (fragments
+// that need a signal getter or setter). Both groups are in source order.
+// Statements other than declarations (expressions, branches, loops) are
 // kept so a mutation such as `cache.set(k, v)` runs before the bindings that
 // read the local. Hook calls (effects, memos, signals) are collected by their
 // own passes and render early-return guards are skipped. A reassignment of a
 // parameter (`className = cn(className, "x")`) is folded into the parameter's
 // build-time value instead, since parameters are not hydration-scope bindings.
 func (b *builder) collectExtraVarJS(body []ast.Stmt, order *bodyOrder, params map[string]bool) (pre, post []bodyJS) {
+	refs := b.hydrationRefs()
 	add := func(node any, js string, reactive bool) {
 		// The emitter terminates every fragment itself.
 		js = strings.TrimSuffix(js, ";")
@@ -137,7 +137,7 @@ func (b *builder) collectExtraVarJS(body []ast.Stmt, order *bodyOrder, params ma
 		case *ast.VarStmt:
 			for _, decl := range s.Decls {
 				if js, ok := b.extraVarDeclJS(decl); ok {
-					add(decl, js, decl.Init != nil && b.referencesSignal(decl.Init))
+					add(decl, js, decl.Init != nil && refs.referencesSignal(decl.Init))
 				}
 			}
 		case *ast.BlockStmt:
@@ -153,33 +153,33 @@ func (b *builder) collectExtraVarJS(body []ast.Stmt, order *bodyOrder, params ma
 			if ifEndsInReturn(s) {
 				continue
 			}
-			reactive := b.referencesSignal(s.Test) || stmtsReferenceSignal(s.Consequent, b) || stmtsReferenceSignal(s.Alternate, b)
+			afterSignals := stmtReferenceSignal(s, refs)
 			js := renderStmtJS(s, b.sigMap())
 			if isThrowGuard(s) {
 				// Re-check the guard when its signals change, recomputing the
 				// locals it reads (throwguard.go).
 				withDeps, live := b.throwGuardWithDeps(body, idx, js)
-				if reactive || live {
+				if live || stmtReferenceSignal(s, signalRefs{builder: b}) {
 					js = throwGuardJS(withDeps)
-					reactive = true
+					afterSignals = true
 				}
 			}
-			add(s, js, reactive)
+			add(s, js, afterSignals)
 		case *ast.ExprStmt:
 			if !isReplayedBodyExpr(s.Expression) || params[assignedIdent(s.Expression)] {
 				continue
 			}
 			// A custom hook may read the component's signals through
 			// closures, so it runs after the signal declarations.
-			add(s, renderStmtJS(s, b.sigMap()), isCustomHookCall(s.Expression) || stmtReferenceSignal(s, b))
+			add(s, renderStmtJS(s, b.sigMap()), isCustomHookCall(s.Expression) || stmtReferenceSignal(s, refs))
 		case *ast.ForStmt, *ast.ForInStmt, *ast.WhileStmt, *ast.DoWhileStmt:
-			add(s, renderStmtJS(s, b.sigMap()), stmtReferenceSignal(s, b))
+			add(s, renderStmtJS(s, b.sigMap()), stmtReferenceSignal(s, refs))
 		case *ast.SwitchStmt, *ast.TryStmt, *ast.LabeledStmt:
 			// A `return` here would end the hydration IIFE early.
 			if stmtHasReturn(s) {
 				continue
 			}
-			add(s, renderStmtJS(s, b.sigMap()), stmtReferenceSignal(s, b))
+			add(s, renderStmtJS(s, b.sigMap()), stmtReferenceSignal(s, refs))
 		}
 	}
 	return pre, post

@@ -4,10 +4,14 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/kratejs/krate/packages/compiler/internal/migrate"
 )
 
 // Tool profiles. "core" (the default) lists the tools agents use for everyday
-// work; "all" lists every tool. Each listed tool costs context on every
+// work; "all" lists every tool. migrate_nextjs joins core automatically in a
+// project that has next.config.* or a next dependency, so migration is
+// discoverable where it applies without costing every other session context. Each listed tool costs context on every
 // request, so the core profile leaves out aliases, tools another tool already
 // covers, and one-off migrations. Unlisted tools stay callable by name.
 const (
@@ -56,7 +60,11 @@ func (s *Service) toolProfile() string {
 // outside the profile and gated tools this project has not enabled.
 func (s *Service) hiddenTools() (profile []string, gated []string) {
 	if s.toolProfile() == profileCore {
+		next := migrate.IsNextProject(s.root)
 		for name := range outsideCore {
+			if name == "migrate_nextjs" && next {
+				continue
+			}
 			profile = append(profile, name)
 		}
 	}
@@ -99,6 +107,9 @@ func (s *Service) instructions() string {
 	var b strings.Builder
 	b.WriteString(baseInstructions)
 	profile, gated := s.hiddenTools()
+	if s.toolProfile() == profileCore && migrate.IsNextProject(s.root) {
+		b.WriteString(" This project has a Next.js setup: migrate_nextjs plans the move to Krate (preflight summary, route inventory, manual items) and writes nothing.")
+	}
 	if len(gated) > 0 {
 		tasks := map[string]bool{}
 		for _, name := range gated {

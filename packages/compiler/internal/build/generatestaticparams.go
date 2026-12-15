@@ -209,12 +209,93 @@ func (b *Builder) executeGenerateStaticParams(pagePath string, bnd *bundler.Bund
 	// Only generateStaticParams and what it depends on need to run; the page's
 	// component tree and its imports stay out unless the closure cannot be cut.
 	if sl, ok := sliceModule(abs, []string{"generateStaticParams"}); ok {
+		if sets, ok := b.collectionSlugParams(sl, bnd); ok {
+			return sets, nil
+		}
 		virtual := map[string]string{sl.Path: sl.Source}
 		if sets, err := b.runStaticParams(abs, sl.Path, bnd, virtual); err == nil {
 			return sets, nil
 		}
 	}
 	return b.runStaticParams(abs, abs, bnd, nil)
+}
+
+// collectionSlugParams avoids loading every collection body into the JS
+// engine just to enumerate one collection. Only accept an isolated export
+// that maps each entry directly to {slug: entry.slug}.
+func (b *Builder) collectionSlugParams(sl moduleSlice, bnd *bundler.Bundler) ([]map[string]string, bool) {
+	if len(b.contentCollections) == 0 || bnd == nil {
+		return nil, false
+	}
+	prog, err := parseSourceFile(sl.Path, []byte(sl.Source))
+	if err != nil || len(prog.Body) != 2 {
+		return nil, false
+	}
+	imp, ok := prog.Body[0].(*ast.ImportStmt)
+	if !ok || imp.Default != "" || imp.Namespace != "" || len(imp.Named) != 1 || imp.Named[0].Remote != "getCollection" || imp.Named[0].Local != "getCollection" {
+		return nil, false
+	}
+	spec := strings.Trim(imp.Source, "\"'")
+	if b.contentMods[spec] != b.contentModulePath() || bnd.ResolveForNode(sl.Path, spec) != b.contentModulePath() {
+		return nil, false
+	}
+	name, _ := slugEnumerator(prog.Body[1])
+	entries, found := b.contentCollections[name]
+	if name == "" || !found {
+		return nil, false
+	}
+	// Match content.CollectionJSFields ordering even for custom loaders.
+	sets := make([]map[string]string, len(entries))
+	for i, e := range entries {
+		sets[i] = map[string]string{"slug": e.Slug}
+	}
+	sort.Slice(sets, func(i, j int) bool { return sets[i]["slug"] < sets[j]["slug"] })
+	return sets, true
+}
+
+func slugEnumerator(stmt ast.Stmt) (string, *ast.CallExpr) {
+	ex, ok := stmt.(*ast.ExportStmt)
+	if !ok {
+		return "", nil
+	}
+	fn, ok := ex.Declaration.(*ast.FnDecl)
+	if !ok || fn.Name != "generateStaticParams" || fn.Generator || len(fn.Params) != 0 || len(fn.Body) != 1 {
+		return "", nil
+	}
+	ret, ok := fn.Body[0].(*ast.ReturnStmt)
+	if !ok {
+		return "", nil
+	}
+	call, ok := ret.Value.(*ast.CallExpr)
+	if !ok {
+		return "", nil
+	}
+	name, param, val := directCollectionCallback(call, "map")
+	obj, ok := val.(*ast.ObjectExpr)
+	if name == "" || !ok || !slugProjection(obj, param) || obj.Properties[0].Key != "slug" {
+		return "", nil
+	}
+	return name, call
+}
+
+// pruneSlugEnumerator runs only on the fresh program of a concrete route,
+// after pageContentReads has checked imports and captured dependencies.
+// The template has already enumerated every slug. Inlining that same array
+// in each expansion would retain one AST node per slug per generated page.
+// Keep the original code for observable uses, including source references
+// (such as re-exports) that are not Identifier nodes in the syntax tree.
+func pruneSlugEnumerator(prog *ast.Program, source, collection string) {
+	const name = "generateStaticParams"
+	if strings.Count(source, name) != 1 || countIdentifier(prog.Body, "eval") != 0 {
+		return
+	}
+	for i, stmt := range prog.Body {
+		base, call := slugEnumerator(stmt)
+		if call != nil && base == collection && onlyEnumeratesRoutes(prog, call) {
+			prog.Body = append(prog.Body[:i:i], prog.Body[i+1:]...)
+			return
+		}
+	}
 }
 
 // runStaticParams evaluates generateStaticParams of the module at target (the
@@ -751,6 +832,7 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 		}
 	}
 	pageDeps = append(pageDeps, bundle.CSSDeps...)
+	pageDeps = append(pageDeps, bundle.MarkdownDeps...)
 	layoutCut, cutErr := b.prepareLayoutCut(spp.PagePath)
 	if cutErr == nil && layoutCut != nil {
 		cutErr = b.awaitBoundaries(layoutCut.Boundaries)
@@ -798,6 +880,10 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 	// build time.
 	substituteParamBindings(entryModule.Program, spp.Params)
 	b.paramBindings.Store(entryModule.Program, paramPatternBindings(entryModule.Program, spp.Params))
+	scope := b.pageContentReads(entryModule, bundle, bnd)
+	if scope != nil && scope.Collection != "" {
+		pruneSlugEnumerator(entryModule.Program, entryModule.SourceCode, scope.Collection)
+	}
 	b.InlineContent(entryModule.Program)
 	pageLang := detectPageLang(entryModule.Program)
 
@@ -869,7 +955,7 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 		opts := b.irBuildOptions()
 		opts.PageParams = spp.Params
 		opts.RoutePath = routePathFor(spp.PagePath, b.Cfg.PagesDir, spp.Params)
-		applyModuleBindings(&opts, b.Root, entryModule.Path, entryModule.Program, extraPrograms)
+		applyModuleBindings(&opts, b.Root, entryModule.Path, entryModule.Program, b.pageBindingSources(entryModule.Program, extraPrograms))
 		b.applyClientModuleStmts(&opts, bundle, entryModule)
 		opts.ExternalImports = externalByLocal
 		opts.LocalComponentImports = localImports
@@ -961,7 +1047,8 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 	}
 
 	var deps []string
-	layoutCSS, layoutFiles, layoutHasSignals, routeChain, layoutErr := b.applyLayoutStack(spp.PagePath, emitResult, layoutCut)
+	layoutAssets := make(map[string]string)
+	layoutCSS, layoutFiles, layoutHasSignals, routeChain, layoutErr := b.applyLayoutStack(spp.PagePath, emitResult, layoutCut, layoutAssets)
 	if layoutErr != nil {
 		return nil, "", layoutErr
 	}
@@ -1148,8 +1235,10 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 		chunkGroups = append(chunkGroups, layoutCut.Boundaries)
 	}
 	b.maybeStoreDiskPage(spp.PagePath, result, deps, bundle, jsBytes, nil, diskPageExtras{
+		scope:           scope,
 		id:              cacheID,
 		owner:           owner,
+		layoutAssets:    layoutAssets,
 		chunkBoundaries: pageChunkBoundaries(chunkGroups, nil),
 		lazyFiles:       lazyFiles,
 		islandLoader:    wroteLoader,

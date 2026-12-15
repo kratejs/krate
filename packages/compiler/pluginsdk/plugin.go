@@ -4,6 +4,9 @@
 // (net/rpc). The plugin author ships per-platform binaries, typically inside an
 // npm package whose config points Krate at the right binary for the host.
 //
+// Deprecated: Go plugins are deprecated as of Krate 0.6.0 and will be removed
+// in a future release. Use JavaScript/TypeScript plugins instead.
+//
 // Hook contracts mirror the JavaScript plugin surface: the compiler hands each
 // hook a JSON context and expects the concrete Go types described below. Hook
 // contexts are mutable - edit fields (or the *ast.Program for AfterParse) and

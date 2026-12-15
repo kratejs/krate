@@ -2,6 +2,8 @@
 import { describe, expect, it } from "vitest";
 import {
   injectFlashNotice,
+  keptLayoutSkipSet,
+  parseRegionShell,
   regionReplaceScript,
   requestFlash,
   sealFlash,
@@ -105,5 +107,21 @@ describe("injectFlashNotice", () => {
     expect(noText).not.toContain("krate-flash\"");
     expect(noText).toContain('<template data-krate-action="act1" data-krate-flash="RAW">');
     expect(injectFlashNotice(`<p>no body</p>`, "RAW", { a: "act1", r: { count: 3 } })).toBeNull();
+  });
+});
+
+describe("keptLayoutSkipSet", () => {
+  it("skips regions outside the kept layout children marker and keeps inner/slot/page regions", () => {
+    const shell =
+      "<html><body><div id='root'>" +
+      "<nav><!--region:nav-user-->u<!--/region:nav-user--></nav>" +
+      "<!--ks:modal--><!--region:slot-r-->s<!--/region:slot-r--><!--/ks:modal-->" +
+      "<!--kl:L1--><main><!--region:inner-->p<!--/region:inner--></main><!--/kl:L1-->" +
+      "</div></body></html>";
+    const info = parseRegionShell(shell);
+    const skip = keptLayoutSkipSet(info, "L1");
+    expect([...skip]).toEqual(["nav-user"]);
+    expect(keptLayoutSkipSet(info, "").size).toBe(0);
+    expect(keptLayoutSkipSet(info, "UNKNOWN").size).toBe(0);
   });
 });

@@ -41,11 +41,11 @@ export function renderMarkdown(results) {
     lines.push('');
     lines.push('A single page with a reactive counter and a 100-item list.');
     lines.push('');
-    lines.push('| Framework | Version | Median | Best | Output size | Client JS (gzip) |');
-    lines.push('|-----------|---------|-------:|-----:|------------:|-----------------:|');
+    lines.push('| Framework | Version | Median | Best | Output size | JS loaded by the page (gzip) | Emitted client JS (gzip, everything) |');
+    lines.push('|-----------|---------|-------:|-----:|------------:|-----------------------------:|-------------------------------------:|');
     for (const row of results.build) {
       lines.push(
-        `| ${row.name} | ${row.version ?? '-'} | ${formatMs(row.medianMs)} | ${formatMs(row.bestMs)} | ${formatBytes(row.outputBytes)} | ${formatBytes(row.clientJsGzipBytes)} |`,
+        `| ${row.name} | ${row.version ?? '-'} | ${formatMs(row.medianMs)} | ${formatMs(row.bestMs)} | ${formatBytes(row.outputBytes)} | ${formatBytes(row.pageJsGzipBytes)} | ${formatBytes(row.clientJsGzipBytes)} |`,
       );
     }
     lines.push('');
@@ -110,9 +110,11 @@ export function renderMarkdown(results) {
   lines.push(
     '- **Build**: dependencies are installed once, then a cold production build is run ' +
       `${results.buildMeta?.runs ?? 1} time(s); the median is reported. Output size is the ` +
-      'total size of the emitted directory; client JS is the gzip (level 9) size of the JavaScript ' +
-        'the browser can load (for Krate, dist without dist/.krate; for Next.js, .next/static; for Remix, ' +
-        'build/client).',
+      'total size of the emitted directory. "JS loaded by the page" is the gzip (level 9) size of the ' +
+      'JavaScript responses a cold load of the page requests in headless Chromium (cache off, served ' +
+      'locally; the counter is clicked afterwards only to confirm it hydrated). "Emitted client JS" is ' +
+      'the gzip size of every JavaScript file the build wrote for the browser (Krate: dist without ' +
+      'dist/.krate; Next.js: .next/static; Remix: build/client), including chunks this page never requests.',
   );
   lines.push(
     '- **API**: each server is built, warmed up, then load-tested with a fixed ' +
@@ -126,6 +128,10 @@ export function renderMarkdown(results) {
       'load-tested the same way. TSX components render on the Node SSR sidecar (node vs bun); ' +
       'Go components render on the compiled Go host with no Node renderer in the path.',
   );
+  const la = results.meta?.loadAverageStart;
+  if (la != null) {
+    lines.push(`- Machine load average (1 minute) at start: ${la}; at end: ${results.meta.loadAverageEnd ?? '-'}.`);
+  }
   lines.push('- Hardware and toolchain versions are captured in the raw JSON output.');
   lines.push('');
   lines.push('Run it yourself: `pnpm --filter @krate/benchmark bench` (see `packages/benchmark/README.md`).');

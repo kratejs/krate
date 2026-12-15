@@ -59,7 +59,7 @@ command's usage.
 | `deploy`, `clean`, `upgrade` | Write host adapter files, remove build output, upgrade `@krate/*` packages |
 | `go:init`, `plugin add <pkg>` | Go component tooling, install a plugin |
 | `mcp` | MCP server for editors and agents |
-| `native` | Desktop target (experimental) |
+| `native` | Desktop target (Labs) |
 | `version` | Print the version |
 
 Common flags: `--config <path>`, `--out-dir <path>`, `--watch`, `--verbose`.

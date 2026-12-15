@@ -251,7 +251,7 @@ jobs:
           node scripts/publish-packages.mjs "${{ needs.preflight.outputs.dist_tag }}"
           packages/runtime packages/components packages/plugin packages/ts-plugin
           packages/base-docs-theme packages/simple-docs-theme packages/auth packages/three packages/konva packages/motion packages/scroll packages/3d
-          packages/app packages/create-krate-app packages/create-krate-docs packages/core
+          packages/app packages/create-krate-app packages/create-krate-docs packages/docs packages/core
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
@@ -320,6 +320,7 @@ jobs:
             printf -- '- `@krate/app@%s`\n' "${VERSION}"
             printf -- '- `create-krate-app@%s`\n' "${VERSION}"
             printf -- '- `create-krate-docs@%s`\n' "${VERSION}"
+            printf -- '- `@krate/docs@%s`\n' "${VERSION}"
             printf -- '- `@krate/core-win32-x64@%s`\n' "${VERSION}"
             printf -- '- `@krate/core-win32-arm64@%s`\n' "${VERSION}"
             printf -- '- `@krate/core-linux-x64@%s`\n' "${VERSION}"
@@ -374,6 +375,44 @@ jobs:
             git tag "${GO_TAG}" "${GITHUB_SHA}"
             git push origin "${GO_TAG}"
             echo "pushed ${GO_TAG}"
+          fi
+
+      # krate native build --release of an app without Go code requires
+      # github.com/kratejs/krate/packages/native at the compiler's version, and
+      # Go resolves that by the tag packages/native/v<version>. Every release
+      # gets it, prereleases too, like the compiler tag. Safe to re-run: a tag
+      # already on this commit is skipped, one on another commit fails the job
+      # and is never moved (RELEASE.md, "Native module tags").
+      - name: Tag native Go module
+        run: node scripts/go-module-tag.mjs packages/native "${GITHUB_REF_NAME}" --expect "${GITHUB_SHA}"
+
+      # Resolves the module straight from GitHub (no proxy or checksum
+      # database, which can lag behind a new tag), the way a release build
+      # outside the monorepo resolves it, and checks it is this commit.
+      - name: Check the native Go module resolves
+        shell: bash
+        env:
+          GOPROXY: direct
+          GOSUMDB: "off"
+          GOFLAGS: ""
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}"
+          MOD="github.com/kratejs/krate/packages/native@${GITHUB_REF_NAME}"
+          for attempt in 1 2 3; do
+            if GOT="$(go list -m -f '{{.Version}} {{with .Origin}}{{.Hash}}{{end}}' "${MOD}")"; then
+              break
+            fi
+            if [ "${attempt}" = 3 ]; then
+              echo "::error::go list -m ${MOD} failed; is packages/native/${GITHUB_REF_NAME} on origin?"
+              exit 1
+            fi
+            sleep 10
+          done
+          echo "${MOD} -> ${GOT}"
+          if [ "${GOT}" != "${GITHUB_REF_NAME} ${GITHUB_SHA}" ]; then
+            echo "::error::${MOD} resolved to '${GOT}', expected '${GITHUB_REF_NAME} ${GITHUB_SHA}'"
+            exit 1
           fi
 
       - name: Create GitHub Release

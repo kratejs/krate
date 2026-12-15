@@ -206,7 +206,7 @@ func (r *serverBundleRun) compile(page *PageResult, logf func(format string, arg
 			"@krate/runtime",
 			"@krate/runtime/*",
 		},
-		Plugins: serverBundlePlugins(page, absSource, append(composed, reactServerShimPlugin(), serverCSSPlugin(root, actionBasePath, res), cbPlugin, unusedClientModulePlugin(files), serverExportPlugin(page.ServerExports, absSource, files), goServerBundlePlugin(page.GoBaked, root, files), actionServerBundlePlugin(res, actionModules, actionBasePath), inlineActionPlugin(root, actionBasePath), serverRuntimeTagsPlugin(), serverGlobalsPlugin(root), pathAliasPlugin(res), realpathImportsPlugin(), externalNodeModulesPluginMemo(outPath, serverMemo))...),
+		Plugins: serverBundlePlugins(page, absSource, append(composed, reactServerShimPlugin(), serverCSSPluginToOut(root, actionBasePath, outDir, res), cbPlugin, unusedClientModulePlugin(files), serverExportPlugin(page.ServerExports, absSource, files), goServerBundlePlugin(page.GoBaked, root, files), actionServerBundlePlugin(res, actionModules, actionBasePath), inlineActionPlugin(root, actionBasePath), serverRuntimeTagsPlugin(), serverGlobalsPlugin(root), pathAliasPlugin(res), realpathImportsPlugin(), externalNodeModulesPluginMemo(outPath, serverMemo))...),
 		Stdin: &api.StdinOptions{
 			Loader:     api.LoaderTSX,
 			Contents:   stdinContents,

@@ -6,7 +6,6 @@ package reactive
 
 import (
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -57,43 +56,12 @@ type Graph struct {
 	// Lookup maps for fast getter/setter resolution during effect scanning.
 	byName   map[string]*SignalNode
 	bySetter map[string]*SignalNode
-
-	// Compiled regex caches (per-signal patterns) so Build() compiles each
-	// read/write pattern exactly once instead of per scan call.
-	readCache  map[string]*regexp.Regexp
-	writeCache map[string]*regexp.Regexp
 }
 
 // Diagnostic is a single validation finding.
 type Diagnostic struct {
 	Severity string // "warning" or "error"
 	Message  string
-}
-
-// readRe returns the cached read pattern for a signal name, compiling it once.
-func (g *Graph) readRe(name string) *regexp.Regexp {
-	if g.readCache == nil {
-		g.readCache = make(map[string]*regexp.Regexp)
-	}
-	re, ok := g.readCache[name]
-	if !ok {
-		re = regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\s*\(`)
-		g.readCache[name] = re
-	}
-	return re
-}
-
-// writeRe returns the cached write pattern for a setter, compiling it once.
-func (g *Graph) writeRe(setter string) *regexp.Regexp {
-	if g.writeCache == nil {
-		g.writeCache = make(map[string]*regexp.Regexp)
-	}
-	re, ok := g.writeCache[setter]
-	if !ok {
-		re = regexp.MustCompile(`\b` + regexp.QuoteMeta(setter) + `\s*\(`)
-		g.writeCache[setter] = re
-	}
-	return re
 }
 
 // Build assembles a Graph from the per-component signatures the emitter
@@ -199,17 +167,50 @@ func Build(sigs []irtree.ComponentSignature) *Graph {
 	return g
 }
 
-// scanExprForReads marks signals referenced as `name()` in a JS expression.
-func scanExprForReads(g *Graph, comp, js, kind string) {
-	if js == "" {
-		return
-	}
-	for _, n := range g.Signals {
-		if g.readRe(n.Name).MatchString(js) {
-			n.Used = true
-			n.Reads[kind+":"+comp] = true
+func isIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
+}
+
+func isSpaceByte(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f' || b == '\v'
+}
+
+// scanJSCalls visits every identifier followed by optional whitespace and '('
+// in a single linear pass over js.
+func scanJSCalls(js string, onCall func(ident string)) {
+	n := len(js)
+	i := 0
+	for i < n {
+		if !isIdentByte(js[i]) {
+			i++
+			continue
+		}
+		start := i
+		for i < n && isIdentByte(js[i]) {
+			i++
+		}
+		j := i
+		for j < n && isSpaceByte(js[j]) {
+			j++
+		}
+		if j < n && js[j] == '(' {
+			onCall(js[start:i])
 		}
 	}
+}
+
+// scanExprForReads marks signals referenced as `name()` in a JS expression.
+func scanExprForReads(g *Graph, comp, js, kind string) {
+	if js == "" || len(g.byName) == 0 {
+		return
+	}
+	edge := kind + ":" + comp
+	scanJSCalls(js, func(ident string) {
+		if n := g.byName[ident]; n != nil {
+			n.Used = true
+			n.Reads[edge] = true
+		}
+	})
 }
 
 // scanEffectJS populates an EffectNode's Reads/Writes from its JS body. It
@@ -266,20 +267,23 @@ func scanEffectJSRegex(g *Graph, e *EffectNode, js string) {
 	if strings.Contains(js, "=>") || strings.Contains(js, "function ") {
 		e.HasNested = true
 	}
-	for name, n := range g.Signals {
-		if g.readRe(n.Name).MatchString(js) {
-			e.Reads[name] = true
-			e.SyncReads[name] = true
+	if len(g.byName) == 0 && len(g.bySetter) == 0 {
+		return
+	}
+	scanJSCalls(js, func(ident string) {
+		if n := g.byName[ident]; n != nil {
+			e.Reads[n.Name] = true
+			e.SyncReads[n.Name] = true
 			n.Reads[e.Name] = true
 			n.Used = true
 		}
-		if n.Setter != "" && g.writeRe(n.Setter).MatchString(js) {
-			e.Writes[name] = true
-			e.SyncWrites[name] = true
+		if n := g.bySetter[ident]; n != nil {
+			e.Writes[n.Name] = true
+			e.SyncWrites[n.Name] = true
 			n.Writes[e.Name] = true
 			n.Used = true
 		}
-	}
+	})
 }
 
 // scanStmtForSignals walks statements looking for signal reads/writes. When

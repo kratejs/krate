@@ -10,10 +10,12 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/routeconv"
 	"hash/fnv"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime/pprof"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -279,6 +281,10 @@ type Builder struct {
 	// the watcher asks the dev server to restart; otherwise it has already
 	// surfaced the error and the current server keeps running.
 	DevReload func(reason string) bool
+	// DevConfig is the pre-load snapshot supplied by the dev CLI.
+	DevConfig       DevConfigSnapshot
+	devStartupFiles map[string]string
+	devWatching     bool
 	// DevHandleChanges, when set, takes each debounced batch of changed files
 	// from the dev watcher instead of processChanges. `krate native dev` uses
 	// it to route host code edits before the UI rebuild.
@@ -319,6 +325,22 @@ type Builder struct {
 	// build so each is parsed once instead of once per page/layout.
 	goParseMu    sync.Mutex
 	goParseCache map[string][]gotsgen.Component
+
+	// pureMemoMu guards pureMemo/pureSSRMemo: shared module resolution caches
+	// for purePrunePluginMemo across Preact client-chunk and island esbuild calls.
+	pureMemoMu  sync.Mutex
+	pureMemo    *resolveMemo
+	pureSSRMemo *resolveMemo
+
+	// devRuntimeJS caches the dev-mode runtime chunk path across partial dev
+	// rebuilds so BuildPages does not re-hash and rewrite unchanged chunks.
+	devRuntimeJS string
+	devSheet     devSheetMemo
+	// twCfgMu guards twCfgCached/twCfgLoaded so partial dev rebuilds do not
+	// re-evaluate tailwind.config.* on every file save.
+	twCfgMu     sync.Mutex
+	twCfgCached *css.TailwindConfig
+	twCfgLoaded bool
 
 	// SkipQualityChecks suppresses the in-build quality gates so callers that
 	// run their own check pass (e.g. `krate check`, which re-reads dist/) don't
@@ -390,6 +412,8 @@ type Builder struct {
 	// contentCollections maps a collection name to its entries, used to inline
 	// `getCollection("...")` into literal arrays for build-time folding.
 	contentCollections map[string][]content.Entry
+	contentIndex       pageContentIndex
+	devContent         *devContentInputs
 
 	// contentModuleDTS holds ambient `krate/content` declarations, appended to
 	// the generated krate-env.d.ts bridge.
@@ -400,11 +424,6 @@ type Builder struct {
 	// created with `{ persist }` prefer this server-chosen value on hydration.
 	stateOnce   sync.Once
 	stateScript string
-
-	// staticOnlyRoutes collects dynamic route patterns (e.g. "/blog/[slug]")
-	// whose params are closed, so the manifest and server can 404 unknown params.
-	staticOnlyRoutes []string
-	staticOnlyMu     sync.Mutex
 
 	// Prof accumulates per-phase wall-clock timings when --profile is set.
 	// Safe for concurrent use from parallel page goroutines.
@@ -455,15 +474,19 @@ type Builder struct {
 	// progIconDiags holds the unresolved <Icon> diagnostics of each program.
 	progIconDiags sync.Map
 	// progImageDiags holds the <Image> diagnostics of each transformed program.
-	progImageDiags sync.Map
+	progImageDiags  sync.Map
+	progImageInputs sync.Map // *ast.Program -> imageInputs
+	imageOutputs    sync.Map // absolute paths of processed images used by this build
 
 	// diskCache persists per-page outputs across runs (see diskcache.go).
 	diskCache *buildDiskCache
 	// External React islands share one Preact build across every page. The
 	// import map points the bare preact* specifiers at those shared chunks.
-	islandMu        sync.Mutex
-	islandImportMap string
-	preactChunks    map[string]string
+	islandMu          sync.Mutex
+	islandImportMap   string
+	islandBundleMu    sync.Mutex
+	islandBundleCache map[string]*islandBundleMemo
+	preactChunks      map[string]string
 	// preactChunkDeps maps each preact* chunk URL (relative to the base
 	// path) to the bare specifiers it imports.
 	preactChunkDeps map[string][]string
@@ -761,6 +784,7 @@ func (b *Builder) forgetPrograms(progs []*ast.Program) {
 		b.paramBindings.Delete(p)
 		b.progIconDiags.Delete(p)
 		b.progImageDiags.Delete(p)
+		b.progImageInputs.Delete(p)
 	}
 }
 
@@ -782,6 +806,7 @@ func (b *Builder) forgetStalePrograms() {
 	stale(&b.deferInline)
 	stale(&b.progIconDiags)
 	stale(&b.progImageDiags)
+	stale(&b.progImageInputs)
 }
 
 // ensureTransformed applies the universal AST transforms (icons, images, spread
@@ -813,6 +838,10 @@ func (b *Builder) ensureTransformed(prog *ast.Program, file string) error {
 			b.InlineContent(prog)
 		}
 	})
+	// Parsed programs may already be lowered from an earlier build.
+	if v, ok := b.progImageInputs.Load(prog); ok {
+		b.registerImageOutputs(v.(imageInputs).paths)
+	}
 	var errs []error
 	if v, ok := b.progIconDiags.Load(prog); ok {
 		for _, d := range v.([]imageDiag) {
@@ -889,10 +918,10 @@ func (b *Builder) ensureTransformedModules(mods []*bundler.Module) error {
 	return errors.Join(errs...)
 }
 
-// contentHashOf returns a stable hash of the build's content collections. It is
+// indexContent records per-page inputs and hashes the collections. The hash is
 // used to invalidate the module cache when content changes (cached ASTs have
 // their getCollection calls inlined).
-func (b *Builder) contentHashOf() string {
+func (b *Builder) indexContent() string {
 	if len(b.contentCollections) == 0 {
 		return ""
 	}
@@ -902,14 +931,31 @@ func (b *Builder) contentHashOf() string {
 	}
 	sort.Strings(names)
 	h := fnv.New64a()
+	if b.contentIndex.moduleDigest != "" {
+		b.contentIndex.byName = make(map[string]collectionDigests, len(names))
+	}
 	for _, name := range names {
 		h.Write([]byte(name))
 		h.Write([]byte{0})
+		var index collectionDigests
+		if b.contentIndex.byName != nil {
+			index = newCollectionDigests(b.contentCollections[name])
+		}
 		for _, e := range b.contentCollections[name] {
 			// json.Marshal sorts map keys, so the hash is deterministic.
-			data, _ := json.Marshal(e)
+			data, err := json.Marshal(e)
+			if index.entries != nil {
+				if _, dup := index.entries[e.Slug]; dup || err != nil {
+					index.entries[e.Slug] = ""
+				} else {
+					index.entries[e.Slug] = cacheDigest(data)
+				}
+			}
 			h.Write(data)
 			h.Write([]byte{'\n'})
+		}
+		if b.contentIndex.byName != nil {
+			b.contentIndex.byName[name] = index
 		}
 	}
 	return strconv.FormatUint(h.Sum64(), 16)
@@ -1016,7 +1062,39 @@ func (b *Builder) printReactiveDiags(diags []reactive.Diagnostic) {
 
 // BuildPages rebuilds only the specified pages (by source path).
 // Unlike BuildAll, it does NOT clean the output directory.
+func pathExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+func (b *Builder) getPureMemo() *resolveMemo {
+	b.pureMemoMu.Lock()
+	defer b.pureMemoMu.Unlock()
+	if b.pureMemo == nil {
+		b.pureMemo = &resolveMemo{}
+	}
+	return b.pureMemo
+}
+
+func (b *Builder) getPureSSRMemo() *resolveMemo {
+	b.pureMemoMu.Lock()
+	defer b.pureMemoMu.Unlock()
+	if b.pureSSRMemo == nil {
+		b.pureSSRMemo = &resolveMemo{}
+	}
+	return b.pureSSRMemo
+}
+
+func (b *Builder) resetPureMemo() {
+	b.pureMemoMu.Lock()
+	b.pureMemo = &resolveMemo{}
+	b.pureSSRMemo = &resolveMemo{}
+	b.pureMemoMu.Unlock()
+}
+
 func (b *Builder) BuildPages(pages []string) ([]*PageResult, error) {
+	b.resetPureMemo()
+	defer b.diskCache.finishPages()
 	resetCanonicalCache()
 	defer b.closeJSWorker()
 	if len(pages) == 0 {
@@ -1146,17 +1224,26 @@ func (b *Builder) BuildPages(pages []string) ([]*PageResult, error) {
 		return nil, fmt.Errorf("no pages built successfully; check that pagesDir (%s) contains at least one page", b.Cfg.PagesDir)
 	}
 
-	// Write shared runtime chunk (extracted from per-page bundles)
-	chunkOpts := b.runtimeChunkOptions(results)
-	runtimeJS, err := writeRuntimeChunk(b.Cfg.OutDir, b.shouldMinifyJS(), b.Root, chunkOpts)
-	if err != nil {
-		return results, err
-	}
-	b.routerJS = chunkOpts.Router.File
-	warnMissingRuntime(runtimeJS, results)
-	if b.DevMode {
-		if _, err := writeDevChunk(b.Cfg.OutDir, b.Root); err != nil {
+	// Write shared runtime chunk (extracted from per-page bundles). In dev
+	// mode the un-trimmed runtime and dev overlay chunks do not change across
+	// partial rebuilds, so reuse them when still present on disk.
+	var runtimeJS string
+	if b.DevMode && b.devRuntimeJS != "" && pathExists(filepath.Join(b.Cfg.OutDir, b.devRuntimeJS)) && pathExists(filepath.Join(b.Cfg.OutDir, "chunks", "krate-dev.js")) {
+		runtimeJS = b.devRuntimeJS
+	} else {
+		chunkOpts := b.runtimeChunkOptions(results)
+		var err error
+		runtimeJS, err = writeRuntimeChunk(b.Cfg.OutDir, b.shouldMinifyJS(), b.Root, chunkOpts)
+		if err != nil {
 			return results, err
+		}
+		b.routerJS = chunkOpts.Router.File
+		warnMissingRuntime(runtimeJS, results)
+		if b.DevMode {
+			if _, err := writeDevChunk(b.Cfg.OutDir, b.Root); err != nil {
+				return results, err
+			}
+			b.devRuntimeJS = runtimeJS
 		}
 	}
 	dl.Lap("3-runtime-chunk")
@@ -1211,7 +1298,7 @@ func (b *Builder) BuildPages(pages []string) ([]*PageResult, error) {
 	}
 
 	// In-memory HTML generation + string swap + single disk write per page
-	b.writeHTMLPages(results, globalCSS, runtimeJS)
+	b.writeHTMLPages(results, globalCSS, runtimeJS, nil)
 	dl.Lap("8-html")
 
 	// The import() chunks of the rebuilt pages: an edit can give one a new
@@ -1268,8 +1355,19 @@ func (b *Builder) guardOutDir() error {
 	return nil
 }
 
-func (b *Builder) BuildAll() error {
+func (b *Builder) BuildAll() (buildErr error) {
+	b.resetPureMemo()
+	b.devRuntimeJS = ""
+	b.twCfgMu.Lock()
+	b.twCfgLoaded = false
+	b.twCfgCached = nil
+	b.twCfgMu.Unlock()
+	defer b.diskCache.finishPages()
+	b.devStartupFiles = nil
 	b.buildAttempted.Store(true)
+	if b.startingDevServer() && b.DevConfig == nil {
+		b.DevConfig = CaptureDevConfig(b.Root)
+	}
 	defer b.phase("build:total")()
 	bl := b.Prof.Laps("build:")
 	esbuild0 := esbuildStatsSnapshot()
@@ -1288,6 +1386,16 @@ func (b *Builder) BuildAll() error {
 	}
 	if b.DevMode {
 		retireOutputChunks(b.Root, b.Cfg.OutDir)
+	}
+	var previous string
+	if b.diskCache != nil && b.diskCache.enabled {
+		var cleanup func() error
+		previous, cleanup = stagePreviousOutput(b.Root, b.Cfg.OutDir, b.Cfg.PublicDir)
+		defer func() {
+			if err := cleanup(); err != nil {
+				buildErr = errors.Join(buildErr, fmt.Errorf("cleaning previous output: %w", err))
+			}
+		}()
 	}
 	if err := os.RemoveAll(b.Cfg.OutDir); err != nil {
 		return fmt.Errorf("cleaning output dir: %w", err)
@@ -1447,13 +1555,17 @@ func (b *Builder) BuildAll() error {
 	bl.Lap("content")
 	// Cached module ASTs have their getCollection calls inlined, so a content
 	// change must invalidate the parse cache; source-only changes keep it.
-	ch := b.contentHashOf()
+	ch := b.indexContent()
 	if ch != b.cacheContentHash {
 		b.moduleCache = bundler.NewModuleCache()
 		b.cacheContentHash = ch
 	}
 	if b.diskCache != nil {
-		b.diskCache.perBuild = b.OneShot && !b.DevMode
+		// A full watcher batch, like a CLI invocation, has many pages
+		// sharing the same dependencies. Use a single hash per input.
+		// finishPages clears the snapshot even on failure. New records
+		// still have to match the digests recorded by the parser.
+		b.diskCache.perBuild = (b.OneShot && !b.DevMode) || (b.DevMode && b.devWatching)
 		b.diskCache.built.Clear()
 		b.diskCache.setContentHash(ch)
 		b.diskCache.setEnvHash(b.envFingerprint())
@@ -1508,6 +1620,22 @@ func (b *Builder) BuildAll() error {
 			res.err = perr
 		}
 		jsAPIDone <- res
+	})
+	type staticParamsResult struct {
+		pages []staticParamsPage
+		err   error
+	}
+	staticParamsDone := make(chan staticParamsResult, 1)
+	go pprof.Do(context.Background(), pprof.Labels("phase", "static-params"), func(context.Context) {
+		defer b.phase("parallel:static-params")()
+		var res staticParamsResult
+		if perr := safe.Run(func() error {
+			res.pages, res.err = b.resolveStaticParamsPages(pages)
+			return nil
+		}); perr != nil {
+			res.err = perr
+		}
+		staticParamsDone <- res
 	})
 	totalPages := len(pages) + len(routes)
 	resultsCh := make(chan pageBuildResult, totalPages)
@@ -1620,7 +1748,8 @@ func (b *Builder) BuildAll() error {
 	flushRepeatedFailures()
 	bl.Lap("pages")
 
-	staticParamPages, gspErr := b.resolveStaticParamsPages(pages)
+	gspRes := <-staticParamsDone
+	staticParamPages, gspErr := gspRes.pages, gspRes.err
 	if gspErr != nil {
 		fmt.Fprintf(b.stderr(), "  %sx Error:%s %v\n", cRed, cReset, gspErr)
 		failureMessages = append(failureMessages, "  "+gspErr.Error())
@@ -1628,18 +1757,39 @@ func (b *Builder) BuildAll() error {
 	}
 	if len(staticParamPages) > 0 {
 		printf("  %s*%s Building %d statically generated pages from generateStaticParams\n", cCyan, cReset, len(staticParamPages))
-		for _, spp := range staticParamPages {
-			result, _, err := b.buildStaticParamsPage(spp)
-			if err != nil {
-				failureErrs = append(failureErrs, fmt.Errorf("generateStaticParams page %s: %w", spp.OutPath, err))
-				if !repeatedFailures.first(err.Error(), spp.OutPath) {
+		type sppResult struct {
+			result *PageResult
+			err    error
+		}
+		sppOuts := make([]sppResult, len(staticParamPages))
+		var sppWG sync.WaitGroup
+		sppPool := newWorkerPool(buildWorkerLimit())
+		for i, spp := range staticParamPages {
+			sppWG.Add(1)
+			go func(idx int, spp staticParamsPage) {
+				defer sppWG.Done()
+				sppPool.acquire()
+				defer sppPool.release()
+				res, _, err := recoverPage(func() (*PageResult, string, error) {
+					return b.buildStaticParamsPage(spp)
+				})
+				sppOuts[idx] = sppResult{result: res, err: err}
+			}(i, spp)
+		}
+		sppWG.Wait()
+		for i, out := range sppOuts {
+			spp := staticParamPages[i]
+			if out.err != nil {
+				failureErrs = append(failureErrs, fmt.Errorf("generateStaticParams page %s: %w", spp.OutPath, out.err))
+				if !repeatedFailures.first(out.err.Error(), spp.OutPath) {
 					continue
 				}
-				msg := fmt.Sprintf("generateStaticParams page %s: %v", spp.OutPath, err)
+				msg := fmt.Sprintf("generateStaticParams page %s: %v", spp.OutPath, out.err)
 				fmt.Fprintf(b.stderr(), "  %sx Error:%s %v\n", cRed, cReset, msg)
 				failureMessages = append(failureMessages, "  "+msg)
 				continue
 			}
+			result := out.result
 			results = append(results, result)
 			// Run AfterPage plugins for the generated page
 			afterPageCtx := &plugin.PageHookCtx{
@@ -1669,18 +1819,14 @@ func (b *Builder) BuildAll() error {
 	// template so the output contains only the concrete pages baked from
 	// generateStaticParams. On a plain static host, any other param therefore
 	// 404s with no server involvement.
+	var staticOnlyRoutes []string
 	{
 		filtered := results[:0]
-		var dropped []string
 		var droppedResults []*PageResult
 		for _, r := range results {
 			if r != nil && r.StaticOnly && r.IsDynamicTemplate {
-				pat := routeFromOutName(r.OutName)
-				dropped = append(dropped, pat)
+				staticOnlyRoutes = append(staticOnlyRoutes, routeFromOutName(r.OutName))
 				droppedResults = append(droppedResults, r)
-				b.staticOnlyMu.Lock()
-				b.staticOnlyRoutes = append(b.staticOnlyRoutes, pat)
-				b.staticOnlyMu.Unlock()
 				continue
 			}
 			filtered = append(filtered, r)
@@ -1693,8 +1839,11 @@ func (b *Builder) BuildAll() error {
 				failureErrs = append(failureErrs, err)
 			}
 		}
-		if len(dropped) > 0 {
-			printf("  %s*%s Static-only dynamic routes (no fallback template): %s\n", cCyan, cReset, strings.Join(dropped, ", "))
+		if len(staticOnlyRoutes) > 0 {
+			// Page workers finish in arbitrary order. Keep the manifest stable
+			// so an unchanged build doesn't report new startup files.
+			sort.Strings(staticOnlyRoutes)
+			printf("  %s*%s Static-only dynamic routes (no fallback template): %s\n", cCyan, cReset, strings.Join(staticOnlyRoutes, ", "))
 		}
 	}
 
@@ -1757,6 +1906,7 @@ func (b *Builder) BuildAll() error {
 		if _, err := writeDevChunk(b.Cfg.OutDir, b.Root); err != nil {
 			failOutput(err)
 		}
+		b.devRuntimeJS = runtimeJS
 	}
 	wl.Lap("runtime")
 
@@ -1820,18 +1970,38 @@ func (b *Builder) BuildAll() error {
 		wl.Lap("prerender")
 	}
 
-	// In-memory HTML generation + string swap + single disk write per page
-	b.writeHTMLPages(results, globalCSS, runtimeJS)
+	// On plain static exports, keep the assembled documents until their
+	// build ID and final asset names are known. Hooks and dynamic renderers
+	// can need the original files earlier, so retain their existing order.
+	var pendingHTML map[string]string
+	if !b.DevMode && !b.NativeTarget && b.Cfg.Output == "static" && len(b.Cfg.Plugins) == 0 && len(genPages) == 0 && b.Cfg.Checks == nil {
+		pendingHTML = make(map[string]string, len(results))
+	}
+	b.writeHTMLPages(results, globalCSS, runtimeJS, pendingHTML)
 	wl.Lap("html")
 	bl.Lap("write")
 
 	// Compiler-enforced quality gates (opt-in via `checks` in krate.config.ts).
-	// Runs against the final HTML so rules see exactly what ships.
+	// Snapshot page metrics before post-HTML renames, then run rule evaluation
+	// concurrently with tools, manifest, and AfterBuild plugins.
+	type checksResult struct {
+		report string
+		err    error
+	}
+	var checksDone chan checksResult
 	if !b.SkipQualityChecks {
-		if err := b.runQualityChecks(results, runtimeJS); err != nil {
+		prep, err := b.prepareQualityChecks(results, runtimeJS)
+		if err != nil {
 			fmt.Fprintf(b.stderr(), "  %sx Checks:%s %v\n", cRed, cReset, err)
 			failureMessages = append(failureMessages, "  checks: "+err.Error())
 			failureErrs = append(failureErrs, err)
+		} else if prep != nil {
+			checksDone = make(chan checksResult, 1)
+			go func() {
+				defer b.phase("parallel:checks")()
+				report, rerr := b.runPreparedQualityChecks(prep)
+				checksDone <- checksResult{report: report, err: rerr}
+			}()
 		}
 	}
 	bl.Lap("checks")
@@ -1857,7 +2027,7 @@ func (b *Builder) BuildAll() error {
 	publicFiles := map[string]bool{}
 	if b.Cfg.PublicDir != "" {
 		if info, err := os.Stat(b.Cfg.PublicDir); err == nil && info.IsDir() {
-			copied, err := copyDirToOut(b.Cfg.PublicDir, b.Cfg.OutDir)
+			copied, err := copyPublicDir(b.Cfg.PublicDir, b.Cfg.OutDir, previous)
 			for _, rel := range copied {
 				publicFiles[rel] = true
 			}
@@ -1882,7 +2052,9 @@ func (b *Builder) BuildAll() error {
 	if !b.DevMode && b.shouldPrecompress() && b.diskCache != nil && b.diskCache.enabled {
 		pcCache = newPrecompressCache(filepath.Join(b.Root, ".krate", "cache", "precompress"))
 	}
-	if !b.DevMode && b.shouldPrecompress() {
+	// Plain static exports have no hooks that need early sidecars. The final
+	// pass reads each eligible public asset once, after all producers finish.
+	if !b.DevMode && b.shouldPrecompress() && pendingHTML == nil {
 		earlyPrecompress = make(chan struct{})
 		go func() {
 			defer close(earlyPrecompress)
@@ -1943,7 +2115,7 @@ func (b *Builder) BuildAll() error {
 	}
 	manifest := BuildManifest(results, manifestCSS, runtimeJS)
 	manifest.RouterJS = b.routerJS
-	manifest.StaticOnlyRoutes = append([]string(nil), b.staticOnlyRoutes...)
+	manifest.StaticOnlyRoutes = staticOnlyRoutes
 	hasMiddleware := findMiddlewareSource(b.Root) != ""
 	manifest.Middleware = &hasMiddleware
 	b.addSegmentsToManifest(manifest, results)
@@ -1996,7 +2168,7 @@ func (b *Builder) BuildAll() error {
 			<-earlyPrecompress
 		}
 		stopNames := b.phase("build:content-names")
-		n, err := nameOutputsByContent(b.Cfg.OutDir, publicFiles)
+		n, err := nameOutputsWithHTML(b.Cfg.OutDir, publicFiles, pendingHTML)
 		stopNames()
 		if err != nil {
 			failOutput(fmt.Errorf("naming the island entries under %s by their content: %w", filepath.Join(b.Cfg.OutDir, "chunks"), err))
@@ -2098,9 +2270,34 @@ func (b *Builder) BuildAll() error {
 	}
 
 	bl.Lap("after-build")
+	type precompressResult struct {
+		n   int
+		err error
+	}
+	var finalPrecompress chan precompressResult
+	if !b.DevMode && b.shouldPrecompress() && len(failureErrs) == 0 {
+		finalPrecompress = make(chan precompressResult, 1)
+		go func() {
+			stopPC := b.phase("build:precompress")
+			n, err := precompressOutput(b.Cfg.OutDir, b.Cfg.Compress.BrotliOn(), b.Cfg.Compress.GzipOn(), pcCache)
+			stopPC()
+			finalPrecompress <- precompressResult{n: n, err: err}
+		}()
+	}
+	if checksDone != nil {
+		cr := <-checksDone
+		if cr.report != "" {
+			fmt.Print(cr.report)
+		}
+		if cr.err != nil {
+			fmt.Fprintf(b.stderr(), "  %sx Checks:%s %v\n", cRed, cReset, cr.err)
+			failureMessages = append(failureMessages, "  checks: "+cr.err.Error())
+			failureErrs = append(failureErrs, cr.err)
+		}
+	}
 	if !b.DevMode {
 		stopCR := b.phase("build:chunk-refs")
-		err := b.checkChunkRefs()
+		err := b.checkChunkRefs(publicFiles)
 		stopCR()
 		if err != nil {
 			fmt.Fprintf(b.stderr(), "  %sx Chunk error:%s %v\n", cRed, cReset, err)
@@ -2125,6 +2322,9 @@ func (b *Builder) BuildAll() error {
 	}
 
 	if len(failureErrs) > 0 {
+		if finalPrecompress != nil {
+			<-finalPrecompress
+		}
 		return &multiError{
 			summary: fmt.Sprintf("build failed: %d error(s):\n%s", countLeafErrors(failureErrs), strings.Join(failureMessages, "\n")),
 			errs:    failureErrs,
@@ -2136,25 +2336,27 @@ func (b *Builder) BuildAll() error {
 	if c := b.esbuildDisk; c != nil {
 		c.prune()
 	}
+	b.diskCache.prunePages()
 
 	// Build-time precompression: emit .br/.gz siblings for compressible assets.
 	// Skipped in dev (rebuilds must stay fast); the client/static host only uses
 	// them for production delivery.
-	if !b.DevMode && b.shouldPrecompress() {
-		stopPC := b.phase("build:precompress")
-		n, err := precompressOutput(b.Cfg.OutDir, b.Cfg.Compress.BrotliOn(), b.Cfg.Compress.GzipOn(), pcCache)
-		stopPC()
-		if err != nil {
-			fmt.Fprintf(b.stderr(), "  %sWarning: precompression failed:%s %v\n", cYellow, cReset, err)
+	if finalPrecompress != nil {
+		res := <-finalPrecompress
+		if res.err != nil {
+			fmt.Fprintf(b.stderr(), "  %sWarning: precompression failed:%s %v\n", cYellow, cReset, res.err)
 		} else {
 			pcCache.prune()
 		}
-		if err == nil && n > 0 {
-			printf("  %s*%s Precompressed %d assets\n", cCyan, cReset, n)
+		if res.err == nil && res.n > 0 {
+			printf("  %s*%s Precompressed %d assets\n", cCyan, cReset, res.n)
 		}
 	}
 
 	b.writeChangeReport()
+	if b.startingDevServer() {
+		b.publishDevStartup()
+	}
 	return nil
 }
 
@@ -2370,6 +2572,22 @@ func (b *Builder) warnOnce(msg string) {
 	}
 }
 
+func (b *Builder) loadTailwindConfigCached(opts css.TailwindOptions) *css.TailwindConfig {
+	b.twCfgMu.Lock()
+	if b.twCfgLoaded {
+		cfg := b.twCfgCached
+		b.twCfgMu.Unlock()
+		return cfg
+	}
+	b.twCfgMu.Unlock()
+	cfg := css.LoadTailwindConfigWithOptions(b.Root, opts)
+	b.twCfgMu.Lock()
+	b.twCfgCached = cfg
+	b.twCfgLoaded = true
+	b.twCfgMu.Unlock()
+	return cfg
+}
+
 // tailwindCSS generates the site-global Tailwind stylesheet honoring the
 // tailwind config (scanDirs/content, darkMode, preflight, strict) and the
 // CSS-first directives found in project CSS. Returns "" when Tailwind is
@@ -2383,7 +2601,7 @@ func (b *Builder) tailwindCSS() string {
 	}
 	opts := b.tailwindOptions()
 	opts.SourceFiles = b.moduleSourceFiles()
-	twCfg := css.LoadTailwindConfigWithOptions(b.Root, opts)
+	twCfg := b.loadTailwindConfigCached(opts)
 	// v4 CSS-first config: directives from project CSS files plus those seen
 	// in the authored CSS processed so far (covers CSS outside the scan dirs).
 	d := css.NewTailwindDirectives(b.Root)
@@ -2538,9 +2756,12 @@ func (b *Builder) durableStateScript() string {
 	return b.stateScript
 }
 
-func (b *Builder) writeHTMLPages(results []*PageResult, cssFiles []string, runtimeJSFile string) {
+func (b *Builder) writeHTMLPages(results []*PageResult, cssFiles []string, runtimeJSFile string, pending map[string]string) {
+	var pendingMu sync.Mutex
 	var wg sync.WaitGroup
-	pool := newWorkerPool(buildWorkerLimit())
+	// These jobs assemble HTML and publish many small files. Bound the
+	// writers separately from CPU-heavy compilation on wide machines.
+	pool := newWorkerPool(min(6, buildWorkerLimit()))
 	for _, r := range results {
 		wg.Add(1)
 		go func(r *PageResult) {
@@ -2702,6 +2923,9 @@ func (b *Builder) writeHTMLPages(results []*PageResult, cssFiles []string, runti
 				}
 				b.warnPublicStylesheets(h)
 				h = b.prefixHeadURLs(h)
+				if !r.IsErrorPage {
+					h = markActiveLinks(h, routeFromOutName(r.OutName), b.Cfg.BaseURLPath())
+				}
 				// 2c. The dev component inspector's table (see devcomponents.go).
 				if b.DevMode {
 					h = finishDevComponents(h, b.Root)
@@ -2732,6 +2956,12 @@ func (b *Builder) writeHTMLPages(results []*PageResult, cssFiles []string, runti
 				htmlPath = filepath.Join(b.Cfg.OutDir, filepath.FromSlash(segmentHTMLRel(r.Page, b.Cfg.PagesDir)))
 			} else {
 				htmlPath = filepath.Join(pageDir, "index.html")
+			}
+			if pending != nil && !r.IsErrorPage && r.Mode == RenderSSG && legacyHTML == "" && modernHTML == "" {
+				pendingMu.Lock()
+				pending[htmlPath] = html
+				pendingMu.Unlock()
+				return
 			}
 			if err := fsutil.WriteFileIfChanged(htmlPath, []byte(html), 0644); err != nil {
 				b.pluginFailed(fmt.Errorf("writing %s: %w", htmlPath, err))
@@ -2790,6 +3020,9 @@ func (b *Builder) importResolver() *bundler.ImportResolver {
 // component tiers, and virtual modules (codegen'd `krate/content`).
 func (b *Builder) newBundler() *bundler.Bundler {
 	bnd := bundler.New(b.Root)
+	if c := b.diskCache; c != nil && (c.enabled || b.startingDevServer()) {
+		bnd.SetInputObserver(c.recordInputs)
+	}
 	bnd.SetProgramReadLock(b.readProgram)
 	bnd.SetPathAliases(b.cfgPathAliasPrefixes(), b.cfgPathAliasTargets(), b.Cfg.TSBaseDir)
 	bnd.SetBaseURL(b.Cfg.TSBaseURL)
@@ -2988,6 +3221,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 	// Files the CSS was built from (@import targets, url() assets, composes
 	// sources) are not modules but must invalidate the page when edited.
 	deps = append(deps, bundle.CSSDeps...)
+	deps = append(deps, bundle.MarkdownDeps...)
 	// The modules an island bundles for Preact are not Krate source from here
 	// on: the lowering, module-state and vendor passes would try to compile
 	// their hooks and initializers. Their files stay in deps above.
@@ -3015,6 +3249,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 	// module at the final program so all downstream stages render the edited tree.
 	entryModule.Program = parseCtx.Program
 
+	scope := b.pageContentReads(entryModule, bundle, bnd)
 	// Universal transforms mutate shared cached ASTs. Run them for the whole
 	// module graph before any pass reads those ASTs, so concurrent page builds
 	// serialize on each module's sync.Once instead of racing a reader.
@@ -3229,7 +3464,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 			// so its slot ids are namespaced like a layout's.
 			pageOpts.IDPrefix = b.layoutIDPrefix(page)
 		}
-		applyModuleBindings(&pageOpts, b.Root, entryModule.Path, entryModule.Program, extraPrograms)
+		applyModuleBindings(&pageOpts, b.Root, entryModule.Path, entryModule.Program, b.pageBindingSources(entryModule.Program, extraPrograms))
 		b.applyClientModuleStmts(&pageOpts, bundle, entryModule)
 		pageOpts.ExternalImports = externalByLocal
 		pageOpts.LocalComponentImports = localImports
@@ -3335,7 +3570,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		if err != nil {
 			return err
 		}
-		env := b.releaseEnvWarnings(envPending, bundle, clientBoundaries, serverPage)
+		env := b.releaseEnvWarnings(envPending, bundle, clientBoundaries, serverPage, renderMode != RenderSSG)
 		pageWarnings = append(pageWarnings[:envAt:envAt], append(env, pageWarnings[envAt:]...)...)
 		if anyBoundaryHydrates(clientBoundaries) {
 			loader, lerr := b.islandLoaderHTML()
@@ -3415,6 +3650,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		routeChain       []routeChainEntry
 		fragmentInfo     string
 	)
+	layoutAssets := make(map[string]string)
 	if intercept != nil {
 		// A fragment: only the slot content, bracketed like the live slot.
 		scope := b.layoutIDPrefix(page)
@@ -3425,7 +3661,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		fragmentInfo = fragmentInfoScript(intercept.Slot.Key, scope, intercept.Page.Target)
 	} else {
 		var layoutErr error
-		layoutCSS, layoutFiles, layoutHasSignals, routeChain, layoutErr = b.applyLayoutStack(page, emitResult, layoutCut)
+		layoutCSS, layoutFiles, layoutHasSignals, routeChain, layoutErr = b.applyLayoutStack(page, emitResult, layoutCut, layoutAssets)
 		if layoutErr != nil {
 			return nil, "", layoutErr
 		}
@@ -3667,6 +3903,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 				if err := writeOutput(jsPath+".map", []byte(sm)); err != nil {
 					return nil, "", err
 				}
+				devMap = []byte(sm)
 				finalJS = appendSourceMappingURL(finalJS, jsFile+".map")
 				if err := writeOutput(jsPath, []byte(finalJS)); err != nil {
 					return nil, "", err
@@ -3770,8 +4007,10 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		// A template generateStaticParams expands records what its concrete
 		// pages read (see markTemplateCoverage), so it is always built.
 		b.maybeStoreDiskPage(page, result, deps, bundle, jsBytes, devMap, diskPageExtras{
+			scope:           scope,
 			id:              cacheID,
 			owner:           page,
+			layoutAssets:    layoutAssets,
 			chunkBoundaries: pageChunkBoundaries(pend.groups, clientBoundaries),
 			lazyFiles:       lazyFiles,
 			islandLoader:    wroteLoader,
@@ -3795,7 +4034,7 @@ func (b *Builder) tryDiskReplayFor(id, page, owner string) (*PageResult, string,
 		c.markMiss()
 		return nil, "", false
 	}
-	key, _, _, ok := c.computeKey(e.Deps, b.routeSignature(page))
+	key, paths, hashes, ok := b.pageKey(page, e.Deps, e.ContentScope)
 	if !ok || key != e.Key {
 		c.markMiss()
 		return nil, "", false
@@ -3834,6 +4073,10 @@ func (b *Builder) tryDiskReplayFor(id, page, owner string) (*PageResult, string,
 			return nil, "", false
 		}
 	}
+	if err := b.writeAssetFiles(e.LayoutAssets); err != nil {
+		c.markMiss()
+		return nil, "", false
+	}
 	// The chunk checks of the page's boundaries register their island
 	// entries; asking for them again replays them from the chunk cache.
 	if err := b.replayChunkBoundaries(e.ChunkBoundaries); err != nil {
@@ -3849,8 +4092,18 @@ func (b *Builder) tryDiskReplayFor(id, page, owner string) (*PageResult, string,
 	b.registerWorkers(e.WorkerFiles, trueSet(e.WorkerEsm))
 	b.registerDynamicChunks(e.DynImports)
 	b.setIslandEntries(owner, e.IslandEntries)
+	b.registerImageOutputs(e.Deps)
 	b.recordDeps(page, e.Deps)
 	c.markHit()
+	if b.startingDevServer() {
+		// A warm start can skip the bundler. Keep the same verified file
+		// digests a cold start would have recorded at parse time.
+		inputs := make(map[string]string, len(paths))
+		for i, p := range paths {
+			inputs[p] = hashes[i]
+		}
+		c.recordInputs(inputs)
+	}
 	// A replayed page reports the warnings its cold build did (once per build).
 	b.printWarningsOnce(e.Warnings)
 
@@ -3905,9 +4158,11 @@ func (b *Builder) tryDiskReplayFor(id, page, owner string) (*PageResult, string,
 // diskPageExtras is what a page build did besides its result that a replay
 // has to do again.
 type diskPageExtras struct {
+	scope *pageContentScope
 	// id and owner name the entry and the island owner when they are not
 	// the page (see tryDiskReplayFor).
 	id, owner       string
+	layoutAssets    map[string]string
 	chunkBoundaries []ClientBoundary
 	lazyFiles       map[string]string
 	islandLoader    bool
@@ -3930,8 +4185,31 @@ func (b *Builder) maybeStoreDiskPage(page string, r *PageResult, deps []string, 
 		}
 		absDeps = append(absDeps, filepath.Clean(d))
 	}
-	key, sorted, _, ok := c.computeKey(c.keyDeps(absDeps), b.routeSignature(page))
-	if !ok {
+	// A public <Image> can change without a module edit. Do not cache
+	// deferred wrappers until their per-call dependencies are known.
+	for _, mod := range bundle.Modules {
+		if mod == nil || mod.Program == nil {
+			continue
+		}
+		if v, ok := b.progImageInputs.Load(mod.Program); ok {
+			inputs := v.(imageInputs)
+			if inputs.deferred {
+				return
+			}
+			absDeps = append(absDeps, inputs.paths...)
+		}
+	}
+	keyDeps := c.keyDeps(absDeps)
+	scope := extra.scope
+	if scope != nil && (len(keyDeps) != len(absDeps) || !b.canProjectContent(page, r, extra, bundle, absDeps)) {
+		scope = nil
+	}
+	key, sorted, hashes, ok := b.pageKey(page, keyDeps, scope)
+	if scope != nil && (!ok || !c.independentContentInputs(page, b.contentModulePath(), sorted, hashes)) {
+		scope = nil
+		key, sorted, hashes, ok = b.pageKey(page, keyDeps, nil)
+	}
+	if !ok || !c.matchesInputs(sorted, hashes) {
 		return
 	}
 	id, owner := page, page
@@ -3940,6 +4218,7 @@ func (b *Builder) maybeStoreDiskPage(page string, r *PageResult, deps []string, 
 	}
 	c.save(id, &diskPageEntry{
 		Key:           key,
+		ContentScope:  scope,
 		OutName:       r.OutName,
 		HTML:          r.HTML,
 		HeadHTML:      r.HeadHTML,
@@ -3969,12 +4248,13 @@ func (b *Builder) maybeStoreDiskPage(page string, r *PageResult, deps []string, 
 		StaticOnly:        r.StaticOnly,
 		IsDynamicTemplate: r.IsDynamicTemplate,
 
-		Warnings:    r.Warnings,
-		Deps:        sorted,
-		AssetFiles:  bundle.AssetFiles,
-		WorkerFiles: bundle.WorkerFiles,
-		WorkerEsm:   sliceFromSet(bundle.WorkerEsm),
-		DynImports:  bundle.DynImportFiles,
+		Warnings:     r.Warnings,
+		Deps:         sorted,
+		AssetFiles:   bundle.AssetFiles,
+		LayoutAssets: extra.layoutAssets,
+		WorkerFiles:  bundle.WorkerFiles,
+		WorkerEsm:    sliceFromSet(bundle.WorkerEsm),
+		DynImports:   bundle.DynImportFiles,
 
 		IslandEntries: b.islandEntriesOf(owner),
 		Params:        r.Params,
@@ -4032,7 +4312,7 @@ func (b *Builder) buildRoute(route plugin.Route) (result *PageResult, rawCSS str
 
 	// Use our new shared pipeline
 	// This works for plugins because we pass route.Data (the props) directly
-	layoutRes, rawCSS, _, _, err := b.executeLayoutPipeline(route.Layout, route.Content, route.Data)
+	layoutRes, rawCSS, _, _, err := b.executeLayoutPipeline(route.Layout, route.Content, route.Data, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -4076,6 +4356,7 @@ type layoutEmitCacheEntry struct {
 	boundaryLink   *renderer.BoundaryLink
 	deps           []string
 	depTimes       map[string]time.Time
+	assets         map[string]string
 	// providers are the provider wrappers lifted out of the layout for the
 	// islands of its pages (nil when there are none).
 	providers *layoutProviders
@@ -4129,6 +4410,7 @@ func (b *Builder) resetBuildCaches() {
 	jsvalue.StartBuildClock()
 	b.resetMetadataStatic()
 	b.dynChunkBuilds.Clear()
+	b.imageOutputs.Clear()
 	layoutEmitCache.Clear()
 	b.modCSS.clear()
 	loadingEmitCache.Clear()
@@ -4173,6 +4455,9 @@ func (b *Builder) resetBuildCaches() {
 	b.chunkTextRead = nil
 	b.chunkSigs = nil
 	b.clientChunkMu.Unlock()
+	b.islandBundleMu.Lock()
+	b.islandBundleCache = nil
+	b.islandBundleMu.Unlock()
 	// Filesystem-existence and import-resolution memos are per-build: a file
 	// added/removed between dev rebuilds must not be served from a stale entry.
 	// The parse cache is keyed by mtime+size, so it stays valid and is kept.
@@ -4209,7 +4494,7 @@ func emitCacheLock(path string) *sync.Mutex {
 // layout was built from (its module graph), so callers can record them as page
 // dependencies - editing a component a layout imports must rebuild the pages the
 // layout wraps, even though the layout file itself is unchanged.
-func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props map[string]string) (*renderer.EmitResult, string, []string, bool, error) {
+func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props, assets map[string]string) (*renderer.EmitResult, string, []string, bool, error) {
 	var css string
 
 	if layoutPath == "" {
@@ -4223,6 +4508,9 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	if cached, ok := layoutEmitCache.Load(layoutPath); ok {
 		entry := cached.(*layoutEmitCacheEntry)
 		if layoutCacheFresh(entry) {
+			if assets != nil {
+				maps.Copy(assets, entry.assets)
+			}
 			layoutProviderCache.Store(layoutPath, entry.providers)
 			layoutIslandCache.Store(layoutPath, entry.islands)
 			return &renderer.EmitResult{
@@ -4250,6 +4538,9 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	if cached, ok := layoutEmitCache.Load(layoutPath); ok {
 		entry := cached.(*layoutEmitCacheEntry)
 		if layoutCacheFresh(entry) {
+			if assets != nil {
+				maps.Copy(assets, entry.assets)
+			}
 			layoutProviderCache.Store(layoutPath, entry.providers)
 			return &renderer.EmitResult{
 				HTML:           strings.Replace(entry.html, "<!--__children__-->", content, -1),
@@ -4271,6 +4562,9 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 		return nil, "", nil, false, fmt.Errorf("bundling layout %s: %w", layoutPath, err)
 	}
 	b.noteAssetSources(layoutBundle.AssetFiles)
+	if assets != nil {
+		maps.Copy(assets, layoutBundle.AssetFiles)
+	}
 	// A layout's client code runs in the script of every page it wraps.
 	b.noteDynamicImports(layoutBundle.DynImportFiles)
 	b.registerDynamicChunks(layoutBundle.DynImportFiles)
@@ -4385,6 +4679,7 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 			return nil, "", nil, false, err
 		}
 	}
+	layoutDeps = b.layoutImageDeps(layoutDeps, layoutBundle)
 	annotator.MergeModuleFunctions(ann, extraLayoutPrograms)
 	annotator.MergeImportAliases(ann, extraLayoutPrograms, annotator.ModuleSource{Program: layoutModule.Program, Path: layoutModule.Path, RawSource: layoutModule.SourceCode, Resolver: layoutBundle.Resolver})
 	annotator.ReclassifyTiers(ann, b.Cfg)
@@ -4422,7 +4717,9 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	emitter.DevInspect = b.DevMode
 	emitter.CodeTheme = b.Cfg.Markdown.CodeTheme
 	emitter.IconResolver = b.iconResolver
-	emitter.ImageLowerer = b.lowerImageLate
+	emitter.ImageLowerer = func(el *ast.JSXElement) (*ast.JSXElement, []irtree.HookDiag) {
+		return b.lowerImageWithDeps(el, &layoutDeps)
+	}
 	emitter.EvalJS = b.jsExprEvaluator()
 	emitter.BasePath = b.Cfg.BaseURLPath()
 	emitter.GoComponents = opts.GoComponents
@@ -4480,6 +4777,7 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 		hasSignals:     tree.HasCSSSignals,
 		deps:           layoutDeps,
 		depTimes:       modTimesOf(layoutDeps),
+		assets:         layoutBundle.AssetFiles,
 		providers:      lifted,
 		islands:        hosted,
 	})
@@ -4515,6 +4813,16 @@ func layoutDepPaths(layoutPath string, bundle *bundler.Bundle) []string {
 		}
 		seen[mod.Path] = true
 		deps = append(deps, mod.Path)
+	}
+	// Local assets appear as external modules. Nested stylesheet inputs and
+	// Markdown images need not be modules at all.
+	for _, paths := range [][]string{bundle.CSSDeps, bundle.MarkdownDeps, slices.Sorted(maps.Keys(bundle.AssetFiles))} {
+		for _, p := range paths {
+			if !seen[p] {
+				seen[p] = true
+				deps = append(deps, p)
+			}
+		}
 	}
 	return deps
 }
@@ -4896,7 +5204,7 @@ func isRouteGroup(seg string) bool {
 // build fails the page with a diagnostic. Returns the CSS contributed by the
 // boundaries, the files used (page dependencies), whether any uses CSS
 // signals, and the route chain (outermost first).
-func (b *Builder) applyLayoutStack(page string, emitResult *renderer.EmitResult, cut *layoutCut) (string, []string, bool, []routeChainEntry, error) {
+func (b *Builder) applyLayoutStack(page string, emitResult *renderer.EmitResult, cut *layoutCut, assets map[string]string) (string, []string, bool, []routeChainEntry, error) {
 	var css string
 	var used []string
 	hasSignals := false
@@ -4908,7 +5216,7 @@ func (b *Builder) applyLayoutStack(page string, emitResult *renderer.EmitResult,
 		id := b.layoutIDPrefix(rb.Path)
 		open, end := "<!--kl:"+id+"-->", "<!--/kl:"+id+"-->"
 		var slotCSS string
-		layoutRes, layoutCSS, layoutDeps, layoutHasSignals, err := b.executeLayoutPipeline(rb.Path, open+emitResult.HTML+end, nil)
+		layoutRes, layoutCSS, layoutDeps, layoutHasSignals, err := b.executeLayoutPipeline(rb.Path, open+emitResult.HTML+end, nil, assets)
 		relPath := rb.Path
 		if rel, rerr := filepath.Rel(b.Root, rb.src()); rerr == nil {
 			relPath = filepath.ToSlash(rel)
@@ -4951,7 +5259,7 @@ func (b *Builder) applyLayoutStack(page string, emitResult *renderer.EmitResult,
 			entry.Why = "the " + rb.Kind + " renders {children} more than once"
 		}
 		if rb.Kind == "layout" {
-			slotRes, serr := b.renderSlots(page, rb.Path, layoutRes)
+			slotRes, serr := b.renderSlots(page, rb.Path, layoutRes, assets)
 			if serr != nil {
 				return "", nil, false, nil, serr
 			}
@@ -6060,21 +6368,6 @@ func (b *Builder) iconResolver(iconName string, attrs []*ast.JSXAttr) (string, b
 	b2.WriteString(icon.Inner)
 	b2.WriteString("</svg>")
 	return b2.String(), true
-}
-
-// copyImageCacheToOut copies processed <Image> variants from the build cache
-// into the output directory so they're served at /_krate/images/....
-func (b *Builder) copyImageCacheToOut() error {
-	src := filepath.Join(b.Root, ".krate", "cache", "images")
-	if _, err := os.Stat(src); err != nil {
-		return nil // no images processed
-	}
-	dst := filepath.Join(b.Cfg.OutDir, "_krate", "images")
-	if err := os.MkdirAll(dst, 0755); err != nil {
-		return err
-	}
-	_, err := copyDirToOut(src, dst)
-	return err
 }
 
 func (b *Builder) BuildAllAPI() error {

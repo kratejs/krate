@@ -1,7 +1,7 @@
 ---
 title: Getting Started
 order: 2
-description: Install the Krate CLI, scaffold a project, and build your first interactive page.
+description: Scaffold a Krate project with the React or signals starter, run it, and build your first interactive page.
 head:
   - - meta
     - property: og:type
@@ -15,87 +15,137 @@ categories:
 
 # Getting Started
 
-:::warning Active development
-Krate is under **active development** and is not yet stable. APIs, generated
-output, and configuration may change between releases.
-:::
-
-This guide walks you through installing the Krate CLI, scaffolding a project,
-and building your first page.
+Krate compiles React-style TSX to static HTML plus a small hydration runtime.
+This guide scaffolds a project, runs it, and builds a first interactive page.
 
 ## Prerequisites
 
-- **Node.js 20+** - for the npm CLI wrapper, `generateStaticParams`, and the SSR /
-  API-route sidecars. A static site with a plain config builds without running
-  any Node code: the `krate` binary evaluates `krate.config.ts` itself
+- **Node.js 20+** - to run `create-krate-app` and the npm CLI wrapper, and for
+  `generateStaticParams` and the SSR / API-route sidecars. A static site with a
+  plain config builds without running any Node code: the `krate` binary
+  evaluates `krate.config.ts` itself
 - **Go 1.26+** - only needed when building the compiler from source
 
 The published CLI ships pre-built binaries for macOS, Linux and Windows, so you
 do not need Go to build a site.
 
-## Install the CLI
-
-```sh
-npm install -g @krate/core
-# or
-pnpm add -g @krate/core
-```
-
 ## Create a project
 
 ```sh
 npx create-krate-app@latest my-app
+cd my-app
+npm run dev
 ```
 
-`create-krate-app` scaffolds a complete project - including `krate.config.ts`,
-`tsconfig.json`, `package.json`, a landing page, a layout, and a 404 page. With
-no directory it prompts for a name.
+`create-krate-app` scaffolds a complete project: `krate.config.ts`,
+`tsconfig.json`, `package.json`, a landing page, a layout, and a 404 page. In a
+terminal it asks which starter to use; pass `--template react|krate` to choose
+without the prompt:
 
-Add a page:
+- `react` (the default) writes components the way you write them in React:
+  `useState` from `"react"`, `className`, and `@types/react` for the types.
+  Krate compiles them without shipping React.
+- `krate` writes the native API: `createSignal` and `class`.
 
-```tsx
-// src/pages/index.tsx
-export default function Home() {
-  return <h1>Hello, World!</h1>;
-}
-```
+Both run on the same compiler and can be mixed in one project. The dev server
+runs on http://localhost:3000 with hot reload.
 
 ## Build and run
 
+The scaffold installs the `krate` CLI as a project dependency, so the npm
+scripts run it:
+
 ```sh
-krate dev       # dev server with hot reload on http://localhost:3000
-krate build     # production build -> dist/
-krate serve     # preview the production build
+npm run dev       # dev server with hot reload (krate dev)
+npm run build     # production build -> dist/ (krate build)
+npm run serve     # serve the production build (krate serve)
 ```
+
+To use `krate` directly from the shell, install it globally with
+`npm install -g @krate/core`.
 
 ## Your first interactive page
 
-Krate's reactivity is built on **signals**. A signal is a getter/setter pair;
-reading a signal inside an effect subscribes that effect to it.
+Add a page. This is ordinary React:
 
 ```tsx
-import { createSignal } from '@krate/runtime';
+// src/pages/counter.tsx
+import { useState } from "react";
 
 export default function Counter() {
-  const [count, setCount] = createSignal(0);
+  const [count, setCount] = useState(0);
   return (
-    <div>
-      <span>{count()}</span>
-      <button onClick={() => setCount(c => c + 1)}>+</button>
+    <div className="counter">
+      <span>{count}</span>
+      <button onClick={() => setCount((c) => c + 1)}>+</button>
     </div>
   );
 }
 ```
 
-- `count()` **reads** the current value.
-- `setCount(c => c + 1)` **writes** a new value and notifies subscribers.
-- At build time the renderer extracts the initial value and emits static HTML.
+- At build time the compiler renders the initial value into static HTML.
 - At runtime the hydration bundle wires the button to update the `<span>`.
+- There is no virtual DOM and no React runtime: the compiler rewrites `useState`
+  into a signal and updates only the text node that reads `count`.
+
+See [React Compatibility](/docs/guides/react-compatibility/) for the supported
+hooks and the cases that behave differently.
+
+### The native alternative: signals
+
+Under the hood, state is a **signal**: a getter/setter pair that subscribes
+whatever reads it. You can use the API directly, which is what the
+`--template krate` starter does:
+
+```tsx
+import { createSignal } from "@krate/runtime";
+
+export default function Counter() {
+  const [count, setCount] = createSignal(0);
+  return (
+    <div class="counter">
+      <span>{count()}</span>
+      <button onClick={() => setCount((c) => c + 1)}>+</button>
+    </div>
+  );
+}
+```
+
+`count()` reads the value and `setCount` writes it. The native API also has
+`createEffect`, `createMemo` and `createResource`; see
+[Reactivity](/docs/core-concepts/reactivity/).
+
+## Coming from Next.js?
+
+Pages, layouts, `<Link>`, route handlers and server actions map closely to
+their Next.js names, and your React components stay as they are.
+`krate migrate nextjs` does a dry run on an existing project and lists what it
+would change and what needs manual work. See
+[Migrating from Next.js](/docs/guides/migrating-from-nextjs/).
+
+## Working with AI agents
+
+`krate mcp` exposes the compiler, the dev server and the compiled site to AI
+agents over the Model Context Protocol, so an agent can inspect pages, explain
+why something hydrates, and make reversible edits. The scaffold also includes an
+`AGENTS.md` for coding agents. See [MCP server](/docs/features/mcp/).
 
 ## Data fetching
 
-Krate provides data through component tiers rather than page-level data
-functions:
+An `async` component is a server component, as in Next.js: it can `await` a
+`fetch` or a database call and renders per request on the SSR sidecar, with no
+JavaScript sent for it.
+
+```tsx
+// src/pages/posts.tsx
+export default async function Posts() {
+  const posts = await fetch("https://api.example.com/posts").then((r) => r.json());
+  return <ul>{posts.map((p) => <li>{p.title}</li>)}</ul>;
+}
+```
+
+See [Async Server Components](/docs/features/server-components/). Krate also
+has component tiers that Next.js does not, chosen with a comment on the file:
 
 ```tsx
 // @server - evaluated at build time, HTML baked in

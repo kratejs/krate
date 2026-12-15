@@ -423,6 +423,9 @@ func shakenRuntime(projectRoot string, m *runtimeFeatureManifest, routerName str
 		return shakenResult{}
 	}
 	in.Defines = routerDefines(routerName, opts)
+	if !opts.Usage.Unknown {
+		in.Expose = pruneUnusedSafetyExports(in.Expose, in.Defines, opts.Usage, refs)
+	}
 	if in.Facade {
 		in.RouterExports = m.ESM[routerModule]
 	}
@@ -464,18 +467,34 @@ func bundleShaken(in shakenRuntimeInput, load func(string) string) shakenResult 
 
 // routerDefines returns the build-time constants that drop router code the
 // site cannot reach. Only the full router has the code (router-lite has no
-// intercepts or transitions), and a site whose client code the build did not
-// see keeps all of it.
+// intercepts, transitions or prefetch). Production/config-level defines
+// (__KRATE_NO_DEV__, __KRATE_NO_VIEW_TRANSITIONS__) apply even when some
+// client code was not scanned; markup-scanned defines apply only when the
+// build saw all client code.
 func routerDefines(routerName string, opts runtimeChunkOptions) map[string]string {
-	if routerName != "router" || opts.Usage.Unknown {
+	if routerName != "router" {
 		return nil
 	}
 	defs := map[string]string{}
-	if !opts.Usage.Intercepts {
-		defs["__KRATE_NO_INTERCEPT__"] = "true"
+	if opts.Trim {
+		defs["__KRATE_NO_DEV__"] = "true"
 	}
 	if opts.NoViewTransitions {
 		defs["__KRATE_NO_VIEW_TRANSITIONS__"] = "true"
+	}
+	if !opts.Usage.Unknown {
+		if !opts.Usage.Intercepts {
+			defs["__KRATE_NO_INTERCEPT__"] = "true"
+		}
+		if !opts.ViewportPrefetch && !opts.Usage.ViewportPrefetch {
+			defs["__KRATE_NO_VIEWPORT_PREFETCH__"] = "true"
+		}
+		if !opts.Usage.Forms {
+			defs["__KRATE_NO_GET_FORMS__"] = "true"
+		}
+		if !opts.Usage.LoadingOverlay {
+			defs["__KRATE_NO_LOADING_OVERLAY__"] = "true"
+		}
 	}
 	if len(defs) == 0 {
 		return nil
@@ -490,4 +509,33 @@ func definesKey(defs map[string]string) string {
 	}
 	sort.Strings(names)
 	return strings.Join(names, ",")
+}
+
+// pruneUnusedSafetyExports drops optional global exports that the bootstrap or
+// router probes with `typeof fn === 'function'` when the site has no markup or
+// code that can ever invoke them.
+func pruneUnusedSafetyExports(expose []string, defs map[string]string, usage runtimeUsage, refs map[string]bool) []string {
+	drop := map[string]bool{}
+	if defs["__KRATE_NO_INTERCEPT__"] == "true" && !refs["krateDisposeScopes"] {
+		drop["krateDisposeScopes"] = true
+	}
+	if !usage.Portals && !refs["kratePortalTarget"] && !refs["kratePortalScan"] && !refs["kratePortalReset"] && !refs["kratePortalFind"] {
+		drop["kratePortalScan"] = true
+		drop["kratePortalReset"] = true
+		drop["kratePortalFind"] = true
+	}
+	if !usage.CondTemplates && !refs["kbindCond"] && !refs["krateCondSwap"] && !refs["krateCondReset"] && !refs["krateCondDetached"] {
+		drop["krateCondReset"] = true
+		drop["krateCondDetached"] = true
+	}
+	if len(drop) == 0 {
+		return expose
+	}
+	out := make([]string, 0, len(expose))
+	for _, name := range expose {
+		if !drop[name] {
+			out = append(out, name)
+		}
+	}
+	return out
 }

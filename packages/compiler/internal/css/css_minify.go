@@ -88,10 +88,36 @@ func (p *cssLiteralProtector) protect(s string) string {
 }
 
 func (p *cssLiteralProtector) restore(s string) string {
-	for i, lit := range p.items {
-		s = strings.ReplaceAll(s, p.token(i), lit)
+	if len(p.items) == 0 {
+		return s
 	}
-	return s
+	// Minify removes input NULs before protection. Scan the surviving
+	// markers once, even when optimizations delete or reorder values.
+	const prefix = "\x00lit"
+	var out strings.Builder
+	out.Grow(len(s))
+	for {
+		start := strings.Index(s, prefix)
+		if start < 0 {
+			break
+		}
+		out.WriteString(s[:start])
+		s = s[start+len(prefix):]
+		end := strings.IndexByte(s, 0)
+		if end < 0 {
+			out.WriteString(prefix)
+			break
+		}
+		index, err := strconv.Atoi(s[:end])
+		if err != nil || index < 0 || index >= len(p.items) {
+			out.WriteString(prefix)
+			continue
+		}
+		out.WriteString(p.items[index])
+		s = s[end+1:]
+	}
+	out.WriteString(s)
+	return out.String()
 }
 
 // collapseCSS collapses whitespace runs. Comments are already gone and

@@ -1,10 +1,12 @@
 package jsruntime
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"runtime"
 	"slices"
+	"time"
 )
 
 // preparedRoute is the export-stripped source of one route plus the content
@@ -125,50 +127,62 @@ func (w *apiWorker) ensure(routeID, code string, version int64) error {
 	return nil
 }
 
-// acquireWorker takes an idle worker, growing the pool up to its limit, or (in
-// isolation mode) creates a fresh one for the single request.
-func (a *APIRouteRuntime) acquireWorker() (*apiWorker, error) {
-	if a.isolation {
-		// A fresh VM serves one request, so features load as it uses them.
-		return newAPIWorker(Options{Preload: runnerFeatures}, a.env, a.hooks)
-	}
-
-	select {
-	case w := <-a.idle:
-		return w, nil
-	default:
-	}
-
-	a.mu.Lock()
-	if a.created < a.workers {
-		a.created++
-		a.mu.Unlock()
-		w, err := newAPIWorker(runnerOptions(a.features, a.featuresKnown), a.env, a.hooks)
-		if err != nil {
-			a.mu.Lock()
-			a.created--
-			a.mu.Unlock()
-			return nil, err
-		}
-		return w, nil
-	}
-	a.mu.Unlock()
-
-	return <-a.idle, nil
+// apiPool limits concurrent leases independently of the number of VMs
+// already created. Failed initialization therefore cannot strand waiters.
+type apiPool struct {
+	workers int
+	slots   chan struct{}
+	idle    chan *apiWorker
 }
 
-// releaseWorker returns a worker to the pool, or closes it in isolation mode.
-func (a *APIRouteRuntime) releaseWorker(w *apiWorker) {
-	if w == nil {
-		return
+func newAPIPool(n int) apiPool {
+	return apiPool{workers: n, slots: make(chan struct{}, n), idle: make(chan *apiWorker, n)}
+}
+
+// Always prefer a warm VM. Only allocate the remaining workers on demand.
+func (a *APIRouteRuntime) acquireWorker(ctx context.Context, p *apiPool, budget time.Duration) (*apiWorker, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if a.isolation {
-		if w.rt != nil {
-			_ = w.rt.Close()
+		return newAPIWorker(Options{Preload: runnerFeatures}, a.env, a.hooks)
+	}
+	select {
+	case p.slots <- struct{}{}:
+	default:
+		timer := time.NewTimer(budget)
+		defer timer.Stop()
+		select {
+		case p.slots <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timer.C:
+			return nil, context.DeadlineExceeded
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		<-p.slots
+		return nil, err
+	}
+	select {
+	case w := <-p.idle:
+		return w, nil
+	default:
+		w, err := newAPIWorker(runnerOptions(a.features, a.featuresKnown), a.env, a.hooks)
+		if err != nil {
+			<-p.slots
+		}
+		return w, err
+	}
+}
+
+func (a *APIRouteRuntime) releaseWorker(p *apiPool, w *apiWorker) {
+	if a.isolation {
+		_ = w.rt.Close()
 		return
 	}
-	a.idle <- w
+	p.idle <- w
+	<-p.slots
 }
 
 // apiRegisterJS stores a route's module namespace under its route id. IIFE

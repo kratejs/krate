@@ -69,12 +69,19 @@ overrides:
   re-evaluation. With the default single worker, requests run one at a time; set
   `ssr.apiWorkers` above 1 to run them in parallel (the embedded VM's allocator is
   serialized process-wide, so this helps handlers that wait on I/O, not CPU-bound ones).
-  During a production `krate build` targeting `krate serve` (or `docker`), when
-  `ssr.apiRuntime` is unset, at least one route stays on the embedded runtime, and
-  `node` or `bun` is on `PATH`, the build prints a one-time
-  [`KR7161`](/docs/reference/diagnostics/#kr7161) hint recommending
+  During a production `krate build` targeting `docker` (or when `ssr.apiWorkers` or
+  `ssr.nodeWorkers` is set above 1), when `ssr.apiRuntime` is unset, at least one
+  route stays on the embedded runtime, and `node` or `bun` is on `PATH`, the build
+  prints a one-time [`KR7161`](/docs/reference/diagnostics/#kr7161) hint recommending
   `ssr.apiRuntime: "node"` (or `"bun"`) for higher throughput; set
   `ssr.apiRuntime: "quickjs"` to keep the embedded runtime and silence it.
+- Give a waiting route its own pool with `ssr.apiRouteWorkers`. For example,
+  `ssr: { apiRouteWorkers: { "stream.js": 5 } }` lets five streams wait
+  concurrently while other routes keep their default worker. Use the compiled
+  `file` name from `.krate/api-routes.json`. All parameter values for a
+  dynamic route share its pool. Each worker loads a separate module instance,
+  so keep shared counters or transactions in external storage. Development,
+  isolation mode and sidecar routes ignore this setting.
 - **Module state persists per worker across requests** (the same semantics as
   Node/Next: a module's top-level state survives between requests). Set
   `ssr.apiIsolation: true` to run every request in a fresh VM instead.

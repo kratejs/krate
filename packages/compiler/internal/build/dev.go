@@ -38,6 +38,10 @@ var ErrDevRestart = errors.New("dev server restart requested")
 // ErrDevRestart when Builder.DevReload accepted a config/env change. It returns
 // nil when the context from Builder.SetContext is cancelled.
 func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
+	return watchProject(b, debounceDelay, hub, fsnotify.NewWatcher)
+}
+
+func watchProject(b *Builder, debounceDelay time.Duration, hub *DevHub, openWatcher func() (*fsnotify.Watcher, error)) error {
 	// DevMode is owned by the caller (`krate dev` sets it so output stays
 	// readable); `krate build --watch` leaves it off and keeps minifying.
 	root := b.Root
@@ -58,7 +62,7 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 		}
 	}
 
-	watcher, err := fsnotify.NewWatcher()
+	watcher, err := openWatcher()
 	if err != nil {
 		return fmt.Errorf("starting native file watcher: %w", err)
 	}
@@ -141,6 +145,10 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 	}
 	watchExternalDeps()
 
+	b.devWatching = true
+	defer func() { b.devWatching = false }()
+	startupFiles := b.devStartupFiles
+	b.devStartupFiles = nil
 	printf("%s  Watching %s for changes...%s\n", cBlue, root, cReset)
 	if b.DevOnWatching != nil {
 		b.DevOnWatching()
@@ -151,25 +159,37 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 		debounce = 200 * time.Millisecond
 	}
 
+	var sources devSources
 	var pending []string
 	var publicOps []string
 	var restartReasons []string
+	var lostEvents bool
 	var timer *time.Timer
 	var timerC <-chan time.Time
+	var deadline time.Time
 
 	arm := func() {
 		if timer == nil {
+			// Even a continuous stream of writes must yield a batch. Do
+			// not shorten a caller's deliberately long coalescing window.
+			deadline = time.Now().Add(max(time.Second, debounce))
 			timer = time.NewTimer(debounce)
 			timerC = timer.C
 			return
 		}
-		if !timer.Stop() {
-			select {
-			case <-timer.C:
-			default:
-			}
+		if left := time.Until(deadline); left > 0 {
+			timer.Reset(min(debounce, left))
 		}
-		timer.Reset(debounce)
+	}
+
+	// Watches are live before this comparison, so a concurrent edit
+	// either appears here or has its own native notification.
+	if b.DevConfig != nil {
+		restartReasons = b.DevConfig.changes(CaptureDevConfig(root), nil)
+	}
+	pending = b.reconcileStartup(startupFiles, outDir, publicDir, ignores)
+	if len(restartReasons) > 0 || len(pending) > 0 {
+		arm()
 	}
 
 	flush := func() error {
@@ -178,6 +198,13 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 			timer = nil
 		}
 		timerC = nil
+		if b.DevConfig != nil && (lostEvents || len(restartReasons) > 0) {
+			next := CaptureDevConfig(root)
+			restartReasons = b.DevConfig.changes(next, restartReasons)
+			if next != nil {
+				b.DevConfig = next
+			}
+		}
 		if len(restartReasons) > 0 {
 			reasons := uniqueStrings(restartReasons)
 			restartReasons = nil
@@ -200,21 +227,53 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 				}
 			}
 		}
+		if lostEvents {
+			// An overflow can also hide directory creation or removal.
+			// Reconcile native watches before rebuilding so edits during
+			// recovery are queued. Only a watcher error needs this walk.
+			lostEvents = false
+			ignores.reset()
+			actual := make(map[string]bool)
+			for _, path := range watcher.WatchList() {
+				actual[path] = true
+			}
+			dirs, err := watchedDirs(root, outDir)
+			if err != nil {
+				fmt.Fprintf(b.stderr(), "  %sWatcher rescan error:%s %v\n", cRed, cReset, err)
+			}
+			watched = actual
+			for _, path := range dirs {
+				if !watched[path] {
+					if err := watcher.Add(path); err != nil {
+						fmt.Fprintf(b.stderr(), "  %sWatcher error:%s %v\n", cRed, cReset, err)
+						continue
+					}
+					watched[path] = true
+				}
+			}
+			// The set of missing paths is unknowable. A structural change
+			// refreshes the complete graph, including missing source edits.
+			pending = append(pending, root)
+		}
 		changed := uniqueStrings(pending)
 		pending = nil
 		ops := uniqueStrings(publicOps)
 		publicOps = nil
-		if len(changed) == 0 && len(ops) == 0 {
-			return nil
+		// Delayed native events can describe public assets already emitted
+		// by the initial build. Start activity only if work remains.
+		var act *BuildActivity
+		var restore func()
+		begin := func() {
+			act, restore = b.beginDevActivity(hub, append(append([]string(nil), changed...), ops...))
 		}
-		act, restore := b.beginDevActivity(hub, append(append([]string(nil), changed...), ops...))
+		publicChanged := len(ops) > 0 && b.syncPublic(publicDir, ops, begin)
+		if restore == nil {
+			if len(changed) == 0 {
+				return nil
+			}
+			begin()
+		}
 		defer restore()
-		publicChanged := false
-		if len(ops) > 0 {
-			stop := b.devTimer.time("public")
-			publicChanged = b.syncPublic(publicDir, ops)
-			stop()
-		}
 		if len(changed) == 0 {
 			if publicChanged && hub != nil {
 				act.SetKind(BuildKindPublicOnly)
@@ -222,6 +281,13 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 			}
 			act.End()
 			return nil
+		}
+		startupFiles = nil
+		// Snapshot before rebuilding so edits during the build are observable.
+		for _, path := range changed {
+			if !b.devContent.contains(path) {
+				sources.observe(path)
+			}
 		}
 		func() {
 			if hub != nil {
@@ -231,7 +297,12 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 			if b.DevHandleChanges != nil {
 				b.DevHandleChanges(changed, hub)
 			} else {
+				previous := b.devContent
 				b.processChanges(changed, hub)
+				if hub != nil && b.devContent != nil && b.devContent != previous {
+					result, ok := hub.Current()
+					b.devContent.published = ok && result.BuildOK
+				}
 			}
 		}()
 		act.End()
@@ -240,6 +311,9 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 		return nil
 	}
 
+	// Native events remain the fast path. Reconcile recently edited sources and content
+	// inputs, and never postpone a pending batch for the periodic check.
+	var contentTick <-chan time.Time
 	var stop <-chan struct{}
 	if b.ctx != nil {
 		stop = b.ctx.Done()
@@ -256,6 +330,13 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 		defer unwatch()
 	}
 	for {
+		// A failed initial build can discover its collection inputs only
+		// on a later rebuild. Start the bounded scan once they exist.
+		if contentTick == nil && (b.devContent != nil || len(sources.entries) > 0) {
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			contentTick = ticker.C
+		}
 		select {
 		case <-stop:
 			return nil
@@ -269,8 +350,22 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 					return err
 				}
 			case "rebuild-all", "clear-cache":
+				startupFiles = nil
 				b.rebuildAllForDev(hub, a.Kind == "clear-cache")
 				printf("%s  Watching %s for changes...%s\n", cBlue, root, cReset)
+			}
+		case <-contentTick:
+			missing := b.devContent.reconcile(128)
+			for _, path := range sources.reconcile() {
+				if !b.ignoredChange(ignores, path, false) {
+					missing = append(missing, path)
+				}
+			}
+			if len(missing) > 0 {
+				pending = append(pending, missing...)
+				if timerC == nil {
+					arm()
+				}
 			}
 		case ev, ok := <-watcher.Events:
 			if !ok {
@@ -333,7 +428,7 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 					if (internalName(f) && !layoutOrLoadingFile(f)) || generatedDeclaration(f) {
 						continue
 					}
-					if b.watchedFile(f) {
+					if b.watchedFile(f) && !b.devContent.alreadyPublished(f) {
 						pending = append(pending, f)
 					}
 				}
@@ -347,7 +442,12 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 				arm()
 				continue
 			}
-			if !b.watchedFile(ev.Name) {
+			if !b.watchedFile(ev.Name) || b.devContent.alreadyPublished(ev.Name) {
+				continue
+			}
+			// Only an attribute event on a verified, unchanged input is
+			// redundant. Writes, creates and removals retain their meaning.
+			if digest := startupFiles[ev.Name]; ev.Op == fsnotify.Chmod && digest != "" && devFileFingerprint(ev.Name).digest == digest {
 				continue
 			}
 			pending = append(pending, ev.Name)
@@ -359,6 +459,8 @@ func Watch(b *Builder, debounceDelay time.Duration, hub *DevHub) error {
 			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "  %sWatcher error:%s %v\n", cRed, cReset, err)
+				lostEvents = true
+				arm()
 			}
 
 		case <-timerC:
@@ -403,55 +505,6 @@ func (b *Builder) publicDir() string {
 	return dir
 }
 
-// syncPublic mirrors changed public/ entries into the output directory (copy
-// when the source exists, delete when it is gone) and reports whether anything
-// was applied.
-func (b *Builder) syncPublic(publicDir string, paths []string) bool {
-	if publicDir == "" {
-		return false
-	}
-	out := b.Cfg.OutDir
-	if !filepath.IsAbs(out) {
-		out = filepath.Join(b.Root, out)
-	}
-	applied := false
-	for _, p := range paths {
-		rel, err := filepath.Rel(publicDir, p)
-		if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-			continue
-		}
-		dst := filepath.Join(out, rel)
-		info, err := os.Stat(p)
-		switch {
-		case err != nil:
-			if rmErr := os.RemoveAll(dst); rmErr == nil {
-				applied = true
-			}
-		case info.IsDir():
-			if mkErr := os.MkdirAll(dst, 0755); mkErr == nil {
-				applied = true
-			}
-		default:
-			data, rdErr := os.ReadFile(p)
-			if rdErr != nil {
-				continue
-			}
-			if mkErr := os.MkdirAll(filepath.Dir(dst), 0755); mkErr != nil {
-				continue
-			}
-			if wrErr := os.WriteFile(dst, data, 0644); wrErr != nil {
-				fmt.Fprintf(b.stderr(), "  %sWarning: copying public/%s:%s %v\n", cYellow, filepath.ToSlash(rel), cReset, wrErr)
-				continue
-			}
-			applied = true
-		}
-		if applied {
-			printf("  %s*%s public/%s synced\n", cCyan, cReset, filepath.ToSlash(rel))
-		}
-	}
-	return applied
-}
-
 // isManagedGoFile reports whether a Go file is one krate compiles: an API
 // route under a configured go.apiDirs entry (default src/api) or a Go
 // component under a configured component dir.
@@ -484,6 +537,11 @@ func (b *Builder) isStructuralChange(changed []string) bool {
 	b.depMu.Lock()
 	defer b.depMu.Unlock()
 	for _, p := range changed {
+		// A page-only build reuses the previous collection module. A mixed
+		// batch must regenerate it even when other files have graph hits.
+		if b.devContent.contains(p) {
+			return true
+		}
 		info, err := os.Stat(p)
 		if err != nil || info.IsDir() {
 			return true
@@ -600,6 +658,7 @@ func (b *Builder) processChanges(changed []string, hub *DevHub) {
 	pagesToBuild = uniqueStrings(pagesToBuild)
 
 	var routes []string
+	var patch map[string][]devTextPatch
 	var diags []diag.Diagnostic
 	addDiags := func(prefix string, err error) {
 		for _, d := range DiagnosticsFromError(err) {
@@ -611,7 +670,7 @@ func (b *Builder) processChanges(changed []string, hub *DevHub) {
 	}
 
 	if structural {
-		printf("  %sFiles or directories were added, removed or renamed; rebuilding all...%s\n", cYellow, cReset)
+		printf("  %sProject structure or content changed; rebuilding all...%s\n", cYellow, cReset)
 		b.devAct.SetKind(BuildKindFull)
 		if err := b.BuildAll(); err != nil {
 			fmt.Fprintf(b.stderr(), "  %sError: %v%s\n", cRed, err, cReset)
@@ -654,7 +713,31 @@ func (b *Builder) processChanges(changed []string, hub *DevHub) {
 			b.devAct.SetKind(BuildKindPartial)
 		}
 		b.devAct.SetPages(len(pagesToBuild))
-		if _, err := b.BuildPages(pagesToBuild); err != nil {
+		var before map[string][]byte
+		if hub != nil && !cssOnly && !goAPIChanged && len(apiToBuild) == 0 && len(routes) <= 8 && len(routes) == len(pagesToBuild) && hub.staticEditsAllowed() {
+			before = make(map[string][]byte)
+			for _, route := range routes {
+				if data := b.devLabelSource(route); data != nil {
+					before[route] = data
+				}
+			}
+		}
+		results, err := b.BuildPages(pagesToBuild)
+		if err == nil && len(before) > 0 && len(results) == len(routes) {
+			patch = make(map[string][]devTextPatch)
+			for _, r := range results {
+				if r == nil || r.Mode != RenderSSG || r.ServerPage {
+					continue
+				}
+				route := devRouteLabel(r.Page, b.Cfg.PagesDir)
+				if old := before[route]; old != nil {
+					if edits := devLabelPatch(old, b.devLabelSource(route)); len(edits) > 0 {
+						patch[route] = edits
+					}
+				}
+			}
+		}
+		if err != nil {
 			fmt.Fprintf(b.stderr(), "  %sUI Compilation Error: %v%s\n", cRed, err, cReset)
 			addDiags("UI: ", err)
 		}
@@ -719,7 +802,7 @@ func (b *Builder) processChanges(changed []string, hub *DevHub) {
 	}
 
 	if hub != nil {
-		hub.Publish(DevEvent{Type: "reload", Routes: routes, Diagnostics: diags, CSSOnly: cssOnly && len(diags) == 0})
+		hub.Publish(DevEvent{Type: "reload", Routes: routes, Diagnostics: diags, textPatch: patch, CSSOnly: cssOnly && len(diags) == 0})
 	}
 }
 

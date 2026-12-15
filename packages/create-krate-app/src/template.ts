@@ -85,3 +85,41 @@ export function copyTemplate(
     writeFileSync(dest, content);
   }
 }
+
+export type TemplateName = 'react' | 'krate';
+
+export const TEMPLATE_NAMES: readonly TemplateName[] = ['react', 'krate'];
+export const DEFAULT_TEMPLATE: TemplateName = 'react';
+
+// Returns the template for a user-supplied value, or undefined when it is not
+// one of TEMPLATE_NAMES.
+export function parseTemplate(value: string): TemplateName | undefined {
+  const v = value.trim().toLowerCase();
+  return (TEMPLATE_NAMES as readonly string[]).includes(v) ? (v as TemplateName) : undefined;
+}
+
+// Maps an interactive answer ("", "1", "2", "react", "krate") to a template.
+// An empty answer picks the default; anything unrecognised returns undefined.
+export function parseTemplateAnswer(answer: string): TemplateName | undefined {
+  const a = answer.trim().toLowerCase();
+  if (a === '') return DEFAULT_TEMPLATE;
+  if (a === '1') return 'react';
+  if (a === '2') return 'krate';
+  return parseTemplate(a);
+}
+
+// templateDirs lists the directories that make up a template, in copy order:
+// the shared `base` files first, then the template's own files, which win on
+// conflict.
+export function templateDirs(templatesRoot: string, name: TemplateName): string[] {
+  return [join(templatesRoot, 'base'), join(templatesRoot, name)];
+}
+
+export function copyScaffold(
+  templatesRoot: string,
+  name: TemplateName,
+  destDir: string,
+  vars: Record<string, string>,
+): void {
+  for (const dir of templateDirs(templatesRoot, name)) copyTemplate(dir, destDir, vars);
+}

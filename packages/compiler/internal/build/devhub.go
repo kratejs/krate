@@ -1,8 +1,10 @@
 package build
 
 import (
+	"crypto/rand"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
@@ -13,6 +15,9 @@ import (
 // "build-error", "client-error", or the build activity events "build-start"
 // and "build-end".
 type DevEvent struct {
+	// revision identifies the output at this event, even if the subscriber
+	// reads it after another rebuild. Only the SSE transport uses this ID.
+	revision    string
 	Type        string            `json:"type"`
 	Routes      []string          `json:"routes,omitempty"`
 	Diagnostics []diag.Diagnostic `json:"diagnostics,omitempty"`
@@ -21,7 +26,8 @@ type DevEvent struct {
 	Page        string            `json:"page,omitempty"`
 	// CSSOnly marks a rebuild caused solely by stylesheet edits, so the
 	// browser can swap stylesheets in place instead of reloading.
-	CSSOnly bool `json:"cssOnly,omitempty"`
+	CSSOnly   bool `json:"cssOnly,omitempty"`
+	textPatch map[string][]devTextPatch
 	// Files are the changed files of a build-start event.
 	Files []string `json:"files,omitempty"`
 	// Build is the finished build of a build-end event.
@@ -70,9 +76,11 @@ type ClientError struct {
 // connected tab is caught up immediately (important when the initial build
 // failed before any browser connected).
 type DevHub struct {
-	mu   sync.Mutex
-	subs map[chan DevEvent]struct{}
-	last *DevEvent
+	snapshots atomic.Pointer[devSnapshots]
+	mu        sync.Mutex
+	subs      map[chan DevEvent]struct{}
+	last      *DevEvent
+	revision  string
 
 	// hook runs once per published rebuild event, before the fan-out, so
 	// server-side state (the SSR renderer cache) is invalidated exactly once
@@ -121,7 +129,13 @@ type DevHub struct {
 
 // NewDevHub creates an empty hub.
 func NewDevHub() *DevHub {
-	return &DevHub{subs: make(map[chan DevEvent]struct{}), restart: make(chan struct{}), actions: make(chan DevAction, 4)}
+	return &DevHub{subs: make(map[chan DevEvent]struct{}), revision: rand.Text(), restart: make(chan struct{}), actions: make(chan DevAction, 4)}
+}
+
+func (h *DevHub) documentRevision() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.revision
 }
 
 // BeginBuild marks a rebuild as running: the dev server holds requests for
@@ -213,12 +227,26 @@ func (h *DevHub) RequestRestart() {
 // RestartRequested is closed once RequestRestart has been called.
 func (h *DevHub) RestartRequested() <-chan struct{} { return h.restart }
 
-// Subscribe registers a listener. Every Publish is delivered to the returned
-// channel (dropped if the listener is too slow). Call cancel to unsubscribe.
+// Subscribe registers a listener. A slow listener may miss intermediate
+// events, but receives a full refresh on overflow. Call cancel to unsubscribe.
 func (h *DevHub) Subscribe() (<-chan DevEvent, func()) {
+	ch, cancel, _ := h.subscribe()
+	return ch, cancel
+}
+
+type devSnapshot struct {
+	revision string
+	last     *DevEvent
+	warnings []diag.Diagnostic
+}
+
+// Register and snapshot under one lock. A build is either in the snapshot
+// or delivered on the channel, never lost in between or replayed twice.
+func (h *DevHub) subscribe() (<-chan DevEvent, func(), devSnapshot) {
 	ch := make(chan DevEvent, 32)
 	h.mu.Lock()
 	h.subs[ch] = struct{}{}
+	snapshot := devSnapshot{h.revision, h.last, h.warnings}
 	h.mu.Unlock()
 	cancel := func() {
 		h.mu.Lock()
@@ -228,7 +256,7 @@ func (h *DevHub) Subscribe() (<-chan DevEvent, func()) {
 		}
 		h.mu.Unlock()
 	}
-	return ch, cancel
+	return ch, cancel, snapshot
 }
 
 // Publish broadcasts an event to every subscriber and records it as the current
@@ -270,6 +298,13 @@ func (h *DevHub) Publish(ev DevEvent) {
 	}
 	if ev.Type == "reload" {
 		ev.Warnings = h.warnings
+		// A tab can be showing the error shell, or have missed edits while
+		// the build was broken. A route or CSS-only update cannot repair it.
+		if ev.BuildOK && h.last != nil && !h.last.BuildOK {
+			ev.Routes, ev.CSSOnly = nil, false
+		}
+		h.revision = rand.Text()
+		ev.revision = h.revision
 	}
 	h.last = &ev
 	h.lastEventAt = time.Now()
@@ -277,13 +312,27 @@ func (h *DevHub) Publish(ev DevEvent) {
 	h.fanOutLocked(ev)
 }
 
-// fanOutLocked delivers ev to every subscriber (dropped for a slow one).
+// fanOutLocked delivers ev to every subscriber. When a subscriber falls
+// behind, its next result supersedes the backlog. No other producer can
+// refill the channel while we hold mu. Never block on the reader.
 // h.mu must be held.
 func (h *DevHub) fanOutLocked(ev DevEvent) {
 	for ch := range h.subs {
 		select {
 		case ch <- ev:
 		default:
+			if ev.Type != "reload" {
+				continue
+			}
+			for range len(ch) {
+				select {
+				case <-ch:
+				default:
+				}
+			}
+			full := ev
+			full.Routes, full.CSSOnly = nil, false
+			ch <- full
 		}
 	}
 }

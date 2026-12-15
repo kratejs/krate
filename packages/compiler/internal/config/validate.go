@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"reflect"
@@ -227,6 +228,11 @@ func (c *Config) Validate() (warnings []string, err error) {
 	}
 	if c.SSR.APIWorkers < 0 {
 		return nil, fmt.Errorf("ssr.apiWorkers must be >= 0, got %d", c.SSR.APIWorkers)
+	}
+	for file, n := range c.SSR.APIRouteWorkers {
+		if !fs.ValidPath(file) || strings.ContainsAny(file, "\\:") || !strings.HasSuffix(file, ".js") || n < 1 || n > 4096 {
+			return nil, fmt.Errorf("ssr.apiRouteWorkers[%q] requires a relative .js route file and 1 to 4096 workers", file)
+		}
 	}
 	if c.SSR.NodeWorkers < 0 {
 		return nil, fmt.Errorf("ssr.nodeWorkers must be >= 0, got %d", c.SSR.NodeWorkers)

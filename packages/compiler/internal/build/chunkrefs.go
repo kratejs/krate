@@ -33,16 +33,7 @@ var chunkRefExts = map[string]bool{".html": true, ".js": true, ".mjs": true, ".j
 func findMissingChunkRefs(outDir, basePath string, skip func(rel string) bool) ([]missingChunkRef, error) {
 	prefix := []byte(strings.TrimSuffix(basePath, "/") + "/chunks/")
 	var files []string
-	err := filepath.WalkDir(outDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if d.Name() == "node_modules" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
+	err := walkOutputFiles(outDir, func(path string, _ fs.DirEntry) error {
 		if !chunkRefExts[filepath.Ext(path)] {
 			return nil
 		}
@@ -53,7 +44,7 @@ func findMissingChunkRefs(outDir, basePath string, skip func(rel string) bool) (
 		}
 		files = append(files, path)
 		return nil
-	})
+	}, "node_modules")
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +54,7 @@ func findMissingChunkRefs(outDir, basePath string, skip func(rel string) bool) (
 	exists := map[string]bool{}
 	work := make(chan string)
 	var wg sync.WaitGroup
-	for range max(1, min(runtime.GOMAXPROCS(0), 8)) {
+	for range max(1, min(runtime.GOMAXPROCS(0), outputFileWorkers)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -157,14 +148,10 @@ func isChunkNameByte(c byte) bool {
 // written: the browser would 404 on it and the island or page script would
 // never run. Files copied from the public directory are the app's own and are
 // not checked.
-func (b *Builder) checkChunkRefs() error {
-	var skip func(string) bool
-	if pub := b.Cfg.PublicDir; pub != "" {
-		skip = func(rel string) bool {
-			_, err := os.Stat(filepath.Join(pub, filepath.FromSlash(rel)))
-			return err == nil
-		}
-	}
+func (b *Builder) checkChunkRefs(publicFiles map[string]bool) error {
+	// Use the publication list. Re-statting the source for every generated
+	// page also skips checks for files added to public after the copy.
+	skip := func(rel string) bool { return publicFiles[rel] }
 	missing, err := findMissingChunkRefs(b.Cfg.OutDir, b.Cfg.BaseURLPath(), skip)
 	if err != nil || len(missing) == 0 {
 		return err

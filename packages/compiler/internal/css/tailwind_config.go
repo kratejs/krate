@@ -1,6 +1,7 @@
 package css
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/kratejs/krate/packages/compiler/internal/jseval"
 )
@@ -366,6 +368,12 @@ func GenerateTailwindDirectives(root string, cfg *TailwindConfig, opts TailwindO
 	for k := range scanner.VarDecls {
 		d.VarDecls[k] = true
 	}
+
+	genKey := tailwindGenKey(cfg, opts, d, classes, scanner.VarRefs)
+	if cached, ok := tailwindGenMemo.get(genKey); ok {
+		return cached, nil
+	}
+
 	generator.Theme.LiveVars = d.LiveVars(&generator.Theme)
 
 	utilities := generator.Generate(classes)
@@ -385,7 +393,101 @@ func GenerateTailwindDirectives(root string, cfg *TailwindConfig, opts TailwindO
 		refs[k] = true
 	}
 	res.CSS = assembleTailwindSheet(&generator.Theme, &d.Theme, refs, utilities, generator.KeyframesCSS(), opts.Preflight)
+	tailwindGenMemo.put(genKey, res)
 	return res, nil
+}
+
+type tailwindGenCache struct {
+	mu      sync.Mutex
+	entries map[[32]byte]TailwindResult
+}
+
+var tailwindGenMemo = &tailwindGenCache{entries: map[[32]byte]TailwindResult{}}
+
+func (c *tailwindGenCache) get(key [32]byte) (TailwindResult, bool) {
+	c.mu.Lock()
+	res, ok := c.entries[key]
+	c.mu.Unlock()
+	return res, ok
+}
+
+func (c *tailwindGenCache) put(key [32]byte, res TailwindResult) {
+	c.mu.Lock()
+	if len(c.entries) >= 16 {
+		c.entries = map[[32]byte]TailwindResult{}
+	}
+	c.entries[key] = res
+	c.mu.Unlock()
+}
+
+func tailwindGenKey(cfg *TailwindConfig, opts TailwindOptions, d *TailwindDirectives, classes, scanVarRefs map[string]bool) [32]byte {
+	h := sha256.New()
+	writeStr := func(s string) {
+		h.Write([]byte(s))
+		h.Write([]byte{0})
+	}
+	writeBool := func(b bool) {
+		if b {
+			h.Write([]byte{'1', 0})
+		} else {
+			h.Write([]byte{'0', 0})
+		}
+	}
+	writeSet := func(m map[string]bool) {
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			writeStr(k)
+		}
+		h.Write([]byte{1})
+	}
+	writeMap := func(m map[string]string) {
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			writeStr(k)
+			writeStr(m[k])
+		}
+		h.Write([]byte{1})
+	}
+	if cfg != nil {
+		if raw, err := json.Marshal(cfg); err == nil {
+			h.Write(raw)
+		}
+	}
+	h.Write([]byte{1})
+	writeBool(opts.Preflight)
+	writeBool(opts.Strict)
+	writeStr(d.Prefix)
+	writeBool(d.Important)
+	for _, v := range d.Theme.Vars {
+		writeStr(v.Name)
+		writeStr(v.Value)
+		writeBool(v.Reference)
+		writeBool(v.Inline)
+	}
+	h.Write([]byte{1})
+	writeMap(d.Theme.Keyframes)
+	writeMap(d.Utilities)
+	writeMap(d.Functional)
+	writeMap(d.Variants)
+	writeSet(d.VarDecls)
+	writeSet(d.VarRefs)
+	for _, w := range d.Warnings() {
+		writeStr(w)
+	}
+	h.Write([]byte{1})
+	writeSet(classes)
+	writeSet(scanVarRefs)
+	var sum [32]byte
+	copy(sum[:], h.Sum(nil))
+	return sum
 }
 
 // assembleTailwindSheet lays the pieces out in cascade layers like Tailwind v4.

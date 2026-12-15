@@ -63,7 +63,13 @@ func (b *Bundler) envReadDiags(path, src string, prog *ast.Program, class Compon
 		}
 		out = append(out, d)
 	}
-	visitStmts(prog.Body, false, func(n any, _ bool) bool {
+	var body []ast.Stmt
+	for _, stmt := range prog.Body {
+		if !isBuildTimeEnvExport(stmt) {
+			body = append(body, stmt)
+		}
+	}
+	visitStmts(body, false, func(n any, _ bool) bool {
 		m, ok := n.(*ast.MemberExpr)
 		if !ok || handled[m] {
 			return true
@@ -112,6 +118,31 @@ func exportsAsyncFunction(prog *ast.Program) bool {
 				}
 			}
 		}
+	}
+	return false
+}
+
+// isBuildTimeEnvExport reports whether stmt is a build-time-only route export
+// (generateStaticParams or generateMetadata) that runs in a build VM with the
+// real environment rather than in the browser.
+func isBuildTimeEnvExport(stmt ast.Stmt) bool {
+	ex, ok := stmt.(*ast.ExportStmt)
+	if !ok || ex.Default {
+		return false
+	}
+	switch d := ex.Declaration.(type) {
+	case *ast.FnDecl:
+		return d.Name == "generateStaticParams" || d.Name == "generateMetadata"
+	case *ast.VarStmt:
+		if len(d.Decls) == 0 {
+			return false
+		}
+		for _, decl := range d.Decls {
+			if decl.Name != "generateStaticParams" && decl.Name != "generateMetadata" {
+				return false
+			}
+		}
+		return true
 	}
 	return false
 }

@@ -29,6 +29,7 @@ import {
   canStreamOutOfOrder,
   FLASH_COOKIE,
   injectFlashNotice,
+  keptLayoutSkipSet,
   parseRegionShell,
   regionReplaceScript,
   requestFlash,
@@ -1159,13 +1160,14 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
   }
 
   /** Renders the regions of a shell like /__krate/regions does and returns one frame per region. */
-  function startRegionRenders(page: HandlerPage, route: string, shell: RegionShell, renderReq: RenderRequest): Array<Promise<Frame>> {
+  function startRegionRenders(page: HandlerPage, route: string, shell: RegionShell, renderReq: RenderRequest, skipIds?: Set<string>): Array<Promise<Frame>> {
     const list: Array<{ id: string; kind: "component" | "page" }> = shell.all.map((b) => ({
       id: b.id,
       kind: b.kind === "suspense" && b.id === "page" ? "page" : "component",
     }));
     const metas = data.regions[route] || [];
     return list.map(async (r): Promise<Frame> => {
+      if (skipIds?.has(r.id)) return { type: "skip", id: r.id };
       try {
         if (r.kind === "page") return (await core.renderPageRegion(page as ManifestPage, r.id, renderReq)) as Frame;
         const region = metas.find((m) => m.id === r.id);
@@ -1197,7 +1199,8 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     const shell = shellInfo.shell;
     // A segment page renders for the URL that missed, not for its own route.
     const renderReq: RenderRequest = { route, url: segmentStatus ? rs.path : route, method: "GET", headers, params, query };
-    const pending = startRegionRenders(page, route, shellInfo, renderReq);
+    const skipIds = !isISR && !segmentStatus ? keptLayoutSkipSet(shellInfo, headers["x-krate-keep-layouts"] || "") : undefined;
+    const pending = startRegionRenders(page, route, shellInfo, renderReq, skipIds);
 
     if (outOfOrder && !isISR && canStreamOutOfOrder(shellInfo.all) && (!page.serverComponents || allSuspense(shellInfo.all))) {
       return streamSiblingRegions(rs, route, shell, shellInfo, pending);

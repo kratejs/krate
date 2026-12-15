@@ -223,6 +223,9 @@ func devBuildGate(hub *DevHub, next http.Handler) http.Handler {
 				}
 				break
 			}
+			if hub.serveSnapshot(w, r) {
+				return
+			}
 			if timeout == nil {
 				timer := time.NewTimer(devBuildWait)
 				defer timer.Stop()
@@ -236,6 +239,12 @@ func devBuildGate(hub *DevHub, next http.Handler) http.Handler {
 			case <-timeout:
 			}
 			break
+		}
+		// The navigation entry exposes this response's revision to its own
+		// tab. It works for static and streamed documents without rewriting
+		// their bodies or sharing a cookie between concurrent page loads.
+		if r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html") {
+			w.Header().Add("Server-Timing", "krate-revision;desc=\""+hub.documentRevision()+"\"")
 		}
 		next.ServeHTTP(w, r)
 	})

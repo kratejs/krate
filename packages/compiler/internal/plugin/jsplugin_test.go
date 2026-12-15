@@ -139,10 +139,74 @@ export default {
 
 	ctx := &BuildHookCtx{Root: root, OutDir: outDir, Pages: nil}
 	err := RunCommunityPlugins("BeforeBuild", []config.PluginConfig{cfg}, root, outDir, ctx)
-	if err == nil {
-		t.Fatal("expected traversal error, got nil")
+	if err == nil || !contains(err.Error(), `path "../secret.txt" escapes the project root`) {
+		t.Fatalf("expected the original traversal error, got %v", err)
 	}
 	if _, statErr := os.Stat(filepath.Join(outDir, "leak.txt")); statErr == nil {
 		t.Fatal("plugin read a path outside the project root")
+	}
+}
+
+func TestJSPluginCapabilityErrorsAreCatchable(t *testing.T) {
+	root, outDir, cfg := writeTestPlugin(t, `
+export default {
+  hooks: {
+    async BeforeBuild(ctx, options, krate) {
+      const failures = [
+        () => krate.resolveFile(""),
+        () => krate.readFile("./missing.txt"),
+        () => krate.writeFileToRoot("../outside.txt", "denied"),
+      ];
+      const messages = [];
+      for (const failure of failures) {
+        try { failure(); }
+        catch (err) {
+          if (!(err instanceof TypeError)) throw err;
+          messages.push(err.message);
+        }
+      }
+      await Promise.resolve();
+      const text = '{"__krateFailure":"ordinary file contents"}';
+      krate.writeFileToRoot("source.txt", text);
+      const source = krate.readFile(krate.resolveFile("./source.txt"));
+      if (source !== text) throw new Error("valid file data was lost");
+      krate.emitFile("messages.txt", messages.join("\n"));
+    }
+  }
+};
+`)
+	ctx := &BuildHookCtx{Root: root, OutDir: outDir}
+	if err := RunCommunityPlugins("BeforeBuild", []config.PluginConfig{cfg}, root, outDir, ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(outDir, "messages.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "empty path\nfile not found: ./missing.txt\n" + `path "../outside.txt" escapes the project root`
+	if string(got) != want {
+		t.Errorf("caught messages = %q, want %q", got, want)
+	}
+}
+
+func TestJSPluginHookInputError(t *testing.T) {
+	root, outDir, cfg := writeTestPlugin(t, `export default { BeforeBuild() { return {}; } };`)
+	err := runJSPluginHook("BeforeBuild", cfg, root, outDir, CommunityEnv{}, make(chan int))
+	if err == nil || !contains(err.Error(), "serializing hook context: json: unsupported type: chan int") {
+		t.Fatalf("expected a hook serialization error, got %v", err)
+	}
+}
+
+type panickingHookInput struct{}
+
+func (panickingHookInput) MarshalJSON() ([]byte, error) {
+	panic("hook encoder failed")
+}
+
+func TestJSPluginHookInputPanic(t *testing.T) {
+	root, outDir, cfg := writeTestPlugin(t, `export default { BeforeBuild() { return {}; } };`)
+	err := runJSPluginHook("BeforeBuild", cfg, root, outDir, CommunityEnv{}, panickingHookInput{})
+	if err == nil || !contains(err.Error(), `host function "_krate_hookInput" panicked: hook encoder failed`) {
+		t.Fatalf("expected a contained callback panic, got %v", err)
 	}
 }

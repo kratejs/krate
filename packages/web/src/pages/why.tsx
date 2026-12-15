@@ -191,7 +191,7 @@ export default function Why() {
           <div>
             <p class="wy-also-figure">{times(goApi.rps, nextApi.rps)}</p>
             <h3>More traffic per server</h3>
-            <p>One server answered {Math.round(goApi.rps).toLocaleString("en-US")} requests a second with Krate and {Math.round(nextApi.rps).toLocaleString("en-US")} with Next.js, on the same machine<Ref n={9} />. Fewer servers for the same audience.</p>
+            <p>A simple JSON route answered {Math.round(goApi.rps).toLocaleString("en-US")} requests a second through one Krate server (a Go route behind <code>krate serve</code>) and {Math.round(nextApi.rps).toLocaleString("en-US")} through one <code>next start</code> process, on the same machine<Ref n={9} />. The route does almost no work, so this measures the server and not your app.</p>
           </div>
           <div>
             <p class="wy-also-figure">{times(nextBuild.medianMs, krateBuild.medianMs)}</p>

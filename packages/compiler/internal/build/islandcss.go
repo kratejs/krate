@@ -64,6 +64,59 @@ func (s *islandCSSSink) add(path string) {
 	}
 }
 
+func (s *islandCSSSink) mergeFrom(other *islandCSSSink) {
+	if s == nil || other == nil || s == other {
+		return
+	}
+	other.mu.Lock()
+	files := append([]string(nil), other.files...)
+	var assets map[string]string
+	if len(other.assets) > 0 {
+		assets = make(map[string]string, len(other.assets))
+		for k, v := range other.assets {
+			assets[k] = v
+		}
+	}
+	var classes map[string]bool
+	if len(other.classes) > 0 {
+		classes = make(map[string]bool, len(other.classes))
+		for k, v := range other.classes {
+			classes[k] = v
+		}
+	}
+	other.mu.Unlock()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(files) > 0 {
+		if s.seen == nil {
+			s.seen = map[string]bool{}
+		}
+		for _, f := range files {
+			if !s.seen[f] {
+				s.seen[f] = true
+				s.files = append(s.files, f)
+			}
+		}
+	}
+	if len(assets) > 0 {
+		if s.assets == nil {
+			s.assets = map[string]string{}
+		}
+		for k, v := range assets {
+			s.assets[k] = v
+		}
+	}
+	if len(classes) > 0 {
+		if s.classes == nil {
+			s.classes = map[string]bool{}
+		}
+		for k, v := range classes {
+			s.classes[k] = v
+		}
+	}
+}
+
 // islandStyles is the CSS pulled in by a page's compiled package islands.
 type islandStyles struct {
 	CSS    string
@@ -162,7 +215,7 @@ func registerAssetImports(pb api.PluginBuild, base string, record func(path, url
 	pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: "krate-island-asset"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 		url, _ := args.PluginData.(string)
 		contents := "export default " + jsString(url) + ";\n"
-		return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS}, nil
+		return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, WatchFiles: []string{args.Path}}, nil
 	})
 }
 

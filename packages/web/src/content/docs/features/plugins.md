@@ -114,7 +114,13 @@ export default function myPlugin(options: MyPluginOptions = {}) {
 ## Go plugins
 
 Community plugins can also be **Go programs** run as a subprocess via HashiCorp
-`go-plugin`. They use the public SDK
+`go-plugin`.
+
+:::warning Deprecated
+Go plugins (`runtime: "go"`, HashiCorp `go-plugin`, and `packages/compiler/pluginsdk`) are deprecated as of Krate 0.6.0 and will be removed in a future release. Use JavaScript/TypeScript plugins (`definePlugin` / `definePluginHooks`) instead.
+:::
+
+They use the public SDK
 (`github.com/kratejs/krate/packages/compiler/pluginsdk`, package
 `plug`) and are distributed as an npm package whose descriptor reports
 `runtime: 'go'` and per-platform binary paths:

@@ -148,12 +148,19 @@ describe('script preloading', () => {
     expect(preloads.every((p) => !p.link.isConnected)).toBe(true);
   });
 
-  it('modulepreloads module scripts and the document modulepreload links', async () => {
-    await krateRouter.push('/m');
+  it('modulepreloads module scripts and the document modulepreload links without blocking swap on island hints', async () => {
+    holdPreloads = true;
+    const nav = krateRouter.push('/m');
+    await new Promise((r) => setTimeout(r, 20));
     expect(preloads.map((p) => [p.rel, p.path, p.crossorigin])).toEqual([
       ['modulepreload', '/m/index.gggggg.js', null],
       ['modulepreload', '/chunks/island_x.hhhhhh.js', null],
     ]);
+    // Releasing only the page script (not the island modulepreload hint) lets
+    // the DOM swap complete immediately.
+    preloads[0].link.dispatchEvent(new Event('load'));
+    await nav;
+    expect(document.querySelector('#root h1')!.textContent).toBe('M');
     expect(appended.map((s) => s.getAttribute('data-type'))).toEqual(['module']);
   });
 

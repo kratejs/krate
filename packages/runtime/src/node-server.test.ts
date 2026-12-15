@@ -158,4 +158,15 @@ describe("requestFromNode", () => {
       expect(j.url).toBe("http://site.test/p?q=1");
     });
   });
+
+  it("compresses dynamic HTML with brotli when the client accepts br", async () => {
+    const body = "<!doctype html><html><body>" + "hello world ".repeat(200) + "</body></html>";
+    const htmlHandler: KrateHandler = async () =>
+      new Response(body, { headers: { "content-type": "text/html; charset=utf-8" } });
+    await withServer(htmlHandler, false, async (port) => {
+      const r = await call(port, "/", { "accept-encoding": "br, gzip" });
+      expect(r.headers["content-encoding"]).toBe("br");
+      expect(zlib.brotliDecompressSync(r.body).toString("utf8")).toBe(body);
+    });
+  });
 });

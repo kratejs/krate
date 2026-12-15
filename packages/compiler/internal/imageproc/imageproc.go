@@ -37,6 +37,9 @@ type SrcsetEntry struct {
 
 // ImageResult describes the processed image output for a single <Image>.
 type ImageResult struct {
+	// MetaPath identifies the exact transform options used to generate the set.
+	// Passthrough images and failed metadata writes have no metadata file.
+	MetaPath string
 	// WebP holds the WebP variants (preferred format).
 	WebP []SrcsetEntry
 	// Fallback holds the original-format variants (JPEG, or PNG when the
@@ -497,6 +500,7 @@ func loadImageMeta(outDir, cacheKey string, quality int, optsKey string, wantPla
 		}
 	}
 	return &ImageResult{
+		MetaPath:     imageMetaPath(outDir, cacheKey, quality, optsKey),
 		WebP:         m.WebP,
 		Fallback:     m.Fallback,
 		Width:        m.OrigW,
@@ -725,10 +729,9 @@ func ProcessImageWith(root, srcPath string, reqW, reqH int, opts Options) (*Imag
 					return nil, fmt.Errorf("writing %s: %w", filepath.Base(path), werr)
 				}
 				webpSet = append(webpSet, results[i].webp)
-			} else {
-				// A variant of an earlier build must not ship either.
-				_ = os.Remove(path)
 			}
+			// Another transform of this source may use that width. Publication
+			// selects the active sets, so keep any other cached variant.
 		}
 		if results[i].hasFB {
 			fallbackSet = append(fallbackSet, results[i].fb)
@@ -750,13 +753,18 @@ func ProcessImageWith(root, srcPath string, reqW, reqH int, opts Options) (*Imag
 		WebP:           webpSet,
 		Fallback:       fallbackSet,
 	}
+	var metaPath string
 	if metaBytes, merr := json.Marshal(meta); merr == nil {
-		_ = writeFileAtomic(imageMetaPath(outDir, cacheKey, quality, optsKey), metaBytes)
+		path := imageMetaPath(outDir, cacheKey, quality, optsKey)
+		if writeFileAtomic(path, metaBytes) == nil {
+			metaPath = path
+		}
 	}
 
 	outW, outH := displayDims(origW, origH, reqW, reqH)
 
 	return &ImageResult{
+		MetaPath:     metaPath,
 		WebP:         webpSet,
 		Fallback:     fallbackSet,
 		Width:        outW,

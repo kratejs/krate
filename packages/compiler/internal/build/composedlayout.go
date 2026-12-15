@@ -195,10 +195,7 @@ func (b *Builder) prepareLayoutCut(page string) (*layoutCut, error) {
 // layoutCutPart is what one request-time layout adds to the layout cut of
 // every page under it.
 type layoutCutPart struct {
-	deps []string
-	// keyDeps are the files the part was made from: deps and the files its
-	// CSS was built from.
-	keyDeps    []string
+	deps       []string
 	actions    bool
 	css        string
 	cssModules map[string]*bundler.CSSModuleInfo
@@ -276,7 +273,6 @@ func (b *Builder) layoutCutPart(layoutPath string) (*layoutCutPart, error) {
 	}
 	part := &layoutCutPart{
 		deps:       layoutDepPaths(layoutPath, bundle),
-		keyDeps:    append(layoutDepPaths(layoutPath, bundle), bundle.CSSDeps...),
 		actions:    bundleHasActions(bundle),
 		css:        bundle.CSS,
 		cssModules: bundle.CSSModules,
@@ -292,6 +288,7 @@ func (b *Builder) layoutCutPart(layoutPath string) (*layoutCutPart, error) {
 	if err := b.ensureTransformedModules(bundle.Modules); err != nil {
 		return nil, err
 	}
+	part.deps = b.layoutImageDeps(part.deps, bundle)
 	ann := annotator.Annotate(mod.Program, b.Cfg, layoutPath, mod.SourceCode)
 	extra := moduleSources(bundle, mod)
 	annotator.MergeModuleFunctions(ann, extra)
@@ -444,8 +441,8 @@ func (b *Builder) layoutCutPartCached(layoutPath string) (*layoutCutPart, error)
 	if err != nil {
 		return part, err
 	}
-	key, sorted, _, ok := c.computeKey(c.keyDeps(part.keyDeps), b.routeSignature(layoutPath))
-	if ok {
+	key, sorted, hashes, ok := c.computeKey(c.keyDeps(part.deps), b.routeSignature(layoutPath))
+	if ok && c.matchesInputs(sorted, hashes) {
 		stored := make([]ClientBoundary, len(part.boundaries))
 		for i, cb := range part.boundaries {
 			cb.pending = nil
@@ -459,7 +456,7 @@ func (b *Builder) layoutCutPartCached(layoutPath string) (*layoutCutPart, error)
 // replayLayoutPart rebuilds a part from its entry, queueing the checks of its
 // boundaries without waiting for them.
 func (b *Builder) replayLayoutPart(e *diskLayoutPart) (*layoutCutPart, error) {
-	part := &layoutCutPart{deps: e.Deps, keyDeps: e.KeyDeps, actions: e.Actions, css: e.CSS, cssModules: e.CSSModules}
+	part := &layoutCutPart{deps: e.Deps, actions: e.Actions, css: e.CSS, cssModules: e.CSSModules}
 	var out []ClientBoundary
 	var reqs []clientChunkReq
 	var reqAt []int

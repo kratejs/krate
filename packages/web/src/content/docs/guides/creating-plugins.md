@@ -189,6 +189,10 @@ implementation of every build hook.
 
 ## Go plugins (go-plugin)
 
+:::warning Deprecated
+Go plugins (`runtime: "go"`, HashiCorp `go-plugin`, and `packages/compiler/pluginsdk`) are deprecated as of Krate 0.6.0 and will be removed in a future release. Use JavaScript/TypeScript plugins above instead.
+:::
+
 A Go plugin is a standalone Go program (its own `main` package and `go.mod`)
 that calls `plug.Serve` with a `plug.Hooks` value. Krate launches it as a
 subprocess, keeps it alive across dev hot-reloads, and kills it on teardown.

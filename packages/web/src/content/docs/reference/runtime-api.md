@@ -366,7 +366,9 @@ full-page navigations (`refresh()` reloads, `prefetch()` resolves immediately).
   live region (`#__krate-route-announcer`) announces the new page title.
 - **Active links**: the link to the current path gets `aria-current="page"` and
   `data-krate-active="exact"`; links to an ancestor segment (`/docs` on
-  `/docs/intro`, never `/docs-old`) get `data-krate-active="segment"`.
+  `/docs/intro`, never `/docs-old`) get `data-krate-active="segment"`. These
+  attributes are stamped into static and server-rendered HTML as well as updated
+  on client navigations, so zero-JavaScript pages mark the active link too.
 - **Forms**: same-origin `GET` forms navigate client-side with the form fields as
   the query string. Add `data-krate-reload` to a form to opt out; forms with file
   inputs are left to the browser.

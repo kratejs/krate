@@ -1,5 +1,7 @@
 # @krate/three
 
+> **Labs.** `@krate/three` is in [Labs](https://krate.js.org/docs/guides/labs/): outside the core stability promise, and its API may change in minor releases.
+
 A [three.js](https://threejs.org) renderer for [Krate](https://krate.js.org).
 Scenes are written in JSX: `<Canvas>`, every three class as an element,
 pointer events, portals, `extend` and `createRoot`. Write scenes with Krate

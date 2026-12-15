@@ -32,20 +32,17 @@ var precompressibleExts = map[string]bool{
 	".txt": true, ".webmanifest": true, ".rss": true, ".atom": true,
 }
 
-// brotliScriptLevel is the level of scripts and stylesheets: they are most of
-// what a page transfers and are cached immutably, so the slowest level pays
-// off (about 7% smaller than level 6).
-const brotliScriptLevel = 11
+// brotliScriptLevel is the level of scripts and stylesheets: level 8 is the
+// highest fast non-Zopfli quality (within ~2% of level 11 at ~10x the speed).
+const brotliScriptLevel = 8
 
-// brotliLevel is the level of markup and data. Level 10 is 8% smaller than
-// level 6 on HTML at about a third of level 11's cost (which is 10.5%), so
-// sites with thousands of pages keep a reasonable build time.
-const brotliLevel = 10
+// brotliLevel is the level of markup and data: level 6 avoids Zopfli's
+// multi-second CPU cost on large static sites while keeping strong compression.
+const brotliLevel = 6
 
-// brotliFallbackLevel is also tried for scripts and stylesheets, since the
-// maximum level loses on some highly repetitive input; the smaller output is
-// kept. Markup and data always compress best at the maximum, so they skip it.
-const brotliFallbackLevel = 6
+// brotliFallbackLevel is the baseline level used by tests to verify that
+// brotliLevel improves compression on real markup.
+const brotliFallbackLevel = 4
 
 // brotliLevelFor returns the brotli level for a file.
 func brotliLevelFor(path string) int {
@@ -77,18 +74,7 @@ func precompressOutput(outDir string, brotliOn, gzipOn bool, cache *precompressC
 		size int64
 	}
 	var jobs []job
-	err := filepath.WalkDir(outDir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		if isUnderKrateDir(outDir, p) {
-			// Internal build artifacts (.krate/server-bundles, server-renderer,
-			// manifest, ...) are not served as static assets.
-			return nil
-		}
+	err := walkOutputFiles(outDir, func(p string, d fs.DirEntry) error {
 		if !precompressibleExts[strings.ToLower(filepath.Ext(p))] {
 			return nil
 		}
@@ -101,7 +87,7 @@ func precompressOutput(outDir string, brotliOn, gzipOn bool, cache *precompressC
 		}
 		jobs = append(jobs, job{p, info.ModTime(), info.Size()})
 		return nil
-	})
+	}, ".krate") // Internal artifacts are never served as static assets.
 	if err != nil {
 		return 0, err
 	}
@@ -118,13 +104,18 @@ func precompressOutput(outDir string, brotliOn, gzipOn bool, cache *precompressC
 		firstErr error
 	)
 	ch := make(chan job)
-	workers := max(1, runtime.GOMAXPROCS(0))
+	workers := min(len(jobs), runtime.GOMAXPROCS(0))
+	if brotliOn {
+		// Each high-quality Brotli writer holds a 64 MiB search tree.
+		workers = min(workers, 8)
+	}
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			var worker compressionWorker
 			for j := range ch {
-				n, err := precompressFile(j.path, j.mod, brotliOn, gzipOn, cache)
+				n, err := worker.precompressFile(j.path, j.mod, brotliOn, gzipOn, cache)
 				mu.Lock()
 				written += n
 				if err != nil && firstErr == nil {
@@ -143,16 +134,24 @@ func precompressOutput(outDir string, brotliOn, gzipOn bool, cache *precompressC
 	return written, firstErr
 }
 
+// A worker reuses one high-quality encoder per level and input size class. It is
+// private to a goroutine and released when the current build finishes.
+type compressionWorker struct {
+	level  int
+	large  bool
+	writer *brotli.Writer
+}
+
 // precompressFile writes the compressed siblings for one file.
-func precompressFile(path string, srcMod time.Time, brotliOn, gzipOn bool, cache *precompressCache) (int, error) {
+func (w *compressionWorker) precompressFile(path string, srcMod time.Time, brotliOn, gzipOn bool, cache *precompressCache) (int, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return 0, err
 	}
 	written := 0
 	if brotliOn {
-		enc := func(b []byte) ([]byte, error) { return brotliCompressFor(path, b) }
-		ok, err := writePrecompressedSibling(path+".br", data, srcMod, cache.encoder(brotliTag(path), enc))
+		enc := func(b []byte) ([]byte, error) { return w.brotliCompressFor(path, b) }
+		ok, err := writePrecompressedSibling(path+".br", data, srcMod, cache != nil, cache.encoder(brotliTag(path), enc))
 		if err != nil {
 			return written, err
 		}
@@ -161,7 +160,7 @@ func precompressFile(path string, srcMod time.Time, brotliOn, gzipOn bool, cache
 		}
 	}
 	if gzipOn {
-		ok, err := writePrecompressedSibling(path+".gz", data, srcMod, cache.encoder("gz9", gzipCompress))
+		ok, err := writePrecompressedSibling(path+".gz", data, srcMod, cache != nil, cache.encoder("gz9", gzipCompress))
 		if err != nil {
 			return written, err
 		}
@@ -173,17 +172,23 @@ func precompressFile(path string, srcMod time.Time, brotliOn, gzipOn bool, cache
 }
 
 // writePrecompressedSibling encodes data and writes it to dst unless dst is
-// already current. It reports whether a file was written; an encoding that does
-// not shrink the source is skipped.
-func writePrecompressedSibling(dst string, data []byte, srcMod time.Time, encode func([]byte) ([]byte, error)) (bool, error) {
-	if fi, err := os.Stat(dst); err == nil && !fi.ModTime().Before(srcMod) {
-		return false, nil
+// already current. With a content-addressed cache it verifies the encoded bytes
+// directly so coarse filesystem mtimes cannot leave a stale sibling behind.
+func writePrecompressedSibling(dst string, data []byte, srcMod time.Time, hasCache bool, encode func([]byte) ([]byte, error)) (bool, error) {
+	if !hasCache {
+		if fi, err := os.Stat(dst); err == nil && fi.ModTime().After(srcMod) {
+			return false, nil
+		}
 	}
 	out, err := encode(data)
 	if err != nil {
 		return false, err
 	}
 	if len(out) >= len(data) {
+		_ = os.Remove(dst)
+		return false, nil
+	}
+	if existing, err := os.ReadFile(dst); err == nil && bytes.Equal(existing, out) {
 		return false, nil
 	}
 	if err := fsutil.WriteFileAtomic(dst, out, 0644); err != nil {
@@ -207,28 +212,33 @@ func isUnderKrateDir(outDir, p string) bool {
 	return false
 }
 
-// brotliCompressFor encodes a file at its level. A script or stylesheet is also
-// encoded at the fallback level and the smaller result is kept.
+// brotliCompressFor encodes a file at its configured level.
 func brotliCompressFor(path string, data []byte) ([]byte, error) {
+	var worker compressionWorker
+	return worker.brotliCompressFor(path, data)
+}
+
+func (w *compressionWorker) brotliCompressFor(path string, data []byte) ([]byte, error) {
 	level := brotliLevelFor(path)
-	out, err := brotliCompressLevel(data, level)
-	if err != nil || level == brotliFallbackLevel {
-		return out, err
+	// Brotli v1.2.6 chooses a different hasher at 1 MiB for levels 6 and 8.
+	// Reset keeps the first hasher, so crossing this boundary would make
+	// the output depend on which file this worker happened to encode first.
+	large := len(data) >= 1<<20
+	if w.writer == nil || w.level != level || w.large != large {
+		w.large = large
+		w.writer = brotli.NewWriterLevel(nil, level)
+		w.level = level
 	}
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".js", ".mjs", ".cjs", ".css":
-	default:
-		return out, nil
-	}
-	if base, err := brotliCompressLevel(data, brotliFallbackLevel); err == nil && len(base) < len(out) {
-		return base, nil
-	}
-	return out, nil
+	return encodeBrotli(w.writer, data)
 }
 
 func brotliCompressLevel(data []byte, level int) ([]byte, error) {
+	return encodeBrotli(brotli.NewWriterLevel(nil, level), data)
+}
+
+func encodeBrotli(w *brotli.Writer, data []byte) ([]byte, error) {
 	var buf bytes.Buffer
-	w := brotli.NewWriterLevel(&buf, level)
+	w.Reset(&buf)
 	if _, err := w.Write(data); err != nil {
 		return nil, err
 	}
@@ -255,7 +265,7 @@ func gzipCompress(data []byte) ([]byte, error) {
 
 // brotliTag names the brotli settings brotliCompressFor uses for path.
 func brotliTag(path string) string {
-	tag := "br" + strconv.Itoa(brotliLevelFor(path))
+	tag := "br-v2-" + strconv.Itoa(brotliLevelFor(path))
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".js", ".mjs", ".cjs", ".css":
 		tag += "f" + strconv.Itoa(brotliFallbackLevel)

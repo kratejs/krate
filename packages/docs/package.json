@@ -1,0 +1,37 @@
+{
+  "name": "@krate/docs",
+  "version": "0.1.0",
+  "description": "The Krate framework docs as Markdown files, for coding agents that read docs from node_modules.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "homepage": "https://krate.js.org",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kratejs/krate.git"
+  },
+  "bugs": {
+    "url": "https://github.com/kratejs/krate/issues"
+  },
+  "keywords": [
+    "krate",
+    "docs",
+    "documentation",
+    "markdown",
+    "llms",
+    "agents"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "docs",
+    "INDEX.md",
+    "llms.txt",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "prepack": "node scripts/build.mjs --check",
+    "test": "node --test scripts/build.test.mjs"
+  }
+}

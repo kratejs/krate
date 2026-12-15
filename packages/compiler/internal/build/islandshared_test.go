@@ -224,10 +224,14 @@ func checkSharedChunks(t *testing.T, cfg *config.Config, out string) {
 	marks := map[string][]string{}
 	all := []string{"shared-counter-mark", "neutral-used-mark", "neutral-default-mark", "neutral-unused-mark", "counter-spare-mark", "++n", "++wsCount", "++linkCount", "kind-shadow"}
 	for _, c := range chunks {
+		base := filepath.Base(c)
+		if strings.HasPrefix(base, "runtime.") || strings.HasPrefix(base, "router.") {
+			continue
+		}
 		text := readBuilt(t, c)
 		for _, m := range all {
 			if strings.Contains(text, m) {
-				marks[m] = append(marks[m], filepath.Base(c))
+				marks[m] = append(marks[m], base)
 			}
 		}
 		if !strings.HasPrefix(filepath.Base(c), "isn") && strings.Contains(text, "./"+islandNeutralEntryPrefix) {

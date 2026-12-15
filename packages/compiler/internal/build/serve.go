@@ -33,6 +33,7 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
 	"github.com/kratejs/krate/packages/compiler/internal/environ"
 	"github.com/kratejs/krate/packages/compiler/internal/execx"
+	"github.com/kratejs/krate/packages/compiler/internal/fsutil"
 	"github.com/kratejs/krate/packages/compiler/internal/gohost"
 	"github.com/kratejs/krate/packages/compiler/internal/plugin"
 	"github.com/kratejs/krate/packages/compiler/internal/safe"
@@ -940,13 +941,14 @@ type regionBoundary struct {
 // regionShell is a parsed baked shell. ok is false when the file had no markers
 // or a mismatched marker pair (caller falls back to the static path).
 type regionShell struct {
-	modTime time.Time
-	size    int64
-	hash    string
-	shell   string
-	roots   []*regionBoundary
-	all     []*regionBoundary
-	ok      bool
+	modTime    time.Time
+	size       int64
+	hash       string
+	shell      string
+	roots      []*regionBoundary
+	all        []*regionBoundary
+	earlyHints []string
+	ok         bool
 }
 
 // Small shells are verified by content hash on every lookup so a same-size
@@ -1072,7 +1074,138 @@ func parseRegionShell(shell string) *regionShell {
 		stack = append(stack, b)
 		e.all = append(e.all, b)
 	}
+	e.earlyHints = extractEarlyHints(shell)
 	return e
+}
+
+var (
+	earlyStyleRe   = regexp.MustCompile(`<link\b[^>]*rel=["']?stylesheet["']?[^>]*href=["']([^"'\s>]+)["']|<link\b[^>]*href=["']([^"'\s>]+)["'][^>]*rel=["']?stylesheet["']?`)
+	earlyRuntimeRe = regexp.MustCompile(`<script\b[^>]*src=["']([^"'\s>]*\/chunks\/runtime\.[^"'\s>]+\.js)["']`)
+	slotOpenRe     = regexp.MustCompile(`<!--ks:([^>]+?)-->`)
+)
+
+// extractEarlyHints extracts Link preload header values for the shell's
+// stylesheets and shared runtime chunk so HTTP/2+ SSR responses can emit 103
+// Early Hints while dynamic regions render.
+func extractEarlyHints(shell string) []string {
+	var hints []string
+	seen := map[string]bool{}
+	add := func(href, as string) {
+		if href == "" || !strings.HasPrefix(href, "/") || strings.HasPrefix(href, "//") || seen[href] || len(hints) >= 6 {
+			return
+		}
+		seen[href] = true
+		hints = append(hints, "<"+href+">; rel=preload; as="+as)
+	}
+	for _, m := range earlyStyleRe.FindAllStringSubmatch(shell, -1) {
+		href := m[1]
+		if href == "" {
+			href = m[2]
+		}
+		add(href, "style")
+	}
+	for _, m := range earlyRuntimeRe.FindAllStringSubmatch(shell, -1) {
+		add(m[1], "script")
+	}
+	return hints
+}
+
+type earlyHintsCtxKey struct{}
+
+func withEarlyHints(ctx context.Context) context.Context {
+	return context.WithValue(ctx, earlyHintsCtxKey{}, true)
+}
+
+func earlyHintsEnabled(ctx context.Context) bool {
+	v, _ := ctx.Value(earlyHintsCtxKey{}).(bool)
+	return v
+}
+
+func headerCI(headers map[string]string, name string) string {
+	if v, ok := headers[name]; ok {
+		return v
+	}
+	for k, v := range headers {
+		if strings.EqualFold(k, name) {
+			return v
+		}
+	}
+	return ""
+}
+
+// keptLayoutSkipSet returns the region IDs in all that lie purely outside the
+// deepest kept layout's children marker (<!--kl:ID-->...<!--/kl:ID-->) and
+// outside any parallel-route slot (<!--ks:...-->), so soft-navigation SSR
+// requests with X-Krate-Keep-Layouts can skip re-rendering kept layout regions.
+func keptLayoutSkipSet(shell string, all []*regionBoundary, keepHeader string) map[string]bool {
+	if keepHeader == "" || len(all) == 0 {
+		return nil
+	}
+	parts := strings.Split(keepHeader, ",")
+	var ids []string
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			ids = append(ids, t)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	keepStart, keepEnd := -1, -1
+	for i := len(ids) - 1; i >= 0; i-- {
+		open := "<!--kl:" + ids[i] + "-->"
+		closeM := "<!--/kl:" + ids[i] + "-->"
+		s := strings.Index(shell, open)
+		if s < 0 {
+			continue
+		}
+		rel := strings.Index(shell[s+len(open):], closeM)
+		if rel < 0 {
+			continue
+		}
+		keepStart = s
+		keepEnd = s + len(open) + rel + len(closeM)
+		break
+	}
+	if keepStart < 0 {
+		return nil
+	}
+	type span struct{ start, end int }
+	var slots []span
+	for _, m := range slotOpenRe.FindAllStringSubmatchIndex(shell, -1) {
+		id := shell[m[2]:m[3]]
+		closeM := "<!--/ks:" + id + "-->"
+		if rel := strings.Index(shell[m[1]:], closeM); rel >= 0 {
+			slots = append(slots, span{m[0], m[1] + rel + len(closeM)})
+		}
+	}
+	overlaps := func(aStart, aEnd, bStart, bEnd int) bool {
+		return aStart < bEnd && bStart < aEnd
+	}
+	var skip map[string]bool
+	for _, b := range all {
+		if b.id == "page" {
+			continue
+		}
+		if overlaps(b.openStart, b.fbEnd, keepStart, keepEnd) {
+			continue
+		}
+		inSlot := false
+		for _, sl := range slots {
+			if overlaps(b.openStart, b.fbEnd, sl.start, sl.end) {
+				inSlot = true
+				break
+			}
+		}
+		if inSlot {
+			continue
+		}
+		if skip == nil {
+			skip = map[string]bool{}
+		}
+		skip[b.id] = true
+	}
+	return skip
 }
 
 // streamRegionPage serves a page with the static-first architecture: the
@@ -1130,7 +1263,15 @@ func streamRegionPageModeSC(ctx context.Context, w http.ResponseWriter, flusher 
 	reqCtx, _ := json.Marshal(map[string]any{
 		"method": "GET", "url": regionURL(ctx, route), "params": params, "query": query, "headers": headers,
 	})
+	keepHeader := headerCI(headers, "x-krate-keep-layouts")
+	var skipIDs map[string]bool
+	if !isISR && keepHeader != "" {
+		skipIDs = keptLayoutSkipSet(shell, all, keepHeader)
+	}
 	for _, b := range all {
+		if skipIDs[b.id] {
+			continue
+		}
 		if gr, ok := goRenders[b.id]; ok {
 			gr.Request = string(reqCtx)
 			gr.Route = route
@@ -1142,6 +1283,15 @@ func streamRegionPageModeSC(ctx context.Context, w http.ResponseWriter, flusher 
 			kind = "page"
 		}
 		regionList = append(regionList, map[string]string{"id": b.id, "kind": kind})
+	}
+
+	// On HTTP/2+ initial document requests, emit 103 Early Hints for the page's
+	// stylesheets and runtime chunk while dynamic regions render on the server.
+	if len(e.earlyHints) > 0 && keepHeader == "" && earlyHintsEnabled(ctx) && (len(regionList) > 0 || len(goReq) > 0) {
+		for _, link := range e.earlyHints {
+			w.Header().Add("Link", link)
+		}
+		w.WriteHeader(http.StatusEarlyHints)
 	}
 
 	// Sibling Suspense regions can stream as they finish. The shell is written
@@ -1856,6 +2006,10 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 			// production reuses stateful workers for throughput.
 			isolation := cfg.SSR.APIIsolation || hub != nil
 			apiRT.SetPool(cfg.SSR.APIWorkers, isolation)
+			if !isolation {
+				apiRT.SetRouteWorkers(cfg.SSR.APIRouteWorkers)
+			}
+			defer apiRT.Close()
 			apiRT.SetFeatures(loadAPIRouteFeatures(root))
 			apiRT.SetRouteTimeouts(apiBudgets)
 		}
@@ -1876,7 +2030,7 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 		// after the server started.
 		apiHeaderWait = 10 * time.Minute
 	}
-	apiProxy.Transport = newSidecarTransportTimeout(apiHeaderWait)
+	apiProxy.Transport = newAPITransport(apiHeaderWait)
 	// nodeAPIProxy waits for the sidecar to listen before forwarding.
 	var nodeAPIProxy http.Handler = apiProxy
 	if nodeReady != nil {
@@ -2172,6 +2326,23 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 		staticServer = serveIndexInPlace(absOut, staticServer)
 	}
 
+	// Do not cache any path subject to middleware, interception, rewriting
+	// or user-agent selection. Header and CORS handling remain outside the gate.
+	if hub != nil && !uaOn && len(cfg.Rewrites) == 0 && len(cfg.DevServer.Proxy) == 0 && !middlewareRequired {
+		plain := true
+		for _, p := range cfg.Plugins {
+			if p.Module != "" {
+				plain = false
+			}
+		}
+		if plain {
+			snapshots := &devSnapshots{allowed: func() bool { return !gate.fileExists() }}
+			hub.snapshots.Store(snapshots)
+			defer hub.snapshots.CompareAndSwap(snapshots, nil)
+			staticServer = hub.recordStatic(staticServer)
+		}
+	}
+
 	handlerWith404 := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if hub != nil && serveRetiredChunk(w, r, root, absOut) {
 			return
@@ -2322,29 +2493,42 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 				http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 				return
 			}
-			// SSE is long-lived: extend the write deadline so the server's
-			// WriteTimeout doesn't kill an idle stream.
-			setStreamingDeadline(w, 24*time.Hour)
+			// Allow an idle stream to outlive the server's WriteTimeout,
+			// but let a stalled reader reconnect rather than hang forever.
+			const writeWindow = 35 * time.Second
+			setStreamingDeadline(w, writeWindow)
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Cache-Control", "no-cache")
 			w.Header().Set("Connection", "keep-alive")
-			fmt.Fprintf(w, "event: connected\ndata: {}\n\n")
-			flusher.Flush()
-
-			ch, cancel := hub.Subscribe()
+			ch, cancel, snapshot := hub.subscribe()
 			defer cancel()
+			// EventSource sends the most recently delivered ID on reconnect.
+			// On the first connection compare against the document response.
+			seen := r.Header.Get("Last-Event-ID")
+			if seen == "" {
+				seen = r.URL.Query().Get("since")
+			}
+			missed := seen != "" && seen != snapshot.revision
+			if !missed {
+				fmt.Fprintf(w, "id: %s\n", snapshot.revision)
+			}
+			fmt.Fprint(w, "event: connected\ndata: {\"resume\":true}\n\n")
 
 			// Catch a late subscriber up with the current build state, so a tab
 			// opened after a failed initial build still shows the error.
-			warnings := hub.Warnings()
-			if cur, ok := hub.Current(); ok && len(cur.Diagnostics) > 0 {
-				cur.Warnings = warnings
+			if snapshot.last != nil && len(snapshot.last.Diagnostics) > 0 {
+				cur := *snapshot.last
+				cur.Warnings = snapshot.warnings
+				fmt.Fprintf(w, "id: %s\n", snapshot.revision)
 				writeBuildError(w, cur)
-				flusher.Flush()
-			} else if len(warnings) > 0 {
-				writeBuildWarnings(w, warnings)
-				flusher.Flush()
+			} else if missed {
+				// A gap may span unrelated routes and more than one CSS edit.
+				// Only acknowledge the new revision with the catch-up event.
+				fmt.Fprintf(w, "id: %s\nevent: reload\ndata: {}\n\n", snapshot.revision)
+			} else if len(snapshot.warnings) > 0 {
+				writeBuildWarnings(w, snapshot.warnings)
 			}
+			flusher.Flush()
 			// A sidecar or the middleware that is still down stays on screen
 			// for a tab that connects after it failed.
 			for _, ce := range hub.ServerErrors() {
@@ -2359,9 +2543,17 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 
 			for {
 				select {
+				case <-hub.RestartRequested():
+					return
+				case <-stopCtx.Done():
+					return
 				case ev, ok := <-ch:
 					if !ok {
 						return
+					}
+					setStreamingDeadline(w, writeWindow)
+					if ev.revision != "" {
+						fmt.Fprintf(w, "id: %s\n", ev.revision)
 					}
 					routes := ev.Routes
 
@@ -2388,9 +2580,10 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 					case len(routes) > 0:
 						// Partial reload: send affected page routes
 						data, _ := json.Marshal(struct {
-							Pages   []string `json:"pages"`
-							CSSOnly bool     `json:"cssOnly,omitempty"`
-						}{routes, ev.CSSOnly})
+							Pages     []string                  `json:"pages"`
+							CSSOnly   bool                      `json:"cssOnly,omitempty"`
+							TextPatch map[string][]devTextPatch `json:"textPatch,omitempty"`
+						}{routes, ev.CSSOnly, ev.textPatch})
 						fmt.Fprintf(w, "event: reload\ndata: %s\n\n", data)
 					default:
 						// A reload with no diagnostics also clears any error
@@ -2399,6 +2592,7 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 					}
 					flusher.Flush()
 				case <-heartbeat.C:
+					setStreamingDeadline(w, writeWindow)
 					fmt.Fprintf(w, ": ping\n\n")
 					flusher.Flush()
 				case <-r.Context().Done():
@@ -2622,7 +2816,11 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 		}
 		outOfOrder := page != nil && page.Mode == RenderStreaming.String()
 		errMatch, hasErrPage := segs.forRoute(SegmentError, r.URL.Path, page.SegDir)
-		rr := streamRegionPageModeSC(r.Context(), w, flusher, regionShells, absOut, route, regionPort, params, query, headers, routeGo, renderGo, isISR, reval, ssr.InternalSecret(), outOfOrder, page.ServerComponents, hasErrPage)
+		rCtx := r.Context()
+		if r.ProtoAtLeast(2, 0) && r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/html") {
+			rCtx = withEarlyHints(rCtx)
+		}
+		rr := streamRegionPageModeSC(rCtx, w, flusher, regionShells, absOut, route, regionPort, params, query, headers, routeGo, renderGo, isISR, reval, ssr.InternalSecret(), outOfOrder, page.ServerComponents, hasErrPage)
 		if rr.served && rr.unavailable != "" {
 			// The renderer is down or unreachable. Serving the baked shell with a
 			// 200 would hide the outage (and let a CDN cache the empty page).
@@ -3161,7 +3359,9 @@ type loggingResponseWriter struct {
 }
 
 func (lrw *loggingResponseWriter) WriteHeader(code int) {
-	lrw.statusCode = code
+	if code >= 200 {
+		lrw.statusCode = code
+	}
 	lrw.ResponseWriter.WriteHeader(code)
 }
 
@@ -3222,8 +3422,67 @@ func loggingMiddleware(next http.Handler) http.Handler {
 }
 
 func copyDirToOut(src, dst string) ([]string, error) {
+	return copyPublicDir(src, dst, "")
+}
+
+func copyPublicDir(src, dst, previous string) ([]string, error) {
+	// The old output is a private staging directory. Walk only the current
+	// source tree. Deleted assets and old generated files stay behind. Never
+	// walk through a symlink in the old output, even one above the file.
+	reusable := make(map[string]bool)
 	var copied []string
-	err := filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+	// Bound both in-flight buffers and open files on asset-heavy sites. Keep
+	// the manifest in walk order and serialize large reads and nonregular files.
+	var pending []string
+	var large sync.Mutex
+	copyOne := func(rel string) error {
+		f, err := os.Open(filepath.Join(src, rel))
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		if info.Size() > 1<<20 {
+			large.Lock()
+			defer large.Unlock()
+		}
+		var buf bytes.Buffer
+		buf.Grow(int(min(info.Size(), 1<<20)) + bytes.MinRead)
+		_, err = buf.ReadFrom(f)
+		data := buf.Bytes()
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if previous != "" && reusable[filepath.Dir(rel)] &&
+			reusePublicAsset(filepath.Join(previous, rel), target, data) {
+			return nil
+		}
+		return fsutil.WriteFileAtomic(target, data, 0644)
+	}
+	flush := func() error {
+		if len(pending) == 0 {
+			return nil
+		}
+		workers := min(8, len(pending))
+		err := parallelLimit(workers, workers, func(worker int) error {
+			for i := worker; i < len(pending); i += workers {
+				if err := copyOne(pending[i]); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err == nil {
+			copied = append(copied, pending...)
+		}
+		pending = pending[:0]
+		return err
+	}
+	err := filepath.WalkDir(src, func(path string, info os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -3240,20 +3499,44 @@ func copyDirToOut(src, dst string) ([]string, error) {
 			}
 			return nil
 		}
-		target := filepath.Join(dst, rel)
 		if info.IsDir() {
-			return os.MkdirAll(target, 0755)
+			if previous != "" && (rel == "." || reusable[filepath.Dir(rel)]) {
+				old, err := os.Lstat(filepath.Join(previous, rel))
+				reusable[rel] = err == nil && old.IsDir()
+				if reusable[rel] && rel != "." && old.Mode() == os.ModeDir|0755 && ownedByCurrentUser(old) {
+					if err := flush(); err != nil {
+						return err
+					}
+					if names, ok := reusePublicDirectory(path, filepath.Join(previous, rel), filepath.Join(dst, rel), old); ok {
+						for _, name := range names {
+							copied = append(copied, filepath.ToSlash(filepath.Join(rel, name)))
+						}
+						return filepath.SkipDir
+					}
+				}
+			}
+			return os.MkdirAll(filepath.Join(dst, rel), 0755)
 		}
-		data, err := os.ReadFile(path)
-		if err != nil {
+		rel = filepath.ToSlash(rel)
+		if info.Type().IsRegular() {
+			pending = append(pending, rel)
+			if len(pending) >= 256 {
+				return flush()
+			}
+			return nil
+		}
+		if err := flush(); err != nil {
 			return err
 		}
-		if err := os.WriteFile(target, data, 0644); err != nil {
+		if err := copyOne(rel); err != nil {
 			return err
 		}
-		copied = append(copied, filepath.ToSlash(rel))
+		copied = append(copied, rel)
 		return nil
 	})
+	if err == nil {
+		err = flush()
+	}
 	return copied, err
 }
 

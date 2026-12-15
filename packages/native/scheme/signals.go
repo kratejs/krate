@@ -1,9 +1,11 @@
 package scheme
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/kratejs/krate/packages/native/krate"
 	"github.com/kratejs/krate/packages/native/wire"
@@ -118,11 +120,28 @@ func (s *server) handleSignals(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Some native fetch implementations buffer the end of a burst until
+	// the next chunk. Send one empty frame after the stream goes quiet.
+	// Plain HTTP needs no tail and an idle view needs no recurring timer.
+	transport, _ := w.(interface {
+		WaitSignalFlush(context.Context) time.Duration
+	})
+	var timer *time.Timer
+	var idle <-chan time.Time
 	for {
 		select {
 		case <-q.wake:
 		case <-r.Context().Done():
 			return
+		case <-idle:
+			e := wire.NewEncoder()
+			e.BeginObject()
+			e.EndObject()
+			if _, err := w.Write(e.Frame()); err != nil {
+				return
+			}
+			flush()
+			continue
 		}
 		ns, ws := q.take()
 		for i, name := range ns {
@@ -148,5 +167,18 @@ func (s *server) handleSignals(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		flush()
+		if transport != nil && len(ns) > 0 {
+			delay := transport.WaitSignalFlush(r.Context())
+			if delay <= 0 {
+				return
+			}
+			if timer == nil {
+				timer = time.NewTimer(delay)
+				defer timer.Stop()
+				idle = timer.C
+			} else {
+				timer.Reset(delay)
+			}
+		}
 	}
 }

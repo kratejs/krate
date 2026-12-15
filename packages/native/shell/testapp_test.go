@@ -51,6 +51,7 @@ func buildTestApp(root, page string, withGo bool, start int) (*testApp, error) {
 	a := &testApp{dir: filepath.Join(root, "app")}
 	files := map[string]string{
 		"dist/index.html":            page,
+		"dist/panel/index.html":      page,
 		"dist/tasks/[id]/index.html": "<!doctype html><title>task</title>task page",
 		"dist/404.html":              "<!doctype html>not found page",
 		"dist/forge/index.html":      forgePageHTML,

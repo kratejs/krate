@@ -3,11 +3,15 @@ title: Go Components
 description: Author server and runtime components in Go, importing arbitrary packages.
 order: 6
 badge:
-  text: New
-  variant: new
+  text: Deprecated
+  variant: beta
 ---
 
 # Go Components
+
+:::warning Deprecated
+Go components are deprecated as of Krate 0.6.0 and will be removed in a future release. Use TSX [Server Components](/docs/features/server-components/) or React components instead. [Go API routes](/docs/features/api-routes/) remain supported.
+:::
 
 Server and runtime components can be written in **Go** instead of TSX. A Go
 component is a plain function that receives props and returns markup (or a

@@ -3,7 +3,7 @@
 Client runtime and host bindings for Krate desktop apps. UI code (TSX in the
 system webview) imports host functions; the compiler rewrites those imports into
 calls into this package. See `packages/native/PROTOCOL.md` for the wire format.
-Part of [Krate Native](https://krate.js.org/docs/native/) (experimental).
+Part of [Krate Native](https://krate.js.org/docs/native/), which is in [Labs](https://krate.js.org/docs/guides/labs/): outside the core stability promise, and its APIs may change in minor releases.
 
 ```sh
 npm install @krate/app

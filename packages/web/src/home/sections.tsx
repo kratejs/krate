@@ -97,7 +97,7 @@ export function BenchChart() {
     <div class="bc">
       <div class="bc-tabs" role="group" aria-label="Benchmark metric">
         <button type="button" {...metric.trigger("build")}>Cold build time</button>
-        <button type="button" {...metric.trigger("js")}>Client JS (gzip)</button>
+        <button type="button" {...metric.trigger("js")}>JS loaded by page (gzip)</button>
         <button type="button" {...metric.trigger("api")}>API requests/s</button>
       </div>
       <div {...metric.panel("build")}><BenchTable metric="build" /></div>

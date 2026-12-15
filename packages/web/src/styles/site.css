@@ -956,6 +956,72 @@ video {
     font-size: 1.1rem;
 }
 
+/* ---- CTA, two blocks: new app and migration ---- */
+.cta-dual {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 2.5rem;
+}
+
+.cta-dual .cta-copy {
+    grid-column: 1;
+    justify-self: start;
+    max-width: 44rem;
+}
+
+.cta-dual .cta-copy p { margin-bottom: 1.5rem; }
+
+.cta-cards {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: clamp(1.25rem, 3vw, 2rem);
+    align-items: start;
+}
+
+.cta-card {
+    min-width: 0;
+    padding: clamp(1.1rem, 2.5vw, 1.6rem);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    background: var(--color-bg);
+}
+
+.cta-card h3 {
+    margin: 0 0 0.9rem;
+    font-size: 1.15rem;
+    letter-spacing: -0.02em;
+}
+
+.cta-card .krate-code-block {
+    grid-column: auto;
+    max-width: none;
+    margin: 0 0 0.9rem;
+    box-shadow: none;
+}
+
+.cta-card p {
+    margin: 0 0 0.9rem;
+    font-size: 0.95rem;
+}
+
+.cta-card p:last-child { margin-bottom: 0; }
+
+.cta-output {
+    margin: 0 0 0.9rem;
+    padding: 0.9rem 1rem;
+    overflow-x: auto;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md, 0.5rem);
+    background: var(--color-bg-subtle);
+    font-size: 0.8rem;
+    line-height: 1.6;
+}
+
+.cta-output code { font-family: var(--font-mono, ui-monospace, monospace); white-space: pre; }
+
+@media (max-width: 900px) {
+    .cta-cards { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* ---- Footer ---- */
 .site-footer {
     margin-top: auto;

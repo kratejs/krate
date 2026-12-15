@@ -4,7 +4,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/kratejs/krate/packages/compiler/internal/content"
 	"github.com/kratejs/krate/packages/compiler/internal/docs"
@@ -70,6 +73,12 @@ func (b *Builder) contentConfig() *content.Config {
 // `import ... from "krate/content"` resolve.
 func (b *Builder) prepareContent() contentTypeResult {
 	var res contentTypeResult
+	previous := b.devContent
+	b.devContent = nil
+	b.contentCollections = nil
+	b.contentIndex = pageContentIndex{}
+	b.contentMods = nil
+	b.contentModuleDTS = ""
 
 	cfg := b.contentConfig()
 	if cfg == nil || len(cfg.Collections) == 0 {
@@ -77,6 +86,20 @@ func (b *Builder) prepareContent() contentTypeResult {
 	}
 
 	userCols := content.ParseConfig(b.Cfg.Content)
+	// Production build --watch also reuses a builder, with DevMode off.
+	var last map[string]renderedMarkdown
+	if b.DevMode || !b.OneShot {
+		b.devContent = &devContentInputs{}
+		cfg := b.Cfg.Markdown
+		if len(cfg.Plugins) == 0 && cfg.ImageURL == nil && cfg.LinkURL == nil {
+			b.devContent.rendered = make(map[string]renderedMarkdown)
+			b.devContent.config = cfg
+			b.devContent.base = b.Cfg.BaseURLPath()
+			if previous != nil && previous.base == b.devContent.base && reflect.DeepEqual(previous.config, cfg) {
+				last = previous.rendered
+			}
+		}
+	}
 	entries := map[string][]content.Entry{}
 	imageAssets := map[string]string{}
 	for name, col := range cfg.Collections {
@@ -90,7 +113,12 @@ func (b *Builder) prepareContent() contentTypeResult {
 		if !filepath.IsAbs(dir) {
 			dir = filepath.Join(b.Root, filepath.FromSlash(dir))
 		}
-		found, walkErrs, badMD := discoverContentEntries(b.Root, dir, b.Cfg.Markdown, userDeclared, b.Cfg.BaseURLPath(), imageAssets)
+		var inputs *devContentInputs
+		if b.devContent != nil && isWithin(dir, b.Root) && !isWithin(dir, b.Cfg.OutDir) {
+			inputs = b.devContent
+			inputs.roots = append(inputs.roots, dir)
+		}
+		found, walkErrs, badMD := discoverContentEntries(b.Root, dir, b.Cfg.Markdown, userDeclared, b.Cfg.BaseURLPath(), imageAssets, inputs, last)
 		res.Warnings = append(res.Warnings, walkErrs...)
 		res.Validation = append(res.Validation, badMD...)
 		for _, e := range found {
@@ -129,8 +157,11 @@ func (b *Builder) prepareContent() contentTypeResult {
 		res.Warnings = append(res.Warnings, fmt.Errorf("creating gen dir: %w", err))
 		return res
 	}
-	if err := fsutil.WriteFileIfChanged(b.contentModulePath(), []byte(content.GenerateModule(cfg, entries)), 0644); err != nil {
+	module := []byte(content.GenerateModule(cfg, entries))
+	if err := fsutil.WriteFileIfChanged(b.contentModulePath(), module, 0644); err != nil {
 		res.Warnings = append(res.Warnings, fmt.Errorf("writing content module: %w", err))
+	} else if b.diskCache != nil && b.diskCache.enabled {
+		b.contentIndex.moduleDigest = cacheDigest(module)
 	}
 
 	b.contentMods = map[string]string{
@@ -163,12 +194,20 @@ func (b *Builder) contentAmbientPath() string {
 // assets (source path to hashed site URL, under base) for the caller to copy.
 // Hidden files and directories are skipped, and two files that map to the same
 // slug are an error.
-func discoverContentEntries(root, dir string, mdCfg markdown.Config, warnStatic bool, base string, assets map[string]string) (entries []content.Entry, errs, bad []error) {
+func discoverContentEntries(root, dir string, mdCfg markdown.Config, warnStatic bool, base string, assets map[string]string, inputs *devContentInputs, last map[string]renderedMarkdown) (entries []content.Entry, errs, bad []error) {
+	// Record even an absent collection, before testing for existence.
+	inputs.record(dir)
 	fi, err := os.Stat(dir)
 	if err != nil || !fi.IsDir() {
 		return nil, nil, nil // a declared collection with no dir yet is not an error
 	}
+	type candidate struct {
+		path string
+		ext  string
+		slug string
+	}
 	seenSlugs := map[string]string{}
+	var candidates []candidate
 	walkErr := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -181,6 +220,9 @@ func discoverContentEntries(root, dir string, mdCfg markdown.Config, warnStatic 
 			return nil
 		}
 		if d.IsDir() {
+			if path != dir {
+				inputs.record(path)
+			}
 			return nil
 		}
 		ext := strings.ToLower(filepath.Ext(path))
@@ -198,52 +240,134 @@ func discoverContentEntries(root, dir string, mdCfg markdown.Config, warnStatic 
 			return nil
 		}
 		seenSlugs[slug] = path
-		src, rerr := os.ReadFile(path)
-		if rerr != nil {
-			errs = append(errs, fmt.Errorf("reading %s: %w", path, rerr))
-			return nil
-		}
-		raw := string(src)
-		data, _ := frontmatter.Parse(raw)
-		if data == nil {
-			data = map[string]any{}
-		}
-		body := docs.StripFrontmatter(raw)
-		projRel := path
-		if pr, rerr := filepath.Rel(root, path); rerr == nil {
-			projRel = pr
-		}
-		entryCfg := mdCfg
-		entryCfg.ImageURL = markdown.LocalImageResolver(root, path, base, func(abs, siteURL string) {
-			assets[abs] = siteURL
-		})
-		// Root-relative links get the base path, as in Markdown pages.
-		entryCfg.LinkURL = markdown.RootLinkResolver(base)
-		compiled := markdown.Compile(raw, entryCfg, markdown.Options{MDX: ext == ".mdx"})
-		html := compiled.StaticHTML(entryCfg)
-		diags := compiled.Diags
-		if ext == ".mdx" && warnStatic {
-			diags = append(diags, compiled.StaticWarnings()...)
-		}
-		for _, d := range diags {
-			err := fmt.Errorf("%s:%d:%d: %s (hint: %s)", filepath.ToSlash(projRel), d.Line, d.Col, d.Msg, d.Hint)
-			if d.Warning {
-				errs = append(errs, err)
-			} else {
-				bad = append(bad, err)
-			}
-		}
-		entries = append(entries, content.Entry{
-			Slug: slug,
-			Path: filepath.ToSlash(projRel),
-			Body: body,
-			HTML: html,
-			Data: content.NormalizeData(data),
-		})
+		candidates = append(candidates, candidate{path: path, ext: ext, slug: slug})
 		return nil
 	})
 	if walkErr != nil {
 		errs = append(errs, fmt.Errorf("walking %s: %w", dir, walkErr))
+	}
+	if len(candidates) == 0 {
+		return entries, errs, bad
+	}
+
+	type parsedItem struct {
+		entry    content.Entry
+		ok       bool
+		errs     []error
+		bad      []error
+		assets   map[string]string
+		input    *devContentFile
+		rendered *renderedMarkdown
+		reused   bool
+	}
+	parsed := make([]parsedItem, len(candidates))
+	// record returns pointers into files. Keep the backing array stable until
+	// all parsers have written their digests into the watch snapshot.
+	if inputs != nil {
+		inputs.files = slices.Grow(inputs.files, len(candidates))
+	}
+	for i, c := range candidates {
+		parsed[i].input = inputs.record(c.path)
+	}
+	pool := newWorkerPool(buildWorkerLimit())
+	var wg sync.WaitGroup
+	for i, c := range candidates {
+		wg.Add(1)
+		go func(idx int, c candidate) {
+			defer wg.Done()
+			pool.acquire()
+			defer pool.release()
+
+			item := parsed[idx]
+			src, rerr := os.ReadFile(c.path)
+			if rerr != nil {
+				item.errs = append(item.errs, fmt.Errorf("reading %s: %w", c.path, rerr))
+				parsed[idx] = item
+				return
+			}
+			item.input.parsed(src)
+			raw := string(src)
+			data, _ := frontmatter.Parse(raw)
+			if data == nil {
+				data = map[string]any{}
+			}
+			body := docs.StripFrontmatter(raw)
+			projRel := c.path
+			if pr, rerr := filepath.Rel(root, c.path); rerr == nil {
+				projRel = pr
+			}
+			// Only reuse a clean render with no external image lookups. Frontmatter,
+			// defaults and schema validation still run for every entry.
+			entry := content.Entry{
+				Slug: c.slug,
+				Path: filepath.ToSlash(projRel),
+				Body: body,
+				Data: content.NormalizeData(data),
+			}
+			cacheable := item.input != nil && inputs != nil && inputs.rendered != nil && c.ext == ".md"
+			if cached, ok := last[c.path]; cacheable && ok && cached.digest == item.input.digest {
+				entry.HTML = cached.html
+				item.entry = entry
+				item.ok = true
+				item.rendered = &cached
+				item.reused = true
+				parsed[idx] = item
+				return
+			}
+			entryCfg := mdCfg
+			resolveImage := markdown.LocalImageResolver(root, c.path, base, func(abs, siteURL string) {
+				if item.assets == nil {
+					item.assets = map[string]string{}
+				}
+				item.assets[abs] = siteURL
+			})
+			entryCfg.ImageURL = func(dest string) (string, bool) {
+				cacheable = false
+				return resolveImage(dest)
+			}
+			// Root-relative links get the base path, as in Markdown pages.
+			entryCfg.LinkURL = markdown.RootLinkResolver(base)
+			compiled := markdown.Compile(raw, entryCfg, markdown.Options{MDX: c.ext == ".mdx"})
+			html := compiled.StaticHTML(entryCfg)
+			diags := compiled.Diags
+			if c.ext == ".mdx" && warnStatic {
+				diags = append(diags, compiled.StaticWarnings()...)
+			}
+			for _, d := range diags {
+				err := fmt.Errorf("%s:%d:%d: %s (hint: %s)", filepath.ToSlash(projRel), d.Line, d.Col, d.Msg, d.Hint)
+				if d.Warning {
+					item.errs = append(item.errs, err)
+				} else {
+					item.bad = append(item.bad, err)
+				}
+			}
+			entry.HTML = html
+			if cacheable && len(diags) == 0 {
+				rm := renderedMarkdown{digest: item.input.digest, html: html}
+				item.rendered = &rm
+			}
+			item.entry = entry
+			item.ok = true
+			parsed[idx] = item
+		}(i, c)
+	}
+	wg.Wait()
+
+	for i, item := range parsed {
+		errs = append(errs, item.errs...)
+		bad = append(bad, item.bad...)
+		for k, v := range item.assets {
+			assets[k] = v
+		}
+		if item.rendered != nil && inputs != nil && inputs.rendered != nil {
+			inputs.rendered[candidates[i].path] = *item.rendered
+		}
+		if item.reused && inputs != nil {
+			inputs.reused++
+		}
+		if item.ok {
+			entries = append(entries, item.entry)
+		}
 	}
 	return entries, errs, bad
 }

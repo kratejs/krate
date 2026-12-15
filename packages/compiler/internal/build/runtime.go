@@ -62,6 +62,8 @@ type runtimeChunkOptions struct {
 	// NoViewTransitions drops the router's View Transitions code (the site
 	// config turns them off).
 	NoViewTransitions bool
+	// ViewportPrefetch is true when the site config sets prefetch: "viewport".
+	ViewportPrefetch bool
 	// SplitRouter writes the SPA router as a chunk of its own, loaded after
 	// the page has settled, instead of putting it in the runtime chunk.
 	SplitRouter bool
@@ -324,7 +326,9 @@ const routerStartJS = `
 // devFallbackJS is written as chunks/krate-dev.js when the @krate/runtime dev
 // bundle is unavailable (e.g. a stripped install), so dev mode still gets
 // reload + error logging.
-const devFallbackJS = `(function(){var s=new EventSource('/__krate/hotreload');` +
+const devFallbackJS = `(function(){var u='/__krate/hotreload';` +
+	`try{var m=performance.getEntriesByType('navigation')[0].serverTiming.find(function(t){return t.name==='krate-revision'});if(m)u+='?since='+encodeURIComponent(m.description)}catch(_){}` +
+	`var s=new EventSource(u);` +
 	`s.addEventListener('reload',function(){location.reload()});` +
 	`s.addEventListener('build-error',function(e){try{console.error('Krate build failed',JSON.parse(e.data).diagnostics)}catch(_){}});` +
 	`s.addEventListener('client-error',function(e){try{console.error('Krate client error',JSON.parse(e.data).clientError)}catch(_){}});})();`
@@ -386,6 +390,7 @@ func (b *Builder) runtimeChunkOptions(results []*PageResult) runtimeChunkOptions
 		Trim:              !b.DevMode,
 		Usage:             usage,
 		NoViewTransitions: b.viewTransitionsOff(),
+		ViewportPrefetch:  b.Cfg.Prefetch == "viewport",
 		Features:          &b.runtimeFeatures,
 		Router:            &routerChunk{},
 		SplitRouter:       b.Cfg.SPAEnabled() && !b.NativeTarget && !usage.Unknown,

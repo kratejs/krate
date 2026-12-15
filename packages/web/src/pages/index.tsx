@@ -8,7 +8,7 @@ import benchmarks from "../data/benchmarks.json";
 // Scores come from the published benchmark run (packages/benchmark, `publish`).
 const krateBuild = benchmarks.build.find((r) => r.id === "krate")!;
 const nextBuild = benchmarks.build.find((r) => r.id === "nextjs")!;
-const goApi = benchmarks.api.find((r) => r.id === "krate-go")!;
+const goApi = benchmarks.api.find((r) => r.id === "krate-go-serve")!;
 const kb = (n: number) => `${Math.round(n / 1024)} KB`;
 const thousands = (n: number) => `${Math.round(n / 1000)}k`;
 const buildTime = (n: number) => (n < 1000 ? `${Math.round(n)} ms` : `${(n / 1000).toFixed(1)} s`);
@@ -26,7 +26,7 @@ export default function Home() {
         <p class="hero-subtitle">
           Static-first: pages prerender to HTML by default, and any route can
           switch to SSR, ISR, streaming SSR or partial prerendering. One Go binary
-          compiles it all, shipping a small signals runtime (about {kb(krateBuild.clientJsGzipBytes!)} gzipped
+          compiles it all, shipping a small signals runtime (about {kb(krateBuild.pageJsGzipBytes!)} gzipped
           for a counter page) instead of React. File-based routing, a CSS pipeline
           and a plugin system come with it, and you can drop into Go for
 server components and API routes whenever you want.
@@ -52,7 +52,7 @@ server components and API routes whenever you want.
         <h2 class="sr-only">Features</h2>
         <a class="feature-card" href="/docs/core-concepts/reactivity/">
           <h3>React in, signals out</h3>
-          <p>Most React components compile as written: <code>useState</code> and <code>useEffect</code> become signals and effects, with no React runtime. Use <code>createSignal</code>, <code>createEffect</code> and <code>createMemo</code> directly when you want the native API.</p>
+          <p>Most React components compile as written: <code>useState</code> and <code>useEffect</code> become signals and effects, with no React runtime. Use <code>createSignal</code>, <code>createEffect</code> and <code>createMemo</code> directly when you want the native API. Libraries that need React's reconciler, such as react-three-fiber, run as React islands.</p>
         </a>
         <a class="feature-card" href="/docs/core-concepts/rendering/">
           <h3>Static-first, not static-only</h3>
@@ -106,13 +106,14 @@ server components and API routes whenever you want.
               <tr><th>Capability</th><th>Krate</th><th>Astro</th><th>Next.js</th></tr>
             </thead>
             <tbody>
-              <tr><td>Compiler language</td><td>Go (custom lexer/parser)</td><td>Vite/esbuild</td><td>SWC/Turbopack</td></tr>
-              <tr><td>Client runtime by default</td><td class="yes">Zero JS</td><td>Per-island</td><td>React runtime</td></tr>
-              <tr><td>Interactivity with no JS</td><td class="yes">CSS signals</td><td class="no">No</td><td class="no">No</td></tr>
-              <tr><td>Node required to build</td><td class="yes">No</td><td>Yes</td><td>Yes</td></tr>
+              <tr><td>Compiler language</td><td>Go (custom lexer/parser)</td><td>Vite</td><td>SWC/Turbopack</td></tr>
+              <tr><td>Client JS on a static page</td><td class="yes">None</td><td>Per-island</td><td>React runtime</td></tr>
+              <tr><td>Write React components</td><td>Most compile as written; React packages run as islands</td><td>As islands, via an integration</td><td class="yes">Native</td></tr>
+              <tr><td>Interactivity with no JS</td><td class="yes">CSS signals</td><td>Hand-written CSS</td><td>Hand-written CSS</td></tr>
+              <tr><td>Node required to build</td><td>Not for static sites</td><td>Yes</td><td>Yes</td></tr>
               <tr><td>Go components &amp; API routes</td><td class="yes">One binary</td><td class="no">No</td><td class="no">No</td></tr>
-              <tr><td>SSR / ISR / streaming</td><td class="yes">Yes (sidecar)</td><td>Yes</td><td>Yes</td></tr>
-              <tr><td>Agent-native (MCP)</td><td class="yes">Yes</td><td class="no">No</td><td class="no">No</td></tr>
+              <tr><td>SSR / ISR / streaming</td><td class="yes">Yes (Node sidecar)</td><td>SSR and streaming; ISR on some hosts</td><td class="yes">Yes</td></tr>
+              <tr><td>MCP server</td><td>Compiler-aware: pages, hydration, bundles, undoable edits; most tools need no dev server</td><td>Docs search</td><td>Dev-server runtime tools and docs</td></tr>
             </tbody>
           </table>
         </div>
@@ -121,29 +122,48 @@ server components and API routes whenever you want.
       <section class="section">
         <h2 class="section-title">Built for speed</h2>
         <p class="section-lede">
-          A cold build in {buildTime(krateBuild.medianMs)} against {buildTime(nextBuild.medianMs)} for
-          Next.js on the same page, and Go API routes compiled into a native
-          sidecar. <a href="/docs/guides/benchmarks/">See the benchmarks</a>.
+          A cold build of the counter page in {buildTime(krateBuild.medianMs)} against {buildTime(nextBuild.medianMs)} for
+          Next.js {nextBuild.version}{nextBuild.bundler ? ` (${nextBuild.bundler})` : ""}, {kb(krateBuild.pageJsGzipBytes!)} of JavaScript loaded by the page against {kb(nextBuild.pageJsGzipBytes!)},
+          and Go API routes compiled into a native sidecar. <a href="/docs/guides/benchmarks/">See the benchmarks</a>.
         </p>
         <BenchChart />
         <div class="stats">
           <div class="stat"><div class="stat-value">{buildTime(krateBuild.medianMs)}</div><div class="stat-label">Cold build, counter page</div></div>
-          <div class="stat"><div class="stat-value">{thousands(goApi.rps)}</div><div class="stat-label">req/s, Go API route</div></div>
-          <div class="stat"><div class="stat-value">{kb(krateBuild.clientJsGzipBytes!)}</div><div class="stat-label">JS gzipped, counter page</div></div>
+          <div class="stat"><div class="stat-value">{thousands(goApi.rps)}</div><div class="stat-label">req/s, Go API route via krate serve</div></div>
+          <div class="stat"><div class="stat-value">{kb(krateBuild.pageJsGzipBytes!)}</div><div class="stat-label">JS loaded by the counter page, gzipped</div></div>
           <div class="stat"><div class="stat-value">0 kB</div><div class="stat-label">JS on static pages</div></div>
         </div>
       </section>
 
-      <section class="cta-band">
+      <section class="cta-band cta-dual">
         <div class="cta-copy">
           <h2>Build something great.</h2>
-          <p>Install the CLI and scaffold a project in seconds.</p>
+          <p>Start a new app, or see what it takes to move an existing Next.js one.</p>
           <a class="btn btn-primary" href="/docs/getting-started/">Get started</a>
         </div>
-        <Code lang="bash" showCopy>{`npm install -g @krate/core
-mkdir my-app && cd my-app
-krate init
-krate dev`}</Code>
+        <div class="cta-cards">
+          <div class="cta-card">
+            <h3>New app</h3>
+            <Code lang="bash" showCopy>{`npx create-krate-app@latest my-app
+cd my-app
+npm run dev`}</Code>
+            <p>React by default. Add <code>--template krate</code> for the signals starter.</p>
+          </div>
+          <div class="cta-card">
+            <h3>Existing Next.js app</h3>
+            <Code lang="bash" showCopy>{`npx -p @krate/core krate migrate nextjs .`}</Code>
+            <p>A dry run: it writes nothing until you add <code>--apply</code>. It starts with a preflight summary, for example:</p>
+            <pre class="cta-output" tabindex={0}><code>{`Preflight:
+  routes: 12 total, 11 auto (92%), 1 manual
+  files: 34 planned (33 create, 1 overwrite)
+  manual: 2 item(s) (1 blocker, 1 advisory)
+  blockers:
+    1. getStaticProps - 1 file, 1 route (pages/posts.tsx)
+  advisory:
+    1. install updated dependencies - 1 file (package.json)`}</code></pre>
+            <p><a href="/docs/guides/migrating-from-nextjs/">Read the migration guide</a>.</p>
+          </div>
+        </div>
       </section>
     </>
   );

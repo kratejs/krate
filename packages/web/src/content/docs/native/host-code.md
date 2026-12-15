@@ -6,7 +6,7 @@ description: Mark Go and TypeScript code that runs in the native process of a Kr
 
 # Host Code
 
-> **Experimental.** Part of [Krate Native](/docs/native/), which is under construction.
+> **Labs.** Part of [Krate Native](/docs/native/), which is in [Labs](/docs/guides/labs/) and under construction.
 
 **Host code** runs in the native process of a desktop app. **UI code** runs in
 the webview. UI code imports host code and calls it as async functions; the
@@ -148,6 +148,10 @@ What happens:
   `stream(...)` for generator functions and `signal(...)` for exports made by
   `hostSignal()` from `@krate/app/host`. The real module goes only into the host
   bundle.
+- **Signal updates.** A host signal represents the latest value. A burst can
+  coalesce intermediate updates. A nested write supersedes an older value
+  still being delivered. If a subscriber throws, the host continues notifying
+  the remaining subscribers and then rethrows the first error.
 - **Inline functions.** An `@host` function inside a page is cut out of the
   page and replaced by a stub (`const addTask = (...a) => __krateCall("src/pages/index#addTask", a)`).
   Imports that only the function used are removed from the page, so

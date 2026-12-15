@@ -127,18 +127,18 @@ func TestPrecompressedLiveServer(t *testing.T) {
 	}
 }
 
-// Scripts and stylesheets are encoded at brotli's maximum level, other text at
-// level 10, unless the fallback level does better.
+// Scripts and stylesheets are encoded at brotliScriptLevel (8), other text at
+// brotliLevel (6).
 func TestPrecompressTextBrotliLevels(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"a.js", "a.css", "a.mjs", "A.JS"} {
-		if got := brotliLevelFor(name); got != 11 {
-			t.Errorf("brotliLevelFor(%q) = %d, want 11", name, got)
+		if got := brotliLevelFor(name); got != brotliScriptLevel {
+			t.Errorf("brotliLevelFor(%q) = %d, want %d", name, got, brotliScriptLevel)
 		}
 	}
 	for _, name := range []string{"a.html", "a.json", "a.xml", "a.svg", "a.txt", "A.HTML"} {
-		if got := brotliLevelFor(name); got != 10 {
-			t.Errorf("brotliLevelFor(%q) = %d, want 10", name, got)
+		if got := brotliLevelFor(name); got != brotliLevel {
+			t.Errorf("brotliLevelFor(%q) = %d, want %d", name, got, brotliLevel)
 		}
 	}
 	dir := t.TempDir()
@@ -155,11 +155,7 @@ func TestPrecompressTextBrotliLevels(t *testing.T) {
 	if _, err := PrecompressOutput(dir, true, false); err != nil {
 		t.Fatal(err)
 	}
-	bestScript := mustBrotli(t, data, brotliScriptLevel)
-	if def := mustBrotli(t, data, brotliFallbackLevel); len(def) < len(bestScript) {
-		bestScript = def
-	}
-	for name, want := range map[string][]byte{"app.js": bestScript, "page.html": mustBrotli(t, data, brotliLevel)} {
+	for name, want := range map[string][]byte{"app.js": mustBrotli(t, data, brotliScriptLevel), "page.html": mustBrotli(t, data, brotliLevel)} {
 		got, err := os.ReadFile(filepath.Join(dir, name+".br"))
 		if err != nil {
 			t.Fatal(err)
@@ -238,5 +234,117 @@ func TestBuildPrecompressesByDefault(t *testing.T) {
 	}
 	if br, gz := siblings(nil, true); br || gz {
 		t.Errorf("dev build: br=%v gz=%v, want none", br, gz)
+	}
+}
+
+func TestPrecompressWorkerResetsBetweenFiles(t *testing.T) {
+	t.Parallel()
+	var worker compressionWorker
+	for i, name := range []string{"a.html", "b.xml", "app.js", "theme.css", "c.html"} {
+		raw := bytes.Repeat([]byte(fmt.Sprintf("document %d with some different text\n", i)), 100*(i+1))
+		got, err := worker.brotliCompressFor(name, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := brotliCompressFor(name, raw)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("%s differs from a fresh encoder, err=%v", name, err)
+		}
+		decoded, err := io.ReadAll(brotli.NewReader(bytes.NewReader(got)))
+		if err != nil || !bytes.Equal(decoded, raw) {
+			t.Fatalf("%s did not round trip, err=%v", name, err)
+		}
+	}
+}
+
+// TestPrecompressSameTimestampUpdate verifies that rewriting an output file
+// within the same filesystem timestamp tick still updates both .br and .gz
+// siblings (both with and without the content-addressed precompress cache).
+func TestPrecompressSameTimestampUpdate(t *testing.T) {
+	t.Parallel()
+	for _, withCache := range []bool{false, true} {
+		name := "uncached"
+		if withCache {
+			name = "cached"
+		}
+		t.Run(name, func(t *testing.T) {
+			out := t.TempDir()
+			var cache *precompressCache
+			if withCache {
+				cache = newPrecompressCache(filepath.Join(t.TempDir(), "precompress"))
+			}
+			htmlPath := filepath.Join(out, "index.html")
+			v1 := []byte("<!doctype html><html><body>" + strings.Repeat("alpha ", 300) + "</body></html>")
+			v2 := []byte("<!doctype html><html><body>" + strings.Repeat("omega ", 300) + "</body></html>")
+			if err := os.WriteFile(htmlPath, v1, 0644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := precompressOutput(out, true, true, cache); err != nil {
+				t.Fatal(err)
+			}
+			gzInfo, err := os.Stat(htmlPath + ".gz")
+			if err != nil {
+				t.Fatal(err)
+			}
+			sameTime := gzInfo.ModTime()
+			if err := os.WriteFile(htmlPath, v2, 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(htmlPath, sameTime, sameTime); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(htmlPath+".br", sameTime, sameTime); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(htmlPath+".gz", sameTime, sameTime); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := precompressOutput(out, true, true, cache); err != nil {
+				t.Fatal(err)
+			}
+			brRaw, err := os.ReadFile(htmlPath + ".br")
+			if err != nil {
+				t.Fatal(err)
+			}
+			brDecoded, err := io.ReadAll(brotli.NewReader(bytes.NewReader(brRaw)))
+			if err != nil || !bytes.Equal(brDecoded, v2) {
+				t.Fatalf(".br sibling stayed stale after same-timestamp rewrite (err=%v)", err)
+			}
+			gzRaw, err := os.ReadFile(htmlPath + ".gz")
+			if err != nil {
+				t.Fatal(err)
+			}
+			gr, err := gzip.NewReader(bytes.NewReader(gzRaw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			gzDecoded, err := io.ReadAll(gr)
+			_ = gr.Close()
+			if err != nil || !bytes.Equal(gzDecoded, v2) {
+				t.Fatalf(".gz sibling stayed stale after same-timestamp rewrite (err=%v)", err)
+			}
+		})
+	}
+}
+
+func TestPrecompressWorkerMixedSizeClasses(t *testing.T) {
+	var doc bytes.Buffer
+	for i := 0; i < 512; i++ {
+		fmt.Fprintf(&doc, "<a href=\"/station/%d\">Station %d on route %d</a>\n", i, i%37, i%53)
+	}
+	small := doc.Bytes()
+	large := bytes.Repeat(small, 50)
+	for _, name := range []string{"page.html", "theme.css"} {
+		var worker compressionWorker
+		for _, data := range [][]byte{large, small, large} {
+			got, err := worker.brotliCompressFor(name, data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := mustBrotli(t, data, brotliLevelFor(name))
+			if !bytes.Equal(got, want) {
+				t.Errorf("%s with %d input bytes changed after writer reuse: %d bytes, want %d", name, len(data), len(got), len(want))
+			}
+		}
 	}
 }

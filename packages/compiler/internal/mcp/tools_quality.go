@@ -587,8 +587,13 @@ func (s *Service) toolMigrateNextjs(ctx context.Context, args map[string]any) (T
 	if rerr != nil {
 		return ToolResult{}, rerr
 	}
+	pf := rep.Preflight
+	if pf == nil {
+		pf = migrate.ComputePreflight(rep)
+	}
 	return JSONResult(map[string]any{
 		"framework": rep.Framework, "detected": rep.Detected,
+		"preflight": pf, "preflightText": migrate.FormatPreflight(pf),
 		"fileCount": len(files), "byKind": kinds, "overwrites": overwrites,
 		"files": fpage, "nextCursor": fnext,
 		"routes": rep.Routes, "manual": rep.Manual, "warnings": rep.Warnings,
@@ -646,7 +651,7 @@ func (s *Service) registerQualityTools(srv *Server) {
 	})
 	s.reg(srv, Tool{
 		Name:        "migrate_nextjs",
-		Description: "Plan a Next.js to Krate migration for this project without writing anything: detected app/pages routers, every file that would be copied or generated (with the rewrites each gets), the route inventory, conflicts and overwrites, and the manual decisions left to you (intercepting routes, unsupported APIs). Apply with `krate migrate nextjs --apply`.",
+		Description: "Plan a Next.js to Krate migration for this project without writing anything: a preflight summary (route readiness, planned file counts, ranked blockers and advisories, as preflight and preflightText), detected app/pages routers, every file that would be copied or generated (with the rewrites each gets), the route inventory, conflicts and overwrites, and the manual decisions left to you (intercepting routes, unsupported APIs). Apply with `krate migrate nextjs --apply`.",
 		InputSchema: objSchema(map[string]any{
 			"updatePackage": boolSchema("Plan the package.json update (Krate scripts, @krate/* dependencies, removal of unused next packages); default true, false leaves package.json alone"),
 			"limit":         numSchema("Files per page (default 60, max 400)"),

@@ -1,0 +1,21 @@
+{
+  "headline": "All four combinations passed all 30 tasks, so on this task set the pass rate does not separate Krate from Next.js. A ceiling effect like this means the tasks are too easy to measure a difference in correctness: both agents finish small, well-specified web tasks in either framework. The differences that remain are in effort, below, and are small and noisy with one attempt per task.",
+  "krateFailures": [
+    "No task failed in a Krate app, so there are no failures to classify. The friction below was recorded in runs that still passed.",
+    "`nav-active` (Claude Code, Krate): the run used its full 10 minute limit and passed only because the final state was graded after the timeout. Krate's `<Link>` sets `aria-current=\"page\"` itself, but only on pages that ship the client router: the zero-JavaScript About page had no mark on a direct load, and the brand `<Link>` to `/` was marked on the home page too. The agent replaced the brand link with a plain `<a>` and added a script. The Link docs do not say that the automatic mark needs the router on the page.",
+    "`env-var` (Claude Code, Krate): the build printed KR8310 (\"process.env.GREETING is not exposed ... to statically rendered output\") for a page whose build-time read of `process.env` worked and passed grading with the value baked in. The agent also wrote `export const config = { ssr: true }`, which does not make the page per-request: the build still emitted `greeting/index.html`. The warning text and the docs on rendering a page per request are easy to misread.",
+    "`server-form` (Claude Code, Krate): 582 s of a 600 s limit, almost all of it spent trying to drive a headless browser by hand to test the form; the form itself was written in a few calls.",
+    "KR7161 (\"API routes run on the default embedded runtime\", a throughput hint) was printed on every build that had an API route, including a hello-world endpoint. It is noise for this kind of task.",
+    "MCP use: the Krate MCP server was used in 12 of 30 Claude Code runs and 8 of 30 Codex runs, almost always only for `search_docs`. The compiler tools (`explain_page`, `why_hydrated`, `get_errors`) were not needed for these tasks."
+  ],
+  "nextFailures": [
+    "No task failed in a Next.js app either.",
+    "The Next.js app (create-next-app defaults, Cache Components on) never got in the way of these tasks. Claude Code used the Next MCP server in 2 of 30 runs and Codex in none; the agents read `AGENTS.md` and the bundled docs, or just wrote the code.",
+    "Claude Code took long on `tabs`, `loading-state` and `list-filter` in Next.js (370 to 420 s). The `tabs` run was an attempt to test in a headless browser by hand, not a framework problem."
+  ],
+  "limitations": [
+    "Every task passed in every combination, so the pass rate carries no information about a difference. Harder, longer tasks (multi-file refactors, migrations, debugging an unfamiliar build error) would be needed to separate the frameworks.",
+    "Medians of time, tool calls and tokens come from one run per task. They are suggestive only: Krate was slightly faster with Codex and about the same with Claude Code, and used a few more tokens with Claude Code. Do not read them as a measured advantage.",
+    "The graders were validated against the untouched fixtures (every task fails there) but there is no reference solution per task, and no run failed, so no failure was available to check by hand. The `nav-active` and `env-var` Krate runs were read to confirm they passed for the right reasons."
+  ]
+}

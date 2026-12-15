@@ -137,14 +137,22 @@ type imageDiag struct {
 	warn bool
 }
 
+// imageInputs records local transform sources outside the module graph.
+// A deferred wrapper can receive a different src at each call site.
+type imageInputs struct {
+	paths    []string
+	deferred bool
+}
+
 // imageLowerer lowers <Image> elements to <picture>. In early mode (the
 // universal pass before folding) an element with a value it cannot resolve is
 // left alone for the late hook; in late mode the same condition is an error.
 type imageLowerer struct {
-	b     *Builder
-	early bool
-	scope imageScope
-	diags []imageDiag
+	inputs imageInputs
+	b      *Builder
+	early  bool
+	scope  imageScope
+	diags  []imageDiag
 }
 
 func (l *imageLowerer) errAt(pos ast.Pos, code diag.Code, msg, hint string) {
@@ -190,6 +198,9 @@ func (b *Builder) transformImages(prog *ast.Program) []imageDiag {
 	l.scope.declare(prog.Body)
 	for _, stmt := range prog.Body {
 		l.walkStmt(stmt)
+	}
+	if len(l.inputs.paths) > 0 || l.inputs.deferred {
+		b.progImageInputs.Store(prog, l.inputs)
 	}
 	return l.diags
 }
@@ -245,6 +256,7 @@ func (l *imageLowerer) expr(expr ast.Expr) ast.Expr {
 			if out := l.lower(e); out != nil {
 				return out
 			}
+			l.inputs.deferred = true
 			return e
 		}
 		l.children(e.Children)
@@ -272,8 +284,16 @@ func (l *imageLowerer) children(children []ast.JSXChild) {
 // lowerImageLate is the irtree hook: every prop is resolved by now, so an
 // unresolvable one is an error rather than a reason to wait.
 func (b *Builder) lowerImageLate(el *ast.JSXElement) (*ast.JSXElement, []irtree.HookDiag) {
+	return b.lowerImageWithDeps(el, nil)
+}
+
+func (b *Builder) lowerImageWithDeps(el *ast.JSXElement, deps *[]string) (*ast.JSXElement, []irtree.HookDiag) {
 	l := &imageLowerer{b: b, scope: imageScope{}}
 	out := l.lower(el)
+	b.registerImageOutputs(l.inputs.paths)
+	if deps != nil {
+		*deps = append(*deps, l.inputs.paths...)
+	}
 	var ds []irtree.HookDiag
 	for _, d := range l.diags {
 		ds = append(ds, irtree.HookDiag{Code: d.code, Msg: d.msg, Hint: d.hint, Warning: d.warn})
@@ -517,6 +537,7 @@ func (l *imageLowerer) lower(orig *ast.JSXElement) *ast.JSXElement {
 	case imgCfg.Unoptimized:
 		result = &imageproc.ImageResult{Width: reqW, Height: reqH}
 	default:
+		l.inputs.paths = append(l.inputs.paths, resolvedSrc)
 		var perr error
 		result, perr = imageproc.ProcessImageWith(b.Root, resolvedSrc, reqW, reqH, imageproc.Options{
 			Quality:     quality,
@@ -540,6 +561,17 @@ func (l *imageLowerer) lower(orig *ast.JSXElement) *ast.JSXElement {
 			}
 			return nil
 		}
+	}
+
+	// Include the generated files in the page key as well as the source.
+	// A missing cached variant must force lowering again on the next build.
+	for _, set := range [][]imageproc.SrcsetEntry{result.Fallback, result.WebP} {
+		for _, entry := range set {
+			l.inputs.paths = append(l.inputs.paths, filepath.Join(b.Root, ".krate", "cache", "images", filepath.Base(entry.FilePath)))
+		}
+	}
+	if result.MetaPath != "" {
+		l.inputs.paths = append(l.inputs.paths, result.MetaPath)
 	}
 
 	if autoSizes && result.Width > 0 {

@@ -1,3 +1,4 @@
+import { patchLabels } from './text-patch.js';
 // The dev overlay controller: connection to the dev server, error capture,
 // the dock and the layers it opens. Views live in panel.ts, modal.ts,
 // palette.ts and inspector.ts; they render from the state kept here.
@@ -27,6 +28,13 @@ import { openPalette, closePalette, paletteKey, paletteClick } from './palette.j
 import { Inspector } from './inspector.js';
 
 const IGNORE_KEY = 'krate:dev-ignored';
+
+// The server stamps the document before delivering its first byte. Reading
+// that particular navigation avoids cross-tab races and client clock skew.
+function documentRevision(): string | undefined {
+  const entry = performance.getEntriesByType?.('navigation')[0] as PerformanceNavigationTiming | undefined;
+  return entry?.serverTiming?.find((metric) => metric.name === 'krate-revision')?.description;
+}
 
 export class KrateDev {
   cfg: ResolvedConfig = devConfig();
@@ -106,6 +114,7 @@ export class KrateDev {
   /** Undo functions for listeners outside the shadow root (destroy). */
   private unbind: (() => void)[] = [];
   sse?: EventSource;
+  private retrySSE?: number;
   private toastTimer?: number;
   private restoreFocus?: HTMLElement | null;
   private suppressClick = false;
@@ -173,6 +182,8 @@ export class KrateDev {
   destroy(): void {
     for (const u of this.unbind.splice(0)) u();
     this.sse?.close();
+    this.sse = undefined;
+    clearTimeout(this.retrySSE);
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
     stopPanelTimers(this);
@@ -730,33 +741,49 @@ export class KrateDev {
     if (this.panelOpen) renderPanel(this);
   }
 
-  private connectSSE(): void {
+  private connectSSE(since = documentRevision(), connectedOnce = false): void {
     let sse: EventSource;
     try {
-      sse = new EventSource(this.cfg.sse);
+      let endpoint = this.cfg.sse;
+      if (since) {
+        const url = new URL(endpoint, location.href);
+        url.searchParams.set('since', since);
+        endpoint = url.href;
+      }
+      sse = new EventSource(endpoint);
     } catch {
       return;
     }
     this.sse = sse;
-    let connectedOnce = false;
-    sse.addEventListener('connected', () => {
-      // A second "connected" means the stream dropped and came back: the dev
-      // server restarted (config or env change), so the page is stale.
-      if (connectedOnce) location.reload();
+    const parse = (e: Event): any => {
+      const message = e as MessageEvent;
+      if (message.lastEventId) since = message.lastEventId;
+      try {
+        return JSON.parse(message.data);
+      } catch {
+        return null;
+      }
+    };
+    sse.addEventListener('connected', (e) => {
+      // Older servers cannot tell whether a disconnected tab missed a build.
+      // New ones compare Last-Event-ID and send a full reload only if needed.
+      const connection = parse(e);
+      if (connectedOnce && !connection?.resume) location.reload();
       connectedOnce = true;
       this.setConn('open');
     });
     sse.addEventListener('open', () => this.setConn('open'));
     sse.addEventListener('error', () => {
       if (sse.readyState !== 1) this.setConn('down');
-    });
-    const parse = (e: Event): any => {
-      try {
-        return JSON.parse((e as MessageEvent).data);
-      } catch {
-        return null;
+      // EventSource retries transient failures by itself. A terminal error
+      // (for example a proxy's 503 during restart) requires a new stream.
+      if (sse.readyState === 2 && sse === this.sse && this.retrySSE === undefined) {
+        this.retrySSE = window.setTimeout(() => {
+          this.retrySSE = undefined;
+          if (sse === this.sse) this.connectSSE(since, connectedOnce);
+        }, 1000);
       }
-    };
+    });
     sse.addEventListener('reload', (e) => this.onReload(parse(e)));
     sse.addEventListener('build-error', (e) => this.onBuildError(parse(e)));
     sse.addEventListener('build-warnings', (e) => this.onBuildWarnings(parse(e)));
@@ -869,6 +896,10 @@ export class KrateDev {
         return;
       }
     }
+    if (d?.textPatch) {
+      const matches = Object.keys(d.textPatch).filter((p) => routeMatches(p, location.pathname, this.cfg.basePath));
+      if (matches.length === 1 && patchLabels(d.textPatch[matches[0]])) return;
+    }
     if (cssOnly) {
       const b = this.lastBuild;
       this.swapStylesheets().then(
@@ -885,6 +916,8 @@ export class KrateDev {
   }
 
   onBuildError(d: any): void {
+    this.building = false;
+    this.buildFiles = [];
     const diags: DevDiagnostic[] = d && Array.isArray(d.diagnostics) ? d.diagnostics : [];
     const warns: DevDiagnostic[] = d && Array.isArray(d.warnings) ? d.warnings : [];
     const next = [

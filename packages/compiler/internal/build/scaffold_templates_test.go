@@ -38,15 +38,33 @@ func TestScaffoldedTemplatesBuildAndTypecheck(t *testing.T) {
 		return
 	}
 
-	templates := []struct{ name, dir, display string }{
-		{"app", filepath.Join("create-krate-app", "templates", "app"), "My Site"},
-		{"docs", filepath.Join("create-krate-docs", "templates", "docs"), "My Site"},
+	// dirs are copied in order, like create-krate-app: shared base, then overlay.
+	// The react template needs @types/react, which the workspace does not
+	// install. It typechecks against the runtime's React types stub unless
+	// KRATE_REACT_TYPES names a node_modules directory holding the real one.
+	appDirs := func(overlay string) []string {
+		return []string{
+			filepath.Join("create-krate-app", "templates", "base"),
+			filepath.Join("create-krate-app", "templates", overlay),
+		}
 	}
+	templates := []struct {
+		name    string
+		dirs    []string
+		display string
+	}{
+		{"app-krate", appDirs("krate"), "My Site"},
+		{"app-react", appDirs("react"), "My Site"},
+		{"docs", []string{filepath.Join("create-krate-docs", "templates", "docs")}, "My Site"},
+	}
+	reactTypes := os.Getenv("KRATE_REACT_TYPES")
 	for _, tpl := range templates {
 		t.Run(tpl.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			copyFixtureTree(t, filepath.Join(repo, "packages", tpl.dir), root)
+			for _, dir := range tpl.dirs {
+				copyFixtureTree(t, filepath.Join(repo, "packages", dir), root)
+			}
 			if err := os.Rename(filepath.Join(root, "gitignore"), filepath.Join(root, ".gitignore")); err != nil && !os.IsNotExist(err) {
 				t.Fatal(err)
 			}
@@ -65,8 +83,21 @@ func TestScaffoldedTemplatesBuildAndTypecheck(t *testing.T) {
 				symlink(t, filepath.Join(repo, "packages", e.Name()), filepath.Join(nm, "@krate", e.Name()))
 			}
 			symlink(t, tsc[0], filepath.Join(nm, "typescript"))
+			if tpl.name == "app-react" {
+				types := filepath.Join(repo, "packages", "runtime", "test-fixtures", "react-stub", "react")
+				if reactTypes != "" {
+					types = filepath.Join(reactTypes, "@types", "react")
+				}
+				symlink(t, types, filepath.Join(nm, "@types", "react"))
+			}
 			symlink(t, filepath.Join(repo, "packages", "runtime"), filepath.Join(root, "packages", "runtime"))
 
+			if tpl.name == "docs" {
+				// Keep template build and typechecking independent of Iconify.
+				seedThemeIcons(t, root, root)
+				seedThemeIcons(t, root, filepath.Join(repo, "packages", "base-docs-theme", "src"))
+				seedThemeIcons(t, root, filepath.Join(repo, "packages", "components", "src", "code"))
+			}
 			cfg, warnings, err := config.LoadWithWarnings(root, config.LoadOptions{})
 			if err != nil {
 				t.Fatalf("config.Load: %v", err)
@@ -85,7 +116,7 @@ func TestScaffoldedTemplatesBuildAndTypecheck(t *testing.T) {
 			if !strings.Contains(string(home), tpl.display) {
 				t.Errorf("index.html does not carry the project name %q", tpl.display)
 			}
-			if tpl.name == "app" {
+			if strings.HasPrefix(tpl.name, "app") {
 				// Global CSS goes through the CSS pipeline, not public/.
 				if strings.Contains(string(home), "/global.css") {
 					t.Errorf("index.html links /global.css straight from public/")
