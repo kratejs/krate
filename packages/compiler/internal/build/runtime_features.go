@@ -240,6 +240,11 @@ func (u *runtimeUsage) addPage(r *PageResult) {
 	// they load count.
 	scanScripts(r.HeadHTML, false, false)
 	scanScripts(r.HTML, true, true)
+	// The document writer appends the loading template after this scan.
+	if r.LoadingHTML != "" {
+		u.LoadingOverlay = true
+		scanScripts(r.LoadingHTML, true, true)
+	}
 	// HTML produced per request can render forms and client components
 	// the build never saw: such a page keeps the whole runtime.
 	if perRequestClientCode(r) {

@@ -33,6 +33,7 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
 	"github.com/kratejs/krate/packages/compiler/internal/environ"
 	"github.com/kratejs/krate/packages/compiler/internal/execx"
+	"github.com/kratejs/krate/packages/compiler/internal/fsutil"
 	"github.com/kratejs/krate/packages/compiler/internal/gohost"
 	"github.com/kratejs/krate/packages/compiler/internal/plugin"
 	"github.com/kratejs/krate/packages/compiler/internal/safe"
@@ -2025,7 +2026,7 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 		// after the server started.
 		apiHeaderWait = 10 * time.Minute
 	}
-	apiProxy.Transport = newSidecarTransportTimeout(apiHeaderWait)
+	apiProxy.Transport = newAPITransport(apiHeaderWait)
 	// nodeAPIProxy waits for the sidecar to listen before forwarding.
 	var nodeAPIProxy http.Handler = apiProxy
 	if nodeReady != nil {
@@ -3400,6 +3401,35 @@ func loggingMiddleware(next http.Handler) http.Handler {
 
 func copyDirToOut(src, dst string) ([]string, error) {
 	var copied []string
+	// Bound both in-flight buffers and open files on asset-heavy sites. Keep
+	// the manifest in walk order and copy large or nonregular files serially.
+	var pending []string
+	copyOne := func(rel string) error {
+		data, err := os.ReadFile(filepath.Join(src, rel))
+		if err != nil {
+			return err
+		}
+		return fsutil.WriteFileAtomic(filepath.Join(dst, rel), data, 0644)
+	}
+	flush := func() error {
+		if len(pending) == 0 {
+			return nil
+		}
+		workers := min(8, len(pending))
+		err := parallel(workers, func(worker int) error {
+			for i := worker; i < len(pending); i += workers {
+				if err := copyOne(pending[i]); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err == nil {
+			copied = append(copied, pending...)
+		}
+		pending = pending[:0]
+		return err
+	}
 	err := filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -3421,16 +3451,26 @@ func copyDirToOut(src, dst string) ([]string, error) {
 		if info.IsDir() {
 			return os.MkdirAll(target, 0755)
 		}
-		data, err := os.ReadFile(path)
-		if err != nil {
+		rel = filepath.ToSlash(rel)
+		if info.Mode().IsRegular() && info.Size() <= 1<<20 {
+			pending = append(pending, rel)
+			if len(pending) >= 256 {
+				return flush()
+			}
+			return nil
+		}
+		if err := flush(); err != nil {
 			return err
 		}
-		if err := os.WriteFile(target, data, 0644); err != nil {
+		if err := copyOne(rel); err != nil {
 			return err
 		}
-		copied = append(copied, filepath.ToSlash(rel))
+		copied = append(copied, rel)
 		return nil
 	})
+	if err == nil {
+		err = flush()
+	}
 	return copied, err
 }
 

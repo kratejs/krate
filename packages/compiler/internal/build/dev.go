@@ -159,6 +159,7 @@ func watchProject(b *Builder, debounceDelay time.Duration, hub *DevHub, openWatc
 		debounce = 200 * time.Millisecond
 	}
 
+	var sources devSources
 	var pending []string
 	var publicOps []string
 	var restartReasons []string
@@ -282,6 +283,12 @@ func watchProject(b *Builder, debounceDelay time.Duration, hub *DevHub, openWatc
 			return nil
 		}
 		startupFiles = nil
+		// Snapshot before rebuilding so edits during the build are observable.
+		for _, path := range changed {
+			if !b.devContent.contains(path) {
+				sources.observe(path)
+			}
+		}
 		func() {
 			if hub != nil {
 				hub.BeginBuild()
@@ -304,7 +311,7 @@ func watchProject(b *Builder, debounceDelay time.Duration, hub *DevHub, openWatc
 		return nil
 	}
 
-	// Native events remain the fast path. Reconcile only declared content
+	// Native events remain the fast path. Reconcile recently edited sources and content
 	// inputs, and never postpone a pending batch for the periodic check.
 	var contentTick <-chan time.Time
 	var stop <-chan struct{}
@@ -325,7 +332,7 @@ func watchProject(b *Builder, debounceDelay time.Duration, hub *DevHub, openWatc
 	for {
 		// A failed initial build can discover its collection inputs only
 		// on a later rebuild. Start the bounded scan once they exist.
-		if contentTick == nil && b.devContent != nil {
+		if contentTick == nil && (b.devContent != nil || len(sources.entries) > 0) {
 			ticker := time.NewTicker(time.Second)
 			defer ticker.Stop()
 			contentTick = ticker.C
@@ -348,7 +355,13 @@ func watchProject(b *Builder, debounceDelay time.Duration, hub *DevHub, openWatc
 				printf("%s  Watching %s for changes...%s\n", cBlue, root, cReset)
 			}
 		case <-contentTick:
-			if missing := b.devContent.reconcile(128); len(missing) > 0 {
+			missing := b.devContent.reconcile(128)
+			for _, path := range sources.reconcile() {
+				if !b.ignoredChange(ignores, path, false) {
+					missing = append(missing, path)
+				}
+			}
+			if len(missing) > 0 {
 				pending = append(pending, missing...)
 				if timerC == nil {
 					arm()

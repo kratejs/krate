@@ -380,3 +380,30 @@ func BenchmarkDevContentRecoveryScan(b *testing.B) {
 	}
 	b.ReportMetric((count+127)/128, "ticks/rotation")
 }
+
+func TestDevContentRemembersAllParsedFiles(t *testing.T) {
+	root := t.TempDir()
+	b := New(root, contentConfigFor(root, map[string]any{"title": "string"}))
+	b.DevMode = true
+	const body = "---\ntitle: Test\n---\nstart"
+	var paths []string
+	for i := range 65 {
+		name := fmt.Sprintf("content/blog/note-%02d.md", i)
+		writeFileRel(t, root, name, body)
+		paths = append(paths, filepath.Join(root, name))
+	}
+	if r := b.prepareContent(); len(r.Validation) > 0 {
+		t.Fatal(r.Validation)
+	}
+	d := b.devContent
+	d.published = true
+	for _, path := range paths {
+		if !d.alreadyPublished(path) {
+			t.Fatalf("lost published digest for %s", path)
+		}
+	}
+	overwriteWithSameMetadata(t, paths[0], []byte(strings.Replace(body, "start", "later", 1)))
+	if changes := d.reconcile(128); len(changes) != 1 || changes[0] != paths[0] {
+		t.Fatalf("missed same-metadata edit: %v", changes)
+	}
+}

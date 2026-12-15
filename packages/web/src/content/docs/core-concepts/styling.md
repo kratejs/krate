@@ -10,6 +10,17 @@ Krate ships a CSS pipeline built into the compiler: CSS Modules, Go-native
 Tailwind, duplicate-declaration folding, minification, and `@import` inlining. No
 PostCSS or extra tooling is required.
 
+## Local stylesheet imports
+
+Krate resolves each local `@import` relative to the stylesheet containing it.
+The compiler preserves cascade order and rebases relative asset URLs. A cycle
+produces a warning and Krate skips the circular edge.
+
+A stylesheet can nest imports up to 256 levels and expand up to 65,536 local
+files, counting repeated imports. If a build reaches either limit and needs
+another import, it fails. Flatten long chains or reduce repeated imports before
+rebuilding.
+
 ## CSS Modules
 
 Files named `*.module.css` are scoped automatically:

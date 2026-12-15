@@ -7,8 +7,11 @@ import (
 	"strings"
 )
 
-// maxImportDepth bounds @import nesting.
-const maxImportDepth = 10
+// Bound both recursion and repeated expansion in branching graphs.
+const (
+	maxImportDepth = 256
+	maxImportFiles = 65536
+)
 
 // ImportOptions configures InlineImportsWith.
 type ImportOptions struct {
@@ -31,7 +34,8 @@ type ImportOptions struct {
 	// Warn receives a message for every import that could not be honoured.
 	Warn func(msg string)
 	// Missing, when set, receives a local import whose file does not exist
-	// instead of Warn, so the caller can fail the build.
+	// instead of Warn, so the caller can fail the build. It also reports
+	// unreadable files and exhausted expansion budgets.
 	Missing func(m MissingImport)
 	// Tailwind says how `@import "tailwindcss"` and `tailwindcss/*` are
 	// treated: TailwindResolve (default) resolves them like any package,
@@ -40,7 +44,7 @@ type ImportOptions struct {
 	Tailwind TailwindImportMode
 }
 
-// MissingImport describes an @import of a local stylesheet that was not found.
+// MissingImport describes an @import of a local stylesheet that could not be included.
 type MissingImport struct {
 	Target string
 	// From is the importing file ("" for the entry sheet passed in).
@@ -48,6 +52,8 @@ type MissingImport struct {
 	// Line and Col locate the statement in the importing file.
 	Line, Col int
 	Msg       string
+	// Hint describes a failure other than a missing path.
+	Hint string
 }
 
 // TailwindImportMode selects the handling of Tailwind package imports.
@@ -80,7 +86,9 @@ func InlineImportsWith(css, baseDir string, opts ImportOptions) string {
 		opts.Root = baseDir
 	}
 	st := &importer{opts: opts}
-	body, hoisted := st.inline(css, baseDir, nil, 0)
+	var out strings.Builder
+	hoisted := st.inline(&out, css, baseDir, nil)
+	body := out.String()
 	if len(hoisted) > 0 {
 		body = strings.Join(hoisted, "\n") + "\n" + body
 	}
@@ -92,7 +100,8 @@ func hasImport(css string) bool {
 }
 
 type importer struct {
-	opts ImportOptions
+	opts  ImportOptions
+	files int
 	// viaPackage is set by locate when the file was found by Resolve, i.e.
 	// through a package specifier rather than a path.
 	viaPackage bool
@@ -102,9 +111,12 @@ type importer struct {
 }
 
 func (st *importer) missing(target, format string, args ...any) {
-	msg := fmt.Sprintf(format, args...)
+	st.importFailure(target, "", fmt.Sprintf(format, args...))
+}
+
+func (st *importer) importFailure(target, hint, msg string) {
 	if st.opts.Missing != nil {
-		st.opts.Missing(MissingImport{Target: target, From: st.from, Line: st.line, Col: st.col, Msg: msg})
+		st.opts.Missing(MissingImport{Target: target, From: st.from, Line: st.line, Col: st.col, Msg: msg, Hint: hint})
 		return
 	}
 	st.warn("%s", msg)
@@ -158,11 +170,9 @@ func parseImport(css string, start, end int) (importStmt, bool) {
 	return importStmt{target: target, prelude: strings.TrimSpace(body[i:]), text: strings.TrimSpace(body)}, true
 }
 
-// inline expands the imports of css (a file in dir) and returns the result and
-// the statements (external @import) that must be hoisted to the top of the
-// final sheet.
-func (st *importer) inline(css, dir string, chain []string, depth int) (string, []string) {
-	var out strings.Builder
+// inline writes expanded content in cascade order and returns external
+// imports for hoisting. Ordinary imports share the same output buffer.
+func (st *importer) inline(out *strings.Builder, css, dir string, chain []string) []string {
 	var hoisted []string
 	level, i, last := 0, 0, 0
 	for i < len(css) {
@@ -180,6 +190,16 @@ func (st *importer) inline(css, dir string, chain []string, depth int) (string, 
 				level--
 			}
 			i++
+		// A nested @charset cannot appear inside the assembled sheet.
+		case c == '@' && level == 0 && len(chain) > 0 && hasFoldAt(css, i, "@charset") && isWordEnd(css, i+len("@charset")):
+			end, _ := stmtEnd(css, i)
+			if end < 0 {
+				i++
+				continue
+			}
+			out.WriteString(css[last:i])
+			last = end
+			i = end
 		case c == '@' && level == 0 && hasFoldAt(css, i, "@import") && isWordEnd(css, i+len("@import")):
 			end, _ := stmtEnd(css, i)
 			if end < 0 {
@@ -200,56 +220,55 @@ func (st *importer) inline(css, dir string, chain []string, depth int) (string, 
 			if len(chain) > 0 {
 				st.from = chain[len(chain)-1]
 			}
-			body, hs, keep := st.expand(stmt, dir, chain, depth)
+			hs, keep := st.expand(out, stmt, dir, chain)
 			hoisted = append(hoisted, hs...)
 			if keep {
 				out.WriteString(stmt.text + ";")
-			} else {
-				out.WriteString(body)
 			}
 		default:
 			i++
 		}
 	}
 	out.WriteString(css[last:])
-	return out.String(), hoisted
+	return hoisted
 }
 
 // expand resolves one import. keep is true when the statement must stay as
 // written (it could not be inlined).
-func (st *importer) expand(stmt importStmt, dir string, chain []string, depth int) (body string, hoisted []string, keep bool) {
+func (st *importer) expand(out *strings.Builder, stmt importStmt, dir string, chain []string) (hoisted []string, keep bool) {
 	if strings.ContainsRune(stmt.target, 0) {
 		st.warn("@import %q contains a null byte and was not inlined", stmt.target)
-		return "", nil, true
+		return nil, true
 	}
 	if isExternalImport(stmt.target) {
-		return "", []string{stmt.text + ";"}, false
+		return []string{stmt.text + ";"}, false
 	}
 	if st.opts.Tailwind != TailwindResolve && isTailwindImport(stmt.target) {
-		return "", nil, true
+		return nil, true
 	}
 	abs := st.locate(stmt.target, dir)
 	if abs == "" {
-		return "", nil, true
+		return nil, true
 	}
 	if !st.allowed(abs) {
 		st.warn("@import %q resolves to %s, outside the project root and the allowed import roots, and was not inlined (add its directory to cssImportRoots in krate.config, or import it through a package in node_modules)", stmt.target, abs)
-		return "", nil, true
+		return nil, true
 	}
 	for _, a := range chain {
 		if a == abs {
 			st.warn("circular @import of %q skipped", stmt.target)
-			return "", nil, false
+			return nil, false
 		}
 	}
-	if depth >= maxImportDepth {
-		st.warn("@import %q is nested more than %d levels deep and was not inlined", stmt.target, maxImportDepth)
-		return "", nil, true
+	if len(chain) >= maxImportDepth || st.files >= maxImportFiles {
+		st.importFailure(stmt.target, "flatten long import chains or reduce repeated local imports", fmt.Sprintf("@import %q exceeds the stylesheet expansion limit (%d levels or %d files)", stmt.target, maxImportDepth, maxImportFiles))
+		return nil, true
 	}
+	st.files++
 	data, err := os.ReadFile(abs)
 	if err != nil {
-		st.warn("@import %q could not be read: %v", stmt.target, err)
-		return "", nil, true
+		st.importFailure(stmt.target, "check that the stylesheet exists and is readable", fmt.Sprintf("@import %q could not be read: %v", stmt.target, err))
+		return nil, true
 	}
 	if st.opts.OnRead != nil {
 		st.opts.OnRead(abs)
@@ -259,10 +278,17 @@ func (st *importer) expand(stmt importStmt, dir string, chain []string, depth in
 	if st.opts.RewriteURLs != nil {
 		text = st.opts.RewriteURLs(text, idir)
 	}
-	text, hs := st.inline(text, idir, append(append([]string(nil), chain...), abs), depth+1)
-	text = stripCharset(text)
-
-	wrapped, cond := wrapImportPrelude(stmt.prelude, text)
+	target := out
+	var nested strings.Builder
+	if stmt.prelude != "" {
+		target = &nested
+	}
+	hs := st.inline(target, text, idir, append(chain, abs))
+	if target == out {
+		out.WriteByte('\n')
+		return hs, false
+	}
+	wrapped, cond := wrapImportPrelude(stmt.prelude, nested.String())
 	if cond {
 		// An @import inside a conditional block is invalid, so a conditional
 		// import of a sheet that itself pulls in external stylesheets passes
@@ -273,7 +299,9 @@ func (st *importer) expand(stmt importStmt, dir string, chain []string, depth in
 	} else {
 		hoisted = hs
 	}
-	return wrapped + "\n", hoisted, false
+	out.WriteString(wrapped)
+	out.WriteByte('\n')
+	return hoisted, false
 }
 
 // conditionHoisted attaches the outer import's prelude to an external @import
@@ -363,46 +391,6 @@ func hasDotDotSegment(spec string) bool {
 func fileExists(p string) bool {
 	s, err := os.Stat(p)
 	return err == nil && !s.IsDir()
-}
-
-// stripCharset removes @charset statements from an inlined sheet; they are only
-// valid at the very start of a file.
-func stripCharset(css string) string {
-	if !strings.Contains(strings.ToLower(css), "@charset") {
-		return css
-	}
-	var out strings.Builder
-	level, i, last := 0, 0, 0
-	for i < len(css) {
-		c := css[i]
-		switch {
-		case c == '/' && i+1 < len(css) && css[i+1] == '*':
-			i = skipComment(css, i)
-		case c == '"' || c == '\'':
-			i = cssSkipString(css, i)
-		case c == '{':
-			level++
-			i++
-		case c == '}':
-			if level > 0 {
-				level--
-			}
-			i++
-		case c == '@' && level == 0 && hasFoldAt(css, i, "@charset") && isWordEnd(css, i+len("@charset")):
-			end, _ := stmtEnd(css, i)
-			if end < 0 {
-				i++
-				continue
-			}
-			out.WriteString(css[last:i])
-			last = end
-			i = end
-		default:
-			i++
-		}
-	}
-	out.WriteString(css[last:])
-	return out.String()
 }
 
 // wrapImportPrelude applies an `@import` prelude (`layer`, `layer(name)`,

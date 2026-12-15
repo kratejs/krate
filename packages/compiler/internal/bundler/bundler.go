@@ -2406,9 +2406,9 @@ func resolveWorkerPath(importer, candidate, root string) string {
 }
 
 // dynamicImportSourceExts are the source extensions a dynamic `import()`
-// target may have. Anything else (css, assets, json, bare packages) is left
+// target may have. Anything else (css, assets, json) is left
 // untouched so we never rewrite an import to a chunk we can't build.
-var dynamicImportSourceExts = map[string]bool{".ts": true, ".tsx": true, ".js": true, ".jsx": true}
+var dynamicImportSourceExts = map[string]bool{".ts": true, ".tsx": true, ".js": true, ".jsx": true, ".mjs": true, ".cjs": true}
 
 // rewriteDynamicImportRefs scans every bundled module for a dynamic
 // `import('<spec>')` whose specifier resolves to a real source file. The target
@@ -2634,7 +2634,13 @@ func rewriteDynamicImportCallee(arg *ast.Expr, b *Bundler, importer string) {
 	if candidate == "" {
 		return
 	}
-	abs := resolveDynamicImportPath(importer, candidate, b.root)
+	var abs string
+	if isBareSpecifier(candidate) || strings.HasPrefix(candidate, "#") {
+		// Use the same aliases and browser export conditions as static imports.
+		abs = b.Resolve(importer, candidate)
+	} else {
+		abs = resolveDynamicImportPath(importer, candidate, b.root)
+	}
 	if abs == "" {
 		return
 	}

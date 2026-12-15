@@ -267,7 +267,7 @@ func (c *buildDiskCache) setEnvHash(envHash string) {
 // diskCacheSchema is bumped whenever the shape or the semantics of cached page
 // output change (e.g. new emit passes such as DCE or source maps) so entries
 // written by an older pipeline can never be replayed.
-var diskCacheSchema = "13"
+var diskCacheSchema = "14"
 
 var (
 	buildStampOnce  sync.Once

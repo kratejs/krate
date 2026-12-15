@@ -176,3 +176,30 @@ func TestImageDropsWebPLargerThanTheOriginal(t *testing.T) {
 		}
 	}
 }
+
+func TestImageCacheRejectsChangedMalformedSource(t *testing.T) {
+	for name, page := range map[string]string{
+		"direct":  `export default function Page(){return <Image src="/small.png" alt="x" width={96}/>}`,
+		"wrapper": `function Frame(props){return <Image {...props}/>};export default function Page(){return <Frame src="/small.png" alt="x" width={96}/>}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var cfg *config.Config
+			html, root, err := buildImagePage(t, page, func(c *config.Config) { cfg = c })
+			if err != nil || !strings.Contains(html, "/_krate/images/") {
+				t.Fatalf("initial image build: %v %s", err, html)
+			}
+			writeFileRel(t, root, "public/small.png", "truncated")
+			if err := New(root, cfg).BuildAll(); err == nil || !strings.Contains(err.Error(), "cannot be processed") {
+				t.Fatalf("expected transform failure, got %v", err)
+			}
+			writePNG(t, filepath.Join(root, "public", "small.png"), solidImage(256, 128))
+			if err := New(root, cfg).BuildAll(); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(filepath.Join(cfg.OutDir, "index.html"))
+			if err != nil || string(data) == html || !strings.Contains(string(data), "/_krate/images/") {
+				t.Fatalf("image did not recover: %v", err)
+			}
+		})
+	}
+}

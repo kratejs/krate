@@ -209,12 +209,65 @@ func (b *Builder) executeGenerateStaticParams(pagePath string, bnd *bundler.Bund
 	// Only generateStaticParams and what it depends on need to run; the page's
 	// component tree and its imports stay out unless the closure cannot be cut.
 	if sl, ok := sliceModule(abs, []string{"generateStaticParams"}); ok {
+		if sets, ok := b.collectionSlugParams(sl, bnd); ok {
+			return sets, nil
+		}
 		virtual := map[string]string{sl.Path: sl.Source}
 		if sets, err := b.runStaticParams(abs, sl.Path, bnd, virtual); err == nil {
 			return sets, nil
 		}
 	}
 	return b.runStaticParams(abs, abs, bnd, nil)
+}
+
+// collectionSlugParams avoids loading every collection body into the JS
+// engine just to enumerate one collection. Only accept an isolated export
+// that maps each entry directly to {slug: entry.slug}.
+func (b *Builder) collectionSlugParams(sl moduleSlice, bnd *bundler.Bundler) ([]map[string]string, bool) {
+	if len(b.contentCollections) == 0 || bnd == nil {
+		return nil, false
+	}
+	prog, err := parseSourceFile(sl.Path, []byte(sl.Source))
+	if err != nil || len(prog.Body) != 2 {
+		return nil, false
+	}
+	imp, ok := prog.Body[0].(*ast.ImportStmt)
+	if !ok || imp.Default != "" || imp.Namespace != "" || len(imp.Named) != 1 || imp.Named[0].Remote != "getCollection" || imp.Named[0].Local != "getCollection" {
+		return nil, false
+	}
+	spec := strings.Trim(imp.Source, "\"'")
+	if b.contentMods[spec] != b.contentModulePath() || bnd.ResolveForNode(sl.Path, spec) != b.contentModulePath() {
+		return nil, false
+	}
+	ex, ok := prog.Body[1].(*ast.ExportStmt)
+	if !ok {
+		return nil, false
+	}
+	fn, ok := ex.Declaration.(*ast.FnDecl)
+	if !ok || fn.Name != "generateStaticParams" || fn.Generator || len(fn.Params) != 0 || len(fn.Body) != 1 {
+		return nil, false
+	}
+	ret, ok := fn.Body[0].(*ast.ReturnStmt)
+	if !ok {
+		return nil, false
+	}
+	call, ok := ret.Value.(*ast.CallExpr)
+	if !ok {
+		return nil, false
+	}
+	name, param, val := directCollectionCallback(call, "map")
+	entries, found := b.contentCollections[name]
+	obj, ok := val.(*ast.ObjectExpr)
+	if !found || !ok || !slugProjection(obj, param) || obj.Properties[0].Key != "slug" {
+		return nil, false
+	}
+	// Match content.CollectionJSFields ordering even for custom loaders.
+	sets := make([]map[string]string, len(entries))
+	for i, e := range entries {
+		sets[i] = map[string]string{"slug": e.Slug}
+	}
+	sort.Slice(sets, func(i, j int) bool { return sets[i]["slug"] < sets[j]["slug"] })
+	return sets, true
 }
 
 // runStaticParams evaluates generateStaticParams of the module at target (the
@@ -871,7 +924,7 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 		opts := b.irBuildOptions()
 		opts.PageParams = spp.Params
 		opts.RoutePath = routePathFor(spp.PagePath, b.Cfg.PagesDir, spp.Params)
-		applyModuleBindings(&opts, b.Root, entryModule.Path, entryModule.Program, extraPrograms)
+		applyModuleBindings(&opts, b.Root, entryModule.Path, entryModule.Program, b.pageBindingSources(entryModule.Program, extraPrograms))
 		b.applyClientModuleStmts(&opts, bundle, entryModule)
 		opts.ExternalImports = externalByLocal
 		opts.LocalComponentImports = localImports

@@ -473,7 +473,8 @@ type Builder struct {
 	// progIconDiags holds the unresolved <Icon> diagnostics of each program.
 	progIconDiags sync.Map
 	// progImageDiags holds the <Image> diagnostics of each transformed program.
-	progImageDiags sync.Map
+	progImageDiags  sync.Map
+	progImageInputs sync.Map // *ast.Program -> imageInputs
 
 	// diskCache persists per-page outputs across runs (see diskcache.go).
 	diskCache *buildDiskCache
@@ -781,6 +782,7 @@ func (b *Builder) forgetPrograms(progs []*ast.Program) {
 		b.paramBindings.Delete(p)
 		b.progIconDiags.Delete(p)
 		b.progImageDiags.Delete(p)
+		b.progImageInputs.Delete(p)
 	}
 }
 
@@ -802,6 +804,7 @@ func (b *Builder) forgetStalePrograms() {
 	stale(&b.deferInline)
 	stale(&b.progIconDiags)
 	stale(&b.progImageDiags)
+	stale(&b.progImageInputs)
 }
 
 // ensureTransformed applies the universal AST transforms (icons, images, spread
@@ -3424,7 +3427,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 			// so its slot ids are namespaced like a layout's.
 			pageOpts.IDPrefix = b.layoutIDPrefix(page)
 		}
-		applyModuleBindings(&pageOpts, b.Root, entryModule.Path, entryModule.Program, extraPrograms)
+		applyModuleBindings(&pageOpts, b.Root, entryModule.Path, entryModule.Program, b.pageBindingSources(entryModule.Program, extraPrograms))
 		b.applyClientModuleStmts(&pageOpts, bundle, entryModule)
 		pageOpts.ExternalImports = externalByLocal
 		pageOpts.LocalComponentImports = localImports
@@ -4143,6 +4146,20 @@ func (b *Builder) maybeStoreDiskPage(page string, r *PageResult, deps []string, 
 			d = filepath.Join(b.Root, d)
 		}
 		absDeps = append(absDeps, filepath.Clean(d))
+	}
+	// A public <Image> can change without a module edit. Do not cache
+	// deferred wrappers until their per-call dependencies are known.
+	for _, mod := range bundle.Modules {
+		if mod == nil || mod.Program == nil {
+			continue
+		}
+		if v, ok := b.progImageInputs.Load(mod.Program); ok {
+			inputs := v.(imageInputs)
+			if inputs.deferred {
+				return
+			}
+			absDeps = append(absDeps, inputs.paths...)
+		}
 	}
 	keyDeps := c.keyDeps(absDeps)
 	scope := extra.scope
