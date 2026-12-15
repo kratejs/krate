@@ -193,11 +193,13 @@ func (d *devContentInputs) reconcile(budget int) []string {
 		if info == nil && f.info == nil {
 			continue
 		}
-		if same {
+		if same && (info == nil || !info.IsDir()) {
 			continue
 		}
-		// Only enumerate directories whose identity or metadata changed.
-		// Ignore editor scratch files. Known children get their own checks.
+		// Enumerate directories even when metadata appears unchanged: on
+		// Windows NTFS directory Size is 0 and ModTime has ~15.6 ms
+		// granularity, so a new entry created right after an ignored file can
+		// leave the directory's metadata identical.
 		if info != nil && info.IsDir() && f.info != nil && f.info.IsDir() && os.SameFile(f.info, info) {
 			children, err := os.ReadDir(f.path)
 			if err != nil {

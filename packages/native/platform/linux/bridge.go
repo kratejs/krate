@@ -71,6 +71,16 @@ var (
 
 func (w *pipeWriter) Header() http.Header { return w.header }
 
+// WebKitGTK can hold the last chunk of a burst until more data arrives.
+// Returning a short idle delay lets the signal handler emit one empty flush
+// frame after a burst goes quiet.
+func (*pipeWriter) WaitSignalFlush(ctx context.Context) time.Duration {
+	if ctx.Err() != nil {
+		return 0
+	}
+	return 25 * time.Millisecond
+}
+
 func (w *pipeWriter) WriteHeader(code int) {
 	if code >= 100 && code < 200 && code != 101 {
 		return
