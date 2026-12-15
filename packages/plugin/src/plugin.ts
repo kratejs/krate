@@ -78,6 +78,10 @@ export interface PluginDescriptor<Options = Record<string, unknown>> {
  * Go-plugin npm descriptor: the `module.exports` factory shape that declares a
  * native runtime + per-platform binaries. Krate discovers this by bundling and
  * running the module once (internal/plugin/gohook.go `runJSManifest`).
+ *
+ * @deprecated Go plugins are deprecated as of Krate 0.6.0 and will be removed
+ * in a future release. Use JavaScript/TypeScript plugins (`PluginDescriptor`
+ * and `definePlugin`) instead.
  */
 export interface GoPluginDescriptor<Options = Record<string, unknown>>
   extends PluginDescriptor<Options> {
@@ -129,6 +133,10 @@ export function definePluginHooks<Options = unknown>(
 /**
  * Identity helper for authoring a Go-plugin npm descriptor (the `module.exports`
  * factory shape that declares `runtime: "go"` + per-platform binaries).
+ *
+ * @deprecated Go plugins are deprecated as of Krate 0.6.0 and will be removed
+ * in a future release. Use JavaScript/TypeScript plugins with `definePlugin`
+ * instead.
  *
  * @example
  * export default function demoGoPlugin() {

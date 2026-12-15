@@ -5,7 +5,15 @@ detailed changelog. This file records the release train at a glance: each releas
 lists what breaks first, then what is new, fixed and security-relevant. Upgrading
 from 0.4? Read [Upgrading](https://krate.js.org/docs/guides/upgrading/#from-04-to-05).
 
-## Unreleased
+## 0.6.0 (2026-12-15)
+
+### Deprecated
+
+- **Go plugins** (`runtime: "go"`, HashiCorp `go-plugin`, `packages/compiler/pluginsdk`, and `defineGoPlugin`) are
+  deprecated and will be removed in a future release. Use JavaScript/TypeScript plugins (`definePlugin` /
+  `definePluginHooks`) instead.
+- **Go components** (`go.componentDirs` / `*.server.go` / `*.go` components) are deprecated and will be removed in
+  a future release. Use TSX Server Components or React components instead. Go API routes remain supported.
 
 ### Added
 

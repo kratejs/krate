@@ -1185,6 +1185,10 @@ relative `url()` to have the build copy and content-hash them.
 
 ## Go (components & API routes)
 
+:::warning Deprecated
+Go components (`go.componentDirs`) are deprecated as of Krate 0.6.0 and will be removed in a future release. Use TSX Server Components instead. Go API routes (`go.apiDirs`) remain supported.
+:::
+
 ```typescript
 go: {
   enabled: true,                          // default true
