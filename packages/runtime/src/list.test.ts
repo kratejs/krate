@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { krateList } from './list.js';
+import { krateBindList, krateList } from './list.js';
 import { h } from './dom.js';
 import { createSignal, krateFlushSync } from './signal.js';
 
@@ -77,5 +77,72 @@ describe('krateList object keys', () => {
     krateFlushSync();
     expect(spy.mock.calls.some((c) => String(c[0]).includes('same key'))).toBe(true);
     spy.mockRestore();
+  });
+});
+
+describe('keyed row updates', () => {
+  it('keeps duplicate keys separate from explicit keys containing the old suffix', () => {
+    const warn = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const values = ['x', 'x', 'x\u00001'];
+      const [items, setItems] = createSignal(values);
+      const ul = document.createElement('ul');
+      ul.appendChild(krateList(items, (i) => i, (get: any) => h('li', null, () => get()), 1).mount());
+      const nodes = Array.from(ul.children);
+      setItems(values.slice());
+      krateFlushSync();
+      expect(Array.from(ul.children, (n) => n.textContent)).toEqual(values);
+      expect(ul.children[1]).toBe(nodes[1]);
+      expect(ul.children[2]).toBe(nodes[2]);
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('updates a stable key in place and evaluates keys once even on a late mismatch', () => {
+    const [items, setItems] = createSignal([{ id: 1, text: 'a' }, { id: 2, text: 'b' }]);
+    const key = vi.fn((item: any) => item.id);
+    const ul = document.createElement('ul');
+    ul.appendChild(krateList(items, key, (get: any) => h('li', null, () => get().text), 1).mount());
+    const first = ul.firstElementChild;
+    setItems([{ id: 1, text: 'A' }, { id: 2, text: 'B' }]);
+    krateFlushSync();
+    expect(ul.textContent).toBe('AB');
+    setItems([{ id: 1, text: 'C' }, { id: 3, text: 'D' }]);
+    krateFlushSync();
+    expect(ul.textContent).toBe('CD');
+    expect(ul.firstElementChild).toBe(first);
+    expect(key).toHaveBeenCalledTimes(6);
+  });
+});
+
+describe('keyed hydration and order changes', () => {
+  it('adopts an unknown server key by position without stealing an explicit match', () => {
+    const ul = document.createElement('ul');
+    ul.innerHTML = '<!--k:7--><!--k:7:$x--><li>a</li><!--/k:7:$x--><!--k:7:$b--><li>b</li><!--/k:7:$b--><!--/k:7-->';
+    const [a, b] = Array.from(ul.children);
+    const [items, setItems] = createSignal(['a', 'b']);
+    krateBindList(ul.firstChild as Comment, items, (i) => i, (item) => h('li', null, String(item)), 0);
+    expect(ul.children[0]).toBe(a);
+    expect(ul.children[1]).toBe(b);
+    setItems(['b', 'a']);
+    krateFlushSync();
+    expect(ul.children[0]).toBe(b);
+    expect(ul.children[1]).toBe(a);
+  });
+
+  it('renders new values for stable keys in value mode and refreshes indices after moves', () => {
+    const [items, setItems] = createSignal([{ id: 1, text: 'a' }, { id: 2, text: 'b' }]);
+    const ul = document.createElement('ul');
+    ul.appendChild(krateList(items, (r: any) => r.id, (r: any, i) => h('li', null, String(i) + r.text), 0).mount());
+    const second = ul.lastElementChild;
+    setItems([{ id: 1, text: 'A' }, items()[1]]);
+    krateFlushSync();
+    expect(ul.textContent).toBe('0A1b');
+    expect(ul.lastElementChild).toBe(second);
+    setItems(items().slice().reverse());
+    krateFlushSync();
+    expect(ul.textContent).toBe('0b1A');
   });
 });

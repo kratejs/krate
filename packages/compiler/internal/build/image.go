@@ -284,8 +284,16 @@ func (l *imageLowerer) children(children []ast.JSXChild) {
 // lowerImageLate is the irtree hook: every prop is resolved by now, so an
 // unresolvable one is an error rather than a reason to wait.
 func (b *Builder) lowerImageLate(el *ast.JSXElement) (*ast.JSXElement, []irtree.HookDiag) {
+	return b.lowerImageWithDeps(el, nil)
+}
+
+func (b *Builder) lowerImageWithDeps(el *ast.JSXElement, deps *[]string) (*ast.JSXElement, []irtree.HookDiag) {
 	l := &imageLowerer{b: b, scope: imageScope{}}
 	out := l.lower(el)
+	b.registerImageOutputs(l.inputs.paths)
+	if deps != nil {
+		*deps = append(*deps, l.inputs.paths...)
+	}
 	var ds []irtree.HookDiag
 	for _, d := range l.diags {
 		ds = append(ds, irtree.HookDiag{Code: d.code, Msg: d.msg, Hint: d.hint, Warning: d.warn})
@@ -553,6 +561,17 @@ func (l *imageLowerer) lower(orig *ast.JSXElement) *ast.JSXElement {
 			}
 			return nil
 		}
+	}
+
+	// Include the generated files in the page key as well as the source.
+	// A missing cached variant must force lowering again on the next build.
+	for _, set := range [][]imageproc.SrcsetEntry{result.Fallback, result.WebP} {
+		for _, entry := range set {
+			l.inputs.paths = append(l.inputs.paths, filepath.Join(b.Root, ".krate", "cache", "images", filepath.Base(entry.FilePath)))
+		}
+	}
+	if result.MetaPath != "" {
+		l.inputs.paths = append(l.inputs.paths, result.MetaPath)
 	}
 
 	if autoSizes && result.Width > 0 {

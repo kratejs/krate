@@ -658,6 +658,7 @@ func (b *Builder) processChanges(changed []string, hub *DevHub) {
 	pagesToBuild = uniqueStrings(pagesToBuild)
 
 	var routes []string
+	var patch map[string][]devTextPatch
 	var diags []diag.Diagnostic
 	addDiags := func(prefix string, err error) {
 		for _, d := range DiagnosticsFromError(err) {
@@ -712,7 +713,31 @@ func (b *Builder) processChanges(changed []string, hub *DevHub) {
 			b.devAct.SetKind(BuildKindPartial)
 		}
 		b.devAct.SetPages(len(pagesToBuild))
-		if _, err := b.BuildPages(pagesToBuild); err != nil {
+		var before map[string][]byte
+		if hub != nil && !cssOnly && !goAPIChanged && len(apiToBuild) == 0 && len(routes) <= 8 && len(routes) == len(pagesToBuild) && hub.staticEditsAllowed() {
+			before = make(map[string][]byte)
+			for _, route := range routes {
+				if data := b.devLabelSource(route); data != nil {
+					before[route] = data
+				}
+			}
+		}
+		results, err := b.BuildPages(pagesToBuild)
+		if err == nil && len(before) > 0 && len(results) == len(routes) {
+			patch = make(map[string][]devTextPatch)
+			for _, r := range results {
+				if r == nil || r.Mode != RenderSSG || r.ServerPage {
+					continue
+				}
+				route := devRouteLabel(r.Page, b.Cfg.PagesDir)
+				if old := before[route]; old != nil {
+					if edits := devLabelPatch(old, b.devLabelSource(route)); len(edits) > 0 {
+						patch[route] = edits
+					}
+				}
+			}
+		}
+		if err != nil {
 			fmt.Fprintf(b.stderr(), "  %sUI Compilation Error: %v%s\n", cRed, err, cReset)
 			addDiags("UI: ", err)
 		}
@@ -777,7 +802,7 @@ func (b *Builder) processChanges(changed []string, hub *DevHub) {
 	}
 
 	if hub != nil {
-		hub.Publish(DevEvent{Type: "reload", Routes: routes, Diagnostics: diags, CSSOnly: cssOnly && len(diags) == 0})
+		hub.Publish(DevEvent{Type: "reload", Routes: routes, Diagnostics: diags, textPatch: patch, CSSOnly: cssOnly && len(diags) == 0})
 	}
 }
 

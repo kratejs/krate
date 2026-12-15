@@ -239,26 +239,9 @@ func (b *Builder) collectionSlugParams(sl moduleSlice, bnd *bundler.Bundler) ([]
 	if b.contentMods[spec] != b.contentModulePath() || bnd.ResolveForNode(sl.Path, spec) != b.contentModulePath() {
 		return nil, false
 	}
-	ex, ok := prog.Body[1].(*ast.ExportStmt)
-	if !ok {
-		return nil, false
-	}
-	fn, ok := ex.Declaration.(*ast.FnDecl)
-	if !ok || fn.Name != "generateStaticParams" || fn.Generator || len(fn.Params) != 0 || len(fn.Body) != 1 {
-		return nil, false
-	}
-	ret, ok := fn.Body[0].(*ast.ReturnStmt)
-	if !ok {
-		return nil, false
-	}
-	call, ok := ret.Value.(*ast.CallExpr)
-	if !ok {
-		return nil, false
-	}
-	name, param, val := directCollectionCallback(call, "map")
+	name, _ := slugEnumerator(prog.Body[1])
 	entries, found := b.contentCollections[name]
-	obj, ok := val.(*ast.ObjectExpr)
-	if !found || !ok || !slugProjection(obj, param) || obj.Properties[0].Key != "slug" {
+	if name == "" || !found {
 		return nil, false
 	}
 	// Match content.CollectionJSFields ordering even for custom loaders.
@@ -268,6 +251,51 @@ func (b *Builder) collectionSlugParams(sl moduleSlice, bnd *bundler.Bundler) ([]
 	}
 	sort.Slice(sets, func(i, j int) bool { return sets[i]["slug"] < sets[j]["slug"] })
 	return sets, true
+}
+
+func slugEnumerator(stmt ast.Stmt) (string, *ast.CallExpr) {
+	ex, ok := stmt.(*ast.ExportStmt)
+	if !ok {
+		return "", nil
+	}
+	fn, ok := ex.Declaration.(*ast.FnDecl)
+	if !ok || fn.Name != "generateStaticParams" || fn.Generator || len(fn.Params) != 0 || len(fn.Body) != 1 {
+		return "", nil
+	}
+	ret, ok := fn.Body[0].(*ast.ReturnStmt)
+	if !ok {
+		return "", nil
+	}
+	call, ok := ret.Value.(*ast.CallExpr)
+	if !ok {
+		return "", nil
+	}
+	name, param, val := directCollectionCallback(call, "map")
+	obj, ok := val.(*ast.ObjectExpr)
+	if name == "" || !ok || !slugProjection(obj, param) || obj.Properties[0].Key != "slug" {
+		return "", nil
+	}
+	return name, call
+}
+
+// pruneSlugEnumerator runs only on the fresh program of a concrete route,
+// after pageContentReads has checked imports and captured dependencies.
+// The template has already enumerated every slug. Inlining that same array
+// in each expansion would retain one AST node per slug per generated page.
+// Keep the original code for observable uses, including source references
+// (such as re-exports) that are not Identifier nodes in the syntax tree.
+func pruneSlugEnumerator(prog *ast.Program, source, collection string) {
+	const name = "generateStaticParams"
+	if strings.Count(source, name) != 1 || countIdentifier(prog.Body, "eval") != 0 {
+		return
+	}
+	for i, stmt := range prog.Body {
+		base, call := slugEnumerator(stmt)
+		if call != nil && base == collection && onlyEnumeratesRoutes(prog, call) {
+			prog.Body = append(prog.Body[:i:i], prog.Body[i+1:]...)
+			return
+		}
+	}
 }
 
 // runStaticParams evaluates generateStaticParams of the module at target (the
@@ -853,6 +881,9 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 	substituteParamBindings(entryModule.Program, spp.Params)
 	b.paramBindings.Store(entryModule.Program, paramPatternBindings(entryModule.Program, spp.Params))
 	scope := b.pageContentReads(entryModule, bundle, bnd)
+	if scope != nil && scope.Collection != "" {
+		pruneSlugEnumerator(entryModule.Program, entryModule.SourceCode, scope.Collection)
+	}
 	b.InlineContent(entryModule.Program)
 	pageLang := detectPageLang(entryModule.Program)
 

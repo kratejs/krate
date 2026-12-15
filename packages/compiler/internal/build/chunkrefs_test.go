@@ -164,7 +164,10 @@ func TestCheckChunkRefsFailsBuild(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dist, "index.html"), []byte(`<script type="module" src="/chunks/island_0123456789ab.js"></script>`), 0644); err != nil {
 		t.Fatal(err)
 	}
-	err := b.checkChunkRefs()
+	if err := b.checkChunkRefs(map[string]bool{"index.html": true}); err != nil {
+		t.Fatalf("public HTML must be excluded: %v", err)
+	}
+	err := b.checkChunkRefs(nil)
 	var d diag.Diagnostic
 	if !errors.As(err, &d) || d.Code != diag.CodeChunkMissing {
 		t.Fatalf("checkChunkRefs = %v, want a %s diagnostic", err, diag.CodeChunkMissing)

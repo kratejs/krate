@@ -288,41 +288,63 @@ function captureFocus(scope: Node | null): (() => void) | null {
   };
 }
 
+function updateItem(row: Row, item: unknown): void {
+  if (row.item !== item) {
+    row.item = item;
+    if (row.setItem) row.setItem(() => item);
+  }
+}
+
 function update(state: ListState, items: unknown[]): void {
   const { end, keyFn } = state;
   const parent = end.parentNode as Node;
   const oldRows = state.rows;
   const n = items.length;
 
-  // Keys, with duplicates made unique: the first occurrence keeps the key.
+  // Match the entire live sequence before changing any signals. A duplicate
+  // has a synthetic key that keyOf cannot produce, so it still goes through
+  // the normal warning and matching path. Evaluate each key exactly once.
   const keys = new Array<string>(n);
-  const seen = new Map<string, number>();
-  let dups: string[] | null = null;
+  let stable = n === oldRows.length;
   for (let i = 0; i < n; i++) {
-    let k = keyOf(keyFn, items[i], i);
-    const count = seen.get(k);
-    if (count !== undefined) {
-      (dups || (dups = [])).push(k);
-      seen.set(k, count + 1);
-      k = k + '\u0000' + count;
-    } else {
-      seen.set(k, 1);
+    const k = keys[i] = keyOf(keyFn, items[i], i);
+    if (stable) {
+      const row = oldRows[i];
+      stable = row.live && row.key === k && (state.accessor || row.item === items[i]);
     }
-    keys[i] = k;
   }
-  if (dups) warnDuplicates(dups);
+  if (stable) {
+    if (state.accessor) {
+      for (let i = 0; i < n; i++) updateItem(oldRows[i], items[i]);
+    }
+    return;
+  }
 
-  const oldByKey = new Map<string, number>();
-  for (let i = 0; i < oldRows.length; i++) oldByKey.set(oldRows[i].key, i);
+  // Index the next rows once. Duplicate occurrences have their own
+  // namespace, disjoint from explicit, positional and object keys.
+  const positions = new Map<string, number>();
+  let duplicates: Map<string, number> | undefined;
+  const warnings: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const k = keys[i];
+    if (positions.has(k)) {
+      warnings.push(k);
+      duplicates ??= new Map();
+      const count = (duplicates.get(k) ?? 0) + 1;
+      duplicates.set(k, count);
+      keys[i] = '!' + count + ':' + k;
+    }
+    positions.set(keys[i], i);
+  }
+  if (warnings.length) warnDuplicates(warnings);
 
   // Server-rendered rows whose key no new item wants are adopted by position,
   // so a key the build could not compute still hydrates without re-rendering.
-  for (let i = 0; i < n && i < oldRows.length; i++) {
-    const row = oldRows[i];
-    if (!row.live && !seen.has(row.key) && !oldByKey.has(keys[i])) {
-      oldByKey.delete(row.key);
-      row.key = keys[i];
-      oldByKey.set(row.key, i);
+  if (oldRows.length && !oldRows[0].live) {
+    const serverKeys = new Set(oldRows.map((row) => row.key));
+    for (let i = 0; i < n && i < oldRows.length; i++) {
+      const row = oldRows[i];
+      if (!positions.has(row.key) && !serverKeys.has(keys[i])) row.key = keys[i];
     }
   }
 
@@ -330,10 +352,10 @@ function update(state: ListState, items: unknown[]): void {
   const next = new Array<Row | null>(n);
   const sources = new Int32Array(n).fill(-1);
   const kept = new Uint8Array(oldRows.length);
-  for (let i = 0; i < n; i++) {
-    const oi = oldByKey.get(keys[i]);
-    if (oi === undefined) continue;
+  for (let oi = 0; oi < oldRows.length; oi++) {
     const row = oldRows[oi];
+    const i = positions.get(row.key);
+    if (i === undefined) continue;
     const item = items[i];
     if (row.live && !state.accessor && (row.item !== item || (state.usesIndex && row.index !== i))) {
       // Value mode cannot update a row in place: re-render it.
@@ -362,10 +384,7 @@ function update(state: ListState, items: unknown[]): void {
       adoptRow(state, row, item, i);
       continue;
     }
-    if (row.item !== item) {
-      row.item = item;
-      if (row.setItem) row.setItem(() => item);
-    }
+    updateItem(row, item);
     if (row.index !== i) {
       row.index = i;
       if (row.setIndex) row.setIndex(i);

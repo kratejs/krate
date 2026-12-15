@@ -259,6 +259,16 @@ krate dev --port 4000           # fails with an error if 4000 is busy
 - Uses SSE hot reload to push updates to open tabs after a short (75 ms)
   debounce. Continuous writes trigger periodic builds. Stylesheet-only edits
   can swap the CSS without reloading the page.
+- For small static page edits, Krate can update multiple text labels in
+  place, including labels from a shared component. Adding or removing plain
+  inline emphasis such as `<em>` or `<strong>` can also preserve local state.
+  Krate checks the rendered document and the live text before applying
+  the batch. Changed scripts, attributes, unsupported markup or mismatched
+  text trigger the usual reload. Use matching CLI and runtime versions.
+- During a rebuild, an anonymous static HTML probe may receive a previously
+  completed page marked with `X-Krate-Dev-Snapshot: previous` and
+  `Cache-Control: no-store`. Check for the saved content when measuring
+  freshness. Browser navigations still wait for publication.
 - Reconnecting tabs use the last event ID to catch up after a missed build.
   Browsers that expose navigation `Server-Timing` also catch edits between
   loading the HTML and opening the first event stream. Use the matching

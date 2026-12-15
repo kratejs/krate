@@ -1297,6 +1297,27 @@ func applyConfigProp(cfg *Config, key string, val interface{}) error {
 				case float64:
 					cfg.SSR.APIWorkers = int(n)
 				}
+			case "apiRouteWorkers":
+				routes, ok := v.(map[string]interface{})
+				if !ok {
+					return fmt.Errorf("ssr.apiRouteWorkers must be an object")
+				}
+				cfg.SSR.APIRouteWorkers = make(map[string]int, len(routes))
+				for file, count := range routes {
+					var n int
+					switch x := count.(type) {
+					case int64:
+						n = int(x)
+					case float64:
+						if float64(int(x)) == x {
+							n = int(x)
+						}
+					}
+					if n < 1 {
+						return fmt.Errorf("ssr.apiRouteWorkers[%q] must be a positive integer", file)
+					}
+					cfg.SSR.APIRouteWorkers[file] = n
+				}
 			case "apiIsolation":
 				if b, ok := v.(bool); ok {
 					cfg.SSR.APIIsolation = b

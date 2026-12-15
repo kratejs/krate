@@ -2006,6 +2006,10 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 			// production reuses stateful workers for throughput.
 			isolation := cfg.SSR.APIIsolation || hub != nil
 			apiRT.SetPool(cfg.SSR.APIWorkers, isolation)
+			if !isolation {
+				apiRT.SetRouteWorkers(cfg.SSR.APIRouteWorkers)
+			}
+			defer apiRT.Close()
 			apiRT.SetFeatures(loadAPIRouteFeatures(root))
 			apiRT.SetRouteTimeouts(apiBudgets)
 		}
@@ -2322,6 +2326,23 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 		staticServer = serveIndexInPlace(absOut, staticServer)
 	}
 
+	// Do not cache any path subject to middleware, interception, rewriting
+	// or user-agent selection. Header and CORS handling remain outside the gate.
+	if hub != nil && !uaOn && len(cfg.Rewrites) == 0 && len(cfg.DevServer.Proxy) == 0 && !middlewareRequired {
+		plain := true
+		for _, p := range cfg.Plugins {
+			if p.Module != "" {
+				plain = false
+			}
+		}
+		if plain {
+			snapshots := &devSnapshots{allowed: func() bool { return !gate.fileExists() }}
+			hub.snapshots.Store(snapshots)
+			defer hub.snapshots.CompareAndSwap(snapshots, nil)
+			staticServer = hub.recordStatic(staticServer)
+		}
+	}
+
 	handlerWith404 := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if hub != nil && serveRetiredChunk(w, r, root, absOut) {
 			return
@@ -2559,9 +2580,10 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 					case len(routes) > 0:
 						// Partial reload: send affected page routes
 						data, _ := json.Marshal(struct {
-							Pages   []string `json:"pages"`
-							CSSOnly bool     `json:"cssOnly,omitempty"`
-						}{routes, ev.CSSOnly})
+							Pages     []string                  `json:"pages"`
+							CSSOnly   bool                      `json:"cssOnly,omitempty"`
+							TextPatch map[string][]devTextPatch `json:"textPatch,omitempty"`
+						}{routes, ev.CSSOnly, ev.textPatch})
 						fmt.Fprintf(w, "event: reload\ndata: %s\n\n", data)
 					default:
 						// A reload with no diagnostics also clears any error
@@ -3400,23 +3422,53 @@ func loggingMiddleware(next http.Handler) http.Handler {
 }
 
 func copyDirToOut(src, dst string) ([]string, error) {
+	return copyPublicDir(src, dst, "")
+}
+
+func copyPublicDir(src, dst, previous string) ([]string, error) {
+	// The old output is a private staging directory. Walk only the current
+	// source tree. Deleted assets and old generated files stay behind. Never
+	// walk through a symlink in the old output, even one above the file.
+	reusable := make(map[string]bool)
 	var copied []string
 	// Bound both in-flight buffers and open files on asset-heavy sites. Keep
-	// the manifest in walk order and copy large or nonregular files serially.
+	// the manifest in walk order and serialize large reads and nonregular files.
 	var pending []string
+	var large sync.Mutex
 	copyOne := func(rel string) error {
-		data, err := os.ReadFile(filepath.Join(src, rel))
+		f, err := os.Open(filepath.Join(src, rel))
 		if err != nil {
 			return err
 		}
-		return fsutil.WriteFileAtomic(filepath.Join(dst, rel), data, 0644)
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		if info.Size() > 1<<20 {
+			large.Lock()
+			defer large.Unlock()
+		}
+		var buf bytes.Buffer
+		buf.Grow(int(min(info.Size(), 1<<20)) + bytes.MinRead)
+		_, err = buf.ReadFrom(f)
+		data := buf.Bytes()
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if previous != "" && reusable[filepath.Dir(rel)] &&
+			reusePublicAsset(filepath.Join(previous, rel), target, data) {
+			return nil
+		}
+		return fsutil.WriteFileAtomic(target, data, 0644)
 	}
 	flush := func() error {
 		if len(pending) == 0 {
 			return nil
 		}
 		workers := min(8, len(pending))
-		err := parallel(workers, func(worker int) error {
+		err := parallelLimit(workers, workers, func(worker int) error {
 			for i := worker; i < len(pending); i += workers {
 				if err := copyOne(pending[i]); err != nil {
 					return err
@@ -3430,7 +3482,7 @@ func copyDirToOut(src, dst string) ([]string, error) {
 		pending = pending[:0]
 		return err
 	}
-	err := filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
+	err := filepath.WalkDir(src, func(path string, info os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -3447,12 +3499,26 @@ func copyDirToOut(src, dst string) ([]string, error) {
 			}
 			return nil
 		}
-		target := filepath.Join(dst, rel)
 		if info.IsDir() {
-			return os.MkdirAll(target, 0755)
+			if previous != "" && (rel == "." || reusable[filepath.Dir(rel)]) {
+				old, err := os.Lstat(filepath.Join(previous, rel))
+				reusable[rel] = err == nil && old.IsDir()
+				if reusable[rel] && rel != "." && old.Mode() == os.ModeDir|0755 && ownedByCurrentUser(old) {
+					if err := flush(); err != nil {
+						return err
+					}
+					if names, ok := reusePublicDirectory(path, filepath.Join(previous, rel), filepath.Join(dst, rel), old); ok {
+						for _, name := range names {
+							copied = append(copied, filepath.ToSlash(filepath.Join(rel, name)))
+						}
+						return filepath.SkipDir
+					}
+				}
+			}
+			return os.MkdirAll(filepath.Join(dst, rel), 0755)
 		}
 		rel = filepath.ToSlash(rel)
-		if info.Mode().IsRegular() && info.Size() <= 1<<20 {
+		if info.Type().IsRegular() {
 			pending = append(pending, rel)
 			if len(pending) >= 256 {
 				return flush()

@@ -341,6 +341,8 @@ type SSRConfig struct {
 	// embedded VM's allocator is serialized process-wide, so more VMs add
 	// contention rather than throughput. Ignored when APIIsolation is set.
 	APIWorkers int `json:"apiWorkers,omitempty"`
+	// APIRouteWorkers assigns separate pools to compiled API route files.
+	APIRouteWorkers map[string]int `json:"apiRouteWorkers,omitempty"`
 	// APIIsolation runs every API request in a fresh VM, so no module state is
 	// shared between requests. Slower; used automatically in dev so edits are
 	// picked up. Default false.

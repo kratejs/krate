@@ -3,6 +3,7 @@ package build
 import (
 	"image"
 	"image/color"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -199,6 +200,93 @@ func TestImageCacheRejectsChangedMalformedSource(t *testing.T) {
 			data, err := os.ReadFile(filepath.Join(cfg.OutDir, "index.html"))
 			if err != nil || string(data) == html || !strings.Contains(string(data), "/_krate/images/") {
 				t.Fatalf("image did not recover: %v", err)
+			}
+		})
+	}
+}
+
+func TestImagePublicationTracksPageAndLayout(t *testing.T) {
+	for _, tc := range []struct{ name, layout string }{
+		{"page", ""},
+		{"layout", "export default function Layout({children}) {return <section><Image src=\"/small.png\" width={96} alt=\"test\"/>{children}</section>}"},
+		{"late layout", "function Frame(props){return <Image {...props}/>}; export default function Layout({children}) {return <section><Frame src=\"/small.png\" width={96} alt=\"test\"/>{children}</section>}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			cfg := config.Default()
+			cfg.PagesDir = filepath.Join(root, "src/pages")
+			cfg.OutDir = filepath.Join(root, "dist")
+			cfg.PublicDir = filepath.Join(root, "public")
+			photo := filepath.Join(cfg.PublicDir, "small.png")
+			writePNG(t, photo, solidImage(200, 100))
+			page := `export default function Page() {return <Image src="/small.png" width={96} alt="test"/>}`
+			if tc.layout != "" {
+				writeFileRel(t, root, "src/pages/_layout.tsx", tc.layout)
+				page = `export default function Page() {return <main>Page</main>}`
+			}
+			writeFileRel(t, root, "src/pages/index.tsx", page)
+			build := func() map[string]string {
+				t.Helper()
+				b := New(root, cfg)
+				b.diskCache.enabled = true
+				if err := b.BuildAll(); err != nil {
+					t.Fatal(err)
+				}
+				files := map[string]string{}
+				dir := filepath.Join(cfg.OutDir, "_krate/images")
+				names, err := os.ReadDir(dir)
+				if err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+				html := readOut(t, cfg.OutDir, "index.html")
+				for _, n := range names {
+					if !strings.HasSuffix(n.Name(), ".meta.json") && !strings.Contains(html, n.Name()) {
+						t.Errorf("orphan %s", n.Name())
+					}
+					files[n.Name()] = readOut(t, dir, n.Name())
+				}
+				return files
+			}
+			first := build()
+			if len(first) < 2 {
+				t.Fatal("expected responsive image and metadata")
+			}
+			if !maps.Equal(first, build()) {
+				t.Fatal("replay differs")
+			}
+			for name := range first {
+				if !strings.HasSuffix(name, ".meta.json") {
+					if err := os.Remove(filepath.Join(root, ".krate/cache/images", name)); err != nil {
+						t.Fatal(err)
+					}
+					break
+				}
+			}
+			if !maps.Equal(first, build()) {
+				t.Fatal("missing cached variant was not regenerated")
+			}
+			writePNG(t, photo, solidImage(256, 128))
+			changed := build()
+			if len(changed) < 2 || maps.Equal(first, changed) {
+				t.Fatal("source change missed")
+			}
+			if !maps.Equal(changed, build()) {
+				t.Fatal("changed replay differs")
+			}
+			if err := os.RemoveAll(filepath.Join(root, ".krate")); err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(changed, build()) {
+				t.Fatal("warm and clean variant sets differ")
+			}
+			if tc.layout != "" {
+				if err := os.Remove(filepath.Join(cfg.PagesDir, "_layout.tsx")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeFileRel(t, root, "src/pages/index.tsx", `export default function Page(){return <main>done</main>}`)
+			if files := build(); len(files) != 0 {
+				t.Fatalf("published %d unused assets", len(files))
 			}
 		})
 	}

@@ -75,6 +75,13 @@ overrides:
   prints a one-time [`KR7161`](/docs/reference/diagnostics/#kr7161) hint recommending
   `ssr.apiRuntime: "node"` (or `"bun"`) for higher throughput; set
   `ssr.apiRuntime: "quickjs"` to keep the embedded runtime and silence it.
+- Give a waiting route its own pool with `ssr.apiRouteWorkers`. For example,
+  `ssr: { apiRouteWorkers: { "stream.js": 5 } }` lets five streams wait
+  concurrently while other routes keep their default worker. Use the compiled
+  `file` name from `.krate/api-routes.json`. All parameter values for a
+  dynamic route share its pool. Each worker loads a separate module instance,
+  so keep shared counters or transactions in external storage. Development,
+  isolation mode and sidecar routes ignore this setting.
 - **Module state persists per worker across requests** (the same semantics as
   Node/Next: a module's top-level state survives between requests). Set
   `ssr.apiIsolation: true` to run every request in a fresh VM instead.

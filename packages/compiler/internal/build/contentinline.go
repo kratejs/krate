@@ -657,10 +657,8 @@ func renderContentChain(expr ast.Expr, base string, entries []content.Entry, bin
 		if !ok {
 			return "", false
 		}
-		recv, ok := renderContentChain(mem.Object, base, entriesForSlugFind(e, entries), bindings)
-		if !ok {
-			return "", false
-		}
+		// Reject unbound arguments before serializing a potentially large
+		// collection. A dynamic template often cannot fold until expansion.
 		var args []string
 		for _, a := range e.Args {
 			js := renderArgWithBindings(a, bindings)
@@ -668,6 +666,10 @@ func renderContentChain(expr ast.Expr, base string, entries []content.Entry, bin
 				return "", false
 			}
 			args = append(args, js)
+		}
+		recv, ok := renderContentChain(mem.Object, base, entriesForSlugFind(e, entries), bindings)
+		if !ok {
+			return "", false
 		}
 		return recv + "." + prop.Name + "(" + strings.Join(args, ", ") + ")", true
 	case *ast.MemberExpr:

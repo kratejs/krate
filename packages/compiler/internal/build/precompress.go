@@ -74,18 +74,7 @@ func precompressOutput(outDir string, brotliOn, gzipOn bool, cache *precompressC
 		size int64
 	}
 	var jobs []job
-	err := filepath.WalkDir(outDir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		if isUnderKrateDir(outDir, p) {
-			// Internal build artifacts (.krate/server-bundles, server-renderer,
-			// manifest, ...) are not served as static assets.
-			return nil
-		}
+	err := walkOutputFiles(outDir, func(p string, d fs.DirEntry) error {
 		if !precompressibleExts[strings.ToLower(filepath.Ext(p))] {
 			return nil
 		}
@@ -98,7 +87,7 @@ func precompressOutput(outDir string, brotliOn, gzipOn bool, cache *precompressC
 		}
 		jobs = append(jobs, job{p, info.ModTime(), info.Size()})
 		return nil
-	})
+	}, ".krate") // Internal artifacts are never served as static assets.
 	if err != nil {
 		return 0, err
 	}
