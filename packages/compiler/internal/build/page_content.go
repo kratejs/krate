@@ -27,15 +27,16 @@ type collectionDigests struct {
 func newCollectionDigests(entries []content.Entry) collectionDigests {
 	membership, metadata := sha256.New(), sha256.New()
 	for _, e := range entries {
+		membership.Write([]byte(e.Slug))
+		membership.Write([]byte{0})
+		membership.Write([]byte(e.Path))
+		membership.Write([]byte{0})
 		e.Body, e.HTML = "", ""
 		data, err := json.Marshal(e)
 		if err != nil {
 			return collectionDigests{}
 		}
 		metadata.Write(data)
-		e.Data = nil
-		names, _ := json.Marshal(e)
-		membership.Write(names)
 	}
 	return collectionDigests{
 		membership: hex.EncodeToString(membership.Sum(nil)),

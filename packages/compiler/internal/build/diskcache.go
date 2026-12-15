@@ -383,8 +383,12 @@ func (c *buildDiskCache) hashFileChecked(path string) (string, bool) {
 		return "", false
 	}
 	hash := cacheDigest(data)
-	mayRead := bytes.Contains(data, []byte("getCollection")) ||
-		bytes.Contains(data, []byte("krate/content")) || bytes.Contains(data, []byte(`\u`))
+	mayRead := false
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".mdx":
+		mayRead = bytes.Contains(data, []byte("getCollection")) ||
+			bytes.Contains(data, []byte("krate/content")) || bytes.Contains(data, []byte(`\u`))
+	}
 	c.mu.Lock()
 	c.memo[path] = cachedFileHash{mtime: mtime, size: size, hash: hash,
 		mayReadContent: mayRead,
