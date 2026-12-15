@@ -150,7 +150,9 @@ signal, then one frame per change:
 {"sig": "src/lib/tasks.Count", "v": 3}
 ```
 
-A reconnect gets the current values again. Signals are read-only from the UI.
+A native transport may send an empty object frame `{}` after a burst to flush
+buffered updates. Readers ignore it. A reconnect gets the current values
+again. Signals are read-only from the UI.
 A signal behind a permission (a plugin signal) is checked against the scope of
 the requesting window, identified as for calls (the native view, not the
 header).

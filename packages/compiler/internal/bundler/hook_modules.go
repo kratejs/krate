@@ -1,7 +1,6 @@
 package bundler
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -132,7 +131,8 @@ func (b *Bundler) reactModule(path string, visiting map[string]bool) reactHookMo
 		return m
 	}
 	if b.cache != nil && len(b.overlays) == 0 {
-		if m, ok := b.cache.getReactModule(abs); ok {
+		if m, deps, ok := b.cache.getReactModule(abs); ok {
+			b.noteCachedInput("", "", deps)
 			b.reactModulesMu.Lock()
 			if b.reactModules == nil {
 				b.reactModules = map[string]reactHookModule{}
@@ -148,7 +148,7 @@ func (b *Bundler) reactModule(path string, visiting map[string]bool) reactHookMo
 	m = reactHookModule{deps: []string{abs}}
 	src, overlaid := b.overlays[abs]
 	if !overlaid {
-		data, err := os.ReadFile(abs)
+		data, err := b.readInput(abs)
 		if err != nil {
 			return m
 		}
@@ -177,7 +177,11 @@ func (b *Bundler) reactModule(path string, visiting map[string]bool) reactHookMo
 	b.reactModules[abs] = m
 	b.reactModulesMu.Unlock()
 	if b.cache != nil && len(b.overlays) == 0 {
-		b.cache.putReactModule(abs, m)
+		depSet := make(map[string]bool, len(m.deps))
+		for _, d := range m.deps {
+			depSet[d] = true
+		}
+		b.cache.putReactModule(abs, m, b.snapshotCSSDeps(depSet))
 	}
 	return m
 }

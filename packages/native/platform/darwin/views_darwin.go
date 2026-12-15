@@ -75,8 +75,8 @@ func (a *App) registerView(w *Window, web objc.ID, primary bool) *view {
 // setWeb changes the WKWebView behind v, keeping the lookup table and the
 // window's primary mirror in step.
 func (a *App) setWeb(v *view, web objc.ID) {
-	if v.web != 0 {
-		delete(a.byWeb, v.web)
+	if v.web != 0 && v.web != web {
+		a.detachWeb(v.web)
 	}
 	v.web = web
 	if web != 0 {
@@ -93,7 +93,7 @@ func (a *App) unregisterView(v *view) {
 	delete(a.viewOwner, v.ref)
 	a.viewMu.Unlock()
 	if v.web != 0 {
-		delete(a.byWeb, v.web)
+		a.detachWeb(v.web)
 	}
 }
 
@@ -553,10 +553,10 @@ func (w *Window) buildFixed(n *caps.LayoutNode, path string, half, size int) obj
 			c.Send(sel("setActive:"), true)
 		}
 	}
-	lead, trail, sizeAnchor := "topAnchor", "bottomAnchor", "heightAnchor"
+	lead, trail := "topAnchor", "bottomAnchor"
 	across := [][2]string{{"leadingAnchor", "leadingAnchor"}, {"trailingAnchor", "trailingAnchor"}}
 	if n.Axis == caps.Horizontal {
-		lead, trail, sizeAnchor = "leadingAnchor", "trailingAnchor", "widthAnchor"
+		lead, trail = "leadingAnchor", "trailingAnchor"
 		across = [][2]string{{"topAnchor", "topAnchor"}, {"bottomAnchor", "bottomAnchor"}}
 	}
 	for _, c := range []objc.ID{first, second} {
@@ -567,11 +567,13 @@ func (w *Window) buildFixed(n *caps.LayoutNode, path string, half, size int) obj
 	pin(first, lead, box, lead)
 	pin(second, lead, first, trail)
 	pin(second, trail, box, trail)
-	fixed := first
+	// Tie the inner edge to this box so removing the web view also
+	// removes the size constraint. The web view survives a rebuild.
+	inner, outer, offset := first.Send(sel(trail)), box.Send(sel(lead)), float64(size)
 	if half == 2 {
-		fixed = second
+		inner, outer, offset = second.Send(sel(lead)), box.Send(sel(trail)), -float64(size)
 	}
-	if c := fixed.Send(sel(sizeAnchor)).Send(sel("constraintEqualToConstant:"), float64(size)); c != 0 {
+	if c := inner.Send(sel("constraintEqualToAnchor:constant:"), outer, offset); c != 0 {
 		c.Send(sel("setPriority:"), float32(nsLayoutPriorityNearRequired))
 		c.Send(sel("setActive:"), true)
 	}

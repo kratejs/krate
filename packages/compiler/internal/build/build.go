@@ -10,10 +10,12 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/routeconv"
 	"hash/fnv"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime/pprof"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -279,6 +281,10 @@ type Builder struct {
 	// the watcher asks the dev server to restart; otherwise it has already
 	// surfaced the error and the current server keeps running.
 	DevReload func(reason string) bool
+	// DevConfig is the pre-load snapshot supplied by the dev CLI.
+	DevConfig       DevConfigSnapshot
+	devStartupFiles map[string]string
+	devWatching     bool
 	// DevHandleChanges, when set, takes each debounced batch of changed files
 	// from the dev watcher instead of processChanges. `krate native dev` uses
 	// it to route host code edits before the UI rebuild.
@@ -405,6 +411,8 @@ type Builder struct {
 	// contentCollections maps a collection name to its entries, used to inline
 	// `getCollection("...")` into literal arrays for build-time folding.
 	contentCollections map[string][]content.Entry
+	contentIndex       pageContentIndex
+	devContent         *devContentInputs
 
 	// contentModuleDTS holds ambient `krate/content` declarations, appended to
 	// the generated krate-env.d.ts bridge.
@@ -415,11 +423,6 @@ type Builder struct {
 	// created with `{ persist }` prefer this server-chosen value on hydration.
 	stateOnce   sync.Once
 	stateScript string
-
-	// staticOnlyRoutes collects dynamic route patterns (e.g. "/blog/[slug]")
-	// whose params are closed, so the manifest and server can 404 unknown params.
-	staticOnlyRoutes []string
-	staticOnlyMu     sync.Mutex
 
 	// Prof accumulates per-phase wall-clock timings when --profile is set.
 	// Safe for concurrent use from parallel page goroutines.
@@ -906,10 +909,10 @@ func (b *Builder) ensureTransformedModules(mods []*bundler.Module) error {
 	return errors.Join(errs...)
 }
 
-// contentHashOf returns a stable hash of the build's content collections. It is
+// indexContent records per-page inputs and hashes the collections. The hash is
 // used to invalidate the module cache when content changes (cached ASTs have
 // their getCollection calls inlined).
-func (b *Builder) contentHashOf() string {
+func (b *Builder) indexContent() string {
 	if len(b.contentCollections) == 0 {
 		return ""
 	}
@@ -919,14 +922,31 @@ func (b *Builder) contentHashOf() string {
 	}
 	sort.Strings(names)
 	h := fnv.New64a()
+	if b.contentIndex.moduleDigest != "" {
+		b.contentIndex.byName = make(map[string]collectionDigests, len(names))
+	}
 	for _, name := range names {
 		h.Write([]byte(name))
 		h.Write([]byte{0})
+		var index collectionDigests
+		if b.contentIndex.byName != nil {
+			index = newCollectionDigests(b.contentCollections[name])
+		}
 		for _, e := range b.contentCollections[name] {
 			// json.Marshal sorts map keys, so the hash is deterministic.
-			data, _ := json.Marshal(e)
+			data, err := json.Marshal(e)
+			if index.entries != nil {
+				if _, dup := index.entries[e.Slug]; dup || err != nil {
+					index.entries[e.Slug] = ""
+				} else {
+					index.entries[e.Slug] = cacheDigest(data)
+				}
+			}
 			h.Write(data)
 			h.Write([]byte{'\n'})
+		}
+		if b.contentIndex.byName != nil {
+			b.contentIndex.byName[name] = index
 		}
 	}
 	return strconv.FormatUint(h.Sum64(), 16)
@@ -1065,6 +1085,7 @@ func (b *Builder) resetPureMemo() {
 
 func (b *Builder) BuildPages(pages []string) ([]*PageResult, error) {
 	b.resetPureMemo()
+	defer b.diskCache.finishPages()
 	resetCanonicalCache()
 	defer b.closeJSWorker()
 	if len(pages) == 0 {
@@ -1332,7 +1353,12 @@ func (b *Builder) BuildAll() error {
 	b.twCfgLoaded = false
 	b.twCfgCached = nil
 	b.twCfgMu.Unlock()
+	defer b.diskCache.finishPages()
+	b.devStartupFiles = nil
 	b.buildAttempted.Store(true)
+	if b.startingDevServer() && b.DevConfig == nil {
+		b.DevConfig = CaptureDevConfig(b.Root)
+	}
 	defer b.phase("build:total")()
 	bl := b.Prof.Laps("build:")
 	esbuild0 := esbuildStatsSnapshot()
@@ -1510,7 +1536,7 @@ func (b *Builder) BuildAll() error {
 	bl.Lap("content")
 	// Cached module ASTs have their getCollection calls inlined, so a content
 	// change must invalidate the parse cache; source-only changes keep it.
-	ch := b.contentHashOf()
+	ch := b.indexContent()
 	if ch != b.cacheContentHash {
 		b.moduleCache = bundler.NewModuleCache()
 		b.cacheContentHash = ch
@@ -1770,18 +1796,14 @@ func (b *Builder) BuildAll() error {
 	// template so the output contains only the concrete pages baked from
 	// generateStaticParams. On a plain static host, any other param therefore
 	// 404s with no server involvement.
+	var staticOnlyRoutes []string
 	{
 		filtered := results[:0]
-		var dropped []string
 		var droppedResults []*PageResult
 		for _, r := range results {
 			if r != nil && r.StaticOnly && r.IsDynamicTemplate {
-				pat := routeFromOutName(r.OutName)
-				dropped = append(dropped, pat)
+				staticOnlyRoutes = append(staticOnlyRoutes, routeFromOutName(r.OutName))
 				droppedResults = append(droppedResults, r)
-				b.staticOnlyMu.Lock()
-				b.staticOnlyRoutes = append(b.staticOnlyRoutes, pat)
-				b.staticOnlyMu.Unlock()
 				continue
 			}
 			filtered = append(filtered, r)
@@ -1794,8 +1816,11 @@ func (b *Builder) BuildAll() error {
 				failureErrs = append(failureErrs, err)
 			}
 		}
-		if len(dropped) > 0 {
-			printf("  %s*%s Static-only dynamic routes (no fallback template): %s\n", cCyan, cReset, strings.Join(dropped, ", "))
+		if len(staticOnlyRoutes) > 0 {
+			// Page workers finish in arbitrary order. Keep the manifest stable
+			// so an unchanged build doesn't report new startup files.
+			sort.Strings(staticOnlyRoutes)
+			printf("  %s*%s Static-only dynamic routes (no fallback template): %s\n", cCyan, cReset, strings.Join(staticOnlyRoutes, ", "))
 		}
 	}
 
@@ -2059,7 +2084,7 @@ func (b *Builder) BuildAll() error {
 	}
 	manifest := BuildManifest(results, manifestCSS, runtimeJS)
 	manifest.RouterJS = b.routerJS
-	manifest.StaticOnlyRoutes = append([]string(nil), b.staticOnlyRoutes...)
+	manifest.StaticOnlyRoutes = staticOnlyRoutes
 	hasMiddleware := findMiddlewareSource(b.Root) != ""
 	manifest.Middleware = &hasMiddleware
 	b.addSegmentsToManifest(manifest, results)
@@ -2280,6 +2305,7 @@ func (b *Builder) BuildAll() error {
 	if c := b.esbuildDisk; c != nil {
 		c.prune()
 	}
+	b.diskCache.prunePages()
 
 	// Build-time precompression: emit .br/.gz siblings for compressible assets.
 	// Skipped in dev (rebuilds must stay fast); the client/static host only uses
@@ -2297,6 +2323,9 @@ func (b *Builder) BuildAll() error {
 	}
 
 	b.writeChangeReport()
+	if b.startingDevServer() {
+		b.publishDevStartup()
+	}
 	return nil
 }
 
@@ -2951,6 +2980,9 @@ func (b *Builder) importResolver() *bundler.ImportResolver {
 // component tiers, and virtual modules (codegen'd `krate/content`).
 func (b *Builder) newBundler() *bundler.Bundler {
 	bnd := bundler.New(b.Root)
+	if c := b.diskCache; c != nil && (c.enabled || b.startingDevServer()) {
+		bnd.SetInputObserver(c.recordInputs)
+	}
 	bnd.SetProgramReadLock(b.readProgram)
 	bnd.SetPathAliases(b.cfgPathAliasPrefixes(), b.cfgPathAliasTargets(), b.Cfg.TSBaseDir)
 	bnd.SetBaseURL(b.Cfg.TSBaseURL)
@@ -3149,6 +3181,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 	// Files the CSS was built from (@import targets, url() assets, composes
 	// sources) are not modules but must invalidate the page when edited.
 	deps = append(deps, bundle.CSSDeps...)
+	deps = append(deps, bundle.MarkdownDeps...)
 	// The modules an island bundles for Preact are not Krate source from here
 	// on: the lowering, module-state and vendor passes would try to compile
 	// their hooks and initializers. Their files stay in deps above.
@@ -3176,6 +3209,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 	// module at the final program so all downstream stages render the edited tree.
 	entryModule.Program = parseCtx.Program
 
+	scope := b.pageContentReads(entryModule, bundle, bnd)
 	// Universal transforms mutate shared cached ASTs. Run them for the whole
 	// module graph before any pass reads those ASTs, so concurrent page builds
 	// serialize on each module's sync.Once instead of racing a reader.
@@ -3576,6 +3610,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		routeChain       []routeChainEntry
 		fragmentInfo     string
 	)
+	layoutAssets := make(map[string]string)
 	if intercept != nil {
 		// A fragment: only the slot content, bracketed like the live slot.
 		scope := b.layoutIDPrefix(page)
@@ -3586,7 +3621,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		fragmentInfo = fragmentInfoScript(intercept.Slot.Key, scope, intercept.Page.Target)
 	} else {
 		var layoutErr error
-		layoutCSS, layoutFiles, layoutHasSignals, routeChain, layoutErr = b.applyLayoutStack(page, emitResult, layoutCut)
+		layoutCSS, layoutFiles, layoutHasSignals, routeChain, layoutErr = b.applyLayoutStack(page, emitResult, layoutCut, layoutAssets)
 		if layoutErr != nil {
 			return nil, "", layoutErr
 		}
@@ -3932,8 +3967,10 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 		// A template generateStaticParams expands records what its concrete
 		// pages read (see markTemplateCoverage), so it is always built.
 		b.maybeStoreDiskPage(page, result, deps, bundle, jsBytes, devMap, diskPageExtras{
+			scope:           scope,
 			id:              cacheID,
 			owner:           page,
+			layoutAssets:    layoutAssets,
 			chunkBoundaries: pageChunkBoundaries(pend.groups, clientBoundaries),
 			lazyFiles:       lazyFiles,
 			islandLoader:    wroteLoader,
@@ -3957,7 +3994,7 @@ func (b *Builder) tryDiskReplayFor(id, page, owner string) (*PageResult, string,
 		c.markMiss()
 		return nil, "", false
 	}
-	key, _, _, ok := c.computeKey(e.Deps, b.routeSignature(page))
+	key, paths, hashes, ok := b.pageKey(page, e.Deps, e.ContentScope)
 	if !ok || key != e.Key {
 		c.markMiss()
 		return nil, "", false
@@ -3996,6 +4033,10 @@ func (b *Builder) tryDiskReplayFor(id, page, owner string) (*PageResult, string,
 			return nil, "", false
 		}
 	}
+	if err := b.writeAssetFiles(e.LayoutAssets); err != nil {
+		c.markMiss()
+		return nil, "", false
+	}
 	// The chunk checks of the page's boundaries register their island
 	// entries; asking for them again replays them from the chunk cache.
 	if err := b.replayChunkBoundaries(e.ChunkBoundaries); err != nil {
@@ -4013,6 +4054,15 @@ func (b *Builder) tryDiskReplayFor(id, page, owner string) (*PageResult, string,
 	b.setIslandEntries(owner, e.IslandEntries)
 	b.recordDeps(page, e.Deps)
 	c.markHit()
+	if b.startingDevServer() {
+		// A warm start can skip the bundler. Keep the same verified file
+		// digests a cold start would have recorded at parse time.
+		inputs := make(map[string]string, len(paths))
+		for i, p := range paths {
+			inputs[p] = hashes[i]
+		}
+		c.recordInputs(inputs)
+	}
 	// A replayed page reports the warnings its cold build did (once per build).
 	b.printWarningsOnce(e.Warnings)
 
@@ -4067,9 +4117,11 @@ func (b *Builder) tryDiskReplayFor(id, page, owner string) (*PageResult, string,
 // diskPageExtras is what a page build did besides its result that a replay
 // has to do again.
 type diskPageExtras struct {
+	scope *pageContentScope
 	// id and owner name the entry and the island owner when they are not
 	// the page (see tryDiskReplayFor).
 	id, owner       string
+	layoutAssets    map[string]string
 	chunkBoundaries []ClientBoundary
 	lazyFiles       map[string]string
 	islandLoader    bool
@@ -4092,8 +4144,17 @@ func (b *Builder) maybeStoreDiskPage(page string, r *PageResult, deps []string, 
 		}
 		absDeps = append(absDeps, filepath.Clean(d))
 	}
-	key, sorted, _, ok := c.computeKey(c.keyDeps(absDeps), b.routeSignature(page))
-	if !ok {
+	keyDeps := c.keyDeps(absDeps)
+	scope := extra.scope
+	if scope != nil && (len(keyDeps) != len(absDeps) || !b.canProjectContent(page, r, extra, bundle, absDeps)) {
+		scope = nil
+	}
+	key, sorted, hashes, ok := b.pageKey(page, keyDeps, scope)
+	if scope != nil && (!ok || !c.independentContentInputs(page, b.contentModulePath(), sorted, hashes)) {
+		scope = nil
+		key, sorted, hashes, ok = b.pageKey(page, keyDeps, nil)
+	}
+	if !ok || !c.matchesInputs(sorted, hashes) {
 		return
 	}
 	id, owner := page, page
@@ -4102,6 +4163,7 @@ func (b *Builder) maybeStoreDiskPage(page string, r *PageResult, deps []string, 
 	}
 	c.save(id, &diskPageEntry{
 		Key:           key,
+		ContentScope:  scope,
 		OutName:       r.OutName,
 		HTML:          r.HTML,
 		HeadHTML:      r.HeadHTML,
@@ -4131,12 +4193,13 @@ func (b *Builder) maybeStoreDiskPage(page string, r *PageResult, deps []string, 
 		StaticOnly:        r.StaticOnly,
 		IsDynamicTemplate: r.IsDynamicTemplate,
 
-		Warnings:    r.Warnings,
-		Deps:        sorted,
-		AssetFiles:  bundle.AssetFiles,
-		WorkerFiles: bundle.WorkerFiles,
-		WorkerEsm:   sliceFromSet(bundle.WorkerEsm),
-		DynImports:  bundle.DynImportFiles,
+		Warnings:     r.Warnings,
+		Deps:         sorted,
+		AssetFiles:   bundle.AssetFiles,
+		LayoutAssets: extra.layoutAssets,
+		WorkerFiles:  bundle.WorkerFiles,
+		WorkerEsm:    sliceFromSet(bundle.WorkerEsm),
+		DynImports:   bundle.DynImportFiles,
 
 		IslandEntries: b.islandEntriesOf(owner),
 		Params:        r.Params,
@@ -4194,7 +4257,7 @@ func (b *Builder) buildRoute(route plugin.Route) (result *PageResult, rawCSS str
 
 	// Use our new shared pipeline
 	// This works for plugins because we pass route.Data (the props) directly
-	layoutRes, rawCSS, _, _, err := b.executeLayoutPipeline(route.Layout, route.Content, route.Data)
+	layoutRes, rawCSS, _, _, err := b.executeLayoutPipeline(route.Layout, route.Content, route.Data, nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -4238,6 +4301,7 @@ type layoutEmitCacheEntry struct {
 	boundaryLink   *renderer.BoundaryLink
 	deps           []string
 	depTimes       map[string]time.Time
+	assets         map[string]string
 	// providers are the provider wrappers lifted out of the layout for the
 	// islands of its pages (nil when there are none).
 	providers *layoutProviders
@@ -4374,7 +4438,7 @@ func emitCacheLock(path string) *sync.Mutex {
 // layout was built from (its module graph), so callers can record them as page
 // dependencies - editing a component a layout imports must rebuild the pages the
 // layout wraps, even though the layout file itself is unchanged.
-func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props map[string]string) (*renderer.EmitResult, string, []string, bool, error) {
+func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props, assets map[string]string) (*renderer.EmitResult, string, []string, bool, error) {
 	var css string
 
 	if layoutPath == "" {
@@ -4388,6 +4452,9 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	if cached, ok := layoutEmitCache.Load(layoutPath); ok {
 		entry := cached.(*layoutEmitCacheEntry)
 		if layoutCacheFresh(entry) {
+			if assets != nil {
+				maps.Copy(assets, entry.assets)
+			}
 			layoutProviderCache.Store(layoutPath, entry.providers)
 			layoutIslandCache.Store(layoutPath, entry.islands)
 			return &renderer.EmitResult{
@@ -4415,6 +4482,9 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	if cached, ok := layoutEmitCache.Load(layoutPath); ok {
 		entry := cached.(*layoutEmitCacheEntry)
 		if layoutCacheFresh(entry) {
+			if assets != nil {
+				maps.Copy(assets, entry.assets)
+			}
 			layoutProviderCache.Store(layoutPath, entry.providers)
 			return &renderer.EmitResult{
 				HTML:           strings.Replace(entry.html, "<!--__children__-->", content, -1),
@@ -4436,6 +4506,9 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 		return nil, "", nil, false, fmt.Errorf("bundling layout %s: %w", layoutPath, err)
 	}
 	b.noteAssetSources(layoutBundle.AssetFiles)
+	if assets != nil {
+		maps.Copy(assets, layoutBundle.AssetFiles)
+	}
 	// A layout's client code runs in the script of every page it wraps.
 	b.noteDynamicImports(layoutBundle.DynImportFiles)
 	b.registerDynamicChunks(layoutBundle.DynImportFiles)
@@ -4645,6 +4718,7 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 		hasSignals:     tree.HasCSSSignals,
 		deps:           layoutDeps,
 		depTimes:       modTimesOf(layoutDeps),
+		assets:         layoutBundle.AssetFiles,
 		providers:      lifted,
 		islands:        hosted,
 	})
@@ -4680,6 +4754,16 @@ func layoutDepPaths(layoutPath string, bundle *bundler.Bundle) []string {
 		}
 		seen[mod.Path] = true
 		deps = append(deps, mod.Path)
+	}
+	// Local assets appear as external modules. Nested stylesheet inputs and
+	// Markdown images need not be modules at all.
+	for _, paths := range [][]string{bundle.CSSDeps, bundle.MarkdownDeps, slices.Sorted(maps.Keys(bundle.AssetFiles))} {
+		for _, p := range paths {
+			if !seen[p] {
+				seen[p] = true
+				deps = append(deps, p)
+			}
+		}
 	}
 	return deps
 }
@@ -5061,7 +5145,7 @@ func isRouteGroup(seg string) bool {
 // build fails the page with a diagnostic. Returns the CSS contributed by the
 // boundaries, the files used (page dependencies), whether any uses CSS
 // signals, and the route chain (outermost first).
-func (b *Builder) applyLayoutStack(page string, emitResult *renderer.EmitResult, cut *layoutCut) (string, []string, bool, []routeChainEntry, error) {
+func (b *Builder) applyLayoutStack(page string, emitResult *renderer.EmitResult, cut *layoutCut, assets map[string]string) (string, []string, bool, []routeChainEntry, error) {
 	var css string
 	var used []string
 	hasSignals := false
@@ -5073,7 +5157,7 @@ func (b *Builder) applyLayoutStack(page string, emitResult *renderer.EmitResult,
 		id := b.layoutIDPrefix(rb.Path)
 		open, end := "<!--kl:"+id+"-->", "<!--/kl:"+id+"-->"
 		var slotCSS string
-		layoutRes, layoutCSS, layoutDeps, layoutHasSignals, err := b.executeLayoutPipeline(rb.Path, open+emitResult.HTML+end, nil)
+		layoutRes, layoutCSS, layoutDeps, layoutHasSignals, err := b.executeLayoutPipeline(rb.Path, open+emitResult.HTML+end, nil, assets)
 		relPath := rb.Path
 		if rel, rerr := filepath.Rel(b.Root, rb.src()); rerr == nil {
 			relPath = filepath.ToSlash(rel)
@@ -5116,7 +5200,7 @@ func (b *Builder) applyLayoutStack(page string, emitResult *renderer.EmitResult,
 			entry.Why = "the " + rb.Kind + " renders {children} more than once"
 		}
 		if rb.Kind == "layout" {
-			slotRes, serr := b.renderSlots(page, rb.Path, layoutRes)
+			slotRes, serr := b.renderSlots(page, rb.Path, layoutRes, assets)
 			if serr != nil {
 				return "", nil, false, nil, serr
 			}

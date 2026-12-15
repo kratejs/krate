@@ -464,7 +464,101 @@ func foldContentMapReceiver(call *ast.CallExpr, collections map[string][]content
 	if prop, ok := mem.Property.(*ast.Identifier); !ok || prop.Name != "map" {
 		return nil
 	}
+	// A generated route often maps every entry to its slug. Its callback
+	// cannot read the body, so avoid copying all bodies into every route AST.
+	if base, param, value := directCollectionCallback(call, "map"); base != "" {
+		if entries, ok := collections[base]; ok && slugProjection(value, param) {
+			if slim, ok := foldChainJSON(content.CollectionJSFields(entries, &content.FieldUse{})); ok {
+				return arrayASTFromJSON(slim)
+			}
+		}
+	}
 	return foldCollectionChain(mem.Object, collections, bindings)
+}
+
+// Only handle getCollection(name).method(item => expression), without
+// intermediate chains, parameter defaults, destructuring or extra arguments.
+func directCollectionCallback(call *ast.CallExpr, method string) (string, string, ast.Expr) {
+	mem, ok := call.Callee.(*ast.MemberExpr)
+	if !ok || call.Optional || mem.Computed || mem.Optional || len(call.Args) != 1 {
+		return "", "", nil
+	}
+	prop, ok := mem.Property.(*ast.Identifier)
+	if !ok || prop.Name != method {
+		return "", "", nil
+	}
+	root, ok := mem.Object.(*ast.CallExpr)
+	if !ok || root.Optional {
+		return "", "", nil
+	}
+	fn, ok := call.Args[0].(*ast.ArrowFn)
+	if !ok || fn.Async || fn.Function || fn.Generator || len(fn.Params) != 1 || len(fn.Body) != 1 {
+		return "", "", nil
+	}
+	p := fn.Params[0]
+	ret, ok := fn.Body[0].(*ast.ReturnStmt)
+	if !ok || p == nil || p.Name == "" || p.Default != nil || p.Target != nil || p.IsRest || p.Pattern != "" {
+		return "", "", nil
+	}
+	value := ret.Value
+	if paren, ok := value.(*ast.ParenExpr); ok {
+		value = paren.Expr
+	}
+	return getCollectionName(root), p.Name, value
+}
+
+func readsEntrySlug(expr ast.Expr, param string) bool {
+	mem, ok := expr.(*ast.MemberExpr)
+	if !ok || mem.Computed || mem.Optional {
+		return false
+	}
+	id, ok := mem.Object.(*ast.Identifier)
+	prop, named := mem.Property.(*ast.Identifier)
+	return ok && id.Name == param && named && prop.Name == "slug"
+}
+
+func slugProjection(expr ast.Expr, param string) bool {
+	if obj, ok := expr.(*ast.ObjectExpr); ok && len(obj.Properties) == 1 {
+		p := obj.Properties[0]
+		return !p.Computed && !p.Spread && readsEntrySlug(p.Value, param)
+	}
+	return readsEntrySlug(expr, param)
+}
+
+func literalSlugFind(call *ast.CallExpr) (string, string) {
+	base, param, value := directCollectionCallback(call, "find")
+	eq, ok := value.(*ast.BinaryExpr)
+	if base == "" || !ok || eq.Op != "===" || !readsEntrySlug(eq.Left, param) {
+		return "", ""
+	}
+	lit, ok := eq.Right.(*ast.Literal)
+	if !ok || lit.Kind != ast.StringLit {
+		return "", ""
+	}
+	return base, lit.Value
+}
+
+// A strict equality with a literal slug can only return that entry. Keep
+// QuickJS for the actual evaluation and JSON conversion. Ambiguous slugs
+// retain the normal collection sort order and missing slugs the usual fallback.
+func entriesForSlugFind(call *ast.CallExpr, entries []content.Entry) []content.Entry {
+	_, slug := literalSlugFind(call)
+	if slug == "" {
+		return entries
+	}
+	match := -1
+	for i := range entries {
+		if entries[i].Slug == slug {
+			if match >= 0 {
+				return entries
+			}
+			match = i
+		}
+	}
+	if match < 0 {
+		return entries
+	}
+	return entries[match : match+1]
 }
 
 // foldCollectionChain evaluates a chain rooted at `getCollection("name")`
@@ -563,7 +657,7 @@ func renderContentChain(expr ast.Expr, base string, entries []content.Entry, bin
 		if !ok {
 			return "", false
 		}
-		recv, ok := renderContentChain(mem.Object, base, entries, bindings)
+		recv, ok := renderContentChain(mem.Object, base, entriesForSlugFind(e, entries), bindings)
 		if !ok {
 			return "", false
 		}

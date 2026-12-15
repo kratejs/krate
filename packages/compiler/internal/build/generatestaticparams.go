@@ -751,6 +751,7 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 		}
 	}
 	pageDeps = append(pageDeps, bundle.CSSDeps...)
+	pageDeps = append(pageDeps, bundle.MarkdownDeps...)
 	layoutCut, cutErr := b.prepareLayoutCut(spp.PagePath)
 	if cutErr == nil && layoutCut != nil {
 		cutErr = b.awaitBoundaries(layoutCut.Boundaries)
@@ -798,6 +799,7 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 	// build time.
 	substituteParamBindings(entryModule.Program, spp.Params)
 	b.paramBindings.Store(entryModule.Program, paramPatternBindings(entryModule.Program, spp.Params))
+	scope := b.pageContentReads(entryModule, bundle, bnd)
 	b.InlineContent(entryModule.Program)
 	pageLang := detectPageLang(entryModule.Program)
 
@@ -961,7 +963,8 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 	}
 
 	var deps []string
-	layoutCSS, layoutFiles, layoutHasSignals, routeChain, layoutErr := b.applyLayoutStack(spp.PagePath, emitResult, layoutCut)
+	layoutAssets := make(map[string]string)
+	layoutCSS, layoutFiles, layoutHasSignals, routeChain, layoutErr := b.applyLayoutStack(spp.PagePath, emitResult, layoutCut, layoutAssets)
 	if layoutErr != nil {
 		return nil, "", layoutErr
 	}
@@ -1148,8 +1151,10 @@ func (b *Builder) buildStaticParamsPage(spp staticParamsPage) (*PageResult, stri
 		chunkGroups = append(chunkGroups, layoutCut.Boundaries)
 	}
 	b.maybeStoreDiskPage(spp.PagePath, result, deps, bundle, jsBytes, nil, diskPageExtras{
+		scope:           scope,
 		id:              cacheID,
 		owner:           owner,
+		layoutAssets:    layoutAssets,
 		chunkBoundaries: pageChunkBoundaries(chunkGroups, nil),
 		lazyFiles:       lazyFiles,
 		islandLoader:    wroteLoader,

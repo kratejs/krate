@@ -306,12 +306,7 @@ func TestHotReloadStreamsBuildActivity(t *testing.T) {
 		}
 	}
 	readUntil("event: connected")
-	// The stream subscribes right after it says connected.
-	waitFor(t, "stream subscribed", func() bool {
-		hub.mu.Lock()
-		defer hub.mu.Unlock()
-		return len(hub.subs) > 0
-	})
+	// The first event must already be safe to publish on "connected".
 	act := hub.BeginActivity(root, []string{filepath.Join(root, "src", "pages", "index.tsx")})
 	readUntil("event: build-start")
 	if data := readUntil("data: "); data != `data: {"files":["src/pages/index.tsx"]}` {

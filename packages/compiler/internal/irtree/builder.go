@@ -441,8 +441,9 @@ func (b *builder) popComponentCtx() {
 // collected output (CSS, externals, diagnostics).
 // localFnKey identifies a local function within one component body.
 type localFnKey struct {
-	body *ast.Stmt
-	name string
+	body    *ast.Stmt
+	name    string
+	setters bool
 }
 
 type builder struct {

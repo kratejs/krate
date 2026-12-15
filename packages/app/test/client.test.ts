@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createClient, type Client } from "../src/client.js";
+import { hostSignal } from "../src/host.js";
 import { KrateError } from "../src/errors.js";
 import { createFakeHost } from "./fakeserver.js";
 import { deferred, flushAll, tick } from "./helpers.js";
@@ -108,6 +109,72 @@ describe("streams", () => {
 });
 
 describe("signals", () => {
+  it("isolates listener failures from other listeners and later host updates", async () => {
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { c, host } = setup({}, { "m.Level": 0 });
+      const level = c.signal<number>("m.Level");
+      const failure = new Error("render failed");
+      level.subscribe((v) => {
+        if (v === 1) throw failure;
+      });
+      const seen: number[] = [];
+      level.subscribe((v) => seen.push(v));
+      await flushAll();
+      host.setSignal("m.Level", 1);
+      host.setSignal("m.Level", 2);
+      await flushAll();
+      expect(seen).toEqual([0, 1, 2]);
+      expect(level()).toBe(2);
+      expect(host.signalConnections).toHaveLength(1);
+      expect(report).toHaveBeenCalledWith(failure);
+    } finally {
+      report.mockRestore();
+    }
+  });
+
+  it("never delivers an older host value after a subscriber publishes the next one", () => {
+    const s = hostSignal(0);
+    s.subscribe((n) => {
+      if (n === 1) s.update((value) => value + 1);
+    });
+    const seen: number[] = [];
+    s.subscribe((n) => seen.push(n));
+    s.set(1);
+    expect(s.get()).toBe(2);
+    expect(seen.at(-1)).toBe(2);
+  });
+
+  it("notifies later host subscribers before propagating the first listener error", () => {
+    const s = hostSignal(0);
+    const failure = new Error("listener failed");
+    s.subscribe(() => {
+      throw failure;
+    });
+    const seen: number[] = [];
+    s.subscribe((v) => seen.push(v));
+    expect(() => s.set(1)).toThrow(failure);
+    expect(seen).toEqual([1]);
+  });
+
+  it("replays current state for a replacement client with the same window ID", async () => {
+    const { c, host } = setup({}, { "m.Level": 0 });
+    const old = c.signal<number>("m.Level");
+    await flushAll();
+    host.setSignal("m.Level", 1);
+    c.close();
+    host.setSignal("m.Level", 2);
+    client = createClient({ fetch: host.fetch, windowId: "w1" });
+    const next = client.signal<number>("m.Level");
+    await flushAll();
+    expect(next()).toBe(2);
+    for (let n = 3; n <= 100; n++) host.setSignal("m.Level", n);
+    await flushAll();
+    expect(next()).toBe(100);
+    expect(old()).toBe(0);
+    expect(host.signalConnections).toHaveLength(2);
+  });
+
   it("delivers initial values and changes on one connection", async () => {
     const { c, host } = setup({}, { "m.Count": 1, "m.Name": "a" });
     const count = c.signal<number>("m.Count");

@@ -648,14 +648,17 @@ func checkProjectDir(root string) error {
 	return nil
 }
 
+func configProjectArg(args []string) string {
+	if len(args) > 1 {
+		return args[1]
+	}
+	return "."
+}
+
 // loadConfig is resolveConfig without the exit, so the dev server can report a
 // broken config edit and keep running.
 func loadConfig(flags cliFlags, args []string) (string, *config.Config, error) {
-	root := "."
-	if len(args) > 1 {
-		root = args[1]
-	}
-	root, err := filepath.Abs(root)
+	root, err := filepath.Abs(configProjectArg(args))
 	if err != nil {
 		return "", nil, err
 	}
@@ -912,6 +915,7 @@ var lastDevHub *build.DevHub
 // runDevOnce builds and serves the project until the process fails or a config
 // or env change asks for a restart (it then returns true).
 func runDevOnce(flags cliFlags, args []string, first bool) bool {
+	inputs := build.CaptureDevConfig(configProjectArg(args))
 	root, cfg := resolveConfig(flags, args)
 	if flags.OutDir == "" {
 		// Dev gets its own output directory so `krate build` can run alongside.
@@ -930,6 +934,7 @@ func runDevOnce(flags cliFlags, args []string, first bool) bool {
 	builder := build.New(root, cfg)
 	builder.Verbose = flags.Verbose
 	builder.DevMode = true
+	builder.DevConfig = inputs
 	builder.SourceLocations = cfg.DevServer.SourceLocations || jsxsrc.EnvEnabled()
 	builder.Env = env
 

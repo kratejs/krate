@@ -41,6 +41,7 @@ export default function P() {
 	if err != nil {
 		t.Skip(err)
 	}
+	seedThemeIcons(t, root, filepath.Join(repo, "packages", "components", "src", "code"))
 	nm := filepath.Join(root, "node_modules", "@krate")
 	if err := linkRuntimePackage(t, nm); err != nil {
 		t.Skip(err)

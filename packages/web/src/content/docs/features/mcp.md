@@ -557,7 +557,7 @@ arguments), `style` (the entries of a literal style object),
 the element's `source` and the file's `sha256`. Every range is
 `{start: {line, col, offset}, end: {line, col, offset}}` with byte offsets.
 
-`jsx_edit {file, line, col, ops, apply, expectedSha256}` runs `ops` in order and
+`jsx_edit {file, line, col, ops, apply, expectedSha256, includeSources}` runs `ops` in order and
 all or nothing, re-parses the result and only rewrites the spans that change
 (the rest of the file stays byte-identical, CRLF files keep CRLF). Locations in
 ops refer to the file before the edit. The result names the element's new
@@ -574,6 +574,16 @@ location.
 | `remove` | | Removes a child element (whole lines when it is alone on them); a component's root is refused |
 | `insert` | `position: firstChild \| lastChild \| before \| after`, `jsx`, `imports: [{from, names[], default}]` | Inserts parsed JSX, indented to its place; imports merge into an existing declaration of the module without duplicates |
 | `extractComponent` | `name`, `path` | Moves the subtree into `export function Name()` in a new `.tsx`/`.jsx` file, copying the imports it uses, replaces it with `<Name />` and imports it; refused when the subtree uses local variables (they are listed) |
+
+For a dry run, set `includeSources: true` to receive the proposed text for
+each changed file in `sources`, keyed by project-relative path. The tool
+refuses a preview if the text cannot be returned in full. Apply requests
+do not include this field in the response.
+
+For a stylesheet import, supply just `{from: "./screen.css"}`. Repeating
+that request keeps a single import. For component imports, Krate reuses a
+matching binding and refuses the edit if another binding would conflict
+with the requested name at the insertion point.
 
 `list_components {query, pages}` lists the components the project's `.tsx`
 and `.jsx` files export: `name`, `export` (`"default"` or the name), `file`,

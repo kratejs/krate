@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -96,7 +97,11 @@ func generateSitemap(ctx *BuildResultHookCtx) error {
 	if cfg, ok := ctx.Config.(*config.Config); ok {
 		basePath, slashMode = cfg.BaseURLPath(), cfg.TrailingSlashMode()
 	}
-	seen := map[string]bool{}
+	// Workers can finish in a different order on identical builds. Sort
+	// the emitted locations without rearranging the shared plugin context
+	// or changing which page supplies the metadata for a duplicate URL.
+	dates := make(map[string]string, len(ctx.Pages))
+	locations := make([]string, 0, len(ctx.Pages))
 	for _, p := range ctx.Pages {
 		// Intercepting-route fragments are slot content, not pages.
 		if strings.HasPrefix(p.OutName, "_krate/") {
@@ -106,10 +111,9 @@ func generateSitemap(ctx *BuildResultHookCtx) error {
 			continue
 		}
 		loc := CanonicalURLMode(baseURL, basePath, p.OutName, slashMode)
-		if seen[loc] {
+		if _, found := dates[loc]; found {
 			continue
 		}
-		seen[loc] = true
 		// Prefer the source file's last git commit date, falling back to the
 		// build date when git metadata is unavailable.
 		lastmod := now
@@ -122,9 +126,14 @@ func generateSitemap(ctx *BuildResultHookCtx) error {
 				}
 			}
 		}
+		dates[loc] = lastmod
+		locations = append(locations, loc)
+	}
+	slices.Sort(locations)
+	for _, loc := range locations {
 		b.WriteString("  <url>\n")
 		b.WriteString(fmt.Sprintf("    <loc>%s</loc>\n", xmlEscape(loc)))
-		b.WriteString(fmt.Sprintf("    <lastmod>%s</lastmod>\n", lastmod))
+		b.WriteString(fmt.Sprintf("    <lastmod>%s</lastmod>\n", dates[loc]))
 		b.WriteString(fmt.Sprintf("    <changefreq>%s</changefreq>\n", changeFreq))
 		b.WriteString(fmt.Sprintf("    <priority>%s</priority>\n", priority))
 		b.WriteString("  </url>\n")

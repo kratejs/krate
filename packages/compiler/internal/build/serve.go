@@ -2471,29 +2471,42 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 				http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 				return
 			}
-			// SSE is long-lived: extend the write deadline so the server's
-			// WriteTimeout doesn't kill an idle stream.
-			setStreamingDeadline(w, 24*time.Hour)
+			// Allow an idle stream to outlive the server's WriteTimeout,
+			// but let a stalled reader reconnect rather than hang forever.
+			const writeWindow = 35 * time.Second
+			setStreamingDeadline(w, writeWindow)
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Cache-Control", "no-cache")
 			w.Header().Set("Connection", "keep-alive")
-			fmt.Fprintf(w, "event: connected\ndata: {}\n\n")
-			flusher.Flush()
-
-			ch, cancel := hub.Subscribe()
+			ch, cancel, snapshot := hub.subscribe()
 			defer cancel()
+			// EventSource sends the most recently delivered ID on reconnect.
+			// On the first connection compare against the document response.
+			seen := r.Header.Get("Last-Event-ID")
+			if seen == "" {
+				seen = r.URL.Query().Get("since")
+			}
+			missed := seen != "" && seen != snapshot.revision
+			if !missed {
+				fmt.Fprintf(w, "id: %s\n", snapshot.revision)
+			}
+			fmt.Fprint(w, "event: connected\ndata: {\"resume\":true}\n\n")
 
 			// Catch a late subscriber up with the current build state, so a tab
 			// opened after a failed initial build still shows the error.
-			warnings := hub.Warnings()
-			if cur, ok := hub.Current(); ok && len(cur.Diagnostics) > 0 {
-				cur.Warnings = warnings
+			if snapshot.last != nil && len(snapshot.last.Diagnostics) > 0 {
+				cur := *snapshot.last
+				cur.Warnings = snapshot.warnings
+				fmt.Fprintf(w, "id: %s\n", snapshot.revision)
 				writeBuildError(w, cur)
-				flusher.Flush()
-			} else if len(warnings) > 0 {
-				writeBuildWarnings(w, warnings)
-				flusher.Flush()
+			} else if missed {
+				// A gap may span unrelated routes and more than one CSS edit.
+				// Only acknowledge the new revision with the catch-up event.
+				fmt.Fprintf(w, "id: %s\nevent: reload\ndata: {}\n\n", snapshot.revision)
+			} else if len(snapshot.warnings) > 0 {
+				writeBuildWarnings(w, snapshot.warnings)
 			}
+			flusher.Flush()
 			// A sidecar or the middleware that is still down stays on screen
 			// for a tab that connects after it failed.
 			for _, ce := range hub.ServerErrors() {
@@ -2508,9 +2521,17 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 
 			for {
 				select {
+				case <-hub.RestartRequested():
+					return
+				case <-stopCtx.Done():
+					return
 				case ev, ok := <-ch:
 					if !ok {
 						return
+					}
+					setStreamingDeadline(w, writeWindow)
+					if ev.revision != "" {
+						fmt.Fprintf(w, "id: %s\n", ev.revision)
 					}
 					routes := ev.Routes
 
@@ -2548,6 +2569,7 @@ func serve(stopCtx context.Context, root string, cfg *config.Config, hub *DevHub
 					}
 					flusher.Flush()
 				case <-heartbeat.C:
+					setStreamingDeadline(w, writeWindow)
 					fmt.Fprintf(w, ": ping\n\n")
 					flusher.Flush()
 				case <-r.Context().Done():

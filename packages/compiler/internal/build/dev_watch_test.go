@@ -124,6 +124,7 @@ func TestServeDevRestartsOnRequestAndShowsErrorShell(t *testing.T) {
 	cfg.PagesDir = filepath.Join(root, "src", "pages")
 	cfg.OutDir = filepath.Join(root, "dist")
 	cfg.Server.Host = "127.0.0.1"
+	cfg.Server.ShutdownTimeout = 20
 	port := freePort(t)
 	cfg.DevServer.Port = port
 	if err := os.MkdirAll(cfg.PagesDir, 0o755); err != nil {
@@ -164,13 +165,20 @@ func TestServeDevRestartsOnRequestAndShowsErrorShell(t *testing.T) {
 	if _, err := bindServerListener("127.0.0.1", port, false); err == nil {
 		t.Error("expected the port to be in use while the dev server runs")
 	}
+	// An open reload stream must not consume the configured shutdown
+	// grace period before the replacement server can start.
+	stream, err := http.Get(base + "/__krate/hotreload")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Body.Close()
 	hub.RequestRestart()
 	select {
 	case err := <-errc:
 		if !errors.Is(err, ErrDevRestart) {
 			t.Fatalf("ServeDev returned %v, want ErrDevRestart", err)
 		}
-	case <-time.After(15 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("ServeDev did not shut down on a restart request")
 	}
 	ln, err := bindServerListener("127.0.0.1", port, false)

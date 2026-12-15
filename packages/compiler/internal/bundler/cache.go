@@ -3,6 +3,7 @@ package bundler
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"os"
 	"sync"
 	"time"
@@ -11,29 +12,67 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
 )
 
-// Small modules are verified by content hash on every cache lookup. mtime can be
-// coarse (or deliberately preserved) on some filesystems, so a same-size edit
-// would otherwise replay a stale AST/CSS/asset URL across dev rebuilds.
-const contentVerifyLimit = 512 << 10
-
+// Size and mtime can both survive a file replacement. Stream large inputs
+// so checking their content does not require another file-sized allocation.
 func fileContentHash(abs string, size int64) string {
-	if size < 0 || size > contentVerifyLimit {
+	if size < 0 {
 		return ""
+	}
+	if size > 512<<10 {
+		f, err := os.Open(abs)
+		if err != nil {
+			return ""
+		}
+		defer f.Close()
+		h := sha256.New()
+		if _, err := io.Copy(h, f); err != nil {
+			return ""
+		}
+		return hex.EncodeToString(h.Sum(nil))
 	}
 	data, err := os.ReadFile(abs)
 	if err != nil {
 		return ""
 	}
+	return inputHash(data)
+}
+
+func inputHash(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
 
-func stampMatches(abs string, mtime time.Time, size int64, hash string) bool {
-	if size > contentVerifyLimit {
-		return true
+// Record the input that produced the cached value. Reopening a file after
+// the parse can associate the result with bytes the parser never saw.
+func (b *Bundler) readInput(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err == nil {
+		b.noteInput(path, inputHash(data))
 	}
-	return hash != "" && fileContentHash(abs, size) == hash
+	return data, err
 }
+
+func (b *Bundler) noteInput(path, digest string) {
+	if b.inputs == nil {
+		b.inputs = make(map[string]string)
+	}
+	if prev, ok := b.inputs[path]; ok && prev != digest {
+		// Two versions contributed to one bundle. Neither can describe it.
+		digest = ""
+	}
+	b.inputs[path] = digest
+}
+
+func (b *Bundler) noteCachedInput(path, digest string, deps []cssDep) {
+	b.noteInput(path, digest)
+	for _, d := range deps {
+		b.noteInput(d.path, d.hash)
+	}
+}
+
+// SetInputObserver lets the page cache check recorded reads across bundles,
+// including shared layouts. The observer must not modify the map.
+func (b *Bundler) SetInputObserver(fn func(map[string]string)) { b.onInputs = fn }
 
 // ModuleCache memoizes per-file parse results across every Bundler in a build.
 // Bundles previously re-read, re-lexed, and re-parsed each imported module once
@@ -101,12 +140,9 @@ type verifiedStamp struct {
 }
 
 // matches reports whether the cached entry stamped (mtime, size, hash) is
-// still the file at abs. The content of a small file is hashed once per
+// still the file at abs. The content of a file is hashed once per
 // build, outside the lock.
 func (c *ModuleCache) matches(abs string, mtime time.Time, size int64, hash string) bool {
-	if size > contentVerifyLimit {
-		return true
-	}
 	if hash == "" {
 		return false
 	}
@@ -316,28 +352,23 @@ type reactModuleEntry struct {
 	deps []cssDep
 }
 
-func (c *ModuleCache) getReactModule(abs string) (reactHookModule, bool) {
+func (c *ModuleCache) getReactModule(abs string) (reactHookModule, []cssDep, bool) {
 	if c == nil {
-		return reactHookModule{}, false
+		return reactHookModule{}, nil, false
 	}
 	c.mu.Lock()
 	e, ok := c.reactModules[abs]
 	c.mu.Unlock()
-	if !ok || !cssDepsCurrent(e.deps) {
-		return reactHookModule{}, false
+	if !ok || !c.cssDepsCurrent(e.deps) {
+		return reactHookModule{}, nil, false
 	}
-	return e.mod, true
+	return e.mod, e.deps, true
 }
 
-func (c *ModuleCache) putReactModule(abs string, m reactHookModule) {
+func (c *ModuleCache) putReactModule(abs string, m reactHookModule, deps []cssDep) {
 	if c == nil {
 		return
 	}
-	depSet := make(map[string]bool, len(m.deps))
-	for _, d := range m.deps {
-		depSet[d] = true
-	}
-	deps := snapshotCSSDeps(depSet)
 	c.mu.Lock()
 	if c.reactModules == nil {
 		c.reactModules = map[string]reactModuleEntry{}
@@ -407,7 +438,7 @@ func (c *ModuleCache) getProgram(abs string, mtime time.Time, size int64) (*prog
 	c.mu.Lock()
 	e, ok := c.programs[abs]
 	c.mu.Unlock()
-	if !ok || !e.mtime.Equal(mtime) || e.size != size || !c.matches(abs, mtime, size, e.hash) || !cssDepsCurrent(e.deps) {
+	if !ok || !e.mtime.Equal(mtime) || e.size != size || !c.matches(abs, mtime, size, e.hash) || !c.cssDepsCurrent(e.deps) {
 		return nil, false
 	}
 	return e, true
@@ -417,7 +448,6 @@ func (c *ModuleCache) putProgram(abs string, e *programEntry) {
 	if c == nil {
 		return
 	}
-	e.hash = fileContentHash(abs, e.size)
 	c.mu.Lock()
 	c.programs[abs] = e
 	if c.parses == nil {
@@ -437,7 +467,7 @@ func (c *ModuleCache) getCSS(abs string, mtime time.Time, size int64) (*cssEntry
 	if !ok || !e.mtime.Equal(mtime) || e.size != size || !c.matches(abs, mtime, size, e.hash) {
 		return nil, false
 	}
-	if !cssDepsCurrent(e.deps) {
+	if !c.cssDepsCurrent(e.deps) {
 		return nil, false
 	}
 	return e, true
@@ -447,7 +477,6 @@ func (c *ModuleCache) putCSS(abs string, e *cssEntry) {
 	if c == nil {
 		return
 	}
-	e.hash = fileContentHash(abs, e.size)
 	c.mu.Lock()
 	c.css[abs] = e
 	c.mu.Unlock()
@@ -470,7 +499,6 @@ func (c *ModuleCache) putAsset(abs string, e *assetEntry) {
 	if c == nil {
 		return
 	}
-	e.hash = fileContentHash(abs, e.size)
 	c.mu.Lock()
 	c.assets[abs] = e
 	c.mu.Unlock()

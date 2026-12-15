@@ -135,8 +135,25 @@ func (b *builder) buildComponentScoped(fn *ast.FnDecl, node *ComponentNode, isPa
 		}
 	}
 
-	body := b.collectHydrationBody(fn, node)
+	// Setter aliases can be marked pure and removed when unused. Track
+	// them as bindings so a shadowing helper parameter stays independent.
+	if len(b.signalSetters) > 0 {
+		for _, stmt := range fn.Body {
+			vs, ok := stmt.(*ast.VarStmt)
+			if !ok {
+				continue
+			}
+			for _, d := range vs.Decls {
+				id, ok := unparen(d.Init).(*ast.Identifier)
+				if ok && !d.IsDestructuring && b.signalSetters[id.Name] && (vs.Kind == ast.VarConst || !reassigned(fn.Body, d.Name)) {
+					b.signalSetters[d.Name] = true
+				}
+			}
+		}
+	}
+
 	b.enterComponentBody(fn)
+	body := b.collectHydrationBody(fn, node)
 	if node.Tier == TierClient {
 		b.registerReactiveLocals(fn)
 	}
@@ -603,7 +620,7 @@ func (b *builder) localDecls(fn *ast.FnDecl, node *ComponentNode, fold *localFol
 		frag := bodyJS{ord: order.ofName(name), js: js}
 		// Signal-referencing locals must be declared after the signal
 		// declarations; everything else merges with the pre fragments.
-		if init != nil && b.referencesSignal(init) {
+		if init != nil && b.hydrationRefs().referencesSignal(init) {
 			post = append(post, frag)
 		} else {
 			pre = append(pre, frag)
@@ -628,7 +645,7 @@ func (b *builder) pagePropsLocalDecls(fn *ast.FnDecl, node *ComponentNode, fold 
 		}
 		var js string
 		var pure bool
-		if !b.pageParamsDynamic && !fold.leaked[name] && !fold.changed[name] && !b.referencesSignal(init) && !fold.locals[name].ContainsUnknown() && !fold.locals[name].IsFunction() && !fold.locals[name].IsJSX() {
+		if !b.pageParamsDynamic && !fold.leaked[name] && !fold.changed[name] && !b.hydrationRefs().referencesSignal(init) && !fold.locals[name].ContainsUnknown() && !fold.locals[name].IsFunction() && !fold.locals[name].IsJSX() {
 			js = "var " + name + "=" + valueJSLiteral(fold.locals[name])
 			pure = true
 		} else {
@@ -638,7 +655,7 @@ func (b *builder) pagePropsLocalDecls(fn *ast.FnDecl, node *ComponentNode, fold 
 			node.addPureDecl(js, name)
 		}
 		frag := bodyJS{ord: order.ofName(name), js: js}
-		if b.referencesSignal(init) {
+		if b.hydrationRefs().referencesSignal(init) {
 			post = append(post, frag)
 		} else {
 			pre = append(pre, frag)
@@ -678,7 +695,7 @@ func (b *builder) replayedDestructs(fold *localFold) []*ast.VarDecl {
 // canFoldPageDestruct reports whether every name bound by d in a concrete page
 // root folded to a static build-time value and does not depend on signals.
 func (b *builder) canFoldPageDestruct(d *ast.VarDecl, fold *localFold) bool {
-	if d.Init == nil || b.referencesSignal(d.Init) {
+	if d.Init == nil || b.hydrationRefs().referencesSignal(d.Init) {
 		return false
 	}
 	hasName := false
@@ -738,7 +755,7 @@ func (b *builder) leakedDestructDecls(node *ComponentNode, fold *localFold, orde
 				pattern = "[" + strings.Join(d.Names, ",") + "]"
 			}
 			frag := bodyJS{ord: order.of(d), js: "var " + pattern + "=" + generateExprJS(d.Init, b.sigMap())}
-			if b.referencesSignal(d.Init) {
+			if b.hydrationRefs().referencesSignal(d.Init) {
 				post = append(post, frag)
 			} else {
 				pre = append(pre, frag)
@@ -754,7 +771,7 @@ func (b *builder) leakedDestructDecls(node *ComponentNode, fold *localFold, orde
 			pattern = "[" + strings.Join(d.Names, ",") + "]"
 		}
 		frag := bodyJS{ord: order.of(d), js: "var " + pattern + "=" + generateExprJS(d.Init, b.sigMap())}
-		if b.referencesSignal(d.Init) {
+		if b.hydrationRefs().referencesSignal(d.Init) {
 			post = append(post, frag)
 		} else {
 			pre = append(pre, frag)
@@ -781,7 +798,7 @@ func (b *builder) localDeclJS(name string, init ast.Expr, fold *localFold) (js s
 		// context it is only needed when something reads it.
 		return "var " + name + "=" + generateExprJS(b.derivedDeclInit(init), b.sigMap()), b.isConstDerived(name) && !changed
 	}
-	foldable := init != nil && !changed && !locals[name].IsUnknown() && !b.referencesSignal(init) && !isReferenceInit(init)
+	foldable := init != nil && !changed && !locals[name].IsUnknown() && !b.hydrationRefs().referencesSignal(init) && !isReferenceInit(init)
 	if foldable {
 		switch init.(type) {
 		case *ast.ArrayExpr, *ast.ObjectExpr, *ast.JSXElement, *ast.JSXFragment, *ast.ArrowFn:

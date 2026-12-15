@@ -3,6 +3,7 @@ package build
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/evanw/esbuild/pkg/api"
 	"github.com/kratejs/krate/packages/compiler/internal/bundler"
+	"github.com/kratejs/krate/packages/compiler/internal/fsutil"
 	"github.com/kratejs/krate/packages/compiler/internal/resolver"
 )
 
@@ -57,11 +59,33 @@ func moduleMappingJS(mapping map[string]string) string {
 // empty module (the page links its CSS separately). Asset imports (an image,
 // a font) become their hashed URL under base, as in pages.
 func serverCSSPlugin(root, base string, res *bundler.ImportResolver) api.Plugin {
+	return serverCSSPluginToOut(root, base, "", res)
+}
+
+func serverCSSPluginToOut(root, base, outDir string, res *bundler.ImportResolver) api.Plugin {
+	var record func(path, url string)
+	if outDir != "" {
+		record = func(path, url string) {
+			rel := strings.TrimPrefix(url, "/")
+			if rel == "" || strings.HasPrefix(rel, "..") {
+				return
+			}
+			dst := filepath.Join(outDir, filepath.FromSlash(rel))
+			if _, err := os.Stat(dst); err == nil {
+				return
+			}
+			if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+				return
+			}
+			if data, err := os.ReadFile(path); err == nil {
+				_ = fsutil.WriteFileAtomic(dst, data, 0644)
+			}
+		}
+	}
 	return api.Plugin{
 		Name: "krate-server-css",
 		Setup: func(pb api.PluginBuild) {
-			// The page bundle and the client builds copy the files.
-			registerAssetImports(pb, base, nil)
+			registerAssetImports(pb, base, record)
 			pb.OnResolve(api.OnResolveOptions{Filter: `\.css$`}, func(args api.OnResolveArgs) (api.OnResolveResult, error) {
 				path := args.Path
 				switch {

@@ -1,6 +1,7 @@
 package build
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"sync/atomic"
 
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
+	"github.com/kratejs/krate/packages/compiler/internal/fsutil"
 	"github.com/kratejs/krate/packages/compiler/internal/jsvalue"
 	"github.com/kratejs/krate/packages/compiler/internal/renderer"
 	"github.com/kratejs/krate/packages/compiler/internal/resolver"
@@ -55,20 +57,38 @@ type buildDiskCache struct {
 	dirOnce sync.Once
 	mu      sync.Mutex
 	memo    map[string]cachedFileHash
+	parsed  map[string]string
 	hits    int64
 	misses  int64
+
+	// Page inputs can change while the rendered bytes stay identical. Keep
+	// their keys in one small index, separate from the reusable page bodies.
+	indexMu     sync.Mutex
+	writer      *os.File
+	triedWriter bool
+	indexStamp  [sha256.Size]byte
+	index       map[string]pageRecord
+	dirty       bool
+	sheets      sync.Map // verified SHA-256 -> stylesheet, for this build only
+}
+
+type pageRecord struct {
+	Key    string
+	Digest [sha256.Size]byte
+	live   bool // visited in this build only, never serialized
 }
 
 type cachedFileHash struct {
-	mtime int64
-	size  int64
-	hash  string
+	mayReadContent bool
+	mtime          int64
+	size           int64
+	hash           string
 }
 
 // diskPageEntry is the serialized form of a cached page. Program is
 // not stored; quality checks re-parse the source when they need an AST.
 type diskPageEntry struct {
-	Key         string
+	Key         string `json:"-"`
 	OutName     string
 	HTML        string
 	HeadHTML    string
@@ -88,7 +108,8 @@ type diskPageEntry struct {
 	// VendorEntries are the shared vendor entries the page script reads;
 	// their chunks are rebuilt on every build too.
 	VendorEntries []vendorEntryRef
-	CSS           string
+	CSS           string `json:",omitempty"`
+	CSSRef        string `json:",omitempty"`
 	HasJS         bool
 	HasCSS        bool
 	// HasCSSSignals records whether the page emitted CSS-signal rules. It drives
@@ -111,11 +132,13 @@ type diskPageEntry struct {
 	// Warnings are the page's build warnings, replayed on a cache hit.
 	Warnings []diag.Diagnostic
 
-	Deps        []string
-	AssetFiles  map[string]string
-	WorkerFiles map[string]string
-	WorkerEsm   []string
-	DynImports  map[string]string
+	ContentScope *pageContentScope `json:",omitempty"`
+	Deps         []string
+	AssetFiles   map[string]string
+	LayoutAssets map[string]string `json:",omitempty"`
+	WorkerFiles  map[string]string
+	WorkerEsm    []string
+	DynImports   map[string]string
 	// IslandEntries are the island chunk entries of the page; a replay
 	// registers them so the site-wide island bundle still contains them.
 	IslandEntries []islandEntry
@@ -244,7 +267,7 @@ func (c *buildDiskCache) setEnvHash(envHash string) {
 // diskCacheSchema is bumped whenever the shape or the semantics of cached page
 // output change (e.g. new emit passes such as DCE or source maps) so entries
 // written by an older pipeline can never be replayed.
-var diskCacheSchema = "9"
+var diskCacheSchema = "13"
 
 var (
 	buildStampOnce  sync.Once
@@ -325,9 +348,8 @@ func (c *buildDiskCache) fingerprintFor(contentHash string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Small cached inputs are re-hashed on every lookup: an editor or build step can
-// preserve mtime while changing bytes, and a same-size edit would otherwise
-// replay a stale page.
+// Large inputs share a hash across pages of one build. Never carry it
+// across builds: an editor can replace the file while preserving size and mtime.
 const diskCacheVerifyLimit = 512 << 10
 
 func (c *buildDiskCache) hashFile(path string) (string, bool) {
@@ -360,17 +382,57 @@ func (c *buildDiskCache) hashFileChecked(path string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	sum := sha256.Sum256(data)
-	hash := hex.EncodeToString(sum[:])
+	hash := cacheDigest(data)
+	mayRead := false
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".mdx":
+		mayRead = bytes.Contains(data, []byte("getCollection")) ||
+			bytes.Contains(data, []byte("krate/content")) || bytes.Contains(data, []byte(`\u`))
+	}
 	c.mu.Lock()
-	c.memo[path] = cachedFileHash{mtime: mtime, size: size, hash: hash}
+	c.memo[path] = cachedFileHash{mtime: mtime, size: size, hash: hash,
+		mayReadContent: mayRead,
+	}
 	c.mu.Unlock()
 	return hash, true
+}
+
+// recordInputs gathers the digests from the actual reads, including
+// cached imports. Mixed versions cannot safely be replayed under one key.
+func (c *buildDiskCache) recordInputs(inputs map[string]string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.parsed == nil {
+		c.parsed = make(map[string]string)
+	}
+	for path, digest := range inputs {
+		if prev, ok := c.parsed[path]; ok && prev != digest {
+			digest = ""
+		}
+		c.parsed[path] = digest
+	}
+}
+
+func (c *buildDiskCache) matchesInputs(paths, hashes []string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, path := range paths {
+		if digest, ok := c.parsed[path]; ok && digest != hashes[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // computeKey hashes (fingerprint + route signature + sorted deps with their
 // content hashes). ok=false when any dep is missing.
 func (c *buildDiskCache) computeKey(deps []string, routeSig string) (key string, sorted, hashes []string, ok bool) {
+	return c.computeKeyWith(deps, routeSig, c.fingerprint, "", "")
+}
+
+// Preserve the file digests for publication checks even when a page only
+// reads a projection of the generated collections module.
+func (c *buildDiskCache) computeKeyWith(deps []string, routeSig, fingerprint, module, expected string) (key string, sorted, hashes []string, ok bool) {
 	sorted = append([]string(nil), deps...)
 	sort.Strings(sorted)
 	hashes = make([]string, len(sorted))
@@ -382,14 +444,22 @@ func (c *buildDiskCache) computeKey(deps []string, routeSig string) (key string,
 		hashes[i] = h
 	}
 	h := sha256.New()
-	h.Write([]byte(c.fingerprint))
+	h.Write([]byte(fingerprint))
 	h.Write([]byte{0})
 	h.Write([]byte(routeSig))
 	h.Write([]byte{0})
 	for i := range sorted {
 		h.Write([]byte(sorted[i]))
 		h.Write([]byte{0})
-		h.Write([]byte(hashes[i]))
+		if sorted[i] == module && module != "" {
+			if hashes[i] != expected {
+				return "", nil, nil, false
+			}
+			// The page fingerprint already includes the selected entries.
+			h.Write([]byte("projected"))
+		} else {
+			h.Write([]byte(hashes[i]))
+		}
 		h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil)), sorted, hashes, true
@@ -400,17 +470,209 @@ func (c *buildDiskCache) entryPath(page string) string {
 	return filepath.Join(c.pagesDir, hex.EncodeToString(sum[:])+".json")
 }
 
+// Bind the full input key and the page identity to the serialized output.
+// A racing writer or interrupted build may leave an index from one build
+// and page bytes from another. Such a pair is always a miss.
+func pageDigest(name, key string, data []byte) [sha256.Size]byte {
+	h := sha256.New()
+	h.Write([]byte(name))
+	h.Write([]byte{0})
+	h.Write([]byte(key))
+	h.Write([]byte{0})
+	h.Write(data)
+	var out [sha256.Size]byte
+	h.Sum(out[:0])
+	return out
+}
+
+func (c *buildDiskCache) readIndexLocked() {
+	if c.index != nil {
+		return
+	}
+	data, err := os.ReadFile(filepath.Join(c.dir, "page-index.json"))
+	c.indexStamp = sha256.Sum256(data)
+	if err != nil || json.Unmarshal(data, &c.index) != nil || c.index == nil {
+		c.index = make(map[string]pageRecord)
+	}
+}
+
+// Hold a single nonblocking writer lock until the index and its bodies
+// are published. A second build can still read verified entries and run
+// normally. It must not prune a concurrent build's pages or shared CSS.
+// The OS releases the lock if the compiler exits before finishPages.
+func (c *buildDiskCache) beginPageWrite() bool {
+	c.indexMu.Lock()
+	defer c.indexMu.Unlock()
+	if c.triedWriter {
+		return c.writer != nil
+	}
+	c.triedWriter = true
+	f, err := os.OpenFile(filepath.Join(c.dir, "pages.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return false
+	}
+	if !lockPageCache(f) {
+		f.Close()
+		return false
+	}
+	// Another build may have completed between our first read and this lock.
+	if c.index != nil {
+		data, err := os.ReadFile(filepath.Join(c.dir, "page-index.json"))
+		if (err != nil && !os.IsNotExist(err)) || sha256.Sum256(data) != c.indexStamp {
+			unlockPageCache(f)
+			return false
+		}
+	}
+	c.writer = f
+	return true
+}
+
+// Called after the page workers finish, including on partial dev builds.
+func (c *buildDiskCache) finishPages() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	clear(c.memo)
+	clear(c.parsed)
+	c.mu.Unlock()
+	c.built.Clear()
+	c.indexMu.Lock()
+	defer c.indexMu.Unlock()
+	if c.dirty {
+		if data, err := json.Marshal(c.index); err == nil {
+			_ = fsutil.WriteFileAtomic(filepath.Join(c.dir, "page-index.json"), data, 0644)
+		}
+	}
+	if c.writer != nil {
+		// A concurrently starting child can hold a copy of the descriptor
+		// until exec. Explicitly unlock before closing our copy.
+		unlockPageCache(c.writer)
+	}
+	c.writer, c.triedWriter = nil, false
+	c.index, c.dirty = nil, false
+	c.sheets.Clear()
+}
+
+const sharedSheetThreshold = 4096
+
+func cacheDigest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func validDigest(ref string) bool {
+	if len(ref) != 2*sha256.Size {
+		return false
+	}
+	_, err := hex.DecodeString(ref)
+	return err == nil
+}
+
+func (c *buildDiskCache) loadSheet(ref string) (string, bool) {
+	if !validDigest(ref) {
+		return "", false
+	}
+	if cached, ok := c.sheets.Load(ref); ok {
+		return cached.(string), true
+	}
+	data, err := os.ReadFile(filepath.Join(c.dir, "css", ref+".css"))
+	if err != nil || cacheDigest(data) != ref {
+		return "", false
+	}
+	cached, _ := c.sheets.LoadOrStore(ref, string(data))
+	return cached.(string), true
+}
+
+// Only a successful full build has visited every page and shared sheet.
+// Other caches also use pagesDir. Only retire bodies owned by old records
+// whose names and exact contents still match the index.
+func (c *buildDiskCache) prunePages() {
+	if c == nil || !c.enabled || !c.beginPageWrite() {
+		return
+	}
+	c.indexMu.Lock()
+	c.readIndexLocked()
+	var pages *os.Root
+	if info, err := os.Lstat(c.pagesDir); err == nil && info.IsDir() {
+		pages, _ = os.OpenRoot(c.pagesDir)
+		if pages != nil {
+			defer pages.Close()
+		}
+	}
+	for name, record := range c.index {
+		if !record.live {
+			if pages != nil {
+				removeRetiredPage(pages, name, record)
+			}
+			delete(c.index, name)
+			c.dirty = true
+		}
+	}
+	c.indexMu.Unlock()
+
+	dir := filepath.Join(c.dir, "css")
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		ref, ok := strings.CutSuffix(e.Name(), ".css")
+		if !ok || !validDigest(ref) || !e.Type().IsRegular() {
+			continue
+		}
+		if _, live := c.sheets.Load(ref); !live {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+func removeRetiredPage(dir *os.Root, name string, record pageRecord) {
+	ref, ok := strings.CutSuffix(name, ".json")
+	if !ok || !validDigest(ref) || ref != strings.ToLower(ref) {
+		return
+	}
+	info, err := dir.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	data, err := dir.ReadFile(name)
+	if err == nil && pageDigest(name, record.Key, data) == record.Digest {
+		_ = dir.Remove(name)
+	}
+}
+
 func (c *buildDiskCache) load(page string) (*diskPageEntry, bool) {
 	if !c.enabled {
 		return nil, false
 	}
-	data, err := os.ReadFile(c.entryPath(page))
-	if err != nil {
+	path := c.entryPath(page)
+	name := filepath.Base(path)
+	c.indexMu.Lock()
+	c.readIndexLocked()
+	record, ok := c.index[name]
+	if ok && !record.live {
+		record.live = true
+		c.index[name] = record
+	}
+	c.indexMu.Unlock()
+	if !ok {
+		return nil, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || pageDigest(name, record.Key, data) != record.Digest {
 		return nil, false
 	}
 	var e diskPageEntry
 	if json.Unmarshal(data, &e) != nil {
 		return nil, false
+	}
+	e.Key = record.Key
+	if e.CSSRef != "" {
+		e.CSS, ok = c.loadSheet(e.CSSRef)
+		if !ok {
+			return nil, false
+		}
 	}
 	return &e, true
 }
@@ -424,14 +686,34 @@ func (c *buildDiskCache) save(page string, e *diskPageEntry) {
 		_ = os.MkdirAll(c.pagesDir, 0755)
 		writeCacheStamp(c.dir)
 	})
-	data, err := json.Marshal(e)
-	if err != nil {
+	if !c.beginPageWrite() {
 		return
 	}
-	tmp := p + ".tmp"
-	if os.WriteFile(tmp, data, 0644) == nil {
-		_ = os.Rename(tmp, p)
+	body := *e
+	body.CSSRef = ""
+	if len(body.CSS) >= sharedSheetThreshold {
+		ref := cacheDigest([]byte(body.CSS))
+		if _, ok := c.sheets.Load(ref); !ok {
+			if fsutil.WriteFileIfChanged(filepath.Join(c.dir, "css", ref+".css"), []byte(body.CSS), 0644) != nil {
+				return
+			}
+			c.sheets.Store(ref, body.CSS)
+		}
+		body.CSS, body.CSSRef = "", ref
 	}
+	data, err := json.Marshal(&body)
+	if err != nil || fsutil.WriteFileIfChanged(p, data, 0644) != nil {
+		return
+	}
+	name := filepath.Base(p)
+	record := pageRecord{Key: e.Key, Digest: pageDigest(name, e.Key, data), live: true}
+	c.indexMu.Lock()
+	defer c.indexMu.Unlock()
+	c.readIndexLocked()
+	if old, ok := c.index[name]; !ok || old.Key != record.Key || old.Digest != record.Digest {
+		c.dirty = true
+	}
+	c.index[name] = record
 }
 
 // stats returns cache hit/miss counts for the profile report.
@@ -472,8 +754,5 @@ func (c *buildDiskCache) saveJSON(id string, v any) {
 	if err != nil {
 		return
 	}
-	tmp := p + ".tmp"
-	if os.WriteFile(tmp, data, 0644) == nil {
-		_ = os.Rename(tmp, p)
-	}
+	_ = fsutil.WriteFileIfChanged(p, data, 0644)
 }
