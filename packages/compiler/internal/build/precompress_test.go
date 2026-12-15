@@ -256,3 +256,73 @@ func TestPrecompressWorkerResetsBetweenFiles(t *testing.T) {
 		}
 	}
 }
+
+// TestPrecompressSameTimestampUpdate verifies that rewriting an output file
+// within the same filesystem timestamp tick still updates both .br and .gz
+// siblings (both with and without the content-addressed precompress cache).
+func TestPrecompressSameTimestampUpdate(t *testing.T) {
+	t.Parallel()
+	for _, withCache := range []bool{false, true} {
+		name := "uncached"
+		if withCache {
+			name = "cached"
+		}
+		t.Run(name, func(t *testing.T) {
+			out := t.TempDir()
+			var cache *precompressCache
+			if withCache {
+				cache = newPrecompressCache(filepath.Join(t.TempDir(), "precompress"))
+			}
+			htmlPath := filepath.Join(out, "index.html")
+			v1 := []byte("<!doctype html><html><body>" + strings.Repeat("alpha ", 300) + "</body></html>")
+			v2 := []byte("<!doctype html><html><body>" + strings.Repeat("omega ", 300) + "</body></html>")
+			if err := os.WriteFile(htmlPath, v1, 0644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := precompressOutput(out, true, true, cache); err != nil {
+				t.Fatal(err)
+			}
+			gzInfo, err := os.Stat(htmlPath + ".gz")
+			if err != nil {
+				t.Fatal(err)
+			}
+			sameTime := gzInfo.ModTime()
+			if err := os.WriteFile(htmlPath, v2, 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(htmlPath, sameTime, sameTime); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(htmlPath+".br", sameTime, sameTime); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(htmlPath+".gz", sameTime, sameTime); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := precompressOutput(out, true, true, cache); err != nil {
+				t.Fatal(err)
+			}
+			brRaw, err := os.ReadFile(htmlPath + ".br")
+			if err != nil {
+				t.Fatal(err)
+			}
+			brDecoded, err := io.ReadAll(brotli.NewReader(bytes.NewReader(brRaw)))
+			if err != nil || !bytes.Equal(brDecoded, v2) {
+				t.Fatalf(".br sibling stayed stale after same-timestamp rewrite (err=%v)", err)
+			}
+			gzRaw, err := os.ReadFile(htmlPath + ".gz")
+			if err != nil {
+				t.Fatal(err)
+			}
+			gr, err := gzip.NewReader(bytes.NewReader(gzRaw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			gzDecoded, err := io.ReadAll(gr)
+			_ = gr.Close()
+			if err != nil || !bytes.Equal(gzDecoded, v2) {
+				t.Fatalf(".gz sibling stayed stale after same-timestamp rewrite (err=%v)", err)
+			}
+		})
+	}
+}

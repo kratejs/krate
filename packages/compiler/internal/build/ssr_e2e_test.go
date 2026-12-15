@@ -4,18 +4,24 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/evanw/esbuild/pkg/api"
+	"github.com/kratejs/krate/packages/compiler/internal/config"
 )
 
 // TestSSRDynamicRouteParamsE2E boots the staged SSR renderer driver against a
@@ -213,10 +219,34 @@ func renderForParams(t *testing.T, base, route, url string, params, query map[st
 // freePort returns a server port P for which P+1 (API/action sidecar) and
 // P+10 (SSR renderer) are free too, and reserves the block for the rest of
 // the test binary so servers started in parallel never get overlapping ports.
+// It prefers ports below the OS ephemeral range and checks both loopback and
+// wildcard addresses so parallel tests cannot race with outbound sockets.
 func freePort(t *testing.T) int {
 	t.Helper()
 	reservedPortsMu.Lock()
 	defer reservedPortsMu.Unlock()
+	tryBlock := func(port int) bool {
+		if port < 1024 || port+10 > 65535 {
+			return false
+		}
+		for _, p := range []int{port, port + 1, port + 10} {
+			if reservedPorts[p] || !portFree(p) {
+				return false
+			}
+		}
+		for p := port; p <= port+10; p++ {
+			reservedPorts[p] = true
+		}
+		return true
+	}
+	lo, _ := ephemeralPortRange()
+	if base := max(1024, lo/2); base+10 < lo {
+		for attempt := 0; attempt < 128; attempt++ {
+			if p := base + rand.IntN(lo-10-base); tryBlock(p) {
+				return p
+			}
+		}
+	}
 	for attempt := 0; attempt < 100; attempt++ {
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -224,21 +254,9 @@ func freePort(t *testing.T) int {
 		}
 		port := l.Addr().(*net.TCPAddr).Port
 		l.Close()
-		block := []int{port, port + 1, port + 10}
-		ok := true
-		for _, p := range block {
-			if reservedPorts[p] || !portBindable(p) {
-				ok = false
-				break
-			}
+		if tryBlock(port) {
+			return port
 		}
-		if !ok {
-			continue
-		}
-		for p := port; p <= port+10; p++ {
-			reservedPorts[p] = true
-		}
-		return port
 	}
 	t.Fatal("freePort: no free port block found")
 	return 0
@@ -250,10 +268,92 @@ var (
 )
 
 func portBindable(port int) bool {
-	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-	if err != nil {
-		return false
+	return portFree(port)
+}
+
+// TestSSRDynamicImageDeliveryAndModuleGraphReload verifies that a dynamic SSR
+// route serves both imported local assets and public images over HTTP, and that
+// editing an imported helper module and local image invalidates the live SSR
+// module graph and serves the updated HTML and hashed asset.
+func TestSSRDynamicImageDeliveryAndModuleGraphReload(t *testing.T) {
+	t.Parallel()
+	png1 := "PNG-V1-BYTES-ALPHA"
+	png2 := "PNG-V2-BYTES-OMEGA"
+	var heroBuf bytes.Buffer
+	heroImg := image.NewRGBA(image.Rect(0, 0, 20, 20))
+	for y := 0; y < 20; y++ {
+		for x := 0; x < 20; x++ {
+			heroImg.SetRGBA(x, y, color.RGBA{R: 40, G: 120, B: 200, A: 255})
+		}
 	}
-	l.Close()
-	return true
+	if err := png.Encode(&heroBuf, heroImg); err != nil {
+		t.Fatal(err)
+	}
+	hero := heroBuf.String()
+	d := startDevRun(t, map[string]string{
+		"src/pages/index.tsx":    "export default function Home() { return <h1>home</h1>; }\n",
+		"public/hero.png":        hero,
+		"src/lib/badge.ts":       `export function badge() { return "badge-v1"; }` + "\n",
+		"src/pages/item/dot.png": png1,
+		"src/pages/item/[id].tsx": `import pic from "./dot.png";
+import { badge } from "../../lib/badge";
+export const config = { ssr: true };
+export default function ItemPage(props: { params?: { id?: string } }) {
+  return (
+    <main>
+      <h1>item-{props.params?.id}</h1>
+      <p>{badge()}</p>
+      <img className="local" src={pic} alt="local" />
+      <Image src="/hero.png" alt="hero" width={20} height={20} />
+    </main>
+  );
+}
+`,
+	}, func(cfg *config.Config) {
+		cfg.PublicDir = filepath.Join(filepath.Dir(filepath.Dir(cfg.PagesDir)), "public")
+	})
+	if !d.hub.Snapshot().BuildOK {
+		t.Fatalf("initial build failed:\n%s", d.logs())
+	}
+	getBytes := func(path string) (int, []byte) {
+		t.Helper()
+		resp, err := http.Get(d.base + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		return resp.StatusCode, body
+	}
+	html1 := d.waitBody(t, "/item/42/", "badge-v1")
+	if !strings.Contains(html1, "item-42") {
+		t.Fatalf("initial SSR response missing item-42:\n%s", html1)
+	}
+	assetRe := regexp.MustCompile(`/assets/dot-[a-z0-9]+\.png`)
+	assetURL1 := assetRe.FindString(html1)
+	if assetURL1 == "" {
+		t.Fatalf("initial SSR response missing hashed dot.png asset URL:\n%s", html1)
+	}
+	if code, body := getBytes(assetURL1); code != http.StatusOK || string(body) != png1 {
+		t.Fatalf("GET %s = %d %q, want 200 %q", assetURL1, code, string(body), png1)
+	}
+	if code, body := getBytes("/hero.png"); code != http.StatusOK || string(body) != hero {
+		t.Fatalf("GET /hero.png = %d %q, want 200 %q", code, string(body), hero)
+	}
+
+	// Update both the helper module and the local imported image and verify the
+	// dev watcher rebuilds and invalidates the live SSR module graph.
+	d.write(t, "src/pages/item/dot.png", png2)
+	d.write(t, "src/lib/badge.ts", `export function badge() { return "badge-v2"; }`+"\n")
+	html2 := d.waitBody(t, "/item/42/", "badge-v2")
+	assetURL2 := assetRe.FindString(html2)
+	if assetURL2 == "" || assetURL2 == assetURL1 {
+		t.Fatalf("updated SSR response did not get a new asset URL: old=%q new=%q\n%s", assetURL1, assetURL2, html2)
+	}
+	if code, body := getBytes(assetURL2); code != http.StatusOK || string(body) != png2 {
+		t.Fatalf("GET %s = %d %q, want 200 %q", assetURL2, code, string(body), png2)
+	}
 }

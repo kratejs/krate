@@ -161,7 +161,7 @@ func (w *compressionWorker) precompressFile(path string, srcMod time.Time, brotl
 	written := 0
 	if brotliOn {
 		enc := func(b []byte) ([]byte, error) { return w.brotliCompressFor(path, b) }
-		ok, err := writePrecompressedSibling(path+".br", data, srcMod, cache.encoder(brotliTag(path), enc))
+		ok, err := writePrecompressedSibling(path+".br", data, srcMod, cache != nil, cache.encoder(brotliTag(path), enc))
 		if err != nil {
 			return written, err
 		}
@@ -170,7 +170,7 @@ func (w *compressionWorker) precompressFile(path string, srcMod time.Time, brotl
 		}
 	}
 	if gzipOn {
-		ok, err := writePrecompressedSibling(path+".gz", data, srcMod, cache.encoder("gz9", gzipCompress))
+		ok, err := writePrecompressedSibling(path+".gz", data, srcMod, cache != nil, cache.encoder("gz9", gzipCompress))
 		if err != nil {
 			return written, err
 		}
@@ -182,17 +182,23 @@ func (w *compressionWorker) precompressFile(path string, srcMod time.Time, brotl
 }
 
 // writePrecompressedSibling encodes data and writes it to dst unless dst is
-// already current. It reports whether a file was written; an encoding that does
-// not shrink the source is skipped.
-func writePrecompressedSibling(dst string, data []byte, srcMod time.Time, encode func([]byte) ([]byte, error)) (bool, error) {
-	if fi, err := os.Stat(dst); err == nil && !fi.ModTime().Before(srcMod) {
-		return false, nil
+// already current. With a content-addressed cache it verifies the encoded bytes
+// directly so coarse filesystem mtimes cannot leave a stale sibling behind.
+func writePrecompressedSibling(dst string, data []byte, srcMod time.Time, hasCache bool, encode func([]byte) ([]byte, error)) (bool, error) {
+	if !hasCache {
+		if fi, err := os.Stat(dst); err == nil && fi.ModTime().After(srcMod) {
+			return false, nil
+		}
 	}
 	out, err := encode(data)
 	if err != nil {
 		return false, err
 	}
 	if len(out) >= len(data) {
+		_ = os.Remove(dst)
+		return false, nil
+	}
+	if existing, err := os.ReadFile(dst); err == nil && bytes.Equal(existing, out) {
 		return false, nil
 	}
 	if err := fsutil.WriteFileAtomic(dst, out, 0644); err != nil {

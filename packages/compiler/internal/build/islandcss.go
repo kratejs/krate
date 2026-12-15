@@ -215,7 +215,7 @@ func registerAssetImports(pb api.PluginBuild, base string, record func(path, url
 	pb.OnLoad(api.OnLoadOptions{Filter: `.*`, Namespace: "krate-island-asset"}, func(args api.OnLoadArgs) (api.OnLoadResult, error) {
 		url, _ := args.PluginData.(string)
 		contents := "export default " + jsString(url) + ";\n"
-		return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS}, nil
+		return api.OnLoadResult{Contents: &contents, Loader: api.LoaderJS, WatchFiles: []string{args.Path}}, nil
 	})
 }
 
