@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kratejs/krate/packages/compiler/internal/diag"
@@ -25,7 +26,8 @@ type DevEvent struct {
 	Page        string            `json:"page,omitempty"`
 	// CSSOnly marks a rebuild caused solely by stylesheet edits, so the
 	// browser can swap stylesheets in place instead of reloading.
-	CSSOnly bool `json:"cssOnly,omitempty"`
+	CSSOnly   bool `json:"cssOnly,omitempty"`
+	textPatch map[string][]devTextPatch
 	// Files are the changed files of a build-start event.
 	Files []string `json:"files,omitempty"`
 	// Build is the finished build of a build-end event.
@@ -74,10 +76,11 @@ type ClientError struct {
 // connected tab is caught up immediately (important when the initial build
 // failed before any browser connected).
 type DevHub struct {
-	mu       sync.Mutex
-	subs     map[chan DevEvent]struct{}
-	last     *DevEvent
-	revision string
+	snapshots atomic.Pointer[devSnapshots]
+	mu        sync.Mutex
+	subs      map[chan DevEvent]struct{}
+	last      *DevEvent
+	revision  string
 
 	// hook runs once per published rebuild event, before the fan-out, so
 	// server-side state (the SSR renderer cache) is invalidated exactly once

@@ -226,9 +226,11 @@ export interface SSRConfig {
   ssrRuntime?: "quickjs" | "node" | "bun" | "deno";
   /**
    * Size of the embedded QuickJS API worker pool; module state persists
-   * across requests. Default min(CPUs, 8). Ignored with `apiIsolation`.
+   * across requests. Default 1. Ignored with `apiIsolation`.
    */
   apiWorkers?: number;
+  /** Dedicated embedded pools keyed by compiled route file, e.g. { "stream.js": 5 }. */
+  apiRouteWorkers?: Record<string, number>;
   /** Run every API request in a fresh VM (no shared module state). Default false. */
   apiIsolation?: boolean;
   /**

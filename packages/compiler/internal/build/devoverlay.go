@@ -223,6 +223,9 @@ func devBuildGate(hub *DevHub, next http.Handler) http.Handler {
 				}
 				break
 			}
+			if hub.serveSnapshot(w, r) {
+				return
+			}
 			if timeout == nil {
 				timer := time.NewTimer(devBuildWait)
 				defer timer.Stop()

@@ -1,3 +1,4 @@
+import { patchLabels } from './text-patch.js';
 // The dev overlay controller: connection to the dev server, error capture,
 // the dock and the layers it opens. Views live in panel.ts, modal.ts,
 // palette.ts and inspector.ts; they render from the state kept here.
@@ -894,6 +895,10 @@ export class KrateDev {
       ) {
         return;
       }
+    }
+    if (d?.textPatch) {
+      const matches = Object.keys(d.textPatch).filter((p) => routeMatches(p, location.pathname, this.cfg.basePath));
+      if (matches.length === 1 && patchLabels(d.textPatch[matches[0]])) return;
     }
     if (cssOnly) {
       const b = this.lastBuild;

@@ -71,3 +71,13 @@ func TestRuntimeChunkKeepsReferencedFeatures(t *testing.T) {
 		})
 	}
 }
+
+func TestRuntimeUsagePreservesLoadingTemplate(t *testing.T) {
+	pages := []*PageResult{{HTML: "<main>home</main>"}, {HTML: "<main>page</main>", LoadingHTML: "<p>Loading</p>"}}
+	if runtimeUsageOf(pages[:1]).LoadingOverlay {
+		t.Fatal("unexpected overlay on plain page")
+	}
+	if !runtimeUsageOf(pages).LoadingOverlay {
+		t.Fatal("loading.tsx must retain the overlay in the shared router")
+	}
+}

@@ -71,11 +71,46 @@ var sidecarClient = &http.Client{Timeout: 30 * time.Second}
 var regionClient = &http.Client{
 	Timeout: 30 * time.Second,
 	Transport: &http.Transport{
-		DialContext:         (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		MaxIdleConns:        512,
-		MaxIdleConnsPerHost: 256,
+		DialContext:  (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		MaxIdleConns: 512,
+		// Bound cold bursts before they overflow the renderer listen queue.
+		// Transport waits for a reusable connection within the request deadline.
+		MaxConnsPerHost:     96,
+		MaxIdleConnsPerHost: 96,
 		IdleConnTimeout:     90 * time.Second,
 	},
+}
+
+// Bound simultaneous starts to avoid overflowing the local API listener
+// during a cold burst. A completed dial can still be queued for accept. Hold
+// through the response headers or a short startup window, whichever comes
+// first, so streams and handlers making nested requests cannot starve peers.
+type apiTransport struct {
+	*http.Transport
+	starts chan struct{}
+}
+
+func newAPITransport(header time.Duration) *apiTransport {
+	return &apiTransport{newSidecarTransportTimeout(header), make(chan struct{}, 96)}
+}
+
+func (t *apiTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	// Limit queueing to the same five seconds allowed for a local dial.
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	select {
+	case t.starts <- struct{}{}:
+		release := sync.OnceFunc(func() { <-t.starts })
+		timer := time.AfterFunc(50*time.Millisecond, release)
+		defer timer.Stop()
+		defer release()
+		return t.Transport.RoundTrip(r)
+	case <-ctx.Done():
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		return nil, ctx.Err()
+	}
 }
 
 // newSidecarTransport builds a reverse-proxy transport with bounded dial and

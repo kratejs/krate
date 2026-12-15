@@ -3,8 +3,11 @@ package build
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/kratejs/krate/packages/compiler/internal/annotator"
 )
 
 func TestPageContentInvalidation(t *testing.T) {
@@ -122,6 +125,8 @@ func TestPageContentReadsRequireProof(t *testing.T) {
 		"alternate slug":       source + `.find(p=>p.slug==="one" || p.slug==="two")`,
 		"second entry":         source + `.find(p=>p.slug==="one");` + source + `.find(p=>p.slug==="two")`,
 		"second collection":    source + `.find(p=>p.slug==="one");getCollection("other").map(x=>x.slug)`,
+		"ambiguous related":    source + `.find(p=>p.slug==="one");getCollection("other").find(p=>p.slug===key)`,
+		"multiple related":     source + `.find(p=>p.slug==="one");getCollection("other").find(p=>p.slug==="a");getCollection("other").find(p=>p.slug==="b")`,
 		"unseen reference":     source + `.find(p=>p.slug==="one"); function other(x=getCollection("other")){return x}`,
 		"map also reads body":  params + source + `.map(p=>p.html)`,
 	} {
@@ -139,8 +144,117 @@ func TestPageContentReadsRequireProof(t *testing.T) {
 		{source + `.filter(p=>!p.data.draft).map(p=>p.data.title)`, pageContentScope{Collection: "blog", Metadata: true}},
 		{index("posts.map(p=>p.path)"), pageContentScope{Collection: "blog", Metadata: true}},
 	} {
-		if got := staticCollectionReads(parseInlineSource(tc.source)); got == nil || *got != tc.want {
+		if got := staticCollectionReads(parseInlineSource(tc.source)); got == nil || !reflect.DeepEqual(*got, tc.want) {
 			t.Errorf("projection for %q: got %+v, want %+v", tc.source, got, tc.want)
+		}
+	}
+}
+
+func TestPageContentCrossCollectionLookup(t *testing.T) {
+	root := t.TempDir()
+	cfg := contentConfigFor(root, map[string]any{"title": "string"})
+	cfg.Output = "static"
+	cfg.Content["stations"] = map[string]any{"dir": "content/stations", "schema": map[string]any{"title": "string"}}
+	writeFileRel(t, root, "src/pages/index.tsx", `import {getCollection} from "krate/content";
+ export default function Index(){
+ const entry=getCollection("stations").find(p=>p.slug==="first");
+ const report=getCollection("blog").find(p=>p.slug==="featured");
+ return <main><section>{entry.body}</section><aside>{report.body}</aside></main>
+ }`)
+	post := func(path, text string) {
+		writeFileRel(t, root, "content/"+path+".md", "---\ntitle: Test\n---\n"+text+"\n")
+	}
+	verify := func(step string, hits int64, first, second string) {
+		t.Helper()
+		b := New(root, cfg)
+		b.diskCache.enabled = true
+		if log, err := captureBuild(b); err != nil {
+			t.Fatalf("%s: %s %v", step, log, err)
+		}
+		if h, _ := b.diskCache.stats(); h != hits {
+			t.Errorf("%s: got %d hits, want %d", step, h, hits)
+		}
+		data, err := os.ReadFile(filepath.Join(cfg.OutDir, "index.html"))
+		if err != nil || !strings.Contains(string(data), first) || !strings.Contains(string(data), second) {
+			t.Errorf("%s: missing current entries: %v", step, err)
+		}
+	}
+	post("stations/first", "station1")
+	post("blog/featured", "blog1")
+	post("blog/ordinary", "other1")
+	verify("initial", 0, "station1", "blog1")
+	post("blog/ordinary", "other2")
+	verify("unrelated", 1, "station1", "blog1")
+	post("blog/featured", "blog2")
+	verify("secondary", 0, "station1", "blog2")
+	post("stations/first", "station2")
+	verify("primary", 0, "station2", "blog2")
+}
+
+func TestCollectionSlugParams(t *testing.T) {
+	root := t.TempDir()
+	cfg := contentConfigFor(root, map[string]any{"title": "string"})
+	writeFileRel(t, root, "src/pages/index.tsx", "export default function Home(){return <main/>}")
+	for _, slug := range []string{"zeta", "alpha"} {
+		writeFileRel(t, root, "content/blog/"+slug+".md", "---\ntitle: "+slug+"\n---\nbody")
+	}
+	b := New(root, cfg)
+	if log, err := captureBuild(b); err != nil {
+		t.Fatalf("%v %s", err, log)
+	}
+	for _, tc := range []struct {
+		expr string
+		fast bool
+	}{
+		{`getCollection("blog").map(p=>({slug:p.slug}))`, true},
+		{`getCollection("blog").map(p=>({id:p.slug}))`, false},
+		{`getCollection("blog").filter(p=>p.body).map(p=>({slug:p.slug}))`, false},
+		{`getCollection("blog").map(p=>({slug:p.data.title}))`, false},
+		{`getCollection("blog").map(p=>({slug:p.slug,other:p.body}))`, false},
+	} {
+		path := filepath.Join(root, "src/pages/[slug].tsx")
+		writeFileRel(t, root, "src/pages/[slug].tsx", `import {getCollection} from "krate/content";
+ export function generateStaticParams(){return `+tc.expr+`}
+ export default function Page(){return <main/>}`)
+		sl, ok := sliceModule(path, []string{"generateStaticParams"})
+		if !ok {
+			t.Fatalf("no slice for %s", tc.expr)
+		}
+		sets, fast := b.collectionSlugParams(sl, b.newBundler())
+		if fast != tc.fast {
+			t.Errorf("projection for %s: got %v, want %v, slice %s", tc.expr, fast, tc.fast, sl.Source)
+		}
+		if fast && !reflect.DeepEqual(sets, []map[string]string{{"slug": "alpha"}, {"slug": "zeta"}}) {
+			t.Errorf("wrong params %v", sets)
+		}
+	}
+}
+
+func TestPageBindingSources(t *testing.T) {
+	root := t.TempDir()
+	b := New(root, contentConfigFor(root, map[string]any{"title": "string"}))
+	path := b.contentModulePath()
+	b.contentMods = map[string]string{"krate/content": path}
+	sources := []annotator.ModuleSource{{Path: path}}
+	for _, tc := range []struct {
+		imports, expr string
+		skip          bool
+	}{
+		{"getCollection", "1", true},
+		{"getCollection", "getCollection('blog')", false},
+		{"getCollection", "eval('getCollection')", false},
+		{"getCollection as read", "read('blog')", false},
+		{"getCollection, other", "other()", false},
+	} {
+		prog, err := parseSourceFile(filepath.Join(root, "index.tsx"), []byte("import {"+tc.imports+"} from 'krate/content'; export default function Page(){return "+tc.expr+"}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := b.pageBindingSources(prog, sources); (got == nil) != tc.skip {
+			t.Errorf("unexpected pruning for %s %s", tc.imports, tc.expr)
+		}
+		if got := b.pageBindingSources(prog, append(sources, annotator.ModuleSource{Path: "other.ts"})); len(got) != 2 {
+			t.Error("discarded other module")
 		}
 	}
 }

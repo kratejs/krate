@@ -24,11 +24,12 @@ import (
 // In isolation mode it creates a fresh VM per request (slower, but each request
 // gets clean module state); this is also used in dev so file edits are picked up.
 type APIRouteRuntime struct {
-	apiDir    string
-	env       map[string]string
-	hooks     *CacheHooks
-	workers   int
-	isolation bool
+	apiDir string
+	env    map[string]string
+	hooks  *CacheHooks
+	apiPool
+	routePools map[string]*apiPool
+	isolation  bool
 	// features are the prelude features the routes reference (SetFeatures);
 	// pooled workers preload them.
 	features      []string
@@ -36,8 +37,6 @@ type APIRouteRuntime struct {
 
 	mu            sync.Mutex
 	routeTimeouts map[string]time.Duration
-	created       int
-	idle          chan *apiWorker
 
 	prepMu sync.Mutex
 	prep   map[string]*preparedRoute
@@ -176,8 +175,7 @@ func stripExports(code string) string {
 func NewAPIRouteRuntime(apiDir string) *APIRouteRuntime {
 	return &APIRouteRuntime{
 		apiDir:  apiDir,
-		workers: DefaultEmbeddedPoolSize,
-		idle:    make(chan *apiWorker, DefaultEmbeddedPoolSize),
+		apiPool: newAPIPool(DefaultEmbeddedPoolSize),
 		prep:    make(map[string]*preparedRoute),
 	}
 }
@@ -186,16 +184,13 @@ func NewAPIRouteRuntime(apiDir string) *APIRouteRuntime {
 // Call before serving.
 func (a *APIRouteRuntime) SetEnv(env map[string]string) {
 	a.env = env
-	// Propagate to already-created idle workers (best effort).
-	for {
-		select {
-		case w := <-a.idle:
+	a.eachPool(func(p *apiPool) {
+		for range len(p.idle) {
+			w := <-p.idle
 			_ = w.rt.SetEnv(env)
-			a.idle <- w
-		default:
-			return
+			p.idle <- w
 		}
-	}
+	})
 }
 
 // SetCacheHooks connects routes to the host's revalidation endpoint and data
@@ -217,24 +212,42 @@ func (a *APIRouteRuntime) SetFeatures(features []string, known bool) {
 // (isolation) instead of a shared, stateful worker. Call before serving.
 func (a *APIRouteRuntime) SetPool(workers int, isolation bool) {
 	if workers > 0 {
-		a.workers = workers
-		a.idle = make(chan *apiWorker, workers)
+		a.apiPool = newAPIPool(workers)
 	}
 	a.isolation = isolation
 }
 
-// Close releases all idle workers.
-func (a *APIRouteRuntime) Close() {
-	for {
-		select {
-		case w := <-a.idle:
-			if w != nil && w.rt != nil {
-				_ = w.rt.Close()
-			}
-		default:
-			return
+// SetRouteWorkers reserves an independent, lazy pool per configured route
+// file. All dynamic parameter values share that pool. Call before serving.
+func (a *APIRouteRuntime) SetRouteWorkers(routes map[string]int) {
+	a.routePools = make(map[string]*apiPool, len(routes))
+	for file, n := range routes {
+		if n > 0 {
+			pool := newAPIPool(n)
+			a.routePools[filepath.Join(a.apiDir, filepath.FromSlash(file))] = &pool
 		}
 	}
+}
+
+func (a *APIRouteRuntime) eachPool(f func(*apiPool)) {
+	f(&a.apiPool)
+	for _, p := range a.routePools {
+		f(p)
+	}
+}
+
+// Close releases all idle workers.
+func (a *APIRouteRuntime) Close() {
+	a.eachPool(func(p *apiPool) {
+		for {
+			select {
+			case w := <-p.idle:
+				_ = w.rt.Close()
+			default:
+				return
+			}
+		}
+	})
 }
 
 // bufferSink collects a response into memory.
@@ -323,18 +336,28 @@ func (a *APIRouteRuntime) Serve(ctx context.Context, req APIRequest, sink APISin
 		return &APIFailure{Status: 500, Message: "Failed to read API route: " + err.Error()}
 	}
 
-	worker, err := a.acquireWorker()
+	pool := &a.apiPool
+	if !a.isolation && a.routePools[targetFile] != nil {
+		pool = a.routePools[targetFile]
+	}
+	req.timeout = a.routeTimeout(targetFile)
+	worker, err := a.acquireWorker(ctx, pool, req.timeout)
+	if err == context.Canceled {
+		return &APIFailure{Status: 499, Message: "client closed request"}
+	}
+	if err == context.DeadlineExceeded {
+		return &APIFailure{Status: 504, Message: "API worker queue timed out"}
+	}
 	if err != nil {
 		return &APIFailure{Status: 500, Message: "Failed to create JS runtime: " + err.Error()}
 	}
-	defer a.releaseWorker(worker)
+	defer a.releaseWorker(pool, worker)
 
 	if err := worker.ensure(targetFile, prep.code, version); err != nil {
 		return &APIFailure{Status: 500, Message: err.Error()}
 	}
 
 	req.Params = apiRouteParams(a.apiDir, targetFile, req.Path)
-	req.timeout = a.routeTimeout(targetFile)
 	return worker.run(ctx, targetFile, req, sink)
 }
 

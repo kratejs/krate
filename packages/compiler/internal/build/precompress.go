@@ -74,18 +74,7 @@ func precompressOutput(outDir string, brotliOn, gzipOn bool, cache *precompressC
 		size int64
 	}
 	var jobs []job
-	err := filepath.WalkDir(outDir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		if isUnderKrateDir(outDir, p) {
-			// Internal build artifacts (.krate/server-bundles, server-renderer,
-			// manifest, ...) are not served as static assets.
-			return nil
-		}
+	err := walkOutputFiles(outDir, func(p string, d fs.DirEntry) error {
 		if !precompressibleExts[strings.ToLower(filepath.Ext(p))] {
 			return nil
 		}
@@ -98,7 +87,7 @@ func precompressOutput(outDir string, brotliOn, gzipOn bool, cache *precompressC
 		}
 		jobs = append(jobs, job{p, info.ModTime(), info.Size()})
 		return nil
-	})
+	}, ".krate") // Internal artifacts are never served as static assets.
 	if err != nil {
 		return 0, err
 	}
@@ -145,10 +134,11 @@ func precompressOutput(outDir string, brotliOn, gzipOn bool, cache *precompressC
 	return written, firstErr
 }
 
-// A worker reuses one high-quality encoder until the level changes. It is
+// A worker reuses one high-quality encoder per level and input size class. It is
 // private to a goroutine and released when the current build finishes.
 type compressionWorker struct {
 	level  int
+	large  bool
 	writer *brotli.Writer
 }
 
@@ -230,7 +220,12 @@ func brotliCompressFor(path string, data []byte) ([]byte, error) {
 
 func (w *compressionWorker) brotliCompressFor(path string, data []byte) ([]byte, error) {
 	level := brotliLevelFor(path)
-	if w.writer == nil || w.level != level {
+	// Brotli v1.2.6 chooses a different hasher at 1 MiB for levels 6 and 8.
+	// Reset keeps the first hasher, so crossing this boundary would make
+	// the output depend on which file this worker happened to encode first.
+	large := len(data) >= 1<<20
+	if w.writer == nil || w.level != level || w.large != large {
+		w.large = large
 		w.writer = brotli.NewWriterLevel(nil, level)
 		w.level = level
 	}
@@ -270,7 +265,7 @@ func gzipCompress(data []byte) ([]byte, error) {
 
 // brotliTag names the brotli settings brotliCompressFor uses for path.
 func brotliTag(path string) string {
-	tag := "br" + strconv.Itoa(brotliLevelFor(path))
+	tag := "br-v2-" + strconv.Itoa(brotliLevelFor(path))
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".js", ".mjs", ".cjs", ".css":
 		tag += "f" + strconv.Itoa(brotliFallbackLevel)

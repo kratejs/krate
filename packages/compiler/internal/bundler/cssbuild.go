@@ -387,6 +387,9 @@ func (b *Bundler) resolveCSSModule(path, abs string, mtime time.Time, size int64
 		if rel, err := filepath.Rel(b.root, file); err == nil && !strings.HasPrefix(rel, "..") {
 			file = filepath.ToSlash(rel)
 		}
+		if missing.Hint != "" {
+			return diag.Diagnostic{File: file, Line: missing.Line, Col: missing.Col, Message: missing.Msg, Hint: missing.Hint}
+		}
 		return diag.Diagnostic{
 			File:    file,
 			Line:    missing.Line,

@@ -226,7 +226,10 @@ func (b *Builder) writePageCSS(results []*PageResult) (map[string]bool, error) {
 				return q
 			}
 			p.data = []byte(out)
-			p.gz = int(gzipLen(p.data))
+			// Dev always emits a single part, so there is no split to price.
+			if split {
+				p.gz = int(gzipLen(p.data))
+			}
 			byData[out] = p
 		}
 		parts[key] = p
@@ -277,7 +280,18 @@ func (b *Builder) writePageCSS(results []*PageResult) (map[string]bool, error) {
 				}
 			}
 			if b.Cfg.Fonts.PreloadEnabled() {
-				plan.fonts = collectFontFaces(strings.Join(pre, "\n"), b.Cfg.Fonts.PreloadLimit)
+				text := strings.Join(pre, "\n")
+				limit := b.Cfg.Fonts.PreloadLimit
+				memo := &b.devSheet
+				if b.DevMode && memo.pre != "" && memo.pre == text {
+					if !memo.scanned || memo.limit != limit {
+						memo.fonts = collectFontFaces(text, limit)
+						memo.limit, memo.scanned = limit, true
+					}
+					plan.fonts = memo.fonts
+				} else {
+					plan.fonts = collectFontFaces(text, limit)
+				}
 			}
 			plans[key] = plan
 		}
@@ -347,6 +361,16 @@ func (b *Builder) writePageCSS(results []*PageResult) (map[string]bool, error) {
 	return written, errors.Join(writeErrs...)
 }
 
+// Keep one bounded dev stylesheet across rebuilds. Compare the complete
+// input after imports, directives, font display and URL rewriting. Those
+// steps must see the current filesystem even when the page did not change.
+type devSheetMemo struct {
+	pre, out        string
+	minify, scanned bool
+	limit           int
+	fonts           []fontFace
+}
+
 // processPageCSS runs one stylesheet source through the page pipeline:
 // @import inlining, Tailwind directives, font-display, base-path URL
 // prefixing, then minification. It returns the text before minification (for
@@ -357,13 +381,21 @@ func (b *Builder) processPageCSS(text string, ctx *css.TailwindDirectives) (pre,
 	pre, info = b.processCSSDirectives(pre, ctx)
 	pre = injectFontDisplay(pre, b.Cfg.Fonts.DisplayValue())
 	pre = b.prefixCSSURLs(pre)
-	if b.Cfg.ShouldMinifyCSS() {
+	minify := b.Cfg.ShouldMinifyCSS()
+	remember := b.DevMode && len(pre) >= 64<<10 && len(pre) <= 8<<20
+	if remember && b.devSheet.minify == minify && b.devSheet.pre == pre {
+		return pre, b.devSheet.out, info
+	}
+	if minify {
 		out = css.Minify(pre)
 	} else {
 		out = css.RemoveDuplicateDeclarations(pre)
 	}
 	if strings.TrimSpace(out) == "" {
 		out = ""
+	}
+	if remember && len(out) <= 8<<20 {
+		b.devSheet = devSheetMemo{pre: pre, out: out, minify: minify}
 	}
 	return pre, out, info
 }

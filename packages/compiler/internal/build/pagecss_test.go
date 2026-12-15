@@ -198,3 +198,45 @@ func TestPageCSSApplyAcrossSources(t *testing.T) {
 		t.Fatalf("@apply brandy was not expanded from the package's @utility: %q", own)
 	}
 }
+
+func TestPageCSSDevMemoInvalidation(t *testing.T) {
+	root := t.TempDir()
+	cfg := config.Default()
+	cfg.Resolve(root)
+	b := New(root, cfg)
+	b.DevMode = true
+	if err := os.MkdirAll(cfg.OutDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	raw := `@import "./theme.css";
+@font-face{font-family: Test;src:url("/test.woff2") format("woff2")}
+` + bigCSS("shared", 4000)
+	render := func(builder *Builder) (string, []fontFace) {
+		t.Helper()
+		page := &PageResult{Page: "a.tsx", OutName: "a", CSS: raw}
+		if _, err := builder.writePageCSS([]*PageResult{page}); err != nil {
+			t.Fatal(err)
+		}
+		return readOut(t, root, filepath.Join(filepath.Base(cfg.OutDir), page.CSSFiles[0])), page.FontURLs
+	}
+	writeFileRel(t, root, "theme.css", ".theme { color: red }")
+	first, fonts := render(b)
+	if !b.devSheet.scanned || len(fonts) != 1 || !strings.Contains(first, "red") {
+		t.Fatalf("missing memo, font or import: %v %.100q", fonts, first)
+	}
+	if again, f := render(b); first != again || !reflect.DeepEqual(fonts, f) {
+		t.Fatal("unchanged output changed")
+	}
+	writeFileRel(t, root, "theme.css", ".theme { color: blue }")
+	for _, minify := range []bool{true, false} {
+		cfg.Minify, cfg.MinifyCSS = minify, minify
+		cfg.Fonts.PreloadLimit = -1
+		got, f := render(b)
+		clean := New(root, cfg)
+		clean.DevMode = true
+		want, wf := render(clean)
+		if got != want || !strings.Contains(got, "blue") || !reflect.DeepEqual(f, wf) {
+			t.Fatalf("stale stylesheet or preload list: %v %.100q", f, got)
+		}
+	}
+}

@@ -288,6 +288,7 @@ func (b *Builder) layoutCutPart(layoutPath string) (*layoutCutPart, error) {
 	if err := b.ensureTransformedModules(bundle.Modules); err != nil {
 		return nil, err
 	}
+	part.deps = b.layoutImageDeps(part.deps, bundle)
 	ann := annotator.Annotate(mod.Program, b.Cfg, layoutPath, mod.SourceCode)
 	extra := moduleSources(bundle, mod)
 	annotator.MergeModuleFunctions(ann, extra)

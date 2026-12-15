@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/kratejs/krate/packages/compiler/ast"
+	"github.com/kratejs/krate/packages/compiler/internal/annotator"
 	"github.com/kratejs/krate/packages/compiler/internal/bundler"
 	"github.com/kratejs/krate/packages/compiler/internal/content"
 )
@@ -53,6 +54,8 @@ type pageContentScope struct {
 	Membership bool
 	Metadata   bool
 	Slug       string
+	// Other collections can contribute one proven literal lookup each.
+	Related map[string]string `json:",omitempty"`
 }
 
 func (b *Builder) pageKey(page string, deps []string, scope *pageContentScope) (string, []string, []string, bool) {
@@ -79,6 +82,19 @@ func (b *Builder) pageKey(page string, deps []string, scope *pageContentScope) (
 			}
 			parts = append(parts, "entry", digest)
 		}
+	}
+	if len(scope.Related) > 0 {
+		// JSON sorts map keys, so cached scopes replay in a stable order.
+		related := make(map[string]string, len(scope.Related))
+		for name, slug := range scope.Related {
+			digest := b.contentIndex.byName[name].entries[slug]
+			if digest == "" {
+				return "", nil, nil, false
+			}
+			related[name] = digest
+		}
+		data, _ := json.Marshal(related)
+		parts = append(parts, "related", string(data))
 	}
 	encoded, _ := json.Marshal(parts)
 	return c.computeKeyWith(deps, route, c.fingerprintFor(string(encoded)), b.contentModulePath(), b.contentIndex.moduleDigest)
@@ -205,8 +221,18 @@ func staticCollectionReads(prog *ast.Program) *pageContentScope {
 				scope.Membership = true
 			}
 		}
-		if name, slug := literalSlugFind(call); name != "" && slug != "" && (scope.Slug == "" || scope.Slug == slug) && accept(name) {
-			scope.Slug = slug
+		if name, slug := literalSlugFind(call); name != "" && slug != "" {
+			if scope.Collection != "" && scope.Collection != name {
+				if scope.Related == nil {
+					scope.Related = make(map[string]string)
+				}
+				if old := scope.Related[name]; old == "" || old == slug {
+					scope.Related[name] = slug
+					matched++
+				}
+			} else if (scope.Slug == "" || scope.Slug == slug) && accept(name) {
+				scope.Slug = slug
+			}
 		}
 		return true
 	})
@@ -382,4 +408,30 @@ func metadataCallback(call *ast.CallExpr, n int) bool {
 		}
 	}
 	return true
+}
+
+// A page whose only dependency was the generated getCollection helper can
+// discard that module's bindings once inlining has removed every reference.
+// Keep the dependency graph and cache inputs intact. Other imports or live
+// reads still need the complete module.
+func (b *Builder) pageBindingSources(prog *ast.Program, sources []annotator.ModuleSource) []annotator.ModuleSource {
+	if len(sources) != 1 || sources[0].Path != b.contentModulePath() || len(b.contentMods) == 0 {
+		return sources
+	}
+	imported := false
+	for _, stmt := range prog.Body {
+		imp, ok := stmt.(*ast.ImportStmt)
+		if !ok {
+			continue
+		}
+		spec := strings.Trim(imp.Source, "\"'")
+		if b.contentMods[spec] != sources[0].Path || imp.Default != "" || imp.Namespace != "" || len(imp.Named) != 1 || imp.Named[0].Remote != "getCollection" || imp.Named[0].Local != "getCollection" {
+			return sources
+		}
+		imported = true
+	}
+	if imported && countIdentifier(prog.Body, "getCollection") == 0 && countIdentifier(prog.Body, "eval") == 0 {
+		return nil
+	}
+	return sources
 }

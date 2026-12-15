@@ -46,8 +46,7 @@ type buildDiskCache struct {
 	realPaths  sync.Map
 
 	// perBuild trusts a file's hash for the rest of the build once taken:
-	// a one-shot build reads its inputs while nothing edits them, and the
-	// pages share most of their files.
+	// one-shot and full watcher builds share most inputs across pages.
 	perBuild bool
 	// built holds the hashes taken this build when perBuild is set ("" for
 	// a file that is missing), read without a lock: every page asks for
@@ -267,7 +266,7 @@ func (c *buildDiskCache) setEnvHash(envHash string) {
 // diskCacheSchema is bumped whenever the shape or the semantics of cached page
 // output change (e.g. new emit passes such as DCE or source maps) so entries
 // written by an older pipeline can never be replayed.
-var diskCacheSchema = "13"
+var diskCacheSchema = "15"
 
 var (
 	buildStampOnce  sync.Once
@@ -523,6 +522,10 @@ func (c *buildDiskCache) beginPageWrite() bool {
 			return false
 		}
 	}
+	// The exclusive page writer owns all three publication paths.
+	cleanPageTemps(c.dir, "")
+	cleanPageTemps(c.pagesDir, ".json")
+	cleanPageTemps(filepath.Join(c.dir, "css"), ".css")
 	c.writer = f
 	return true
 }
@@ -537,6 +540,7 @@ func (c *buildDiskCache) finishPages() {
 	clear(c.parsed)
 	c.mu.Unlock()
 	c.built.Clear()
+	c.perBuild = false
 	c.indexMu.Lock()
 	defer c.indexMu.Unlock()
 	if c.dirty {

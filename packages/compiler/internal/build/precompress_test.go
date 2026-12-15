@@ -326,3 +326,25 @@ func TestPrecompressSameTimestampUpdate(t *testing.T) {
 		})
 	}
 }
+
+func TestPrecompressWorkerMixedSizeClasses(t *testing.T) {
+	var doc bytes.Buffer
+	for i := 0; i < 512; i++ {
+		fmt.Fprintf(&doc, "<a href=\"/station/%d\">Station %d on route %d</a>\n", i, i%37, i%53)
+	}
+	small := doc.Bytes()
+	large := bytes.Repeat(small, 50)
+	for _, name := range []string{"page.html", "theme.css"} {
+		var worker compressionWorker
+		for _, data := range [][]byte{large, small, large} {
+			got, err := worker.brotliCompressFor(name, data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := mustBrotli(t, data, brotliLevelFor(name))
+			if !bytes.Equal(got, want) {
+				t.Errorf("%s with %d input bytes changed after writer reuse: %d bytes, want %d", name, len(data), len(got), len(want))
+			}
+		}
+	}
+}

@@ -689,6 +689,11 @@ module that cannot be compiled stops the build with
 [KR7149](/docs/reference/diagnostics/#kr7149). A module with no JSX and no
 runtime import (a plain helper) is bundled as it is.
 
+A literal package import such as `import("chart-library")` uses the browser
+entry selected by the package's exports map and loads a generated chunk.
+A linked workspace package with a `.cjs` entry also supports static default
+imports in client code through the same CommonJS interop as an installed copy.
+
 **Transitions.** `useTransition()` returns `[isPending, startTransition]`.
 `isPending` becomes true when a transition starts and stays true until the
 action settles, including async actions and the work they await, and until

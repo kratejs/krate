@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/kratejs/krate/packages/compiler/internal/fsutil"
 )
 
 // An island entry is named from its source (islandEntryName) because pages
@@ -80,6 +82,10 @@ type outputNames struct {
 // modules already running (a layout island kept mounted), with a second copy
 // of each module they share, such as a React context.
 func nameOutputsByContent(outDir string, public map[string]bool) (*outputNames, error) {
+	return nameOutputsWithHTML(outDir, public, nil)
+}
+
+func nameOutputsWithHTML(outDir string, public map[string]bool, pending map[string]string) (*outputNames, error) {
 	isPublic := func(rel string) bool { return public[rel] || public[strings.TrimSuffix(rel, ".map")] }
 	// One walk lists every output.
 	type output struct {
@@ -87,10 +93,7 @@ func nameOutputsByContent(outDir string, public map[string]bool) (*outputNames, 
 		text, krate bool
 	}
 	var all []output
-	err := filepath.WalkDir(outDir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
+	err := walkOutputFiles(outDir, func(p string, d fs.DirEntry) error {
 		rel, err := filepath.Rel(outDir, p)
 		if err != nil {
 			return nil
@@ -344,6 +347,42 @@ func nameOutputsByContent(outDir string, public map[string]bool) (*outputNames, 
 		}
 		return replaceOutput(s.path, data)
 	})
+	if err != nil || len(pending) == 0 {
+		return res, err
+	}
+	// HTML is never a hashed asset, so it cannot affect the name graph.
+	// Apply exactly the same token boundaries as the on-disk pass. A later
+	// producer (public file or static endpoint) wins a path collision.
+	paths := make([]string, 0, len(pending))
+	for path := range pending {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	err = parallel(len(paths), func(i int) error {
+		path := paths[i]
+		if info, err := os.Lstat(path); err == nil {
+			if info.Mode().IsRegular() {
+				return nil
+			}
+			return fmt.Errorf("cannot publish HTML over non-regular output %s", path)
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		data := []byte(pending[path])
+		if len(res.renames) == 0 {
+			data = bytes.ReplaceAll(data, []byte(buildIDPlaceholder), []byte(res.buildID))
+		} else {
+			occ := appendPlaceholders(namesIn(data, isCandidate), data)
+			data = splice(data, occ, func(name string) (string, bool) {
+				if name == buildIDPlaceholder {
+					return res.buildID, true
+				}
+				to, ok := res.renames[name]
+				return to, ok
+			})
+		}
+		return fsutil.WriteFileAtomic(path, data, 0644)
+	})
 	return res, err
 }
 
@@ -490,10 +529,17 @@ func splice(data []byte, occ []nameAt, to func(name string) (string, bool)) []by
 	return append(out, data[last:]...)
 }
 
-// parallel runs fn for 0..n-1 on GOMAXPROCS goroutines and returns the first
-// error.
+// Directory scans run alongside compression and retirement of old output.
+// At high core counts, unbounded filesystem concurrency increases contention.
+const outputFileWorkers = 4
+
+// parallel runs fn for 0..n-1 and returns the first error.
 func parallel(n int, fn func(i int) error) error {
-	workers := min(runtime.GOMAXPROCS(0), n)
+	return parallelLimit(n, outputFileWorkers, fn)
+}
+
+func parallelLimit(n, limit int, fn func(i int) error) error {
+	workers := min(runtime.GOMAXPROCS(0), n, limit)
 	var (
 		next    int
 		mu      sync.Mutex

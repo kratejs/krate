@@ -602,6 +602,14 @@ ssr: {
   one runs requests in parallel. The default is 1 because the embedded VM's
   allocator takes one process-wide lock, so extra VMs mostly add contention;
   raise it for handlers that wait on I/O or timers.
+- **`apiRouteWorkers`** maps compiled filenames from `.krate/api-routes.json`
+  to dedicated embedded pools of 1–4096 workers each. For example,
+  `{ "events/[topic].js": 5 }` reserves a separate pool for all topic values.
+  Workers start on demand and keep independent module state. Use this for
+  endpoints waiting on timers or streams. A queued request can time out
+  with HTTP 504 after its route budget expires. Client cancellation removes
+  it from the queue. Development, isolation mode and sidecars ignore these
+  pools.
 - **`apiIsolation`** runs every API request in a fresh VM (no shared module
   state). Slower; dev uses it automatically so route edits are picked up.
 

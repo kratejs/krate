@@ -131,7 +131,11 @@ func collectVendorImports(bundle *bundler.Bundle, root string) []vendorImport {
 				resolved = bundle.Resolver.Resolve(m.Path, src)
 				if resolved == "" && resolver.IsNodeBuiltin(src) {
 					builtin = true
-				} else if resolved == "" || !resolver.IsCompiledDependency(resolved) || isStylePath(resolved) {
+				} else if resolved == "" || isStylePath(resolved) {
+					continue
+				} else if !resolver.IsCompiledDependency(resolved) && !strings.EqualFold(filepath.Ext(resolved), ".cjs") {
+					// Linked packages resolve to their source directory. Explicit
+					// CommonJS entries still need esbuild's import interop.
 					continue
 				}
 			}

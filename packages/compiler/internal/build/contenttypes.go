@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 
@@ -260,7 +261,11 @@ func discoverContentEntries(root, dir string, mdCfg markdown.Config, warnStatic 
 		reused   bool
 	}
 	parsed := make([]parsedItem, len(candidates))
-	// Pre-register inputs sequentially so input recording stays deterministic.
+	// record returns pointers into files. Keep the backing array stable until
+	// all parsers have written their digests into the watch snapshot.
+	if inputs != nil {
+		inputs.files = slices.Grow(inputs.files, len(candidates))
+	}
 	for i, c := range candidates {
 		parsed[i].input = inputs.record(c.path)
 	}

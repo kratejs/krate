@@ -1,8 +1,65 @@
-# AGENTS.md
+# Working on Krate JS
 
-Guidance for AI agents and human contributors working on **Krate** itself (the
-monorepo). For the AGENTS.md that ships inside scaffolded apps, see
-`packages/create-krate-app/templates/react/AGENTS.md` (and `templates/krate/AGENTS.md` for the signals scaffold).
+This guide covers the monorepo. The guides shipped to new applications live
+under `packages/create-krate-app/templates/{react,krate}/AGENTS.md`.
+
+## Start here
+
+1. Read [entries.md](entries.md) for open reliability work, the latest
+   measurements and the limits of the evidence. Check the current branch
+   and diff before assuming that a historical finding still reproduces.
+2. Pick the smallest fixture that reproduces the problem. Keep a failing
+   case and compare the same input after the fix. For performance work,
+   verify output before comparing elapsed time.
+3. Update the matching entry with what changed, the check that passed and
+   any remaining risk. Keep new regression tests near the implementation.
+   Keep generated workloads, external comparison adapters, raw profiles
+   and presentation material outside the checkout.
+
+## Build and verify
+
+Use the Go toolchain in `packages/compiler/go.mod` and the pnpm version in
+`package.json`. Use Node 22 or later for the standalone controls. The root
+package declares Node 20 as its minimum. From the repository root in a
+POSIX shell, build the workspace and candidate CLI.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+scratch="$(mktemp -d)"
+(cd packages/compiler && go build -o "$scratch/krate" ./cmd/krate)
+"$scratch/krate" build examples
+node scripts/collection-control.mjs "$scratch/krate" "$scratch/collections.json"
+```
+
+To compare with a saved pre-change binary, set `BASELINE` to its absolute
+path and run the independent control from the same shell.
+
+```sh
+node scripts/standalone-control.mjs "$BASELINE" "$scratch/krate" "$scratch/standalone.json"
+```
+
+Use fresh report paths. Leave `KRATE_BINARY` unset when running the JS
+package resolution tests. The external Strata fixtures are optional.
+The two controls above run directly from this checkout.
+
+## Reliability boundaries
+
+- For collection edits, compare changed and unchanged routes, metadata,
+  ordering and asset hashes against a clean build. Keep the JavaScript
+  fallback for projections whose semantics are uncertain. Review the
+  disk cache schema when changing persisted keys or records.
+- For development changes, alternate writes and file replacements. Check
+  the last revision on disk, over HTTP and in open tabs after both a good
+  edit and a syntax repair. Measure waiting time separately from freshness.
+  Keep readers protected while a rebuild replaces the output.
+- For serving changes, verify streaming, nested requests, cancellation
+  and request isolation. Record initial failures separately from retries.
+- For output changes, check published bytes and file sets. Compare both
+  encoded bytes and decoded contents. A successful retry alone cannot
+  establish what another reader observed during a failed build.
+
+## Architecture
 
 Krate is a Go-native web framework. A single Go binary (`krate`) lexes, parses
 and bundles TSX into static HTML plus a small signal-based hydration runtime (about 22 KB gzipped for a counter
@@ -21,13 +78,6 @@ Notable internal subsystems (`packages/compiler/internal/`):
 - `jseval` - esbuild + embedded QuickJS (`modernc.org/quickjs`) evaluation, used
   to run `krate.config.ts` and `tailwind.config.*` in-process (no `tsx`).
 - `diag`, `escape`, `config`, `check`, `mcp`, `plugin`/`pluginapi`, `deploy`.
-
-## Prerequisites
-
-- **Go** - the version in `packages/compiler/go.mod`.
-- **Node.js 20+** and **pnpm** - for the JS packages, the compiler's sidecars
-  (`generateStaticParams` runs bundled ESM on the configured runtime), and the
-  benchmark harness.
 
 ## Repository layout
 
@@ -67,11 +117,14 @@ pnpm vet               # sync docs + go vet ./...
 pnpm sync:docs         # regenerate embedded framework docs
 pnpm check:docs        # fail if embedded docs are stale
 pnpm check:version     # fail if publishable package versions drift
+pnpm check:matrix      # verify compatibility claims and generated tables
+pnpm check:roadmap     # verify roadmap consistency
+pnpm check:release     # verify release metadata
 
 # From packages/compiler:
 go build ./...
 go test ./...                      # full suite (includes examples/ integration)
-go test -race ./internal/build ./internal/bundler   # concurrency-sensitive
+go test -race -gcflags=all=-d=checkptr=0 ./internal/build ./internal/bundler
 KRATE_BUDGETS_UPDATE=1 go test ./internal/build -run TestOutputBudgets   # refresh per-route size budgets on purpose
 go vet ./...
 gofmt -l .                         # must be empty
@@ -81,6 +134,9 @@ go test ./internal/conformance -update   # re-baseline after parser fixes
 # Browser conformance (install once with `pnpm exec playwright install chromium firefox webkit`)
 KRATE_BROWSER=chromium go test ./internal/build -run 'TestBrowserConformance|TestTrimmedRuntimeBrowser' -v
 ```
+
+The race command matches CI. It disables checkptr for the translated
+QuickJS code and keeps race detection enabled.
 
 `KRATE_REQUIRE_E2E=1` turns environment-missing test skips (Node, built runtime,
 docs) into hard failures. CI sets it on all OSes. Browser conformance runs only

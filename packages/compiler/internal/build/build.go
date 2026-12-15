@@ -335,6 +335,7 @@ type Builder struct {
 	// devRuntimeJS caches the dev-mode runtime chunk path across partial dev
 	// rebuilds so BuildPages does not re-hash and rewrite unchanged chunks.
 	devRuntimeJS string
+	devSheet     devSheetMemo
 	// twCfgMu guards twCfgCached/twCfgLoaded so partial dev rebuilds do not
 	// re-evaluate tailwind.config.* on every file save.
 	twCfgMu     sync.Mutex
@@ -473,7 +474,9 @@ type Builder struct {
 	// progIconDiags holds the unresolved <Icon> diagnostics of each program.
 	progIconDiags sync.Map
 	// progImageDiags holds the <Image> diagnostics of each transformed program.
-	progImageDiags sync.Map
+	progImageDiags  sync.Map
+	progImageInputs sync.Map // *ast.Program -> imageInputs
+	imageOutputs    sync.Map // absolute paths of processed images used by this build
 
 	// diskCache persists per-page outputs across runs (see diskcache.go).
 	diskCache *buildDiskCache
@@ -781,6 +784,7 @@ func (b *Builder) forgetPrograms(progs []*ast.Program) {
 		b.paramBindings.Delete(p)
 		b.progIconDiags.Delete(p)
 		b.progImageDiags.Delete(p)
+		b.progImageInputs.Delete(p)
 	}
 }
 
@@ -802,6 +806,7 @@ func (b *Builder) forgetStalePrograms() {
 	stale(&b.deferInline)
 	stale(&b.progIconDiags)
 	stale(&b.progImageDiags)
+	stale(&b.progImageInputs)
 }
 
 // ensureTransformed applies the universal AST transforms (icons, images, spread
@@ -833,6 +838,10 @@ func (b *Builder) ensureTransformed(prog *ast.Program, file string) error {
 			b.InlineContent(prog)
 		}
 	})
+	// Parsed programs may already be lowered from an earlier build.
+	if v, ok := b.progImageInputs.Load(prog); ok {
+		b.registerImageOutputs(v.(imageInputs).paths)
+	}
 	var errs []error
 	if v, ok := b.progIconDiags.Load(prog); ok {
 		for _, d := range v.([]imageDiag) {
@@ -1289,7 +1298,7 @@ func (b *Builder) BuildPages(pages []string) ([]*PageResult, error) {
 	}
 
 	// In-memory HTML generation + string swap + single disk write per page
-	b.writeHTMLPages(results, globalCSS, runtimeJS)
+	b.writeHTMLPages(results, globalCSS, runtimeJS, nil)
 	dl.Lap("8-html")
 
 	// The import() chunks of the rebuilt pages: an edit can give one a new
@@ -1346,7 +1355,7 @@ func (b *Builder) guardOutDir() error {
 	return nil
 }
 
-func (b *Builder) BuildAll() error {
+func (b *Builder) BuildAll() (buildErr error) {
 	b.resetPureMemo()
 	b.devRuntimeJS = ""
 	b.twCfgMu.Lock()
@@ -1377,6 +1386,16 @@ func (b *Builder) BuildAll() error {
 	}
 	if b.DevMode {
 		retireOutputChunks(b.Root, b.Cfg.OutDir)
+	}
+	var previous string
+	if b.diskCache != nil && b.diskCache.enabled {
+		var cleanup func() error
+		previous, cleanup = stagePreviousOutput(b.Root, b.Cfg.OutDir, b.Cfg.PublicDir)
+		defer func() {
+			if err := cleanup(); err != nil {
+				buildErr = errors.Join(buildErr, fmt.Errorf("cleaning previous output: %w", err))
+			}
+		}()
 	}
 	if err := os.RemoveAll(b.Cfg.OutDir); err != nil {
 		return fmt.Errorf("cleaning output dir: %w", err)
@@ -1542,7 +1561,11 @@ func (b *Builder) BuildAll() error {
 		b.cacheContentHash = ch
 	}
 	if b.diskCache != nil {
-		b.diskCache.perBuild = b.OneShot && !b.DevMode
+		// A full watcher batch, like a CLI invocation, has many pages
+		// sharing the same dependencies. Use a single hash per input.
+		// finishPages clears the snapshot even on failure. New records
+		// still have to match the digests recorded by the parser.
+		b.diskCache.perBuild = (b.OneShot && !b.DevMode) || (b.DevMode && b.devWatching)
 		b.diskCache.built.Clear()
 		b.diskCache.setContentHash(ch)
 		b.diskCache.setEnvHash(b.envFingerprint())
@@ -1947,8 +1970,14 @@ func (b *Builder) BuildAll() error {
 		wl.Lap("prerender")
 	}
 
-	// In-memory HTML generation + string swap + single disk write per page
-	b.writeHTMLPages(results, globalCSS, runtimeJS)
+	// On plain static exports, keep the assembled documents until their
+	// build ID and final asset names are known. Hooks and dynamic renderers
+	// can need the original files earlier, so retain their existing order.
+	var pendingHTML map[string]string
+	if !b.DevMode && !b.NativeTarget && b.Cfg.Output == "static" && len(b.Cfg.Plugins) == 0 && len(genPages) == 0 && b.Cfg.Checks == nil {
+		pendingHTML = make(map[string]string, len(results))
+	}
+	b.writeHTMLPages(results, globalCSS, runtimeJS, pendingHTML)
 	wl.Lap("html")
 	bl.Lap("write")
 
@@ -1998,7 +2027,7 @@ func (b *Builder) BuildAll() error {
 	publicFiles := map[string]bool{}
 	if b.Cfg.PublicDir != "" {
 		if info, err := os.Stat(b.Cfg.PublicDir); err == nil && info.IsDir() {
-			copied, err := copyDirToOut(b.Cfg.PublicDir, b.Cfg.OutDir)
+			copied, err := copyPublicDir(b.Cfg.PublicDir, b.Cfg.OutDir, previous)
 			for _, rel := range copied {
 				publicFiles[rel] = true
 			}
@@ -2023,7 +2052,9 @@ func (b *Builder) BuildAll() error {
 	if !b.DevMode && b.shouldPrecompress() && b.diskCache != nil && b.diskCache.enabled {
 		pcCache = newPrecompressCache(filepath.Join(b.Root, ".krate", "cache", "precompress"))
 	}
-	if !b.DevMode && b.shouldPrecompress() {
+	// Plain static exports have no hooks that need early sidecars. The final
+	// pass reads each eligible public asset once, after all producers finish.
+	if !b.DevMode && b.shouldPrecompress() && pendingHTML == nil {
 		earlyPrecompress = make(chan struct{})
 		go func() {
 			defer close(earlyPrecompress)
@@ -2137,7 +2168,7 @@ func (b *Builder) BuildAll() error {
 			<-earlyPrecompress
 		}
 		stopNames := b.phase("build:content-names")
-		n, err := nameOutputsByContent(b.Cfg.OutDir, publicFiles)
+		n, err := nameOutputsWithHTML(b.Cfg.OutDir, publicFiles, pendingHTML)
 		stopNames()
 		if err != nil {
 			failOutput(fmt.Errorf("naming the island entries under %s by their content: %w", filepath.Join(b.Cfg.OutDir, "chunks"), err))
@@ -2266,7 +2297,7 @@ func (b *Builder) BuildAll() error {
 	}
 	if !b.DevMode {
 		stopCR := b.phase("build:chunk-refs")
-		err := b.checkChunkRefs()
+		err := b.checkChunkRefs(publicFiles)
 		stopCR()
 		if err != nil {
 			fmt.Fprintf(b.stderr(), "  %sx Chunk error:%s %v\n", cRed, cReset, err)
@@ -2725,9 +2756,12 @@ func (b *Builder) durableStateScript() string {
 	return b.stateScript
 }
 
-func (b *Builder) writeHTMLPages(results []*PageResult, cssFiles []string, runtimeJSFile string) {
+func (b *Builder) writeHTMLPages(results []*PageResult, cssFiles []string, runtimeJSFile string, pending map[string]string) {
+	var pendingMu sync.Mutex
 	var wg sync.WaitGroup
-	pool := newWorkerPool(buildWorkerLimit())
+	// These jobs assemble HTML and publish many small files. Bound the
+	// writers separately from CPU-heavy compilation on wide machines.
+	pool := newWorkerPool(min(6, buildWorkerLimit()))
 	for _, r := range results {
 		wg.Add(1)
 		go func(r *PageResult) {
@@ -2922,6 +2956,12 @@ func (b *Builder) writeHTMLPages(results []*PageResult, cssFiles []string, runti
 				htmlPath = filepath.Join(b.Cfg.OutDir, filepath.FromSlash(segmentHTMLRel(r.Page, b.Cfg.PagesDir)))
 			} else {
 				htmlPath = filepath.Join(pageDir, "index.html")
+			}
+			if pending != nil && !r.IsErrorPage && r.Mode == RenderSSG && legacyHTML == "" && modernHTML == "" {
+				pendingMu.Lock()
+				pending[htmlPath] = html
+				pendingMu.Unlock()
+				return
 			}
 			if err := fsutil.WriteFileIfChanged(htmlPath, []byte(html), 0644); err != nil {
 				b.pluginFailed(fmt.Errorf("writing %s: %w", htmlPath, err))
@@ -3424,7 +3464,7 @@ func (b *Builder) buildPageOnceWith(page string, pend *pendingBoundaries) (*Page
 			// so its slot ids are namespaced like a layout's.
 			pageOpts.IDPrefix = b.layoutIDPrefix(page)
 		}
-		applyModuleBindings(&pageOpts, b.Root, entryModule.Path, entryModule.Program, extraPrograms)
+		applyModuleBindings(&pageOpts, b.Root, entryModule.Path, entryModule.Program, b.pageBindingSources(entryModule.Program, extraPrograms))
 		b.applyClientModuleStmts(&pageOpts, bundle, entryModule)
 		pageOpts.ExternalImports = externalByLocal
 		pageOpts.LocalComponentImports = localImports
@@ -4052,6 +4092,7 @@ func (b *Builder) tryDiskReplayFor(id, page, owner string) (*PageResult, string,
 	b.registerWorkers(e.WorkerFiles, trueSet(e.WorkerEsm))
 	b.registerDynamicChunks(e.DynImports)
 	b.setIslandEntries(owner, e.IslandEntries)
+	b.registerImageOutputs(e.Deps)
 	b.recordDeps(page, e.Deps)
 	c.markHit()
 	if b.startingDevServer() {
@@ -4143,6 +4184,20 @@ func (b *Builder) maybeStoreDiskPage(page string, r *PageResult, deps []string, 
 			d = filepath.Join(b.Root, d)
 		}
 		absDeps = append(absDeps, filepath.Clean(d))
+	}
+	// A public <Image> can change without a module edit. Do not cache
+	// deferred wrappers until their per-call dependencies are known.
+	for _, mod := range bundle.Modules {
+		if mod == nil || mod.Program == nil {
+			continue
+		}
+		if v, ok := b.progImageInputs.Load(mod.Program); ok {
+			inputs := v.(imageInputs)
+			if inputs.deferred {
+				return
+			}
+			absDeps = append(absDeps, inputs.paths...)
+		}
 	}
 	keyDeps := c.keyDeps(absDeps)
 	scope := extra.scope
@@ -4355,6 +4410,7 @@ func (b *Builder) resetBuildCaches() {
 	jsvalue.StartBuildClock()
 	b.resetMetadataStatic()
 	b.dynChunkBuilds.Clear()
+	b.imageOutputs.Clear()
 	layoutEmitCache.Clear()
 	b.modCSS.clear()
 	loadingEmitCache.Clear()
@@ -4623,6 +4679,7 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 			return nil, "", nil, false, err
 		}
 	}
+	layoutDeps = b.layoutImageDeps(layoutDeps, layoutBundle)
 	annotator.MergeModuleFunctions(ann, extraLayoutPrograms)
 	annotator.MergeImportAliases(ann, extraLayoutPrograms, annotator.ModuleSource{Program: layoutModule.Program, Path: layoutModule.Path, RawSource: layoutModule.SourceCode, Resolver: layoutBundle.Resolver})
 	annotator.ReclassifyTiers(ann, b.Cfg)
@@ -4660,7 +4717,9 @@ func (b *Builder) executeLayoutPipeline(layoutPath string, content string, props
 	emitter.DevInspect = b.DevMode
 	emitter.CodeTheme = b.Cfg.Markdown.CodeTheme
 	emitter.IconResolver = b.iconResolver
-	emitter.ImageLowerer = b.lowerImageLate
+	emitter.ImageLowerer = func(el *ast.JSXElement) (*ast.JSXElement, []irtree.HookDiag) {
+		return b.lowerImageWithDeps(el, &layoutDeps)
+	}
 	emitter.EvalJS = b.jsExprEvaluator()
 	emitter.BasePath = b.Cfg.BaseURLPath()
 	emitter.GoComponents = opts.GoComponents
@@ -6309,21 +6368,6 @@ func (b *Builder) iconResolver(iconName string, attrs []*ast.JSXAttr) (string, b
 	b2.WriteString(icon.Inner)
 	b2.WriteString("</svg>")
 	return b2.String(), true
-}
-
-// copyImageCacheToOut copies processed <Image> variants from the build cache
-// into the output directory so they're served at /_krate/images/....
-func (b *Builder) copyImageCacheToOut() error {
-	src := filepath.Join(b.Root, ".krate", "cache", "images")
-	if _, err := os.Stat(src); err != nil {
-		return nil // no images processed
-	}
-	dst := filepath.Join(b.Cfg.OutDir, "_krate", "images")
-	if err := os.MkdirAll(dst, 0755); err != nil {
-		return err
-	}
-	_, err := copyDirToOut(src, dst)
-	return err
 }
 
 func (b *Builder) BuildAllAPI() error {
