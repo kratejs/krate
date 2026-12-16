@@ -19,7 +19,7 @@ mod features;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use krate_ir::{Module, compile_page};
+use krate_ir::{FsLoader, ModuleSet, compile_page_in};
 use krate_renderer::html::{HtmlOptions, render_page};
 use oxc_allocator::Allocator;
 
@@ -58,9 +58,13 @@ fn server_html(path: &Path) -> Result<String, String> {
     let ctx = common::context();
     let alloc = Allocator::default();
     let src = std::fs::read_to_string(path).expect("source");
-    let module = Module::parse(&alloc, &path.to_string_lossy(), &src, &ctx.tiers)
+    // The page with the modules it imports (the fixtures' ../lib helpers).
+    let mut set = ModuleSet::new();
+    let page = set
+        .add_entry(&alloc, &path.to_string_lossy(), &src, &ctx.tiers)
         .map_err(|e| format!("{e:?}"))?;
-    let ir = compile_page(&ctx, &alloc, &module, &[]).map_err(|e| e.to_string())?;
+    set.load_imports(&alloc, &ctx.tiers, &FsLoader::default());
+    let ir = compile_page_in(&ctx, &alloc, &set, page, &[]).map_err(|e| e.to_string())?;
     Ok(render_page(&ir, HtmlOptions::default()))
 }
 

@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use krate_ir::{IrContext, Module, compile_page};
+use krate_ir::{FsLoader, IrContext, ModuleSet, compile_page_in};
 use krate_renderer::client::{self, ClientModule};
 use krate_renderer::html::{HtmlOptions, render_page};
 use krate_renderer::runtime::{RuntimeManifest, RuntimeUsage};
@@ -187,10 +187,13 @@ fn page_html(path: &Path) -> (String, Option<Vec<String>>) {
     let ctx = IrContext::default();
     let alloc = Allocator::default();
     let src = std::fs::read_to_string(path).expect("source");
-    let Ok(module) = Module::parse(&alloc, &path.to_string_lossy(), &src, &ctx.tiers) else {
+    // The page with the modules it imports (the fixtures' ../lib helpers).
+    let mut set = ModuleSet::new();
+    let Ok(page) = set.add_entry(&alloc, &path.to_string_lossy(), &src, &ctx.tiers) else {
         return (String::new(), None);
     };
-    match compile_page(&ctx, &alloc, &module, &[]) {
+    set.load_imports(&alloc, &ctx.tiers, &FsLoader::default());
+    match compile_page_in(&ctx, &alloc, &set, page, &[]) {
         Ok(ir) => (
             render_page(&ir, HtmlOptions::default()),
             ir.ids().map(<[String]>::to_vec),

@@ -35,12 +35,14 @@ pub mod ir;
 pub mod jsx_text;
 mod lower;
 mod module;
+pub mod modules;
 pub mod snapshot;
 
 pub use analysis::{ComponentId, Tier, TierConfig};
 pub use ir::PageIr;
-pub use lower::{CompileError, compile_component, compile_page};
+pub use lower::{CompileError, compile_component, compile_page, compile_page_in};
 pub use module::{Module, ParseError};
+pub use modules::{FsLoader, Link, ModuleSet, SourceLoader};
 
 use krate_eval::EvalContext;
 

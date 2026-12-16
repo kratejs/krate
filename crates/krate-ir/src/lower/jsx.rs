@@ -223,7 +223,9 @@ impl<'a> Lowerer<'a, '_> {
         true
     }
 
-    pub(crate) fn lower_jsx(&mut self, m: usize, j: &JsxValue<'a>, out: &mut Vec<Node<'a>>) {
+    pub(crate) fn lower_jsx(&mut self, _m: usize, j: &JsxValue<'a>, out: &mut Vec<Node<'a>>) {
+        // JSX is lowered in the module that wrote it.
+        let m = j.module().index();
         self.jsx_values.push(j.values.clone());
         match j.node {
             JsxNode::Element(el) => self.lower_element(m, el, &j.scope, out),
@@ -439,6 +441,15 @@ impl<'a> Lowerer<'a, '_> {
                     };
                 };
                 if let Some(imp) = module.imports.get(sym) {
+                    // A component imported from a module of the page is
+                    // lowered like the page's own.
+                    if imp.api().is_none()
+                        && !imp.is_api_namespace()
+                        && self.is_linked(m, imp.source)
+                        && let Some(v) = self.ev(m).read_reference(scope, id).value()
+                    {
+                        return self.tag_of_value(m, v, id.name.as_str());
+                    }
                     return match imp.api() {
                         Some(Api::Fragment | Api::StrictMode) => Tag::Fragment,
                         Some(Api::Show) => Tag::Show,
@@ -484,7 +495,12 @@ impl<'a> Lowerer<'a, '_> {
                     .reference_id
                     .get()
                     .and_then(|r| scoping.get_reference(r).symbol_id());
-                if let Some(imp) = sym.and_then(|s| module.imports.get(s)) {
+                let linked = sym
+                    .and_then(|s| module.imports.get(s))
+                    .is_some_and(|imp| !imp.is_api_namespace() && self.is_linked(m, imp.source));
+                if let Some(imp) = sym.and_then(|s| module.imports.get(s))
+                    && !linked
+                {
                     if !imp.is_api_namespace() {
                         return Tag::External {
                             source: imp.source,
@@ -541,7 +557,9 @@ impl<'a> Lowerer<'a, '_> {
                     }
                     None => Span::default(),
                 };
-                let component = self.module(m).components.by_function(span);
+                // Components are looked up in the module that defines them.
+                let home = o.function_module().map_or(m, |id| id.index());
+                let component = self.module(home).components.by_function(span);
                 Tag::Component {
                     value: v,
                     component,
@@ -745,8 +763,13 @@ impl<'a> Lowerer<'a, '_> {
         spread_deps.sort();
         spread_deps.dedup();
         let props_ir = self.props_ir(&props);
+        // The component runs in the module that defines it.
+        let home = value
+            .as_object()
+            .and_then(|o| o.function_module())
+            .map_or(m, |id| id.index());
         self.lower_instance(CallSite {
-            module: m,
+            module: home,
             value,
             component,
             name,

@@ -1,3 +1,1 @@
-{
-  "r18/class_derived_state": "getDerivedStateFromProps calls log() imported from ../lib/log before returning; the build does not evaluate other modules yet (Stage 6), so the instance's state is unknown and the class is left to the client"
-}
+{}

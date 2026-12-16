@@ -33,6 +33,7 @@ use crate::IrContext;
 use crate::analysis::{Api, ComponentId, DepAtom, FunctionRef, Library, Tier};
 use crate::ir::*;
 use crate::module::Module;
+use crate::modules::{Link, ModuleSet};
 
 use host::{ApiFn, NAMESPACE_APIS, Shared};
 pub(crate) use host::{HostState, Special};
@@ -66,12 +67,6 @@ impl std::fmt::Display for CompileError {
 
 impl std::error::Error for CompileError {}
 
-/// The evaluator and bindings of one module.
-struct ModCx<'a, 'm> {
-    module: &'m Module<'a>,
-    ev: Evaluator<'a, 'm>,
-}
-
 /// One instance on the lowering stack.
 struct Frame<'a> {
     instance: InstanceId,
@@ -85,7 +80,12 @@ struct Frame<'a> {
 
 pub(crate) struct Lowerer<'a, 'm> {
     alloc: &'a Allocator,
-    mods: Vec<ModCx<'a, 'm>>,
+    /// The page's modules; module i is the evaluator's `ModuleId(i)`.
+    mods: Vec<&'m Module<'a>>,
+    /// One realm for all of them.
+    evaluator: Evaluator<'a, 'm>,
+    /// Imports linked to another module of the set: (module, specifier).
+    linked: rustc_hash::FxHashSet<(usize, &'a str)>,
     host: Shared<'a>,
     frames: Vec<Frame<'a>>,
     next_slot: u32,
@@ -138,9 +138,32 @@ pub fn compile_page<'a>(
     let mut modules: Vec<&Module<'a>> = layouts.to_vec();
     modules.push(page);
     entries.push(entry);
-    let mut lw = Lowerer::new(ctx, alloc, &modules);
+    let mut lw = Lowerer::new(ctx, alloc, &modules, &[]);
     // Layout i renders layout i + 1 (or the page) as its children.
     lw.pending_pages = (0..modules.len()).rev().map(|i| (i, entries[i])).collect();
+    let root = lw.next_page().unwrap_or(&[]);
+    Ok(lw.finish(root))
+}
+
+/// Compiles the page whose entry is module `page` of `set`, wrapped in the
+/// layout modules `layouts` (outermost first). Imports between the set's
+/// modules are linked: imported components, helpers and constants are
+/// evaluated and lowered like the page's own.
+pub fn compile_page_in<'a>(
+    ctx: &IrContext,
+    alloc: &'a Allocator,
+    set: &ModuleSet<'a>,
+    page: usize,
+    layouts: &[usize],
+) -> Result<PageIr<'a>, CompileError> {
+    let mut chain: Vec<(usize, Entry<'a>)> = Vec::new();
+    for &l in layouts {
+        chain.push((l, entry_of(set.get(l))?));
+    }
+    chain.push((page, entry_of(set.get(page))?));
+    let modules: Vec<&Module<'a>> = set.modules().iter().collect();
+    let mut lw = Lowerer::new(ctx, alloc, &modules, set.links());
+    lw.pending_pages = chain.into_iter().rev().collect();
     let root = lw.next_page().unwrap_or(&[]);
     Ok(lw.finish(root))
 }
@@ -153,22 +176,40 @@ pub fn compile_component<'a>(
     module: &Module<'a>,
     component: ComponentId,
 ) -> PageIr<'a> {
-    let mut lw = Lowerer::new(ctx, alloc, &[module]);
+    let mut lw = Lowerer::new(ctx, alloc, &[module], &[]);
     lw.pending_pages = vec![(0, Entry::Function(component))];
     let root = lw.next_page().unwrap_or(&[]);
     lw.finish(root)
 }
 
 impl<'a, 'm> Lowerer<'a, 'm> {
-    fn new(ctx: &'m IrContext, alloc: &'a Allocator, modules: &[&'m Module<'a>]) -> Self {
+    fn new(
+        ctx: &'m IrContext,
+        alloc: &'a Allocator,
+        modules: &[&'m Module<'a>],
+        links: &[Link<'a>],
+    ) -> Self {
         let host: Shared<'a> = Rc::new(RefCell::new(HostState::default()));
         host.borrow_mut().module_calls = modules
             .iter()
             .map(|m| m.module_level_calls().clone())
             .collect();
+        let mut evaluator = Evaluator::new(&ctx.eval, &modules[0].semantic);
+        for m in &modules[1..] {
+            evaluator.add_module(&m.semantic);
+        }
+        for l in links {
+            evaluator.link(
+                krate_eval::ModuleId(l.from as u32),
+                l.specifier,
+                krate_eval::ModuleId(l.to as u32),
+            );
+        }
         let mut lw = Lowerer {
             alloc,
-            mods: Vec::new(),
+            mods: modules.to_vec(),
+            linked: links.iter().map(|l| (l.from, l.specifier)).collect(),
+            evaluator,
             host,
             frames: Vec::new(),
             next_slot: 0,
@@ -186,10 +227,10 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             suspense: Vec::new(),
             lazy_imports: Vec::new(),
         };
-        for (i, m) in modules.iter().enumerate() {
-            let ev = Evaluator::new(&ctx.eval, &m.semantic);
-            lw.mods.push(ModCx { module: m, ev });
+        for i in 0..modules.len() {
             lw.bind_imports(i);
+        }
+        for i in 0..modules.len() {
             lw.prebind(i);
         }
         lw
@@ -200,7 +241,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
     /// are known without the evaluator's lazy resolution, which gives up on
     /// object constants in modules that mutate anything.
     fn prebind(&mut self, m: usize) {
-        let module = self.mods[m].module;
+        let module = self.mods[m];
         let scoping = module.semantic.scoping();
         for c in module.components.iter() {
             let Some(sym) = c.symbol else { continue };
@@ -208,10 +249,10 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                 continue;
             }
             let v = match c.function {
-                FunctionRef::Function(f) => self.mods[m].ev.function_value(f),
-                FunctionRef::Arrow(a) => self.mods[m].ev.arrow_value(a),
+                FunctionRef::Function(f) => self.ev(m).function_value(f),
+                FunctionRef::Arrow(a) => self.ev(m).arrow_value(a),
             };
-            self.mods[m].ev.bind(sym, v);
+            self.ev(m).bind(sym, v);
         }
         for stmt in &module.program.body {
             let decl = match stmt {
@@ -243,21 +284,20 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                 ) {
                     continue;
                 }
-                let Some(v) = self.mods[m].ev.eval_expression(init).value() else {
+                let Some(v) = self.ev(m).eval_expression(init).value() else {
                     continue;
                 };
                 match &d.id {
                     BindingPattern::BindingIdentifier(id) => {
-                        self.mods[m].ev.bind(id.symbol_id(), v);
+                        self.ev(m).bind(id.symbol_id(), v);
                     }
                     BindingPattern::ArrayPattern(a) => {
                         for (i, el) in a.elements.iter().enumerate() {
                             if let Some(BindingPattern::BindingIdentifier(id)) =
                                 el.as_binding_pattern()
-                                && let Some(x) =
-                                    self.mods[m].ev.get_property(&v, &i.to_string()).value()
+                                && let Some(x) = self.ev(m).get_property(&v, &i.to_string()).value()
                             {
-                                self.mods[m].ev.bind(id.symbol_id(), x);
+                                self.ev(m).bind(id.symbol_id(), x);
                             }
                         }
                     }
@@ -275,20 +315,20 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             {
                 continue;
             }
-            if let Some(v) = self.mods[m].ev.class_value(c.class).value() {
-                self.mods[m].ev.bind(sym, v);
+            if let Some(v) = self.ev(m).class_value(c.class).value() {
+                self.ev(m).bind(sym, v);
             }
         }
     }
 
     /// Binds every known API import of a module to its host function.
     fn bind_imports(&mut self, m: usize) {
-        let module = self.mods[m].module;
+        let module = self.mods[m];
         for (sym, imp) in module.imports.iter() {
             if let Some(api) = imp.api() {
                 let v = self.api_value(m, api);
-                self.mods[m].ev.bind(sym, v);
-                self.mods[m].ev.mark_pure_callee(sym);
+                self.ev(m).bind(sym, v);
+                self.ev(m).mark_pure_callee(sym);
             } else if imp.is_api_namespace() {
                 let krate = imp.library == Library::Krate;
                 let mut entries = Vec::new();
@@ -297,9 +337,9 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                         entries.push(((*name).to_owned(), self.api_value(m, api)));
                     }
                 }
-                let ns = self.mods[m].ev.object(entries);
-                self.mods[m].ev.bind(sym, ns);
-                self.mods[m].ev.mark_pure_callee(sym);
+                let ns = self.ev(m).object(entries);
+                self.ev(m).bind(sym, ns);
+                self.ev(m).mark_pure_callee(sym);
             }
         }
     }
@@ -307,7 +347,8 @@ impl<'a, 'm> Lowerer<'a, 'm> {
     /// The value an API import evaluates to.
     fn api_value(&mut self, m: usize, api: Api) -> Value<'a> {
         if matches!(api, Api::Component | Api::PureComponent) {
-            let (component, pure) = HostState::class_bases(&self.host, &mut self.mods[m].ev);
+            self.evaluator.set_module(krate_eval::ModuleId(m as u32));
+            let (component, pure) = HostState::class_bases(&self.host, &mut self.evaluator);
             return if api == Api::Component {
                 component
             } else {
@@ -320,7 +361,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             state: self.host.clone(),
             alloc: self.alloc,
         });
-        let v = self.mods[m].ev.host_function(f);
+        let v = self.ev(m).host_function(f);
         let special = match api {
             Api::Fragment | Api::StrictMode => Some(Special::Fragment),
             Api::Show => Some(Special::Show),
@@ -337,7 +378,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
     fn finish(self, root: Nodes<'a>) -> PageIr<'a> {
         let mut cells = self.host.borrow().cells.clone();
         for c in &mut cells {
-            c.name = cell_name(self.mods[c.module as usize].module, c.span);
+            c.name = cell_name(self.mods[c.module as usize], c.span);
         }
         let cells = self.alloc.alloc_slice_copy(&cells);
         let server_ids = std::mem::take(&mut self.host.borrow_mut().ids);
@@ -360,35 +401,31 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         let (m, comp) = self.pending_pages.pop()?;
         let has_inner = !self.pending_pages.is_empty();
         let props = if has_inner {
-            let marker = self.mods[m]
-                .ev
+            let marker = self
+                .ev(m)
                 .host_function(Rc::new(host::Inert { name: "page" }));
             self.host.borrow_mut().register(&marker, Special::PageSlot);
-            self.mods[m].ev.object(vec![("children".into(), marker)])
+            self.ev(m).object(vec![("children".into(), marker)])
         } else {
-            self.mods[m].ev.object(Vec::new())
+            self.ev(m).object(Vec::new())
         };
         let (value, component, name, span, class) = match comp {
             Entry::Function(id) => {
-                let c = self.mods[m].module.components.get(id);
+                let c = self.mods[m].components.get(id);
                 let f = match c.function {
-                    FunctionRef::Function(f) => self.mods[m].ev.function_value(f),
-                    FunctionRef::Arrow(a) => self.mods[m].ev.arrow_value(a),
+                    FunctionRef::Function(f) => self.ev(m).function_value(f),
+                    FunctionRef::Arrow(a) => self.ev(m).arrow_value(a),
                 };
                 (f, Some(id), c.name, c.function.span(), false)
             }
             Entry::Class(c) => {
                 let v = match c.id.as_ref().and_then(|i| i.symbol_id.get()) {
-                    Some(sym) => self.mods[m].ev.bound_value(sym),
+                    Some(sym) => self.ev(m).bound_value(sym),
                     None => None,
                 };
                 let v = match v {
                     Some(v) => v,
-                    None => self.mods[m]
-                        .ev
-                        .class_value(c)
-                        .value()
-                        .unwrap_or(Value::Unknown),
+                    None => self.ev(m).class_value(c).value().unwrap_or(Value::Unknown),
                 };
                 (
                     v,
@@ -457,19 +494,26 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         }
     }
 
-    pub(crate) fn module(&self, m: usize) -> &'m Module<'a> {
-        self.mods[m].module
+    /// Whether an import of module `m` is linked to a module of the page.
+    pub(crate) fn is_linked(&self, m: usize, source: &str) -> bool {
+        self.linked.contains(&(m, source))
     }
 
+    pub(crate) fn module(&self, m: usize) -> &'m Module<'a> {
+        self.mods[m]
+    }
+
+    /// The evaluator, with module `m` current.
     pub(crate) fn ev(&mut self, m: usize) -> &mut Evaluator<'a, 'm> {
-        &mut self.mods[m].ev
+        self.evaluator.set_module(krate_eval::ModuleId(m as u32));
+        &mut self.evaluator
     }
 
     // Dependencies.
 
     /// The concrete cells an expression reads in the current context.
     pub(crate) fn expr_deps(&self, m: usize, e: &Expression<'a>) -> Vec<CellId> {
-        let atoms = self.mods[m].module.cx().expr_deps(e);
+        let atoms = self.mods[m].cx().expr_deps(e);
         self.resolve(m, &atoms)
     }
 
