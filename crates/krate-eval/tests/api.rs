@@ -1,0 +1,265 @@
+//! The evaluator's public API as the IR builder uses it.
+
+use std::sync::Arc;
+
+use krate_eval::{
+    AttrValue, BuildClock, Child, EvalContext, EvalLimits, Evaluator, Outcome, Value, attr_value,
+    children, html_text, to_js_source,
+};
+use oxc_allocator::Allocator;
+use oxc_ast::ast::{Expression, Statement};
+use oxc_parser::Parser;
+use oxc_semantic::{Semantic, SemanticBuilder};
+use oxc_span::SourceType;
+use oxc_syntax::symbol::SymbolId;
+
+const CLOCK: f64 = 1_765_553_445_123.0;
+
+fn ctx() -> EvalContext {
+    EvalContext::new(BuildClock::fixed(CLOCK), EvalLimits::default())
+}
+
+struct Page<'a> {
+    program: &'a oxc_ast::ast::Program<'a>,
+    semantic: Semantic<'a>,
+}
+
+fn parse<'a>(alloc: &'a Allocator, src: &str) -> Page<'a> {
+    let src = alloc.alloc_str(src);
+    let ret = Parser::new(alloc, src, SourceType::tsx()).parse();
+    assert!(!ret.diagnostics.has_errors(), "parse errors in {src}");
+    let program = alloc.alloc(ret.program);
+    let semantic = SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(program)
+        .semantic;
+    Page { program, semantic }
+}
+
+/// The expression of the last statement.
+fn last_expr<'a>(page: &Page<'a>) -> &'a Expression<'a> {
+    match page.program.body.last() {
+        Some(Statement::ExpressionStatement(s)) => &s.expression,
+        _ => panic!("last statement is not an expression"),
+    }
+}
+
+/// The symbol declared with `name` in the module scope.
+fn symbol(page: &Page<'_>, name: &str) -> SymbolId {
+    let scoping = page.semantic.scoping();
+    scoping
+        .get_binding(scoping.root_scope_id(), name.into())
+        .expect("binding")
+}
+
+fn json<'a>(ev: &mut Evaluator<'a, '_>, out: Outcome<'a>) -> String {
+    match out {
+        Outcome::Value(Value::Unknown) => "<declined: unknown>".into(),
+        Outcome::Value(v) => match ev.to_json(&v, 0) {
+            Ok(s) => s.unwrap_or_else(|| "undefined".into()),
+            Err(d) => format!("<declined: {}>", d.reason),
+        },
+        Outcome::Threw(_) => "<threw>".into(),
+        Outcome::Declined(d) => format!("<declined: {}>", d.reason),
+    }
+}
+
+fn eval(src: &str) -> String {
+    let alloc = Allocator::default();
+    let page = parse(&alloc, src);
+    let ctx = ctx();
+    let mut ev = Evaluator::new(&ctx, &page.semantic);
+    let out = ev.eval_expression(last_expr(&page));
+    json(&mut ev, out)
+}
+
+#[test]
+fn bindings_resolve_by_symbol_not_name() {
+    let alloc = Allocator::default();
+    let page = parse(
+        &alloc,
+        "let n; let props;\nfunction double(n) { return n * 2; }\n{ const n = 100; }\n[double(3), n + 1, props.title.toUpperCase()]",
+    );
+    let ctx = ctx();
+    let mut ev = Evaluator::new(&ctx, &page.semantic);
+    ev.bind(symbol(&page, "n"), Value::Number(5.0));
+    let title = ev.object(vec![("title".into(), Value::str("hi"))]);
+    ev.bind(symbol(&page, "props"), title);
+    let out = ev.eval_expression(last_expr(&page));
+    assert_eq!(json(&mut ev, out), "[6,6,\"HI\"]");
+}
+
+#[test]
+fn unknown_symbols_decline_or_stay_unknown() {
+    let alloc = Allocator::default();
+    let page = parse(&alloc, "let user;\n[1, user, user ? 'a' : 'b']");
+    let ctx = ctx();
+    let mut ev = Evaluator::new(&ctx, &page.semantic);
+    ev.mark_unknown(symbol(&page, "user"));
+    assert!(matches!(
+        ev.eval_expression(last_expr(&page)),
+        Outcome::Declined(_)
+    ));
+
+    let page = parse(&alloc, "let user;\n[1, user]");
+    let mut ev = Evaluator::new(&ctx, &page.semantic);
+    ev.mark_unknown(symbol(&page, "user"));
+    // A container may carry unknown parts; `known()` rejects it.
+    let out = ev.eval_expression(last_expr(&page));
+    let v = out.clone().value().expect("partial array");
+    assert!(v.contains_unknown());
+    assert!(out.known().is_none());
+}
+
+#[test]
+fn outer_constants_resolve_lazily_and_safely() {
+    assert_eq!(
+        eval("const items = [{ n: 'a' }, { n: 'b' }];\nitems.map((i) => i.n)"),
+        "[\"a\",\"b\"]"
+    );
+    assert_eq!(
+        eval("const rate = 0.25; function tax(x) { return x * rate; }\ntax(8)"),
+        "2"
+    );
+    // Mutated objects are unknown.
+    assert!(eval("const items = [1]; items.push(2);\nitems.length").starts_with("<declined"));
+    // Reassigned bindings are unknown.
+    assert!(eval("let n = 1; n = 2;\nn").starts_with("<declined"));
+}
+
+#[test]
+fn limits_make_evaluation_decline() {
+    for src in [
+        "(() => { while (true) {} })()",
+        "(() => { const f = (n) => f(n + 1); return f(0); })()",
+        "'x'.repeat(2 ** 30)",
+        "new Array(2 ** 31).fill(0)",
+        "/(a+)+$/.test('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!')",
+        "(() => { let s = ''; for (;;) s += 'abc'; })()",
+    ] {
+        let r = eval(src);
+        assert!(r.starts_with("<declined"), "{src} => {r}");
+    }
+}
+
+#[test]
+fn build_clock_is_fixed() {
+    assert_eq!(eval("Date.now()"), format!("{CLOCK}"));
+    assert_eq!(
+        eval("new Date().toISOString()"),
+        "\"2025-12-12T15:30:45.123Z\""
+    );
+    assert_eq!(
+        BuildClock::from_source_date_epoch(Some("1700000000")).now_ms(),
+        1_700_000_000_000.0
+    );
+    // Invalid values fall back to the current time.
+    assert!(BuildClock::from_source_date_epoch(Some("soon")).now_ms() > 1_700_000_000_000.0);
+}
+
+#[test]
+fn jsx_values_keep_their_scope() {
+    let alloc = Allocator::default();
+    let page = parse(
+        &alloc,
+        "const links = [{ href: '/', label: 'Home' }, { href: '/docs', label: 'Docs' }];\nlinks.map((l) => <a href={l.href}>{l.label}</a>)",
+    );
+    let ctx = ctx();
+    let mut ev = Evaluator::new(&ctx, &page.semantic);
+    let v = ev
+        .eval_expression(last_expr(&page))
+        .known()
+        .expect("array of JSX");
+    let kids = children(&v).expect("children");
+    assert_eq!(kids.len(), 2);
+    let mut labels = Vec::new();
+    for kid in kids {
+        let Child::Jsx(j) = kid else {
+            panic!("expected JSX")
+        };
+        let krate_eval::JsxNode::Element(el) = j.node else {
+            panic!("element")
+        };
+        let oxc_ast::ast::JSXAttributeItem::Attribute(attr) = &el.opening_element.attributes[0]
+        else {
+            panic!()
+        };
+        let Some(oxc_ast::ast::JSXAttributeValue::ExpressionContainer(c)) = &attr.value else {
+            panic!()
+        };
+        let e = c.expression.as_expression().expect("expression");
+        let href = ev.eval_in_scope(&j.scope, e).known().expect("href");
+        labels.push(href.as_str().expect("string").to_owned());
+    }
+    assert_eq!(labels, ["/", "/docs"]);
+}
+
+#[test]
+fn output_helpers() {
+    let alloc = Allocator::default();
+    let page = parse(
+        &alloc,
+        "[['a', null, [1, -0, false, undefined]], true, '<b>&']",
+    );
+    let ctx = ctx();
+    let mut ev = Evaluator::new(&ctx, &page.semantic);
+    let v = ev.eval_expression(last_expr(&page)).known().expect("value");
+    assert_eq!(html_text(&v).as_deref(), Some("a10&lt;b&gt;&amp;"));
+    assert_eq!(attr_value(&Value::Bool(false)), Some(AttrValue::Omit));
+    assert_eq!(attr_value(&Value::Bool(true)), Some(AttrValue::True));
+    assert_eq!(
+        attr_value(&Value::Number(1e21)),
+        Some(AttrValue::Text("1e+21".into()))
+    );
+    assert_eq!(
+        ev.to_json(&v, 0).expect("json").as_deref(),
+        Some("[[\"a\",null,[1,0,false,null]],true,\"<b>&\"]")
+    );
+
+    // JS source round-trips through the evaluator and is safe in <script>.
+    for src in [
+        "({ a: [1, , 3], 'b-c': -0, d: NaN, e: 'x</script>', f: 10n, g: new Date(0), h: new Map([[1, 'a']]), i: new Set([1]), j: /a\\/b/gi, __proto__x: 1 })",
+        "[undefined, null, -1, 1e21, '\\u2028']",
+    ] {
+        let page = parse(&alloc, src);
+        let mut ev = Evaluator::new(&ctx, &page.semantic);
+        let v = ev.eval_expression(last_expr(&page)).known().expect("value");
+        let js = to_js_source(&v).expect("source");
+        assert!(!js.contains("</script"), "{js}");
+        let page2 = parse(&alloc, &format!("({js})"));
+        let mut ev2 = Evaluator::new(&ctx, &page2.semantic);
+        let v2 = ev2
+            .eval_expression(last_expr(&page2))
+            .known()
+            .expect("re-evaluated");
+        assert_eq!(to_js_source(&v2), Some(js));
+    }
+}
+
+#[test]
+fn context_is_shared_across_threads() {
+    fn send_sync<T: Send + Sync>(_: &T) {}
+    let ctx = Arc::new(ctx());
+    send_sync(&ctx);
+    let results: Vec<String> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..4)
+            .map(|i| {
+                let ctx = Arc::clone(&ctx);
+                s.spawn(move || {
+                    let alloc = Allocator::default();
+                    let page = parse(&alloc, &format!("'abc'.replace(/b/g, '{i}') + Date.now()"));
+                    let mut ev = Evaluator::new(&ctx, &page.semantic);
+                    let out = ev.eval_expression(last_expr(&page));
+                    json(&mut ev, out)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("thread"))
+            .collect()
+    });
+    for (i, r) in results.iter().enumerate() {
+        assert_eq!(r, &format!("\"a{i}c{CLOCK}\""));
+    }
+}

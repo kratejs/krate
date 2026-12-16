@@ -6,6 +6,7 @@ members = [
   "crates/krate-jseval",
   "crates/krate-frontend",
   "crates/krate-css",
+  "crates/krate-eval",
   "crates/krate-ir",
   "crates/krate-renderer",
   "crates/krate-bundler",
@@ -35,6 +36,7 @@ krate-config = { path = "crates/krate-config" }
 krate-jseval = { path = "crates/krate-jseval" }
 krate-frontend = { path = "crates/krate-frontend" }
 krate-css = { path = "crates/krate-css" }
+krate-eval = { path = "crates/krate-eval" }
 krate-ir = { path = "crates/krate-ir" }
 krate-renderer = { path = "crates/krate-renderer" }
 krate-bundler = { path = "crates/krate-bundler" }

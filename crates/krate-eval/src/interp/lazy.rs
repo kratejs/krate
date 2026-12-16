@@ -1,0 +1,730 @@
+//! On-demand resolution of outer bindings.
+//!
+//! When evaluation reads a symbol that no running scope holds and the caller
+//! did not pre-bind, the evaluator may evaluate its declaration: a function
+//! declaration, or a `const` declared at the top of a function or module
+//! whose every reference comes after the declaration. Object-valued
+//! constants must also be stable: every reference reads them (member reads,
+//! non-mutating builtin methods, iteration, spread, JSX), and the declaring
+//! function or module contains no mutation syntax at all (member
+//! assignment, update or delete, or a call of a mutating method name). The
+//! value is computed fresh for each top-level evaluation.
+//!
+//! Residual assumption: functions outside the page (imports) and
+//! components receiving these values as props do not mutate them.
+
+use oxc_ast::AstKind;
+use oxc_ast::ast::*;
+use oxc_span::{GetSpan, Span};
+use oxc_syntax::node::NodeId;
+use oxc_syntax::symbol::{SymbolFlags, SymbolId};
+
+use super::{Evaluator, R};
+use crate::value::{FuncNode, Value};
+
+const MUTATORS: &[&str] = &[
+    "push",
+    "pop",
+    "shift",
+    "unshift",
+    "splice",
+    "sort",
+    "reverse",
+    "fill",
+    "copyWithin",
+    "set",
+    "add",
+    "delete",
+    "clear",
+    "assign",
+    "defineProperty",
+    "defineProperties",
+    "setPrototypeOf",
+    "freeze",
+    "seal",
+    "preventExtensions",
+    "setDate",
+    "setTime",
+    "setFullYear",
+    "setMonth",
+    "setHours",
+    "setMinutes",
+    "setSeconds",
+    "setMilliseconds",
+    "setUTCDate",
+    "setUTCFullYear",
+    "setUTCMonth",
+    "setUTCHours",
+    "setUTCMinutes",
+    "setUTCSeconds",
+    "setUTCMilliseconds",
+    "exec",
+    "test",
+];
+
+/// Methods that return a new object, so mutating their result cannot affect
+/// an existing binding.
+const FRESH_METHODS: &[&str] = &[
+    "slice",
+    "concat",
+    "map",
+    "filter",
+    "flat",
+    "flatMap",
+    "toSorted",
+    "toReversed",
+    "toSpliced",
+    "with",
+    "split",
+    "from",
+    "of",
+    "keys",
+    "values",
+    "entries",
+    "fromEntries",
+    "match",
+    "matchAll",
+];
+
+/// Object statics that mutate their first argument.
+const ARG_MUTATORS: &[&str] = &[
+    "assign",
+    "defineProperty",
+    "defineProperties",
+    "setPrototypeOf",
+    "freeze",
+    "seal",
+    "preventExtensions",
+];
+
+/// True when the expression always evaluates to a newly created object.
+fn is_fresh(e: &Expression<'_>) -> bool {
+    match unwrap_expr(e) {
+        Expression::ArrayExpression(_)
+        | Expression::ObjectExpression(_)
+        | Expression::NewExpression(_) => true,
+        Expression::CallExpression(c) => {
+            member_name(unwrap_expr(&c.callee)).is_some_and(|n| FRESH_METHODS.contains(&n))
+        }
+        _ => false,
+    }
+}
+
+/// True when a call of a mutating method name can only mutate a fresh
+/// object (`[...xs].sort()`, `Object.freeze({ .. })`).
+fn mutates_fresh_only(c: &CallExpression<'_>) -> bool {
+    let callee = unwrap_expr(&c.callee);
+    let (object, name) = match callee {
+        Expression::StaticMemberExpression(m) => (&m.object, m.property.name.as_str()),
+        Expression::ComputedMemberExpression(m) => match member_name(callee) {
+            Some(n) => (&m.object, n),
+            None => return false,
+        },
+        _ => return false,
+    };
+    if ARG_MUTATORS.contains(&name)
+        && let Expression::Identifier(id) = unwrap_expr(object)
+        && matches!(id.name.as_str(), "Object" | "Reflect")
+    {
+        return c
+            .arguments
+            .first()
+            .and_then(Argument::as_expression)
+            .is_some_and(is_fresh);
+    }
+    is_fresh(object)
+}
+
+/// Builtin methods that do not mutate their receiver or arguments.
+const BUILTIN_METHODS: &[&str] = &[
+    "map",
+    "filter",
+    "find",
+    "findIndex",
+    "findLast",
+    "findLastIndex",
+    "some",
+    "every",
+    "reduce",
+    "reduceRight",
+    "forEach",
+    "flatMap",
+    "includes",
+    "indexOf",
+    "lastIndexOf",
+    "join",
+    "concat",
+    "slice",
+    "at",
+    "flat",
+    "toSorted",
+    "toReversed",
+    "toSpliced",
+    "with",
+    "keys",
+    "values",
+    "entries",
+    "get",
+    "has",
+    "toString",
+    "toFixed",
+    "padStart",
+    "padEnd",
+    "replace",
+    "replaceAll",
+    "split",
+    "startsWith",
+    "endsWith",
+    "trim",
+    "toUpperCase",
+    "toLowerCase",
+    "localeCompare",
+    "charAt",
+    "substring",
+    "repeat",
+];
+
+const PURE_NAMESPACES: &[&str] = &[
+    "Object", "JSON", "Array", "Math", "Number", "String", "Boolean",
+];
+
+fn member_name<'a>(e: &Expression<'a>) -> Option<&'a str> {
+    match e {
+        Expression::StaticMemberExpression(m) => Some(m.property.name.as_str()),
+        Expression::ComputedMemberExpression(m) => match &m.expression {
+            Expression::StringLiteral(s) => s.value.as_str(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn unwrap_expr<'b, 'a>(e: &'b Expression<'a>) -> &'b Expression<'a> {
+    match e {
+        Expression::ParenthesizedExpression(p) => unwrap_expr(&p.expression),
+        Expression::TSAsExpression(t) => unwrap_expr(&t.expression),
+        Expression::TSNonNullExpression(t) => unwrap_expr(&t.expression),
+        Expression::TSSatisfiesExpression(t) => unwrap_expr(&t.expression),
+        e => e,
+    }
+}
+
+impl<'a> Evaluator<'a, '_> {
+    pub(crate) fn resolve_lazy(&mut self, sym: SymbolId) -> R<'a> {
+        if let Some(state) = self.lazy.get(&sym) {
+            return match state {
+                Some(v) => Ok(v.clone()),
+                None => Err(self.decline("cyclic outer binding")),
+            };
+        }
+        if self.semantic.nodes().is_empty() {
+            return Ok(Value::Unknown);
+        }
+        let scoping = self.scoping();
+        let flags = scoping.symbol_flags(sym);
+        let decl_kind = self.semantic.nodes().kind(scoping.symbol_declaration(sym));
+        if flags.contains(SymbolFlags::Function) {
+            if let AstKind::Function(f) = decl_kind
+                && f.body.is_some()
+                && f.r#type == FunctionType::FunctionDeclaration
+                && !scoping.symbol_is_mutated(sym)
+                && self.aliases_safe(sym)
+            {
+                let env = self.root_env();
+                let v = self.make_closure(FuncNode::Function(f), &env, None);
+                self.lazy.insert(sym, Some(v.clone()));
+                return Ok(v);
+            }
+            return Ok(Value::Unknown);
+        }
+        if flags.contains(SymbolFlags::Class) {
+            // A class declaration behaves like a `let`: it must be declared
+            // before every reference, and its statics must not change.
+            if let AstKind::Class(c) = decl_kind
+                && c.r#type == ClassType::ClassDeclaration
+                && !c.declare
+                && !scoping.symbol_is_mutated(sym)
+                && self.references_follow(sym, c.span.end)
+                && self.scope_is_mutation_free(self.declaring_scope_span(sym))
+                && self.aliases_safe(sym)
+            {
+                self.lazy.insert(sym, None);
+                let env = self.root_env();
+                let v = self.eval_class(c, &env, None).unwrap_or(Value::Unknown);
+                self.lazy.insert(sym, Some(v.clone()));
+                return Ok(v);
+            }
+            return Ok(Value::Unknown);
+        }
+        // A `let` that is never written after its declaration behaves like
+        // a `const`.
+        let never_written =
+            flags.contains(SymbolFlags::BlockScopedVariable) && !scoping.symbol_is_mutated(sym);
+        if !flags.contains(SymbolFlags::ConstVariable) && !never_written {
+            return Ok(Value::Unknown);
+        }
+        let AstKind::VariableDeclarator(decl) = decl_kind else {
+            return Ok(Value::Unknown);
+        };
+        let Some(init) = &decl.init else {
+            return Ok(Value::Unknown);
+        };
+        let scope_flags = scoping.scope_flags(scoping.symbol_scope_id(sym));
+        if !(scope_flags.is_top() || scope_flags.is_function()) {
+            return Ok(Value::Unknown);
+        }
+        if !self.references_follow(sym, decl.span.end) {
+            return Ok(Value::Unknown);
+        }
+        self.lazy.insert(sym, None);
+        let result = self.eval_lazy_declarator(decl, init, sym);
+        match result {
+            Ok(v) => {
+                let stable = v.is_primitive() || v.is_unknown() || self.is_stable(sym);
+                let v = if stable { v } else { Value::Unknown };
+                self.lazy.insert(sym, Some(v.clone()));
+                Ok(v)
+            }
+            Err(e) => {
+                // A declaration that throws or declines resolves to unknown:
+                // the read itself must not throw on its behalf.
+                let _ = e;
+                self.lazy.insert(sym, Some(Value::Unknown));
+                Ok(Value::Unknown)
+            }
+        }
+    }
+
+    fn eval_lazy_declarator(
+        &mut self,
+        decl: &'a VariableDeclarator<'a>,
+        init: &'a Expression<'a>,
+        sym: SymbolId,
+    ) -> R<'a> {
+        let env = self.root_env();
+        let v = match &decl.id {
+            BindingPattern::BindingIdentifier(id) => {
+                self.eval_named(init, &env, id.name.as_str().into())?
+            }
+            _ => self.eval_expr(init, &env)?,
+        };
+        let tmp = self.new_scope(&env);
+        self.bind_pattern(&decl.id, v, &tmp)?;
+        match tmp.get(sym).and_then(|b| b.value) {
+            Some(v) => Ok(v),
+            None => Err(self.decline("lazy binding")),
+        }
+    }
+
+    /// True when every reference to `sym` starts after `end`.
+    fn references_follow(&self, sym: SymbolId, end: u32) -> bool {
+        let nodes = self.semantic.nodes();
+        self.scoping()
+            .get_resolved_references(sym)
+            .all(|r| nodes.kind(r.node_id()).span().start >= end)
+    }
+
+    fn declaring_scope_span(&self, sym: SymbolId) -> Span {
+        let scoping = self.scoping();
+        let scope = scoping.symbol_scope_id(sym);
+        self.semantic
+            .nodes()
+            .kind(scoping.get_node_id(scope))
+            .span()
+    }
+
+    /// True when an object-valued constant cannot be observed in a mutated
+    /// state by any reference.
+    fn is_stable(&mut self, sym: SymbolId) -> bool {
+        self.scope_is_mutation_free(self.declaring_scope_span(sym)) && self.aliases_safe(sym)
+    }
+
+    /// True when a member assignment or update targets `this` inside a class
+    /// constructor or field initializer, where `this` is a fresh instance.
+    fn is_constructor_this_write(&self, node: NodeId, target: Option<&Expression<'a>>) -> bool {
+        let Some(Expression::ThisExpression(_)) = target.map(unwrap_expr) else {
+            return false;
+        };
+        for kind in self.semantic.nodes().ancestor_kinds(node) {
+            match kind {
+                AstKind::ArrowFunctionExpression(_) => {}
+                AstKind::Function(_) => {
+                    let parent = self
+                        .semantic
+                        .nodes()
+                        .ancestor_kinds(node)
+                        .skip_while(|k| !matches!(k, AstKind::Function(_)))
+                        .nth(1);
+                    return matches!(parent, Some(AstKind::MethodDefinition(m)) if m.kind == MethodDefinitionKind::Constructor);
+                }
+                AstKind::PropertyDefinition(p) => return !p.r#static,
+                AstKind::Program(_) => return false,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn scope_is_mutation_free(&self, span: Span) -> bool {
+        let inside = |s: Span| s.start >= span.start && s.end <= span.end;
+        for node in self.semantic.nodes().iter() {
+            let kind = node.kind();
+            if !inside(kind.span()) {
+                continue;
+            }
+            let mutation = match kind {
+                AstKind::AssignmentExpression(a) => match &a.left {
+                    AssignmentTarget::AssignmentTargetIdentifier(_) => false,
+                    AssignmentTarget::StaticMemberExpression(m) => {
+                        !self.is_constructor_this_write(node.id(), Some(&m.object))
+                    }
+                    AssignmentTarget::ComputedMemberExpression(m) => {
+                        !self.is_constructor_this_write(node.id(), Some(&m.object))
+                    }
+                    _ => true,
+                },
+                AstKind::UpdateExpression(u) => match &u.argument {
+                    SimpleAssignmentTarget::AssignmentTargetIdentifier(_) => false,
+                    SimpleAssignmentTarget::StaticMemberExpression(m) => {
+                        !self.is_constructor_this_write(node.id(), Some(&m.object))
+                    }
+                    SimpleAssignmentTarget::ComputedMemberExpression(m) => {
+                        !self.is_constructor_this_write(node.id(), Some(&m.object))
+                    }
+                    _ => true,
+                },
+                AstKind::UnaryExpression(u) => {
+                    u.operator == oxc_syntax::operator::UnaryOperator::Delete
+                }
+                AstKind::CallExpression(c) => {
+                    member_name(unwrap_expr(&c.callee)).is_some_and(|n| MUTATORS.contains(&n))
+                        && !mutates_fresh_only(c)
+                }
+                AstKind::ForInStatement(f) => {
+                    !matches!(f.left, ForStatementLeft::VariableDeclaration(_))
+                }
+                AstKind::ForOfStatement(f) => {
+                    !matches!(f.left, ForStatementLeft::VariableDeclaration(_))
+                }
+                _ => false,
+            };
+            if mutation {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn is_global_ref(&self, e: &Expression<'a>, names: &[&str]) -> bool {
+        matches!(unwrap_expr(e), Expression::Identifier(id)
+            if names.contains(&id.name.as_str())
+                && id.reference_id.get().is_some_and(|r| self.scoping().get_reference(r).symbol_id().is_none()))
+    }
+
+    /// True when passing a value as an argument to this call cannot let
+    /// unknown code mutate it: non-mutating builtin methods and statics.
+    fn call_keeps_args(&self, c: &CallExpression<'a>) -> bool {
+        match unwrap_expr(&c.callee) {
+            callee @ (Expression::StaticMemberExpression(_)
+            | Expression::ComputedMemberExpression(_)) => {
+                let Some(name) = member_name(callee) else {
+                    return false;
+                };
+                if MUTATORS.contains(&name) || ARG_MUTATORS.contains(&name) {
+                    return false;
+                }
+                let object = match callee {
+                    Expression::StaticMemberExpression(m) => &m.object,
+                    Expression::ComputedMemberExpression(m) => &m.object,
+                    _ => return false,
+                };
+                if self.is_global_ref(object, PURE_NAMESPACES) {
+                    return true;
+                }
+                // A builtin method on a receiver; a user object with a
+                // method of the same name would have its body checked by
+                // the scope's mutation scan only if declared in scope.
+                BUILTIN_METHODS.contains(&name)
+            }
+            callee => self.is_global_ref(
+                callee,
+                &[
+                    "String",
+                    "Number",
+                    "Boolean",
+                    "parseInt",
+                    "parseFloat",
+                    "isNaN",
+                    "isFinite",
+                    "encodeURIComponent",
+                    "encodeURI",
+                ],
+            ),
+        }
+    }
+
+    /// Follows every expression that may evaluate to the binding's object
+    /// (or contain it) and checks that none of them can reach a mutation or
+    /// unknown code.
+    fn aliases_safe(&self, sym: SymbolId) -> bool {
+        let nodes = self.semantic.nodes();
+        let scoping = self.scoping();
+        let mut work: Vec<NodeId> = scoping
+            .get_resolved_references(sym)
+            .map(|r| r.node_id())
+            .collect();
+        let mut seen_syms = vec![sym];
+        let mut budget = 4096u32;
+        let scope_span = self.declaring_scope_span(sym);
+        let push_symbol = |s: SymbolId, work: &mut Vec<NodeId>, seen: &mut Vec<SymbolId>| -> bool {
+            if seen.contains(&s) {
+                return true;
+            }
+            seen.push(s);
+            // Aliases held by bindings outside the scanned scope could be
+            // mutated by code the scan did not see.
+            let decl_span = scoping.symbol_span(s);
+            if decl_span.start < scope_span.start || decl_span.end > scope_span.end {
+                return false;
+            }
+            if scoping.symbol_is_mutated(s)
+                && !scoping.symbol_flags(s).contains(SymbolFlags::ConstVariable)
+            {
+                // Reassigned bindings may alias anything over time; the
+                // writes are references too, but keep it simple.
+                return false;
+            }
+            work.extend(scoping.get_resolved_references(s).map(|r| r.node_id()));
+            true
+        };
+        while let Some(start) = work.pop() {
+            let mut child = start;
+            loop {
+                budget = budget.saturating_sub(1);
+                if budget == 0 {
+                    return false;
+                }
+                let child_span = nodes.kind(child).span();
+                let parent_id = nodes.parent_id(child);
+                let parent = nodes.kind(parent_id);
+                let same = |e: &Expression<'a>| {
+                    e.span() == child_span || unwrap_expr(e).span() == child_span
+                };
+                let next = match parent {
+                    // A sub-object or method of the value.
+                    AstKind::StaticMemberExpression(m) => same(&m.object).then_some(parent_id),
+                    AstKind::ComputedMemberExpression(m) => {
+                        if same(&m.object) {
+                            Some(parent_id)
+                        } else {
+                            None
+                        }
+                    }
+                    AstKind::CallExpression(c) => {
+                        if same(&c.callee) {
+                            match member_name(unwrap_expr(&c.callee)) {
+                                Some(name)
+                                    if MUTATORS.contains(&name) && !mutates_fresh_only(c) =>
+                                {
+                                    return false;
+                                }
+                                _ => Some(parent_id),
+                            }
+                        } else if self.call_keeps_args(c) {
+                            Some(parent_id)
+                        } else {
+                            return false;
+                        }
+                    }
+                    AstKind::NewExpression(n) => {
+                        if same(&n.callee) {
+                            None
+                        } else if self.is_global_ref(
+                            &n.callee,
+                            &[
+                                "Map",
+                                "Set",
+                                "Array",
+                                "Date",
+                                "Error",
+                                "TypeError",
+                                "RangeError",
+                            ],
+                        ) {
+                            Some(parent_id)
+                        } else {
+                            return false;
+                        }
+                    }
+                    AstKind::ParenthesizedExpression(_)
+                    | AstKind::TSAsExpression(_)
+                    | AstKind::TSNonNullExpression(_)
+                    | AstKind::TSSatisfiesExpression(_)
+                    | AstKind::LogicalExpression(_)
+                    | AstKind::ConditionalExpression(_)
+                    | AstKind::ChainExpression(_)
+                    | AstKind::SequenceExpression(_)
+                    | AstKind::ArrayExpression(_)
+                    | AstKind::SpreadElement(_)
+                    | AstKind::ObjectExpression(_) => Some(parent_id),
+                    AstKind::ObjectProperty(p) => {
+                        if same(&p.value) {
+                            Some(parent_id)
+                        } else {
+                            None
+                        }
+                    }
+                    AstKind::VariableDeclarator(d) => {
+                        let mut ok = true;
+                        let mut ids = Vec::new();
+                        d.id.all_binding_identifiers(&mut |id: &BindingIdentifier<'a>| {
+                            ids.push(id.symbol_id.get());
+                            true
+                        });
+                        for s in ids {
+                            match s {
+                                Some(s) => ok &= push_symbol(s, &mut work, &mut seen_syms),
+                                None => ok = false,
+                            }
+                        }
+                        if !ok {
+                            return false;
+                        }
+                        None
+                    }
+                    AstKind::UpdateExpression(_)
+                    | AstKind::AssignmentTargetPropertyIdentifier(_)
+                    | AstKind::AssignmentTargetPropertyProperty(_)
+                    | AstKind::AssignmentTargetWithDefault(_)
+                    | AstKind::ArrayAssignmentTarget(_)
+                    | AstKind::ObjectAssignmentTarget(_) => return false,
+                    AstKind::AssignmentExpression(a) => {
+                        if !same(&a.right) {
+                            // Writing through the alias.
+                            return false;
+                        } else {
+                            match &a.left {
+                                AssignmentTarget::AssignmentTargetIdentifier(id) => {
+                                    match id
+                                        .reference_id
+                                        .get()
+                                        .and_then(|r| scoping.get_reference(r).symbol_id())
+                                    {
+                                        Some(s) => {
+                                            if !push_symbol(s, &mut work, &mut seen_syms) {
+                                                return false;
+                                            }
+                                            Some(parent_id)
+                                        }
+                                        None => return false,
+                                    }
+                                }
+                                _ => return false,
+                            }
+                        }
+                    }
+                    AstKind::ReturnStatement(_) => match self.function_carrier(parent_id) {
+                        Carrier::Node(n) => Some(n),
+                        Carrier::Symbol(s) => {
+                            if !push_symbol(s, &mut work, &mut seen_syms) {
+                                return false;
+                            }
+                            None
+                        }
+                        Carrier::Unsafe => return false,
+                    },
+                    // An expression body: the arrow returns the value.
+                    AstKind::ArrowFunctionExpression(_) => Some(parent_id),
+                    AstKind::ForOfStatement(f) => {
+                        if !same(&f.right) {
+                            None
+                        } else if let ForStatementLeft::VariableDeclaration(d) = &f.left {
+                            let mut ok = true;
+                            for decl in &d.declarations {
+                                decl.id.all_binding_identifiers(
+                                    &mut |id: &BindingIdentifier<'a>| {
+                                        match id.symbol_id.get() {
+                                            Some(s) => {
+                                                ok &= push_symbol(s, &mut work, &mut seen_syms)
+                                            }
+                                            None => ok = false,
+                                        }
+                                        true
+                                    },
+                                );
+                            }
+                            if !ok {
+                                return false;
+                            }
+                            None
+                        } else {
+                            return false;
+                        }
+                    }
+                    AstKind::ForInStatement(_)
+                    | AstKind::JSXExpressionContainer(_)
+                    | AstKind::JSXSpreadAttribute(_)
+                    | AstKind::TemplateLiteral(_)
+                    | AstKind::BinaryExpression(_)
+                    | AstKind::ExpressionStatement(_)
+                    | AstKind::IfStatement(_)
+                    | AstKind::WhileStatement(_)
+                    | AstKind::DoWhileStatement(_)
+                    | AstKind::ForStatement(_)
+                    | AstKind::SwitchStatement(_)
+                    | AstKind::SwitchCase(_)
+                    | AstKind::ThrowStatement(_) => None,
+                    AstKind::UnaryExpression(u) => {
+                        if u.operator == oxc_syntax::operator::UnaryOperator::Delete {
+                            return false;
+                        }
+                        None
+                    }
+                    _ => return false,
+                };
+                match next {
+                    Some(n) => child = n,
+                    None => break,
+                }
+            }
+        }
+        true
+    }
+
+    /// What carries a value returned from the function containing `node`:
+    /// the function expression itself, or a declared function's name.
+    fn function_carrier(&self, node: NodeId) -> Carrier {
+        let nodes = self.semantic.nodes();
+        for id in nodes.ancestor_ids(node) {
+            match nodes.kind(id) {
+                AstKind::ArrowFunctionExpression(_) => return Carrier::Node(id),
+                AstKind::Function(f) => {
+                    return match (f.r#type, f.id.as_ref().and_then(|i| i.symbol_id.get())) {
+                        (FunctionType::FunctionDeclaration, Some(s)) => Carrier::Symbol(s),
+                        (FunctionType::FunctionExpression, _) => {
+                            match nodes.kind(nodes.parent_id(id)) {
+                                // Methods: the value escapes through the object.
+                                AstKind::ObjectMethodProperty(_) | AstKind::MethodDefinition(_) => {
+                                    Carrier::Unsafe
+                                }
+                                _ => Carrier::Node(id),
+                            }
+                        }
+                        _ => Carrier::Unsafe,
+                    };
+                }
+                AstKind::Program(_) | AstKind::StaticBlock(_) | AstKind::PropertyDefinition(_) => {
+                    return Carrier::Unsafe;
+                }
+                _ => {}
+            }
+        }
+        Carrier::Unsafe
+    }
+}
+
+enum Carrier {
+    Node(NodeId),
+    Symbol(SymbolId),
+    Unsafe,
+}
