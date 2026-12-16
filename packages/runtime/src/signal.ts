@@ -56,6 +56,18 @@ export interface OwnerHooks {
   cleanup(owner: unknown, fn: () => void): void;
   /** Routes an error thrown by owner's code; true when handled. */
   error(owner: unknown, err: unknown): boolean;
+  /**
+   * Routes an error thrown by code of a component instance (krateGetOwner) that
+   * ran outside any owner; true when handled.
+   */
+  route?(instance: unknown, err: unknown): boolean;
+}
+
+// Routes an effect's error: to its owner, else through its component instance.
+function routeEffectError(effect: EffectState, err: unknown): boolean {
+  if (!ownerHooks) return false;
+  if (effect.boundaryOwner) return ownerHooks.error(effect.boundaryOwner, err);
+  return effect.owner != null && !!ownerHooks.route && ownerHooks.route(effect.owner, err);
 }
 
 let ownerHooks: OwnerHooks | null = null;
@@ -1247,7 +1259,7 @@ function abortUpdateLoop(): void {
   );
   // The nearest error boundary of a looping effect handles it, as React does.
   for (const effect of culprits) {
-    if (effect.boundaryOwner && ownerHooks && ownerHooks.error(effect.boundaryOwner, err)) return;
+    if (routeEffectError(effect, err)) return;
   }
   throw err;
 }
@@ -1337,9 +1349,7 @@ function runEffect(effect: EffectState): void {
   } catch (err) {
     // An owned effect reports to its owner (error boundaries); unowned
     // effects keep the previous behavior and throw.
-    if (!(effect.boundaryOwner && ownerHooks && ownerHooks.error(effect.boundaryOwner, err))) {
-      throw err;
-    }
+    if (!routeEffectError(effect, err)) throw err;
   } finally {
     snapshotEpoch = prevEpoch;
     renderDepth--;

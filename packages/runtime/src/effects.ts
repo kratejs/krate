@@ -563,12 +563,16 @@ export function createEffectDeps(
 function runSetup(hook: HookEffect, at: number): void {
   if (hook.owner.disposed) return;
   let ret: unknown;
+  const idle = !kratePendingFlush();
   try {
     // The setup sees the state of the commit it belongs to.
     ret = krateReadAt(at, () => untrack(hook.fn));
   } catch (err) {
     reportHookError(err, hook.owner);
     return;
+  } finally {
+    // A layout setup that updated state makes the next commit a nested one.
+    if (hook.phase !== 'passive' && idle && kratePendingFlush()) updater = hook.owner;
   }
   hook.cleanup = typeof ret === 'function' ? (ret as () => void) : null;
   hook.mounted = true;
@@ -578,17 +582,48 @@ function runSetup(hook: HookEffect, at: number): void {
 
 // Error boundaries (boundary.ts) receive errors thrown by effect setups and
 // cleanups, as React's do. Without a handler the error is rethrown.
-let hookErrorHandler: ((err: unknown, ownerId: string | null) => boolean) | null = null;
+let hookErrorHandler: ((err: unknown, ownerId: string | null, owner: unknown) => boolean) | null = null;
 
-/** Installs the handler for errors thrown by hook effects (internal). */
-export function krateOnHookError(fn: ((err: unknown, ownerId: string | null) => boolean) | null): void {
+/**
+ * Installs the handler for errors thrown by hook effects (internal). It gets
+ * the nearest hydrated component id and the component instance itself.
+ */
+export function krateOnHookError(fn: ((err: unknown, ownerId: string | null, owner: unknown) => boolean) | null): void {
   hookErrorHandler = fn;
 }
 
 function reportHookError(err: unknown, owner: Owner): void {
   let id: string | null = null;
   for (let o: Owner | null = owner; o && id === null; o = o.parent) id = o.id;
-  if (!(hookErrorHandler && hookErrorHandler(err, id))) throw err;
+  if (!(hookErrorHandler && hookErrorHandler(err, id, owner))) throw err;
+}
+
+// React's limit on commits caused by updates made in the previous commit's
+// layout phase (NESTED_UPDATE_LIMIT).
+const NESTED_UPDATE_LIMIT = 50;
+let nestedUpdates = 0;
+// Component whose layout setup updated state in the last commit.
+let updater: Owner | null = null;
+
+/**
+ * Counts a commit as nested when the last one's layout setups updated state.
+ * Past the limit the update loop stops: the updating component's effects do
+ * not run again and "Maximum update depth exceeded" goes to its nearest error
+ * boundary (or is thrown), as React throws it from the setState call.
+ */
+function checkNested(): void {
+  const by = updater;
+  updater = null;
+  nestedUpdates = by ? nestedUpdates + 1 : 0;
+  if (!by || nestedUpdates <= NESTED_UPDATE_LIMIT) return;
+  nestedUpdates = 0;
+  for (const h of Array.from(dirty)) {
+    if (h.owner === by) {
+      dirty.delete(h);
+      h.dirty = false;
+    }
+  }
+  reportHookError(new Error('Maximum update depth exceeded. React limits the number of nested updates to prevent infinite loops.'), by);
 }
 
 function runGuarded(fn: () => void, owner: Owner): void {
@@ -678,6 +713,7 @@ function runLayoutHooks(): void {
 
 function commit(): void {
   commitQueued = false;
+  checkNested();
   // runAfterFlush recorded the React state this commit rendered.
   const at = krateEpoch();
   const sync = krateTakeSyncLane();
