@@ -1,0 +1,470 @@
+package css
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// Temporary dump of the Tailwind engine for the Rust port (copied in by
+// crates/krate-css/scripts/regen-tailwind.sh and removed again).
+//
+// KRATE_ZZ_TW_OUT    output JSON file
+// KRATE_ZZ_TW_CASES  handwritten cases (tests/fixtures/tailwind/cases.json)
+// KRATE_ZZ_TW_BASE   repository root; file keys are relative to it
+// KRATE_ZZ_TW_SRC    newline-separated list of source files to scan
+// KRATE_ZZ_TW_CSS    newline-separated list of .css files
+
+type zzTwOut struct {
+	O string   `json:"o,omitempty"`
+	K string   `json:"k,omitempty"`
+	U bool     `json:"u,omitempty"`
+	D []string `json:"d,omitempty"`
+}
+
+func zzTwGen(g *TailwindGenerator, cls string) zzTwOut {
+	g.Strict = true
+	g.Unknown = nil
+	g.Dropped = nil
+	o := g.Generate(map[string]bool{cls: true})
+	return zzTwOut{O: o, K: g.KeyframesCSS(), U: len(g.Unknown) > 0, D: g.Dropped}
+}
+
+type zzTwTheme struct {
+	Name     string            `json:"name"`
+	CSS      string            `json:"css"`
+	Config   string            `json:"config"`
+	File     string            `json:"file"`
+	Execute  bool              `json:"execute"`
+	DarkMode string            `json:"dark_mode"`
+	Live     bool              `json:"live"`
+	Screens  map[string]string `json:"screens"`
+	Classes  []string          `json:"classes"`
+}
+
+type zzTwCases struct {
+	Classes []string    `json:"classes"`
+	Themes  []zzTwTheme `json:"themes"`
+	Apply   []struct {
+		Name     string `json:"name"`
+		CSS      string `json:"css"`
+		ThemeCSS string `json:"theme_css"`
+		Live     bool   `json:"live"`
+	} `json:"apply"`
+	Directives []string `json:"directives"`
+	Configs    []struct {
+		Name    string `json:"name"`
+		Src     string `json:"src"`
+		Execute bool   `json:"execute"`
+	} `json:"configs"`
+	Scan     []string `json:"scan"`
+	Projects []struct {
+		Name  string            `json:"name"`
+		Files map[string]string `json:"files"`
+		Opts  struct {
+			Preflight   bool     `json:"preflight"`
+			Strict      bool     `json:"strict"`
+			DarkMode    string   `json:"dark_mode"`
+			Content     []string `json:"content"`
+			ScanDirs    []string `json:"scan_dirs"`
+			SourceFiles []string `json:"source_files"`
+			Execute     bool     `json:"execute"`
+		} `json:"opts"`
+	} `json:"projects"`
+}
+
+func zzTwLines(t *testing.T, env string) []string {
+	p := os.Getenv(env)
+	if p == "" {
+		return nil
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, l := range strings.Split(string(data), "\n") {
+		if l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func zzTwRel(base, p string) string {
+	if r, err := filepath.Rel(base, p); err == nil && !strings.HasPrefix(r, "..") {
+		return filepath.ToSlash(r)
+	}
+	return p
+}
+
+func zzTwSet(m map[string]bool) []string {
+	out := []string{}
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func zzTwDirectives(d *TailwindDirectives, base string) map[string]any {
+	rel := func(ps []string) []string {
+		out := []string{}
+		for _, p := range ps {
+			out = append(out, zzTwRel(base, p))
+		}
+		return out
+	}
+	vars := []any{}
+	for _, v := range d.Theme.Vars {
+		vars = append(vars, []any{v.Name, v.Value, v.Reference, v.Inline})
+	}
+	kf := d.Theme.Keyframes
+	if kf == nil {
+		kf = map[string]string{}
+	}
+	return map[string]any{
+		"vars": vars, "keyframes": kf, "utilities": d.Utilities, "functional": d.Functional,
+		"variants": d.Variants, "sources": rel(d.Sources), "excludes": rel(d.Excludes),
+		"inline": append([]string{}, d.Inline...), "no_auto_source": d.NoAutoSource, "prefix": d.Prefix,
+		"important": d.Important, "imported": d.Imported, "parts_selected": d.PartsSelected,
+		"preflight_part": d.PreflightPart, "omits_preflight": d.OmitsPreflight(),
+		"var_refs": zzTwSet(d.VarRefs), "var_decls": zzTwSet(d.VarDecls), "warnings": d.Warnings(),
+	}
+}
+
+func zzTwThemeGen(t *testing.T, c zzTwTheme) (*TailwindGenerator, *TailwindDirectives, []string) {
+	dir := t.TempDir()
+	g := NewTailwindGenerator()
+	var cfgWarn []string
+	if c.Config != "" {
+		name := c.File
+		if name == "" {
+			name = "tailwind.config.ts"
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(c.Config), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg := LoadTailwindConfigWithOptions(dir, TailwindOptions{ExecuteConfig: c.Execute, DarkMode: c.DarkMode})
+		cfgWarn = cfg.Warnings
+		g.MergeConfig(cfg)
+	} else if c.DarkMode != "" {
+		g.Theme.DarkMode = c.DarkMode
+	}
+	for k, v := range c.Screens {
+		g.Theme.Screens[k] = v
+	}
+	d := NewTailwindDirectives(dir)
+	d.Add(c.CSS, dir)
+	d.ApplyTo(&g.Theme)
+	if c.Live {
+		g.Theme.LiveVars = d.LiveVars(&g.Theme)
+	}
+	return g, d, cfgWarn
+}
+
+func TestZZTailwindDump(t *testing.T) {
+	out := os.Getenv("KRATE_ZZ_TW_OUT")
+	if out == "" {
+		t.Skip("KRATE_ZZ_TW_OUT not set")
+	}
+	base := os.Getenv("KRATE_ZZ_TW_BASE")
+	var cases zzTwCases
+	raw, err := os.ReadFile(os.Getenv("KRATE_ZZ_TW_CASES"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	res := map[string]any{}
+
+	// Scan.
+	scan := []any{}
+	all := map[string]bool{}
+	scanOne := func(key, text string) {
+		refs, decls := map[string]bool{}, map[string]bool{}
+		collectVars(text, refs, decls)
+		toks := candidateTokens(text)
+		names := candidateTokensNames(text, map[string]bool{"card": true, "btn": true})
+		for _, tk := range toks {
+			all[tk] = true
+		}
+		scan = append(scan, map[string]any{"key": key, "src": text, "tokens": append([]string{}, toks...), "names": append([]string{}, names...), "refs": zzTwSet(refs), "decls": zzTwSet(decls)})
+	}
+	for i, s := range cases.Scan {
+		scanOne("case"+string(rune('a'+i)), s)
+	}
+	for _, p := range zzTwLines(t, "KRATE_ZZ_TW_SRC") {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		scanOne(zzTwRel(base, p), string(data))
+	}
+	for i := range scan {
+		m := scan[i].(map[string]any)
+		if k := m["key"].(string); !strings.HasPrefix(k, "case") {
+			delete(m, "src")
+		}
+	}
+	res["scan"] = scan
+
+	// Class corpus.
+	add := func(list []string) {
+		for _, c := range list {
+			all[c] = true
+		}
+	}
+	add(cases.Classes)
+	var builtin struct{ Classes map[string]string }
+	if data, err := os.ReadFile("testdata/tailwind_builtin_golden.json"); err == nil {
+		_ = json.Unmarshal(data, &builtin)
+	}
+	for c := range builtin.Classes {
+		all[c] = true
+	}
+	for _, f := range []string{"testdata/tw_util_order.json", "testdata/tw_variant_order.json"} {
+		var o struct{ Order []string }
+		data, _ := os.ReadFile(f)
+		_ = json.Unmarshal(data, &o)
+		add(o.Order)
+	}
+	var forms map[string]any
+	data, _ := os.ReadFile("testdata/tw_variant_forms.json")
+	_ = json.Unmarshal(data, &forms)
+	for c := range forms {
+		all[c] = true
+	}
+	g := NewTailwindGenerator()
+	classes := map[string]zzTwOut{}
+	for c := range all {
+		classes[c] = zzTwGen(g, c)
+	}
+	res["classes"] = classes
+	g = NewTailwindGenerator()
+	batch := map[string]string{"default": g.Generate(all), "default_kf": g.KeyframesCSS()}
+	g = NewTailwindGenerator()
+	g.Theme.Screens["3xl"] = "120rem"
+	g.Theme.Screens["tablet"] = "40rem"
+	var vo struct{ Order []string }
+	data, _ = os.ReadFile("testdata/tw_variant_order.json")
+	_ = json.Unmarshal(data, &vo)
+	vset := map[string]bool{}
+	for _, c := range vo.Order {
+		vset[c] = true
+	}
+	batch["variant_order"] = g.Generate(vset)
+	res["batch"] = batch
+
+	// Themes: handwritten plus the @utility golden cases.
+	var ug struct {
+		Cases []struct {
+			Name    string
+			CSS     string
+			Classes map[string]string
+		}
+	}
+	data, _ = os.ReadFile("testdata/tailwind_utility_golden.json")
+	_ = json.Unmarshal(data, &ug)
+	themes := append([]zzTwTheme{}, cases.Themes...)
+	for _, c := range ug.Cases {
+		th := zzTwTheme{Name: "utility:" + c.Name, CSS: c.CSS}
+		for cls := range c.Classes {
+			th.Classes = append(th.Classes, cls)
+		}
+		sort.Strings(th.Classes)
+		themes = append(themes, th)
+	}
+	tout := []any{}
+	for _, c := range themes {
+		g, d, cfgWarn := zzTwThemeGen(t, c)
+		cl := map[string]zzTwOut{}
+		set := map[string]bool{}
+		for _, cls := range c.Classes {
+			cl[cls] = zzTwGen(g, cls)
+			set[cls] = true
+		}
+		g.Strict = false
+		b := g.Generate(set)
+		m := map[string]any{"name": c.Name, "classes": cl, "batch": b, "batch_kf": g.KeyframesCSS(), "warnings": d.Warnings(), "cfg_warnings": cfgWarn, "live": zzTwSet(g.Theme.LiveVars)}
+		if !strings.HasPrefix(c.Name, "utility:") {
+			tj, _ := json.Marshal(g.Theme)
+			m["theme"] = json.RawMessage(tj)
+		}
+		tout = append(tout, m)
+	}
+	res["themes"] = tout
+
+	// @apply.
+	aout := []any{}
+	for _, c := range cases.Apply {
+		g, _, _ := zzTwThemeGen(t, zzTwTheme{CSS: c.ThemeCSS, Live: c.Live})
+		o, unresolved := g.ExpandApply(c.CSS)
+		pkg, pkgUnres := ExpandApply(c.CSS, g.Theme)
+		aout = append(aout, map[string]any{"name": c.Name, "out": o, "unresolved": unresolved, "kf": g.KeyframesCSS(), "pkg": pkg, "pkg_unresolved": pkgUnres})
+	}
+	res["apply"] = aout
+
+	// Directives over handwritten CSS and every .css file of the repository.
+	dout := []any{}
+	dirOne := func(key, text, dir string) {
+		d := NewTailwindDirectives(base)
+		d.Add(text, dir)
+		th := DefaultTailwindTheme()
+		d.ApplyTo(&th)
+		live := d.LiveVars(&th)
+		tj, _ := json.Marshal(th)
+		at := ParseAtTheme(text)
+		atv := []any{}
+		for _, v := range at.Vars {
+			atv = append(atv, []any{v.Name, v.Value, v.Reference, v.Inline})
+		}
+		m := map[string]any{
+			"key": key, "strip": StripTailwindDirectives(text), "strip_at": StripAtTailwind(text),
+			"use": TailwindDirectiveUse(text), "dirs": zzTwDirectives(d, base), "theme": json.RawMessage(tj),
+			"live": zzTwSet(live), "at_vars": atv, "at_kf": at.Keyframes, "at_warn": at.Warnings,
+			"extract": ExtractAtTheme(text), "absolutize": AbsolutizeSourcePaths(text, "/abs/dir"),
+		}
+		if strings.HasPrefix(key, "case") {
+			m["src"] = text
+		} else if !strings.Contains(text, "@theme") {
+			delete(m, "theme")
+		}
+		dout = append(dout, m)
+	}
+	srcDir := filepath.Join(base, "src", "styles")
+	for i, s := range cases.Directives {
+		dirOne("case"+string(rune('a'+i)), s, srcDir)
+	}
+	for _, p := range zzTwLines(t, "KRATE_ZZ_TW_CSS") {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		dirOne(zzTwRel(base, p), string(data), filepath.Dir(p))
+	}
+	res["directives"] = dout
+
+	// Configs.
+	cout := []any{}
+	for _, c := range cases.Configs {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "tailwind.config.ts")
+		if err := os.WriteFile(path, []byte(c.Src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]any{"name": c.Name}
+		if parsed, ok := ParseTailwindConfigStatic(path); ok {
+			j, _ := json.Marshal(parsed)
+			m["static"] = json.RawMessage(j)
+		}
+		j, _ := json.Marshal(LoadTailwindConfigWithOptions(dir, TailwindOptions{ExecuteConfig: c.Execute}))
+		m["load"] = json.RawMessage(j)
+		if c.Execute {
+			if parsed, ok := executeTailwindConfig(dir, path); ok {
+				j, _ := json.Marshal(parsed)
+				m["exec"] = json.RawMessage(j)
+			}
+		}
+		cout = append(cout, m)
+	}
+	res["configs"] = cout
+
+	// Projects.
+	pout := []any{}
+	for _, p := range cases.Projects {
+		root := t.TempDir()
+		for name, content := range p.Files {
+			full := filepath.Join(root, filepath.FromSlash(name))
+			_ = os.MkdirAll(filepath.Dir(full), 0o755)
+			if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		opts := TailwindOptions{Preflight: p.Opts.Preflight, Strict: p.Opts.Strict, DarkMode: p.Opts.DarkMode,
+			ContentOverrides: p.Opts.Content, ScanDirs: p.Opts.ScanDirs, ExecuteConfig: p.Opts.Execute}
+		for _, f := range p.Opts.SourceFiles {
+			opts.SourceFiles = append(opts.SourceFiles, filepath.Join(root, filepath.FromSlash(f)))
+		}
+		d := ScanTailwindDirectives(root, opts)
+		r, err := GenerateTailwindDirectives(root, LoadTailwindConfigWithOptions(root, opts), opts, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pout = append(pout, map[string]any{"name": p.Name, "css": r.CSS, "unknown": r.Unknown, "dropped": r.Dropped, "warnings": r.Warnings})
+	}
+	res["projects"] = pout
+
+	// Small helpers.
+	misc := map[string]any{}
+	inf := map[string]string{}
+	for _, v := range []string{"calc(1px)", "1px 2px 3px", "#fff", "var(--x)", "--spacing(4)", "45deg", "thin", "url(a), url(b)", "cover, contain", "center top 1rem", "1/2", "1 / 2", "red", "RED", "10%", "1e3px", "-.5rem", "serif", "x-large", "larger", "1 2 3", "auto 10px", "linear-gradient(red,blue)", "'Inter', serif", "3"} {
+		for _, typ := range []string{"color", "length", "percentage", "ratio", "number", "integer", "url", "line-width", "image", "family-name", "generic-name", "absolute-size", "relative-size", "angle", "vector", "position", "bg-size"} {
+			if inferDataType(v, typ) {
+				inf[v] += typ + ","
+			}
+		}
+	}
+	misc["infer"] = inf
+	norm := map[string]string{}
+	for _, s := range []string{"calc(100%-2rem)", "a_b", `a\_b`, "url(a_b)", "min(1px+2px,3px)", "'a_b'", "calc(-1px*-2)", "var(--x)-1px", "calc(1e3px-1px)", "rgb(1_2_3/50%)"} {
+		norm[s] = normalizeArbitrary(s)
+	}
+	misc["normalize"] = norm
+	unsafe := map[string]string{}
+	for _, s := range []string{`.a{color: red;}`, `.a{background-color: #d81f26]/[.16;}`, `.a{content: "abc;}`, `.a{color: red; junk;}`, `.a{color: red; junk}`, `.a{width: [1;2];}`, `.a{color: red; /* open}`, `@layer properties;`, `.a{background-image: url(data:image/svg+xml;base64,AAAA);}`, `.a\:b::after{content: "\"";}`, `.a{color: red;} ; .b{color: blue;}`} {
+		unsafe[s] = unsafeRuleReason(s)
+	}
+	misc["unsafe"] = unsafe
+	esc := map[string]string{}
+	for _, s := range []string{"w-1/2", "2xl:flex", "-mt-4", "-", "-2", "a\x01b", "a\x00b", "é:x", "a b"} {
+		esc[s] = EscapeClass(s)
+	}
+	misc["escape"] = esc
+	misc["preflight"] = TailwindPreflight(DefaultTailwindTheme())
+	braces := map[string][]string{}
+	for _, s := range []string{"p-{1,2} underline", "{m,p}-{0..4..2}", "x-{a,{b,c}}", "a-{3..1}", "b-{1..3..0}", "c-{", "d-{1..20001}"} {
+		braces[s] = expandBraces(s)
+	}
+	misc["braces"] = braces
+	res["misc"] = misc
+
+	enc, err := json.MarshalIndent(res, "", " ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, append(enc, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestZZTailwindCorpus generates every class of KRATE_ZZ_TW_CORPUS (one per
+// line) alone with the default theme, then all of them at once, and writes
+// the outputs to KRATE_ZZ_TW_CORPUS_OUT.
+func TestZZTailwindCorpus(t *testing.T) {
+	out := os.Getenv("KRATE_ZZ_TW_CORPUS_OUT")
+	if out == "" {
+		t.Skip("KRATE_ZZ_TW_CORPUS_OUT not set")
+	}
+	classes := zzTwLines(t, "KRATE_ZZ_TW_CORPUS")
+	g := NewTailwindGenerator()
+	res := map[string]zzTwOut{}
+	set := map[string]bool{}
+	for _, c := range classes {
+		res[c] = zzTwGen(g, c)
+		set[c] = true
+	}
+	g = NewTailwindGenerator()
+	batch := g.Generate(set)
+	enc, err := json.Marshal(map[string]any{"classes": res, "batch": batch, "batch_kf": g.KeyframesCSS()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, enc, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

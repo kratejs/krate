@@ -8,6 +8,7 @@
 pub mod graph;
 pub mod parse;
 pub mod print;
+pub mod rename;
 pub mod resolve;
 mod source;
 

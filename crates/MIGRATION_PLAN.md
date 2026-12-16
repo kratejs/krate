@@ -124,17 +124,43 @@ intact and serve as the live compatibility oracle throughout the migration.
   - MDX imports are not followed yet; that belongs to Stage 8.
   - Go's Windows-only `filepath.Join` special cases are not reproduced.
 
-### Stage 3: CSS Pipeline (`lightningcss` + Tailwind + `csssignals`)
-- **Crates:** `krate-css`.
-- **Go reference:** `internal/css`, `internal/csssignals`.
-- **Dependencies:** `lightningcss`.
-- **Scope:**
-  - `lightningcss` parsing, nesting lowering, vendor prefixing, CSS Modules
-    scoping, minification, and `VisitMut` `url(...)` asset rewriting.
-  - Krate-owned Tailwind v3/v4 utility scanner & generator (reading
-    `tailwind.config.*` via `rquickjs`) and reactive CSS signal lowering.
-- **Exit gate:** CSS unit + fixture parity against Go `internal/css` and
-  `internal/csssignals` on `examples/` and `tailwind-blog`.
+### Stage 3: CSS Pipeline (exact port of Go's CSS, Tailwind, `csssignals`) (Complete)
+- **Crates:** `krate-css`, plus a rename pass in `krate-frontend`.
+- **Go reference:** `internal/css`, `internal/csssignals`, `internal/sigutil`,
+  and `internal/parser/tsrename.go`.
+- **Decision:** Go's CSS code is its own string-based pipeline, not a library.
+  It is ported byte for byte instead of switching to `lightningcss`, so CSS
+  output stays identical to Go and the later output gates stay byte
+  comparisons. `lightningcss` can come later as an opt-in minifier once Rust
+  is the reference.
+- **Done:**
+  - Core CSS: minifier, dedupe, CSS Modules, `@import` inlining and hoisting,
+    `url()` rewriting, parts, compat splits, syntax checks. Every function has
+    a `&str` form and a `_bytes` form, so invalid UTF-8 behaves as in Go.
+  - Tailwind v3/v4: scanner, generator, utilities, variants, theme, preflight,
+    `@apply`/`@utility`/`@custom-variant`, config loading (QuickJS through
+    `krate-jseval`, or Go's static text scan). It is about 4-7x faster than Go
+    on real projects.
+  - `signals`: CSS signals analysis and stylesheets, run on the oxc AST
+    through a view that reproduces the Go AST shapes it depends on.
+  - `krate_frontend::rename`: Go's TypeScript shadowed-name rename (`tab` to
+    `tab2`), applied by `parse()` on TS files as Go does. Stage 4 needs it too.
+- **Exit gate (met):** goldens dumped from Go (`crates/krate-css/scripts/
+  regen*.sh`, `crates/krate-frontend/scripts/regen-rename.sh`):
+  - every repo `.css` file and 644 edge cases through the core functions;
+  - every Go Tailwind test and golden, 6k+ class checks, plus 532k synthetic
+    classes in an ignored test;
+  - end-to-end Tailwind output for `examples/`, the 5 OSS apps and the private
+    app;
+  - CSS signals on 253 components;
+  - rename on 246 files.
+  All are byte-identical.
+- **Known differences:**
+  - Inputs that panic in Go return normally in Rust.
+  - Where Go iterates a map in random order (composes cycles), Rust uses
+    sorted order.
+  - Go's Tailwind theme maps leak `@theme` writes into its config cache across
+    dev rebuilds; Rust clones them.
 
 ### Stage 4: Arena IR, Static Eval & Signal Analysis
 - **Crates:** `krate-ir`.

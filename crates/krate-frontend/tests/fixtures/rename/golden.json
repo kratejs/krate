@@ -1,0 +1,1709 @@
+{
+ "crates/krate-css/tests/fixtures/signals/choice.tsx": {
+  "ambiguous": 0,
+  "renamed": {
+   "5629": "Memoized2"
+  },
+  "sites": 152
+ },
+ "crates/krate-css/tests/fixtures/signals/errors.tsx": {
+  "ambiguous": 0,
+  "renamed": {
+   "2025": "x2",
+   "2049": "x2"
+  },
+  "sites": 182
+ },
+ "crates/krate-css/tests/fixtures/signals/flags.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 53
+ },
+ "crates/krate-css/tests/fixtures/signals/group.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 59
+ },
+ "crates/krate-css/tests/fixtures/signals/keys.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 39
+ },
+ "crates/krate-css/tests/fixtures/signals/misc.tsx": {
+  "error": "crates/krate-css/tests/fixtures/signals/misc.tsx:103:3: a function declaration inside a block is not supported by the direct TypeScript parser",
+  "stage": "rename"
+ },
+ "crates/krate-css/tests/fixtures/signals/parts.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 46
+ },
+ "crates/krate-css/tests/fixtures/signals/range.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 52
+ },
+ "crates/krate-css/tests/fixtures/signals/shadow.tsx": {
+  "error": "crates/krate-css/tests/fixtures/signals/shadow.tsx:10:5: a function declaration inside a block is not supported by the direct TypeScript parser",
+  "stage": "rename"
+ },
+ "crates/krate-css/tests/fixtures/signals/stack.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 42
+ },
+ "crates/krate-css/tests/fixtures/signals/toggle.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 60
+ },
+ "crates/krate-frontend/tests/fixtures/rename/abstract_class.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "101": "a2",
+   "125": "a2"
+  },
+  "sites": 4
+ },
+ "crates/krate-frontend/tests/fixtures/rename/arguments_this.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "116": "arguments22",
+   "158": "arguments22"
+  },
+  "sites": 7
+ },
+ "crates/krate-frontend/tests/fixtures/rename/arrow_body_expr.tsx": {
+  "ambiguous": 0,
+  "renamed": {
+   "138": "x2",
+   "167": "x2",
+   "33": "x2",
+   "69": "x2",
+   "73": "x2"
+  },
+  "sites": 10
+ },
+ "crates/krate-frontend/tests/fixtures/rename/as_satisfies.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "113": "v2",
+   "31": "v2",
+   "55": "v2",
+   "71": "v2"
+  },
+  "sites": 6
+ },
+ "crates/krate-frontend/tests/fixtures/rename/assign_pattern.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "106": "a2",
+   "112": "b2",
+   "131": "a2",
+   "153": "a2",
+   "157": "b2",
+   "52": "a2",
+   "55": "b2",
+   "61": "a2",
+   "64": "b2",
+   "81": "a2",
+   "84": "b2"
+  },
+  "sites": 19
+ },
+ "crates/krate-frontend/tests/fixtures/rename/async_gen.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "100": "item2",
+   "132": "item2",
+   "171": "item2",
+   "80": "item2"
+  },
+  "sites": 10
+ },
+ "crates/krate-frontend/tests/fixtures/rename/block_let.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "123": "v2",
+   "47": "v2",
+   "72": "v3",
+   "97": "v3"
+  },
+  "sites": 9
+ },
+ "crates/krate-frontend/tests/fixtures/rename/catch_param.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "101": "e2",
+   "192": "e2",
+   "210": "e2",
+   "80": "e2"
+  },
+  "sites": 13
+ },
+ "crates/krate-frontend/tests/fixtures/rename/class_members.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "120": "v2",
+   "150": "v2",
+   "168": "v2",
+   "183": "v2",
+   "219": "v2",
+   "237": "key2",
+   "97": "v2"
+  },
+  "sites": 14
+ },
+ "crates/krate-frontend/tests/fixtures/rename/class_names.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "103": "A2",
+   "133": "A2",
+   "170": "A2",
+   "41": "A2",
+   "51": "A3",
+   "77": "A3"
+  },
+  "sites": 10
+ },
+ "crates/krate-frontend/tests/fixtures/rename/collide_suffix.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "113": "a4",
+   "117": "a22",
+   "122": "a42",
+   "59": "a4",
+   "80": "a42",
+   "98": "a22"
+  },
+  "sites": 12
+ },
+ "crates/krate-frontend/tests/fixtures/rename/declare_ambient.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 7
+ },
+ "crates/krate-frontend/tests/fixtures/rename/deep_nesting.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "115": "n4",
+   "136": "n4",
+   "153": "n5",
+   "167": "n5",
+   "43": "n2",
+   "77": "n3"
+  },
+  "sites": 8
+ },
+ "crates/krate-frontend/tests/fixtures/rename/default_params.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "35": "d3",
+   "48": "d3",
+   "84": "d3"
+  },
+  "sites": 10
+ },
+ "crates/krate-frontend/tests/fixtures/rename/destructure.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "123": "a2",
+   "128": "b2",
+   "138": "rest2",
+   "166": "a2",
+   "170": "b2",
+   "174": "rest2",
+   "234": "b2",
+   "243": "b2",
+   "249": "rest2",
+   "273": "b2",
+   "279": "rest2",
+   "51": "a2",
+   "54": "b2",
+   "58": "a2",
+   "64": "rest2",
+   "89": "a2",
+   "92": "b2",
+   "95": "rest2"
+  },
+  "sites": 28
+ },
+ "crates/krate-frontend/tests/fixtures/rename/do_while.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "110": "i2",
+   "129": "i3",
+   "147": "i3",
+   "163": "i2",
+   "41": "i2",
+   "65": "i22",
+   "70": "i2",
+   "77": "i2",
+   "93": "i2"
+  },
+  "sites": 11
+ },
+ "crates/krate-frontend/tests/fixtures/rename/dynamic_import.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "43": "mod2",
+   "74": "mod2"
+  },
+  "sites": 4
+ },
+ "crates/krate-frontend/tests/fixtures/rename/enum_block.ts": {
+  "error": "crates/krate-frontend/tests/fixtures/rename/enum_block.ts:3:3: reusing the enum or namespace name `E` for another binding is not supported by the direct TypeScript parser",
+  "stage": "parse"
+ },
+ "crates/krate-frontend/tests/fixtures/rename/enum_ns.ts": {
+  "error": "crates/krate-frontend/tests/fixtures/rename/enum_ns.ts:2:8: reusing the enum or namespace name `Color` for another binding is not supported by the direct TypeScript parser",
+  "stage": "parse"
+ },
+ "crates/krate-frontend/tests/fixtures/rename/enum_ok.ts": {
+  "ambiguous": 2,
+  "renamed": {
+   "136": "x2",
+   "180": "x2",
+   "203": "A2",
+   "225": "A2",
+   "38": [
+    "Color",
+    "Color2"
+   ],
+   "99": [
+    "Flag",
+    "Flag2"
+   ]
+  },
+  "sites": 12
+ },
+ "crates/krate-frontend/tests/fixtures/rename/enum_refs.ts": {
+  "ambiguous": 1,
+  "renamed": {
+   "130": "Red2",
+   "154": "Red2",
+   "27": [
+    "E",
+    "E2"
+   ]
+  },
+  "sites": 6
+ },
+ "crates/krate-frontend/tests/fixtures/rename/eval_call.ts": {
+  "error": "crates/krate-frontend/tests/fixtures/rename/eval_call.ts:3:10: a direct `eval` is not supported by the direct TypeScript parser",
+  "stage": "rename"
+ },
+ "crates/krate-frontend/tests/fixtures/rename/export_list.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "120": "a2",
+   "124": "b2",
+   "87": "a2",
+   "98": "b2"
+  },
+  "sites": 10
+ },
+ "crates/krate-frontend/tests/fixtures/rename/fn_expr_name.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "137": "fact2",
+   "162": "fact2",
+   "42": "fact2",
+   "94": "fact2"
+  },
+  "sites": 11
+ },
+ "crates/krate-frontend/tests/fixtures/rename/fn_in_block.ts": {
+  "error": "crates/krate-frontend/tests/fixtures/rename/fn_in_block.ts:4:5: a function declaration inside a block is not supported by the direct TypeScript parser",
+  "stage": "rename"
+ },
+ "crates/krate-frontend/tests/fixtures/rename/for_bindings.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "122": "i2",
+   "129": "i2",
+   "146": "i2",
+   "165": "i2",
+   "182": "v2",
+   "202": "v2",
+   "218": "k2",
+   "241": "k2",
+   "259": "k2",
+   "262": "v2",
+   "298": "v2",
+   "302": "k2",
+   "381": "v2",
+   "404": "v2"
+  },
+  "sites": 37
+ },
+ "crates/krate-frontend/tests/fixtures/rename/generic_fn.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "81": "T2",
+   "98": "T2"
+  },
+  "sites": 7
+ },
+ "crates/krate-frontend/tests/fixtures/rename/globals.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "134": "console2",
+   "159": "console2"
+  },
+  "sites": 11
+ },
+ "crates/krate-frontend/tests/fixtures/rename/import_equals.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "45": "fs2",
+   "68": "fs2"
+  },
+  "sites": 7
+ },
+ "crates/krate-frontend/tests/fixtures/rename/import_shadow.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "111": "named2",
+   "126": "alias2",
+   "141": "ns2",
+   "164": "def2",
+   "170": "named2",
+   "178": "alias2",
+   "186": "ns2",
+   "98": "def2"
+  },
+  "sites": 18
+ },
+ "crates/krate-frontend/tests/fixtures/rename/jsx_tags.tsx": {
+  "ambiguous": 0,
+  "renamed": {
+   "137": "Item2",
+   "152": "ns2",
+   "162": "ns2",
+   "87": "Item2",
+   "98": "ns2"
+  },
+  "sites": 10
+ },
+ "crates/krate-frontend/tests/fixtures/rename/labels.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "105": "outer2",
+   "131": "outer2"
+  },
+  "sites": 9
+ },
+ "crates/krate-frontend/tests/fixtures/rename/later_decl.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "51": "x3",
+   "65": "x3"
+  },
+  "sites": 10
+ },
+ "crates/krate-frontend/tests/fixtures/rename/map_param.tsx": {
+  "ambiguous": 0,
+  "renamed": {
+   "113": "tab2",
+   "98": "tab2"
+  },
+  "sites": 7
+ },
+ "crates/krate-frontend/tests/fixtures/rename/namespace_ok.ts": {
+  "ambiguous": 2,
+  "renamed": {
+   "115": "y2",
+   "147": "y2",
+   "151": "NS2",
+   "213": [
+    "Other",
+    "Other2"
+   ],
+   "229": "y2",
+   "250": "y2",
+   "277": "y2",
+   "306": "y2",
+   "43": [
+    "NS",
+    "NS2"
+   ]
+  },
+  "sites": 22
+ },
+ "crates/krate-frontend/tests/fixtures/rename/namespace_refs.ts": {
+  "ambiguous": 4,
+  "renamed": {
+   "189": [
+    "Inner",
+    "Inner2"
+   ],
+   "303": [
+    "A",
+    "A2"
+   ],
+   "305": [
+    "B",
+    "B2"
+   ],
+   "362": "value2",
+   "392": "value2",
+   "51": [
+    "N",
+    "N2"
+   ]
+  },
+  "sites": 14
+ },
+ "crates/krate-frontend/tests/fixtures/rename/nested_arrows.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "31": "a2",
+   "61": "a3",
+   "75": "a3"
+  },
+  "sites": 11
+ },
+ "crates/krate-frontend/tests/fixtures/rename/new_member.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 6
+ },
+ "crates/krate-frontend/tests/fixtures/rename/obj_methods.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "100": "m2",
+   "118": "m2",
+   "46": "m2",
+   "70": "m2"
+  },
+  "sites": 9
+ },
+ "crates/krate-frontend/tests/fixtures/rename/optional_chain.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "38": "o2",
+   "68": "o2",
+   "76": "o2"
+  },
+  "sites": 5
+ },
+ "crates/krate-frontend/tests/fixtures/rename/overloads.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "107": "x2",
+   "126": "x2"
+  },
+  "sites": 8
+ },
+ "crates/krate-frontend/tests/fixtures/rename/param_named_fn.ts": {
+  "error": "crates/krate-frontend/tests/fixtures/rename/param_named_fn.ts:1:18: a parameter named like its function expression is not supported by the direct TypeScript parser",
+  "stage": "rename"
+ },
+ "crates/krate-frontend/tests/fixtures/rename/param_shadow.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "31": "x2",
+   "53": "x2",
+   "80": "x2",
+   "94": "x2"
+  },
+  "sites": 7
+ },
+ "crates/krate-frontend/tests/fixtures/rename/reexport.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "104": "b2",
+   "126": "a2",
+   "130": "ns2",
+   "135": "b2",
+   "81": "a2",
+   "92": "ns2"
+  },
+  "sites": 7
+ },
+ "crates/krate-frontend/tests/fixtures/rename/reserved.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 7
+ },
+ "crates/krate-frontend/tests/fixtures/rename/script_mode.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "24": "a2",
+   "46": "a2"
+  },
+  "sites": 6
+ },
+ "crates/krate-frontend/tests/fixtures/rename/sequence_suffix.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "103": "a4",
+   "148": "a2",
+   "155": "a22",
+   "186": "a3",
+   "199": "a23",
+   "214": "a3",
+   "218": "a23",
+   "31": "a2",
+   "58": "a3",
+   "83": "a4"
+  },
+  "sites": 13
+ },
+ "crates/krate-frontend/tests/fixtures/rename/shorthand.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "105": "value2",
+   "119": "name2",
+   "163": "name2",
+   "174": "name2",
+   "199": "name2",
+   "221": "name2",
+   "249": "name2",
+   "276": "name2",
+   "53": "name2",
+   "77": "value2",
+   "99": "name2"
+  },
+  "sites": 19
+ },
+ "crates/krate-frontend/tests/fixtures/rename/siblings.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "114": "s3",
+   "128": "s3",
+   "142": "s2",
+   "43": "s2",
+   "59": "s2",
+   "94": "s2"
+  },
+  "sites": 11
+ },
+ "crates/krate-frontend/tests/fixtures/rename/switch_scope.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "103": "x2",
+   "132": "x2",
+   "83": "x2"
+  },
+  "sites": 7
+ },
+ "crates/krate-frontend/tests/fixtures/rename/template_tagged.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "110": "tag2",
+   "62": "tag2",
+   "89": "tag2"
+  },
+  "sites": 10
+ },
+ "crates/krate-frontend/tests/fixtures/rename/this_top.ts": {
+  "error": "crates/krate-frontend/tests/fixtures/rename/this_top.ts:2:14: `this` at the top level of a module is not supported by the direct TypeScript parser",
+  "stage": "rename"
+ },
+ "crates/krate-frontend/tests/fixtures/rename/type_export.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "111": "v2",
+   "137": "v2"
+  },
+  "sites": 9
+ },
+ "crates/krate-frontend/tests/fixtures/rename/type_import.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "103": "C2",
+   "141": "C2"
+  },
+  "sites": 8
+ },
+ "crates/krate-frontend/tests/fixtures/rename/type_only.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 7
+ },
+ "crates/krate-frontend/tests/fixtures/rename/unicode_names.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "106": "ñ3",
+   "121": "ñ3",
+   "132": "café2",
+   "35": "café2",
+   "65": "café2"
+  },
+  "sites": 10
+ },
+ "crates/krate-frontend/tests/fixtures/rename/using_decl.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "43": "r2",
+   "83": "r2"
+  },
+  "sites": 5
+ },
+ "crates/krate-frontend/tests/fixtures/rename/var_crossing.ts": {
+  "error": "crates/krate-frontend/tests/fixtures/rename/var_crossing.ts:1:1: a `var` that crosses a binding of the same name is not supported by the direct TypeScript parser",
+  "stage": "rename"
+ },
+ "crates/krate-frontend/tests/fixtures/rename/var_hoist.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "123": "count2",
+   "146": "count2",
+   "154": "count2",
+   "174": "count2",
+   "72": "count2",
+   "96": "count2"
+  },
+  "sites": 11
+ },
+ "examples/src/actions/feedback.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 38
+ },
+ "examples/src/api/hello.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 9
+ },
+ "examples/src/api/videos.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 36
+ },
+ "examples/src/components/LazyPanel.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 10
+ },
+ "examples/src/components/island-exploding.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 4
+ },
+ "examples/src/components/island-local-badge.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 5
+ },
+ "examples/src/components/shadcn-radix/accordion.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 30
+ },
+ "examples/src/components/shadcn-radix/checkbox.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 10
+ },
+ "examples/src/components/shadcn-radix/dialog.tsx": {
+  "ambiguous": 0,
+  "renamed": {
+   "1041": "DialogOverlay2",
+   "1355": "DialogContent2"
+  },
+  "sites": 58
+ },
+ "examples/src/components/shadcn-radix/switch.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 9
+ },
+ "examples/src/components/shadcn-radix/tabs.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 22
+ },
+ "examples/src/components/ui/RuntimeCard.runtime.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 4
+ },
+ "examples/src/components/ui/RuntimeWidget.runtime.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 4
+ },
+ "examples/src/components/ui/ServerGreeting.server.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 4
+ },
+ "examples/src/components/ui/ServerTime.server.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 6
+ },
+ "examples/src/components/ui/badge.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 3
+ },
+ "examples/src/components/ui/button.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 23
+ },
+ "examples/src/components/ui/input.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 15
+ },
+ "examples/src/components/ui/label.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 9
+ },
+ "examples/src/components/ui/shadcn-badge.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 7
+ },
+ "examples/src/krate-content.d.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 0
+ },
+ "examples/src/krate-env.d.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 0
+ },
+ "examples/src/lib/decorated-other.ts": {
+  "error": "examples/src/lib/decorated-other.ts:6:3: decorators are not supported by the Krate parser",
+  "stage": "parse"
+ },
+ "examples/src/lib/decorated-ts.ts": {
+  "error": "examples/src/lib/decorated-ts.ts:6:3: decorators are not supported by the Krate parser",
+  "stage": "parse"
+ },
+ "examples/src/lib/helpers.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 40
+ },
+ "examples/src/lib/utils.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 7
+ },
+ "examples/src/pages/404.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 4
+ },
+ "examples/src/pages/_layout.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 9
+ },
+ "examples/src/pages/about.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 4
+ },
+ "examples/src/pages/blog-index.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 14
+ },
+ "examples/src/pages/blog.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 29
+ },
+ "examples/src/pages/blog/[slug].tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 22
+ },
+ "examples/src/pages/component-keyboard.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 102
+ },
+ "examples/src/pages/components-demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 275
+ },
+ "examples/src/pages/csssignals.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 158
+ },
+ "examples/src/pages/decorators.tsx": {
+  "error": "examples/src/pages/decorators.tsx:7:1: decorators are not supported by the Krate parser",
+  "stage": "parse"
+ },
+ "examples/src/pages/edge-cases.tsx": {
+  "ambiguous": 0,
+  "renamed": {
+   "2395": "a2",
+   "2402": "b2",
+   "2408": "a2",
+   "2412": "b2",
+   "3028": "a2",
+   "3031": "b2",
+   "3037": "a2",
+   "3041": "b2",
+   "5653": "c2",
+   "5658": "c2"
+  },
+  "sites": 344
+ },
+ "examples/src/pages/effect-demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 22
+ },
+ "examples/src/pages/go-component.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 3
+ },
+ "examples/src/pages/index.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 46
+ },
+ "examples/src/pages/interactive-demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 29
+ },
+ "examples/src/pages/jsx-values.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 23
+ },
+ "examples/src/pages/lang-demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 2
+ },
+ "examples/src/pages/loading.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 1
+ },
+ "examples/src/pages/memo-demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 15
+ },
+ "examples/src/pages/native-context.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 81
+ },
+ "examples/src/pages/overlay-control.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 53
+ },
+ "examples/src/pages/overlay-novalue.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 39
+ },
+ "examples/src/pages/persist-demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 20
+ },
+ "examples/src/pages/react-actions.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 82
+ },
+ "examples/src/pages/react-branches.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 95
+ },
+ "examples/src/pages/react-class.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 89
+ },
+ "examples/src/pages/react-dashboard.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 59
+ },
+ "examples/src/pages/react-demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 627
+ },
+ "examples/src/pages/react-effects.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 68
+ },
+ "examples/src/pages/react-events.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 151
+ },
+ "examples/src/pages/react-forms.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 58
+ },
+ "examples/src/pages/react-keys.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 198
+ },
+ "examples/src/pages/react-suspense.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 134
+ },
+ "examples/src/pages/resource-demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 18
+ },
+ "examples/src/pages/resource-nested-demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 18
+ },
+ "examples/src/pages/server-runtime-demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 13
+ },
+ "examples/src/pages/shadcn-radix.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 48
+ },
+ "examples/src/pages/syntax-robustness.tsx": {
+  "ambiguous": 0,
+  "renamed": {
+   "1161": "rest2",
+   "2903": "a2",
+   "2918": "b2",
+   "2932": "a2",
+   "2936": "b2",
+   "5861": "c2",
+   "5866": "c2"
+  },
+  "sites": 288
+ },
+ "examples/src/pages/tabs-demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 18
+ },
+ "examples/src/pages/test.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 2
+ },
+ "examples/src/pages/ui-demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 120
+ },
+ "examples/src/pages/video/[id].tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 19
+ },
+ "examples/src/pages/zerojs-demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 217
+ },
+ "packages/base-docs-theme/src/chrome.tsx": {
+  "ambiguous": 0,
+  "renamed": {
+   "11767": "i2",
+   "11774": "i2",
+   "11793": "i2",
+   "11826": "i2",
+   "11860": "i2",
+   "14050": "i2",
+   "14057": "i2",
+   "14075": "i2",
+   "14125": "i2",
+   "15347": "n2",
+   "15354": "n2",
+   "15362": "n2",
+   "15817": "n2",
+   "15824": "n2",
+   "15832": "n2",
+   "16495": "i2",
+   "16502": "i2",
+   "16520": "i2",
+   "16554": "i2",
+   "16635": "i2",
+   "16689": "i2",
+   "16709": "i2",
+   "17549": "i2",
+   "17556": "i2",
+   "17577": "i2",
+   "17612": "i2",
+   "17729": "i2",
+   "18161": "i2",
+   "18168": "i2",
+   "18189": "i2",
+   "18223": "i2",
+   "18384": "i2",
+   "18510": "id2",
+   "18556": "id2",
+   "18631": "id2",
+   "18705": "i2",
+   "18712": "i2",
+   "18730": "i2",
+   "18764": "i2",
+   "18832": "id2",
+   "18850": "i2",
+   "18949": "i2",
+   "19017": "i2",
+   "19051": "i2",
+   "19853": "id2",
+   "19953": "id2"
+  },
+  "sites": 902
+ },
+ "packages/base-docs-theme/src/colormode.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 20
+ },
+ "packages/base-docs-theme/src/index.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 7
+ },
+ "packages/base-docs-theme/src/layout.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 411
+ },
+ "packages/base-docs-theme/src/nav.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 62
+ },
+ "packages/base-docs-theme/src/platform.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 1
+ },
+ "packages/base-docs-theme/src/search.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 720
+ },
+ "packages/base-docs-theme/src/shell.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 341
+ },
+ "packages/components/src/accordion/accordion.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 97
+ },
+ "packages/components/src/alert-dialog/alert-dialog.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 92
+ },
+ "packages/components/src/alert/alert.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 21
+ },
+ "packages/components/src/aside/aside.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 35
+ },
+ "packages/components/src/aspect-ratio/aspect-ratio.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 15
+ },
+ "packages/components/src/avatar/avatar.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 38
+ },
+ "packages/components/src/badge/badge.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 18
+ },
+ "packages/components/src/breadcrumb/breadcrumb.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 34
+ },
+ "packages/components/src/button/button.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 25
+ },
+ "packages/components/src/card-grid/card-grid.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 10
+ },
+ "packages/components/src/card/card.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 22
+ },
+ "packages/components/src/checkbox/checkbox.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 14
+ },
+ "packages/components/src/code/code.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 54
+ },
+ "packages/components/src/collapsible/collapsible.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 43
+ },
+ "packages/components/src/command/command.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 161
+ },
+ "packages/components/src/context-menu/context-menu.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 226
+ },
+ "packages/components/src/dialog/dialog.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 80
+ },
+ "packages/components/src/dropdown-menu/dropdown-menu.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 74
+ },
+ "packages/components/src/file-tree/file-tree.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 27
+ },
+ "packages/components/src/form/form.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 86
+ },
+ "packages/components/src/hover-card/hover-card.tsx": {
+  "ambiguous": 0,
+  "renamed": {
+   "1566": "root2",
+   "1609": "root2",
+   "1727": "root2",
+   "1833": "root2",
+   "1914": "root2",
+   "1970": "root2",
+   "2067": "root2",
+   "2107": "root2",
+   "2342": "root2",
+   "2390": "root2",
+   "2437": "root2"
+  },
+  "sites": 107
+ },
+ "packages/components/src/index.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 0
+ },
+ "packages/components/src/input/input.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 19
+ },
+ "packages/components/src/label/label.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 11
+ },
+ "packages/components/src/link-button/link-button.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 35
+ },
+ "packages/components/src/link-card/link-card.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 19
+ },
+ "packages/components/src/menu-bar/menu-bar.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 67
+ },
+ "packages/components/src/navigation-menu/navigation-menu.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 53
+ },
+ "packages/components/src/otp-field/otp-field.tsx": {
+  "ambiguous": 0,
+  "renamed": {
+   "2041": "i2",
+   "2048": "i2",
+   "2076": "i2",
+   "2095": "i2",
+   "2123": "i2",
+   "2140": "i2",
+   "4603": "i2",
+   "4610": "i2",
+   "4629": "i2",
+   "4649": "i2",
+   "4666": "i2"
+  },
+  "sites": 208
+ },
+ "packages/components/src/overlay/overlay-bridge.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 12
+ },
+ "packages/components/src/overlay/overlay.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 104
+ },
+ "packages/components/src/pagination/pagination.tsx": {
+  "ambiguous": 0,
+  "renamed": {
+   "4815": "window2",
+   "4857": "window2"
+  },
+  "sites": 209
+ },
+ "packages/components/src/password-toggle-field/password-toggle-field.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 25
+ },
+ "packages/components/src/popover/popover.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 62
+ },
+ "packages/components/src/progress/progress.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 10
+ },
+ "packages/components/src/radio-group/radio-group.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 31
+ },
+ "packages/components/src/react.d.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 0
+ },
+ "packages/components/src/scroll-area/scroll-area.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 14
+ },
+ "packages/components/src/select/select.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 306
+ },
+ "packages/components/src/separator/separator.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 15
+ },
+ "packages/components/src/sheet/sheet.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 81
+ },
+ "packages/components/src/skeleton/skeleton.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 7
+ },
+ "packages/components/src/slider/slider.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 20
+ },
+ "packages/components/src/steps/steps.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 24
+ },
+ "packages/components/src/switch/switch.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 14
+ },
+ "packages/components/src/table/table.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 54
+ },
+ "packages/components/src/tabs/tabs.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 51
+ },
+ "packages/components/src/textarea/textarea.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 16
+ },
+ "packages/components/src/toast/toast-api.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 82
+ },
+ "packages/components/src/toast/toast.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 31
+ },
+ "packages/components/src/toggle-group/toggle-group.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 60
+ },
+ "packages/components/src/toggle/toggle.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 17
+ },
+ "packages/components/src/toolbar/toolbar.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 39
+ },
+ "packages/components/src/tooltip/tooltip.tsx": {
+  "ambiguous": 0,
+  "renamed": {
+   "1702": "root2",
+   "1745": "root2",
+   "1863": "root2",
+   "1969": "root2",
+   "2049": "root2",
+   "2105": "root2",
+   "2201": "root2",
+   "2240": "root2",
+   "2475": "root2",
+   "2523": "root2",
+   "2570": "root2"
+  },
+  "sites": 107
+ },
+ "packages/components/src/visually-hidden/visually-hidden.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 10
+ },
+ "packages/web/src/components/compiled-output.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 20
+ },
+ "packages/web/src/components/counter-demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 12
+ },
+ "packages/web/src/components/demo-page.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 67
+ },
+ "packages/web/src/components/playground.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 156
+ },
+ "packages/web/src/content-modules.d.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 0
+ },
+ "packages/web/src/demos/canvas/demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 211
+ },
+ "packages/web/src/demos/chart/demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 128
+ },
+ "packages/web/src/demos/compiled/demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 8
+ },
+ "packages/web/src/demos/context/demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 94
+ },
+ "packages/web/src/demos/css-signals/demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 31
+ },
+ "packages/web/src/demos/data/demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 58
+ },
+ "packages/web/src/demos/form/demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 106
+ },
+ "packages/web/src/demos/overlays/demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 90
+ },
+ "packages/web/src/demos/reactivity/demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 93
+ },
+ "packages/web/src/demos/registry.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 2
+ },
+ "packages/web/src/demos/tasks/demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 121
+ },
+ "packages/web/src/demos/transitions/demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 10
+ },
+ "packages/web/src/demos/transitions/detail.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 15
+ },
+ "packages/web/src/demos/transitions/swatches.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 1
+ },
+ "packages/web/src/home/fetch-demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 21
+ },
+ "packages/web/src/home/panes.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 141
+ },
+ "packages/web/src/home/sections.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 54
+ },
+ "packages/web/src/home/toggle-demo.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 8
+ },
+ "packages/web/src/krate-content.d.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 0
+ },
+ "packages/web/src/krate-env.d.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 0
+ },
+ "packages/web/src/pages/404.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 3
+ },
+ "packages/web/src/pages/_layout.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 19
+ },
+ "packages/web/src/pages/blog/[slug].tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 26
+ },
+ "packages/web/src/pages/blog/index.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 18
+ },
+ "packages/web/src/pages/changelog.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 3
+ },
+ "packages/web/src/pages/demos/canvas.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 11
+ },
+ "packages/web/src/pages/demos/chart.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 11
+ },
+ "packages/web/src/pages/demos/compiled.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 13
+ },
+ "packages/web/src/pages/demos/context.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 11
+ },
+ "packages/web/src/pages/demos/css-signals.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 11
+ },
+ "packages/web/src/pages/demos/data.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 11
+ },
+ "packages/web/src/pages/demos/form.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 11
+ },
+ "packages/web/src/pages/demos/index.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 17
+ },
+ "packages/web/src/pages/demos/overlays.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 11
+ },
+ "packages/web/src/pages/demos/reactivity.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 11
+ },
+ "packages/web/src/pages/demos/tasks.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 11
+ },
+ "packages/web/src/pages/demos/transitions.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 11
+ },
+ "packages/web/src/pages/demos/transitions/[id].tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 24
+ },
+ "packages/web/src/pages/index.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 62
+ },
+ "packages/web/src/pages/playground.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 5
+ },
+ "packages/web/src/pages/roadmap.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 46
+ },
+ "packages/web/src/pages/showcase.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 9
+ },
+ "packages/web/src/pages/why.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 150
+ },
+ "packages/web/src/playground/examples.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 14
+ },
+ "packages/web/src/react-shim.d.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 0
+ },
+ "packages/web/src/why/calculator.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 76
+ },
+ "packages/web/src/why/data.ts": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 66
+ },
+ "packages/web/src/why/figures.ts": {
+  "ambiguous": 0,
+  "renamed": {
+   "1620": "sum2",
+   "1632": "sum2"
+  },
+  "sites": 146
+ },
+ "packages/web/src/why/globe-entry.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 13
+ },
+ "packages/web/src/why/globe.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 336
+ },
+ "packages/web/src/why/race.tsx": {
+  "ambiguous": 0,
+  "renamed": {},
+  "sites": 260
+ }
+}

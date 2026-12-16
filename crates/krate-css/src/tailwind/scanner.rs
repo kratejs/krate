@@ -1,0 +1,509 @@
+//! The class scanner: Go tailwind_scan.go, TailwindScanner and the scan
+//! cache from tailwind.go, and collectVars from tailwind_theme_css.go.
+
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::UNIX_EPOCH;
+
+use krate_frontend::resolve::fpath;
+use regex::bytes::Regex;
+
+use super::gostr::{StrSet, sorted_set};
+use super::legacy::is_bare_utility;
+
+const MAX_GROUP_LEN: usize = 400;
+
+/// TailwindScanner extracts Tailwind class names from source files.
+#[derive(Clone, Debug, Default)]
+pub struct TailwindScanner {
+    pub root: String,
+    /// Absolute directories skipped during the scan (@source not).
+    pub exclude: Vec<String>,
+    /// Custom properties referenced via var(--name).
+    pub var_refs: StrSet,
+    /// Custom properties set in the scanned files.
+    pub var_decls: StrSet,
+    /// Extra hyphen-free utility names to keep.
+    pub names: StrSet,
+}
+
+const SCAN_EXTS: &[&str] = &[
+    ".tsx", ".jsx", ".ts", ".js", ".mdx", ".md", ".html", ".mjs", ".cjs",
+];
+const SCAN_SKIP_DIRS: &[&str] = &[
+    "node_modules",
+    ".git",
+    "dist",
+    "out",
+    ".krate",
+    "build",
+    ".next",
+    "coverage",
+];
+
+/// File metadata as Go's os.FileInfo exposes it to the cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    pub size: u64,
+    pub mtime: i128,
+    pub is_dir: bool,
+    pub is_regular: bool,
+}
+
+fn stamp(meta: &std::fs::Metadata) -> FileStamp {
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as i128)
+        .unwrap_or(0);
+    FileStamp {
+        size: meta.len(),
+        mtime,
+        is_dir: meta.is_dir(),
+        is_regular: meta.file_type().is_file(),
+    }
+}
+
+/// fsutil.WalkExt over filepath.Walk: lexical order, symlinks not followed,
+/// directories named in skip pruned (the root too), files filtered by their
+/// lowercased extension. An error stops the walk, as in Go.
+pub fn walk_ext(
+    path: &str,
+    exts: &[&str],
+    skip: &[&str],
+    f: &mut dyn FnMut(&str, FileStamp),
+) -> Result<(), ()> {
+    let meta = std::fs::symlink_metadata(path).map_err(|_| ())?;
+    let st = stamp(&meta);
+    if st.is_dir {
+        let name = fpath::base(path);
+        if skip.contains(&name.as_str()) {
+            return Ok(());
+        }
+        let mut names: Vec<String> = std::fs::read_dir(path)
+            .map_err(|_| ())?
+            .map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned()))
+            .collect::<Result<_, _>>()
+            .map_err(|_| ())?;
+        names.sort();
+        for name in names {
+            walk_ext(&fpath::join2(path, &name), exts, skip, f)?;
+        }
+        return Ok(());
+    }
+    let ext = fpath::ext(path).to_lowercase();
+    if !exts.contains(&ext.as_str()) {
+        return Ok(());
+    }
+    f(path, st);
+    Ok(())
+}
+
+/// What scanning one file found.
+#[derive(Clone, Debug, Default)]
+pub struct FileScan {
+    pub tokens: Vec<String>,
+    pub refs: StrSet,
+    pub decls: StrSet,
+}
+
+struct ScannedFile {
+    size: u64,
+    mtime: i128,
+    names: String,
+    scan: Arc<FileScan>,
+}
+
+static SCANNED_FILES: LazyLock<Mutex<HashMap<String, ScannedFile>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn cache_get(path: &str, st: FileStamp, names: &str) -> Option<Arc<FileScan>> {
+    let m = SCANNED_FILES.lock().ok()?;
+    let f = m.get(path)?;
+    if f.size != st.size || f.mtime != st.mtime || f.names != names {
+        return None;
+    }
+    Some(f.scan.clone())
+}
+
+fn cache_put(path: &str, st: FileStamp, names: &str, scan: Arc<FileScan>) {
+    if let Ok(mut m) = SCANNED_FILES.lock() {
+        m.insert(
+            path.to_string(),
+            ScannedFile {
+                size: st.size,
+                mtime: st.mtime,
+                names: names.to_string(),
+                scan,
+            },
+        );
+    }
+}
+
+/// Reports whether the scan cache holds an entry for path that is still
+/// valid for its current size, modification time and the names signature.
+pub fn scan_cached(path: &str, names: &str) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    cache_get(path, stamp(&meta), names).is_some()
+}
+
+/// Drops every cached file scan (tests use it to start clean).
+pub fn reset_scan_cache() {
+    if let Ok(mut m) = SCANNED_FILES.lock() {
+        m.clear();
+    }
+}
+
+/// namesSignature identifies a set of utility names.
+pub fn names_signature(names: &StrSet) -> String {
+    sorted_set(names)
+        .iter()
+        .map(|s| s.as_str())
+        .collect::<Vec<_>>()
+        .join("\u{0}")
+}
+
+impl TailwindScanner {
+    /// NewTailwindScanner.
+    pub fn new(root: &str) -> Self {
+        TailwindScanner {
+            root: root.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// ScanClasses walks dirs and files and returns every class candidate.
+    pub fn scan_classes(&mut self, dirs: &[String], files: &[String]) -> StrSet {
+        let mut classes = StrSet::new();
+        let names = names_signature(&self.names);
+        let exclude = self.exclude.clone();
+        let own_names = self.names.clone();
+        let mut visit = |path: &str, st: FileStamp, this: &mut Self| {
+            if exclude
+                .iter()
+                .any(|ex| super::directives::within_path(ex, path))
+            {
+                return;
+            }
+            let scan = match cache_get(path, st, &names) {
+                Some(s) => s,
+                None => {
+                    let Ok(data) = std::fs::read(path) else {
+                        return;
+                    };
+                    let mut fs = FileScan {
+                        tokens: candidate_tokens_names(&data, Some(&own_names)),
+                        ..Default::default()
+                    };
+                    collect_vars_bytes(&data, &mut fs.refs, &mut fs.decls);
+                    let fs = Arc::new(fs);
+                    cache_put(path, st, &names, fs.clone());
+                    fs
+                }
+            };
+            for t in &scan.tokens {
+                classes.insert(t.clone());
+            }
+            for k in &scan.refs {
+                this.var_refs.insert(k.clone());
+            }
+            for k in &scan.decls {
+                this.var_decls.insert(k.clone());
+            }
+        };
+        for dir in dirs {
+            let mut found: Vec<(String, FileStamp)> = Vec::new();
+            let _ = walk_ext(dir, SCAN_EXTS, SCAN_SKIP_DIRS, &mut |p, st| {
+                found.push((p.to_string(), st));
+            });
+            for (p, st) in found {
+                visit(&p, st, self);
+            }
+        }
+        for path in files {
+            let ext = fpath::ext(path).to_lowercase();
+            if !SCAN_EXTS.contains(&ext.as_str()) {
+                continue;
+            }
+            if let Ok(meta) = std::fs::metadata(path)
+                && meta.file_type().is_file()
+            {
+                visit(path, stamp(&meta), self);
+            }
+        }
+        classes
+    }
+}
+
+/// candidateTokens extracts Tailwind-looking tokens from source text.
+pub fn candidate_tokens(src: &str) -> Vec<String> {
+    candidate_tokens_names(src.as_bytes(), None)
+}
+
+/// candidateTokensNames also keeps the bare words in names.
+pub fn candidate_tokens_names(src: &[u8], names: Option<&StrSet>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen: StrSet = StrSet::new();
+    extract_candidates(src, &mut |tok: &[u8]| {
+        let tok = clean_candidate(tok);
+        if tok.is_empty() {
+            return;
+        }
+        let tok = String::from_utf8_lossy(tok);
+        if seen.contains(tok.as_ref()) || !looks_like_utility_names(&tok, names) {
+            return;
+        }
+        seen.insert(tok.to_string());
+        out.push(tok.into_owned());
+    });
+    out
+}
+
+fn is_token_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric()
+        || matches!(
+            c,
+            b'-' | b'_' | b'.' | b'/' | b'%' | b'#' | b'!' | b':' | b'@' | b'*'
+        )
+}
+
+fn extract_candidates(src: &[u8], emit: &mut dyn FnMut(&[u8])) {
+    let n = src.len();
+    let mut i = 0;
+    while i < n {
+        let mut c = src[i];
+        if c == b'\\' && i + 1 < n && matches!(src[i + 1], b'n' | b't' | b'r') {
+            i += 2;
+            continue;
+        }
+        if !is_token_byte(c) && c != b'[' && c != b'(' {
+            i += 1;
+            continue;
+        }
+        let mut start = i;
+        while i < n {
+            c = src[i];
+            if is_token_byte(c) {
+                i += 1;
+                continue;
+            }
+            if c == b'[' || c == b'(' {
+                let Some(end) = match_group(src, i) else {
+                    break;
+                };
+                if is_code_group(src, start, i, end) {
+                    emit(&src[start..i]);
+                    extract_candidates(&src[i + 1..end - 1], emit);
+                    i = end;
+                    start = i;
+                    continue;
+                }
+                i = end;
+                continue;
+            }
+            break;
+        }
+        if i > start {
+            emit(&src[start..i]);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn match_group(src: &[u8], i: usize) -> Option<usize> {
+    let mut stack: Vec<u8> = Vec::new();
+    let limit = (i + MAX_GROUP_LEN).min(src.len());
+    let mut j = i;
+    while j < limit {
+        let c = src[j];
+        match c {
+            b'[' => stack.push(b']'),
+            b'(' => stack.push(b')'),
+            b']' | b')' => {
+                if stack.last() != Some(&c) {
+                    return None;
+                }
+                stack.pop();
+                if stack.is_empty() {
+                    return Some(j + 1);
+                }
+            }
+            b'\'' | b'"' | b'`' => {
+                let mut k = j + 1;
+                while k < limit && src[k] != c {
+                    if matches!(src[k], b' ' | b'\n' | b'\t' | b'\r') {
+                        return None;
+                    }
+                    if src[k] == b'\\' {
+                        k += 1;
+                    }
+                    k += 1;
+                }
+                if k >= limit {
+                    return None;
+                }
+                j = k;
+            }
+            b' ' | b'\n' | b'\t' | b'\r' | b'{' | b'}' | b';' => return None,
+            _ => {}
+        }
+        j += 1;
+    }
+    None
+}
+
+fn is_code_group(src: &[u8], start: usize, open: usize, end: usize) -> bool {
+    let inner = &src[open + 1..end - 1];
+    let prev = if open > start { src[open - 1] } else { 0 };
+    if src[open] == b'(' {
+        return prev != b'-' && prev != b'/';
+    }
+    if open == start || prev == b'-' || prev == b':' || prev == b'/' || prev == b'@' {
+        if !inner.is_empty() && matches!(inner[0], b'"' | b'\'' | b'`') {
+            return open == start;
+        }
+        return false;
+    }
+    true
+}
+
+fn clean_candidate(mut tok: &[u8]) -> &[u8] {
+    while tok.first() == Some(&b'.') {
+        tok = &tok[1..];
+    }
+    while tok.last() == Some(&b'.') {
+        tok = &tok[..tok.len() - 1];
+    }
+    tok
+}
+
+/// splitCandidate splits a candidate at depth-0 colons.
+pub fn split_candidate(tok: &str) -> (Vec<&str>, &str) {
+    let b = tok.as_bytes();
+    let mut variants = Vec::new();
+    let mut depth = 0;
+    let mut start = 0;
+    let mut quote = 0u8;
+    for (i, &c) in b.iter().enumerate() {
+        if quote != 0 {
+            if c == quote {
+                quote = 0;
+            }
+            continue;
+        }
+        match c {
+            b'\'' | b'"' | b'`' => {
+                if depth > 0 {
+                    quote = c;
+                }
+            }
+            b'[' | b'(' => depth += 1,
+            b']' | b')' => {
+                if depth > 0 {
+                    depth -= 1;
+                }
+            }
+            b':' => {
+                if depth == 0 {
+                    variants.push(&tok[start..i]);
+                    start = i + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    (variants, &tok[start..])
+}
+
+/// looksLikeUtilityNames reports whether a token has the shape of a utility.
+pub fn looks_like_utility_names(tok: &str, names: Option<&StrSet>) -> bool {
+    if tok.is_empty() || tok.len() > 300 {
+        return false;
+    }
+    if tok.ends_with('-') || tok.ends_with(':') || tok.starts_with("--") {
+        return false;
+    }
+    let b = tok.as_bytes();
+    let mut depth = 0i64;
+    let mut quote = 0u8;
+    for &c in b {
+        if quote != 0 {
+            if c == quote {
+                quote = 0;
+            }
+            continue;
+        }
+        match c {
+            b'\'' | b'"' | b'`' => {
+                if depth > 0 {
+                    quote = c;
+                }
+            }
+            b'[' | b'(' => depth += 1,
+            b']' | b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 || quote != 0 {
+        return false;
+    }
+    let (variants, base) = split_candidate(tok);
+    if variants.iter().any(|v| v.is_empty()) {
+        return false;
+    }
+    let base = base.strip_suffix('!').unwrap_or(base);
+    let mut base = base.strip_prefix('!').unwrap_or(base);
+    if base.is_empty() {
+        return false;
+    }
+    if base.starts_with('[') {
+        return base.ends_with(']') && base.contains(':');
+    }
+    if let Some(r) = base.strip_prefix('-') {
+        base = r;
+        if base.is_empty() || !base.as_bytes()[0].is_ascii_lowercase() {
+            return false;
+        }
+    }
+    if base.contains('-') {
+        return true;
+    }
+    if let Some(name) = base.strip_prefix("@container")
+        && (name.is_empty() || (name.starts_with('/') && name.len() > 1))
+    {
+        return true;
+    }
+    is_bare_utility(base) || names.is_some_and(|n| n.contains(base))
+}
+
+static VAR_REF_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?-u)(?:var\([\t\n\f\r ]*|\()--([A-Za-z0-9_-]+)").unwrap());
+static VAR_DECL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new("(?-u)(?:^|[\\t\\n\\f\\r \"'`\\[;{])--([A-Za-z0-9_-]+)(?:[\\t\\n\\f\\r ]*:|[\"'`][\\t\\n\\f\\r ]*[:,)])").unwrap()
+});
+
+/// collectVars records the custom properties text reads and sets.
+pub fn collect_vars(text: &str, refs: &mut StrSet, decls: &mut StrSet) {
+    collect_vars_bytes(text.as_bytes(), refs, decls);
+}
+
+fn collect_vars_bytes(text: &[u8], refs: &mut StrSet, decls: &mut StrSet) {
+    if !crate::goutil::contains(text, b"--") {
+        return;
+    }
+    for m in VAR_REF_RE.captures_iter(text) {
+        refs.insert(String::from_utf8_lossy(&m[1]).into_owned());
+    }
+    for m in VAR_DECL_RE.captures_iter(text) {
+        decls.insert(String::from_utf8_lossy(&m[1]).into_owned());
+    }
+}

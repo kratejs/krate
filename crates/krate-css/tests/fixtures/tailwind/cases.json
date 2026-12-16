@@ -1,0 +1,293 @@
+{
+  "classes": [
+    "[color:red]", "[--my-var:10px]", "[mask-type:alpha]", "hover:[color:var(--x)]", "[margin:calc(1px+2px)]",
+    "[color:red]!", "![color:red]", "[a:b", "[-webkit-line-clamp:2]", "[Color:red]",
+    "!p-4", "p-4!", "!hover:p-4", "hover:!p-4", "hover:p-4!", "md:hover:!bg-red-500/50", "!-mt-2", "-mt-2!",
+    "-mt-4", "-m-px", "-mx-[3px]", "-top-1/2", "-inset-x-4", "-translate-x-1/2", "-translate-y-full", "-rotate-45",
+    "-skew-x-6", "-scale-x-100", "-z-10", "-order-1", "-tracking-wide", "-space-x-4", "-space-y-reverse",
+    "-indent-4", "-scroll-mt-2", "-outline-offset-2", "-col-start-2", "-row-end-3", "-hue-rotate-15",
+    "-underline-offset-2", "-bg-linear-45", "-bg-conic-90", "-bg-conic-[from_10deg]", "-mask-linear-45",
+    "-mask-linear-[10deg]", "-start-2", "-end-1/3", "-mt-[var(--x)]", "-m-auto", "-p-4", "-grayscale",
+    "sm:md:lg:p-4", "dark:md:hover:focus:underline", "group-hover:peer-focus:p-2", "*:hover:p-1",
+    "hover:*:p-1", "before:hover:content-['x']", "hover:before:content-['x']", "after:content-none",
+    "first:last:odd:even:p-1", "max-md:p-1", "min-[700px]:max-[900px]:p-1", "print:dark:hidden",
+    "motion-safe:hover:animate-spin", "group-hover/sidebar:block", "peer-checked/opt:bg-blue-500",
+    "group-data-[state=open]/menu:rotate-180", "group-aria-expanded/nav:opacity-100",
+    "peer-has-[:checked]:p-1", "group-[.is-open]:p-1", "group-[&:hover]:p-1", "peer-[.x]/n:p-1",
+    "in-focus:p-1", "in-data-[x]:p-1", "has-checked:p-1", "has-[>img]:p-1", "has-[+p]:p-1",
+    "not-first:p-1", "not-hover:p-1", "not-md:p-1", "not-supports-grid:p-1", "not-[.x]:p-1",
+    "not-has-[img]:p-1", "group-not-first:p-1", "data-active:p-1", "data-[state=open]:p-1",
+    "data-[state='open']:p-1", "data-[size=lg_i]:p-1", "data-[a.b]:p-1", "data-[x_y]:p-1",
+    "aria-checked:p-1", "aria-[sort=ascending]:p-1", "aria-[expanded]:p-1", "aria-busy:hover:p-1",
+    "supports-[display:grid]:grid", "supports-backdrop-filter:p-1", "supports-[--x]:p-1",
+    "supports-[not(display:grid)]:p-1", "supports-[(display:grid)_and_(gap:1px)]:p-1", "supports-grid:p-1",
+    "supports-backdrop:p-1", "@container", "@container/sidebar", "@container-normal", "@container-size/main",
+    "@container-[size]", "@container/[my_name]", "@sm:p-1", "@md/sidebar:p-1", "@max-md:p-1", "@min-lg:p-1",
+    "@[400px]:p-1", "@min-[400px]:p-1", "@max-[30rem]:p-1", "@lg/main:hover:p-1", "@7xl:p-1", "@3xs:p-1",
+    "nth-3:p-1", "nth-[2n+1]:p-1", "nth-last-2:p-1", "nth-of-type-4:p-1", "nth-last-of-type-[odd]:p-1",
+    "nth-0:p-1", "nth-x:p-1", "[&_p]:mt-2", "[&>*]:p-1", "[&:nth-child(3)]:underline", "[@media(min-width:900px)]:p-1",
+    "[@supports(display:grid)]:grid", "[.dark_&]:p-1", "[dir=rtl]:p-1", "[&::before]:content-['a']",
+    "[>img]:p-1", "open:p-1", "closed:p-1", "starting:opacity-0", "inert:opacity-50", "ltr:ml-2", "rtl:mr-2",
+    "forced-colors:p-1", "inverted-colors:p-1", "pointer-coarse:p-1", "any-pointer-fine:p-1", "noscript:block",
+    "portrait:p-1", "landscape:p-1", "contrast-more:p-1", "contrast-less:p-1", "motion-reduce:p-1",
+    "backdrop:bg-black/50", "file:mr-4", "placeholder:text-gray-400", "marker:text-red-500", "selection:bg-yellow-200",
+    "first-letter:text-4xl", "first-line:uppercase", "details-content:p-1", "user-invalid:border-red-500",
+    "autofill:bg-yellow-100", "read-only:opacity-50", "unknown-variant:p-1", "hover/x:p-1", "md/x:p-1",
+    "w-1/2", "w-[calc(100%-2rem)]", "w-[calc(100%_-_2rem)]", "h-[min(10px,2vh)]", "p-[clamp(1rem,2vw,3rem)]",
+    "w-(--sidebar)", "bg-(--brand)", "bg-(color:--brand)", "text-(length:--size)", "font-(family-name:--f)",
+    "bg-(--brand)/50", "bg-red-500/(--alpha)", "bg-[url('/img.png')]", "bg-[url(/a_b.png)]", "content-['a_b']",
+    "content-['a\\_b']", "content-[attr(data-x)]", "grid-cols-[1fr_auto]", "grid-cols-[repeat(auto-fill,minmax(10rem,1fr))]",
+    "m-[1px_2px]", "text-[length:var(--x)]", "text-[color:var(--x)]", "text-[var(--x)]", "text-[22px]/[1.4]",
+    "text-sm/6", "text-lg/loose", "text-xl/[2rem]", "text-red-500/[37%]", "bg-black/2.5", "bg-black/37",
+    "bg-black/101", "bg-black/x", "shadow-lg/20", "shadow-[0_0_0_1px_red]/50", "shadow-red-500/50",
+    "drop-shadow-lg/25", "text-shadow-sm", "text-shadow-lg/50", "inset-shadow-xs", "inset-shadow-[0_1px_2px_red]",
+    "ring-2", "ring-[3px]", "ring-red-500/50", "ring-inset", "ring-offset-2", "ring-offset-white", "inset-ring-2",
+    "outline-hidden", "outline-dashed", "outline-[3px]", "outline-red-500/40", "border-x-4", "border-bs-2",
+    "border-[3px]", "border-[length:var(--w)]", "border-t-red-500", "divide-x-2", "divide-y-reverse", "divide-dashed",
+    "space-x-4", "space-y-[3px]", "bg-linear-to-r", "bg-linear-45/oklch", "bg-gradient-to-br", "bg-radial",
+    "bg-radial-[at_50%_75%]", "bg-conic-180", "from-red-500", "from-10%", "via-[#123]", "to-transparent/50",
+    "mask-t-from-50%", "mask-radial-at-top-left", "mask-linear-from-red-500", "mask-x-to-[10px]", "mask-[url(a.png)]",
+    "animate-spin", "animate-[wiggle_1s_ease-in-out_infinite]", "animate-ping", "animate-bounce",
+    "transition-[height]", "duration-300", "ease-[cubic-bezier(0.1,0.2,0.3,0.4)]", "delay-[2s]",
+    "scale-150", "scale-x-[1.2]", "scale-[1.7]", "rotate-x-12", "translate-z-4", "perspective-near", "transform-3d",
+    "container", "sr-only", "line-clamp-3", "columns-3xs", "aspect-4/3", "aspect-[16/9]", "size-[30px]",
+    "max-w-screen-md", "max-w-prose", "min-h-dvh", "basis-1/3", "inset-x-px", "top-[117px]", "z-[100]",
+    "tracking-tighter", "leading-[3]", "font-[450]", "font-['Inter']", "font-stretch-condensed",
+    "underline-offset-4", "decoration-wavy", "decoration-2", "indent-[2em]", "tab-4", "scrollbar-thumb-red-500",
+    "contain-inline-size", "accent-pink-500", "caret-[red]", "scheme-light-dark", "field-sizing-content",
+    "fill-current", "stroke-2", "stroke-[3px]", "bg-blend-multiply", "mix-blend-[plus-lighter]",
+    "backdrop-blur-sm", "backdrop-brightness-50", "brightness-[1.75]", "hue-rotate-90", "blur-none", "blur-[2px]",
+    "zoom-110", "will-change-transform", "touch-pan-x", "select-none", "cursor-[url(c.png),_pointer]",
+    "flex-[2_2_0%]", "grow-[2]", "order-first", "col-span-full", "row-start-[7]", "auto-cols-fr",
+    "place-content-center-safe", "items-baseline-last", "justify-end-safe", "content-['\"']",
+    "w-[a)]", "w-[calc(1px]", "bg-[#fff]/[.5]", "bg-[#fff]/[[.5]]", "p-4.5", "p-13", "p-0.25", "w-17", "m-1.75",
+    "w-screen", "h-lh", "w-3xl", "max-w-7xl", "mt-auto", "inset-auto", "translate-full", "translate-3/4",
+    "text-base", "text-9xl", "text-[14px]/7", "font-black", "rounded-tl-xl", "rounded-ss-lg", "rounded-full",
+    "rounded-[calc(var(--r)-2px)]", "opacity-35", "opacity-[.4]", "bg-white/[.07]", "bg-current", "bg-inherit",
+    "placeholder-red-500", "bg-size-[auto_100px]", "bg-position-[center_top]", "bg-size-(--s)", "bg-[length:10px_20px]",
+    "object-[25%_75%]", "list-image-[url(a.png)]", "list-[upper-roman]", "align-[4px]", "content-[\"x\"]",
+    "lowercase", "uppercase", "italic", "flow-root", "isolate", "hyphens-auto", "break-keep", "wrap-anywhere",
+    "rotate-1_000", "zoom-0x1p2", "scale-1e2", "opacity-99999999999999999999", "w-1/0", "w-0/3", "p-[1_000]",
+    "x", "flex-", "-", "!", "hover:", ":p-1", "p-1:", "--x", "p-[", "p-]", "ﬀ", "p-1é", "bg-[ü]", "content-['é']"
+  ],
+  "themes": [
+    {
+      "name": "dark-class",
+      "dark_mode": "class",
+      "classes": ["dark:p-1", "dark:hover:bg-red-500", "not-dark:p-1", "dark:md:p-1", "group-dark:p-1"]
+    },
+    {
+      "name": "dark-selector-config",
+      "config": "export default { darkMode: ['selector', '[data-mode=\"dark\"]'] };\n",
+      "classes": ["dark:p-1", "dark:hover:bg-red-500", "not-dark:p-1"]
+    },
+    {
+      "name": "dark-variant-form",
+      "config": "export default { darkMode: ['variant', '&:not(.light *)'] };\n",
+      "classes": ["dark:p-1"]
+    },
+    {
+      "name": "dark-media-default",
+      "classes": ["dark:p-1", "dark:hover:p-1"]
+    },
+    {
+      "name": "dark-custom-variant",
+      "css": "@custom-variant dark (&:where(.dark, .dark *));",
+      "classes": ["dark:p-1", "dark:hover:p-1", "not-dark:p-1"]
+    },
+    {
+      "name": "prefix-css",
+      "css": "@import \"tailwindcss\" prefix(tw);",
+      "classes": ["tw:flex", "tw:hover:p-4", "flex", "hover:tw:p-4", "tw:group-hover:p-1", "tw:peer-checked:p-1", "tw:!p-1"]
+    },
+    {
+      "name": "prefix-config",
+      "config": "export default { prefix: 'tw-', theme: {} };\n",
+      "classes": ["tw:flex", "tw-flex", "flex"]
+    },
+    {
+      "name": "important-css",
+      "css": "@import \"tailwindcss\" important;",
+      "classes": ["p-4", "hover:bg-red-500", "container", "!p-4", "md:sr-only"]
+    },
+    {
+      "name": "important-config-true",
+      "config": "module.exports = { important: true };\n",
+      "file": "tailwind.config.js",
+      "classes": ["p-4", "hover:bg-red-500"]
+    },
+    {
+      "name": "important-config-selector",
+      "config": "export default { important: '#app' };\n",
+      "classes": ["p-4", "hover:bg-red-500", "space-x-2", "[&>a,b]:mt-px", "container"]
+    },
+    {
+      "name": "safelist-blocklist",
+      "config": "export default { safelist: ['p-4'], blocklist: ['m-2'], corePlugins: { preflight: false }, presets: [], separator: '_', plugins: [require('x')] };\n",
+      "classes": ["p-4", "m-2"]
+    },
+    {
+      "name": "theme-extend-config",
+      "config": "export default {\n  theme: {\n    screens: { tablet: '640px', laptop: '1024px' },\n    extend: {\n      colors: { brand: { DEFAULT: '#123456', light: '#abcdef', 500: '#0f0' }, accent: '#f0f' },\n      spacing: { '18': '4.5rem', 'huge': '40rem' },\n      fontFamily: { display: ['Inter Var', 'sans-serif'], body: '\"Open Sans\", sans-serif' },\n      fontSize: { tiny: ['0.625rem', { lineHeight: '0.75rem', letterSpacing: '0.01em' }], huge: ['5rem', '1'] },\n      borderRadius: { blob: '30% 70%' },\n      boxShadow: { glow: '0 0 10px #f0f' },\n      animation: { wiggle: 'wiggle 1s ease-in-out infinite' },\n      keyframes: { wiggle: { '0%, 100%': { transform: 'rotate(-3deg)' }, '50%': { transform: 'rotate(3deg)' } } },\n      letterSpacing: { mega: '0.5em' },\n      lineHeight: { snugger: '1.2' },\n      opacity: { 15: '0.15' },\n      maxWidth: { readable: '70ch' },\n    },\n  },\n};\n",
+      "classes": ["bg-brand", "bg-brand-light", "text-brand-500", "bg-accent", "p-18", "w-huge", "font-display", "font-body", "text-tiny", "text-huge", "rounded-blob", "shadow-glow", "animate-wiggle", "tracking-mega", "leading-snugger", "opacity-15", "max-w-readable", "tablet:p-1", "laptop:p-1", "md:p-1", "bg-blue-500", "bg-brand/50"]
+    },
+    {
+      "name": "theme-extend-exec",
+      "execute": true,
+      "config": "const brand = { DEFAULT: '#123456', 600: '#654321' };\nexport default {\n  darkMode: 'selector',\n  theme: {\n    extend: {\n      colors: { brand },\n      spacing: { '18': '4.5rem' },\n      fontSize: { tiny: ['0.625rem', { lineHeight: '0.75rem' }] },\n      keyframes: { wiggle: { '0%, 100%': { transform: 'rotate(-3deg)' }, '50%': { transform: 'rotate(3deg)' } } },\n      animation: { wiggle: 'wiggle 1s ease-in-out infinite' },\n    },\n  },\n};\n",
+      "classes": ["bg-brand", "bg-brand-600", "p-18", "text-tiny", "animate-wiggle", "dark:p-1"]
+    },
+    {
+      "name": "theme-override-config",
+      "config": "export default { theme: { colors: { primary: '#111', gray: { 100: '#eee', 900: '#111' } }, spacing: { sm: '4px', md: '8px' } } };\n",
+      "classes": ["bg-primary", "bg-gray-100", "bg-red-500", "p-sm", "p-md", "p-4", "m-2", "w-4"]
+    },
+    {
+      "name": "at-theme",
+      "live": true,
+      "css": "@import \"tailwindcss\";\n@theme {\n  --color-brand-500: #f00;\n  --color-ink: oklch(20% 0 0);\n  --spacing: 0.3rem;\n  --font-display: \"Satoshi\", sans-serif;\n  --breakpoint-3xl: 120rem;\n  --breakpoint-xs: 30rem;\n  --text-tiny: 0.6rem;\n  --text-tiny--line-height: 1rem;\n  --radius-blob: 2rem;\n  --animate-wiggle: wiggle 1s ease-in-out infinite;\n  --ease-snappy: cubic-bezier(0.2, 0, 0, 1);\n  --container-narrow: 30rem;\n  @keyframes wiggle { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(3deg); } }\n}\n@theme inline { --color-inline: #0f0; }\n@theme reference { --color-ref: #00f; }\n.x { color: var(--color-red-500); --my-local: 1px; }\n",
+      "classes": ["bg-brand-500", "text-ink", "p-4", "m-2.5", "font-display", "3xl:p-1", "xs:p-1", "text-tiny", "rounded-blob", "animate-wiggle", "max-w-narrow", "@narrow:p-1", "bg-inline", "bg-ref", "bg-red-500", "w-4", "size-10"]
+    },
+    {
+      "name": "at-theme-resets",
+      "live": true,
+      "css": "@theme { --color-*: initial; --color-brand: #f00; --spacing-*: initial; --breakpoint-*: initial; --breakpoint-tab: 50rem; }\n",
+      "classes": ["bg-brand", "bg-red-500", "bg-white", "p-4", "md:p-1", "tab:p-1", "text-black"]
+    },
+    {
+      "name": "custom-utilities",
+      "css": "@utility content-auto { content-visibility: auto; }\n@utility card { padding: 1rem; border-radius: 0.5rem; &:hover { color: red; } @media (min-width: 40rem) { padding: 2rem; } }\n@utility tab-* { tab-size: --value(integer); }\n@utility gap-x-* { column-gap: --spacing(--value(integer)); }\n@utility ratio-* { aspect-ratio: --value(ratio); }\n@utility skin-* { color: --value(--color-*, [color]); opacity: --modifier([percentage], number); }\n@utility btn { @apply px-4 py-2 rounded hover:bg-blue-500; }\n@utility loop-a { @apply loop-b; }\n@utility loop-b { @apply loop-a; }\n@utility bad-* { width: --value(unknowntype); }\n@utility wild*card { color: red; }\n@custom-variant hocus (&:hover, &:focus);\n@custom-variant pointer-fine-only (@media (pointer: fine));\n@custom-variant theme-mid { &:where([data-theme=mid] *) { @slot; } }\n@variant legacy (&:is(.legacy *));\n",
+      "classes": ["content-auto", "card", "hover:card", "tab-4", "tab-[7]", "gap-x-3", "ratio-16/9", "skin-red-500", "skin-red-500/50", "skin-[#123]", "btn", "md:btn", "loop-a", "bad-1", "hocus:p-1", "pointer-fine-only:p-1", "theme-mid:p-1", "legacy:p-1", "hocus:card", "!card", "card!"]
+    },
+    {
+      "name": "spacing-unit",
+      "css": "@theme { --spacing: 4px; }",
+      "classes": ["p-4", "p-0.5", "m-px", "w-10", "gap-3", "-mt-2", "space-x-2", "translate-x-3", "inset-1", "size-6"]
+    },
+    {
+      "name": "variant-order",
+      "screens": {"3xl": "120rem", "tablet": "40rem"},
+      "classes": ["3xl:p-1", "tablet:p-1", "max-3xl:p-1", "max-tablet:p-1", "md:p-1", "max-md:p-1"]
+    }
+  ],
+  "apply": [
+    {
+      "name": "basic",
+      "css": ".btn {\n  @apply px-4 hover:bg-red-500 md:flex;\n  color: red;\n}\n.card{@apply shadow-red-500 md:shadow-lg/20; color: red}\n"
+    },
+    {
+      "name": "variants-and-important",
+      "css": ".a { @apply !p-4 dark:text-white focus-visible:outline-2 group-hover:underline; }\n.b { @apply p-2 !important; }\n.c { @apply space-x-4 divide-y; }\n.d { @apply animate-spin; }\n.e { @apply unknown-class p-1 also-unknown; }\n.f { @apply placeholder-red-500; }\n.g{@apply before:content-['x'] after:block}\n"
+    },
+    {
+      "name": "nested-and-comments",
+      "css": "/* @apply p-4; */\n.a{ content: \"@apply x\"; }\n@media (min-width: 10px) { .b { @apply p-1; .c { @apply m-2 hover:m-3 } } }\n.d { @apply  [color:red]  bg-[#123]/50 ; }\n@layer components { .e { @apply rounded-lg shadow-md; } }\n.f { @variant hover { color: red; } }\n"
+    },
+    {
+      "name": "with-theme",
+      "theme_css": "@theme { --color-brand: #f00; --animate-wiggle: wiggle 1s infinite; @keyframes wiggle { to { transform: rotate(3deg); } } }\n@utility card { padding: 1rem; }\n",
+      "live": true,
+      "css": ".x { @apply bg-brand animate-wiggle card; }\n"
+    }
+  ],
+  "directives": [
+    "@import \"tailwindcss\" prefix(tw) important;\n@import \"tailwindcss/preflight\";\n@source \"../other\";\n@source not \"../skip\";\n@source inline(\"p-{1,2} underline {m,p}-{0..4..2} x-{a,{b,c}}\");\n@config \"./x.js\";\n@plugin \"@tailwindcss/typography\";\n@utility tab-4 { tab-size: 4; }\n@utility tab-* { tab-size: --value(integer); }\n@custom-variant theme-mid (&:where([data-theme=mid] *));\n@custom-variant print2 (@media print);\n@custom-variant hov { &:hover { @slot; } }\n.keep{color:red}",
+    "@tailwind base;\n@tailwind components;\n  @tailwind utilities;  \r\n.x{color:red}\n",
+    "@tailwind components;\n@tailwind utilities;\n",
+    "@import 'tailwindcss/utilities' layer(utilities);\n@import url(\"tailwindcss\") theme(static) source(\"../src\") weird(x);\n",
+    "@import \"tailwindcss\" source(none);\n@source \"../../outside\";\n@source \"**/*.tsx\";\n@source \"/abs/path\";\n@source not inline(\"p-1\");\n@source bogus;\n",
+    "@theme static { --color-a: red; color: blue; @media print { } } @theme bogus { --x: 1; }\n@utility { color: red; }\n@utility x;\n@utility empty {}\n@custom-variant;\n@custom-variant noparen x;\n@custom-variant nosel;\n@custom-variant noamp (.x);\n@custom-variant blk { .a { color: red; } }\n@variant dark { .x { color: red; } }\n@variant hov { &:hover { @slot; } }\n",
+    "/* @tailwind base; */\n.a { content: '@theme { --x: 1 }'; }\n@media print { @theme { --y: 2; } }\n",
+    "@import \"./local.css\";\n@import \"other-package\";\n.x{color:var(--color-red-500);--brand:#f00;background:var( --brand)}\n"
+  ],
+  "configs": [
+    {
+      "name": "comments",
+      "src": "export default {\n  // darkMode: 'class',\n  theme: {\n    extend: {\n      colors: {\n        // The brand's palette differs from the default\n        brand: { 500: '#112233' },\n        /* a block comment, with a quote ' and a \"pair\" */\n        accent: { 500: '#445566' }, // trailing note: don't drop me\n        url: { 500: 'http://example.com/a//b' },\n      },\n    },\n  },\n};\n"
+    },
+    {
+      "name": "unevaluable",
+      "src": "import colors from 'tailwindcss/colors';\nexport default {\n  darkMode: 'media',\n  theme: {\n    fontFamily: { sans: ['var(--font-sans)', ...defaultTheme.fontFamily.sans] },\n    extend: { colors: { primary: colors.blue }, spacing: { x: calc(1) }, keyframes: { k: 'nope', j: { from: 'bad', to: { opacity: fn() } } } },\n  },\n};\n"
+    },
+    {
+      "name": "darkmode-forms",
+      "src": "export default { darkMode: ['class', '.night'], prefix: 'tw:', important: false };\n"
+    },
+    {
+      "name": "darkmode-unknown",
+      "src": "export default { darkMode: 'weird', theme: { colors: 'x' } };\n"
+    },
+    {
+      "name": "theme-fn",
+      "execute": true,
+      "src": "export default { theme: ({ theme }) => ({ extend: { colors: { a: '#000' } } }), plugins: [] };\n"
+    },
+    {
+      "name": "exec-everything",
+      "execute": true,
+      "src": "export default {\n  darkMode: ['selector', '.dk'],\n  prefix: 'tw-',\n  important: '#root',\n  safelist: ['a'],\n  theme: {\n    screens: { sm: 640, md: '768px', wide: { min: '1400px' } },\n    fontFamily: { sans: ['Inter Var', 'system-ui'], mono: 'ui-monospace' },\n    fontSize: { xs: ['0.75rem', { lineHeight: '1rem', fontWeight: 500 }], sm: ['0.875rem', '1.25rem'], base: '1rem' },\n    colors: { white: '#fff', gray: { 100: '#f3f4f6', 200: 200, nested: { x: 1 } }, fn: () => 1 },\n    keyframes: { fade: { from: { opacity: 0 }, to: { opacity: 1, backgroundColor: 'red' } } },\n    extend: { spacing: { 128: '32rem' }, boxShadow: { x: ['1px'] } },\n  },\n};\n"
+    },
+    {
+      "name": "exec-broken",
+      "execute": true,
+      "src": "export default { theme: { colors: { a: '#fff' } } ;\n"
+    }
+  ],
+  "scan": [
+    "<div class=\"data-[state=open]:p-4 aria-[sort=ascending]:underline [&_p]:mt-2 [&:nth-child(3)]:underline [&>svg]:size-4 has-[>img]:p-2 nth-[2n+1]:bg-red-500 content-['x'] bg-[url('/a.png')] bg-(--brand) hover:bg-(--brand)/50 w-[calc(100%-2rem)] [mask-type:alpha] @[400px]:grid supports-[display:grid]:grid content-[')'] -mt-2 w-1/2 p-0.5 !font-bold font-bold!\">",
+    "cn(\"p-4 text-sm\", cond && 'hover:bg-red-500', ['flex', `gap-${x}`], clsx({ 'block': a }))",
+    "const s = { '--brand': red, \"--other\": 1 }; el.style.setProperty('--set', 1); `var(--ref)` color: var( --spaced ); [--decl:1] --plain: 2;",
+    "Some prose. The flex container is hidden. Use grid.  arr[0] fn(a)(b) x.y.z ...dots... .lead text-",
+    "export const A = () => <div className={`md:flex ${x ? 'p-1' : 'p-2'}`}>\\n\\tp-3\\nq</div>",
+    "<p class=\"é-x p-1é [content:'ü'] 中文 bg-[ü]\">",
+    "<x class=\"card loop-a btn\">"
+  ],
+  "projects": [
+    {
+      "name": "layered",
+      "opts": {"preflight": true},
+      "files": {
+        "src/p.tsx": "<div class=\"bg-brand-500 p-4 flex\">Don't</div>",
+        "src/g.css": "@import \"tailwindcss\";\n@theme { --color-brand-500: #f00; }\n.x { background: var(--color-red-500); }"
+      }
+    },
+    {
+      "name": "sources",
+      "opts": {"source_files": ["components/nav.tsx", "components/logo.png"]},
+      "files": {
+        "src/g.css": "@import \"tailwindcss\";\n@source \"../extra\";\n@source not \"../src/skip\";\n@source inline(\"underline m-{1,2}\");",
+        "src/p.tsx": "<div class=\"flex\">x</div>",
+        "src/skip/no.tsx": "<div class=\"tracking-widest\">x</div>",
+        "extra/a.tsx": "<i class=\"uppercase\">x</i>",
+        "components/nav.tsx": "<nav class=\"h-[1.3rem] md:grid-cols-3\">x</nav>"
+      }
+    },
+    {
+      "name": "parts-v3",
+      "opts": {"preflight": true, "strict": true},
+      "files": {
+        "src/g.css": "@tailwind components;\n@tailwind utilities;\n",
+        "src/p.tsx": "<div class=\"p-4 nonsense-class md:flex w-[calc(1px]\">x</div>",
+        "tailwind.config.ts": "export default { content: ['./src/**/*.tsx'], darkMode: 'class', theme: { extend: { colors: { brand: '#f00' } } } };\n"
+      }
+    },
+    {
+      "name": "source-none",
+      "opts": {"source_files": ["components/a.tsx"], "preflight": true},
+      "files": {
+        "src/g.css": "@import \"tailwindcss\" source(none);",
+        "src/p.tsx": "<div class=\"uppercase\">x</div>",
+        "components/a.tsx": "<i class=\"tracking-widest\">x</i>"
+      }
+    },
+    {
+      "name": "content-globs",
+      "opts": {"content": ["./app/**/*.{ts,tsx}", "lib"], "dark_mode": "class"},
+      "files": {
+        "app/page.tsx": "<main class=\"dark:bg-black animate-pulse\">x</main>",
+        "lib/u.ts": "export const c = 'ring-2 ring-offset-1';",
+        "src/ignored.tsx": "<i class=\"uppercase\">x</i>"
+      }
+    }
+  ]
+}

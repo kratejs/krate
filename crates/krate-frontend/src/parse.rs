@@ -20,6 +20,7 @@ use oxc_span::SourceType;
 
 pub use oxc_span::ModuleKind;
 
+use crate::rename::{RenameReport, rename_shadowed};
 use crate::source::{SourceKind, classify_source};
 
 /// Go's cap on diagnostics collected for one file.
@@ -40,6 +41,17 @@ pub struct ParseOptions {
     pub preserve_parens: bool,
     /// Allows `return` at the top level.
     pub allow_return_outside_function: bool,
+    /// Renames shadowed bindings as Go's TypeScript parser does (see
+    /// [`crate::rename`]). `None` follows Go: on for TypeScript sources
+    /// (`.ts`, `.tsx`, `.mts`, `.cts`), off for JavaScript. The pass only
+    /// runs on a file that parsed without syntax errors.
+    pub rename_shadowed: Option<bool>,
+}
+
+impl ParseOptions {
+    fn renames(&self, st: SourceType) -> bool {
+        self.rename_shadowed.unwrap_or(st.is_typescript())
+    }
 }
 
 /// A parsed file. The program and the semantic model borrow the arena.
@@ -52,6 +64,8 @@ pub struct Parsed<'a> {
     pub errors: Vec<Diagnostic>,
     /// The parser stopped early; the program is empty or partial.
     pub panicked: bool,
+    /// What the shadowed-name renaming did, when it ran.
+    pub rename: Option<RenameReport>,
 }
 
 impl Parsed<'_> {
@@ -128,7 +142,9 @@ pub fn parse<'a>(
     errors.extend(ret.diagnostics.errors());
     let parse_ok = errors.list.is_empty();
 
-    let program: &'a Program<'a> = alloc.alloc(ret.program);
+    let program: &'a mut Program<'a> = alloc.alloc(ret.program);
+    let rename = (parse_ok && opts.renames(source_type)).then(|| rename_shadowed(alloc, program));
+    let program: &'a Program<'a> = program;
     let built = SemanticBuilder::new()
         .with_check_syntax_error(parse_ok && !opts.skip_semantic_errors)
         .build(program);
@@ -141,11 +157,14 @@ pub fn parse<'a>(
         source_type: program.source_type,
         errors: errors.list,
         panicked,
+        rename,
     }
 }
 
 /// Parses without semantic analysis and returns the owned program, for
-/// callers that mutate the tree and run `SemanticBuilder` themselves.
+/// callers that mutate the tree and run `SemanticBuilder` themselves. The
+/// shadowed-name renaming runs as in [`parse`]; callers that need its
+/// report turn it off and call [`rename_shadowed`] themselves.
 pub fn parse_program<'a>(
     alloc: &'a Allocator,
     path: impl AsRef<Path>,
@@ -160,7 +179,11 @@ pub fn parse_program<'a>(
     let file = path.to_string_lossy();
     let mut errors = ErrorSink::new(&file, source);
     errors.extend(ret.diagnostics.errors());
-    (ret.program, errors.list)
+    let mut program = ret.program;
+    if errors.list.is_empty() && opts.renames(source_type) {
+        rename_shadowed(alloc, &mut program);
+    }
+    (program, errors.list)
 }
 
 fn oxc_options(opts: &ParseOptions) -> OxcParseOptions {

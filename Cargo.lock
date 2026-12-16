@@ -557,7 +557,18 @@ dependencies = [
 name = "krate-css"
 version = "0.6.0"
 dependencies = [
+ "krate-config",
  "krate-diag",
+ "krate-frontend",
+ "krate-jseval",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_span",
+ "oxc_syntax",
+ "regex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

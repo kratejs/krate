@@ -1,0 +1,344 @@
+package parser
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/kratejs/krate/packages/compiler/ast"
+	"github.com/kratejs/krate/packages/compiler/internal/lexer"
+)
+
+// Temporary dump of the TypeScript shadowed-name renaming for the Rust port
+// (copied in by crates/krate-frontend/scripts/regen-rename.sh and removed
+// again). For each file it records the source offsets whose binding or
+// reference renameShadowed respelled, with the final name.
+
+type zzSite struct {
+	off  int
+	orig string
+	get  func() string
+}
+
+type zzSites struct {
+	p     *Parser
+	src   string
+	offs  []int
+	sites []zzSite
+}
+
+func (z *zzSites) tokenAt(from int) int {
+	return sort.SearchInts(z.offs, from)
+}
+
+// find returns the offset of the first token at or after from spelled name
+// whose previous token is one of prev (any when prev is empty).
+func (z *zzSites) find(from int, name string, prev ...string) int {
+	for i := z.tokenAt(from); i < len(z.p.tokens); i++ {
+		t := z.p.tokens[i]
+		if t.Value != name || t.Kind == lexer.String {
+			continue
+		}
+		if len(prev) == 0 {
+			return t.Offset
+		}
+		if i > 0 {
+			for _, pv := range prev {
+				if z.p.tokens[i-1].Value == pv {
+					return t.Offset
+				}
+			}
+		}
+	}
+	return -1
+}
+
+func (z *zzSites) add(off int, orig string, get func() string) {
+	if orig == "" || off < 0 {
+		return
+	}
+	z.sites = append(z.sites, zzSite{off, orig, get})
+}
+
+func (z *zzSites) collect(prog *ast.Program) {
+	walkAST(prog, func(node any) bool {
+		switch n := node.(type) {
+		case *ast.MemberExpr:
+			// A dotted property is not a binding reference.
+			if !n.Computed {
+				z.collect(&ast.Program{Body: []ast.Stmt{&ast.ExprStmt{Expression: n.Object}}})
+				return false
+			}
+		case *ast.Identifier:
+			z.add(n.Position.Offset, n.Name, func() string { return n.Name })
+		case *ast.VarStmt:
+			at := n.Position.Offset
+			for _, d := range n.Decls {
+				if d.IsDestructuring || d.Name == "" {
+					continue
+				}
+				off := z.find(at, d.Name, "let", "const", "var", "using", ",", "enum", "namespace", "module", "import")
+				if off >= 0 {
+					at = off + 1
+				}
+				z.add(off, d.Name, func() string { return d.Name })
+			}
+		case *ast.FnDecl:
+			z.add(z.find(n.Position.Offset, n.Name, "function", "*"), n.Name, func() string { return n.Name })
+		case *ast.ClassDecl:
+			z.add(z.find(n.Position.Offset, n.Name, "class"), n.Name, func() string { return n.Name })
+		case *ast.ArrowFn:
+			if n.Name != "" {
+				z.add(z.find(n.Position.Offset, n.Name, "function", "*"), n.Name, func() string { return n.Name })
+			}
+		case *ast.Param:
+			if n.Target == nil {
+				z.add(z.find(n.Position.Offset, n.Name), n.Name, func() string { return n.Name })
+			}
+		case *ast.ForInStmt:
+			// The binding of `for (const x of ...)` sits at the keyword.
+			if id, ok := n.Left.(*ast.Identifier); ok && n.Keyword != "" {
+				z.add(z.find(n.Position.Offset, id.Name, n.Keyword), id.Name, func() string { return id.Name })
+			}
+		case *ast.TryStmt:
+			if c := n.Catch; c != nil && c.ParamTarget == nil && c.Param != "" {
+				z.add(z.find(c.Position.Offset, c.Param, "("), c.Param, func() string { return c.Param })
+			}
+		case *ast.ImportStmt:
+			at := n.Position.Offset
+			if n.Default != "" {
+				z.add(z.find(at, n.Default, "import"), n.Default, func() string { return n.Default })
+			}
+			if n.Namespace != "" {
+				z.add(z.find(at, n.Namespace, "as"), n.Namespace, func() string { return n.Namespace })
+			}
+			for i := range n.Named {
+				sp := &n.Named[i]
+				prev := []string{"{", ","}
+				if sp.Local != sp.Remote {
+					prev = []string{"as"}
+				}
+				off := z.find(at, sp.Local, prev...)
+				if off >= 0 {
+					at = off + 1
+				}
+				z.add(off, sp.Local, func() string { return sp.Local })
+			}
+		case *ast.ExportStmt:
+			if n.ReexportSource != "" || n.StarReexport {
+				return true
+			}
+			at := n.Position.Offset
+			if n.Declaration == nil && n.Local != "" {
+				z.add(z.find(at, n.Local, "default"), n.Local, func() string { return n.Local })
+			}
+			for i := range n.Named {
+				sp := &n.Named[i]
+				off := z.find(at, sp.Local, "{", ",")
+				if off >= 0 {
+					at = off + 1
+				}
+				z.add(off, sp.Local, func() string { return sp.Local })
+			}
+		case *ast.JSXElement:
+			name := n.Opening.Name
+			root, _, dotted := strings.Cut(name, ".")
+			first, _ := utf8.DecodeRuneInString(root)
+			if strings.ContainsAny(root, "-:") || !dotted && unicode.IsLower(first) {
+				return true
+			}
+			op := n.Opening
+			z.add(z.find(n.Position.Offset, root), root, func() string { r, _, _ := strings.Cut(op.Name, "."); return r })
+			if c := n.Closing; c != nil {
+				z.add(z.find(c.Offset, root), root, func() string { r, _, _ := strings.Cut(c.Name, "."); return r })
+			}
+		}
+		return true
+	})
+}
+
+// spelled is the identifier the source spells at off.
+func spelled(src string, off int) string {
+	end := off
+	for end < len(src) {
+		r, n := utf8.DecodeRuneInString(src[end:])
+		if !(r == '_' || r == '$' || unicode.IsLetter(r) || unicode.IsDigit(r) || r == 0x200c || r == 0x200d) {
+			break
+		}
+		end += n
+	}
+	return src[off:end]
+}
+
+// zzParse is ParseProgram with lowerTypeScript stopped before renaming.
+func zzParse(p *Parser) (prog *ast.Program, err string) {
+	prog = &ast.Program{Position: tokPos(p.tok())}
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Sprint(r)
+		}
+	}()
+	p.reportLexErrors()
+	p.strict = p.directivePrologueIsStrict() || p.ts && p.hasModuleSyntax()
+	p.pushScope(true)
+	for p.kind() != lexer.EOF {
+		pos := p.pos
+		if stmt := p.parseStmt(stmtTop); stmt != nil {
+			prog.Body = append(prog.Body, stmt)
+		}
+		if p.pos == pos {
+			p.unexpected()
+			p.next()
+		}
+	}
+	p.popScope()
+	p.reportPendingObjectErrors()
+	if len(p.errs) == 0 && p.lower {
+		l := &lowerer{p: p, binds: countBindings(prog)}
+		l.list(&prog.Body, listModule, "", nil)
+		if len(p.errs) == 0 {
+			l.exportAssign(prog)
+		}
+	}
+	if len(p.errs) == 0 {
+		p.dropTypeExports(prog)
+		p.checkDuplicateExports(prog)
+	}
+	return prog, ""
+}
+
+func zzFirstErr(p *Parser) string {
+	if errs := p.Errors(); len(errs) > 0 {
+		return errs[0].Error()
+	}
+	return ""
+}
+
+func zzDumpFile(t *testing.T, path, src string) map[string]any {
+	p := New(lexer.ForFile(path, src).Tokenize())
+	p.Filename = path
+	p.SetSource(src)
+	p.EnableTypeScript(path)
+	prog, perr := zzParse(p)
+	if perr != "" {
+		return map[string]any{"error": "panic: " + perr}
+	}
+	if e := zzFirstErr(p); e != "" {
+		return map[string]any{"error": e, "stage": "parse"}
+	}
+	z := &zzSites{p: p, src: src}
+	for _, tk := range p.tokens {
+		z.offs = append(z.offs, tk.Offset)
+	}
+	z.collect(prog)
+	p.renameShadowed(prog)
+	if e := zzFirstErr(p); e != "" {
+		return map[string]any{"error": e, "stage": "rename"}
+	}
+
+	// The real ParseProgram must agree with the replica.
+	q := New(lexer.ForFile(path, src).Tokenize())
+	q.Filename = path
+	q.SetSource(src)
+	q.EnableTypeScript(path)
+	real := q.ParseProgram()
+	if e := zzFirstErr(q); e != "" {
+		t.Fatalf("%s: ParseProgram failed but the replica did not: %s", path, e)
+	}
+	a, _ := json.Marshal(prog)
+	b, _ := json.Marshal(real)
+	if string(a) != string(b) {
+		t.Fatalf("%s: the replica differs from ParseProgram", path)
+	}
+
+	names := map[int]map[string]bool{}
+	sites := 0
+	for _, s := range z.sites {
+		// Lowering synthesizes nodes at source offsets spelling another name.
+		if spelled(src, s.off) != s.orig {
+			continue
+		}
+		sites++
+		if names[s.off] == nil {
+			names[s.off] = map[string]bool{}
+		}
+		names[s.off][s.get()] = true
+	}
+	renamed := map[string]any{}
+	ambiguous := 0
+	for off, set := range names {
+		list := make([]string, 0, len(set))
+		for n := range set {
+			list = append(list, n)
+		}
+		sort.Strings(list)
+		orig := spelled(src, off)
+		switch {
+		case len(list) > 1:
+			ambiguous++
+			renamed[strconv.Itoa(off)] = list
+		case list[0] != orig:
+			renamed[strconv.Itoa(off)] = list[0]
+		}
+	}
+	return map[string]any{"sites": len(names), "renamed": renamed, "ambiguous": ambiguous}
+}
+
+func TestZZRenameDump(t *testing.T) {
+	outPath := os.Getenv("KRATE_ZZ_RENAME_OUT")
+	if outPath == "" {
+		t.Skip("KRATE_ZZ_RENAME_OUT unset")
+	}
+	base := os.Getenv("KRATE_ZZ_RENAME_BASE")
+	var files []string
+	for _, r := range filepath.SplitList(os.Getenv("KRATE_ZZ_RENAME_ROOTS")) {
+		_ = filepath.WalkDir(r, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				switch d.Name() {
+				case "node_modules", ".krate", "dist", ".git":
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			switch filepath.Ext(p) {
+			case ".ts", ".tsx", ".mts", ".cts":
+				files = append(files, p)
+			}
+			return nil
+		})
+	}
+	sort.Strings(files)
+	result := map[string]any{}
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := f
+		if base != "" {
+			if rel, err := filepath.Rel(base, f); err == nil {
+				key = filepath.ToSlash(rel)
+			}
+		}
+		out := zzDumpFile(t, f, string(data))
+		// Keep local paths out of the golden.
+		if e, ok := out["error"].(string); ok {
+			out["error"] = strings.ReplaceAll(e, f, key)
+		}
+		result[key] = out
+	}
+	data, _ := json.MarshalIndent(result, "", " ")
+	if err := os.WriteFile(outPath, append(data, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
