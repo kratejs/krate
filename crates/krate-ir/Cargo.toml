@@ -4,10 +4,27 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+description = "Component analysis, per-page arena IR and static rendering for Krate"
 
 [lints]
 workspace = true
 
 [dependencies]
 krate-diag.workspace = true
+krate-eval.workspace = true
 krate-frontend.workspace = true
+krate-jseval.workspace = true
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_ast_visit.workspace = true
+oxc_parser.workspace = true
+oxc_semantic.workspace = true
+oxc_span.workspace = true
+oxc_syntax.workspace = true
+rustc-hash = "2"
+
+[dev-dependencies]
+insta = "1"
+rayon = "1"
+scraper = "0.29"
+serde_json.workspace = true

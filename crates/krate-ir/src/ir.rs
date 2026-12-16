@@ -1,0 +1,610 @@
+//! The per-page IR.
+//!
+//! Nodes live in the page's [`oxc_allocator::Allocator`], next to the AST
+//! they point into, and are freed with it. Strings are arena strings; child
+//! lists are arena slices. Nothing in a node needs dropping.
+//!
+//! The tree is the page's initial render with its reactive structure kept:
+//! every region whose content can change after the build (it reads state,
+//! a signal or context fed by state) or that the build cannot compute
+//! carries a [`SlotId`] and the [`Deps`] it reads. Everything else is
+//! folded to static elements and text.
+
+use std::fmt;
+
+use oxc_ast::ast::Expression;
+use oxc_span::Span;
+
+use crate::analysis::{ComponentId, Tier};
+
+/// Child nodes.
+pub type Nodes<'a> = &'a [Node<'a>];
+
+/// The id of one dynamic region of a page: a reactive text, attribute,
+/// spread, conditional, list, slot, binding target or boundary. Ids are
+/// assigned in document order while lowering, so they depend only on the
+/// page's source, never on threads or scheduling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SlotId(pub u32);
+
+impl fmt::Display for SlotId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "s{}", self.0)
+    }
+}
+
+/// A reactive source: one state hook, reducer or signal of one component
+/// instance (or of the module, for a module-level signal).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CellId(pub u32);
+
+impl fmt::Display for CellId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "c{}", self.0)
+    }
+}
+
+/// One rendered component instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct InstanceId(pub u32);
+
+impl fmt::Display for InstanceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "#{}", self.0)
+    }
+}
+
+/// The reactive cells a region reads, sorted and unique.
+pub type Deps<'a> = &'a [CellId];
+
+/// What kind of reactive source a cell is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellKind {
+    /// `useState`.
+    State,
+    /// `useReducer`.
+    Reducer,
+    /// `createSignal`.
+    Signal,
+    /// `useSyncExternalStore` and other stores read through a hook.
+    Store,
+}
+
+impl CellKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CellKind::State => "state",
+            CellKind::Reducer => "reducer",
+            CellKind::Signal => "signal",
+            CellKind::Store => "store",
+        }
+    }
+}
+
+/// A reactive cell.
+#[derive(Clone, Copy, Debug)]
+pub struct Cell<'a> {
+    pub id: CellId,
+    pub kind: CellKind,
+    /// The binding the value is read through (`count` in
+    /// `const [count, setCount] = useState(0)`), or "".
+    pub name: &'a str,
+    /// The instance that owns it; None for module-level signals.
+    pub instance: Option<InstanceId>,
+    /// The module of the hook call (0 is the outermost layout, or the page
+    /// when there are none).
+    pub module: u32,
+    /// The hook call.
+    pub span: Span,
+    /// The initial value as JavaScript source, when it can be serialized.
+    pub initial: Option<&'a str>,
+}
+
+/// A region of the tree whose content is not fixed at build time.
+#[derive(Clone, Copy, Debug)]
+pub struct Region<'a> {
+    pub slot: SlotId,
+    /// The reactive cells it reads. Empty for a region the build could not
+    /// compute but that reads no state (it is evaluated where it runs).
+    pub deps: Deps<'a>,
+    /// The expression, when the region comes from one.
+    pub expr: Option<&'a Expression<'a>>,
+    pub span: Span,
+}
+
+/// An IR node.
+#[derive(Clone, Copy, Debug)]
+pub enum Node<'a> {
+    /// An intrinsic element (`<div>`, `<svg>`, `<my-widget>`).
+    Element(&'a Element<'a>),
+    /// Static text, not escaped.
+    Text(&'a str),
+    /// Text computed from an expression.
+    DynText(&'a DynText<'a>),
+    /// An expression child whose value is markup (or unknown).
+    DynChild(&'a DynChild<'a>),
+    /// A conditional whose test is not fixed at build time.
+    Cond(&'a Cond<'a>),
+    /// A list whose items are not fixed at build time.
+    List(&'a List<'a>),
+    /// A user component instance; `body` is what it rendered.
+    Component(&'a Instance<'a>),
+    /// Markup a component received from its caller (`children` or a JSX
+    /// prop), lowered in the caller's scope.
+    Slot(&'a Slot<'a>),
+    /// A built-in tag.
+    Builtin(&'a Builtin<'a>),
+    /// A component imported from another module. Lowering across modules
+    /// is the bundler's job (Stage 6); the call site is kept.
+    External(&'a External<'a>),
+}
+
+/// The XML namespace of an element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Namespace {
+    Html,
+    Svg,
+    MathMl,
+}
+
+/// An intrinsic element.
+#[derive(Clone, Copy, Debug)]
+pub struct Element<'a> {
+    pub tag: &'a str,
+    pub ns: Namespace,
+    /// Present when the element has dynamic attributes, a spread or
+    /// bindings (the hydration target).
+    pub slot: Option<SlotId>,
+    pub attrs: &'a [Attr<'a>],
+    pub spreads: &'a [Spread<'a>],
+    pub bindings: &'a [Binding<'a>],
+    pub content: Content<'a>,
+}
+
+/// What is inside an element.
+#[derive(Clone, Copy, Debug)]
+pub enum Content<'a> {
+    /// Void elements (`<br>`, `<img>`, ...).
+    Void,
+    Children(Nodes<'a>),
+    /// `dangerouslySetInnerHTML`.
+    InnerHtml(InnerHtml<'a>),
+}
+
+/// The value of `dangerouslySetInnerHTML.__html`.
+#[derive(Clone, Copy, Debug)]
+pub enum InnerHtml<'a> {
+    Static(&'a str),
+    Dynamic {
+        region: Region<'a>,
+        initial: Option<&'a str>,
+    },
+}
+
+/// An attribute as React writes it: the HTML attribute name and its
+/// string value. Attributes React omits are not in the list.
+#[derive(Clone, Copy, Debug)]
+pub struct Attr<'a> {
+    pub name: &'a str,
+    pub value: AttrValue<'a>,
+}
+
+/// An attribute value.
+#[derive(Clone, Copy, Debug)]
+pub enum AttrValue<'a> {
+    Static(&'a str),
+    Dynamic(&'a DynAttr<'a>),
+}
+
+/// An attribute whose value is not fixed at build time.
+#[derive(Clone, Copy, Debug)]
+pub struct DynAttr<'a> {
+    pub region: Region<'a>,
+    /// The React prop name (`className`, `checked`, `style`).
+    pub prop: &'a str,
+    /// How a value of this prop is written; codegen applies the same rule
+    /// at run time.
+    pub rule: crate::dom::AttrRule,
+    /// The initial value; None when the attribute is initially absent.
+    pub initial: Initial<Option<&'a str>>,
+}
+
+/// An initial value the build either computed or could not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Initial<T> {
+    Known(T),
+    Unknown,
+}
+
+impl<T> Initial<T> {
+    pub fn known(self) -> Option<T> {
+        match self {
+            Initial::Known(v) => Some(v),
+            Initial::Unknown => None,
+        }
+    }
+}
+
+/// A spread (`{...props}`) the build could not expand.
+#[derive(Clone, Copy, Debug)]
+pub struct Spread<'a> {
+    pub region: Region<'a>,
+}
+
+/// A run-time binding on an element.
+#[derive(Clone, Copy, Debug)]
+pub struct Binding<'a> {
+    pub kind: BindingKind,
+    /// The React prop (`onClick`, `ref`).
+    pub prop: &'a str,
+    pub expr: Option<&'a Expression<'a>>,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BindingKind {
+    Event,
+    Ref,
+}
+
+/// Dynamic text.
+#[derive(Clone, Copy, Debug)]
+pub struct DynText<'a> {
+    pub region: Region<'a>,
+    /// The initial text, not escaped.
+    pub initial: Initial<&'a str>,
+}
+
+/// A dynamic expression child whose value is markup.
+#[derive(Clone, Copy, Debug)]
+pub struct DynChild<'a> {
+    pub region: Region<'a>,
+    pub initial: Initial<Nodes<'a>>,
+}
+
+/// The form of a conditional.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CondKind {
+    /// `a && b`
+    And,
+    /// `a || b`
+    Or,
+    /// `a ?? b`
+    Nullish,
+    /// `a ? b : c`
+    Ternary,
+    /// `<Show when fallback>`
+    Show,
+}
+
+impl CondKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CondKind::And => "&&",
+            CondKind::Or => "||",
+            CondKind::Nullish => "??",
+            CondKind::Ternary => "?:",
+            CondKind::Show => "Show",
+        }
+    }
+}
+
+/// A conditional whose test reads state (or is unknown).
+#[derive(Clone, Copy, Debug)]
+pub struct Cond<'a> {
+    /// The region; `deps` are those of the test.
+    pub region: Region<'a>,
+    pub kind: CondKind,
+    /// The branch taken initially: 0 for the consequent (`b` in `a && b`,
+    /// `a ? b : c`, Show's children), 1 for the alternative (the left
+    /// operand's own value for `&&`, `||` and `??`; `c`; Show's fallback).
+    pub taken: Initial<u8>,
+    pub initial: Nodes<'a>,
+}
+
+/// The form of a list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListKind {
+    /// `items.map(...)` (also `flatMap`).
+    Map,
+    /// `<For each>`
+    For,
+}
+
+/// A list whose items are not fixed at build time.
+#[derive(Clone, Copy, Debug)]
+pub struct List<'a> {
+    /// The region; `deps` are those of the list expression.
+    pub region: Region<'a>,
+    pub kind: ListKind,
+    /// Whether the items carry keys.
+    pub keyed: bool,
+    /// The initial items; None when the list is unknown.
+    pub items: Initial<&'a [ListItem<'a>]>,
+}
+
+/// One item of a list.
+#[derive(Clone, Copy, Debug)]
+pub struct ListItem<'a> {
+    pub key: Option<&'a str>,
+    pub nodes: Nodes<'a>,
+}
+
+/// A rendered component.
+#[derive(Clone, Copy, Debug)]
+pub struct Instance<'a> {
+    pub id: InstanceId,
+    /// The component definition, when it was discovered in the module.
+    pub component: Option<ComponentId>,
+    pub name: &'a str,
+    pub tier: Tier,
+    pub props: &'a [Prop<'a>],
+    /// Set when this instance starts a hydration or request-time region.
+    pub boundary: Option<Boundary<'a>>,
+    /// What it rendered (also for an island: its server markup).
+    pub body: Nodes<'a>,
+    /// The component could not be run at build time; `body` comes from
+    /// its return expression alone, or is empty.
+    pub partial: bool,
+    /// A layout wrapping the page (the page arrives as its `children`).
+    pub layout: bool,
+}
+
+/// One prop at a component call site, as the snapshot and the island
+/// serializer see it.
+#[derive(Clone, Copy, Debug)]
+pub struct Prop<'a> {
+    pub name: &'a str,
+    pub value: PropValue<'a>,
+    pub deps: Deps<'a>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PropValue<'a> {
+    /// JavaScript source of the value.
+    Static(&'a str),
+    Function,
+    /// Markup (children or a JSX prop).
+    Jsx,
+    /// A value the build cannot serialize or compute.
+    Opaque,
+}
+
+/// Where hydration or request-time rendering starts.
+#[derive(Clone, Copy, Debug)]
+pub struct Boundary<'a> {
+    pub slot: SlotId,
+    pub kind: BoundaryKind,
+    /// The props as JavaScript source, when they can be serialized (an
+    /// island's hydration props; `children` excluded).
+    pub props_js: Option<&'a str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundaryKind {
+    /// A client island: the component hydrates in the browser.
+    Island,
+    /// A runtime component: rendered per request and spliced in.
+    Runtime,
+}
+
+/// Markup passed into a component, placed where it renders it.
+#[derive(Clone, Copy, Debug)]
+pub struct Slot<'a> {
+    /// The prop it came through ("children" or a named slot prop).
+    pub name: &'a str,
+    /// Set when the slot's content can change (the prop reads state).
+    pub region: Option<Region<'a>>,
+    pub nodes: Nodes<'a>,
+}
+
+/// The tags the compiler provides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BuiltinKind {
+    Head,
+    Image,
+    Icon,
+    Link,
+    Script,
+    Style,
+    Suspense,
+    SyntaxHighlight,
+}
+
+impl BuiltinKind {
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "Head" => BuiltinKind::Head,
+            "Image" => BuiltinKind::Image,
+            "Icon" => BuiltinKind::Icon,
+            "Link" => BuiltinKind::Link,
+            "Script" => BuiltinKind::Script,
+            "Style" => BuiltinKind::Style,
+            "Suspense" => BuiltinKind::Suspense,
+            "SyntaxHighlight" => BuiltinKind::SyntaxHighlight,
+            _ => return None,
+        })
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BuiltinKind::Head => "Head",
+            BuiltinKind::Image => "Image",
+            BuiltinKind::Icon => "Icon",
+            BuiltinKind::Link => "Link",
+            BuiltinKind::Script => "Script",
+            BuiltinKind::Style => "Style",
+            BuiltinKind::Suspense => "Suspense",
+            BuiltinKind::SyntaxHighlight => "SyntaxHighlight",
+        }
+    }
+}
+
+/// A built-in tag.
+///
+/// `render` is the markup the tag produces in place with what the build
+/// knows now: `<Link>` an anchor, `<Script>`/`<Style>` the raw element,
+/// `<Image>` an `<img>`, `<Icon>` an empty `<span>`, `<SyntaxHighlight>` an
+/// unhighlighted `<pre><code>`, `<Suspense>` its children and `<Head>`
+/// nothing (its children are hoisted; see [`PageIr::head`]).
+///
+/// Image and icon processing are later stages: they replace `render` using
+/// `props` (an [`Image`] gets a `<picture>`, an [`Icon`] its SVG).
+#[derive(Clone, Copy, Debug)]
+pub struct Builtin<'a> {
+    pub kind: BuiltinKind,
+    pub slot: SlotId,
+    /// Evaluated props (children excluded).
+    pub props: &'a [Prop<'a>],
+    /// Lowered children: `<Head>` content, `<Suspense>` content,
+    /// `<Link>` content.
+    pub children: Nodes<'a>,
+    /// `<Suspense fallback>`.
+    pub fallback: Nodes<'a>,
+    pub render: Nodes<'a>,
+    /// Static prop values later stages need without re-evaluating
+    /// (`src`, `name`, `lang`, the code of `<SyntaxHighlight>`).
+    pub data: BuiltinData<'a>,
+    pub span: Span,
+}
+
+/// Inputs a later stage needs to finish a built-in tag.
+#[derive(Clone, Copy, Debug)]
+pub enum BuiltinData<'a> {
+    None,
+    /// `<Image>`: the source when known and its intrinsic size props.
+    Image {
+        src: Option<&'a str>,
+        width: Option<&'a str>,
+        height: Option<&'a str>,
+        priority: bool,
+    },
+    /// `<Icon name>`.
+    Icon {
+        name: Option<&'a str>,
+    },
+    /// `<SyntaxHighlight lang highlight>{code}`.
+    Code {
+        lang: Option<&'a str>,
+        code: Option<&'a str>,
+        highlight: Option<&'a str>,
+    },
+}
+
+/// A component from another module.
+#[derive(Clone, Copy, Debug)]
+pub struct External<'a> {
+    pub slot: SlotId,
+    /// The import specifier and the imported name ("default" for a default
+    /// import, "*" when the tag is a namespace member).
+    pub source: &'a str,
+    pub imported: &'a str,
+    /// The tag as written.
+    pub name: &'a str,
+    pub props: &'a [Prop<'a>],
+    /// Children lowered in the caller's scope.
+    pub children: Nodes<'a>,
+    pub span: Span,
+}
+
+/// Something the lowering could not represent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unsupported {
+    pub span: Span,
+    pub reason: String,
+}
+
+/// The IR of one page.
+#[derive(Debug)]
+pub struct PageIr<'a> {
+    /// The page's initial render.
+    pub root: Nodes<'a>,
+    pub cells: &'a [Cell<'a>],
+    /// Instances in creation (document) order.
+    pub instances: Vec<InstanceSummary<'a>>,
+    /// Number of slot ids handed out.
+    pub slot_count: u32,
+    /// Constructs lowering could not represent.
+    pub unsupported: Vec<Unsupported>,
+    /// Regions whose value the build could not compute.
+    pub unresolved: u32,
+}
+
+/// Per-instance facts for consumers that do not walk the tree.
+#[derive(Clone, Copy, Debug)]
+pub struct InstanceSummary<'a> {
+    pub id: InstanceId,
+    pub component: Option<ComponentId>,
+    pub name: &'a str,
+    pub partial: bool,
+}
+
+impl<'a> PageIr<'a> {
+    /// The hoisted `<Head>` content, in document order.
+    pub fn head(&self) -> Vec<Nodes<'a>> {
+        let mut out = Vec::new();
+        walk(self.root, &mut |n| {
+            if let Node::Builtin(b) = n
+                && b.kind == BuiltinKind::Head
+            {
+                out.push(b.children);
+            }
+        });
+        out
+    }
+
+    /// The island boundaries, in document order.
+    pub fn islands(&self) -> Vec<&'a Instance<'a>> {
+        let mut out = Vec::new();
+        walk(self.root, &mut |n| {
+            if let Node::Component(i) = n
+                && i.boundary.is_some_and(|b| b.kind == BoundaryKind::Island)
+            {
+                out.push(*i);
+            }
+        });
+        out
+    }
+}
+
+/// Visits every node, depth first, in document order. Head children,
+/// Suspense fallbacks and built-in renders are visited too.
+pub fn walk<'a>(nodes: Nodes<'a>, f: &mut dyn FnMut(&Node<'a>)) {
+    for n in nodes {
+        f(n);
+        match n {
+            Node::Element(e) => {
+                if let Content::Children(c) = e.content {
+                    walk(c, f);
+                }
+            }
+            Node::Text(_) | Node::DynText(_) => {}
+            Node::DynChild(d) => {
+                if let Initial::Known(c) = d.initial {
+                    walk(c, f);
+                }
+            }
+            Node::Cond(c) => walk(c.initial, f),
+            Node::List(l) => {
+                if let Initial::Known(items) = l.items {
+                    for it in items {
+                        walk(it.nodes, f);
+                    }
+                }
+            }
+            Node::Component(i) => walk(i.body, f),
+            Node::Slot(s) => walk(s.nodes, f),
+            Node::Builtin(b) => {
+                walk(b.children, f);
+                walk(b.fallback, f);
+                if !matches!(
+                    b.kind,
+                    BuiltinKind::Head | BuiltinKind::Suspense | BuiltinKind::Link
+                ) {
+                    walk(b.render, f);
+                }
+            }
+            Node::External(x) => walk(x.children, f),
+        }
+    }
+}

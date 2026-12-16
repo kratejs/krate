@@ -11,3 +11,6 @@ workspace = true
 [dependencies]
 krate-diag.workspace = true
 krate-ir.workspace = true
+
+[dev-dependencies]
+oxc_allocator.workspace = true

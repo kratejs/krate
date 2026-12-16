@@ -1,7 +1,10 @@
-//! HTML and fine-grained hydration JS codegen from krate-ir.
+//! HTML and fine-grained hydration JS codegen from krate-ir (Stage 5).
+//!
+//! Until Stage 5 lands this writes the static initial render with
+//! hydration markers, using krate-ir's serializer.
 
-use krate_diag::escape_html;
-use krate_ir::{IrNode, PageIr};
+use krate_ir::PageIr;
+use krate_ir::html::{RenderOptions, render_page as render_ir};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RenderedPage {
@@ -9,48 +12,9 @@ pub struct RenderedPage {
     pub hydration_js: String,
 }
 
-pub fn render_static_nodes(nodes: &[IrNode]) -> String {
-    let mut out = String::new();
-    for node in nodes {
-        write_node(node, &mut out);
-    }
-    out
-}
-
-fn write_node(node: &IrNode, out: &mut String) {
-    match node {
-        IrNode::Text(text) => out.push_str(&escape_html(text)),
-        IrNode::DynamicText { slot_id, .. } => {
-            out.push_str(&format!("<!--k:{slot_id}--><!--/k:{slot_id}-->"));
-        }
-        IrNode::Element {
-            tag,
-            attrs,
-            children,
-        } => {
-            out.push('<');
-            out.push_str(tag);
-            for (k, v) in attrs {
-                out.push(' ');
-                out.push_str(k);
-                out.push_str("=\"");
-                out.push_str(&escape_html(v));
-                out.push('"');
-            }
-            out.push('>');
-            for child in children {
-                write_node(child, out);
-            }
-            out.push_str("</");
-            out.push_str(tag);
-            out.push('>');
-        }
-    }
-}
-
-pub fn render_page(ir: &PageIr) -> RenderedPage {
+pub fn render_page(ir: &PageIr<'_>) -> RenderedPage {
     RenderedPage {
-        html: render_static_nodes(&ir.root),
+        html: render_ir(ir, RenderOptions { markers: true }),
         hydration_js: String::new(),
     }
 }
@@ -58,18 +22,16 @@ pub fn render_page(ir: &PageIr) -> RenderedPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use krate_ir::{IrContext, Module, compile_page};
+    use oxc_allocator::Allocator;
 
     #[test]
     fn renders_escaped_element_tree() {
-        let ir = PageIr {
-            route: "/".to_string(),
-            root: vec![IrNode::Element {
-                tag: "h1".to_string(),
-                attrs: vec![("data-x".to_string(), "a&b".to_string())],
-                children: vec![IrNode::Text("Hello <Krate>".to_string())],
-            }],
-            has_signals: false,
-        };
+        let ctx = IrContext::default();
+        let alloc = Allocator::default();
+        let src = r#"export default function P() { return <h1 data-x="a&amp;b">{"Hello <Krate>"}</h1>; }"#;
+        let module = Module::parse(&alloc, "index.tsx", src, &ctx.tiers).expect("parse");
+        let ir = compile_page(&ctx, &alloc, &module, &[]).expect("compile");
         let rendered = render_page(&ir);
         assert_eq!(
             rendered.html,
