@@ -227,10 +227,16 @@ impl<'a, 's> Evaluator<'a, 's> {
         Value::Object(o)
     }
 
-    /// A JSX value for an element or fragment, evaluated lazily in `scope`
-    /// (for example the children a JSX call site passes to a component).
-    pub fn jsx_value(&mut self, node: JsxNode<'a>, scope: &Env<'a>) -> Value<'a> {
-        self.jsx(node, scope)
+    /// A JSX value for a nested part (an attribute's element, the children
+    /// a call site passes to a component) of a tree whose expressions
+    /// already ran: it shares the tree's creation-time values.
+    pub fn jsx_value(
+        &mut self,
+        node: JsxNode<'a>,
+        scope: &Env<'a>,
+        values: Rc<crate::value::JsxValues<'a>>,
+    ) -> Value<'a> {
+        self.jsx_with_values(node, scope, values)
     }
 
     /// The value of an identifier reference in a scope (a JSX tag name).

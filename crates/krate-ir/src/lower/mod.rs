@@ -34,6 +34,9 @@ use crate::module::Module;
 use host::{ApiFn, NAMESPACE_APIS, Shared};
 pub(crate) use host::{HostState, Special};
 
+/// The decline reason of a setter called while rendering.
+pub(crate) const RENDER_UPDATE: &str = "state update during render";
+
 /// Why a page could not be compiled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CompileError {
@@ -87,7 +90,14 @@ pub(crate) struct Lowerer<'a, 'm> {
     /// The value of the enclosing `<select>` for its options.
     select: Vec<SelectCtx>,
     ns: Vec<Namespace>,
+    /// Creation-time values of the JSX trees being lowered (innermost last).
+    pub(crate) jsx_values: Vec<std::rc::Rc<krate_eval::JsxValues<'a>>>,
+    /// Flattening work the page may still do (see `charge`).
+    pub(crate) work_left: std::cell::Cell<u64>,
 }
+
+/// Children visited plus text bytes flattened for one page.
+const PAGE_WORK_BUDGET: u64 = 8_000_000;
 
 /// What an enclosing `<select>` selects.
 #[derive(Clone, Debug)]
@@ -164,6 +174,8 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             pending_pages: Vec::new(),
             select: Vec::new(),
             ns: vec![Namespace::Html],
+            jsx_values: Vec::new(),
+            work_left: std::cell::Cell::new(PAGE_WORK_BUDGET),
         };
         for (i, m) in modules.iter().enumerate() {
             let ev = Evaluator::new(&ctx.eval, &m.semantic);
@@ -522,6 +534,12 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                     reason: d.reason,
                 });
                 match comp {
+                    // A state update during render invalidates what ran so
+                    // far: React renders again with the new state, so the
+                    // values the fallback would show are stale.
+                    Some(_) if d.reason == RENDER_UPDATE => {
+                        self.opaque_child(None, call.span, &mut body)
+                    }
                     Some(c) => {
                         self.lower_fallback(m, c.function, &call.props, call.span, &mut body)
                     }

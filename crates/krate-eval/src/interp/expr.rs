@@ -144,8 +144,8 @@ impl<'a> Evaluator<'a, '_> {
                 Err(self.decline("tagged template"))
             }
             Expression::ThisExpression(t) => self.eval_this(t.node_id.get(), env),
-            Expression::JSXElement(j) => Ok(self.jsx(JsxNode::Element(j), env)),
-            Expression::JSXFragment(j) => Ok(self.jsx(JsxNode::Fragment(j), env)),
+            Expression::JSXElement(j) => self.jsx(JsxNode::Element(j), env),
+            Expression::JSXFragment(j) => self.jsx(JsxNode::Fragment(j), env),
             Expression::TSAsExpression(t) => self.eval_expr(&t.expression, env),
             Expression::TSSatisfiesExpression(t) => self.eval_expr(&t.expression, env),
             Expression::TSTypeAssertion(t) => self.eval_expr(&t.expression, env),
@@ -162,16 +162,106 @@ impl<'a> Evaluator<'a, '_> {
         }
     }
 
-    pub(crate) fn jsx(&mut self, node: JsxNode<'a>, env: &Env<'a>) -> Value<'a> {
+    /// Creates a JSX value: its expressions run now, in source order. A
+    /// declined expression is recorded as unknown; one that throws declines
+    /// the element.
+    pub(crate) fn jsx(&mut self, node: JsxNode<'a>, env: &Env<'a>) -> R<'a> {
+        let mut values = Vec::new();
+        match node {
+            JsxNode::Element(el) => self.jsx_element_values(el, env, &mut values)?,
+            JsxNode::Fragment(f) => self.jsx_children_values(&f.children, env, &mut values)?,
+        }
+        Ok(self.jsx_with_values(node, env, std::rc::Rc::new(values)))
+    }
+
+    /// A JSX value whose expressions already ran (a nested part of a tree).
+    pub(crate) fn jsx_with_values(
+        &mut self,
+        node: JsxNode<'a>,
+        env: &Env<'a>,
+        values: std::rc::Rc<crate::value::JsxValues<'a>>,
+    ) -> Value<'a> {
         let o = self.alloc(
             ObjectKind::Jsx(JsxValue {
                 node,
                 scope: env.clone(),
+                values,
             }),
             Value::Intrinsic(Intrinsic::ObjectPrototype),
         );
         o.borrow_mut().extensible = false;
         Value::Object(o)
+    }
+
+    fn jsx_element_values(
+        &mut self,
+        el: &'a JSXElement<'a>,
+        env: &Env<'a>,
+        out: &mut crate::value::JsxValues<'a>,
+    ) -> R<'a, ()> {
+        for item in &el.opening_element.attributes {
+            match item {
+                JSXAttributeItem::Attribute(a) => match &a.value {
+                    Some(JSXAttributeValue::ExpressionContainer(c)) => {
+                        if let Some(e) = c.expression.as_expression() {
+                            self.jsx_expr_value(e, env, out)?;
+                        }
+                    }
+                    Some(JSXAttributeValue::Element(e)) => self.jsx_element_values(e, env, out)?,
+                    Some(JSXAttributeValue::Fragment(f)) => {
+                        self.jsx_children_values(&f.children, env, out)?
+                    }
+                    _ => {}
+                },
+                JSXAttributeItem::SpreadAttribute(s) => {
+                    self.jsx_expr_value(&s.argument, env, out)?
+                }
+            }
+        }
+        self.jsx_children_values(&el.children, env, out)
+    }
+
+    fn jsx_children_values(
+        &mut self,
+        children: &'a [JSXChild<'a>],
+        env: &Env<'a>,
+        out: &mut crate::value::JsxValues<'a>,
+    ) -> R<'a, ()> {
+        for c in children {
+            match c {
+                JSXChild::ExpressionContainer(ec) => {
+                    if let Some(e) = ec.expression.as_expression() {
+                        self.jsx_expr_value(e, env, out)?;
+                    }
+                }
+                JSXChild::Spread(s) => self.jsx_expr_value(&s.expression, env, out)?,
+                JSXChild::Element(e) => self.jsx_element_values(e, env, out)?,
+                JSXChild::Fragment(f) => self.jsx_children_values(&f.children, env, out)?,
+                JSXChild::Text(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn jsx_expr_value(
+        &mut self,
+        e: &'a Expression<'a>,
+        env: &Env<'a>,
+        out: &mut crate::value::JsxValues<'a>,
+    ) -> R<'a, ()> {
+        let v = match self.eval_expr(e, env) {
+            Ok(v) => Some(v),
+            Err(Abort::Decline(_)) => None,
+            // A throw that depends on unknown input (its error is not fully
+            // known) leaves the expression unknown.
+            Err(Abort::Throw(t)) if t.contains_unknown() => None,
+            // JavaScript would throw out of the element's creation; the
+            // build declines the element rather than guess where.
+            Err(Abort::Throw(_)) => return Err(self.decline("JSX expression throws at creation")),
+        };
+        let span = oxc_span::GetSpan::span(e);
+        out.push(((span.start, span.end), v));
+        Ok(())
     }
 
     pub(crate) fn eval_identifier(

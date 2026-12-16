@@ -93,6 +93,14 @@ impl<'a> Lowerer<'a, '_> {
         scope: &Env<'a>,
         e: &'a Expression<'a>,
     ) -> Option<Value<'a>> {
+        // An expression of the JSX tree being lowered ran when the element
+        // was created; its result is reused, never evaluated again.
+        if let Some(values) = self.jsx_values.last() {
+            let span = e.span();
+            if let Some(v) = krate_eval::lookup_jsx_value(values, (span.start, span.end)) {
+                return v;
+            }
+        }
         self.ev(m).eval_in_scope(scope, e).value()
     }
 
@@ -110,12 +118,18 @@ impl<'a> Lowerer<'a, '_> {
         out: &mut Vec<ChildValue<'a>>,
         depth: u32,
     ) -> Option<()> {
-        if depth > 64 {
+        if depth > 64 || !self.charge(1) {
             return None;
         }
         match v {
             Value::Undefined | Value::Null | Value::Bool(_) => {}
-            Value::String(s) => out.push(ChildValue::Text(s.to_string())),
+            Value::String(s) => {
+                let t = s.to_string();
+                if !self.charge(t.len() as u64) {
+                    return None;
+                }
+                out.push(ChildValue::Text(t));
+            }
             Value::Number(n) => out.push(ChildValue::Text(krate_eval::number_to_string(*n))),
             Value::BigInt(b) => out.push(ChildValue::Text(b.to_string())),
             Value::Object(o) => {
@@ -134,6 +148,19 @@ impl<'a> Lowerer<'a, '_> {
             Value::Native(_) | Value::Intrinsic(_) | Value::Unknown => return None,
         }
         Some(())
+    }
+
+    /// Charges `n` units of flattening work (visited children and text
+    /// bytes) against the page's budget. False once it is spent: the value
+    /// is then not rendered at build time.
+    pub(crate) fn charge(&self, n: u64) -> bool {
+        let left = self.work_left.get();
+        if left < n {
+            self.work_left.set(0);
+            return false;
+        }
+        self.work_left.set(left - n);
+        true
     }
 
     /// Whether a value renders markup (JSX or a page slot) somewhere.
@@ -165,10 +192,17 @@ impl<'a> Lowerer<'a, '_> {
     }
 
     pub(crate) fn lower_jsx(&mut self, m: usize, j: &JsxValue<'a>, out: &mut Vec<Node<'a>>) {
+        self.jsx_values.push(j.values.clone());
         match j.node {
             JsxNode::Element(el) => self.lower_element(m, el, &j.scope, out),
             JsxNode::Fragment(f) => self.lower_children(m, &f.children, &j.scope, out),
         }
+        self.jsx_values.pop();
+    }
+
+    /// The creation-time values of the JSX tree being lowered.
+    fn current_jsx_values(&self) -> std::rc::Rc<krate_eval::JsxValues<'a>> {
+        self.jsx_values.last().cloned().unwrap_or_default()
     }
 
     /// The text of a JSX string attribute.
@@ -215,11 +249,13 @@ impl<'a> Lowerer<'a, '_> {
                             }
                         }
                         Some(JSXAttributeValue::Element(e)) => {
-                            let v = self.ev(m).jsx_value(JsxNode::Element(e), scope);
+                            let values = self.current_jsx_values();
+                            let v = self.ev(m).jsx_value(JsxNode::Element(e), scope, values);
                             (Some(v), Vec::new(), None, true)
                         }
                         Some(JSXAttributeValue::Fragment(f)) => {
-                            let v = self.ev(m).jsx_value(JsxNode::Fragment(f), scope);
+                            let values = self.current_jsx_values();
+                            let v = self.ev(m).jsx_value(JsxNode::Fragment(f), scope, values);
                             (Some(v), Vec::new(), None, true)
                         }
                     };
@@ -288,8 +324,14 @@ impl<'a> Lowerer<'a, '_> {
                     Some(s) => Value::str(s),
                     None => continue,
                 },
-                JSXChild::Element(e) => self.ev(m).jsx_value(JsxNode::Element(e), scope),
-                JSXChild::Fragment(f) => self.ev(m).jsx_value(JsxNode::Fragment(f), scope),
+                JSXChild::Element(e) => {
+                    let values = self.current_jsx_values();
+                    self.ev(m).jsx_value(JsxNode::Element(e), scope, values)
+                }
+                JSXChild::Fragment(f) => {
+                    let values = self.current_jsx_values();
+                    self.ev(m).jsx_value(JsxNode::Fragment(f), scope, values)
+                }
                 JSXChild::ExpressionContainer(ec) => {
                     let Some(e) = ec.expression.as_expression() else {
                         continue;

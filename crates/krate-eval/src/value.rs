@@ -725,12 +725,37 @@ pub enum IterState<'a> {
 }
 
 /// A JSX element or fragment together with the scope its expressions see.
-/// JSX values are lazy: the IR builder evaluates attributes and children
-/// with [`crate::Evaluator::eval_in_scope`].
+///
+/// As in JavaScript, the expressions of an element (attribute values,
+/// spreads and children, nested elements included) run once, in source
+/// order, when the element is created. Their results are kept in `values`
+/// by the span of each expression; the IR builder reads them from
+/// there and only walks the node for its structure.
 #[derive(Clone, Debug)]
 pub struct JsxValue<'a> {
     pub node: JsxNode<'a>,
     pub scope: Env<'a>,
+    pub values: Rc<JsxValues<'a>>,
+}
+
+/// The results of a JSX tree's expressions at creation, by the span
+/// (start, end) of the expression. None when the evaluator declined it.
+pub type JsxValues<'a> = Vec<((u32, u32), Option<Value<'a>>)>;
+
+impl<'a> JsxValue<'a> {
+    /// The creation-time result of an expression of this tree: Some(None)
+    /// when it was declined, None when it is not one of the tree's.
+    pub fn value_of(&self, span: (u32, u32)) -> Option<Option<Value<'a>>> {
+        lookup_jsx_value(&self.values, span)
+    }
+}
+
+/// Looks up an expression's creation-time result in a JSX tree's values.
+pub fn lookup_jsx_value<'a>(values: &JsxValues<'a>, span: (u32, u32)) -> Option<Option<Value<'a>>> {
+    values
+        .iter()
+        .find(|(s, _)| *s == span)
+        .map(|(_, v)| v.clone())
 }
 
 /// A JSX element or fragment node.

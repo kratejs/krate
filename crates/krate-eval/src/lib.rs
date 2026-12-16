@@ -43,7 +43,8 @@ pub use output::{
     children_with_budget, html_text, html_text_with_budget, to_js_source, to_js_source_with_budget,
 };
 pub use value::{
-    Env, FuncNode, IterKind, JsStr, JsxNode, JsxValue, Obj, ObjectClass, Prop, Slot, Value,
+    Env, FuncNode, IterKind, JsStr, JsxNode, JsxValue, JsxValues, Obj, ObjectClass, Prop, Slot,
+    Value, lookup_jsx_value,
 };
 
 // Build-wide data must be shareable across rayon workers.
