@@ -39,17 +39,54 @@ intact and serve as the live compatibility oracle throughout the migration.
 - **Exit gate:** `cargo check --workspace`, `cargo test --workspace`,
   `cargo clippy --workspace --all-targets -- -D warnings`, `krate-rs --version`.
 
-### Stage 1: Diagnostics, Escaping, Config & `jseval`
-- **Crates:** `krate-diag`, `krate-config`, `krate-build` (`jseval`).
-- **Go reference:** `internal/diag`, `internal/escape`, `internal/config`, `internal/jseval`.
-- **Dependencies:** `serde`, `serde_json`, `rquickjs`.
-- **Scope:**
-  - Full `KRxxxx` diagnostic codes, source-frame formatting, JSON output mode.
-  - Complete HTML, attribute, JS string, CSS, and URL escaping parity.
-  - Full `krate.config.ts` / `tsconfig.json` / `.env` loading and unknown-key
-    validation via `rquickjs` + `oxc_transformer` (strip TS in-process).
-- **Exit gate:** Config golden tests match Go `internal/config` on `examples/`,
-  `packages/web`, all 5 OSS apps, and a large private app.
+### Stage 1: Diagnostics, Escaping, Config & `jseval` (Complete)
+- **Crates:** `krate-diag` (diagnostics, code registry, `escape`), `krate-jseval`
+  (new: embedded evaluator; its own crate because `krate-config` needs it and
+  `krate-build` depends on `krate-config`), `krate-config` (config, `environ`),
+  `krate-cli` (`krate-rs config`).
+- **Go reference:** `internal/diag`, `internal/escape`, `internal/config`,
+  `internal/environ`, `internal/jseval`, `packages/native/jsruntime` (polyfills).
+- **Dependencies:** `serde`, `serde_json`, `rquickjs`, `oxc_*` (parser,
+  semantic, transformer, codegen), `oxc_resolver`, `regex`, `url`.
+- **Done:**
+  - `krate-diag`: all registered `KRxxxx` codes, `Diagnostic` text and JSON
+    forms, and every escape function, checked against fixtures dumped from Go
+    (`crates/krate-diag/scripts/regen.sh`). The diagnostics reference page is
+    rendered from the Rust registry and compared with the docs.
+  - `krate-jseval`: QuickJS with native ES modules (no bundling). Each file
+    is compiled with oxc (TS/TSX, JSX automatic runtime), resolved with
+    `oxc_resolver` plus the `@krate/*` rules, CommonJS interop with sync
+    `require`, Node shims (`node:path`, `url`, `fs`, `os`, `process`), web
+    polyfills copied from `jsruntime/webapi`, and memory/time limits.
+  - `krate-config`: the Go config model with Go's JSON encoding (field order,
+    omitempty, sorted maps, float format, HTML-safe escaping), defaults,
+    `extends`, the static fallback on `oxc_parser`, validation and unknown-key
+    warnings, tsconfig paths, `.env` modes and `envDir`, the JSON Schema,
+    `checks` validation (`check.FromMap`) and built-in plugin option warnings.
+  - Decorators: legacy TypeScript decorators lowered by oxc when the nearest
+    tsconfig (esbuild's lookup rules) sets `experimentalDecorators`, with
+    esbuild's class-field semantics; Krate tier decorators (`@server`,
+    `@client`, ...) blanked as in Go (`krate_jseval::tiers`).
+  - `krate-rs config [dir] [--config] [--mode] [--schema]` with Go's output.
+- **Exit gate (met):** `node scripts/rust-config-parity.mjs <go-krate> <krate-rs>`
+  matches Go's `krate config` (stdout, stderr, exit code) and `--schema` on all
+  repo projects, the 5 OSS apps and the private app; `cargo test -p
+  krate-config` checks 78 edge-case fixtures against goldens generated from Go
+  (`crates/krate-config/scripts/gen-golden.mjs`).
+- **Deferred:**
+  - The Node/Bun worker pool, the esbuild `Bundle` API, marker and Cloudflare
+    shim plugins, and React default-namespace forwarding: these move to Stage
+    6, the bundler boundary.
+  - Windows path semantics in `krate-config`.
+- **Known differences:**
+  - Thrown-error stack frames point at source positions, not bundle positions.
+  - A dynamic `import()` is resolved when it runs, not ahead of time.
+  - oxc syntax messages beyond the common ones are worded differently. The
+    location and hint still match.
+  - Where Go iterates a map in random order, Rust uses sorted order.
+  - TC39 (standard) decorators are not lowered: oxc 0.163 only has legacy and
+    preserve modes. Go fails on them too, except when `useDefineForClassFields`
+    is false or the tsconfig target is below ES2022, where esbuild lowers them.
 
 ### Stage 2: TSX/TS/JS Frontend (`oxc_*`)
 - **Crates:** `krate-frontend`.

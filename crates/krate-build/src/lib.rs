@@ -25,8 +25,10 @@ impl Builder {
     }
 
     pub fn build_all(&self) -> Result<BuildSummary, Vec<Diagnostic>> {
-        Err(vec![Diagnostic::error("Rust compiler build pipeline not yet implemented (see Stage 3)")
-            .with_code("KR0000")
-            .with_hint("Use the Go CLI during early feat/rust stages.")])
+        Err(vec![
+            Diagnostic::error("Rust compiler build pipeline not yet implemented (see Stage 3)")
+                .with_code("KR0000")
+                .with_hint("Use the Go CLI during early feat/rust stages."),
+        ])
     }
 }

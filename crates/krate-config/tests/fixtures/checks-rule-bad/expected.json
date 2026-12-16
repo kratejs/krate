@@ -1,0 +1,5 @@
+{
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mConfig error:\u001b[0m invalid config: checks.rules.a11y/img-alt: unknown severity \"nope\" (expected error|warning|off)\n"
+}

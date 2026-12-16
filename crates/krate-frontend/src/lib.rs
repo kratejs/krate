@@ -37,7 +37,10 @@ mod tests {
 
     #[test]
     fn classifies_supported_extensions() {
-        assert_eq!(classify_source(Path::new("index.tsx")), Some(SourceKind::Tsx));
+        assert_eq!(
+            classify_source(Path::new("index.tsx")),
+            Some(SourceKind::Tsx)
+        );
         assert_eq!(classify_source(Path::new("mod.mjs")), Some(SourceKind::Js));
         assert_eq!(classify_source(Path::new("styles.css")), None);
     }

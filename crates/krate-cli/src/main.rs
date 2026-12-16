@@ -1,5 +1,7 @@
 //! Krate Rust CLI (`krate-rs` during parallel parity development on `feat/rust`).
 
+mod configcmd;
+
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -10,9 +12,31 @@ use krate_config::Config;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const COMMANDS: &[&str] = &[
-    "build", "dev", "serve", "preview", "start", "types", "typecheck", "check", "fix",
-    "migrate", "inspect", "deploy", "clean", "doctor", "explain", "info", "upgrade",
-    "config", "plugin", "native", "init", "create", "mcp", "version", "help",
+    "build",
+    "dev",
+    "serve",
+    "preview",
+    "start",
+    "types",
+    "typecheck",
+    "check",
+    "fix",
+    "migrate",
+    "inspect",
+    "deploy",
+    "clean",
+    "doctor",
+    "explain",
+    "info",
+    "upgrade",
+    "config",
+    "plugin",
+    "native",
+    "init",
+    "create",
+    "mcp",
+    "version",
+    "help",
 ];
 
 fn main() -> ExitCode {
@@ -53,6 +77,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        "config" => configcmd::run(&args),
         other if COMMANDS.contains(&other) => {
             eprintln!("krate-rs: subcommand `{other}` is scheduled in a later feat/rust stage");
             ExitCode::FAILURE

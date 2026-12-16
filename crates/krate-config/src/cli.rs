@@ -1,0 +1,341 @@
+//! The `krate config` command: Go's runConfig and the config loading of
+//! cmd/krate (loadConfig, loadProjectEnv, formatConfigError). It returns the
+//! output instead of printing it, so tests can run it in process.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use crate::{Config, ConfigError, Environ, LoadOptions, load_with, paths};
+
+const C_RESET: &str = "\x1b[0m";
+const C_RED: &str = "\x1b[31m";
+const C_YELLOW: &str = "\x1b[33m";
+
+/// The flags `krate config` reads.
+#[derive(Debug, Default)]
+pub struct Flags {
+    pub config_path: String,
+    pub mode: String,
+    pub schema: bool,
+    pub out_dir: String,
+    pub sourcemap: bool,
+    pub no_dce: bool,
+    pub precompress: bool,
+    pub open: bool,
+}
+
+/// Flags that take a value (`--flag value` or `--flag=value`), as in Go.
+const VALUED_FLAGS: &[&str] = &[
+    "--config",
+    "--out-dir",
+    "--target",
+    "--mode",
+    "--report",
+    "--token",
+    "--root",
+    "--allow-tasks",
+    "--tools",
+    "--client",
+    "--cpuprofile",
+    "--memprofile",
+    "--host",
+    "--port",
+    "--out",
+    "--shell",
+    "--layout",
+    "--scriptc-fail-on",
+    "--idle",
+    "--grep",
+    "--workers",
+    "--debug-addr",
+    "--debug-config",
+];
+
+/// Boolean flags Go accepts for every command.
+const BOOL_FLAGS: &[&str] = &[
+    "--watch",
+    "--verbose",
+    "--profile",
+    "--sourcemap",
+    "--no-dce",
+    "--precompress",
+    "--schema",
+    "--json",
+    "--http",
+    "--apply",
+    "--verify",
+    "--force",
+    "--no-update-package",
+    "--update-package",
+    "--no-build",
+    "--dist",
+    "--cache",
+    "--all",
+    "--global",
+    "-g",
+    "--dry-run",
+    "--fix",
+    "--open",
+    "--no-summary",
+    "--qr",
+    "--repl",
+    "--static-only",
+    "--release",
+    "--list",
+    "--browser",
+    "--go",
+    "--debug-go",
+    "--debug-host",
+    "--memory",
+    "--scriptc",
+];
+
+/// Parses the CLI arguments like Go's parseFlagsChecked. Err carries the
+/// stderr text.
+pub fn parse_flags(args: &[String]) -> Result<(Flags, Vec<String>), String> {
+    let mut flags = Flags::default();
+    let mut rest = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        let (name, inline) = match a.split_once('=') {
+            Some((n, v)) => (n, Some(v)),
+            None => (a.as_str(), None),
+        };
+        if VALUED_FLAGS.contains(&name) {
+            let val = match inline {
+                Some(v) => v.to_string(),
+                None => {
+                    if i + 1 >= args.len() {
+                        return Err(format!("{C_RED}Error:{C_RESET} {name} requires a value\n"));
+                    }
+                    i += 1;
+                    args[i].clone()
+                }
+            };
+            match name {
+                "--config" => flags.config_path = val,
+                "--mode" => flags.mode = val,
+                "--out-dir" => flags.out_dir = val,
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        match a.as_str() {
+            "--schema" => flags.schema = true,
+            "--sourcemap" => flags.sourcemap = true,
+            "--no-dce" => flags.no_dce = true,
+            "--precompress" => flags.precompress = true,
+            "--open" => flags.open = true,
+            "--help" | "-h" | "--version" => rest.push(a.clone()),
+            s if BOOL_FLAGS.contains(&s) => {}
+            s if s.starts_with('-') => {
+                return Err(format!("{C_RED}Unknown flag:{C_RESET} {s}\n"));
+            }
+            _ => rest.push(a.clone()),
+        }
+        i += 1;
+    }
+    Ok((flags, rest))
+}
+
+/// Go's checkProjectDir.
+fn check_project_dir(root: &str) -> Result<(), String> {
+    match std::fs::metadata(root) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!(
+            "project directory {root} does not exist (check the path; `krate init` creates a new project)"
+        )),
+        Err(e) => Err(format!(
+            "cannot read project directory {root}: {}",
+            crate::load::go_io_error("stat", root, &e)
+        )),
+        Ok(m) if !m.is_dir() => Err(format!("project path {root} is not a directory")),
+        Ok(_) => Ok(()),
+    }
+}
+
+/// Go's formatConfigError.
+fn format_config_error(err: &ConfigError) -> String {
+    if let Some(d) = &err.diagnostic
+        && d.line > 0
+    {
+        return format!(
+            "\n{}",
+            krate_diag::format_diagnostics(std::slice::from_ref(d))
+        );
+    }
+    err.message.clone()
+}
+
+enum LoadFail {
+    Config(ConfigError),
+    Env(String),
+}
+
+/// Go's loadConfig for the `config` command.
+fn load_config(
+    inv: &Invocation,
+    flags: &Flags,
+    args: &[String],
+    stderr: &mut String,
+) -> Result<(String, Config), LoadFail> {
+    let arg = args.get(1).map_or(".", String::as_str);
+    let root = paths::abs_from(&inv.cwd, arg);
+    check_project_dir(&root).map_err(|e| LoadFail::Config(ConfigError::msg(e)))?;
+    let command = args.first().cloned().unwrap_or_default();
+    let default_mode = if command == "dev" {
+        "development"
+    } else {
+        "production"
+    };
+    let mut env = Environ {
+        shell: inv.env.clone(),
+        ..Default::default()
+    };
+    if !flags.mode.is_empty() {
+        env.set_shell("KRATE_ENV", &flags.mode);
+    }
+    let files = load_project_env(&mut env, &root, default_mode)?;
+    let mode = env.mode(default_mode);
+    let mut opts = LoadOptions {
+        config_path: flags.config_path.clone(),
+        command,
+        mode,
+        env: env.merge(&files),
+        cwd: inv.cwd.clone(),
+    };
+    let (r, mut warnings) = load_with(&root, &opts);
+    let mut cfg = r.map_err(LoadFail::Config)?;
+    if !cfg.env_dir.is_empty() {
+        let is_dir = std::fs::metadata(&cfg.env_dir).is_ok_and(|m| m.is_dir());
+        if !is_dir {
+            return Err(LoadFail::Config(ConfigError::msg(format!(
+                "invalid config: envDir {} is not a directory",
+                cfg.env_dir
+            ))));
+        }
+        env.dir = Some(cfg.env_dir.clone());
+        let files = load_project_env(&mut env, &root, default_mode)?;
+        opts.env = env.merge(&files);
+        let (r, w) = load_with(&root, &opts);
+        cfg = r.map_err(LoadFail::Config)?;
+        warnings = w;
+    }
+    for w in &warnings {
+        let _ = writeln!(stderr, "  {C_YELLOW}! config:{C_RESET} {w}");
+    }
+    // Validate `checks` up front so a bad failOn fails every command.
+    if !cfg.checks.is_nil()
+        && let Err(e) = crate::checks::from_map(cfg.checks.0.as_ref(), &root, None)
+    {
+        return Err(LoadFail::Config(ConfigError::msg(format!(
+            "invalid config: {e}"
+        ))));
+    }
+    for w in crate::plugin_warnings::config_warnings(&cfg) {
+        let _ = writeln!(stderr, "  {C_YELLOW}! config:{C_RESET} {w}");
+    }
+    cfg.resolve(&root);
+    if !flags.out_dir.is_empty() {
+        cfg.out_dir = if paths::is_abs(&flags.out_dir) {
+            flags.out_dir.clone()
+        } else {
+            paths::join2(&root, &flags.out_dir)
+        };
+    }
+    if flags.open {
+        cfg.dev_server.open = true;
+    }
+    if flags.sourcemap {
+        cfg.sourcemap = true;
+    }
+    if flags.no_dce {
+        cfg.dce.css = Some(false);
+        cfg.dce.js = Some(false);
+    }
+    if flags.precompress {
+        cfg.compress.brotli = Some(true);
+        cfg.compress.gzip = Some(true);
+    }
+    Ok((root, cfg))
+}
+
+/// Go's loadProjectEnv.
+fn load_project_env(
+    env: &mut Environ,
+    root: &str,
+    default_mode: &str,
+) -> Result<BTreeMap<String, String>, LoadFail> {
+    let mode = env.mode(default_mode);
+    env.load(root, &mode).map_err(LoadFail::Env)
+}
+
+const USAGE: &str = "Usage: krate config [dir] [--mode <mode>] [--config <path>] [--schema]\n\nPrint the fully resolved configuration as JSON (--schema prints a JSON Schema).\n";
+
+/// One run of the command: arguments (after the program name), working
+/// directory and shell environment.
+#[derive(Debug, Clone, Default)]
+pub struct Invocation {
+    pub args: Vec<String>,
+    pub cwd: String,
+    pub env: BTreeMap<String, String>,
+}
+
+impl Invocation {
+    /// The arguments with this process's working directory and environment.
+    pub fn from_process(args: Vec<String>) -> Self {
+        Invocation {
+            args,
+            cwd: paths::getwd(),
+            env: Environ::from_process().shell,
+        }
+    }
+}
+
+/// What the command printed and its exit code.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Output {
+    pub stdout: String,
+    pub stderr: String,
+    pub code: i32,
+}
+
+/// Runs `krate config` (args start with "config").
+pub fn run_config(inv: &Invocation) -> Output {
+    let mut out = Output::default();
+    let (flags, args) = match parse_flags(&inv.args) {
+        Ok(v) => v,
+        Err(msg) => {
+            out.stderr = msg;
+            out.code = 1;
+            return out;
+        }
+    };
+    if args.len() >= 2 && (args[1] == "--help" || args[1] == "-h") {
+        out.stdout = USAGE.to_string();
+        return out;
+    }
+    if flags.schema {
+        out.stdout = format!("{}\n", crate::schema_json());
+        return out;
+    }
+    match load_config(inv, &flags, &args, &mut out.stderr) {
+        Ok((_, cfg)) => {
+            out.stdout = format!("{}\n", cfg.to_json());
+        }
+        Err(LoadFail::Config(e)) => {
+            let _ = writeln!(
+                out.stderr,
+                "{C_RED}Config error:{C_RESET} {}",
+                format_config_error(&e)
+            );
+            out.code = 1;
+        }
+        Err(LoadFail::Env(e)) => {
+            let _ = writeln!(out.stderr, "{C_RED}Env error:{C_RESET} {e}");
+            out.code = 1;
+        }
+    }
+    out
+}

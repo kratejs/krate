@@ -1,0 +1,7 @@
+{
+  "$schema": "./.krate/config.schema.json",
+  "outDir": "out",
+  "devServer": { "port": 5000, "overlay": false },
+  "markdown": { "codeTheme": { "light": "github", "dark": "dracula" }, "math": true },
+  "cache": { "adapter": "memory", "options": { "n": 1.25e3 } }
+}

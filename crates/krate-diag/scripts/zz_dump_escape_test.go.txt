@@ -1,0 +1,74 @@
+package escape
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestZZDump writes escape fixtures. KRATE_DUMP_DIR names the output directory.
+// Strings are base64 so invalid UTF-8 survives the JSON round trip.
+func TestZZDump(t *testing.T) {
+	dir := os.Getenv("KRATE_DUMP_DIR")
+	if dir == "" {
+		t.Skip("KRATE_DUMP_DIR not set")
+	}
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	inputs := []string{
+		"", "plain", "hello world", "a", " ", "<", ">", "&", "\"", "'", "`", "\\", "/",
+		`<script>alert("x")</script>`, "</script>", "</SCRIPT>", "</ScRiPt >", "<!--", "-->", "--!>", "<!-- x -->",
+		"${x}", "`${a}`", "$", "${", "a${b}c", "\\${x}",
+		"\x00", "a\x00b", "\x001", "\x01\x02\x03\x1f\x7f", "\x1f", "a\x1fb", "\b\f\v", "\t\n\r", "line1\nline2\r\nline3",
+		" ", " ", "a b c", "\u0085", "\ufeff", "�", "é", "café", "中文",
+		"\U0001F600", "a\U0001F600b", "\U0001F468‍\U0001F469‍\U0001F467", "\U00010000", "\U0010FFFF",
+		"\xff", "\xc3", "\xc3\x28", "a\xe2\x82b", "\xed\xa0\x80",
+		"a & b", "it's", "O'Reilly & \"Sons\"", "50%", "100%25", "%3E", "%", "k%00", "a%3Cb",
+		"a-->b", "<!--x--!>", "r0.c1", "item-1:key-2", "<%>", "%<>\x00\x1f",
+		"javascript:alert(1)", "JaVaScRiPt:alert(1)", " javascript:alert(1)", "data:text/html,<script>x</script>",
+		"http://example.com/a b?c=d&e=f#g", "https://münchen.de/päth", "https://例え.jp/", "//evil.com", "/path with spaces",
+		"mailto:a@b.c?subject=x&body=<y>", "vbscript:x", "\tjavascript:x",
+		strings.Repeat("a", 5000), strings.Repeat("<&>\"'", 1000), strings.Repeat(" ", 100), strings.Repeat("\\", 257),
+		"a\\nb", "a\\\\nb", "a\\tb", "say \\`hi\\`", "\\x41\\u0042\\u{43}", "a\\\nb", "a\\\r\nb", "a\\\rb", "x\\", "\\",
+		"\\n\\t\\r\\b\\f\\v\\0", "\\'\\\"\\`\\$\\\\", "\\z", "\\q\\w", "\\x", "\\x4", "\\xZZ", "\\x4G", "\\xff", "\\xC3\\xA9", "\\xc3\\x28", "\\x00",
+		"\\u", "\\u0", "\\u004", "\\u0041", "\\u00e9", "\\u00E9", "\\u12345", "\\uD83D\\uDE00", "\\uD83D", "\\uDE00", "\\uD83Dx", "\\uD83D\\u0041", "\\uD83D\\uD83D",
+		"\\uD83D\\uDE0", "\\uD83D\\uDE00x", "a\\uD83D\\uDE00", "\\uD800\\uDC00", "\\uDBFF\\uDFFF", "\\u{", "\\u{}", "\\u{41}", "\\u{1F600}", "\\u{10FFFF}", "\\u{110000}",
+		"\\u{D800}", "\\u{zz}", "\\u{41", "\\u{FFFFFFFF}", "\\u{100000000}", "\\u{ffffffffffffffff}", "\\u{10000000000000000000}", "\\u{0000000000041}", "\\u{+41}", "\\u{4_1}", "\\u{-1}",
+		"\\u{7FFFFFFF}", "\\u{80000041}", "\\u{FFFFFFFFFFFFFF41}", "\\u{8000000000000041}", "\\u{1_0}",
+		"\\0", "\\01", "\\00", "a\\0b", "\\8", "\\9",
+		"\\é", "\\ ", "\\\U0001F600", "\\xé", "\\uéééé", "\\u00é9",
+		"no escapes here", "trailing backslash\\", "double\\\\", "triple\\\\\\", "\\\\\\n",
+	}
+	type fn struct {
+		name string
+		f    func(string) string
+	}
+	fns := []fn{
+		{"html", HTML}, {"html_attr", HTMLAttr}, {"text", Text}, {"comment", Comment},
+		{"js_string", JSString}, {"js_string_dq", JSStringDQ},
+		{"unescape_js_string", UnescapeJSString}, {"template_raw", TemplateRaw},
+	}
+	type c struct {
+		Input   string            `json:"input"`
+		Valid   bool              `json:"valid_utf8"`
+		Outputs map[string]string `json:"outputs"`
+	}
+	var cases []c
+	for _, in := range inputs {
+		cc := c{Input: b64(in), Valid: strings.ToValidUTF8(in, "") == in, Outputs: map[string]string{}}
+		for _, f := range fns {
+			cc.Outputs[f.name] = b64(f.f(in))
+		}
+		cases = append(cases, cc)
+	}
+	data, err := json.MarshalIndent(cases, "", " ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "escape_cases.json"), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%d cases", len(cases))
+}

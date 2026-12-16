@@ -1,0 +1,5 @@
+{
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mConfig error:\u001b[0m config $ROOT/krate.config.ts: evaluating config: plain string from boom\n"
+}

@@ -1,0 +1,5 @@
+{
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mConfig error:\u001b[0m invalid config: auth.providers[0]: auth.providers[0].options.clientSecret would put a secret in the compiled bundle; set it with an environment variable such as AUTH_GITHUB_SECRET instead\n"
+}

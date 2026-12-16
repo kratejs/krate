@@ -1,0 +1,5 @@
+{
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mConfig error:\u001b[0m config krate.config.ts: viewTransitions: expected \"auto\" or \"off\", got \"sometimes\"\n"
+}

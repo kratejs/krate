@@ -1,0 +1,1 @@
+{ "compilerOptions": { "experimentalDecorators": true, "paths": { "base/*": ["./base/*"] } } }

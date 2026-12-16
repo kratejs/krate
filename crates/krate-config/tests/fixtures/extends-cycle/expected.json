@@ -1,0 +1,5 @@
+{
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mConfig error:\u001b[0m extends \"./a.ts\": extends \"./krate.config.ts\": config extends cycle at $ROOT/krate.config.ts\n"
+}

@@ -1,0 +1,5 @@
+{
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[31mConfig error:\u001b[0m parsing config $ROOT/krate.config.ts: config uses imports/requires but could not be evaluated. This usually means a dependency isn't installed - run `npm install` in the project root. Underlying error: evaluating config: bundling entry:\nkrate.config.ts:1:18: Could not resolve \"krate-fixture-not-installed\"\n\n"
+}

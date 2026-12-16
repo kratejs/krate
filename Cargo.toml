@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/krate-diag",
   "crates/krate-config",
+  "crates/krate-jseval",
   "crates/krate-frontend",
   "crates/krate-css",
   "crates/krate-ir",
@@ -31,6 +32,7 @@ all = { level = "warn", priority = -1 }
 [workspace.dependencies]
 krate-diag = { path = "crates/krate-diag" }
 krate-config = { path = "crates/krate-config" }
+krate-jseval = { path = "crates/krate-jseval" }
 krate-frontend = { path = "crates/krate-frontend" }
 krate-css = { path = "crates/krate-css" }
 krate-ir = { path = "crates/krate-ir" }
