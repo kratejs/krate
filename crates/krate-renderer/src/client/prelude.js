@@ -13,26 +13,31 @@
 // - Hydration (`hydrateRoot`) adopts the server-rendered DOM the same way.
 
 import {
+  adoptRange,
   adoptValue,
   appendChild,
   createContext as krateCreateContext,
   createEffect,
   createEffectDeps,
-  createRoot,
   createMemo,
   createSignal,
   disposeNode,
   h,
   insertAt,
+  krateAttachRef,
+  krateContextGetter,
   krateEventRoot,
   krateGetOwner,
   krateList,
+  krateLookup,
   krateMountFields,
-  krateRefsFlush,
-  krateRefsHold,
+  krateOwn,
+  krateProvide,
+  krateProvideContext,
+  krateRefsBatch,
+  krateRefsCommit,
   krateSetOwner,
   krateSetRef,
-  krateBindRef,
   krateTrackNode,
   krateUnmount,
   krateWithOwner,
@@ -49,9 +54,11 @@ import {
   __krateBindFormAction,
   __krateFormStatusMount,
   __krateClass,
+  attachOwner,
+  componentOwner,
   createOwner,
+  krateHandleError,
   runWithOwner,
-  handleError,
   unmountOwner,
   onCleanup,
 } from 'krate:runtime';
@@ -87,7 +94,7 @@ function markers() {
 
 // Markers of a region that an enclosing re-render left behind.
 function dropStale(c) {
-  while (c.next && c.next.nodeType === 8 && c.next[MARK]) {
+  while (c.next && c.next !== c.end && c.next.nodeType === 8 && c.next[MARK]) {
     const n = c.next;
     c.next = n.nextSibling;
     disposeNode(n);
@@ -112,37 +119,29 @@ function ranged(fill) {
     mount() {
       const [s, e] = markers();
       const f = fragment([s, e]);
-      fill(s, e, null);
+      krateRefsBatch(() => fill(s, e, null));
       return f;
     },
     adopt(c) {
       dropStale(c);
       const [s, e] = markers();
       insertAt(c, s);
-      const inner = { parent: c.parent, next: s.nextSibling };
-      inner.next = c.next;
-      fill(s, e, inner);
+      const inner = { parent: c.parent, next: c.next, end: c.end };
+      krateRefsBatch(() => fill(s, e, inner));
       insertAt(inner, e);
       c.next = e.nextSibling;
     },
   };
 }
 
-/**
- * Binds `value` to the nodes between s and e, rebuilding what does not
- * match and removing what is left. Adoption skips comments, so a
- * temporary element stops it at e.
- */
-function bindRange(s, e, value) {
-  const stop = document.createElement('krate-end');
-  e.parentNode.insertBefore(stop, e);
-  const c = { parent: e.parentNode, next: s.nextSibling };
-  try {
-    adoptValue(value, c);
-    removeRest(c, stop);
-  } finally {
-    stop.parentNode.removeChild(stop);
-  }
+// A value that ties a component's unmount to its nodes (see krateOwn):
+// anything but an element or an adoptable gets markers.
+function owned(value) {
+  if (value && typeof value === 'object' && (value.__kv === 1 || value.__ka === 1 || value.nodeType === 1)) return value;
+  return ranged((s, e, cursor) => {
+    if (cursor) adoptValue(value, cursor);
+    else adoptRange(value, s, e);
+  });
 }
 
 // Inputs built on the client get their value through the DOM property,
@@ -176,7 +175,7 @@ function region(read, build) {
         v = withOwner(owner, () => withVNodes(read));
       } catch (err) {
         if (isSuspend(err)) {
-          const b = boundaryOf(owner);
+          const b = krateLookup(SUSPENSE, owner);
           if (b) b.suspend(err.thenable);
           const again = () => setRetry((n) => n + 1);
           err.thenable.then(again, again);
@@ -193,13 +192,14 @@ function region(read, build) {
           if (!first) {
             for (let n = s.nextSibling; n && n !== e; n = n.nextSibling) disposeNode(n);
           }
-          const tree = withVNodes(() => build(v));
-          if (first && cursor) adoptValue(tree, cursor);
-          else {
-            bindRange(s, e, tree);
-            mountFields(s, e);
-            if (s.isConnected) flushRefs();
-          }
+          krateRefsBatch(() => {
+            const tree = withVNodes(() => build(v));
+            if (first && cursor) adoptValue(tree, cursor);
+            else {
+              adoptRange(tree, s, e);
+              mountFields(s, e);
+            }
+          });
         }),
       );
       first = false;
@@ -241,7 +241,7 @@ export function or(test, b) {
   return select(
     () => {
       const v = test();
-      return v ? v : false;
+      return v || false;
     },
     (s) => (s === false ? b() : s),
   );
@@ -278,29 +278,23 @@ export function list(items, key, render, mode) {
       if (!isSuspend(err)) throw err;
       // The items wait for a promise: the boundary shows its fallback and
       // the rows stay until the read succeeds.
-      const b = boundaryOf(owner);
+      const b = krateLookup(SUSPENSE, owner);
       if (b) b.suspend(err.thenable);
       const again = () => setRetry((n) => n + 1);
       err.thenable.then(again, again);
       return last;
     }
   };
-  return krateList(read, key, capture(render), mode);
+  const row = capture(render);
+  return krateList(read, key, (...args) => krateRefsBatch(() => row(...args)), mode);
 }
 
 /**
- * The value a component renders when it is not a single element: its
- * instance is unmounted with these nodes.
+ * The value a component renders when it is not a single element. The
+ * runtime unmounts the instance with its nodes (krateOwn, applied by h()).
  */
 export function root(value) {
-  const owner = krateGetOwner();
-  return ranged((s, e, cursor) => {
-    krateTrackNode(s, () => krateUnmount(owner));
-    withOwner(owner, () => {
-      if (cursor) adoptValue(value, cursor);
-      else bindRange(s, e, value);
-    });
-  });
+  return owned(value);
 }
 
 // Elements.
@@ -316,11 +310,11 @@ export function el(type, props) {
     props: props || {},
     mount() {
       const f = document.createDocumentFragment();
-      appendChild(f, instantiate(node, false));
+      krateRefsBatch(() => appendChild(f, instantiate(node, false)));
       return f;
     },
     adopt(c) {
-      adoptValue(instantiate(node, true), c);
+      krateRefsBatch(() => adoptValue(instantiate(node, true), c));
     },
   };
   return node;
@@ -351,7 +345,7 @@ function isSuspend(err) {
 
 function placeholder(thenable, retry, owner) {
   const marker = document.createComment('');
-  const boundary = boundaryOf(owner);
+  const boundary = krateLookup(SUSPENSE, owner);
   const settle = () => {
     let next;
     try {
@@ -364,9 +358,11 @@ function placeholder(thenable, retry, owner) {
       }
       throw err;
     }
-    const f = document.createDocumentFragment();
-    withDOM(() => appendChild(f, next));
-    if (marker.parentNode) marker.parentNode.replaceChild(f, marker);
+    krateRefsBatch(() => {
+      const f = document.createDocumentFragment();
+      withDOM(() => appendChild(f, next));
+      if (marker.parentNode) marker.parentNode.replaceChild(f, marker);
+    });
   };
   thenable.then(settle, settle);
   if (boundary) boundary.suspend(thenable);
@@ -461,7 +457,7 @@ export function rest(src, omit) {
   const out = {};
   if (src == null) return out;
   for (const k of Object.keys(src)) {
-    if (omit.indexOf(k) !== -1) continue;
+    if (omit.includes(k)) continue;
     Object.defineProperty(out, k, { enumerable: true, configurable: true, get: () => src[k] });
   }
   return out;
@@ -477,52 +473,13 @@ export function init(v) {
   return typeof v === 'function' ? v() : v;
 }
 
-// Refs.
-
-// Runs fn in its own root: effects a ref callback creates outlive the
-// callback (the runtime calls refs inside a throwaway tracking scope).
-function rooted(fn) {
-  return createRoot((dispose) => {
-    fn();
-    return dispose;
-  });
-}
-
-// Refs of elements built on the client attach once the element is in the
-// document with its children, as React attaches them in the commit.
-const pendingRefs = [];
-let refsQueued = false;
-
-function flushRefs() {
-  refsQueued = false;
-  // A ref of content that is not in the document yet (a Suspense boundary
-  // still showing its fallback) waits for a later flush.
-  const waiting = [];
-  for (const p of pendingRefs.splice(0)) {
-    if (p.dead) continue;
-    if (p.el.isConnected) p.undo = krateSetRef(p.r, p.el);
-    else waiting.push(p);
-  }
-  pendingRefs.push(...waiting);
-}
+// Refs. The runtime attaches an element's ref once the element is in the
+// document with its children (krateRefsBatch), and a ref callback is a
+// scope: effects it creates live until the ref detaches.
 
 /** An element's ref. */
 export function ref(r) {
-  if (!r) return r;
-  return (el) => {
-    if (!el) return undefined;
-    if (el.isConnected) return krateSetRef(r, el);
-    const p = { r, el, dead: false, undo: null };
-    pendingRefs.push(p);
-    if (!refsQueued) {
-      refsQueued = true;
-      queueMicrotask(flushRefs);
-    }
-    return () => {
-      p.dead = true;
-      if (p.undo) p.undo();
-    };
-  };
+  return r;
 }
 
 /** Several refs on one element. */
@@ -543,27 +500,14 @@ export function bindRef(get) {
   return (el) => {
     if (!el) return undefined;
     let undo = null;
-    const attach = (r) => {
-      undo = r ? krateSetRef(r, el) : null;
-    };
-    attach(untrack(get));
-    const stop = createRoot((dispose) => {
-      let first = true;
-      createEffect(() => {
-        const r = get();
-        if (first) {
-          first = false;
-          return;
-        }
-        untrack(() => {
-          if (undo) undo();
-          attach(r);
-        });
+    createEffect(() => {
+      const r = get();
+      untrack(() => {
+        if (undo) undo();
+        undo = r ? krateSetRef(r, el) : null;
       });
-      return dispose;
     });
     return () => {
-      stop();
       if (undo) undo();
     };
   };
@@ -571,21 +515,21 @@ export function bindRef(get) {
 
 /** A spread that can change, applied to the element. */
 export function spreadRef(get) {
-  return (el) => (el ? rooted(() => krateSpread(el, get)) : undefined);
+  return (el) => {
+    if (el) krateSpread(el, get);
+  };
 }
 
 /** `dangerouslySetInnerHTML` that can change. */
 export function innerHTML(get) {
-  return (el) =>
-    el
-      ? rooted(() =>
-          createEffect(() => {
-            const v = get();
-            const html = v && v.__html != null ? String(v.__html) : '';
-            if (el.innerHTML !== html) el.innerHTML = html;
-          }),
-        )
-      : undefined;
+  return (el) => {
+    if (!el) return;
+    createEffect(() => {
+      const v = get();
+      const html = v && v.__html != null ? String(v.__html) : '';
+      if (el.innerHTML !== html) el.innerHTML = html;
+    });
+  };
 }
 
 /** `autoFocus`: React focuses the element when it mounts. */
@@ -597,17 +541,12 @@ export function autoFocus(get) {
   };
 }
 
-/** A select's value is applied once its options are in place. */
-export function selectValue(get) {
-  return (el) => {
-    if (!el) return;
-    queueMicrotask(() => {
-      const v = untrack(get);
-      if (v == null) return;
-      const want = Array.isArray(v) ? v.map(String) : [String(v)];
-      for (const o of el.options) o.selected = want.indexOf(o.value) !== -1;
-    });
-  };
+/**
+ * A select's value: the runtime applies `value` and `defaultValue` once the
+ * options are in place, so nothing is left to do here.
+ */
+export function selectValue() {
+  return null;
 }
 
 /** useImperativeHandle */
@@ -615,9 +554,7 @@ export function imperativeHandle(ref, create, deps) {
   createEffectDeps(() => (ref ? krateSetRef(ref, create()) : undefined), deps, 'layout');
 }
 
-// Context, through the instance tree.
-
-const providers = new WeakMap();
+// Context, through the instance tree (the runtime's owner-based context).
 
 /** createContext */
 export function context(defaultValue) {
@@ -626,39 +563,19 @@ export function context(defaultValue) {
   return ctx;
 }
 
-/** Renders `build()` with `ctx` provided as `get()`. */
+/** Renders `build()` in an instance that provides `ctx` as `get()`. */
 export function provide(ctx, get, build) {
-  const owner = krateGetOwner();
-  let inner = null;
-  return ranged((s, e, cursor) => {
-    const { value } = withOwner(owner, () =>
-      krateWithOwner(() => {
-        inner = krateGetOwner();
-        providers.set(inner, { ctx, get });
-        return withVNodes(build);
-      }),
-    );
-    krateTrackNode(s, () => krateUnmount(inner));
-    withOwner(inner, () => {
-      if (cursor) adoptValue(value, cursor);
-      else bindRange(s, e, value);
-    });
+  const { value, owner } = krateWithOwner(() => {
+    krateProvideContext(ctx, get);
+    return withVNodes(build);
   });
-}
-
-function lookup(ctx) {
-  for (let o = krateGetOwner(); o; o = o.parent) {
-    const p = providers.get(o);
-    if (p && p.ctx === ctx) return p.get;
-  }
-  return null;
+  return krateOwn(owned(value), owner);
 }
 
 /** useContext: a getter of the nearest provided value. */
 export function useContext(ctx) {
   if (!ctx) return () => undefined;
-  const get = lookup(ctx);
-  return get || (() => ctx.defaultValue);
+  return krateContextGetter(ctx);
 }
 
 /** `<Ctx.Consumer>{(value) => ...}</Ctx.Consumer>` */
@@ -704,10 +621,10 @@ export function portal(build, target) {
   };
   return {
     __ka: 1,
-    mount,
+    mount: () => krateRefsBatch(mount),
     adopt(c) {
       dropStale(c);
-      insertAt(c, mount());
+      insertAt(c, krateRefsBatch(mount));
     },
   };
 }
@@ -737,16 +654,16 @@ export function hoist(build) {
   };
   return {
     __ka: 1,
-    mount,
+    mount: () => krateRefsBatch(mount),
     adopt(c) {
       dropStale(c);
       // The server wrote the tag in place: it moves to the head.
       const n = c.next;
-      if (n && n.nodeType === 1 && /^(title|meta|link)$/.test(n.localName)) {
+      if (n && n !== c.end && n.nodeType === 1 && /^(title|meta|link)$/.test(n.localName)) {
         c.next = n.nextSibling;
         n.parentNode.removeChild(n);
       }
-      insertAt(c, mount());
+      insertAt(c, krateRefsBatch(mount));
     },
   };
 }
@@ -758,17 +675,9 @@ export function flushSync(fn) {
   return v;
 }
 
-// Suspense.
+// Suspense. A boundary is provided to the instances under it.
 
-const suspenseBoundaries = new WeakMap();
-
-function boundaryOf(owner) {
-  for (let o = owner; o; o = o.parent) {
-    const b = suspenseBoundaries.get(o);
-    if (b) return b;
-  }
-  return null;
-}
+const SUSPENSE = Symbol('krate.client.suspense');
 
 /** Thrown by a read of a pending promise. */
 class Suspend {
@@ -829,7 +738,7 @@ export function suspense(fallback, content) {
     mount() {
       const [s, e] = markers();
       const f = fragment([s, e]);
-      start(s, e);
+      krateRefsBatch(() => start(s, e));
       return f;
     },
     adopt(c) {
@@ -850,7 +759,7 @@ export function suspense(fallback, content) {
       const [s, e] = markers();
       insertAt(c, s);
       insertAt(c, e);
-      start(s, e);
+      krateRefsBatch(() => start(s, e));
     },
   };
   function start(s, e) {
@@ -859,7 +768,7 @@ export function suspense(fallback, content) {
     // Suspensions while the content is first built are collected, then
     // handed to the boundary once it knows which side shows first.
     const early = [];
-    suspenseBoundaries.set(inner, { suspend: (t) => early.push(t) });
+    krateProvide(SUSPENSE, { suspend: (t) => early.push(t) }, inner);
     const body = document.createDocumentFragment();
     withOwner(inner, () => withDOM(() => appendChild(body, content())));
     const fb = document.createDocumentFragment();
@@ -899,7 +808,7 @@ export function suspense(fallback, content) {
         }
         parent.insertBefore(stash, e);
         stash = null;
-        flushRefs();
+        krateRefsCommit();
         return;
       }
       if (!show) {
@@ -919,22 +828,12 @@ export function suspense(fallback, content) {
       }
     };
     const boundary = createBoundary('client', swap, { anchor: s, initialContent: early.length === 0 });
-    suspenseBoundaries.set(inner, boundary);
+    krateProvide(SUSPENSE, boundary, inner);
     for (const t of early) boundary.suspend(t);
   }
 }
 
 // Class components.
-
-const classOwners = new WeakMap();
-
-function boundaryOwnerOf(owner) {
-  for (let o = owner; o; o = o.parent) {
-    const b = classOwners.get(o);
-    if (b) return b;
-  }
-  return null;
-}
 
 function nameOf(type) {
   return (type && (type.displayName || type.name)) || 'Component';
@@ -942,19 +841,11 @@ function nameOf(type) {
 
 /**
  * The instance behind a lowered class component: the runtime's class
- * controller, in an owner of the error-boundary tree that follows the
- * component instances.
+ * controller, in an owner attached to the component instance, so the
+ * error-boundary tree follows the component instances.
  */
 export function classInstance(props, getState, setState, spec) {
-  if (!routeError) {
-    routeError = (err, owner, type) => {
-      const b = boundaryOwnerOf(owner);
-      if (!b) return false;
-      handleError(err, createOwner(nameOf(type), b));
-      return true;
-    };
-  }
-  const component = krateGetOwner();
+  if (!routeError) routeError = (err, owner, type) => krateHandleError(err, owner, nameOf(type));
   if (spec.getDerivedStateFromProps) {
     // React derives state from the props before the first render too.
     const p = {};
@@ -965,53 +856,19 @@ export function classInstance(props, getState, setState, spec) {
     const d = spec.getDerivedStateFromProps(p, cur);
     if (d != null) setState({ ...cur, ...d });
   }
-  const owner = createOwner(spec.name || 'Component', boundaryOwnerOf(component));
-  classOwners.set(component, owner);
+  const owner = createOwner(spec.name || 'Component', componentOwner());
+  attachOwner(owner);
   const inst = runWithOwner(owner, () => __krateClass(props, getState, setState, spec));
   onCleanup(() => unmountOwner(owner));
   return inst;
 }
 
-/** Wraps an effect so what it throws reaches the nearest error boundary. */
+/**
+ * An effect's setup. The runtime routes what it throws (and React's update
+ * depth error) to the nearest error boundary of the component instance.
+ */
 export function guard(fn) {
-  const owner = krateGetOwner();
-  const route = (err) => {
-    if (routeError && routeError(err, owner, null)) return;
-    throw err;
-  };
-  // React stops an effect that keeps updating its own dependencies after 50
-  // nested updates and reports it to the nearest error boundary.
-  let runs = 0;
-  let reset = false;
-  return () => {
-    if (++runs > 50) {
-      runs = 0;
-      route(new Error('Maximum update depth exceeded. This can happen when a component calls setState inside useEffect or useLayoutEffect, and the dependencies change on every render.'));
-      return undefined;
-    }
-    if (!reset) {
-      reset = true;
-      setTimeout(() => {
-        runs = 0;
-        reset = false;
-      }, 0);
-    }
-    let ret;
-    try {
-      ret = fn();
-    } catch (err) {
-      route(err);
-      return undefined;
-    }
-    if (typeof ret !== 'function') return ret;
-    return () => {
-      try {
-        ret();
-      } catch (err) {
-        route(err);
-      }
-    };
-  };
+  return fn;
 }
 
 // Actions.
@@ -1053,7 +910,8 @@ export function withStatus(value, status) {
     const prev = value.props && value.props.ref;
     value.props = spread(value.props, { ref: ref(prev ? refs(prev, status.ref) : status.ref) });
   } else if (value && value.nodeType === 1) {
-    ref(status.ref)(value);
+    // Attached (in a microtask at the latest) once the node is in its form.
+    krateRefsBatch(() => krateAttachRef(value, status.ref, undefined, 'now'));
   }
   return value;
 }
@@ -1062,16 +920,14 @@ export function withStatus(value, status) {
 
 /** An attribute set through the DOM (an option's value). */
 export function attr(name, get) {
-  return (node) =>
-    node
-      ? rooted(() =>
-          createEffect(() => {
-            const v = get();
-            if (v == null || v === false) node.removeAttribute(name);
-            else node.setAttribute(name, v === true ? '' : String(v));
-          }),
-        )
-      : undefined;
+  return (node) => {
+    if (!node) return;
+    createEffect(() => {
+      const v = get();
+      if (v == null || v === false) node.removeAttribute(name);
+      else node.setAttribute(name, v === true ? '' : String(v));
+    });
+  };
 }
 
 /** createRef */
@@ -1086,13 +942,13 @@ export function createRef() {
 export function hydrateRoot(Component, props, container) {
   const node = typeof container === 'string' ? document.getElementById(container) : container;
   if (!node) return;
-  krateRefsHold();
-  const tree = withVNodes(() => el(Component, props || {}));
-  const c = { parent: node, next: node.firstChild };
-  adoptValue(tree, c);
-  removeRest(c, null);
-  krateRefsFlush();
-  flushRefs();
+  // Refs attach when the whole tree is bound, as in React's commit.
+  krateRefsBatch(() => {
+    const tree = withVNodes(() => el(Component, props || {}));
+    const c = { parent: node, next: node.firstChild };
+    adoptValue(tree, c);
+    removeRest(c, null);
+  });
   krateMountFields(node);
 }
 

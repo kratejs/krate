@@ -321,6 +321,38 @@ intact and serve as the live compatibility oracle throughout the migration.
   `useOptimistic` keeps a function state, `useSyncExternalStore` needs a
   server snapshot, discovery follows returned local bindings, and child
   flattening has a page-level work budget.
+- **Runtime protocol (fixed in `@krate/runtime`, used by the helpers):**
+  - Ref timing: `h()` applies `ref` and a `select`'s `value`/`defaultValue`
+    after the element's children (also when adopting).
+    `krateRefsBatch(fn)` queues the refs registered meanwhile and attaches
+    them when fn returns, in creation order (children before parents), once
+    their element is in the document; `krateRefsCommit()` retries the ones
+    still detached (Suspense reveal). Outside a batch refs attach at once.
+  - Ref scopes: an attached callback ref runs in its own root under the
+    element's component, so effects it creates live until it detaches.
+  - Owner-based context: `krateProvide(key, value, owner?)` and
+    `krateLookup(key, owner?)` on the component instances of `h()` and
+    `krateWithOwner`; `krateProvideContext(ctx, get)` and
+    `krateContextGetter(ctx)` (instance providers, then the stack
+    `Provider`, then the default). No wrapper element. The helpers also
+    find Suspense boundaries this way.
+  - Bounded adoption: `AdoptCursor.end` stops claims (comments included)
+    at a node; `adoptRange(value, start, end)` re-binds a region between
+    its markers. List rows adopt within their markers too.
+  - Unmount ownership: a component that returns an adoptable (region,
+    list, portal) is unmounted with its first node, and the adoptable
+    mounts or adopts under the component (`krateOwn(value, owner)`, which
+    `h()` applies to every component's return value).
+  - Unified owner tree (classes feature): `attachOwner(owner)` attaches a
+    boundary-tree owner to the current component instance;
+    `componentOwner()` finds the nearest one; `krateHandleError(err,
+    instance?, name?)` routes to its boundaries. Hook effect errors, errors
+    of effects created outside `runWithOwner` and the scheduler's update
+    loop error go through it.
+  - Update depth: effects.ts counts commits caused by the previous commit's
+    layout setups and, past React's 50, drops the updating component's
+    effects and reports "Maximum update depth exceeded" to its error
+    boundary (or throws), so a boundary can catch it.
 - **Server HTML for class components, `React.lazy` and `useId`:**
   - krate-eval: host functions can be constructors (`HostFunction::
     construct`), so a class can extend one; `super()` constructs through
@@ -383,10 +415,6 @@ intact and serve as the live compatibility oracle throughout the migration.
     client ids.
   - Islands: a page hydrates as one root; per-island hydration (boundary
     markers are written) needs the bundler stage.
-  - The runtime protocol pain points (refs attach before children in
-    `h()`, `select`/`option` props applied before children, effects created
-    in a ref callback are disposed at once, stack-based context and
-    `Provider`'s wrapper element) are worked around in the client helpers.
   - The old gate (`packages/benchmark/fixtures/krate`) needs multi-module
     bundling and moved to Stage 6.
 
