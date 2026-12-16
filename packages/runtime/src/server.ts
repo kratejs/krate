@@ -486,6 +486,7 @@ function actionEndpoint(action: any, name: string): string {
 }
 
 function setAttr(key: string, val: any): string {
+  if (/^on[a-z]/i.test(key) || key.startsWith("__")) return "";
   if (key === "children" || key === "key" || key === "ref" || key === "dangerouslySetInnerHTML") return "";
   const name = ATTR_ALIASES[key] || key;
   if (val == null || val === false) return "";
@@ -502,7 +503,6 @@ function setAttr(key: string, val: any): string {
     const css = styleString(val as Record<string, unknown>);
     return css ? ` style="${escapeHTML(css)}"` : "";
   }
-  if (key.startsWith("on") || key.startsWith("__")) return "";
   let text = String(val);
   if (URL_ATTRS.has(name.toLowerCase()) && JS_URL.test(text)) text = BLOCKED_URL;
   return ` ${name}="${escapeHTML(text)}"`;
@@ -1304,7 +1304,7 @@ function linkAttributes(props: Record<string, any>): Record<string, string> {
   for (const [key, v] of Object.entries(rest)) {
     const name = ATTR_ALIASES[key] || key;
     if (name in attrs || v == null || v === false || typeof v === "function") continue;
-    if (key === "key" || key === "ref" || key === "className" || key === "dangerouslySetInnerHTML" || key.startsWith("on") || key.startsWith("__")) continue;
+    if (key === "key" || key === "ref" || key === "className" || key === "dangerouslySetInnerHTML" || /^on[a-z]/i.test(key) || key.startsWith("__")) continue;
     if (key === "style" && typeof v === "object") {
       const css = styleString(v as Record<string, unknown>);
       if (css) attrs.style = css;
@@ -1346,7 +1346,7 @@ export function Image(props: { src?: string; alt?: string; width?: number; heigh
   const { priority } = props;
   for (const [key, v] of Object.entries(props)) {
     if (v == null || v === false || typeof v === "function" || IMAGE_ONLY_PROPS.has(key)) continue;
-    if (key === "key" || key === "ref" || key === "dangerouslySetInnerHTML" || key.startsWith("on") || key.startsWith("__")) continue;
+    if (key === "key" || key === "ref" || key === "dangerouslySetInnerHTML" || /^on[a-z]/i.test(key) || key.startsWith("__")) continue;
     const name = ATTR_ALIASES[key] || key;
     if (key === "style" && typeof v === "object") {
       const css = styleString(v as Record<string, unknown>);

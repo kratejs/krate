@@ -303,6 +303,9 @@ export function krateEventName(prop: string): [name: string, capture: boolean] {
  * (`onClick`, `onChangeCapture`, ...) on `el`.
  */
 export function krateOn(el: Element, prop: string, fn: ((e: KrateSyntheticEvent<any>) => unknown) | null | undefined): void {
+  if (el.hasAttribute(prop)) el.removeAttribute(prop);
+  const lower = prop.toLowerCase();
+  if (lower !== prop && el.hasAttribute(lower)) el.removeAttribute(lower);
   const [name, capture] = krateEventName(prop);
   const node = el as unknown as KNode;
   const table = node.__kh || (node.__kh = {});

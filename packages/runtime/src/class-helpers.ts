@@ -4,6 +4,8 @@
 // those npm packages. The compiler folds literal calls at build time; these
 // runtime versions cover dynamic cases.
 
+import { krateOn } from './events.js';
+
 export type ClassValue =
   | string
   | number
@@ -445,6 +447,10 @@ function applySlotProps(node: Node, props: Record<string, unknown>): void {
   for (const key of Object.keys(props)) {
     if (key === 'children' || key === 'ref') continue;
     const value = props[key];
+    if (/^on[a-z]/i.test(key)) {
+      krateOn(node, key, value as Parameters<typeof krateOn>[2]);
+      continue;
+    }
     if (value == null || value === false) continue;
     if (key === 'class' || key === 'className') {
       const existing = node.getAttribute('class');
@@ -456,10 +462,6 @@ function applySlotProps(node: Node, props: Record<string, unknown>): void {
       for (const [prop, val] of Object.entries(value as Record<string, unknown>)) {
         (node as HTMLElement).style.setProperty(kebab(prop), String(val));
       }
-      continue;
-    }
-    if (key.startsWith('on') && typeof value === 'function') {
-      (node as unknown as Record<string, unknown>)[key] = value;
       continue;
     }
     if (value === true) {

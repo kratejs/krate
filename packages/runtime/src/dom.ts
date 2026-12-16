@@ -375,6 +375,10 @@ export function krateApplyStyle(el: Element, style: Record<string, unknown>): vo
  * accessor is not shadowed by the early own property.
  */
 export function krateCustomProp(el: Element, key: string, value: unknown): boolean {
+  if (/^on[a-z]/i.test(key)) {
+    krateOn(el, key, value as Parameters<typeof krateOn>[2]);
+    return true;
+  }
   if (el.localName.indexOf('-') < 1 || key.includes('-')) return false;
   const complex = (typeof value === 'object' && value !== null) || typeof value === 'function';
   if (!complex && !(key in el)) return false;
@@ -391,7 +395,7 @@ export function krateCustomProp(el: Element, key: string, value: unknown): boole
 }
 
 function setAttr(el: Element, key: string, value: unknown): void {
-  if (el.localName.indexOf('-') > 0 && key !== 'class' && key !== 'className' && key !== 'style' && key !== 'ref' && key !== 'key' && key !== 'children' && !key.startsWith('on')) {
+  if (el.localName.indexOf('-') > 0 && key !== 'class' && key !== 'className' && key !== 'style' && key !== 'ref' && key !== 'key' && key !== 'children') {
     if (krateCustomProp(el, key, value)) return;
   }
   if (key === 'class' || key === 'className') {
@@ -411,7 +415,7 @@ function setAttr(el: Element, key: string, value: unknown): void {
     } else if (value == null || value === false) {
       el.removeAttribute('style');
     }
-  } else if (key.startsWith('on') && typeof value === 'function') {
+  } else if (/^on[a-z]/i.test(key)) {
     krateOn(el, key, value as Parameters<typeof krateOn>[2]);
   } else if (key === 'value' || key === 'checked' || key === 'selected' || key === 'defaultValue' || key === 'defaultChecked') {
     // Form-control state is a DOM property, not an attribute: setting the
@@ -468,7 +472,7 @@ function applyProps(el: Element, props: Record<string, unknown>, late?: boolean)
     const value = key === 'href' && isLinkProps(props) ? linkHref(props[key]) : props[key];
     if (typeof value === 'function' && (key === 'value' || key === 'checked')) {
       trackEffect(el, krateControl(el, key, value as () => unknown));
-    } else if (typeof value === 'function' && !key.startsWith('on') && key !== 'ref') {
+    } else if (typeof value === 'function' && !/^on[a-z]/i.test(key) && key !== 'ref') {
       trackEffect(el, createEffect(() => setAttr(el, key, (value as () => unknown)())));
     } else {
       setAttr(el, key, value);
@@ -496,19 +500,17 @@ export function krateSpread(el: Element, get: () => Record<string, unknown> | nu
     createEffect(() => {
       const props = get() || {};
       const next = new Set<string>();
+      const prev = spreadKeys.get(el);
+      if (prev) {
+        for (const key of prev) {
+          if (!Object.prototype.propertyIsEnumerable.call(props, key)) setAttr(el, key, undefined);
+        }
+      }
       for (const key of Object.keys(props)) {
         if (key === 'children' || key === 'key' || key === 'dangerouslySetInnerHTML') continue;
         next.add(key);
         const isLink = key === 'href' && (isLinkProps(props) || (el.hasAttribute('data-krate-link') && !('data-krate-no-base' in props)));
         setAttr(el, key, isLink ? linkHref(props[key]) : props[key]);
-      }
-      const prev = spreadKeys.get(el);
-      if (prev) {
-        for (const key of prev) {
-          if (next.has(key)) continue;
-          if (key.startsWith('on')) krateOn(el, key, null);
-          else setAttr(el, key, undefined);
-        }
       }
       spreadKeys.set(el, next);
     })
@@ -822,6 +824,10 @@ function adoptElement(v: KrateVNode, c: AdoptCursor): void {
   if (n && n !== c.end && n.nodeType === 1 && (n as Element).localName.toLowerCase() === v.tag.toLowerCase()) {
     c.next = n.nextSibling;
     const el = n as Element;
+    for (let i = el.attributes.length - 1; i >= 0; i--) {
+      const name = el.attributes[i].name;
+      if (/^on[a-z]/i.test(name)) el.removeAttribute(name);
+    }
     trackVNodeOwners(v, el);
     withOwner(v.o, () => {
       if (v.props) applyProps(el, v.props, false);
