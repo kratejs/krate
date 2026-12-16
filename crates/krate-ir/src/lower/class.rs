@@ -27,6 +27,14 @@ fn decline<'a>(reason: &'static str) -> Abort<'a> {
     Abort::Decline(Decline { reason })
 }
 
+fn outcome(r: R<'_>) -> Outcome<'_> {
+    match r {
+        Ok(v) => Outcome::Value(v),
+        Err(Abort::Throw(v)) => Outcome::Threw(v),
+        Err(Abort::Decline(d)) => Outcome::Declined(d),
+    }
+}
+
 /// A known value, or the abort the outcome stands for.
 fn known(o: Outcome<'_>) -> R<'_> {
     match o {
@@ -38,17 +46,45 @@ fn known(o: Outcome<'_>) -> R<'_> {
 }
 
 impl<'a> Lowerer<'a, '_> {
-    /// Mounts a class component and returns what `render()` returns.
+    /// Mounts a class component and returns what `render()` returns. When
+    /// mounting works but `render()` declines, its return expression is
+    /// evaluated with `this` bound (as a function component is lowered
+    /// from its return expression); the decline comes back with that
+    /// value.
     pub(crate) fn render_class(
         &mut self,
         m: usize,
         class: &Value<'a>,
         props: &Value<'a>,
-    ) -> Outcome<'a> {
-        match self.mount_class(m, class, props) {
-            Ok(v) => Outcome::Value(v),
-            Err(Abort::Throw(v)) => Outcome::Threw(v),
-            Err(Abort::Decline(d)) => Outcome::Declined(d),
+    ) -> (Outcome<'a>, Option<Decline>) {
+        let (render, instance) = match self.mount_class(m, class, props) {
+            Ok(r) => r,
+            Err(e) => return (outcome(Err(e)), None),
+        };
+        match self.call(m, &render, instance.clone(), &[]) {
+            Err(Abort::Decline(d)) => {
+                let ret = render.as_object().and_then(|o| match o.function_node() {
+                    Some(krate_eval::FuncNode::Function(f)) => {
+                        crate::analysis::FunctionRef::Function(f)
+                            .body()
+                            .and_then(|b| match b.statements.last() {
+                                Some(oxc_ast::ast::Statement::ReturnStatement(r)) => {
+                                    r.argument.as_ref()
+                                }
+                                _ => None,
+                            })
+                    }
+                    _ => None,
+                });
+                let Some(ret) = ret else {
+                    return (Outcome::Declined(d), None);
+                };
+                match self.ev(m).eval_in_body(&render, instance, ret) {
+                    Outcome::Value(v) if !v.is_unknown() => (Outcome::Value(v), Some(d)),
+                    _ => (Outcome::Declined(d), None),
+                }
+            }
+            r => (outcome(r), None),
         }
     }
 
@@ -95,7 +131,13 @@ impl<'a> Lowerer<'a, '_> {
         Ok(target)
     }
 
-    fn mount_class(&mut self, m: usize, class: &Value<'a>, props: &Value<'a>) -> R<'a> {
+    /// Mounts an instance: returns its `render` method and the instance.
+    fn mount_class(
+        &mut self,
+        m: usize,
+        class: &Value<'a>,
+        props: &Value<'a>,
+    ) -> R<'a, (Value<'a>, Value<'a>)> {
         let proto = self.get(m, class, "prototype")?;
         let is_react = self.get(m, &proto, "isReactComponent")?;
         if !super::jsx::is_truthy(&is_react) {
@@ -200,7 +242,7 @@ impl<'a> Lowerer<'a, '_> {
         if !self.is_function(m, &render) {
             return Err(decline("class component without render()"));
         }
-        self.call(m, &render, instance, &[])
+        Ok((render, instance))
     }
 
     /// Applies the `setState` calls queued in `componentWillMount`

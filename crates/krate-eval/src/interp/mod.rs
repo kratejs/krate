@@ -210,6 +210,40 @@ impl<'a, 's> Evaluator<'a, 's> {
         self.is_callable(v)
     }
 
+    /// Evaluates `expr`, an expression in the body of function value `f`,
+    /// as if `f` were running with `this`: names of the enclosing scopes
+    /// resolve, the function's parameters and locals are not bound. For
+    /// lowering what a function returns when running all of it declines.
+    pub fn eval_in_body(
+        &mut self,
+        f: &Value<'a>,
+        this: Value<'a>,
+        expr: &'a Expression<'a>,
+    ) -> Outcome<'a> {
+        self.reset();
+        let closure = match f {
+            Value::Object(o) => match &o.borrow().kind {
+                ObjectKind::Function(c) => Some(c.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(c) = closure else {
+            return Outcome::Declined(Decline {
+                reason: "not a closure",
+            });
+        };
+        let frame = Rc::new(crate::value::FuncFrame {
+            this: std::cell::RefCell::new(Some(this)),
+            home: c.home.borrow().clone(),
+            new_target: Value::Undefined,
+            callee: None,
+        });
+        self.epoch += 1;
+        let env = Scope::new(Some(c.env.clone()), Some(frame), self.epoch);
+        Outcome::from_result(self.eval_expr(expr, &env))
+    }
+
     /// Reads a property with full JavaScript semantics (getters run).
     pub fn get_property(&mut self, object: &Value<'a>, key: &str) -> Outcome<'a> {
         self.reset();

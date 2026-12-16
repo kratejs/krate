@@ -576,7 +576,16 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         let mut body = Vec::new();
         let mut partial = false;
         let outcome = if call.class {
-            self.render_class(m, &call.value, &call.props)
+            let (outcome, fell_back) = self.render_class(m, &call.value, &call.props);
+            if let Some(d) = fell_back {
+                partial = true;
+                self.declined.push(Declined {
+                    span: call.span,
+                    component: call.name.to_owned(),
+                    reason: d.reason,
+                });
+            }
+            outcome
         } else {
             self.ev(m).call_value(
                 &call.value,
