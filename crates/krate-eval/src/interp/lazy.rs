@@ -184,18 +184,34 @@ fn unwrap_expr<'b, 'a>(e: &'b Expression<'a>) -> &'b Expression<'a> {
 
 impl<'a> Evaluator<'a, '_> {
     pub(crate) fn resolve_lazy(&mut self, sym: SymbolId) -> R<'a> {
-        if let Some(state) = self.lazy.get(&sym) {
+        if let Some(state) = self.lazy.get(&(self.cur, sym)) {
             return match state {
                 Some(v) => Ok(v.clone()),
                 None => Err(self.decline("cyclic outer binding")),
             };
         }
-        if self.semantic.nodes().is_empty() {
+        if self.semantic().nodes().is_empty() {
             return Ok(Value::Unknown);
         }
         let scoping = self.scoping();
         let flags = scoping.symbol_flags(sym);
-        let decl_kind = self.semantic.nodes().kind(scoping.symbol_declaration(sym));
+        if flags.contains(SymbolFlags::Import) {
+            self.lazy.insert((self.cur, sym), None);
+            let v = match self.read_import(sym) {
+                Some(Ok(v)) => v,
+                Some(Err(e)) => {
+                    self.lazy.remove(&(self.cur, sym));
+                    return Err(e);
+                }
+                None => Value::Unknown,
+            };
+            self.lazy.insert((self.cur, sym), Some(v.clone()));
+            return Ok(v);
+        }
+        let decl_kind = self
+            .semantic()
+            .nodes()
+            .kind(scoping.symbol_declaration(sym));
         if flags.contains(SymbolFlags::Function) {
             if let AstKind::Function(f) = decl_kind
                 && f.body.is_some()
@@ -205,7 +221,7 @@ impl<'a> Evaluator<'a, '_> {
             {
                 let env = self.root_env();
                 let v = self.make_closure(FuncNode::Function(f), &env, None);
-                self.lazy.insert(sym, Some(v.clone()));
+                self.lazy.insert((self.cur, sym), Some(v.clone()));
                 return Ok(v);
             }
             return Ok(Value::Unknown);
@@ -221,10 +237,10 @@ impl<'a> Evaluator<'a, '_> {
                 && self.scope_is_mutation_free(self.declaring_scope_span(sym))
                 && self.aliases_safe(sym)
             {
-                self.lazy.insert(sym, None);
+                self.lazy.insert((self.cur, sym), None);
                 let env = self.root_env();
                 let v = self.eval_class(c, &env, None).unwrap_or(Value::Unknown);
-                self.lazy.insert(sym, Some(v.clone()));
+                self.lazy.insert((self.cur, sym), Some(v.clone()));
                 return Ok(v);
             }
             return Ok(Value::Unknown);
@@ -249,20 +265,20 @@ impl<'a> Evaluator<'a, '_> {
         if !self.references_follow(sym, decl.span.end) {
             return Ok(Value::Unknown);
         }
-        self.lazy.insert(sym, None);
+        self.lazy.insert((self.cur, sym), None);
         let result = self.eval_lazy_declarator(decl, init, sym);
         match result {
             Ok(v) => {
                 let stable = v.is_primitive() || v.is_unknown() || self.is_stable(sym);
                 let v = if stable { v } else { Value::Unknown };
-                self.lazy.insert(sym, Some(v.clone()));
+                self.lazy.insert((self.cur, sym), Some(v.clone()));
                 Ok(v)
             }
             Err(e) => {
                 // A declaration that throws or declines resolves to unknown:
                 // the read itself must not throw on its behalf.
                 let _ = e;
-                self.lazy.insert(sym, Some(Value::Unknown));
+                self.lazy.insert((self.cur, sym), Some(Value::Unknown));
                 Ok(Value::Unknown)
             }
         }
@@ -291,7 +307,7 @@ impl<'a> Evaluator<'a, '_> {
 
     /// True when every reference to `sym` starts after `end`.
     fn references_follow(&self, sym: SymbolId, end: u32) -> bool {
-        let nodes = self.semantic.nodes();
+        let nodes = self.semantic().nodes();
         self.scoping()
             .get_resolved_references(sym)
             .all(|r| nodes.kind(r.node_id()).span().start >= end)
@@ -300,7 +316,7 @@ impl<'a> Evaluator<'a, '_> {
     fn declaring_scope_span(&self, sym: SymbolId) -> Span {
         let scoping = self.scoping();
         let scope = scoping.symbol_scope_id(sym);
-        self.semantic
+        self.semantic()
             .nodes()
             .kind(scoping.get_node_id(scope))
             .span()
@@ -318,12 +334,12 @@ impl<'a> Evaluator<'a, '_> {
         let Some(Expression::ThisExpression(_)) = target.map(unwrap_expr) else {
             return false;
         };
-        for kind in self.semantic.nodes().ancestor_kinds(node) {
+        for kind in self.semantic().nodes().ancestor_kinds(node) {
             match kind {
                 AstKind::ArrowFunctionExpression(_) => {}
                 AstKind::Function(_) => {
                     let parent = self
-                        .semantic
+                        .semantic()
                         .nodes()
                         .ancestor_kinds(node)
                         .skip_while(|k| !matches!(k, AstKind::Function(_)))
@@ -340,7 +356,7 @@ impl<'a> Evaluator<'a, '_> {
 
     fn scope_is_mutation_free(&self, span: Span) -> bool {
         let inside = |s: Span| s.start >= span.start && s.end <= span.end;
-        for node in self.semantic.nodes().iter() {
+        for node in self.semantic().nodes().iter() {
             let kind = node.kind();
             if !inside(kind.span()) {
                 continue;
@@ -469,14 +485,14 @@ impl<'a> Evaluator<'a, '_> {
         id.reference_id
             .get()
             .and_then(|r| self.scoping().get_reference(r).symbol_id())
-            .is_some_and(|s| self.pure_callees.contains(&s))
+            .is_some_and(|s| self.pure_callees.contains(&(self.cur, s)))
     }
 
     /// Follows every expression that may evaluate to the binding's object
     /// (or contain it) and checks that none of them can reach a mutation or
     /// unknown code.
     fn aliases_safe(&self, sym: SymbolId) -> bool {
-        let nodes = self.semantic.nodes();
+        let nodes = self.semantic().nodes();
         let scoping = self.scoping();
         let mut work: Vec<NodeId> = scoping
             .get_resolved_references(sym)
@@ -716,7 +732,7 @@ impl<'a> Evaluator<'a, '_> {
     /// What carries a value returned from the function containing `node`:
     /// the function expression itself, or a declared function's name.
     fn function_carrier(&self, node: NodeId) -> Carrier {
-        let nodes = self.semantic.nodes();
+        let nodes = self.semantic().nodes();
         for id in nodes.ancestor_ids(node) {
             match nodes.kind(id) {
                 AstKind::ArrowFunctionExpression(_) => return Carrier::Node(id),

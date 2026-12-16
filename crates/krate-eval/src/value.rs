@@ -375,6 +375,14 @@ impl<'a> Obj<'a> {
     }
 
     /// The host function of a host function object.
+    /// The module of a closure (where its code is).
+    pub fn function_module(&self) -> Option<ModuleId> {
+        match &self.borrow().kind {
+            ObjectKind::Function(c) => Some(c.env.module),
+            _ => None,
+        }
+    }
+
     pub fn host_function(&self) -> Option<crate::host::HostFn<'a>> {
         match &self.borrow().kind {
             ObjectKind::Host(h) => Some(h.clone()),
@@ -752,6 +760,11 @@ pub struct JsxValue<'a> {
 pub type JsxValues<'a> = Vec<((u32, u32), Option<Value<'a>>)>;
 
 impl<'a> JsxValue<'a> {
+    /// The module whose JSX this is.
+    pub fn module(&self) -> ModuleId {
+        self.scope.module
+    }
+
     /// The creation-time result of an expression of this tree: Some(None)
     /// when it was declined, None when it is not one of the tree's.
     pub fn value_of(&self, span: (u32, u32)) -> Option<Option<Value<'a>>> {
@@ -784,9 +797,20 @@ pub(crate) struct Binding<'a> {
     pub(crate) mutable: bool,
 }
 
-/// One scope instance.
+/// A module of an evaluator's realm (see [`crate::Evaluator::add_module`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ModuleId(pub u32);
+
+impl ModuleId {
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// One scope instance. Symbols are those of the scope's module.
 #[derive(Debug)]
 pub struct Scope<'a> {
+    pub(crate) module: ModuleId,
     pub(crate) vars: RefCell<Vec<(SymbolId, Binding<'a>)>>,
     pub(crate) parent: Option<Env<'a>>,
     /// Set on function scopes: `this` and `super` context.
@@ -806,17 +830,29 @@ pub(crate) struct FuncFrame<'a> {
 }
 
 impl<'a> Scope<'a> {
-    pub(crate) fn new(
+    /// A child scope of `parent`, in its module.
+    pub(crate) fn new(parent: Env<'a>, func: Option<Rc<FuncFrame<'a>>>, born: u64) -> Env<'a> {
+        Self::new_in(parent.module, Some(parent), func, born)
+    }
+
+    pub(crate) fn new_in(
+        module: ModuleId,
         parent: Option<Env<'a>>,
         func: Option<Rc<FuncFrame<'a>>>,
         born: u64,
     ) -> Env<'a> {
         Rc::new(Scope {
+            module,
             vars: RefCell::new(Vec::new()),
             parent,
             func,
             born,
         })
+    }
+
+    /// The module whose code runs in this scope.
+    pub fn module(&self) -> ModuleId {
+        self.module
     }
 
     /// Finds the scope instance holding `sym`.

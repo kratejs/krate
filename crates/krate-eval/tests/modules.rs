@@ -1,0 +1,164 @@
+//! Several modules in one realm: import bindings read the exports of the
+//! modules they are linked to, and code runs in its own module.
+
+use krate_eval::{BuildClock, EvalContext, EvalLimits, Evaluator, ModuleId, Outcome, Value};
+use oxc_allocator::Allocator;
+use oxc_ast::ast::{Expression, Program, Statement};
+use oxc_parser::Parser;
+use oxc_semantic::{Semantic, SemanticBuilder};
+use oxc_span::SourceType;
+
+fn ctx() -> EvalContext {
+    EvalContext::new(BuildClock::fixed(0.0), EvalLimits::default())
+}
+
+fn parse<'a>(alloc: &'a Allocator, src: &str) -> (&'a Program<'a>, Semantic<'a>) {
+    let src = alloc.alloc_str(src);
+    let ret = Parser::new(alloc, src, SourceType::tsx()).parse();
+    assert!(!ret.diagnostics.has_errors(), "parse errors in {src}");
+    let program = alloc.alloc(ret.program);
+    let semantic = SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(program)
+        .semantic;
+    (program, semantic)
+}
+
+fn last_expr<'a>(p: &'a Program<'a>) -> &'a Expression<'a> {
+    match p.body.last() {
+        Some(Statement::ExpressionStatement(s)) => &s.expression,
+        _ => panic!("last statement is not an expression"),
+    }
+}
+
+/// Evaluates the last expression of the first module, with the others
+/// linked by their specifier (`./name` for module `name`).
+fn run(modules: &[(&str, &str)]) -> String {
+    let alloc = Allocator::default();
+    let parsed: Vec<_> = modules.iter().map(|(_, s)| parse(&alloc, s)).collect();
+    let ctx = ctx();
+    let mut ev = Evaluator::new(&ctx, &parsed[0].1);
+    for p in &parsed[1..] {
+        ev.add_module(&p.1);
+    }
+    for from in 0..modules.len() {
+        for (to, (name, _)) in modules.iter().enumerate() {
+            ev.link(
+                ModuleId(from as u32),
+                &format!("./{name}"),
+                ModuleId(to as u32),
+            );
+        }
+    }
+    ev.set_module(ModuleId(0));
+    let out = ev.eval_expression(last_expr(parsed[0].0));
+    match out {
+        Outcome::Value(Value::Unknown) => "<unknown>".into(),
+        Outcome::Value(v) => match ev.to_json(&v, 0) {
+            Ok(s) => s.unwrap_or_else(|| "undefined".into()),
+            Err(d) => format!("<declined: {}>", d.reason),
+        },
+        Outcome::Threw(_) => "<threw>".into(),
+        Outcome::Declined(d) => format!("<declined: {}>", d.reason),
+    }
+}
+
+#[test]
+fn named_default_and_namespace_imports() {
+    let out = run(&[
+        (
+            "page",
+            "import fmt, { twice, LIMIT as max } from './lib';\nimport * as ns from './lib';\n[fmt(2), twice(max), ns.LIMIT, Object.keys(ns)]",
+        ),
+        (
+            "lib",
+            "export const LIMIT = 10;\nexport function twice(n) { return n * 2; }\nexport default (n) => `#${n}`;",
+        ),
+    ]);
+    assert_eq!(out, r##"["#2",20,10,["LIMIT","default","twice"]]"##);
+}
+
+#[test]
+fn imported_functions_resolve_names_in_their_module() {
+    // `scale` in lib is not the page's `scale`.
+    let out = run(&[
+        (
+            "page",
+            "import { apply } from './lib';\nconst scale = 100;\napply((x) => x + scale)",
+        ),
+        (
+            "lib",
+            "const scale = 3;\nexport function apply(f) { return f(scale); }",
+        ),
+    ]);
+    assert_eq!(out, "103");
+}
+
+#[test]
+fn reexports_and_star_exports() {
+    let out = run(&[
+        (
+            "page",
+            "import { a, b, c, all } from './index';\n[a, b, c, all.b]",
+        ),
+        (
+            "index",
+            "export { a } from './one';\nexport * from './two';\nexport * as all from './two';\nimport { c as local } from './one';\nexport { local as c };",
+        ),
+        ("one", "export const a = 1;\nexport const c = 'c';"),
+        ("two", "export const b = 2;"),
+    ]);
+    assert_eq!(out, r#"[1,2,"c",2]"#);
+}
+
+#[test]
+fn unlinked_and_missing_imports_are_unknown() {
+    assert_eq!(run(&[("page", "import { x } from 'pkg';\nx")]), "<unknown>");
+    // A name the linked module does not export.
+    assert_eq!(
+        run(&[
+            ("page", "import { nope } from './lib';\nnope"),
+            ("lib", "export const yes = 1;")
+        ]),
+        "<unknown>"
+    );
+}
+
+#[test]
+fn module_state_is_not_folded_when_mutated() {
+    let out = run(&[
+        ("page", "import { count, bump } from './lib';\ncount"),
+        (
+            "lib",
+            "export let count = 0;\nexport function bump() { count++; }",
+        ),
+    ]);
+    assert_eq!(out, "<unknown>");
+}
+
+#[test]
+fn server_globals() {
+    // Code evaluated at build time runs where the server renderer runs.
+    let out = run(&[
+        (
+            "page",
+            "import { log } from './log';\n[log('x'), typeof window]",
+        ),
+        (
+            "log",
+            "export function log(m) { if (typeof window === 'undefined') return 'server'; window.__log = m; }",
+        ),
+    ]);
+    assert_eq!(out, r#"["server","undefined"]"#);
+    assert_eq!(run(&[("page", "window.innerWidth")]), "<threw>");
+}
+
+#[test]
+fn import_cycles_do_not_hang() {
+    let out = run(&[
+        ("page", "import { a } from './x';\na"),
+        ("x", "import { b } from './y';\nexport const a = b;"),
+        ("y", "import { a } from './x';\nexport const b = a;"),
+    ]);
+    assert!(out.starts_with('<'), "{out}");
+}

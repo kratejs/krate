@@ -271,6 +271,9 @@ impl<'a> Evaluator<'a, '_> {
     ) -> R<'a> {
         match self.symbol_of(id)? {
             Some(sym) => self.read_symbol(sym, env),
+            None if builtins::browser_only_global(id.name.as_str()) => {
+                Err(self.throw(ErrorKind::ReferenceError))
+            }
             None => Ok(builtins::global(id.name.as_str()).unwrap_or(Value::Unknown)),
         }
     }
@@ -284,10 +287,10 @@ impl<'a> Evaluator<'a, '_> {
         }
         // Outside any running function: module code has `this` undefined;
         // inside a function the evaluator is not running, it is unknown.
-        if self.semantic.nodes().is_empty() {
+        if self.semantic().nodes().is_empty() {
             return Ok(Value::Unknown);
         }
-        for kind in self.semantic.nodes().ancestor_kinds(node) {
+        for kind in self.semantic().nodes().ancestor_kinds(node) {
             match kind {
                 oxc_ast::AstKind::Function(_)
                 | oxc_ast::AstKind::PropertyDefinition(_)
@@ -740,6 +743,13 @@ impl<'a> Evaluator<'a, '_> {
     fn eval_unary(&mut self, u: &'a UnaryExpression<'a>, env: &Env<'a>) -> R<'a> {
         match u.operator {
             UnaryOperator::Typeof => {
+                // typeof of an unresolvable reference does not throw.
+                if let Expression::Identifier(id) = &u.argument
+                    && self.symbol_of(id)?.is_none()
+                    && builtins::browser_only_global(id.name.as_str())
+                {
+                    return Ok(Value::str("undefined"));
+                }
                 let v = self.eval_expr(&u.argument, env)?;
                 let t = self.typeof_str(&v)?;
                 Ok(Value::str(t))

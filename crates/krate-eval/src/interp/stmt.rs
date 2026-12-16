@@ -243,7 +243,7 @@ impl<'a> Evaluator<'a, '_> {
 
     fn copy_scope(&mut self, env: &Env<'a>) -> Env<'a> {
         self.epoch += 1;
-        let s = Scope::new(env.parent.clone(), None, self.epoch);
+        let s = Scope::new_in(env.module, env.parent.clone(), None, self.epoch);
         *s.vars.borrow_mut() = env.vars.borrow().clone();
         s
     }

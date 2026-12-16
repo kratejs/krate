@@ -194,7 +194,7 @@ impl<'a> Evaluator<'a, '_> {
             callee: None,
         });
         self.epoch += 1;
-        let env = Scope::new(Some(c.env.clone()), Some(frame), self.epoch);
+        let env = Scope::new(c.env.clone(), Some(frame), self.epoch);
         self.run_closure(c, fobj, &env, args)
     }
 
@@ -207,11 +207,14 @@ impl<'a> Evaluator<'a, '_> {
     ) -> R<'a> {
         self.enter()?;
         self.tick(1)?;
+        // The function's code resolves names in its own module.
+        let prev = std::mem::replace(&mut self.cur, c.env.module);
         let r = match c.node {
             FuncNode::Function(f) => self.run_function(f, fobj, env, args),
             FuncNode::Arrow(f) => self.run_arrow(f, env, args),
             FuncNode::Class(_) => Err(self.type_error()),
         };
+        self.cur = prev;
         self.leave();
         r
     }
@@ -318,7 +321,7 @@ impl<'a> Evaluator<'a, '_> {
                     callee: None,
                 });
                 self.epoch += 1;
-                let env = Scope::new(Some(c.env.clone()), Some(frame), self.epoch);
+                let env = Scope::new(c.env.clone(), Some(frame), self.epoch);
                 let r = self.run_closure(c, fobj, &env, args)?;
                 Ok(if matches!(r, Value::Object(_)) {
                     r
@@ -380,6 +383,18 @@ impl<'a> Evaluator<'a, '_> {
         args: &[Value<'a>],
         new_target: &Obj<'a>,
     ) -> R<'a> {
+        let prev = std::mem::replace(&mut self.cur, c.env.module);
+        let r = self.construct_class_in_module(c, args, new_target);
+        self.cur = prev;
+        r
+    }
+
+    fn construct_class_in_module(
+        &mut self,
+        c: &Rc<Closure<'a>>,
+        args: &[Value<'a>],
+        new_target: &Obj<'a>,
+    ) -> R<'a> {
         let FuncNode::Class(class) = c.node else {
             return Err(self.type_error());
         };
@@ -398,7 +413,7 @@ impl<'a> Evaluator<'a, '_> {
             callee: Some(c.clone()),
         });
         self.epoch += 1;
-        let env = Scope::new(Some(c.env.clone()), Some(frame.clone()), self.epoch);
+        let env = Scope::new(c.env.clone(), Some(frame.clone()), self.epoch);
         let result = (|| {
             if let Some(t) = &this {
                 self.init_fields(c, t)?;
@@ -464,7 +479,7 @@ impl<'a> Evaluator<'a, '_> {
                         callee: None,
                     });
                     self.epoch += 1;
-                    let env = Scope::new(Some(c.env.clone()), Some(frame), self.epoch);
+                    let env = Scope::new(c.env.clone(), Some(frame), self.epoch);
                     self.eval_named(e, &env, key.clone())?
                 }
                 None => Value::Undefined,
@@ -695,7 +710,7 @@ impl<'a> Evaluator<'a, '_> {
                 callee: None,
             });
             self.epoch += 1;
-            let senv = Scope::new(Some(class_env.clone()), Some(frame), self.epoch);
+            let senv = Scope::new(class_env.clone(), Some(frame), self.epoch);
             match s {
                 Static::Field(key, init) => {
                     let v = match init {

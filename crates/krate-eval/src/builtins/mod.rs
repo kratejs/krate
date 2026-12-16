@@ -987,6 +987,30 @@ pub(crate) fn intrinsic_proto<'a>(i: Intrinsic) -> Value<'a> {
     }
 }
 
+/// Globals of the browser that a server render (Node) does not have: code
+/// evaluated at build time runs where React's server renderer runs, so
+/// reading one throws a ReferenceError and `typeof` gives "undefined".
+pub(crate) fn browser_only_global(name: &str) -> bool {
+    matches!(
+        name,
+        "window"
+            | "document"
+            | "localStorage"
+            | "sessionStorage"
+            | "location"
+            | "HTMLElement"
+            | "Element"
+            | "customElements"
+            | "requestAnimationFrame"
+            | "cancelAnimationFrame"
+            | "getComputedStyle"
+            | "matchMedia"
+            | "IntersectionObserver"
+            | "ResizeObserver"
+            | "MutationObserver"
+    )
+}
+
 /// Global bindings by name, for identifiers that resolve to no symbol.
 pub(crate) fn global<'a>(name: &str) -> Option<Value<'a>> {
     use Native as N;

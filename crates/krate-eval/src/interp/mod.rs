@@ -3,6 +3,7 @@
 mod expr;
 mod func;
 mod lazy;
+pub(crate) mod link;
 mod pattern;
 mod stmt;
 
@@ -20,8 +21,8 @@ use crate::host::{HostCall, HostFn, HostFunction};
 use crate::number::{array_index, string_to_number, to_js_string};
 use crate::strings::{code_unit_at, utf16_len};
 use crate::value::{
-    BoundFunction, Env, FuncNode, IterKind, IterState, JsStr, JsxNode, Obj, ObjectData, ObjectKind,
-    Prop, PropMap, Scope, Slot, Value,
+    BoundFunction, Env, FuncNode, IterKind, IterState, JsStr, JsxNode, ModuleId, Obj, ObjectData,
+    ObjectKind, Prop, PropMap, Scope, Slot, Value,
 };
 
 /// Why an evaluation declined.
@@ -84,17 +85,25 @@ pub(crate) enum Hint {
     String,
 }
 
-/// A per-page evaluator. It borrows the page's AST (`'a`) and semantic
-/// analysis, plus the build-wide [`EvalContext`] (`'s`). It is cheap to
-/// create and single-threaded; create one per page on the worker thread
-/// that owns the page's arena.
+/// A per-page evaluator: one realm (one set of intrinsics and one
+/// identity space for objects) over the page's modules. It borrows their
+/// ASTs (`'a`) and semantic analyses, plus the build-wide [`EvalContext`]
+/// (`'s`). It is cheap to create and single-threaded; create one per page
+/// on the worker thread that owns the page's arena.
+///
+/// Code runs in the module it belongs to: a closure, a JSX value and a
+/// scope remember their module, so a function imported from another
+/// module resolves its free names there. Import bindings resolve through
+/// [`Evaluator::link`] to the exports of the linked module.
 pub struct Evaluator<'a, 's> {
     pub(crate) ctx: &'s EvalContext,
-    pub(crate) semantic: &'s Semantic<'a>,
-    bound: FxHashMap<SymbolId, Value<'a>>,
-    unknown: FxHashSet<SymbolId>,
+    modules: Vec<ModuleRec<'a, 's>>,
+    /// The module whose code is running.
+    pub(crate) cur: ModuleId,
+    bound: FxHashMap<(ModuleId, SymbolId), Value<'a>>,
+    unknown: FxHashSet<(ModuleId, SymbolId)>,
     /// Lazily resolved outer `const` bindings; None while resolving.
-    lazy: FxHashMap<SymbolId, Option<Value<'a>>>,
+    lazy: FxHashMap<(ModuleId, SymbolId), Option<Value<'a>>>,
     steps: u64,
     depth: u32,
     alloc: u64,
@@ -107,18 +116,29 @@ pub struct Evaluator<'a, 's> {
     /// The call expression being evaluated, reported to host functions.
     pub(crate) call_span: oxc_span::Span,
     /// Symbols whose calls never mutate their arguments.
-    pub(crate) pure_callees: FxHashSet<SymbolId>,
+    pub(crate) pure_callees: FxHashSet<(ModuleId, SymbolId)>,
+}
+
+/// One module of the realm.
+pub(crate) struct ModuleRec<'a, 's> {
+    pub(crate) semantic: &'s Semantic<'a>,
+    /// Import specifiers to the modules they resolve to.
+    pub(crate) links: FxHashMap<String, ModuleId>,
+    /// The module's exports, scanned on first use.
+    pub(crate) exports: Option<Rc<crate::interp::link::Exports<'a>>>,
 }
 
 // The `to_*` methods are the spec's abstract operations (ToNumber, ...);
 // they need the evaluator for calls into user code.
 #[allow(clippy::wrong_self_convention)]
 impl<'a, 's> Evaluator<'a, 's> {
-    /// Creates an evaluator for one page.
+    /// Creates an evaluator for one module (module 0); more can be added
+    /// with [`Evaluator::add_module`].
     pub fn new(ctx: &'s EvalContext, semantic: &'s Semantic<'a>) -> Self {
-        Self {
+        let mut ev = Self {
             ctx,
-            semantic,
+            modules: Vec::new(),
+            cur: ModuleId(0),
             bound: FxHashMap::default(),
             unknown: FxHashSet::default(),
             lazy: FxHashMap::default(),
@@ -130,32 +150,95 @@ impl<'a, 's> Evaluator<'a, 's> {
             joining: Vec::new(),
             call_span: oxc_span::Span::default(),
             pure_callees: FxHashSet::default(),
-        }
+        };
+        ev.add_module(semantic);
+        ev
     }
 
-    /// Pre-binds a symbol (a prop, a signal's initial value, an import) to a
-    /// value. Bindings made by executing code take precedence.
+    /// Adds a module to the realm. Build its `Semantic` with
+    /// `with_build_nodes(true)` to resolve its exports.
+    pub fn add_module(&mut self, semantic: &'s Semantic<'a>) -> ModuleId {
+        self.modules.push(ModuleRec {
+            semantic,
+            links: FxHashMap::default(),
+            exports: None,
+        });
+        ModuleId(self.modules.len() as u32 - 1)
+    }
+
+    /// The modules of the realm.
+    pub fn module_count(&self) -> usize {
+        self.modules.len()
+    }
+
+    /// Declares that `specifier`, imported by `from`, is module `to`.
+    /// Imports that are never linked (packages, unresolved files) read as
+    /// unknown unless bound with [`Evaluator::bind`].
+    pub fn link(&mut self, from: ModuleId, specifier: &str, to: ModuleId) {
+        self.modules[from.index()]
+            .links
+            .insert(specifier.to_owned(), to);
+    }
+
+    /// Makes `m` the current module: [`Evaluator::bind`] and the
+    /// evaluation entry points that take no scope work in it.
+    pub fn set_module(&mut self, m: ModuleId) {
+        assert!(m.index() < self.modules.len(), "unknown module");
+        self.cur = m;
+    }
+
+    /// The current module.
+    pub fn module(&self) -> ModuleId {
+        self.cur
+    }
+
+    pub(crate) fn semantic(&self) -> &'s Semantic<'a> {
+        self.modules[self.cur.index()].semantic
+    }
+
+    pub(crate) fn module_rec(&self, m: ModuleId) -> &ModuleRec<'a, 's> {
+        &self.modules[m.index()]
+    }
+
+    pub(crate) fn module_rec_mut(&mut self, m: ModuleId) -> &mut ModuleRec<'a, 's> {
+        &mut self.modules[m.index()]
+    }
+
+    /// Runs `f` with `m` as the current module.
+    pub(crate) fn in_module<T>(&mut self, m: ModuleId, f: impl FnOnce(&mut Self) -> T) -> T {
+        let prev = std::mem::replace(&mut self.cur, m);
+        let r = f(self);
+        self.cur = prev;
+        r
+    }
+
+    /// Pre-binds a symbol of the current module (a prop, a signal's initial
+    /// value, an import) to a value. Bindings made by executing code take
+    /// precedence.
     pub fn bind(&mut self, symbol: SymbolId, value: Value<'a>) {
-        self.unknown.remove(&symbol);
-        self.bound.insert(symbol, value);
+        let k = (self.cur, symbol);
+        self.unknown.remove(&k);
+        self.bound.insert(k, value);
     }
 
-    /// The value [`Evaluator::bind`] gave a symbol.
+    /// The value [`Evaluator::bind`] gave a symbol of the current module.
     pub fn bound_value(&self, symbol: SymbolId) -> Option<Value<'a>> {
-        self.bound.get(&symbol).cloned()
+        self.bound.get(&(self.cur, symbol)).cloned()
     }
 
     /// Declares that calling `symbol` (or a method of it) never mutates or
     /// retains its arguments, so constants passed to it stay foldable. For
     /// bindings of host functions such as `useContext`.
     pub fn mark_pure_callee(&mut self, symbol: SymbolId) {
-        self.pure_callees.insert(symbol);
+        self.pure_callees.insert((self.cur, symbol));
     }
 
-    /// Marks a symbol unknown, so its declaration is never evaluated.
+    /// Marks a symbol of the current module unknown, so its declaration is
+    /// never evaluated.
     pub fn mark_unknown(&mut self, symbol: SymbolId) {
-        self.bound.remove(&symbol);
-        self.unknown.insert(symbol);
+        let k = (self.cur, symbol);
+        self.bound.remove(&k);
+        self.unknown.insert(k);
     }
 
     /// Evaluates an expression in the page's module scope. Free bindings
@@ -170,7 +253,7 @@ impl<'a, 's> Evaluator<'a, 's> {
     /// JSX value returned by a `.map` callback.
     pub fn eval_in_scope(&mut self, scope: &Env<'a>, expr: &'a Expression<'a>) -> Outcome<'a> {
         self.reset();
-        Outcome::from_result(self.eval_expr(expr, scope))
+        Outcome::from_result(self.in_module(scope.module, |ev| ev.eval_expr(expr, scope)))
     }
 
     /// Calls a function value.
@@ -240,8 +323,8 @@ impl<'a, 's> Evaluator<'a, 's> {
             callee: None,
         });
         self.epoch += 1;
-        let env = Scope::new(Some(c.env.clone()), Some(frame), self.epoch);
-        Outcome::from_result(self.eval_expr(expr, &env))
+        let env = Scope::new(c.env.clone(), Some(frame), self.epoch);
+        Outcome::from_result(self.in_module(env.module, |ev| ev.eval_expr(expr, &env)))
     }
 
     /// Reads a property with full JavaScript semantics (getters run).
@@ -340,7 +423,7 @@ impl<'a, 's> Evaluator<'a, 's> {
         id: &'a IdentifierReference<'a>,
     ) -> Outcome<'a> {
         self.reset();
-        Outcome::from_result(self.eval_identifier(id, scope))
+        Outcome::from_result(self.in_module(scope.module, |ev| ev.eval_identifier(id, scope)))
     }
 
     /// ToString, as `"" + value` computes it (methods run).
@@ -372,11 +455,11 @@ impl<'a, 's> Evaluator<'a, 's> {
     }
 
     pub(crate) fn root_env(&mut self) -> Env<'a> {
-        Scope::new(None, None, 0)
+        Scope::new_in(self.cur, None, None, 0)
     }
 
     pub(crate) fn scoping(&self) -> &'s Scoping {
-        self.semantic.scoping()
+        self.semantic().scoping()
     }
 
     // Limits.
@@ -472,7 +555,7 @@ impl<'a, 's> Evaluator<'a, 's> {
 
     pub(crate) fn new_scope(&mut self, parent: &Env<'a>) -> Env<'a> {
         self.epoch += 1;
-        Scope::new(Some(parent.clone()), None, self.epoch)
+        Scope::new(parent.clone(), None, self.epoch)
     }
 
     pub(crate) fn plain_object(&mut self) -> Obj<'a> {
@@ -556,10 +639,10 @@ impl<'a, 's> Evaluator<'a, 's> {
                 None => Err(self.throw(ErrorKind::ReferenceError)),
             };
         }
-        if let Some(v) = self.bound.get(&sym) {
+        if let Some(v) = self.bound.get(&(self.cur, sym)) {
             return Ok(v.clone());
         }
-        if self.unknown.contains(&sym) {
+        if self.unknown.contains(&(self.cur, sym)) {
             return Ok(Value::Unknown);
         }
         self.resolve_lazy(sym)
