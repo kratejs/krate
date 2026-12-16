@@ -155,11 +155,22 @@ impl RuntimeUsage {
 /// The client helpers module with its runtime imports limited to `names`
 /// (the page's [`RuntimeUsage`]): helpers that need other names are not
 /// reached by the page, and a bundler drops them, so the runtime modules
-/// behind those names are not bundled either.
-pub fn trimmed_prelude(names: &BTreeSet<String>) -> String {
+/// behind those names are not bundled either. Returns the module and the
+/// runtime names it still imports (`names` plus the ones it re-exports).
+pub fn trimmed_prelude(names: &BTreeSet<String>) -> (String, BTreeSet<String>) {
     let alloc = Allocator::default();
     let ret = Parser::new(&alloc, PRELUDE, SourceType::mjs()).parse();
     let mut program = ret.program;
+    // Names the helpers re-export (`export { createSignal }`) stay.
+    let mut keep: BTreeSet<String> = names.clone();
+    for s in &program.body {
+        if let Statement::ExportNamedDeclaration(e) = s {
+            for sp in &e.specifiers {
+                keep.insert(sp.local.name().to_string());
+            }
+        }
+    }
+    let mut imported = BTreeSet::new();
     for s in program.body.iter_mut() {
         if let Statement::ImportDeclaration(d) = s
             && d.source.value.as_str() == Some(crate::client::RUNTIME_SPECIFIER)
@@ -167,13 +178,18 @@ pub fn trimmed_prelude(names: &BTreeSet<String>) -> String {
         {
             specs.retain(|sp| match sp {
                 ImportDeclarationSpecifier::ImportSpecifier(sp) => {
-                    names.contains(sp.imported.name().as_str())
+                    let k = keep.contains(sp.imported.name().as_str())
+                        || keep.contains(sp.local.name.as_str());
+                    if k {
+                        imported.insert(sp.imported.name().to_string());
+                    }
+                    k
                 }
                 _ => true,
             });
         }
     }
-    oxc_codegen::Codegen::new().build(&program).code
+    (oxc_codegen::Codegen::new().build(&program).code, imported)
 }
 
 /// Every runtime export the client helpers module imports. A bundle of
