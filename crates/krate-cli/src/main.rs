@@ -7,7 +7,6 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use krate_build::Builder;
-use krate_config::Config;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -60,12 +59,66 @@ fn main() -> ExitCode {
                 .get(1)
                 .map(PathBuf::from)
                 .unwrap_or_else(|| env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-            let builder = Builder::new(Config::default_for(dir));
-            match builder.build_all() {
-                Ok(summary) => {
+            let dir = dir.canonicalize().unwrap_or(dir);
+            let root = dir.to_string_lossy().into_owned();
+            let opts = krate_config::LoadOptions {
+                command: "build".into(),
+                mode: "production".into(),
+                ..Default::default()
+            };
+            let (cfg, warnings) = krate_config::load_with(&root, &opts);
+            for w in warnings {
+                eprintln!("{w}");
+            }
+            let cfg = match cfg {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let start = std::time::Instant::now();
+            match Builder::for_project(&dir, cfg).build_app() {
+                Ok(out) => {
+                    for d in &out.diagnostics {
+                        eprintln!("{d}");
+                    }
+                    for p in &out.pages {
+                        let islands: Vec<String> = p
+                            .islands
+                            .iter()
+                            .map(|(t, n)| format!("{n} {}", t.as_str()))
+                            .collect();
+                        println!(
+                            "  {} -> {}{}",
+                            p.route,
+                            p.html_file,
+                            if islands.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" (islands: {})", islands.join(", "))
+                            }
+                        );
+                    }
+                    if env::var("KRATE_BUNDLE_REPORT").is_ok_and(|v| !v.is_empty()) {
+                        let bundles = std::iter::once(("krate", &out.client))
+                            .chain(out.islands.iter().map(|(t, b)| (t.as_str(), b)));
+                        for (name, b) in bundles {
+                            for f in &b.files {
+                                println!("  [{name}] {} {} bytes", f.path, f.contents.len());
+                                for m in &f.modules {
+                                    println!("      {m}");
+                                }
+                            }
+                        }
+                        for (stage, t) in &out.timings {
+                            println!("  {stage}: {t:.1?}");
+                        }
+                    }
                     println!(
-                        "Built {} page(s) ({} hit / {} miss)",
-                        summary.pages_built, summary.cache_hits, summary.cache_misses
+                        "Built {} page(s) in {:.0?}",
+                        out.pages.len(),
+                        start.elapsed()
                     );
                     ExitCode::SUCCESS
                 }

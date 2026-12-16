@@ -1,0 +1,447 @@
+//! Island extraction: the JSX a Krate module renders from Preact or React
+//! tier components becomes an island module of its own.
+//!
+//! An island is an outermost JSX element whose tag (or a tag inside it)
+//! is a component of an island tier. Its subtree is moved, as written,
+//! into a module of the island's tier:
+//!
+//! ```text
+//! import * as Popover from "@radix-ui/react-popover";   // the imports it uses
+//! export default function KrateIsland(__cap) {
+//!   const { open, setOpen } = __cap;                    // the caller's bindings
+//!   return (<Popover.Root open={open}>...</Popover.Root>);
+//! }
+//! ```
+//!
+//! and in the Krate module the element becomes
+//! `__krateIsland(id, tier, () => ({ open, setOpen }))`: the client
+//! compiler turns the reads of reactive bindings in that getter into
+//! signal reads, so the island re-renders when they change (signal props
+//! bridge in), and functions pass by reference. The island's tier is the
+//! highest tier of the tags in it: a React-tier tag makes the whole
+//! subtree a React island, since the two cannot share a tree.
+//!
+//! `client:fallback="text"` is taken off the element and shown in the host
+//! of a React island until it mounts.
+
+use krate_diag::Diagnostic;
+use oxc_allocator::Allocator;
+use oxc_ast::AstKind;
+use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
+use oxc_parser::Parser;
+use oxc_semantic::{Scoping, SemanticBuilder};
+use oxc_span::{GetSpan, SourceType, Span};
+use oxc_syntax::symbol::{SymbolFlags, SymbolId};
+use sha2::{Digest, Sha256};
+
+use crate::tiers::{Tier, TierAnalyzer};
+
+/// One extracted island.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Island {
+    /// Stable id: a hash of the module path and the element's offset.
+    pub id: String,
+    pub tier: Tier,
+    /// The module the element is in, and its offset there.
+    pub module: String,
+    pub start: u32,
+    /// The island module (TSX).
+    pub source: String,
+    /// The caller's bindings it reads, in order.
+    pub captures: Vec<String>,
+    /// `client:fallback` text.
+    pub fallback: Option<String>,
+}
+
+/// A module after extraction.
+#[derive(Clone, Debug, Default)]
+pub struct Extracted {
+    /// The module's source with its islands replaced, or None when it has
+    /// none.
+    pub code: Option<String>,
+    pub islands: Vec<Island>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// The import the rewritten module adds.
+pub const ISLAND_IMPORT: &str = "import { island as __krateIsland } from \"krate:islands\";\n";
+
+/// The id of the island at `start` in `module`.
+pub fn island_id(module: &str, start: u32) -> String {
+    let mut h = Sha256::new();
+    h.update(module.as_bytes());
+    h.update(b":");
+    h.update(start.to_string().as_bytes());
+    let d = h.finalize();
+    d.iter().take(5).map(|b| format!("{b:02x}")).collect()
+}
+
+/// An import binding of the module.
+struct ImportBinding<'a> {
+    symbol: SymbolId,
+    local: &'a str,
+    source: &'a str,
+    /// "default", "*" or the imported name.
+    imported: &'a str,
+    tier: Tier,
+}
+
+/// Extracts the islands of a module (see the module docs).
+pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
+    let alloc = Allocator::default();
+    let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+    let ret = Parser::new(&alloc, source, st).parse();
+    if ret.diagnostics.has_errors() {
+        // The client compiler reports syntax errors.
+        return Extracted::default();
+    }
+    let program = ret.program;
+    let semantic = SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(&program)
+        .semantic;
+    let scoping = semantic.scoping();
+
+    let mut imports: Vec<ImportBinding<'_>> = Vec::new();
+    for stmt in &program.body {
+        let Statement::ImportDeclaration(d) = stmt else {
+            continue;
+        };
+        if d.import_kind.is_type() {
+            continue;
+        }
+        let Some(src) = d.source.value.as_str() else {
+            continue;
+        };
+        let tier = tiers
+            .resolve(path, src)
+            .map_or(Tier::Krate, |t| tiers.tier_of_target(&t));
+        for spec in d.specifiers.iter().flatten() {
+            let (imported, kind_type) = match spec {
+                ImportDeclarationSpecifier::ImportSpecifier(s) => {
+                    (s.imported.name().as_str(), s.import_kind.is_type())
+                }
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => ("default", false),
+                ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => ("*", false),
+            };
+            if kind_type {
+                continue;
+            }
+            let local = spec.local();
+            if let Some(symbol) = local.symbol_id.get() {
+                imports.push(ImportBinding {
+                    symbol,
+                    local: local.name.as_str(),
+                    source: src,
+                    imported,
+                    tier,
+                });
+            }
+        }
+    }
+    if !imports.iter().any(|i| i.tier != Tier::Krate) {
+        return Extracted::default();
+    }
+
+    // Candidate elements: those whose tag is an island import.
+    let mut finder = Finder {
+        scoping,
+        imports: &imports,
+        found: Vec::new(),
+    };
+    finder.visit_program(&program);
+    let mut found = finder.found;
+    found.sort_by_key(|(s, _)| (s.start, std::cmp::Reverse(s.end)));
+    // Outermost elements only; an inner tag raises the outer island's tier.
+    let mut outer: Vec<(Span, Tier)> = Vec::new();
+    for (span, tier) in found {
+        match outer
+            .iter_mut()
+            .find(|(o, _)| o.start <= span.start && span.end <= o.end)
+        {
+            Some((_, t)) => *t = (*t).max(tier),
+            None => outer.push((span, tier)),
+        }
+    }
+    if outer.is_empty() {
+        return Extracted::default();
+    }
+
+    let mut out = Extracted::default();
+    let mut edits: Vec<(Span, String)> = Vec::new();
+    for (span, tier) in outer {
+        let Some(el) = element_at(&semantic, span) else {
+            continue;
+        };
+        let id = island_id(path, span.start);
+        // The bindings the subtree reads from outside it.
+        let mut refs = FreeRefs {
+            scoping,
+            span,
+            refs: Vec::new(),
+            tags: Vec::new(),
+        };
+        refs.visit_jsx_element(el);
+        let mut island_imports: Vec<String> = Vec::new();
+        let mut captures: Vec<String> = Vec::new();
+        for (name, sym) in &refs.refs {
+            if let Some(imp) = imports.iter().find(|i| i.symbol == *sym) {
+                let spec = import_specifier(path, imp.source, tiers);
+                let line = match imp.imported {
+                    "*" => format!("import * as {} from {spec:?};", imp.local),
+                    "default" => format!("import {} from {spec:?};", imp.local),
+                    n => format!("import {{ {n} as {} }} from {spec:?};", imp.local),
+                };
+                if !island_imports.contains(&line) {
+                    island_imports.push(line);
+                }
+            } else if !captures.contains(name) {
+                captures.push(name.clone());
+            }
+        }
+        for (name, sym) in &refs.tags {
+            if !imports.iter().any(|i| i.symbol == *sym) {
+                let (line, col) = line_col(source, span.start);
+                out.diagnostics.push(
+                    Diagnostic::error(format!(
+                        "<{name}> is a component of this module rendered inside an island; it cannot cross into the island's runtime"
+                    ))
+                    .with_code("KR8007")
+                    .with_span(path, line, col)
+                    .with_hint(format!("move {name} into its own module, or render it outside the island")),
+                );
+            }
+        }
+
+        // The subtree's text, without the client: directives of its root.
+        let mut text_edits: Vec<(Span, String)> = Vec::new();
+        let mut fallback = None;
+        for attr in &el.opening_element.attributes {
+            let JSXAttributeItem::Attribute(a) = attr else {
+                continue;
+            };
+            let JSXAttributeName::NamespacedName(n) = &a.name else {
+                continue;
+            };
+            if n.namespace.name != "client" {
+                continue;
+            }
+            if n.name.name == "fallback"
+                && let Some(JSXAttributeValue::StringLiteral(s)) = &a.value
+            {
+                fallback = s.value.as_str().map(str::to_owned);
+            }
+            text_edits.push((a.span, String::new()));
+        }
+        let subtree = apply_edits(source, span, &text_edits);
+        let destructure = if captures.is_empty() {
+            String::new()
+        } else {
+            format!("  const {{ {} }} = __cap;\n", captures.join(", "))
+        };
+        let module_source = format!(
+            "{}\nexport default function KrateIsland(__cap: any) {{\n{destructure}  return (\n{subtree}\n  );\n}}\n",
+            island_imports.join("\n")
+        );
+        let getter = format!(
+            "__krateIsland({id:?}, {:?}, () => ({{ {} }}))",
+            tier.as_str(),
+            captures.join(", ")
+        );
+        let in_jsx = matches!(
+            semantic.nodes().parent_kind(el_node_id(&semantic, span)),
+            AstKind::JSXElement(_) | AstKind::JSXFragment(_)
+        );
+        edits.push((
+            span,
+            if in_jsx {
+                format!("{{{getter}}}")
+            } else {
+                getter
+            },
+        ));
+        out.islands.push(Island {
+            id,
+            tier,
+            module: path.to_owned(),
+            start: span.start,
+            source: module_source,
+            captures,
+            fallback,
+        });
+    }
+    // Imports only the islands used are dropped from the Krate module:
+    // their code runs in the island bundles, never in the page's.
+    let island_spans: Vec<Span> = edits.iter().map(|(s, _)| *s).collect();
+    for stmt in &program.body {
+        let Statement::ImportDeclaration(d) = stmt else {
+            continue;
+        };
+        let Some(specs) = &d.specifiers else { continue };
+        let island_only = !specs.is_empty()
+            && specs.iter().all(|spec| {
+                let Some(sym) = spec.local().symbol_id.get() else {
+                    return false;
+                };
+                imports
+                    .iter()
+                    .any(|i| i.symbol == sym && i.tier != Tier::Krate)
+                    && scoping.get_resolved_references(sym).all(|r| {
+                        let at = semantic.nodes().kind(r.node_id()).span().start;
+                        island_spans.iter().any(|s| s.start <= at && at < s.end)
+                    })
+            });
+        if island_only {
+            edits.push((d.span, String::new()));
+        }
+    }
+    let whole = Span::new(0, source.len() as u32);
+    let body = apply_edits(source, whole, &edits);
+    out.code = Some(format!("{ISLAND_IMPORT}{body}"));
+    out
+}
+
+/// The specifier an island module imports `source` with: local files by
+/// absolute path (the island module is virtual), packages as written.
+fn import_specifier(importer: &str, source: &str, tiers: &TierAnalyzer) -> String {
+    match tiers.resolve(importer, source) {
+        Some(p) if !krate_frontend::resolve::in_node_modules(&p) => p,
+        _ => source.to_owned(),
+    }
+}
+
+fn apply_edits(source: &str, within: Span, edits: &[(Span, String)]) -> String {
+    let mut edits: Vec<&(Span, String)> = edits.iter().collect();
+    edits.sort_by_key(|(s, _)| s.start);
+    let mut out = String::new();
+    let mut pos = within.start as usize;
+    for (s, text) in edits {
+        if (s.start as usize) < pos {
+            continue;
+        }
+        out.push_str(&source[pos..s.start as usize]);
+        out.push_str(text);
+        pos = s.end as usize;
+    }
+    out.push_str(&source[pos..within.end as usize]);
+    out
+}
+
+fn line_col(source: &str, offset: u32) -> (i64, i64) {
+    let before = &source[..(offset as usize).min(source.len())];
+    let line = before.matches('\n').count() as i64 + 1;
+    let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) as i64 + 1;
+    (line, col)
+}
+
+fn el_node_id(semantic: &oxc_semantic::Semantic<'_>, span: Span) -> oxc_syntax::node::NodeId {
+    semantic
+        .nodes()
+        .iter()
+        .find(|n| matches!(n.kind(), AstKind::JSXElement(e) if e.span == span))
+        .map(|n| n.id())
+        .expect("element node")
+}
+
+fn element_at<'a>(semantic: &oxc_semantic::Semantic<'a>, span: Span) -> Option<&'a JSXElement<'a>> {
+    semantic.nodes().iter().find_map(|n| match n.kind() {
+        AstKind::JSXElement(e) if e.span == span => Some(e),
+        _ => None,
+    })
+}
+
+/// The symbol a JSX tag's root identifier refers to.
+fn tag_symbol(scoping: &Scoping, name: &JSXElementName<'_>) -> Option<SymbolId> {
+    let r = match name {
+        JSXElementName::IdentifierReference(id) => id,
+        JSXElementName::MemberExpression(m) => {
+            let mut obj = &m.object;
+            loop {
+                match obj {
+                    JSXMemberExpressionObject::IdentifierReference(r) => break r,
+                    JSXMemberExpressionObject::MemberExpression(inner) => obj = &inner.object,
+                    JSXMemberExpressionObject::ThisExpression(_) => return None,
+                }
+            }
+        }
+        _ => return None,
+    };
+    r.reference_id
+        .get()
+        .and_then(|id| scoping.get_reference(id).symbol_id())
+}
+
+struct Finder<'s, 'a> {
+    scoping: &'s Scoping,
+    imports: &'s [ImportBinding<'a>],
+    found: Vec<(Span, Tier)>,
+}
+
+impl<'a> Visit<'a> for Finder<'_, 'a> {
+    fn visit_jsx_element(&mut self, el: &JSXElement<'a>) {
+        if let Some(sym) = tag_symbol(self.scoping, &el.opening_element.name)
+            && let Some(imp) = self.imports.iter().find(|i| i.symbol == sym)
+            && imp.tier != Tier::Krate
+        {
+            self.found.push((el.span, imp.tier));
+        }
+        walk::walk_jsx_element(self, el);
+    }
+}
+
+/// The identifiers a subtree reads that are declared outside it.
+struct FreeRefs<'s> {
+    scoping: &'s Scoping,
+    span: Span,
+    refs: Vec<(String, SymbolId)>,
+    /// Tags among them (components).
+    tags: Vec<(String, SymbolId)>,
+}
+
+impl FreeRefs<'_> {
+    fn outside(&self, sym: SymbolId) -> bool {
+        let d = self.scoping.symbol_span(sym);
+        !(d.start >= self.span.start && d.end <= self.span.end)
+    }
+
+    fn note(&mut self, name: &str, sym: SymbolId) {
+        if !self.refs.iter().any(|(_, s)| *s == sym) {
+            self.refs.push((name.to_owned(), sym));
+        }
+    }
+}
+
+impl<'a> Visit<'a> for FreeRefs<'_> {
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        if let Some(sym) = id
+            .reference_id
+            .get()
+            .and_then(|r| self.scoping.get_reference(r).symbol_id())
+            && self.outside(sym)
+            && !self
+                .scoping
+                .symbol_flags(sym)
+                .contains(SymbolFlags::TypeImport)
+        {
+            self.note(id.name.as_str(), sym);
+        }
+    }
+
+    fn visit_jsx_element_name(&mut self, name: &JSXElementName<'a>) {
+        if let JSXElementName::IdentifierReference(id) = name
+            && let Some(sym) = id
+                .reference_id
+                .get()
+                .and_then(|r| self.scoping.get_reference(r).symbol_id())
+            && self.outside(sym)
+            && !self.tags.iter().any(|(_, s)| *s == sym)
+        {
+            self.tags.push((id.name.to_string(), sym));
+        }
+        walk::walk_jsx_element_name(self, name);
+    }
+
+    fn visit_ts_type_annotation(&mut self, _: &TSTypeAnnotation<'a>) {}
+    fn visit_ts_type_reference(&mut self, _: &TSTypeReference<'a>) {}
+}

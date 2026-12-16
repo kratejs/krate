@@ -1,0 +1,423 @@
+//! [`Bundler`] on Rolldown.
+//!
+//! Rolldown is oxc-based (the same oxc release as the rest of the
+//! workspace), does ESM and CommonJS interop for npm packages, code
+//! splitting, tree shaking and minification with `oxc_minifier`, and
+//! names chunks by content hash. Krate's parts plug in through one
+//! plugin: virtual modules, the source transform, and externals.
+//!
+//! Rolldown is async and uses rayon internally. A build runs on its own
+//! thread with a current-thread tokio runtime, never on a rayon worker,
+//! so a caller inside a rayon pool cannot deadlock it.
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use arcstr::ArcStr;
+use krate_diag::Diagnostic;
+use rolldown::plugin::{
+    HookLoadArgs, HookLoadOutput, HookLoadReturn, HookResolveIdArgs, HookResolveIdOutput,
+    HookResolveIdReturn, HookUsage, Plugin, PluginContext, SharedLoadPluginContext,
+};
+use rolldown::{
+    BundlerOptions, ChunkFilenamesOutputOption, InputItem, ModuleType, OutputFormat,
+    RawMinifyOptions, ResolveOptions,
+};
+use rolldown_common::{Output, ResolvedExternal};
+
+use crate::bundler::{
+    BundleOutput, BundleRequest, Bundler, FileKind, OutputFile, Platform, SourceTransform,
+};
+
+/// The Rolldown bundler.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RolldownBundler;
+
+impl Bundler for RolldownBundler {
+    fn bundle(&self, req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
+        let req = req.clone();
+        std::thread::scope(|s| {
+            s.spawn(move || run(req))
+                .join()
+                .unwrap_or_else(|_| Err(vec![Diagnostic::error("the bundler panicked")]))
+        })
+    }
+}
+
+fn run(req: BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| vec![Diagnostic::error(format!("bundler runtime: {e}"))])?;
+    rt.block_on(generate(req))
+}
+
+async fn generate(req: BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
+    // KRATE_BUNDLE_DUMP=<dir> writes every request's virtual modules there.
+    if let Ok(dir) = std::env::var("KRATE_BUNDLE_DUMP")
+        && !dir.is_empty()
+    {
+        for (id, code) in &req.virtual_modules {
+            let name: String = id
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '.' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::fs::write(std::path::Path::new(&dir).join(name), code);
+        }
+    }
+    let errors: Arc<std::sync::Mutex<Vec<Diagnostic>>> = Arc::default();
+    let plugin = KratePlugin {
+        errors: errors.clone(),
+        virtual_modules: req
+            .virtual_modules
+            .iter()
+            .map(|(k, v)| (k.clone(), ArcStr::from(v.as_str())))
+            .collect(),
+        transform: req.transform.clone(),
+        resolve_hook: req.resolve_hook.clone(),
+        external: req.external.clone(),
+        alias: {
+            // Longest first, so `react/jsx-runtime` wins over `react`.
+            let mut a = req.alias.clone();
+            a.sort_by(|x, y| y.0.len().cmp(&x.0.len()).then(x.0.cmp(&y.0)));
+            a
+        },
+        importer: req.cwd.join("package.json").to_string_lossy().into_owned(),
+        self_resolve: req.self_resolve.clone(),
+        external_packages: req.external_packages.clone(),
+    };
+    let define: rolldown_utils::indexmap::FxIndexMap<String, String> =
+        req.define.iter().cloned().collect();
+    let options = BundlerOptions {
+        input: Some(
+            req.entries
+                .iter()
+                .map(|e| InputItem {
+                    name: Some(e.name.clone()),
+                    import: e.module.clone(),
+                })
+                .collect(),
+        ),
+        cwd: Some(req.cwd.clone()),
+        platform: Some(match req.platform {
+            Platform::Browser => rolldown::Platform::Browser,
+            Platform::Node => rolldown::Platform::Node,
+        }),
+        format: Some(OutputFormat::Esm),
+        dir: Some("out".into()),
+        entry_filenames: Some(ChunkFilenamesOutputOption::String(req.entry_names.clone())),
+        chunk_filenames: Some(ChunkFilenamesOutputOption::String(req.chunk_names.clone())),
+        asset_filenames: Some(rolldown::AssetFilenamesOutputOption::String(
+            req.asset_names.clone(),
+        )),
+        minify: Some(if req.minify {
+            RawMinifyOptions::Bool(true)
+        } else {
+            RawMinifyOptions::DeadCodeEliminationOnly
+        }),
+        transform: req.jsx_import_source.as_ref().map(|src| {
+            rolldown_common::BundlerTransformOptions {
+                jsx: Some(rolldown_common::Either::Right(
+                    rolldown_common::JsxOptions {
+                        runtime: Some("automatic".into()),
+                        import_source: Some(src.clone()),
+                        ..Default::default()
+                    },
+                )),
+                ..Default::default()
+            }
+        }),
+        resolve: Some(ResolveOptions {
+            condition_names: Some(match req.platform {
+                Platform::Browser => vec!["browser".into(), "import".into(), "default".into()],
+                Platform::Node => vec!["node".into(), "import".into(), "default".into()],
+            }),
+            ..Default::default()
+        }),
+        define: (!define.is_empty()).then_some(define),
+        ..Default::default()
+    };
+    // Errors of the source transform carry the compiler's diagnostics;
+    // they are reported instead of Rolldown's summary of them.
+    let fail = |e| {
+        let mut own = std::mem::take(&mut *errors.lock().expect("errors"));
+        if own.is_empty() {
+            own = to_diagnostics(e);
+        }
+        own
+    };
+    let mut bundler = rolldown::BundlerBuilder::default()
+        .with_options(options)
+        .with_plugins(vec![rolldown::plugin::__inner::Pluginable::new_shared(
+            plugin,
+        )])
+        .build()
+        .map_err(fail)?;
+    let out = bundler.generate().await.map_err(fail)?;
+    let _ = bundler.close().await;
+
+    let mut files = Vec::new();
+    let mut watch = std::collections::BTreeSet::new();
+    for o in out.assets {
+        match o {
+            Output::Chunk(c) => {
+                let modules: Vec<String> = c.module_ids.iter().map(|m| m.to_string()).collect();
+                for m in &modules {
+                    if std::path::Path::new(m).is_absolute() {
+                        watch.insert(m.clone());
+                    }
+                }
+                let kind = if c.is_entry {
+                    FileKind::Entry {
+                        name: c.name.to_string(),
+                    }
+                } else {
+                    FileKind::Chunk {
+                        dynamic: c.is_dynamic_entry,
+                    }
+                };
+                files.push(OutputFile {
+                    path: c.filename.to_string(),
+                    contents: c.code.clone().into_bytes(),
+                    kind,
+                    imports: c.imports.iter().map(ToString::to_string).collect(),
+                    dynamic_imports: c.dynamic_imports.iter().map(ToString::to_string).collect(),
+                    modules,
+                });
+            }
+            Output::Asset(a) => files.push(OutputFile {
+                path: a.filename.to_string(),
+                contents: a.source.as_bytes().to_vec(),
+                kind: FileKind::Asset,
+                imports: Vec::new(),
+                dynamic_imports: Vec::new(),
+                modules: a.original_file_names.clone(),
+            }),
+        }
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    // Directives the bundle cannot keep ("use client" in packages) and
+    // tsconfig JSX settings the build overrides on purpose are not news.
+    let warnings = out
+        .warnings
+        .iter()
+        .filter(|w| {
+            !matches!(
+                w.kind(),
+                rolldown_error::EventKind::ModuleLevelDirective
+                    | rolldown_error::EventKind::ConfigurationFieldConflict
+            )
+        })
+        .map(|w| Diagnostic::error(w.to_string()).with_severity(krate_diag::Severity::Warning))
+        .collect();
+    Ok(BundleOutput {
+        files,
+        watch_files: watch.into_iter().collect(),
+        warnings,
+    })
+}
+
+fn to_diagnostics(e: rolldown_error::BatchedBuildDiagnostic) -> Vec<Diagnostic> {
+    e.into_vec()
+        .into_iter()
+        .map(|d| {
+            let opts = rolldown_error::DiagnosticOptions {
+                cwd: std::path::PathBuf::from("/"),
+            };
+            Diagnostic::error(d.to_diagnostic_with(&opts).to_string())
+        })
+        .collect()
+}
+
+/// A package specifier (not relative, absolute, virtual or a URL).
+fn is_bare(spec: &str) -> bool {
+    !(spec.starts_with('.')
+        || spec.starts_with('/')
+        || spec.starts_with('\0')
+        || spec.contains(':'))
+}
+
+/// Krate's virtual modules, transform and externals.
+struct KratePlugin {
+    alias: Vec<(String, String)>,
+    self_resolve: Vec<(String, std::path::PathBuf)>,
+    external_packages: Option<Vec<String>>,
+    /// Where aliased packages resolve from.
+    importer: String,
+    errors: Arc<std::sync::Mutex<Vec<Diagnostic>>>,
+    virtual_modules: BTreeMap<String, ArcStr>,
+    transform: Option<Arc<dyn SourceTransform>>,
+    resolve_hook: Option<Arc<dyn crate::bundler::ResolveHook>>,
+    external: Vec<String>,
+}
+
+impl std::fmt::Debug for KratePlugin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KratePlugin")
+            .field("virtual_modules", &self.virtual_modules.keys())
+            .finish_non_exhaustive()
+    }
+}
+
+impl KratePlugin {
+    /// The alias target of a specifier.
+    fn aliased(&self, spec: &str) -> Option<String> {
+        self.alias.iter().find_map(|(from, to)| {
+            if spec == from {
+                Some(to.clone())
+            } else {
+                spec.strip_prefix(from.as_str())
+                    .and_then(|rest| rest.strip_prefix('/'))
+                    .map(|rest| format!("{to}/{rest}"))
+            }
+        })
+    }
+
+    fn is_external(&self, spec: &str) -> bool {
+        if spec.starts_with('/') && !std::path::Path::new(spec).exists() {
+            // A URL of the site (an asset or a chunk of another build).
+            return true;
+        }
+        self.external.iter().any(|e| {
+            if let Some(prefix) = e.strip_suffix('*') {
+                spec.starts_with(prefix)
+            } else if e.ends_with('/') {
+                spec.starts_with(e.as_str())
+            } else {
+                spec == e || spec.starts_with(&format!("{e}/"))
+            }
+        })
+    }
+}
+
+impl Plugin for KratePlugin {
+    fn name(&self) -> Cow<'static, str> {
+        Cow::Borrowed("krate")
+    }
+
+    fn register_hook_usage(&self) -> HookUsage {
+        HookUsage::ResolveId | HookUsage::Load
+    }
+
+    async fn resolve_id(
+        &self,
+        ctx: &PluginContext,
+        args: &HookResolveIdArgs<'_>,
+    ) -> HookResolveIdReturn {
+        if let Some(target) = self.aliased(args.specifier) {
+            if std::path::Path::new(&target).is_absolute() {
+                return Ok(Some(HookResolveIdOutput::from_id(target.as_str())));
+            }
+            if self.virtual_modules.contains_key(&target) {
+                return Ok(Some(HookResolveIdOutput::from_id(target.as_str())));
+            }
+            return match ctx.resolve(&target, Some(&self.importer), None).await? {
+                Ok(r) => Ok(Some(HookResolveIdOutput::from_resolved_id(r))),
+                Err(_) => Ok(None),
+            };
+        }
+        if self.virtual_modules.contains_key(args.specifier) {
+            return Ok(Some(HookResolveIdOutput::from_id(args.specifier)));
+        }
+        if let (Some(hook), Some(importer)) = (&self.resolve_hook, args.importer)
+            && std::path::Path::new(importer).is_absolute()
+            && let Some(path) = hook.resolve(importer, args.specifier)
+        {
+            return Ok(Some(HookResolveIdOutput::from_id(path.as_str())));
+        }
+        if let Some((_, dir)) = self.self_resolve.iter().find(|(name, _)| {
+            args.specifier == name || args.specifier.starts_with(&format!("{name}/"))
+        }) {
+            let importer = dir.join("package.json").to_string_lossy().into_owned();
+            if let Ok(r) = ctx.resolve(args.specifier, Some(&importer), None).await? {
+                return Ok(Some(HookResolveIdOutput::from_resolved_id(r)));
+            }
+        }
+        if let Some(keep) = &self.external_packages
+            && is_bare(args.specifier)
+            && !keep
+                .iter()
+                .any(|k| args.specifier == k || args.specifier.starts_with(&format!("{k}/")))
+        {
+            return Ok(Some(HookResolveIdOutput {
+                id: args.specifier.into(),
+                external: Some(ResolvedExternal::Bool(true)),
+                ..Default::default()
+            }));
+        }
+        if self.is_external(args.specifier) {
+            return Ok(Some(HookResolveIdOutput {
+                id: args.specifier.into(),
+                external: Some(ResolvedExternal::Bool(true)),
+                ..Default::default()
+            }));
+        }
+        Ok(None)
+    }
+
+    async fn load(&self, _ctx: SharedLoadPluginContext, args: &HookLoadArgs<'_>) -> HookLoadReturn {
+        if let Some(code) = self.virtual_modules.get(args.id) {
+            let module_type = if args.id.ends_with(".tsx") {
+                ModuleType::Tsx
+            } else if args.id.ends_with(".ts") {
+                ModuleType::Ts
+            } else if args.id.ends_with(".jsx") {
+                ModuleType::Jsx
+            } else {
+                ModuleType::Js
+            };
+            return Ok(Some(HookLoadOutput {
+                code: code.clone(),
+                module_type: Some(module_type),
+                ..Default::default()
+            }));
+        }
+        let Some(t) = &self.transform else {
+            return Ok(None);
+        };
+        let path = args.id;
+        if !std::path::Path::new(path).is_absolute() {
+            return Ok(None);
+        }
+        let Ok(source) = std::fs::read_to_string(path) else {
+            return Ok(None);
+        };
+        match t.transform(path, &source) {
+            None => Ok(None),
+            Some(Ok(code)) => Ok(Some(HookLoadOutput {
+                code: code.into(),
+                module_type: Some(ModuleType::Js),
+                // A stylesheet stays in the module graph (and so in the
+                // chunk's module list) even when nothing reads its exports.
+                side_effects: path
+                    .ends_with(".css")
+                    .then_some(rolldown_common::side_effects::HookSideEffects::NoTreeshake),
+                ..Default::default()
+            })),
+            Some(Err(diags)) => {
+                let msg: Vec<String> = diags
+                    .iter()
+                    .map(|d| format!("{path}: {}", d.message))
+                    .collect();
+                let mut errors = self.errors.lock().expect("errors");
+                for d in diags {
+                    let d = if d.file.is_empty() {
+                        d.with_span(path, 0, 0)
+                    } else {
+                        d
+                    };
+                    errors.push(d);
+                }
+                Err(anyhow::anyhow!(msg.join("\n")))
+            }
+        }
+    }
+}

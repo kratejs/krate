@@ -1,0 +1,178 @@
+//! The bundler boundary: what Krate asks of a bundler, independent of the
+//! one doing the work.
+//!
+//! A request names entry modules, modules that exist only in memory
+//! (generated entries, the runtime facade, the client helpers), a
+//! transform for source files (the Krate client compiler), aliases and
+//! defines. The output is a set of files with content-hashed names and,
+//! for every JavaScript file, the files it imports, so the HTML can
+//! preload them. Implementations must be deterministic: the same request
+//! gives the same bytes, whatever the thread count.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use krate_diag::Diagnostic;
+
+/// Where the output runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    Browser,
+    Node,
+}
+
+/// An entry point: the output name and the module (a path or a virtual id).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntryPoint {
+    pub name: String,
+    pub module: String,
+}
+
+/// Rewrites a source file before bundling (the Krate client compiler, or
+/// the island extraction). Returns None for files it leaves alone.
+pub trait SourceTransform: Send + Sync {
+    fn transform(&self, path: &str, source: &str) -> Option<Result<String, Vec<Diagnostic>>>;
+}
+
+/// Resolves specifiers the bundler's own resolver does not know
+/// (tsconfig `paths` aliases, with Krate's rules). None leaves the
+/// specifier to the bundler.
+pub trait ResolveHook: Send + Sync {
+    fn resolve(&self, importer: &str, specifier: &str) -> Option<String>;
+}
+
+/// One bundling job.
+#[derive(Clone)]
+pub struct BundleRequest {
+    pub entries: Vec<EntryPoint>,
+    /// Modules that exist only in memory, by id. An id that is also a file
+    /// path replaces the file's content.
+    pub virtual_modules: BTreeMap<String, String>,
+    /// Specifiers resolved to another specifier or path before anything
+    /// else (`react` to `preact/compat`): an exact match, or a match of the
+    /// whole first segments (`react/jsx-runtime` for `react`). Targets that
+    /// are packages resolve from `cwd`.
+    pub alias: Vec<(String, String)>,
+    /// Packages resolved from their own directory (self-reference through
+    /// their `exports`), wherever they are imported: the runtime, which a
+    /// project may not have in its node_modules.
+    pub self_resolve: Vec<(String, PathBuf)>,
+    /// Leave every package import external except these (and aliases):
+    /// for server bundles, which load packages from node_modules.
+    pub external_packages: Option<Vec<String>>,
+    /// The JSX runtime of modules the bundler compiles itself (`preact`,
+    /// `react`); None for the bundler's default.
+    pub jsx_import_source: Option<String>,
+    /// Global expressions replaced at build time.
+    pub define: Vec<(String, String)>,
+    /// Specifiers left as imports: exact names, or prefixes ending in `/`
+    /// or `*`. Absolute URLs (`/assets/..`) are always external.
+    pub external: Vec<String>,
+    pub transform: Option<Arc<dyn SourceTransform>>,
+    pub resolve_hook: Option<Arc<dyn ResolveHook>>,
+    pub platform: Platform,
+    pub minify: bool,
+    /// The directory packages resolve from.
+    pub cwd: PathBuf,
+    /// File name templates, with `[name]` and `[hash]`.
+    pub entry_names: String,
+    pub chunk_names: String,
+    pub asset_names: String,
+}
+
+impl BundleRequest {
+    pub fn new(platform: Platform, cwd: impl Into<PathBuf>) -> Self {
+        BundleRequest {
+            entries: Vec::new(),
+            virtual_modules: BTreeMap::new(),
+            alias: Vec::new(),
+            jsx_import_source: None,
+            self_resolve: Vec::new(),
+            external_packages: None,
+            define: Vec::new(),
+            external: Vec::new(),
+            transform: None,
+            resolve_hook: None,
+            platform,
+            minify: true,
+            cwd: cwd.into(),
+            entry_names: "assets/[name]-[hash].js".into(),
+            chunk_names: "assets/[name]-[hash].js".into(),
+            asset_names: "assets/[name]-[hash][extname]".into(),
+        }
+    }
+}
+
+/// What a file of the output is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    /// The chunk of an entry point.
+    Entry { name: String },
+    /// A chunk shared by entries, or loaded by `import()`.
+    Chunk { dynamic: bool },
+    /// A file a module imported (an image, a font, a stylesheet).
+    Asset,
+}
+
+/// One output file. `path` is relative to the output directory, with `/`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputFile {
+    pub path: String,
+    pub contents: Vec<u8>,
+    pub kind: FileKind,
+    /// For JavaScript: the output files it imports statically.
+    pub imports: Vec<String>,
+    /// For JavaScript: the output files it loads with `import()`.
+    pub dynamic_imports: Vec<String>,
+    /// The source modules bundled into it (paths, and virtual ids).
+    pub modules: Vec<String>,
+}
+
+/// The result of a bundling job.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BundleOutput {
+    /// Files sorted by path.
+    pub files: Vec<OutputFile>,
+    /// Every file on disk the output depends on, sorted: what a dev server
+    /// watches to rebuild it.
+    pub watch_files: Vec<String>,
+    pub warnings: Vec<Diagnostic>,
+}
+
+impl BundleOutput {
+    /// The file of an entry point.
+    pub fn entry(&self, name: &str) -> Option<&OutputFile> {
+        self.files
+            .iter()
+            .find(|f| matches!(&f.kind, FileKind::Entry { name: n } if n == name))
+    }
+
+    pub fn file(&self, path: &str) -> Option<&OutputFile> {
+        self.files.iter().find(|f| f.path == path)
+    }
+
+    /// The files an entry loads before it runs: itself and every file it
+    /// imports statically, transitively, in a stable order.
+    pub fn static_closure(&self, path: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack = vec![path.to_owned()];
+        while let Some(p) = stack.pop() {
+            if out.contains(&p) {
+                continue;
+            }
+            if let Some(f) = self.file(&p) {
+                for i in f.imports.iter().rev() {
+                    stack.push(i.clone());
+                }
+            }
+            out.push(p);
+        }
+        out
+    }
+}
+
+/// A bundler.
+pub trait Bundler: Send + Sync {
+    fn bundle(&self, req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>>;
+}

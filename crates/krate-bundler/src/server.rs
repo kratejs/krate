@@ -1,0 +1,165 @@
+//! Server bundles: `.krate/server-bundles/<page>.server.mjs`, the page
+//! module and its project imports in one ES module for Node, for pages
+//! rendered per request (SSR, ISR, streaming, async server components).
+//!
+//! Each exports the page (`default`, and its other exports) and
+//! `render(props)`, which renders it with @krate/runtime's server
+//! renderer. JSX compiles to the server JSX runtime, `react` to the
+//! runtime's server shim (`@krate/runtime/react-server`, which has no
+//! client-only hooks, so a page that calls one fails the build), CSS
+//! modules to their class maps, and packages stay imports resolved from
+//! node_modules at run time. The runtime is bundled in, so a bundle runs
+//! where the project's dependencies are installed.
+//!
+//! Next to each bundle, `<page>.watch.json` lists the files it was built
+//! from (what a dev server watches to rebuild it) and `<page>.css.json` the
+//! class maps of the CSS modules it uses.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use krate_diag::Diagnostic;
+
+use crate::app::{AppConfig, CompiledPage, runtime_self_resolve, write_file};
+use crate::bundler::{BundleRequest, Bundler, EntryPoint, Platform};
+use crate::client::{ClientCompiler, StyleTransform};
+
+/// A written server bundle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerBundle {
+    pub route: String,
+    /// The bundle, relative to the project root.
+    pub file: String,
+    /// Source files it was built from, sorted.
+    pub watch_files: Vec<String>,
+    /// CSS module path to class map.
+    pub css_modules: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// The directory of server bundles, relative to the project root.
+pub const SERVER_BUNDLE_DIR: &str = ".krate/server-bundles";
+
+/// Builds the server bundles of the pages rendered per request.
+pub fn build_server_bundles(
+    cfg: &AppConfig,
+    pages: &[CompiledPage],
+    compiler: &Arc<ClientCompiler>,
+    bundler: &dyn Bundler,
+    tiers: &Arc<crate::tiers::TierAnalyzer>,
+) -> Result<Vec<ServerBundle>, Vec<Diagnostic>> {
+    let pages: Vec<&CompiledPage> = pages.iter().filter(|p| p.request_time).collect();
+    let dir = cfg.root.join(SERVER_BUNDLE_DIR);
+    if pages.is_empty() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Ok(Vec::new());
+    }
+    let mut req = server_request(cfg, compiler);
+    req.resolve_hook = Some(Arc::new(crate::app::AliasHook(tiers.clone())));
+    for p in &pages {
+        let id = format!("krate:server/{}", p.page.slug);
+        req.virtual_modules.insert(id.clone(), server_entry(p));
+        req.entries.push(EntryPoint {
+            name: p.page.slug.clone(),
+            module: id,
+        });
+    }
+    let out = bundler.bundle(&req)?;
+    let _ = std::fs::remove_dir_all(&dir);
+    for f in &out.files {
+        write_file(&dir.join(&f.path), &f.contents)?;
+    }
+    let mut bundles = Vec::new();
+    for p in pages {
+        let entry = out.entry(&p.page.slug).ok_or_else(|| {
+            vec![Diagnostic::error(format!(
+                "no server bundle for {}",
+                p.page.route
+            ))]
+        })?;
+        let mut watch: Vec<String> = Vec::new();
+        let mut css_modules = BTreeMap::new();
+        for f in out.static_closure(&entry.path) {
+            let Some(file) = out.file(&f) else { continue };
+            for m in &file.modules {
+                if !PathBuf::from(m).is_absolute() || watch.contains(m) {
+                    continue;
+                }
+                watch.push(m.clone());
+                if m.ends_with(".module.css")
+                    && let Some(s) = compiler.stylesheet(m)
+                {
+                    css_modules.insert(m.clone(), s.classes.clone());
+                }
+            }
+        }
+        // The page's own modules are watched even when inlined away.
+        for m in &p.modules {
+            if !watch.contains(m) {
+                watch.push(m.clone());
+            }
+        }
+        watch.sort();
+        let base = entry.path.trim_end_matches(".server.mjs");
+        write_file(
+            &dir.join(format!("{base}.watch.json")),
+            serde_json::to_string_pretty(&watch)
+                .unwrap_or_default()
+                .as_bytes(),
+        )?;
+        write_file(
+            &dir.join(format!("{base}.css.json")),
+            serde_json::to_string_pretty(&css_modules)
+                .unwrap_or_default()
+                .as_bytes(),
+        )?;
+        bundles.push(ServerBundle {
+            route: p.page.route.clone(),
+            file: format!("{SERVER_BUNDLE_DIR}/{}", entry.path),
+            watch_files: watch,
+            css_modules,
+        });
+    }
+    Ok(bundles)
+}
+
+fn server_request(cfg: &AppConfig, compiler: &Arc<ClientCompiler>) -> BundleRequest {
+    let mut req = BundleRequest::new(Platform::Node, &cfg.root);
+    req.minify = false;
+    req.entry_names = "[name].server.mjs".into();
+    req.chunk_names = "chunks/[name]-[hash].mjs".into();
+    req.asset_names = "assets/[name]-[hash][extname]".into();
+    req.jsx_import_source = Some("@krate/runtime/server".into());
+    req.alias = vec![
+        ("react".into(), "@krate/runtime/react-server".into()),
+        (
+            "react/jsx-runtime".into(),
+            "@krate/runtime/server/jsx-runtime".into(),
+        ),
+    ];
+    req.self_resolve = runtime_self_resolve(&cfg.runtime_dist);
+    req.external_packages = Some(vec!["@krate/runtime".into()]);
+    req.transform = Some(Arc::new(StyleTransform {
+        compiler: compiler.clone(),
+    }));
+    req
+}
+
+fn server_entry(p: &CompiledPage) -> String {
+    let page = p.page.source.to_string_lossy();
+    let mut out = format!(
+        "import Page from {page:?};\nimport {{ jsx, renderToStringAsync }} from \"@krate/runtime/server\";\nexport * from {page:?};\nexport {{ Page as default }};\n"
+    );
+    let mut tree = "jsx(Page, props)".to_owned();
+    for (i, l) in p.page.layouts.iter().enumerate().rev() {
+        out.push_str(&format!("import L{i} from {:?};\n", l.to_string_lossy()));
+        tree = format!(
+            "jsx({}, {{ children: {tree} }})",
+            crate::app::layout_ref(p, i)
+        );
+    }
+    out.push_str(&format!(
+        "/** Renders the page (in its layouts) to HTML. */\nexport function render(props = {{}}) {{\n  return renderToStringAsync({tree});\n}}\n"
+    ));
+    out
+}

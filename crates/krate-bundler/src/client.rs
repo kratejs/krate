@@ -1,0 +1,340 @@
+//! The Krate tier of the client bundle: the source transform that compiles
+//! project modules for @krate/runtime (after island extraction), the
+//! virtual modules they import, and the CSS they import.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use krate_diag::Diagnostic;
+use krate_frontend::resolve::in_node_modules;
+use krate_renderer::client::{self, ClientModule};
+use krate_renderer::runtime::{RuntimeManifest, RuntimeUsage, prelude_imports};
+
+use crate::bundler::SourceTransform;
+use crate::islands::{Extracted, Island, extract};
+use crate::tiers::{Tier, TierAnalyzer, is_script};
+
+/// The island host helpers (`krate:islands`).
+pub const ISLANDS_JS: &str = include_str!("js/islands.js");
+/// What islands.js imports from the runtime.
+pub const ISLANDS_RUNTIME: &[&str] = &[
+    "createEffect",
+    "insertAt",
+    "krateGetOwner",
+    "krateSetOwner",
+    "onCleanup",
+    "untrack",
+];
+
+/// A project module compiled for the Krate runtime.
+#[derive(Clone, Debug, Default)]
+pub struct CompiledModule {
+    pub client: ClientModule,
+    pub islands: Vec<Island>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// A stylesheet a module imported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stylesheet {
+    pub path: String,
+    pub css: String,
+    /// For CSS modules: class name to scoped name(s).
+    pub classes: BTreeMap<String, String>,
+}
+
+/// Compiles project modules once per build, for every page and bundle
+/// that needs them (`Send + Sync`).
+pub struct ClientCompiler {
+    tiers: Arc<TierAnalyzer>,
+    /// Pages and layouts: Krate modules whatever they import.
+    entries: BTreeSet<String>,
+    modules: Mutex<BTreeMap<String, Arc<CompiledModule>>>,
+    styles: Mutex<BTreeMap<String, Arc<Stylesheet>>>,
+}
+
+impl ClientCompiler {
+    pub fn new(tiers: Arc<TierAnalyzer>, entries: BTreeSet<String>) -> Self {
+        ClientCompiler {
+            tiers,
+            entries,
+            modules: Mutex::default(),
+            styles: Mutex::default(),
+        }
+    }
+
+    pub fn tiers(&self) -> &Arc<TierAnalyzer> {
+        &self.tiers
+    }
+
+    /// The tier a project module runs on: entries always on Krate.
+    pub fn tier(&self, path: &str) -> Tier {
+        if self.entries.contains(path) {
+            Tier::Krate
+        } else {
+            self.tiers.module_tier(path)
+        }
+    }
+
+    /// The compiled form of a project module (cached).
+    pub fn compile(&self, path: &str, source: &str) -> Arc<CompiledModule> {
+        if let Some(m) = self.modules.lock().expect("modules").get(path) {
+            return m.clone();
+        }
+        // Krate tier decorators (`@server`, `@static`) are blanked, offsets
+        // kept, as krate-ir parses the module.
+        let blanked = krate_jseval::tiers::blank_tier_decorators(Path::new(path), source);
+        // Islands are found at the offsets krate-ir sees.
+        let Extracted {
+            code,
+            islands,
+            mut diagnostics,
+        } = extract(path, &blanked, &self.tiers);
+        let code = code.unwrap_or(blanked);
+        let code = with_builtin_imports(path, &code).unwrap_or(code);
+        let client = match client::compile_module(path, &code) {
+            Ok(m) => m,
+            Err(errs) => {
+                diagnostics.extend(errs.into_iter().map(|d| {
+                    if d.file.is_empty() {
+                        d.with_span(path, 0, 0)
+                    } else {
+                        d
+                    }
+                }));
+                ClientModule::default()
+            }
+        };
+        diagnostics.extend(client.diagnostics.iter().cloned().map(|d| {
+            if d.file.is_empty() {
+                d.with_span(path, 0, 0)
+            } else {
+                d
+            }
+        }));
+        let m = Arc::new(CompiledModule {
+            client,
+            islands,
+            diagnostics,
+        });
+        self.modules
+            .lock()
+            .expect("modules")
+            .entry(path.to_owned())
+            .or_insert(m)
+            .clone()
+    }
+
+    /// Every module compiled so far, by path.
+    pub fn compiled(&self) -> BTreeMap<String, Arc<CompiledModule>> {
+        self.modules.lock().expect("modules").clone()
+    }
+
+    /// A stylesheet, processed once (CSS modules get scoped names).
+    pub fn stylesheet(&self, path: &str) -> Option<Arc<Stylesheet>> {
+        if let Some(s) = self.styles.lock().expect("styles").get(path) {
+            return Some(s.clone());
+        }
+        let text = std::fs::read_to_string(path).ok()?;
+        let sheet = if path.ends_with(".module.css") {
+            let (css, mapping) = krate_css::process_module(path, &text);
+            Stylesheet {
+                path: path.to_owned(),
+                css,
+                classes: mapping
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            }
+        } else {
+            Stylesheet {
+                path: path.to_owned(),
+                css: text,
+                classes: BTreeMap::new(),
+            }
+        };
+        let sheet = Arc::new(sheet);
+        self.styles
+            .lock()
+            .expect("styles")
+            .insert(path.to_owned(), sheet.clone());
+        Some(sheet)
+    }
+}
+
+/// The built-in tags a module may use without importing them.
+const BUILTIN_TAGS: &[&str] = &[
+    "Head",
+    "Icon",
+    "Image",
+    "Link",
+    "Script",
+    "Style",
+    "Suspense",
+    "SyntaxHighlight",
+];
+
+/// The module with an import of the built-in tags it uses as globals
+/// (`<Link>` without an import), from @krate/runtime, prepended on its
+/// first line (line numbers are kept). None when it uses none.
+fn with_builtin_imports(path: &str, source: &str) -> Option<String> {
+    use oxc_ast::ast::JSXElementName;
+    use oxc_ast_visit::Visit;
+    struct Globals<'s> {
+        scoping: &'s oxc_semantic::Scoping,
+        found: BTreeSet<&'static str>,
+    }
+    impl<'a> Visit<'a> for Globals<'_> {
+        fn visit_jsx_element_name(&mut self, name: &JSXElementName<'a>) {
+            if let JSXElementName::IdentifierReference(id) = name
+                && let Some(tag) = BUILTIN_TAGS.iter().find(|t| **t == id.name.as_str())
+                && id
+                    .reference_id
+                    .get()
+                    .is_some_and(|r| self.scoping.get_reference(r).symbol_id().is_none())
+            {
+                self.found.insert(tag);
+            }
+        }
+    }
+    if !BUILTIN_TAGS
+        .iter()
+        .any(|t| source.contains(&format!("<{t}")))
+    {
+        return None;
+    }
+    let alloc = oxc_allocator::Allocator::default();
+    let st = oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+    let ret = oxc_parser::Parser::new(&alloc, source, st).parse();
+    if ret.diagnostics.has_errors() {
+        return None;
+    }
+    let semantic = oxc_semantic::SemanticBuilder::new()
+        .build(&ret.program)
+        .semantic;
+    let mut g = Globals {
+        scoping: semantic.scoping(),
+        found: BTreeSet::new(),
+    };
+    g.visit_program(&ret.program);
+    if g.found.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = g.found.into_iter().collect();
+    Some(format!(
+        "import {{ {} }} from \"@krate/runtime\";{source}",
+        names.join(", ")
+    ))
+}
+
+/// The JavaScript module a stylesheet import becomes: the class map of a
+/// CSS module, nothing for a plain stylesheet (its CSS is linked by the
+/// page).
+pub fn stylesheet_module(sheet: &Stylesheet) -> String {
+    if sheet.classes.is_empty() && !sheet.path.ends_with(".module.css") {
+        return "export {};\n".into();
+    }
+    let obj = serde_json::to_string(&sheet.classes).unwrap_or_else(|_| "{}".into());
+    format!("export default {obj};\n")
+}
+
+/// The source transform of the Krate client bundle.
+pub struct KrateTransform {
+    pub compiler: Arc<ClientCompiler>,
+}
+
+impl SourceTransform for KrateTransform {
+    fn transform(&self, path: &str, source: &str) -> Option<Result<String, Vec<Diagnostic>>> {
+        if path.ends_with(".css") {
+            let sheet = self.compiler.stylesheet(path)?;
+            return Some(Ok(stylesheet_module(&sheet)));
+        }
+        if in_node_modules(path) || !is_script(path) || path.ends_with(".d.ts") {
+            return None;
+        }
+        // Workspace packages that ship compiled JavaScript stay as they are.
+        if Path::new(path)
+            .components()
+            .any(|c| c.as_os_str() == "dist")
+            && path.ends_with(".js")
+        {
+            return None;
+        }
+        if self.compiler.tier(path) != Tier::Krate {
+            return Some(Err(vec![
+                Diagnostic::error(
+                    "an island module (it uses React packages) is imported by Krate code for something other than rendering it",
+                )
+                .with_code("KR8013")
+                .with_span(path, 0, 0)
+                .with_hint("import its components and render them as tags; hooks of React packages run inside islands only"),
+            ]));
+        }
+        let m = self.compiler.compile(path, source);
+        if m.diagnostics.iter().any(|d| !d.is_warning()) {
+            return Some(Err(m
+                .diagnostics
+                .iter()
+                .filter(|d| !d.is_warning())
+                .cloned()
+                .collect()));
+        }
+        Some(Ok(m.client.code.clone()))
+    }
+}
+
+/// The stylesheet-only transform of island bundles (their sources are
+/// compiled by the bundler's own JSX transform).
+pub struct StyleTransform {
+    pub compiler: Arc<ClientCompiler>,
+}
+
+impl SourceTransform for StyleTransform {
+    fn transform(&self, path: &str, _source: &str) -> Option<Result<String, Vec<Diagnostic>>> {
+        if !path.ends_with(".css") {
+            return None;
+        }
+        let sheet = self.compiler.stylesheet(path)?;
+        Some(Ok(stylesheet_module(&sheet)))
+    }
+}
+
+/// The runtime names a set of compiled modules needs, with the helpers'.
+pub fn runtime_usage<'m>(
+    modules: impl IntoIterator<Item = &'m ClientModule>,
+    extra_helpers: &[&str],
+    islands: bool,
+) -> RuntimeUsage {
+    let entry = ClientModule {
+        client: extra_helpers.iter().map(|s| (*s).to_owned()).collect(),
+        ..ClientModule::default()
+    };
+    let mut all: Vec<&ClientModule> = modules.into_iter().collect();
+    all.push(&entry);
+    let mut usage = RuntimeUsage::of(all);
+    if islands {
+        usage
+            .names
+            .extend(ISLANDS_RUNTIME.iter().map(|s| (*s).to_owned()));
+    }
+    usage
+}
+
+/// The `krate:runtime` facade: the used names re-exported from the
+/// runtime's ES modules. Only those: the client helpers are trimmed to
+/// the same names ([`krate_renderer::runtime::trimmed_prelude`]), so the
+/// runtime modules nothing uses are never bundled.
+pub fn runtime_facade(
+    usage: &RuntimeUsage,
+    manifest: &RuntimeManifest,
+    dist: &Path,
+) -> Result<String, Vec<String>> {
+    let names: BTreeSet<String> = usage
+        .names
+        .iter()
+        .filter(|n| prelude_imports().contains(*n) || manifest.module_of(n).is_some())
+        .cloned()
+        .collect();
+    RuntimeUsage { names }.esm_entry(manifest, &dist.to_string_lossy())
+}

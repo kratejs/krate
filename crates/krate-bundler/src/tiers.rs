@@ -1,0 +1,286 @@
+//! Runtime tiers: which runtime a module runs on, chosen from what its code
+//! uses, cheapest first.
+//!
+//! ```text
+//! Krate     source components (React source included), compiled to signals
+//! Preact    compiled npm packages built against React, and local modules
+//!           that use them, in isolated islands
+//! React     react-reconciler libraries and packages in react.islands, in
+//!           client-rendered islands
+//! ```
+//!
+//! Packages are classified from their package.json: a dependency (or peer
+//! dependency) on a reconciler library, or a listing in `react.islands`,
+//! means real React; one on `react` or `react-dom` means the package was
+//! built against React and runs on Preact; anything else is plain
+//! JavaScript bundled with the page.
+//!
+//! A local module that imports from a React-tier package (or a local module
+//! of that tier) is an island module of the same tier; a Preact-tier hook
+//! (`useX`) imported from a local island module makes the importer Preact
+//! too. Pages and layouts are never islands: what they render from an
+//! island module becomes an island inside them.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use krate_frontend::Resolver;
+use krate_frontend::graph::{BindingKind, ImportKind, module_info};
+use krate_frontend::resolve::in_node_modules;
+use oxc_allocator::Allocator;
+use oxc_parser::Parser;
+use oxc_span::SourceType;
+
+/// A runtime tier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Tier {
+    /// The Krate runtime: the code is compiled to signals.
+    Krate,
+    /// A Preact island.
+    Preact,
+    /// A real React island.
+    React,
+}
+
+impl Tier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Tier::Krate => "krate",
+            Tier::Preact => "preact",
+            Tier::React => "react",
+        }
+    }
+}
+
+/// Packages that need React's reconciler.
+const RECONCILERS: &[&str] = &["react-reconciler", "@react-three/fiber", "react-konva"];
+
+/// What a package is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageInfo {
+    pub name: String,
+    pub root: PathBuf,
+    pub tier: Tier,
+    /// Built against React (Preact or React tier).
+    pub react: bool,
+}
+
+/// What one local module imports, resolved.
+#[derive(Clone, Debug, Default)]
+struct ModuleImports {
+    /// (resolved path, binding names imported, namespace or default too)
+    imports: Vec<(String, Vec<String>)>,
+}
+
+/// Tier analysis with caches shared by all pages (`Send + Sync`).
+pub struct TierAnalyzer {
+    resolver: Resolver,
+    /// Packages listed in `react.islands`.
+    react_islands: Vec<String>,
+    packages: Mutex<BTreeMap<PathBuf, Option<Arc<PackageInfo>>>>,
+    modules: Mutex<BTreeMap<String, Arc<ModuleImports>>>,
+    tiers: Mutex<BTreeMap<String, Tier>>,
+}
+
+impl TierAnalyzer {
+    pub fn new(resolver: Resolver, react_islands: Vec<String>) -> Self {
+        TierAnalyzer {
+            resolver,
+            react_islands,
+            packages: Mutex::default(),
+            modules: Mutex::default(),
+            tiers: Mutex::default(),
+        }
+    }
+
+    pub fn resolver(&self) -> &Resolver {
+        &self.resolver
+    }
+
+    /// Resolves an import to a file path.
+    pub fn resolve(&self, importer: &str, spec: &str) -> Option<String> {
+        self.resolver.try_resolve(importer, spec)
+    }
+
+    /// The package a resolved file belongs to, when it is under
+    /// node_modules.
+    pub fn package_of(&self, path: &str) -> Option<Arc<PackageInfo>> {
+        if !in_node_modules(path) {
+            return None;
+        }
+        let mut dir = Path::new(path).parent();
+        while let Some(d) = dir {
+            if d.file_name().is_some_and(|n| n == "node_modules") {
+                return None;
+            }
+            let pj = d.join("package.json");
+            if pj.is_file() {
+                if let Some(cached) = self.packages.lock().expect("packages").get(d) {
+                    return cached.clone();
+                }
+                let info = self.read_package(d, &pj).map(Arc::new);
+                // Subpath package.json files ({"type":"module"}) have no
+                // name; the package is further up.
+                if info.is_none() {
+                    dir = d.parent();
+                    continue;
+                }
+                self.packages
+                    .lock()
+                    .expect("packages")
+                    .insert(d.to_path_buf(), info.clone());
+                return info;
+            }
+            dir = d.parent();
+        }
+        None
+    }
+
+    fn read_package(&self, root: &Path, pj: &Path) -> Option<PackageInfo> {
+        let text = std::fs::read_to_string(pj).ok()?;
+        let json: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let name = json.get("name")?.as_str()?.to_owned();
+        let mut deps = Vec::new();
+        for key in ["dependencies", "peerDependencies"] {
+            if let Some(obj) = json.get(key).and_then(|v| v.as_object()) {
+                deps.extend(obj.keys().cloned());
+            }
+        }
+        let has = |n: &str| deps.iter().any(|d| d == n);
+        let listed = self.react_islands.contains(&name);
+        let reconciler =
+            RECONCILERS.contains(&name.as_str()) || RECONCILERS.iter().any(|r| has(r)) || listed;
+        // React itself, react-dom and their internals are not islands.
+        let is_react = matches!(
+            name.as_str(),
+            "react" | "react-dom" | "scheduler" | "preact" | "react-reconciler"
+        );
+        let react = !is_react && (has("react") || has("react-dom") || reconciler);
+        let tier = if is_react {
+            Tier::Krate
+        } else if reconciler {
+            Tier::React
+        } else if react {
+            Tier::Preact
+        } else {
+            Tier::Krate
+        };
+        Some(PackageInfo {
+            name,
+            root: root.to_path_buf(),
+            tier,
+            react,
+        })
+    }
+
+    fn imports_of(&self, path: &str) -> Arc<ModuleImports> {
+        if let Some(m) = self.modules.lock().expect("modules").get(path) {
+            return m.clone();
+        }
+        let mut out = ModuleImports::default();
+        if let Ok(source) = std::fs::read_to_string(path) {
+            let alloc = Allocator::default();
+            let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+            let ret = Parser::new(&alloc, &source, st).parse();
+            if !ret.diagnostics.has_errors() {
+                let info = module_info(&ret.program, &source, path);
+                for r in &info.imports {
+                    if r.type_only
+                        || !matches!(
+                            r.kind,
+                            ImportKind::Static
+                                | ImportKind::ReexportNamed
+                                | ImportKind::ReexportAll
+                                | ImportKind::SideEffect
+                        )
+                    {
+                        continue;
+                    }
+                    let Some(target) = self.resolve(path, &r.specifier) else {
+                        continue;
+                    };
+                    let names = r
+                        .bindings
+                        .iter()
+                        .filter(|b| !b.type_only)
+                        .map(|b| match b.kind {
+                            BindingKind::Named => b.imported.clone(),
+                            BindingKind::Default => "default".into(),
+                            BindingKind::Namespace => "*".into(),
+                        })
+                        .collect();
+                    out.imports.push((target, names));
+                }
+            }
+        }
+        let out = Arc::new(out);
+        self.modules
+            .lock()
+            .expect("modules")
+            .insert(path.to_owned(), out.clone());
+        out
+    }
+
+    /// The tier of a resolved import target: a package's tier, or a local
+    /// module's.
+    pub fn tier_of_target(&self, path: &str) -> Tier {
+        match self.package_of(path) {
+            Some(p) => p.tier,
+            None if in_node_modules(path) => Tier::Krate,
+            None => self.module_tier(path),
+        }
+    }
+
+    /// The tier of a local (non-entry) module.
+    pub fn module_tier(&self, path: &str) -> Tier {
+        self.module_tier_inner(path, &mut Vec::new())
+    }
+
+    fn module_tier_inner(&self, path: &str, stack: &mut Vec<String>) -> Tier {
+        if let Some(t) = self.tiers.lock().expect("tiers").get(path) {
+            return *t;
+        }
+        if stack.iter().any(|p| p == path) {
+            // A cycle: decided by the rest of it.
+            return Tier::Krate;
+        }
+        stack.push(path.to_owned());
+        let imports = self.imports_of(path);
+        let mut tier = Tier::Krate;
+        for (target, names) in &imports.imports {
+            let t = match self.package_of(target) {
+                Some(p) => p.tier,
+                None if in_node_modules(target) || !is_script(target) => Tier::Krate,
+                None => match self.module_tier_inner(target, stack) {
+                    // Hooks of a Preact island module run on Preact; its
+                    // components are islands where they are used.
+                    Tier::Preact if names.iter().any(|n| is_hook_name(n) || n == "*") => {
+                        Tier::Preact
+                    }
+                    Tier::Preact => Tier::Krate,
+                    t => t,
+                },
+            };
+            tier = tier.max(t);
+        }
+        stack.pop();
+        self.tiers
+            .lock()
+            .expect("tiers")
+            .insert(path.to_owned(), tier);
+        tier
+    }
+}
+
+/// `useX`.
+pub fn is_hook_name(n: &str) -> bool {
+    n.strip_prefix("use")
+        .and_then(|r| r.chars().next())
+        .is_some_and(|c| c.is_ascii_uppercase())
+}
+
+/// A JavaScript or TypeScript module.
+pub fn is_script(path: &str) -> bool {
+    krate_ir::modules::is_source_path(path) || path.ends_with(".cjs") || path.ends_with(".cts")
+}

@@ -1,0 +1,96 @@
+//! Shared helpers: scratch projects and builds.
+
+#![allow(dead_code)]
+
+use std::path::{Path, PathBuf};
+
+use krate_bundler::{AppConfig, AppOutput, RolldownBundler, build_app};
+use krate_diag::Diagnostic;
+
+pub fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("repo root")
+}
+
+pub fn runtime_dist() -> PathBuf {
+    repo().join("packages/runtime/dist")
+}
+
+/// Whether the runtime is built (tests that bundle need it).
+pub fn runtime_built() -> bool {
+    runtime_dist().join("krate-features.json").is_file()
+}
+
+/// A fresh project directory under the test target's temp dir.
+pub fn project(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("krate-bundler")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("project dir");
+    dir
+}
+
+pub fn write(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+/// Links a package directory into the project's node_modules.
+pub fn link_package(root: &Path, name: &str, target: &Path) {
+    let dst = root.join("node_modules").join(name);
+    std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, &dst).expect("symlink");
+}
+
+pub fn config(root: &Path) -> AppConfig {
+    let mut cfg = AppConfig::for_project(root, runtime_dist());
+    cfg.minify = false;
+    cfg
+}
+
+pub fn build(cfg: &AppConfig) -> Result<AppOutput, Vec<Diagnostic>> {
+    build_app(cfg, &RolldownBundler)
+}
+
+pub fn read(root: &Path, rel: &str) -> String {
+    std::fs::read_to_string(root.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+}
+
+/// The content of `<div id="root">` of a built page.
+pub fn root_html(html: &str) -> &str {
+    let start = html.find("<div id=\"root\">").expect("root") + "<div id=\"root\">".len();
+    let end = html.rfind("</div>\n<script").expect("root end");
+    &html[start..end]
+}
+
+/// All JavaScript the build wrote, concatenated.
+pub fn all_js(out_dir: &Path) -> String {
+    let mut s = String::new();
+    let mut files = Vec::new();
+    collect(out_dir, &mut files);
+    files.sort();
+    for f in files {
+        if f.extension().is_some_and(|e| e == "js") {
+            s.push_str(&std::fs::read_to_string(&f).unwrap());
+        }
+    }
+    s
+}
+
+fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                collect(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+}

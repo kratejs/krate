@@ -1,0 +1,134 @@
+//! Building small apps: cross-module pages, layouts, CSS, determinism.
+
+mod common;
+
+use common::*;
+
+#[test]
+fn cross_module_page_with_layout_and_css_module() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("cross-module");
+    write(
+        &root,
+        "src/pages/_layout.tsx",
+        "export default function Layout(children) { return <div class=\"layout\"><main>{children}</main></div>; }",
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { useState } from "react";
+import styles from "./Card.module.css";
+import "./global.css";
+import { Title } from "../components/Title";
+import { label } from "../lib/text";
+export default function Home() {
+  const [n, setN] = useState(1);
+  return <section class={styles.card}><Title text={label(3)} /><button onClick={() => setN(n + 1)}>{n}</button></section>;
+}"#,
+    );
+    write(&root, "src/pages/Card.module.css", ".card { color: red; }");
+    write(&root, "src/pages/global.css", "body { margin: 0; }");
+    write(
+        &root,
+        "src/components/Title.tsx",
+        "export function Title({ text }: { text: string }) { return <h1>{text.toUpperCase()}</h1>; }",
+    );
+    write(
+        &root,
+        "src/lib/text.ts",
+        "export const label = (n: number) => `${n} items`;",
+    );
+    let cfg = config(&root);
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert_eq!(out.pages.len(), 1);
+    let html = read(&cfg.out_dir, "index.html");
+    let body = root_html(&html);
+    let class = krate_css::process_module(
+        &root.join("src/pages/Card.module.css").to_string_lossy(),
+        ".card { color: red; }",
+    )
+    .1["card"]
+        .clone();
+    assert_eq!(
+        body,
+        format!(
+            "<div class=\"layout\"><main><section class=\"{class}\"><h1>3 ITEMS</h1><button>1</button></section></main></div>"
+        )
+    );
+    // The stylesheet of the page: the module's scoped rules and the global.
+    let page = &out.pages[0];
+    assert_eq!(page.stylesheets.len(), 1);
+    let css = read(&cfg.out_dir, &page.stylesheets[0]);
+    assert!(css.contains(&class) && css.contains("margin"), "{css}");
+    assert!(html.contains(&format!("href=\"/{}\"", page.stylesheets[0])));
+    // No Preact or React on a page of source components.
+    let js = all_js(&cfg.out_dir);
+    assert!(!js.contains("preact") && !js.contains("__CLIENT_INTERNALS"));
+    assert!(page.islands.is_empty() && page.island_scripts.is_empty());
+}
+
+#[test]
+fn builds_are_deterministic_across_thread_counts() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("determinism");
+    for i in 0..6 {
+        write(
+            &root,
+            &format!("src/pages/p{i}.tsx"),
+            &format!(
+                r#"import {{ useState }} from "react";
+import {{ Shared }} from "../components/Shared";
+export default function P() {{
+  const [n, setN] = useState({i});
+  return <main><Shared n={{n}} /><ul>{{[1, 2, 3].map((x) => <li key={{x}}>{{x * {i}}}</li>)}}</ul><button onClick={{() => setN(n + 1)}}>+</button></main>;
+}}"#
+            ),
+        );
+    }
+    write(
+        &root,
+        "src/components/Shared.tsx",
+        "export function Shared({ n }: { n: number }) { return <p>shared {n}</p>; }",
+    );
+    let snapshot = |threads: usize| {
+        let cfg = config(&root);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| build(&cfg))
+            .unwrap_or_else(|e| panic!("{e:#?}"));
+        let mut files = Vec::new();
+        let mut stack = vec![cfg.out_dir.clone()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else {
+                    files.push((
+                        p.strip_prefix(&cfg.out_dir).unwrap().to_path_buf(),
+                        std::fs::read(&p).unwrap(),
+                    ));
+                }
+            }
+        }
+        files.sort();
+        files
+    };
+    let first = snapshot(1);
+    assert!(
+        first
+            .iter()
+            .any(|(p, _)| p.to_string_lossy().contains("assets/"))
+    );
+    for n in [2, 4, 8] {
+        assert!(snapshot(n) == first, "output differs on {n} threads");
+    }
+}

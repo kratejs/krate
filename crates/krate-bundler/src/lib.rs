@@ -1,33 +1,35 @@
-//! Thin internal bundler boundary for client islands, shared chunks, and SSR
-//! server bundles. Backed by Rolldown or a focused oxc-based bundler without
-//! coupling krate-ir or krate-build to bundler internals.
+//! Krate's bundler boundary (Stage 6): islands, chunks and server bundles.
+//!
+//! ```text
+//! bundler          the Bundler trait: requests, outputs, determinism
+//! rolldown_backend Bundler on Rolldown (oxc-based; ESM/CJS interop, code
+//!                  splitting, tree shaking, oxc_minifier, content hashes)
+//! tiers            runtime tier of packages and modules: Krate, Preact
+//!                  island, real React island
+//! islands          extraction of island subtrees from Krate modules
+//! client           the Krate client transform, runtime facade, CSS
+//! app              discover, compile (rayon, per-page arenas), bundle,
+//!                  write
+//! ssr              build-time server rendering of Preact islands (Node)
+//! server           .krate/server-bundles for request-time rendering
+//! ```
+//!
+//! Nothing outside this crate depends on the bundler in use: the pipeline
+//! talks to [`Bundler`], and [`RolldownBundler`] is one implementation.
 
-use std::path::PathBuf;
+pub mod app;
+pub mod bundler;
+pub mod client;
+pub mod islands;
+pub mod rolldown_backend;
+pub mod server;
+pub mod ssr;
+pub mod tiers;
 
-use krate_diag::Diagnostic;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BundleTarget {
-    BrowserChunk,
-    Island,
-    ServerSsr,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BundleRequest {
-    pub entry: PathBuf,
-    pub out_dir: PathBuf,
-    pub target: BundleTarget,
-    pub minify: bool,
-    pub sourcemap: bool,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct BundleOutput {
-    pub files: Vec<PathBuf>,
-    pub asset_deps: Vec<PathBuf>,
-}
-
-pub trait Bundler: Send + Sync {
-    fn bundle(&self, req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>>;
-}
+pub use app::{AppConfig, AppOutput, BuiltPage, Page, build_app, discover_pages};
+pub use bundler::{
+    BundleOutput, BundleRequest, Bundler, EntryPoint, FileKind, OutputFile, Platform, ResolveHook,
+    SourceTransform,
+};
+pub use rolldown_backend::RolldownBundler;
+pub use tiers::{Tier, TierAnalyzer};

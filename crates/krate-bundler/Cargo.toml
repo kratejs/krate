@@ -4,10 +4,40 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+description = "Krate's bundler boundary: client entries, islands, shared chunks and server bundles"
 
 [lints]
 workspace = true
 
 [dependencies]
+anyhow = "1"
+arcstr = "1.2"
+krate-config.workspace = true
+krate-css.workspace = true
 krate-diag.workspace = true
+krate-eval.workspace = true
 krate-frontend.workspace = true
+krate-ir.workspace = true
+krate-jseval.workspace = true
+krate-renderer.workspace = true
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_ast_visit.workspace = true
+oxc_codegen.workspace = true
+oxc_parser.workspace = true
+oxc_semantic.workspace = true
+oxc_span.workspace = true
+oxc_syntax.workspace = true
+rayon = "1"
+rolldown = "=1.5.1"
+rolldown_common = "=1.5.1"
+rolldown_error = "=1.5.1"
+rolldown_utils = "=1.5.1"
+rustc-hash = "2"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+tokio = { version = "1", default-features = false, features = ["rt"] }
+
+[dev-dependencies]
+flate2 = "1"

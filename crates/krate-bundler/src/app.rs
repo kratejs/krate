@@ -1,0 +1,966 @@
+//! Building an app's pages with the bundler boundary (the Stage 6 part of
+//! the static build; Stage 7 adds the document shell, images and the
+//! rest).
+//!
+//! ```text
+//! pages      discover src/pages, layouts by directory
+//! compile    per page on rayon, in its own arena: the modules it reaches
+//!            (krate-ir), the server HTML, the client modules (cached
+//!            across pages), the islands found in them
+//! islands    one bundle per island tier, one entry per page; Preact
+//!            islands with build-time props are server-rendered in Node
+//! client     one bundle of every page's hydration entry: shared chunks,
+//!            the trimmed runtime, content-hashed names
+//! write      HTML with module preloads and stylesheets, the bundles
+//! server     .krate/server-bundles for pages rendered per request
+//! ```
+//!
+//! Output depends only on the inputs: pages are compiled in parallel but
+//! collected in route order, and bundling is deterministic.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use krate_diag::{Diagnostic, Severity};
+use krate_frontend::Resolver;
+use krate_frontend::resolve::in_node_modules;
+use krate_ir::{IrContext, ModuleSet, SourceLoader, compile_page_in};
+use krate_renderer::html::{HtmlOptions, render_page_with};
+use krate_renderer::runtime::RuntimeManifest;
+use oxc_allocator::Allocator;
+use rayon::prelude::*;
+use sha2::{Digest, Sha256};
+
+use crate::bundler::{BundleOutput, BundleRequest, Bundler, EntryPoint, Platform};
+use crate::client::{
+    ClientCompiler, ISLANDS_JS, KrateTransform, StyleTransform, runtime_facade, runtime_usage,
+};
+use crate::islands::{Island, island_id};
+use crate::tiers::{Tier, TierAnalyzer};
+
+/// What to build.
+#[derive(Clone, Debug)]
+pub struct AppConfig {
+    /// The project root (where node_modules is).
+    pub root: PathBuf,
+    pub pages_dir: PathBuf,
+    pub out_dir: PathBuf,
+    /// @krate/runtime's dist directory (its ES modules and
+    /// krate-features.json).
+    pub runtime_dist: PathBuf,
+    pub minify: bool,
+    /// `react.islands`: packages that run on real React.
+    pub react_islands: Vec<String>,
+    /// Write `.krate/server-bundles` for pages rendered per request.
+    pub server_bundles: bool,
+    /// Render Preact islands on the server (needs Node).
+    pub island_ssr: bool,
+    /// Module resolution (tsconfig paths and Krate's package rules).
+    pub resolver: Resolver,
+}
+
+impl AppConfig {
+    /// The defaults for a project: src/pages, dist, the runtime from the
+    /// project's node_modules (or `runtime_dist`).
+    pub fn for_project(root: impl Into<PathBuf>, runtime_dist: impl Into<PathBuf>) -> Self {
+        let root = root.into();
+        AppConfig {
+            pages_dir: root.join("src/pages"),
+            out_dir: root.join("dist"),
+            runtime_dist: runtime_dist.into(),
+            root,
+            minify: true,
+            react_islands: Vec::new(),
+            server_bundles: true,
+            island_ssr: true,
+            resolver: Resolver::new(),
+        }
+    }
+}
+
+/// A page of the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Page {
+    /// The URL path ("/", "/about/").
+    pub route: String,
+    /// The name used for its bundles ("index", "about", "blog-post").
+    pub slug: String,
+    pub source: PathBuf,
+    /// Layout modules, outermost first.
+    pub layouts: Vec<PathBuf>,
+    /// The HTML file, relative to the output directory.
+    pub html_file: String,
+}
+
+/// Finds the pages under `pages_dir`. Files starting with `_` (layouts)
+/// and dynamic routes (`[slug]`, which need their params) are not pages
+/// here; `skipped` lists the dynamic ones.
+pub fn discover_pages(pages_dir: &Path) -> (Vec<Page>, Vec<PathBuf>) {
+    let mut files = Vec::new();
+    walk(pages_dir, &mut files);
+    files.sort();
+    let mut pages = Vec::new();
+    let mut skipped = Vec::new();
+    for f in files {
+        let rel = f.strip_prefix(pages_dir).unwrap_or(&f);
+        let rel_s = rel.to_string_lossy().replace('\\', "/");
+        let Some(stem) = rel_s
+            .strip_suffix(".tsx")
+            .or_else(|| rel_s.strip_suffix(".jsx"))
+        else {
+            continue;
+        };
+        let name = stem.rsplit('/').next().unwrap_or(stem);
+        if name.starts_with('_') || stem.contains(".server") || stem.contains(".runtime") {
+            continue;
+        }
+        if stem.contains('[') {
+            skipped.push(f.clone());
+            continue;
+        }
+        let (route, html_file) = if stem == "index" {
+            ("/".to_owned(), "index.html".to_owned())
+        } else if stem == "404" {
+            ("/404".to_owned(), "404.html".to_owned())
+        } else if let Some(dir) = stem.strip_suffix("/index") {
+            (format!("/{dir}/"), format!("{dir}/index.html"))
+        } else {
+            (format!("/{stem}/"), format!("{stem}/index.html"))
+        };
+        let slug = stem.replace('/', "-");
+        // Layouts: _layout.tsx in the page's directory and its parents.
+        let mut layouts = Vec::new();
+        let mut dir = f.parent();
+        while let Some(d) = dir {
+            for ext in ["tsx", "jsx"] {
+                let l = d.join(format!("_layout.{ext}"));
+                if l.is_file() {
+                    layouts.push(l);
+                    break;
+                }
+            }
+            if d == pages_dir {
+                break;
+            }
+            dir = d.parent();
+        }
+        layouts.reverse();
+        pages.push(Page {
+            route,
+            slug,
+            source: f,
+            layouts,
+            html_file,
+        });
+    }
+    (pages, skipped)
+}
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            walk(&p, out);
+        } else {
+            out.push(p);
+        }
+    }
+}
+
+/// An island used on a page.
+#[derive(Clone, Debug)]
+pub struct IslandUse {
+    pub island: Island,
+    /// The placeholder in the page's HTML.
+    pub key: String,
+    /// The captured bindings as a JavaScript object, when all are known at
+    /// build time (the island can then be server-rendered).
+    pub props: Option<String>,
+}
+
+/// A page after compilation, before bundling.
+#[derive(Clone, Debug)]
+pub struct CompiledPage {
+    pub page: Page,
+    /// The root's server HTML, with island placeholders.
+    pub body: String,
+    pub ids: Option<Vec<String>>,
+    /// Project modules the page reaches through Krate code.
+    pub modules: Vec<String>,
+    pub islands: Vec<IslandUse>,
+    /// Pages rendered per request get a server bundle.
+    pub request_time: bool,
+    /// For each layout: it takes its children as its parameter
+    /// (`function Layout(children)`).
+    pub layout_children: Vec<bool>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// The built app.
+#[derive(Debug, Default)]
+pub struct AppOutput {
+    pub pages: Vec<BuiltPage>,
+    pub client: BundleOutput,
+    pub islands: BTreeMap<Tier, BundleOutput>,
+    pub server_bundles: Vec<crate::server::ServerBundle>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub timings: Vec<(&'static str, Duration)>,
+}
+
+/// A written page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltPage {
+    pub route: String,
+    pub html_file: String,
+    /// The page's entry script and every script it loads up front.
+    pub scripts: Vec<String>,
+    /// Island entries it loads when its islands mount.
+    pub island_scripts: Vec<String>,
+    pub stylesheets: Vec<String>,
+    /// Islands by tier.
+    pub islands: BTreeMap<Tier, usize>,
+}
+
+/// Loads the project modules that run on the Krate runtime; packages and
+/// island modules stay out (their components are left to the islands).
+/// CSS modules load as their class maps, so `styles.card` folds.
+struct KrateLoader<'t> {
+    tiers: &'t TierAnalyzer,
+    compiler: &'t ClientCompiler,
+}
+
+impl SourceLoader for KrateLoader<'_> {
+    fn resolve(&self, importer: &str, specifier: &str) -> Option<String> {
+        let path = self.tiers.resolve(importer, specifier)?;
+        if in_node_modules(&path) {
+            return None;
+        }
+        if path.ends_with(".module.css") {
+            return Some(path);
+        }
+        if !krate_ir::modules::is_source_path(&path) || self.tiers.module_tier(&path) != Tier::Krate
+        {
+            return None;
+        }
+        Some(path)
+    }
+
+    fn load(&self, path: &str) -> Option<String> {
+        if path.ends_with(".css") {
+            let sheet = self.compiler.stylesheet(path)?;
+            return Some(crate::client::stylesheet_module(&sheet));
+        }
+        std::fs::read_to_string(path).ok()
+    }
+}
+
+/// Builds the app: compiles, bundles and writes it to `cfg.out_dir`.
+pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<Diagnostic>> {
+    let mut timings = Vec::new();
+    let t0 = Instant::now();
+    let (pages, _skipped) = discover_pages(&cfg.pages_dir);
+    if pages.is_empty() {
+        return Err(vec![Diagnostic::error(format!(
+            "no pages in {}",
+            cfg.pages_dir.display()
+        ))]);
+    }
+    let manifest_text = std::fs::read_to_string(cfg.runtime_dist.join("krate-features.json"))
+        .map_err(|e| {
+            vec![
+                Diagnostic::error(format!(
+                    "the runtime is not built ({}: {e})",
+                    cfg.runtime_dist.display()
+                ))
+                .with_hint("build @krate/runtime (pnpm build) or point runtime_dist at its dist"),
+            ]
+        })?;
+    let manifest =
+        RuntimeManifest::parse(&manifest_text).map_err(|e| vec![Diagnostic::error(e)])?;
+
+    let tiers = Arc::new(TierAnalyzer::new(
+        cfg.resolver.clone(),
+        cfg.react_islands.clone(),
+    ));
+    // Pages and layouts run on the Krate runtime whatever they import.
+    let entries: BTreeSet<String> = pages
+        .iter()
+        .flat_map(|p| p.layouts.iter().chain(std::iter::once(&p.source)))
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let compiler = Arc::new(ClientCompiler::new(tiers.clone(), entries));
+    let ctx = IrContext::default();
+
+    // Pages, in parallel; results in route order.
+    let compiled: Vec<CompiledPage> = pages
+        .par_iter()
+        .enumerate()
+        .map(|(i, p)| compile_page(i, p, &ctx, &tiers, &compiler))
+        .collect();
+    timings.push(("compile", t0.elapsed()));
+
+    // A page with errors is reported and left out; the others build.
+    let mut diagnostics: Vec<Diagnostic> = Vec::new();
+    for c in &compiled {
+        for d in &c.diagnostics {
+            if !diagnostics.contains(d) {
+                diagnostics.push(d.clone());
+            }
+        }
+    }
+    let compiled: Vec<CompiledPage> = compiled
+        .into_iter()
+        .filter(|c| !c.diagnostics.iter().any(|d| d.severity == Severity::Error))
+        .collect();
+    if compiled.is_empty() {
+        return Err(diagnostics);
+    }
+
+    // Island bundles.
+    let t1 = Instant::now();
+    let mut island_out: BTreeMap<Tier, BundleOutput> = BTreeMap::new();
+    for tier in [Tier::Preact, Tier::React] {
+        let users: Vec<&CompiledPage> = compiled
+            .iter()
+            .filter(|c| c.islands.iter().any(|u| u.island.tier == tier))
+            .collect();
+        if users.is_empty() {
+            continue;
+        }
+        let mut req = island_request(cfg, tier, &users, &compiler);
+        req.resolve_hook = Some(Arc::new(AliasHook(tiers.clone())));
+        let out = bundler.bundle(&req)?;
+        if tier == Tier::Preact
+            && let Some(m) = out
+                .files
+                .iter()
+                .flat_map(|f| f.modules.iter())
+                .find(|m| m.contains("/node_modules/react-reconciler/"))
+        {
+            return Err(vec![
+                Diagnostic::error(format!(
+                    "a Preact island pulls in react-reconciler ({m}), which needs real React"
+                ))
+                .with_code("KR8009")
+                .with_hint(
+                    "list the package that uses it in krate.config.ts: react: { islands: [\"package-name\"] }",
+                ),
+            ]);
+        }
+        diagnostics.extend(out.warnings.iter().cloned());
+        island_out.insert(tier, out);
+    }
+    // Server-rendered Preact islands.
+    let ssr = if cfg.island_ssr {
+        match crate::ssr::render_islands(cfg, &compiled, bundler, &tiers) {
+            Ok(m) => m,
+            Err(w) => {
+                diagnostics.extend(w);
+                BTreeMap::new()
+            }
+        }
+    } else {
+        BTreeMap::new()
+    };
+    timings.push(("islands", t1.elapsed()));
+
+    // The Krate client bundle.
+    let t2 = Instant::now();
+    let any_islands = compiled.iter().any(|c| !c.islands.is_empty());
+    let compiled_modules = compiler.compiled();
+    let usage = runtime_usage(
+        compiled_modules.values().map(|m| &m.client),
+        &["hydrateRoot", "el", "krateHydrateIds"],
+        any_islands,
+    );
+    let facade = runtime_facade(&usage, &manifest, &cfg.runtime_dist).map_err(|missing| {
+        vec![Diagnostic::error(format!(
+            "runtime exports not found in krate-features.json: {}",
+            missing.join(", ")
+        ))]
+    })?;
+    let mut req = BundleRequest::new(Platform::Browser, &cfg.root);
+    req.minify = cfg.minify;
+    req.transform = Some(Arc::new(KrateTransform {
+        compiler: compiler.clone(),
+    }));
+    req.resolve_hook = Some(Arc::new(AliasHook(tiers.clone())));
+    req.virtual_modules
+        .insert(krate_renderer::client::RUNTIME_SPECIFIER.into(), facade);
+    req.virtual_modules.insert(
+        krate_renderer::client::CLIENT_SPECIFIER.into(),
+        krate_renderer::runtime::trimmed_prelude(&usage.names),
+    );
+    req.virtual_modules
+        .insert("krate:islands".into(), ISLANDS_JS.into());
+    req.self_resolve = runtime_self_resolve(&cfg.runtime_dist);
+    req.alias = krate_compat_alias();
+    req.define = vec![("process.env.NODE_ENV".into(), "\"production\"".into())];
+    for c in &compiled {
+        let id = format!("krate:entry/{}", c.page.slug);
+        let island_entries: BTreeMap<Tier, String> = island_out
+            .iter()
+            .filter_map(|(t, out)| {
+                let f = out.entry(&format!("islands-{}-{}", t.as_str(), c.page.slug))?;
+                Some((*t, format!("/{}", f.path)))
+            })
+            .collect();
+        req.virtual_modules
+            .insert(id.clone(), hydration_entry(c, &island_entries));
+        req.entries.push(EntryPoint {
+            name: c.page.slug.clone(),
+            module: id,
+        });
+    }
+    let client = bundler.bundle(&req)?;
+    diagnostics.extend(client.warnings.iter().cloned());
+    timings.push(("client", t2.elapsed()));
+
+    // Write.
+    let t3 = Instant::now();
+    let _ = std::fs::remove_dir_all(cfg.out_dir.join("assets"));
+    write_bundle(&cfg.out_dir, &client)?;
+    for out in island_out.values() {
+        write_bundle(&cfg.out_dir, out)?;
+    }
+    let mut built = Vec::new();
+    for c in &compiled {
+        let page = write_page(cfg, c, &client, &island_out, &ssr, &compiler)?;
+        built.push(page);
+    }
+    timings.push(("write", t3.elapsed()));
+
+    let t4 = Instant::now();
+    let server_bundles = if cfg.server_bundles {
+        crate::server::build_server_bundles(cfg, &compiled, &compiler, bundler, &tiers)?
+    } else {
+        Vec::new()
+    };
+    timings.push(("server", t4.elapsed()));
+    diagnostics.sort_by(|a, b| (&a.file, a.line, &a.message).cmp(&(&b.file, b.line, &b.message)));
+    diagnostics.dedup();
+    Ok(AppOutput {
+        pages: built,
+        client,
+        islands: island_out,
+        server_bundles,
+        diagnostics,
+        timings,
+    })
+}
+
+/// tsconfig `paths` aliases resolve with Krate's resolver in every bundle.
+pub(crate) struct AliasHook(pub Arc<TierAnalyzer>);
+
+impl crate::bundler::ResolveHook for AliasHook {
+    fn resolve(&self, importer: &str, specifier: &str) -> Option<String> {
+        self.0.resolver().matches_path_alias(specifier)?;
+        self.0.resolve(importer, specifier)
+    }
+}
+
+/// `@krate/runtime` (and its subpaths) resolve to the runtime the facade
+/// re-exports from, so there is one copy of it.
+pub fn runtime_self_resolve(dist: &Path) -> Vec<(String, PathBuf)> {
+    let dir = dist.parent().unwrap_or(dist).to_path_buf();
+    vec![("@krate/runtime".into(), dir)]
+}
+
+fn compile_page(
+    index: usize,
+    page: &Page,
+    ctx: &IrContext,
+    tiers: &TierAnalyzer,
+    compiler: &ClientCompiler,
+) -> CompiledPage {
+    let mut diagnostics = Vec::new();
+    let alloc = Allocator::default();
+    let mut set = ModuleSet::new();
+    let mut layout_ids = Vec::new();
+    let mut entry = None;
+    for (i, path) in page
+        .layouts
+        .iter()
+        .chain(std::iter::once(&page.source))
+        .enumerate()
+    {
+        let p = path.to_string_lossy().into_owned();
+        let Ok(src) = std::fs::read_to_string(path) else {
+            diagnostics.push(Diagnostic::error(format!("cannot read {p}")));
+            continue;
+        };
+        match set.add_entry(&alloc, &p, &src, &ctx.tiers) {
+            Ok(id) if i < page.layouts.len() => layout_ids.push(id),
+            Ok(id) => entry = Some(id),
+            // The client compiler reports syntax errors with positions.
+            Err(_) => {}
+        }
+    }
+    set.load_imports(&alloc, &ctx.tiers, &KrateLoader { tiers, compiler });
+
+    // Client modules (and their islands), for every module the page
+    // reaches through Krate code.
+    let mut islands: BTreeMap<(String, u32), Island> = BTreeMap::new();
+    let mut modules = Vec::new();
+    for m in set.modules() {
+        if m.path.ends_with(".css") {
+            continue;
+        }
+        let c = compiler.compile(m.path, &std::fs::read_to_string(m.path).unwrap_or_default());
+        for i in &c.islands {
+            islands.insert((i.module.clone(), i.start), i.clone());
+        }
+        diagnostics.extend(c.diagnostics.iter().cloned());
+        modules.push(m.path.to_owned());
+    }
+    // Go components were removed with the Go compiler (see the plan's
+    // principles); a page that imports one does not build.
+    for m in set.modules() {
+        let info = krate_frontend::graph::module_info(m.program, m.source, m.path);
+        for r in &info.imports {
+            let dynamic = r.kind == krate_frontend::graph::ImportKind::Dynamic;
+            if !r.type_only
+                && !r.template
+                && r.kind != krate_frontend::graph::ImportKind::Require
+                && !r.specifier.starts_with("krate:")
+                && !r.specifier.ends_with(".go")
+                // React and Krate APIs are compiled away (or are the runtime).
+                && !krate_renderer::client::is_api_source(&r.specifier)
+                && krate_frontend::resolve::react_compat_specifier(&r.specifier).is_none()
+                && !r.specifier.starts_with("react/")
+                && tiers.resolve(m.path, &r.specifier).is_none()
+            {
+                let d = Diagnostic::error(format!("could not resolve {:?}", r.specifier))
+                    .with_code("KR2002")
+                    .with_span(m.path, m.line_of(r.start) as i64, 0);
+                // A lazy import that is missing fails when it runs.
+                diagnostics.push(if dynamic {
+                    d.with_severity(Severity::Warning)
+                } else {
+                    d
+                });
+            }
+            if r.specifier.ends_with(".go")
+                || tiers
+                    .resolve(m.path, &r.specifier)
+                    .is_some_and(|p| p.ends_with(".go"))
+            {
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "{} is a Go component; Go components are not supported by the Rust compiler",
+                        r.specifier
+                    ))
+                    .with_code("KR8010")
+                    .with_span(m.path, m.line_of(r.start) as i64, 0)
+                    .with_hint("rewrite it as a TSX component, or an async server component"),
+                );
+            }
+        }
+    }
+    for (path, errs) in &set.errors {
+        for e in errs {
+            diagnostics.push(
+                Diagnostic::error(e.message.clone())
+                    .with_code("KR2001")
+                    .with_span(path.as_str(), 0, 0),
+            );
+        }
+    }
+    // A page that failed to parse is compiled by the client compiler for
+    // its diagnostics.
+    if entry.is_none() {
+        let p = page.source.to_string_lossy();
+        let src = std::fs::read_to_string(&page.source).unwrap_or_default();
+        let c = compiler.compile(&p, &src);
+        diagnostics.extend(c.diagnostics.iter().cloned());
+        if !diagnostics.iter().any(|d| d.severity == Severity::Error) {
+            diagnostics.push(Diagnostic::error("the page does not parse").with_span(p, 0, 0));
+        }
+    }
+
+    let layout_children: Vec<bool> = layout_ids
+        .iter()
+        .map(|&id| {
+            let m = set.get(id);
+            m.components
+                .entry()
+                .is_some_and(|c| m.components.get(c).function.takes_children())
+        })
+        .collect();
+    let mut uses = Vec::new();
+    let mut body = String::new();
+    let mut ids = None;
+    let mut request_time = false;
+    if let Some(entry) = entry {
+        let m = set.get(entry);
+        let route = krate_frontend::graph::route_exports(m.program, m.source, m.path);
+        request_time = route.render_mode.0 != krate_frontend::graph::RenderMode::Ssg
+            || m.components
+                .entry()
+                .is_some_and(|id| match m.components.get(id).function {
+                    krate_ir::analysis::FunctionRef::Function(f) => f.r#async,
+                    krate_ir::analysis::FunctionRef::Arrow(a) => a.r#async,
+                });
+        match compile_page_in(ctx, &alloc, &set, entry, &layout_ids) {
+            Ok(ir) => {
+                let uses_cell = std::cell::RefCell::new(Vec::new());
+                body = render_page_with(&ir, HtmlOptions::default(), &|x| {
+                    let island = islands.get(&(x.module.to_owned(), x.span.start))?;
+                    let key = format!("{index}-{}", uses_cell.borrow().len());
+                    let known = x.captures.iter().all(|(_, v)| v.is_some());
+                    let props = known.then(|| {
+                        let fields: Vec<String> = island
+                            .captures
+                            .iter()
+                            .map(|name| {
+                                let v = x
+                                    .captures
+                                    .iter()
+                                    .find(|(n, _)| n == name)
+                                    .and_then(|(_, v)| *v)
+                                    .unwrap_or("undefined");
+                                format!("{}: {v}", serde_json::to_string(name).unwrap_or_default())
+                            })
+                            .collect();
+                        format!("{{{}}}", fields.join(", "))
+                    });
+                    uses_cell.borrow_mut().push(IslandUse {
+                        island: island.clone(),
+                        key: key.clone(),
+                        props,
+                    });
+                    Some(format!("<!--krate:island:{key}-->"))
+                });
+                uses = uses_cell.into_inner();
+                ids = ir.ids().map(<[String]>::to_vec);
+            }
+            Err(e) => diagnostics.push(Diagnostic::error(e.to_string()).with_span(
+                page.source.to_string_lossy(),
+                0,
+                0,
+            )),
+        }
+    }
+    // Islands of client-only regions still load with the page.
+    for i in islands.values() {
+        if !uses.iter().any(|u| u.island.id == i.id) {
+            uses.push(IslandUse {
+                island: i.clone(),
+                key: String::new(),
+                props: None,
+            });
+        }
+    }
+    let _ = island_id;
+    CompiledPage {
+        page: page.clone(),
+        body,
+        ids,
+        modules,
+        islands: uses,
+        request_time,
+        layout_children,
+        diagnostics,
+    }
+}
+
+/// The page's hydration entry: hydrates #root with its layouts and page,
+/// after telling the island hosts where their entries are.
+fn hydration_entry(c: &CompiledPage, island_entries: &BTreeMap<Tier, String>) -> String {
+    let mut out = String::new();
+    let ids = c.ids.as_ref().filter(|i| !i.is_empty());
+    out.push_str("import { hydrateRoot, el");
+    if ids.is_some() {
+        out.push_str(", krateHydrateIds");
+    }
+    out.push_str(" } from \"krate:client\";\n");
+    if !island_entries.is_empty() {
+        out.push_str("import { setIslandEntries } from \"krate:islands\";\n");
+    }
+    let mut names = Vec::new();
+    for (i, l) in c.page.layouts.iter().enumerate() {
+        out.push_str(&format!("import L{i} from {:?};\n", l.to_string_lossy()));
+        names.push(layout_ref(c, i));
+    }
+    out.push_str(&format!(
+        "import Page from {:?};\n",
+        c.page.source.to_string_lossy()
+    ));
+    if !island_entries.is_empty() {
+        let loaders: Vec<String> = island_entries
+            .iter()
+            .map(|(t, url)| format!("{}: () => import({url:?})", t.as_str()))
+            .collect();
+        out.push_str(&format!(
+            "setIslandEntries({{ {} }});\n",
+            loaders.join(", ")
+        ));
+    }
+    let mut root = "el(Page, {})".to_owned();
+    for n in names.iter().rev() {
+        root = format!("el({n}, {{ children: {root} }})");
+    }
+    let component = if names.is_empty() {
+        "Page".to_owned()
+    } else {
+        out.push_str(&format!("const Root = () => {root};\n"));
+        "Root".to_owned()
+    };
+    let call = format!("hydrateRoot({component}, {{}}, \"root\")");
+    match ids {
+        Some(ids) => out.push_str(&format!(
+            "krateHydrateIds({}, () => {call});\n",
+            serde_json::to_string(ids).unwrap_or_default()
+        )),
+        None => out.push_str(&format!("{call};\n")),
+    }
+    out
+}
+
+/// How the entry renders layout `i`: itself, or for `Layout(children)` a
+/// component handing it its children.
+pub(crate) fn layout_ref(c: &CompiledPage, i: usize) -> String {
+    if c.layout_children.get(i).copied().unwrap_or(false) {
+        format!("((p) => L{i}(p.children))")
+    } else {
+        format!("L{i}")
+    }
+}
+
+/// The bundle request of one island tier: an entry per page with the
+/// page's islands of that tier.
+fn island_request(
+    cfg: &AppConfig,
+    tier: Tier,
+    users: &[&CompiledPage],
+    compiler: &Arc<ClientCompiler>,
+) -> BundleRequest {
+    let mut req = BundleRequest::new(Platform::Browser, &cfg.root);
+    req.minify = cfg.minify;
+    req.define = vec![("process.env.NODE_ENV".into(), "\"production\"".into())];
+    req.transform = Some(Arc::new(StyleTransform {
+        compiler: compiler.clone(),
+    }));
+    let runtime = match tier {
+        Tier::Preact => {
+            req.alias = preact_alias();
+            req.jsx_import_source = Some("preact".into());
+            ("krate:island-preact", include_str!("js/island-preact.js"))
+        }
+        _ => {
+            req.jsx_import_source = Some("react".into());
+            ("krate:island-react", include_str!("js/island-react.js"))
+        }
+    };
+    req.virtual_modules
+        .insert(runtime.0.into(), runtime.1.into());
+    let mut seen = BTreeSet::new();
+    for c in users {
+        let mut src = format!("import {{ mountWith }} from {:?};\n", runtime.0);
+        let mut table = Vec::new();
+        for u in c.islands.iter().filter(|u| u.island.tier == tier) {
+            if table.iter().any(|(id, _)| *id == u.island.id) {
+                continue;
+            }
+            let module = format!("krate:island/{}.tsx", u.island.id);
+            if seen.insert(u.island.id.clone()) {
+                req.virtual_modules
+                    .insert(module.clone(), u.island.source.clone());
+            }
+            src.push_str(&format!("import I{} from {module:?};\n", table.len()));
+            table.push((u.island.id.clone(), format!("I{}", table.len())));
+        }
+        let entries: Vec<String> = table.iter().map(|(id, v)| format!("{id:?}: {v}")).collect();
+        src.push_str(&format!(
+            "const islands = {{ {} }};\nexport function mount(id, host, props) {{ return mountWith(islands[id], host, props); }}\n",
+            entries.join(", ")
+        ));
+        let id = format!("krate:islands-entry/{}/{}", tier.as_str(), c.page.slug);
+        req.virtual_modules.insert(id.clone(), src);
+        req.entries.push(EntryPoint {
+            name: format!("islands-{}-{}", tier.as_str(), c.page.slug),
+            module: id,
+        });
+    }
+    req
+}
+
+/// In Krate code, what is left of React (a module that calls `jsx` from
+/// react/jsx-runtime, say) is the runtime's compat layer.
+pub fn krate_compat_alias() -> Vec<(String, String)> {
+    [
+        ("react", "@krate/runtime/react"),
+        ("react-dom", "@krate/runtime/react"),
+        ("react-dom/client", "@krate/runtime/react"),
+        ("react/jsx-runtime", "@krate/runtime/react/jsx-runtime"),
+        ("react/jsx-dev-runtime", "@krate/runtime/react/jsx-runtime"),
+        ("@radix-ui/react-slot", "@krate/runtime/slot"),
+    ]
+    .iter()
+    .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+    .collect()
+}
+
+/// React resolves to Preact's compat layer in Preact islands.
+pub fn preact_alias() -> Vec<(String, String)> {
+    [
+        ("react", "preact/compat"),
+        ("react-dom", "preact/compat"),
+        ("react-dom/client", "preact/compat/client"),
+        ("react-dom/server", "preact-render-to-string"),
+        ("react/jsx-runtime", "preact/jsx-runtime"),
+        ("react/jsx-dev-runtime", "preact/jsx-runtime"),
+    ]
+    .iter()
+    .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+    .collect()
+}
+
+fn write_bundle(out_dir: &Path, out: &BundleOutput) -> Result<(), Vec<Diagnostic>> {
+    for f in &out.files {
+        write_file(&out_dir.join(&f.path), &f.contents)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn write_file(path: &Path, contents: &[u8]) -> Result<(), Vec<Diagnostic>> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).map_err(|e| {
+            vec![Diagnostic::error(format!(
+                "cannot create {}: {e}",
+                d.display()
+            ))]
+        })?;
+    }
+    std::fs::write(path, contents).map_err(|e| {
+        vec![Diagnostic::error(format!(
+            "cannot write {}: {e}",
+            path.display()
+        ))]
+    })
+}
+
+/// A short content hash for file names.
+pub fn content_hash(bytes: &[u8]) -> String {
+    let d = Sha256::digest(bytes);
+    d.iter().take(4).map(|b| format!("{b:02x}")).collect()
+}
+
+fn write_page(
+    cfg: &AppConfig,
+    c: &CompiledPage,
+    client: &BundleOutput,
+    islands: &BTreeMap<Tier, BundleOutput>,
+    ssr: &BTreeMap<String, String>,
+    compiler: &ClientCompiler,
+) -> Result<BuiltPage, Vec<Diagnostic>> {
+    let entry = client
+        .entry(&c.page.slug)
+        .ok_or_else(|| vec![Diagnostic::error(format!("no entry for {}", c.page.route))])?;
+    let scripts = client.static_closure(&entry.path);
+    let mut island_scripts = Vec::new();
+    let mut counts = BTreeMap::new();
+    for (tier, out) in islands {
+        if let Some(f) = out.entry(&format!("islands-{}-{}", tier.as_str(), c.page.slug)) {
+            island_scripts.extend(out.static_closure(&f.path));
+            counts.insert(
+                *tier,
+                c.islands.iter().filter(|u| u.island.tier == *tier).count(),
+            );
+        }
+    }
+    // Stylesheets the page's modules and islands import, in order.
+    let mut sheets: Vec<String> = Vec::new();
+    let mut add_css = |out: &BundleOutput, files: &[String]| {
+        for f in files {
+            if let Some(file) = out.file(f) {
+                for m in &file.modules {
+                    if m.ends_with(".css") && !sheets.contains(m) {
+                        sheets.push(m.clone());
+                    }
+                }
+            }
+        }
+    };
+    add_css(client, &scripts);
+    for (tier, out) in islands {
+        if let Some(f) = out.entry(&format!("islands-{}-{}", tier.as_str(), c.page.slug)) {
+            add_css(out, &out.static_closure(&f.path));
+        }
+    }
+    let mut stylesheets = Vec::new();
+    if !sheets.is_empty() {
+        let mut css = String::new();
+        for s in &sheets {
+            if let Some(sheet) = compiler.stylesheet(s) {
+                css.push_str(&sheet.css);
+                if !css.ends_with('\n') {
+                    css.push('\n');
+                }
+            }
+        }
+        let css = if cfg.minify {
+            krate_css::minify(&css)
+        } else {
+            css
+        };
+        let name = format!(
+            "assets/{}-{}.css",
+            c.page.slug,
+            content_hash(css.as_bytes())
+        );
+        write_file(&cfg.out_dir.join(&name), css.as_bytes())?;
+        stylesheets.push(name);
+    }
+
+    // Island hosts.
+    let mut body = c.body.clone();
+    for u in &c.islands {
+        if u.key.is_empty() {
+            continue;
+        }
+        let placeholder = format!("<!--krate:island:{}-->", u.key);
+        let (attrs, inner) = match ssr.get(&u.key) {
+            Some(html) => (" data-ssr=\"\"", html.clone()),
+            None => (
+                "",
+                u.island
+                    .fallback
+                    .as_deref()
+                    .map(krate_diag::escape::html)
+                    .unwrap_or_default(),
+            ),
+        };
+        let host = format!(
+            "<krate-island data-island=\"{}\" style=\"display:contents\"{attrs}>{inner}</krate-island>",
+            u.island.id
+        );
+        body = body.replacen(&placeholder, &host, 1);
+    }
+
+    let mut head = String::new();
+    for s in &stylesheets {
+        head.push_str(&format!("<link rel=\"stylesheet\" href=\"/{s}\">\n"));
+    }
+    for s in scripts.iter().skip(1) {
+        head.push_str(&format!("<link rel=\"modulepreload\" href=\"/{s}\">\n"));
+    }
+    let html = format!(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>Krate App</title>\n{head}</head>\n<body>\n<div id=\"root\">{body}</div>\n<script type=\"module\" src=\"/{}\"></script>\n</body>\n</html>\n",
+        entry.path
+    );
+    write_file(&cfg.out_dir.join(&c.page.html_file), html.as_bytes())?;
+    Ok(BuiltPage {
+        route: c.page.route.clone(),
+        html_file: c.page.html_file.clone(),
+        scripts,
+        island_scripts,
+        stylesheets,
+        islands: counts,
+    })
+}

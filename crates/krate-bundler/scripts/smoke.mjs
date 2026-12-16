@@ -1,0 +1,140 @@
+// Browser smoke test of a built app (crates/krate-bundler/tests).
+//
+// Usage: node smoke.mjs <plan.json> <out.json>
+//
+// plan: { root, browser, pages: [{ path, steps }] }. root is a dist
+// directory, served over HTTP. Each page is loaded with a probe before its
+// scripts that records what hydration changes under #root (elements
+// created or removed, attribute values changed, Krate's data-k* aside),
+// then its steps run:
+//
+//   { "click": selector }
+//   { "fill": selector, "value": text }
+//   { "text": selector, "is": text }        textContent must equal
+//   { "contains": selector, "has": text }   textContent must contain
+//   { "count": selector, "is": n }
+//   { "eval": expression, "is": json }      page.evaluate result
+//   { "wait": selector }
+//
+// Reported per page: page errors and console errors, the hydration
+// changes, the failed steps, and the files the page requested.
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { createRequire } from "node:module";
+
+const [planPath, outPath] = process.argv.slice(2);
+const plan = JSON.parse(fs.readFileSync(planPath, "utf8"));
+const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../..");
+const pw = createRequire(path.join(repo, "package.json"))("playwright");
+const browserType = pw[plan.browser || "chromium"];
+
+const probe = `<script>(() => {
+  const root = document.getElementById("root");
+  if (!root) return;
+  for (const el of root.querySelectorAll("*")) el.__kServer = 1;
+  const rec = { created: [], removed: [], attrs: [] };
+  const first = new Map();
+  const name = (n) => "<" + n.localName + ">";
+  const inIsland = (n) => n.parentElement && n.parentElement.closest && n.parentElement.closest("krate-island");
+  new MutationObserver((ms) => {
+    for (const m of ms) {
+      if (inIsland(m.target) || (m.target.localName === "krate-island")) continue;
+      if (m.type === "attributes") {
+        if (/^data-k/.test(m.attributeName)) continue;
+        let a = first.get(m.target);
+        if (!a) first.set(m.target, (a = new Map()));
+        if (!a.has(m.attributeName)) a.set(m.attributeName, m.oldValue);
+        continue;
+      }
+      for (const n of m.addedNodes) if (n.nodeType === 1 && !n.__kServer) rec.created.push(name(n));
+      for (const n of m.removedNodes) if (n.nodeType === 1) rec.removed.push(name(n));
+    }
+  }).observe(root, { subtree: true, childList: true, attributes: true, attributeOldValue: true });
+  window.__kAdoption = () => {
+    for (const [el, attrs] of first) {
+      for (const [n, old] of attrs) {
+        if (el.getAttribute(n) !== old) rec.attrs.push(name(el) + " " + n + ": " + old + " -> " + el.getAttribute(n));
+      }
+    }
+    return rec;
+  };
+})();</script>`;
+
+const types = { ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".html": "text/html", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png" };
+
+const server = http.createServer((req, res) => {
+  let p = path.join(plan.root, decodeURIComponent(req.url.split("?")[0]));
+  if (p.endsWith(path.sep) || p.endsWith("/")) p += "index.html";
+  fs.readFile(p, (err, body) => {
+    if (err) {
+      res.statusCode = 404;
+      res.end();
+      return;
+    }
+    const ext = path.extname(p);
+    res.setHeader("content-type", types[ext] || "application/octet-stream");
+    if (ext === ".html") {
+      let html = body.toString("utf8");
+      html = html.replace("<script", probe + "<script");
+      res.end(html);
+      return;
+    }
+    res.end(body);
+  });
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const base = `http://127.0.0.1:${server.address().port}`;
+
+const browser = await browserType.launch();
+const results = {};
+for (const pg of plan.pages) {
+  const page = await browser.newPage();
+  const rec = { errors: [], failures: [], requests: [] };
+  page.on("pageerror", (e) => rec.errors.push(String(e && e.message ? e.message : e)));
+  page.on("console", (m) => {
+    if (m.type() === "error") rec.errors.push("console: " + m.text());
+  });
+  page.on("request", (r) => {
+    const u = new URL(r.url());
+    if (u.origin === base) rec.requests.push(u.pathname);
+  });
+  try {
+    await page.goto(base + pg.path, { waitUntil: "networkidle" });
+    await page.waitForTimeout(100);
+    const a = await page.evaluate(() => (window.__kAdoption ? window.__kAdoption() : null));
+    Object.assign(rec, a || {});
+    for (const s of pg.steps || []) {
+      try {
+        if (s.click) await page.click(s.click, { timeout: 3000 });
+        else if (s.fill) await page.fill(s.fill, s.value, { timeout: 3000 });
+        else if (s.wait) await page.waitForSelector(s.wait, { timeout: 5000 });
+        else if (s.text !== undefined) {
+          await page.waitForFunction(([sel, want]) => { const e = document.querySelector(sel); return e && e.textContent === want; }, [s.text, s.is], { timeout: 3000 }).catch(() => {});
+          const got = await page.$eval(s.text, (e) => e.textContent);
+          if (got !== s.is) rec.failures.push(`${s.text}: ${JSON.stringify(got)} != ${JSON.stringify(s.is)}`);
+        } else if (s.contains !== undefined) {
+          await page.waitForFunction(([sel, want]) => { const e = document.querySelector(sel); return e && e.textContent.includes(want); }, [s.contains, s.has], { timeout: 3000 }).catch(() => {});
+          const got = await page.$eval(s.contains, (e) => e.textContent);
+          if (!got.includes(s.has)) rec.failures.push(`${s.contains}: ${JSON.stringify(got)} lacks ${JSON.stringify(s.has)}`);
+        } else if (s.count !== undefined) {
+          const n = await page.$$eval(s.count, (e) => e.length);
+          if (n !== s.is) rec.failures.push(`count ${s.count}: ${n} != ${s.is}`);
+        } else if (s.eval !== undefined) {
+          const got = await page.evaluate(s.eval);
+          if (JSON.stringify(got) !== JSON.stringify(s.is)) rec.failures.push(`eval ${s.eval}: ${JSON.stringify(got)} != ${JSON.stringify(s.is)}`);
+        }
+        await page.waitForTimeout(30);
+      } catch (e) {
+        rec.failures.push(`step ${JSON.stringify(s)}: ${String(e.message || e).split("\n")[0]}`);
+      }
+    }
+  } catch (e) {
+    rec.errors.push("load: " + String(e.message || e).split("\n")[0]);
+  }
+  results[pg.path] = rec;
+  await page.close();
+}
+await browser.close();
+server.close();
+fs.writeFileSync(outPath, JSON.stringify(results, null, 2));
