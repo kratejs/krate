@@ -164,7 +164,7 @@ function adoptRow(state: ListState, row: Row, item: unknown, i: number): void {
   try {
     withVNodes(() =>
       renderInRoot(state, row, item, i, (v) => {
-        const c: AdoptCursor = { parent, next: row.start.nextSibling };
+        const c: AdoptCursor = { parent, next: row.start.nextSibling, end: row.end };
         withDOM(() => adoptValue(v, c));
         removeRest(c, row.end);
       }),
@@ -558,12 +558,12 @@ export function krateList(getItems: () => unknown, keyFn: KeyFn, render: RenderF
       // A server-rendered list is a `<!--k:ID-->` ... `<!--/k:ID-->` pair at
       // the cursor (closing markers of preceding slots are skipped).
       let n = c.next;
-      while (n && n.nodeType === 8 && (n.nodeValue || '').indexOf('/k:') === 0) n = n.nextSibling;
-      if (n && n.nodeType === 8 && (n.nodeValue || '').indexOf('k:') === 0) {
+      while (n && n !== c.end && n.nodeType === 8 && (n.nodeValue || '').indexOf('/k:') === 0) n = n.nextSibling;
+      if (n && n !== c.end && n.nodeType === 8 && (n.nodeValue || '').indexOf('k:') === 0) {
         const closeValue = '/' + n.nodeValue;
         let m: Node | null = n.nextSibling;
-        while (m && !(m.nodeType === 8 && m.nodeValue === closeValue)) m = m.nextSibling;
-        if (m) {
+        while (m && m !== c.end && !(m.nodeType === 8 && m.nodeValue === closeValue)) m = m.nextSibling;
+        if (m && m !== c.end) {
           c.next = m.nextSibling;
           withDOM(() => run(newState(n as Comment, m as Comment, keyFn, render, mode), getItems, true));
           return;

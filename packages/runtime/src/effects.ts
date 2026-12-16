@@ -40,6 +40,7 @@ import {
   krateScopeOfId,
   krateSetMountGate,
 } from './signal.js';
+import type { Context } from './context.js';
 
 /** Effect phase: React's useEffect, useLayoutEffect and useInsertionEffect. */
 export type EffectPhase = 'passive' | 'layout' | 'insertion';
@@ -64,6 +65,8 @@ interface Owner {
   scope: string | null;
   /** onMount callbacks waiting for the component to be shown. */
   mounts?: Array<() => void>;
+  /** Values provided to the component and its descendants (krateProvide). */
+  provided?: Map<unknown, unknown>;
 }
 
 /**
@@ -202,6 +205,46 @@ export function krateOwner(
     }
   }
   krateSetOwner(owner);
+}
+
+/**
+ * Provides `value` under `key` to a component instance (default: the current
+ * one) and its descendants, as React context is provided to a subtree: no
+ * element is added. Without a current component the value is global.
+ */
+export function krateProvide(key: unknown, value: unknown, owner?: unknown): void {
+  const o = ownerOf(owner === undefined ? krateGetOwner() : owner);
+  (o.provided || (o.provided = new Map())).set(key, value);
+}
+
+/**
+ * The value provided under `key` nearest to a component instance (default:
+ * the current one), searching it and then its ancestors; undefined when none.
+ */
+export function krateLookup<T = unknown>(key: unknown, owner?: unknown): T | undefined {
+  for (let o: Owner | null = ownerOf(owner === undefined ? krateGetOwner() : owner); o; o = o.parent) {
+    if (o.provided && o.provided.has(key)) return o.provided.get(key) as T;
+  }
+  return undefined;
+}
+
+/**
+ * Provides ctx to the current component instance's descendants (see
+ * krateWithOwner), with `get` read on every use. Unlike `<Ctx.Provider>` it
+ * adds no element and does not depend on render order: a component created
+ * later under the instance (a re-rendered branch, a list row) still sees it.
+ */
+export function krateProvideContext<T>(ctx: Context<T>, get: () => T): void {
+  krateProvide(ctx, get);
+}
+
+/**
+ * A getter of ctx's value for the current component instance: the value
+ * nearest provided to it or an ancestor (krateProvideContext), else the
+ * innermost `<Ctx.Provider>` rendering now, else the default.
+ */
+export function krateContextGetter<T>(ctx: Context<T>): () => T {
+  return krateLookup<() => T>(ctx) || ctx.useContextLive();
 }
 
 /** Runs fn as the body of a new child component of the current owner. */

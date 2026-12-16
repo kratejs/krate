@@ -50,6 +50,11 @@ export function krateTrackNode(node: Node, dispose: () => void): void {
 
 function trackOwner(value: unknown, owner: unknown): void {
   const unmount = (): void => krateUnmount(owner);
+  if (isAdoptable(value)) {
+    // A region, list or portal: the nodes it mounts or adopts carry the unmount.
+    (value.u || (value.u = [])).push(owner);
+    return;
+  }
   if (typeof DocumentFragment !== 'undefined' && value instanceof DocumentFragment) {
     // Fragment children are moved out on insertion; track each of them.
     for (let i = 0; i < value.childNodes.length; i++) trackEffect(value.childNodes[i], unmount);
@@ -66,6 +71,58 @@ function trackOwner(value: unknown, owner: unknown): void {
 // Registers the unmounts of the components a vnode is the root of.
 function trackVNodeOwners(v: KrateVNode, el: Node): void {
   if (v.u) for (const o of v.u) trackEffect(el, () => krateUnmount(o));
+}
+
+/**
+ * Ties component `owner` to what `value` renders: when any node of it is
+ * disposed (removed by a binding), the component unmounts. `value` is a node,
+ * a virtual node, an adoptable (region, list, portal) or an array of those;
+ * an adoptable also mounts or adopts its content with `owner` current, so
+ * components it creates are owner's children. h() does this for the value a
+ * component returns. Returns value.
+ */
+export function krateOwn<T>(value: T, owner: unknown): T {
+  trackOwner(value, owner);
+  return value;
+}
+
+// Mounts an adoptable under the component that returned it. The first node
+// it renders (a region's or list's start marker, a portal's anchor) stays
+// while the content changes, so it carries the component's unmount.
+function mountAdoptable(a: KrateAdoptable): Node {
+  const u = a.u;
+  if (!u) return a.mount();
+  const n = withOwner(u[0], () => a.mount());
+  trackFirst(n.nodeType === 11 ? n.firstChild : n, u);
+  return n;
+}
+
+function adoptAdoptable(a: KrateAdoptable, c: AdoptCursor): void {
+  const u = a.u;
+  if (!u) {
+    a.adopt(c);
+    return;
+  }
+  const before = c.next ? c.next.previousSibling : c.parent.lastChild;
+  withOwner(u[0], () => a.adopt(c));
+  const first = before ? before.nextSibling : c.parent.firstChild;
+  trackFirst(first !== c.next ? first : null, u);
+}
+
+function trackFirst(n: Node | null, owners: unknown[]): void {
+  if (!n) return;
+  for (const o of owners) trackEffect(n, () => krateUnmount(o));
+}
+
+/**
+ * Binds `value` to the nodes between the sibling markers `start` and `end`
+ * (both kept): matching nodes are adopted, the rest is rebuilt, and nodes left
+ * over are disposed and removed. Re-rendering a region over its own nodes.
+ */
+export function adoptRange(value: unknown, start: Node, end: Node): void {
+  const c: AdoptCursor = { parent: end.parentNode as Node, next: start.nextSibling, end };
+  adoptValue(value, c);
+  removeRest(c, end);
 }
 
 /**
@@ -361,8 +418,9 @@ function setAttr(el: Element, key: string, value: unknown): void {
     // attribute after user interaction has no effect.
     krateSetControl(el, key, value);
   } else if (key === 'ref') {
-    // Attached now (the node is about to be inserted), detached when the node
-    // is disposed or the rendering effect re-runs. Moving a list row does not
+    // Attached now (the node's children exist and it is about to be
+    // inserted) or at the end of a krateRefsBatch, detached when the node is
+    // disposed or the rendering effect re-runs. Moving a list row does not
     // dispose it, so its refs stay attached.
     const release = krateAttachRef(el, value as KrateRef, undefined, 'now');
     trackEffect(el, release);
@@ -397,8 +455,16 @@ function linkHref(href: unknown): unknown {
   return href;
 }
 
-function applyProps(el: Element, props: Record<string, unknown>): void {
+// Props applied once the element's children are in place: its ref (React
+// attaches refs in the commit) and a select's value (it needs the options).
+function isLate(el: Element, key: string): boolean {
+  return key === 'ref' || ((key === 'value' || key === 'defaultValue') && el.localName === 'select');
+}
+
+/** Applies props; `late` false skips the late ones (isLate), true applies only those. */
+function applyProps(el: Element, props: Record<string, unknown>, late?: boolean): void {
   for (const key in props) {
+    if (late !== undefined && isLate(el, key) !== late) continue;
     const value = key === 'href' && isLinkProps(props) ? linkHref(props[key]) : props[key];
     if (typeof value === 'function' && (key === 'value' || key === 'checked')) {
       trackEffect(el, krateControl(el, key, value as () => unknown));
@@ -408,6 +474,7 @@ function applyProps(el: Element, props: Record<string, unknown>): void {
       setAttr(el, key, value);
     }
   }
+  if (late) return;
   const html = props.dangerouslySetInnerHTML as { __html?: unknown } | undefined;
   if (html && typeof html === 'object' && html.__html != null) {
     const next = String(html.__html);
@@ -483,12 +550,19 @@ export interface KrateAdoptable {
   __ka: 1;
   mount(): Node;
   adopt(cursor: AdoptCursor): void;
+  /** Components that returned this value (innermost first), see krateOwn. */
+  u?: unknown[];
 }
 
-/** Position inside a parent while adopting: `next` is the next unclaimed node. */
+/**
+ * Position inside a parent while adopting: `next` is the next unclaimed node.
+ * `end`, when set, bounds the adoption: nodes from it on are never claimed
+ * (a region delimited by comment markers).
+ */
 export interface AdoptCursor {
   parent: Node;
   next: Node | null;
+  end?: Node | null;
 }
 
 let vnodeDepth = 0;
@@ -562,10 +636,11 @@ function adoptSvgChild(parent: Node, child: Node): Node {
 
 function buildElement(tag: string, props: Record<string, unknown> | null, children: unknown[]): Element {
   const el = createTagElement(tag);
-  if (props) applyProps(el, props);
+  if (props) applyProps(el, props, false);
   if (!props || !props.dangerouslySetInnerHTML) {
     for (const child of children) appendChild(el, child);
   }
+  if (props) applyProps(el, props, true);
   return el;
 }
 
@@ -603,7 +678,7 @@ export function appendChild(parent: Node, child: unknown): void {
   }
 
   if (isAdoptable(child)) {
-    parent.appendChild(child.mount());
+    parent.appendChild(mountAdoptable(child));
     return;
   }
 
@@ -706,7 +781,7 @@ function createRegion(parent: Node, fn: () => unknown, before: Node | null): voi
 // freshly built one, so a mismatch degrades to a local client render.
 
 function skipComments(c: AdoptCursor): void {
-  while (c.next && c.next.nodeType === 8) c.next = c.next.nextSibling;
+  while (c.next && c.next !== c.end && c.next.nodeType === 8) c.next = c.next.nextSibling;
 }
 
 /** Insert a node at the cursor (before the next unclaimed node). */
@@ -717,7 +792,7 @@ export function insertAt(c: AdoptCursor, node: Node): void {
 function claimText(c: AdoptCursor, s: string): Text {
   skipComments(c);
   const n = c.next;
-  if (s !== '' && n && n.nodeType === 3) {
+  if (s !== '' && n && n !== c.end && n.nodeType === 3) {
     const t = n as Text;
     if (t.data.length > s.length && t.data.startsWith(s)) t.splitText(s.length);
     else if (t.data !== s) t.data = s;
@@ -744,17 +819,18 @@ export function removeRest(c: AdoptCursor, end: Node | null): void {
 function adoptElement(v: KrateVNode, c: AdoptCursor): void {
   skipComments(c);
   const n = c.next;
-  if (n && n.nodeType === 1 && (n as Element).localName.toLowerCase() === v.tag.toLowerCase()) {
+  if (n && n !== c.end && n.nodeType === 1 && (n as Element).localName.toLowerCase() === v.tag.toLowerCase()) {
     c.next = n.nextSibling;
     const el = n as Element;
     trackVNodeOwners(v, el);
     withOwner(v.o, () => {
-      if (v.props) applyProps(el, v.props);
+      if (v.props) applyProps(el, v.props, false);
       if (!v.props || !v.props.dangerouslySetInnerHTML) {
         const inner: AdoptCursor = { parent: el, next: el.firstChild };
         for (const child of v.children) adoptValue(child, inner);
         removeRest(inner, null);
       }
+      if (v.props) applyProps(el, v.props, true);
     });
     return;
   }
@@ -800,7 +876,7 @@ export function adoptValue(v: unknown, c: AdoptCursor): void {
     return;
   }
   if (isAdoptable(v)) {
-    v.adopt(c);
+    adoptAdoptable(v, c);
     return;
   }
   if (v instanceof Node) {
