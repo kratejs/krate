@@ -1,0 +1,20 @@
+[package]
+name = "krate-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "krate-rs"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+krate-build.workspace = true
+krate-config.workspace = true
+krate-diag.workspace = true
+krate-native.workspace = true
+krate-tools.workspace = true

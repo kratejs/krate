@@ -1,0 +1,46 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/krate-diag",
+  "crates/krate-config",
+  "crates/krate-frontend",
+  "crates/krate-css",
+  "crates/krate-ir",
+  "crates/krate-renderer",
+  "crates/krate-bundler",
+  "crates/krate-build",
+  "crates/krate-tools",
+  "crates/krate-native",
+  "crates/krate-cli",
+]
+
+[workspace.package]
+version = "0.6.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/kratejs/krate"
+homepage = "https://krate.js.org"
+rust-version = "1.85"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+krate-diag = { path = "crates/krate-diag" }
+krate-config = { path = "crates/krate-config" }
+krate-frontend = { path = "crates/krate-frontend" }
+krate-css = { path = "crates/krate-css" }
+krate-ir = { path = "crates/krate-ir" }
+krate-renderer = { path = "crates/krate-renderer" }
+krate-bundler = { path = "crates/krate-bundler" }
+krate-build = { path = "crates/krate-build" }
+krate-tools = { path = "crates/krate-tools" }
+krate-native = { path = "crates/krate-native" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

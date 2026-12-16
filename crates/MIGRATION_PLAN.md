@@ -1,0 +1,219 @@
+# Krate Rust Migration Plan (`feat/rust`)
+
+This document tracks the progressive rewrite of Krate's two Go packages
+(`packages/compiler` and `packages/native`) into the Cargo workspace under
+`crates/`. All 20 TypeScript/JS/TSX packages (`@krate/runtime`, `@krate/app`,
+`@krate/components`, `@krate/auth`, `@krate/react-oracle`, themes, etc.) stay
+intact and serve as the live compatibility oracle throughout the migration.
+
+## Architectural Principles
+
+1. **Coexist until 100% parity:** `crates/` builds `krate-rs` alongside the Go
+   `krate` binary so every stage can run automated Go-vs-Rust differential
+   checks (`pnpm test:standalone`, `pnpm test:collections`, `@krate/react-oracle`,
+   Playwright conformance, the 5 OSS apps, and a large private app).
+2. **Per-page arenas, zero GC:** Parse TSX with `oxc_allocator` + `oxc_parser`,
+   lower into a per-page arena IR (`bumpalo`), render HTML/JS, and drop the
+   entire page arena in O(1) on completion.
+3. **Open AST & decoupled bundler:** `oxc_*` owns parsing, semantic/scope
+   tables, resolution, and single-file transforms/minification. Bundling
+   (islands, chunks, SSR bundles) stays behind `krate-bundler::Bundler` so
+   Rolldown or a lean `oxc`-based bundler can be swapped without touching IR.
+4. **Direct OS bindings for native:** `krate-native` uses `objc2` (macOS),
+   `gtk4`/`webkit6` (Linux), and `windows`/`webview2-com` (Windows) directly—no
+   `tao`/`wry` wrapper.
+5. **Go components & Go plugins removed:** Deprecated in `v0.6.0` (`dc94fb82`)
+   and removed completely in the Rust version—no Go component compilation, no
+   Go plugin gRPC/SDK (`pluginsdk`), no `go:init`, and no `gohost` bridge. JS
+   plugins run via `rquickjs`, and native compiled plugins target WASM
+   (`wasmtime` or `wasmi`).
+
+---
+
+## Stage-by-Stage Plan
+
+### Stage 0: Workspace Scaffold & CI Wire-up (Complete)
+- **Crates:** Root `Cargo.toml` + 11 workspace crates (`krate-diag`,
+  `krate-config`, `krate-frontend`, `krate-css`, `krate-ir`, `krate-renderer`,
+  `krate-bundler`, `krate-build`, `krate-tools`, `krate-native`, `krate-cli`).
+- **Exit gate:** `cargo check --workspace`, `cargo test --workspace`,
+  `cargo clippy --workspace --all-targets -- -D warnings`, `krate-rs --version`.
+
+### Stage 1: Diagnostics, Escaping, Config & `jseval`
+- **Crates:** `krate-diag`, `krate-config`, `krate-build` (`jseval`).
+- **Go reference:** `internal/diag`, `internal/escape`, `internal/config`, `internal/jseval`.
+- **Dependencies:** `serde`, `serde_json`, `rquickjs`.
+- **Scope:**
+  - Full `KRxxxx` diagnostic codes, source-frame formatting, JSON output mode.
+  - Complete HTML, attribute, JS string, CSS, and URL escaping parity.
+  - Full `krate.config.ts` / `tsconfig.json` / `.env` loading and unknown-key
+    validation via `rquickjs` + `oxc_transformer` (strip TS in-process).
+- **Exit gate:** Config golden tests match Go `internal/config` on `examples/`,
+  `packages/web`, all 5 OSS apps, and a large private app.
+
+### Stage 2: TSX/TS/JS Frontend (`oxc_*`)
+- **Crates:** `krate-frontend`.
+- **Go reference:** `internal/lexer`, `internal/parser`, `internal/ast`, `internal/resolver`.
+- **Dependencies:** `oxc_allocator`, `oxc_ast`, `oxc_parser`, `oxc_semantic`,
+  `oxc_resolver`, `oxc_codegen`, `oxc_transformer`.
+- **Scope:**
+  - Arena-backed TSX/TS/JS parsing, full scope/symbol table (`oxc_semantic`),
+    `tsconfig` path aliases, `package.json` `exports`, and Windows junction
+    resolution via `oxc_resolver`.
+  - Module graph discovery (imports, re-exports, `"use client"`, `"use server"`,
+    `export const config`, route metadata).
+- **Exit gate:** Pass 100% of `packages/compiler/internal/conformance` corpus
+  (test262 + Babel JSX) with zero regressions.
+
+### Stage 3: CSS Pipeline (`lightningcss` + Tailwind + `csssignals`)
+- **Crates:** `krate-css`.
+- **Go reference:** `internal/css`, `internal/csssignals`.
+- **Dependencies:** `lightningcss`.
+- **Scope:**
+  - `lightningcss` parsing, nesting lowering, vendor prefixing, CSS Modules
+    scoping, minification, and `VisitMut` `url(...)` asset rewriting.
+  - Krate-owned Tailwind v3/v4 utility scanner & generator (reading
+    `tailwind.config.*` via `rquickjs`) and reactive CSS signal lowering.
+- **Exit gate:** CSS unit + fixture parity against Go `internal/css` and
+  `internal/csssignals` on `examples/` and `tailwind-blog`.
+
+### Stage 4: Arena IR, Static Eval & Signal Analysis
+- **Crates:** `krate-ir`.
+- **Go reference:** `internal/irtree`, `internal/jsvalue`, `internal/annotator`.
+- **Dependencies:** `bumpalo`.
+- **Scope:**
+  - Lower `oxc_ast` + `oxc_semantic` into per-page arena IR nodes (elements,
+    fragments, dynamic text/attrs/spreads, `<Show>`/`<For>`/keyed lists,
+    components, slots, layouts, built-in tags `<Head>`, `<Image>`, `<Icon>`,
+    `<Link>`, `<Script>`, `<Style>`, `<Suspense>`, `<SyntaxHighlight>`).
+  - Compile-time constant folding / static evaluation (`jsvalue`), signal
+    dependency tracking, shadowed parameter handling, and client island
+    boundary extraction.
+- **Exit gate:** Differential IR/output parity against `@krate/react-oracle`
+  for static + reactive TSX components.
+
+### Stage 5: HTML & Hydration Codegen
+- **Crates:** `krate-renderer`.
+- **Go reference:** `internal/renderer`.
+- **Scope:**
+  - Emit deterministic static HTML, hydration markers, trimmed `@krate/runtime`
+    feature masks, fine-grained signal bindings, and event factories.
+  - Full React-compat lowering (`useState`, `useEffect`, `useMemo`, `useRef`,
+    `createContext`, portals, error boundaries, form actions).
+- **Exit gate:** Byte-for-byte / DOM-equivalent parity on
+  `packages/benchmark/fixtures/krate` and `TestTrimmedRuntimeBrowser` in
+  Chromium.
+
+### Stage 6: Bundler Boundary (Islands, Chunks & SSR Bundles)
+- **Crates:** `krate-bundler`.
+- **Go reference:** `internal/bundler`, `internal/build/serverbundle*.go`,
+  `internal/build/clientboundary.go`, `internal/build/islandcss.go`.
+- **Dependencies:** `rolldown` (or focused `oxc` bundler behind `Bundler` trait),
+  `oxc_minifier`.
+- **Scope:**
+  - Client island chunk splitting, shared runtime chunks, content-hashed asset
+    imports (`/assets/<name>-<hash>.<ext>`), and `.krate/server-bundles/*.server.mjs`
+    with React server shims, CSS module maps, and `WatchFiles` tracking.
+- **Exit gate:** Island + SSR bundle smoke tests and `examples/` client
+  hydration pass in Chromium.
+
+### Stage 7: Static Build Pipeline, Images & Precompression
+- **Crates:** `krate-build`.
+- **Go reference:** `internal/build/build.go`, `image.go`, `precompress.go`,
+  `icon.go`, `sitemap.go`, `search.go`, `feeds.go`.
+- **Dependencies:** `rayon`, `image`, `fast_image_resize`, `webp`, `brotli`,
+  `flate2` (`zlib-rs`), `sha2`, `blake3`.
+- **Scope:**
+  - `rayon`-parallel page compilation with per-page arena drop.
+  - `<Image>` SIMD resizing + WebP/AVIF/JPEG/PNG variants + blur placeholders.
+  - Content-addressed `.br`/`.gz` precompression (immune to coarse mtimes).
+  - Sitemap, RSS/Atom feeds, search index, `public/` sync, Iconify cache,
+    `krate-env.d.ts` / `krate-content.d.ts` generation.
+- **Exit gate:** `krate-rs build examples` and `krate-rs build packages/web`
+  succeed; output matches Go `krate` on `fixtures/krate`.
+
+### Stage 8: Content Collections, Markdown & Narrow Disk Cache
+- **Crates:** `krate-build`.
+- **Go reference:** `internal/markdown`, `internal/build/diskcache.go`,
+  `page_content.go`, `contenttypes.go`.
+- **Dependencies:** `pulldown-cmark`, `syntect` or `tree-sitter-highlight`,
+  `serde_yaml` / frontmatter parser.
+- **Scope:**
+  - GFM Markdown + MDX + frontmatter schema validation + accessible task-list
+    checkbox labels + local Markdown image tracking.
+  - Content-addressed disk cache with parsed-input digests, narrow per-page
+    collection dependency keys, nonblocking writer lock, and safe GC of retired
+    entries.
+- **Exit gate:** `pnpm test:standalone <go-krate> <krate-rs>` passes **12/12**
+  stages AND `pnpm test:collections <krate-rs>` passes **13/13** stages.
+
+### Stage 9: Production Server, SSR / ISR / Streaming / PPR & API Sidecars
+- **Crates:** `krate-build` (`serve`).
+- **Go reference:** `internal/build/serve.go`, `ssr.go`, `api.go`,
+  `revalidate_host.go`, `middleware.go`.
+- **Dependencies:** `tokio`, `hyper` / `axum`.
+- **Scope:**
+  - Production HTTP server with precompressed `.br`/`.gz` negotiation, security
+    headers, redirects, middleware, and clean shutdown.
+  - Node/Bun/Deno SSR & API sidecar supervision (ephemeral-safe port picking,
+    authenticated internal endpoints, ISR/PPR/streaming, route invalidation).
+- **Exit gate:** Full Playwright browser conformance (Chromium, Firefox,
+  WebKit) + `packages/benchmark/fixtures/krate-ssr-tsx` + all 5 OSS apps build
+  and serve cleanly.
+
+### Stage 10: Dev Server, Watcher & HMR / SSE Reload
+- **Crates:** `krate-build` (`dev`).
+- **Go reference:** `internal/build/dev.go`, `dev_startup.go`, `devcontent.go`.
+- **Dependencies:** `notify`.
+- **Scope:**
+  - Debounced file watching, startup fingerprint reconciliation, overflow
+    recovery (including Windows NTFS coarse-mtime directory enumeration),
+    `Server-Timing` revision resume over SSE, error overlay, and targeted
+    invalidation of affected pages + SSR module graphs.
+- **Exit gate:** Delayed-subscription browser reload test + repeated-save
+  freshness probe pass on Linux, macOS, and Windows.
+
+### Stage 11: Plugins (JS + WASM), Quality Checks, Deploy & Media
+- **Crates:** `krate-build`.
+- **Go reference:** `internal/plugin`, `internal/check`, `internal/deploy`,
+  `internal/ogimage`, `internal/scene3d`.
+- **Dependencies:** `rquickjs`, `wasmtime` (or `wasmi`).
+- **Scope:**
+  - JS plugin lifecycle hooks via `rquickjs` + optional WASM plugin host.
+  - `krate check` / `krate fix` (SEO, accessibility, duplicate title/description
+    warnings, broken links, budgets).
+  - Deploy adapters (Cloudflare, Vercel, Netlify, Node standalone, Docker),
+    `ogimage`, `scene3d`.
+- **Exit gate:** `krate-rs check` matches Go `krate check` diagnostics on
+  `examples/`, `packages/web`, and `standalone-control.mjs`.
+
+### Stage 12: Developer Tooling (`migrate`, `jsxedit`, `mcp`, `inspect`, `doctor`)
+- **Crates:** `krate-tools`, `krate-cli`.
+- **Go reference:** `internal/migrate`, `internal/jsxedit`, `internal/mcp`.
+- **Scope:**
+  - `krate migrate` codemods rewritten on `oxc_parser` + `oxc_traverse`
+    (Next.js App/Pages Router, Vite, Google Font self-hosting, `next/*` shims).
+  - Structural `jsx_edit` (with `includeSources` dry-run preview, import
+    conflict guards, CRLF preservation).
+  - `krate mcp` server, `inspect`, `doctor`, `explain`, `info`, `clean`, `init`.
+- **Exit gate:** Re-run migration suite on all 5 OSS apps + `jsx_edit` and MCP
+  regression tests.
+
+### Stage 13: Native Desktop Runtime (`krate-native`) & Cutover
+- **Crates:** `krate-native`, `krate-cli`, `packages/core`, `scripts/`.
+- **Go reference:** `packages/native/*`.
+- **Dependencies:**
+  - macOS: `objc2`, `objc2-app-kit`, `objc2-web-kit`
+  - Linux: `gtk4`, `webkit6` (or `gtk` + `webkit2gtk`)
+  - Windows: `windows`, `webview2-com`
+- **Scope:**
+  - Direct OS WebView + multi-view layout containers, custom URI scheme
+    streaming + signal burst flushing (`WaitSignalFlush`), menus, clipboard,
+    drag-and-drop, release/restore memory management, updater, crash reporting.
+  - Cross-compile CI & release pipeline for all 6 targets (`linux/darwin/win32`
+    x `x64/arm64`), flip `@krate/core` to ship the Rust `krate` binary, and
+    retire `packages/compiler` + `packages/native` Go code once all CI gates
+    and private-app/OSS benchmarks confirm speed and RSS wins.
+- **Exit gate:** Full CI green across Ubuntu, macOS, Windows (native GUI +
+  compiler + browser conformance + install smoke tests) and benchmark targets
+  met (~1.8x–2.5x faster cold builds, ~45%–70% lower Peak RSS).

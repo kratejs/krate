@@ -1,0 +1,13 @@
+[package]
+name = "krate-bundler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+krate-diag.workspace = true
+krate-frontend.workspace = true
