@@ -1,47 +1,16 @@
-//! TSX/TS/JS frontend built on oxc_parser, oxc_semantic, and oxc_resolver.
+//! TSX/TS/JS frontend built on oxc: parsing with scope and symbol tables,
+//! printing, module resolution and module graph discovery.
 //!
-//! Stage 1 wires oxc_allocator + oxc_parser + oxc_semantic + oxc_resolver here
-//! so downstream crates (krate-ir, krate-tools) consume an open, arena-backed AST.
+//! Go reference: internal/lexer, internal/parser, internal/ast,
+//! internal/resolver, and the import/directive/route-export discovery in
+//! internal/bundler and internal/build.
 
-use std::path::PathBuf;
+pub mod graph;
+pub mod parse;
+pub mod print;
+pub mod resolve;
+mod source;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SourceKind {
-    Tsx,
-    Ts,
-    Jsx,
-    Js,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedModule {
-    pub path: PathBuf,
-    pub kind: SourceKind,
-    pub source_len: usize,
-}
-
-pub fn classify_source(path: &std::path::Path) -> Option<SourceKind> {
-    match path.extension().and_then(|e| e.to_str()) {
-        Some("tsx") => Some(SourceKind::Tsx),
-        Some("ts") | Some("mts") | Some("cts") => Some(SourceKind::Ts),
-        Some("jsx") => Some(SourceKind::Jsx),
-        Some("js") | Some("mjs") | Some("cjs") => Some(SourceKind::Js),
-        _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn classifies_supported_extensions() {
-        assert_eq!(
-            classify_source(Path::new("index.tsx")),
-            Some(SourceKind::Tsx)
-        );
-        assert_eq!(classify_source(Path::new("mod.mjs")), Some(SourceKind::Js));
-        assert_eq!(classify_source(Path::new("styles.css")), None);
-    }
-}
+pub use graph::{ModuleGraph, ModuleInfo, discover_graph, module_info};
+pub use resolve::{Conditions, ImportResolver, PathAlias, Resolver};
+pub use source::{SourceKind, classify_source};

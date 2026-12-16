@@ -1,0 +1,3219 @@
+[
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./util",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./util.ts",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./jsfile.js",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./x.mjs",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./c.cjs",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./jsx-src.jsx",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./both.js",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./both",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./Button",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./Button/",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./comp",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./comp/Card",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./emptydir",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./md",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./mdx",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./page",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./page.md",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./notes",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./style.css",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./style",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./data",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./data.json",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./image.png",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./raw.txt",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./raw.txt?raw",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./nope",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "../package.json",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./sym-link",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./comp-link",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./comp-link/Card",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./dualext",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": ".",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "..",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@/util",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@/comp",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@/Button",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@/jsfile.js",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@/lib",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@/",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "~lib",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "~libdir",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "~lib/a",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@multi/a",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@multi/index",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@deep/x/Card",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@none/x",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "starred",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "plain",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "plain/lib/extra",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "baseonly/thing",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "baseonly/dir",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "baseonly/missing",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "modfield",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "browserfield",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "browsermap",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "browsermap/lib/fs",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "browsermap/lib/fs.js",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "browsermap/lib/off",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "browsernull",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "noentry",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "nojson-ts",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "badjson",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "mainnum",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "mainmissing",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "withdir",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-string",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-string/other",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-cond",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-reqonly",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-reqonly/s",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/feature",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/utils/a",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/utils/deep/b",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/utils/theme.css",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/utils/a.css",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/utils/x/y",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/internal/secret",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/array",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/arrnull",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/package.json",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/nested",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/blocked",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/ext/e",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/ext/e.ts",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/dir/one",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/star-one",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/num",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/dup",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/missing",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/nothing",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@scope/pkg",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@scope/pkg/sub",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@scope/pkg/other",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@scope/plain",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@scope/plain/lib/other",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@scope",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@scope/",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "outer",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "inner",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "selfref",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "linked",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "linked/util",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "storepkg",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "react",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "react-dom",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "react-dom/client",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "react/jsx-runtime",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@radix-ui/react-slot",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/runtime",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/runtime/server",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/components",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/components/sub",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/components/code.css",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "krate/components",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "krate/components/sub",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/three",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/three/engine",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/linkedkrate",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "krate/content",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "krate/missing",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#util",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#lib/a",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#lib/index",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#dep",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#dep/extra",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#cond",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#null",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#arr",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#req",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#missing",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#nope",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "fs",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "node:fs",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "test",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "  plain  ",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "/abs/path",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "https://x.test/a.js",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "cloudflare:sockets",
+  "dev": false
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./util",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./util.ts",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./jsfile.js",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./x.mjs",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./c.cjs",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./jsx-src.jsx",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./both.js",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./both",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./Button",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./Button/",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./comp",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./comp/Card",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./emptydir",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./md",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./mdx",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./page",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./page.md",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./notes",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./style.css",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./style",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./data",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./data.json",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./image.png",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./raw.txt",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./raw.txt?raw",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./nope",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "../package.json",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./sym-link",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./comp-link",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./comp-link/Card",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./dualext",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": ".",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "./",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "..",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@/util",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@/comp",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@/Button",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@/jsfile.js",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@/lib",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@/",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "~lib",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "~libdir",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "~lib/a",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@multi/a",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@multi/index",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@deep/x/Card",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@none/x",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "starred",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "plain",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "plain/lib/extra",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "baseonly/thing",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "baseonly/dir",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "baseonly/missing",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "modfield",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "browserfield",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "browsermap",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "browsermap/lib/fs",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "browsermap/lib/fs.js",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "browsermap/lib/off",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "browsernull",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "noentry",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "nojson-ts",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "badjson",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "mainnum",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "mainmissing",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "withdir",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-string",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-string/other",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-cond",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-reqonly",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-reqonly/s",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/feature",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/utils/a",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/utils/deep/b",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/utils/theme.css",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/utils/a.css",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/utils/x/y",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/internal/secret",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/array",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/arrnull",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/package.json",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/nested",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/blocked",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/ext/e",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/ext/e.ts",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/dir/one",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/star-one",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/num",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/dup",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/missing",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/nothing",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@scope/pkg",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@scope/pkg/sub",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@scope/pkg/other",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@scope/plain",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@scope/plain/lib/other",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@scope",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@scope/",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "outer",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "inner",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "selfref",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "linked",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "linked/util",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "storepkg",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "react",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "react-dom",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "react-dom/client",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "react/jsx-runtime",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@radix-ui/react-slot",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/runtime",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/runtime/server",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/components",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/components/sub",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/components/code.css",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "krate/components",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "krate/components/sub",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/three",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/three/engine",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/linkedkrate",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "krate/content",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "krate/missing",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#util",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#lib/a",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#lib/index",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#dep",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#dep/extra",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#cond",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#null",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#arr",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#req",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#missing",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "#nope",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "fs",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "node:fs",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "test",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "  plain  ",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "/abs/path",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "https://x.test/a.js",
+  "dev": true
+ },
+ {
+  "fn": "bundler",
+  "importer": "project/src/index.tsx",
+  "spec": "cloudflare:sockets",
+  "dev": true
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "plain",
+  "dev": false
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "plain",
+  "dev": true
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "browserfield",
+  "dev": false
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "browserfield",
+  "dev": true
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "browsermap",
+  "dev": false
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "browsermap",
+  "dev": true
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub",
+  "dev": false
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub",
+  "dev": true
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/nested",
+  "dev": false
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/nested",
+  "dev": true
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/feature",
+  "dev": false
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/feature",
+  "dev": true
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/blocked",
+  "dev": false
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub/blocked",
+  "dev": true
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "react",
+  "dev": false
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "react",
+  "dev": true
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/runtime/server",
+  "dev": false
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/runtime/server",
+  "dev": true
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "@/util",
+  "dev": false
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "@/util",
+  "dev": true
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "./util",
+  "dev": false
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "./util",
+  "dev": true
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "linked",
+  "dev": false
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "linked",
+  "dev": true
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "storepkg",
+  "dev": false
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "storepkg",
+  "dev": true
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-cond",
+  "dev": false
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-cond",
+  "dev": true
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "modfield",
+  "dev": false
+ },
+ {
+  "fn": "bundlerNode",
+  "importer": "project/src/index.tsx",
+  "spec": "modfield",
+  "dev": true
+ },
+ {
+  "fn": "importResolver",
+  "importer": "project/src/index.tsx",
+  "spec": "@/util"
+ },
+ {
+  "fn": "resolveImport",
+  "importer": "project/src/index.tsx",
+  "spec": "@/util"
+ },
+ {
+  "fn": "resolveAlias",
+  "importer": "project/src/index.tsx",
+  "spec": "@/util"
+ },
+ {
+  "fn": "importResolver",
+  "importer": "project/src/index.tsx",
+  "spec": "./util"
+ },
+ {
+  "fn": "resolveImport",
+  "importer": "project/src/index.tsx",
+  "spec": "./util"
+ },
+ {
+  "fn": "resolveAlias",
+  "importer": "project/src/index.tsx",
+  "spec": "./util"
+ },
+ {
+  "fn": "importResolver",
+  "importer": "project/src/index.tsx",
+  "spec": "~lib"
+ },
+ {
+  "fn": "resolveImport",
+  "importer": "project/src/index.tsx",
+  "spec": "~lib"
+ },
+ {
+  "fn": "resolveAlias",
+  "importer": "project/src/index.tsx",
+  "spec": "~lib"
+ },
+ {
+  "fn": "importResolver",
+  "importer": "project/src/index.tsx",
+  "spec": "@multi/a"
+ },
+ {
+  "fn": "resolveImport",
+  "importer": "project/src/index.tsx",
+  "spec": "@multi/a"
+ },
+ {
+  "fn": "resolveAlias",
+  "importer": "project/src/index.tsx",
+  "spec": "@multi/a"
+ },
+ {
+  "fn": "importResolver",
+  "importer": "project/src/index.tsx",
+  "spec": "plain"
+ },
+ {
+  "fn": "resolveImport",
+  "importer": "project/src/index.tsx",
+  "spec": "plain"
+ },
+ {
+  "fn": "resolveAlias",
+  "importer": "project/src/index.tsx",
+  "spec": "plain"
+ },
+ {
+  "fn": "importResolver",
+  "importer": "project/src/index.tsx",
+  "spec": "react"
+ },
+ {
+  "fn": "resolveImport",
+  "importer": "project/src/index.tsx",
+  "spec": "react"
+ },
+ {
+  "fn": "resolveAlias",
+  "importer": "project/src/index.tsx",
+  "spec": "react"
+ },
+ {
+  "fn": "importResolver",
+  "importer": "project/src/index.tsx",
+  "spec": "#cond"
+ },
+ {
+  "fn": "resolveImport",
+  "importer": "project/src/index.tsx",
+  "spec": "#cond"
+ },
+ {
+  "fn": "resolveAlias",
+  "importer": "project/src/index.tsx",
+  "spec": "#cond"
+ },
+ {
+  "fn": "importResolver",
+  "importer": "project/src/index.tsx",
+  "spec": "baseonly/thing"
+ },
+ {
+  "fn": "resolveImport",
+  "importer": "project/src/index.tsx",
+  "spec": "baseonly/thing"
+ },
+ {
+  "fn": "resolveAlias",
+  "importer": "project/src/index.tsx",
+  "spec": "baseonly/thing"
+ },
+ {
+  "fn": "importResolver",
+  "importer": "project/src/index.tsx",
+  "spec": "starred"
+ },
+ {
+  "fn": "resolveImport",
+  "importer": "project/src/index.tsx",
+  "spec": "starred"
+ },
+ {
+  "fn": "resolveAlias",
+  "importer": "project/src/index.tsx",
+  "spec": "starred"
+ },
+ {
+  "fn": "importResolver",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/runtime/server"
+ },
+ {
+  "fn": "resolveImport",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/runtime/server"
+ },
+ {
+  "fn": "resolveAlias",
+  "importer": "project/src/index.tsx",
+  "spec": "@krate/runtime/server"
+ },
+ {
+  "fn": "importResolver",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub"
+ },
+ {
+  "fn": "resolveImport",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub"
+ },
+ {
+  "fn": "resolveAlias",
+  "importer": "project/src/index.tsx",
+  "spec": "exp-sub"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-sub",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-sub/feature",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-sub/nested",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-sub/blocked",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "browserfield",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "browsermap",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "browsermap/lib/fs",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-cond",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-reqonly",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-reqonly/s",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "@krate/runtime/server",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "plain",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "linked",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "storepkg",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "selfref/a",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "inner",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "@scope/pkg/sub",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "missing-pkg",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-sub",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-sub/feature",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-sub/nested",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-sub/blocked",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "browserfield",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "browsermap",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "browsermap/lib/fs",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-cond",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-reqonly",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-reqonly/s",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "@krate/runtime/server",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "plain",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "linked",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "storepkg",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "selfref/a",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "inner",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "@scope/pkg/sub",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "missing-pkg",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-sub",
+  "conds": "server"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-sub/feature",
+  "conds": "server"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-sub/nested",
+  "conds": "server"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-sub/blocked",
+  "conds": "server"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "browserfield",
+  "conds": "server"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "browsermap",
+  "conds": "server"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "browsermap/lib/fs",
+  "conds": "server"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-cond",
+  "conds": "server"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-reqonly",
+  "conds": "server"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-reqonly/s",
+  "conds": "server"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "@krate/runtime/server",
+  "conds": "server"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "plain",
+  "conds": "server"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "linked",
+  "conds": "server"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "storepkg",
+  "conds": "server"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "selfref/a",
+  "conds": "server"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "inner",
+  "conds": "server"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "@scope/pkg/sub",
+  "conds": "server"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "missing-pkg",
+  "conds": "server"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-sub",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-sub/feature",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-sub/nested",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-sub/blocked",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "browserfield",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "browsermap",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "browsermap/lib/fs",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-cond",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-reqonly",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "exp-reqonly/s",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "@krate/runtime/server",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "plain",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "linked",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "storepkg",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "selfref/a",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "inner",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "@scope/pkg/sub",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "missing-pkg",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/node_modules/outer",
+  "spec": "inner",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/node_modules/outer/lib",
+  "spec": "inner",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/node_modules/storepkg",
+  "spec": "storedep",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/node_modules/selfref/sub",
+  "spec": "selfref",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/node_modules/selfref/sub",
+  "spec": "selfref/a",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/node_modules/selfref/sub",
+  "spec": "selfref/missing",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/node_modules/selfnoexp/sub",
+  "spec": "selfnoexp",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/node_modules/@krate/three/src",
+  "spec": "@krate/three/engine",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "linked-src/src",
+  "spec": "linked/util",
+  "conds": "client"
+ },
+ {
+  "fn": "nodeModule",
+  "dir": "project/src",
+  "spec": "@krate/linkedkrate",
+  "conds": "client"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#util",
+  "conds": "client"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#lib/a",
+  "conds": "client"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#lib/x",
+  "conds": "client"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#dep",
+  "conds": "client"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#dep/extra",
+  "conds": "client"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#cond",
+  "conds": "client"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#null",
+  "conds": "client"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#arr",
+  "conds": "client"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#req",
+  "conds": "client"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#missing",
+  "conds": "client"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#nope",
+  "conds": "client"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#",
+  "conds": "client"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#util",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#lib/a",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#lib/x",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#dep",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#dep/extra",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#cond",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#null",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#arr",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#req",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#missing",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#nope",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#",
+  "conds": "clientDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#util",
+  "conds": "server"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#lib/a",
+  "conds": "server"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#lib/x",
+  "conds": "server"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#dep",
+  "conds": "server"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#dep/extra",
+  "conds": "server"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#cond",
+  "conds": "server"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#null",
+  "conds": "server"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#arr",
+  "conds": "server"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#req",
+  "conds": "server"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#missing",
+  "conds": "server"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#nope",
+  "conds": "server"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#",
+  "conds": "server"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#util",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#lib/a",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#lib/x",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#dep",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#dep/extra",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#cond",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#null",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#arr",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#req",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#missing",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#nope",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/src",
+  "spec": "#",
+  "conds": "serverDev"
+ },
+ {
+  "fn": "packageImport",
+  "dir": "project/node_modules/plain/lib",
+  "spec": "#util",
+  "conds": "client"
+ },
+ {
+  "fn": "file",
+  "path": "project/src/util"
+ },
+ {
+  "fn": "file",
+  "path": "project/src/util.ts"
+ },
+ {
+  "fn": "file",
+  "path": "project/src/Button"
+ },
+ {
+  "fn": "file",
+  "path": "project/src/comp"
+ },
+ {
+  "fn": "file",
+  "path": "project/src/md"
+ },
+ {
+  "fn": "file",
+  "path": "project/src/emptydir"
+ },
+ {
+  "fn": "file",
+  "path": "project/src/nope"
+ },
+ {
+  "fn": "file",
+  "path": "project/src/sym-link"
+ },
+ {
+  "fn": "file",
+  "path": "project/src/./lib/../util"
+ },
+ {
+  "fn": "file",
+  "path": "project/node_modules/withdir/lib"
+ },
+ {
+  "fn": "file",
+  "path": "project/src/data"
+ },
+ {
+  "fn": "packageDir",
+  "path": "project/node_modules/plain"
+ },
+ {
+  "fn": "readPkgJSON",
+  "path": "project/node_modules/plain"
+ },
+ {
+  "fn": "packageDir",
+  "path": "project/node_modules/exp-sub"
+ },
+ {
+  "fn": "readPkgJSON",
+  "path": "project/node_modules/exp-sub"
+ },
+ {
+  "fn": "packageDir",
+  "path": "project/node_modules/browserfield"
+ },
+ {
+  "fn": "readPkgJSON",
+  "path": "project/node_modules/browserfield"
+ },
+ {
+  "fn": "packageDir",
+  "path": "project/node_modules/browsermap"
+ },
+ {
+  "fn": "readPkgJSON",
+  "path": "project/node_modules/browsermap"
+ },
+ {
+  "fn": "packageDir",
+  "path": "project/node_modules/noentry"
+ },
+ {
+  "fn": "readPkgJSON",
+  "path": "project/node_modules/noentry"
+ },
+ {
+  "fn": "packageDir",
+  "path": "project/node_modules/mainmissing"
+ },
+ {
+  "fn": "readPkgJSON",
+  "path": "project/node_modules/mainmissing"
+ },
+ {
+  "fn": "packageDir",
+  "path": "project/node_modules/badjson"
+ },
+ {
+  "fn": "readPkgJSON",
+  "path": "project/node_modules/badjson"
+ },
+ {
+  "fn": "packageDir",
+  "path": "project/node_modules/mainnum"
+ },
+ {
+  "fn": "readPkgJSON",
+  "path": "project/node_modules/mainnum"
+ },
+ {
+  "fn": "packageDir",
+  "path": "project/node_modules/exp-cond"
+ },
+ {
+  "fn": "readPkgJSON",
+  "path": "project/node_modules/exp-cond"
+ },
+ {
+  "fn": "packageDir",
+  "path": "project/node_modules/nothing-here"
+ },
+ {
+  "fn": "readPkgJSON",
+  "path": "project/node_modules/nothing-here"
+ },
+ {
+  "fn": "packageDirOf",
+  "path": "project/node_modules/plain/lib/main.js"
+ },
+ {
+  "fn": "packageDirOf",
+  "path": "project/node_modules/@scope/pkg/index.js"
+ },
+ {
+  "fn": "packageDirOf",
+  "path": "project/node_modules/@scope"
+ },
+ {
+  "fn": "packageDirOf",
+  "path": "project/src/util.ts"
+ },
+ {
+  "fn": "packageDirOf",
+  "path": "project/node_modules/outer/node_modules/inner/in.js"
+ },
+ {
+  "fn": "packageDirOf",
+  "path": "project/node_modules/plain"
+ },
+ {
+  "fn": "isCompiledDependency",
+  "path": "project/node_modules/plain/lib/main.js"
+ },
+ {
+  "fn": "isCompiledDependency",
+  "path": "project/node_modules/tssrc/index.ts"
+ },
+ {
+  "fn": "isCompiledDependency",
+  "path": "project/node_modules/tssrc/types.d.ts"
+ },
+ {
+  "fn": "isCompiledDependency",
+  "path": "project/node_modules/tssrc/x.mts"
+ },
+ {
+  "fn": "isCompiledDependency",
+  "path": "project/node_modules/tssrc/x.cts"
+ },
+ {
+  "fn": "isCompiledDependency",
+  "path": "project/node_modules/tssrc/x.TSX"
+ },
+ {
+  "fn": "isCompiledDependency",
+  "path": "project/node_modules/@krate/components/index.tsx"
+ },
+ {
+  "fn": "isCompiledDependency",
+  "path": "project/node_modules/@krate/three/src/engine/index.ts"
+ },
+ {
+  "fn": "isCompiledDependency",
+  "path": "project/node_modules/@krate/three/src/Canvas.tsx"
+ },
+ {
+  "fn": "isCompiledDependency",
+  "path": "project/node_modules/vendored/dist/a.ts"
+ },
+ {
+  "fn": "isCompiledDependency",
+  "path": "project/node_modules/vendored/src/a.ts"
+ },
+ {
+  "fn": "isCompiledDependency",
+  "path": "project/node_modules/vendored/lib/x.js"
+ },
+ {
+  "fn": "isCompiledDependency",
+  "path": "project/node_modules/vendored/lib/x.jsx"
+ },
+ {
+  "fn": "isCompiledDependency",
+  "path": "project/node_modules/badvendor/src/a.js"
+ },
+ {
+  "fn": "isCompiledDependency",
+  "path": "project/node_modules/plain"
+ },
+ {
+  "fn": "isCompiledDependency",
+  "path": "project/node_modules/@krate/x"
+ },
+ {
+  "fn": "isCompiledDependency",
+  "path": "project/node_modules/@scope"
+ },
+ {
+  "fn": "isCompiledDependency",
+  "path": "project/src/util.ts"
+ },
+ {
+  "fn": "isCompiledDependency",
+  "path": "project/node_modules/nojson-ts/index.ts"
+ },
+ {
+  "fn": "isNodeBuiltin",
+  "spec": "crypto"
+ },
+ {
+  "fn": "isNodeBuiltin",
+  "spec": "fs/promises"
+ },
+ {
+  "fn": "isNodeBuiltin",
+  "spec": "node:fs"
+ },
+ {
+  "fn": "isNodeBuiltin",
+  "spec": "node:test"
+ },
+ {
+  "fn": "isNodeBuiltin",
+  "spec": "path"
+ },
+ {
+  "fn": "isNodeBuiltin",
+  "spec": "test"
+ },
+ {
+  "fn": "isNodeBuiltin",
+  "spec": "react"
+ },
+ {
+  "fn": "isNodeBuiltin",
+  "spec": "node:"
+ },
+ {
+  "fn": "isNodeBuiltin",
+  "spec": "fs/extra"
+ },
+ {
+  "fn": "isNodeBuiltin",
+  "spec": "crypto-js"
+ },
+ {
+  "fn": "isNodeBuiltin",
+  "spec": ""
+ },
+ {
+  "fn": "isNodeBuiltin",
+  "spec": "zlib"
+ },
+ {
+  "fn": "isNodeBuiltin",
+  "spec": "sys"
+ },
+ {
+  "fn": "isNodeBuiltin",
+  "spec": "node:sqlite"
+ },
+ {
+  "fn": "isNodeBuiltin",
+  "spec": "util/types"
+ },
+ {
+  "fn": "vendorPrefixes",
+  "raw": ""
+ },
+ {
+  "fn": "vendorPrefixes",
+  "raw": "\"./krate.config.ts\""
+ },
+ {
+  "fn": "vendorPrefixes",
+  "raw": "{\"plugin\":\"x\"}"
+ },
+ {
+  "fn": "vendorPrefixes",
+  "raw": "{\"vendor\":[\"src/engine/\",\"./lib/x.js\"]}"
+ },
+ {
+  "fn": "vendorPrefixes",
+  "raw": "{\"vendor\":\"src/engine/\"}"
+ },
+ {
+  "fn": "vendorPrefixes",
+  "raw": "{\"vendor\":[\"../outside/\"]}"
+ },
+ {
+  "fn": "vendorPrefixes",
+  "raw": "{\"vendor\":[\"/abs/\"]}"
+ },
+ {
+  "fn": "vendorPrefixes",
+  "raw": "{\"vendor\":[\"\"]}"
+ },
+ {
+  "fn": "vendorPrefixes",
+  "raw": "{\"vendor\":null}"
+ },
+ {
+  "fn": "vendorPrefixes",
+  "raw": "{\"vendor\":[null]}"
+ },
+ {
+  "fn": "vendorPrefixes",
+  "raw": "{\"vendor\":[1]}"
+ },
+ {
+  "fn": "vendorPrefixes",
+  "raw": "{\"Vendor\":[\"a/\"]}"
+ },
+ {
+  "fn": "vendorPrefixes",
+  "raw": "{\"vendor\":[\"a/b/../c\"]}"
+ },
+ {
+  "fn": "vendorPrefixes",
+  "raw": "{\"vendor\":[\"  ./x  \"]}"
+ },
+ {
+  "fn": "vendorPrefixes",
+  "raw": "{\"vendor\":[\"..\"]}"
+ },
+ {
+  "fn": "vendorPrefixes",
+  "raw": "null"
+ },
+ {
+  "fn": "vendorPrefixes",
+  "raw": "[]"
+ },
+ {
+  "fn": "isVendorPath",
+  "raw": "{\"vendor\":[\"src/engine/\"]}",
+  "rel": "src/engine/a.js"
+ },
+ {
+  "fn": "isVendorPath",
+  "raw": "{\"vendor\":[\"src/engine/\"]}",
+  "rel": "src/enginex"
+ },
+ {
+  "fn": "isVendorPath",
+  "raw": "{\"vendor\":[\"lib/x.js\"]}",
+  "rel": "lib/x.js"
+ },
+ {
+  "fn": "isVendorPath",
+  "raw": "{\"vendor\":[\"lib/x.js\"]}",
+  "rel": "lib/x.js/y"
+ },
+ {
+  "fn": "isVendorPath",
+  "raw": "{\"vendor\":[\"lib/x.js\"]}",
+  "rel": "lib/x.jsx"
+ },
+ {
+  "fn": "isVendorPath",
+  "raw": "{\"vendor\":\"bad\"}",
+  "rel": "bad"
+ }
+]

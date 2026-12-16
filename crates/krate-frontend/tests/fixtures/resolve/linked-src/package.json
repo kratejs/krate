@@ -1,0 +1,1 @@
+{"name":"linked","exports":{".":"./src/index.tsx","./util":"./src/util.ts"}}

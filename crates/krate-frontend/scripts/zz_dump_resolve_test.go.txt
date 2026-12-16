@@ -1,0 +1,122 @@
+package bundler
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/kratejs/krate/packages/compiler/internal/config"
+	"github.com/kratejs/krate/packages/compiler/internal/resolver"
+)
+
+// Temporary dump of resolver results for the Rust port (copied in by
+// crates/krate-frontend/scripts/regen.sh and removed again).
+func TestZZResolveDump(t *testing.T) {
+	root := os.Getenv("KRATE_ZZ_RESOLVE_ROOT")
+	if root == "" {
+		t.Skip("KRATE_ZZ_RESOLVE_ROOT unset")
+	}
+	root, _ = filepath.EvalSymlinks(root)
+	data, err := os.ReadFile(filepath.Join(root, "cases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []map[string]any
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(root, "project")
+	cfg := &config.Config{}
+	cfg.LoadTSConfigPaths(project)
+	prefixes := make([]string, len(cfg.PathAliases))
+	targets := make([][]string, len(cfg.PathAliases))
+	for i, a := range cfg.PathAliases {
+		prefixes[i], targets[i] = a.Prefix, a.Targets
+	}
+	newB := func(dev bool) *Bundler {
+		b := New(project)
+		b.SetPathAliases(prefixes, targets, cfg.TSBaseDir)
+		b.SetBaseURL(cfg.TSBaseURL)
+		b.SetVirtualModules(map[string]string{"krate/content": filepath.Join(project, ".krate", "content.ts")})
+		b.SetDevMode(dev)
+		return b
+	}
+	rel := func(p string) string {
+		if p == "" {
+			return ""
+		}
+		if r, err := filepath.Rel(root, p); err == nil && !strings.HasPrefix(r, "..") {
+			return filepath.ToSlash(r)
+		}
+		return "ABS:" + p
+	}
+	abs := func(p string) string { return filepath.Join(root, filepath.FromSlash(p)) }
+	condsOf := func(name string) resolver.Conditions {
+		switch name {
+		case "clientDev":
+			return resolver.ClientConditions(true)
+		case "server":
+			return resolver.ServerConditions(false)
+		case "serverDev":
+			return resolver.ServerConditions(true)
+		}
+		return resolver.ClientConditions(false)
+	}
+	str := func(c map[string]any, k string) string { s, _ := c[k].(string); return s }
+	aliasRes := NewImportResolver(prefixes, targets, cfg.TSBaseDir)
+	for _, c := range cases {
+		resolver.ResetCaches()
+		ResetResolveCache()
+		var out any
+		switch str(c, "fn") {
+		case "bundler":
+			dev, _ := c["dev"].(bool)
+			out = rel(newB(dev).Resolve(abs(str(c, "importer")), str(c, "spec")))
+		case "bundlerNode":
+			dev, _ := c["dev"].(bool)
+			out = rel(newB(dev).ResolveForNode(abs(str(c, "importer")), str(c, "spec")))
+		case "importResolver":
+			out = rel(aliasRes.Resolve(abs(str(c, "importer")), str(c, "spec")))
+		case "resolveImport":
+			out = rel(ResolveImport(abs(str(c, "importer")), str(c, "spec")))
+		case "resolveAlias":
+			out = rel(aliasRes.ResolveAlias(str(c, "spec")))
+		case "nodeModule":
+			out = rel(resolver.NodeModuleWith(abs(str(c, "dir")), str(c, "spec"), condsOf(str(c, "conds"))))
+		case "packageImport":
+			out = rel(resolver.PackageImport(abs(str(c, "dir")), str(c, "spec"), condsOf(str(c, "conds"))))
+		case "file":
+			out = rel(resolver.File(abs(str(c, "path"))))
+		case "packageDir":
+			out = rel(resolver.PackageDir(abs(str(c, "path"))))
+		case "readPkgJSON":
+			p := resolver.ReadPkgJSON(abs(str(c, "path")))
+			out = map[string]any{"name": p.Name, "main": p.Main, "module": p.Module,
+				"browser": string(p.Browser) != "", "exports": string(p.Exports) != "", "imports": string(p.Imports) != "", "krate": string(p.Krate) != ""}
+		case "packageDirOf":
+			out = rel(resolver.PackageDirOf(abs(str(c, "path"))))
+		case "isCompiledDependency":
+			out = resolver.IsCompiledDependency(abs(str(c, "path")))
+		case "isNodeBuiltin":
+			out = resolver.IsNodeBuiltin(str(c, "spec"))
+		case "vendorPrefixes":
+			got, err := resolver.VendorPrefixes(json.RawMessage(str(c, "raw")))
+			m := map[string]any{"prefixes": got}
+			if err != nil {
+				m["error"] = err.Error()
+			}
+			out = m
+		case "isVendorPath":
+			out = resolver.IsVendorPath(json.RawMessage(str(c, "raw")), str(c, "rel"))
+		default:
+			t.Fatalf("unknown fn %v", c["fn"])
+		}
+		c["result"] = out
+	}
+	enc, _ := json.MarshalIndent(cases, "", " ")
+	if err := os.WriteFile(filepath.Join(root, "golden.json"), append(enc, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

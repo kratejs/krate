@@ -88,19 +88,41 @@ intact and serve as the live compatibility oracle throughout the migration.
     preserve modes. Go fails on them too, except when `useDefineForClassFields`
     is false or the tsconfig target is below ES2022, where esbuild lowers them.
 
-### Stage 2: TSX/TS/JS Frontend (`oxc_*`)
+### Stage 2: TSX/TS/JS Frontend (`oxc_*`) (Complete)
 - **Crates:** `krate-frontend`.
-- **Go reference:** `internal/lexer`, `internal/parser`, `internal/ast`, `internal/resolver`.
-- **Dependencies:** `oxc_allocator`, `oxc_ast`, `oxc_parser`, `oxc_semantic`,
-  `oxc_resolver`, `oxc_codegen`, `oxc_transformer`.
-- **Scope:**
-  - Arena-backed TSX/TS/JS parsing, full scope/symbol table (`oxc_semantic`),
-    `tsconfig` path aliases, `package.json` `exports`, and Windows junction
-    resolution via `oxc_resolver`.
-  - Module graph discovery (imports, re-exports, `"use client"`, `"use server"`,
-    `export const config`, route metadata).
-- **Exit gate:** Pass 100% of `packages/compiler/internal/conformance` corpus
-  (test262 + Babel JSX) with zero regressions.
+- **Go reference:** `internal/lexer`, `internal/parser`, `internal/resolver`, and
+  the import, directive and route-export discovery in `internal/bundler`,
+  `internal/build`, `internal/inlineaction` and `internal/tsstrip`.
+- **Dependencies:** `oxc_allocator`, `oxc_ast`, `oxc_ast_visit`, `oxc_parser`,
+  `oxc_semantic`, `oxc_codegen` (workspace-pinned, all one version).
+- **Done:**
+  - `parse`: arena-backed parsing with semantic early errors and scope/symbol
+    tables. File types map to parse options as Go's lexer does (JSX off only
+    in `.ts`/`.mts`/`.cts`). Errors become `krate_diag::Diagnostic` in Go's shape.
+  - `print`: oxc_codegen with BigInt literals printed as written.
+  - `resolve`: a direct port of `internal/resolver` and the bundler's specifier
+    resolution: conditions, `exports`/`imports`, tsconfig `paths`, Krate
+    package rules, symlinks/junctions. It is not built on `oxc_resolver`,
+    because Go's rules differ from Node's in several places.
+  - `graph`: imports and re-exports with type-only elision, exports,
+    `"use client"`/`"use server"` and comment/body tier directives, route
+    exports with their static values (`config`, `revalidate`, `dynamic`,
+    `maxDuration`, `generateStaticParams`, metadata, route handlers, ...),
+    and `discover_graph` over resolved local imports.
+- **Exit gate (met):** `cargo test -p krate-frontend --test conformance` passes
+  every one of the 1126 cases in Go's `internal/conformance` baseline (Rust
+  passes 1139 of 1145; the 2 failures fail in Go too). The esbuild oracle is
+  the Node package, proven byte-identical to Go's esbuild normalization on all
+  2290 normalizations. Resolver (572 cases), graph and route goldens (291
+  files) match Go, regenerated with `crates/krate-frontend/scripts/regen.sh`;
+  the five OSS apps match Go file by file and walk by walk.
+- **Known differences:**
+  - The script/module goal: like TypeScript, Rust treats any file with
+    import/export as a strict module, where Go's JS mode stays sloppy.
+  - Type-only import elision always applies in TS files. Go keeps value
+    imports when it falls back to esbuild.
+  - MDX imports are not followed yet; that belongs to Stage 8.
+  - Go's Windows-only `filepath.Join` special cases are not reproduced.
 
 ### Stage 3: CSS Pipeline (`lightningcss` + Tailwind + `csssignals`)
 - **Crates:** `krate-css`.

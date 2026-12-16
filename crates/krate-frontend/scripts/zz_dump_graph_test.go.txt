@@ -1,0 +1,297 @@
+package bundler
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/kratejs/krate/packages/compiler/ast"
+	"github.com/kratejs/krate/packages/compiler/internal/config"
+	"github.com/kratejs/krate/packages/compiler/internal/inlineaction"
+	"github.com/kratejs/krate/packages/compiler/internal/resolver"
+	"github.com/kratejs/krate/packages/compiler/internal/tsstrip"
+)
+
+// Temporary dump of module discovery for the Rust port (copied in by
+// crates/krate-frontend/scripts/regen.sh and removed again).
+
+func zzSourceFiles(roots []string) []string {
+	var files []string
+	for _, r := range roots {
+		_ = filepath.WalkDir(r, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				switch d.Name() {
+				case "node_modules", ".krate", "dist", ".git":
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			switch filepath.Ext(p) {
+			case ".ts", ".tsx", ".js", ".jsx", ".mjs":
+				files = append(files, p)
+			}
+			return nil
+		})
+	}
+	sort.Strings(files)
+	return files
+}
+
+func zzModuleInfo(abs, src string) map[string]any {
+	out := map[string]any{
+		"useClient":             HasUseClientDirective(src),
+		"server":                HasServerDirective(src),
+		"runtime":               HasRuntimeDirective(src),
+		"static":                HasStaticDirective(src),
+		"client":                HasDirective(src, DirectiveClient),
+		"classify":              ClassifyComponent(src, abs, nil, nil, nil, nil).String(),
+		"hasUseServerDirective": inlineaction.HasDirective(abs, src),
+	}
+	var fileTiers [][]any
+	for _, s := range fileTierSources(src, abs, nil, nil, nil, nil) {
+		fileTiers = append(fileTiers, []any{s.what, s.tier.String(), s.line})
+	}
+	out["fileTiers"] = fileTiers
+	prog, errs := tsstrip.Parse(abs, src, tsstrip.Options{})
+	if prog == nil || len(errs) > 0 {
+		out["parseError"] = true
+		return out
+	}
+	mod := &Module{}
+	(&Bundler{}).collectImports(prog, mod)
+	out["imports"] = mod.Imports
+	var importStmts, reexports []map[string]any
+	var exports []string
+	buildEnv := 0
+	for _, stmt := range prog.Body {
+		switch s := stmt.(type) {
+		case *ast.ImportStmt:
+			var named [][]string
+			for _, n := range s.Named {
+				named = append(named, []string{n.Remote, n.Local})
+			}
+			var attrs [][]string
+			for _, a := range s.Attributes {
+				attrs = append(attrs, []string{a.Key, a.Value})
+			}
+			importStmts = append(importStmts, map[string]any{"source": strings.Trim(s.Source, "\"'"), "default": s.Default, "namespace": s.Namespace, "named": named, "attrs": attrs})
+		case *ast.ExportStmt:
+			if isBuildTimeEnvExport(s) {
+				buildEnv++
+			}
+			if s.ReexportSource != "" {
+				var named [][]string
+				for _, n := range s.ReexportNamed {
+					named = append(named, []string{n.Local, n.Remote})
+				}
+				reexports = append(reexports, map[string]any{"source": strings.Trim(s.ReexportSource, "\"'"), "star": s.StarReexport, "namespace": s.Namespace, "named": named})
+				if s.Namespace != "" {
+					exports = append(exports, s.Namespace)
+				}
+				for _, n := range s.ReexportNamed {
+					exports = append(exports, n.Remote)
+				}
+				continue
+			}
+			if s.Default {
+				exports = append(exports, "default")
+				continue
+			}
+			switch d := s.Declaration.(type) {
+			case *ast.FnDecl:
+				exports = append(exports, d.Name)
+			case *ast.ClassDecl:
+				exports = append(exports, d.Name)
+			case *ast.VarStmt:
+				for _, v := range d.Decls {
+					if v == nil {
+						continue
+					}
+					if v.Name == "" {
+						exports = append(exports, patternNames(v.Target)...)
+					} else {
+						exports = append(exports, v.Name)
+					}
+				}
+			}
+			for _, n := range s.Named {
+				exports = append(exports, n.Remote)
+			}
+		}
+	}
+	out["importStmts"] = importStmts
+	out["reexports"] = reexports
+	out["exports"] = exports
+	out["buildTimeEnvExports"] = buildEnv
+	var dyn, req []string
+	visitStmts(prog.Body, false, func(n any, _ bool) bool {
+		switch e := n.(type) {
+		case *ast.DynamicImport:
+			switch a := e.Arg.(type) {
+			case *ast.Literal:
+				if a.Kind == ast.StringLit {
+					dyn = append(dyn, a.Value)
+				}
+			case *ast.TemplateExpr:
+				if len(a.Parts) == 1 {
+					if lit, ok := a.Parts[0].(*ast.Literal); ok && lit.Kind == ast.StringLit {
+						dyn = append(dyn, lit.Value)
+					}
+				}
+			}
+		case *ast.CallExpr:
+			if id, ok := e.Callee.(*ast.Identifier); ok && id.Name == "require" && len(e.Args) > 0 {
+				if lit, ok := e.Args[0].(*ast.Literal); ok && lit.Kind == ast.StringLit {
+					req = append(req, lit.Value)
+				}
+			}
+		}
+		return true
+	})
+	out["dynamicImports"] = dyn
+	out["requires"] = req
+	_, out["useServerFile"] = isUseServerDirective(prog.Body)
+	_, out["inlineUseServer"] = inlineaction.FirstPos(prog)
+	decls, hasDefault := tierDecls(prog)
+	var td [][]any
+	for _, d := range decls {
+		td = append(td, []any{d.name, d.decorator, d.body, d.isDefault, d.exported, d.pos.Line})
+	}
+	out["tierDecls"] = td
+	out["hasDefault"] = hasDefault
+	out["tier"] = prog.Tier
+	var renderers []string
+	for _, stmt := range prog.Body {
+		if exp, ok := stmt.(*ast.ExportStmt); ok && exp.Declaration != nil {
+			stmt = exp.Declaration
+		}
+		switch s := stmt.(type) {
+		case *ast.FnDecl:
+			if isRendererDirective(s.Body) {
+				renderers = append(renderers, s.Name)
+			}
+		case *ast.VarStmt:
+			for _, d := range s.Decls {
+				if fn, ok := d.Init.(*ast.ArrowFn); ok && isRendererDirective(fn.Body) {
+					renderers = append(renderers, d.Name)
+				}
+			}
+		}
+	}
+	out["renderers"] = renderers
+	return out
+}
+
+func TestZZGraphDump(t *testing.T) {
+	outPath := os.Getenv("KRATE_ZZ_GRAPH_OUT")
+	if outPath == "" {
+		t.Skip("KRATE_ZZ_GRAPH_OUT unset")
+	}
+	base := os.Getenv("KRATE_ZZ_GRAPH_BASE")
+	result := map[string]any{}
+	for _, f := range zzSourceFiles(filepath.SplitList(os.Getenv("KRATE_ZZ_GRAPH_ROOTS"))) {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rel, _ := filepath.Rel(base, f)
+		result[filepath.ToSlash(rel)] = zzModuleInfo(f, string(data))
+	}
+	enc, _ := json.MarshalIndent(result, "", " ")
+	if err := os.WriteFile(outPath, append(enc, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestZZGraphWalk mirrors the module traversal of Bundle (resolveModule and
+// resolveModuleImports): preorder, one visit per absolute path.
+func TestZZGraphWalk(t *testing.T) {
+	outPath := os.Getenv("KRATE_ZZ_WALK_OUT")
+	if outPath == "" {
+		t.Skip("KRATE_ZZ_WALK_OUT unset")
+	}
+	base := os.Getenv("KRATE_ZZ_GRAPH_BASE")
+	project := os.Getenv("KRATE_ZZ_WALK_PROJECT")
+	cfg := &config.Config{}
+	cfg.LoadTSConfigPaths(project)
+	prefixes := make([]string, len(cfg.PathAliases))
+	targets := make([][]string, len(cfg.PathAliases))
+	for i, a := range cfg.PathAliases {
+		prefixes[i], targets[i] = a.Prefix, a.Targets
+	}
+	rel := func(p string) string {
+		if p == "" {
+			return ""
+		}
+		r, err := filepath.Rel(base, p)
+		if err != nil {
+			return p
+		}
+		return filepath.ToSlash(r)
+	}
+	result := map[string]any{}
+	for _, entry := range zzSourceFiles(filepath.SplitList(os.Getenv("KRATE_ZZ_WALK_ENTRIES"))) {
+		resolver.ResetCaches()
+		ResetResolveCache()
+		b := New(project)
+		b.SetPathAliases(prefixes, targets, cfg.TSBaseDir)
+		b.SetBaseURL(cfg.TSBaseURL)
+		seen := map[string]bool{}
+		var order []map[string]any
+		var visit func(abs string)
+		visit = func(abs string) {
+			abs = filepath.Clean(abs)
+			if seen[abs] {
+				return
+			}
+			seen[abs] = true
+			node := map[string]any{"path": rel(abs)}
+			order = append(order, node)
+			if !isSourceExt(abs) || isKrateRuntime(abs) {
+				node["leaf"] = true
+				return
+			}
+			data, err := os.ReadFile(abs)
+			if err != nil {
+				node["error"] = "read"
+				return
+			}
+			prog, errs := tsstrip.Parse(abs, string(data), tsstrip.Options{})
+			if prog == nil || len(errs) > 0 {
+				node["error"] = "parse"
+				return
+			}
+			mod := &Module{}
+			b.collectImports(prog, mod)
+			var edges [][]string
+			var next []string
+			for _, imp := range mod.Imports {
+				spec, query := imp, false
+				if bs, _, ok := splitImportQuery(imp); ok {
+					spec, query = bs, true
+				}
+				r := b.resolveImportForModule(abs, spec)
+				edges = append(edges, []string{imp, rel(r)})
+				if r != "" && !query {
+					next = append(next, r)
+				}
+			}
+			node["edges"] = edges
+			for _, r := range next {
+				visit(r)
+			}
+		}
+		visit(entry)
+		result[rel(entry)] = order
+	}
+	enc, _ := json.MarshalIndent(result, "", " ")
+	if err := os.WriteFile(outPath, append(enc, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
