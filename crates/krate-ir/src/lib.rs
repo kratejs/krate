@@ -32,7 +32,7 @@ pub mod analysis;
 pub mod dom;
 pub mod html;
 pub mod ir;
-mod jsx_text;
+pub mod jsx_text;
 mod lower;
 mod module;
 pub mod snapshot;

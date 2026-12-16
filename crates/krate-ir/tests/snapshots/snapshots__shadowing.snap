@@ -12,21 +12,27 @@ tree:
       <List> #1 tier=client
         prop items=["x","y"]
         <ul>
-          <li>
-            "x"
-          <li>
-            "y"
+          list map s1 [] {items.map((count) => <li>{count}</li>)} items=2
+            item key=None
+              <li>
+                "x"
+            item key=None
+              <li>
+                "y"
       <List> #2 tier=client
         prop items=["1"] [c0]
         <ul>
-          list map s1 [c0] {items.map((count) => <li>{count}</li>)} items=1
+          list map s2 [c0] {items.map((count) => <li>{count}</li>)} items=1
             item key=None
               <li>
                 "1"
-      <i>
-        "0"
-      <i>
-        "1"
+      list map s3 [] {[0, 1].map((count) => <i>{count}</i>)} items=2
+        item key=None
+          <i>
+            "0"
+        item key=None
+          <i>
+            "1"
 
 html:
-<!--k:s0--><div><p>n5</p><ul><li>x</li><li>y</li></ul><ul><!--k:s1--><li>1</li><!--/k:s1--></ul><i>0</i><i>1</i></div><!--/k:s0-->
+<!--k:s0--><div><p>n5</p><ul><!--k:s1--><li>x</li><li>y</li><!--/k:s1--></ul><ul><!--k:s2--><li>1</li><!--/k:s2--></ul><!--k:s3--><i>0</i><i>1</i><!--/k:s3--></div><!--/k:s0-->

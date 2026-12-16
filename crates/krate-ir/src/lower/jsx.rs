@@ -791,6 +791,22 @@ impl<'a> Lowerer<'a, '_> {
             }
             _ => {}
         }
+        // A `.map` child is always a list, also over constant items: the
+        // client renders every `.map` child as a keyed list, and its rows
+        // must be marked in the server markup to be adopted.
+        if let Expression::CallExpression(call) = ie
+            && let Some(mem) = call.callee.as_member_expression()
+            && matches!(
+                mem.static_property_name().and_then(|n| n.as_str()),
+                Some("map" | "flatMap")
+            )
+            && self
+                .eval(m, scope, e)
+                .is_some_and(|v| matches!(&v, Value::Object(o) if o.array_elements().is_some()))
+        {
+            self.lower_list(m, scope, e, &deps, ListKind::Map, out);
+            return;
+        }
         if deps.is_empty() {
             match self.eval(m, scope, e) {
                 Some(v) if !v.contains_unknown() => {
