@@ -1,0 +1,574 @@
+//! Runtime tier selection, the Rust counterparts of the Go suite's island
+//! tests (internal/build/islands_bridge_test.go, realreact_test.go,
+//! islandzod_test.go): a page of source components loads no Preact or
+//! React, a compiled React package becomes a Preact island, a reconciler
+//! library a real React island whose React chunk pages share, and zod is
+//! tree shaken and shared by both kinds of island.
+//!
+//! The browser checks run with `KRATE_BROWSER=chromium` (under the shared
+//! browser lock), like the other browser tests.
+
+mod common;
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use common::*;
+use krate_bundler::{AppConfig, Tier};
+
+fn oracle(name: &str) -> PathBuf {
+    repo()
+        .join("packages/react-oracle/node_modules")
+        .join(name)
+        .canonicalize()
+        .unwrap_or_else(|e| panic!("{name} is not installed (pnpm install): {e}"))
+}
+
+fn preact() -> PathBuf {
+    repo()
+        .join("examples/node_modules/preact")
+        .canonicalize()
+        .expect("preact in examples/node_modules (pnpm install)")
+}
+
+/// Go's setupIslandProject: Preact, and fake-lib, a compiled package built
+/// against React (it imports react/jsx-runtime; its package.json does not
+/// say so).
+fn island_project(name: &str) -> (PathBuf, AppConfig) {
+    let root = project(name);
+    link_package(&root, "preact", &preact());
+    write(
+        &root,
+        "node_modules/fake-lib/package.json",
+        r#"{"name":"fake-lib","version":"1.0.0","main":"index.js"}"#,
+    );
+    write(
+        &root,
+        "node_modules/fake-lib/index.js",
+        r#"import { jsx } from 'react/jsx-runtime';
+import { useState } from 'react';
+export function Badge({ label }) { return jsx('span', { className: 'badge', children: label }); }
+export function Counter() { const [n] = useState(7); return jsx('b', { className: 'counter', children: n }); }
+"#,
+    );
+    let mut cfg = config(&root);
+    cfg.minify = true;
+    (root, cfg)
+}
+
+/// Go's realReactFixture: React, react-dom, react-reconciler and
+/// fake-canvas, a renderer built on react-reconciler.
+fn real_react(root: &Path, declare_reconciler: bool) {
+    for n in ["react", "react-dom", "react-reconciler"] {
+        link_package(root, n, &oracle(n));
+    }
+    let deps = if declare_reconciler {
+        r#","dependencies":{"react-reconciler":"^0.33.0"}"#
+    } else {
+        ""
+    };
+    write(
+        root,
+        "node_modules/fake-canvas/package.json",
+        &format!(
+            r#"{{"name":"fake-canvas","version":"1.0.0","main":"index.js"{deps},"peerDependencies":{{"react":"^19.0.0"}}}}"#
+        ),
+    );
+    write(root, "node_modules/fake-canvas/index.js", FAKE_CANVAS);
+}
+
+const FAKE_CANVAS: &str = r#"
+import React from 'react';
+import Reconciler from 'react-reconciler';
+import { DefaultEventPriority } from 'react-reconciler/constants.js';
+let priority = DefaultEventPriority;
+const host = {
+  supportsMutation: true, supportsPersistence: false, supportsHydration: false,
+  isPrimaryRenderer: true, noTimeout: -1, scheduleTimeout: setTimeout, cancelTimeout: clearTimeout,
+  supportsMicrotasks: true, scheduleMicrotask: queueMicrotask,
+  createInstance(type, props) { return { type, props, children: [] }; },
+  createTextInstance(text) { return { type: 'text', props: { text }, children: [] }; },
+  appendInitialChild(p, c) { p.children.push(c); }, appendChild(p, c) { p.children.push(c); },
+  appendChildToContainer(p, c) { p.children.push(c); },
+  insertBefore(p, c, b) { p.children.splice(p.children.indexOf(b), 0, c); },
+  insertInContainerBefore(p, c, b) { p.children.splice(p.children.indexOf(b), 0, c); },
+  removeChild(p, c) { p.children.splice(p.children.indexOf(c), 1); },
+  removeChildFromContainer(p, c) { p.children.splice(p.children.indexOf(c), 1); },
+  clearContainer(p) { p.children = []; }, finalizeInitialChildren() { return false; },
+  commitUpdate(i, t, o, n) { i.props = n; }, commitTextUpdate(i, o, n) { i.props = { text: n }; },
+  shouldSetTextContent() { return false; }, getRootHostContext() { return {}; }, getChildHostContext(c) { return c; },
+  getPublicInstance(i) { return i; }, prepareForCommit() { return null; }, resetAfterCommit(c) { c.draw(); },
+  preparePortalMount() {}, detachDeletedInstance() {}, getInstanceFromNode() { return null; },
+  beforeActiveInstanceBlur() {}, afterActiveInstanceBlur() {}, prepareScopeUpdate() {}, getInstanceFromScope() { return null; },
+  setCurrentUpdatePriority(p) { priority = p; }, getCurrentUpdatePriority() { return priority; },
+  resolveUpdatePriority() { return priority || DefaultEventPriority; },
+  trackSchedulerEvent() {}, resolveEventType() { return null; }, resolveEventTimeStamp() { return -1.1; },
+  shouldAttemptEagerTransition() { return false; }, requestPostPaintCallback() {},
+  maySuspendCommit() { return false; }, maySuspendCommitOnUpdate() { return false; }, maySuspendCommitInSyncRender() { return false; },
+  preloadInstance() { return true; }, startSuspendingCommit() {}, suspendInstance() {}, waitForCommitToBeReady() { return null; },
+  NotPendingTransition: null, HostTransitionContext: React.createContext(null), resetFormInstance() {},
+  bindToConsole(method, args) { return Function.prototype.bind.apply(console[method], [console].concat(args)); },
+};
+const reconciler = Reconciler(host);
+export const Rect = 'rect';
+export function Canvas({ id, width, height, children }) {
+  const ref = React.useRef(null);
+  const root = React.useRef(null);
+  React.useEffect(() => {
+    const ctx = ref.current.getContext('2d');
+    const container = { children: [], draw() {
+      ctx.clearRect(0, 0, width, height);
+      for (const c of this.children) if (c.type === 'rect') { ctx.fillStyle = c.props.fill; ctx.fillRect(c.props.x, c.props.y, c.props.w, c.props.h); }
+    } };
+    root.current = reconciler.createContainer(container, 0, null, false, null, '', console.error, console.error, console.error, null);
+    return () => reconciler.updateContainer(null, root.current, null, null);
+  }, []);
+  React.useEffect(() => { reconciler.updateContainer(children, root.current, null, null); });
+  return React.createElement('canvas', { id, ref, width, height });
+}
+"#;
+
+/// Go's realReactSceneFiles: a real-React island page (and a second one),
+/// a reconciler tag used directly in a page, a Preact island page and a
+/// page without islands.
+fn scene_site(root: &Path) {
+    write(
+        root,
+        "src/components/Scene.tsx",
+        r#"import { useState } from 'react';
+import { Canvas, Rect } from 'fake-canvas';
+export default function Scene({ color }: { color: string }) {
+  const [n, setN] = useState(1);
+  return (
+    <div>
+      <button id="grow" onClick={() => setN(n + 1)}>grow {n}</button>
+      <Canvas id="cv" width={60} height={20}><Rect x={n * 5} y={0} w={5} h={5} fill={color} /></Canvas>
+    </div>
+  );
+}"#,
+    );
+    write(
+        root,
+        "src/pages/index.tsx",
+        r#"import { createSignal } from '@krate/runtime';
+import Scene from '../components/Scene';
+export default function Page() {
+  const [color, setColor] = createSignal('rgb(255, 0, 0)');
+  return (
+    <main>
+      <h1>scene</h1>
+      <button id="recolor" onClick={() => setColor('rgb(0, 0, 255)')}>recolor</button>
+      <Scene client:fallback="Loading scene" color={color()} />
+    </main>
+  );
+}"#,
+    );
+    write(
+        root,
+        "src/pages/second.tsx",
+        r#"import Scene from '../components/Scene';
+export default function Page() { return <main><Scene color="rgb(0, 255, 0)" /></main>; }"#,
+    );
+    write(
+        root,
+        "src/pages/direct.tsx",
+        r#"import { Canvas, Rect } from 'fake-canvas';
+export default function Page() { return <main><Canvas id="cv" width={20} height={20}><Rect x={0} y={0} w={5} h={5} fill="red" /></Canvas></main>; }"#,
+    );
+    write(
+        root,
+        "src/pages/badge.tsx",
+        r#"import { Badge } from 'fake-lib';
+export default function Page() { return <main><Badge label="plain" /></main>; }"#,
+    );
+    write(
+        root,
+        "src/pages/plain.tsx",
+        "export default function Page() { return <main><h1>no islands</h1></main>; }",
+    );
+}
+
+fn ready() -> bool {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return false;
+    }
+    true
+}
+
+fn page<'o>(out: &'o krate_bundler::AppOutput, route: &str) -> &'o krate_bundler::BuiltPage {
+    out.pages
+        .iter()
+        .find(|p| p.route == route)
+        .unwrap_or_else(|| panic!("no page {route}"))
+}
+
+fn files_text(cfg: &AppConfig, files: &[String]) -> String {
+    files
+        .iter()
+        .map(|f| read(&cfg.out_dir, f))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn source_page_loads_no_preact_or_react() {
+    if !ready() {
+        return;
+    }
+    let (root, cfg) = island_project("tier-source");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { useState, useEffect } from 'react';
+export default function Page() {
+  const [n, setN] = useState(0);
+  useEffect(() => { document.title = 'n=' + n; }, [n]);
+  return <main><button onClick={() => setN(n + 1)}>{n}</button></main>;
+}"#,
+    );
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let p = page(&out, "/");
+    assert!(p.islands.is_empty() && p.island_scripts.is_empty());
+    assert!(out.islands.is_none(), "no island bundle");
+    let js = files_text(&cfg, &p.scripts);
+    assert!(!js.contains("preact") && !js.contains("__CLIENT_INTERNALS"));
+    let html = read(&cfg.out_dir, "index.html");
+    assert!(!html.contains("krate-island"));
+}
+
+#[test]
+fn compiled_react_package_is_a_preact_island() {
+    if !ready() {
+        return;
+    }
+    let (root, cfg) = island_project("tier-preact");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { createSignal } from '@krate/runtime';
+import { Badge } from 'fake-lib';
+export default function Page() {
+  const [label, setLabel] = createSignal('hello');
+  return (
+    <div>
+      <Badge label={label()} onPing={setLabel} />
+      <button id="bye" onClick={() => setLabel('bye')}>x</button>
+    </div>
+  );
+}"#,
+    );
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let p = page(&out, "/");
+    assert_eq!(p.islands.get(&Tier::Preact), Some(&1));
+    assert!(!p.islands.contains_key(&Tier::React));
+    // The page's own scripts bundle no Preact; the island's do.
+    let modules = |b: &krate_bundler::BundleOutput, files: &[String]| -> Vec<String> {
+        files
+            .iter()
+            .filter_map(|f| b.file(f))
+            .flat_map(|f| f.modules.iter().cloned())
+            .collect()
+    };
+    let page_modules = modules(&out.client, &p.scripts);
+    assert!(
+        !page_modules.iter().any(|m| m.contains("/preact/")),
+        "the Krate chunks bundle no Preact: {page_modules:?}"
+    );
+    let island_modules = modules(out.islands.as_ref().unwrap(), &p.island_scripts);
+    assert!(island_modules.iter().any(|m| m.contains("/preact/")));
+    assert!(!island_modules.iter().any(|m| m.contains("/react-dom/")));
+    // Server-rendered in place (when Node is available).
+    let html = read(&cfg.out_dir, "index.html");
+    assert!(html.contains("<krate-island"), "{html}");
+    if which("node") {
+        assert!(
+            html.contains("data-ssr=\"\"><span class=\"badge\">hello</span></krate-island>"),
+            "{html}"
+        );
+    }
+    if let Some(b) = browser() {
+        let r = smoke(
+            &cfg,
+            &b,
+            serde_json::json!([{ "path": "/", "steps": [
+                { "text": ".badge", "is": "hello" },
+                { "click": "#bye" },
+                { "text": ".badge", "is": "bye" },
+                { "count": "[data-krate-island-error]", "is": 0 }
+            ]}]),
+        );
+        assert_clean(&r);
+    }
+}
+
+#[test]
+fn reconciler_library_is_a_real_react_island() {
+    if !ready() {
+        return;
+    }
+    let (root, cfg) = island_project("tier-react");
+    real_react(&root, true);
+    scene_site(&root);
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(
+        !out.diagnostics
+            .iter()
+            .any(|d| d.code.as_str().starts_with("KR8")),
+        "{:#?}",
+        out.diagnostics
+    );
+    let index = page(&out, "/");
+    assert_eq!(index.islands.get(&Tier::React), Some(&1));
+    let html = read(&cfg.out_dir, "index.html");
+    assert!(
+        html.contains("<krate-island") && html.contains("Loading scene"),
+        "{html}"
+    );
+    // Real React and the reconciler are bundled; no Preact in a React
+    // island's scripts.
+    let react_js = files_text(&cfg, &index.island_scripts);
+    for want in [
+        "__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE",
+        "createContainer",
+    ] {
+        assert!(react_js.contains(want), "missing {want}");
+    }
+    assert!(
+        !react_js.contains("preact"),
+        "a real-React island loads no Preact"
+    );
+    // Pages with React islands share the React chunk.
+    let second = page(&out, "/second/");
+    let direct = page(&out, "/direct/");
+    let shared: Vec<&String> = index
+        .island_scripts
+        .iter()
+        .filter(|f| second.island_scripts.contains(f) && direct.island_scripts.contains(f))
+        .collect();
+    assert!(
+        shared
+            .iter()
+            .any(|f| read(&cfg.out_dir, f).contains("__CLIENT_INTERNALS")),
+        "one React chunk for all pages: {:?} / {:?}",
+        index.island_scripts,
+        second.island_scripts
+    );
+    assert_ne!(
+        index.island_scripts[0], second.island_scripts[0],
+        "own entries"
+    );
+    // A Preact island elsewhere keeps the alias; pages without React
+    // islands load none of React.
+    let badge = page(&out, "/badge/");
+    assert_eq!(badge.islands.get(&Tier::Preact), Some(&1));
+    let badge_js = files_text(&cfg, &badge.island_scripts);
+    assert!(!badge_js.contains("__CLIENT_INTERNALS"));
+    for p in [badge, page(&out, "/plain/")] {
+        for f in p.scripts.iter().chain(&p.island_scripts) {
+            assert!(
+                !index.island_scripts.contains(f) || badge.island_scripts.contains(f),
+                "{} loads a React chunk ({f})",
+                p.route
+            );
+            assert!(!read(&cfg.out_dir, f).contains("__CLIENT_INTERNALS"));
+        }
+    }
+    if let Some(b) = browser() {
+        let r = smoke(
+            &cfg,
+            &b,
+            serde_json::json!([
+                { "path": "/", "steps": [
+                    { "wait": "#cv" },
+                    { "text": "#grow", "is": "grow 1" },
+                    { "click": "#grow" },
+                    { "text": "#grow", "is": "grow 2" },
+                    { "click": "#recolor" },
+                    { "eval": "(() => { const c = document.getElementById('cv').getContext('2d'); return Array.from(c.getImageData(10, 1, 1, 1).data); })()", "is": [0, 0, 255, 255] }
+                ]},
+                { "path": "/direct/", "steps": [{ "wait": "#cv" }] },
+                { "path": "/badge/", "steps": [{ "text": ".badge", "is": "plain" }] }
+            ]),
+        );
+        assert_clean(&r);
+    }
+}
+
+#[test]
+fn react_islands_config_runs_a_package_on_real_react() {
+    if !ready() {
+        return;
+    }
+    let (root, mut cfg) = island_project("tier-config");
+    real_react(&root, false);
+    scene_site(&root);
+    cfg.react_islands = vec!["fake-canvas".into()];
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let index = page(&out, "/");
+    assert_eq!(index.islands.get(&Tier::React), Some(&1));
+    assert!(files_text(&cfg, &index.island_scripts).contains("__CLIENT_INTERNALS"));
+}
+
+#[test]
+fn reconciler_pulled_into_a_preact_island_names_react_islands() {
+    if !ready() {
+        return;
+    }
+    let (root, cfg) = island_project("tier-wrapped");
+    real_react(&root, true);
+    write(
+        &root,
+        "node_modules/wrap-canvas/package.json",
+        r#"{"name":"wrap-canvas","version":"1.0.0","main":"index.js","peerDependencies":{"react":"^19.0.0"}}"#,
+    );
+    write(
+        &root,
+        "node_modules/wrap-canvas/index.js",
+        "import { Canvas } from 'fake-canvas';\nimport { createElement } from 'react';\nexport function Wrapped(props) { return createElement(Canvas, props); }\n",
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "import { Wrapped } from 'wrap-canvas';\nexport default function Page() { return <main><Wrapped id=\"cv\" width={20} height={20} /></main>; }",
+    );
+    let err = build(&cfg).expect_err("a reconciler on Preact must fail");
+    assert!(
+        err.iter().any(|d| d.hint.contains("react: { islands:")),
+        "{err:#?}"
+    );
+}
+
+/// Go's zodIslandProject.
+fn zod_project(name: &str, both: bool) -> (PathBuf, AppConfig) {
+    let (root, cfg) = island_project(name);
+    link_package(&root, "zod", &oracle("zod"));
+    real_react(&root, true);
+    write(
+        &root,
+        "node_modules/countlib/package.json",
+        r#"{"name":"countlib","version":"1.0.0","main":"index.js","peerDependencies":{"react":"^19.0.0"}}"#,
+    );
+    write(
+        &root,
+        "node_modules/countlib/index.js",
+        "import { useEffect, useState } from 'react';\nexport function useOnce(fn) {\n  const [v, setV] = useState('0');\n  useEffect(() => { setV(fn()); }, []);\n  return v;\n}\n",
+    );
+    write(
+        &root,
+        "src/components/Name.tsx",
+        "import { useOnce } from 'countlib';\nimport { z } from 'zod';\nconst name = z.string().min(2);\nexport default function Name() {\n  const v = useOnce(() => name.parse('ok') + '|' + name.safeParse(7).success);\n  return <p id=\"preact\">{v}</p>;\n}\n",
+    );
+    let mut page = "import Name from '../components/Name';\nexport default function Page() { return <main><h1>home</h1><Name /></main>; }\n".to_owned();
+    if both {
+        write(
+            &root,
+            "src/components/Scene.tsx",
+            "'use client';\nimport { useEffect, useState } from 'react';\nimport { Canvas, Rect } from 'fake-canvas';\nimport { z } from 'zod';\nexport default function Scene() {\n  const [v, setV] = useState('0');\n  useEffect(() => { setV(z.string().parse('ok') + '|' + z.string().safeParse(7).success); }, []);\n  return (\n    <div>\n      <Canvas id=\"cv\" width={20} height={20}><Rect x={0} y={0} w={5} h={5} fill=\"red\" /></Canvas>\n      <p id=\"real\">{v}</p>\n    </div>\n  );\n}\n",
+        );
+        page = "import Name from '../components/Name';\nimport Scene from '../components/Scene';\nexport default function Page() { return <main><h1>home</h1><Name /><Scene /></main>; }\n".to_owned();
+    }
+    write(&root, "src/pages/index.tsx", &page);
+    (root, cfg)
+}
+
+#[test]
+fn island_zod_is_tree_shaken_and_shared() {
+    if !ready() {
+        return;
+    }
+    for both in [false, true] {
+        let (_root, cfg) = zod_project(if both { "zod-both" } else { "zod-one" }, both);
+        let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+        let islands = out.islands.as_ref().expect("island bundle");
+        let mut holders = Vec::new();
+        for f in &islands.files {
+            let text = String::from_utf8_lossy(&f.contents);
+            for locale in ["hodnota", "elementos"] {
+                assert!(!text.contains(locale), "{} ships a zod locale", f.path);
+            }
+            if text.contains("$ZodString") {
+                let gz = gzip_len(&f.contents);
+                assert!(gz < 40 * 1024, "{} holds zod: {gz} bytes gzipped", f.path);
+                holders.push(f.path.clone());
+            }
+        }
+        assert!(!holders.is_empty(), "no chunk holds zod");
+        if both {
+            assert_eq!(
+                holders.len(),
+                1,
+                "zod once, shared by both kinds: {holders:?}"
+            );
+            let p = page(&out, "/");
+            assert_eq!(p.islands.get(&Tier::Preact), Some(&1));
+            assert_eq!(p.islands.get(&Tier::React), Some(&1));
+            if let Some(b) = browser() {
+                let r = smoke(
+                    &cfg,
+                    &b,
+                    serde_json::json!([{ "path": "/", "steps": [
+                        { "wait": "#cv" },
+                        { "text": "#real", "is": "ok|false" },
+                        { "text": "#preact", "is": "ok|false" }
+                    ]}]),
+                );
+                assert_clean(&r);
+            }
+        }
+    }
+}
+
+fn gzip_len(bytes: &[u8]) -> usize {
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    e.write_all(bytes).unwrap();
+    e.finish().unwrap().len()
+}
+
+fn which(cmd: &str) -> bool {
+    std::process::Command::new(cmd)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// The browser to run the checks in, from KRATE_BROWSER.
+fn browser() -> Option<String> {
+    std::env::var("KRATE_BROWSER")
+        .ok()
+        .map(|b| b.trim().to_lowercase())
+        .filter(|b| !b.is_empty())
+}
+
+/// Runs scripts/smoke.mjs on the built app.
+fn smoke(cfg: &AppConfig, browser: &str, pages: serde_json::Value) -> serde_json::Value {
+    let dir = cfg.root.join(".smoke");
+    std::fs::create_dir_all(&dir).unwrap();
+    let plan = dir.join("plan.json");
+    let out = dir.join("out.json");
+    std::fs::write(
+        &plan,
+        serde_json::json!({ "root": cfg.out_dir, "browser": browser, "pages": pages }).to_string(),
+    )
+    .unwrap();
+    let status = std::process::Command::new("node")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/smoke.mjs"))
+        .arg(&plan)
+        .arg(&out)
+        .status()
+        .expect("node");
+    assert!(status.success(), "smoke.mjs failed");
+    serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap()
+}
+
+fn assert_clean(r: &serde_json::Value) {
+    for (path, v) in r.as_object().unwrap() {
+        for key in ["errors", "failures", "created", "removed", "attrs"] {
+            let empty = v
+                .get(key)
+                .and_then(|x| x.as_array())
+                .is_none_or(|a| a.is_empty());
+            assert!(empty, "{path}: {key}: {}", v[key]);
+        }
+    }
+}

@@ -206,7 +206,8 @@ pub struct CompiledPage {
 pub struct AppOutput {
     pub pages: Vec<BuiltPage>,
     pub client: BundleOutput,
-    pub islands: BTreeMap<Tier, BundleOutput>,
+    /// The island bundle (Preact and React islands), when a page has one.
+    pub islands: Option<BundleOutput>,
     pub server_bundles: Vec<crate::server::ServerBundle>,
     pub diagnostics: Vec<Diagnostic>,
     pub timings: Vec<(&'static str, Duration)>,
@@ -321,27 +322,23 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
         return Err(diagnostics);
     }
 
-    // Island bundles.
+    // Island bundle: both tiers in one, so modules without React are
+    // shared by both kinds of island.
     let t1 = Instant::now();
-    let mut island_out: BTreeMap<Tier, BundleOutput> = BTreeMap::new();
-    for tier in [Tier::Preact, Tier::React] {
-        let users: Vec<&CompiledPage> = compiled
-            .iter()
-            .filter(|c| c.islands.iter().any(|u| u.island.tier == tier))
-            .collect();
-        if users.is_empty() {
-            continue;
-        }
-        let mut req = island_request(cfg, tier, &users, &compiler);
+    let users: Vec<&CompiledPage> = compiled.iter().filter(|c| !c.islands.is_empty()).collect();
+    let island_out = if users.is_empty() {
+        None
+    } else {
+        let mut req = island_request(cfg, &users, &compiler, &tiers);
         req.resolve_hook = Some(Arc::new(AliasHook(tiers.clone())));
         let out = bundler.bundle(&req)?;
-        if tier == Tier::Preact
-            && let Some(m) = out
-                .files
-                .iter()
-                .flat_map(|f| f.modules.iter())
-                .find(|m| m.contains("/node_modules/react-reconciler/"))
-        {
+        // react-reconciler outside the React context: a package pulled it
+        // into a Preact island.
+        if let Some(m) = out.files.iter().flat_map(|f| f.modules.iter()).find(|m| {
+            m.contains("/node_modules/react-reconciler/")
+                && !m.contains("?krate-ctx=react")
+                && tiers.reaches_react(m)
+        }) {
             return Err(vec![
                 Diagnostic::error(format!(
                     "a Preact island pulls in react-reconciler ({m}), which needs real React"
@@ -353,8 +350,8 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
             ]);
         }
         diagnostics.extend(out.warnings.iter().cloned());
-        island_out.insert(tier, out);
-    }
+        Some(out)
+    };
     // Server-rendered Preact islands.
     let ssr = if cfg.island_ssr {
         match crate::ssr::render_islands(cfg, &compiled, bundler, &tiers) {
@@ -378,6 +375,9 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
         &["hydrateRoot", "el", "krateHydrateIds"],
         any_islands,
     );
+    let (prelude, prelude_names) = krate_renderer::runtime::trimmed_prelude(&usage.names);
+    let mut usage = usage;
+    usage.names.extend(prelude_names);
     let facade = runtime_facade(&usage, &manifest, &cfg.runtime_dist).map_err(|missing| {
         vec![Diagnostic::error(format!(
             "runtime exports not found in krate-features.json: {}",
@@ -392,10 +392,8 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
     req.resolve_hook = Some(Arc::new(AliasHook(tiers.clone())));
     req.virtual_modules
         .insert(krate_renderer::client::RUNTIME_SPECIFIER.into(), facade);
-    req.virtual_modules.insert(
-        krate_renderer::client::CLIENT_SPECIFIER.into(),
-        krate_renderer::runtime::trimmed_prelude(&usage.names),
-    );
+    req.virtual_modules
+        .insert(krate_renderer::client::CLIENT_SPECIFIER.into(), prelude);
     req.virtual_modules
         .insert("krate:islands".into(), ISLANDS_JS.into());
     req.self_resolve = runtime_self_resolve(&cfg.runtime_dist);
@@ -403,11 +401,15 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
     req.define = vec![("process.env.NODE_ENV".into(), "\"production\"".into())];
     for c in &compiled {
         let id = format!("krate:entry/{}", c.page.slug);
-        let island_entries: BTreeMap<Tier, String> = island_out
-            .iter()
-            .filter_map(|(t, out)| {
-                let f = out.entry(&format!("islands-{}-{}", t.as_str(), c.page.slug))?;
-                Some((*t, format!("/{}", f.path)))
+        let island_entries: BTreeMap<Tier, String> = [Tier::Preact, Tier::React]
+            .into_iter()
+            .filter_map(|t| {
+                let f = island_out.as_ref()?.entry(&format!(
+                    "islands-{}-{}",
+                    t.as_str(),
+                    c.page.slug
+                ))?;
+                Some((t, format!("/{}", f.path)))
             })
             .collect();
         req.virtual_modules
@@ -425,12 +427,12 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
     let t3 = Instant::now();
     let _ = std::fs::remove_dir_all(cfg.out_dir.join("assets"));
     write_bundle(&cfg.out_dir, &client)?;
-    for out in island_out.values() {
+    if let Some(out) = &island_out {
         write_bundle(&cfg.out_dir, out)?;
     }
     let mut built = Vec::new();
     for c in &compiled {
-        let page = write_page(cfg, c, &client, &island_out, &ssr, &compiler)?;
+        let page = write_page(cfg, c, &client, island_out.as_ref(), &ssr, &compiler)?;
         built.push(page);
     }
     timings.push(("write", t3.elapsed()));
@@ -612,23 +614,7 @@ fn compile_page(
                 body = render_page_with(&ir, HtmlOptions::default(), &|x| {
                     let island = islands.get(&(x.module.to_owned(), x.span.start))?;
                     let key = format!("{index}-{}", uses_cell.borrow().len());
-                    let known = x.captures.iter().all(|(_, v)| v.is_some());
-                    let props = known.then(|| {
-                        let fields: Vec<String> = island
-                            .captures
-                            .iter()
-                            .map(|name| {
-                                let v = x
-                                    .captures
-                                    .iter()
-                                    .find(|(n, _)| n == name)
-                                    .and_then(|(_, v)| *v)
-                                    .unwrap_or("undefined");
-                                format!("{}: {v}", serde_json::to_string(name).unwrap_or_default())
-                            })
-                            .collect();
-                        format!("{{{}}}", fields.join(", "))
-                    });
+                    let props = server_props(island, x);
                     uses_cell.borrow_mut().push(IslandUse {
                         island: island.clone(),
                         key: key.clone(),
@@ -667,6 +653,36 @@ fn compile_page(
         layout_children,
         diagnostics,
     }
+}
+
+/// The island's props at build time, as JavaScript, when all are known:
+/// the root's attributes from the IR (functions become no-ops, a server
+/// render does not call handlers) and the captured bindings.
+fn server_props(island: &Island, x: &krate_ir::ir::External<'_>) -> Option<String> {
+    use krate_ir::ir::PropValue;
+    let mut root = Vec::new();
+    for name in &island.props {
+        if name == "..." {
+            return None;
+        }
+        let p = x.props.iter().rev().find(|p| p.name == name)?;
+        let v = match p.value {
+            PropValue::Static(js) => js.to_owned(),
+            PropValue::Function => "() => {}".to_owned(),
+            _ => return None,
+        };
+        root.push(format!("{}: {v}", serde_json::to_string(name).ok()?));
+    }
+    let mut fields = vec![format!("__props: {{{}}}", root.join(", "))];
+    for name in &island.captures {
+        let v = x
+            .captures
+            .iter()
+            .find(|(n, _)| n == name)
+            .and_then(|(_, v)| *v)?;
+        fields.push(format!("{}: {v}", serde_json::to_string(name).ok()?));
+    }
+    Some(format!("{{{}}}", fields.join(", ")))
 }
 
 /// The page's hydration entry: hydrates #root with its layouts and page,
@@ -732,13 +748,14 @@ pub(crate) fn layout_ref(c: &CompiledPage, i: usize) -> String {
     }
 }
 
-/// The bundle request of one island tier: an entry per page with the
-/// page's islands of that tier.
+/// The island bundle request: an entry per page and tier with the page's
+/// islands of that tier. Preact islands run in the default import context
+/// (React is Preact's compat layer), React islands in the `react` one.
 fn island_request(
     cfg: &AppConfig,
-    tier: Tier,
     users: &[&CompiledPage],
     compiler: &Arc<ClientCompiler>,
+    tiers: &Arc<TierAnalyzer>,
 ) -> BundleRequest {
     let mut req = BundleRequest::new(Platform::Browser, &cfg.root);
     req.minify = cfg.minify;
@@ -746,48 +763,103 @@ fn island_request(
     req.transform = Some(Arc::new(StyleTransform {
         compiler: compiler.clone(),
     }));
-    let runtime = match tier {
-        Tier::Preact => {
-            req.alias = preact_alias();
-            req.jsx_import_source = Some("preact".into());
-            ("krate:island-preact", include_str!("js/island-preact.js"))
-        }
-        _ => {
-            req.jsx_import_source = Some("react".into());
-            ("krate:island-react", include_str!("js/island-react.js"))
-        }
-    };
-    req.virtual_modules
-        .insert(runtime.0.into(), runtime.1.into());
+    req.jsx_import_source = Some("react".into());
+    let mut react_islands = BTreeSet::new();
     let mut seen = BTreeSet::new();
-    for c in users {
-        let mut src = format!("import {{ mountWith }} from {:?};\n", runtime.0);
-        let mut table = Vec::new();
-        for u in c.islands.iter().filter(|u| u.island.tier == tier) {
-            if table.iter().any(|(id, _)| *id == u.island.id) {
+    for tier in [Tier::Preact, Tier::React] {
+        let runtime = match tier {
+            Tier::Preact => ("krate:island-preact", include_str!("js/island-preact.js")),
+            _ => ("krate:island-react", include_str!("js/island-react.js")),
+        };
+        let mut any = false;
+        for c in users {
+            let mut src = format!("import {{ mountWith }} from {:?};\n", runtime.0);
+            let mut table: Vec<(String, String)> = Vec::new();
+            for u in c.islands.iter().filter(|u| u.island.tier == tier) {
+                if table.iter().any(|(id, _)| *id == u.island.id) {
+                    continue;
+                }
+                let module = format!("krate:island/{}.tsx", u.island.id);
+                if seen.insert(u.island.id.clone()) {
+                    req.virtual_modules
+                        .insert(module.clone(), u.island.source.clone());
+                    if tier == Tier::React {
+                        react_islands.insert(module.clone());
+                    }
+                }
+                src.push_str(&format!("import I{} from {module:?};\n", table.len()));
+                table.push((u.island.id.clone(), format!("I{}", table.len())));
+            }
+            if table.is_empty() {
                 continue;
             }
-            let module = format!("krate:island/{}.tsx", u.island.id);
-            if seen.insert(u.island.id.clone()) {
-                req.virtual_modules
-                    .insert(module.clone(), u.island.source.clone());
-            }
-            src.push_str(&format!("import I{} from {module:?};\n", table.len()));
-            table.push((u.island.id.clone(), format!("I{}", table.len())));
+            any = true;
+            let entries: Vec<String> = table.iter().map(|(id, v)| format!("{id:?}: {v}")).collect();
+            src.push_str(&format!(
+                "const islands = {{ {} }};\nexport function mount(id, host, props) {{ return mountWith(islands[id], host, props); }}\n",
+                entries.join(", ")
+            ));
+            let id = format!("krate:islands-entry/{}/{}", tier.as_str(), c.page.slug);
+            req.virtual_modules.insert(id.clone(), src);
+            req.entries.push(EntryPoint {
+                name: format!("islands-{}-{}", tier.as_str(), c.page.slug),
+                module: id,
+            });
         }
-        let entries: Vec<String> = table.iter().map(|(id, v)| format!("{id:?}: {v}")).collect();
-        src.push_str(&format!(
-            "const islands = {{ {} }};\nexport function mount(id, host, props) {{ return mountWith(islands[id], host, props); }}\n",
-            entries.join(", ")
-        ));
-        let id = format!("krate:islands-entry/{}/{}", tier.as_str(), c.page.slug);
-        req.virtual_modules.insert(id.clone(), src);
-        req.entries.push(EntryPoint {
-            name: format!("islands-{}-{}", tier.as_str(), c.page.slug),
-            module: id,
-        });
+        if any {
+            req.virtual_modules
+                .insert(runtime.0.into(), runtime.1.into());
+        }
     }
+    req.contexts = Some(Arc::new(IslandContexts {
+        tiers: tiers.clone(),
+        react_islands,
+        preact: preact_alias(),
+    }));
     req
+}
+
+/// The import contexts of the island bundle.
+struct IslandContexts {
+    tiers: Arc<TierAnalyzer>,
+    /// The island modules of React islands.
+    react_islands: BTreeSet<String>,
+    preact: Vec<(String, String)>,
+}
+
+impl crate::bundler::ImportContexts for IslandContexts {
+    fn context_of_virtual(&self, id: &str) -> Option<String> {
+        (id.starts_with("krate:islands-entry/react/")
+            || id == "krate:island-react"
+            || self.react_islands.contains(id))
+        .then(|| "react".to_owned())
+    }
+
+    fn alias(&self, ctx: Option<&str>, spec: &str) -> Option<String> {
+        if ctx.is_some() {
+            return None;
+        }
+        let mut best: Option<&(String, String)> = None;
+        for a in &self.preact {
+            let hit = spec == a.0
+                || spec
+                    .strip_prefix(a.0.as_str())
+                    .is_some_and(|r| r.starts_with('/'));
+            if hit && best.is_none_or(|b| a.0.len() > b.0.len()) {
+                best = Some(a);
+            }
+        }
+        let (from, to) = best?;
+        Some(if spec == from {
+            to.clone()
+        } else {
+            format!("{to}{}", &spec[from.len()..])
+        })
+    }
+
+    fn separate(&self, _ctx: &str, path: &str) -> bool {
+        self.tiers.reaches_react(path)
+    }
 }
 
 /// In Krate code, what is left of React (a module that calls `jsx` from
@@ -855,7 +927,7 @@ fn write_page(
     cfg: &AppConfig,
     c: &CompiledPage,
     client: &BundleOutput,
-    islands: &BTreeMap<Tier, BundleOutput>,
+    islands: Option<&BundleOutput>,
     ssr: &BTreeMap<String, String>,
     compiler: &ClientCompiler,
 ) -> Result<BuiltPage, Vec<Diagnostic>> {
@@ -865,12 +937,17 @@ fn write_page(
     let scripts = client.static_closure(&entry.path);
     let mut island_scripts = Vec::new();
     let mut counts = BTreeMap::new();
-    for (tier, out) in islands {
+    for tier in [Tier::Preact, Tier::React] {
+        let Some(out) = islands else { break };
         if let Some(f) = out.entry(&format!("islands-{}-{}", tier.as_str(), c.page.slug)) {
-            island_scripts.extend(out.static_closure(&f.path));
+            for s in out.static_closure(&f.path) {
+                if !island_scripts.contains(&s) {
+                    island_scripts.push(s);
+                }
+            }
             counts.insert(
-                *tier,
-                c.islands.iter().filter(|u| u.island.tier == *tier).count(),
+                tier,
+                c.islands.iter().filter(|u| u.island.tier == tier).count(),
             );
         }
     }
@@ -888,7 +965,8 @@ fn write_page(
         }
     };
     add_css(client, &scripts);
-    for (tier, out) in islands {
+    for tier in [Tier::Preact, Tier::React] {
+        let Some(out) = islands else { break };
         if let Some(f) = out.entry(&format!("islands-{}-{}", tier.as_str(), c.page.slug)) {
             add_css(out, &out.static_closure(&f.path));
         }

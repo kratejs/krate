@@ -42,6 +42,22 @@ pub trait ResolveHook: Send + Sync {
     fn resolve(&self, importer: &str, specifier: &str) -> Option<String>;
 }
 
+/// Import contexts: one bundle where some modules need a copy of their own
+/// per context. Island bundles use them: `react` is Preact's compat layer
+/// in the default context and real React in the `react` context, and a
+/// module that reaches React is bundled once per context, while modules
+/// that do not (a validation library, a store without React) are shared
+/// by both kinds of island.
+pub trait ImportContexts: Send + Sync {
+    /// The context the code of a virtual module runs in (None: default).
+    fn context_of_virtual(&self, id: &str) -> Option<String>;
+    /// In context `ctx`, the specifier `spec` resolves as this one.
+    fn alias(&self, ctx: Option<&str>, spec: &str) -> Option<String>;
+    /// Whether file `path`, imported in context `ctx`, needs its own copy
+    /// there.
+    fn separate(&self, ctx: &str, path: &str) -> bool;
+}
+
 /// One bundling job.
 #[derive(Clone)]
 pub struct BundleRequest {
@@ -71,6 +87,8 @@ pub struct BundleRequest {
     pub external: Vec<String>,
     pub transform: Option<Arc<dyn SourceTransform>>,
     pub resolve_hook: Option<Arc<dyn ResolveHook>>,
+    /// Import contexts; when set, they alias instead of `alias`.
+    pub contexts: Option<Arc<dyn ImportContexts>>,
     pub platform: Platform,
     pub minify: bool,
     /// The directory packages resolve from.
@@ -94,6 +112,7 @@ impl BundleRequest {
             external: Vec::new(),
             transform: None,
             resolve_hook: None,
+            contexts: None,
             platform,
             minify: true,
             cwd: cwd.into(),

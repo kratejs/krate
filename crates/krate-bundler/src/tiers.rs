@@ -66,11 +66,24 @@ pub struct PackageInfo {
     pub react: bool,
 }
 
-/// What one local module imports, resolved.
+/// What one module imports, resolved.
 #[derive(Clone, Debug, Default)]
 struct ModuleImports {
-    /// (resolved path, binding names imported, namespace or default too)
+    /// Static imports: (resolved path, binding names imported, "default"
+    /// and "*" included).
     imports: Vec<(String, Vec<String>)>,
+    /// Every specifier, requires and `import()` included.
+    specifiers: Vec<String>,
+    /// Every resolved target, requires and `import()` included.
+    targets: Vec<String>,
+}
+
+/// React itself (or its renderers), as imported.
+pub fn is_react_specifier(spec: &str) -> bool {
+    matches!(spec, "react" | "react-dom" | "react-reconciler")
+        || spec.starts_with("react/")
+        || spec.starts_with("react-dom/")
+        || spec.starts_with("react-reconciler/")
 }
 
 /// Tier analysis with caches shared by all pages (`Send + Sync`).
@@ -81,6 +94,7 @@ pub struct TierAnalyzer {
     packages: Mutex<BTreeMap<PathBuf, Option<Arc<PackageInfo>>>>,
     modules: Mutex<BTreeMap<String, Arc<ModuleImports>>>,
     tiers: Mutex<BTreeMap<String, Tier>>,
+    reaches: Mutex<BTreeMap<String, bool>>,
 }
 
 impl TierAnalyzer {
@@ -91,6 +105,7 @@ impl TierAnalyzer {
             packages: Mutex::default(),
             modules: Mutex::default(),
             tiers: Mutex::default(),
+            reaches: Mutex::default(),
         }
     }
 
@@ -119,7 +134,23 @@ impl TierAnalyzer {
                 if let Some(cached) = self.packages.lock().expect("packages").get(d) {
                     return cached.clone();
                 }
-                let info = self.read_package(d, &pj).map(Arc::new);
+                let info = self.read_package(d, &pj).map(|mut p| {
+                    // Built against React without declaring it: its code
+                    // imports React (jsx from react/jsx-runtime).
+                    if !p.react
+                        && self
+                            .imports_of(path)
+                            .specifiers
+                            .iter()
+                            .any(|s| is_react_specifier(s))
+                    {
+                        p.react = true;
+                        if p.tier == Tier::Krate {
+                            p.tier = Tier::Preact;
+                        }
+                    }
+                    Arc::new(p)
+                });
                 // Subpath package.json files ({"type":"module"}) have no
                 // name; the package is further up.
                 if info.is_none() {
@@ -186,6 +217,14 @@ impl TierAnalyzer {
             if !ret.diagnostics.has_errors() {
                 let info = module_info(&ret.program, &source, path);
                 for r in &info.imports {
+                    if !r.type_only {
+                        out.specifiers.push(r.specifier.clone());
+                        if !is_react_specifier(&r.specifier)
+                            && let Some(t) = self.resolve(path, &r.specifier)
+                        {
+                            out.targets.push(t);
+                        }
+                    }
                     if r.type_only
                         || !matches!(
                             r.kind,
@@ -220,6 +259,40 @@ impl TierAnalyzer {
             .expect("modules")
             .insert(path.to_owned(), out.clone());
         out
+    }
+
+    /// Whether a module imports React (or a renderer), directly or through
+    /// what it imports: such a module needs its own copy in each kind of
+    /// island, the rest is shared.
+    pub fn reaches_react(&self, path: &str) -> bool {
+        let mut stack = vec![path.to_owned()];
+        let mut seen = std::collections::BTreeSet::new();
+        let mut order = Vec::new();
+        // Depth-first over the import graph; a cycle reads as "no" for the
+        // node being visited, decided by the rest.
+        while let Some(p) = stack.pop() {
+            if !seen.insert(p.clone()) {
+                continue;
+            }
+            if let Some(r) = self.reaches.lock().expect("reaches").get(&p) {
+                if *r {
+                    return true;
+                }
+                continue;
+            }
+            let imports = self.imports_of(&p);
+            if imports.specifiers.iter().any(|s| is_react_specifier(s)) {
+                self.reaches.lock().expect("reaches").insert(p, true);
+                return true;
+            }
+            order.push(p);
+            stack.extend(imports.targets.iter().cloned());
+        }
+        let mut reaches = self.reaches.lock().expect("reaches");
+        for p in order {
+            reaches.insert(p, false);
+        }
+        false
     }
 
     /// The tier of a resolved import target: a package's tier, or a local

@@ -83,6 +83,7 @@ async fn generate(req: BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
             .collect(),
         transform: req.transform.clone(),
         resolve_hook: req.resolve_hook.clone(),
+        contexts: req.contexts.clone(),
         external: req.external.clone(),
         alias: {
             // Longest first, so `react/jsx-runtime` wins over `react`.
@@ -237,6 +238,28 @@ fn to_diagnostics(e: rolldown_error::BatchedBuildDiagnostic) -> Vec<Diagnostic> 
         .collect()
 }
 
+/// A file loaded as it is (a module id with a context tag is not a path
+/// the bundler reads itself).
+fn load_file(path: &str) -> Option<HookLoadOutput> {
+    let code = std::fs::read_to_string(path).ok()?;
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    let module_type = match ext {
+        "tsx" => ModuleType::Tsx,
+        "ts" | "mts" | "cts" => ModuleType::Ts,
+        "jsx" => ModuleType::Jsx,
+        "json" => ModuleType::Json,
+        _ => ModuleType::Js,
+    };
+    Some(HookLoadOutput {
+        code: code.into(),
+        module_type: Some(module_type),
+        ..Default::default()
+    })
+}
+
 /// A package specifier (not relative, absolute, virtual or a URL).
 fn is_bare(spec: &str) -> bool {
     !(spec.starts_with('.')
@@ -256,7 +279,19 @@ struct KratePlugin {
     virtual_modules: BTreeMap<String, ArcStr>,
     transform: Option<Arc<dyn SourceTransform>>,
     resolve_hook: Option<Arc<dyn crate::bundler::ResolveHook>>,
+    contexts: Option<Arc<dyn crate::bundler::ImportContexts>>,
     external: Vec<String>,
+}
+
+/// The query that tags a module id with its import context.
+const CTX_QUERY: &str = "?krate-ctx=";
+
+/// The file and context of a module id.
+fn split_ctx(id: &str) -> (&str, Option<&str>) {
+    match id.find(CTX_QUERY) {
+        Some(i) => (&id[..i], Some(&id[i + CTX_QUERY.len()..])),
+        None => (id, None),
+    }
 }
 
 impl std::fmt::Debug for KratePlugin {
@@ -267,7 +302,25 @@ impl std::fmt::Debug for KratePlugin {
     }
 }
 
+fn external(spec: &str) -> HookResolveIdOutput {
+    HookResolveIdOutput {
+        id: spec.into(),
+        external: Some(ResolvedExternal::Bool(true)),
+        ..Default::default()
+    }
+}
+
 impl KratePlugin {
+    /// A resolved file in a context: tagged when it needs its own copy.
+    fn tag(&self, context: Option<&str>, path: String) -> HookResolveIdOutput {
+        match (context, &self.contexts) {
+            (Some(c), Some(cx)) if cx.separate(c, &path) => {
+                HookResolveIdOutput::from_id(format!("{path}{CTX_QUERY}{c}").as_str())
+            }
+            _ => HookResolveIdOutput::from_id(path.as_str()),
+        }
+    }
+
     /// The alias target of a specifier.
     fn aliased(&self, spec: &str) -> Option<String> {
         self.alias.iter().find_map(|(from, to)| {
@@ -312,55 +365,91 @@ impl Plugin for KratePlugin {
         ctx: &PluginContext,
         args: &HookResolveIdArgs<'_>,
     ) -> HookResolveIdReturn {
-        if let Some(target) = self.aliased(args.specifier) {
-            if std::path::Path::new(&target).is_absolute() {
-                return Ok(Some(HookResolveIdOutput::from_id(target.as_str())));
+        let (importer_path, tagged) = match args.importer {
+            Some(i) => {
+                let (p, c) = split_ctx(i);
+                (Some(p), c)
             }
-            if self.virtual_modules.contains_key(&target) {
-                return Ok(Some(HookResolveIdOutput::from_id(target.as_str())));
-            }
-            return match ctx.resolve(&target, Some(&self.importer), None).await? {
-                Ok(r) => Ok(Some(HookResolveIdOutput::from_resolved_id(r))),
-                Err(_) => Ok(None),
-            };
-        }
-        if self.virtual_modules.contains_key(args.specifier) {
-            return Ok(Some(HookResolveIdOutput::from_id(args.specifier)));
-        }
-        if let (Some(hook), Some(importer)) = (&self.resolve_hook, args.importer)
+            None => (None, None),
+        };
+        let context: Option<String> = match (&self.contexts, tagged, args.importer) {
+            (_, Some(c), _) => Some(c.to_owned()),
+            (Some(cx), None, Some(i)) => cx.context_of_virtual(i),
+            _ => None,
+        };
+        if let (Some(hook), Some(importer)) = (&self.resolve_hook, importer_path)
             && std::path::Path::new(importer).is_absolute()
             && let Some(path) = hook.resolve(importer, args.specifier)
         {
-            return Ok(Some(HookResolveIdOutput::from_id(path.as_str())));
+            return Ok(Some(self.tag(context.as_deref(), path)));
         }
-        if let Some((_, dir)) = self.self_resolve.iter().find(|(name, _)| {
-            args.specifier == name || args.specifier.starts_with(&format!("{name}/"))
-        }) {
+        let aliased = match &self.contexts {
+            Some(cx) => cx.alias(context.as_deref(), args.specifier),
+            None => self.aliased(args.specifier),
+        };
+        let spec = aliased.as_deref().unwrap_or(args.specifier);
+        if self.virtual_modules.contains_key(spec) {
+            return Ok(Some(HookResolveIdOutput::from_id(spec)));
+        }
+        if std::path::Path::new(spec).is_absolute() && aliased.is_some() {
+            return Ok(Some(self.tag(context.as_deref(), spec.to_owned())));
+        }
+        if let Some((_, dir)) = self
+            .self_resolve
+            .iter()
+            .find(|(name, _)| spec == name || spec.starts_with(&format!("{name}/")))
+        {
             let importer = dir.join("package.json").to_string_lossy().into_owned();
-            if let Ok(r) = ctx.resolve(args.specifier, Some(&importer), None).await? {
+            if let Ok(r) = ctx.resolve(spec, Some(&importer), None).await? {
                 return Ok(Some(HookResolveIdOutput::from_resolved_id(r)));
             }
         }
         if let Some(keep) = &self.external_packages
-            && is_bare(args.specifier)
+            && is_bare(spec)
             && !keep
                 .iter()
-                .any(|k| args.specifier == k || args.specifier.starts_with(&format!("{k}/")))
+                .any(|k| spec == k || spec.starts_with(&format!("{k}/")))
         {
-            return Ok(Some(HookResolveIdOutput {
-                id: args.specifier.into(),
-                external: Some(ResolvedExternal::Bool(true)),
-                ..Default::default()
-            }));
+            return Ok(Some(external(spec)));
         }
-        if self.is_external(args.specifier) {
-            return Ok(Some(HookResolveIdOutput {
-                id: args.specifier.into(),
-                external: Some(ResolvedExternal::Bool(true)),
-                ..Default::default()
-            }));
+        if self.is_external(spec) {
+            return Ok(Some(external(spec)));
         }
-        Ok(None)
+        // Aliased packages resolve from the project; imports in a context
+        // (and from a tagged module, whose id is not a path) resolve here,
+        // so the result can be tagged.
+        if aliased.is_none() && context.is_none() {
+            return Ok(None);
+        }
+        let from = if aliased.is_some() {
+            self.importer.clone()
+        } else {
+            importer_path.unwrap_or(&self.importer).to_owned()
+        };
+        let opts = rolldown::plugin::PluginContextResolveOptions {
+            import_kind: args.kind,
+            skip_self: true,
+            ..Default::default()
+        };
+        match ctx.resolve(spec, Some(&from), Some(opts)).await? {
+            Ok(r) => {
+                if r.external.is_external() {
+                    return Ok(Some(HookResolveIdOutput::from_resolved_id(r)));
+                }
+                let path = r.id.to_string();
+                let mut out = HookResolveIdOutput::from_resolved_id(r);
+                if let Some(c) = &context
+                    && self
+                        .contexts
+                        .as_ref()
+                        .is_some_and(|cx| cx.separate(c, &path))
+                {
+                    out.id = format!("{path}{CTX_QUERY}{c}").into();
+                }
+                Ok(Some(out))
+            }
+            Err(_) => Ok(None),
+        }
     }
 
     async fn load(&self, _ctx: SharedLoadPluginContext, args: &HookLoadArgs<'_>) -> HookLoadReturn {
@@ -380,10 +469,10 @@ impl Plugin for KratePlugin {
                 ..Default::default()
             }));
         }
+        let (path, tagged) = split_ctx(args.id);
         let Some(t) = &self.transform else {
-            return Ok(None);
+            return Ok(tagged.and_then(|_| load_file(path)));
         };
-        let path = args.id;
         if !std::path::Path::new(path).is_absolute() {
             return Ok(None);
         }
@@ -391,7 +480,7 @@ impl Plugin for KratePlugin {
             return Ok(None);
         };
         match t.transform(path, &source) {
-            None => Ok(None),
+            None => Ok(tagged.and_then(|_| load_file(path))),
             Some(Ok(code)) => Ok(Some(HookLoadOutput {
                 code: code.into(),
                 module_type: Some(ModuleType::Js),

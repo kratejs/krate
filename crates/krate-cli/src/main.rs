@@ -102,7 +102,7 @@ fn main() -> ExitCode {
                     }
                     if env::var("KRATE_BUNDLE_REPORT").is_ok_and(|v| !v.is_empty()) {
                         let bundles = std::iter::once(("krate", &out.client))
-                            .chain(out.islands.iter().map(|(t, b)| (t.as_str(), b)));
+                            .chain(out.islands.iter().map(|b| ("islands", b)));
                         for (name, b) in bundles {
                             for f in &b.files {
                                 println!("  [{name}] {} {} bytes", f.path, f.contents.len());

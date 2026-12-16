@@ -48,7 +48,10 @@ pub struct Island {
     pub start: u32,
     /// The island module (TSX).
     pub source: String,
-    /// The caller's bindings it reads, in order.
+    /// The root's attributes the page evaluates (`...` for a spread), in
+    /// order; the island receives them as `__props`.
+    pub props: Vec<String>,
+    /// The caller's bindings the rest of it reads, in order.
     pub captures: Vec<String>,
     /// `client:fallback` text.
     pub fallback: Option<String>,
@@ -62,6 +65,22 @@ pub struct Extracted {
     pub code: Option<String>,
     pub islands: Vec<Island>,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Whether an expression contains JSX.
+fn has_jsx(e: &Expression<'_>) -> bool {
+    struct Find(bool);
+    impl<'a> Visit<'a> for Find {
+        fn visit_jsx_element(&mut self, _: &JSXElement<'a>) {
+            self.0 = true;
+        }
+        fn visit_jsx_fragment(&mut self, _: &JSXFragment<'a>) {
+            self.0 = true;
+        }
+    }
+    let mut f = Find(false);
+    f.visit_expression(e);
+    f.0
 }
 
 /// The import the rewritten module adds.
@@ -175,10 +194,84 @@ pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
             continue;
         };
         let id = island_id(path, span.start);
-        // The bindings the subtree reads from outside it.
+        // The root's attributes without JSX in them are evaluated by the
+        // page, in a getter: the island gets their live values (signal
+        // reads re-render it) and functions by reference. The rest of the
+        // subtree moves into the island as written, with the caller's
+        // bindings it reads passed along.
+        let mut props: Vec<String> = Vec::new();
+        let mut prop_names: Vec<String> = Vec::new();
+        let mut moved: Vec<Span> = Vec::new();
+        let mut fallback = None;
+        let mut text_edits: Vec<(Span, String)> = Vec::new();
+        for attr in &el.opening_element.attributes {
+            match attr {
+                JSXAttributeItem::Attribute(a) => {
+                    if let JSXAttributeName::NamespacedName(n) = &a.name
+                        && n.namespace.name == "client"
+                    {
+                        if n.name.name == "fallback"
+                            && let Some(JSXAttributeValue::StringLiteral(s)) = &a.value
+                        {
+                            fallback = s.value.as_str().map(str::to_owned);
+                        }
+                        text_edits.push((a.span, String::new()));
+                        continue;
+                    }
+                    let name = match &a.name {
+                        JSXAttributeName::Identifier(i) => i.name.to_string(),
+                        JSXAttributeName::NamespacedName(n) => {
+                            format!("{}:{}", n.namespace.name, n.name.name)
+                        }
+                    };
+                    if name == "key" {
+                        continue;
+                    }
+                    let value = match &a.value {
+                        None => Some("true".to_owned()),
+                        Some(JSXAttributeValue::StringLiteral(l)) => Some(
+                            serde_json::to_string(l.value.as_str().unwrap_or(""))
+                                .unwrap_or_default(),
+                        ),
+                        Some(JSXAttributeValue::ExpressionContainer(c)) => {
+                            match c.expression.as_expression() {
+                                Some(e) if !has_jsx(e) => Some(format!(
+                                    "({})",
+                                    &source[e.span().start as usize..e.span().end as usize]
+                                )),
+                                Some(_) => None,
+                                None => Some("undefined".to_owned()),
+                            }
+                        }
+                        Some(_) => None,
+                    };
+                    if let Some(v) = value {
+                        props.push(format!(
+                            "{}: {v}",
+                            serde_json::to_string(&name).unwrap_or_default()
+                        ));
+                        prop_names.push(name);
+                        moved.push(a.span);
+                        text_edits.push((a.span, String::new()));
+                    }
+                }
+                JSXAttributeItem::SpreadAttribute(sp) if !has_jsx(&sp.argument) => {
+                    props.push(format!(
+                        "...({})",
+                        &source[sp.argument.span().start as usize..sp.argument.span().end as usize]
+                    ));
+                    prop_names.push("...".to_owned());
+                    moved.push(sp.span);
+                    text_edits.push((sp.span, String::new()));
+                }
+                JSXAttributeItem::SpreadAttribute(_) => {}
+            }
+        }
+        // The bindings the rest of the subtree reads from outside it.
         let mut refs = FreeRefs {
             scoping,
             span,
+            skip: moved.clone(),
             refs: Vec::new(),
             tags: Vec::new(),
         };
@@ -213,40 +306,23 @@ pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
                 );
             }
         }
-
-        // The subtree's text, without the client: directives of its root.
-        let mut text_edits: Vec<(Span, String)> = Vec::new();
-        let mut fallback = None;
-        for attr in &el.opening_element.attributes {
-            let JSXAttributeItem::Attribute(a) = attr else {
-                continue;
-            };
-            let JSXAttributeName::NamespacedName(n) = &a.name else {
-                continue;
-            };
-            if n.namespace.name != "client" {
-                continue;
-            }
-            if n.name.name == "fallback"
-                && let Some(JSXAttributeValue::StringLiteral(s)) = &a.value
-            {
-                fallback = s.value.as_str().map(str::to_owned);
-            }
-            text_edits.push((a.span, String::new()));
-        }
+        // The root gets the page's props first; attributes left in place
+        // (JSX-valued ones) follow.
+        let name_end = el.opening_element.name.span().end;
+        text_edits.push((Span::new(name_end, name_end), " {...__props}".to_owned()));
         let subtree = apply_edits(source, span, &text_edits);
-        let destructure = if captures.is_empty() {
-            String::new()
-        } else {
-            format!("  const {{ {} }} = __cap;\n", captures.join(", "))
-        };
+        let mut names = vec!["__props".to_owned()];
+        names.extend(captures.iter().cloned());
         let module_source = format!(
-            "{}\nexport default function KrateIsland(__cap: any) {{\n{destructure}  return (\n{subtree}\n  );\n}}\n",
-            island_imports.join("\n")
+            "{}\nexport default function KrateIsland(__cap: any) {{\n  const {{ {} }} = __cap;\n  return (\n{subtree}\n  );\n}}\n",
+            island_imports.join("\n"),
+            names.join(", ")
         );
         let getter = format!(
-            "__krateIsland({id:?}, {:?}, () => ({{ {} }}))",
+            "__krateIsland({id:?}, {:?}, () => ({{ __props: {{ {} }}{}{} }}))",
             tier.as_str(),
+            props.join(", "),
+            if captures.is_empty() { "" } else { ", " },
             captures.join(", ")
         );
         let in_jsx = matches!(
@@ -267,6 +343,7 @@ pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
             module: path.to_owned(),
             start: span.start,
             source: module_source,
+            props: prop_names,
             captures,
             fallback,
         });
@@ -394,6 +471,8 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
 struct FreeRefs<'s> {
     scoping: &'s Scoping,
     span: Span,
+    /// Parts evaluated by the page (moved attributes).
+    skip: Vec<Span>,
     refs: Vec<(String, SymbolId)>,
     /// Tags among them (components).
     tags: Vec<(String, SymbolId)>,
@@ -413,6 +492,17 @@ impl FreeRefs<'_> {
 }
 
 impl<'a> Visit<'a> for FreeRefs<'_> {
+    fn visit_jsx_attribute_item(&mut self, item: &JSXAttributeItem<'a>) {
+        let span = match item {
+            JSXAttributeItem::Attribute(a) => a.span,
+            JSXAttributeItem::SpreadAttribute(s) => s.span,
+        };
+        if self.skip.contains(&span) {
+            return;
+        }
+        walk::walk_jsx_attribute_item(self, item);
+    }
+
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
         if let Some(sym) = id
             .reference_id
