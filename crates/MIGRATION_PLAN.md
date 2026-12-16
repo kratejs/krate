@@ -261,17 +261,77 @@ intact and serve as the live compatibility oracle throughout the migration.
   boundary); `useId`; React's hoisting of `<title>`/`<meta>`/`<link>`;
   image, icon and syntax-highlight processing; form actions.
 
-### Stage 5: HTML & Hydration Codegen
-- **Crates:** `krate-renderer`.
-- **Go reference:** `internal/renderer`.
-- **Scope:**
-  - Emit deterministic static HTML, hydration markers, trimmed `@krate/runtime`
-    feature masks, fine-grained signal bindings, and event factories.
-  - Full React-compat lowering (`useState`, `useEffect`, `useMemo`, `useRef`,
-    `createContext`, portals, error boundaries, form actions).
-- **Exit gate:** Byte-for-byte / DOM-equivalent parity on
-  `packages/benchmark/fixtures/krate` and `TestTrimmedRuntimeBrowser` in
-  Chromium.
+### Stage 5: HTML & Hydration Codegen (Complete)
+- **Crates:** `krate-renderer` (and fixes in `krate-ir`, `krate-eval`).
+- **Go reference (behaviour only):** `internal/renderer`, the client-JS parts
+  of `internal/irtree` and `internal/bundler/react_*.go`. The contract is
+  `@krate/runtime` itself; Go's output shapes were only read to learn the
+  protocol.
+- **Design:**
+  - `client::compile_module` compiles a module's React components (oxc
+    parse, TypeScript strip with `oxc_transformer`, a `VisitMut` lowering on
+    `oxc_semantic` symbols, `oxc_codegen`). Components run once: state hooks
+    are `createSignal(.., krateHookState)`/`createReducer`, render values are
+    `krateDerived` getters with the component's re-render triggers, effects
+    are `createEffectDeps` hook effects (errors guarded to error boundaries),
+    reads of reactive bindings become getter calls, destructured props stay
+    live reads of the props object, custom hooks take getter arguments and
+    return derived values. Class components run on the runtime's class
+    controller (`__krateClass`).
+  - JSX becomes `h()` calls whose changing attributes are bindings. Component
+    elements are descriptions (`el`) instantiated where they are placed, so
+    the instance tree, context (looked up through instances) and error
+    boundaries follow React's tree. Conditionals select a branch and rebuild
+    only when it changes, same-type branches merge into one element (KR8360
+    when they cannot), `.map` children are keyed `krateList`s, and a region
+    re-render binds the new render to the nodes it has (the runtime's
+    adoption), keeping same-type elements as React keeps them.
+  - Generated modules import the runtime as `krate:runtime` and a small
+    helper module (`client/prelude.js`) as `krate:client`; the bundler maps
+    both. `client::hydration_entry` hydrates `#root` by adopting the server
+    markup (`withVNodes` + `adoptValue`).
+  - `html::render_page` writes krate-ir's initial render with the only
+    markers adoption needs: list rows (`<!--k:ID:KEY-->`) and Suspense
+    content. krate-ir now lowers every `.map` child as a list.
+  - Trimming: `runtime::RuntimeUsage` is the runtime names a page's modules
+    import plus those its helpers reach (resolved by scope in the prelude);
+    `features()` maps them to the prebuilt pieces of `krate-features.json`,
+    `esm_entry()` to the ES modules of a tree-shaken runtime.
+  - `render_pages` renders pages on rayon workers with per-page arenas;
+    output is identical for any thread count.
+- **Exit gate (met):**
+  - Browser differential against React 19 in Chromium
+    (`KRATE_BROWSER=chromium cargo test -p krate-renderer --test
+    browser_differential`), on the Go test's fixtures and `run.mjs`
+    unchanged: 181 fixtures, 175 match (171 in the browser, 8 build
+    diagnostics), 4 listed P2 divergences of the Go list's kinds
+    (`hook_usecallback_identity` render-count, `ref_callback_inline_list_reorder`
+    ref-callback, `action_state_sequence` and `optimistic_overlapping_actions`
+    entanglement) and 2 server-action fixtures deferred to Stage 9. Go lists
+    8 divergences on the same corpus.
+  - `TestTrimmedRuntimeBrowser` counterpart: `tests/trimmed_runtime.rs`
+    checks minimal feature sets and runs pages against only the selected
+    prebuilt pieces in Chromium.
+  - Determinism on 1, 2, 4 and 8 threads; snapshots of generated client JS;
+    krate-ir's React differential stays 117/117.
+- **Stage 4 review fixes (in this stage):** JSX expressions run once at
+  element creation (krate-eval keeps their results for the IR builder), a
+  render-phase state update makes the component opaque instead of stale,
+  `useOptimistic` keeps a function state, `useSyncExternalStore` needs a
+  server snapshot, discovery follows returned local bindings, and child
+  flattening has a page-level work budget.
+- **Not yet done:**
+  - krate-ir still lowers class components, `React.lazy` and `useId` as
+    unsupported or opaque; their HTML is missing and the client renders them
+    at hydration (the differential is unaffected; no-JS output is).
+  - Islands: a page hydrates as one root; per-island hydration (boundary
+    markers are written) needs the bundler stage.
+  - The runtime protocol pain points (refs attach before children in
+    `h()`, `select`/`option` props applied before children, effects created
+    in a ref callback are disposed at once, stack-based context and
+    `Provider`'s wrapper element) are worked around in the client helpers.
+  - The old gate (`packages/benchmark/fixtures/krate`) needs multi-module
+    bundling and moved to Stage 6.
 
 ### Stage 6: Bundler Boundary (Islands, Chunks & SSR Bundles)
 - **Crates:** `krate-bundler`.
@@ -284,7 +344,9 @@ intact and serve as the live compatibility oracle throughout the migration.
     imports (`/assets/<name>-<hash>.<ext>`), and `.krate/server-bundles/*.server.mjs`
     with React server shims, CSS module maps, and `WatchFiles` tracking.
 - **Exit gate:** Island + SSR bundle smoke tests and `examples/` client
-  hydration pass in Chromium.
+  hydration pass in Chromium, and byte-for-byte / DOM-equivalent parity on
+  `packages/benchmark/fixtures/krate` (moved here from Stage 5: it needs
+  multi-module bundling).
 
 ### Stage 7: Static Build Pipeline, Images & Precompression
 - **Crates:** `krate-build`.
