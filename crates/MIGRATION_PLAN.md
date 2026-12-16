@@ -170,19 +170,41 @@ intact and serve as the live compatibility oracle throughout the migration.
     dev rebuilds; Rust clones them.
 
 ### Stage 4: Arena IR, Static Eval & Signal Analysis
-- **Crates:** `krate-ir`.
-- **Go reference:** `internal/irtree`, `internal/jsvalue`, `internal/annotator`.
-- **Dependencies:** `bumpalo`.
+- **Crates:** `krate-eval` (static evaluator), `krate-ir`.
+- **Go reference (behaviour only):** `internal/irtree`, `internal/jsvalue`,
+  `internal/annotator`. From this stage on, Go is a guide to what must be
+  supported, not a spec. The Rust code works directly on the oxc AST and
+  `oxc_semantic` with standard JS semantics and idiomatic Rust types. It does
+  not reproduce Go parser quirks or Go's string-keyed name maps.
+- **Concurrency model:** one `oxc_allocator::Allocator` per page (AST, IR and
+  evaluator values live in it and are dropped together). Pages compile in
+  parallel with `rayon`, with each worker thread owning its page's arena.
+  Cross-page data (config, resolved module graph, caches) is immutable and
+  shared as `Arc`, or kept in synchronized caches. There is no unsynchronized
+  global state. Output must not depend on thread count or scheduling.
 - **Scope:**
-  - Lower `oxc_ast` + `oxc_semantic` into per-page arena IR nodes (elements,
-    fragments, dynamic text/attrs/spreads, `<Show>`/`<For>`/keyed lists,
-    components, slots, layouts, built-in tags `<Head>`, `<Image>`, `<Icon>`,
-    `<Link>`, `<Script>`, `<Style>`, `<Suspense>`, `<SyntaxHighlight>`).
-  - Compile-time constant folding / static evaluation (`jsvalue`), signal
-    dependency tracking, shadowed parameter handling, and client island
-    boundary extraction.
-- **Exit gate:** Differential IR/output parity against `@krate/react-oracle`
-  for static + reactive TSX components.
+  - `krate-eval`: a build-time JS evaluator over oxc expressions and
+    statements. It may decline, returning unknown, but must never produce a
+    value that differs from JavaScript. Values are a Rust enum, and regexes
+    use an ECMAScript-compatible engine.
+  - `krate-ir`: component discovery and tier classification (directives, file
+    conventions, config), with reactivity tracked through `oxc_semantic`
+    symbols and references. Shadowing falls out of scopes, with no rename pass.
+  - Lowering into per-page arena IR nodes: elements, fragments, dynamic
+    text/attrs/spreads, `<Show>`/`<For>`/keyed lists, components, slots,
+    layouts, client island boundaries, and the built-in tags `<Head>`,
+    `<Image>`, `<Icon>`, `<Link>`, `<Script>`, `<Style>`, `<Suspense>` and
+    `<SyntaxHighlight>`.
+  - A static serializer of the IR's initial render, for the differential gate.
+    Full hydration codegen is Stage 5.
+- **Exit gate:**
+  - `krate-eval`: a Node differential where every value produced equals
+    Node's, with the decline rate reported.
+  - `krate-ir`: every React differential fixture
+    (`packages/compiler/internal/build/testdata/reactdiff`) is DOM-equivalent
+    to `@krate/react-oracle`, using the Go test's normalization.
+  - IR snapshots for reactive structure.
+  - Compiling the fixtures in parallel is deterministic.
 
 ### Stage 5: HTML & Hydration Codegen
 - **Crates:** `krate-renderer`.
