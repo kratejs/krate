@@ -425,13 +425,37 @@ intact and serve as the live compatibility oracle throughout the migration.
 - **Dependencies:** `rolldown` (or focused `oxc` bundler behind `Bundler` trait),
   `oxc_minifier`.
 - **Scope:**
+  - Runtime tiers, chosen per component and island, cheapest first:
+    1. **Krate runtime.** Source components, including React source, compile
+       to signals with no virtual DOM. Stages 4-5 do this for single modules,
+       and here it extends across modules.
+    2. **Preact island.** Compiled npm packages built against React (no
+       source to transpile, e.g. `@radix-ui/react-*`) bundle into an isolated
+       Preact island, server-rendered where possible and hydrated in place.
+    3. **Real React island.** Only for libraries that need React itself
+       (react-reconciler based, e.g. `@react-three/fiber`, `react-konva`, or
+       listed in `react.islands`). These are client-rendered from one entry
+       per page, and the React chunk is shared across the pages that need it.
+    Each tier is chosen from what the code uses, never by default; a page with
+    no tier 2 or 3 island ships the trimmed Krate runtime alone. Signal props
+    bridge into islands.
   - Client island chunk splitting, shared runtime chunks, content-hashed asset
     imports (`/assets/<name>-<hash>.<ext>`), and `.krate/server-bundles/*.server.mjs`
     with React server shims, CSS module maps, and `WatchFiles` tracking.
-- **Exit gate:** Island + SSR bundle smoke tests and `examples/` client
-  hydration pass in Chromium, and byte-for-byte / DOM-equivalent parity on
-  `packages/benchmark/fixtures/krate` (moved here from Stage 5: it needs
-  multi-module bundling).
+- **Exit gate:**
+  - Island + SSR bundle smoke tests, and `examples/` client hydration in
+    Chromium.
+  - DOM-equivalent output on `packages/benchmark/fixtures/krate`. This was
+    moved here from Stage 5, because it needs multi-module bundling.
+  - Tier selection tests. A pure source page loads no Preact or React. A
+    compiled React package becomes a Preact island. A reconciler library
+    becomes a real React island. The real-React and island browser tests from
+    the Go suite pass.
+  - Size and speed, measured against the same apps in
+    `packages/benchmark/fixtures` (`next`, `astro`): JS shipped per page
+    (gzip), and build time. Krate output must be smaller than the React
+    (Next) and Astro builds of the same pages, and no larger than the Go
+    compiler's output.
 
 ### Stage 7: Static Build Pipeline, Images & Precompression
 - **Crates:** `krate-build`.
