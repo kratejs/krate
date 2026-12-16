@@ -35,6 +35,8 @@
     "packages/native/hostchild/hostchild.mjs",
     "**/testdata/**",
     "packages/benchmark/fixtures/**",
+    "crates/*/tests/fixtures/**",
+    "crates/krate-ir/tests/ir/**",
     "examples/native-tasks/src/lib/build.host.ts",
     "examples/src/pages/decorators.tsx",
     "packages/three/src/canvas.tsx",
@@ -349,6 +351,8 @@
         "packages/native/jsruntime/**",
         "packages/native/hostjs/**",
         "packages/native/internal/chrome/**",
+        "crates/krate-jseval/js/**",
+        "crates/krate-css/src/tailwind/exec_config.js",
         "packages/compiler/internal/renderer/cssaria.js",
         "packages/compiler/internal/plugin/searchassets/search.js",
         "packages/base-docs-theme/src/chrome.tsx"
@@ -371,6 +375,14 @@
         ],
         "unicorn/consistent-date-clone": "off",
         "unicorn/new-for-builtins": "off"
+      }
+    },
+    {
+      "files": [
+        "crates/krate-eval/scripts/gen-node-cases.mjs"
+      ],
+      "rules": {
+        "eslint/no-template-curly-in-string": "off"
       }
     },
     {

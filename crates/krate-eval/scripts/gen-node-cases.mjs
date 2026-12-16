@@ -46,6 +46,7 @@ function loadTypeScript() {
   const pnpm = path.join(repo, 'node_modules/.pnpm')
   const dirs = fs.readdirSync(pnpm).filter((d) => /^typescript@5\./.test(d)).sort()
   if (!dirs.length) throw new Error('typescript 5 not found under node_modules/.pnpm')
+  // oxlint-disable-next-line import/no-dynamic-require -- the TypeScript path is discovered at run time
   return require(path.join(pnpm, dirs[dirs.length - 1], 'node_modules/typescript'))
 }
 const ts = loadTypeScript()
@@ -198,6 +199,7 @@ function run(src, bind = {}, prelude = '', fill = null) {
       if (e instanceof SyntaxError && /Unexpected|Invalid|Missing|Illegal|Unterminated|reserved/.test(e.message) && attempt === 0 && !String(src).includes('RegExp') && !String(src).includes('JSON') && !String(src).includes('BigInt')) {
         // A parse error of the wrapper means the snippet is not an expression.
         try {
+          // oxlint-disable-next-line eslint/no-new -- constructing the script is the syntax check
           new vm.Script(code)
         } catch {
           return null
@@ -233,7 +235,7 @@ function add(cat, src, bind, prelude) {
     // change it (a proxy compared with === never traps).
     const base = JSON.stringify(r.expect)
     // Literals of the source are likely comparison targets.
-    const lits = [...new Set(src.match(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\b\d+(?:\.\d+)?\b/g) ?? [])].slice(0, 8)
+    const lits = [...new Set(src.match(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\b\d+(?:\.\d+)?\b/g))].slice(0, 8)
     const fills = ['0', '"wide"', 'undefined', '[]', 'true', '({})', ...lits]
     const depends = r.expect.poison || fills.some((fill) => {
       const alt = run(src, bind ?? {}, prelude ?? '', fill)
@@ -373,14 +375,15 @@ for (const a of VALUES) {
 }
 
 // Deterministic PRNG for number formatting.
-let seed = 0x9e3779b9
+let seed = 0x9E3779B9
 function rnd() {
   seed |= 0
-  seed = (seed + 0x6d2b79f5) | 0
+  seed = (seed + 0x6D2B79F5) | 0
   let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
-  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+  t ^= t + Math.imul(t ^ (t >>> 7), 61 | t)
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296
 }
+// oxlint-disable-next-line eslint/no-loss-of-precision -- the rounded literal is the input under test
 const nums = [0, -0, 1, -1, 0.5, 1.005, 1.45, 2.5, -2.5, 123.456, 0.000001234, 1e-7, 1e21, 1e20, 123456789.987654321,
   2 ** 53, 2 ** 53 + 2, 5e-324, 1.7976931348623157e308, 0.1 + 0.2, 1 / 3, 2 / 3, 100, 1e6, 299792458, 4.35, 8.345, 1.255]
 for (let i = 0; i < 160; i++) {

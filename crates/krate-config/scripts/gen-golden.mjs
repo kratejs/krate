@@ -28,7 +28,7 @@ for (const name of fs.readdirSync(fixtures).sort()) {
   if (!fs.statSync(dir).isDirectory() || (only.length && !only.includes(name))) continue;
   const casePath = path.join(dir, "case.json");
   const spec = fs.existsSync(casePath) ? JSON.parse(fs.readFileSync(casePath, "utf8")) : {};
-  const env = { PATH: process.env.PATH, HOME: process.env.HOME, PWD: dir, ...(spec.env ?? {}) };
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME, PWD: dir, ...spec.env };
   const r = spawnSync(path.resolve(goBin), ["config", ...(spec.args ?? [])], {
     cwd: dir,
     env,

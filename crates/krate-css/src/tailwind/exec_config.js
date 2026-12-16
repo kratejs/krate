@@ -1,4 +1,5 @@
 
+// oxlint-disable-next-line eslint/no-unused-vars -- called by the Rust host after the config module loads
 function __krateNormalizeConfig(mod) {
   var c = (mod && mod.default) ? mod.default : mod;
   c = c || {};

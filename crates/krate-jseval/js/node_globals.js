@@ -16,14 +16,14 @@
     var out = [];
     for (var i = 0; i < str.length; i++) {
       var c = str.charCodeAt(i);
-      if (c >= 0xd800 && c < 0xdc00 && i + 1 < str.length) {
+      if (c >= 0xD800 && c < 0xDC00 && i + 1 < str.length) {
         var d = str.charCodeAt(i + 1);
-        if (d >= 0xdc00 && d < 0xe000) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i++; }
+        if (d >= 0xDC00 && d < 0xE000) { c = 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00); i++; }
       }
       if (c < 0x80) out.push(c);
-      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
-      else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
-      else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      else if (c < 0x800) out.push(0xC0 | (c >> 6), 0x80 | (c & 63));
+      else if (c < 0x10000) out.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      else out.push(0xF0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
     }
     return out;
   }
@@ -31,13 +31,13 @@
     var s = '';
     for (var i = 0; i < b.length;) {
       var c = b[i++];
-      if (c >= 0xf0) {
+      if (c >= 0xF0) {
         c = ((c & 7) << 18) | ((b[i++] & 63) << 12) | ((b[i++] & 63) << 6) | (b[i++] & 63);
         c -= 0x10000;
-        s += String.fromCharCode(0xd800 + (c >> 10), 0xdc00 + (c & 1023));
-      } else if (c >= 0xe0) {
+        s += String.fromCharCode(0xD800 + (c >> 10), 0xDC00 + (c & 1023));
+      } else if (c >= 0xE0) {
         s += String.fromCharCode(((c & 15) << 12) | ((b[i++] & 63) << 6) | (b[i++] & 63));
-      } else if (c >= 0xc0) {
+      } else if (c >= 0xC0) {
         s += String.fromCharCode(((c & 31) << 6) | (b[i++] & 63));
       } else s += String.fromCharCode(c);
     }
@@ -52,7 +52,7 @@
     return s;
   }
   function b64Decode(str) {
-    str = String(str).replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+\/]/g, '');
+    str = String(str).replace(/-/g, '+').replace(/_/g, '/').replace(/[^A-Za-z0-9+/]/g, '');
     var out = [];
     for (var i = 0; i < str.length; i += 4) {
       var a = B64.indexOf(str.charAt(i)), b = B64.indexOf(str.charAt(i + 1));
