@@ -365,6 +365,23 @@ impl<'a> Obj<'a> {
         }
     }
 
+    /// The AST node a user function runs (None for builtins, bound and host
+    /// functions).
+    pub fn function_node(&self) -> Option<FuncNode<'a>> {
+        match &self.borrow().kind {
+            ObjectKind::Function(c) => Some(c.node),
+            _ => None,
+        }
+    }
+
+    /// The host function of a host function object.
+    pub fn host_function(&self) -> Option<crate::host::HostFn<'a>> {
+        match &self.borrow().kind {
+            ObjectKind::Host(h) => Some(h.clone()),
+            _ => None,
+        }
+    }
+
     /// `source` and `flags` of a RegExp.
     pub fn regexp(&self) -> Option<(String, String)> {
         match &self.borrow().kind {
@@ -476,6 +493,8 @@ pub enum ObjectKind<'a> {
     Error,
     Iterator(IterState<'a>),
     Jsx(JsxValue<'a>),
+    /// A function implemented by the embedder.
+    Host(crate::host::HostFn<'a>),
 }
 
 impl ObjectKind<'_> {
@@ -483,7 +502,9 @@ impl ObjectKind<'_> {
         match self {
             ObjectKind::Ordinary => ObjectClass::Object,
             ObjectKind::Array(_) => ObjectClass::Array,
-            ObjectKind::Function(_) | ObjectKind::Bound(_) => ObjectClass::Function,
+            ObjectKind::Function(_) | ObjectKind::Bound(_) | ObjectKind::Host(_) => {
+                ObjectClass::Function
+            }
             ObjectKind::Map(_) => ObjectClass::Map,
             ObjectKind::Set(_) => ObjectClass::Set,
             ObjectKind::Date(_) => ObjectClass::Date,
@@ -510,7 +531,10 @@ impl ObjectKind<'_> {
     }
 
     pub(crate) fn is_callable(&self) -> bool {
-        matches!(self, ObjectKind::Function(_) | ObjectKind::Bound(_))
+        matches!(
+            self,
+            ObjectKind::Function(_) | ObjectKind::Bound(_) | ObjectKind::Host(_)
+        )
     }
 }
 

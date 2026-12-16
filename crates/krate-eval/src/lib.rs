@@ -25,6 +25,7 @@
 
 mod builtins;
 mod context;
+mod host;
 mod interp;
 mod number;
 mod output;
@@ -34,10 +35,13 @@ mod value;
 
 pub use builtins::{ErrorKind, Intrinsic, Native};
 pub use context::{BuildClock, EvalContext, EvalLimits};
+pub use host::{HostCall, HostFn, HostFunction};
 pub use interp::{Abort, Decline, Evaluator, Outcome};
 pub use number::to_js_string as number_to_string;
 pub use output::{AttrValue, Child, attr_value, children, html_text, to_js_source};
-pub use value::{Env, IterKind, JsStr, JsxNode, JsxValue, Obj, ObjectClass, Prop, Slot, Value};
+pub use value::{
+    Env, FuncNode, IterKind, JsStr, JsxNode, JsxValue, Obj, ObjectClass, Prop, Slot, Value,
+};
 
 // Build-wide data must be shareable across rayon workers.
 const _: () = {

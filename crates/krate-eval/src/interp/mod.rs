@@ -16,11 +16,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::builtins::{self, ErrorKind, Intrinsic, Lookup, Native};
 use crate::context::EvalContext;
+use crate::host::{HostCall, HostFn, HostFunction};
 use crate::number::{array_index, string_to_number, to_js_string};
 use crate::strings::{code_unit_at, utf16_len};
 use crate::value::{
-    BoundFunction, Env, FuncNode, IterKind, IterState, JsStr, Obj, ObjectData, ObjectKind, Prop,
-    PropMap, Scope, Slot, Value,
+    BoundFunction, Env, FuncNode, IterKind, IterState, JsStr, JsxNode, Obj, ObjectData, ObjectKind,
+    Prop, PropMap, Scope, Slot, Value,
 };
 
 /// Why an evaluation declined.
@@ -103,6 +104,10 @@ pub struct Evaluator<'a, 's> {
     pure_since: Option<u64>,
     /// Arrays being joined, for cycle detection.
     pub(crate) joining: Vec<*const ()>,
+    /// The call expression being evaluated, reported to host functions.
+    pub(crate) call_span: oxc_span::Span,
+    /// Symbols whose calls never mutate their arguments.
+    pub(crate) pure_callees: FxHashSet<SymbolId>,
 }
 
 // The `to_*` methods are the spec's abstract operations (ToNumber, ...);
@@ -123,6 +128,8 @@ impl<'a, 's> Evaluator<'a, 's> {
             epoch: 0,
             pure_since: None,
             joining: Vec::new(),
+            call_span: oxc_span::Span::default(),
+            pure_callees: FxHashSet::default(),
         }
     }
 
@@ -131,6 +138,13 @@ impl<'a, 's> Evaluator<'a, 's> {
     pub fn bind(&mut self, symbol: SymbolId, value: Value<'a>) {
         self.unknown.remove(&symbol);
         self.bound.insert(symbol, value);
+    }
+
+    /// Declares that calling `symbol` (or a method of it) never mutates or
+    /// retains its arguments, so constants passed to it stay foldable. For
+    /// bindings of host functions such as `useContext`.
+    pub fn mark_pure_callee(&mut self, symbol: SymbolId) {
+        self.pure_callees.insert(symbol);
     }
 
     /// Marks a symbol unknown, so its declaration is never evaluated.
@@ -202,6 +216,43 @@ impl<'a, 's> Evaluator<'a, 's> {
             }
         }
         Value::Object(o)
+    }
+
+    /// A function value implemented by the embedder (see [`HostFunction`]).
+    pub fn host_function(&mut self, f: Rc<dyn HostFunction<'a> + 'a>) -> Value<'a> {
+        let o = self.alloc(
+            ObjectKind::Host(HostFn(f)),
+            Value::Intrinsic(Intrinsic::FunctionPrototype),
+        );
+        Value::Object(o)
+    }
+
+    /// A JSX value for an element or fragment, evaluated lazily in `scope`
+    /// (for example the children a JSX call site passes to a component).
+    pub fn jsx_value(&mut self, node: JsxNode<'a>, scope: &Env<'a>) -> Value<'a> {
+        self.jsx(node, scope)
+    }
+
+    /// The value of an identifier reference in a scope (a JSX tag name).
+    pub fn read_reference(
+        &mut self,
+        scope: &Env<'a>,
+        id: &'a IdentifierReference<'a>,
+    ) -> Outcome<'a> {
+        self.reset();
+        Outcome::from_result(self.eval_identifier(id, scope))
+    }
+
+    /// ToString, as `"" + value` computes it (methods run).
+    pub fn to_js_string(&mut self, v: &Value<'a>) -> Result<String, Decline> {
+        self.reset();
+        match self.to_string(v) {
+            Ok(s) => Ok(s.to_string()),
+            Err(Abort::Decline(d)) => Err(d),
+            Err(Abort::Throw(_)) => Err(Decline {
+                reason: "ToString throws",
+            }),
+        }
     }
 
     /// JSON.parse.
@@ -972,7 +1023,10 @@ impl<'a, 's> Evaluator<'a, 's> {
                 }
             }
             ObjectKind::Jsx(_) => return Err(self.decline("JSX value keys")),
-            ObjectKind::Error | ObjectKind::Function(_) | ObjectKind::Bound(_)
+            ObjectKind::Error
+            | ObjectKind::Function(_)
+            | ObjectKind::Bound(_)
+            | ObjectKind::Host(_)
                 if !only_enumerable =>
             {
                 return Err(self.decline("own property names of builtin-backed object"));
@@ -1003,21 +1057,41 @@ impl<'a, 's> Evaluator<'a, 's> {
         match callee {
             Value::Native(n) => builtins::call(self, *n, &this, args),
             Value::Object(o) => {
+                enum Callee<'a> {
+                    Closure(Rc<crate::value::Closure<'a>>),
+                    Bound(Rc<BoundFunction<'a>>),
+                    Host(HostFn<'a>),
+                }
                 let kind = {
                     let d = o.borrow();
                     match &d.kind {
-                        ObjectKind::Function(c) => Some(Ok(c.clone())),
-                        ObjectKind::Bound(b) => Some(Err(b.clone())),
+                        ObjectKind::Function(c) => Some(Callee::Closure(c.clone())),
+                        ObjectKind::Bound(b) => Some(Callee::Bound(b.clone())),
+                        ObjectKind::Host(h) => Some(Callee::Host(h.clone())),
                         _ => None,
                     }
                 };
                 match kind {
-                    Some(Ok(c)) => self.call_closure(&c, o, this, args),
-                    Some(Err(b)) => {
-                        let b: Rc<BoundFunction<'a>> = b;
+                    Some(Callee::Closure(c)) => self.call_closure(&c, o, this, args),
+                    Some(Callee::Bound(b)) => {
                         let mut all = b.args.clone();
                         all.extend_from_slice(args);
                         self.call(&b.target, b.this.clone(), &all)
+                    }
+                    Some(Callee::Host(h)) => {
+                        self.enter()?;
+                        self.tick(1)?;
+                        let span = std::mem::take(&mut self.call_span);
+                        let r = h.0.call(
+                            &mut HostCall {
+                                ev: self,
+                                span,
+                                this,
+                            },
+                            args,
+                        );
+                        self.leave();
+                        r
                     }
                     None => Err(self.type_error()),
                 }

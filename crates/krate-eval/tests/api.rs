@@ -263,3 +263,72 @@ fn context_is_shared_across_threads() {
         assert_eq!(r, &format!("\"a{i}c{CLOCK}\""));
     }
 }
+
+/// A host function: doubles its argument and reports its call site.
+struct Double {
+    calls: std::cell::RefCell<Vec<oxc_span::Span>>,
+}
+
+impl<'a> krate_eval::HostFunction<'a> for Double {
+    fn name(&self) -> &str {
+        "double"
+    }
+
+    fn call(
+        &self,
+        cx: &mut krate_eval::HostCall<'a, '_, '_>,
+        args: &[Value<'a>],
+    ) -> Result<Value<'a>, krate_eval::Abort<'a>> {
+        self.calls.borrow_mut().push(cx.span());
+        match args.first() {
+            Some(Value::Number(n)) => Ok(Value::Number(n * 2.0)),
+            Some(f) if cx.is_callable(f) => cx.call(f, Value::Undefined, &[]),
+            _ => Err(cx.decline("not a number")),
+        }
+    }
+}
+
+#[test]
+fn host_functions() {
+    let alloc = Allocator::default();
+    let page = parse(
+        &alloc,
+        "let double;\nconst cfg = { n: 4 };\nfunction Card() {}\n<Card />;\n[double(cfg.n), double(() => 'cb'), typeof double, cfg.n]",
+    );
+    let ctx = ctx();
+    let mut ev = Evaluator::new(&ctx, &page.semantic);
+    let host = std::rc::Rc::new(Double {
+        calls: Default::default(),
+    });
+    let f = ev.host_function(host.clone());
+    ev.bind(symbol(&page, "double"), f);
+    // Without this, passing `cfg` to an unknown function could mutate it.
+    ev.mark_pure_callee(symbol(&page, "double"));
+    let out = ev.eval_expression(last_expr(&page));
+    assert_eq!(json(&mut ev, out), "[8,\"cb\",\"function\",4]");
+    let calls = host.calls.borrow();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|s| !s.is_empty()));
+
+    // A function used as a JSX tag stays foldable.
+    let Some(Statement::ExpressionStatement(s)) = page.program.body.get(3) else {
+        panic!("tag statement")
+    };
+    let Expression::JSXElement(el) = &s.expression else {
+        panic!("jsx")
+    };
+    let oxc_ast::ast::JSXElementName::IdentifierReference(tag) = &el.opening_element.name else {
+        panic!("tag")
+    };
+    let env_value = ev
+        .eval_expression(&s.expression)
+        .known()
+        .expect("jsx value");
+    let scope = env_value
+        .as_object()
+        .and_then(|o| o.jsx())
+        .expect("jsx")
+        .scope;
+    let card = ev.read_reference(&scope, tag).known().expect("component");
+    assert!(card.as_object().and_then(|o| o.function_node()).is_some());
+}

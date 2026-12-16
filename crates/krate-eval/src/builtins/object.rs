@@ -108,7 +108,7 @@ pub(crate) fn to_string_tag<'a>(ev: &mut Evaluator<'a, '_>, v: &Value<'a>) -> R<
                 "Object"
             }
             ObjectKind::Array(_) => "Array",
-            ObjectKind::Function(_) | ObjectKind::Bound(_) => "Function",
+            ObjectKind::Function(_) | ObjectKind::Bound(_) | ObjectKind::Host(_) => "Function",
             ObjectKind::Error => "Error",
             ObjectKind::Date(_) => "Date",
             ObjectKind::RegExp(_) => "RegExp",

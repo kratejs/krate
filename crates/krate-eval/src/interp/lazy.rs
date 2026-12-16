@@ -424,6 +424,9 @@ impl<'a> Evaluator<'a, '_> {
     /// True when passing a value as an argument to this call cannot let
     /// unknown code mutate it: non-mutating builtin methods and statics.
     fn call_keeps_args(&self, c: &CallExpression<'a>) -> bool {
+        if self.is_pure_callee(unwrap_expr(&c.callee)) {
+            return true;
+        }
         match unwrap_expr(&c.callee) {
             callee @ (Expression::StaticMemberExpression(_)
             | Expression::ComputedMemberExpression(_)) => {
@@ -461,6 +464,23 @@ impl<'a> Evaluator<'a, '_> {
                 ],
             ),
         }
+    }
+
+    /// A callee bound with [`Evaluator::mark_pure_callee`], directly or as
+    /// a member of one (`React.useContext`).
+    fn is_pure_callee(&self, callee: &Expression<'a>) -> bool {
+        let id = match callee {
+            Expression::Identifier(id) => id,
+            Expression::StaticMemberExpression(m) => match unwrap_expr(&m.object) {
+                Expression::Identifier(id) => id,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        id.reference_id
+            .get()
+            .and_then(|r| self.scoping().get_reference(r).symbol_id())
+            .is_some_and(|s| self.pure_callees.contains(&s))
     }
 
     /// Follows every expression that may evaluate to the binding's object
@@ -661,7 +681,12 @@ impl<'a> Evaluator<'a, '_> {
                             return false;
                         }
                     }
+                    // A JSX tag (`<Card>`, `<ui.Card>`) only renders the
+                    // value; the component model never writes to it.
+                    AstKind::JSXMemberExpression(_) => Some(parent_id),
                     AstKind::ForInStatement(_)
+                    | AstKind::JSXOpeningElement(_)
+                    | AstKind::JSXClosingElement(_)
                     | AstKind::JSXExpressionContainer(_)
                     | AstKind::JSXSpreadAttribute(_)
                     | AstKind::TemplateLiteral(_)

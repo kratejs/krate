@@ -162,7 +162,7 @@ impl<'a> Evaluator<'a, '_> {
         }
     }
 
-    fn jsx(&mut self, node: JsxNode<'a>, env: &Env<'a>) -> Value<'a> {
+    pub(crate) fn jsx(&mut self, node: JsxNode<'a>, env: &Env<'a>) -> Value<'a> {
         let o = self.alloc(
             ObjectKind::Jsx(JsxValue {
                 node,
@@ -174,7 +174,11 @@ impl<'a> Evaluator<'a, '_> {
         Value::Object(o)
     }
 
-    fn eval_identifier(&mut self, id: &'a IdentifierReference<'a>, env: &Env<'a>) -> R<'a> {
+    pub(crate) fn eval_identifier(
+        &mut self,
+        id: &'a IdentifierReference<'a>,
+        env: &Env<'a>,
+    ) -> R<'a> {
         match self.symbol_of(id)? {
             Some(sym) => self.read_symbol(sym, env),
             None => Ok(builtins::global(id.name.as_str()).unwrap_or(Value::Unknown)),
@@ -619,6 +623,7 @@ impl<'a> Evaluator<'a, '_> {
         if !self.is_callable(&callee) {
             return Err(self.type_error());
         }
+        self.call_span = c.span;
         self.call(&callee, this, &args).map(Some)
     }
 
