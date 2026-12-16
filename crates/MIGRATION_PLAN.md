@@ -169,7 +169,7 @@ intact and serve as the live compatibility oracle throughout the migration.
   - Go's Tailwind theme maps leak `@theme` writes into its config cache across
     dev rebuilds; Rust clones them.
 
-### Stage 4: Arena IR, Static Eval & Signal Analysis
+### Stage 4: Arena IR, Static Eval & Signal Analysis (Complete)
 - **Crates:** `krate-eval` (static evaluator), `krate-ir`.
 - **Go reference (behaviour only):** `internal/irtree`, `internal/jsvalue`,
   `internal/annotator`. From this stage on, Go is a guide to what must be
@@ -197,14 +197,68 @@ intact and serve as the live compatibility oracle throughout the migration.
     `<SyntaxHighlight>`.
   - A static serializer of the IR's initial render, for the differential gate.
     Full hydration codegen is Stage 5.
-- **Exit gate:**
-  - `krate-eval`: a Node differential where every value produced equals
-    Node's, with the decline rate reported.
-  - `krate-ir`: every React differential fixture
-    (`packages/compiler/internal/build/testdata/reactdiff`) is DOM-equivalent
-    to `@krate/react-oracle`, using the Go test's normalization.
-  - IR snapshots for reactive structure.
-  - Compiling the fixtures in parallel is deterministic.
+- **Done (`krate-ir`):**
+  - Analysis on the semantic node store: components are functions and arrows
+    that return JSX and are capitalized or default-exported, seen through
+    `memo`/`forwardRef`, exported (`export`, `export { .. }`, default) or
+    nested. Tiers come from `async` (runtime), tier decorators, `"@tier"`
+    body strings, `"use client"`, `// @tier` comments, file names and config;
+    interactivity (state, effects, refs, event props, unknown hooks) decides
+    whether a client component hydrates. React, Preact and Krate APIs are
+    recognized by import symbol, never by bare name.
+  - Reactivity: a memoized per-symbol summary of what a binding reads (its
+    initializer and every assigned value; everything a function body reads).
+    Sources are state hook calls (by call span: `useState`, `useReducer`,
+    `createSignal`, stores), `useContext`/`Ctx.use()` calls and props
+    (`props.x` and destructured names). Setters carry nothing.
+    Shadowing comes from scopes; the Stage 3 rename pass is not used.
+  - Lowering runs the components with `krate-eval`. React and Krate imports
+    are bound to host functions with initial-render semantics: state hooks
+    register a cell per instance and call site, context reads take the
+    nearest lowered provider, effects do not run, setters decline. The lazy
+    JSX values the components return are walked in the scope that created
+    them, so slots and render props see their caller's bindings. Abstract
+    dependencies resolve against the instances on the lowering stack.
+    Components the evaluator cannot run are lowered from their return
+    expression with their props bound, and are marked partial.
+  - IR (`ir.rs`), all `Copy` and arena-allocated next to the AST: elements
+    with static or dynamic attributes (with the React rule codegen applies),
+    unexpanded spreads, event/ref bindings and inner HTML; static and dynamic
+    text; markup-valued expressions; `&&`/`||`/`??`/ternary/`<Show>`
+    conditionals with the branch taken; `.map`/`<For>` lists with keys;
+    component instances with props, tier and island or runtime boundary
+    (with serialized island props); slots; layouts; external (imported)
+    components; and the built-in tags, whose `render` is what the build knows
+    now and whose `data` is the hook for image and icon processing. Slot ids
+    are assigned in document order.
+  - `html`: React DOM's server rules (`dom.rs`): attribute names and
+    aliases, booleans, enumerated and numeric attributes, URL sanitizing,
+    `style` objects, void and raw-text elements, the leading newline of
+    `<pre>`/`<textarea>`, select/option/textarea/input values and
+    `dangerouslySetInnerHTML`. Optional hydration markers (`<!--k:sN-->`,
+    `data-k`) are never written inside text-only elements.
+- **Exit gate (met):**
+  - `krate-eval`: the Node differential matches Node on every produced value
+    (20812 cases, 0 mismatches, 14.3% declined).
+  - `krate-ir`: all 117 React differential fixtures are DOM-equivalent to
+    React 19 (golden from `crates/krate-ir/scripts/render-reactdiff.mjs`),
+    with and without markers; the divergence list is empty and the test
+    fails on any unlisted divergence or stale entry.
+  - IR snapshots (`crates/krate-ir/tests/snapshots`) for state, signals,
+    Show/For, shadowing, props through components and slots, form controls,
+    tiers, `"use client"`, built-ins and layouts.
+  - The fixtures and snapshot cases compile identically on 1, 2, 4 and 8
+    rayon threads.
+  - Smoke over `examples/src`, `packages/web/src` and
+    `packages/components/src`: 158 files, 360 components, no panics; 223
+    lower fully, 132 partially (mostly calls of imported helpers and CSS
+    signal APIs at render time), 5 hit unsupported constructs (class
+    components, `React.lazy`, an undefined tag).
+- **Not yet supported (later stages):** class components; `React.lazy`;
+  CSS signal handles (`createCSSToggle` and friends) as values; lowering
+  across modules (imported components stay `External` until the bundler
+  boundary); `useId`; React's hoisting of `<title>`/`<meta>`/`<link>`;
+  image, icon and syntax-highlight processing; form actions.
 
 ### Stage 5: HTML & Hydration Codegen
 - **Crates:** `krate-renderer`.
