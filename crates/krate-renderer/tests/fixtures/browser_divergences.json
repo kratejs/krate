@@ -1,4 +1,20 @@
 {
+  "r18/hook_usecallback_identity": {
+    "severity": "P2",
+    "reason": "[render-count] the render counter kept in a ref of the memo child that gets an inline handler stays at 1: React re-renders that child on every parent render, Krate does not re-run component bodies (as in the Go list). Handlers, logs and the useCallback child match"
+  },
+  "r18/ref_callback_inline_list_reorder": {
+    "severity": "P2",
+    "reason": "[ref-callback] React detaches and re-attaches the inline callback refs of every list row on each re-render; Krate re-binds a row's ref when its own render changes, so the order of detach/attach calls differs (as in the Go list). The refs held after each step match"
+  },
+  "r19/action_state_sequence": {
+    "severity": "P2",
+    "reason": "[entanglement] React holds the result of the first of two queued useActionState dispatches until the whole queue settles; Krate commits each result when its action finishes (the final state and pending flag match), as in the Go list"
+  },
+  "r19/optimistic_overlapping_actions": {
+    "severity": "P2",
+    "reason": "[entanglement] a second form action that finishes while an earlier one is pending: React keeps both optimistic items until all overlapping actions settle, Krate commits the finished action's update at once (the rollback of the failed one and the final list match), as in the Go list"
+  },
   "r19/action_server_direct": {
     "severity": "server",
     "reason": "calls a \"use server\" action through POST /__krate/action/<id>, which needs krate serve and its Node sidecar (serving stage)"

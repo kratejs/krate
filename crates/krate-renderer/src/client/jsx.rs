@@ -11,6 +11,7 @@ use oxc_allocator::TakeIn;
 use oxc_ast::ast::*;
 use oxc_ast_visit::VisitMut;
 use oxc_span::SPAN;
+use oxc_str::Ident;
 
 use krate_ir::jsx_text::{clean_jsx_text, decode_entities};
 
@@ -124,6 +125,9 @@ impl<'a> Lower<'a, '_> {
     }
 
     fn element(&mut self, mut el: JSXElement<'a>) -> Expression<'a> {
+        // A list row's root: its key is the row's key (the list's), not a
+        // remount trigger. Only this element sees the flag.
+        let row_root = std::mem::take(&mut self.list_row_root);
         let tag = self.tag(&el.opening_element.name);
         let attrs = el.opening_element.attributes.take_in(&self.g);
         let children = el.children.take_in(&self.g);
@@ -132,11 +136,19 @@ impl<'a> Lower<'a, '_> {
             Tag::Intrinsic(name) => {
                 let (props, k, text) = self.intrinsic_props(&name, attrs);
                 key = k;
+                let hoisted =
+                    self.in_render() && matches!(name.as_str(), "title" | "meta" | "link");
                 let mut args = vec![self.g.str(&name), props];
                 args.extend(self.children(children));
                 args.extend(text);
                 let h = self.rt("h");
-                self.g.call(h, args)
+                let el = self.g.call(h, args);
+                if hoisted {
+                    let f = self.cl("hoist");
+                    self.g.call(f, vec![self.thunk(el)])
+                } else {
+                    el
+                }
             }
             Tag::Component(c) => {
                 let (props, k) = self.component_props(attrs, children);
@@ -213,7 +225,7 @@ impl<'a> Lower<'a, '_> {
             }
         };
         match key {
-            Some(k) if self.is_dynamic(&k) => {
+            Some(k) if self.is_dynamic(&k) && !row_root => {
                 let k = self.lowered(k);
                 let f = self.cl("keyed");
                 let kt = self.thunk(k);
@@ -332,14 +344,23 @@ impl<'a> Lower<'a, '_> {
                 Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
             );
             let dynamic = !literal && !is_fn && self.is_dynamic(&x);
+            if name == "ref" && literal && is_string(&x) {
+                self.error(
+                    "KR5003",
+                    a.span,
+                    "string refs were removed in React 19: use useRef, createRef or a callback ref",
+                );
+                continue;
+            }
             match name.as_str() {
                 "ref" => {
                     if is_fn && self.in_render() && self.is_dynamic_fn(&x) {
-                        // An inline callback is a new ref on every render.
-                        let x = self.lowered(x);
+                        // An inline callback is a new ref on every render,
+                        // closing over that render's values.
+                        let body = self.capture_render_values(x);
                         let triggers = self.render_triggers();
                         let derived = self.rt("krateDerived");
-                        let get = self.g.call(derived, vec![self.thunk(x), triggers]);
+                        let get = self.g.call(derived, vec![body, triggers]);
                         let f = self.cl("bindRef");
                         refs.push(self.g.call(f, vec![get]));
                     } else {
@@ -358,6 +379,12 @@ impl<'a> Lower<'a, '_> {
                     let x = self.lowered(x);
                     let f = self.cl("innerHTML");
                     refs.push(self.g.call(f, vec![self.thunk(x)]));
+                    // Marks the content as not the element's children, so
+                    // adoption keeps the server's inner HTML.
+                    props.push(
+                        self.g
+                            .prop("dangerouslySetInnerHTML", self.g.object(vec![])),
+                    );
                     continue;
                 }
                 "autoFocus" => {
@@ -427,13 +454,17 @@ impl<'a> Lower<'a, '_> {
             };
             props.push(self.g.prop(&attr, value));
         }
-        match refs.len() {
-            0 => {}
-            1 => props.push(self.g.prop("ref", refs.pop().expect("ref"))),
+        let r = match refs.len() {
+            0 => None,
+            1 => refs.pop(),
             _ => {
                 let f = self.cl("refs");
-                props.push(self.g.prop("ref", self.g.call(f, refs)));
+                Some(self.g.call(f, refs))
             }
+        };
+        if let Some(r) = r {
+            let f = self.cl("ref");
+            props.push(self.g.prop("ref", self.g.call(f, vec![r])));
         }
         if parts.is_empty() {
             if props.is_empty() {
@@ -446,6 +477,52 @@ impl<'a> Lower<'a, '_> {
         }
         let f = self.cl("spread");
         (self.g.call(f, parts), key, text_child)
+    }
+
+    /// `() => { const $c = state(); return (x) => ...$c... }`: a function
+    /// that sees the values of the render that created it, as a React
+    /// closure does.
+    fn capture_render_values(&mut self, f: Expression<'a>) -> Expression<'a> {
+        struct Reads<'l, 'a, 's> {
+            lw: &'l Lower<'a, 's>,
+            syms: Vec<oxc_syntax::symbol::SymbolId>,
+        }
+        impl<'a> oxc_ast_visit::Visit<'a> for Reads<'_, 'a, '_> {
+            fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+                if let Some(sym) = self.lw.symbol_of(id)
+                    && matches!(self.lw.binds.get(&sym), Some(Bind::Getter))
+                    && !self.syms.contains(&sym)
+                {
+                    self.syms.push(sym);
+                }
+            }
+        }
+        let mut r = Reads {
+            lw: self,
+            syms: Vec::new(),
+        };
+        oxc_ast_visit::Visit::visit_expression(&mut r, &f);
+        let syms = r.syms;
+        let mut stmts = Vec::new();
+        let mut saved = Vec::new();
+        for sym in syms {
+            let name = self.scoping.symbol_name(sym).to_owned();
+            let local = self.fresh("c");
+            stmts.push(
+                self.g
+                    .const_decl(local.as_str(), self.g.call(self.g.id(&name), vec![])),
+            );
+            saved.push((sym, self.binds.insert(sym, Bind::Captured(local))));
+        }
+        let f = self.lowered(f);
+        for (sym, prev) in saved {
+            match prev {
+                Some(b) => self.binds.insert(sym, b),
+                None => self.binds.remove(&sym),
+            };
+        }
+        stmts.push(self.g.ret(f));
+        self.g.arrow_block(&[], stmts)
     }
 
     /// Whether a function's body reads anything that can change.
@@ -637,6 +714,9 @@ impl<'a> Lower<'a, '_> {
     /// Lowers an expression in a render position (a child or a returned
     /// value).
     pub fn child(&mut self, e: Expression<'a>) -> Expression<'a> {
+        if self.in_render() {
+            self.check_ref_reads(&e);
+        }
         let e = match e {
             Expression::ParenthesizedExpression(mut p) => p.expression.take_in(&self.g),
             Expression::TSAsExpression(mut x) => x.expression.take_in(&self.g),
@@ -803,44 +883,73 @@ impl<'a> Lower<'a, '_> {
                     }
                     None => self.g.null(),
                 };
-                let expression_body = !matches!(&a.body, ArrowFunctionBody::FunctionBody(_));
-                if expression_body {
-                    // Accessor mode: params are getters.
-                    for (i, p) in a.params.items.iter_mut().enumerate() {
-                        match &p.pattern {
-                            BindingPattern::BindingIdentifier(id) => {
-                                if let Some(sym) = id.symbol_id.get() {
-                                    self.binds.insert(sym, Bind::Getter);
-                                }
+                // Rows get their item and index as getters (accessor mode):
+                // a row updates in place when its item changes.
+                let mut params: Vec<Ident<'a>> = Vec::new();
+                for (i, p) in a.params.items.iter_mut().enumerate() {
+                    match &p.pattern {
+                        BindingPattern::BindingIdentifier(id) => {
+                            if let Some(sym) = id.symbol_id.get() {
+                                self.binds.insert(sym, Bind::Getter);
                             }
-                            _ => {
-                                let base = self.fresh(if i == 0 { "item" } else { "index" });
-                                let pat = p.pattern.take_in(&self.g);
-                                p.pattern = self.g.binding(base.as_str());
-                                self.bind_pattern_from(&pat, base, Vec::<PathSeg<'a>>::new());
-                            }
+                            params.push(id.name);
+                        }
+                        _ => {
+                            let base = self.fresh(if i == 0 { "item" } else { "index" });
+                            let pat = p.pattern.take_in(&self.g);
+                            p.pattern = self.g.binding(base.as_str());
+                            self.bind_pattern_from(&pat, base, Vec::<PathSeg<'a>>::new());
+                            params.push(base);
                         }
                     }
-                    let body = a.body.take_in(&self.g).into_expression();
-                    let saved = std::mem::take(&mut self.fn_depth_in_render);
-                    let body = self.child(body);
-                    self.fn_depth_in_render = saved;
-                    a.body = ArrowFunctionBody::from(body);
-                    let render = Expression::ArrowFunctionExpression(a);
-                    self.g.call(f, vec![items, key_fn, render, self.g.num(1.0)])
-                } else {
-                    let saved_returns = std::mem::replace(&mut self.render_returns, 1);
-                    let saved_depth = std::mem::take(&mut self.fn_depth_in_render);
-                    if let ArrowFunctionBody::FunctionBody(b) = &mut a.body {
-                        for s in b.statements.iter_mut() {
-                            self.visit_statement(s);
-                        }
-                    }
-                    self.render_returns = saved_returns;
-                    self.fn_depth_in_render = saved_depth;
-                    let render = Expression::ArrowFunctionExpression(a);
-                    self.g.call(f, vec![items, key_fn, render, self.g.num(0.0)])
                 }
+                let saved_returns = std::mem::take(&mut self.render_returns);
+                let saved_depth = std::mem::take(&mut self.fn_depth_in_render);
+                match a.body.take_in(&self.g) {
+                    ArrowFunctionBody::FunctionBody(mut b) => {
+                        // A block body is a row's render: its values are
+                        // derived like a component's.
+                        let render = self.fresh("render");
+                        self.frames.push(super::lower::Frame {
+                            props: None,
+                            getters: params.clone(),
+                            render,
+                            uses_render: false,
+                            form_status: None,
+                        });
+                        let stmts: Vec<Statement<'a>> =
+                            b.statements.take_in(&self.g).into_iter().collect();
+                        let mut out = Vec::new();
+                        self.row_key_pending = true;
+                        self.render_body(super::scan::RenderKind::Component, stmts, &mut out);
+                        self.row_key_pending = false;
+                        let frame = self.frames.pop().expect("frame");
+                        if frame.uses_render {
+                            let reads: Vec<Expression<'a>> = params
+                                .iter()
+                                .map(|n| self.g.call(self.g.id(n.as_str()), vec![]))
+                                .collect();
+                            let arr = self.g.array(reads);
+                            out.insert(
+                                0,
+                                self.g.const_decl(render.as_str(), self.g.arrow(&[], arr)),
+                            );
+                        }
+                        b.statements = self.g.vec_from(out);
+                        a.body = ArrowFunctionBody::FunctionBody(b);
+                    }
+                    other => {
+                        let body = other.into_expression();
+                        self.list_row_root = true;
+                        let body = self.child(body);
+                        self.list_row_root = false;
+                        a.body = ArrowFunctionBody::from(body);
+                    }
+                }
+                self.render_returns = saved_returns;
+                self.fn_depth_in_render = saved_depth;
+                let render = Expression::ArrowFunctionExpression(a);
+                self.g.call(f, vec![items, key_fn, render, self.g.num(1.0)])
             }
             Expression::FunctionExpression(mut func) => {
                 let saved_returns = std::mem::replace(&mut self.render_returns, 1);
@@ -889,9 +998,278 @@ impl<'a> Lower<'a, '_> {
 
     /// `cond ? <C a={1} /> : <C a={2} />`: one instance with conditional
     /// props, as React keeps the instance when the condition flips.
-    fn merge_same_type(&mut self, _c: &mut ConditionalExpression<'a>) -> Option<Expression<'a>> {
-        None
+    fn merge_same_type(&mut self, c: &mut ConditionalExpression<'a>) -> Option<Expression<'a>> {
+        // The chain `t0 ? b0 : t1 ? b1 : b2`.
+        let mut tests: Vec<&Expression<'a>> = vec![&c.test];
+        let mut branches: Vec<&Expression<'a>> = vec![&c.consequent];
+        let mut rest = &c.alternate;
+        while let Expression::ConditionalExpression(inner) = rest.without_parentheses() {
+            tests.push(&inner.test);
+            branches.push(&inner.consequent);
+            rest = &inner.alternate;
+        }
+        branches.push(rest);
+        if !tests.iter().any(|t| self.is_dynamic(t)) {
+            return None;
+        }
+        let els: Option<Vec<&JSXElement<'a>>> = branches
+            .iter()
+            .map(|b| match b.without_parentheses() {
+                Expression::JSXElement(el) => Some(el.as_ref()),
+                _ => None,
+            })
+            .collect();
+        let els = els?;
+        // Same intrinsic wrapper around components: React keeps the
+        // instances, a region rebuilds them.
+        let tag_of = |el: &JSXElement<'a>| -> Option<(bool, String)> {
+            match &el.opening_element.name {
+                JSXElementName::IdentifierReference(r) => Some((true, r.name.to_string())),
+                JSXElementName::Identifier(i) => Some((false, i.name.to_string())),
+                _ => None,
+            }
+        };
+        let first = tag_of(els[0])?;
+        if els.iter().any(|e| tag_of(e).as_ref() != Some(&first)) {
+            return None;
+        }
+        if !first.0 {
+            if els.iter().all(|e| contains_component(e)) {
+                self.warn_kr8360(c.span, &first.1);
+            }
+            return None;
+        }
+        // Keys: different keys mount different instances.
+        let keys: Vec<Option<String>> = els.iter().map(|e| static_key(e)).collect();
+        if keys.iter().any(|k| *k != keys[0]) {
+            return None;
+        }
+        let unmergeable = els.iter().any(|e| {
+            e.opening_element
+                .attributes
+                .iter()
+                .any(|a| matches!(a, JSXAttributeItem::SpreadAttribute(_)))
+                || e.children.iter().any(|ch| {
+                    matches!(ch, JSXChild::ExpressionContainer(ec) if matches!(
+                        ec.expression.as_expression().map(|x| x.without_parentheses()),
+                        Some(Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_))
+                    ))
+                })
+        });
+        if unmergeable {
+            self.warn_kr8360(c.span, &first.1);
+            return None;
+        }
+
+        // Merge: one element whose props pick the branch's value.
+        let mut names: Vec<String> = Vec::new();
+        for e in &els {
+            for a in &e.opening_element.attributes {
+                if let JSXAttributeItem::Attribute(at) = a {
+                    let n = Self::attr_name(&at.name);
+                    if n != "key" && !names.contains(&n) {
+                        names.push(n);
+                    }
+                }
+            }
+        }
+        let tests: Vec<Expression<'a>> = tests.iter().map(|t| self.clone_expr(t)).collect();
+        let mut props: Vec<ObjectPropertyKind<'a>> = Vec::new();
+        for name in &names {
+            let values: Vec<Expression<'a>> = els
+                .iter()
+                .map(|e| {
+                    for a in &e.opening_element.attributes {
+                        if let JSXAttributeItem::Attribute(at) = a
+                            && Self::attr_name(&at.name) == *name
+                        {
+                            return match &at.value {
+                                None => self.g.bool(true),
+                                Some(JSXAttributeValue::StringLiteral(sl)) => self
+                                    .g
+                                    .str(&decode_entities(sl.value.as_str().unwrap_or(""))),
+                                Some(JSXAttributeValue::ExpressionContainer(ec)) => {
+                                    match ec.expression.as_expression() {
+                                        Some(x) => {
+                                            let x = self.clone_expr(x);
+                                            if matches!(
+                                                x.without_parentheses(),
+                                                Expression::JSXElement(_)
+                                                    | Expression::JSXFragment(_)
+                                            ) {
+                                                self.child(x)
+                                            } else {
+                                                self.lowered(x)
+                                            }
+                                        }
+                                        None => self.g.undefined(),
+                                    }
+                                }
+                                Some(other) => {
+                                    let v = oxc_allocator::CloneIn::clone_in_with_semantic_ids(
+                                        other,
+                                        self.alloc(),
+                                    );
+                                    self.attr_value_child(v)
+                                }
+                            };
+                        }
+                    }
+                    self.g.undefined()
+                })
+                .collect();
+            let v = self.pick(&tests, values);
+            props.push(self.g.getter(name, v));
+        }
+        let has_children = els.iter().any(|e| {
+            e.children.iter().any(|ch| match ch {
+                JSXChild::Text(t) => clean_jsx_text(t.value.as_str()).is_some(),
+                JSXChild::ExpressionContainer(ec) => ec.expression.as_expression().is_some(),
+                _ => true,
+            })
+        });
+        if has_children {
+            let lists: Vec<Expression<'a>> = els
+                .iter()
+                .map(|e| {
+                    let kids = oxc_allocator::CloneIn::clone_in_with_semantic_ids(
+                        &e.children,
+                        self.alloc(),
+                    );
+                    let v = self.children(kids);
+                    self.g.array(v)
+                })
+                .collect();
+            // The children are markup: a region selects the branch's.
+            let mut v = lists.into_iter().rev().collect::<Vec<_>>();
+            let mut acc = v.remove(0);
+            for (i, branch) in v.into_iter().enumerate() {
+                let t = self.lowered(self.clone_expr(&tests[tests.len() - 1 - i]));
+                let f = self.cl("cond");
+                acc = self
+                    .g
+                    .call(f, vec![self.thunk(t), self.thunk(branch), self.thunk(acc)]);
+            }
+            let acc = self.once("children", acc);
+            props.push(self.g.getter("children", acc));
+        }
+        let callee = match &els[0].opening_element.name {
+            JSXElementName::IdentifierReference(r) => {
+                let e = Expression::Identifier(
+                    self.g
+                        .boxed(r.as_ref().clone_in_with_semantic_ids(self.alloc())),
+                );
+                self.lowered(e)
+            }
+            _ => return None,
+        };
+        let f = self.cl("el");
+        Some(self.g.call(f, vec![callee, self.g.object(props)]))
     }
+
+    /// KR5008: `ref.current` shown in the render is read once and never
+    /// refreshed.
+    fn check_ref_reads(&mut self, e: &Expression<'a>) {
+        struct Finder<'l, 'a, 's> {
+            lw: &'l Lower<'a, 's>,
+            found: Option<oxc_span::Span>,
+        }
+        impl<'a> oxc_ast_visit::Visit<'a> for Finder<'_, 'a, '_> {
+            fn visit_static_member_expression(&mut self, m: &StaticMemberExpression<'a>) {
+                if m.property.name == "current"
+                    && let Expression::Identifier(id) = m.object.without_parentheses()
+                    && self
+                        .lw
+                        .symbol_of(id)
+                        .is_some_and(|s| self.lw.ref_symbols.contains(&s))
+                {
+                    self.found.get_or_insert(m.span);
+                }
+                oxc_ast_visit::walk::walk_static_member_expression(self, m);
+            }
+            fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+            fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+            fn visit_jsx_attribute(&mut self, a: &JSXAttribute<'a>) {
+                // A `ref={r}` prop passes the ref, it does not read it.
+                if a.name.as_identifier().is_some_and(|n| n.name == "ref") {
+                    return;
+                }
+                oxc_ast_visit::walk::walk_jsx_attribute(self, a);
+            }
+        }
+        let mut f = Finder {
+            lw: self,
+            found: None,
+        };
+        oxc_ast_visit::Visit::visit_expression(&mut f, e);
+        if let Some(span) = f.found {
+            self.warning(
+                "KR5008",
+                span,
+                "ref.current is read during render: Krate shows the value once and does not refresh it when the ref changes",
+            );
+        }
+    }
+
+    /// `t0 ? v0 : t1 ? v1 : v2` over lowered values.
+    fn pick(
+        &mut self,
+        tests: &[Expression<'a>],
+        mut values: Vec<Expression<'a>>,
+    ) -> Expression<'a> {
+        let mut acc = values.pop().expect("a value");
+        for (t, v) in tests.iter().zip(values).rev() {
+            let t = self.lowered(self.clone_expr(t));
+            acc = Expression::new_conditional_expression(SPAN, t, v, acc, &self.g);
+        }
+        acc
+    }
+
+    fn warn_kr8360(&mut self, span: oxc_span::Span, name: &str) {
+        self.warning(
+            "KR8360",
+            span,
+            format!("both branches render <{name}> at the same position, but they cannot be merged into one element: the instance restarts when the condition flips, where React keeps it"),
+        );
+    }
+}
+
+/// The `key` of an element when it is a string literal (or absent).
+fn static_key(el: &JSXElement<'_>) -> Option<String> {
+    for a in &el.opening_element.attributes {
+        if let JSXAttributeItem::Attribute(at) = a
+            && at.name.as_identifier().is_some_and(|n| n.name == "key")
+        {
+            return Some(match &at.value {
+                Some(JSXAttributeValue::StringLiteral(s)) => {
+                    s.value.as_str().unwrap_or("").to_owned()
+                }
+                Some(JSXAttributeValue::ExpressionContainer(ec)) => match ec
+                    .expression
+                    .as_expression()
+                {
+                    Some(Expression::StringLiteral(s)) => s.value.as_str().unwrap_or("").to_owned(),
+                    Some(Expression::NumericLiteral(n)) => n.value.to_string(),
+                    _ => "\u{0}dynamic".to_owned(),
+                },
+                _ => String::new(),
+            });
+        }
+    }
+    None
+}
+
+/// Whether markup contains a component element.
+fn contains_component(el: &JSXElement<'_>) -> bool {
+    el.children.iter().any(|c| match c {
+        JSXChild::Element(e) => {
+            matches!(
+                &e.opening_element.name,
+                JSXElementName::IdentifierReference(_)
+            ) || contains_component(e)
+        }
+        _ => false,
+    })
 }
 
 fn is_string(e: &Expression<'_>) -> bool {

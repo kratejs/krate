@@ -43,6 +43,33 @@ impl<'a> Lower<'a, '_> {
         }
     }
 
+    /// `const [value, set] = <signal pair>`. A state whose value is not
+    /// bound (`const [, force] = useState(0)`) still makes the component
+    /// re-render, so its getter is kept for the re-render triggers.
+    fn state_pair(&mut self, id: &BindingPattern<'a>, call: Expression<'a>) -> Vec<Statement<'a>> {
+        if let Some(first) = Self::array_elem(id, 0) {
+            self.note_getter(first);
+            let pat = id.clone_in_with_semantic_ids_pattern(self.alloc());
+            return vec![self.g.declare(VariableDeclarationKind::Const, pat, call)];
+        }
+        let pair = self.fresh("state");
+        let getter = self.fresh("s");
+        if let Some(f) = self.frames.last_mut() {
+            f.getters.push(getter);
+        }
+        let pat = id.clone_in_with_semantic_ids_pattern(self.alloc());
+        vec![
+            self.g.const_decl(pair.as_str(), call),
+            self.g.declare(
+                VariableDeclarationKind::Const,
+                pat,
+                self.g.id(pair.as_str()),
+            ),
+            self.g
+                .const_decl(getter.as_str(), self.g.index(self.g.id(pair.as_str()), 0.0)),
+        ]
+    }
+
     /// The dependency getter of an effect or memo: `() => [deps]`, or the
     /// re-render triggers when there is no dependency array.
     fn deps_thunk(&mut self, deps: Option<Expression<'a>>) -> Expression<'a> {
@@ -127,10 +154,7 @@ impl<'a> Lower<'a, '_> {
                 let opts = self.rt("krateHookState");
                 let sig = self.rt("createSignal");
                 let call = self.g.call(sig, vec![init, opts]);
-                if let Some(first) = Self::array_elem(id, 0) {
-                    self.note_getter(first);
-                }
-                vec![stmt(self, call)]
+                self.state_pair(id, call)
             }
             Api::UseReducer => {
                 let reducer = arg(0, self)
@@ -149,12 +173,14 @@ impl<'a> Lower<'a, '_> {
                 a.push(opts);
                 let f = self.rt("createReducer");
                 let call = self.g.call(f, a);
-                if let Some(first) = Self::array_elem(id, 0) {
-                    self.note_getter(first);
-                }
-                vec![stmt(self, call)]
+                self.state_pair(id, call)
             }
             Api::UseRef => {
+                if let BindingPattern::BindingIdentifier(i) = id
+                    && let Some(sym) = i.symbol_id.get()
+                {
+                    self.ref_symbols.insert(sym);
+                }
                 let init = arg(0, self)
                     .map(|e| self.lowered(e))
                     .unwrap_or_else(|| self.g.undefined());
@@ -318,6 +344,34 @@ impl<'a> Lower<'a, '_> {
                     return Some(vec![decl, alias]);
                 }
                 vec![decl]
+            }
+            Api::Use => {
+                // use() reads when the component renders: a pending promise
+                // suspends it then, and a later read re-reads.
+                let v = arg(0, self)
+                    .map(|e| self.lowered(e))
+                    .unwrap_or_else(|| self.g.undefined());
+                let f = self.cl("use");
+                let read = self.g.call(f, vec![v]);
+                // Read now (during setup), so it re-reads only what it reads.
+                let derived = self.rt("krateDerived");
+                let call = self.g.call(derived, vec![self.thunk(read)]);
+                let base = self.fresh("use");
+                self.bind_pattern_from(id, base, Vec::new());
+                if let BindingPattern::BindingIdentifier(i) = id
+                    && let Some(sym) = i.symbol_id.get()
+                {
+                    self.binds.insert(sym, Bind::Getter);
+                }
+                let decl = self.g.const_decl(base.as_str(), call);
+                let first = self
+                    .g
+                    .expr_stmt(self.g.call(self.g.id(base.as_str()), vec![]));
+                if let BindingPattern::BindingIdentifier(i) = id {
+                    let alias = self.g.const_decl(i.name.as_str(), self.g.id(base.as_str()));
+                    return Some(vec![decl, first, alias]);
+                }
+                vec![decl, first]
             }
             Api::UseEffectEvent => {
                 let f = arg(0, self)

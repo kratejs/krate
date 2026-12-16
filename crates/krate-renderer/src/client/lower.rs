@@ -44,6 +44,9 @@ pub(crate) enum Bind<'a> {
         base: Ident<'a>,
         path: Vec<PathSeg<'a>>,
     },
+    /// A value captured when a closure was created: `x` is read as the
+    /// local.
+    Captured(Ident<'a>),
     /// A getter parameter with a default: `x` is read as
     /// `dflt(base(), () => default)`.
     GetterDefault {
@@ -103,6 +106,14 @@ pub(crate) struct Lower<'a, 's> {
     pub local_imports: FxHashSet<SymbolId>,
     /// Bindings imported from packages (not compiled here).
     pub package_imports: FxHashSet<SymbolId>,
+    /// Local functions listed in a hook's dependency array.
+    pub dep_functions: FxHashSet<SymbolId>,
+    /// Bindings of `useRef` results.
+    pub ref_symbols: FxHashSet<SymbolId>,
+    /// The next element is a list row's root (its key is the row's).
+    pub list_row_root: bool,
+    /// A block-bodied row's returned element is its root.
+    pub row_key_pending: bool,
     /// `this` inside the class component being lowered.
     pub class_this: Option<super::class::ClassThis<'a>>,
     /// Methods and arrow fields of that class.
@@ -147,6 +158,10 @@ impl<'a, 's> Lower<'a, 's> {
             fn_depth_in_render: 0,
             local_imports: FxHashSet::default(),
             package_imports: FxHashSet::default(),
+            dep_functions: FxHashSet::default(),
+            ref_symbols: FxHashSet::default(),
+            list_row_root: false,
+            row_key_pending: false,
             class_this: None,
             class_members: FxHashSet::default(),
             class_fn: None,
@@ -200,6 +215,19 @@ impl<'a, 's> Lower<'a, 's> {
         self.g.arrow(&[], e)
     }
 
+    pub fn warning(&mut self, code: &str, span: Span, message: impl Into<String>) {
+        let line = self.source[..(span.start as usize).min(self.source.len())]
+            .bytes()
+            .filter(|b| *b == b'\n')
+            .count()
+            + 1;
+        let d = Diagnostic::error(message.into())
+            .with_severity(krate_diag::Severity::Warning)
+            .with_code(code)
+            .with_span(self.path, line as i64, 1);
+        self.diagnostics.push(d);
+    }
+
     pub fn error(&mut self, code: &str, span: Span, message: impl Into<String>) {
         let line = self.source[..(span.start as usize).min(self.source.len())]
             .bytes()
@@ -221,6 +249,7 @@ impl<'a, 's> Lower<'a, 's> {
         let g = &self.g;
         Some(match b {
             Bind::Getter => g.call(g.id(id.name.as_str()), vec![]),
+            Bind::Captured(local) => g.id(local.as_str()),
             Bind::Source => return None,
             Bind::Prop { obj, key, default } => {
                 let read = g.member(g.id(obj.as_str()), key.as_str());
@@ -455,6 +484,10 @@ impl<'a, 's> Lower<'a, 's> {
             .iter()
             .position(is_render_control)
             .unwrap_or(stmts.len());
+        for st in &stmts {
+            self.collect_dep_functions(st);
+            self.check_hook_rules(st);
+        }
         let mut setup: Vec<Option<Statement<'a>>> = Vec::new();
         let mut tail = Vec::new();
         for (i, s) in stmts.into_iter().enumerate() {
@@ -486,6 +519,129 @@ impl<'a, 's> Lower<'a, 's> {
             self.setup_statement(s, out);
         }
         self.render_tail(kind, tail, out);
+    }
+
+    /// KR2008: a hook inside a condition or loop of a render body.
+    fn check_hook_rules(&mut self, st: &Statement<'a>) {
+        struct Rules<'l, 'a, 's> {
+            lw: &'l Lower<'a, 's>,
+            depth: u32,
+            found: Option<(Span, String)>,
+        }
+        impl<'a> Visit<'a> for Rules<'_, 'a, '_> {
+            fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
+                if self.depth > 0 && self.found.is_none() {
+                    let api = self.lw.imports.api_of(self.lw.scoping, &c.callee);
+                    let custom = matches!(c.callee.without_parentheses(), Expression::Identifier(id) if is_hook_name(id.name.as_str()));
+                    if api.is_some_and(|a| a.is_hook()) || custom {
+                        let name = match c.callee.without_parentheses() {
+                            Expression::Identifier(id) => id.name.to_string(),
+                            _ => "hook".to_owned(),
+                        };
+                        self.found = Some((c.span, name));
+                    }
+                }
+                walk::walk_call_expression(self, c);
+            }
+            fn visit_if_statement(&mut self, s: &IfStatement<'a>) {
+                self.visit_expression(&s.test);
+                self.depth += 1;
+                self.visit_statement(&s.consequent);
+                if let Some(a) = &s.alternate {
+                    self.visit_statement(a);
+                }
+                self.depth -= 1;
+            }
+            fn visit_for_statement(&mut self, s: &ForStatement<'a>) {
+                self.depth += 1;
+                walk::walk_for_statement(self, s);
+                self.depth -= 1;
+            }
+            fn visit_for_of_statement(&mut self, s: &ForOfStatement<'a>) {
+                self.depth += 1;
+                walk::walk_for_of_statement(self, s);
+                self.depth -= 1;
+            }
+            fn visit_for_in_statement(&mut self, s: &ForInStatement<'a>) {
+                self.depth += 1;
+                walk::walk_for_in_statement(self, s);
+                self.depth -= 1;
+            }
+            fn visit_while_statement(&mut self, s: &WhileStatement<'a>) {
+                self.depth += 1;
+                walk::walk_while_statement(self, s);
+                self.depth -= 1;
+            }
+            fn visit_switch_statement(&mut self, s: &SwitchStatement<'a>) {
+                self.depth += 1;
+                walk::walk_switch_statement(self, s);
+                self.depth -= 1;
+            }
+            fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+            fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+            fn visit_class(&mut self, _: &Class<'a>) {}
+        }
+        let mut r = Rules {
+            lw: self,
+            depth: 0,
+            found: None,
+        };
+        r.visit_statement(st);
+        if let Some((span, name)) = r.found {
+            self.error(
+                "KR2008",
+                span,
+                format!("{name} is called inside a condition or loop: hooks must run in the same order on every render"),
+            );
+        }
+    }
+
+    /// Records the identifiers in hook dependency arrays (`[fetchUser]`).
+    fn collect_dep_functions(&mut self, st: &Statement<'a>) {
+        let call = match st {
+            Statement::ExpressionStatement(es) => match es.expression.without_parentheses() {
+                Expression::CallExpression(c) => c,
+                _ => return,
+            },
+            Statement::VariableDeclaration(d) => {
+                for decl in &d.declarations {
+                    if let Some(Expression::CallExpression(c)) =
+                        decl.init.as_ref().map(|e| e.without_parentheses())
+                    {
+                        self.collect_from_call(c);
+                    }
+                }
+                return;
+            }
+            _ => return,
+        };
+        self.collect_from_call(call);
+    }
+
+    fn collect_from_call(&mut self, c: &CallExpression<'a>) {
+        let at = match self.imports.api_of(self.scoping, &c.callee) {
+            Some(
+                Api::UseEffect
+                | Api::UseLayoutEffect
+                | Api::UseInsertionEffect
+                | Api::UseMemo
+                | Api::UseCallback,
+            ) => 1,
+            Some(Api::UseImperativeHandle) => 2,
+            _ => return,
+        };
+        let Some(Expression::ArrayExpression(arr)) =
+            c.arguments.get(at).and_then(|a| a.as_expression())
+        else {
+            return;
+        };
+        for el in &arr.elements {
+            if let Some(Expression::Identifier(id)) = el.as_expression()
+                && let Some(sym) = self.symbol_of(id)
+            {
+                self.dep_functions.insert(sym);
+            }
+        }
     }
 
     /// `let x = a; if (c) x = b;` as `const x = krateDerived(() => { ...; return x; })`.
@@ -738,6 +894,24 @@ impl<'a, 's> Lower<'a, 's> {
             self.bind_props_pattern(&pat, obj, out);
             return;
         }
+        // A function React re-creates on every render and an effect or memo
+        // depends on: a new identity whenever the component re-renders.
+        if is_fn
+            && kind == VariableDeclarationKind::Const
+            && let BindingPattern::BindingIdentifier(id) = &d.id
+            && let Some(sym) = id.symbol_id.get()
+            && self.dep_functions.contains(&sym)
+            && self.is_dynamic_fn(&init)
+        {
+            let init = self.lowered(init);
+            let thunk = self.thunk(init);
+            let triggers = self.render_triggers();
+            let derived = self.rt("krateDerived");
+            let call = self.g.call(derived, vec![thunk, triggers]);
+            self.binds.insert(sym, Bind::Getter);
+            out.push(self.g.declare(kind, d.id.take_in(&self.g), call));
+            return;
+        }
         if !is_fn && self.is_dynamic(&init) && kind == VariableDeclarationKind::Const {
             // A value React recomputes on every render.
             let init = self.lowered(init);
@@ -774,6 +948,12 @@ impl<'a, 's> Lower<'a, 's> {
         if tail.is_empty() {
             return;
         }
+        // `if (a) return x; if (b) return y; return z;` renders
+        // `a ? x : b ? y : z`: a branch is kept while it stays selected.
+        let tail = match if_return_chain(tail, &self.g) {
+            Ok(single) => vec![single],
+            Err(tail) => tail,
+        };
         if tail.len() == 1
             && let Statement::ReturnStatement(_) = &tail[0]
         {
@@ -785,6 +965,7 @@ impl<'a, 's> Lower<'a, 's> {
                     RenderKind::Hook => self.hook_return(e),
                     _ => {
                         let element = is_intrinsic_element(&e);
+                        self.list_row_root = std::mem::take(&mut self.row_key_pending);
                         let v = self.child(e);
                         match self.frames.last().and_then(|f| f.form_status) {
                             Some(fs) if element => {
@@ -1389,4 +1570,54 @@ fn is_intrinsic_element(e: &Expression<'_>) -> bool {
         matches!(a, JSXAttributeItem::Attribute(at) if at.name.as_identifier().is_some_and(|n| n.name == "key"))
     });
     intrinsic && !keyed
+}
+
+/// Folds `if (t) return a; ... return z;` into one `return t ? a : ...`.
+/// Gives the statements back when they are not such a chain.
+fn if_return_chain<'a>(
+    tail: Vec<Statement<'a>>,
+    g: &super::build::Gen<'a>,
+) -> Result<Statement<'a>, Vec<Statement<'a>>> {
+    if tail.len() < 2
+        || !matches!(tail.last(), Some(Statement::ReturnStatement(r)) if r.argument.is_some())
+    {
+        return Err(tail);
+    }
+    let ok = tail[..tail.len() - 1].iter().all(|s| match s {
+        Statement::IfStatement(i) => i.alternate.is_none() && returned(&i.consequent).is_some(),
+        _ => false,
+    });
+    if !ok {
+        return Err(tail);
+    }
+    let mut stmts = tail;
+    let Some(Statement::ReturnStatement(mut last)) = stmts.pop() else {
+        unreachable!()
+    };
+    let mut acc = last.argument.take().expect("a value");
+    for s in stmts.into_iter().rev() {
+        let Statement::IfStatement(mut i) = s else {
+            unreachable!()
+        };
+        let test = i.test.take_in(g);
+        let value = take_returned(&mut i.consequent).expect("a return");
+        acc = Expression::new_conditional_expression(SPAN, test, value, acc, g);
+    }
+    Ok(g.ret(acc))
+}
+
+fn returned<'b, 'a>(s: &'b Statement<'a>) -> Option<&'b Expression<'a>> {
+    match s {
+        Statement::ReturnStatement(r) => r.argument.as_ref(),
+        Statement::BlockStatement(b) if b.body.len() == 1 => returned(&b.body[0]),
+        _ => None,
+    }
+}
+
+fn take_returned<'a>(s: &mut Statement<'a>) -> Option<Expression<'a>> {
+    match s {
+        Statement::ReturnStatement(r) => r.argument.take(),
+        Statement::BlockStatement(b) if b.body.len() == 1 => take_returned(&mut b.body[0]),
+        _ => None,
+    }
 }

@@ -30,6 +30,9 @@ use super::scan::RenderKind;
 /// What `this` means while lowering a class member.
 #[derive(Clone, Copy)]
 pub(crate) struct ClassThis<'a> {
+    /// In field initializers and the constructor: the instance does not
+    /// exist yet, `this.props` is the props object.
+    pub constructing: bool,
     pub this: Ident<'a>,
     pub props: Ident<'a>,
     pub state: Ident<'a>,
@@ -53,6 +56,7 @@ impl<'a> Lower<'a, '_> {
         let context = self.fresh("ctx");
         let set_context = self.fresh("setCtx");
         let cx = ClassThis {
+            constructing: false,
             this,
             props,
             state,
@@ -85,10 +89,16 @@ impl<'a> Lower<'a, '_> {
                         continue;
                     };
                     if m.kind == MethodDefinitionKind::Constructor {
+                        if let Some(c) = self.class_this.as_mut() {
+                            c.constructing = true;
+                        }
                         if let Some(b) = m.value.body.as_mut() {
                             for s in b.statements.take_in(&self.g) {
                                 self.constructor_statement(s, &mut initial_state, &mut after);
                             }
+                        }
+                        if let Some(c) = self.class_this.as_mut() {
+                            c.constructing = false;
                         }
                         continue;
                     }
@@ -161,7 +171,13 @@ impl<'a> Lower<'a, '_> {
                         continue;
                     }
                     if key == "state" {
+                        if let Some(c) = self.class_this.as_mut() {
+                            c.constructing = true;
+                        }
                         initial_state = value.map(|v| self.lowered(v));
+                        if let Some(c) = self.class_this.as_mut() {
+                            c.constructing = false;
+                        }
                         continue;
                     }
                     let Some(v) = value else { continue };
@@ -381,13 +397,13 @@ impl<'a> Lower<'a, '_> {
                 let key = m.property.name.as_str();
                 let new = match key {
                     "state" if cx.in_render => self.g.call(self.g.id(cx.state.as_str()), vec![]),
-                    "props" if cx.in_render => self.g.id(cx.props.as_str()),
+                    "props" if cx.in_render || cx.constructing => self.g.id(cx.props.as_str()),
                     "context" if cx.in_render => {
                         self.g.call(self.g.id(cx.context.as_str()), vec![])
                     }
                     "refs" => {
                         self.error(
-                            "KR5009",
+                            "KR5003",
                             m.span,
                             "string refs (this.refs) were removed in React 19: use createRef or a callback ref",
                         );

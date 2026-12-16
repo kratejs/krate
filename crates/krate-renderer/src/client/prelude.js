@@ -18,6 +18,7 @@ import {
   createContext as krateCreateContext,
   createEffect,
   createEffectDeps,
+  createRoot,
   createMemo,
   createSignal,
   disposeNode,
@@ -144,6 +145,17 @@ function bindRange(s, e, value) {
   }
 }
 
+// Inputs built on the client get their value through the DOM property,
+// as React sets it (the caret then sits at the end).
+function mountFields(s, e) {
+  for (let n = s.nextSibling; n && n !== e; n = n.nextSibling) {
+    if (n.nodeType === 1) {
+      if (n.localName === 'input') krateMountFields(n.parentNode);
+      else krateMountFields(n);
+    }
+  }
+}
+
 // Regions.
 
 /**
@@ -154,14 +166,28 @@ function region(read, build) {
   const owner = krateGetOwner();
   return ranged((s, e, cursor) => {
     let first = true;
+    let prev;
+    // A read that suspends re-runs once its promise settles.
+    const [retry, setRetry] = createSignal(0);
     const dispose = createEffect(() => {
+      retry();
       let v;
       try {
         v = withOwner(owner, () => withVNodes(read));
       } catch (err) {
+        if (isSuspend(err)) {
+          const b = boundaryOf(owner);
+          if (b) b.suspend(err.thenable);
+          const again = () => setRetry((n) => n + 1);
+          err.thenable.then(again, again);
+          return;
+        }
         if (routeError && routeError(err, owner, null)) return;
         throw err;
       }
+      // The same value (a memoized children prop) renders the same nodes.
+      if (!first && v === prev) return;
+      prev = v;
       untrack(() =>
         withOwner(owner, () => {
           if (!first) {
@@ -169,7 +195,11 @@ function region(read, build) {
           }
           const tree = withVNodes(() => build(v));
           if (first && cursor) adoptValue(tree, cursor);
-          else bindRange(s, e, tree);
+          else {
+            bindRange(s, e, tree);
+            mountFields(s, e);
+            if (s.isConnected) flushRefs();
+          }
         }),
       );
       first = false;
@@ -232,19 +262,30 @@ export function nullish(test, b) {
 
 /** Content with a key: a new key mounts a fresh instance. */
 export function keyed(key, build) {
-  let n = 0;
-  return select(
-    () => {
-      key();
-      return ++n;
-    },
-    () => build(),
-  );
+  return select(key, () => build());
 }
 
 /** A `.map()` list; mode 1 passes the item and index as getters. */
 export function list(items, key, render, mode) {
-  return krateList(items, key, capture(render), mode);
+  const owner = krateGetOwner();
+  let last = [];
+  const [retry, setRetry] = createSignal(0);
+  const read = () => {
+    retry();
+    try {
+      return (last = items());
+    } catch (err) {
+      if (!isSuspend(err)) throw err;
+      // The items wait for a promise: the boundary shows its fallback and
+      // the rows stay until the read succeeds.
+      const b = boundaryOf(owner);
+      if (b) b.suspend(err.thenable);
+      const again = () => setRetry((n) => n + 1);
+      err.thenable.then(again, again);
+      return last;
+    }
+  };
+  return krateList(read, key, capture(render), mode);
 }
 
 /**
@@ -438,6 +479,52 @@ export function init(v) {
 
 // Refs.
 
+// Runs fn in its own root: effects a ref callback creates outlive the
+// callback (the runtime calls refs inside a throwaway tracking scope).
+function rooted(fn) {
+  return createRoot((dispose) => {
+    fn();
+    return dispose;
+  });
+}
+
+// Refs of elements built on the client attach once the element is in the
+// document with its children, as React attaches them in the commit.
+const pendingRefs = [];
+let refsQueued = false;
+
+function flushRefs() {
+  refsQueued = false;
+  // A ref of content that is not in the document yet (a Suspense boundary
+  // still showing its fallback) waits for a later flush.
+  const waiting = [];
+  for (const p of pendingRefs.splice(0)) {
+    if (p.dead) continue;
+    if (p.el.isConnected) p.undo = krateSetRef(p.r, p.el);
+    else waiting.push(p);
+  }
+  pendingRefs.push(...waiting);
+}
+
+/** An element's ref. */
+export function ref(r) {
+  if (!r) return r;
+  return (el) => {
+    if (!el) return undefined;
+    if (el.isConnected) return krateSetRef(r, el);
+    const p = { r, el, dead: false, undo: null };
+    pendingRefs.push(p);
+    if (!refsQueued) {
+      refsQueued = true;
+      queueMicrotask(flushRefs);
+    }
+    return () => {
+      p.dead = true;
+      if (p.undo) p.undo();
+    };
+  };
+}
+
 /** Several refs on one element. */
 export function refs(...list) {
   return (el) => {
@@ -448,28 +535,57 @@ export function refs(...list) {
   };
 }
 
-/** A ref that can change (an inline callback): rebinds when it changes. */
+/**
+ * A ref that can change (an inline callback is a new ref on every render):
+ * the old one is detached and the new one attached when it changes.
+ */
 export function bindRef(get) {
-  return (el) => krateBindRef(el, get);
+  return (el) => {
+    if (!el) return undefined;
+    let undo = null;
+    const attach = (r) => {
+      undo = r ? krateSetRef(r, el) : null;
+    };
+    attach(untrack(get));
+    const stop = createRoot((dispose) => {
+      let first = true;
+      createEffect(() => {
+        const r = get();
+        if (first) {
+          first = false;
+          return;
+        }
+        untrack(() => {
+          if (undo) undo();
+          attach(r);
+        });
+      });
+      return dispose;
+    });
+    return () => {
+      stop();
+      if (undo) undo();
+    };
+  };
 }
 
 /** A spread that can change, applied to the element. */
 export function spreadRef(get) {
-  return (el) => {
-    krateSpread(el, get);
-  };
+  return (el) => (el ? rooted(() => krateSpread(el, get)) : undefined);
 }
 
 /** `dangerouslySetInnerHTML` that can change. */
 export function innerHTML(get) {
-  return (el) => {
-    const dispose = createEffect(() => {
-      const v = get();
-      const html = v && v.__html != null ? String(v.__html) : '';
-      if (el.innerHTML !== html) el.innerHTML = html;
-    });
-    return dispose;
-  };
+  return (el) =>
+    el
+      ? rooted(() =>
+          createEffect(() => {
+            const v = get();
+            const html = v && v.__html != null ? String(v.__html) : '';
+            if (el.innerHTML !== html) el.innerHTML = html;
+          }),
+        )
+      : undefined;
 }
 
 /** `autoFocus`: React focuses the element when it mounts. */
@@ -484,6 +600,7 @@ export function autoFocus(get) {
 /** A select's value is applied once its options are in place. */
 export function selectValue(get) {
   return (el) => {
+    if (!el) return;
     queueMicrotask(() => {
       const v = untrack(get);
       if (v == null) return;
@@ -595,6 +712,45 @@ export function portal(build, target) {
   };
 }
 
+/**
+ * `<title>`, `<meta>` and `<link>` rendered in a component: React 19
+ * hoists them into the document head.
+ */
+export function hoist(build) {
+  const owner = krateGetOwner();
+  const mount = () => {
+    const anchor = document.createComment('');
+    anchor[MARK] = 1;
+    const f = document.createDocumentFragment();
+    withOwner(owner, () => withDOM(() => appendChild(f, build())));
+    const nodes = Array.from(f.childNodes);
+    // The document title is the first <title>: a hoisted one goes first.
+    const title = nodes.some((n) => n.localName === 'title') ? document.head.querySelector('title') : null;
+    document.head.insertBefore(f, title);
+    krateTrackNode(anchor, () => {
+      for (const n of nodes) {
+        disposeNode(n);
+        if (n.parentNode) n.parentNode.removeChild(n);
+      }
+    });
+    return anchor;
+  };
+  return {
+    __ka: 1,
+    mount,
+    adopt(c) {
+      dropStale(c);
+      // The server wrote the tag in place: it moves to the head.
+      const n = c.next;
+      if (n && n.nodeType === 1 && /^(title|meta|link)$/.test(n.localName)) {
+        c.next = n.nextSibling;
+        n.parentNode.removeChild(n);
+      }
+      insertAt(c, mount());
+    },
+  };
+}
+
 /** flushSync */
 export function flushSync(fn) {
   const v = fn ? fn() : undefined;
@@ -686,9 +842,9 @@ export function suspense(fallback, content) {
         let n = first;
         while (n && !(n.nodeType === 8 && n.nodeValue === close)) n = n.nextSibling;
         if (n) {
-          removeRest({ parent: c.parent, next: first }, n.nextSibling);
-          c.next = n.nextSibling;
-          // removeRest leaves the cursor at the close marker's sibling.
+          const after = n.nextSibling;
+          removeRest({ parent: c.parent, next: first }, after);
+          c.next = after;
         }
       }
       const [s, e] = markers();
@@ -717,17 +873,50 @@ export function suspense(fallback, content) {
       e.parentNode.insertBefore(body, e);
       stash = fb;
     }
-    const swap = () => {
+    // The first reveal moves the content in; later suspensions hide it in
+    // place (React keeps revealed content mounted, hidden).
+    let revealed = !early.length;
+    let shown = null;
+    const hide = (on) => {
+      for (let n = s.nextSibling; n && n !== e; n = n.nextSibling) {
+        if (n.nodeType === 1) {
+          if (on) n.style.setProperty('display', 'none', 'important');
+          else if (n.style) n.style.removeProperty('display');
+        }
+      }
+    };
+    const swap = (show) => {
       const parent = s.parentNode;
       if (!parent) return;
-      const taken = document.createDocumentFragment();
-      for (let n = s.nextSibling; n && n !== e; ) {
-        const next = n.nextSibling;
-        taken.appendChild(n);
-        n = next;
+      if (!revealed) {
+        if (!show) return;
+        revealed = true;
+        for (let n = s.nextSibling; n && n !== e; ) {
+          const next = n.nextSibling;
+          disposeNode(n);
+          parent.removeChild(n);
+          n = next;
+        }
+        parent.insertBefore(stash, e);
+        stash = null;
+        flushRefs();
+        return;
       }
-      parent.insertBefore(stash, e);
-      stash = taken;
+      if (!show) {
+        hide(true);
+        shown = document.createDocumentFragment();
+        withOwner(owner, () => withDOM(() => appendChild(shown, fallback())));
+        const nodes = Array.from(shown.childNodes);
+        parent.insertBefore(shown, e);
+        shown = nodes;
+      } else {
+        for (const n of shown || []) {
+          disposeNode(n);
+          if (n.parentNode) n.parentNode.removeChild(n);
+        }
+        shown = null;
+        hide(false);
+      }
     };
     const boundary = createBoundary('client', swap, { anchor: s, initialContent: early.length === 0 });
     suspenseBoundaries.set(inner, boundary);
@@ -766,6 +955,16 @@ export function classInstance(props, getState, setState, spec) {
     };
   }
   const component = krateGetOwner();
+  if (spec.getDerivedStateFromProps) {
+    // React derives state from the props before the first render too.
+    const p = {};
+    for (const k of Object.keys(props)) if (k !== 'ref' && k !== 'key') p[k] = props[k];
+    const defaults = spec.defaultProps || {};
+    for (const k of Object.keys(defaults)) if (p[k] === undefined) p[k] = defaults[k];
+    const cur = untrack(getState);
+    const d = spec.getDerivedStateFromProps(p, cur);
+    if (d != null) setState({ ...cur, ...d });
+  }
   const owner = createOwner(spec.name || 'Component', boundaryOwnerOf(component));
   classOwners.set(component, owner);
   const inst = runWithOwner(owner, () => __krateClass(props, getState, setState, spec));
@@ -780,7 +979,23 @@ export function guard(fn) {
     if (routeError && routeError(err, owner, null)) return;
     throw err;
   };
+  // React stops an effect that keeps updating its own dependencies after 50
+  // nested updates and reports it to the nearest error boundary.
+  let runs = 0;
+  let reset = false;
   return () => {
+    if (++runs > 50) {
+      runs = 0;
+      route(new Error('Maximum update depth exceeded. This can happen when a component calls setState inside useEffect or useLayoutEffect, and the dependencies change on every render.'));
+      return undefined;
+    }
+    if (!reset) {
+      reset = true;
+      setTimeout(() => {
+        runs = 0;
+        reset = false;
+      }, 0);
+    }
     let ret;
     try {
       ret = fn();
@@ -803,7 +1018,9 @@ export function guard(fn) {
 
 /** A function form action (`<form action={fn}>`, `formAction={fn}`). */
 export function formAction(get) {
-  return (node) => __krateBindFormAction(node, get);
+  return (node) => {
+    if (node) __krateBindFormAction(node, get);
+  };
 }
 
 /** useActionState */
@@ -825,13 +1042,8 @@ const IDLE = Object.freeze({ pending: false, data: null, method: null, action: n
 /** useFormStatus: the status of the form the component's element is in. */
 export function formStatus() {
   const [status, setStatus] = createSignal(IDLE);
-  status.ref = (node) => {
-    let undo = null;
-    queueMicrotask(() => {
-      if (node && node.isConnected) undo = __krateFormStatusMount(node, { status: setStatus });
-    });
-    return () => undo && undo();
-  };
+  // Attached (through `ref`) once the element is in its form.
+  status.ref = (node) => (node ? __krateFormStatusMount(node, { status: setStatus }) : undefined);
   return status;
 }
 
@@ -839,7 +1051,9 @@ export function formStatus() {
 export function withStatus(value, status) {
   if (value && value.__kv === 1) {
     const prev = value.props && value.props.ref;
-    value.props = spread(value.props, { ref: prev ? refs(prev, status.ref) : status.ref });
+    value.props = spread(value.props, { ref: ref(prev ? refs(prev, status.ref) : status.ref) });
+  } else if (value && value.nodeType === 1) {
+    ref(status.ref)(value);
   }
   return value;
 }
@@ -848,14 +1062,16 @@ export function withStatus(value, status) {
 
 /** An attribute set through the DOM (an option's value). */
 export function attr(name, get) {
-  return (node) => {
-    const dispose = createEffect(() => {
-      const v = get();
-      if (v == null || v === false) node.removeAttribute(name);
-      else node.setAttribute(name, v === true ? '' : String(v));
-    });
-    return dispose;
-  };
+  return (node) =>
+    node
+      ? rooted(() =>
+          createEffect(() => {
+            const v = get();
+            if (v == null || v === false) node.removeAttribute(name);
+            else node.setAttribute(name, v === true ? '' : String(v));
+          }),
+        )
+      : undefined;
 }
 
 /** createRef */
@@ -876,6 +1092,7 @@ export function hydrateRoot(Component, props, container) {
   adoptValue(tree, c);
   removeRest(c, null);
   krateRefsFlush();
+  flushRefs();
   krateMountFields(node);
 }
 

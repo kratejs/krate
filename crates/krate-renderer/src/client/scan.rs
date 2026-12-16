@@ -142,9 +142,13 @@ impl<'a> Scan<'_> {
 
 impl<'a> Visit<'a> for Scan<'_> {
     fn visit_function(&mut self, f: &Function<'a>, flags: ScopeFlags) {
-        if f.is_declaration() {
+        // Declarations, and named function expressions (a component a
+        // higher-order function returns).
+        if !self.out.by_start.contains_key(&f.span.start) {
             let name = f.id.as_ref().map(|i| i.name.as_str());
-            self.mark_function(f, name, false);
+            if f.is_declaration() || name.is_some() {
+                self.mark_function(f, name, false);
+            }
         }
         walk::walk_function(self, f, flags);
     }
