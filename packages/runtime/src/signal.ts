@@ -63,14 +63,18 @@ export interface OwnerHooks {
   route?(instance: unknown, err: unknown): boolean;
 }
 
-// Routes an effect's error: to its owner, else through its component instance.
-function routeEffectError(effect: EffectState, err: unknown): boolean {
+// Routes an effect or ref error: to its owner, else through its component instance.
+export function routeOwnerError(effect: Pick<EffectState, 'owner' | 'boundaryOwner'>, err: unknown): boolean {
   if (!ownerHooks) return false;
   if (effect.boundaryOwner) return ownerHooks.error(effect.boundaryOwner, err);
   return effect.owner != null && !!ownerHooks.route && ownerHooks.route(effect.owner, err);
 }
 
 let ownerHooks: OwnerHooks | null = null;
+
+export function currentBoundaryOwner(): unknown {
+  return ownerHooks ? ownerHooks.current() : null;
+}
 
 /** Installs (or with null removes) the owner integration hooks. */
 export function setOwnerHooks(hooks: OwnerHooks | null): void {
@@ -1259,7 +1263,7 @@ function abortUpdateLoop(): void {
   );
   // The nearest error boundary of a looping effect handles it, as React does.
   for (const effect of culprits) {
-    if (routeEffectError(effect, err)) return;
+    if (routeOwnerError(effect, err)) return;
   }
   throw err;
 }
@@ -1349,7 +1353,7 @@ function runEffect(effect: EffectState): void {
   } catch (err) {
     // An owned effect reports to its owner (error boundaries); unowned
     // effects keep the previous behavior and throw.
-    if (!routeEffectError(effect, err)) throw err;
+    if (!routeOwnerError(effect, err)) throw err;
   } finally {
     snapshotEpoch = prevEpoch;
     renderDepth--;

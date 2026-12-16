@@ -20,7 +20,7 @@
  * document, in creation order (children before parents), as React attaches
  * refs in the commit.
  */
-import { createRoot, krateGetOwner, krateSetOwner, untrack } from './signal.js';
+import { createRoot, currentBoundaryOwner, krateGetOwner, krateSetOwner, routeOwnerError, untrack } from './signal.js';
 
 export type KrateRef = ((value: unknown) => unknown) | { current: unknown } | null | undefined;
 
@@ -32,6 +32,7 @@ interface RefEntry {
   undo: (() => void) | null;
   /** Component owner current when the ref was registered. */
   owner: unknown;
+  boundaryOwner: unknown;
 }
 
 const live = new Set<RefEntry>();
@@ -91,7 +92,7 @@ function detach(e: RefEntry): void {
  * the detach function. Used by useImperativeHandle.
  */
 export function krateSetRef(ref: KrateRef, value: unknown): () => void {
-  const e: RefEntry = { el: value, ref, on: false, undo: null, owner: krateGetOwner() };
+  const e: RefEntry = { el: value, ref, on: false, undo: null, owner: krateGetOwner(), boundaryOwner: currentBoundaryOwner() };
   attach(e);
   return () => detach(e);
 }
@@ -122,11 +123,32 @@ export function krateRefsCommit(): void {
   if (batchDepth > 0) return;
   const list = queued;
   queued = [];
+  commitRefs(list, true);
+}
+
+function commitRefs(list: RefEntry[], retryDetached: boolean): void {
+  let failed = false;
+  let first: unknown;
   for (const e of list) {
     if (!live.has(e)) continue;
-    if ((e.el as Node).isConnected) attach(e);
-    else queued.push(e);
+    if (!(e.el as Node).isConnected) {
+      if (retryDetached) queued.push(e);
+      continue;
+    }
+    try {
+      attach(e);
+    } catch (err) {
+      let error = err;
+      try {
+        if (routeOwnerError(e, err)) continue;
+      } catch (boundaryError) {
+        error = boundaryError;
+      }
+      if (!failed) first = error;
+      failed = true;
+    }
   }
+  if (failed) throw first;
 }
 
 function enqueue(e: RefEntry): void {
@@ -164,9 +186,7 @@ export function krateRefsFlush(): void {
   const list = deferred;
   deferred = null;
   if (!list) return;
-  for (const e of list) {
-    if (live.has(e) && (e.el as Node).isConnected) attach(e);
-  }
+  commitRefs(list, false);
 }
 
 /**
@@ -179,7 +199,7 @@ export function krateRefsFlush(): void {
  * unregister), safe to call more than once.
  */
 export function krateAttachRef(el: Element, ref: KrateRef, assign?: (v: unknown) => void, mode?: 'now' | 'defer'): () => void {
-  const e: RefEntry = { el, ref, assign, on: false, undo: null, owner: krateGetOwner() };
+  const e: RefEntry = { el, ref, assign, on: false, undo: null, owner: krateGetOwner(), boundaryOwner: currentBoundaryOwner() };
   live.add(e);
   if (mode === 'defer' && deferred) {
     deferred.push(e);
