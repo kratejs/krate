@@ -186,7 +186,7 @@ fn ser_object<'a>(
                 .collection_entries()
                 .unwrap_or_default()
                 .into_iter()
-                .map(|(k, _)| ser(ev, &k, stack))
+                .map(|(_, item)| ser(ev, &item, stack))
                 .collect();
             json!({ "t": "set", "items": items })
         }
@@ -292,8 +292,7 @@ fn run_case(ctx: &EvalContext, case: &Case) -> Res {
     }
 }
 
-/// Structural equality where the evaluator's unknown parts match anything.
-/// Returns (matches, used_wildcard).
+/// Check known parts even on a decline. A wildcard can never earn an exact match.
 fn matches(actual: &J, expected: &J) -> (bool, bool) {
     if actual == &poison() {
         return (true, true);
@@ -334,6 +333,14 @@ fn matches(actual: &J, expected: &J) -> (bool, bool) {
     }
 }
 
+#[test]
+fn poison_never_counts_as_exact_or_hides_a_wrong_sibling() {
+    let actual = json!([poison(), 1]);
+    assert_eq!(matches(&actual, &actual), (true, true));
+    assert_eq!(matches(&actual, &json!([2, 1])), (true, true));
+    assert_eq!(matches(&actual, &json!([2, 3])), (false, false));
+}
+
 fn context(clock: f64) -> EvalContext {
     EvalContext::new(BuildClock::fixed(clock), EvalLimits::default())
 }
@@ -341,7 +348,7 @@ fn context(clock: f64) -> EvalContext {
 #[derive(Default)]
 struct Tally {
     total: usize,
-    matched: usize,
+    exact: usize,
     partial: usize,
     declined: usize,
     skipped: usize,
@@ -394,9 +401,12 @@ fn node_differential() {
                     matches(&actual, &case.expect)
                 };
                 if ok {
-                    t.matched += 1;
                     if wild {
                         t.partial += 1;
+                        t.declined += 1;
+                        t.resolvable_declined += usize::from(resolvable);
+                    } else {
+                        t.exact += 1;
                     }
                 } else {
                     t.mismatched += 1;
@@ -409,14 +419,14 @@ fn node_differential() {
         }
     }
     let mut report = String::from(
-        "category            cases   match (partial)  declined  skipped  mismatch  decline%  resolvable  declined%\n",
+        "category            cases   exact (partial)  declined  skipped  mismatch  decline%  resolvable  declined%\n",
     );
     let mut sum = Tally::default();
     for (cat, t) in &tallies {
         report.push_str(&format!(
             "{cat:<18} {:>6}  {:>6} ({:>6})  {:>8}  {:>7}  {:>8}  {:>7.1}  {:>10}  {:>9.1}\n",
             t.total,
-            t.matched,
+            t.exact,
             t.partial,
             t.declined,
             t.skipped,
@@ -426,7 +436,7 @@ fn node_differential() {
             100.0 * t.resolvable_declined as f64 / t.resolvable.max(1) as f64
         ));
         sum.total += t.total;
-        sum.matched += t.matched;
+        sum.exact += t.exact;
         sum.partial += t.partial;
         sum.declined += t.declined;
         sum.skipped += t.skipped;
@@ -438,7 +448,7 @@ fn node_differential() {
         "{:<18} {:>6}  {:>6} ({:>6})  {:>8}  {:>7}  {:>8}  {:>7.1}  {:>10}  {:>9.1}\n",
         "total",
         sum.total,
-        sum.matched,
+        sum.exact,
         sum.partial,
         sum.declined,
         sum.skipped,
@@ -461,6 +471,27 @@ fn node_differential() {
             "{} mismatches against Node:\n{}\n\n{report}",
             failures.len(),
             shown.join("\n")
+        );
+    }
+    let floors = [
+        ("builtins", 265),
+        ("component", 509),
+        ("component-bound", 559),
+        ("dates", 329),
+        ("go-jsvalue", 471),
+        ("interpreter", 115),
+        ("json", 48),
+        ("module", 27),
+        ("numbers", 4075),
+        ("operators", 8259),
+        ("regex", 1810),
+        ("strings", 741),
+    ];
+    assert_eq!(tallies.len(), floors.len(), "update category floors");
+    for (cat, floor) in floors {
+        assert!(
+            tallies[cat].exact >= floor,
+            "{cat} below {floor} exact matches\n{report}"
         );
     }
 }

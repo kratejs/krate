@@ -493,6 +493,8 @@ for (const [p, f] of [['a', ''], ['(', ''], ['a', 'gg'], ['a', 'x'], ['[', ''], 
   add('regex', `String(new RegExp(${ps}, ${fs2}))`)
 }
 add('regex', '(() => { const r = /a/g; r.test("aa"); const i = r.lastIndex; r.test("aa"); return [i, r.lastIndex, r.test("aa"), r.lastIndex]; })()')
+add('regex', '/^(a|aa){5}b$/.test("aaaaaaa")')
+add('regex', '/^(?:(a|aa){2}){2,4}b$/.test("aaaaaaa")')
 add('regex', '"x".replace(/x/, "$0$1$01$10$$")')
 add('regex', '"abc".replace(/(?<l>b)/, "[$<l>][$<nope>]")')
 
@@ -507,6 +509,7 @@ for (const v of ['{a:1,b:[1,"x",null,true]}', '[undefined, () => 1, NaN, -0, Inf
 }
 add('json', 'JSON.stringify({a:1,b:{c:2}}, ["b", "c"])')
 add('json', 'JSON.stringify({a:1,b:[1,2]}, (k, v) => typeof v === "number" ? v * 10 : v)')
+add('json', '(() => { let a = "x"; for (let i = 0; i < 5; i++) a = [a, a]; return JSON.stringify(a); })()')
 add('json', '(() => { const a = []; a.push(a); return JSON.stringify(a); })()')
 for (const t of ['{"a":[1,2,{"b":null}],"c":"\\u00e9"}', '[1,]', '{"a":1,"a":2}', '"\\ud83d\\ude00"', '"\\ud800"', ' 1 ', '01', '-0', '1e400',
   '{"__proto__": 5}', 'tru', '"\\x41"', '[1, 2', '"a\\tb"', '{"b":1,"a":2,"1":3}']) {
@@ -607,6 +610,11 @@ const PROGRAMS = [
   '(() => { let a = null; a ??= 5; let b = 0; b ||= 7; let c = 1; c &&= 9; return [a, b, c]; })()',
   '(() => { const o = { x: 1 }; o.x += 2; o.x **= 2; o.x %= 5; o["x"] <<= 1; return o.x; })()',
   '(() => { let i = 0; const a = [i++, i++, ++i, i--]; return [a, i]; })()',
+  '1 / [...new Set([-0])][0] === Infinity',
+  'Object.is([...new Set().add(-0)][0], 0)',
+  'new Set([0]).add(-0)',
+  'new Map([[-0, -0]])',
+  'new Map().set(-0, -0)',
   '(() => { const s = new Set(); s.add(1).add(2).add(1); const m = new Map(); m.set(NaN, 1).set(0, "z"); return [s.size, m.get(NaN), m.get(-0), [...m.keys()]]; })()',
   '(() => { const m = new Map([[1, "a"], [2, "b"], [3, "c"]]); const out = []; m.forEach((v, k) => { out.push(k + v); if (k === 1) { m.delete(2); m.set(4, "d"); } }); return out; })()',
   '(() => { const s = new Set([3, 1, 2]); const it = s.values(); it.next(); s.delete(1); return [...it]; })()',
@@ -690,6 +698,14 @@ for (const o of ['{ a: 1, b: "x", c: [1] }', '[3, 4]', '"str"', '5', 'null', 'ne
 // module, so any mutation the evaluator misses shows up as a mismatch.
 
 const MODULES = [
+  ['const f=(()=>{const a=[]; const key="push"; return ()=>a[key](1)})(); f();', 'f()'],
+  ['const a=[1]; const o={slice(){return a}}; o.slice().push(2);', 'a.length'],
+  ['const f = (() => { let n = 0; return () => ++n; })(); f();', 'f()'],
+  ['const o = (() => { let n = 0; return {get x(){return ++n}} })(); o.x;', 'o.x'],
+  ['const o = (() => { let n = 0; return {inc(){n += 1}, read(){return n}} })(); const a=o; a.inc();', 'o.read()'],
+  ['const o = (() => { let n = 0; return {set x(v){n=v}, get x(){return n}} })(); const a=o; a.x=7;', 'o.x'],
+  ['const xs=[1]; const a=xs; const method="push"; a[method](2);', 'xs.length'],
+  ['const it=[1,2].values(); it.next();', 'it.next().value'],
   ['const items = [{ id: 1, n: "a" }, { id: 2, n: "b" }];', 'items.map((i) => i.n).join(",")'],
   ['const items = [1, 2]; items.push(3);', 'items.length'],
   ['function fmt(n) { return n.toFixed(2); }', 'fmt(3.14159)'],

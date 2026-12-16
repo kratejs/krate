@@ -238,8 +238,9 @@ intact and serve as the live compatibility oracle throughout the migration.
     `dangerouslySetInnerHTML`. Optional hydration markers (`<!--k:sN-->`,
     `data-k`) are never written inside text-only elements.
 - **Exit gate (met):**
-  - `krate-eval`: the Node differential matches Node on every produced value
-    (20812 cases, 0 mismatches, 14.3% declined).
+  - `krate-eval`: the Node differential enforces per-category floors for
+    exact matches. Of 20,828 cases, 17,208 matched exactly and 3,620 declined
+    (17.4%, including 626 partial results). There were no mismatches.
   - `krate-ir`: all 117 React differential fixtures are DOM-equivalent to
     React 19 (golden from `crates/krate-ir/scripts/render-reactdiff.mjs`),
     with and without markers; the divergence list is empty and the test
