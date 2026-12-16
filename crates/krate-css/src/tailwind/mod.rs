@@ -47,7 +47,7 @@ pub use directives::{
 };
 pub use generate::{TailwindGenerator, expand_apply};
 pub use keyframes::tailwind_preflight;
-pub use scanner::{TailwindScanner, candidate_tokens, reset_scan_cache};
+pub use scanner::{ScanSession, TailwindScanner, candidate_tokens};
 pub use theme::{
     AtTheme, TailwindTheme, ThemeVar, default_tailwind_theme, extract_at_theme, merge_at_theme,
     parse_at_theme,

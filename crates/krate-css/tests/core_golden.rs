@@ -111,6 +111,7 @@ fn inline(src: &[u8], base_dir: &str, root: &str, rel: &Rel, plain: bool) -> Val
     } else {
         ImportOptions {
             root: root.to_string(),
+            package_roots: vec![fpath::join2(&imports, "outside")],
             allow_roots: vec![fpath::join2(&imports, "allowed")],
             resolve: Some(Box::new(move |spec: &str, _from: &str| {
                 let p = if spec.starts_with("pkg/") {

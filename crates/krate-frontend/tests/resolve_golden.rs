@@ -82,8 +82,6 @@ fn resolver_matches_go_golden() {
     assert!(golden.len() >= 100);
     let mut failures = Vec::new();
     for c in &golden {
-        resolve::reset_caches();
-        resolve::reset_resolve_cache();
         let s = |k: &str| c.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
         let dev = c.get("dev").and_then(|v| v.as_bool()).unwrap_or(false);
         let got = match s("fn").as_str() {

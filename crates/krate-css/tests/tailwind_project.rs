@@ -17,7 +17,6 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use krate_css::tailwind::config::{TailwindOptions, reset_generate_memo};
-use krate_css::tailwind::scanner::reset_scan_cache;
 use krate_css::tailwind::*;
 use krate_css::tw_shared::{absolutize_source_paths, with_properties_fallback};
 use krate_css::{minify, remove_duplicate_declarations};
@@ -273,6 +272,7 @@ fn project_dump(root: &str, base: &str) -> (Value, f64) {
             dark_mode: tw.dark_mode.clone(),
             execute_config: tw.execute_config,
             source_files: Vec::new(),
+            scan_session: Default::default(),
         },
         pages: BTreeMap::new(),
     };
@@ -296,7 +296,6 @@ fn project_dump(root: &str, base: &str) -> (Value, f64) {
         SOURCE_EXTS.contains(&fpath::ext(p).to_lowercase().as_str())
     });
 
-    reset_scan_cache();
     reset_generate_memo();
     let start = Instant::now();
     let mut opts = b.opts.clone();

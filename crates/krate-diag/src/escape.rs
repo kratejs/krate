@@ -61,6 +61,7 @@ pub fn comment(s: &str) -> String {
 }
 
 /// Escapes a string for a single-quoted JS string literal (no quotes added).
+/// For inline HTML scripts use [html_script_string] instead.
 pub fn js_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -358,6 +359,19 @@ pub fn template_raw_bytes(s: &[u8]) -> Vec<u8> {
         i += 1;
     }
     out
+}
+
+/// Escapes single-quoted string contents inside an HTML script element.
+pub fn html_script_string(s: &str) -> String {
+    js_string(s).replace('<', r"\u003c")
+}
+
+#[test]
+fn html_script_string_blocks_end_tags() {
+    assert_eq!(
+        html_script_string("</ScRiPt>\u{2028}\u{2029}'"),
+        r"\u003c/ScRiPt>\u2028\u2029\'"
+    );
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@ pub enum CssKind {
     Stack,
 }
 
-/// Per-option custom property values: property -> option -> value.
+/// Per-option custom property values: indexed by property and option.
 pub type Vars = BTreeMap<String, BTreeMap<String, String>>;
 
 /// One detected reactive declaration.

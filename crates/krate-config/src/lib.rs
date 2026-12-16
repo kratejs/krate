@@ -1,3 +1,7 @@
+//! Project configuration executes trusted code and may read shared files outside
+//! the project. Config and module reads accept regular files up to 64 MiB.
+//! A blocking system call can delay a timeout until the call returns.
+//!
 //! Krate configuration: the Rust port of Go's `internal/config` and
 //! `internal/environ`.
 //!
@@ -150,6 +154,11 @@ fn normalize_lexical(path: &Path) -> PathBuf {
     }
     out
 }
+
+const _: fn() = || {
+    fn assert<T: Send + Sync>() {}
+    assert::<Config>();
+};
 
 #[cfg(test)]
 mod tests {

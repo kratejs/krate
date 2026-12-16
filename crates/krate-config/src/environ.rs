@@ -72,7 +72,7 @@ impl Environ {
         ];
         for rel in &files {
             let path = Path::new(&root).join(rel);
-            let data = match std::fs::read(&path) {
+            let data = match krate_jseval::read_regular(&path) {
                 Ok(d) => d,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => {

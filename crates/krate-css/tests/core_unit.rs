@@ -907,3 +907,33 @@ fn collect_finds_css_files() {
     );
     assert!(collect(&fpath::join2(&dir, "missing")).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn import_links_require_real_roots() {
+    use std::os::unix::fs::symlink;
+    let tmp = TempDir::new();
+    let app = tmp.0.join("app");
+    let pkg = tmp.0.join("workspace");
+    std::fs::create_dir_all(app.join("node_modules")).unwrap();
+    std::fs::create_dir(&pkg).unwrap();
+    std::fs::write(pkg.join("style.css"), "@import 'nested.css';.linked{}").unwrap();
+    std::fs::write(pkg.join("nested.css"), ".nested{}").unwrap();
+    symlink(pkg.join("style.css"), app.join("file.css")).unwrap();
+    symlink(&pkg, app.join("dir")).unwrap();
+    let link = app.join("node_modules/pkg");
+    symlink(&pkg, &link).unwrap();
+    let root = app.to_str().unwrap();
+    for path in ["file.css", "dir/style.css", "node_modules/pkg/style.css"] {
+        assert!(!inline_imports(&format!("@import \"{path}\";"), root).contains(".linked"));
+    }
+    let opts = ImportOptions {
+        package_roots: vec![link.to_str().unwrap().into()],
+        resolve: Some(Box::new(|_, _| {
+            Some(pkg.join("style.css").to_str().unwrap().into())
+        })),
+        ..Default::default()
+    };
+    let css = inline_imports_with("@import \"pkg/style.css\";", root, opts);
+    assert!(css.contains(".linked") && css.contains(".nested"));
+}

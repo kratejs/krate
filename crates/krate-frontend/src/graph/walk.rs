@@ -186,13 +186,15 @@ pub fn discover_graph(entries: &[String], resolver: &Resolver, opts: GraphOption
                                     Some((b, _)) => (b, true),
                                     None => (spec.as_str(), false),
                                 };
-                                let resolved = resolver.resolve(&path, base);
-                                if !resolved.is_empty() && !query {
-                                    next.push(fpath::clean(&resolved));
+                                let resolved = resolver.try_resolve(&path, base);
+                                if let Some(file) = &resolved
+                                    && !query
+                                {
+                                    next.push(fpath::clean(file));
                                 }
                                 node.edges.push(Edge {
                                     specifier: spec.clone(),
-                                    resolved,
+                                    resolved: resolved.unwrap_or_default(),
                                     bare: is_bare_specifier(base),
                                 });
                             }

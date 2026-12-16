@@ -112,31 +112,27 @@ fn parse_util_args(rest: &str) -> Option<(Option<UtilArg>, Option<UtilArg>)> {
     Some((value, modifier))
 }
 
-struct StackGuard<'a>(&'a TailwindTheme);
-
-impl Drop for StackGuard<'_> {
-    fn drop(&mut self) {
-        self.0.util_stack.borrow_mut().pop();
-    }
+/// Resolves one custom utility in a fresh expansion.
+pub fn custom_utility(base: &str, important: bool, theme: &TailwindTheme) -> Option<String> {
+    expand(base, important, theme, &[])
 }
 
-/// customUtility resolves base against the project's `@utility` blocks.
-pub fn custom_utility(base: &str, important: bool, theme: &TailwindTheme) -> Option<String> {
+pub(super) fn expand<'a>(
+    base: &'a str,
+    important: bool,
+    theme: &'a TailwindTheme,
+    parents: &[&'a str],
+) -> Option<String> {
+    if parents.len() > 8
+        || parents.contains(&base)
+        || (theme.custom_utilities.is_empty() && theme.functional_utilities.is_empty())
     {
-        let st = theme.util_stack.borrow();
-        if st.len() > 8
-            || (theme.custom_utilities.is_empty() && theme.functional_utilities.is_empty())
-        {
-            return None;
-        }
-        if st.iter().any(|o| o == base) {
-            return None;
-        }
+        return None;
     }
-    theme.util_stack.borrow_mut().push(base.to_string());
-    let _guard = StackGuard(theme);
+    let mut stack = parents.to_vec();
+    stack.push(base);
     if let Some(body) = theme.custom_utilities.get(base) {
-        let mut c = UtilityCtx::new(theme, important, false, None, None);
+        let mut c = UtilityCtx::new(&stack, theme, important, false, None, None);
         let css = c.render(body);
         if !css.is_empty() {
             return Some(css);
@@ -158,7 +154,7 @@ pub fn custom_utility(base: &str, important: bool, theme: &TailwindTheme) -> Opt
         let Some((value, modifier)) = parse_util_args(rest) else {
             continue;
         };
-        let mut c = UtilityCtx::new(theme, important, true, value, modifier);
+        let mut c = UtilityCtx::new(&stack, theme, important, true, value, modifier);
         let css = c.render(&theme.functional_utilities[p]);
         if !css.is_empty() {
             return Some(css);
@@ -182,6 +178,7 @@ pub fn custom_utility_roots(theme: &TailwindTheme) -> StrSet {
 }
 
 struct UtilityCtx<'a> {
+    stack: &'a [&'a str],
     theme: &'a TailwindTheme,
     important: bool,
     functional: bool,
@@ -203,6 +200,7 @@ struct OutNode {
 
 impl<'a> UtilityCtx<'a> {
     fn new(
+        stack: &'a [&'a str],
         theme: &'a TailwindTheme,
         important: bool,
         functional: bool,
@@ -210,6 +208,7 @@ impl<'a> UtilityCtx<'a> {
         modifier: Option<UtilArg>,
     ) -> Self {
         UtilityCtx {
+            stack,
             theme,
             important,
             functional,
@@ -310,6 +309,7 @@ impl<'a> UtilityCtx<'a> {
             return Vec::new();
         }
         let mut g = Gen::new(self.theme);
+        g.stack = self.stack;
         let utils: Vec<String> = fields(rest).into_iter().map(str::to_string).collect();
         let (decls, nested, _) = g.apply_rules(&utils);
         self.build(&split_css_nodes(&format!("{decls} {nested}")))

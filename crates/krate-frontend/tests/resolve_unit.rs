@@ -155,7 +155,6 @@ fn vendor_prefixes() {
 
 #[test]
 fn krate_vendor_is_compiled_dependency() {
-    resolve::reset_caches();
     let (_t, root) = temp_root();
     let pkg = Path::new(&root).join("node_modules/@krate/three");
     write_file(
@@ -196,5 +195,36 @@ fn krate_vendor_is_compiled_dependency() {
         resolve::node_module(&s(&pkg.join("src")), "@krate/three/engine"),
         engine
     );
-    resolve::reset_caches();
+}
+
+#[test]
+fn rebuild_replaces_negative_probes() {
+    let (_temp, root) = temp_root();
+    let from = fpath::join2(&root, "entry.ts");
+    let path = fpath::join2(&root, "late.ts");
+    let old = resolve::Resolver::new();
+    assert_eq!(old.try_resolve(&from, "./late"), None);
+    assert!(old.import_resolver().resolve(&from, "./late").is_empty());
+    write_file(Path::new(&path), "export {}");
+    let new = resolve::Resolver::new();
+    assert_eq!(new.try_resolve(&from, "./late"), Some(path.clone()));
+    assert_eq!(new.import_resolver().resolve(&from, "./late"), path);
+}
+
+#[test]
+fn shared_resolution_is_concurrent() {
+    let (_temp, root) = temp_root();
+    let from = fpath::join2(&root, "entry.ts");
+    let path = fpath::join2(&root, "node_modules/pkg/index.ts");
+    write_file(Path::new(&path), "export {}");
+    let context = std::sync::Arc::new(resolve::ResolutionContext::default());
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let resolver = resolve::Resolver::with_context(context.clone());
+                assert_eq!(resolver.try_resolve(&from, "pkg"), Some(path.clone()));
+                assert_eq!(resolver.import_resolver().resolve(&from, "pkg"), path);
+            });
+        }
+    });
 }

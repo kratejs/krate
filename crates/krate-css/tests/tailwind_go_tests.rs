@@ -11,7 +11,7 @@ use krate_css::tailwind::config::{TailwindOptions, assemble_tailwind_sheet};
 use krate_css::tailwind::cssparse::{CssNode, match_paren, split_css_nodes};
 use krate_css::tailwind::custom::utility_theme_var;
 use krate_css::tailwind::keyframes::TW_PROPERTY_BY_NAME;
-use krate_css::tailwind::scanner::{candidate_tokens, names_signature, scan_cached};
+use krate_css::tailwind::scanner::{ScanSession, candidate_tokens, names_signature};
 use krate_css::tailwind::util::{
     format_num, is_arbitrary, paren_to_bracket, top_level_split, tw_infer, unsafe_rule_reason,
 };
@@ -1065,8 +1065,10 @@ fn scan_classes_keeps_a_files_scan_until_the_file_changes() {
         r#"export const A = () => <div className="p-4 text-red-500" style={{ color: "var(--brand)" }} />"#,
         now - Duration::from_secs(3600),
     );
+    let session = std::sync::Arc::new(ScanSession::default());
     let scan = || {
         let mut s = TailwindScanner::new(&d);
+        s.session = session.clone();
         let c = s.scan_classes(std::slice::from_ref(&d), &[]);
         (c, s)
     };
@@ -1074,9 +1076,17 @@ fn scan_classes_keeps_a_files_scan_until_the_file_changes() {
     assert!(
         classes.contains("p-4") && classes.contains("text-red-500") && s.var_refs.contains("brand")
     );
-    assert!(scan_cached(&f, &names_signature(&HashSet::new())));
+    assert!(session.scan_cached(&f, &names_signature(&HashSet::new())));
     let (classes, s) = scan();
     assert!(classes.contains("p-4") && s.var_refs.contains("brand"));
+    write(
+        r#"export const A = () => <div className="p-8 text-red-500" style={{ color: "var(--brand)" }} />"#,
+        now - Duration::from_secs(3600),
+    );
+    let (classes, _) = scan();
+    assert!(classes.contains("p-8") && !classes.contains("p-4"));
+    session.invalidate(&f);
+    assert!(!session.scan_cached(&f, ""));
     write(
         r#"export const A = () => <div className="m-2 text-blue-500" />"#,
         now - Duration::from_secs(3600),
@@ -1553,4 +1563,23 @@ fn custom_utility_matches_tailwind() {
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
     assert!(checked >= 200, "only {checked} golden classes checked");
+}
+
+#[test]
+fn shared_theme_has_independent_apply_stacks() {
+    let mut theme = TailwindTheme::default();
+    theme
+        .custom_utilities
+        .insert("outer".into(), "@apply inner; color:red;".into());
+    theme
+        .custom_utilities
+        .insert("inner".into(), "@apply outer; display:block;".into());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let css = custom::custom_utility("outer", false, &theme).unwrap();
+                assert!(css.contains("red") && css.contains("block"), "{css}");
+            });
+        }
+    });
 }

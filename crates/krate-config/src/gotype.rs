@@ -673,7 +673,7 @@ pub fn decode_struct(
     Ok(())
 }
 
-/// The name part of a qualified Go type name ("config.Config" -> "Config").
+/// The name part of a qualified Go type name ("Config" in "config.Config").
 fn short_name(go_name: &str) -> &str {
     go_name.rsplit('.').next().unwrap_or(go_name)
 }

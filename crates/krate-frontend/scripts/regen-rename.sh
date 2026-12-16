@@ -10,9 +10,10 @@ crate="$(dirname "$here")"
 repo="$(cd "$crate/../.." && pwd)"
 comp="$repo/packages/compiler"
 file="$comp/internal/parser/zz_dump_rename_test.go"
-cleanup() { rm -f "$file"; }
+source "$here/../../regen-helper.sh"
+cleanup() { remove_dump_tests; }
 trap cleanup EXIT
-cp "$here/zz_dump_rename_test.go.txt" "$file"
+install_dump_test "$here/zz_dump_rename_test.go.txt" "$file"
 export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.1}"
 
 fx="$crate/tests/fixtures/rename"

@@ -1,7 +1,6 @@
 //! The Tailwind theme (Go tailwind_rules.go) and `@theme` handling (Go
 //! tailwind_theme_css.go).
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
@@ -64,10 +63,6 @@ pub struct TailwindTheme {
     pub custom_variants: StrMap,
     #[serde(rename = "themeVars")]
     pub theme_vars: StrMap,
-    /// The custom utilities being expanded, to stop @apply cycles. Go keeps
-    /// it on a theme copy; pushes here are always popped on return.
-    #[serde(skip)]
-    pub(crate) util_stack: RefCell<Vec<String>>,
 }
 
 fn map(pairs: &[(&str, &str)]) -> StrMap {
@@ -748,3 +743,8 @@ fn mapped_theme_var(theme: &TailwindTheme, name: &str) -> Option<String> {
     }
     None
 }
+
+const _: fn() = || {
+    fn assert<T: Send + Sync>() {}
+    assert::<TailwindTheme>();
+};

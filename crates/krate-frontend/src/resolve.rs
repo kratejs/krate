@@ -14,13 +14,13 @@ pub mod fpath;
 mod node;
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 
 pub use node::{
-    Conditions, INDEX_FILES, PkgJson, SOURCE_EXTENSIONS, Stat, cache_enabled, client_conditions,
-    exists, file, is_compiled_dependency, is_node_builtin, is_vendor_path, node_module,
-    node_module_dir, node_module_with, package_dir, package_dir_of, package_import, read_pkg_json,
-    reset_caches, server_conditions, stat_path, vendor_prefixes,
+    Conditions, INDEX_FILES, PkgJson, ResolutionContext, SOURCE_EXTENSIONS, Stat, cache_enabled,
+    client_conditions, exists, file, is_compiled_dependency, is_node_builtin, is_vendor_path,
+    node_module, node_module_dir, node_module_with, package_dir, package_dir_of, package_import,
+    read_pkg_json, server_conditions, stat_path, vendor_prefixes,
 };
 
 /// One tsconfig `paths` entry (Go's pathAlias / config.PathAlias).
@@ -57,6 +57,7 @@ pub fn config_path_aliases(cfg: &krate_config::Config) -> Vec<PathAlias> {
 /// paths, `krate/*` packages, `#imports`, node_modules and then `baseUrl`.
 #[derive(Debug, Default)]
 pub struct Resolver {
+    context: Arc<ResolutionContext>,
     pub aliases: Vec<PathAlias>,
     /// The directory alias targets are relative to (Go's tsBaseDir).
     pub ts_base_dir: String,
@@ -72,6 +73,7 @@ pub struct Resolver {
 impl Clone for Resolver {
     fn clone(&self) -> Self {
         Resolver {
+            context: self.context.clone(),
             aliases: self.aliases.clone(),
             ts_base_dir: self.ts_base_dir.clone(),
             base_url: self.base_url.clone(),
@@ -85,6 +87,13 @@ impl Clone for Resolver {
 impl Resolver {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_context(context: Arc<ResolutionContext>) -> Self {
+        Self {
+            context,
+            ..Self::default()
+        }
     }
 
     /// A resolver with a config's path aliases, tsBaseDir and baseUrl (Go's
@@ -106,8 +115,9 @@ impl Resolver {
     }
 
     /// Drops memoized results (Go resets its build cache per build).
-    pub fn clear_memo(&self) {
-        self.memo.lock().unwrap().clear();
+    pub fn clear_memo(&mut self) {
+        self.memo.get_mut().unwrap().clear();
+        self.context = Arc::default();
     }
 
     /// The export conditions of the client build.
@@ -115,10 +125,16 @@ impl Resolver {
         Conditions::client(self.dev)
     }
 
+    /// Resolves a specifier, returning None on a miss.
+    pub fn try_resolve(&self, importer: &str, spec: &str) -> Option<String> {
+        let path = self.resolve(importer, spec);
+        (!path.is_empty()).then_some(path)
+    }
+
     /// Resolves spec as imported from importer, or "" (Go's
     /// Bundler.Resolve, memoized per importer directory and specifier).
     pub fn resolve(&self, importer: &str, spec: &str) -> String {
-        if !node::cache_enabled() {
+        if !self.context.enabled {
             return self.resolve_uncached(importer, spec);
         }
         let key = format!("{}\x00{spec}", fpath::dir(importer));
@@ -135,22 +151,28 @@ impl Resolver {
             return p.clone();
         }
         if let Some(compat) = react_compat_specifier(imp) {
-            let p = node_module(&fpath::dir(importer), compat);
+            let p = self.context.node_module(&fpath::dir(importer), compat);
             if !p.is_empty() {
                 return p;
             }
         }
         // tsconfig paths win over node_modules, as in tsc.
         if !self.aliases.is_empty() && !self.ts_base_dir.is_empty() {
-            let r = resolve_path_alias(imp, &self.aliases, &self.ts_base_dir);
+            let r = self
+                .context
+                .resolve_path_alias(imp, &self.aliases, &self.ts_base_dir);
             if !r.is_empty() {
                 return r;
             }
         }
-        let mut resolved = resolve_import_with(importer, imp, Some(&self.conditions()));
+        let mut resolved =
+            self.context
+                .resolve_import_with(importer, imp, Some(&self.conditions()));
         if resolved.is_empty() && !self.base_url.is_empty() && is_bare_specifier(imp) {
             // baseUrl without a matching paths entry; node_modules wins.
-            resolved = resolve_file_or_dir(&fpath::join2(&self.base_url, &fpath::from_slash(imp)));
+            resolved = self
+                .context
+                .resolve_file_or_dir(&fpath::join2(&self.base_url, &fpath::from_slash(imp)));
         }
         resolved
     }
@@ -168,11 +190,18 @@ impl Resolver {
         }
         if !self.aliases.is_empty()
             && !self.ts_base_dir.is_empty()
-            && !resolve_path_alias(spec, &self.aliases, &self.ts_base_dir).is_empty()
+            && !self
+                .context
+                .resolve_path_alias(spec, &self.aliases, &self.ts_base_dir)
+                .is_empty()
         {
             return p;
         }
-        let q = node_module_with(&fpath::dir(importer), spec, &Conditions::server(self.dev));
+        let q = self.context.node_module_with(
+            &fpath::dir(importer),
+            spec,
+            &Conditions::server(self.dev),
+        );
         if !q.is_empty() {
             return q;
         }
@@ -198,24 +227,18 @@ impl Resolver {
     /// Bundler.ImportResolver).
     pub fn import_resolver(&self) -> ImportResolver {
         ImportResolver {
+            context: self.context.clone(),
             aliases: self.aliases.clone(),
             base_dir: self.ts_base_dir.clone(),
         }
     }
 }
 
-static IMPORT_MEMO: LazyLock<Mutex<HashMap<String, String>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// Clears the process-wide memo of ImportResolver (Go's ResetResolveCache).
-pub fn reset_resolve_cache() {
-    IMPORT_MEMO.lock().unwrap().clear();
-}
-
 /// Resolves specifiers with one build's tsconfig path aliases but no
 /// bundler state (Go's ImportResolver). The default resolves without aliases.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct ImportResolver {
+    context: Arc<ResolutionContext>,
     pub aliases: Vec<PathAlias>,
     pub base_dir: String,
 }
@@ -225,6 +248,7 @@ impl ImportResolver {
         ImportResolver {
             aliases,
             base_dir: ts_base_dir.to_string(),
+            context: Arc::default(),
         }
     }
 
@@ -233,26 +257,29 @@ impl ImportResolver {
         if self.aliases.is_empty() || self.base_dir.is_empty() || imp.starts_with('.') {
             return String::new();
         }
-        resolve_path_alias(imp, &self.aliases, &self.base_dir)
+        self.context
+            .resolve_path_alias(imp, &self.aliases, &self.base_dir)
     }
 
     /// Resolves imp as imported from importer, or "".
     pub fn resolve(&self, importer: &str, imp: &str) -> String {
         if !self.aliases.is_empty() && !self.base_dir.is_empty() && !imp.starts_with('.') {
-            let r = resolve_path_alias(imp, &self.aliases, &self.base_dir);
+            let r = self
+                .context
+                .resolve_path_alias(imp, &self.aliases, &self.base_dir);
             if !r.is_empty() {
                 return r;
             }
         }
-        if !node::cache_enabled() {
-            return resolve_import_with(importer, imp, None);
+        if !self.context.enabled {
+            return self.context.resolve_import_with(importer, imp, None);
         }
         let key = format!("{}\x00{imp}", fpath::dir(importer));
-        if let Some(v) = IMPORT_MEMO.lock().unwrap().get(&key) {
+        if let Some(v) = self.context.imports.lock().unwrap().get(&key) {
             return v.clone();
         }
-        let v = resolve_import_with(importer, imp, None);
-        IMPORT_MEMO.lock().unwrap().insert(key, v.clone());
+        let v = self.context.resolve_import_with(importer, imp, None);
+        self.context.imports.lock().unwrap().insert(key, v.clone());
         v
     }
 }
@@ -262,96 +289,16 @@ pub fn resolve_import(importer: &str, imp: &str) -> String {
     ImportResolver::default().resolve(importer, imp)
 }
 
-/// Go's resolveImport: relative paths, `krate/*` packages, `#imports` and
-/// node_modules. None picks the default (production client) conditions.
 pub fn resolve_import_with(importer: &str, imp: &str, conds: Option<&Conditions>) -> String {
-    let dir = fpath::dir(importer);
-    if imp.starts_with('.') {
-        let resolved = fpath::clean(&fpath::join2(&dir, imp));
-        let ts = ts_source_for_js_specifier(&resolved);
-        if !ts.is_empty() {
-            return ts;
-        }
-        return resolve_file_or_dir(&resolved);
-    }
-    let r = resolve_krate_package(&dir, imp);
-    if !r.is_empty() {
-        return r;
-    }
-    let default;
-    let conds = match conds {
-        Some(c) => c,
-        None => {
-            default = Conditions::client(false);
-            &default
-        }
-    };
-    if imp.starts_with('#') {
-        return package_import(&dir, imp, conds);
-    }
-    node_module_with(&dir, imp, conds)
+    ResolutionContext::default().resolve_import_with(importer, imp, conds)
 }
 
-/// Maps a TypeScript ESM import written with a JS extension to the TS source
-/// beside it (tsc under node16/nodenext/bundler), or "".
 pub fn ts_source_for_js_specifier(path: &str) -> String {
-    let alts: &[&str] = match fpath::ext(path).to_ascii_lowercase().as_str() {
-        ".js" => &[".ts", ".tsx"],
-        ".jsx" => &[".tsx"],
-        ".mjs" => &[".mts"],
-        ".cjs" => &[".cts"],
-        _ => return String::new(),
-    };
-    let stem = &path[..path.len() - fpath::ext(path).len()];
-    for ext in alts {
-        let p = format!("{stem}{ext}");
-        if exists(&p) {
-            return p;
-        }
-    }
-    String::new()
+    ResolutionContext::default().ts_source_for_js_specifier(path)
 }
 
-/// Resolves imp through tsconfig path aliases, or "" (Go's resolvePathAlias).
 pub fn resolve_path_alias(imp: &str, aliases: &[PathAlias], ts_base_dir: &str) -> String {
-    for alias in aliases {
-        let prefix = alias.prefix.as_str();
-        if let Some(prefix_base) = prefix.strip_suffix("/*") {
-            if imp == prefix_base || imp.starts_with(&format!("{prefix_base}/")) {
-                let mut suffix = &imp[prefix_base.len()..];
-                if suffix.is_empty() {
-                    suffix = "/";
-                }
-                for target in &alias.targets {
-                    let mut tp = target.replacen('*', suffix, 1);
-                    if !fpath::is_abs(&tp) {
-                        tp = fpath::join2(ts_base_dir, &tp);
-                    }
-                    let tp = fpath::clean(&tp);
-                    let ts = ts_source_for_js_specifier(&tp);
-                    if !ts.is_empty() {
-                        return ts;
-                    }
-                    let found = resolve_file_or_dir(&tp);
-                    if !found.is_empty() {
-                        return found;
-                    }
-                }
-            }
-        } else if imp == prefix {
-            for target in &alias.targets {
-                let mut tp = target.clone();
-                if !fpath::is_abs(&tp) {
-                    tp = fpath::join2(ts_base_dir, &tp);
-                }
-                let found = resolve_file_or_dir(&fpath::clean(&tp));
-                if !found.is_empty() {
-                    return found;
-                }
-            }
-        }
-    }
-    String::new()
+    ResolutionContext::default().resolve_path_alias(imp, aliases, ts_base_dir)
 }
 
 /// Directory index files the bundler tries (Go's sourceIndexes).
@@ -367,61 +314,12 @@ pub const SOURCE_INDEXES: [&str; 9] = [
     "index.mdx",
 ];
 
-/// An exact file, then the path plus each extension, then a directory index
-/// (Go's resolveFileOrDir); "" when nothing matches.
 pub fn resolve_file_or_dir(path: &str) -> String {
-    let mut is_dir = false;
-    if exists(path) {
-        if !stat_path(path).is_dir {
-            return path.to_string();
-        }
-        is_dir = true;
-    }
-    for ext in SOURCE_EXTENSIONS {
-        let c = format!("{path}{ext}");
-        if exists(&c) {
-            return c;
-        }
-    }
-    if is_dir {
-        for index in SOURCE_INDEXES {
-            let c = fpath::join2(path, index);
-            if exists(&c) {
-                return c;
-            }
-        }
-    }
-    String::new()
+    ResolutionContext::default().resolve_file_or_dir(path)
 }
 
-/// Resolves `krate/<name>` and `@krate/<name>` to an index file of
-/// node_modules/@krate/<name>, walking up from importer_dir.
 pub fn resolve_krate_package(importer_dir: &str, imp: &str) -> String {
-    let name = imp
-        .strip_prefix("krate/")
-        .or_else(|| imp.strip_prefix("@krate/"))
-        .unwrap_or("");
-    if name.is_empty() {
-        return String::new();
-    }
-    let mut dir = importer_dir.to_string();
-    loop {
-        let pkg_dir = fpath::join(&[&dir, "node_modules", "@krate", name]);
-        if stat_path(&pkg_dir).exists {
-            for idx in ["index.tsx", "index.ts", "index.jsx", "index.js"] {
-                let c = fpath::join2(&pkg_dir, idx);
-                if exists(&c) {
-                    return c;
-                }
-            }
-        }
-        let parent = fpath::dir(&dir);
-        if parent == dir {
-            break;
-        }
-        dir = parent;
-    }
-    String::new()
+    ResolutionContext::default().resolve_krate_package(importer_dir, imp)
 }
 
 /// Whether imp names a package or a baseUrl-relative path (not relative,
@@ -465,4 +363,165 @@ pub fn package_name_of(spec: &str) -> String {
         return format!("{}/{}", parts[0], parts[1]);
     }
     parts[0].to_string()
+}
+
+impl ResolutionContext {
+    /// Go's resolveImport: relative paths, `krate/*` packages, `#imports` and
+    /// node_modules. None picks the default (production client) conditions.
+    pub fn resolve_import_with(
+        &self,
+        importer: &str,
+        imp: &str,
+        conds: Option<&Conditions>,
+    ) -> String {
+        let dir = fpath::dir(importer);
+        if imp.starts_with('.') {
+            let resolved = fpath::clean(&fpath::join2(&dir, imp));
+            let ts = self.ts_source_for_js_specifier(&resolved);
+            if !ts.is_empty() {
+                return ts;
+            }
+            return self.resolve_file_or_dir(&resolved);
+        }
+        let r = self.resolve_krate_package(&dir, imp);
+        if !r.is_empty() {
+            return r;
+        }
+        let default;
+        let conds = match conds {
+            Some(c) => c,
+            None => {
+                default = Conditions::client(false);
+                &default
+            }
+        };
+        if imp.starts_with('#') {
+            return self.package_import(&dir, imp, conds);
+        }
+        self.node_module_with(&dir, imp, conds)
+    }
+
+    /// Maps a TypeScript ESM import written with a JS extension to the TS source
+    /// beside it (tsc under node16/nodenext/bundler), or "".
+    pub fn ts_source_for_js_specifier(&self, path: &str) -> String {
+        let alts: &[&str] = match fpath::ext(path).to_ascii_lowercase().as_str() {
+            ".js" => &[".ts", ".tsx"],
+            ".jsx" => &[".tsx"],
+            ".mjs" => &[".mts"],
+            ".cjs" => &[".cts"],
+            _ => return String::new(),
+        };
+        let stem = &path[..path.len() - fpath::ext(path).len()];
+        for ext in alts {
+            let p = format!("{stem}{ext}");
+            if self.exists(&p) {
+                return p;
+            }
+        }
+        String::new()
+    }
+
+    /// Resolves imp through tsconfig path aliases, or "" (Go's resolvePathAlias).
+    pub fn resolve_path_alias(
+        &self,
+        imp: &str,
+        aliases: &[PathAlias],
+        ts_base_dir: &str,
+    ) -> String {
+        for alias in aliases {
+            let prefix = alias.prefix.as_str();
+            if let Some(prefix_base) = prefix.strip_suffix("/*") {
+                if imp == prefix_base || imp.starts_with(&format!("{prefix_base}/")) {
+                    let mut suffix = &imp[prefix_base.len()..];
+                    if suffix.is_empty() {
+                        suffix = "/";
+                    }
+                    for target in &alias.targets {
+                        let mut tp = target.replacen('*', suffix, 1);
+                        if !fpath::is_abs(&tp) {
+                            tp = fpath::join2(ts_base_dir, &tp);
+                        }
+                        let tp = fpath::clean(&tp);
+                        let ts = self.ts_source_for_js_specifier(&tp);
+                        if !ts.is_empty() {
+                            return ts;
+                        }
+                        let found = self.resolve_file_or_dir(&tp);
+                        if !found.is_empty() {
+                            return found;
+                        }
+                    }
+                }
+            } else if imp == prefix {
+                for target in &alias.targets {
+                    let mut tp = target.clone();
+                    if !fpath::is_abs(&tp) {
+                        tp = fpath::join2(ts_base_dir, &tp);
+                    }
+                    let found = self.resolve_file_or_dir(&fpath::clean(&tp));
+                    if !found.is_empty() {
+                        return found;
+                    }
+                }
+            }
+        }
+        String::new()
+    }
+
+    /// An exact file, then the path plus each extension, then a directory index
+    /// (Go's resolveFileOrDir); "" when nothing matches.
+    pub fn resolve_file_or_dir(&self, path: &str) -> String {
+        let mut is_dir = false;
+        if self.exists(path) {
+            if !self.stat_path(path).is_dir {
+                return path.to_string();
+            }
+            is_dir = true;
+        }
+        for ext in SOURCE_EXTENSIONS {
+            let c = format!("{path}{ext}");
+            if self.exists(&c) {
+                return c;
+            }
+        }
+        if is_dir {
+            for index in SOURCE_INDEXES {
+                let c = fpath::join2(path, index);
+                if self.exists(&c) {
+                    return c;
+                }
+            }
+        }
+        String::new()
+    }
+
+    /// Resolves `krate/<name>` and `@krate/<name>` to an index file of
+    /// node_modules/@krate/<name>, walking up from importer_dir.
+    pub fn resolve_krate_package(&self, importer_dir: &str, imp: &str) -> String {
+        let name = imp
+            .strip_prefix("krate/")
+            .or_else(|| imp.strip_prefix("@krate/"))
+            .unwrap_or("");
+        if name.is_empty() {
+            return String::new();
+        }
+        let mut dir = importer_dir.to_string();
+        loop {
+            let pkg_dir = fpath::join(&[&dir, "node_modules", "@krate", name]);
+            if self.stat_path(&pkg_dir).exists {
+                for idx in ["index.tsx", "index.ts", "index.jsx", "index.js"] {
+                    let c = fpath::join2(&pkg_dir, idx);
+                    if self.exists(&c) {
+                        return c;
+                    }
+                }
+            }
+            let parent = fpath::dir(&dir);
+            if parent == dir {
+                break;
+            }
+            dir = parent;
+        }
+        String::new()
+    }
 }

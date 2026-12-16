@@ -139,7 +139,8 @@ enum Parse {
     ArrayValue,
 }
 
-const MAX_NESTING_DEPTH: usize = 10000;
+// Validation is iterative. Bound recursive decode, serialization and drop.
+const MAX_NESTING_DEPTH: usize = 256;
 
 /// A port of Go's JSON scanner state machine, used only for validation.
 struct Scanner {
@@ -197,7 +198,7 @@ impl Scanner {
         if self.parse.len() <= MAX_NESTING_DEPTH {
             return true;
         }
-        self.error(c, "exceeded max depth")
+        self.error(c, "exceeded max depth (256)")
     }
 
     fn pop(&mut self) {
@@ -953,4 +954,29 @@ mod tests {
         let v = parse(br#""\ud83d\ude00 \ud800x""#).unwrap();
         assert_eq!(v, Json::String("\u{1F600} \u{FFFD}x".into()));
     }
+}
+
+#[test]
+fn bounded_depth_on_worker_stack() {
+    std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(|| {
+            for (open, close) in [("[", "]"), (r#"{"k":"#, "}")] {
+                for n in [MAX_NESTING_DEPTH, MAX_NESTING_DEPTH + 1, 10000] {
+                    let input = format!("{}0{}", open.repeat(n), close.repeat(n));
+                    let result = parse(input.as_bytes());
+                    if n > MAX_NESTING_DEPTH {
+                        assert!(result.unwrap_err().to_string().contains("max depth"));
+                    } else {
+                        let value = result.unwrap();
+                        assert_eq!(marshal(&value), input);
+                        drop(marshal_indent(&value));
+                        drop(value);
+                    }
+                }
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

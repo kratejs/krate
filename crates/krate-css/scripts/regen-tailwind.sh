@@ -24,10 +24,11 @@ fix="$crate/tests/fixtures/tailwind"
 zz="$comp/internal/css/zz_tailwind_dump_test.go"
 zzb="$comp/internal/build/zz_tailwind_project_test.go"
 work="$(mktemp -d "${TMPDIR:-$HOME/wt}/krate-tw-regen.XXXXXX")"
-cleanup() { rm -f "$zz" "$zzb"; rm -rf "$work"; }
+source "$here/../../regen-helper.sh"
+cleanup() { remove_dump_tests; rm -rf "$work"; }
 trap cleanup EXIT
-cp "$here/tailwind_zz_dump_test.go.txt" "$zz"
-cp "$here/tailwind_zz_project_test.go.txt" "$zzb"
+install_dump_test "$here/tailwind_zz_dump_test.go.txt" "$zz"
+install_dump_test "$here/tailwind_zz_project_test.go.txt" "$zzb"
 export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.1}"
 
 project() {

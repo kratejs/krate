@@ -74,11 +74,7 @@ fn golden_fixtures_match_go() {
         .filter(|p| p.is_dir())
         .collect();
     dirs.sort();
-    assert!(
-        dirs.len() >= 25,
-        "expected at least 25 fixtures, found {}",
-        dirs.len()
-    );
+    assert_eq!(dirs.len(), 78);
     let mut failures = Vec::new();
     for dir in &dirs {
         let case = load_case(dir);

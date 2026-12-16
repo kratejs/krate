@@ -189,7 +189,7 @@ fn load_ts_opts(
         warn.push(format!("tsconfig extends cycle at {abs}"));
         return None;
     }
-    let data = match std::fs::read(&abs) {
+    let data = match krate_jseval::read_regular(&abs) {
         Ok(d) => d,
         Err(e) => {
             warn.push(format!(

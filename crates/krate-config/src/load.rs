@@ -456,7 +456,7 @@ fn broken_tsconfig(dir: &str) -> Option<String> {
     let mut d = dir.to_string();
     loop {
         let p = paths::join2(&d, "tsconfig.json");
-        if let Ok(data) = std::fs::read(&p) {
+        if let Ok(data) = krate_jseval::read_regular(&p) {
             let lenient = crate::tsconfig_paths::strip_jsonc(&data);
             return json::check_valid(&lenient).is_err().then_some(p);
         }
@@ -509,7 +509,7 @@ fn imported_syntax_error(config_path: &str, err: &EvalFail) -> Option<Diagnostic
         {
             continue;
         }
-        let Ok(src) = std::fs::read(&file) else {
+        let Ok(src) = krate_jseval::read_regular(&file) else {
             continue;
         };
         if paths::ext(&file).eq_ignore_ascii_case(".json") {
@@ -818,7 +818,7 @@ fn export_entry(raw: Option<&Json>) -> String {
 }
 
 fn resolve_package_entry(base: &str) -> String {
-    let Ok(data) = std::fs::read(paths::join2(base, "package.json")) else {
+    let Ok(data) = krate_jseval::read_regular(paths::join2(base, "package.json")) else {
         return String::new();
     };
     let Ok(j) = json::parse(&data) else {
@@ -885,7 +885,7 @@ fn resolve_extends_path(dir: &str, spec: &str) -> Result<String, String> {
 /// Go's evaluateConfigJSON: .json files are read, the rest evaluated.
 fn evaluate_config_json(path: &str, opts: &LoadOptions) -> Result<Vec<u8>, EvalFail> {
     if paths::ext(path).eq_ignore_ascii_case(".json") {
-        return std::fs::read(path).map_err(|e| {
+        return krate_jseval::read_regular(path).map_err(|e| {
             EvalFail::Other(krate_jseval::EvalError::Engine {
                 message: go_read_error(path, &e),
             })
@@ -931,7 +931,7 @@ fn load_config_merged_inner(
             if matches!(err, EvalFail::Thrown(_) | EvalFail::Validation(_)) {
                 return Err(fail(format!("config {path}: {}", err.message(&opts.wd()))));
             }
-            let src = std::fs::read(path).unwrap_or_default();
+            let src = krate_jseval::read_regular(path).unwrap_or_default();
             if let Some(d) = config_syntax_error(path, &src) {
                 return Err(MergeErr::Fail(ConfigError::diag(d)));
             }
@@ -1017,7 +1017,7 @@ fn load_inner(
                 warnings.extend(unknown_key_warnings(&merged));
             }
             Err(MergeErr::StaticFallback(cause)) => {
-                let src = std::fs::read(&ts_path).unwrap_or_default();
+                let src = krate_jseval::read_regular(&ts_path).unwrap_or_default();
                 let text = String::from_utf8_lossy(&src);
                 match parse_ts_config(&text, &mut cfg) {
                     Ok(w) => warnings.extend(w),

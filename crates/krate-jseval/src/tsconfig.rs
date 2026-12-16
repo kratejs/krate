@@ -139,7 +139,7 @@ impl TsconfigCache {
         if let Some(hit) = self.by_file.borrow().get(&file) {
             return hit.clone().map_err(|()| ParseFail::Reported);
         }
-        let src = match std::fs::read_to_string(&file) {
+        let src = match crate::host::read_text(&file) {
             Ok(s) => s,
             Err(e)
                 if matches!(
@@ -258,7 +258,7 @@ impl TsconfigCache {
             }
             let pkg_dir = cur.join("node_modules").join(pkg_name);
             let mut join = cur.join("node_modules").join(spec);
-            if let Ok(data) = std::fs::read_to_string(pkg_dir.join("package.json"))
+            if let Ok(data) = crate::host::read_text(pkg_dir.join("package.json"))
                 && let Ok(pj) = serde_json::from_str::<Value>(&data)
             {
                 if let Some(ts) = pj.get("tsconfig").and_then(Value::as_str) {

@@ -7,10 +7,11 @@ here="$(cd "$(dirname "$0")" && pwd)"
 crate="$(dirname "$here")"
 comp="$(cd "$crate/../../packages/compiler" && pwd)"
 out="$(mktemp -d "${TMPDIR:-$HOME/wt}/krate-diag-regen.XXXXXX")"
-cleanup() { rm -f "$comp/internal/diag/zz_dump_test.go" "$comp/internal/escape/zz_dump_test.go"; rm -rf "$out"; }
+source "$here/../../regen-helper.sh"
+cleanup() { remove_dump_tests; rm -rf "$out"; }
 trap cleanup EXIT
-cp "$here/zz_dump_diag_test.go.txt" "$comp/internal/diag/zz_dump_test.go"
-cp "$here/zz_dump_escape_test.go.txt" "$comp/internal/escape/zz_dump_test.go"
+install_dump_test "$here/zz_dump_diag_test.go.txt" "$comp/internal/diag/zz_dump_test.go"
+install_dump_test "$here/zz_dump_escape_test.go.txt" "$comp/internal/escape/zz_dump_test.go"
 (cd "$comp" && KRATE_DUMP_DIR="$out" GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.1}" \
   go test ./internal/diag ./internal/escape -run ZZDump -count=1)
 mkdir -p "$crate/tests/fixtures"

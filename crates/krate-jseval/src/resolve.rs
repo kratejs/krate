@@ -97,7 +97,7 @@ pub(crate) enum Resolved {
 }
 
 /// Caller hook consulted before the built-in resolution (Go's
-/// `ResolveImport`): `(importer, specifier) -> Some(absolute path)`.
+/// `ResolveImport`): `(importer, specifier)` returns an optional absolute path.
 pub type ResolveHook = std::sync::Arc<dyn Fn(&Path, &str) -> Option<PathBuf> + Send + Sync>;
 
 pub(crate) struct ModuleResolver {
@@ -312,7 +312,7 @@ fn resolve_krate_entry_opt(base: &Path, spec: &str) -> Result<Option<PathBuf>, S
 }
 
 fn resolve_package_entry(pkg_dir: &Path, pkg: &str, sub: &str) -> Result<Option<PathBuf>, String> {
-    let data = std::fs::read_to_string(pkg_dir.join("package.json"))
+    let data = crate::host::read_text(pkg_dir.join("package.json"))
         .map_err(|e| format!("cannot resolve {pkg:?}: reading package.json: {e}"))?;
     let json: Value = serde_json::from_str(&data)
         .map_err(|e| format!("cannot resolve {pkg:?}: parsing package.json: {e}"))?;

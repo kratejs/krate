@@ -93,8 +93,9 @@ fn go_bail(key: &str, reason: &str) -> Option<Expect> {
         // esbuild scopes the function to its block.
         return Some(match fixture {
             "fn_in_block.ts" => Expect::Renamed(&[(79, "t3"), (90, "t3")]),
-            // Checked through the signals goldens in krate-css.
-            _ => Expect::Any,
+            "misc.tsx" => Expect::Renamed(&[]),
+            "shadow.tsx" => Expect::Renamed(&[(366, "t2"), (620, "tab2"), (635, "tab2")]),
+            _ => return None,
         });
     }
     None
@@ -103,13 +104,13 @@ fn go_bail(key: &str, reason: &str) -> Option<Expect> {
 enum Expect {
     Skipped(&'static str),
     Renamed(&'static [(u32, &'static str)]),
-    Any,
 }
 
 /// Rust renames these and Go does not, with the reason.
-const KNOWN_DIFFS: &[(&str, u32, &str)] = &[(
+const KNOWN_DIFFS: &[(&str, u32, &str, &str)] = &[(
     "crates/krate-frontend/tests/fixtures/rename/enum_refs.ts",
     70,
+    "E2",
     "Go folds `E.Green + 1` to a constant while lowering the enum",
 )];
 
@@ -166,15 +167,10 @@ fn check(golden: &Path, base: &Path) -> Counts {
                         failures.push(format!("{key}: want {want:?}, got {renamed:?}"));
                     }
                 }
-                Expect::Any => {
-                    if report.skipped.is_some() {
-                        failures.push(format!("{key}: skipped: {report:?}"));
-                    }
-                }
             }
             continue;
         }
-        let Some((report, mut renamed)) = got else {
+        let Some((report, renamed)) = got else {
             failures.push(format!("{key}: Rust parse failed, Go parsed it"));
             continue;
         };
@@ -189,16 +185,24 @@ fn check(golden: &Path, base: &Path) -> Counts {
             match name {
                 // Lowering placed two nodes here: the declaration of an enum
                 // or namespace and its closure parameter.
-                Value::Array(_) => {
-                    renamed.remove(&off);
+                Value::Array(names) => {
+                    assert_eq!(names.len(), 2);
+                    assert!(!renamed.contains_key(&off), "{key}:{off}");
+                    assert!(
+                        report.closures.iter().any(|(span, n)| span.start <= off
+                            && off < span.end
+                            && n == names[1].as_str().unwrap()),
+                        "{key}:{off}"
+                    );
                 }
                 _ => {
                     want_map.insert(off, name.as_str().unwrap().to_string());
                 }
             }
         }
-        for (k, off, _) in KNOWN_DIFFS {
-            if *k == key && renamed.remove(off).is_some() {
+        for (k, off, expected, _) in KNOWN_DIFFS {
+            if *k == key {
+                assert!(want_map.insert(*off, (*expected).into()).is_none());
                 known_seen += 1;
             }
         }

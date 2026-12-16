@@ -3,6 +3,7 @@
 (function (G, K) {
   'use strict';
   var def = K.def;
+  var clock = G.__krateClock;
   var timers = [];
   var timerSeq = 0;
   class Timeout {
@@ -20,7 +21,7 @@
     if (!(ms >= 1)) ms = 1;
     if (ms > 2147483647) ms = 1;
     var t = new Timeout(++timerSeq);
-    timers.push({ id: t._id, at: Date.now() + ms, fn: fn, args: args, repeat: repeat ? ms : 0, order: t._id });
+    timers.push({ id: t._id, at: clock() + ms, fn: fn, args: args, repeat: repeat ? ms : 0, order: t._id });
     return t;
   }
   function clearTimer(h) {
@@ -53,13 +54,13 @@
       if (!timers.length) return -1;
       var min = Infinity;
       for (var i = 0; i < timers.length; i++) if (timers[i].at < min) min = timers[i].at;
-      return Math.max(0, min - Date.now());
+      return Math.max(0, min - clock());
     },
     // Runs the earliest due timer only. The Go loop drains microtasks before
     // the next call, so a timer's promise callbacks run before the next timer,
     // as in Node and browsers.
     __krate_timers_run: function () {
-      var now = Date.now();
+      var now = clock();
       var t = null, idx = -1;
       for (var i = 0; i < timers.length; i++) {
         var c = timers[i];

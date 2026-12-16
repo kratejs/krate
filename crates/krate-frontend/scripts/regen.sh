@@ -10,11 +10,12 @@ repo="$(cd "$crate/../.." && pwd)"
 comp="$repo/packages/compiler"
 bundler_files=("$comp/internal/bundler/zz_dump_resolve_test.go" "$comp/internal/bundler/zz_dump_graph_test.go")
 build_file="$comp/internal/build/zz_dump_route_test.go"
-cleanup() { rm -f "${bundler_files[@]}" "$build_file"; }
+source "$here/../../regen-helper.sh"
+cleanup() { remove_dump_tests; }
 trap cleanup EXIT
-cp "$here/zz_dump_resolve_test.go.txt" "${bundler_files[0]}"
-cp "$here/zz_dump_graph_test.go.txt" "${bundler_files[1]}"
-cp "$here/zz_dump_route_test.go.txt" "$build_file"
+install_dump_test "$here/zz_dump_resolve_test.go.txt" "${bundler_files[0]}"
+install_dump_test "$here/zz_dump_graph_test.go.txt" "${bundler_files[1]}"
+install_dump_test "$here/zz_dump_route_test.go.txt" "$build_file"
 export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.1}"
 
 res="$crate/tests/fixtures/resolve"

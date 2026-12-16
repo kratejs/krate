@@ -4,7 +4,7 @@
 //! extension and index probing, and the memoized filesystem probes.
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use krate_config::json::{self, Json};
@@ -75,35 +75,36 @@ pub struct Stat {
     pub size: u64,
 }
 
-struct Caches {
+/// Filesystem snapshot for one build. Share via Arc and replace on rebuild.
+#[derive(Debug)]
+pub struct ResolutionContext {
+    pub(super) enabled: bool,
     stat: Mutex<HashMap<String, Stat>>,
     pkg: Mutex<HashMap<String, Arc<PkgJson>>>,
+    pub(super) imports: Mutex<HashMap<String, String>>,
 }
 
-static CACHES: LazyLock<Caches> = LazyLock::new(|| Caches {
-    stat: Mutex::new(HashMap::new()),
-    pkg: Mutex::new(HashMap::new()),
-});
+impl Default for ResolutionContext {
+    fn default() -> Self {
+        Self {
+            enabled: cache_enabled(),
+            stat: Mutex::default(),
+            pkg: Mutex::default(),
+            imports: Mutex::default(),
+        }
+    }
+}
+const _: fn() = || {
+    fn assert<T: Send + Sync>() {}
+    assert::<ResolutionContext>();
+};
 
-static CACHE_ENABLED: LazyLock<bool> =
-    LazyLock::new(|| std::env::var_os("KRATE_NO_RESOLVER_CACHE").is_none_or(|v| v.is_empty()));
-
-/// Whether the resolver memo is on (KRATE_NO_RESOLVER_CACHE unset).
 pub fn cache_enabled() -> bool {
-    *CACHE_ENABLED
+    std::env::var_os("KRATE_NO_RESOLVER_CACHE").is_none_or(|v| v.is_empty())
 }
 
-/// The cached stat of path; negative results are cached too.
 pub fn stat_path(path: &str) -> Stat {
-    if !cache_enabled() {
-        return stat_now(path);
-    }
-    if let Some(s) = CACHES.stat.lock().unwrap().get(path) {
-        return *s;
-    }
-    let s = stat_now(path);
-    CACHES.stat.lock().unwrap().insert(path.to_string(), s);
-    s
+    ResolutionContext::default().stat_path(path)
 }
 
 fn stat_now(path: &str) -> Stat {
@@ -118,15 +119,8 @@ fn stat_now(path: &str) -> Stat {
     }
 }
 
-/// Clears the stat and package.json memos. Call once per build.
-pub fn reset_caches() {
-    CACHES.stat.lock().unwrap().clear();
-    CACHES.pkg.lock().unwrap().clear();
-}
-
-/// Whether a file or directory exists at path.
 pub fn exists(path: &str) -> bool {
-    stat_path(path).exists
+    ResolutionContext::default().exists(path)
 }
 
 /// Extensions tried, in order, after an extensionless path.
@@ -201,48 +195,12 @@ fn default_conditions() -> Conditions {
     Conditions::client(false)
 }
 
-/// Resolves a bare npm specifier ("pkg", "@scope/pkg", "@scope/pkg/sub") by
-/// walking up from start_dir to node_modules/pkg. Returns the entry file's
-/// absolute path, or "" when nothing matches.
 pub fn node_module(start_dir: &str, spec: &str) -> String {
-    node_module_with(start_dir, spec, &default_conditions())
+    ResolutionContext::default().node_module(start_dir, spec)
 }
 
-/// node_module with an explicit condition set for `exports`.
 pub fn node_module_with(start_dir: &str, spec: &str, conds: &Conditions) -> String {
-    let (pkg, sub) = split_spec(spec);
-    if pkg.is_empty() {
-        return String::new();
-    }
-    let selfref = self_reference(start_dir, &pkg, &sub, conds);
-    if !selfref.is_empty() {
-        return selfref;
-    }
-    // Follow symlinks first: pnpm keeps a package's own dependencies next to
-    // its real directory in the virtual store.
-    let mut dir = fpath::eval_symlinks(start_dir).unwrap_or_else(|_| start_dir.to_string());
-    loop {
-        let mut base = fpath::join(&[&dir, "node_modules", &pkg]);
-        let s = stat_path(&base);
-        if s.exists && s.is_dir {
-            // A linked workspace package is project source: resolve through
-            // the link so it is not taken for a compiled dependency.
-            if !pkg.starts_with("@krate/")
-                && let Ok(real) = fpath::eval_symlinks(&base)
-                && real != base
-                && !fpath::to_slash(&real).contains("/node_modules/")
-            {
-                base = real;
-            }
-            return resolve_package(&base, &sub, conds);
-        }
-        let parent = fpath::dir(&dir);
-        if parent == dir {
-            break;
-        }
-        dir = parent;
-    }
-    String::new()
+    ResolutionContext::default().node_module_with(start_dir, spec, conds)
 }
 
 /// The `vendor` list of a package.json `krate` field: package-relative path
@@ -344,232 +302,16 @@ pub fn package_dir_of(path: &str) -> String {
     fpath::from_slash(&format!("{head}{}", parts[..n].join("/")))
 }
 
-/// The memoized package.json of a package directory.
 pub fn read_pkg_json(pkg_dir: &str) -> Arc<PkgJson> {
-    let p = fpath::join2(pkg_dir, "package.json");
-    if cache_enabled()
-        && let Some(c) = CACHES.pkg.lock().unwrap().get(&p)
-    {
-        return c.clone();
-    }
-    let pkg = Arc::new(match std::fs::read(&p) {
-        Ok(data) => PkgJson::parse(&data),
-        Err(_) => PkgJson::default(),
-    });
-    if cache_enabled() {
-        CACHES.pkg.lock().unwrap().insert(p, pkg.clone());
-    }
-    pkg
+    ResolutionContext::default().read_pkg_json(pkg_dir)
 }
 
-/// A package importing itself by name through `exports` (Node's
-/// self-reference), from the nearest package.json above start_dir.
-fn self_reference(start_dir: &str, pkg: &str, sub: &str, conds: &Conditions) -> String {
-    let mut dir = start_dir.to_string();
-    loop {
-        if stat_path(&fpath::join2(&dir, "package.json")).exists {
-            let pj = read_pkg_json(&dir);
-            if pj.name != pkg || pj.exports.is_none() {
-                return String::new();
-            }
-            return resolve_package(&dir, sub, conds);
-        }
-        let parent = fpath::dir(&dir);
-        if parent == dir || fpath::base(&dir) == "node_modules" {
-            return String::new();
-        }
-        dir = parent;
-    }
-}
-
-/// Resolves a package.json `imports` specifier ("#util") for a file in
-/// importer_dir against the nearest enclosing package.json, or "".
 pub fn package_import(importer_dir: &str, spec: &str, conds: &Conditions) -> String {
-    let mut dir = importer_dir.to_string();
-    loop {
-        if exists(&fpath::join2(&dir, "package.json")) {
-            let pkg = read_pkg_json(&dir);
-            let Some(imports) = pkg.imports.as_ref() else {
-                return String::new();
-            };
-            let (keys, m) = ordered_object(imports);
-            let mut best = String::new();
-            let mut mid = String::new();
-            if m.contains_key(spec) && !spec.contains('*') {
-                best = spec.to_string();
-            } else {
-                for pattern in &keys {
-                    let Some(star) = pattern.find('*') else {
-                        continue;
-                    };
-                    if !spec.starts_with(&pattern[..star])
-                        || !spec.ends_with(&pattern[star + 1..])
-                        || spec.len() < pattern.len() - 1
-                    {
-                        continue;
-                    }
-                    if best.is_empty() || pattern_key_less(pattern, &best) {
-                        best = pattern.clone();
-                        mid = spec[star..spec.len() - (pattern.len() - star - 1)].to_string();
-                    }
-                }
-            }
-            if best.is_empty() {
-                return String::new();
-            }
-            for cs in [conds.clone(), conds.with_require()] {
-                let Some(target) = pick_target(m.get(best.as_str()).copied(), &cs) else {
-                    continue;
-                };
-                if target.is_empty() {
-                    continue;
-                }
-                let target = target.replace('*', &mid);
-                if target.starts_with('.') {
-                    let f = resolve_file(&fpath::join2(&dir, &target));
-                    if !f.is_empty() {
-                        return f;
-                    }
-                    continue;
-                }
-                let f = node_module_with(&dir, &target, conds);
-                if !f.is_empty() {
-                    return f;
-                }
-            }
-            return String::new();
-        }
-        if fpath::dir(&dir) == dir {
-            return String::new();
-        }
-        dir = fpath::dir(&dir);
-    }
+    ResolutionContext::default().package_import(importer_dir, spec, conds)
 }
 
-/// Go's NodeModuleDir: node_module, kept for the plugin API.
 pub fn node_module_dir(start_dir: &str, spec: &str) -> String {
-    node_module(start_dir, spec)
-}
-
-/// Resolves a package directory (and optional subpath) to a file: `exports`
-/// first, then `browser`, `module`, `main`, then an index file.
-fn resolve_package(pkg_dir: &str, sub: &str, conds: &Conditions) -> String {
-    let pkg = read_pkg_json(pkg_dir);
-    if let Some(exports) = pkg.exports.as_ref() {
-        let file = resolve_exports(pkg_dir, exports, sub, conds);
-        if !file.is_empty() {
-            return file;
-        }
-    }
-
-    // Without a matching `exports`, a client build reads `browser`: a string
-    // replaces the entry, an object replaces single files.
-    let mut browser_entry = String::new();
-    let mut browser_map: Option<&Json> = None;
-    if conds.has("browser")
-        && let Some(b) = pkg.browser.as_ref()
-    {
-        match b {
-            Json::String(s) => browser_entry = s.clone(),
-            Json::Object(pairs) if !pairs.is_empty() => browser_map = Some(b),
-            _ => {}
-        }
-    }
-    let mapped = |file: String| -> String {
-        let Some(map) = browser_map else {
-            return file;
-        };
-        let Ok(rel) = fpath::rel(pkg_dir, &file) else {
-            return file;
-        };
-        let rel = format!("./{}", fpath::to_slash(&rel));
-        let stem = rel[..rel.len() - fpath::ext(&rel).len()].to_string();
-        for key in [rel.as_str(), stem.as_str()] {
-            if let Some(Json::String(to)) = map.get(key)
-                && !to.is_empty()
-            {
-                let repl = resolve_file(&fpath::join2(pkg_dir, to));
-                if !repl.is_empty() {
-                    return repl;
-                }
-            }
-        }
-        file
-    };
-
-    if !sub.is_empty() {
-        let candidate = fpath::join2(pkg_dir, &fpath::from_slash(sub));
-        let file = resolve_file(&candidate);
-        if !file.is_empty() {
-            return mapped(file);
-        }
-        return String::new();
-    }
-
-    for field in [
-        browser_entry.as_str(),
-        pkg.module.as_str(),
-        pkg.main.as_str(),
-    ] {
-        if field.is_empty() {
-            continue;
-        }
-        let file = resolve_file(&fpath::join2(pkg_dir, field));
-        if !file.is_empty() {
-            return mapped(file);
-        }
-    }
-    resolve_file(pkg_dir)
-}
-
-/// Resolves a subpath against `exports` (Node's algorithm), with a last
-/// "require" pass for CJS-only packages.
-fn resolve_exports(pkg_dir: &str, exports: &Json, sub: &str, conds: &Conditions) -> String {
-    let file = resolve_exports_with(pkg_dir, exports, sub, conds);
-    if !file.is_empty() {
-        return file;
-    }
-    resolve_exports_with(pkg_dir, exports, sub, &conds.with_require())
-}
-
-fn resolve_exports_with(pkg_dir: &str, exports: &Json, sub: &str, conds: &Conditions) -> String {
-    let (keys, m) = ordered_object(exports);
-    if !keys.iter().any(|k| k.starts_with('.')) {
-        // A string, array or bare conditions object describes the root only.
-        if !sub.is_empty() {
-            return String::new();
-        }
-        return target_file(pkg_dir, Some(exports), "", conds);
-    }
-    let key = if sub.is_empty() {
-        ".".to_string()
-    } else {
-        format!("./{sub}")
-    };
-    if let Some(raw) = m.get(key.as_str())
-        && !key.contains('*')
-    {
-        return target_file(pkg_dir, Some(raw), "", conds);
-    }
-    let mut best_key = String::new();
-    let mut best_mid = String::new();
-    for pattern in &keys {
-        let Some(star) = pattern.find('*') else {
-            continue;
-        };
-        let (prefix, suffix) = (&pattern[..star], &pattern[star + 1..]);
-        if key.len() < pattern.len() - 1 || !key.starts_with(prefix) || !key.ends_with(suffix) {
-            continue;
-        }
-        if best_key.is_empty() || pattern_key_less(pattern, &best_key) {
-            best_key = pattern.clone();
-            best_mid = key[prefix.len()..key.len() - suffix.len()].to_string();
-        }
-    }
-    if best_key.is_empty() {
-        return String::new();
-    }
-    target_file(pkg_dir, m.get(best_key.as_str()).copied(), &best_mid, conds)
+    ResolutionContext::default().node_module_dir(start_dir, spec)
 }
 
 /// Node's PATTERN_KEY_COMPARE: whether a is a better match than b.
@@ -599,23 +341,6 @@ fn ordered_object(v: &Json) -> (Vec<String>, HashMap<&str, &Json>) {
     (keys, vals)
 }
 
-/// Resolves an exports/imports target to a file under pkg_dir; mid replaces
-/// `*` for pattern keys.
-fn target_file(pkg_dir: &str, raw: Option<&Json>, mid: &str, conds: &Conditions) -> String {
-    let Some(target) = pick_target(raw, conds) else {
-        return String::new();
-    };
-    if target.is_empty() {
-        return String::new();
-    }
-    let target = if !mid.is_empty() || target.contains('*') {
-        target.replace('*', mid)
-    } else {
-        target
-    };
-    resolve_file(&fpath::join2(pkg_dir, &target))
-}
-
 /// Walks a target: a string is the answer, an array is tried in order and an
 /// object is scanned in key order for the first active condition. An explicit
 /// null blocks the path.
@@ -643,35 +368,8 @@ fn pick_target(raw: Option<&Json>, conds: &Conditions) -> Option<String> {
     }
 }
 
-/// Go's File: the path as given, with a source extension, or as a directory
-/// index; "" when none exists.
 pub fn file(candidate: &str) -> String {
-    resolve_file(candidate)
-}
-
-pub(crate) fn resolve_file(candidate: &str) -> String {
-    let candidate = fpath::clean(candidate);
-    // Exact file, then path plus extension, then a directory index, so
-    // Button.tsx beats a Button/ directory.
-    let s = stat_path(&candidate);
-    if s.exists && !s.is_dir {
-        return candidate;
-    }
-    for ext in SOURCE_EXTENSIONS {
-        let p = format!("{candidate}{ext}");
-        if exists(&p) {
-            return p;
-        }
-    }
-    if s.exists && s.is_dir {
-        for idx in INDEX_FILES {
-            let p = fpath::join2(&candidate, idx);
-            if exists(&p) {
-                return p;
-            }
-        }
-    }
-    String::new()
+    ResolutionContext::default().file(candidate)
 }
 
 /// Splits a package specifier into name and subpath.
@@ -699,37 +397,12 @@ pub(crate) fn split_spec(spec: &str) -> (String, String) {
     )
 }
 
-/// A package directory's entry file with the default (client) conditions.
 pub fn package_dir(pkg_dir: &str) -> String {
-    resolve_package(pkg_dir, "", &default_conditions())
+    ResolutionContext::default().package_dir(pkg_dir)
 }
 
-/// Whether path is a file of a compiled third-party package under
-/// node_modules (not project or Krate source).
 pub fn is_compiled_dependency(path: &str) -> bool {
-    let norm = fpath::to_slash(path);
-    let Some(i) = norm.rfind("/node_modules/") else {
-        return false;
-    };
-    let head = &norm[..i + "/node_modules/".len()];
-    let rest = &norm[head.len()..];
-    let parts: Vec<&str> = rest.split('/').collect();
-    let n = if rest.starts_with('@') { 2 } else { 1 };
-    if parts.len() <= n {
-        return !rest.starts_with("@krate/");
-    }
-    let pkg_dir = fpath::from_slash(&format!("{head}{}", parts[..n].join("/")));
-    let pkg = read_pkg_json(&pkg_dir);
-    if is_vendor_path(pkg.krate.as_ref(), &parts[n..].join("/")) {
-        return true;
-    }
-    if rest.starts_with("@krate/") || pkg.krate.is_some() {
-        return false;
-    }
-    match fpath::ext(&norm).to_ascii_lowercase().as_str() {
-        ".tsx" | ".ts" | ".mts" | ".cts" => norm.ends_with(".d.ts"),
-        _ => true,
-    }
+    ResolutionContext::default().is_compiled_dependency(path)
 }
 
 /// Node built-ins that resolve from a bare specifier. Prefix-only modules
@@ -798,4 +471,395 @@ pub fn is_node_builtin(spec: &str) -> bool {
         return !rest.is_empty();
     }
     NODE_BUILTINS.contains(&spec)
+}
+
+impl ResolutionContext {
+    /// The cached stat of path; negative results are cached too.
+    pub fn stat_path(&self, path: &str) -> Stat {
+        if !self.enabled {
+            return stat_now(path);
+        }
+        if let Some(s) = self.stat.lock().unwrap().get(path) {
+            return *s;
+        }
+        let s = stat_now(path);
+        self.stat.lock().unwrap().insert(path.to_string(), s);
+        s
+    }
+
+    /// Whether a file or directory exists at path.
+    pub fn exists(&self, path: &str) -> bool {
+        self.stat_path(path).exists
+    }
+
+    /// Resolves a bare npm specifier ("pkg", "@scope/pkg", "@scope/pkg/sub") by
+    /// walking up from start_dir to node_modules/pkg. Returns the entry file's
+    /// absolute path, or "" when nothing matches.
+    pub fn node_module(&self, start_dir: &str, spec: &str) -> String {
+        self.node_module_with(start_dir, spec, &default_conditions())
+    }
+
+    /// node_module with an explicit condition set for `exports`.
+    pub fn node_module_with(&self, start_dir: &str, spec: &str, conds: &Conditions) -> String {
+        let (pkg, sub) = split_spec(spec);
+        if pkg.is_empty() {
+            return String::new();
+        }
+        let selfref = self.self_reference(start_dir, &pkg, &sub, conds);
+        if !selfref.is_empty() {
+            return selfref;
+        }
+        // Follow symlinks first: pnpm keeps a package's own dependencies next to
+        // its real directory in the virtual store.
+        let mut dir = fpath::eval_symlinks(start_dir).unwrap_or_else(|_| start_dir.to_string());
+        loop {
+            let mut base = fpath::join(&[&dir, "node_modules", &pkg]);
+            let s = self.stat_path(&base);
+            if s.exists && s.is_dir {
+                // A linked workspace package is project source: resolve through
+                // the link so it is not taken for a compiled dependency.
+                if !pkg.starts_with("@krate/")
+                    && let Ok(real) = fpath::eval_symlinks(&base)
+                    && real != base
+                    && !fpath::to_slash(&real).contains("/node_modules/")
+                {
+                    base = real;
+                }
+                return self.resolve_package(&base, &sub, conds);
+            }
+            let parent = fpath::dir(&dir);
+            if parent == dir {
+                break;
+            }
+            dir = parent;
+        }
+        String::new()
+    }
+
+    /// The memoized package.json of a package directory.
+    pub fn read_pkg_json(&self, pkg_dir: &str) -> Arc<PkgJson> {
+        let p = fpath::join2(pkg_dir, "package.json");
+        if self.enabled
+            && let Some(c) = self.pkg.lock().unwrap().get(&p)
+        {
+            return c.clone();
+        }
+        let pkg = Arc::new(match std::fs::read(&p) {
+            Ok(data) => PkgJson::parse(&data),
+            Err(_) => PkgJson::default(),
+        });
+        if self.enabled {
+            self.pkg.lock().unwrap().insert(p, pkg.clone());
+        }
+        pkg
+    }
+
+    /// A package importing itself by name through `exports` (Node's
+    /// self-reference), from the nearest package.json above start_dir.
+    fn self_reference(&self, start_dir: &str, pkg: &str, sub: &str, conds: &Conditions) -> String {
+        let mut dir = start_dir.to_string();
+        loop {
+            if self.stat_path(&fpath::join2(&dir, "package.json")).exists {
+                let pj = self.read_pkg_json(&dir);
+                if pj.name != pkg || pj.exports.is_none() {
+                    return String::new();
+                }
+                return self.resolve_package(&dir, sub, conds);
+            }
+            let parent = fpath::dir(&dir);
+            if parent == dir || fpath::base(&dir) == "node_modules" {
+                return String::new();
+            }
+            dir = parent;
+        }
+    }
+
+    /// Resolves a package.json `imports` specifier ("#util") for a file in
+    /// importer_dir against the nearest enclosing package.json, or "".
+    pub fn package_import(&self, importer_dir: &str, spec: &str, conds: &Conditions) -> String {
+        let mut dir = importer_dir.to_string();
+        loop {
+            if self.exists(&fpath::join2(&dir, "package.json")) {
+                let pkg = self.read_pkg_json(&dir);
+                let Some(imports) = pkg.imports.as_ref() else {
+                    return String::new();
+                };
+                let (keys, m) = ordered_object(imports);
+                let mut best = String::new();
+                let mut mid = String::new();
+                if m.contains_key(spec) && !spec.contains('*') {
+                    best = spec.to_string();
+                } else {
+                    for pattern in &keys {
+                        let Some(star) = pattern.find('*') else {
+                            continue;
+                        };
+                        if !spec.starts_with(&pattern[..star])
+                            || !spec.ends_with(&pattern[star + 1..])
+                            || spec.len() < pattern.len() - 1
+                        {
+                            continue;
+                        }
+                        if best.is_empty() || pattern_key_less(pattern, &best) {
+                            best = pattern.clone();
+                            mid = spec[star..spec.len() - (pattern.len() - star - 1)].to_string();
+                        }
+                    }
+                }
+                if best.is_empty() {
+                    return String::new();
+                }
+                for cs in [conds.clone(), conds.with_require()] {
+                    let Some(target) = pick_target(m.get(best.as_str()).copied(), &cs) else {
+                        continue;
+                    };
+                    if target.is_empty() {
+                        continue;
+                    }
+                    let target = target.replace('*', &mid);
+                    if target.starts_with('.') {
+                        let f = self.resolve_file(&fpath::join2(&dir, &target));
+                        if !f.is_empty() {
+                            return f;
+                        }
+                        continue;
+                    }
+                    let f = self.node_module_with(&dir, &target, conds);
+                    if !f.is_empty() {
+                        return f;
+                    }
+                }
+                return String::new();
+            }
+            if fpath::dir(&dir) == dir {
+                return String::new();
+            }
+            dir = fpath::dir(&dir);
+        }
+    }
+
+    /// Go's NodeModuleDir: node_module, kept for the plugin API.
+    pub fn node_module_dir(&self, start_dir: &str, spec: &str) -> String {
+        self.node_module(start_dir, spec)
+    }
+
+    /// Resolves a package directory (and optional subpath) to a file: `exports`
+    /// first, then `browser`, `module`, `main`, then an index file.
+    fn resolve_package(&self, pkg_dir: &str, sub: &str, conds: &Conditions) -> String {
+        let pkg = self.read_pkg_json(pkg_dir);
+        if let Some(exports) = pkg.exports.as_ref() {
+            let file = self.resolve_exports(pkg_dir, exports, sub, conds);
+            if !file.is_empty() {
+                return file;
+            }
+        }
+
+        // Without a matching `exports`, a client build reads `browser`: a string
+        // replaces the entry, an object replaces single files.
+        let mut browser_entry = String::new();
+        let mut browser_map: Option<&Json> = None;
+        if conds.has("browser")
+            && let Some(b) = pkg.browser.as_ref()
+        {
+            match b {
+                Json::String(s) => browser_entry = s.clone(),
+                Json::Object(pairs) if !pairs.is_empty() => browser_map = Some(b),
+                _ => {}
+            }
+        }
+        let mapped = |file: String| -> String {
+            let Some(map) = browser_map else {
+                return file;
+            };
+            let Ok(rel) = fpath::rel(pkg_dir, &file) else {
+                return file;
+            };
+            let rel = format!("./{}", fpath::to_slash(&rel));
+            let stem = rel[..rel.len() - fpath::ext(&rel).len()].to_string();
+            for key in [rel.as_str(), stem.as_str()] {
+                if let Some(Json::String(to)) = map.get(key)
+                    && !to.is_empty()
+                {
+                    let repl = self.resolve_file(&fpath::join2(pkg_dir, to));
+                    if !repl.is_empty() {
+                        return repl;
+                    }
+                }
+            }
+            file
+        };
+
+        if !sub.is_empty() {
+            let candidate = fpath::join2(pkg_dir, &fpath::from_slash(sub));
+            let file = self.resolve_file(&candidate);
+            if !file.is_empty() {
+                return mapped(file);
+            }
+            return String::new();
+        }
+
+        for field in [
+            browser_entry.as_str(),
+            pkg.module.as_str(),
+            pkg.main.as_str(),
+        ] {
+            if field.is_empty() {
+                continue;
+            }
+            let file = self.resolve_file(&fpath::join2(pkg_dir, field));
+            if !file.is_empty() {
+                return mapped(file);
+            }
+        }
+        self.resolve_file(pkg_dir)
+    }
+
+    /// Resolves a subpath against `exports` (Node's algorithm), with a last
+    /// "require" pass for CJS-only packages.
+    fn resolve_exports(
+        &self,
+        pkg_dir: &str,
+        exports: &Json,
+        sub: &str,
+        conds: &Conditions,
+    ) -> String {
+        let file = self.resolve_exports_with(pkg_dir, exports, sub, conds);
+        if !file.is_empty() {
+            return file;
+        }
+        self.resolve_exports_with(pkg_dir, exports, sub, &conds.with_require())
+    }
+
+    fn resolve_exports_with(
+        &self,
+        pkg_dir: &str,
+        exports: &Json,
+        sub: &str,
+        conds: &Conditions,
+    ) -> String {
+        let (keys, m) = ordered_object(exports);
+        if !keys.iter().any(|k| k.starts_with('.')) {
+            // A string, array or bare conditions object describes the root only.
+            if !sub.is_empty() {
+                return String::new();
+            }
+            return self.target_file(pkg_dir, Some(exports), "", conds);
+        }
+        let key = if sub.is_empty() {
+            ".".to_string()
+        } else {
+            format!("./{sub}")
+        };
+        if let Some(raw) = m.get(key.as_str())
+            && !key.contains('*')
+        {
+            return self.target_file(pkg_dir, Some(raw), "", conds);
+        }
+        let mut best_key = String::new();
+        let mut best_mid = String::new();
+        for pattern in &keys {
+            let Some(star) = pattern.find('*') else {
+                continue;
+            };
+            let (prefix, suffix) = (&pattern[..star], &pattern[star + 1..]);
+            if key.len() < pattern.len() - 1 || !key.starts_with(prefix) || !key.ends_with(suffix) {
+                continue;
+            }
+            if best_key.is_empty() || pattern_key_less(pattern, &best_key) {
+                best_key = pattern.clone();
+                best_mid = key[prefix.len()..key.len() - suffix.len()].to_string();
+            }
+        }
+        if best_key.is_empty() {
+            return String::new();
+        }
+        self.target_file(pkg_dir, m.get(best_key.as_str()).copied(), &best_mid, conds)
+    }
+
+    /// Resolves an exports/imports target to a file under pkg_dir; mid replaces
+    /// `*` for pattern keys.
+    fn target_file(
+        &self,
+        pkg_dir: &str,
+        raw: Option<&Json>,
+        mid: &str,
+        conds: &Conditions,
+    ) -> String {
+        let Some(target) = pick_target(raw, conds) else {
+            return String::new();
+        };
+        if target.is_empty() {
+            return String::new();
+        }
+        let target = if !mid.is_empty() || target.contains('*') {
+            target.replace('*', mid)
+        } else {
+            target
+        };
+        self.resolve_file(&fpath::join2(pkg_dir, &target))
+    }
+
+    /// Go's File: the path as given, with a source extension, or as a directory
+    /// index; "" when none exists.
+    pub fn file(&self, candidate: &str) -> String {
+        self.resolve_file(candidate)
+    }
+
+    pub(crate) fn resolve_file(&self, candidate: &str) -> String {
+        let candidate = fpath::clean(candidate);
+        // Exact file, then path plus extension, then a directory index, so
+        // Button.tsx beats a Button/ directory.
+        let s = self.stat_path(&candidate);
+        if s.exists && !s.is_dir {
+            return candidate;
+        }
+        for ext in SOURCE_EXTENSIONS {
+            let p = format!("{candidate}{ext}");
+            if self.exists(&p) {
+                return p;
+            }
+        }
+        if s.exists && s.is_dir {
+            for idx in INDEX_FILES {
+                let p = fpath::join2(&candidate, idx);
+                if self.exists(&p) {
+                    return p;
+                }
+            }
+        }
+        String::new()
+    }
+
+    /// A package directory's entry file with the default (client) conditions.
+    pub fn package_dir(&self, pkg_dir: &str) -> String {
+        self.resolve_package(pkg_dir, "", &default_conditions())
+    }
+
+    /// Whether path is a file of a compiled third-party package under
+    /// node_modules (not project or Krate source).
+    pub fn is_compiled_dependency(&self, path: &str) -> bool {
+        let norm = fpath::to_slash(path);
+        let Some(i) = norm.rfind("/node_modules/") else {
+            return false;
+        };
+        let head = &norm[..i + "/node_modules/".len()];
+        let rest = &norm[head.len()..];
+        let parts: Vec<&str> = rest.split('/').collect();
+        let n = if rest.starts_with('@') { 2 } else { 1 };
+        if parts.len() <= n {
+            return !rest.starts_with("@krate/");
+        }
+        let pkg_dir = fpath::from_slash(&format!("{head}{}", parts[..n].join("/")));
+        let pkg = self.read_pkg_json(&pkg_dir);
+        if is_vendor_path(pkg.krate.as_ref(), &parts[n..].join("/")) {
+            return true;
+        }
+        if rest.starts_with("@krate/") || pkg.krate.is_some() {
+            return false;
+        }
+        match fpath::ext(&norm).to_ascii_lowercase().as_str() {
+            ".tsx" | ".ts" | ".mts" | ".cts" => norm.ends_with(".d.ts"),
+            _ => true,
+        }
+    }
 }

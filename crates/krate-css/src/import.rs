@@ -56,6 +56,8 @@ pub struct ImportOptions<'a> {
     pub root: String,
     /// Extra directories whose .css files may be imported from outside root.
     pub allow_roots: Vec<String>,
+    /// Trusted roots for bare package resolver results, including linked dependencies.
+    pub package_roots: Vec<String>,
     /// Maps a specifier that is not a relative file (a package path) to an
     /// absolute file, or None.
     pub resolve: Option<Box<ResolveFn<'a>>>,
@@ -383,13 +385,13 @@ impl Importer<'_> {
         let Some(abs) = self.locate(&stmt.target, dir) else {
             return (Vec::new(), true);
         };
-        if !self.allowed(&abs) {
+        let Some(real) = self.allowed(&abs, chain.last().map(String::as_str)) else {
             self.warn(format!(
                 "@import {tq} resolves to {abs}, outside the project root and the allowed import roots, and was not inlined (add its directory to cssImportRoots in krate.config, or import it through a package in node_modules)"
             ));
             return (Vec::new(), true);
-        }
-        if chain.contains(&abs) {
+        };
+        if chain.contains(&real) {
             self.warn(format!("circular @import of {tq} skipped"));
             return (Vec::new(), false);
         }
@@ -404,7 +406,7 @@ impl Importer<'_> {
             return (Vec::new(), true);
         }
         self.files += 1;
-        let data = match read_file(&abs) {
+        let data = match read_file(&real) {
             Ok(d) => d,
             Err(e) => {
                 self.import_failure(
@@ -424,7 +426,7 @@ impl Importer<'_> {
             None => data,
         };
         let mut next_chain = chain.to_vec();
-        next_chain.push(abs);
+        next_chain.push(real);
         if stmt.prelude.is_empty() {
             let hs = self.inline(out, &text, &idir, &next_chain);
             out.push(b'\n');
@@ -488,7 +490,7 @@ impl Importer<'_> {
             && let Some(p) = r(&t, dir)
             && !p.is_empty()
         {
-            self.via_package = !has_dot_dot_segment(&t);
+            self.via_package = !t.starts_with('.') && !has_dot_dot_segment(&t);
             return Some(p);
         }
         self.import_failure(
@@ -499,26 +501,20 @@ impl Importer<'_> {
         None
     }
 
-    fn allowed(&self, abs: &str) -> bool {
-        if within_path(&self.opts.root, abs) {
-            return true;
-        }
-        if fpath::to_slash(abs).contains("/node_modules/") {
-            return true;
-        }
-        if self.via_package {
-            return true;
-        }
-        if !eq_fold(fpath::ext(abs).as_bytes(), b".css") {
-            return false;
-        }
-        let Ok(real) = fpath::eval_symlinks(abs) else {
-            return false;
-        };
-        self.opts
-            .allow_roots
-            .iter()
-            .any(|r| fpath::eval_symlinks(r).is_ok_and(|rr| within_path(&rr, &real)))
+    fn allowed(&self, abs: &str, importer: Option<&str>) -> Option<String> {
+        let real = fpath::eval_symlinks(abs).ok()?;
+        let contains =
+            |root: &String| fpath::eval_symlinks(root).is_ok_and(|base| within_path(&base, &real));
+        let trusted = contains(&self.opts.root)
+            || self.opts.package_roots.iter().any(|root| {
+                fpath::eval_symlinks(root).is_ok_and(|base| {
+                    within_path(&base, &real)
+                        && (self.via_package || importer.is_some_and(|p| within_path(&base, p)))
+                })
+            })
+            || (eq_fold(fpath::ext(&real).as_bytes(), b".css")
+                && self.opts.allow_roots.iter().any(contains));
+        trusted.then_some(real)
     }
 }
 

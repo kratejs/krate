@@ -674,3 +674,56 @@ fn reports_every_unresolved_import_in_go_order() {
         json!({"v": 1})
     );
 }
+
+#[test]
+fn checked_timer_clock_and_timeout() {
+    let d = tempdir();
+    let src =
+        "Date.now=()=>NaN; await new Promise(r=>setTimeout(r,1)); globalThis.__krateEvalResult=42";
+    assert_eq!(run(d.path(), src), json!(42));
+    for n in ["NaN", "Infinity", "1e300"] {
+        let src = format!("globalThis.__krate_timers_next=()=>{n}; {src}");
+        assert!(
+            eval(&opts(d.path(), &src))
+                .unwrap_err()
+                .to_string()
+                .contains("invalid JavaScript timer delay")
+        );
+    }
+    let mut o = opts(d.path(), src);
+    o.source = "await new Promise(r=>setTimeout(r,60000))".into();
+    o.timeout = Some(std::time::Duration::from_millis(50));
+    assert!(matches!(eval(&o), Err(EvalError::Timeout { .. })));
+    o.timeout = Some(std::time::Duration::MAX);
+    assert!(eval(&o).is_err());
+}
+
+#[test]
+fn trusted_file_reads_are_bounded() {
+    let d = tempdir();
+    let root = d.path().join("app");
+    write(d.path(), "shared", "ok");
+    std::fs::File::create(d.path().join("large"))
+        .unwrap()
+        .set_len(64 * 1024 * 1024 + 1)
+        .unwrap();
+    for (p, msg) in [
+        ("../shared", ""),
+        ("..", "regular file"),
+        ("../large", "64 MiB"),
+    ] {
+        write(
+            &root,
+            "config.ts",
+            &format!(
+                "import fs from 'node:fs'; export default {{value:fs.readFileSync('{p}','utf8')}}"
+            ),
+        );
+        let r = eval_config(&root, "config.ts", HashMap::new());
+        if msg.is_empty() {
+            assert_eq!(r.unwrap()["value"], "ok");
+        } else {
+            assert!(r.unwrap_err().to_string().contains(msg));
+        }
+    }
+}

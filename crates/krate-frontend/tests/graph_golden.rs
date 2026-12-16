@@ -358,7 +358,6 @@ fn walk_all(project: &str, entries_dir: &Path, base: &str) -> BTreeMap<String, V
     let mut entries: Vec<PathBuf> = walk_files(entries_dir);
     entries.sort();
     for e in entries {
-        krate_frontend::resolve::reset_caches();
         let resolver = Resolver::from_config(&cfg);
         let entry = e.to_string_lossy().into_owned();
         let g = graph::discover_graph(

@@ -1,3 +1,7 @@
+//! Project configuration executes trusted code and may read shared files outside
+//! the project. Config and module reads accept regular files up to 64 MiB.
+//! A blocking system call can delay a timeout until the call returns.
+//!
 //! Embedded JavaScript/TypeScript evaluator, the Rust port of Go's
 //! `internal/jseval` on top of `packages/native/jsruntime`.
 //!
@@ -18,6 +22,7 @@
 mod compile;
 mod error;
 mod host;
+pub use host::read_regular;
 mod resolve;
 mod runtime;
 pub mod tiers;
@@ -137,19 +142,26 @@ pub(crate) fn memory_limit(opts: &Options) -> usize {
 }
 
 /// The wall-clock limit an evaluation uses.
-pub(crate) fn timeout(opts: &Options) -> Duration {
+pub(crate) fn timeout(opts: &Options) -> Result<Duration, EvalError> {
     if let Some(t) = opts.timeout {
-        return t;
+        return Ok(t);
     }
-    std::env::var("KRATE_JS_TIMEOUT")
-        .ok()
-        .and_then(|v| parse_go_duration(v.trim()))
-        .filter(|d| !d.is_zero())
-        .unwrap_or(DEFAULT_TIMEOUT)
+    let raw = std::env::var("KRATE_JS_TIMEOUT").unwrap_or_default();
+    parse_go_duration(raw.trim()).map(|d| d.filter(|v| !v.is_zero()).unwrap_or(DEFAULT_TIMEOUT))
 }
 
 /// Parses the Go duration forms KRATE_JS_TIMEOUT takes ("1h2m3.5s", "500ms").
-fn parse_go_duration(s: &str) -> Option<Duration> {
+fn parse_go_duration(s: &str) -> Result<Option<Duration>, EvalError> {
+    duration_seconds(s)
+        .map(|total| {
+            Duration::try_from_secs_f64(total).map_err(|_| EvalError::Engine {
+                message: "KRATE_JS_TIMEOUT is out of range".into(),
+            })
+        })
+        .transpose()
+}
+
+fn duration_seconds(s: &str) -> Option<f64> {
     if s.is_empty() {
         return None;
     }
@@ -176,7 +188,7 @@ fn parse_go_duration(s: &str) -> Option<Duration> {
         total += n * scale;
         rest = &rest[unit_end..];
     }
-    Some(Duration::from_secs_f64(total))
+    Some(total)
 }
 
 #[cfg(test)]
@@ -185,9 +197,19 @@ mod tests {
 
     #[test]
     fn go_durations() {
-        assert_eq!(parse_go_duration("30s"), Some(Duration::from_secs(30)));
-        assert_eq!(parse_go_duration("1m30s"), Some(Duration::from_secs(90)));
-        assert_eq!(parse_go_duration("250ms"), Some(Duration::from_millis(250)));
-        assert_eq!(parse_go_duration("10"), None);
+        assert!(parse_go_duration("999999999999999999999h").is_err());
+        assert_eq!(
+            parse_go_duration("30s").unwrap(),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(
+            parse_go_duration("1m30s").unwrap(),
+            Some(Duration::from_secs(90))
+        );
+        assert_eq!(
+            parse_go_duration("250ms").unwrap(),
+            Some(Duration::from_millis(250))
+        );
+        assert_eq!(parse_go_duration("10").unwrap(), None);
     }
 }

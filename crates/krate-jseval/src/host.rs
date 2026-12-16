@@ -179,6 +179,37 @@ pub(crate) fn is_export_ident(key: &str) -> bool {
         && !RESERVED.contains(&key)
 }
 
+const MAX_READ_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Reads a trusted config input, including a symlink to a regular file.
+pub fn read_regular(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, Read};
+    let path = path.as_ref();
+    let check = |m: std::fs::Metadata| {
+        if !m.is_file() {
+            return Err(Error::other("expected a regular file"));
+        }
+        if m.len() > MAX_READ_BYTES {
+            return Err(Error::other("file exceeds 64 MiB read limit"));
+        }
+        Ok(())
+    };
+    check(std::fs::metadata(path)?)?;
+    let file = std::fs::File::open(path)?;
+    check(file.metadata()?)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_READ_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_READ_BYTES {
+        return Err(Error::other("file exceeds 64 MiB read limit"));
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn read_text(path: impl AsRef<Path>) -> std::io::Result<String> {
+    String::from_utf8(read_regular(path)?)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

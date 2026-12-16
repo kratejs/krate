@@ -15,9 +15,10 @@ crate="$(dirname "$here")"
 repo="$(cd "$crate/../.." && pwd)"
 comp="$repo/packages/compiler"
 dump="$comp/internal/annotator/zz_signals_dump_test.go"
-cleanup() { rm -f "$dump"; }
+source "$here/../../regen-helper.sh"
+cleanup() { remove_dump_tests; }
 trap cleanup EXIT
-cp "$here/signals_zz_dump_test.go.txt" "$dump"
+install_dump_test "$here/signals_zz_dump_test.go.txt" "$dump"
 export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.1}"
 
 fixtures="$crate/tests/fixtures/signals"

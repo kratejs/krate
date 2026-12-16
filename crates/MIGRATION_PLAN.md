@@ -79,6 +79,7 @@ intact and serve as the live compatibility oracle throughout the migration.
     6, the bundler boundary.
   - Windows path semantics in `krate-config`.
 - **Known differences:**
+  - Config input is limited to 64 MiB per regular file and JSON nesting to 256 levels.
   - Thrown-error stack frames point at source positions, not bundle positions.
   - A dynamic `import()` is resolved when it runs, not ahead of time.
   - oxc syntax messages beyond the common ones are worded differently. The
@@ -117,6 +118,7 @@ intact and serve as the live compatibility oracle throughout the migration.
   files) match Go, regenerated with `crates/krate-frontend/scripts/regen.sh`;
   the five OSS apps match Go file by file and walk by walk.
 - **Known differences:**
+  - See Stage 3 for the enum and namespace rename comparison.
   - The script/module goal: like TypeScript, Rust treats any file with
     import/export as a strict module, where Go's JS mode stays sloppy.
   - Type-only import elision always applies in TS files. Go keeps value
@@ -154,7 +156,12 @@ intact and serve as the live compatibility oracle throughout the migration.
     app;
   - CSS signals on 253 components;
   - rename on 246 files.
-  All are byte-identical.
+  CSS goldens match byte for byte. Rename checks compare source offsets and
+  spellings where Go parses and renames the file. Go parser rejections are
+  counted separately and supported fallback cases have explicit Rust expectations.
+  For lowered enums and namespaces Rust keeps the declaration spelling and
+  records the renamed closure separately. In enum_refs.ts Rust retains the
+  E2 reference at offset 70 where Go folds the expression.
 - **Known differences:**
   - Inputs that panic in Go return normally in Rust.
   - Where Go iterates a map in random order (composes cycles), Rust uses

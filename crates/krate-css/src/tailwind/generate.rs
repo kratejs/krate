@@ -10,11 +10,12 @@ use super::keyframes::TwUsage;
 use super::legacy::{add_important, selector_suffix};
 use super::theme::{TailwindTheme, default_tailwind_theme};
 use super::util::{escape_class, nested_at_rule, split_decls, unsafe_rule_reason};
-use super::variant::{class_to_rule, parse_variants};
+use super::variant::{class_to_rule_in, parse_variants};
 
 /// Generation state over a borrowed theme. Go creates throwaway generators
 /// that share the theme's maps; this borrows the theme instead.
 pub struct Gen<'a> {
+    pub(super) stack: &'a [&'a str],
     pub theme: &'a TailwindTheme,
     pub strict: bool,
     pub unknown: Vec<String>,
@@ -25,6 +26,7 @@ pub struct Gen<'a> {
 impl<'a> Gen<'a> {
     pub fn new(theme: &'a TailwindTheme) -> Self {
         Gen {
+            stack: &[],
             theme,
             strict: false,
             unknown: Vec::new(),
@@ -46,7 +48,7 @@ impl<'a> Gen<'a> {
                     continue;
                 }
                 seen.insert(c.to_string());
-                let (text, key) = class_to_rule(c, self.theme);
+                let (text, key) = class_to_rule_in(c, self.theme, self.stack);
                 if text.is_empty() {
                     if self.strict {
                         self.unknown.push(c.to_string());
@@ -370,6 +372,7 @@ impl TailwindGenerator {
 
     fn run<R>(&mut self, f: impl FnOnce(&mut Gen<'_>) -> R) -> R {
         let mut g = Gen {
+            stack: &[],
             theme: &self.theme,
             strict: self.strict,
             unknown: std::mem::take(&mut self.unknown),

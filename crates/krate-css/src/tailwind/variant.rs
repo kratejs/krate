@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use super::container::container_utility_css;
-use super::custom::custom_utility;
+use super::custom::expand;
 use super::gostr::{StrMap, atoi, parse_float, to_lower};
 use super::legacy::{
     add_important, generate_css, negatable_root, negate_css, selector_suffix,
@@ -1105,6 +1105,14 @@ pub fn wrap_at_rules(sel: &str, decls: &str, ats: &[String]) -> String {
 
 /// classToRule converts one class to its rule text and sort key.
 pub fn class_to_rule(cls: &str, theme: &TailwindTheme) -> (String, String) {
+    class_to_rule_in(cls, theme, &[])
+}
+
+pub(super) fn class_to_rule_in(
+    cls: &str,
+    theme: &TailwindTheme,
+    stack: &[&str],
+) -> (String, String) {
     let pb = paren_to_bracket(cls);
     let (mut tokens, base, important) = split_class(&pb);
     if !theme.prefix.is_empty() {
@@ -1117,7 +1125,7 @@ pub fn class_to_rule(cls: &str, theme: &TailwindTheme) -> (String, String) {
         return (String::new(), String::new());
     }
     let imp = important || theme.important == "true";
-    let (mut css, custom) = match custom_utility(base, imp, theme) {
+    let (mut css, custom) = match expand(base, imp, theme, stack) {
         Some(c) => (c, true),
         None => (generate_css(base, theme), false),
     };

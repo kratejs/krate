@@ -32,6 +32,7 @@ pub struct TailwindConfig {
 /// TailwindOptions carries site config that influences generation.
 #[derive(Clone, Debug, Default)]
 pub struct TailwindOptions {
+    pub scan_session: std::sync::Arc<super::scanner::ScanSession>,
     pub scan_dirs: Vec<String>,
     pub content_overrides: Vec<String>,
     pub preflight: bool,
@@ -301,6 +302,7 @@ pub fn generate_tailwind_directives(
     }
     dirs.extend(d.sources.iter().cloned());
     let mut scanner = TailwindScanner::new(root);
+    scanner.session = opts.scan_session.clone();
     scanner.exclude = d.excludes.clone();
     scanner.names = custom_utility_roots(&generator.theme);
     let mut classes = scanner.scan_classes(&dirs, &files);

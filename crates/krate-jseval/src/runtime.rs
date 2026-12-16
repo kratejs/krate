@@ -53,6 +53,7 @@ const ASSET_EXTS: &[&str] = &[
 
 /// State shared by the loader and the host functions of one evaluation.
 struct State {
+    deadline: Instant,
     entry: PathBuf,
     cwd: PathBuf,
     virtual_files: HashMap<PathBuf, String>,
@@ -141,13 +142,16 @@ impl State {
 
     fn resolve_name(&self, base: &str, spec: &str, kind: ImportKind) -> Result<String, String> {
         let importer = self.importer(base);
-        let (resolved, native) = self.resolver.resolve(
-            importer,
-            spec,
-            kind,
-            &self.virtual_files,
-            self.hook.as_ref(),
-        )?;
+        let (resolved, native) = timed_io(self.deadline, || {
+            Ok(self.resolver.resolve(
+                importer,
+                spec,
+                kind,
+                &self.virtual_files,
+                self.hook.as_ref(),
+            ))
+        })
+        .map_err(|e| e.to_string())??;
         match resolved {
             Resolved::File(p) => {
                 let name = p.to_string_lossy().into_owned();
@@ -173,7 +177,9 @@ impl State {
         if self.jsx.import_source.is_some() || self.virtual_files.contains_key(path) {
             return Ok(ClassOptions::default());
         }
-        let settings = self.tsconfig.for_file(path);
+        let Ok(settings) = timed_io(self.deadline, || Ok(self.tsconfig.for_file(path))) else {
+            return Err(Vec::new());
+        };
         let errors = self.tsconfig.take_errors();
         if !errors.is_empty() {
             return Err(errors);
@@ -193,7 +199,8 @@ impl State {
         if let Some(src) = self.virtual_files.get(path) {
             return Ok(src.clone());
         }
-        std::fs::read_to_string(path).map_err(|e| format!("Could not read file: {e}"))
+        timed_io(self.deadline, || host::read_text(path))
+            .map_err(|e| format!("Could not read file: {e}"))
     }
 }
 
@@ -735,6 +742,12 @@ fn host_load<'js>(ctx: &Ctx<'js>, state: &State, name: &str) -> rquickjs::Result
 
 fn install<'js>(ctx: &Ctx<'js>, state: &Rc<State>, opts: &Options) -> rquickjs::Result<()> {
     register_hosts(ctx, state, opts.console.clone())?;
+    let origin = Instant::now();
+    ctx.globals().set(
+        "__krateClock",
+        Function::new(ctx.clone(), move || origin.elapsed().as_secs_f64() * 1000.0)?,
+    )?;
+    let deadline = state.deadline;
     for (name, src) in PRELUDE {
         run_script(ctx, &format!("krate:webapi/{name}.js"), src)?;
     }
@@ -756,22 +769,29 @@ fn install<'js>(ctx: &Ctx<'js>, state: &Rc<State>, opts: &Options) -> rquickjs::
         let cwd = state.cwd.clone();
         g.set(
             "__krateFsRead",
-            Function::new(ctx.clone(), move |p: String| {
-                std::fs::read_to_string(host::fs_path(&cwd, &p)).ok()
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, p: String| match timed_io(
+                deadline,
+                || host::read_text(host::fs_path(&cwd, &p)),
+            ) {
+                Ok(s) => Ok(Some(s)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(Exception::throw_message(&ctx, &e.to_string())),
             })?,
         )?;
         let cwd = state.cwd.clone();
         g.set(
             "__krateFsExists",
             Function::new(ctx.clone(), move |p: String| {
-                i32::from(host::fs_path(&cwd, &p).exists())
+                i32::from(
+                    timed_io(deadline, || host::fs_path(&cwd, &p).try_exists()).unwrap_or(false),
+                )
             })?,
         )?;
         let cwd = state.cwd.clone();
         g.set(
             "__krateFsStat",
             Function::new(ctx.clone(), move |p: String| {
-                std::fs::metadata(host::fs_path(&cwd, &p))
+                timed_io(deadline, || std::fs::metadata(host::fs_path(&cwd, &p)))
                     .ok()
                     .map(|m| if m.is_dir() { "d" } else { "f" })
             })?,
@@ -780,14 +800,17 @@ fn install<'js>(ctx: &Ctx<'js>, state: &Rc<State>, opts: &Options) -> rquickjs::
         g.set(
             "__krateFsReaddir",
             Function::new(ctx.clone(), move |p: String| {
-                std::fs::read_dir(host::fs_path(&cwd, &p)).ok().map(|rd| {
-                    let mut names: Vec<String> = rd
-                        .filter_map(|e| e.ok())
-                        .map(|e| e.file_name().to_string_lossy().into_owned())
-                        .collect();
-                    names.sort();
-                    names
+                timed_io(deadline, || {
+                    std::fs::read_dir(host::fs_path(&cwd, &p)).map(|rd| {
+                        let mut names: Vec<String> = rd
+                            .filter_map(|e| e.ok())
+                            .map(|e| e.file_name().to_string_lossy().into_owned())
+                            .collect();
+                        names.sort();
+                        names
+                    })
                 })
+                .ok()
             })?,
         )?;
         run_script(ctx, "krate:node/shims.js", NODE_SHIMS_JS)?;
@@ -835,7 +858,14 @@ pub(crate) fn run(opts: &Options) -> Result<String, EvalError> {
         .collect();
     virtual_files.insert(entry.clone(), opts.source.clone());
 
+    let limit = crate::timeout(opts)?;
+    let deadline = Instant::now()
+        .checked_add(limit)
+        .ok_or_else(|| EvalError::Engine {
+            message: "evaluation timeout is out of range".into(),
+        })?;
     let state = Rc::new(State {
+        deadline,
         entry: entry.clone(),
         cwd,
         virtual_files,
@@ -855,8 +885,6 @@ pub(crate) fn run(opts: &Options) -> Result<String, EvalError> {
         compile_error: RefCell::default(),
     });
 
-    let limit = crate::timeout(opts);
-    let deadline = Instant::now() + limit;
     let rt = Runtime::new().map_err(engine)?;
     let mem_limit = crate::memory_limit(opts);
     rt.set_memory_limit(mem_limit);
@@ -895,9 +923,8 @@ pub(crate) fn run(opts: &Options) -> Result<String, EvalError> {
                         };
                         rejected = Some(reason);
                     }
-                    // The entry never settled because a job failed: that
-                    // failure (typically out of memory) is the error.
-                    PromiseState::Pending if job_failure.is_some() => rejected = job_failure,
+                    // Timer hooks can fail after the entry settles.
+                    _ if job_failure.is_some() => rejected = job_failure,
                     _ => {}
                 }
             }
@@ -947,6 +974,9 @@ pub(crate) fn run(opts: &Options) -> Result<String, EvalError> {
         }
         result.ok_or(EvalError::NoResult)
     });
+    if Instant::now() >= deadline {
+        return Err(timeout_err());
+    }
     // Out of memory with the heap still full (the data stays reachable from
     // the module scope) leaves the engine unable to allocate the error or
     // the rejection: the exception is null, or dropped so that the entry
@@ -1025,22 +1055,34 @@ fn drive(
         if Instant::now() >= deadline || until(ctx) {
             return failed;
         }
-        let next: f64 = globals
+        let next: f64 = match globals
             .get::<_, Function>("__krate_timers_next")
             .and_then(|f| f.call(()))
-            .unwrap_or(-1.0);
-        if next < 0.0 {
+        {
+            Ok(next) => next,
+            Err(e) => return Some(caught(ctx, e)),
+        };
+        if next == -1.0 {
             return failed;
         }
-        let wait = Duration::from_secs_f64(next / 1000.0);
-        if Instant::now() + wait >= deadline {
-            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        let Ok(wait) = Duration::try_from_secs_f64(next / 1000.0) else {
+            return Some("invalid JavaScript timer delay".into());
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if wait >= remaining {
+            std::thread::sleep(remaining);
             return failed;
         }
         std::thread::sleep(wait);
-        let _ = globals
+        if Instant::now() >= deadline {
+            return failed;
+        }
+        if let Err(e) = globals
             .get::<_, Function>("__krate_timers_run")
-            .and_then(|f| f.call::<_, Value>(()));
+            .and_then(|f| f.call::<_, Value>(()))
+        {
+            return Some(caught(ctx, e));
+        }
     }
 }
 
@@ -1088,4 +1130,31 @@ fn format_duration(d: Duration) -> String {
     } else {
         format!("{}ms", d.as_millis())
     }
+}
+
+fn timed_io<T>(deadline: Instant, op: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {
+    let check = || {
+        if Instant::now() >= deadline {
+            Err(std::io::ErrorKind::TimedOut.into())
+        } else {
+            Ok::<_, std::io::Error>(())
+        }
+    };
+    check()?;
+    let result = op();
+    check()?;
+    result
+}
+
+#[test]
+fn host_io_checks_both_sides_of_deadline() {
+    assert!(timed_io::<()>(Instant::now(), || panic!()).is_err());
+    let deadline = Instant::now() + Duration::from_millis(5);
+    assert!(
+        timed_io(deadline, || {
+            std::thread::sleep(Duration::from_millis(10));
+            Ok(())
+        })
+        .is_err()
+    );
 }

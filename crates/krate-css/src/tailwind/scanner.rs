@@ -16,6 +16,7 @@ const MAX_GROUP_LEN: usize = 400;
 /// TailwindScanner extracts Tailwind class names from source files.
 #[derive(Clone, Debug, Default)]
 pub struct TailwindScanner {
+    pub session: Arc<ScanSession>,
     pub root: String,
     /// Absolute directories skipped during the scan (@source not).
     pub exclude: Vec<String>,
@@ -108,53 +109,45 @@ pub struct FileScan {
     pub decls: StrSet,
 }
 
+#[derive(Debug)]
 struct ScannedFile {
-    size: u64,
-    mtime: i128,
+    hash: u64,
     names: String,
     scan: Arc<FileScan>,
 }
 
-static SCANNED_FILES: LazyLock<Mutex<HashMap<String, ScannedFile>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn cache_get(path: &str, st: FileStamp, names: &str) -> Option<Arc<FileScan>> {
-    let m = SCANNED_FILES.lock().ok()?;
-    let f = m.get(path)?;
-    if f.size != st.size || f.mtime != st.mtime || f.names != names {
-        return None;
-    }
-    Some(f.scan.clone())
+/// Share across scanners in a build or watch session.
+#[derive(Debug, Default)]
+pub struct ScanSession {
+    files: Mutex<HashMap<String, ScannedFile>>,
 }
 
-fn cache_put(path: &str, st: FileStamp, names: &str, scan: Arc<FileScan>) {
-    if let Ok(mut m) = SCANNED_FILES.lock() {
-        m.insert(
-            path.to_string(),
-            ScannedFile {
-                size: st.size,
-                mtime: st.mtime,
-                names: names.to_string(),
-                scan,
-            },
-        );
+const _: fn() = || {
+    fn assert<T: Send + Sync>() {}
+    assert::<ScanSession>();
+};
+
+impl ScanSession {
+    pub fn invalidate(&self, path: &str) {
+        self.files.lock().unwrap().remove(path);
+    }
+
+    fn get(&self, path: &str, hash: u64, names: &str) -> Option<Arc<FileScan>> {
+        let files = self.files.lock().unwrap();
+        let f = files.get(path)?;
+        (f.hash == hash && f.names == names).then(|| f.scan.clone())
+    }
+
+    pub fn scan_cached(&self, path: &str, names: &str) -> bool {
+        std::fs::read(path).is_ok_and(|bytes| self.get(path, content_hash(&bytes), names).is_some())
     }
 }
 
-/// Reports whether the scan cache holds an entry for path that is still
-/// valid for its current size, modification time and the names signature.
-pub fn scan_cached(path: &str, names: &str) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    cache_get(path, stamp(&meta), names).is_some()
-}
-
-/// Drops every cached file scan (tests use it to start clean).
-pub fn reset_scan_cache() {
-    if let Ok(mut m) = SCANNED_FILES.lock() {
-        m.clear();
-    }
+fn content_hash(data: &[u8]) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut hasher = DefaultHasher::new();
+    hasher.write(data);
+    hasher.finish()
 }
 
 /// namesSignature identifies a set of utility names.
@@ -181,26 +174,34 @@ impl TailwindScanner {
         let names = names_signature(&self.names);
         let exclude = self.exclude.clone();
         let own_names = self.names.clone();
-        let mut visit = |path: &str, st: FileStamp, this: &mut Self| {
+        let mut visit = |path: &str, _: FileStamp, this: &mut Self| {
             if exclude
                 .iter()
                 .any(|ex| super::directives::within_path(ex, path))
             {
                 return;
             }
-            let scan = match cache_get(path, st, &names) {
+            let Ok(data) = std::fs::read(path) else {
+                return;
+            };
+            let hash = content_hash(&data);
+            let scan = match this.session.get(path, hash, &names) {
                 Some(s) => s,
                 None => {
-                    let Ok(data) = std::fs::read(path) else {
-                        return;
-                    };
                     let mut fs = FileScan {
                         tokens: candidate_tokens_names(&data, Some(&own_names)),
                         ..Default::default()
                     };
                     collect_vars_bytes(&data, &mut fs.refs, &mut fs.decls);
                     let fs = Arc::new(fs);
-                    cache_put(path, st, &names, fs.clone());
+                    this.session.files.lock().unwrap().insert(
+                        path.to_owned(),
+                        ScannedFile {
+                            hash,
+                            names: names.clone(),
+                            scan: fs.clone(),
+                        },
+                    );
                     fs
                 }
             };

@@ -17,9 +17,10 @@ comp="$repo/packages/compiler"
 fix="$crate/tests/fixtures/core"
 zz="$comp/internal/css/zz_dump_core_test.go"
 work="$(mktemp -d "${TMPDIR:-$HOME/wt}/krate-css-regen.XXXXXX")"
-cleanup() { rm -f "$zz"; rm -rf "$work"; }
+source "$here/../../regen-helper.sh"
+cleanup() { remove_dump_tests; rm -rf "$work"; }
 trap cleanup EXIT
-cp "$here/zz_dump_core_test.go.txt" "$zz"
+install_dump_test "$here/zz_dump_core_test.go.txt" "$zz"
 export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.1}"
 
 python3 "$here/gen_core_cases.py" "$fix/cases.json"
