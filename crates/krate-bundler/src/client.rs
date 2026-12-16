@@ -48,6 +48,9 @@ pub struct Stylesheet {
 /// that needs them (`Send + Sync`).
 pub struct ClientCompiler {
     tiers: Arc<TierAnalyzer>,
+    /// The runtime's manifest: names it lists are imported through the
+    /// trimmed facade, not @krate/runtime's index.
+    manifest: Option<Arc<RuntimeManifest>>,
     /// Pages and layouts: Krate modules whatever they import.
     entries: BTreeSet<String>,
     modules: Mutex<BTreeMap<String, Arc<CompiledModule>>>,
@@ -55,9 +58,14 @@ pub struct ClientCompiler {
 }
 
 impl ClientCompiler {
-    pub fn new(tiers: Arc<TierAnalyzer>, entries: BTreeSet<String>) -> Self {
+    pub fn new(
+        tiers: Arc<TierAnalyzer>,
+        entries: BTreeSet<String>,
+        manifest: Option<Arc<RuntimeManifest>>,
+    ) -> Self {
         ClientCompiler {
             tiers,
+            manifest,
             entries,
             modules: Mutex::default(),
             styles: Mutex::default(),
@@ -94,7 +102,12 @@ impl ClientCompiler {
         let code = code.unwrap_or(blanked);
         let code = with_builtin_imports(path, &code).unwrap_or(code);
         let client = match client::compile_module(path, &code) {
-            Ok(m) => m,
+            Ok(mut m) => {
+                if let Some(manifest) = &self.manifest {
+                    through_facade(&mut m, manifest);
+                }
+                m
+            }
             Err(errs) => {
                 diagnostics.extend(errs.into_iter().map(|d| {
                     if d.file.is_empty() {
@@ -160,6 +173,71 @@ impl ClientCompiler {
             .expect("styles")
             .insert(path.to_owned(), sheet.clone());
         Some(sheet)
+    }
+}
+
+/// Moves the names a compiled module imports from `@krate/runtime` that
+/// the trimmed runtime has (createSignal, ...) to its `krate:runtime`
+/// facade: importing the package's index would bundle every module it
+/// re-exports that has side effects.
+fn through_facade(m: &mut ClientModule, manifest: &RuntimeManifest) {
+    use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
+    if !m.code.contains("@krate/runtime") {
+        return;
+    }
+    let alloc = oxc_allocator::Allocator::default();
+    let ret = oxc_parser::Parser::new(&alloc, &m.code, oxc_span::SourceType::mjs()).parse();
+    if ret.diagnostics.has_errors() {
+        return;
+    }
+    let mut edits: Vec<(u32, u32, String)> = Vec::new();
+    for s in &ret.program.body {
+        let Statement::ImportDeclaration(d) = s else {
+            continue;
+        };
+        if d.source.value.as_str() != Some("@krate/runtime") {
+            continue;
+        }
+        let Some(specs) = &d.specifiers else { continue };
+        let mut facade = Vec::new();
+        let mut rest = Vec::new();
+        for sp in specs {
+            match sp {
+                ImportDeclarationSpecifier::ImportSpecifier(sp) => {
+                    let imported = sp.imported.name().to_string();
+                    let text = format!("{imported} as {}", sp.local.name);
+                    if manifest.module_of(&imported).is_some() {
+                        m.runtime.insert(imported);
+                        facade.push(text);
+                    } else {
+                        rest.push(text);
+                    }
+                }
+                _ => {
+                    rest.clear();
+                    facade.clear();
+                    break;
+                }
+            }
+        }
+        if facade.is_empty() {
+            continue;
+        }
+        let mut text = format!(
+            "import {{ {} }} from \"{}\";",
+            facade.join(", "),
+            client::RUNTIME_SPECIFIER
+        );
+        if !rest.is_empty() {
+            text.push_str(&format!(
+                "\nimport {{ {} }} from \"@krate/runtime\";",
+                rest.join(", ")
+            ));
+        }
+        edits.push((d.span.start, d.span.end, text));
+    }
+    for (start, end, text) in edits.into_iter().rev() {
+        m.code.replace_range(start as usize..end as usize, &text);
     }
 }
 

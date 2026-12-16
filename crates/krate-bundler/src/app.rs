@@ -195,6 +195,8 @@ pub struct CompiledPage {
     pub islands: Vec<IslandUse>,
     /// Pages rendered per request get a server bundle.
     pub request_time: bool,
+    /// An async page (server component): no hydration entry.
+    pub server_only: bool,
     /// For each layout: it takes its children as its parameter
     /// (`function Layout(children)`).
     pub layout_children: Vec<bool>,
@@ -294,7 +296,11 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
         .flat_map(|p| p.layouts.iter().chain(std::iter::once(&p.source)))
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
-    let compiler = Arc::new(ClientCompiler::new(tiers.clone(), entries));
+    let compiler = Arc::new(ClientCompiler::new(
+        tiers.clone(),
+        entries,
+        Some(Arc::new(manifest.clone())),
+    ));
     let ctx = IrContext::default();
 
     // Pages, in parallel; results in route order.
@@ -399,7 +405,7 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
     req.self_resolve = runtime_self_resolve(&cfg.runtime_dist);
     req.alias = krate_compat_alias();
     req.define = vec![("process.env.NODE_ENV".into(), "\"production\"".into())];
-    for c in &compiled {
+    for c in compiled.iter().filter(|c| !c.server_only) {
         let id = format!("krate:entry/{}", c.page.slug);
         let island_entries: BTreeMap<Tier, String> = [Tier::Preact, Tier::React]
             .into_iter()
@@ -419,7 +425,11 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
             module: id,
         });
     }
-    let client = bundler.bundle(&req)?;
+    let client = if req.entries.is_empty() {
+        BundleOutput::default()
+    } else {
+        bundler.bundle(&req)?
+    };
     diagnostics.extend(client.warnings.iter().cloned());
     timings.push(("client", t2.elapsed()));
 
@@ -504,13 +514,24 @@ fn compile_page(
         }
     }
     set.load_imports(&alloc, &ctx.tiers, &KrateLoader { tiers, compiler });
+    // An async page is a server component: it renders on the server and
+    // ships no hydration code of its own.
+    let server_only = entry.is_some_and(|e| {
+        let m = set.get(e);
+        m.components
+            .entry()
+            .is_some_and(|id| match m.components.get(id).function {
+                krate_ir::analysis::FunctionRef::Function(f) => f.r#async,
+                krate_ir::analysis::FunctionRef::Arrow(a) => a.r#async,
+            })
+    });
 
     // Client modules (and their islands), for every module the page
     // reaches through Krate code.
     let mut islands: BTreeMap<(String, u32), Island> = BTreeMap::new();
     let mut modules = Vec::new();
-    for m in set.modules() {
-        if m.path.ends_with(".css") {
+    for (i, m) in set.modules().iter().enumerate() {
+        if m.path.ends_with(".css") || (server_only && Some(i) == entry) {
             continue;
         }
         let c = compiler.compile(m.path, &std::fs::read_to_string(m.path).unwrap_or_default());
@@ -601,13 +622,7 @@ fn compile_page(
     if let Some(entry) = entry {
         let m = set.get(entry);
         let route = krate_frontend::graph::route_exports(m.program, m.source, m.path);
-        request_time = route.render_mode.0 != krate_frontend::graph::RenderMode::Ssg
-            || m.components
-                .entry()
-                .is_some_and(|id| match m.components.get(id).function {
-                    krate_ir::analysis::FunctionRef::Function(f) => f.r#async,
-                    krate_ir::analysis::FunctionRef::Arrow(a) => a.r#async,
-                });
+        request_time = route.render_mode.0 != krate_frontend::graph::RenderMode::Ssg || server_only;
         match compile_page_in(ctx, &alloc, &set, entry, &layout_ids) {
             Ok(ir) => {
                 let uses_cell = std::cell::RefCell::new(Vec::new());
@@ -650,6 +665,7 @@ fn compile_page(
         modules,
         islands: uses,
         request_time,
+        server_only,
         layout_children,
         diagnostics,
     }
@@ -931,10 +947,16 @@ fn write_page(
     ssr: &BTreeMap<String, String>,
     compiler: &ClientCompiler,
 ) -> Result<BuiltPage, Vec<Diagnostic>> {
-    let entry = client
-        .entry(&c.page.slug)
-        .ok_or_else(|| vec![Diagnostic::error(format!("no entry for {}", c.page.route))])?;
-    let scripts = client.static_closure(&entry.path);
+    let entry = if c.server_only {
+        None
+    } else {
+        Some(
+            client
+                .entry(&c.page.slug)
+                .ok_or_else(|| vec![Diagnostic::error(format!("no entry for {}", c.page.route))])?,
+        )
+    };
+    let scripts = entry.map_or_else(Vec::new, |e| client.static_closure(&e.path));
     let mut island_scripts = Vec::new();
     let mut counts = BTreeMap::new();
     for tier in [Tier::Preact, Tier::React] {
@@ -1028,9 +1050,11 @@ fn write_page(
     for s in scripts.iter().skip(1) {
         head.push_str(&format!("<link rel=\"modulepreload\" href=\"/{s}\">\n"));
     }
+    let script = entry.map_or_else(String::new, |e| {
+        format!("<script type=\"module\" src=\"/{}\"></script>\n", e.path)
+    });
     let html = format!(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>Krate App</title>\n{head}</head>\n<body>\n<div id=\"root\">{body}</div>\n<script type=\"module\" src=\"/{}\"></script>\n</body>\n</html>\n",
-        entry.path
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>Krate App</title>\n{head}</head>\n<body>\n<div id=\"root\">{body}</div>\n{script}</body>\n</html>\n"
     );
     write_file(&cfg.out_dir.join(&c.page.html_file), html.as_bytes())?;
     Ok(BuiltPage {
