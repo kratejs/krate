@@ -51,6 +51,9 @@ pub struct ClientCompiler {
     /// The runtime's manifest: names it lists are imported through the
     /// trimmed facade, not @krate/runtime's index.
     manifest: Option<Arc<RuntimeManifest>>,
+    /// Once the facade is generated, the names it exports: modules
+    /// compiled after that (while bundling) only move those.
+    facade: std::sync::OnceLock<BTreeSet<String>>,
     /// Pages and layouts: Krate modules whatever they import.
     entries: BTreeSet<String>,
     modules: Mutex<BTreeMap<String, Arc<CompiledModule>>>,
@@ -66,6 +69,7 @@ impl ClientCompiler {
         ClientCompiler {
             tiers,
             manifest,
+            facade: std::sync::OnceLock::new(),
             entries,
             modules: Mutex::default(),
             styles: Mutex::default(),
@@ -104,7 +108,11 @@ impl ClientCompiler {
         let client = match client::compile_module(path, &code) {
             Ok(mut m) => {
                 if let Some(manifest) = &self.manifest {
-                    through_facade(&mut m, manifest);
+                    let sealed = self.facade.get();
+                    through_facade(&mut m, |n| match sealed {
+                        Some(names) => names.contains(n),
+                        None => manifest.module_of(n).is_some(),
+                    });
                 }
                 m
             }
@@ -137,6 +145,11 @@ impl ClientCompiler {
             .entry(path.to_owned())
             .or_insert(m)
             .clone()
+    }
+
+    /// Records the names the runtime facade exports (see `facade`).
+    pub fn seal_facade(&self, names: BTreeSet<String>) {
+        let _ = self.facade.set(names);
     }
 
     /// Every module compiled so far, by path.
@@ -180,7 +193,7 @@ impl ClientCompiler {
 /// the trimmed runtime has (createSignal, ...) to its `krate:runtime`
 /// facade: importing the package's index would bundle every module it
 /// re-exports that has side effects.
-fn through_facade(m: &mut ClientModule, manifest: &RuntimeManifest) {
+fn through_facade(m: &mut ClientModule, in_facade: impl Fn(&str) -> bool) {
     use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
     if !m.code.contains("@krate/runtime") {
         return;
@@ -206,7 +219,7 @@ fn through_facade(m: &mut ClientModule, manifest: &RuntimeManifest) {
                 ImportDeclarationSpecifier::ImportSpecifier(sp) => {
                     let imported = sp.imported.name().to_string();
                     let text = format!("{imported} as {}", sp.local.name);
-                    if manifest.module_of(&imported).is_some() {
+                    if in_facade(&imported) {
                         m.runtime.insert(imported);
                         facade.push(text);
                     } else {

@@ -1,0 +1,23 @@
+{
+  "/": "CSS signals (showIf) are not lowered by the Rust pipeline yet: the client adds the attribute the server HTML lacks",
+  "/csssignals/": "CSS signals (showIf) are not lowered by the Rust pipeline yet",
+  "/component-keyboard/": "@krate/components compound components (Tabs.Trigger) fail in the client compiler: trigger is not a function",
+  "/components-demo/": "@krate/components compound components (Tabs.Trigger) fail in the client compiler: trigger is not a function",
+  "/tabs-demo/": "@krate/components compound components (Tabs.Trigger) fail in the client compiler: trigger is not a function",
+  "/overlay-control/": "@krate/components overlay handles (close) fail in the client compiler",
+  "/overlay-novalue/": "@krate/components overlay handles (close) fail in the client compiler",
+  "/ui-demo/": "@krate/components overlay handles (close) fail in the client compiler",
+  "/zerojs-demo/": "uses the Go compiler's zero-JS components as globals (<Tabs> without an import)",
+  "/decorators/": "TC39 decorators are not lowered (oxc 0.163 has legacy decorators only; see Stage 1)",
+  "/react-demo/": "class names from cva() and cn() of @krate/runtime are not computed at build time (package code is not evaluated) and cva variants fail on the client",
+  "/react-dashboard/": "cva variants of @krate/runtime fail on the client",
+  "/react-forms/": "class names from cva() and cn() of @krate/runtime are not computed at build time (package code is not evaluated)",
+  "/edge-cases/": "list rows and an API fetch region are rendered again by the client instead of adopted",
+  "/jsx-values/": "JSX-valued regions are rendered again by the client instead of adopted",
+  "/react-suspense/": "Suspense content is rendered again by the client (by design, as in the browser differential)",
+  "/react-keys/": "keyed rows added on the client that the server render left out",
+  "/react-branches/": "a branch row added on the client that the server render left out",
+  "/syntax-robustness/": "list rows added on the client that the server render left out",
+  "/interactive-demo/": "regions the build could not render are created on the client",
+  "/react-class/": "the error boundary demo logs the error it catches, as React does, and its fallback replaces server markup"
+}

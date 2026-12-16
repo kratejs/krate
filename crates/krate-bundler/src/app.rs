@@ -384,6 +384,7 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
     let (prelude, prelude_names) = krate_renderer::runtime::trimmed_prelude(&usage.names);
     let mut usage = usage;
     usage.names.extend(prelude_names);
+    compiler.seal_facade(usage.names.clone());
     let facade = runtime_facade(&usage, &manifest, &cfg.runtime_dist).map_err(|missing| {
         vec![Diagnostic::error(format!(
             "runtime exports not found in krate-features.json: {}",
@@ -585,6 +586,11 @@ fn compile_page(
             }
         }
     }
+    // Modules the client bundle reaches beyond the ones the build
+    // evaluates (workspace packages with source, such as
+    // @krate/components): compiled now, so the runtime facade has the
+    // names they use.
+    precompile_imports(&modules, tiers, compiler);
     for (path, errs) in &set.errors {
         for e in errs {
             diagnostics.push(
@@ -668,6 +674,57 @@ fn compile_page(
         server_only,
         layout_children,
         diagnostics,
+    }
+}
+
+/// Compiles, transitively, the project and workspace source modules that
+/// `start` imports and the Krate client bundle will load (by their real
+/// paths, as the bundler sees them).
+fn precompile_imports(start: &[String], tiers: &TierAnalyzer, compiler: &ClientCompiler) {
+    let mut queue: Vec<String> = start.to_vec();
+    let mut seen: BTreeSet<String> = start.iter().cloned().collect();
+    while let Some(path) = queue.pop() {
+        let Ok(source) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let alloc = Allocator::default();
+        let st =
+            oxc_span::SourceType::from_path(&path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+        let ret = oxc_parser::Parser::new(&alloc, &source, st).parse();
+        if ret.diagnostics.has_errors() {
+            continue;
+        }
+        let info = krate_frontend::graph::module_info(&ret.program, &source, &path);
+        for r in &info.imports {
+            if r.type_only
+                || krate_renderer::client::is_api_source(&r.specifier)
+                    && r.specifier != "@krate/components"
+                    && !r.specifier.starts_with("@krate/components/")
+            {
+                continue;
+            }
+            let Some(target) = tiers.resolve(&path, &r.specifier) else {
+                continue;
+            };
+            let real = std::fs::canonicalize(&target)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or(target);
+            if in_node_modules(&real)
+                || !crate::tiers::is_script(&real)
+                || real.ends_with(".d.ts")
+                || Path::new(&real)
+                    .components()
+                    .any(|c| c.as_os_str() == "dist")
+                || compiler.tier(&real) != Tier::Krate
+                || !seen.insert(real.clone())
+            {
+                continue;
+            }
+            if let Ok(src) = std::fs::read_to_string(&real) {
+                compiler.compile(&real, &src);
+                queue.push(real);
+            }
+        }
     }
 }
 
