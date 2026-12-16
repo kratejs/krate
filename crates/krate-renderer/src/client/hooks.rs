@@ -248,7 +248,8 @@ impl<'a> Lower<'a, '_> {
                 }
             }
             Api::UseId => {
-                let f = self.cl("useId");
+                // ids.js: the server's id while hydrating.
+                let f = self.cl("krateUseId");
                 let call = self.g.call(f, vec![]);
                 vec![stmt(self, call)]
             }

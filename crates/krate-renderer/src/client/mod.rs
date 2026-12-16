@@ -11,7 +11,7 @@
 //!
 //! Compiled modules import the runtime as `krate:runtime` (its exports,
 //! as `$name`) and the client helpers as `krate:client` (`$$name`, see
-//! prelude.js). The bundler maps both specifiers; the names each module
+//! prelude.js and ids.js). The bundler maps both specifiers; the names each module
 //! imports are reported, which is what runtime trimming works from.
 
 mod api;
@@ -42,8 +42,9 @@ pub use api::{Api, is_api_source};
 pub const RUNTIME_SPECIFIER: &str = "krate:runtime";
 /// The specifier of the client helpers (prelude.js).
 pub const CLIENT_SPECIFIER: &str = "krate:client";
-/// The client helpers module.
-pub const PRELUDE: &str = include_str!("prelude.js");
+/// The client helpers module: prelude.js, then the useId helpers of
+/// ids.js.
+pub const PRELUDE: &str = concat!(include_str!("prelude.js"), include_str!("ids.js"));
 
 /// A compiled client module.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -162,6 +163,13 @@ pub fn compile_module(path: &str, source: &str) -> Result<ClientModule, Vec<Diag
 /// The hydration entry of a page: hydrates `#root` with the default
 /// export of `page_specifier`, adopting the server-rendered markup.
 pub fn hydration_entry(page_specifier: &str) -> ClientModule {
+    hydration_entry_with_ids(page_specifier, None)
+}
+
+/// [`hydration_entry`] for a page whose server render called `useId`:
+/// `ids` are the server ids in call order ([`krate_ir::PageIr::ids`]), which
+/// the same calls take while hydrating, so the markup keeps them.
+pub fn hydration_entry_with_ids(page_specifier: &str, ids: Option<&[String]>) -> ClientModule {
     let alloc = Allocator::default();
     let g = build::Gen::new(&alloc);
     let page = ImportDeclarationSpecifier::new_import_default_specifier(
@@ -183,11 +191,25 @@ pub fn hydration_entry(page_specifier: &str) -> ClientModule {
         ImportOrExportKind::Value,
         &g,
     ));
-    let import_client = g.import(CLIENT_SPECIFIER, &[("hydrateRoot", "$$hydrateRoot")]);
-    let call = g.call(
+    let ids = ids.filter(|ids| !ids.is_empty());
+    let mut helpers = vec![("hydrateRoot", "$$hydrateRoot")];
+    if ids.is_some() {
+        helpers.push(("krateHydrateIds", "$$krateHydrateIds"));
+    }
+    let import_client = g.import(CLIENT_SPECIFIER, &helpers);
+    let mut call = g.call(
         g.id("$$hydrateRoot"),
         vec![g.id("$Page"), g.object(vec![]), g.str("root")],
     );
+    if let Some(ids) = ids {
+        call = g.call(
+            g.id("$$krateHydrateIds"),
+            vec![
+                g.array(ids.iter().map(|id| g.str(id)).collect()),
+                g.arrow(&[], call),
+            ],
+        );
+    }
     let program = Program::new(
         SPAN,
         SourceType::mjs(),
@@ -201,7 +223,7 @@ pub fn hydration_entry(page_specifier: &str) -> ClientModule {
     ClientModule {
         code: Codegen::new().build(&program).code,
         runtime: BTreeSet::new(),
-        client: ["hydrateRoot".to_owned()].into_iter().collect(),
+        client: helpers.iter().map(|(n, _)| (*n).to_owned()).collect(),
         diagnostics: Vec::new(),
     }
 }

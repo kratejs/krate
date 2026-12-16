@@ -3,6 +3,10 @@
     "severity": "P2",
     "reason": "[render-count] the render counter kept in a ref of the memo child that gets an inline handler stays at 1: React re-renders that child on every parent render, Krate does not re-run component bodies (as in the Go list). Handlers, logs and the useCallback child match"
   },
+  "r18/hook_useid": {
+    "severity": "P2",
+    "reason": "[id-format] hydration keeps the ids of the server HTML, React's server ids (_R_1_, _R_2_), as react-dom's hydrateRoot does; the oracle client-renders with createRoot, whose ids are _r_0_, _r_1_. Ids are unique and the label/aria links work on both sides; the field mounted after hydration gets a client id (_r_0_)"
+  },
   "r18/ref_callback_inline_list_reorder": {
     "severity": "P2",
     "reason": "[ref-callback] React detaches and re-attaches the inline callback refs of every list row on each re-render; Krate re-binds a row's ref when its own render changes, so the order of detach/attach calls differs (as in the Go list). The refs held after each step match"

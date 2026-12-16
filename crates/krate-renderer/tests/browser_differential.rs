@@ -14,6 +14,14 @@
 //! Fixtures that declare `expectBuildDiagnostic` must make the compiler
 //! report a matching code instead.
 //!
+//! Adoption: for the fixtures that use class components, `React.lazy` or
+//! `useId`, the Krate page is also loaded with a probe
+//! (scripts/adoption.mjs) that checks hydration adopts the server markup:
+//! no element created or removed and no attribute changed. Fixtures with
+//! `<Suspense>` are not probed (the client renders a boundary's content
+//! again by design), nor those whose server HTML is listed in
+//! tests/fixtures/nojs_divergences.json.
+//!
 //! Known divergences are listed in tests/fixtures/browser_divergences.json
 //! (fixture to {severity, reason}). Only two kinds may be listed: "P2"
 //! with one of the Go list's P2 kinds as the reason prefix, and "server"
@@ -41,6 +49,8 @@ use krate_renderer::html::{HtmlOptions, render_page};
 use krate_renderer::runtime::{RuntimeManifest, RuntimeUsage};
 use oxc_allocator::Allocator;
 use serde_json::{Value, json};
+
+mod features;
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -172,17 +182,20 @@ fn compile_modules(gen_dir: &Path) -> BTreeMap<PathBuf, (PathBuf, ClientModule)>
     out
 }
 
-/// The page's server HTML from krate-ir.
-fn page_html(path: &Path) -> String {
+/// The page's server HTML from krate-ir, and its server ids for hydration.
+fn page_html(path: &Path) -> (String, Option<Vec<String>>) {
     let ctx = IrContext::default();
     let alloc = Allocator::default();
     let src = std::fs::read_to_string(path).expect("source");
     let Ok(module) = Module::parse(&alloc, &path.to_string_lossy(), &src, &ctx.tiers) else {
-        return String::new();
+        return (String::new(), None);
     };
     match compile_page(&ctx, &alloc, &module, &[]) {
-        Ok(ir) => render_page(&ir, HtmlOptions::default()),
-        Err(_) => String::new(),
+        Ok(ir) => (
+            render_page(&ir, HtmlOptions::default()),
+            ir.ids().map(<[String]>::to_vec),
+        ),
+        Err(_) => (String::new(), None),
     }
 }
 
@@ -382,8 +395,9 @@ fn react_browser_differential() {
         let build = work.join("build").join(&fx.name);
         std::fs::create_dir_all(&kdir).expect("mkdir");
         std::fs::create_dir_all(&build).expect("mkdir");
-        std::fs::write(kdir.join("index.html"), shell(&page_html(&fx.path))).expect("write");
-        let entry = client::hydration_entry(&fx.path.to_string_lossy());
+        let (html, ids) = page_html(&fx.path);
+        std::fs::write(kdir.join("index.html"), shell(&html)).expect("write");
+        let entry = client::hydration_entry_with_ids(&fx.path.to_string_lossy(), ids.as_deref());
         std::fs::write(build.join("entry.js"), &entry.code).expect("write");
         let mut used = RuntimeUsage::of(
             modules
@@ -535,7 +549,7 @@ fn react_browser_differential() {
         std::fs::write(path, s).expect("report");
     }
 
-    let mut failures = Vec::new();
+    let mut failures = adoption_failures(&work, &www, &fixtures, &plan);
     let mut matched = 0;
     let mut listed_p2 = 0;
     for fx in &fixtures {
@@ -575,4 +589,88 @@ fn react_browser_differential() {
         failures.len()
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct Adoption {
+    created: Vec<String>,
+    removed: Vec<String>,
+    attrs: Vec<String>,
+    errors: Vec<String>,
+    probed: bool,
+}
+
+/// Loads the built Krate pages of the fixtures that use class components,
+/// `React.lazy` or `useId` (Suspense aside) with the adoption probe.
+fn adoption_failures(
+    work: &Path,
+    www: &Path,
+    fixtures: &[&Fixture],
+    plan: &[Value],
+) -> Vec<String> {
+    // Pages whose server HTML is known to lack content (tests/nojs.rs).
+    let nojs_listed: BTreeMap<String, String> = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/nojs_divergences.json"),
+        )
+        .expect("nojs_divergences.json"),
+    )
+    .expect("json");
+    let pages: Vec<String> = fixtures
+        .iter()
+        .filter(|fx| plan.iter().any(|p| p["name"] == fx.name.as_str()))
+        .filter(|fx| {
+            let src = std::fs::read_to_string(&fx.path).expect("fixture");
+            features::uses_features(&src)
+                && !src.contains("Suspense")
+                && !nojs_listed.contains_key(&fx.name)
+        })
+        .map(|fx| format!("k/{}", fx.name))
+        .collect();
+    if pages.is_empty() {
+        return Vec::new();
+    }
+    let plan_path = work.join("adoption.json");
+    let out_path = work.join("adoption-out.json");
+    std::fs::write(
+        &plan_path,
+        serde_json::to_string(&json!({ "root": www, "pages": pages })).expect("json"),
+    )
+    .expect("write");
+    let out = Command::new("node")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/adoption.mjs"))
+        .arg(&plan_path)
+        .arg(&out_path)
+        .output()
+        .expect("node adoption.mjs");
+    assert!(
+        out.status.success(),
+        "adoption.mjs failed: {}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut results: BTreeMap<String, Adoption> =
+        serde_json::from_str(&std::fs::read_to_string(&out_path).expect("adoption out"))
+            .expect("json");
+    let mut failures = Vec::new();
+    for page in &pages {
+        let a = results.remove(page).unwrap_or_default();
+        if !a.probed || !a.created.is_empty() || !a.removed.is_empty() || !a.attrs.is_empty() {
+            failures.push(format!(
+                "{}: hydration did not adopt the server markup: created {:?}, removed {:?}, attributes changed {:?}, errors {:?}",
+                &page[2..],
+                a.created,
+                a.removed,
+                a.attrs,
+                a.errors
+            ));
+        }
+    }
+    eprintln!(
+        "adoption: {} pages probed, {} re-created server markup",
+        pages.len(),
+        failures.len()
+    );
+    failures
 }

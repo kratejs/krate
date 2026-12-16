@@ -52,16 +52,19 @@ pub struct RenderedPage {
 pub fn render_page(ctx: &IrContext, page: &PageSource) -> RenderedPage {
     let alloc = Allocator::default();
     let mut diagnostics = Vec::new();
-    let html = match Module::parse(&alloc, &page.path, &page.source, &ctx.tiers) {
+    let (html, ids) = match Module::parse(&alloc, &page.path, &page.source, &ctx.tiers) {
         Ok(module) => match compile_page(ctx, &alloc, &module, &[]) {
-            Ok(ir) => html::render_page(&ir, html::HtmlOptions::default()),
+            Ok(ir) => (
+                html::render_page(&ir, html::HtmlOptions::default()),
+                ir.ids().map(<[String]>::to_vec),
+            ),
             Err(e) => {
                 diagnostics.push(Diagnostic::error(e.to_string()).with_span(&page.path, 0, 0));
-                String::new()
+                (String::new(), None)
             }
         },
         // The client compiler reports the syntax errors.
-        Err(_) => String::new(),
+        Err(_) => (String::new(), None),
     };
     let module = match client::compile_module(&page.path, &page.source) {
         Ok(m) => m,
@@ -71,7 +74,7 @@ pub fn render_page(ctx: &IrContext, page: &PageSource) -> RenderedPage {
         }
     };
     diagnostics.extend(module.diagnostics.iter().cloned());
-    let entry = client::hydration_entry(&page.path);
+    let entry = client::hydration_entry_with_ids(&page.path, ids.as_deref());
     let usage = RuntimeUsage::of([&module, &entry]);
     RenderedPage {
         html,

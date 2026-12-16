@@ -827,6 +827,7 @@ dependencies = [
  "oxc_transformer",
  "rayon",
  "rustc-hash",
+ "scraper",
  "serde",
  "serde_json",
 ]
