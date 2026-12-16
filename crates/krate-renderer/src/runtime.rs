@@ -152,6 +152,30 @@ impl RuntimeUsage {
     }
 }
 
+/// The client helpers module with its runtime imports limited to `names`
+/// (the page's [`RuntimeUsage`]): helpers that need other names are not
+/// reached by the page, and a bundler drops them, so the runtime modules
+/// behind those names are not bundled either.
+pub fn trimmed_prelude(names: &BTreeSet<String>) -> String {
+    let alloc = Allocator::default();
+    let ret = Parser::new(&alloc, PRELUDE, SourceType::mjs()).parse();
+    let mut program = ret.program;
+    for s in program.body.iter_mut() {
+        if let Statement::ImportDeclaration(d) = s
+            && d.source.value.as_str() == Some(crate::client::RUNTIME_SPECIFIER)
+            && let Some(specs) = &mut d.specifiers
+        {
+            specs.retain(|sp| match sp {
+                ImportDeclarationSpecifier::ImportSpecifier(sp) => {
+                    names.contains(sp.imported.name().as_str())
+                }
+                _ => true,
+            });
+        }
+    }
+    oxc_codegen::Codegen::new().build(&program).code
+}
+
 /// Every runtime export the client helpers module imports. A bundle of
 /// the helpers must resolve all of them; tree-shaking drops the ones the
 /// page's helpers do not reach.

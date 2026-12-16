@@ -1119,22 +1119,28 @@ impl<'a> Visit<'a> for Dynamic<'_, 'a, '_> {
 impl<'a> VisitMut<'a> for Lower<'a, '_> {
     fn visit_program(&mut self, program: &mut Program<'a>) {
         walk_mut::walk_program(self, program);
-        // API imports are replaced by the runtime.
+        // API imports are replaced by the runtime; other names an API module
+        // exports (`cn` from @krate/runtime, say) stay imported from it.
         let imports = self.imports;
-        program.body.retain(|s| match s {
+        program.body.retain_mut(|s| match s {
             Statement::ImportDeclaration(d) => {
                 let src = d.source.value.as_str().unwrap_or("");
-                !super::api::is_api_source(src)
-                    || d.specifiers.as_ref().is_some_and(|specs| {
-                        specs.iter().any(|sp| {
-                            let sym = sp.local().symbol_id.get();
-                            sym.is_some_and(|s| imports.kind(s) == Some(ImportKind::Other))
-                        }) && false
-                    })
+                if !super::api::is_api_source(src) {
+                    return true;
+                }
+                let Some(specs) = &mut d.specifiers else {
+                    return false;
+                };
+                specs.retain(|sp| {
+                    sp.local()
+                        .symbol_id
+                        .get()
+                        .is_some_and(|s| imports.kind(s) == Some(ImportKind::Other))
+                });
+                !specs.is_empty()
             }
             _ => true,
         });
-        let _ = imports;
     }
 
     fn visit_expression(&mut self, e: &mut Expression<'a>) {

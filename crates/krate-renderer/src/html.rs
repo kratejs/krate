@@ -35,10 +35,29 @@ pub fn render_page(page: &PageIr<'_>, opts: HtmlOptions) -> String {
 
 /// Renders nodes.
 pub fn render(nodes: Nodes<'_>, opts: HtmlOptions) -> String {
+    render_with(nodes, opts, &|_| None)
+}
+
+/// The markup that stands for a component of another module: an island's
+/// host element (with its server-rendered content), or None to write
+/// nothing (the client renders it).
+pub type ExternalHtml<'f> = &'f dyn Fn(&External<'_>) -> Option<String>;
+
+/// [`render_page`], with the markup of external components from `external`.
+pub fn render_page_with(
+    page: &PageIr<'_>,
+    opts: HtmlOptions,
+    external: ExternalHtml<'_>,
+) -> String {
+    render_with(page.root, opts, external)
+}
+
+fn render_with(nodes: Nodes<'_>, opts: HtmlOptions, external: ExternalHtml<'_>) -> String {
     let mut w = Writer {
         out: String::new(),
         opts,
         text_only: 0,
+        external,
     };
     w.nodes(nodes, Raw::No);
     w.out
@@ -77,13 +96,14 @@ enum Raw {
     Style,
 }
 
-struct Writer {
+struct Writer<'f> {
     out: String,
     opts: HtmlOptions,
     text_only: u32,
+    external: ExternalHtml<'f>,
 }
 
-impl Writer {
+impl Writer<'_> {
     fn marker(&mut self, value: &str) {
         if self.text_only == 0 {
             self.out.push_str("<!--");
@@ -151,7 +171,13 @@ impl Writer {
                 self.marker(&format!("/k:{}", b.slot));
             }
             Node::Builtin(b) => self.nodes(b.render, raw),
-            Node::External(_) => {}
+            Node::External(x) => {
+                if self.text_only == 0
+                    && let Some(html) = (self.external)(x)
+                {
+                    self.out.push_str(&html);
+                }
+            }
         }
     }
 
