@@ -38,7 +38,10 @@ pub use context::{BuildClock, EvalContext, EvalLimits};
 pub use host::{HostCall, HostFn, HostFunction};
 pub use interp::{Abort, Decline, Evaluator, Outcome};
 pub use number::to_js_string as number_to_string;
-pub use output::{AttrValue, Child, attr_value, children, html_text, to_js_source};
+pub use output::{
+    AttrValue, Child, OutputBudget, attr_value, attr_value_with_budget, children,
+    children_with_budget, html_text, html_text_with_budget, to_js_source, to_js_source_with_budget,
+};
 pub use value::{
     Env, FuncNode, IterKind, JsStr, JsxNode, JsxValue, Obj, ObjectClass, Prop, Slot, Value,
 };

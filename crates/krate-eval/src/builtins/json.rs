@@ -1,6 +1,7 @@
 //! JSON.parse and JSON.stringify.
 
 use super::{ErrorKind, Intrinsic, Native, arg, key};
+use crate::OutputBudget;
 use crate::interp::{Evaluator, R};
 use crate::number::to_js_string;
 use crate::value::{JsStr, ObjectKind, Value};
@@ -232,26 +233,8 @@ fn parse_value<'a>(
     Ok(Ok(v))
 }
 
-/// QuoteJSONString.
-pub(crate) fn quote(s: &str, out: &mut String) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
-struct Stringifier<'a> {
+struct Stringifier<'a, 'b> {
+    budget: &'b mut OutputBudget,
     replacer: Option<Value<'a>>,
     keys: Option<Vec<JsStr<'a>>>,
     gap: String,
@@ -261,12 +244,15 @@ struct Stringifier<'a> {
 
 fn serialize<'a>(
     ev: &mut Evaluator<'a, '_>,
-    st: &mut Stringifier<'a>,
+    st: &mut Stringifier<'a, '_>,
     holder: &Value<'a>,
     k: JsStr<'a>,
     value: Value<'a>,
 ) -> R<'a, Option<String>> {
     ev.tick(1)?;
+    st.budget
+        .visit()
+        .ok_or_else(|| ev.decline("output node limit"))?;
     let mut value = value;
     if matches!(value, Value::Object(_) | Value::BigInt(_)) {
         let to_json = ev.get(&value, &key("toJSON"))?;
@@ -278,13 +264,14 @@ fn serialize<'a>(
     if let Some(r) = st.replacer.clone() {
         value = ev.call(&r, holder.clone(), &[Value::String(k), value])?;
     }
-    match &value {
+    let scalar = match &value {
         Value::Null => Ok(Some("null".into())),
         Value::Bool(b) => Ok(Some(if *b { "true" } else { "false" }.into())),
         Value::String(s) => {
-            let mut out = String::with_capacity(s.len() + 2);
-            quote(s, &mut out);
-            Ok(Some(out))
+            let text = crate::output::json_string(s, st.budget)
+                .ok_or_else(|| ev.decline("output byte limit"))?;
+            ev.check_string_len(text.len())?;
+            return Ok(Some(text));
         }
         Value::Number(n) => Ok(Some(if n.is_finite() {
             to_js_string(*n)
@@ -326,35 +313,50 @@ fn serialize<'a>(
             ev.leave();
             st.indent = stepback;
             st.stack.pop();
-            r.map(Some)
+            return r.map(Some);
         }
+    }?;
+    if let Some(text) = &scalar {
+        st.budget
+            .emit(text.len())
+            .ok_or_else(|| ev.decline("output byte limit"))?;
     }
+    Ok(scalar)
 }
 
-fn wrap(
+fn wrap<'a>(
+    ev: &Evaluator<'a, '_>,
     parts: Vec<String>,
     open: char,
     close: char,
-    st: &Stringifier<'_>,
+    st: &mut Stringifier<'_, '_>,
     stepback: &str,
-) -> String {
+) -> R<'a, String> {
+    let count = parts.len();
+    let mut overhead = 2 + count.saturating_sub(1);
+    if count > 0 && !st.gap.is_empty() {
+        overhead += count * (1 + st.indent.len()) + 1 + stepback.len();
+    }
+    st.budget
+        .emit(overhead)
+        .ok_or_else(|| ev.decline("output byte limit"))?;
     if parts.is_empty() {
-        return format!("{open}{close}");
+        return Ok(format!("{open}{close}"));
     }
     if st.gap.is_empty() {
-        return format!("{open}{}{close}", parts.join(","));
+        return Ok(format!("{open}{}{close}", parts.join(",")));
     }
     let sep = format!(",\n{}", st.indent);
-    format!(
+    Ok(format!(
         "{open}\n{}{}\n{stepback}{close}",
         st.indent,
         parts.join(&sep)
-    )
+    ))
 }
 
 fn serialize_array<'a>(
     ev: &mut Evaluator<'a, '_>,
-    st: &mut Stringifier<'a>,
+    st: &mut Stringifier<'a, '_>,
     v: &Value<'a>,
 ) -> R<'a, String> {
     let stepback = st.indent[..st.indent.len() - st.gap.len()].to_owned();
@@ -362,20 +364,27 @@ fn serialize_array<'a>(
         Value::Object(o) => super::array::len(o),
         _ => 0,
     };
-    let mut parts = Vec::with_capacity(len);
+    let mut parts = Vec::new();
     for i in 0..len {
         let k = JsStr::from(i.to_string());
         let el = ev.get(v, &k)?;
-        parts.push(serialize(ev, st, v, k, el)?.unwrap_or_else(|| "null".into()));
+        if let Some(text) = serialize(ev, st, v, k, el)? {
+            parts.push(text);
+        } else {
+            st.budget
+                .emit(4)
+                .ok_or_else(|| ev.decline("output byte limit"))?;
+            parts.push("null".into());
+        }
     }
-    let out = wrap(parts, '[', ']', st, &stepback);
+    let out = wrap(ev, parts, '[', ']', st, &stepback)?;
     ev.check_string_len(out.len())?;
     Ok(out)
 }
 
 fn serialize_object<'a>(
     ev: &mut Evaluator<'a, '_>,
-    st: &mut Stringifier<'a>,
+    st: &mut Stringifier<'a, '_>,
     v: &Value<'a>,
 ) -> R<'a, String> {
     let stepback = st.indent[..st.indent.len() - st.gap.len()].to_owned();
@@ -390,17 +399,20 @@ fn serialize_object<'a>(
     for k in keys {
         let el = ev.get(v, &k)?;
         if let Some(s) = serialize(ev, st, v, k.clone(), el)? {
-            let mut part = String::new();
-            quote(&k, &mut part);
+            let mut part = crate::output::json_string(&k, st.budget)
+                .ok_or_else(|| ev.decline("output byte limit"))?;
             part.push(':');
             if !st.gap.is_empty() {
                 part.push(' ');
             }
+            st.budget
+                .emit(1 + usize::from(!st.gap.is_empty()))
+                .ok_or_else(|| ev.decline("output byte limit"))?;
             part.push_str(&s);
             parts.push(part);
         }
     }
-    let out = wrap(parts, '{', '}', st, &stepback);
+    let out = wrap(ev, parts, '{', '}', st, &stepback)?;
     ev.check_string_len(out.len())?;
     Ok(out)
 }
@@ -412,7 +424,19 @@ pub(crate) fn stringify<'a>(
     replacer: &Value<'a>,
     space: &Value<'a>,
 ) -> R<'a, Option<String>> {
+    let mut budget = OutputBudget::from_limits(ev.ctx.limits());
+    stringify_with_budget(ev, value, replacer, space, &mut budget)
+}
+
+pub(crate) fn stringify_with_budget<'a>(
+    ev: &mut Evaluator<'a, '_>,
+    value: &Value<'a>,
+    replacer: &Value<'a>,
+    space: &Value<'a>,
+    budget: &mut OutputBudget,
+) -> R<'a, Option<String>> {
     let mut st = Stringifier {
+        budget,
         replacer: None,
         keys: None,
         gap: String::new(),

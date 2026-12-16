@@ -358,3 +358,41 @@ fn host_functions() {
     let card = ev.read_reference(&scope, tag).known().expect("component");
     assert!(card.as_object().and_then(|o| o.function_node()).is_some());
 }
+
+#[test]
+fn shared_output_limits() {
+    use krate_eval::{
+        OutputBudget, children_with_budget, html_text_with_budget, to_js_source_with_budget,
+    };
+    let alloc = Allocator::default();
+    let page = parse(
+        &alloc,
+        "(() => {let a='x'; for(let i=0;i<40;i++) a=[a,a]; return a})()",
+    );
+    let ctx = ctx();
+    let mut ev = Evaluator::new(&ctx, &page.semantic);
+    let tree = ev.eval_expression(last_expr(&page)).value().unwrap();
+    let small = || OutputBudget::new(100, 1000);
+    assert!(children_with_budget(&tree, &mut small()).is_none());
+    assert!(ev.to_json_with_budget(&tree, 0, &mut small()).is_err());
+    assert!(to_js_source_with_budget(&tree, &mut small()).is_none());
+
+    let v = Value::str("<");
+    let mut budget = OutputBudget::new(3, 15);
+    assert_eq!(html_text_with_budget(&v, &mut budget).unwrap(), "&lt;");
+    assert_eq!(
+        to_js_source_with_budget(&v, &mut budget).unwrap(),
+        r#""\u003c""#
+    );
+    assert_eq!(
+        ev.to_json_with_budget(&v, 0, &mut budget).unwrap().unwrap(),
+        r#""<""#
+    );
+    assert!(budget.visit().is_none());
+    assert!(budget.emit(1).is_none());
+    assert!(
+        ev.to_json_with_budget(&v, 0, &mut OutputBudget::new(2, 2))
+            .is_err()
+    );
+    assert!(to_js_source_with_budget(&v, &mut OutputBudget::new(2, 7)).is_none());
+}
