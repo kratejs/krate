@@ -1,0 +1,29 @@
+---
+source: crates/krate-renderer/tests/client_snapshots.rs
+expression: "format!(\"runtime: {:?}\\nclient: {:?}\\ndiagnostics: {diags:?}\\n\\n{}\",\nm.runtime, m.client, m.code)"
+---
+runtime: {"createSignal", "h", "untrack"}
+client: {"classInstance", "cond", "dyn", "root"}
+diagnostics: []
+
+import { createSignal as $createSignal, h as $h, untrack as $untrack } from "krate:runtime";
+import { classInstance as $$classInstance, cond as $$cond, dyn as $$dyn, root as $$root } from "krate:client";
+export default function Boundary($props1) {
+	return $untrack(() => {
+		const [$cs2, $setCs3] = $createSignal({ error: null });
+		const [$ctx5, $setCtx6] = $createSignal(void 0);
+		let $this4;
+		const $m_reset = () => $this4.setState({ error: null });
+		$this4 = $$classInstance($props1, $cs2, $setCs3, {
+			name: "Boundary",
+			getDerivedStateFromError: function(error) {
+				return { error };
+			},
+			componentDidCatch: function(e) {
+				console.log("caught", e.message, $this4.props.name);
+			},
+			expose: () => ({ reset: $m_reset })
+		});
+		return $$root($$cond(() => $cs2().error, () => $h("button", { onClick: $m_reset }, "retry ", $$dyn(() => $props1.name)), () => $$dyn(() => $props1.children)));
+	});
+}

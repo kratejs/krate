@@ -1,0 +1,29 @@
+---
+source: crates/krate-renderer/tests/client_snapshots.rs
+expression: "format!(\"runtime: {:?}\\nclient: {:?}\\ndiagnostics: {diags:?}\\n\\n{}\",\nm.runtime, m.client, m.code)"
+---
+runtime: {"createSignal", "h", "krateHookState", "untrack"}
+client: {"and", "cond", "dyn", "el", "once", "or", "root"}
+diagnostics: []
+
+import { createSignal as $createSignal, h as $h, krateHookState as $krateHookState, untrack as $untrack } from "krate:runtime";
+import { and as $$and, cond as $$cond, dyn as $$dyn, el as $$el, once as $$once, or as $$or, root as $$root } from "krate:client";
+function Card(props) {
+	return $untrack(() => {
+		return $h("section", null, $h("h2", null, $$dyn(() => props.title)), $$dyn(() => props.children));
+	});
+}
+export default function Page($props3) {
+	return $untrack(() => {
+		const [on, setOn] = $createSignal(false, $krateHookState);
+		const [n, setN] = $createSignal(0, $krateHookState);
+		return $$root($$cond(() => n() > 3, () => $h("p", null, "done"), () => $h("div", null, $$and(() => on(), () => $h("p", null, "on")), $$el(Card, {
+			get title() {
+				return on() ? "a" : "b";
+			},
+			get children() {
+				return $$once(this, "children", () => $$cond(() => on(), () => ["x"], () => ["y"]));
+			}
+		}), $$or(() => n(), () => "zero"), $h("button", { onClick: () => setOn(!on()) }, "flip"), $h("button", { onClick: () => setN(n() + 1) }, "inc"))));
+	});
+}

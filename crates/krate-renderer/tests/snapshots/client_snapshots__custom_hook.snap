@@ -1,0 +1,28 @@
+---
+source: crates/krate-renderer/tests/client_snapshots.rs
+expression: "format!(\"runtime: {:?}\\nclient: {:?}\\ndiagnostics: {diags:?}\\n\\n{}\",\nm.runtime, m.client, m.code)"
+---
+runtime: {"createEffectDeps", "createSignal", "h", "krateDerived", "krateHook", "krateHookState", "untrack"}
+client: {"dyn", "guard", "init"}
+diagnostics: []
+
+import { createEffectDeps as $createEffectDeps, createSignal as $createSignal, h as $h, krateDerived as $krateDerived, krateHook as $krateHook, krateHookState as $krateHookState, untrack as $untrack } from "krate:runtime";
+import { dyn as $$dyn, guard as $$guard, init as $$init } from "krate:client";
+function useCounter(start) {
+	const $render1 = () => [start(), n()];
+	const [n, setN] = $createSignal($$init(start()), $krateHookState);
+	$createEffectDeps($$guard(() => {
+		const t = setInterval(() => setN((x) => x + 1), 1e3);
+		return () => clearInterval(t);
+	}), () => [], "passive");
+	return $krateDerived(() => ({
+		n: n(),
+		reset: () => setN(start())
+	}), $render1);
+}
+export default function Page($props3) {
+	return $untrack(() => {
+		const $h4 = $krateHook(useCounter(() => 5));
+		return $h("button", { onClick: $h4().reset }, $$dyn(() => $h4().n));
+	});
+}

@@ -1,0 +1,21 @@
+---
+source: crates/krate-renderer/tests/client_snapshots.rs
+expression: "format!(\"runtime: {:?}\\nclient: {:?}\\ndiagnostics: {diags:?}\\n\\n{}\",\nm.runtime, m.client, m.code)"
+---
+runtime: {"createSignal", "h", "krateDepsOf", "krateDerived", "krateHookState", "untrack"}
+client: {"dyn"}
+diagnostics: []
+
+import { createSignal as $createSignal, h as $h, krateDepsOf as $krateDepsOf, krateDerived as $krateDerived, krateHookState as $krateHookState, untrack as $untrack } from "krate:runtime";
+import { dyn as $$dyn } from "krate:client";
+export default function Counter(props) {
+	return $untrack(() => {
+		const $render1 = () => [n(), ...$krateDepsOf(props)];
+		const [n, setN] = $createSignal(0, $krateHookState);
+		const doubled = $krateDerived(() => n() * 2, $render1);
+		return $h("button", {
+			class: () => n() > 2 ? "hot" : "cold",
+			onClick: () => setN(n() + (props.step ?? 1))
+		}, $$dyn(() => props.label), ": ", $$dyn(() => n()), " (", $$dyn(() => doubled()), ")");
+	});
+}

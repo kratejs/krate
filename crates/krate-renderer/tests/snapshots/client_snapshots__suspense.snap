@@ -1,0 +1,25 @@
+---
+source: crates/krate-renderer/tests/client_snapshots.rs
+expression: "format!(\"runtime: {:?}\\nclient: {:?}\\ndiagnostics: {diags:?}\\n\\n{}\",\nm.runtime, m.client, m.code)"
+---
+runtime: {"h", "krateDerived", "untrack"}
+client: {"dyn", "el", "lazy", "list", "root", "suspense", "use"}
+diagnostics: []
+
+import { h as $h, krateDerived as $krateDerived, untrack as $untrack } from "krate:runtime";
+import { dyn as $$dyn, el as $$el, lazy as $$lazy, list as $$list, root as $$root, suspense as $$suspense, use as $$use } from "krate:client";
+const Panel = $$lazy(() => import("./panel"));
+const data = Promise.resolve(["a", "b"]);
+function Items($props2) {
+	return $untrack(() => {
+		const $use3 = $krateDerived(() => $$use(data));
+		$use3();
+		const items = $use3;
+		return $h("ul", null, $$list(() => items(), (i) => i, (i) => $h("li", null, $$dyn(() => i())), 1));
+	});
+}
+export default function Page($props5) {
+	return $untrack(() => {
+		return $$root($$suspense(() => $h("p", null, "loading"), () => [$$el(Items, {}), $$el(Panel, {})]));
+	});
+}

@@ -194,6 +194,10 @@ fn scan_prelude(src: &str) -> BTreeMap<String, BTreeSet<String>> {
     let ret = Parser::new(&alloc, src, SourceType::mjs()).parse();
     assert!(!ret.diagnostics.has_errors(), "prelude.js does not parse");
     let program = ret.program;
+    let semantic = oxc_semantic::SemanticBuilder::new()
+        .build(&program)
+        .semantic;
+    let scoping = semantic.scoping();
     // Runtime imports by local name.
     let mut runtime: BTreeMap<String, String> = BTreeMap::new();
     for s in &program.body {
@@ -205,34 +209,49 @@ fn scan_prelude(src: &str) -> BTreeMap<String, BTreeSet<String>> {
             }
         }
     }
-    // Top-level functions and consts, and the names each references.
+    // Top-level declarations and the module bindings each references.
     let mut refs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut exported: BTreeSet<String> = BTreeSet::new();
     for s in &program.body {
-        let (name, node_refs, export) = match s {
-            Statement::ExportNamedDeclaration(_) => continue,
+        let mut r = Refs {
+            scoping,
+            names: BTreeSet::new(),
+        };
+        let (name, export) = match s {
             Statement::ExportDeclaration(e) => match &e.declaration {
-                Declaration::FunctionDeclaration(f) => (
-                    f.id.as_ref().map(|i| i.name.to_string()),
-                    collect_refs_fn(f),
-                    true,
-                ),
-                Declaration::VariableDeclaration(v) => (first_name(v), collect_refs_var(v), true),
+                Declaration::FunctionDeclaration(f) => {
+                    r.visit_function(f, oxc_syntax::scope::ScopeFlags::Function);
+                    (f.id.as_ref().map(|i| i.name.to_string()), true)
+                }
+                Declaration::VariableDeclaration(v) => {
+                    r.visit_variable_declaration(v);
+                    (first_name(v), true)
+                }
+                Declaration::ClassDeclaration(c) => {
+                    r.visit_class(c);
+                    (c.id.as_ref().map(|i| i.name.to_string()), true)
+                }
                 _ => continue,
             },
-            Statement::FunctionDeclaration(f) => (
-                f.id.as_ref().map(|i| i.name.to_string()),
-                collect_refs_fn(f),
-                false,
-            ),
-            Statement::VariableDeclaration(v) => (first_name(v), collect_refs_var(v), false),
+            Statement::FunctionDeclaration(f) => {
+                r.visit_function(f, oxc_syntax::scope::ScopeFlags::Function);
+                (f.id.as_ref().map(|i| i.name.to_string()), false)
+            }
+            Statement::VariableDeclaration(v) => {
+                r.visit_variable_declaration(v);
+                (first_name(v), false)
+            }
+            Statement::ClassDeclaration(c) => {
+                r.visit_class(c);
+                (c.id.as_ref().map(|i| i.name.to_string()), false)
+            }
             _ => continue,
         };
         let Some(name) = name else { continue };
         if export {
             exported.insert(name.clone());
         }
-        refs.insert(name, node_refs);
+        refs.insert(name, r.names);
     }
     let mut out = BTreeMap::new();
     for name in &exported {
@@ -263,28 +282,25 @@ fn first_name(v: &VariableDeclaration<'_>) -> Option<String> {
     }
 }
 
-#[derive(Default)]
-struct Refs {
+/// The module-scope bindings a declaration references.
+struct Refs<'s> {
+    scoping: &'s oxc_semantic::Scoping,
     names: BTreeSet<String>,
 }
 
-impl<'a> Visit<'a> for Refs {
+impl<'a> Visit<'a> for Refs<'_> {
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
-        self.names.insert(id.name.to_string());
+        let sym = id
+            .reference_id
+            .get()
+            .and_then(|r| self.scoping.get_reference(r).symbol_id());
+        if let Some(sym) = sym
+            && self.scoping.symbol_scope_id(sym) == self.scoping.root_scope_id()
+        {
+            self.names.insert(id.name.to_string());
+        }
         walk::walk_identifier_reference(self, id);
     }
-}
-
-fn collect_refs_fn(f: &Function<'_>) -> BTreeSet<String> {
-    let mut r = Refs::default();
-    r.visit_function(f, oxc_syntax::scope::ScopeFlags::Function);
-    r.names
-}
-
-fn collect_refs_var(v: &VariableDeclaration<'_>) -> BTreeSet<String> {
-    let mut r = Refs::default();
-    r.visit_variable_declaration(v);
-    r.names
 }
 
 #[cfg(test)]
