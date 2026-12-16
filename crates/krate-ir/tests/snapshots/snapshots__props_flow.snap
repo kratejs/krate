@@ -1,0 +1,46 @@
+---
+source: crates/krate-ir/tests/snapshots.rs
+expression: "format!(\"{snap}\\nhtml:\\n{html}\\n\")"
+---
+cells:
+  c0 state n #0 = 4
+  c1 state mode #0 = "a"
+tree:
+  <Page> #0 tier=client island=s0 props={}
+    <form>
+      <Field> #1 tier=client
+        prop label="Total"
+        prop value=40 [c0]
+        prop hint="static hint"
+        prop children=jsx
+        <label> title="static hint"
+          "Total"
+          <output>
+            text s1 [c0] {props.value} = "40"
+          slot children
+            <small>
+              text s2 [c1] {mode} = "a"
+      <Panel> #2 tier=client
+        prop header=jsx [c1]
+        prop id="p"
+        prop data-n=4 [c0]
+        <section s7> id=dyn(s3 [c0 c1] {rest} Default = "p") data-n=dyn(s4 [c0 c1] {rest} Default = "4")
+          slot header s5 [c1] {header}
+            <h2>
+              cond ?: s6 [c1] {mode === "a" ? "A" : "B"} taken=0
+                "A"
+          <hr>
+      <div s9> class="after-spread" ...spread(s8 [] {{...extra}})
+      <select s14> on:onChange
+        <option s11> value="a" selected=dyn(s10 [c1] Boolean = "")
+          "A"
+        <option s13> value="b" selected=dyn(s12 [c1] Boolean = absent)
+          "B"
+      <textarea s16> readOnly=""
+        text s15 [c0] {value={String(n)}} = "4"
+      <input s18> type="checkbox" readOnly="" checked=dyn(s17 [c0] {n > 3} Boolean = "")
+      <div s21> style=dyn(s19 [c0] {{ width: n, color: "red" }} Style = "width:4px;color:red")
+        inner-html s20 [c0] {dangerouslySetInnerHTML={{ __html: `<b>${n}</b>` }}} = Some("<b>4</b>")
+
+html:
+<!--k:s0--><form><label title="static hint">Total<output><!--k:s1-->40<!--/k:s1--></output><small><!--k:s2-->a<!--/k:s2--></small></label><section id="p" data-n="4" data-k="s7"><!--k:s5--><h2><!--k:s6-->A<!--/k:s6--></h2><!--/k:s5--><hr/></section><div class="after-spread" data-k="s9"></div><select data-k="s14"><option value="a" selected="" data-k="s11">A</option><option value="b" data-k="s13">B</option></select><textarea readOnly="" data-k="s16">4</textarea><input type="checkbox" readOnly="" checked="" data-k="s18"/><div style="width:4px;color:red" data-k="s21"><b>4</b></div></form><!--/k:s0-->

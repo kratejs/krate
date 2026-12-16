@@ -48,6 +48,41 @@ pub fn context() -> IrContext {
     }
 }
 
+/// The IR snapshot cases: name, then module paths under tests/ir (layouts
+/// first, the page last).
+pub const IR_CASES: &[(&str, &[&str])] = &[
+    ("state", &["state.tsx"]),
+    ("signals", &["signals.tsx"]),
+    ("shadowing", &["shadowing.tsx"]),
+    ("props_flow", &["props_flow.tsx"]),
+    ("tiers", &["tiers.tsx"]),
+    ("use_client", &["use_client.tsx"]),
+    ("builtins", &["builtins.tsx"]),
+    ("layout", &["layout/_layout.tsx", "layout/page.tsx"]),
+];
+
+/// Compiles one IR case and returns its snapshot and its HTML with
+/// hydration markers.
+pub fn compile_case(ctx: &IrContext, files: &[&str]) -> (String, String) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ir");
+    let alloc = Allocator::default();
+    let sources: Vec<String> = files
+        .iter()
+        .map(|f| std::fs::read_to_string(dir.join(f)).expect("case source"))
+        .collect();
+    let modules: Vec<Module<'_>> = files
+        .iter()
+        .zip(&sources)
+        .map(|(f, s)| Module::parse(&alloc, f, s, &ctx.tiers).expect("parse"))
+        .collect();
+    let (page, layouts) = modules.split_last().expect("a page");
+    let layouts: Vec<&Module<'_>> = layouts.iter().collect();
+    let ir = compile_page(ctx, &alloc, page, &layouts).expect("compile");
+    let source = (files.len() == 1).then(|| sources[0].as_str());
+    let snap = krate_ir::snapshot::snapshot(&ir, source);
+    (snap, render_page(&ir, RenderOptions { markers: true }))
+}
+
 /// Compiles a page module and renders its initial HTML.
 pub fn render_source(
     ctx: &IrContext,

@@ -279,6 +279,7 @@ pub fn discover<'a>(input: &DiscoverInput<'_, 'a>) -> Components<'a> {
     let scoping = input.semantic.scoping();
     let mut out = Components::default();
     let mut default_symbols = Vec::new();
+    let mut named_symbols = Vec::new();
     for node in nodes.iter() {
         let f = match node.kind() {
             AstKind::Function(f) => FunctionRef::Function(f),
@@ -291,6 +292,30 @@ pub fn discover<'a>(input: &DiscoverInput<'_, 'a>) -> Components<'a> {
                         .and_then(|r| scoping.get_reference(r).symbol_id())
                 {
                     default_symbols.push(sym);
+                }
+                continue;
+            }
+            // `export { Card, Page as default }`
+            AstKind::ExportNamedDeclaration(d) => {
+                if d.export_kind.is_type() {
+                    continue;
+                }
+                for s in &d.specifiers {
+                    let ModuleExportName::IdentifierReference(local) = &s.local else {
+                        continue;
+                    };
+                    let Some(sym) = local
+                        .reference_id
+                        .get()
+                        .and_then(|r| scoping.get_reference(r).symbol_id())
+                    else {
+                        continue;
+                    };
+                    if s.exported.name() == "default" {
+                        default_symbols.push(sym);
+                    } else {
+                        named_symbols.push(sym);
+                    }
                 }
                 continue;
             }
@@ -336,6 +361,8 @@ pub fn discover<'a>(input: &DiscoverInput<'_, 'a>) -> Components<'a> {
     for c in &mut out.list {
         if c.symbol.is_some_and(|s| default_symbols.contains(&s)) {
             c.export = Export::Default;
+        } else if c.export == Export::None && c.symbol.is_some_and(|s| named_symbols.contains(&s)) {
+            c.export = Export::Named;
         }
     }
     interactivity(&mut out, input);
@@ -389,12 +416,11 @@ fn naming<'a>(input: &DiscoverInput<'_, 'a>, id: NodeId, f: FunctionRef<'a>) -> 
                     break;
                 }
                 let decl = nodes.parent_id(parent);
-                let export =
-                    if matches!(nodes.parent_kind(decl), AstKind::ExportNamedDeclaration(_)) {
-                        Export::Named
-                    } else {
-                        Export::None
-                    };
+                let export = if matches!(nodes.parent_kind(decl), AstKind::ExportDeclaration(_)) {
+                    Export::Named
+                } else {
+                    Export::None
+                };
                 return Some(Naming {
                     name: b.name.as_str(),
                     symbol: Some(b.symbol_id()),
@@ -414,7 +440,7 @@ fn naming<'a>(input: &DiscoverInput<'_, 'a>, id: NodeId, f: FunctionRef<'a>) -> 
                     export: Export::Default,
                 });
             }
-            AstKind::ExportNamedDeclaration(_) if wrappers == Wrappers::default() => {
+            AstKind::ExportDeclaration(_) if wrappers == Wrappers::default() => {
                 let FunctionRef::Function(func) = f else {
                     break;
                 };

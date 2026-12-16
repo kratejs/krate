@@ -25,7 +25,6 @@ use krate_eval::{Evaluator, Value};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{BindingPattern, Expression, PropertyKey, Statement};
 use oxc_span::{GetSpan, Span};
-use rustc_hash::FxHashSet;
 
 use crate::IrContext;
 use crate::analysis::{Api, ComponentId, DepAtom, FunctionRef, Library, Tier};
@@ -80,6 +79,7 @@ pub(crate) struct Lowerer<'a, 'm> {
     instances: Vec<InstanceSummary<'a>>,
     unsupported: Vec<Unsupported>,
     unresolved: u32,
+    declined: Vec<Declined>,
     island_depth: u32,
     runtime_depth: u32,
     /// Modules still to render into a layout's page slot, innermost last.
@@ -145,7 +145,10 @@ pub fn compile_component<'a>(
 impl<'a, 'm> Lowerer<'a, 'm> {
     fn new(ctx: &'m IrContext, alloc: &'a Allocator, modules: &[&'m Module<'a>]) -> Self {
         let host: Shared<'a> = Rc::new(RefCell::new(HostState::default()));
-        host.borrow_mut().module_calls = modules.iter().map(|m| module_call_starts(m)).collect();
+        host.borrow_mut().module_calls = modules
+            .iter()
+            .map(|m| m.module_level_calls().clone())
+            .collect();
         let mut lw = Lowerer {
             alloc,
             mods: Vec::new(),
@@ -155,6 +158,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             instances: Vec::new(),
             unsupported: Vec::new(),
             unresolved: 0,
+            declined: Vec::new(),
             island_depth: 0,
             runtime_depth: 0,
             pending_pages: Vec::new(),
@@ -165,8 +169,77 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             let ev = Evaluator::new(&ctx.eval, &m.semantic);
             lw.mods.push(ModCx { module: m, ev });
             lw.bind_imports(i);
+            lw.prebind(i);
         }
         lw
+    }
+
+    /// Binds the module's top-level components and API results
+    /// (`createContext`, `createSignal`, `memo(...)`) directly. Their values
+    /// are known without the evaluator's lazy resolution, which gives up on
+    /// object constants in modules that mutate anything.
+    fn prebind(&mut self, m: usize) {
+        let module = self.mods[m].module;
+        let scoping = module.semantic.scoping();
+        for c in module.components.iter() {
+            let Some(sym) = c.symbol else { continue };
+            if c.parent.is_some() || scoping.symbol_is_mutated(sym) {
+                continue;
+            }
+            let v = match c.function {
+                FunctionRef::Function(f) => self.mods[m].ev.function_value(f),
+                FunctionRef::Arrow(a) => self.mods[m].ev.arrow_value(a),
+            };
+            self.mods[m].ev.bind(sym, v);
+        }
+        for stmt in &module.program.body {
+            let decl = match stmt {
+                Statement::VariableDeclaration(d) => d,
+                Statement::ExportDeclaration(e) => match &e.declaration {
+                    oxc_ast::ast::Declaration::VariableDeclaration(d) => d,
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            if decl.kind != oxc_ast::ast::VariableDeclarationKind::Const {
+                continue;
+            }
+            for d in &decl.declarations {
+                let Some(init) = &d.init else { continue };
+                let Expression::CallExpression(call) = jsx::inner(init) else {
+                    continue;
+                };
+                let api = module.imports.api_of(scoping, &call.callee);
+                if !matches!(
+                    api,
+                    Some(
+                        Api::CreateContext | Api::CreateScope | Api::CreateSignal | Api::CreateMemo
+                    )
+                ) {
+                    continue;
+                }
+                let Some(v) = self.mods[m].ev.eval_expression(init).value() else {
+                    continue;
+                };
+                match &d.id {
+                    BindingPattern::BindingIdentifier(id) => {
+                        self.mods[m].ev.bind(id.symbol_id(), v);
+                    }
+                    BindingPattern::ArrayPattern(a) => {
+                        for (i, el) in a.elements.iter().enumerate() {
+                            if let Some(BindingPattern::BindingIdentifier(id)) =
+                                el.as_binding_pattern()
+                                && let Some(x) =
+                                    self.mods[m].ev.get_property(&v, &i.to_string()).value()
+                            {
+                                self.mods[m].ev.bind(id.symbol_id(), x);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// Binds every known API import of a module to its host function.
@@ -227,6 +300,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             slot_count: self.next_slot,
             unsupported: self.unsupported,
             unresolved: self.unresolved,
+            declined: self.declined,
         }
     }
 
@@ -434,12 +508,19 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                     self.opaque_child(None, call.span, &mut body);
                 }
             }
+            // It throws with these props at build time; where it runs
+            // decides (an error boundary, or the request fails).
             krate_eval::Outcome::Threw(_) => {
                 partial = true;
-                self.unsupported(call.span, format!("<{}> throws while rendering", call.name));
+                self.opaque_child(None, call.span, &mut body);
             }
-            krate_eval::Outcome::Declined(_) => {
+            krate_eval::Outcome::Declined(d) => {
                 partial = true;
+                self.declined.push(Declined {
+                    span: call.span,
+                    component: call.name.to_owned(),
+                    reason: d.reason,
+                });
                 match comp {
                     Some(c) => {
                         self.lower_fallback(m, c.function, &call.props, call.span, &mut body)
@@ -626,16 +707,4 @@ fn cell_name<'a>(m: &Module<'a>, span: Span) -> &'a str {
         };
     }
     ""
-}
-
-fn module_call_starts(m: &Module<'_>) -> FxHashSet<u32> {
-    let mut out = FxHashSet::default();
-    for node in m.semantic.nodes().iter() {
-        if let oxc_ast::AstKind::CallExpression(c) = node.kind()
-            && m.is_module_level_call(c.span)
-        {
-            out.insert(c.span.start);
-        }
-    }
-    out
 }

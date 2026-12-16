@@ -528,6 +528,16 @@ pub struct PageIr<'a> {
     pub unsupported: Vec<Unsupported>,
     /// Regions whose value the build could not compute.
     pub unresolved: u32,
+    /// Components the evaluator could not run, with its reason.
+    pub declined: Vec<Declined>,
+}
+
+/// A component the evaluator could not run at build time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Declined {
+    pub span: Span,
+    pub component: String,
+    pub reason: &'static str,
 }
 
 /// Per-instance facts for consumers that do not walk the tree.

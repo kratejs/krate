@@ -153,13 +153,11 @@ impl<'a> Lowerer<'a, '_> {
             match c {
                 ChildValue::Text(t) => out.push(Node::Text(self.str(&t))),
                 ChildValue::Jsx(j) => self.lower_jsx(m, &j, out),
+                // The page below a layout; the layout's `{children}` is
+                // already a slot.
                 ChildValue::PageSlot => {
                     let nodes = self.next_page().unwrap_or(&[]);
-                    out.push(Node::Slot(self.alloc.alloc(Slot {
-                        name: "children",
-                        region: None,
-                        nodes,
-                    })));
+                    out.extend_from_slice(nodes);
                 }
             }
         }
@@ -373,16 +371,22 @@ impl<'a> Lowerer<'a, '_> {
                         Some(Api::For) => Tag::For,
                         Some(Api::Builtin(k)) => Tag::Builtin(k),
                         Some(_) => Tag::Unknown(format!("<{}> is not a component", id.name)),
-                        None if imp.library == Library::Other => Tag::External {
+                        None => Tag::External {
                             source: imp.source,
-                            imported: imp.imported.as_str_static(self),
+                            imported: match imp.imported {
+                                crate::analysis::Imported::Named(n) => n,
+                                crate::analysis::Imported::Default => "default",
+                                crate::analysis::Imported::Namespace => "*",
+                            },
                             name: id.name.as_str(),
                         },
-                        None => Tag::Unknown(format!(
-                            "<{}> from {} is not supported",
-                            id.name, imp.source
-                        )),
                     };
+                }
+                if scoping.symbol_flags(sym).is_class() {
+                    return Tag::Unknown(format!(
+                        "<{}> is a class component (not supported yet)",
+                        id.name
+                    ));
                 }
                 match self.ev(m).read_reference(scope, id).value() {
                     Some(v) => self.tag_of_value(m, v, id.name.as_str()),
@@ -413,7 +417,7 @@ impl<'a> Lowerer<'a, '_> {
                     .get()
                     .and_then(|r| scoping.get_reference(r).symbol_id());
                 if let Some(imp) = sym.and_then(|s| module.imports.get(s)) {
-                    if imp.library == Library::Other {
+                    if !imp.is_api_namespace() {
                         return Tag::External {
                             source: imp.source,
                             imported: self.str(&path.join(".")),
@@ -566,7 +570,7 @@ impl<'a> Lowerer<'a, '_> {
                 name,
             } => {
                 let props = self.props(m, el, scope);
-                let props_ir = self.props_ir(m, &props, None);
+                let props_ir = self.props_ir(&props);
                 let mut children = Vec::new();
                 self.lower_children(m, &el.children, scope, &mut children);
                 let slot = self.slot();
@@ -629,7 +633,7 @@ impl<'a> Lowerer<'a, '_> {
             .collect();
         spread_deps.sort();
         spread_deps.dedup();
-        let props_ir = self.props_ir(m, &props, Some(&props_value));
+        let props_ir = self.props_ir(&props);
         self.lower_instance(CallSite {
             module: m,
             value,
@@ -645,12 +649,7 @@ impl<'a> Lowerer<'a, '_> {
     }
 
     /// The props as the IR records them.
-    pub(crate) fn props_ir(
-        &mut self,
-        _m: usize,
-        props: &Props<'a>,
-        _obj: Option<&Value<'a>>,
-    ) -> &'a [Prop<'a>] {
+    pub(crate) fn props_ir(&mut self, props: &Props<'a>) -> &'a [Prop<'a>] {
         let mut out = Vec::new();
         for e in &props.entries {
             let value = match &e.value {
@@ -1030,14 +1029,4 @@ fn jsx_member_name(m: &JSXMemberExpression<'_>) -> String {
         JSXMemberExpressionObject::ThisExpression(_) => "this".into(),
     };
     format!("{obj}.{}", m.property.name)
-}
-
-trait ImportedStr {
-    fn as_str_static<'a>(&self, lw: &Lowerer<'a, '_>) -> &'a str;
-}
-
-impl ImportedStr for crate::analysis::Imported<'_> {
-    fn as_str_static<'a>(&self, lw: &Lowerer<'a, '_>) -> &'a str {
-        lw.str(self.as_str())
-    }
 }

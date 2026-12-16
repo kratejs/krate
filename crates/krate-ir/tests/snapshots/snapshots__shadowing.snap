@@ -1,0 +1,32 @@
+---
+source: crates/krate-ir/tests/snapshots.rs
+expression: "format!(\"{snap}\\nhtml:\\n{html}\\n\")"
+---
+cells:
+  c0 state count #0 = 1
+tree:
+  <Page> #0 tier=client island=s0 props={}
+    <div>
+      <p>
+        "n5"
+      <List> #1 tier=client
+        prop items=["x","y"]
+        <ul>
+          <li>
+            "x"
+          <li>
+            "y"
+      <List> #2 tier=client
+        prop items=["1"] [c0]
+        <ul>
+          list map s1 [c0] {items.map((count) => <li>{count}</li>)} items=1
+            item key=None
+              <li>
+                "1"
+      <i>
+        "0"
+      <i>
+        "1"
+
+html:
+<!--k:s0--><div><p>n5</p><ul><li>x</li><li>y</li></ul><ul><!--k:s1--><li>1</li><!--/k:s1--></ul><i>0</i><i>1</i></div><!--/k:s0-->

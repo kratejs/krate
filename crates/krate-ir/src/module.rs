@@ -105,6 +105,11 @@ impl<'a> Module<'a> {
         }
     }
 
+    /// Start offsets of the calls that run when the module is evaluated.
+    pub fn module_level_calls(&self) -> &FxHashSet<u32> {
+        &self.module_calls
+    }
+
     /// Whether a call runs when the module is evaluated (it is not inside
     /// any function).
     pub fn is_module_level_call(&self, span: Span) -> bool {

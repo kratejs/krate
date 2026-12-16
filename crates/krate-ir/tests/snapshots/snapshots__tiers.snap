@@ -1,0 +1,42 @@
+---
+source: crates/krate-ir/tests/snapshots.rs
+expression: "format!(\"{snap}\\nhtml:\\n{html}\\n\")"
+---
+cells:
+  c0 state n #7 = 2
+tree:
+  <Page> #0 tier=client
+    <main>
+      <Stats> #1 tier=server
+        prop n=3
+        <dl>
+          <dt>
+            "n"
+          <dd>
+            "3"
+      <Badge> #2 tier=client
+        prop label="new"
+        <b>
+          "new"
+      <Input> #3 tier=client island=s0 props={"placeholder":"p"}
+        prop placeholder="p"
+        <input> placeholder="p"
+      <Clicker> #4 tier=client island=s1 props={}
+        <button>
+          "static but client"
+      <Profile> #5 tier=runtime runtime=s2 props={} partial
+        <p>
+          child s3 [] {user.name} = ?
+      <Uses> #6 tier=client partial
+        prop id="u1"
+        <article> title="Hi u1"
+          <h1>
+            child s4 [] {user.name} = ?
+          <p>
+            "u1"
+      <Nested> #7 tier=client island=s5 props={}
+        <i>
+          text s6 [c0] {n} = "2"
+
+html:
+<main><dl><dt>n</dt><dd>3</dd></dl><b>new</b><!--k:s0--><input placeholder="p"/><!--/k:s0--><!--k:s1--><button>static but client</button><!--/k:s1--><!--k:s2--><p><!--k:s3--><!--/k:s3--></p><!--/k:s2--><article title="Hi u1"><h1><!--k:s4--><!--/k:s4--></h1><p>u1</p></article><!--k:s5--><i><!--k:s6-->2<!--/k:s6--></i><!--/k:s5--></main>

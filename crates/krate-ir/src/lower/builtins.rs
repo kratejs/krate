@@ -3,6 +3,7 @@
 
 use krate_eval::{Env, Value};
 use oxc_ast::ast::JSXElement;
+use oxc_span::GetSpan;
 
 use super::Lowerer;
 use super::jsx::{PropEntry, Props, is_truthy};
@@ -61,7 +62,7 @@ impl<'a> Lowerer<'a, '_> {
     ) {
         let slot = self.slot();
         let mut props = self.props(m, el, scope);
-        let props_ir = self.props_ir(m, &props, None);
+        let props_ir = self.props_ir(&props);
         let mut children: Nodes<'a> = &[];
         let mut fallback: Nodes<'a> = &[];
         let mut render = Vec::new();
@@ -308,7 +309,7 @@ impl<'a> Lowerer<'a, '_> {
         if taken.is_none() {
             self.unresolved += 1;
         }
-        let region = self.region(&deps, expr, el.span);
+        let region = self.region(&deps, expr, expr.map_or(el.span, GetSpan::span));
         out.push(Node::Cond(self.alloc.alloc(Cond {
             region,
             kind: CondKind::Show,
@@ -359,7 +360,7 @@ impl<'a> Lowerer<'a, '_> {
             }
             return;
         }
-        let region = self.region(&deps, expr, el.span);
+        let region = self.region(&deps, expr, expr.map_or(el.span, GetSpan::span));
         let (items, keyed) = match mapped.as_ref().and_then(|v| self.list_items(m, v)) {
             Some((items, keyed)) => (Initial::Known(items), keyed),
             None => {

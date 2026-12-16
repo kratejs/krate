@@ -20,6 +20,9 @@ pub enum Api {
     UseState,
     UseReducer,
     UseRef,
+    CreateRef,
+    /// `useFormStatus` from react-dom: not pending at build time.
+    UseFormStatus,
     UseMemo,
     UseCallback,
     /// `useEffect`, `useLayoutEffect`, `useInsertionEffect`.
@@ -39,6 +42,8 @@ pub enum Api {
     /// `createEffect`, `onMount`, `onCleanup`, `createRenderEffect`.
     CreateEffect,
     CreateContext,
+    /// `createScope`, `createScopeFlags`: a context whose default is `{}`.
+    CreateScope,
     Memo,
     ForwardRef,
     Fragment,
@@ -55,6 +60,8 @@ impl Api {
             "useState" => Api::UseState,
             "useReducer" => Api::UseReducer,
             "useRef" => Api::UseRef,
+            "createRef" => Api::CreateRef,
+            "useFormStatus" => Api::UseFormStatus,
             "useMemo" => Api::UseMemo,
             "useCallback" => Api::UseCallback,
             "useEffect" | "useLayoutEffect" | "useInsertionEffect" => Api::UseEffect,
@@ -74,6 +81,7 @@ impl Api {
             "StrictMode" => Api::StrictMode,
             "Suspense" => Api::Builtin(BuiltinKind::Suspense),
             "createSignal" if krate => Api::CreateSignal,
+            "createScope" | "createScopeFlags" if krate => Api::CreateScope,
             "createMemo" | "krateDerived" if krate => Api::CreateMemo,
             "createEffect" | "createRenderEffect" | "onMount" | "onCleanup" if krate => {
                 Api::CreateEffect

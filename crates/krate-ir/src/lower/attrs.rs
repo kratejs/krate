@@ -263,6 +263,14 @@ impl<'a> Lowerer<'a, '_> {
         });
         let content = self.element_content(m, tag, el, scope, &props, &mut needs_slot);
         self.ns.pop();
+        // Text-only elements cannot hold comment markers: the element itself
+        // is the hydration target of dynamic content.
+        if dom::is_text_only(tag)
+            && let Content::Children(c) = content
+            && c.iter().any(|n| !matches!(n, Node::Text(_)))
+        {
+            needs_slot = true;
+        }
         if select_pushed {
             self.select.pop();
         }

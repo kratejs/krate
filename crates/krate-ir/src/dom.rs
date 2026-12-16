@@ -175,6 +175,15 @@ pub fn is_void(tag: &str) -> bool {
     )
 }
 
+/// Elements whose content is text only (raw text or escapable raw text):
+/// markup and comments inside them are text.
+pub fn is_text_only(tag: &str) -> bool {
+    matches!(
+        tag,
+        "textarea" | "title" | "script" | "style" | "xmp" | "iframe" | "noembed" | "noframes"
+    )
+}
+
 /// Elements whose HTML parser drops a leading newline, so React writes an
 /// extra one when the content starts with a newline.
 pub fn drops_leading_newline(tag: &str) -> bool {

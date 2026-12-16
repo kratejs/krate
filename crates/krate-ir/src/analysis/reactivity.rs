@@ -166,6 +166,38 @@ impl<'s, 'a> Cx<'s, 'a> {
             .any(|(i, el)| i >= 1 && el.as_binding_pattern().is_some_and(|bp| binds(bp, sym)))
     }
 
+    /// Whether a call reads a Krate context: `Ctx.use()` or
+    /// `Ctx.useContext()` where `Ctx` is bound to `createContext(..)`.
+    pub fn is_context_read(&self, c: &CallExpression<'a>) -> bool {
+        let Expression::StaticMemberExpression(m) = c.callee.without_parentheses() else {
+            return false;
+        };
+        if !matches!(m.property.name.as_str(), "use" | "useContext") {
+            return false;
+        }
+        let Expression::Identifier(id) = m.object.without_parentheses() else {
+            return false;
+        };
+        let scoping = self.semantic.scoping();
+        let Some(sym) = id
+            .reference_id
+            .get()
+            .and_then(|r| scoping.get_reference(r).symbol_id())
+        else {
+            return false;
+        };
+        let AstKind::VariableDeclarator(d) =
+            self.semantic.nodes().kind(scoping.symbol_declaration(sym))
+        else {
+            return false;
+        };
+        matches!(
+            d.init.as_ref().map(|e| e.without_parentheses().get_inner_expression()),
+            Some(Expression::CallExpression(call))
+                if matches!(self.imports.api_of(scoping, &call.callee), Some(Api::CreateContext | Api::CreateScope))
+        )
+    }
+
     /// The component prop a parameter binding reads, when `sym` is bound
     /// by the first parameter of a component.
     pub fn prop_binding(&self, sym: SymbolId) -> Option<PropBinding<'a>> {
@@ -267,7 +299,8 @@ impl<'a> Visit<'a> for Collector<'_, 'a> {
                 // The value read is the cell; the arguments only seed it.
                 self.out.push(DepAtom::Hook(it.span));
             }
-            Some(Api::UseRef | Api::UseId | Api::CreateContext) => {}
+            Some(Api::UseRef | Api::UseId | Api::CreateContext | Api::CreateScope) => {}
+            _ if self.cx.is_context_read(it) => self.out.push(DepAtom::Hook(it.span)),
             _ => walk::walk_call_expression(self, it),
         }
     }

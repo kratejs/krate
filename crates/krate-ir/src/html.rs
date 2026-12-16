@@ -35,6 +35,7 @@ pub fn render(nodes: Nodes<'_>, opts: RenderOptions) -> String {
     let mut w = Writer {
         out: String::new(),
         opts,
+        text_only: 0,
     };
     w.nodes(nodes, Raw::No);
     w.out
@@ -51,17 +52,20 @@ enum Raw {
 struct Writer {
     out: String,
     opts: RenderOptions,
+    /// Inside an element whose content is text only, where comments would
+    /// become text.
+    text_only: u32,
 }
 
 impl Writer {
     fn open(&mut self, slot: SlotId) {
-        if self.opts.markers {
+        if self.opts.markers && self.text_only == 0 {
             self.out.push_str(&format!("<!--k:{slot}-->"));
         }
     }
 
     fn close(&mut self, slot: SlotId) {
-        if self.opts.markers {
+        if self.opts.markers && self.text_only == 0 {
             self.out.push_str(&format!("<!--/k:{slot}-->"));
         }
     }
@@ -188,7 +192,10 @@ impl Writer {
             "style" => Raw::Style,
             _ => Raw::No,
         };
+        let text_only = dom::is_text_only(e.tag);
+        self.text_only += u32::from(text_only);
         self.nodes(children, raw);
+        self.text_only -= u32::from(text_only);
         self.end(e.tag);
     }
 

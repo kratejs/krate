@@ -174,7 +174,7 @@ impl<'a> HostFunction<'a> for ApiFn<'a> {
         let key = (self.module, cx.span().start);
         let once = matches!(
             self.api,
-            Api::CreateContext | Api::CreateSignal | Api::CreateMemo
+            Api::CreateContext | Api::CreateScope | Api::CreateSignal | Api::CreateMemo
         ) && self.state.borrow().is_module_level(self.module, cx.span());
         if once {
             if let Some(v) = self.state.borrow().module_values.get(&key) {
@@ -243,6 +243,13 @@ impl<'a> ApiFn<'a> {
                 let v = arg(args, 0);
                 Ok(cx.object(vec![("current".into(), v)]))
             }
+            Api::CreateRef => Ok(cx.object(vec![("current".into(), Value::Null)])),
+            Api::UseFormStatus => Ok(cx.object(vec![
+                ("pending".into(), Value::Bool(false)),
+                ("data".into(), Value::Null),
+                ("method".into(), Value::Null),
+                ("action".into(), Value::Null),
+            ])),
             Api::UseMemo => {
                 let f = arg(args, 0);
                 cx.call(&f, Value::Undefined, &[])
@@ -262,22 +269,18 @@ impl<'a> ApiFn<'a> {
             }
             Api::UseContext => {
                 let ctx = arg(args, 0);
-                let span = cx.span();
-                let mut st = self.state.borrow_mut();
-                let Some(Special::Provider(id)) = st.special(&ctx) else {
+                let Some(Special::Provider(id)) = self.state.borrow().special(&ctx) else {
                     return Err(cx.decline("context from another module"));
                 };
-                let (value, deps) = match st.providers.iter().rev().find(|p| p.context == id) {
-                    Some(p) => (p.value.clone(), p.deps.clone()),
-                    None => (st.contexts[id].default.clone(), Vec::new()),
-                };
-                if let Some(inst) = st.current {
-                    st.hook_deps.insert((inst, self.module, span.start), deps);
-                }
-                Ok(value)
+                Ok(read_context(&self.state, self.module, id, cx.span()))
             }
-            Api::CreateContext => {
-                let default = arg(args, 0);
+            Api::CreateContext | Api::CreateScope => {
+                let default = if self.api == Api::CreateScope {
+                    cx.object(Vec::new())
+                } else {
+                    arg(args, 0)
+                };
+                let default_value = default.clone();
                 let id = {
                     let mut st = self.state.borrow_mut();
                     st.contexts.push(ContextDef { default });
@@ -285,9 +288,19 @@ impl<'a> ApiFn<'a> {
                 };
                 let provider = cx.host_function(Rc::new(Inert { name: "Provider" }));
                 let consumer = cx.host_function(Rc::new(Inert { name: "Consumer" }));
+                // Krate contexts also read through `Ctx.use()` and
+                // `Ctx.useContext()`.
+                let read = cx.host_function(Rc::new(ContextRead {
+                    id,
+                    module: self.module,
+                    state: self.state.clone(),
+                }));
                 let obj = cx.object(vec![
                     ("Provider".into(), provider.clone()),
                     ("Consumer".into(), consumer.clone()),
+                    ("use".into(), read.clone()),
+                    ("useContext".into(), read),
+                    ("defaultValue".into(), default_value),
                 ]);
                 let mut st = self.state.borrow_mut();
                 st.register(&obj, Special::Provider(id));
@@ -300,6 +313,37 @@ impl<'a> ApiFn<'a> {
                 Err(cx.decline("component called as a function"))
             }
         }
+    }
+}
+
+/// The value of a context where it is read: the nearest provider's, or the
+/// default. Records the provider's dependencies for the calling instance.
+fn read_context<'a>(state: &Shared<'a>, module: usize, id: usize, span: Span) -> Value<'a> {
+    let mut st = state.borrow_mut();
+    let (value, deps) = match st.providers.iter().rev().find(|p| p.context == id) {
+        Some(p) => (p.value.clone(), p.deps.clone()),
+        None => (st.contexts[id].default.clone(), Vec::new()),
+    };
+    if let Some(inst) = st.current {
+        st.hook_deps.insert((inst, module, span.start), deps);
+    }
+    value
+}
+
+/// `Ctx.use()` / `Ctx.useContext()` of a Krate context.
+struct ContextRead<'a> {
+    id: usize,
+    module: usize,
+    state: Shared<'a>,
+}
+
+impl<'a> HostFunction<'a> for ContextRead<'a> {
+    fn name(&self) -> &str {
+        "useContext"
+    }
+
+    fn call(&self, cx: &mut HostCall<'a, '_, '_>, _: &[Value<'a>]) -> Result<Value<'a>, Abort<'a>> {
+        Ok(read_context(&self.state, self.module, self.id, cx.span()))
     }
 }
 
@@ -339,6 +383,7 @@ pub(crate) const NAMESPACE_APIS: &[&str] = &[
     "useState",
     "useReducer",
     "useRef",
+    "createRef",
     "useMemo",
     "useCallback",
     "useEffect",
@@ -354,6 +399,8 @@ pub(crate) const NAMESPACE_APIS: &[&str] = &[
     "useActionState",
     "startTransition",
     "createContext",
+    "createScope",
+    "createScopeFlags",
     "memo",
     "forwardRef",
     "Fragment",
