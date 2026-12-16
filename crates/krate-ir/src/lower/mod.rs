@@ -405,7 +405,14 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                 .ev(m)
                 .host_function(Rc::new(host::Inert { name: "page" }));
             self.host.borrow_mut().register(&marker, Special::PageSlot);
-            self.ev(m).object(vec![("children".into(), marker)])
+            // `function Layout(children)` gets the children themselves.
+            let takes_children = matches!(comp, Entry::Function(id)
+                if self.mods[m].components.get(id).function.takes_children());
+            if takes_children {
+                marker
+            } else {
+                self.ev(m).object(vec![("children".into(), marker)])
+            }
         } else {
             self.ev(m).object(Vec::new())
         };

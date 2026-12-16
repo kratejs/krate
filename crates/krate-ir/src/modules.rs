@@ -18,8 +18,11 @@ use crate::module::{Module, ParseError};
 
 /// Where module sources come from.
 pub trait SourceLoader {
-    /// The path of the source module `specifier` names when imported from
+    /// The path of the module `specifier` names when imported from
     /// `importer`, or None when it is not a module the build evaluates.
+    /// What [`SourceLoader::load`] returns for it is parsed as a module
+    /// (TypeScript and JSX allowed), so a loader can stand JavaScript in
+    /// for another kind of file (a CSS module's class map).
     fn resolve(&self, importer: &str, specifier: &str) -> Option<String>;
 
     /// The source text of a resolved module.
@@ -133,7 +136,7 @@ impl<'a> ModuleSet<'a> {
                 let Some(target) = loader.resolve(path, &spec) else {
                     continue;
                 };
-                if !is_source_path(&target) || failed.contains(&target) {
+                if failed.contains(&target) {
                     continue;
                 }
                 let to = match self.by_path.get(target.as_str()) {
@@ -212,7 +215,7 @@ impl Default for FsLoader {
 impl SourceLoader for FsLoader {
     fn resolve(&self, importer: &str, specifier: &str) -> Option<String> {
         let path = self.resolver.try_resolve(importer, specifier)?;
-        (!krate_frontend::resolve::in_node_modules(&path)).then_some(path)
+        (!krate_frontend::resolve::in_node_modules(&path) && is_source_path(&path)).then_some(path)
     }
 
     fn load(&self, path: &str) -> Option<String> {

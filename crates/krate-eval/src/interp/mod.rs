@@ -426,6 +426,13 @@ impl<'a, 's> Evaluator<'a, 's> {
         Outcome::from_result(self.in_module(scope.module, |ev| ev.eval_identifier(id, scope)))
     }
 
+    /// The value of a binding (a symbol of the scope's module) as code in
+    /// `scope` reads it.
+    pub fn read_binding(&mut self, scope: &Env<'a>, symbol: SymbolId) -> Outcome<'a> {
+        self.reset();
+        Outcome::from_result(self.in_module(scope.module, |ev| ev.read_symbol(symbol, scope)))
+    }
+
     /// ToString, as `"" + value` computes it (methods run).
     pub fn to_js_string(&mut self, v: &Value<'a>) -> Result<String, Decline> {
         self.reset();

@@ -43,6 +43,16 @@ impl<'a> FunctionRef<'a> {
         }
     }
 
+    /// Whether the function takes its children as its only parameter
+    /// (`function Layout(children)`), the layout form Krate accepts next
+    /// to `({ children })`.
+    pub fn takes_children(self) -> bool {
+        let p = self.params();
+        p.rest.is_none()
+            && p.items.len() == 1
+            && matches!(&p.items[0].pattern, BindingPattern::BindingIdentifier(id) if id.name == "children")
+    }
+
     pub fn params(self) -> &'a FormalParameters<'a> {
         match self {
             FunctionRef::Function(f) => &f.params,

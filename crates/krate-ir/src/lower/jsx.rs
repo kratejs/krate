@@ -699,8 +699,11 @@ impl<'a> Lowerer<'a, '_> {
                 let mut children = Vec::new();
                 self.lower_children(m, &el.children, scope, &mut children);
                 let slot = self.slot();
+                let captures = self.captures(m, el, scope);
                 out.push(Node::External(self.alloc.alloc(External {
                     slot,
+                    module: self.module(m).path,
+                    captures,
                     source,
                     imported,
                     name,
@@ -714,6 +717,64 @@ impl<'a> Lowerer<'a, '_> {
                 self.opaque_child(None, el.span, out);
             }
         }
+    }
+
+    /// The caller's bindings an element reads (see [`External::captures`]).
+    fn captures(
+        &mut self,
+        m: usize,
+        el: &'a JSXElement<'a>,
+        scope: &Env<'a>,
+    ) -> &'a [(&'a str, Option<&'a str>)] {
+        use oxc_ast_visit::Visit;
+        struct Refs<'a, 's> {
+            scoping: &'s oxc_semantic::Scoping,
+            span: Span,
+            out: Vec<(&'a str, oxc_syntax::symbol::SymbolId)>,
+        }
+        impl<'a> Visit<'a> for Refs<'a, '_> {
+            fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+                let Some(sym) = id
+                    .reference_id
+                    .get()
+                    .and_then(|r| self.scoping.get_reference(r).symbol_id())
+                else {
+                    return;
+                };
+                if self
+                    .scoping
+                    .symbol_flags(sym)
+                    .contains(oxc_syntax::symbol::SymbolFlags::Import)
+                {
+                    return;
+                }
+                let decl = self.scoping.symbol_span(sym);
+                if decl.start >= self.span.start && decl.end <= self.span.end {
+                    return;
+                }
+                if !self.out.iter().any(|(_, s)| *s == sym) {
+                    self.out.push((id.name.as_str(), sym));
+                }
+            }
+        }
+        let module = self.module(m);
+        let mut refs = Refs {
+            scoping: module.semantic.scoping(),
+            span: el.span,
+            out: Vec::new(),
+        };
+        refs.visit_jsx_element(el);
+        let mut out = Vec::new();
+        for (name, sym) in refs.out {
+            let js = self
+                .ev(m)
+                .read_binding(scope, sym)
+                .known()
+                .and_then(|v| krate_eval::to_js_source(&v))
+                .map(|s| self.str(&s));
+            out.push((name, js));
+        }
+        self.alloc.alloc_slice_copy(&out)
     }
 
     /// Lowers a call of a user component.

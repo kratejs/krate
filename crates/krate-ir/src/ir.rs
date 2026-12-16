@@ -495,6 +495,8 @@ pub enum BuiltinData<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct External<'a> {
     pub slot: SlotId,
+    /// The path of the module whose JSX this is.
+    pub module: &'a str,
     /// The import specifier and the imported name ("default" for a default
     /// import, "*" when the tag is a namespace member).
     pub source: &'a str,
@@ -504,6 +506,10 @@ pub struct External<'a> {
     pub props: &'a [Prop<'a>],
     /// Children lowered in the caller's scope.
     pub children: Nodes<'a>,
+    /// The bindings of the caller the element (attributes and children)
+    /// reads, other than imports, in order of first use, with their value
+    /// as JavaScript when it is known at build time.
+    pub captures: &'a [(&'a str, Option<&'a str>)],
     pub span: Span,
 }
 
