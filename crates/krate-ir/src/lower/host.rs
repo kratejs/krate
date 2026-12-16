@@ -195,7 +195,15 @@ impl<'a> ApiFn<'a> {
         args: &[Value<'a>],
     ) -> Result<Value<'a>, Abort<'a>> {
         match self.api {
-            Api::UseState | Api::UseOptimistic => {
+            Api::UseOptimistic => {
+                // The passthrough value is the state as given: a function
+                // stays a function (useOptimistic has no lazy initializer).
+                let v = arg(args, 0);
+                self.cell(cx, CellKind::State, &v);
+                let set = self.setter(cx);
+                cx.array(vec![v, set])
+            }
+            Api::UseState => {
                 let v = Self::init(cx, arg(args, 0))?;
                 self.cell(cx, CellKind::State, &v);
                 let set = self.setter(cx);
@@ -219,9 +227,11 @@ impl<'a> ApiFn<'a> {
                 cx.array(vec![v, dispatch, Value::Bool(false)])
             }
             Api::UseSyncExternalStore => {
+                // React's server render reads getServerSnapshot and fails
+                // without one: the build cannot know the initial value.
                 let get = match args.get(2) {
                     Some(g) if cx.is_callable(g) => g.clone(),
-                    _ => arg(args, 1),
+                    _ => return Err(cx.decline("useSyncExternalStore without getServerSnapshot")),
                 };
                 let v = cx.call(&get, Value::Undefined, &[])?;
                 self.cell(cx, CellKind::Store, &v);
@@ -374,7 +384,7 @@ impl<'a> HostFunction<'a> for Inert {
     }
 
     fn call(&self, cx: &mut HostCall<'a, '_, '_>, _: &[Value<'a>]) -> Result<Value<'a>, Abort<'a>> {
-        Err(cx.decline("state update during render"))
+        Err(cx.decline(super::RENDER_UPDATE))
     }
 }
 

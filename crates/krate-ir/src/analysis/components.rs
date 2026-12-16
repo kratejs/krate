@@ -339,7 +339,7 @@ pub fn discover<'a>(input: &DiscoverInput<'_, 'a>) -> Components<'a> {
             continue;
         };
         let capitalized = naming.name.starts_with(|c: char| c.is_ascii_uppercase());
-        if !(capitalized || naming.export == Export::Default) || !returns_jsx(f) {
+        if !(capitalized || naming.export == Export::Default) || !returns_jsx(f, input.semantic) {
             continue;
         }
         let parent = enclosing_component(&out, nodes, node.id());
@@ -561,22 +561,25 @@ pub fn is_hook_name(name: &str) -> bool {
         .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase() || c.is_ascii_digit()))
 }
 
-/// Whether a function returns JSX (a return argument, or the expression
-/// body, contains a JSX element or fragment).
-pub fn returns_jsx(f: FunctionRef<'_>) -> bool {
+/// Whether a function returns JSX: a return argument, or the expression
+/// body, contains a JSX element or fragment, or is a local binding whose
+/// value does (`const el = <p/>; return el;`), followed through further
+/// bindings with cycle protection.
+pub fn returns_jsx(f: FunctionRef<'_>, semantic: &Semantic<'_>) -> bool {
     if let Some(e) = f.expression_body() {
-        return contains_jsx(e);
+        return yields_jsx(e, semantic);
     }
     let Some(body) = f.body() else {
         return false;
     };
-    struct Returns {
+    struct Returns<'s, 'b> {
+        semantic: &'s Semantic<'b>,
         found: bool,
     }
-    impl<'a> Visit<'a> for Returns {
+    impl<'a> Visit<'a> for Returns<'_, '_> {
         fn visit_return_statement(&mut self, it: &ReturnStatement<'a>) {
             if let Some(e) = &it.argument
-                && contains_jsx(e)
+                && yields_jsx(e, self.semantic)
             {
                 self.found = true;
             }
@@ -585,9 +588,45 @@ pub fn returns_jsx(f: FunctionRef<'_>) -> bool {
         fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
         fn visit_class(&mut self, _: &Class<'a>) {}
     }
-    let mut v = Returns { found: false };
+    let mut v = Returns {
+        semantic,
+        found: false,
+    };
     v.visit_function_body(body);
     v.found
+}
+
+/// Whether a returned expression is JSX, directly or through local
+/// `const`/`let` bindings.
+fn yields_jsx(e: &Expression<'_>, semantic: &Semantic<'_>) -> bool {
+    let scoping = semantic.scoping();
+    let mut seen = Vec::new();
+    let mut cur = e;
+    loop {
+        if contains_jsx(cur) {
+            return true;
+        }
+        let Expression::Identifier(id) = cur.without_parentheses() else {
+            return false;
+        };
+        let Some(sym) = id
+            .reference_id
+            .get()
+            .and_then(|r| scoping.get_reference(r).symbol_id())
+        else {
+            return false;
+        };
+        if seen.contains(&sym) || seen.len() > 16 {
+            return false;
+        }
+        seen.push(sym);
+        let decl = scoping.symbol_declaration(sym);
+        let oxc_ast::AstKind::VariableDeclarator(d) = semantic.nodes().kind(decl) else {
+            return false;
+        };
+        let Some(init) = &d.init else { return false };
+        cur = init;
+    }
 }
 
 /// Whether an expression contains JSX anywhere.
