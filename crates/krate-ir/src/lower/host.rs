@@ -11,10 +11,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use krate_eval::{Abort, HostCall, HostFunction, Obj, Value, to_js_source};
+use krate_eval::{Abort, Evaluator, HostCall, HostFunction, Obj, Value, to_js_source};
 use oxc_span::Span;
 use rustc_hash::FxHashMap;
 
+use super::tree::{TreeContext, server_id};
 use crate::analysis::Api;
 use crate::ir::{BuiltinKind, Cell, CellId, CellKind, InstanceId};
 
@@ -30,6 +31,42 @@ pub(crate) enum Special {
     Builtin(BuiltinKind),
     /// Where a layout renders the page below it.
     PageSlot,
+    /// A `lazy(load)` component (an index into [`HostState::lazies`]).
+    Lazy(usize),
+}
+
+/// A `lazy(load)` component.
+pub(crate) struct LazyDef<'a> {
+    /// The module `lazy` was called in.
+    pub module: usize,
+    pub load: Value<'a>,
+    pub status: LazyStatus<'a>,
+}
+
+/// React's lazy payload status at build time.
+#[derive(Clone)]
+pub(crate) enum LazyStatus<'a> {
+    /// `load` has not been called.
+    Uninitialized,
+    /// The promise `load` returned has not settled during the render (a
+    /// promise never settles synchronously). `source` is the specifier
+    /// when `load` is `() => import(source)`.
+    Pending { source: Option<&'a str> },
+    /// The thenable settled synchronously with this module.
+    Resolved(Value<'a>),
+    /// `load` threw or the thenable rejected: rendering throws.
+    Rejected,
+    /// The build cannot tell.
+    Unknown,
+}
+
+/// A class instance in `componentWillMount`, where `setState` queues.
+pub(crate) struct Mounting<'a> {
+    pub instance: Obj<'a>,
+    pub queue: Vec<Value<'a>>,
+    /// `replaceState` semantics for the first entry (the state was
+    /// assigned directly).
+    pub replace: bool,
 }
 
 pub(crate) struct ContextDef<'a> {
@@ -64,6 +101,16 @@ pub(crate) struct HostState<'a> {
     /// signals): module code runs once, however often the evaluator
     /// re-reads the binding.
     module_values: FxHashMap<(usize, u32), Value<'a>>,
+    /// React's tree context where lowering is (see [`super::tree`]).
+    pub tree: TreeContext,
+    /// `useId` calls of the component being run.
+    pub local_ids: u32,
+    /// Every id `useId` returned, in call order.
+    pub ids: Vec<String>,
+    pub lazies: Vec<LazyDef<'a>>,
+    pub mounting: Option<Mounting<'a>>,
+    /// `Component` and `PureComponent`, created once per page.
+    class_bases: Option<(Value<'a>, Value<'a>)>,
 }
 
 impl<'a> HostState<'a> {
@@ -174,7 +221,7 @@ impl<'a> HostFunction<'a> for ApiFn<'a> {
         let key = (self.module, cx.span().start);
         let once = matches!(
             self.api,
-            Api::CreateContext | Api::CreateScope | Api::CreateSignal | Api::CreateMemo
+            Api::CreateContext | Api::CreateScope | Api::CreateSignal | Api::CreateMemo | Api::Lazy
         ) && self.state.borrow().is_module_level(self.module, cx.span());
         if once {
             if let Some(v) = self.state.borrow().module_values.get(&key) {
@@ -318,7 +365,32 @@ impl<'a> ApiFn<'a> {
                 st.register(&consumer, Special::Consumer(id));
                 Ok(obj)
             }
-            Api::UseId => Err(cx.decline("useId")),
+            Api::UseId => {
+                let mut st = self.state.borrow_mut();
+                let local = st.local_ids;
+                st.local_ids += 1;
+                let id = server_id(&st.tree, local);
+                st.ids.push(id.clone());
+                Ok(Value::str(id))
+            }
+            Api::Lazy => {
+                let load = arg(args, 0);
+                let obj = cx.host_function(Rc::new(Inert { name: "lazy" }));
+                let mut st = self.state.borrow_mut();
+                st.lazies.push(LazyDef {
+                    module: self.module,
+                    load,
+                    status: LazyStatus::Uninitialized,
+                });
+                let id = st.lazies.len() - 1;
+                st.register(&obj, Special::Lazy(id));
+                Ok(obj)
+            }
+            // The class bases are bound by `class_base`; a call is
+            // `Component()` without `new`.
+            Api::Component | Api::PureComponent => {
+                Err(cx.decline("Component called as a function"))
+            }
             Api::Fragment | Api::StrictMode | Api::Show | Api::For | Api::Builtin(_) => {
                 Err(cx.decline("component called as a function"))
             }
@@ -328,7 +400,12 @@ impl<'a> ApiFn<'a> {
 
 /// The value of a context where it is read: the nearest provider's, or the
 /// default. Records the provider's dependencies for the calling instance.
-fn read_context<'a>(state: &Shared<'a>, module: usize, id: usize, span: Span) -> Value<'a> {
+pub(crate) fn read_context<'a>(
+    state: &Shared<'a>,
+    module: usize,
+    id: usize,
+    span: Span,
+) -> Value<'a> {
     let mut st = state.borrow_mut();
     let (value, deps) = match st.providers.iter().rev().find(|p| p.context == id) {
         Some(p) => (p.value.clone(), p.deps.clone()),
@@ -410,6 +487,9 @@ pub(crate) const NAMESPACE_APIS: &[&str] = &[
     "startTransition",
     "createContext",
     "createScope",
+    "Component",
+    "PureComponent",
+    "lazy",
     "createScopeFlags",
     "memo",
     "forwardRef",
@@ -424,3 +504,119 @@ pub(crate) const NAMESPACE_APIS: &[&str] = &[
     "Show",
     "For",
 ];
+
+impl<'a> HostState<'a> {
+    /// React's `Component` and `PureComponent` (see [`ClassBase`]).
+    pub fn class_bases(state: &Shared<'a>, ev: &mut Evaluator<'a, '_>) -> (Value<'a>, Value<'a>) {
+        if let Some(b) = &state.borrow().class_bases {
+            return b.clone();
+        }
+        let set_state = ev.host_function(Rc::new(SetState {
+            state: state.clone(),
+        }));
+        let force_update = ev.host_function(Rc::new(ForceUpdate));
+        let marker = ev.object(Vec::new());
+        let methods = vec![
+            ("isReactComponent".to_owned(), marker),
+            ("setState".to_owned(), set_state),
+            ("forceUpdate".to_owned(), force_update),
+        ];
+        let proto = ev.object(methods.clone());
+        let component = ev.host_function(Rc::new(ClassBase { name: "Component" }));
+        let _ = ev.set_property(&component, "prototype", proto.clone());
+        // React copies Component's methods onto PureComponent's prototype,
+        // which inherits from Component's.
+        let mut pure_methods = methods;
+        pure_methods.push(("isPureReactComponent".to_owned(), Value::Bool(true)));
+        let pure_proto = ev.object_with_proto(pure_methods, proto);
+        let pure = ev.host_function(Rc::new(ClassBase {
+            name: "PureComponent",
+        }));
+        let _ = ev.set_property(&pure, "prototype", pure_proto);
+        let bases = (component, pure);
+        state.borrow_mut().class_bases = Some(bases.clone());
+        bases
+    }
+}
+
+/// `Component`/`PureComponent`: the constructor sets `props`, `context`
+/// and `refs`, as React's does.
+struct ClassBase {
+    name: &'static str,
+}
+
+impl<'a> HostFunction<'a> for ClassBase {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn call(&self, cx: &mut HostCall<'a, '_, '_>, _: &[Value<'a>]) -> Result<Value<'a>, Abort<'a>> {
+        Err(cx.decline("Component called as a function"))
+    }
+
+    fn is_constructor(&self) -> bool {
+        true
+    }
+
+    fn construct(
+        &self,
+        cx: &mut HostCall<'a, '_, '_>,
+        args: &[Value<'a>],
+        new_target: &Value<'a>,
+    ) -> Result<Value<'a>, Abort<'a>> {
+        let this = cx.object_for(new_target)?;
+        cx.set(&this, "props", arg(args, 0))?;
+        cx.set(&this, "context", arg(args, 1))?;
+        let refs = cx.object(Vec::new());
+        cx.set(&this, "refs", refs)?;
+        Ok(this)
+    }
+}
+
+/// `this.setState(partial)`: queued while the instance is in
+/// `componentWillMount`; otherwise a no-op on the server (React warns).
+struct SetState<'a> {
+    state: Shared<'a>,
+}
+
+impl<'a> HostFunction<'a> for SetState<'a> {
+    fn name(&self) -> &str {
+        "setState"
+    }
+
+    fn call(
+        &self,
+        cx: &mut HostCall<'a, '_, '_>,
+        args: &[Value<'a>],
+    ) -> Result<Value<'a>, Abort<'a>> {
+        let partial = arg(args, 0);
+        let valid = partial.is_nullish()
+            || matches!(&partial, Value::Object(_))
+            || cx.is_callable(&partial);
+        if !valid {
+            // React throws an Error with its own message.
+            return Err(cx.decline("setState with a primitive"));
+        }
+        let this = cx.this().clone();
+        let mut st = self.state.borrow_mut();
+        if let (Some(m), Value::Object(o)) = (&mut st.mounting, &this)
+            && m.instance.ptr_eq(o)
+        {
+            m.queue.push(partial);
+        }
+        Ok(Value::Undefined)
+    }
+}
+
+/// `this.forceUpdate()`: a no-op on the server.
+struct ForceUpdate;
+
+impl<'a> HostFunction<'a> for ForceUpdate {
+    fn name(&self) -> &str {
+        "forceUpdate"
+    }
+
+    fn call(&self, _: &mut HostCall<'a, '_, '_>, _: &[Value<'a>]) -> Result<Value<'a>, Abort<'a>> {
+        Ok(Value::Undefined)
+    }
+}

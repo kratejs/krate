@@ -396,3 +396,84 @@ fn shared_output_limits() {
     );
     assert!(to_js_source_with_budget(&v, &mut OutputBudget::new(2, 7)).is_none());
 }
+
+/// A host constructor: `new Base(x)` sets `this.tag = x`.
+struct Base;
+
+impl<'a> krate_eval::HostFunction<'a> for Base {
+    fn name(&self) -> &str {
+        "Base"
+    }
+
+    fn call(
+        &self,
+        cx: &mut krate_eval::HostCall<'a, '_, '_>,
+        _: &[Value<'a>],
+    ) -> Result<Value<'a>, krate_eval::Abort<'a>> {
+        Err(cx.decline("Base called without new"))
+    }
+
+    fn is_constructor(&self) -> bool {
+        true
+    }
+
+    fn construct(
+        &self,
+        cx: &mut krate_eval::HostCall<'a, '_, '_>,
+        args: &[Value<'a>],
+        new_target: &Value<'a>,
+    ) -> Result<Value<'a>, krate_eval::Abort<'a>> {
+        let this = cx.object_for(new_target)?;
+        cx.set(
+            &this,
+            "tag",
+            args.first().cloned().unwrap_or(Value::Undefined),
+        )?;
+        Ok(this)
+    }
+}
+
+#[test]
+fn host_constructors() {
+    let alloc = Allocator::default();
+    let page = parse(
+        &alloc,
+        "let Base;\nclass Sub extends Base { y = this.tag * 10; constructor(x) { super(x + 1); this.z = 3; } get() { return this.tag + this.hello(); } }\nconst s = new Sub(1);\nconst b = new Base(5);\n[s.tag, s.y, s.z, s.get(), s instanceof Sub, s instanceof Base, b.tag, b.hello(), typeof Base]",
+    );
+    let ctx = ctx();
+    let mut ev = Evaluator::new(&ctx, &page.semantic);
+    let base = ev.host_function(std::rc::Rc::new(Base));
+    let hello = ev.host_function(std::rc::Rc::new(Double {
+        calls: Default::default(),
+    }));
+    let proto = ev.object(vec![("hello".into(), hello)]);
+    ev.set_property(&base, "prototype", proto)
+        .value()
+        .expect("prototype set");
+    ev.bind(symbol(&page, "Base"), base.clone());
+    let out = ev.eval_expression(last_expr(&page));
+    // `hello()` passes no number: the host declines.
+    assert_eq!(json(&mut ev, out), "<declined: not a number>");
+
+    let page = parse(
+        &alloc,
+        "let Base;\nclass Sub extends Base { y = this.tag * 10; constructor(x) { super(x + 1); this.z = 3; } }\nconst s = new Sub(1);\n[s.tag, s.y, s.z, s instanceof Sub, s instanceof Base, new Base(5).tag, typeof Base]",
+    );
+    let mut ev = Evaluator::new(&ctx, &page.semantic);
+    let base = ev.host_function(std::rc::Rc::new(Base));
+    let proto = ev.object(Vec::new());
+    ev.set_property(&base, "prototype", proto)
+        .value()
+        .expect("prototype set");
+    ev.bind(symbol(&page, "Base"), base.clone());
+    let out = ev.eval_expression(last_expr(&page));
+    assert_eq!(json(&mut ev, out), "[2,20,3,true,true,5,\"function\"]");
+    // Not a constructor: `new` throws a TypeError.
+    let f = ev.host_function(std::rc::Rc::new(Double {
+        calls: Default::default(),
+    }));
+    assert!(matches!(ev.construct_value(&f, &[]), Outcome::Threw(_)));
+    let made = ev.construct_value(&base, &[Value::Number(7.0)]).known();
+    let tag = made.and_then(|o| ev.get_property(&o, "tag").known());
+    assert!(matches!(tag, Some(Value::Number(n)) if n == 7.0));
+}

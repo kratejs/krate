@@ -497,7 +497,16 @@ pub enum ObjectKind<'a> {
     Host(crate::host::HostFn<'a>),
 }
 
-impl ObjectKind<'_> {
+impl<'a> ObjectKind<'a> {
+    /// The closure or host function behind a constructible kind.
+    pub(crate) fn clone_callee(&self) -> Option<Result<Rc<Closure<'a>>, crate::host::HostFn<'a>>> {
+        match self {
+            ObjectKind::Function(c) => Some(Ok(c.clone())),
+            ObjectKind::Host(h) => Some(Err(h.clone())),
+            _ => None,
+        }
+    }
+
     pub fn class(&self) -> ObjectClass {
         match self {
             ObjectKind::Ordinary => ObjectClass::Object,

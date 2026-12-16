@@ -46,6 +46,11 @@ pub enum Api {
     CreateScope,
     Memo,
     ForwardRef,
+    /// `Component`, the base of class components.
+    Component,
+    PureComponent,
+    /// `lazy(load)`: a component loaded on first render.
+    Lazy,
     Fragment,
     StrictMode,
     Show,
@@ -77,6 +82,9 @@ impl Api {
             "createContext" => Api::CreateContext,
             "memo" => Api::Memo,
             "forwardRef" => Api::ForwardRef,
+            "Component" => Api::Component,
+            "PureComponent" => Api::PureComponent,
+            "lazy" => Api::Lazy,
             "Fragment" => Api::Fragment,
             "StrictMode" => Api::StrictMode,
             "Suspense" => Api::Builtin(BuiltinKind::Suspense),

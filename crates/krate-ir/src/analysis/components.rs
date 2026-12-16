@@ -218,7 +218,16 @@ pub struct Components<'a> {
     list: Vec<Component<'a>>,
     by_start: FxHashMap<u32, ComponentId>,
     /// Class declarations extending Component/PureComponent.
-    pub classes: Vec<(&'a str, Span)>,
+    pub classes: Vec<ClassComponent<'a>>,
+}
+
+/// A class that extends `Component` or `PureComponent`.
+#[derive(Clone, Copy, Debug)]
+pub struct ClassComponent<'a> {
+    pub name: &'a str,
+    pub class: &'a Class<'a>,
+    pub symbol: Option<SymbolId>,
+    pub default_export: bool,
 }
 
 impl<'a> Components<'a> {
@@ -241,6 +250,11 @@ impl<'a> Components<'a> {
     /// The component whose function starts at `span.start`.
     pub fn by_function(&self, span: Span) -> Option<ComponentId> {
         self.by_start.get(&span.start).copied()
+    }
+
+    /// The default-exported class component.
+    pub fn class_entry(&self) -> Option<&ClassComponent<'a>> {
+        self.classes.iter().find(|c| c.default_export)
     }
 
     /// The default export, or else the only exported component.
@@ -327,8 +341,15 @@ pub fn discover<'a>(input: &DiscoverInput<'_, 'a>) -> Components<'a> {
                         _ => "",
                     };
                     if matches!(name, "Component" | "PureComponent") {
-                        out.classes
-                            .push((c.id.as_ref().map_or("", |i| i.name.as_str()), c.span));
+                        out.classes.push(ClassComponent {
+                            name: c.id.as_ref().map_or("", |i| i.name.as_str()),
+                            class: c,
+                            symbol: c.id.as_ref().and_then(|i| i.symbol_id.get()),
+                            default_export: matches!(
+                                nodes.parent_kind(node.id()),
+                                AstKind::ExportDefaultDeclaration(_)
+                            ),
+                        });
                     }
                 }
                 continue;
@@ -357,6 +378,11 @@ pub fn discover<'a>(input: &DiscoverInput<'_, 'a>) -> Components<'a> {
             interactivity: Interactivity::default(),
         });
         out.by_start.insert(f.span().start, id);
+    }
+    for c in &mut out.classes {
+        if c.symbol.is_some_and(|s| default_symbols.contains(&s)) {
+            c.default_export = true;
+        }
     }
     for c in &mut out.list {
         if c.symbol.is_some_and(|s| default_symbols.contains(&s)) {

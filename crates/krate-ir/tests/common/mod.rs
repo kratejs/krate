@@ -18,10 +18,21 @@ pub fn reactdiff_dir() -> PathBuf {
     repo_root().join("packages/compiler/internal/build/testdata/reactdiff")
 }
 
-/// The fixture names, sorted.
+/// The fixtures added for the Rust compiler (class components,
+/// `React.lazy`, `useId`), next to the Go test's.
+pub fn crate_reactdiff_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reactdiff")
+}
+
+fn reactdiff_dirs() -> [PathBuf; 2] {
+    [reactdiff_dir(), crate_reactdiff_dir()]
+}
+
+/// The fixture names of both directories, sorted.
 pub fn fixture_names() -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(reactdiff_dir())
-        .expect("reactdiff fixtures")
+    let mut names: Vec<String> = reactdiff_dirs()
+        .iter()
+        .flat_map(|d| std::fs::read_dir(d).expect("reactdiff fixtures"))
         .filter_map(|e| {
             let p = e.ok()?.path();
             if p.extension()? != "tsx" {
@@ -31,11 +42,23 @@ pub fn fixture_names() -> Vec<String> {
         })
         .collect();
     names.sort();
+    let len = names.len();
+    names.dedup();
+    assert_eq!(
+        len,
+        names.len(),
+        "a fixture name is used in both directories"
+    );
     names
 }
 
 pub fn fixture_source(name: &str) -> String {
-    std::fs::read_to_string(reactdiff_dir().join(format!("{name}.tsx"))).expect("fixture")
+    reactdiff_dirs()
+        .iter()
+        .map(|d| d.join(format!("{name}.tsx")))
+        .find(|p| p.exists())
+        .map(|p| std::fs::read_to_string(p).expect("fixture"))
+        .expect("fixture")
 }
 
 pub fn context() -> IrContext {

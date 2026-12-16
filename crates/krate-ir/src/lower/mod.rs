@@ -15,15 +15,18 @@
 
 mod attrs;
 mod builtins;
+mod class;
 mod host;
 mod jsx;
+mod lazy;
+mod tree;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use krate_eval::{Evaluator, Value};
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{BindingPattern, Expression, PropertyKey, Statement};
+use oxc_ast::ast::{BindingPattern, Class, Expression, PropertyKey, Statement};
 use oxc_span::{GetSpan, Span};
 
 use crate::IrContext;
@@ -42,6 +45,13 @@ pub(crate) const RENDER_UPDATE: &str = "state update during render";
 pub enum CompileError {
     /// The module has no default-exported (or single exported) component.
     NoEntry { path: String },
+}
+
+/// What a page or layout module renders.
+#[derive(Clone, Copy)]
+enum Entry<'a> {
+    Function(ComponentId),
+    Class(&'a Class<'a>),
 }
 
 impl std::fmt::Display for CompileError {
@@ -86,7 +96,7 @@ pub(crate) struct Lowerer<'a, 'm> {
     island_depth: u32,
     runtime_depth: u32,
     /// Modules still to render into a layout's page slot, innermost last.
-    pending_pages: Vec<(usize, ComponentId)>,
+    pending_pages: Vec<(usize, Entry<'a>)>,
     /// The value of the enclosing `<select>` for its options.
     select: Vec<SelectCtx>,
     ns: Vec<Namespace>,
@@ -94,6 +104,11 @@ pub(crate) struct Lowerer<'a, 'm> {
     pub(crate) jsx_values: Vec<std::rc::Rc<krate_eval::JsxValues<'a>>>,
     /// Flattening work the page may still do (see `charge`).
     pub(crate) work_left: std::cell::Cell<u64>,
+    /// Enclosing `<Suspense>` boundaries, innermost last: true once
+    /// something in its content suspended or threw (React's static
+    /// renderer then writes the fallback).
+    pub(crate) suspense: Vec<bool>,
+    pub(crate) lazy_imports: Vec<LazyImport<'a>>,
 }
 
 /// Children visited plus text bytes flattened for one page.
@@ -115,18 +130,10 @@ pub fn compile_page<'a>(
     page: &Module<'a>,
     layouts: &[&Module<'a>],
 ) -> Result<PageIr<'a>, CompileError> {
-    let entry = page
-        .components
-        .entry()
-        .ok_or_else(|| CompileError::NoEntry {
-            path: page.path.to_owned(),
-        })?;
+    let entry = entry_of(page)?;
     let mut entries = Vec::new();
     for l in layouts {
-        let id = l.components.entry().ok_or_else(|| CompileError::NoEntry {
-            path: l.path.to_owned(),
-        })?;
-        entries.push(id);
+        entries.push(entry_of(l)?);
     }
     let mut modules: Vec<&Module<'a>> = layouts.to_vec();
     modules.push(page);
@@ -147,7 +154,7 @@ pub fn compile_component<'a>(
     component: ComponentId,
 ) -> PageIr<'a> {
     let mut lw = Lowerer::new(ctx, alloc, &[module]);
-    lw.pending_pages = vec![(0, component)];
+    lw.pending_pages = vec![(0, Entry::Function(component))];
     let root = lw.next_page().unwrap_or(&[]);
     lw.finish(root)
 }
@@ -176,6 +183,8 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             ns: vec![Namespace::Html],
             jsx_values: Vec::new(),
             work_left: std::cell::Cell::new(PAGE_WORK_BUDGET),
+            suspense: Vec::new(),
+            lazy_imports: Vec::new(),
         };
         for (i, m) in modules.iter().enumerate() {
             let ev = Evaluator::new(&ctx.eval, &m.semantic);
@@ -225,7 +234,11 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                 if !matches!(
                     api,
                     Some(
-                        Api::CreateContext | Api::CreateScope | Api::CreateSignal | Api::CreateMemo
+                        Api::CreateContext
+                            | Api::CreateScope
+                            | Api::CreateSignal
+                            | Api::CreateMemo
+                            | Api::Lazy
                     )
                 ) {
                     continue;
@@ -250,6 +263,20 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                     }
                     _ => {}
                 }
+            }
+        }
+        // Class components, defined once (after the contexts their statics
+        // may name): their statics are evaluated at definition and must
+        // keep their identity.
+        for c in &module.components.classes {
+            let Some(sym) = c.symbol else { continue };
+            if scoping.symbol_is_mutated(sym)
+                || scoping.symbol_scope_id(sym) != scoping.root_scope_id()
+            {
+                continue;
+            }
+            if let Some(v) = self.mods[m].ev.class_value(c.class).value() {
+                self.mods[m].ev.bind(sym, v);
             }
         }
     }
@@ -279,6 +306,14 @@ impl<'a, 'm> Lowerer<'a, 'm> {
 
     /// The value an API import evaluates to.
     fn api_value(&mut self, m: usize, api: Api) -> Value<'a> {
+        if matches!(api, Api::Component | Api::PureComponent) {
+            let (component, pure) = HostState::class_bases(&self.host, &mut self.mods[m].ev);
+            return if api == Api::Component {
+                component
+            } else {
+                pure
+            };
+        }
         let f = Rc::new(ApiFn {
             api,
             module: m,
@@ -305,6 +340,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             c.name = cell_name(self.mods[c.module as usize].module, c.span);
         }
         let cells = self.alloc.alloc_slice_copy(&cells);
+        let server_ids = std::mem::take(&mut self.host.borrow_mut().ids);
         PageIr {
             root,
             cells,
@@ -313,6 +349,8 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             unsupported: self.unsupported,
             unresolved: self.unresolved,
             declined: self.declined,
+            server_ids,
+            lazy_imports: self.lazy_imports,
         }
     }
 
@@ -330,26 +368,49 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         } else {
             self.mods[m].ev.object(Vec::new())
         };
-        let component = self.mods[m].module.components.get(comp);
-        let f = match component.function {
-            FunctionRef::Function(f) => self.mods[m].ev.function_value(f),
-            FunctionRef::Arrow(a) => self.mods[m].ev.arrow_value(a),
+        let (value, component, name, span, class) = match comp {
+            Entry::Function(id) => {
+                let c = self.mods[m].module.components.get(id);
+                let f = match c.function {
+                    FunctionRef::Function(f) => self.mods[m].ev.function_value(f),
+                    FunctionRef::Arrow(a) => self.mods[m].ev.arrow_value(a),
+                };
+                (f, Some(id), c.name, c.function.span(), false)
+            }
+            Entry::Class(c) => {
+                let v = match c.id.as_ref().and_then(|i| i.symbol_id.get()) {
+                    Some(sym) => self.mods[m].ev.bound_value(sym),
+                    None => None,
+                };
+                let v = match v {
+                    Some(v) => v,
+                    None => self.mods[m]
+                        .ev
+                        .class_value(c)
+                        .value()
+                        .unwrap_or(Value::Unknown),
+                };
+                (
+                    v,
+                    None,
+                    c.id.as_ref().map_or("", |i| i.name.as_str()),
+                    c.span,
+                    true,
+                )
+            }
         };
         let call = CallSite {
             module: m,
-            value: f,
-            component: Some(comp),
-            name: self.str(if component.name.is_empty() {
-                "default"
-            } else {
-                component.name
-            }),
+            value,
+            component,
+            name: self.str(if name.is_empty() { "default" } else { name }),
             props,
             prop_deps: Vec::new(),
             spread_deps: Vec::new(),
             props_ir: &[],
-            span: component.function.span(),
+            span,
             layout: has_inner,
+            class,
         };
         let node = self.lower_instance(call);
         Some(self.nodes(vec![node]))
@@ -504,15 +565,33 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             props: call.prop_deps,
             spread: call.spread_deps,
         });
-        let prev = self.host.borrow_mut().current.replace(id);
+        let (prev, prev_ids) = {
+            let mut host = self.host.borrow_mut();
+            (
+                host.current.replace(id),
+                std::mem::take(&mut host.local_ids),
+            )
+        };
 
         let mut body = Vec::new();
         let mut partial = false;
-        let outcome = self.ev(m).call_value(
-            &call.value,
-            Value::Undefined,
-            std::slice::from_ref(&call.props),
-        );
+        let outcome = if call.class {
+            self.render_class(m, &call.value, &call.props)
+        } else {
+            self.ev(m).call_value(
+                &call.value,
+                Value::Undefined,
+                std::slice::from_ref(&call.props),
+            )
+        };
+        // A component that called useId forks the tree once for what it
+        // renders (React's `finishFunctionComponent`).
+        let has_id = self.host.borrow().local_ids > 0;
+        let tree = has_id.then(|| {
+            let mut host = self.host.borrow_mut();
+            let forked = host.tree.push(1, 0);
+            std::mem::replace(&mut host.tree, forked)
+        });
         match outcome {
             krate_eval::Outcome::Value(v) => {
                 if !self.lower_value(m, &v, &mut body) {
@@ -520,10 +599,15 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                     self.opaque_child(None, call.span, &mut body);
                 }
             }
-            // It throws with these props at build time; where it runs
-            // decides (an error boundary, or the request fails).
+            // It throws with these props at build time. Inside Suspense,
+            // React's static renderer writes the fallback (the boundary
+            // renders on the client); elsewhere where it runs decides (an
+            // error boundary on the client, or the request fails).
             krate_eval::Outcome::Threw(_) => {
                 partial = true;
+                if let Some(s) = self.suspense.last_mut() {
+                    *s = true;
+                }
                 self.opaque_child(None, call.span, &mut body);
             }
             krate_eval::Outcome::Declined(d) => {
@@ -548,7 +632,14 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             }
         }
 
-        self.host.borrow_mut().current = prev;
+        {
+            let mut host = self.host.borrow_mut();
+            if let Some(t) = tree {
+                host.tree = t;
+            }
+            host.current = prev;
+            host.local_ids = prev_ids;
+        }
         self.frames.pop();
         match boundary_kind {
             Some(BoundaryKind::Island) => self.island_depth -= 1,
@@ -700,6 +791,23 @@ pub(crate) struct CallSite<'a> {
     props_ir: &'a [Prop<'a>],
     span: Span,
     layout: bool,
+    /// The value is a class component.
+    class: bool,
+}
+
+/// The entry of a page or layout module: its default-exported (or only
+/// exported) component.
+fn entry_of<'a>(module: &Module<'a>) -> Result<Entry<'a>, CompileError> {
+    if let Some(c) = module.components.class_entry() {
+        return Ok(Entry::Class(c.class));
+    }
+    module
+        .components
+        .entry()
+        .map(Entry::Function)
+        .ok_or_else(|| CompileError::NoEntry {
+            path: module.path.to_owned(),
+        })
 }
 
 /// The binding a hook call's value is read through: `count` in

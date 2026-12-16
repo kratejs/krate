@@ -74,6 +74,16 @@ impl<'a> Lowerer<'a, '_> {
                 children = self.nodes(c);
             }
             BuiltinKind::Suspense => {
+                // The content first, as React renders it. When something in
+                // it suspends (a lazy component) or throws, React's static
+                // renderer writes the fallback instead.
+                self.suspense.push(false);
+                let mut c = Vec::new();
+                self.lower_children(m, &el.children, scope, &mut c);
+                let suspended = self.suspense.pop().unwrap_or(false);
+                children = self.nodes(c);
+                // A fallback that does not show calls no useId.
+                let ids = self.host.borrow().ids.len();
                 if let Some(f) = props.get("fallback")
                     && let Some(v) = f.value.clone()
                 {
@@ -81,10 +91,12 @@ impl<'a> Lowerer<'a, '_> {
                     self.lower_value(m, &v, &mut c);
                     fallback = self.nodes(c);
                 }
-                let mut c = Vec::new();
-                self.lower_children(m, &el.children, scope, &mut c);
-                children = self.nodes(c);
-                render.extend_from_slice(children);
+                if suspended {
+                    render.extend_from_slice(fallback);
+                } else {
+                    self.host.borrow_mut().ids.truncate(ids);
+                    render.extend_from_slice(children);
+                }
             }
             BuiltinKind::Link => {
                 props.entries.retain(|e| {

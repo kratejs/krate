@@ -4,6 +4,7 @@ use krate_eval::{Env, JsxNode, JsxValue, Value};
 use oxc_ast::ast::*;
 use oxc_span::{GetSpan, Span};
 
+use super::tree::TreeContext;
 use super::{CallSite, Lowerer, Special};
 use crate::analysis::{Api, Library};
 use crate::ir::*;
@@ -15,6 +16,16 @@ pub(crate) enum Tag<'a> {
     Component {
         value: Value<'a>,
         component: Option<crate::analysis::ComponentId>,
+        name: &'a str,
+    },
+    /// A class component (`class X extends Component`).
+    Class {
+        value: Value<'a>,
+        name: &'a str,
+    },
+    /// A `lazy(load)` component.
+    Lazy {
+        id: usize,
         name: &'a str,
     },
     Fragment,
@@ -31,11 +42,21 @@ pub(crate) enum Tag<'a> {
     Unknown(String),
 }
 
-/// One flattened child value.
+/// What a component element calls.
+#[derive(Clone, Copy)]
+pub(crate) enum CallKind {
+    /// A function component (discovered in its module, or not).
+    Function(Option<crate::analysis::ComponentId>),
+    /// A class component.
+    Class,
+}
+
+/// One flattened child value. Markup carries its position in React's
+/// tree (arrays fork it, see [`super::tree`]).
 pub(crate) enum ChildValue<'a> {
     Text(String),
-    Jsx(JsxValue<'a>),
-    PageSlot,
+    Jsx(JsxValue<'a>, TreeContext),
+    PageSlot(TreeContext),
 }
 
 /// A prop at a call site, evaluated.
@@ -108,7 +129,8 @@ impl<'a> Lowerer<'a, '_> {
     /// would reject it or it is not fully known.
     pub(crate) fn child_values(&self, v: &Value<'a>) -> Option<Vec<ChildValue<'a>>> {
         let mut out = Vec::new();
-        self.push_child_values(v, &mut out, 0)?;
+        let tree = self.host.borrow().tree.clone();
+        self.push_child_values(v, &mut out, 0, &tree)?;
         Some(out)
     }
 
@@ -117,6 +139,7 @@ impl<'a> Lowerer<'a, '_> {
         v: &Value<'a>,
         out: &mut Vec<ChildValue<'a>>,
         depth: u32,
+        tree: &TreeContext,
     ) -> Option<()> {
         if depth > 64 || !self.charge(1) {
             return None;
@@ -134,13 +157,16 @@ impl<'a> Lowerer<'a, '_> {
             Value::BigInt(b) => out.push(ChildValue::Text(b.to_string())),
             Value::Object(o) => {
                 if let Some(j) = o.jsx() {
-                    out.push(ChildValue::Jsx(j));
+                    out.push(ChildValue::Jsx(j, tree.clone()));
                 } else if let Some(items) = o.array_elements() {
-                    for x in items.iter().flatten() {
-                        self.push_child_values(x, out, depth + 1)?;
+                    let n = items.len();
+                    for (i, x) in items.iter().enumerate() {
+                        if let Some(x) = x {
+                            self.push_child_values(x, out, depth + 1, &tree.push(n, i))?;
+                        }
                     }
                 } else if self.host.borrow().special(v) == Some(Special::PageSlot) {
-                    out.push(ChildValue::PageSlot);
+                    out.push(ChildValue::PageSlot(tree.clone()));
                 } else {
                     return None;
                 }
@@ -167,7 +193,7 @@ impl<'a> Lowerer<'a, '_> {
     pub(crate) fn has_markup(&self, v: &Value<'a>) -> bool {
         self.child_values(v).is_some_and(|c| {
             c.iter()
-                .any(|c| matches!(c, ChildValue::Jsx(_) | ChildValue::PageSlot))
+                .any(|c| matches!(c, ChildValue::Jsx(..) | ChildValue::PageSlot(_)))
         })
     }
 
@@ -176,18 +202,24 @@ impl<'a> Lowerer<'a, '_> {
         let Some(children) = self.child_values(v) else {
             return false;
         };
+        let base = self.host.borrow().tree.clone();
         for c in children {
             match c {
                 ChildValue::Text(t) => out.push(Node::Text(self.str(&t))),
-                ChildValue::Jsx(j) => self.lower_jsx(m, &j, out),
+                ChildValue::Jsx(j, tree) => {
+                    self.host.borrow_mut().tree = tree;
+                    self.lower_jsx(m, &j, out);
+                }
                 // The page below a layout; the layout's `{children}` is
                 // already a slot.
-                ChildValue::PageSlot => {
+                ChildValue::PageSlot(tree) => {
+                    self.host.borrow_mut().tree = tree;
                     let nodes = self.next_page().unwrap_or(&[]);
                     out.extend_from_slice(nodes);
                 }
             }
         }
+        self.host.borrow_mut().tree = base;
         true
     }
 
@@ -424,12 +456,6 @@ impl<'a> Lowerer<'a, '_> {
                         },
                     };
                 }
-                if scoping.symbol_flags(sym).is_class() {
-                    return Tag::Unknown(format!(
-                        "<{}> is a class component (not supported yet)",
-                        id.name
-                    ));
-                }
                 match self.ev(m).read_reference(scope, id).value() {
                     Some(v) => self.tag_of_value(m, v, id.name.as_str()),
                     None => Tag::Unknown(format!("<{}> could not be resolved", id.name)),
@@ -501,6 +527,7 @@ impl<'a> Lowerer<'a, '_> {
                 Special::For => Tag::For,
                 Special::Builtin(k) => Tag::Builtin(k),
                 Special::PageSlot => Tag::Unknown("the page slot is not a component".into()),
+                Special::Lazy(id) => Tag::Lazy { id, name },
             };
         }
         match &v {
@@ -510,9 +537,7 @@ impl<'a> Lowerer<'a, '_> {
                     Some(krate_eval::FuncNode::Function(f)) => f.span,
                     Some(krate_eval::FuncNode::Arrow(a)) => a.span,
                     Some(krate_eval::FuncNode::Class(_)) => {
-                        return Tag::Unknown(format!(
-                            "<{name}> is a class component (not supported yet)"
-                        ));
+                        return Tag::Class { value: v, name };
                     }
                     None => Span::default(),
                 };
@@ -545,9 +570,49 @@ impl<'a> Lowerer<'a, '_> {
                 component,
                 name,
             } => {
-                let node = self.lower_component_call(m, el, scope, value, component, name);
+                let node = self.lower_component_call(
+                    m,
+                    el,
+                    scope,
+                    value,
+                    CallKind::Function(component),
+                    name,
+                );
                 out.push(node);
             }
+            Tag::Class { value, name } => {
+                let node = self.lower_component_call(m, el, scope, value, CallKind::Class, name);
+                out.push(node);
+            }
+            Tag::Lazy { id, name } => match self.lazy_render(id, el.span) {
+                super::lazy::LazyRender::Component(v) => match self.tag_of_value(m, v, name) {
+                    Tag::Component {
+                        value, component, ..
+                    } => {
+                        let node = self.lower_component_call(
+                            m,
+                            el,
+                            scope,
+                            value,
+                            CallKind::Function(component),
+                            name,
+                        );
+                        out.push(node);
+                    }
+                    Tag::Class { value, .. } => {
+                        let node =
+                            self.lower_component_call(m, el, scope, value, CallKind::Class, name);
+                        out.push(node);
+                    }
+                    _ => self.lazy_opaque(
+                        Some("lazy module default is not a component"),
+                        el.span,
+                        out,
+                    ),
+                },
+                super::lazy::LazyRender::Opaque(reason) => self.lazy_opaque(reason, el.span, out),
+                super::lazy::LazyRender::Suspended => {}
+            },
             Tag::Builtin(k) => self.lower_builtin(m, k, el, scope, out),
             Tag::Show => self.lower_show(m, el, scope, out),
             Tag::For => self.lower_for(m, el, scope, out),
@@ -640,9 +705,13 @@ impl<'a> Lowerer<'a, '_> {
         el: &'a JSXElement<'a>,
         scope: &Env<'a>,
         value: Value<'a>,
-        component: Option<crate::analysis::ComponentId>,
+        kind: CallKind,
         name: &'a str,
     ) -> Node<'a> {
+        let (component, class) = match kind {
+            CallKind::Function(c) => (c, false),
+            CallKind::Class => (None, true),
+        };
         let mut props = self.props(m, el, scope);
         if let Some(children) = self.children_prop(m, &el.children, scope) {
             props.entries.retain(|e| e.name != "children");
@@ -687,6 +756,7 @@ impl<'a> Lowerer<'a, '_> {
             props_ir,
             span: el.span,
             layout: false,
+            class,
         })
     }
 
@@ -733,7 +803,24 @@ impl<'a> Lowerer<'a, '_> {
         scope: &Env<'a>,
         out: &mut Vec<Node<'a>>,
     ) {
+        // React's children: JSX text that is not only layout whitespace and
+        // non-empty expressions. Two or more are an array, which forks the
+        // tree per child.
+        let counted = |c: &JSXChild<'a>| match c {
+            JSXChild::Text(t) => clean_jsx_text(&t.value).is_some(),
+            JSXChild::ExpressionContainer(ec) => ec.expression.as_expression().is_some(),
+            _ => true,
+        };
+        let total = children.iter().filter(|c| counted(c)).count();
+        let base = (total > 1).then(|| self.host.borrow().tree.clone());
+        let mut index = 0;
         for c in children {
+            if let Some(base) = &base
+                && counted(c)
+            {
+                self.host.borrow_mut().tree = base.push(total, index);
+                index += 1;
+            }
             match c {
                 JSXChild::Text(t) => {
                     if let Some(s) = clean_jsx_text(&t.value) {
@@ -749,6 +836,9 @@ impl<'a> Lowerer<'a, '_> {
                 }
                 JSXChild::Spread(s) => self.lower_expr_child(m, &s.expression, scope, out),
             }
+        }
+        if let Some(base) = base {
+            self.host.borrow_mut().tree = base;
         }
     }
 
@@ -1022,11 +1112,17 @@ impl<'a> Lowerer<'a, '_> {
         };
         let mut items = Vec::new();
         let mut keyed = false;
-        for x in elems.into_iter().flatten() {
+        let base = self.host.borrow().tree.clone();
+        let n = elems.len();
+        for (i, x) in elems.into_iter().enumerate() {
+            let Some(x) = x else { continue };
             let key = self.key_of(m, &x);
             keyed |= key.is_some();
             let mut nodes = Vec::new();
-            if !self.lower_value(m, &x, &mut nodes) {
+            self.host.borrow_mut().tree = base.push(n, i);
+            let ok = self.lower_value(m, &x, &mut nodes);
+            self.host.borrow_mut().tree = base.clone();
+            if !ok {
                 return None;
             }
             items.push(ListItem {

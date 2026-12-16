@@ -332,6 +332,39 @@ impl<'a> Evaluator<'a, '_> {
         }
     }
 
+    /// OrdinaryCreateFromConstructor: a new object whose prototype is
+    /// `ctor.prototype`.
+    pub(crate) fn object_for(&mut self, ctor: &Obj<'a>) -> R<'a> {
+        let proto = self.prototype_for(ctor)?;
+        Ok(Value::Object(self.alloc(ObjectKind::Ordinary, proto)))
+    }
+
+    /// `new` applied to a host constructor (directly or through `super`).
+    pub(crate) fn construct_host(
+        &mut self,
+        h: &crate::host::HostFn<'a>,
+        args: &[Value<'a>],
+        new_target: &Obj<'a>,
+    ) -> R<'a> {
+        self.enter()?;
+        self.tick(1)?;
+        let span = std::mem::take(&mut self.call_span);
+        let r = h.0.construct(
+            &mut crate::host::HostCall {
+                ev: self,
+                span,
+                this: Value::Undefined,
+            },
+            args,
+            &Value::Object(new_target.clone()),
+        );
+        self.leave();
+        match r? {
+            v @ Value::Object(_) => Ok(v),
+            _ => Err(self.type_error()),
+        }
+    }
+
     fn prototype_for(&mut self, ctor: &Obj<'a>) -> R<'a> {
         let p = self.get(&Value::Object(ctor.clone()), &builtins::key("prototype"))?;
         Ok(match p {
@@ -457,11 +490,12 @@ impl<'a> Evaluator<'a, '_> {
         let Value::Object(new_target) = frame.new_target.clone() else {
             return Err(self.decline("super call without new.target"));
         };
-        let pc = match &parent.borrow().kind {
-            ObjectKind::Function(pc) => pc.clone(),
-            _ => return Err(self.decline("super call to non-closure")),
+        let kind = parent.borrow().kind.clone_callee();
+        let result = match kind {
+            Some(Ok(pc)) => self.construct_closure(&pc, &parent, args, &new_target)?,
+            Some(Err(h)) => self.construct_host(&h, args, &new_target)?,
+            None => return Err(self.decline("super call to non-closure")),
         };
-        let result = self.construct_closure(&pc, &parent, args, &new_target)?;
         if frame.this.borrow().is_some() {
             return Err(self.throw(ErrorKind::ReferenceError));
         }
@@ -490,7 +524,10 @@ impl<'a> Evaluator<'a, '_> {
                     Value::Null => (Value::Null, None),
                     Value::Object(o)
                         if self.is_constructor(&sup)
-                            && matches!(o.borrow().kind, ObjectKind::Function(_)) =>
+                            && matches!(
+                                o.borrow().kind,
+                                ObjectKind::Function(_) | ObjectKind::Host(_)
+                            ) =>
                     {
                         let pp = self.get(&sup, &builtins::key("prototype"))?;
                         match pp {

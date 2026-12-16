@@ -27,6 +27,27 @@ pub trait HostFunction<'a> {
         cx: &mut HostCall<'a, '_, '_>,
         args: &[Value<'a>],
     ) -> Result<Value<'a>, Abort<'a>>;
+
+    /// Whether `new` (and `extends`) accept the function. Constructors
+    /// implement [`HostFunction::construct`].
+    fn is_constructor(&self) -> bool {
+        false
+    }
+
+    /// Runs `new F(...args)`, or `super(...args)` in a class extending the
+    /// function, with `new_target` the constructor `new` was applied to.
+    /// The object it returns becomes `this`. See
+    /// [`HostCall::object_for`] for the instance ordinary constructors
+    /// create.
+    fn construct(
+        &self,
+        cx: &mut HostCall<'a, '_, '_>,
+        args: &[Value<'a>],
+        new_target: &Value<'a>,
+    ) -> Result<Value<'a>, Abort<'a>> {
+        let _ = (args, new_target);
+        Err(cx.ev.type_error())
+    }
 }
 
 /// A shared host function, as stored in a function object.
@@ -94,6 +115,26 @@ impl<'a, 's> HostCall<'a, 's, '_> {
     /// A new plain object with the given properties, in order.
     pub fn object(&mut self, entries: Vec<(String, Value<'a>)>) -> Value<'a> {
         self.ev.object(entries)
+    }
+
+    /// A new ordinary object whose prototype is `new_target.prototype`
+    /// (OrdinaryCreateFromConstructor).
+    pub fn object_for(&mut self, new_target: &Value<'a>) -> Result<Value<'a>, Abort<'a>> {
+        let Value::Object(t) = new_target else {
+            return Err(self.ev.type_error());
+        };
+        self.ev.object_for(t)
+    }
+
+    /// Sets a property with full JavaScript semantics (setters run).
+    pub fn set(
+        &mut self,
+        object: &Value<'a>,
+        key: &str,
+        value: Value<'a>,
+    ) -> Result<(), Abort<'a>> {
+        let key = crate::value::JsStr::from(key.to_owned());
+        self.ev.set(object, &key, value)
     }
 
     /// A new host function value.

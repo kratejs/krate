@@ -730,6 +730,7 @@ impl<'a> Evaluator<'a, '_> {
                     )
                 }
                 ObjectKind::Bound(_) => true,
+                ObjectKind::Host(h) => h.0.is_constructor(),
                 _ => false,
             },
             _ => false,

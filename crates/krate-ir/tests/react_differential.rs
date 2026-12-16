@@ -1,5 +1,6 @@
 //! React differential: every fixture in
-//! packages/compiler/internal/build/testdata/reactdiff must render to the
+//! packages/compiler/internal/build/testdata/reactdiff (and the class,
+//! lazy and useId fixtures in tests/fixtures/reactdiff) must render to the
 //! same DOM as React's renderToStaticMarkup.
 //!
 //! The React output is a committed golden (tests/fixtures/reactdiff.json,

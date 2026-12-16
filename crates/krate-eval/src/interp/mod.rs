@@ -140,6 +140,11 @@ impl<'a, 's> Evaluator<'a, 's> {
         self.bound.insert(symbol, value);
     }
 
+    /// The value [`Evaluator::bind`] gave a symbol.
+    pub fn bound_value(&self, symbol: SymbolId) -> Option<Value<'a>> {
+        self.bound.get(&symbol).cloned()
+    }
+
     /// Declares that calling `symbol` (or a method of it) never mutates or
     /// retains its arguments, so constants passed to it stay foldable. For
     /// bindings of host functions such as `useContext`.
@@ -179,6 +184,32 @@ impl<'a, 's> Evaluator<'a, 's> {
         Outcome::from_result(self.call(callee, this, args))
     }
 
+    /// `new callee(...args)`.
+    pub fn construct_value(&mut self, callee: &Value<'a>, args: &[Value<'a>]) -> Outcome<'a> {
+        self.reset();
+        if !self.is_constructor(callee) {
+            return Outcome::from_result(Err(if callee.is_unknown() {
+                self.decline("new of unknown constructor")
+            } else {
+                self.type_error()
+            }));
+        }
+        Outcome::from_result(self.construct(callee, args))
+    }
+
+    /// `object[key] = value`, with full JavaScript semantics (setters run).
+    /// The outcome's value is `undefined`.
+    pub fn set_property(&mut self, object: &Value<'a>, key: &str, value: Value<'a>) -> Outcome<'a> {
+        self.reset();
+        let key = JsStr::from(key.to_owned());
+        Outcome::from_result(self.set(object, &key, value).map(|()| Value::Undefined))
+    }
+
+    /// Whether a value is callable (`typeof v === "function"`).
+    pub fn is_function(&self, v: &Value<'a>) -> bool {
+        self.is_callable(v)
+    }
+
     /// Reads a property with full JavaScript semantics (getters run).
     pub fn get_property(&mut self, object: &Value<'a>, key: &str) -> Outcome<'a> {
         self.reset();
@@ -190,6 +221,14 @@ impl<'a, 's> Evaluator<'a, 's> {
     pub fn function_value(&mut self, f: &'a Function<'a>) -> Value<'a> {
         let env = self.root_env();
         self.make_closure(FuncNode::Function(f), &env, None)
+    }
+
+    /// The class a class declaration or expression defines, closing over
+    /// the module scope (static members are evaluated, as at definition).
+    pub fn class_value(&mut self, c: &'a oxc_ast::ast::Class<'a>) -> Outcome<'a> {
+        self.reset();
+        let env = self.root_env();
+        Outcome::from_result(self.eval_class(c, &env, None))
     }
 
     /// A closure for an arrow function, closing over the module scope.
@@ -209,6 +248,27 @@ impl<'a, 's> Evaluator<'a, 's> {
     /// A new plain object with the given properties, in order.
     pub fn object(&mut self, entries: Vec<(String, Value<'a>)>) -> Value<'a> {
         let o = self.plain_object();
+        {
+            let mut d = o.borrow_mut();
+            for (k, v) in entries {
+                d.props.insert(JsStr::from(k), Prop::data(v));
+            }
+        }
+        Value::Object(o)
+    }
+
+    /// A new ordinary object with the given properties and prototype (an
+    /// object or null; anything else is `Object.prototype`).
+    pub fn object_with_proto(
+        &mut self,
+        entries: Vec<(String, Value<'a>)>,
+        proto: Value<'a>,
+    ) -> Value<'a> {
+        let proto = match proto {
+            Value::Object(_) | Value::Null => proto,
+            _ => Value::Intrinsic(Intrinsic::ObjectPrototype),
+        };
+        let o = self.alloc(ObjectKind::Ordinary, proto);
         {
             let mut d = o.borrow_mut();
             for (k, v) in entries {
@@ -1114,14 +1174,14 @@ impl<'a, 's> Evaluator<'a, 's> {
                 let kind = {
                     let d = o.borrow();
                     match &d.kind {
-                        ObjectKind::Function(c) => Some(c.clone()),
                         ObjectKind::Bound(_) => return Err(self.decline("new on bound function")),
-                        _ => None,
+                        k => k.clone_callee(),
                     }
                 };
                 match kind {
-                    Some(c) => self.construct_closure(&c, o, args, o),
-                    None => Err(self.type_error()),
+                    Some(Ok(c)) => self.construct_closure(&c, o, args, o),
+                    Some(Err(h)) if h.0.is_constructor() => self.construct_host(&h, args, o),
+                    _ => Err(self.type_error()),
                 }
             }
             Value::Unknown => Err(self.decline("new of unknown constructor")),

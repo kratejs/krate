@@ -7,7 +7,7 @@ pub mod reactivity;
 
 pub use api::{Api, Import, Imported, Imports, Library};
 pub use components::{
-    Component, ComponentId, Components, Export, FunctionRef, Interactivity, Tier, TierConfig,
-    TierSource, Wrappers,
+    ClassComponent, Component, ComponentId, Components, Export, FunctionRef, Interactivity, Tier,
+    TierConfig, TierSource, Wrappers,
 };
 pub use reactivity::{DepAtom, PropBinding, Reactivity};

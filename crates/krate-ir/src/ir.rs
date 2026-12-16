@@ -530,6 +530,27 @@ pub struct PageIr<'a> {
     pub unresolved: u32,
     /// Components the evaluator could not run, with its reason.
     pub declined: Vec<Declined>,
+    /// What every `useId` call returned, in call order: React's server
+    /// ids. Hydration hands them to the same calls (see [`PageIr::ids`]).
+    pub server_ids: Vec<String>,
+    /// `lazy(() => import(..))` components whose module the build did not
+    /// load (rendered as React's static renderer does, see
+    /// [`LazyImport`]).
+    pub lazy_imports: Vec<LazyImport<'a>>,
+}
+
+/// A lazy component whose loader imports a module. React's static
+/// renderers cannot wait for it: inside `<Suspense>` the fallback renders,
+/// outside the render fails (the region is left to the client). Streaming
+/// renderers wait; loading the module needs the bundler (Stage 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LazyImport<'a> {
+    /// The specifier of `import()`, when it is a string literal.
+    pub source: Option<&'a str>,
+    /// Where the lazy component is rendered.
+    pub span: Span,
+    /// Whether a `<Suspense>` showed its fallback for it.
+    pub in_suspense: bool,
 }
 
 /// A component the evaluator could not run at build time.
@@ -550,6 +571,12 @@ pub struct InstanceSummary<'a> {
 }
 
 impl<'a> PageIr<'a> {
+    /// The server ids for hydration: None when a region the build did not
+    /// render could call `useId` on the client and shift the order.
+    pub fn ids(&self) -> Option<&[String]> {
+        (self.unresolved == 0 && !self.server_ids.is_empty()).then_some(&self.server_ids[..])
+    }
+
     /// The hoisted `<Head>` content, in document order.
     pub fn head(&self) -> Vec<Nodes<'a>> {
         let mut out = Vec::new();
