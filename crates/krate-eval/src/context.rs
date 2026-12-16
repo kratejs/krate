@@ -21,8 +21,7 @@ pub struct EvalLimits {
     pub max_string_len: usize,
     /// Longest array.
     pub max_array_len: usize,
-    /// Upper bound on regex backtracking work, n^(k+1) for an input of n
-    /// code units and k variable quantifiers.
+    /// Limit on estimated regex work, including nested repetition counts.
     pub regex_budget: f64,
 }
 

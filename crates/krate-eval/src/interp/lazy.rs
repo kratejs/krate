@@ -7,7 +7,7 @@
 //! constants must also be stable: every reference reads them (member reads,
 //! non-mutating builtin methods, iteration, spread, JSX), and the declaring
 //! function or module contains no mutation syntax at all (member
-//! assignment, update or delete, or a call of a mutating method name). The
+//! assignment, captured writes, updates, deletes or mutating calls). The
 //! value is computed fresh for each top-level evaluation.
 //!
 //! Residual assumption: functions outside the page (imports) and
@@ -23,6 +23,7 @@ use super::{Evaluator, R};
 use crate::value::{FuncNode, Value};
 
 const MUTATORS: &[&str] = &[
+    "next",
     "push",
     "pop",
     "shift",
@@ -62,30 +63,6 @@ const MUTATORS: &[&str] = &[
     "test",
 ];
 
-/// Methods that return a new object, so mutating their result cannot affect
-/// an existing binding.
-const FRESH_METHODS: &[&str] = &[
-    "slice",
-    "concat",
-    "map",
-    "filter",
-    "flat",
-    "flatMap",
-    "toSorted",
-    "toReversed",
-    "toSpliced",
-    "with",
-    "split",
-    "from",
-    "of",
-    "keys",
-    "values",
-    "entries",
-    "fromEntries",
-    "match",
-    "matchAll",
-];
-
 /// Object statics that mutate their first argument.
 const ARG_MUTATORS: &[&str] = &[
     "assign",
@@ -99,15 +76,11 @@ const ARG_MUTATORS: &[&str] = &[
 
 /// True when the expression always evaluates to a newly created object.
 fn is_fresh(e: &Expression<'_>) -> bool {
-    match unwrap_expr(e) {
-        Expression::ArrayExpression(_)
-        | Expression::ObjectExpression(_)
-        | Expression::NewExpression(_) => true,
-        Expression::CallExpression(c) => {
-            member_name(unwrap_expr(&c.callee)).is_some_and(|n| FRESH_METHODS.contains(&n))
-        }
-        _ => false,
-    }
+    // A user-defined slice or constructor may return an existing object.
+    matches!(
+        unwrap_expr(e),
+        Expression::ArrayExpression(_) | Expression::ObjectExpression(_)
+    )
 }
 
 /// True when a call of a mutating method name can only mutate a fresh
@@ -373,6 +346,19 @@ impl<'a> Evaluator<'a, '_> {
                 continue;
             }
             let mutation = match kind {
+                // Replaying a factory loses writes made by earlier calls,
+                // including implicit calls through getters and setters.
+                AstKind::IdentifierReference(id) => id.reference_id.get().is_some_and(|rid| {
+                    let scopes = self.scoping();
+                    let reference = scopes.get_reference(rid);
+                    reference.is_write()
+                        && reference.symbol_id().is_some_and(|sym| {
+                            scopes
+                                .scope_ancestors(reference.scope_id())
+                                .take_while(|&s| s != scopes.symbol_scope_id(sym))
+                                .any(|s| scopes.scope_flags(s).is_function())
+                        })
+                }),
                 AstKind::AssignmentExpression(a) => match &a.left {
                     AssignmentTarget::AssignmentTargetIdentifier(_) => false,
                     AssignmentTarget::StaticMemberExpression(m) => {
@@ -397,8 +383,11 @@ impl<'a> Evaluator<'a, '_> {
                     u.operator == oxc_syntax::operator::UnaryOperator::Delete
                 }
                 AstKind::CallExpression(c) => {
-                    member_name(unwrap_expr(&c.callee)).is_some_and(|n| MUTATORS.contains(&n))
-                        && !mutates_fresh_only(c)
+                    let callee = unwrap_expr(&c.callee);
+                    match member_name(callee) {
+                        Some(name) => MUTATORS.contains(&name) && !mutates_fresh_only(c),
+                        None => matches!(callee, Expression::ComputedMemberExpression(_)),
+                    }
                 }
                 AstKind::ForInStatement(f) => {
                     !matches!(f.left, ForStatementLeft::VariableDeclaration(_))
@@ -542,7 +531,15 @@ impl<'a> Evaluator<'a, '_> {
                     }
                     AstKind::CallExpression(c) => {
                         if same(&c.callee) {
-                            match member_name(unwrap_expr(&c.callee)) {
+                            let callee = unwrap_expr(&c.callee);
+                            match member_name(callee) {
+                                None if matches!(
+                                    callee,
+                                    Expression::ComputedMemberExpression(_)
+                                ) =>
+                                {
+                                    return false;
+                                }
                                 Some(name)
                                     if MUTATORS.contains(&name) && !mutates_fresh_only(c) =>
                                 {

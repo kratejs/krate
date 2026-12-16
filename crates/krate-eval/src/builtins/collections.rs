@@ -49,7 +49,7 @@ pub(crate) fn construct<'a>(ev: &mut Evaluator<'a, '_>, n: Native, args: &[Value
         } else {
             let repr = key_of(ev, &item)?;
             if let ObjectKind::Set(c) = &mut o.borrow_mut().kind {
-                c.set(repr, item.clone(), item);
+                c.add(repr, item);
             }
         }
     }
@@ -117,9 +117,15 @@ pub(crate) fn call<'a>(
         Native::MapSet | Native::SetAdd => {
             ev.writable(&o)?;
             let k = key_of(ev, &a0)?;
-            let v = if is_map { arg(args, 1) } else { a0.clone() };
+
             ev.charge(1)?;
-            with(&o, |c| c.set(k, a0, v));
+            with(&o, |c| {
+                if is_map {
+                    c.set(k, a0, arg(args, 1));
+                } else {
+                    c.add(k, a0);
+                }
+            });
             Ok(this.clone())
         }
         Native::MapDelete | Native::SetDelete => {

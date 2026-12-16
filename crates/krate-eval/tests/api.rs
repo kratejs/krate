@@ -128,6 +128,32 @@ fn outer_constants_resolve_lazily_and_safely() {
 }
 
 #[test]
+fn lazy_state_is_not_replayed() {
+    for src in [
+        "const f=(()=>{const a=[]; const key=\"push\"; return ()=>a[key](1)})(); f(); f()",
+        "const a=[1]; const o={slice(){return a}}; o.slice().push(2); a.length",
+        "const f = (() => { let n = 0; return () => ++n; })(); f(); f()",
+        "const o = (() => { let n = 0; return {get x(){return ++n}} })(); o.x; o.x",
+        "const o = (() => { let n = 0; return {inc(){n += 1}, read(){return n}} })(); const a=o; a.inc(); o.read()",
+        "const o = (() => { let n = 0; return {set x(v){n=v}, get x(){return n}} })(); const a=o; a.x=7; o.x",
+        "const xs=[1]; const a=xs; const method=\"push\"; a[method](2); xs.length",
+        "const it=[1,2].values(); it.next(); it.next().value",
+    ] {
+        assert!(eval(src).starts_with("<declined"), "{src}");
+    }
+}
+
+#[test]
+fn collection_zero_signs() {
+    assert_eq!(
+        eval(
+            "[Object.is([...new Set([-0])][0],0), Object.is([...new Set().add(-0)][0],0), Object.is([...new Map([[-0,-0]]).keys()][0],0), Object.is(new Map().set(-0,-0).get(0),-0)]"
+        ),
+        "[true,true,true,true]"
+    );
+}
+
+#[test]
 fn limits_make_evaluation_decline() {
     for src in [
         "(() => { while (true) {} })()",

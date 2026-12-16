@@ -4,10 +4,9 @@
 //! parser decides whether the pattern is a SyntaxError, and `regress` (a
 //! backtracking engine with ECMAScript semantics, including UTF-16 and
 //! non-unicode matching) runs it. When the two disagree the evaluator
-//! declines. A static check bounds backtracking: patterns whose matching time
-//! can grow exponentially (nested variable quantifiers, alternation under a
-//! variable quantifier, backreferences) never run, and the rest run only when
-//! the input length keeps the polynomial bound under budget.
+//! declines. A static check rejects repeated alternatives, nested variable
+//! quantifiers and backreferences. Other patterns run only when estimated
+//! work fits the budget. The engine has no execution step limit.
 
 use std::sync::Arc;
 
@@ -91,17 +90,17 @@ pub struct CompiledRegex {
     /// Number of variable-count quantifiers, the exponent of the matching
     /// time bound. None when the pattern can backtrack exponentially.
     pub cost_exponent: Option<u32>,
+    repeat_work: u64,
 }
 
 impl CompiledRegex {
-    /// True when matching an input of `len` code units stays inside `budget`
-    /// backtracking steps.
+    /// True when estimated work for `len` code units fits the budget.
     pub fn affordable(&self, len: usize, budget: f64) -> bool {
         let Some(k) = self.cost_exponent else {
             return false;
         };
         let n = (len as f64).max(1.0) + 1.0;
-        n.powi(k as i32 + 1) <= budget
+        n.powi(k as i32 + 1) * self.repeat_work.max(1) as f64 <= budget
     }
 }
 
@@ -151,7 +150,7 @@ pub fn compile(pattern: &str, flags: &str) -> Result<CompiledRegex, RegexError> 
         _ => return Err(RegexError::Unsupported),
     };
     let mut info = PatternInfo::default();
-    info.disjunction(&ast.body, false);
+    info.disjunction(&ast.body, 1);
     if info.unsupported {
         return Err(RegexError::Unsupported);
     }
@@ -168,6 +167,7 @@ pub fn compile(pattern: &str, flags: &str) -> Result<CompiledRegex, RegexError> 
         source: escape_source(pattern),
         flags: parsed_flags,
         group_names,
+        repeat_work: info.repeat_work,
         cost_exponent: (!info.exponential).then_some(info.variable_quantifiers),
     })
 }
@@ -175,24 +175,25 @@ pub fn compile(pattern: &str, flags: &str) -> Result<CompiledRegex, RegexError> 
 #[derive(Default)]
 struct PatternInfo {
     names: Vec<Option<String>>,
+    repeat_work: u64,
     variable_quantifiers: u32,
     exponential: bool,
     unsupported: bool,
 }
 
 impl PatternInfo {
-    fn disjunction(&mut self, d: &ast::Disjunction<'_>, in_var: bool) {
-        if in_var && d.body.len() > 1 {
+    fn disjunction(&mut self, d: &ast::Disjunction<'_>, copies: u64) {
+        if copies > 1 && d.body.len() > 1 {
             self.exponential = true;
         }
         for alt in &d.body {
             for term in &alt.body {
-                self.term(term, in_var);
+                self.term(term, copies);
             }
         }
     }
 
-    fn term(&mut self, t: &ast::Term<'_>, in_var: bool) {
+    fn term(&mut self, t: &ast::Term<'_>, copies: u64) {
         match t {
             ast::Term::BoundaryAssertion(b) => {
                 if matches!(
@@ -204,26 +205,30 @@ impl PatternInfo {
                     self.unsupported = true;
                 }
             }
-            ast::Term::LookAroundAssertion(l) => self.disjunction(&l.body, in_var),
+            ast::Term::LookAroundAssertion(l) => self.disjunction(&l.body, copies),
             ast::Term::Quantifier(q) => {
                 let variable = q.max != Some(q.min);
                 if variable {
-                    if in_var {
+                    if copies > 1 {
                         self.exponential = true;
                     }
                     self.variable_quantifiers += 1;
                 }
-                self.term(&q.body, in_var || variable);
+                // Even exact counts multiply the choices inside a group.
+                let count = q.max.unwrap_or(q.min.max(2));
+                let repeated = copies.saturating_mul(count);
+                self.repeat_work = self.repeat_work.saturating_add(repeated);
+                self.term(&q.body, repeated);
             }
             ast::Term::CapturingGroup(g) => {
                 self.names.push(g.name.map(|n| n.as_str().to_owned()));
-                self.disjunction(&g.body, in_var);
+                self.disjunction(&g.body, copies);
             }
             ast::Term::IgnoreGroup(g) => {
                 if g.modifiers.is_some() {
                     self.unsupported = true;
                 }
-                self.disjunction(&g.body, in_var);
+                self.disjunction(&g.body, copies);
             }
             ast::Term::IndexedReference(_) | ast::Term::NamedReference(_) => {
                 self.exponential = true;
@@ -318,4 +323,20 @@ impl RegexCache {
         }
         compiled
     }
+}
+
+#[test]
+fn repeated_ambiguity_is_rejected_before_matching() {
+    for pattern in [
+        "^(a|aa){30}b$",
+        "^(a|aa){20,30}b$",
+        "^((a?){3}){10}b$",
+        "^(?:a{1000}){10000}$",
+    ] {
+        assert!(
+            !compile(pattern, "").unwrap().affordable(45, 5e7),
+            "{pattern}"
+        );
+    }
+    assert!(compile("^a{30}b$", "").unwrap().affordable(45, 5e7));
 }

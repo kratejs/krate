@@ -642,6 +642,18 @@ impl<'a> Collection<'a> {
             .map(|(_, v)| v)
     }
 
+    pub(crate) fn add(&mut self, repr: KeyRepr, item: Value<'a>) {
+        let item = Self::canonical_key(item);
+        self.set(repr, item.clone(), item);
+    }
+
+    fn canonical_key(key: Value<'a>) -> Value<'a> {
+        match key {
+            Value::Number(0.0) => Value::Number(0.0),
+            k => k,
+        }
+    }
+
     pub(crate) fn set(&mut self, repr: KeyRepr, key: Value<'a>, value: Value<'a>) {
         if let Some(&i) = self.index.get(&repr) {
             if let Some(e) = self.entries[i].as_mut() {
@@ -649,11 +661,7 @@ impl<'a> Collection<'a> {
             }
             return;
         }
-        // -0 is normalised to +0 when stored.
-        let key = match key {
-            Value::Number(n) if n == 0.0 && n.is_sign_negative() => Value::Number(0.0),
-            k => k,
-        };
+        let key = Self::canonical_key(key);
         self.index.insert(repr, self.entries.len());
         self.entries.push(Some((key, value)));
     }
