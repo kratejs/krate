@@ -1,0 +1,236 @@
+//! The client compiler: a module's React components into components that
+//! run once on @krate/runtime.
+//!
+//! ```text
+//! parse        oxc, in the module's own arena
+//! strip TS     oxc_transformer (TypeScript only; JSX stays)
+//! analyze      API imports, components and hooks, reassigned bindings
+//! lower        lower.rs (bodies), hooks.rs, jsx.rs, class.rs
+//! print        oxc_codegen
+//! ```
+//!
+//! Compiled modules import the runtime as `krate:runtime` (its exports,
+//! as `$name`) and the client helpers as `krate:client` (`$$name`, see
+//! prelude.js). The bundler maps both specifiers; the names each module
+//! imports are reported, which is what runtime trimming works from.
+
+mod api;
+mod build;
+mod class;
+mod hooks;
+mod jsx;
+mod lower;
+mod scan;
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use krate_diag::Diagnostic;
+use oxc_allocator::Allocator;
+use oxc_ast::ast::*;
+use oxc_ast_visit::VisitMut;
+use oxc_codegen::Codegen;
+use oxc_parser::Parser;
+use oxc_semantic::SemanticBuilder;
+use oxc_span::{SPAN, SourceType};
+use oxc_transformer::{TransformOptions, Transformer};
+use rustc_hash::FxHashSet;
+
+pub use api::{Api, is_api_source};
+
+/// The specifier compiled modules import the runtime from.
+pub const RUNTIME_SPECIFIER: &str = "krate:runtime";
+/// The specifier of the client helpers (prelude.js).
+pub const CLIENT_SPECIFIER: &str = "krate:client";
+/// The client helpers module.
+pub const PRELUDE: &str = include_str!("prelude.js");
+
+/// A compiled client module.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClientModule {
+    pub code: String,
+    /// Runtime exports the module imports.
+    pub runtime: BTreeSet<String>,
+    /// Client helpers the module imports.
+    pub client: BTreeSet<String>,
+    /// Warnings (and errors for unsupported patterns).
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl ClientModule {
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics.iter().any(|d| !d.is_warning())
+    }
+}
+
+/// Compiles one module (`.tsx`, `.ts`, `.jsx`, `.js`) for the browser.
+pub fn compile_module(path: &str, source: &str) -> Result<ClientModule, Vec<Diagnostic>> {
+    let alloc = Allocator::default();
+    let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+    let ret = Parser::new(&alloc, source, source_type).parse();
+    if ret.diagnostics.has_errors() {
+        return Err(ret
+            .diagnostics
+            .errors()
+            .map(|e| Diagnostic::error(e.message.to_string()).with_code("KR2001"))
+            .collect());
+    }
+    let mut program = ret.program;
+    let scoping = SemanticBuilder::new()
+        .build(&program)
+        .semantic
+        .into_scoping();
+
+    // TypeScript only: JSX is lowered below.
+    let mut options = TransformOptions::default();
+    options.jsx.jsx_plugin = false;
+    options.jsx.display_name_plugin = false;
+    options.jsx.refresh = None;
+    let tr = Transformer::new(&alloc, Path::new(path), &options)
+        .build_with_scoping(scoping, &mut program);
+    if tr.diagnostics.has_errors() {
+        return Err(tr
+            .diagnostics
+            .errors()
+            .map(|e| Diagnostic::error(e.message.to_string()).with_code("KR2001"))
+            .collect());
+    }
+
+    let semantic = SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(&program)
+        .semantic;
+    let imports = api::ApiImports::collect(&program);
+    let fns = scan::scan(&program, &semantic, &imports);
+    let mutable = scan::mutable_module_bindings(&semantic);
+    let contexts = scan::context_bindings(&program, &semantic, &imports);
+    let (local_imports, package_imports) = import_bindings(&program);
+    let scoping = semantic.into_scoping();
+
+    let mut lw = lower::Lower::new(
+        build::Gen::new(&alloc),
+        &scoping,
+        &imports,
+        &fns,
+        &mutable,
+        &contexts,
+        path,
+        source,
+    );
+    lw.local_imports = local_imports;
+    lw.package_imports = package_imports;
+    lw.visit_program(&mut program);
+
+    let runtime: BTreeSet<String> = lw.runtime.iter().map(|s| (*s).to_owned()).collect();
+    let client: BTreeSet<String> = lw.client.iter().map(|s| (*s).to_owned()).collect();
+    let mut head = Vec::new();
+    if !runtime.is_empty() {
+        let names: Vec<(String, String)> = runtime
+            .iter()
+            .map(|n| (n.clone(), format!("${n}")))
+            .collect();
+        let refs: Vec<(&str, &str)> = names
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        head.push(lw.g.import(RUNTIME_SPECIFIER, &refs));
+    }
+    if !client.is_empty() {
+        let names: Vec<(String, String)> = client
+            .iter()
+            .map(|n| (n.clone(), format!("$${n}")))
+            .collect();
+        let refs: Vec<(&str, &str)> = names
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        head.push(lw.g.import(CLIENT_SPECIFIER, &refs));
+    }
+    let diagnostics = std::mem::take(&mut lw.diagnostics);
+    let mut body = lw.g.vec_from(head);
+    body.extend(program.body.drain(..));
+    program.body = body;
+    let code = Codegen::new().build(&program).code;
+    Ok(ClientModule {
+        code,
+        runtime,
+        client,
+        diagnostics,
+    })
+}
+
+/// The hydration entry of a page: hydrates `#root` with the default
+/// export of `page_specifier`, adopting the server-rendered markup.
+pub fn hydration_entry(page_specifier: &str) -> ClientModule {
+    let alloc = Allocator::default();
+    let g = build::Gen::new(&alloc);
+    let page = ImportDeclarationSpecifier::new_import_default_specifier(
+        SPAN,
+        BindingIdentifier::new(SPAN, g.ident("$Page"), &g),
+        &g,
+    );
+    let import_page = Statement::ImportDeclaration(ImportDeclaration::boxed(
+        SPAN,
+        Some(g.vec_from([page])),
+        StringLiteral::new(
+            SPAN,
+            oxc_str::JSStr::from_str_in(page_specifier, &g),
+            None,
+            &g,
+        ),
+        None,
+        None,
+        ImportOrExportKind::Value,
+        &g,
+    ));
+    let import_client = g.import(CLIENT_SPECIFIER, &[("hydrateRoot", "$$hydrateRoot")]);
+    let call = g.call(
+        g.id("$$hydrateRoot"),
+        vec![g.id("$Page"), g.object(vec![]), g.str("root")],
+    );
+    let program = Program::new(
+        SPAN,
+        SourceType::mjs(),
+        "",
+        g.vec(),
+        None,
+        g.vec(),
+        g.vec_from([import_page, import_client, g.expr_stmt(call)]),
+        &g,
+    );
+    ClientModule {
+        code: Codegen::new().build(&program).code,
+        runtime: BTreeSet::new(),
+        client: ["hydrateRoot".to_owned()].into_iter().collect(),
+        diagnostics: Vec::new(),
+    }
+}
+
+/// Bindings imported from relative paths (modules compiled the same way)
+/// and from packages.
+fn import_bindings(
+    program: &Program<'_>,
+) -> (
+    FxHashSet<oxc_syntax::symbol::SymbolId>,
+    FxHashSet<oxc_syntax::symbol::SymbolId>,
+) {
+    let mut local = FxHashSet::default();
+    let mut package = FxHashSet::default();
+    for s in &program.body {
+        let Statement::ImportDeclaration(d) = s else {
+            continue;
+        };
+        let src = d.source.value.as_str().unwrap_or("");
+        let is_local = src.starts_with("./") || src.starts_with("../") || src.starts_with('/');
+        for spec in d.specifiers.iter().flatten() {
+            if let Some(sym) = spec.local().symbol_id.get() {
+                if is_local {
+                    local.insert(sym);
+                } else {
+                    package.insert(sym);
+                }
+            }
+        }
+    }
+    (local, package)
+}

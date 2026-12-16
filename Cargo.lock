@@ -811,9 +811,24 @@ dependencies = [
 name = "krate-renderer"
 version = "0.6.0"
 dependencies = [
+ "insta",
  "krate-diag",
+ "krate-eval",
  "krate-ir",
  "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_codegen",
+ "oxc_parser",
+ "oxc_semantic",
+ "oxc_span",
+ "oxc_str",
+ "oxc_syntax",
+ "oxc_transformer",
+ "rayon",
+ "rustc-hash",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,10 @@
+{
+  "r19/action_server_direct": {
+    "severity": "server",
+    "reason": "calls a \"use server\" action through POST /__krate/action/<id>, which needs krate serve and its Node sidecar (serving stage)"
+  },
+  "r19/action_server_form": {
+    "severity": "server",
+    "reason": "submits a form to a \"use server\" action through POST /__krate/action/<id>, which needs krate serve and its Node sidecar (serving stage)"
+  }
+}

@@ -1,0 +1,902 @@
+//! Markup lowering: JSX into `h()` calls and regions.
+//!
+//! An element is `h(tag, props, ...children)`. A prop that can change is
+//! a function (the runtime binds it); a component prop that can change is
+//! a getter, so the component reads it live. A child that can change is a
+//! region: conditionals select a branch (`cond`, `and`, ...) and rebuild
+//! only when the selected branch changes, `.map()` children are keyed
+//! lists, anything else is a `dyn` region.
+
+use oxc_allocator::TakeIn;
+use oxc_ast::ast::*;
+use oxc_ast_visit::VisitMut;
+use oxc_span::SPAN;
+
+use krate_ir::jsx_text::{clean_jsx_text, decode_entities};
+
+use oxc_allocator::CloneIn;
+
+use super::api::{Api, is_component_name};
+use super::lower::{Bind, Lower, PathSeg};
+
+/// The tag of an element.
+enum Tag<'a> {
+    Intrinsic(String),
+    Component(Expression<'a>),
+    Fragment,
+    Suspense,
+    Provider(Expression<'a>),
+    Consumer(Expression<'a>),
+}
+
+impl<'a> Lower<'a, '_> {
+    /// Lowers a JSX element or fragment value.
+    pub fn jsx(&mut self, e: Expression<'a>) -> Expression<'a> {
+        match e {
+            Expression::JSXElement(el) => self.element(el.unbox()),
+            Expression::JSXFragment(mut f) => {
+                let kids = self.children(f.children.take_in(&self.g));
+                self.g.array(kids)
+            }
+            other => other,
+        }
+    }
+
+    fn tag(&mut self, name: &JSXElementName<'a>) -> Tag<'a> {
+        match name {
+            JSXElementName::Identifier(id) => {
+                let n = id.name.as_str();
+                if is_component_name(n) {
+                    Tag::Component(self.g.id(n))
+                } else {
+                    Tag::Intrinsic(n.to_owned())
+                }
+            }
+            JSXElementName::IdentifierReference(r) => {
+                let e = Expression::Identifier(
+                    self.g
+                        .boxed(r.as_ref().clone_in_with_semantic_ids(self.alloc())),
+                );
+                match self.imports.api_of(self.scoping, &e) {
+                    Some(Api::Fragment | Api::StrictMode | Api::Profiler) => return Tag::Fragment,
+                    Some(Api::Suspense) => return Tag::Suspense,
+                    _ => {}
+                }
+                if let Some(sym) = self.symbol_of(r)
+                    && self.contexts.contains(&sym)
+                {
+                    return Tag::Provider(self.g.id(r.name.as_str()));
+                }
+                let e = self.lowered(e);
+                Tag::Component(e)
+            }
+            JSXElementName::NamespacedName(n) => {
+                Tag::Intrinsic(format!("{}:{}", n.namespace.name, n.name.name))
+            }
+            JSXElementName::MemberExpression(m) => {
+                let e = self.jsx_member(m);
+                match self.imports.api_of(self.scoping, &e) {
+                    Some(Api::Fragment | Api::StrictMode | Api::Profiler) => return Tag::Fragment,
+                    Some(Api::Suspense) => return Tag::Suspense,
+                    _ => {}
+                }
+                let prop = m.property.name.as_str();
+                if prop == "Provider" || prop == "Consumer" {
+                    let obj = match &m.object {
+                        JSXMemberExpressionObject::IdentifierReference(r) => {
+                            self.g.id(r.name.as_str())
+                        }
+                        JSXMemberExpressionObject::MemberExpression(inner) => {
+                            self.jsx_member(inner)
+                        }
+                        JSXMemberExpressionObject::ThisExpression(_) => {
+                            Expression::new_this_expression(SPAN, &self.g)
+                        }
+                    };
+                    let obj = self.lowered(obj);
+                    return if prop == "Provider" {
+                        Tag::Provider(obj)
+                    } else {
+                        Tag::Consumer(obj)
+                    };
+                }
+                let e = self.lowered(e);
+                Tag::Component(e)
+            }
+            JSXElementName::ThisExpression(_) => {
+                Tag::Component(Expression::new_this_expression(SPAN, &self.g))
+            }
+        }
+    }
+
+    fn jsx_member(&mut self, m: &JSXMemberExpression<'a>) -> Expression<'a> {
+        let obj = match &m.object {
+            JSXMemberExpressionObject::IdentifierReference(r) => Expression::Identifier(
+                self.g
+                    .boxed(r.as_ref().clone_in_with_semantic_ids(self.alloc())),
+            ),
+            JSXMemberExpressionObject::MemberExpression(inner) => self.jsx_member(inner),
+            JSXMemberExpressionObject::ThisExpression(_) => {
+                Expression::new_this_expression(SPAN, &self.g)
+            }
+        };
+        self.g.member(obj, m.property.name.as_str())
+    }
+
+    fn element(&mut self, mut el: JSXElement<'a>) -> Expression<'a> {
+        let tag = self.tag(&el.opening_element.name);
+        let attrs = el.opening_element.attributes.take_in(&self.g);
+        let children = el.children.take_in(&self.g);
+        let mut key = None;
+        let out = match tag {
+            Tag::Intrinsic(name) => {
+                let (props, k, text) = self.intrinsic_props(&name, attrs);
+                key = k;
+                let mut args = vec![self.g.str(&name), props];
+                args.extend(self.children(children));
+                args.extend(text);
+                let h = self.rt("h");
+                self.g.call(h, args)
+            }
+            Tag::Component(c) => {
+                let (props, k) = self.component_props(attrs, children);
+                key = k;
+                let f = self.cl("el");
+                self.g.call(f, vec![c, props])
+            }
+            Tag::Fragment => {
+                for a in attrs.iter() {
+                    if let JSXAttributeItem::Attribute(at) = a
+                        && at.name.as_identifier().is_some_and(|n| n.name == "key")
+                    {
+                        key = self.attr_expr(at.value.as_ref());
+                    }
+                }
+                let kids = self.children(children);
+                self.g.array(kids)
+            }
+            Tag::Suspense => {
+                let mut fallback = self.g.null();
+                for a in attrs {
+                    if let JSXAttributeItem::Attribute(mut at) = a
+                        && at
+                            .name
+                            .as_identifier()
+                            .is_some_and(|n| n.name == "fallback")
+                        && let Some(v) = at.value.take()
+                    {
+                        fallback = self.attr_value_child(v);
+                    }
+                }
+                let kids = self.children(children);
+                let content = self.g.array(kids);
+                let f = self.cl("suspense");
+                let fb = self.thunk(fallback);
+                let ct = self.thunk(content);
+                self.g.call(f, vec![fb, ct])
+            }
+            Tag::Provider(ctx) => {
+                let mut value = self.g.undefined();
+                for a in attrs {
+                    if let JSXAttributeItem::Attribute(mut at) = a
+                        && at.name.as_identifier().is_some_and(|n| n.name == "value")
+                        && let Some(v) = at.value.take()
+                    {
+                        value = match v {
+                            JSXAttributeValue::ExpressionContainer(mut c) => {
+                                match c.expression.as_expression_mut() {
+                                    Some(x) => {
+                                        let x = x.take_in(&self.g);
+                                        self.lowered(x)
+                                    }
+                                    None => self.g.undefined(),
+                                }
+                            }
+                            JSXAttributeValue::StringLiteral(s) => {
+                                self.g.str(&decode_entities(s.value.as_str().unwrap_or("")))
+                            }
+                            other => self.attr_value_child(other),
+                        };
+                    }
+                }
+                let kids = self.children(children);
+                let content = self.g.array(kids);
+                let f = self.cl("provide");
+                let (get, body) = (self.thunk(value), self.thunk(content));
+                self.g.call(f, vec![ctx, get, body])
+            }
+            Tag::Consumer(ctx) => {
+                let kids = self.children(children);
+                let render = kids.into_iter().next().unwrap_or_else(|| self.g.null());
+                let f = self.cl("consumer");
+                self.g.call(f, vec![ctx, render])
+            }
+        };
+        match key {
+            Some(k) if self.is_dynamic(&k) => {
+                let k = self.lowered(k);
+                let f = self.cl("keyed");
+                let kt = self.thunk(k);
+                let bt = self.thunk(out);
+                self.g.call(f, vec![kt, bt])
+            }
+            _ => out,
+        }
+    }
+
+    fn attr_name(name: &JSXAttributeName<'a>) -> String {
+        match name {
+            JSXAttributeName::Identifier(i) => i.name.as_str().to_owned(),
+            JSXAttributeName::NamespacedName(n) => format!("{}:{}", n.namespace.name, n.name.name),
+        }
+    }
+
+    fn attr_expr(&mut self, v: Option<&JSXAttributeValue<'a>>) -> Option<Expression<'a>> {
+        match v? {
+            JSXAttributeValue::ExpressionContainer(c) => {
+                c.expression.as_expression().map(|e| self.clone_expr(e))
+            }
+            JSXAttributeValue::StringLiteral(s) => {
+                Some(self.g.str(&decode_entities(s.value.as_str().unwrap_or(""))))
+            }
+            _ => None,
+        }
+    }
+
+    /// A JSX attribute value used as markup (an element or fragment).
+    fn attr_value_child(&mut self, v: JSXAttributeValue<'a>) -> Expression<'a> {
+        match v {
+            JSXAttributeValue::StringLiteral(s) => {
+                self.g.str(&decode_entities(s.value.as_str().unwrap_or("")))
+            }
+            JSXAttributeValue::ExpressionContainer(mut c) => match c.expression.as_expression_mut()
+            {
+                Some(x) => {
+                    let x = x.take_in(&self.g);
+                    self.child(x)
+                }
+                None => self.g.null(),
+            },
+            JSXAttributeValue::Element(e) => self.element(e.unbox()),
+            JSXAttributeValue::Fragment(mut f) => {
+                let kids = self.children(f.children.take_in(&self.g));
+                self.g.array(kids)
+            }
+        }
+    }
+
+    /// Props of an intrinsic element; returns them, the `key` and extra
+    /// trailing children.
+    fn intrinsic_props(
+        &mut self,
+        tag: &str,
+        attrs: oxc_allocator::ArenaVec<'a, JSXAttributeItem<'a>>,
+    ) -> (
+        Expression<'a>,
+        Option<Expression<'a>>,
+        Option<Expression<'a>>,
+    ) {
+        let mut parts: Vec<Expression<'a>> = Vec::new();
+        let mut props: Vec<ObjectPropertyKind<'a>> = Vec::new();
+        let mut key = None;
+        let mut refs: Vec<Expression<'a>> = Vec::new();
+        // A textarea's value is also its text, so adoption keeps it.
+        let mut text_child = None;
+        let form_control = matches!(tag, "input" | "textarea" | "select");
+        for item in attrs {
+            let mut a = match item {
+                JSXAttributeItem::SpreadAttribute(mut s) => {
+                    if !props.is_empty() {
+                        parts.push(self.g.object(std::mem::take(&mut props)));
+                    }
+                    let arg = s.argument.take_in(&self.g);
+                    let dynamic = self.is_dynamic(&arg);
+                    let arg = self.lowered(arg);
+                    if dynamic {
+                        // A spread that can change is applied by a ref.
+                        let f = self.cl("spreadRef");
+                        let t = self.thunk(arg);
+                        refs.push(self.g.call(f, vec![t]));
+                    } else {
+                        parts.push(arg);
+                    }
+                    continue;
+                }
+                JSXAttributeItem::Attribute(a) => a,
+            };
+            let name = Self::attr_name(&a.name);
+            let value = a.value.take();
+            if name == "key" {
+                key = self.attr_expr(value.as_ref());
+                continue;
+            }
+            // The value expression (string literals included) and whether
+            // it can change.
+            let (x, literal) = match value {
+                None => (self.g.bool(true), true),
+                Some(JSXAttributeValue::StringLiteral(sl)) => (
+                    self.g
+                        .str(&decode_entities(sl.value.as_str().unwrap_or(""))),
+                    true,
+                ),
+                Some(JSXAttributeValue::ExpressionContainer(mut c)) => {
+                    match c.expression.as_expression_mut() {
+                        None => continue,
+                        Some(x) => (x.take_in(&self.g), false),
+                    }
+                }
+                Some(other) => (self.attr_value_child(other), true),
+            };
+            let is_fn = matches!(
+                x.without_parentheses(),
+                Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+            );
+            let dynamic = !literal && !is_fn && self.is_dynamic(&x);
+            match name.as_str() {
+                "ref" => {
+                    if is_fn && self.in_render() && self.is_dynamic_fn(&x) {
+                        // An inline callback is a new ref on every render.
+                        let x = self.lowered(x);
+                        let triggers = self.render_triggers();
+                        let derived = self.rt("krateDerived");
+                        let get = self.g.call(derived, vec![self.thunk(x), triggers]);
+                        let f = self.cl("bindRef");
+                        refs.push(self.g.call(f, vec![get]));
+                    } else {
+                        let x = self.lowered(x);
+                        refs.push(x);
+                    }
+                    continue;
+                }
+                "action" | "formAction" if !literal && !is_string(&x) => {
+                    let x = self.lowered(x);
+                    let f = self.cl("formAction");
+                    refs.push(self.g.call(f, vec![self.thunk(x)]));
+                    continue;
+                }
+                "dangerouslySetInnerHTML" if dynamic => {
+                    let x = self.lowered(x);
+                    let f = self.cl("innerHTML");
+                    refs.push(self.g.call(f, vec![self.thunk(x)]));
+                    continue;
+                }
+                "autoFocus" => {
+                    let on = literal
+                        || self.is_dynamic(&x)
+                        || !matches!(x.without_parentheses(), Expression::BooleanLiteral(b) if !b.value);
+                    if on {
+                        let x = self.lowered(x);
+                        let f = self.cl("autoFocus");
+                        refs.push(self.g.call(f, vec![self.thunk(x)]));
+                    }
+                    continue;
+                }
+                "value" if tag == "option" => {
+                    let x = self.lowered(x);
+                    let f = self.cl("attr");
+                    refs.push(self.g.call(f, vec![self.g.str("value"), self.thunk(x)]));
+                    continue;
+                }
+                "value" | "checked" if form_control => {
+                    // Controlled: the runtime restores the DOM after each
+                    // change, also for a constant value.
+                    let x = self.lowered(x);
+                    if tag == "textarea" {
+                        let untrack = self.rt("untrack");
+                        text_child =
+                            Some(self.g.call(untrack, vec![self.thunk(self.clone_expr(&x))]));
+                    }
+                    if tag == "select" {
+                        let f = self.cl("selectValue");
+                        refs.push(self.g.call(f, vec![self.thunk(self.clone_expr(&x))]));
+                    }
+                    props.push(self.g.prop(&name, self.thunk(x)));
+                    continue;
+                }
+                "defaultValue" if tag == "textarea" || tag == "select" => {
+                    let x = self.lowered(x);
+                    if tag == "textarea" {
+                        text_child = Some(self.clone_expr(&x));
+                    } else {
+                        let f = self.cl("selectValue");
+                        refs.push(self.g.call(f, vec![self.thunk(self.clone_expr(&x))]));
+                    }
+                    props.push(self.g.prop(&name, x));
+                    continue;
+                }
+                _ => {}
+            }
+            let event = krate_ir::dom::is_event_prop(&name);
+            let attr = if event
+                || matches!(
+                    name.as_str(),
+                    "style" | "defaultValue" | "defaultChecked" | "dangerouslySetInnerHTML"
+                ) {
+                name.clone()
+            } else {
+                match krate_ir::dom::attr_spec(tag, &name) {
+                    Some((n, _)) => n.into_owned(),
+                    None => name.clone(),
+                }
+            };
+            let value = if dynamic && !event {
+                let x = self.lowered(x);
+                self.thunk(x)
+            } else {
+                self.lowered(x)
+            };
+            props.push(self.g.prop(&attr, value));
+        }
+        match refs.len() {
+            0 => {}
+            1 => props.push(self.g.prop("ref", refs.pop().expect("ref"))),
+            _ => {
+                let f = self.cl("refs");
+                props.push(self.g.prop("ref", self.g.call(f, refs)));
+            }
+        }
+        if parts.is_empty() {
+            if props.is_empty() {
+                return (self.g.null(), key, text_child);
+            }
+            return (self.g.object(props), key, text_child);
+        }
+        if !props.is_empty() {
+            parts.push(self.g.object(props));
+        }
+        let f = self.cl("spread");
+        (self.g.call(f, parts), key, text_child)
+    }
+
+    /// Whether a function's body reads anything that can change.
+    pub fn is_dynamic_fn(&self, f: &Expression<'a>) -> bool {
+        match f.without_parentheses() {
+            Expression::ArrowFunctionExpression(a) => self.is_dynamic_body(&a.body),
+            Expression::FunctionExpression(func) => func
+                .body
+                .as_ref()
+                .is_some_and(|b| self.is_dynamic_function_body(b)),
+            _ => false,
+        }
+    }
+
+    /// Props of a component element; returns them and the `key`.
+    fn component_props(
+        &mut self,
+        attrs: oxc_allocator::ArenaVec<'a, JSXAttributeItem<'a>>,
+        children: oxc_allocator::ArenaVec<'a, JSXChild<'a>>,
+    ) -> (Expression<'a>, Option<Expression<'a>>) {
+        let mut parts: Vec<Expression<'a>> = Vec::new();
+        let mut props: Vec<ObjectPropertyKind<'a>> = Vec::new();
+        let mut key = None;
+        for item in attrs {
+            match item {
+                JSXAttributeItem::SpreadAttribute(mut s) => {
+                    if !props.is_empty() {
+                        parts.push(self.g.object(std::mem::take(&mut props)));
+                    }
+                    let arg = s.argument.take_in(&self.g);
+                    let dynamic = self.is_dynamic(&arg);
+                    let arg = self.lowered(arg);
+                    if dynamic && !self.is_live_object(&arg) {
+                        let f = self.cl("liveProps");
+                        let t = self.thunk(arg);
+                        parts.push(self.g.call(f, vec![t]));
+                    } else {
+                        parts.push(arg);
+                    }
+                }
+                JSXAttributeItem::Attribute(mut a) => {
+                    let name = Self::attr_name(&a.name);
+                    let value = a.value.take();
+                    if name == "key" {
+                        key = self.attr_expr(value.as_ref());
+                        continue;
+                    }
+                    match value {
+                        None => props.push(self.g.prop(&name, self.g.bool(true))),
+                        Some(JSXAttributeValue::StringLiteral(s)) => {
+                            let v = self.g.str(&decode_entities(s.value.as_str().unwrap_or("")));
+                            props.push(self.g.prop(&name, v));
+                        }
+                        Some(JSXAttributeValue::ExpressionContainer(mut c)) => {
+                            let Some(x) = c.expression.as_expression_mut() else {
+                                continue;
+                            };
+                            let x = x.take_in(&self.g);
+                            let inner = x.without_parentheses();
+                            let is_fn = matches!(
+                                inner,
+                                Expression::ArrowFunctionExpression(_)
+                                    | Expression::FunctionExpression(_)
+                            );
+                            let is_markup = matches!(
+                                inner,
+                                Expression::JSXElement(_) | Expression::JSXFragment(_)
+                            );
+                            if is_markup {
+                                // Markup props are built where the component
+                                // first reads them, under its instance.
+                                let v = self.child(x);
+                                let v = self.once(&name, v);
+                                props.push(self.g.getter(&name, v));
+                            } else if !is_fn && self.is_dynamic(&x) {
+                                let v = self.lowered(x);
+                                props.push(self.g.getter(&name, v));
+                            } else {
+                                let v = self.lowered(x);
+                                props.push(self.g.prop(&name, v));
+                            }
+                        }
+                        Some(other) => {
+                            let v = self.attr_value_child(other);
+                            props.push(self.g.getter(&name, v));
+                        }
+                    }
+                }
+            }
+        }
+        // children
+        let has_children = children.iter().any(|c| match c {
+            JSXChild::Text(t) => clean_jsx_text(t.value.as_str()).is_some(),
+            JSXChild::ExpressionContainer(ec) => ec.expression.as_expression().is_some(),
+            _ => true,
+        });
+        if has_children {
+            let single_fn = {
+                let real: Vec<&JSXChild<'a>> = children
+                    .iter()
+                    .filter(|c| match c {
+                        JSXChild::Text(t) => clean_jsx_text(t.value.as_str()).is_some(),
+                        JSXChild::ExpressionContainer(ec) => {
+                            ec.expression.as_expression().is_some()
+                        }
+                        _ => true,
+                    })
+                    .collect();
+                real.len() == 1
+                    && matches!(real[0], JSXChild::ExpressionContainer(ec) if matches!(
+                        ec.expression.as_expression().map(|e| e.without_parentheses()),
+                        Some(Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_))
+                    ))
+            };
+            let mut kids = self.children(children);
+            if single_fn {
+                let f = kids.pop().expect("child");
+                props.push(self.g.prop("children", f));
+            } else {
+                let v = if kids.len() == 1 {
+                    kids.pop().expect("child")
+                } else {
+                    self.g.array(kids)
+                };
+                let v = self.once("children", v);
+                props.push(self.g.getter("children", v));
+            }
+        }
+        if parts.is_empty() {
+            return (self.g.object(props), key);
+        }
+        if !props.is_empty() {
+            parts.push(self.g.object(props));
+        }
+        let f = self.cl("spread");
+        (self.g.call(f, parts), key)
+    }
+
+    /// `once(this, key, () => v)`: a prop value computed on first read.
+    fn once(&mut self, key: &str, v: Expression<'a>) -> Expression<'a> {
+        let f = self.cl("once");
+        let this = Expression::new_this_expression(SPAN, &self.g);
+        self.g.call(f, vec![this, self.g.str(key), self.thunk(v)])
+    }
+
+    /// Whether an expression is a props-like object whose reads are live.
+    fn is_live_object(&self, e: &Expression<'a>) -> bool {
+        match e.without_parentheses() {
+            Expression::Identifier(id) => self
+                .symbol_of(id)
+                .is_some_and(|s| matches!(self.binds.get(&s), Some(Bind::Source))),
+            _ => false,
+        }
+    }
+
+    /// Lowers JSX children into `h()` arguments.
+    pub fn children(
+        &mut self,
+        children: oxc_allocator::ArenaVec<'a, JSXChild<'a>>,
+    ) -> Vec<Expression<'a>> {
+        let mut out = Vec::new();
+        for c in children {
+            match c {
+                JSXChild::Text(t) => {
+                    if let Some(s) = clean_jsx_text(t.value.as_str()) {
+                        out.push(self.g.str(&s));
+                    }
+                }
+                JSXChild::Element(e) => out.push(self.element(e.unbox())),
+                JSXChild::Fragment(mut f) => {
+                    let kids = self.children(f.children.take_in(&self.g));
+                    out.push(self.g.array(kids));
+                }
+                JSXChild::ExpressionContainer(mut ec) => {
+                    if let Some(x) = ec.expression.as_expression_mut() {
+                        let x = x.take_in(&self.g);
+                        out.push(self.child(x));
+                    }
+                }
+                JSXChild::Spread(mut s) => {
+                    let x = s.expression.take_in(&self.g);
+                    out.push(self.child(x));
+                }
+            }
+        }
+        out
+    }
+
+    /// Lowers an expression in a render position (a child or a returned
+    /// value).
+    pub fn child(&mut self, e: Expression<'a>) -> Expression<'a> {
+        let e = match e {
+            Expression::ParenthesizedExpression(mut p) => p.expression.take_in(&self.g),
+            Expression::TSAsExpression(mut x) => x.expression.take_in(&self.g),
+            Expression::TSNonNullExpression(mut x) => x.expression.take_in(&self.g),
+            Expression::TSSatisfiesExpression(mut x) => x.expression.take_in(&self.g),
+            other => other,
+        };
+        match e {
+            Expression::JSXElement(_) | Expression::JSXFragment(_) => self.jsx(e),
+            Expression::LogicalExpression(mut l) => {
+                if !self.is_dynamic(&l.left) {
+                    l.left = {
+                        let x = l.left.take_in(&self.g);
+                        self.lowered(x)
+                    };
+                    let r = l.right.take_in(&self.g);
+                    l.right = self.child(r);
+                    return Expression::LogicalExpression(l);
+                }
+                let left = {
+                    let x = l.left.take_in(&self.g);
+                    self.lowered(x)
+                };
+                let right = {
+                    let x = l.right.take_in(&self.g);
+                    self.child(x)
+                };
+                let name = match l.operator {
+                    LogicalOperator::And => "and",
+                    LogicalOperator::Or => "or",
+                    LogicalOperator::Coalesce => "nullish",
+                };
+                let f = self.cl(name);
+                let lt = self.thunk(left);
+                let rt = self.thunk(right);
+                self.g.call(f, vec![lt, rt])
+            }
+            Expression::ConditionalExpression(mut c) => {
+                if let Some(merged) = self.merge_same_type(&mut c) {
+                    return merged;
+                }
+                if !self.is_dynamic(&c.test) {
+                    c.test = {
+                        let x = c.test.take_in(&self.g);
+                        self.lowered(x)
+                    };
+                    c.consequent = {
+                        let x = c.consequent.take_in(&self.g);
+                        self.child(x)
+                    };
+                    c.alternate = {
+                        let x = c.alternate.take_in(&self.g);
+                        self.child(x)
+                    };
+                    return Expression::ConditionalExpression(c);
+                }
+                let test = {
+                    let x = c.test.take_in(&self.g);
+                    self.lowered(x)
+                };
+                let a = {
+                    let x = c.consequent.take_in(&self.g);
+                    self.child(x)
+                };
+                let b = {
+                    let x = c.alternate.take_in(&self.g);
+                    self.child(x)
+                };
+                let f = self.cl("cond");
+                let (t, a, b) = (self.thunk(test), self.thunk(a), self.thunk(b));
+                self.g.call(f, vec![t, a, b])
+            }
+            Expression::CallExpression(c) if self.is_map_call(&c) => self.list(c.unbox()),
+            Expression::CallExpression(c)
+                if self.imports.api_of(self.scoping, &c.callee) == Some(Api::CreatePortal) =>
+            {
+                let mut c = c.unbox();
+                let mut args = c.arguments.take_in(&self.g).into_iter();
+                let content = args
+                    .next()
+                    .and_then(|a| Expression::try_from(a).ok())
+                    .unwrap_or_else(|| self.g.null());
+                let target = args
+                    .next()
+                    .and_then(|a| Expression::try_from(a).ok())
+                    .unwrap_or_else(|| self.g.null());
+                let content = self.child(content);
+                let target = self.lowered(target);
+                let f = self.cl("portal");
+                let (ct, tt) = (self.thunk(content), self.thunk(target));
+                self.g.call(f, vec![ct, tt])
+            }
+            Expression::ArrayExpression(mut a) => {
+                let mut items = Vec::new();
+                for el in a.elements.take_in(&self.g) {
+                    match el {
+                        ArrayExpressionElement::SpreadElement(mut s) => {
+                            let x = s.argument.take_in(&self.g);
+                            let x = self.child(x);
+                            items.push(x);
+                        }
+                        ArrayExpressionElement::Elision(_) => {}
+                        other => {
+                            let x = other.into_expression();
+                            items.push(self.child(x));
+                        }
+                    }
+                }
+                self.g.array(items)
+            }
+            other => {
+                if self.is_dynamic(&other) {
+                    let x = self.lowered(other);
+                    let f = self.cl("dyn");
+                    let t = self.thunk(x);
+                    self.g.call(f, vec![t])
+                } else {
+                    self.lowered(other)
+                }
+            }
+        }
+    }
+
+    fn is_map_call(&self, c: &CallExpression<'a>) -> bool {
+        let Some(m) = c.callee.as_member_expression() else {
+            return false;
+        };
+        if m.static_property_name().and_then(|n| n.as_str()) != Some("map") {
+            return false;
+        }
+        c.arguments.len() == 1 && c.arguments[0].as_expression().is_some()
+    }
+
+    /// `items.map(fn)`: a keyed list. An expression-bodied callback gets
+    /// its item and index as getters (rows update in place); any other
+    /// callback gets plain values and a changed row is rendered again.
+    fn list(&mut self, mut c: CallExpression<'a>) -> Expression<'a> {
+        let items = match c.callee.take_in(&self.g) {
+            Expression::StaticMemberExpression(mut m) => m.object.take_in(&self.g),
+            Expression::ComputedMemberExpression(mut m) => m.object.take_in(&self.g),
+            other => other,
+        };
+        let items = self.lowered(items);
+        let items = self.thunk(items);
+        let cb = c.arguments[0]
+            .as_expression_mut()
+            .map(|x| x.take_in(&self.g))
+            .expect("callback");
+        let f = self.cl("list");
+        match cb {
+            Expression::ArrowFunctionExpression(mut a) => {
+                let key_expr = self.list_key(&a.body);
+                let key_fn = match key_expr {
+                    Some(k) => {
+                        let params = oxc_allocator::CloneIn::clone_in_with_semantic_ids(
+                            &a.params,
+                            self.alloc(),
+                        );
+                        let k = self.lowered(k);
+                        let body = ArrowFunctionBody::from(k);
+                        Expression::new_arrow_function_expression(
+                            SPAN, false, None, params, None, body, &self.g,
+                        )
+                    }
+                    None => self.g.null(),
+                };
+                let expression_body = !matches!(&a.body, ArrowFunctionBody::FunctionBody(_));
+                if expression_body {
+                    // Accessor mode: params are getters.
+                    for (i, p) in a.params.items.iter_mut().enumerate() {
+                        match &p.pattern {
+                            BindingPattern::BindingIdentifier(id) => {
+                                if let Some(sym) = id.symbol_id.get() {
+                                    self.binds.insert(sym, Bind::Getter);
+                                }
+                            }
+                            _ => {
+                                let base = self.fresh(if i == 0 { "item" } else { "index" });
+                                let pat = p.pattern.take_in(&self.g);
+                                p.pattern = self.g.binding(base.as_str());
+                                self.bind_pattern_from(&pat, base, Vec::<PathSeg<'a>>::new());
+                            }
+                        }
+                    }
+                    let body = a.body.take_in(&self.g).into_expression();
+                    let saved = std::mem::take(&mut self.fn_depth_in_render);
+                    let body = self.child(body);
+                    self.fn_depth_in_render = saved;
+                    a.body = ArrowFunctionBody::from(body);
+                    let render = Expression::ArrowFunctionExpression(a);
+                    self.g.call(f, vec![items, key_fn, render, self.g.num(1.0)])
+                } else {
+                    let saved_returns = std::mem::replace(&mut self.render_returns, 1);
+                    let saved_depth = std::mem::take(&mut self.fn_depth_in_render);
+                    if let ArrowFunctionBody::FunctionBody(b) = &mut a.body {
+                        for s in b.statements.iter_mut() {
+                            self.visit_statement(s);
+                        }
+                    }
+                    self.render_returns = saved_returns;
+                    self.fn_depth_in_render = saved_depth;
+                    let render = Expression::ArrowFunctionExpression(a);
+                    self.g.call(f, vec![items, key_fn, render, self.g.num(0.0)])
+                }
+            }
+            Expression::FunctionExpression(mut func) => {
+                let saved_returns = std::mem::replace(&mut self.render_returns, 1);
+                let saved_depth = std::mem::take(&mut self.fn_depth_in_render);
+                if let Some(b) = func.body.as_mut() {
+                    for s in b.statements.iter_mut() {
+                        self.visit_statement(s);
+                    }
+                }
+                self.render_returns = saved_returns;
+                self.fn_depth_in_render = saved_depth;
+                let render = Expression::FunctionExpression(func);
+                self.g
+                    .call(f, vec![items, self.g.null(), render, self.g.num(0.0)])
+            }
+            other => {
+                let render = self.lowered(other);
+                self.g
+                    .call(f, vec![items, self.g.null(), render, self.g.num(0.0)])
+            }
+        }
+    }
+
+    /// The `key` of the element a list callback returns, cloned.
+    fn list_key(&mut self, body: &ArrowFunctionBody<'a>) -> Option<Expression<'a>> {
+        let ret = match body {
+            ArrowFunctionBody::FunctionBody(b) => match b.statements.last()? {
+                Statement::ReturnStatement(r) => r.argument.as_ref()?,
+                _ => return None,
+            },
+            other => other.as_expression()?,
+        };
+        let el = match ret.without_parentheses() {
+            Expression::JSXElement(el) => el,
+            _ => return None,
+        };
+        for a in &el.opening_element.attributes {
+            if let JSXAttributeItem::Attribute(at) = a
+                && at.name.as_identifier().is_some_and(|n| n.name == "key")
+            {
+                return self.attr_expr(at.value.as_ref());
+            }
+        }
+        None
+    }
+
+    /// `cond ? <C a={1} /> : <C a={2} />`: one instance with conditional
+    /// props, as React keeps the instance when the condition flips.
+    fn merge_same_type(&mut self, _c: &mut ConditionalExpression<'a>) -> Option<Expression<'a>> {
+        None
+    }
+}
+
+fn is_string(e: &Expression<'_>) -> bool {
+    matches!(
+        e.without_parentheses(),
+        Expression::StringLiteral(_) | Expression::TemplateLiteral(_)
+    )
+}

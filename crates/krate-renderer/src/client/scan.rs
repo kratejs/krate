@@ -1,0 +1,313 @@
+//! Finds the render functions of a module (components and custom hooks)
+//! and the module-level bindings that can change after load.
+
+use oxc_ast::AstKind;
+use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
+use oxc_semantic::{Scoping, Semantic};
+use oxc_syntax::scope::ScopeFlags;
+use oxc_syntax::symbol::SymbolId;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use super::api::{Api, ApiImports, is_component_name, is_hook_name};
+
+/// What kind of render function a function is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderKind {
+    /// A function component: `(props) => markup`.
+    Component,
+    /// A `forwardRef` render function: `(props, ref) => markup`.
+    ForwardRef,
+    /// A custom hook.
+    Hook,
+}
+
+/// The render functions of a module, by the start offset of the function.
+#[derive(Debug, Default)]
+pub struct RenderFns {
+    pub by_start: FxHashMap<u32, RenderKind>,
+    /// Class components, by the start offset of the class.
+    pub classes: FxHashMap<u32, bool>,
+    /// Hook functions declared in the module, by symbol.
+    pub hooks: FxHashSet<SymbolId>,
+}
+
+pub fn scan<'a>(program: &Program<'a>, semantic: &Semantic<'a>, imports: &ApiImports) -> RenderFns {
+    let scoping = semantic.scoping();
+    let mut out = RenderFns::default();
+    let mut s = Scan {
+        scoping,
+        imports,
+        out: &mut out,
+    };
+    s.visit_program(program);
+    out
+}
+
+struct Scan<'s> {
+    scoping: &'s Scoping,
+    imports: &'s ApiImports,
+    out: &'s mut RenderFns,
+}
+
+impl<'a> Scan<'_> {
+    fn mark_function(&mut self, f: &Function<'a>, name: Option<&str>, default_export: bool) {
+        let Some(body) = &f.body else { return };
+        if let Some(kind) = self.kind_of(name, default_export, &f.params, |v| {
+            v.visit_function_body(body)
+        }) {
+            self.out.by_start.insert(f.span.start, kind);
+            if kind == RenderKind::Hook
+                && let Some(id) = &f.id
+                && let Some(sym) = id.symbol_id.get()
+            {
+                self.out.hooks.insert(sym);
+            }
+        }
+    }
+
+    fn kind_of(
+        &self,
+        name: Option<&str>,
+        default_export: bool,
+        _params: &FormalParameters<'a>,
+        visit: impl FnOnce(&mut Contents<'_>),
+    ) -> Option<RenderKind> {
+        let mut c = Contents {
+            scoping: self.scoping,
+            imports: self.imports,
+            jsx: false,
+            hooks: false,
+            depth: 0,
+        };
+        visit(&mut c);
+        match name {
+            Some(n) if is_hook_name(n) => Some(RenderKind::Hook),
+            Some(n) if is_component_name(n) && (c.jsx || c.hooks) => Some(RenderKind::Component),
+            None if default_export && (c.jsx || c.hooks) => Some(RenderKind::Component),
+            _ => None,
+        }
+    }
+
+    /// A component wrapped in `memo`/`forwardRef` calls.
+    fn mark_wrapped(&mut self, e: &Expression<'a>, name: Option<&str>, forward: bool) {
+        match e.without_parentheses() {
+            Expression::CallExpression(c) => {
+                let api = self.imports.api_of(self.scoping, &c.callee);
+                if !matches!(api, Some(Api::Memo | Api::ForwardRef)) {
+                    return;
+                }
+                if let Some(arg) = c.arguments.first().and_then(|a| a.as_expression()) {
+                    self.mark_wrapped(arg, name, forward || api == Some(Api::ForwardRef));
+                }
+            }
+            Expression::ArrowFunctionExpression(a) => {
+                let kind = if forward {
+                    Some(RenderKind::ForwardRef)
+                } else {
+                    self.kind_of(name, false, &a.params, |v| {
+                        v.visit_arrow_function_body(&a.body)
+                    })
+                };
+                if let Some(k) = kind {
+                    self.out.by_start.insert(a.span.start, k);
+                }
+            }
+            Expression::FunctionExpression(f) => {
+                if forward {
+                    self.out
+                        .by_start
+                        .insert(f.span.start, RenderKind::ForwardRef);
+                } else {
+                    let n = f.id.as_ref().map(|i| i.name.as_str()).or(name);
+                    self.mark_function(f, n, false);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn mark_class(&mut self, c: &Class<'a>) {
+        let Some(sup) = c.heritage.as_ref().map(|h| &h.expression) else {
+            return;
+        };
+        let api = self.imports.api_of(self.scoping, sup);
+        if let Some(a @ (Api::Component | Api::PureComponent)) = api {
+            self.out
+                .classes
+                .insert(c.span.start, a == Api::PureComponent);
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Scan<'_> {
+    fn visit_function(&mut self, f: &Function<'a>, flags: ScopeFlags) {
+        if f.is_declaration() {
+            let name = f.id.as_ref().map(|i| i.name.as_str());
+            self.mark_function(f, name, false);
+        }
+        walk::walk_function(self, f, flags);
+    }
+
+    fn visit_export_default_declaration(&mut self, it: &ExportDefaultDeclaration<'a>) {
+        match &it.declaration {
+            ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
+                let name = f.id.as_ref().map(|i| i.name.as_str());
+                self.mark_function(
+                    f,
+                    name.filter(|n| is_component_name(n) || is_hook_name(n)),
+                    true,
+                );
+                if name.is_none() {
+                    self.mark_function(f, None, true);
+                }
+            }
+            ExportDefaultDeclarationKind::ArrowFunctionExpression(a) => {
+                if let Some(k) = self.kind_of(None, true, &a.params, |v| {
+                    v.visit_arrow_function_body(&a.body)
+                }) {
+                    self.out.by_start.insert(a.span.start, k);
+                }
+            }
+            ExportDefaultDeclarationKind::CallExpression(_) => {
+                if let Some(e) = it.declaration.as_expression() {
+                    self.mark_wrapped(e, Some("Default"), false);
+                }
+            }
+            _ => {}
+        }
+        walk::walk_export_default_declaration(self, it);
+    }
+
+    fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {
+        if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&d.id, &d.init) {
+            let name = id.name.as_str();
+            match init.without_parentheses() {
+                Expression::ArrowFunctionExpression(a) => {
+                    if let Some(k) = self.kind_of(Some(name), false, &a.params, |v| {
+                        v.visit_arrow_function_body(&a.body)
+                    }) {
+                        self.out.by_start.insert(a.span.start, k);
+                        if k == RenderKind::Hook
+                            && let Some(sym) = id.symbol_id.get()
+                        {
+                            self.out.hooks.insert(sym);
+                        }
+                    }
+                }
+                Expression::FunctionExpression(f) => {
+                    self.mark_function(f, Some(name), false);
+                    if is_hook_name(name)
+                        && let Some(sym) = id.symbol_id.get()
+                    {
+                        self.out.hooks.insert(sym);
+                    }
+                }
+                Expression::CallExpression(_) => self.mark_wrapped(init, Some(name), false),
+                _ => {}
+            }
+        }
+        walk::walk_variable_declarator(self, d);
+    }
+
+    fn visit_class(&mut self, c: &Class<'a>) {
+        self.mark_class(c);
+        walk::walk_class(self, c);
+    }
+}
+
+/// Whether a function body renders markup or calls hooks (nested functions
+/// excluded).
+struct Contents<'s> {
+    scoping: &'s Scoping,
+    imports: &'s ApiImports,
+    jsx: bool,
+    hooks: bool,
+    depth: u32,
+}
+
+impl<'a> Visit<'a> for Contents<'_> {
+    fn visit_jsx_element(&mut self, _: &JSXElement<'a>) {
+        self.jsx = true;
+    }
+    fn visit_jsx_fragment(&mut self, _: &JSXFragment<'a>) {
+        self.jsx = true;
+    }
+    fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
+        if self.depth == 0 {
+            if self
+                .imports
+                .api_of(self.scoping, &c.callee)
+                .is_some_and(Api::is_hook)
+            {
+                self.hooks = true;
+            }
+            if let Expression::Identifier(id) = c.callee.without_parentheses()
+                && is_hook_name(id.name.as_str())
+            {
+                self.hooks = true;
+            }
+        }
+        walk::walk_call_expression(self, c);
+    }
+    fn visit_function(&mut self, f: &Function<'a>, flags: ScopeFlags) {
+        self.depth += 1;
+        walk::walk_function(self, f, flags);
+        self.depth -= 1;
+    }
+    fn visit_arrow_function_expression(&mut self, a: &ArrowFunctionExpression<'a>) {
+        self.depth += 1;
+        walk::walk_arrow_function_expression(self, a);
+        self.depth -= 1;
+    }
+}
+
+/// Module-level `let`/`var` bindings that are assigned after their
+/// declaration: a render that reads them must re-read them.
+pub fn mutable_module_bindings(semantic: &Semantic<'_>) -> FxHashSet<SymbolId> {
+    let scoping = semantic.scoping();
+    let root = scoping.root_scope_id();
+    let mut out = FxHashSet::default();
+    for sym in scoping.iter_bindings_in(root) {
+        if scoping.symbol_is_mutated(sym) {
+            let decl = scoping.symbol_declaration(sym);
+            if matches!(semantic.nodes().kind(decl), AstKind::VariableDeclarator(_)) {
+                out.insert(sym);
+            }
+        }
+    }
+    out
+}
+
+/// Module-level `const X = createContext(...)` bindings.
+pub fn context_bindings(
+    program: &Program<'_>,
+    semantic: &Semantic<'_>,
+    imports: &ApiImports,
+) -> FxHashSet<SymbolId> {
+    let scoping = semantic.scoping();
+    let mut out = FxHashSet::default();
+    for stmt in &program.body {
+        let decl = match stmt {
+            Statement::VariableDeclaration(d) => d,
+            Statement::ExportDeclaration(e) => match &e.declaration {
+                Declaration::VariableDeclaration(d) => d,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        for d in &decl.declarations {
+            let (BindingPattern::BindingIdentifier(id), Some(Expression::CallExpression(c))) =
+                (&d.id, d.init.as_ref().map(|e| e.without_parentheses()))
+            else {
+                continue;
+            };
+            if imports.api_of(scoping, &c.callee) == Some(Api::CreateContext)
+                && let Some(sym) = id.symbol_id.get()
+            {
+                out.insert(sym);
+            }
+        }
+    }
+    out
+}

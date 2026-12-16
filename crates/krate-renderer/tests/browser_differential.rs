@@ -1,0 +1,578 @@
+//! Browser differential against React 19 (react-dom/client), in Chromium.
+//!
+//! Reuses the fixtures of the Go test
+//! (packages/compiler/internal/build/testdata/reactbrowser: each
+//! `<area>/<name>.tsx` with its `<name>.steps.json` interaction script)
+//! and its driver, run.mjs, unchanged. The React side is bundled as the
+//! Go test bundles it (scripts/bundle.mjs); the Krate side is krate-ir's
+//! HTML for the page plus the client modules compiled here, bundled with
+//! a runtime made of the ES modules the page uses. run.mjs records the
+//! normalized DOM, portal content, form state, focus, event log, head and
+//! errors after load and after every step; the snapshots are compared
+//! channel by channel as the Go test compares them.
+//!
+//! Fixtures that declare `expectBuildDiagnostic` must make the compiler
+//! report a matching code instead.
+//!
+//! Known divergences are listed in tests/fixtures/browser_divergences.json
+//! (fixture to {severity, reason}). Only two kinds may be listed: "P2"
+//! with one of the Go list's P2 kinds as the reason prefix, and "server"
+//! for fixtures that need a running server (deferred to the serving
+//! stage). The test fails on an unlisted divergence and on a listed
+//! fixture that now matches.
+//!
+//! Opt-in, like the Go browser tests:
+//!
+//! ```text
+//! KRATE_BROWSER=chromium           run it
+//! KRATE_RENDERER_RUN=<substring>   only fixtures whose name contains it
+//! KRATE_RENDERER_WORK=<dir>        build into dir and keep it
+//! KRATE_RENDERER_JOBS=<n>          fixtures run in parallel (default 4)
+//! KRATE_RENDERER_REPORT=<file>     write every diff to file
+//! ```
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use krate_ir::{IrContext, Module, compile_page};
+use krate_renderer::client::{self, ClientModule};
+use krate_renderer::html::{HtmlOptions, render_page};
+use krate_renderer::runtime::{RuntimeManifest, RuntimeUsage};
+use oxc_allocator::Allocator;
+use serde_json::{Value, json};
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("repo root")
+}
+
+fn fixtures_dir() -> PathBuf {
+    repo().join("packages/compiler/internal/build/testdata/reactbrowser")
+}
+
+struct Fixture {
+    name: String,
+    path: PathBuf,
+    spec: Value,
+}
+
+fn load_fixtures() -> Vec<Fixture> {
+    let mut out = Vec::new();
+    for area in ["r18", "r19"] {
+        let dir = fixtures_dir().join(area);
+        let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .expect("fixture dir")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "tsx"))
+            .collect();
+        entries.sort();
+        for path in entries {
+            let base = path
+                .file_stem()
+                .expect("stem")
+                .to_string_lossy()
+                .into_owned();
+            let spec_path = path.with_extension("steps.json");
+            let spec: Value =
+                serde_json::from_str(&std::fs::read_to_string(&spec_path).expect("steps.json"))
+                    .expect("steps json");
+            out.push(Fixture {
+                name: format!("{area}/{base}"),
+                path,
+                spec,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// Matches "KR2001" or a range like "KR2xxx".
+fn diag_matches(pattern: &str, code: &str) -> bool {
+    pattern.len() == code.len()
+        && pattern
+            .chars()
+            .zip(code.chars())
+            .all(|(p, c)| p == c || (p == 'x' && c.is_ascii_digit()))
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Listed {
+    severity: String,
+    reason: String,
+}
+
+/// The kinds of P2 divergence the Go list has.
+const P2_KINDS: &[&str] = &[
+    "[render-count]",
+    "[order]",
+    "[id-format]",
+    "[ref-callback]",
+    "[entanglement]",
+];
+
+fn load_divergences() -> BTreeMap<String, Listed> {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/browser_divergences.json");
+    let text = std::fs::read_to_string(&p).expect("browser_divergences.json");
+    let m: BTreeMap<String, Listed> = serde_json::from_str(&text).expect("divergences json");
+    for (name, d) in &m {
+        match d.severity.as_str() {
+            "P2" => assert!(
+                P2_KINDS.iter().any(|k| d.reason.starts_with(k)),
+                "{name}: a P2 entry must name one of the Go list's kinds {P2_KINDS:?}"
+            ),
+            "server" => {}
+            other => panic!("{name}: severity {other} cannot be listed (only P2 and server)"),
+        }
+    }
+    m
+}
+
+/// Compiles every client module of the fixture tree once.
+fn compile_modules(gen_dir: &Path) -> BTreeMap<PathBuf, (PathBuf, ClientModule)> {
+    let mut out = BTreeMap::new();
+    for area in ["r18", "r19", "lib"] {
+        let dir = fixtures_dir().join(area);
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .expect("dir")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "tsx" || x == "ts"))
+            .collect();
+        files.sort();
+        for src in files {
+            let text = std::fs::read_to_string(&src).expect("source");
+            let path = src.to_string_lossy().into_owned();
+            let module = match client::compile_module(&path, &text) {
+                Ok(m) => m,
+                Err(diags) => ClientModule {
+                    code: format!(
+                        "throw new Error({:?});\n",
+                        diags
+                            .iter()
+                            .map(|d| d.message.clone())
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    ),
+                    diagnostics: diags,
+                    ..Default::default()
+                },
+            };
+            let out_file = gen_dir.join(area).join(format!(
+                "{}.js",
+                src.file_name().expect("name").to_string_lossy()
+            ));
+            std::fs::create_dir_all(out_file.parent().expect("parent")).expect("mkdir");
+            std::fs::write(&out_file, &module.code).expect("write module");
+            out.insert(src, (out_file, module));
+        }
+    }
+    out
+}
+
+/// The page's server HTML from krate-ir.
+fn page_html(path: &Path) -> String {
+    let ctx = IrContext::default();
+    let alloc = Allocator::default();
+    let src = std::fs::read_to_string(path).expect("source");
+    let Ok(module) = Module::parse(&alloc, &path.to_string_lossy(), &src, &ctx.tiers) else {
+        return String::new();
+    };
+    match compile_page(&ctx, &alloc, &module, &[]) {
+        Ok(ir) => render_page(&ir, HtmlOptions::default()),
+        Err(_) => String::new(),
+    }
+}
+
+const SHELL_HEAD: &str = "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>Krate App</title>\n</head>\n<body>\n";
+
+fn shell(root: &str) -> String {
+    format!(
+        "{SHELL_HEAD}<div id=\"root\">{root}</div>\n<script src=\"./app.js\"></script>\n</body>\n</html>\n"
+    )
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct Snap {
+    step: String,
+    #[serde(rename = "stepError")]
+    step_error: String,
+    dom: Vec<String>,
+    extra: Vec<String>,
+    forms: Vec<String>,
+    focus: String,
+    head: Vec<String>,
+    log: Vec<String>,
+    errors: Vec<String>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct Side {
+    snaps: Vec<Snap>,
+    fatal: String,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct Outcome {
+    react: Side,
+    krate: Side,
+}
+
+fn line_diff(a: &[String], b: &[String]) -> String {
+    let mut s = String::new();
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).map(String::as_str).unwrap_or("");
+        let y = b.get(i).map(String::as_str).unwrap_or("");
+        if x == y {
+            s.push_str(&format!("      {x}\n"));
+        } else {
+            s.push_str(&format!("    - {x}\n    + {y}\n"));
+        }
+    }
+    s
+}
+
+/// A readable diff of the two sides, or None when they match.
+fn compare(r: &Outcome) -> Option<String> {
+    type Get = fn(&Snap) -> Vec<String>;
+    let channels: [(&str, Get); 8] = [
+        ("uncaught errors", |s| s.errors.clone()),
+        ("DOM of #root", |s| s.dom.clone()),
+        ("body-level (portal) DOM", |s| s.extra.clone()),
+        ("form control state", |s| s.forms.clone()),
+        ("event log", |s| s.log.clone()),
+        ("focused element", |s| vec![s.focus.clone()]),
+        ("step outcome", |s| {
+            if s.step_error.is_empty() {
+                vec![]
+            } else {
+                vec![s.step_error.clone()]
+            }
+        }),
+        ("document head", |s| s.head.clone()),
+    ];
+    let mut out = String::new();
+    if !r.krate.fatal.is_empty() {
+        out.push_str(&format!("  krate page failed: {}\n", r.krate.fatal));
+    }
+    let n = r.react.snaps.len().min(r.krate.snaps.len());
+    let mut shown = 0;
+    let mut later = Vec::new();
+    for i in 0..n {
+        let (rs, ks) = (&r.react.snaps[i], &r.krate.snaps[i]);
+        let mut parts = String::new();
+        for (label, get) in channels {
+            let (a, b) = (get(rs), get(ks));
+            if a != b {
+                parts.push_str(&format!("    {label}:\n{}", line_diff(&a, &b)));
+            }
+        }
+        if parts.is_empty() {
+            continue;
+        }
+        if shown < 2 {
+            out.push_str(&format!("  after step {i} ({}):\n{parts}", rs.step));
+            shown += 1;
+        } else {
+            later.push(format!("{i} ({})", rs.step));
+        }
+    }
+    if !later.is_empty() {
+        out.push_str(&format!(
+            "  also differs after steps: {}\n",
+            later.join(", ")
+        ));
+    }
+    if r.krate.snaps.len() != r.react.snaps.len() && r.krate.fatal.is_empty() {
+        out.push_str(&format!(
+            "  snapshot count: react {}, krate {}\n",
+            r.react.snaps.len(),
+            r.krate.snaps.len()
+        ));
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+#[test]
+fn react_browser_differential() {
+    let browser = std::env::var("KRATE_BROWSER")
+        .unwrap_or_default()
+        .to_lowercase();
+    if browser.is_empty() {
+        eprintln!("skipped: set KRATE_BROWSER=chromium to run the browser differential");
+        return;
+    }
+    let repo = repo();
+    let manifest_path = repo.join("packages/runtime/dist/krate-features.json");
+    let manifest = RuntimeManifest::parse(
+        &std::fs::read_to_string(&manifest_path)
+            .expect("runtime dist missing: run pnpm --filter @krate/runtime build"),
+    )
+    .expect("manifest");
+    let dist = repo
+        .join("packages/runtime/dist")
+        .to_string_lossy()
+        .into_owned();
+
+    let work = match std::env::var("KRATE_RENDERER_WORK") {
+        Ok(d) if !d.is_empty() => PathBuf::from(d),
+        _ => PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-renderer-browser"),
+    };
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).expect("work dir");
+    let www = work.join("www");
+
+    let filter = std::env::var("KRATE_RENDERER_RUN").unwrap_or_default();
+    let all = load_fixtures();
+    let fixtures: Vec<&Fixture> = all.iter().filter(|f| f.name.contains(&filter)).collect();
+    let listed = load_divergences();
+    for name in listed.keys() {
+        assert!(
+            all.iter().any(|f| &f.name == name),
+            "divergences list unknown fixture {name}"
+        );
+    }
+
+    let prelude = work.join("prelude.js");
+    std::fs::write(&prelude, client::PRELUDE).expect("prelude");
+    let modules = compile_modules(&work.join("gen"));
+
+    let mut diverged: BTreeMap<String, String> = BTreeMap::new();
+    let mut skipped: Vec<&str> = Vec::new();
+    let mut react_jobs = Vec::new();
+    let mut krate_jobs = Vec::new();
+    let mut plan = Vec::new();
+    for fx in &fixtures {
+        let spec = &fx.spec;
+        if let Some(code) = spec.get("expectBuildDiagnostic").and_then(Value::as_str) {
+            let (_, m) = &modules[&fx.path];
+            let found = m
+                .diagnostics
+                .iter()
+                .any(|d| diag_matches(code, d.code.as_str()));
+            if !found {
+                let got: Vec<String> = m
+                    .diagnostics
+                    .iter()
+                    .map(|d| format!("{} {}", d.code.as_str(), d.message))
+                    .collect();
+                diverged.insert(
+                    fx.name.clone(),
+                    format!("  expected a {code} diagnostic; got {got:?}\n"),
+                );
+            }
+            continue;
+        }
+        if spec.get("server").and_then(Value::as_bool) == Some(true) {
+            skipped.push(&fx.name);
+            continue;
+        }
+        // React side.
+        let rdir = www.join("r").join(&fx.name);
+        std::fs::create_dir_all(&rdir).expect("mkdir");
+        std::fs::write(rdir.join("index.html"), shell("")).expect("write");
+        react_jobs.push(json!({ "name": fx.name, "fixture": fx.path, "out": rdir }));
+        // Krate side.
+        let kdir = www.join("k").join(&fx.name);
+        let build = work.join("build").join(&fx.name);
+        std::fs::create_dir_all(&kdir).expect("mkdir");
+        std::fs::create_dir_all(&build).expect("mkdir");
+        std::fs::write(kdir.join("index.html"), shell(&page_html(&fx.path))).expect("write");
+        let entry = client::hydration_entry(&fx.path.to_string_lossy());
+        std::fs::write(build.join("entry.js"), &entry.code).expect("write");
+        let mut used = RuntimeUsage::of(
+            modules
+                .values()
+                .map(|(_, m)| m)
+                .chain(std::iter::once(&entry)),
+        );
+        used.names
+            .extend(krate_renderer::runtime::prelude_imports());
+        let rt = match used.esm_entry(&manifest, &dist) {
+            Ok(rt) => rt,
+            Err(missing) => panic!("runtime names without a module: {missing:?}"),
+        };
+        std::fs::write(build.join("runtime.js"), rt).expect("write");
+        let map: BTreeMap<String, String> = modules
+            .iter()
+            .map(|(src, (out_file, _))| {
+                (
+                    src.to_string_lossy().into_owned(),
+                    out_file.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        krate_jobs.push(json!({
+            "name": fx.name,
+            "entry": build.join("entry.js"),
+            "runtime": build.join("runtime.js"),
+            "modules": map,
+            "out": kdir,
+        }));
+        let mut pf = json!({
+            "name": fx.name,
+            "react": format!("/r/{}/", fx.name),
+            "krate": format!("/k/{}/", fx.name),
+            "steps": spec.get("steps").cloned().unwrap_or(json!([])),
+            "captureHead": spec.get("captureHead").and_then(Value::as_bool).unwrap_or(false),
+        });
+        for k in ["settleMs", "ready"] {
+            if let Some(v) = spec.get(k) {
+                pf[k] = v.clone();
+            }
+        }
+        plan.push(pf);
+    }
+
+    // Bundle both sides.
+    let bundle_plan = work.join("bundle.json");
+    let bundle_result = work.join("bundle-result.json");
+    std::fs::write(
+        &bundle_plan,
+        serde_json::to_string(&json!({
+            "repo": repo,
+            "oracle": repo.join("packages/react-oracle"),
+            "prelude": prelude,
+            "react": react_jobs,
+            "krate": krate_jobs,
+            "result": bundle_result,
+        }))
+        .expect("json"),
+    )
+    .expect("write");
+    let status = Command::new("node")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/bundle.mjs"))
+        .arg(&bundle_plan)
+        .status()
+        .expect("node");
+    assert!(status.success(), "bundle.mjs failed");
+    let bundle_errors: BTreeMap<String, String> =
+        serde_json::from_str(&std::fs::read_to_string(&bundle_result).expect("bundle result"))
+            .expect("json");
+    for (k, v) in &bundle_errors {
+        if let Some(name) = k.strip_prefix("react:") {
+            panic!("{name}: React bundle failed (fixture bug): {v}");
+        }
+    }
+    let plan: Vec<Value> = plan
+        .into_iter()
+        .filter(|p| {
+            let name = p["name"].as_str().expect("name").to_owned();
+            if let Some(e) = bundle_errors.get(&format!("krate:{name}")) {
+                diverged.insert(name, format!("  krate bundle failed: {e}\n"));
+                return false;
+            }
+            true
+        })
+        .collect();
+
+    // Drive the browser.
+    let jobs: usize = std::env::var("KRATE_RENDERER_JOBS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4);
+    let plan_path = work.join("plan.json");
+    let out_path = work.join("out.json");
+    std::fs::write(
+        &plan_path,
+        serde_json::to_string(
+            &json!({ "browser": browser, "root": www, "concurrency": jobs, "fixtures": plan }),
+        )
+        .expect("json"),
+    )
+    .expect("write");
+    let started = std::time::Instant::now();
+    let out = Command::new("node")
+        .arg(fixtures_dir().join("run.mjs"))
+        .arg(&plan_path)
+        .arg(&out_path)
+        .output()
+        .expect("node run.mjs");
+    assert!(
+        out.status.success(),
+        "run.mjs failed: {}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    eprintln!(
+        "browser run ({browser}): {} fixtures in {:?}",
+        plan.len(),
+        started.elapsed()
+    );
+    let results: BTreeMap<String, Outcome> =
+        serde_json::from_str(&std::fs::read_to_string(&out_path).expect("out.json"))
+            .expect("results");
+    for p in &plan {
+        let name = p["name"].as_str().expect("name");
+        let r = results
+            .get(name)
+            .unwrap_or_else(|| panic!("{name}: no result from run.mjs"));
+        assert!(
+            r.react.fatal.is_empty(),
+            "{name}: React side failed (fixture bug): {}",
+            r.react.fatal
+        );
+        if let Some(d) = compare(r) {
+            diverged.insert(name.to_owned(), d);
+        }
+    }
+
+    if let Ok(path) = std::env::var("KRATE_RENDERER_REPORT")
+        && !path.is_empty()
+    {
+        let mut s = String::new();
+        for (n, d) in &diverged {
+            s.push_str(&format!(
+                "=== {n} (listed: {})\n{d}\n",
+                listed.get(n).map_or("no", |l| l.severity.as_str())
+            ));
+        }
+        std::fs::write(path, s).expect("report");
+    }
+
+    let mut failures = Vec::new();
+    let mut matched = 0;
+    let mut listed_p2 = 0;
+    for fx in &fixtures {
+        let bad = diverged.get(&fx.name);
+        let entry = listed.get(&fx.name);
+        if skipped.contains(&fx.name.as_str()) {
+            match entry {
+                Some(l) if l.severity == "server" => {}
+                _ => failures.push(format!(
+                    "{}: needs a server; list it with severity \"server\"",
+                    fx.name
+                )),
+            }
+            continue;
+        }
+        match (bad, entry) {
+            (None, None) => matched += 1,
+            (None, Some(_)) => failures.push(format!(
+                "{} now matches React: remove it from browser_divergences.json",
+                fx.name
+            )),
+            (Some(d), None) => failures.push(format!(
+                "{} diverges from React and is not listed:\n{d}",
+                fx.name
+            )),
+            (Some(_), Some(l)) if l.severity == "P2" => listed_p2 += 1,
+            (Some(d), Some(_)) => failures.push(format!(
+                "{} diverges and is listed as server-only:\n{d}",
+                fx.name
+            )),
+        }
+    }
+    eprintln!(
+        "react browser differential ({browser}): {} fixtures, {matched} match, {listed_p2} listed P2, {} need a server, {} failures",
+        fixtures.len(),
+        skipped.len(),
+        failures.len()
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
