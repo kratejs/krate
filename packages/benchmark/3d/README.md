@@ -33,7 +33,7 @@ pnpm install && pnpm build            # once, at the repo root (runtime dist, pa
 cd packages/compiler && go build -o "$SCRATCH/krate" ./cmd/krate
 cd ../benchmark/3d
 node run.mjs run --work "$SCRATCH/work" --krate "$SCRATCH/krate" --shots "$SCRATCH/shots"
-node run.mjs report                    # regenerates RESULTS.md from results.json + notes.md
+node run.mjs report                    # regenerates RESULTS.md from the latest local results.json
 ```
 
 Options: `--runs 3`, `--warmup 120`, `--frames 600`, `--variants a,b`, `--pages static,animated`,
@@ -65,4 +65,7 @@ Each variant app is built with `krate build` (production, minified), served from
    browser process tree.
 6. Screenshots of each page at `__freeze(0.5)`.
 
-`results.json` has the raw per-run data and the medians. `RESULTS.md` is the report.
+The runner writes local measurements to `results.json`. Run the report command
+after collecting data to generate `RESULTS.md`. Both outputs are ignored by Git.
+Check the reported renderer before comparing runs. SwiftShader measures CPU
+rendering and cannot predict hardware GPU performance.
