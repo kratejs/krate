@@ -17,7 +17,7 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/astjson"
 	"github.com/kratejs/krate/packages/compiler/internal/lexer"
 	"github.com/kratejs/krate/packages/compiler/internal/parser"
-	pluginsdk "github.com/kratejs/krate/packages/compiler/pluginsdk"
+	pluginsdk "github.com/kratejs/krate/packages/compiler/pluginsdk" //nolint:staticcheck // tests keep Go plugin coverage until removal
 )
 
 // buildFixturePlugin compiles the testdata fixture plugin into a temp

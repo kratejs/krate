@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/kratejs/krate/packages/compiler/internal/config"
-	pluginsdk "github.com/kratejs/krate/packages/compiler/pluginsdk"
+	pluginsdk "github.com/kratejs/krate/packages/compiler/pluginsdk" //nolint:staticcheck // host keeps Go plugin support until removal
 )
 
 // runGoServeRequest dispatches the ServeRequest hook to a Go plugin subprocess.

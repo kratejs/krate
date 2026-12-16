@@ -8,7 +8,7 @@ import (
 	"github.com/kratejs/krate/packages/compiler/internal/config"
 	"github.com/kratejs/krate/packages/compiler/internal/environ"
 	"github.com/kratejs/krate/packages/compiler/internal/version"
-	pluginsdk "github.com/kratejs/krate/packages/compiler/pluginsdk"
+	pluginsdk "github.com/kratejs/krate/packages/compiler/pluginsdk" //nolint:staticcheck // host keeps Go plugin support until removal
 	"github.com/kratejs/krate/packages/native/jsruntime"
 )
 

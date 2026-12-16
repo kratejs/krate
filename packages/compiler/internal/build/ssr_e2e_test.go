@@ -267,10 +267,6 @@ var (
 	reservedPorts   = map[int]bool{}
 )
 
-func portBindable(port int) bool {
-	return portFree(port)
-}
-
 // TestSSRDynamicImageDeliveryAndModuleGraphReload verifies that a dynamic SSR
 // route serves both imported local assets and public images over HTTP, and that
 // editing an imported helper module and local image invalidates the live SSR
