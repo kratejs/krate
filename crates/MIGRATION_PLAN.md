@@ -255,11 +255,12 @@ intact and serve as the live compatibility oracle throughout the migration.
     lower fully, 132 partially (mostly calls of imported helpers and CSS
     signal APIs at render time), 5 hit unsupported constructs (class
     components, `React.lazy`, an undefined tag).
-- **Not yet supported (later stages):** class components; `React.lazy`;
-  CSS signal handles (`createCSSToggle` and friends) as values; lowering
-  across modules (imported components stay `External` until the bundler
-  boundary); `useId`; React's hoisting of `<title>`/`<meta>`/`<link>`;
-  image, icon and syntax-highlight processing; form actions.
+- **Not yet supported (later stages):** CSS signal handles
+  (`createCSSToggle` and friends) as values; lowering across modules
+  (imported components stay `External` until the bundler boundary);
+  React's hoisting of `<title>`/`<meta>`/`<link>`; image, icon and
+  syntax-highlight processing; form actions. (Class components,
+  `React.lazy` and `useId` were added in Stage 5.)
 
 ### Stage 5: HTML & Hydration Codegen (Complete)
 - **Crates:** `krate-renderer` (and fixes in `krate-ir`, `krate-eval`).
@@ -320,10 +321,66 @@ intact and serve as the live compatibility oracle throughout the migration.
   `useOptimistic` keeps a function state, `useSyncExternalStore` needs a
   server snapshot, discovery follows returned local bindings, and child
   flattening has a page-level work budget.
+- **Server HTML for class components, `React.lazy` and `useId`:**
+  - krate-eval: host functions can be constructors (`HostFunction::
+    construct`), so a class can extend one; `super()` constructs through
+    the host with `new.target`'s prototype.
+  - Class components: `Component`/`PureComponent` are host constructors
+    (React's prototypes: `isReactComponent`, `setState`, `forceUpdate`,
+    `isPureReactComponent`), so constructors, `super(props)`, fields
+    (arrow fields included) and methods run as JavaScript. Mounting follows
+    react-dom/server: props without `ref` and with `defaultProps` for
+    undefined ones, the `contextType`'s value (else `{}`), `new X(props,
+    context)`, `props`/`state` (null when unset)/`context` assigned,
+    `getDerivedStateFromProps` merged, `componentWillMount` with its queued
+    `setState` calls (elsewhere `setState` is a no-op, as on the server),
+    `render()`. No other lifecycle runs; error boundaries render their
+    children (the server does not catch). A default-exported class can be
+    a page. A `render()` that calls something unknown is lowered from its
+    return expression with `this` bound (partial), like a function
+    component.
+  - `React.lazy` as React's static renderers render it: a thenable that
+    settles inside `then` renders its module's default export; a promise
+    (`import()`, `Promise.*`, `.then(..)`, `async`) never settles during
+    the render, so the nearest `<Suspense>` renders its fallback (outside
+    one the region is left to the client); a loader that throws or
+    rejects, and a component that throws inside `<Suspense>`, also give
+    the fallback. Suspense content is lowered before its fallback, as
+    React renders it. A pending `import()` is recorded in
+    `PageIr::lazy_imports` (the hook for loading the module, Stage 6).
+  - `useId`: React's server ids (`_R_<tree id>_`, `H<n>` for later calls
+    in a component) from Fizz's tree context: arrays of children fork it
+    per child (JSX children, `.map` rows, nested arrays, holes counted), a
+    component that called `useId` forks once for its output, overflow past
+    30 bits as React does. `PageIr::server_ids` keeps them in call order;
+    the hydration entry hands them to the same calls (`client/ids.js`), so
+    the markup keeps its ids; later mounts get client ids (`_r_N_`).
+  - Gates: krate-ir's React differential 137/137 (20 new fixtures in
+    `crates/krate-ir/tests/fixtures/reactdiff`: class state, fields,
+    defaultProps, getDerivedStateFromProps, contextType, nesting with
+    function components, PureComponent, boundaries, componentWillMount, a
+    class page; lazy resolved, in Suspense, imported, class and errors;
+    useId in several components, nesting, lists, deep trees, Suspense).
+    `tests/nojs.rs`: the server HTML of the 29 browser fixtures that use
+    these features matches React's renderToStaticMarkup, 28 of them (one
+    listed, below). The browser differential probes those pages (Suspense
+    aside): hydration creates, removes and changes no element. Chromium:
+    181 fixtures, 174 match, 5 listed P2: `hook_useid` is now
+    `[id-format]`, because the page keeps React's server ids as a hydrated
+    React page does while the oracle renders with createRoot (client ids);
+    the Go list has the same entry.
 - **Not yet done:**
-  - krate-ir still lowers class components, `React.lazy` and `useId` as
-    unsupported or opaque; their HTML is missing and the client renders them
-    at hydration (the differential is unaffected; no-JS output is).
+  - Cross-module evaluation (Stage 6): a class or lazy loader that calls
+    an imported function while mounting stays partial or opaque
+    (`r18/class_derived_state`: `getDerivedStateFromProps` calls `log()`,
+    listed in `nojs_divergences.json`). A lazy `import()` renders the
+    fallback as React's static renderers do; rendering the module, as a
+    streaming renderer would, needs the bundler and a client Suspense that
+    keeps server content while the module loads.
+  - Hydration hands server ids over in call order, so a region the build
+    could not render (an unknown value that calls `useId` on the client)
+    would shift them; `PageIr::ids` gives none then, and the page uses
+    client ids.
   - Islands: a page hydrates as one root; per-island hydration (boundary
     markers are written) needs the bundler stage.
   - The runtime protocol pain points (refs attach before children in
