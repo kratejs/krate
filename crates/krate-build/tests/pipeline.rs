@@ -419,3 +419,126 @@ fn keeps_user_files_in_the_output() {
     assert_eq!(read(&root, "dist/CNAME"), "example.com\n");
     assert!(root.join("dist/index.html").is_file());
 }
+
+/// A static route wins over a dynamic route's listed param of the same
+/// URL (as in Next.js); two equally specific pages for one URL are an
+/// error.
+#[test]
+fn static_routes_win_and_equal_routes_conflict() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("precedence");
+    link_runtime(&root);
+    write(
+        &root,
+        "src/pages/about.tsx",
+        "export default function About() { return <p>static about</p>; }\n",
+    );
+    write(
+        &root,
+        "src/pages/[slug].tsx",
+        r#"export function generateStaticParams() { return [{ slug: 'about' }, { slug: 'other' }]; }
+export const dynamicParams = false;
+export default function Slug(props: { params: { slug: string } }) { return <p>dynamic {props.params.slug}</p>; }
+"#,
+    );
+    let report = builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    assert!(report.succeeded());
+    assert!(read(&root, "dist/about/index.html").contains("<p>static about</p>"));
+    assert!(read(&root, "dist/other/index.html").contains("<p>dynamic other</p>"));
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.is_warning() && d.message.contains("the more specific page is built")),
+        "{:#?}",
+        report.diagnostics
+    );
+
+    // Two dynamic routes listing the same URL: neither is more specific.
+    write(
+        &root,
+        "src/pages/(group)/[name].tsx",
+        r#"export function generateStaticParams() { return [{ name: 'other' }]; }
+export const dynamicParams = false;
+export default function Name() { return <p>name</p>; }
+"#,
+    );
+    let before = snapshot(&root.join("dist"));
+    let err = builder(&root)
+        .build(&BuildOptions::default())
+        .expect_err("a conflict fails the build");
+    assert!(
+        err.diagnostics
+            .iter()
+            .any(|d| d.message.contains("none of them is more specific")),
+        "{:#?}",
+        err.diagnostics
+    );
+    assert!(snapshot(&root.join("dist")) == before);
+}
+
+/// Every error-severity diagnostic fails the build and keeps the previous
+/// output; `--keep-going` publishes what built and still reports failure.
+#[test]
+fn errors_fail_the_build() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("errors");
+    link_runtime(&root);
+    builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let before = snapshot(&root.join("dist"));
+    write(
+        &root,
+        "src/pages/tags/[tag].tsx",
+        r#"export function generateStaticParams() { throw new Error('no tags today'); }
+export const dynamicParams = false;
+export default function Tag(props: { params: { tag: string } }) { return <p>{props.params.tag}</p>; }
+"#,
+    );
+    let err = builder(&root)
+        .build(&BuildOptions::default())
+        .expect_err("a failing generateStaticParams fails the build");
+    assert!(
+        err.diagnostics.iter().any(|d| !d.is_warning()),
+        "{:#?}",
+        err.diagnostics
+    );
+    assert!(snapshot(&root.join("dist")) == before);
+    let report = builder(&root)
+        .build(&BuildOptions {
+            keep_going: true,
+            ..Default::default()
+        })
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    assert!(!report.succeeded());
+    assert!(report.errors > 0);
+    assert!(root.join("dist/index.html").is_file());
+    std::fs::remove_dir_all(root.join("src/pages/tags")).unwrap();
+
+    // The sitemap plugin without a base URL.
+    let mut cfg = config(&root);
+    cfg.seo.base_url.clear();
+    cfg.plugins.push(krate_config::PluginConfig {
+        name: "sitemap".into(),
+        ..Default::default()
+    });
+    let err = Builder::for_project(&root, cfg)
+        .build(&BuildOptions::default())
+        .expect_err("a sitemap without a base URL fails the build");
+    assert!(
+        err.diagnostics
+            .iter()
+            .any(|d| d.message.contains("baseUrl")),
+        "{:#?}",
+        err.diagnostics
+    );
+}

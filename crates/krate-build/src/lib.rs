@@ -81,6 +81,23 @@ pub struct BuildReport {
     pub timings: Vec<(&'static str, Duration)>,
     /// Pages left out because they failed (with `keep_going`).
     pub failed: usize,
+    /// Error diagnostics (with `keep_going`; without it any error fails
+    /// the build). A build with errors exits 1 even when it published.
+    pub errors: usize,
+}
+
+impl BuildReport {
+    /// Whether the build met every error-free condition.
+    pub fn succeeded(&self) -> bool {
+        self.failed == 0 && self.errors == 0
+    }
+}
+
+fn error_count(diagnostics: &[Diagnostic]) -> usize {
+    diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .count()
 }
 
 /// A failed build: nothing was published.
@@ -224,6 +241,9 @@ impl Builder {
             return Err(diagnostics.into());
         }
         timings.push(("routes", t.elapsed()));
+        if !opts.keep_going && error_count(&diagnostics) > 0 {
+            return Err(diagnostics.into());
+        }
 
         let generation =
             krate_bundler::publish::Generation::begin(&app.out_dir, &self.publish_options(opts))?;
@@ -310,6 +330,12 @@ impl Builder {
         self.write_site_files(&staging, &routes, &heads, &public_files, &mut diagnostics)?;
         write_manifest(&staging, &routes, &output)?;
         timings.push(("site files", t.elapsed()));
+        // Any error fails the build and keeps the previous output, unless
+        // the caller asked to publish what built.
+        let errors = error_count(&diagnostics);
+        if errors > 0 && !opts.keep_going {
+            return Err(diagnostics.into());
+        }
 
         let t = Instant::now();
         let compress = &self.config.compress;
@@ -343,6 +369,7 @@ impl Builder {
             precompress,
             timings,
             failed,
+            errors,
         })
     }
 
@@ -398,6 +425,7 @@ impl Builder {
                 };
             if !r.is_dynamic() || matches!(r.kind, PageKind::Status(_)) {
                 out.push(PlannedPage {
+                    rank: 0,
                     page: page(&r.pattern, slug_of(&r.rel), None, None),
                     path: route_path(&r.pattern, r.kind),
                     mode: info.mode.clone(),
@@ -432,6 +460,7 @@ impl Builder {
                             });
                             listed += 1;
                             out.push(PlannedPage {
+                                rank: 1,
                                 page: page(
                                     &path,
                                     slug_of(&format!("{}-{path}", r.rel)),
@@ -460,6 +489,7 @@ impl Builder {
                     .collect();
                 let props = serde_json::json!({ "params": params });
                 out.push(PlannedPage {
+                    rank: 2,
                     page: page(
                         &r.pattern,
                         slug_of(&format!("{}-template", r.rel)),
@@ -481,20 +511,42 @@ impl Builder {
                 );
             }
         }
-        // Two pages for one file (a listed param equal to another route's
-        // path): the first wins.
-        let mut seen = std::collections::BTreeSet::new();
-        out.retain(|p| {
-            let fresh = seen.insert(p.page.html_file.clone());
-            if !fresh {
-                diagnostics.push(Diagnostic::error(format!(
-                    "two pages write {}; {} is left out",
-                    p.page.html_file,
-                    self.rel(&p.page.source)
-                )));
+        // Two pages for one file: the more specific one wins (a static
+        // route over a listed param set, as in Next.js); two equally
+        // specific ones are a conflict.
+        let mut by_file: BTreeMap<String, Vec<PlannedPage>> = BTreeMap::new();
+        for p in out {
+            by_file.entry(p.page.html_file.clone()).or_default().push(p);
+        }
+        let mut out = Vec::with_capacity(by_file.len());
+        for (file, mut candidates) in by_file {
+            candidates.sort_by_key(|p| p.rank);
+            let best = candidates[0].rank;
+            let same: Vec<&PlannedPage> = candidates.iter().filter(|p| p.rank == best).collect();
+            if same.len() > 1 {
+                let sources: Vec<String> = same.iter().map(|p| self.rel(&p.page.source)).collect();
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "{} all write {file}; none of them is more specific",
+                        sources.join(" and ")
+                    ))
+                    .with_hint("change the params one of them lists, or rename a route"),
+                );
+                continue;
             }
-            fresh
-        });
+            for loser in &candidates[1..] {
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "{} lists params for {}, which {} serves; the more specific page is built",
+                        self.rel(&loser.page.source),
+                        loser.path,
+                        self.rel(&candidates[0].page.source)
+                    ))
+                    .with_severity(Severity::Warning),
+                );
+            }
+            out.push(candidates.swap_remove(0));
+        }
         out.sort_by(|a, b| a.page.html_file.cmp(&b.page.html_file));
         out
     }
@@ -580,6 +632,9 @@ impl Builder {
 #[derive(Clone, Debug)]
 struct PlannedPage {
     page: Page,
+    /// How specific the page is for its URL: a static route (0) wins over
+    /// a listed param set (1), which wins over a fallback template (2).
+    rank: u8,
     /// The URL path, without the base path.
     path: String,
     mode: String,

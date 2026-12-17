@@ -73,11 +73,11 @@ pub fn run(argv: &[String]) -> ExitCode {
                 );
             }
             let pages = report.routes.len();
-            if report.failed > 0 {
+            if !report.succeeded() {
                 let _ = writeln!(
                     stderr,
-                    "{C_RED}Build failed:{C_RESET} {} page(s) failed; the {pages} that built were published (--keep-going)",
-                    report.failed
+                    "{C_RED}Build failed:{C_RESET} {} page(s) failed, {} error(s); the {pages} page(s) that built were published (--keep-going)",
+                    report.failed, report.errors
                 );
                 return ExitCode::FAILURE;
             }
