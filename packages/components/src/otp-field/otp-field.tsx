@@ -121,7 +121,7 @@ export function OTPField(props: OTPFieldProps) {
   }
 
   var inputElements = [];
-  for (var i = 0; i < length; i++) {
+  for (let i = 0; i < length; i++) {
     inputElements.push(
       <input
         class="krate-otp-field-input"

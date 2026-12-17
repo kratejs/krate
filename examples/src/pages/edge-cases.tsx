@@ -361,7 +361,7 @@ function BoolAttrs() {
     <div>
       <input disabled={true} />
       <input disabled={false} />
-      <input type="text" required readonly />
+      <input type="text" required readOnly />
     </div>
   );
 }

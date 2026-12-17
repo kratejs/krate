@@ -316,7 +316,7 @@ function SearchDemo() {
   const [query, setQuery] = useState('');
   const [pending, startTransition] = useTransition();
   const filtered = useMemo(() => {
-    const value = query().toLowerCase();
+    const value = query.toLowerCase();
     return FRUITS.filter((fruit) => fruit.toLowerCase().includes(value));
   }, [query]);
 
@@ -329,10 +329,10 @@ function SearchDemo() {
         onChange={(event: any) => startTransition(() => setQuery(event.target.value))}
       />
       <p className="text-xs text-slate-400">
-        {pending() ? 'Filtering...' : filtered().length + ' matches'} (useTransition + useMemo)
+        {pending ? 'Filtering...' : filtered.length + ' matches'} (useTransition + useMemo)
       </p>
       <ul className="grid grid-cols-2 gap-1 text-sm text-slate-300">
-        {filtered().map((fruit) => (
+        {filtered.map((fruit) => (
           <li key={fruit} className="rounded bg-slate-950/60 px-2 py-1">{fruit}</li>
         ))}
       </ul>
@@ -419,13 +419,13 @@ function LiveSwitch() {
   return (
     <div className="flex items-center gap-3">
       <Switch.Root
-        checked={on()}
+        checked={on}
         onCheckedChange={setOn}
         className="relative h-6 w-11 rounded-full bg-slate-700 demo-switch"
       >
         <Switch.Thumb className="block h-5 w-5 translate-x-0.5 rounded-full bg-white transition-transform demo-switch-thumb" />
       </Switch.Root>
-      <span className="text-sm text-slate-300">Live switch {on() ? 'on' : 'off'}</span>
+      <span className="text-sm text-slate-300">Live switch {on ? 'on' : 'off'}</span>
       <IslandLocalBadge label="local island module" />
     </div>
   );
@@ -436,7 +436,7 @@ function LiveCheckbox() {
   return (
     <div className="flex items-center gap-3">
       <Checkbox.Root
-        checked={checked()}
+        checked={checked}
         onCheckedChange={setChecked}
         data-testid="live-checkbox"
         className="flex h-5 w-5 items-center justify-center rounded border border-slate-600 bg-slate-950 demo-checkbox"
@@ -447,7 +447,7 @@ function LiveCheckbox() {
           </svg>
         </Checkbox.Indicator>
       </Checkbox.Root>
-      <span className="text-sm text-slate-300">Live checkbox {checked() ? 'on' : 'off'}</span>
+      <span className="text-sm text-slate-300">Live checkbox {checked ? 'on' : 'off'}</span>
     </div>
   );
 }
@@ -467,7 +467,7 @@ function LiveTooltip() {
   const [open, setOpen] = useState(false);
   return (
     <Tooltip.Provider>
-      <Tooltip.Root open={open()} onOpenChange={setOpen}>
+      <Tooltip.Root open={open} onOpenChange={setOpen}>
         <Tooltip.Trigger
           onPointerEnter={() => setOpen(true)}
           onPointerLeave={() => setOpen(false)}

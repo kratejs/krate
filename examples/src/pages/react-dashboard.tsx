@@ -30,14 +30,14 @@ export default function Page() {
 
   const visible = useMemo(
     () =>
-      reports().filter((report) =>
-        `${report.name} ${report.owner} ${report.status}`.toLowerCase().includes(query().toLowerCase())
+      reports.filter((report) =>
+        `${report.name} ${report.owner} ${report.status}`.toLowerCase().includes(query.toLowerCase())
       ),
     [reports, query]
   );
 
   const addReport = () => {
-    const id = reports().length + 1;
+    const id = reports.length + 1;
     setReports([...reports, { id, name: `New report ${id}`, owner: 'Krate', status: 'healthy' }]);
   };
 
@@ -56,19 +56,19 @@ export default function Page() {
         <section class="rounded-xl border border-slate-700 bg-slate-900/60 p-5">
           <h2 class="text-sm font-semibold uppercase tracking-wide text-slate-400">Reports</h2>
           <p data-testid="dashboard-total" class="mt-3 text-3xl font-semibold text-slate-100">
-            {reports().length}
+            {reports.length}
           </p>
         </section>
         <section class="rounded-xl border border-slate-700 bg-slate-900/60 p-5">
           <h2 class="text-sm font-semibold uppercase tracking-wide text-slate-400">Healthy</h2>
           <p data-testid="dashboard-healthy" class="mt-3 text-3xl font-semibold text-emerald-400">
-            {reports().filter((report) => report.status === 'healthy').length}
+            {reports.filter((report) => report.status === 'healthy').length}
           </p>
         </section>
         <section class="rounded-xl border border-slate-700 bg-slate-900/60 p-5">
           <h2 class="text-sm font-semibold uppercase tracking-wide text-slate-400">Needs attention</h2>
           <p data-testid="dashboard-attention" class="mt-3 text-3xl font-semibold text-amber-400">
-            {reports().filter((report) => report.status !== 'healthy').length}
+            {reports.filter((report) => report.status !== 'healthy').length}
           </p>
         </section>
       </div>
@@ -91,7 +91,7 @@ export default function Page() {
         </div>
 
         <ul class="mt-5 divide-y divide-slate-800">
-          {visible().map((report) => (
+          {visible.map((report) => (
             <li
               key={report.id}
               data-testid="dashboard-row"
@@ -106,7 +106,7 @@ export default function Page() {
             </li>
           ))}
         </ul>
-        {visible().length === 0 ? (
+        {visible.length === 0 ? (
           <p data-testid="dashboard-empty" class="mt-4 text-sm text-slate-400">
             No reports match.
           </p>
