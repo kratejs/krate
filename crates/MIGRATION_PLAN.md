@@ -1035,8 +1035,58 @@ Method:
     recovery (including Windows NTFS coarse-mtime directory enumeration),
     `Server-Timing` revision resume over SSE, error overlay, and targeted
     invalidation of affected pages + SSR module graphs.
-- **Exit gate:** Delayed-subscription browser reload test + repeated-save
-  freshness probe pass on Linux, macOS, and Windows.
+  - **Lazy, on-demand pages (like Next.js).** Go builds every page at dev
+    startup (`BuildAll`). Rust does not: startup only reads the config,
+    plans routes (`plan_pages`) and starts the server, so time to first
+    response no longer grows with the number of pages. A page is compiled,
+    bundled and rendered on its first request, then kept until one of
+    its recorded inputs changes.
+    - **Per-page state.** Each route has an entry that is not built, building,
+      ready (HTML, client bundle, CSS, inputs) or failed (diagnostics for
+      the overlay). Concurrent requests for the same route share one
+      build (single-flight). Builds of different routes run in parallel on
+      the rayon pool, sharing the module cache, resolver and tier analyzer
+      (all `Send + Sync`).
+    - **Invalidation.** It reuses Stage 8's page inputs. A changed file
+      marks the ready pages that read it stale. Only pages open in a
+      browser (subscribed over SSE) are rebuilt right away and reloaded;
+      other stale pages rebuild on their next request. Config, lockfile or
+      runtime changes drop every entry.
+    - **Shared output, made lazily.** The client and island bundles are
+      per page in dev, with no cross-page chunk splitting and no runtime
+      trimming (the full runtime is served once and cached by the
+      browser). Collections load on first read. Tailwind scans the
+      sources but generates CSS only for the pages built so far, adding
+      classes as pages build. Sitemap, feeds, `llms.txt`, docs search and
+      Pagefind are produced when requested.
+    - **Dynamic routes.** The route module is compiled once and any param is
+      rendered on request (Next's `dynamicParams`). `generateStaticParams`
+      is not required in dev; a param it does not list gets a dev warning,
+      not a 404.
+    - **Router and prefetch.** Client navigation and link prefetch request a
+      page's payload, which builds it. Prefetch builds run at low priority
+      and never delay a navigation's build. The SPA router shows the
+      overlay for a page that fails to build instead of a full reload loop.
+    - **Errors.** Only visited pages report errors. The terminal shows
+      each page's build as it happens. `krate dev --eager` keeps Go's
+      behaviour (build everything at startup), and an idle-time warm-up
+      (off by default) builds unvisited pages in the background at low
+      priority, so errors still surface without blocking requests.
+    - **Memory.** Ready entries are kept in an LRU limited by count and bytes;
+      an evicted page is rebuilt from the module cache on its next
+      request.
+- **Exit gate:**
+  - The delayed-subscription browser reload test and the repeated-save
+    freshness probe pass on Linux, macOS, and Windows.
+  - Lazy pages:
+    - On the 1000-page fixture, the first response arrives in well under
+      the full-build time, and a cold page request costs about one page's
+      build.
+    - Concurrent first requests to one route build it once.
+    - An edit rebuilds only the open pages that read the changed file;
+      other pages update on their next request, and their HTML and
+      assets match a clean `krate build`.
+    - `--eager` matches Go's startup behaviour.
 
 ### Stage 11: Plugins (JS + WASM), Quality Checks, Deploy & Media
 - **Crates:** `krate-build`.
