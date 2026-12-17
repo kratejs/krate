@@ -40,7 +40,7 @@ use crate::tiers::Tier;
 /// vendors; see assets/preact-render-to-string.LICENSE.
 const RENDER_TO_STRING: &str = include_str!("../assets/preact-render-to-string.js");
 
-fn warning(msg: impl Into<String>) -> Diagnostic {
+pub(crate) fn warning(msg: impl Into<String>) -> Diagnostic {
     Diagnostic::error(msg)
         .with_code("KR8008")
         .with_severity(Severity::Warning)
@@ -168,7 +168,7 @@ pub fn render_islands(
 
 /// A directory of this render's own under `<root>/.krate`, removed when
 /// dropped: concurrent builds of one project never share it.
-fn work_dir(root: &std::path::Path) -> std::io::Result<tempfile::TempDir> {
+pub(crate) fn work_dir(root: &std::path::Path) -> std::io::Result<tempfile::TempDir> {
     let work = root.join(".krate");
     std::fs::create_dir_all(&work)?;
     tempfile::Builder::new()
@@ -185,13 +185,13 @@ pub struct IslandHtml {
 }
 
 #[derive(serde::Deserialize)]
-struct IslandResult {
-    html: Option<String>,
-    error: Option<String>,
+pub(crate) struct IslandResult {
+    pub(crate) html: Option<String>,
+    pub(crate) error: Option<String>,
 }
 
 /// How long the render may take.
-fn deadline() -> Duration {
+pub(crate) fn deadline() -> Duration {
     let secs = std::env::var("KRATE_ISLAND_SSR_TIMEOUT")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
@@ -215,7 +215,7 @@ const PASSED_ENV: &[&str] = &[
 /// Runs `node script out`, killing it (and everything it started) at the
 /// deadline. stdout and stdin are not used; the first stderr line
 /// explains a failure.
-fn run_node(
+pub(crate) fn run_node(
     script: &std::path::Path,
     out: &std::path::Path,
     cwd: &std::path::Path,
