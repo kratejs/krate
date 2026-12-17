@@ -256,7 +256,7 @@ impl Generation {
                 match swapped {
                     Some(how) => {
                         // The staging path now holds the previous output.
-                        let _ = std::fs::remove_dir_all(&self.staging);
+                        remove_tree(&self.staging);
                         how
                     }
                     None => {
@@ -283,6 +283,34 @@ impl Drop for Generation {
             let _ = std::fs::remove_dir_all(&self.staging);
         }
     }
+}
+
+/// Removes a directory tree, its files in parallel (a previous output
+/// has thousands). Errors are ignored: what is left is swept by a later
+/// build.
+fn remove_tree(dir: &Path) {
+    use rayon::prelude::*;
+    let mut files = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    let mut i = 0;
+    while i < dirs.len() {
+        if let Ok(rd) = std::fs::read_dir(&dirs[i]) {
+            for e in rd.flatten() {
+                match e.file_type() {
+                    Ok(t) if t.is_dir() => dirs.push(e.path()),
+                    _ => files.push(e.path()),
+                }
+            }
+        }
+        i += 1;
+    }
+    files.par_iter().for_each(|f| {
+        let _ = std::fs::remove_file(f);
+    });
+    for d in dirs.iter().rev() {
+        let _ = std::fs::remove_dir(d);
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// What is at the output path.

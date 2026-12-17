@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use krate_diag::{Diagnostic, Severity};
@@ -744,22 +744,29 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         )?;
     }
     let mut built = Vec::new();
-    let mut written_css = BTreeMap::new();
-    for c in &compiled {
-        let entry = entry_of
-            .get(&c.page.slug)
-            .map_or(c.page.slug.as_str(), String::as_str);
-        let page = write_page(
-            cfg,
-            c,
-            entry,
-            &client,
-            island_out.as_ref(),
-            &ssr,
-            &compiler,
-            &mut written_css,
-        )?;
-        built.push(page);
+    // Pages are written in parallel; the results keep route order.
+    let written_css = WrittenStyles::default();
+    let pages: Vec<Result<BuiltPage, Vec<Diagnostic>>> = compiled
+        .par_iter()
+        .map(|c| {
+            let entry = entry_of
+                .get(&c.page.slug)
+                .map_or(c.page.slug.as_str(), String::as_str);
+            write_page(
+                cfg,
+                c,
+                entry,
+                &client,
+                island_out.as_ref(),
+                &ssr,
+                &compiler,
+                &written_css,
+            )
+        })
+        .collect();
+    // The first failing page in route order reports, whatever finished first.
+    for page in pages {
+        built.push(page?);
     }
     timings.push(("write", t3.elapsed()));
 
@@ -1648,6 +1655,19 @@ pub fn is_site_file(cfg: &AppConfig, url: &str) -> bool {
     !rel.split('/').any(|s| s == "..") && public.join(rel).is_file()
 }
 
+/// Stylesheets written so far, by the full hash of their unminified CSS:
+/// their file name, or the error writing them.
+type WrittenStyles =
+    Mutex<BTreeMap<String, Arc<std::sync::OnceLock<Result<String, Vec<Diagnostic>>>>>>;
+
+/// The SHA-256 of bytes, in hex.
+fn full_hash(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// A short content hash for file names.
 pub fn content_hash(bytes: &[u8]) -> String {
     let d = Sha256::digest(bytes);
@@ -1662,7 +1682,7 @@ fn write_page(
     islands: Option<&BundleOutput>,
     ssr: &BTreeMap<String, String>,
     compiler: &ClientCompiler,
-    written_css: &mut BTreeMap<String, String>,
+    written_css: &WrittenStyles,
 ) -> Result<BuiltPage, Vec<Diagnostic>> {
     let entry = if c.server_only {
         None
@@ -1751,23 +1771,27 @@ fn write_page(
                 }
             }
         }
-        // Pages with the same styles share one file, named by its content.
-        let key = content_hash(css.as_bytes());
-        let name = match written_css.get(&key) {
-            Some(name) => name.clone(),
-            None => {
+        // Pages with the same styles share one file, named by its content;
+        // the first page with them writes it.
+        let slot = written_css
+            .lock()
+            .expect("stylesheets")
+            .entry(full_hash(css.as_bytes()))
+            .or_default()
+            .clone();
+        let name = slot
+            .get_or_init(|| {
                 let css = if cfg.minify {
                     krate_css::minify(&css)
                 } else {
                     css
                 };
                 let css = prefix_css_urls(cfg, &css);
-                let name = format!("assets/styles-{}.css", content_hash(css.as_bytes()));
+                let name = format!("assets/styles-{}.css", &full_hash(css.as_bytes())[..16]);
                 write_file(&cfg.out_dir.join(&name), css.as_bytes())?;
-                written_css.insert(key, name.clone());
-                name
-            }
-        };
+                Ok(name)
+            })
+            .clone()?;
         stylesheets.push(name);
     }
 
