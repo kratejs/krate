@@ -167,10 +167,17 @@ async function renderOne(mod, id, body) {
 async function handleRender(req, res) {
   const body = await readJSON(req);
   const mod = await load(body.bundle);
+  const holes = body.holes || [];
+  if (holes.length === 1) {
+    // One hole: one write with its length.
+    const line = Buffer.from(JSON.stringify(await renderOne(mod, holes[0], body)) + '\n');
+    res.writeHead(200, { 'content-type': 'application/x-ndjson', 'content-length': String(line.length) });
+    return res.end(line);
+  }
   res.writeHead(200, { 'content-type': 'application/x-ndjson' });
   if (res.socket && res.socket.setNoDelay) res.socket.setNoDelay(true);
   await Promise.all(
-    (body.holes || []).map(async (id) => {
+    holes.map(async (id) => {
       const frame = await renderOne(mod, id, body);
       if (!res.destroyed) res.write(JSON.stringify(frame) + '\n');
     }),
