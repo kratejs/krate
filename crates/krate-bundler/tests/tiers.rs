@@ -796,6 +796,63 @@ fn island_import_liveness_and_attribute_order() {
 }
 
 #[test]
+fn history_cancels_stale_fetch_and_restores_scroll_and_focus() {
+    let Some(browser) = browser() else { return };
+    assert!(ready());
+    let (root, cfg) = island_project("tier-history");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"export default function Page(){return <main><a id="next" style="position:fixed;top:0" href="/other/">next</a><div style="height:3000px">a</div></main>}"#,
+    );
+    write(
+        &root,
+        "src/pages/other.tsx",
+        r#"export default function Page(){return <main><h1 id="other">other</h1><a href="/other/#end" id="jump">jump</a><div style="height:3000px">b</div><p id="end">end</p></main>}"#,
+    );
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let result = smoke(
+        &cfg,
+        &browser,
+        serde_json::json!([{"path":"/","steps":[
+            {"eval":"scrollTo(0,420),scrollY","is":420},
+            {"click":"#next"},{"wait":"#other"},
+            {"eval":"[scrollY,document.activeElement.localName]","is":[0,"main"]},
+            {"eval":"scrollTo(0,720),scrollY","is":720},
+            {"eval":r#"(async () => {
+          const original = window.fetch;
+          const started = new Promise(resolve => {
+            window.fetch = async url => {
+              const response = await original(url);
+              await new Promise(release => { window.release = release; resolve(); });
+              return response;
+            };
+          });
+          history.back();
+          await started;
+          window.fetch = original;
+          await new Promise(resolve => {
+            addEventListener('popstate',resolve,{once:true});
+            history.forward();
+          });
+          window.release();
+          await new Promise(resolve => setTimeout(resolve,150));
+          return [location.pathname,!!document.querySelector('#other'),scrollY];
+        })()"#,"is":["/other/",true,720]},
+            {"eval":"history.back(),true","is":true},{"wait":"#next"},
+            {"eval":"scrollY","is":420},
+            {"eval":"history.forward(),true","is":true},{"wait":"#other"},
+            {"eval":"scrollY","is":720},
+            {"eval":"document.querySelector('#jump').click(),location.hash","is":"#end"},
+            {"eval":"document.getElementById('end').getBoundingClientRect().bottom<=innerHeight","is":true},
+            {"eval":"history.back(),true","is":true},
+            {"eval":"new Promise(resolve=>setTimeout(()=>resolve(scrollY),100))","is":720}
+        ]}]),
+    );
+    assert_clean(&result);
+}
+
+#[test]
 fn mixed_island_props_keep_spread_precedence_in_chromium() {
     let Some(browser) = browser() else { return };
     assert!(ready());
