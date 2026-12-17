@@ -594,10 +594,27 @@ intact and serve as the live compatibility oracle throughout the migration.
   - Finish the Go island browser counterparts for in-place updates, keyed
     swaps, pathname, globals, markers, cycles, dynamic imports and context.
     The Rust tests currently exercise a shared layout swap and history.
-  - Async pages lack island extraction and hydration. Preact props still
-    unknown after IR evaluation need request-time rendering. React islands
-    currently use a fallback and createRoot. Hosts use elements instead
-    of the Go Preact comment markers.
+  - Async pages (server components): done (`server_islands.rs`,
+    `tests/async_islands.rs`). Their modules and layouts are bundled for
+    Node in server form; an island (a Preact or React tier tag, or a
+    hydrating Krate component of another module) writes its host with its
+    props, checked to be plain data (KR8018), as JSON in `data-krate-cap`.
+    SSG async pages are prerendered in Node at build time; Preact islands
+    are server-rendered, Krate islands rendered by krate-ir with their
+    props (and the islands in their children), React islands keep their
+    fallback. The page's entry mounts the outermost hosts, honouring
+    `client:idle`/`client:visible`. Chromium: adoption keeps the server
+    nodes, interactions and awaited props (`</script>`, U+2028,
+    `__proto__` keys) hold. Remaining: request-time and ISR async pages
+    get their hosts from the server bundle but no island SSR until Stage 9;
+    their `<Head>` comes from the IR render, not the awaited data; a Krate
+    module that imports a Preact package is Preact (tier rules), so a
+    nested island of a Krate island comes from its children, and signal
+    props reach Krate children only; JSX props other than children cannot
+    cross from a server component.
+  - Preact props still unknown after IR evaluation need request-time
+    rendering. React islands currently use a fallback and createRoot.
+    Hosts use elements instead of the Go Preact comment markers.
   - Complete server evaluation of decorated values and verify initial text
     as well as interactions. General package code remains unevaluated.
 
