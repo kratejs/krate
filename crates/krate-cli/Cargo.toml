@@ -13,9 +13,11 @@ path = "src/main.rs"
 workspace = true
 
 [features]
-default = ["avif"]
+default = ["avif", "pagefind"]
 # AVIF image variants (see krate-build).
 avif = ["krate-build/avif"]
+# The Pagefind docs search index (see krate-build).
+pagefind = ["krate-build/pagefind"]
 
 [dependencies]
 krate-build.workspace = true

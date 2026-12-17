@@ -31,6 +31,7 @@ pub mod document;
 pub mod icons;
 pub mod images;
 pub mod markdown;
+pub mod pagefind;
 pub mod precompress;
 pub mod public;
 pub mod routes;
@@ -481,7 +482,27 @@ impl Builder {
             &md_env,
             &mut diagnostics,
         )?;
+        self.write_llms(
+            &staging,
+            docs_site.as_ref().map(|d| &d.0),
+            content.as_deref(),
+            &md_env,
+        )?;
         self.write_site_files(&staging, &routes, &heads, &public_files, &mut diagnostics)?;
+        if let Some((site, _)) = &docs_site
+            && site.opts.search.enabled
+            && site.opts.search.engine == "pagefind"
+        {
+            let files: Vec<String> = routes.iter().map(|r| r.html_file.clone()).collect();
+            if let Err(e) = pagefind::index(&staging, &files, &pagefind::Options::default()) {
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "docs search: pagefind: {e} (the search falls back to the JSON index)"
+                    ))
+                    .with_severity(Severity::Warning),
+                );
+            }
+        }
         let static_only: Vec<String> = route_files
             .iter()
             .filter(|r| r.is_dynamic() && matches!(r.kind, PageKind::Page))
@@ -726,27 +747,7 @@ impl Builder {
             prefix = docs::BASE.into();
         }
         let prefix = format!("/{}", prefix.trim_matches('/'));
-        // The pages: the docs site's when it reads the same directory.
-        let dir = self.root.join(&content_dir);
-        let owned;
-        let pages: &[docs::DocPage] = match docs_site {
-            Some(d) if self.root.join(&d.opts.content_dir) == dir => &d.pages,
-            _ => {
-                let entries = match content.and_then(|c| c.entries_in(&dir)) {
-                    Some(e) => e.to_vec(),
-                    None => content::Content::load_entries(&self.root, &dir, env).0,
-                };
-                let opts = docs_opts.clone().unwrap_or_default();
-                owned = docs::DocsSite::new(
-                    opts,
-                    &entries,
-                    &self.root,
-                    &git_lastmods(&self.root, &dir),
-                )
-                .pages;
-                &owned
-            }
-        };
+        let pages = self.doc_pages(&content_dir, docs_site, content, env, true);
         let style = site::UrlStyle::from_config(&self.config);
         let mut feed = site::Feed {
             site: feed_site_base(&base, &style.base_path),
@@ -802,6 +803,144 @@ impl Builder {
         }
         if kind == "json" || kind == "all" {
             write("feed.json", &feed.json())?;
+        }
+        Ok(())
+    }
+
+    /// The docs pages of a content directory: the docs site's when it
+    /// reads the same directory, else rendered here.
+    fn doc_pages(
+        &self,
+        content_dir: &str,
+        docs_site: Option<&docs::DocsSite>,
+        content: Option<&content::Content>,
+        env: &markdown::MarkdownEnv,
+        git_dates: bool,
+    ) -> Vec<docs::DocPage> {
+        let dir = self.root.join(content_dir);
+        if let Some(d) = docs_site
+            && self.root.join(&d.opts.content_dir) == dir
+        {
+            return d.pages.clone();
+        }
+        let entries = match content.and_then(|c| c.entries_in(&dir)) {
+            Some(e) => e.to_vec(),
+            None => content::Content::load_entries(&self.root, &dir, env).0,
+        };
+        let opts = docs::DocsOptions::from_config(&self.config).unwrap_or_default();
+        let dates = if git_dates {
+            git_lastmods(&self.root, &dir)
+        } else {
+            BTreeMap::new()
+        };
+        docs::DocsSite::new(opts, &entries, &self.root, &dates).pages
+    }
+
+    /// The llms plugin's `llms.txt` (an index of the docs pages) and
+    /// `llms-full.txt` (their HTML).
+    fn write_llms(
+        &self,
+        out: &Path,
+        docs_site: Option<&docs::DocsSite>,
+        content: Option<&content::Content>,
+        env: &markdown::MarkdownEnv,
+    ) -> Result<(), BuildFailure> {
+        let Some(o) = site::plugin_options(&self.config, "llms") else {
+            return Ok(());
+        };
+        let get = |k: &str| o.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        let mut base = get("baseUrl").trim_end_matches('/').to_owned();
+        if base.is_empty() {
+            base = self.config.seo.base_url.trim_end_matches('/').to_owned();
+        }
+        let docs_opts = docs::DocsOptions::from_config(&self.config);
+        let mut content_dir = get("contentDir");
+        if content_dir.is_empty() {
+            content_dir = docs_opts
+                .as_ref()
+                .map_or_else(|| "src/content/docs".to_owned(), |d| d.content_dir.clone());
+        }
+        let mut title = get("title");
+        if title.is_empty() {
+            title = docs_opts
+                .as_ref()
+                .map(|d| d.title.clone())
+                .unwrap_or_default();
+        }
+        if title.is_empty() {
+            title = self.config.seo.site_name.clone();
+        }
+        if title.is_empty() {
+            title = "Documentation".into();
+        }
+        let mut description = get("description");
+        if description.is_empty() {
+            description = self.config.seo.description.clone();
+        }
+        let mut prefix = get("pathPrefix");
+        if prefix.is_empty() {
+            prefix = docs::BASE.into();
+        }
+        let prefix = format!("/{}", prefix.trim_matches('/'));
+        let mut pages = self.doc_pages(&content_dir, docs_site, content, env, false);
+        pages.retain(|p| !p.draft);
+        pages.sort_by(|a, b| {
+            a.dir_name()
+                .cmp(b.dir_name())
+                .then_with(|| a.order.cmp(&b.order))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        let style = site::UrlStyle::from_config(&self.config);
+        let url = |p: &docs::DocPage| -> String {
+            let path = match p.path.as_str() {
+                "index" => format!("{prefix}/"),
+                other => format!(
+                    "{prefix}/{}/",
+                    other.strip_suffix("/index").unwrap_or(other)
+                ),
+            };
+            if base.is_empty() {
+                format!("{}{}", style.base_path, path)
+            } else {
+                style.canonical(&base, &path)
+            }
+        };
+        let mut index = format!("# {title}\n\n");
+        let mut full = index.clone();
+        if !description.is_empty() {
+            index.push_str(&format!("> {description}\n\n"));
+            full.push_str(&format!("> {description}\n\n"));
+        }
+        let mut last_dir: Option<&str> = None;
+        for p in &pages {
+            let dir = if p.dir_name().is_empty() {
+                "Docs"
+            } else {
+                p.dir_name()
+            };
+            if last_dir != Some(dir) {
+                index.push_str(&format!("## {dir}\n\n"));
+                last_dir = Some(dir);
+            }
+            index.push_str(&format!("- [{}]({})", p.title, url(p)));
+            if !p.description.is_empty() {
+                index.push_str(&format!(": {}", p.description));
+            }
+            index.push('\n');
+            full.push_str(&format!(
+                "# {}\n\nURL: {}\n\n{}\n\n---\n\n",
+                p.title,
+                url(p),
+                p.entry.html.trim()
+            ));
+        }
+        let write = |rel: &str, text: &str| -> Result<(), BuildFailure> {
+            precompress::write_atomic(&out.join(rel), text.as_bytes())
+                .map_err(|e| vec![Diagnostic::error(format!("writing {rel}: {e}"))].into())
+        };
+        write("llms.txt", &index)?;
+        if !matches!(o.get("full"), Some(serde_json::Value::Bool(false))) {
+            write("llms-full.txt", &full)?;
         }
         Ok(())
     }

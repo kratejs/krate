@@ -566,6 +566,11 @@ impl DocPage {
         page
     }
 
+    /// The page's sidebar directory ("" at the top).
+    pub fn dir_name(&self) -> &str {
+        &self.dir
+    }
+
     fn effective_order(&self) -> i64 {
         match &self.nav {
             Some(n) if n.order > 0 => n.order,

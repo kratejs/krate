@@ -9,9 +9,11 @@ repository.workspace = true
 workspace = true
 
 [features]
-default = ["avif"]
+default = ["avif", "pagefind"]
 # The AVIF encoder (ravif and rav1e): most of the codec code in the binary.
 avif = ["image/avif"]
+# The docs search index for `search.engine: "pagefind"`, built in process.
+pagefind = ["dep:pagefind", "dep:tokio"]
 
 [dependencies]
 base64 = "0.23"
@@ -33,6 +35,7 @@ krate-renderer.workspace = true
 oxc_allocator.workspace = true
 oxc_parser.workspace = true
 oxc_span.workspace = true
+pagefind = { version = "1.6", default-features = false, optional = true }
 png = "0.18"
 rayon = "1"
 roxmltree = "0.21"
@@ -41,6 +44,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"
+# pagefind needs tokio's file and io helpers, which only its server feature turns on.
+tokio = { version = "1", default-features = false, features = ["rt", "io-util", "fs", "sync"], optional = true }
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 webp = { version = "0.3", default-features = false }
 
