@@ -241,7 +241,47 @@ impl Builder {
         cfg.resolver = krate_frontend::Resolver::from_config(&self.config);
         cfg.base_path = site::base_url_path(&self.config);
         cfg.public_dir = Some(self.public_dir());
+        cfg.server_routes = self.server_routes();
         Ok(cfg)
+    }
+
+    /// API routes under `src/api` (files starting with `_` and `.d.ts`
+    /// files are not routes) and `middleware.ts` at the root or in `src`.
+    pub fn server_routes(&self) -> krate_bundler::server::ServerRoutes {
+        let mut out = krate_bundler::server::ServerRoutes::default();
+        let api_dir = self.root.join("src/api");
+        let mut files = Vec::new();
+        collect_api_routes(&api_dir, &mut files);
+        files.sort();
+        for f in files {
+            let Ok(rel) = f.strip_prefix(&api_dir) else {
+                continue;
+            };
+            let rel = rel.with_extension("");
+            let mut segs: Vec<String> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            if segs.last().is_some_and(|l| l == "index") {
+                segs.pop();
+            }
+            let route = if segs.is_empty() {
+                "/api".to_owned()
+            } else {
+                format!("/api/{}", segs.join("/"))
+            };
+            out.api.push((route, f));
+        }
+        out.middleware = [
+            "middleware.ts",
+            "src/middleware.ts",
+            "middleware.js",
+            "src/middleware.js",
+        ]
+        .iter()
+        .map(|p| self.root.join(p))
+        .find(|p| p.is_file());
+        out
     }
 
     /// The bundler stage alone (Stage 6 behaviour): pages in `pages_dir`,
@@ -1238,6 +1278,31 @@ struct PlannedPage {
     lang: Option<String>,
 }
 
+fn collect_api_routes(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('_') || name.starts_with('.') {
+            continue;
+        }
+        if p.is_dir() {
+            if name != "node_modules" {
+                collect_api_routes(&p, out);
+            }
+        } else if [".ts", ".js", ".tsx", ".jsx", ".mts", ".mjs"]
+            .iter()
+            .any(|x| name.ends_with(x))
+            && !name.ends_with(".d.ts")
+            && !name.contains(".test.")
+        {
+            out.push(p);
+        }
+    }
+}
+
 /// The bundler's route for a URL path ("/" or "/about/").
 fn route_path(path: &str, kind: PageKind) -> String {
     let p = path.trim_matches('/');
@@ -1422,7 +1487,7 @@ fn write_manifest(
         .iter()
         .map(|b| serde_json::json!({ "route": b.route, "file": b.file }))
         .collect();
-    let manifest = serde_json::json!({
+    let mut manifest = serde_json::json!({
         "version": 1,
         "pages": pages,
         "templates": templates,
@@ -1430,6 +1495,17 @@ fn write_manifest(
         "serverBundles": server,
         "staticOnlyRoutes": static_only,
     });
+    let routes = &app.server_routes;
+    if !routes.api.is_empty() {
+        manifest["apiRoutes"] = routes
+            .api
+            .iter()
+            .map(|(route, file)| serde_json::json!({ "route": route, "file": file }))
+            .collect();
+    }
+    if let Some(m) = &routes.middleware {
+        manifest["middleware"] = m.clone().into();
+    }
     let mut text = serde_json::to_string_pretty(&manifest).unwrap_or_default();
     text.push('\n');
     precompress::write_atomic(&out.join(".krate/manifest.json"), text.as_bytes())

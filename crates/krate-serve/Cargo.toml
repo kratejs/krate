@@ -26,6 +26,9 @@ serde_json.workspace = true
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "signal", "process", "fs", "macros"] }
 
+[dev-dependencies]
+krate-build.workspace = true
+
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }
 

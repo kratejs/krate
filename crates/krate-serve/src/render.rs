@@ -285,9 +285,14 @@ async fn assemble(
                         None => None,
                     }
                 };
-                match html {
-                    Some(h) => out.write(&h).await,
-                    None => out.write(shell.slice(fallback)).await,
+                let html = html.unwrap_or_else(|| shell.slice(fallback).to_owned());
+                if id == "page" {
+                    out.write(&html).await
+                } else {
+                    // The client keeps a runtime component's markup by
+                    // these delimiters.
+                    out.write(&format!("<!--krate:h:{id}-->{html}<!--/krate:h:{id}-->"))
+                        .await
                 }
             }
             Part::Hole {
@@ -319,9 +324,10 @@ async fn assemble(
             chunk.push_str(SWAP);
             swap_written = true;
         }
-        let id = crate::files::header_value(&f.id)
-            .map(|_| f.id.replace(['"', '\'', '<', '>', '\\'], ""));
-        let id = id.unwrap_or_default();
+        let id: String =
+            f.id.chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                .collect();
         chunk.push_str(&format!(
             "<template data-krate-hole=\"{id}\">{body}</template><script>$kh(\"{id}\")</script>"
         ));

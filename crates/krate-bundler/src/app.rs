@@ -88,6 +88,9 @@ pub struct AppConfig {
     pub code_css: Option<String>,
     /// Earlier builds' pages, modules and bundles.
     pub cache: Option<Arc<dyn crate::cache::BuildCache>>,
+    /// API routes (`/api/users/[id]` and their module) and the middleware
+    /// module, bundled for the server's sidecar.
+    pub server_routes: crate::server::ServerRoutes,
 }
 
 impl AppConfig {
@@ -130,6 +133,7 @@ impl AppConfig {
             hosts: None,
             code_css: None,
             cache: None,
+            server_routes: Default::default(),
         }
     }
 
@@ -380,6 +384,8 @@ pub struct AppOutput {
     /// The island bundle (Preact and React islands), when a page has one.
     pub islands: Option<BundleOutput>,
     pub server_bundles: Vec<crate::server::ServerBundle>,
+    /// The bundled API routes and middleware, relative to the output.
+    pub server_routes: crate::server::BuiltServerRoutes,
     /// Real React islands left to the browser, with the reason.
     pub client_only_islands: Vec<crate::react_ssr::ClientOnlyIsland>,
     pub diagnostics: Vec<Diagnostic>,
@@ -733,6 +739,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         .insert(krate_renderer::client::CLIENT_SPECIFIER.into(), prelude);
     req.virtual_modules
         .insert("krate:islands".into(), ISLANDS_JS.into());
+    req.virtual_modules
+        .insert("krate:hole".into(), include_str!("js/hole.js").into());
     req.self_resolve = runtime_self_resolve(&cfg.runtime_dist);
     req.alias = krate_compat_alias();
     req.define = vec![("process.env.NODE_ENV".into(), "\"production\"".into())];
@@ -873,6 +881,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     } else {
         Vec::new()
     };
+    let server_routes = crate::server::build_server_routes(cfg, &compiler, bundler, &tiers)?;
     timings.push(("server", t4.elapsed()));
     diagnostics.sort_by(|a, b| (&a.file, a.line, &a.message).cmp(&(&b.file, b.line, &b.message)));
     diagnostics.dedup();
@@ -881,6 +890,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         client,
         islands: island_out,
         server_bundles,
+        server_routes,
         client_only_islands,
         diagnostics,
         timings,

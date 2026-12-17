@@ -35,6 +35,86 @@ pub struct CompiledModule {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// Whether a module is runtime tier as a whole: a `.runtime` file name or a
+/// leading `// @runtime` comment.
+pub fn is_runtime_module(path: &str, source: &str) -> bool {
+    let name = Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if name.ends_with(".runtime") {
+        return true;
+    }
+    let first = source
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && *l != "\"use client\";" && *l != "'use client';");
+    first.is_some_and(|l| {
+        l.strip_prefix("//")
+            .is_some_and(|c| c.split_whitespace().next() == Some("@runtime"))
+    })
+}
+
+/// The client form of a runtime module: each exported component adopts
+/// the markup the server rendered for it (`hole()` in `krate:hole`).
+fn runtime_module_stub(path: &str, source: &str) -> Option<String> {
+    use oxc_ast::ast::Statement;
+    if !is_runtime_module(path, source) {
+        return None;
+    }
+    let alloc = oxc_allocator::Allocator::default();
+    let st = oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+    let ret = oxc_parser::Parser::new(&alloc, source, st).parse();
+    let mut names: Vec<String> = Vec::new();
+    let mut default = false;
+    for s in &ret.program.body {
+        match s {
+            Statement::ExportDefaultDeclaration(_) => default = true,
+            Statement::ExportDeclaration(d) => match &d.declaration {
+                oxc_ast::ast::Declaration::FunctionDeclaration(f) => {
+                    if let Some(id) = &f.id {
+                        names.push(id.name.to_string());
+                    }
+                }
+                oxc_ast::ast::Declaration::VariableDeclaration(v) => {
+                    for d in &v.declarations {
+                        if let Some(id) = d.id.get_binding_identifier() {
+                            names.push(id.name.to_string());
+                        }
+                    }
+                }
+                oxc_ast::ast::Declaration::ClassDeclaration(c) => {
+                    if let Some(id) = &c.id {
+                        names.push(id.name.to_string());
+                    }
+                }
+                _ => {}
+            },
+            Statement::ExportNamedDeclaration(d) => {
+                for sp in &d.specifiers {
+                    let n = sp.exported.name().to_string();
+                    if n == "default" {
+                        default = true;
+                    } else {
+                        names.push(n);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = String::from("import { hole as __krateHole } from \"krate:hole\";\n");
+    if default {
+        out.push_str("export default function RuntimeComponent() { return __krateHole(); }\n");
+    }
+    for n in names {
+        out.push_str(&format!(
+            "export function {n}() {{ return __krateHole(); }}\n"
+        ));
+    }
+    Some(out)
+}
+
 /// Files a module may import as a URL (images, fonts, media).
 const ASSET_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "svg", "webp", "avif", "ico", "bmp", "woff", "woff2", "ttf",
@@ -356,6 +436,10 @@ impl ClientCompiler {
                 .or_insert(Arc::new(cached.module))
                 .clone();
         }
+        // A runtime module renders on the server only: the browser gets
+        // components that keep the server's markup.
+        let stub = runtime_module_stub(path, source);
+        let source = stub.as_deref().unwrap_or(source);
         // Krate tier decorators (`@server`, `@static`) are blanked, offsets
         // kept, as krate-ir parses the module.
         let blanked = self.prepare(

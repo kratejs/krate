@@ -67,8 +67,9 @@ pub struct BundleRequest {
     pub virtual_modules: BTreeMap<String, String>,
     /// Specifiers resolved to another specifier or path before anything
     /// else (`react` to `preact/compat`): an exact match, or a match of the
-    /// whole first segments (`react/jsx-runtime` for `react`). Targets that
-    /// are packages resolve from `cwd`.
+    /// whole first segments (`react/jsx-runtime` for `react`); a source
+    /// ending in `$` matches exactly. Targets that are packages resolve
+    /// from `cwd`.
     pub alias: Vec<(String, String)>,
     /// Packages resolved from their own directory (self-reference through
     /// their `exports`), wherever they are imported: the runtime, which a
