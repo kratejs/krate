@@ -53,8 +53,7 @@ fn examples_hydrate_in_chromium() {
     };
     let examples = repo().join("examples");
     if !runtime_built() || !examples.join("node_modules").is_dir() {
-        eprintln!("skipped: the runtime or examples/node_modules is missing");
-        return;
+        panic!("the runtime or examples/node_modules is missing");
     }
     let root = project("examples");
     copy_dir(&examples, &root);
@@ -180,17 +179,30 @@ fn examples_hydrate_in_chromium() {
     assert!(status.success(), "smoke.mjs failed");
     let results: BTreeMap<String, serde_json::Value> =
         serde_json::from_str(&std::fs::read_to_string(dir.join("out.json")).unwrap()).unwrap();
-    let listed: BTreeMap<String, String> = serde_json::from_str(
+    let listed: BTreeMap<String, Expected> = serde_json::from_str(
         &std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/examples_divergences.json"),
         )
         .unwrap(),
     )
     .unwrap();
+    let mut routes: Vec<_> = pages.iter().map(|p| p["path"].as_str().unwrap()).collect();
+    routes.sort();
+    assert_eq!(
+        routes,
+        listed.keys().map(String::as_str).collect::<Vec<_>>(),
+        "built routes"
+    );
+    assert_eq!(
+        routes,
+        results.keys().map(String::as_str).collect::<Vec<_>>(),
+        "tested routes"
+    );
     let mut problems = Vec::new();
     let mut clean = 0;
     for (path, r) in &results {
         let mut issues = Vec::new();
+        let mut random_ids = BTreeMap::new();
         // Passive effects append these rows after hydration. Check the
         // complete ordered log, including the ref observed by the effect.
         let expected_log = match path.as_str() {
@@ -212,30 +224,73 @@ fn examples_hydrate_in_chromium() {
             for v in r[key].as_array().into_iter().flatten() {
                 let s = v.as_str().unwrap_or_default();
                 // public/ is copied in Stage 7.
-                if key == "errors" && s.contains("404 (Not Found)") {
+                if key == "errors" && ignored_resource(path, s) {
                     continue;
                 }
-                issues.push(format!("{key}: {}", s.lines().next().unwrap_or_default()));
+                let mut signature = s.lines().next().unwrap_or_default().to_owned();
+                if key == "attrs"
+                    && let Some((prefix, id)) = s.rsplit_once('-')
+                    && matches!(
+                        prefix,
+                        "<span> id: null -> krate-tooltip"
+                            | "<span> id: null -> krate-hover-card"
+                            | "<span> aria-describedby: null -> krate-tooltip"
+                            | "<span> aria-describedby: null -> krate-hover-card"
+                    )
+                    && id.len() == 6
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                {
+                    let kind = prefix.split_once("krate-").unwrap().1;
+                    assert_eq!(
+                        *random_ids.entry(kind).or_insert(id),
+                        id,
+                        "{path} {kind} reference"
+                    );
+                    signature = format!("{prefix}-<id>");
+                }
+                issues.push(format!("{key}: {signature}"));
             }
         }
-        let key = if path == "/404.html" {
-            "/404"
-        } else {
-            path.as_str()
-        };
-        match (issues.is_empty(), listed.contains_key(key)) {
-            (true, true) => problems.push(format!(
-                "{key} now hydrates cleanly: remove it from examples_divergences.json"
-            )),
-            (false, false) => problems.push(format!("{key}:\n  {}", issues.join("\n  "))),
-            (true, false) => clean += 1,
-            (false, true) => {}
+        let expected = &listed[path].issues;
+        if &issues != expected {
+            problems.push(format!("{path}: expected {expected:?}, got {issues:?}"));
+        } else if issues.is_empty() {
+            clean += 1;
         }
     }
     eprintln!(
         "examples: {} pages built, {clean} hydrate cleanly, {} listed",
         results.len(),
-        listed.len()
+        listed.values().filter(|v| !v.issues.is_empty()).count()
     );
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[derive(serde::Deserialize)]
+struct Expected {
+    #[serde(default)]
+    issues: Vec<String>,
+}
+
+fn ignored_resource(path: &str, message: &str) -> bool {
+    let Some(resource) = message.strip_prefix(
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found) ",
+    ) else {
+        return false;
+    };
+    matches!(
+        (path, resource),
+        ("/", "/hero.png") | ("/edge-cases/", "/api/hello")
+    )
+}
+
+#[test]
+fn unknown_missing_resources_are_errors() {
+    let prefix =
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)";
+    assert!(ignored_resource("/", &format!("{prefix} /hero.png")));
+    assert!(!ignored_resource("/", &format!("{prefix} /assets/page.js")));
+    assert!(!ignored_resource("/other/", &format!("{prefix} /hero.png")));
 }

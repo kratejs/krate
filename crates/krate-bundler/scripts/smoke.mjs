@@ -102,7 +102,11 @@ for (const pg of plan.pages) {
   const rec = { errors: [], failures: [], requests: [] };
   page.on("pageerror", (e) => rec.errors.push(String(e && e.message ? e.message : e)));
   page.on("console", (m) => {
-    if (m.type() === "error") rec.errors.push("console: " + m.text());
+    if (m.type() === "error") {
+      const url = m.location().url;
+      const resource = url.startsWith(base + "/") && m.text().includes("404 (Not Found)") ? " " + url.slice(base.length) : "";
+      rec.errors.push("console: " + m.text() + resource);
+    }
   });
   page.on("request", (r) => {
     const u = new URL(r.url());
