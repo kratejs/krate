@@ -86,6 +86,10 @@ pub struct BundleRequest {
     /// Specifiers left as imports: exact names, or prefixes ending in `/`
     /// or `*`. Absolute URLs (`/assets/..`) are always external.
     pub external: Vec<String>,
+    /// Directories whose files are not bundled but served as they are:
+    /// an import of `<dir>/a/b.js` becomes an import of `<url>/a/b.js`
+    /// (the dev server serves the runtime's modules this way).
+    pub served: Vec<(PathBuf, String)>,
     pub transform: Option<Arc<dyn SourceTransform>>,
     pub resolve_hook: Option<Arc<dyn ResolveHook>>,
     /// Import contexts; when set, they alias instead of `alias`.
@@ -111,6 +115,7 @@ impl BundleRequest {
             external_packages: None,
             define: Vec::new(),
             external: Vec::new(),
+            served: Vec::new(),
             transform: None,
             resolve_hook: None,
             contexts: None,

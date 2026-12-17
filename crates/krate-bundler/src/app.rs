@@ -91,6 +91,11 @@ pub struct AppConfig {
     /// API routes (`/api/users/[id]` and their module) and the middleware
     /// module, bundled for the server's sidecar.
     pub server_routes: crate::server::ServerRoutes,
+    /// Serve the whole runtime, untrimmed, as its own ES modules at this
+    /// URL instead of bundling it into each page (`/_krate/runtime-v1`).
+    /// The dev server builds pages one at a time: each bundles only its
+    /// own code, and the browser fetches the runtime once.
+    pub runtime_url: Option<String>,
 }
 
 impl AppConfig {
@@ -134,6 +139,7 @@ impl AppConfig {
             code_css: None,
             cache: None,
             server_routes: Default::default(),
+            runtime_url: None,
         }
     }
 
@@ -712,6 +718,11 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     }
     let mut usage = usage;
     usage.names.extend(prelude_names);
+    // A served runtime is whole: every page imports the same modules. The
+    // page's own helpers above stay trimmed.
+    if cfg.runtime_url.is_some() {
+        usage.names.extend(manifest.esm.values().flatten().cloned());
+    }
     if cfg.spa {
         usage.names.insert("disposeNode".into());
     }
@@ -740,6 +751,9 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     req.virtual_modules
         .insert("krate:islands".into(), ISLANDS_JS.into());
     req.self_resolve = runtime_self_resolve(&cfg.runtime_dist);
+    if let Some(url) = &cfg.runtime_url {
+        req.served = vec![(cfg.runtime_dist.clone(), url.clone())];
+    }
     req.alias = krate_compat_alias();
     req.define = vec![("process.env.NODE_ENV".into(), "\"production\"".into())];
     // Host modules the client code imports: each importer gets one built
@@ -895,6 +909,30 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         cache_hits,
         cache_misses,
     })
+}
+
+/// The API routes and middleware alone, into `cfg.out_dir` (the dev
+/// server bundles them once, apart from the pages it builds on demand).
+pub fn build_server_routes(
+    cfg: &AppConfig,
+    bundler: &dyn Bundler,
+) -> Result<crate::server::BuiltServerRoutes, Vec<Diagnostic>> {
+    let routes = &cfg.server_routes;
+    if routes.api.is_empty() && routes.middleware.is_none() {
+        return Ok(Default::default());
+    }
+    let tiers = Arc::new(
+        TierAnalyzer::new(cfg.resolver.clone(), cfg.react_islands.clone())
+            .with_sources(cfg.module_source.clone()),
+    );
+    let compiler = Arc::new(
+        ClientCompiler::new(tiers.clone(), BTreeSet::new(), None)
+            .with_root(&cfg.root)
+            .with_asset_roots(crate::client::AssetRoots::for_project(&cfg.root))
+            .with_base_path(&cfg.base_path)
+            .with_cache(cfg.cache.clone()),
+    );
+    crate::server::build_server_routes(cfg, &compiler, bundler, &tiers)
 }
 
 /// A bundle from the cache when its request and the files it read are

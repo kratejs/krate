@@ -136,6 +136,14 @@ async fn generate(req: BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
         resolve_hook: req.resolve_hook.clone(),
         contexts: req.contexts.clone(),
         external: req.external.clone(),
+        served: req
+            .served
+            .iter()
+            .flat_map(|(dir, url)| {
+                let real = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+                [(dir.clone(), url.clone()), (real, url.clone())]
+            })
+            .collect(),
         alias: {
             // Longest first, so `react/jsx-runtime` wins over `react`.
             let mut a = req.alias.clone();
@@ -332,6 +340,7 @@ struct KratePlugin {
     resolve_hook: Option<Arc<dyn crate::bundler::ResolveHook>>,
     contexts: Option<Arc<dyn crate::bundler::ImportContexts>>,
     external: Vec<String>,
+    served: Vec<(std::path::PathBuf, String)>,
 }
 
 /// The query that tags a module id with its import context.
@@ -387,6 +396,19 @@ impl KratePlugin {
         })
     }
 
+    /// The URL a file is served at when it is not bundled.
+    fn served(&self, path: &str) -> Option<HookResolveIdOutput> {
+        let p = std::path::Path::new(path);
+        self.served.iter().find_map(|(dir, url)| {
+            let rel = p.strip_prefix(dir).ok()?;
+            Some(external(&format!(
+                "{}/{}",
+                url.trim_end_matches('/'),
+                rel.to_string_lossy().replace('\\', "/")
+            )))
+        })
+    }
+
     fn is_external(&self, spec: &str) -> bool {
         if spec.starts_with('/') && !std::path::Path::new(spec).exists() {
             // A URL of the site (an asset or a chunk of another build).
@@ -434,6 +456,9 @@ impl Plugin for KratePlugin {
             && std::path::Path::new(importer).is_absolute()
             && let Some(path) = hook.resolve(importer, args.specifier)
         {
+            if let Some(out) = self.served(&path) {
+                return Ok(Some(out));
+            }
             return Ok(Some(self.tag(context.as_deref(), path)));
         }
         let aliased = match &self.contexts {
@@ -441,6 +466,11 @@ impl Plugin for KratePlugin {
             None => self.aliased(args.specifier),
         };
         let spec = aliased.as_deref().unwrap_or(args.specifier);
+        if std::path::Path::new(spec).is_absolute()
+            && let Some(out) = self.served(spec)
+        {
+            return Ok(Some(out));
+        }
         if self.virtual_modules.contains_key(spec) {
             return Ok(Some(HookResolveIdOutput::from_id(spec)));
         }
@@ -454,6 +484,9 @@ impl Plugin for KratePlugin {
         {
             let importer = dir.join("package.json").to_string_lossy().into_owned();
             if let Ok(r) = ctx.resolve(spec, Some(&importer), None).await? {
+                if let Some(out) = self.served(r.id.as_str()) {
+                    return Ok(Some(out));
+                }
                 return Ok(Some(HookResolveIdOutput::from_resolved_id(r)));
             }
         }
@@ -490,6 +523,9 @@ impl Plugin for KratePlugin {
                     return Ok(Some(HookResolveIdOutput::from_resolved_id(r)));
                 }
                 let path = r.id.to_string();
+                if let Some(out) = self.served(&path) {
+                    return Ok(Some(out));
+                }
                 let mut out = HookResolveIdOutput::from_resolved_id(r);
                 if let Some(c) = &context
                     && self

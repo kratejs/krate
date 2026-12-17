@@ -43,7 +43,7 @@ pub trait BuildCache: Send + Sync + Debug {
 /// the same code for every build of one compiler.
 pub fn request_key(req: &BundleRequest) -> String {
     let text = format!(
-        "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{}\n{}\n{}\n{}{}{}",
+        "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{}\n{}\n{}\n{}{}{}{:?}",
         req.entries
             .iter()
             .map(|e| (&e.name, &e.module))
@@ -64,6 +64,7 @@ pub fn request_key(req: &BundleRequest) -> String {
         req.transform.is_some(),
         req.resolve_hook.is_some(),
         req.contexts.is_some(),
+        req.served,
     );
     use sha2::Digest as _;
     sha2::Sha256::digest(text.as_bytes())

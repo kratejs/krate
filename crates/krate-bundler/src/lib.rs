@@ -40,8 +40,8 @@ pub mod ssr;
 pub mod tiers;
 
 pub use app::{
-    AppConfig, AppOutput, BuiltPage, Document, Page, PageHooks, build_app, default_document,
-    discover_pages,
+    AppConfig, AppOutput, BuiltPage, Document, Page, PageHooks, build_app, build_server_routes,
+    default_document, discover_pages,
 };
 pub use bundler::{
     BundleOutput, BundleRequest, Bundler, EntryPoint, FileKind, OutputFile, Platform, ResolveHook,

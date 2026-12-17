@@ -159,6 +159,8 @@ pub struct ServerRoutes {
 pub struct BuiltServerRoutes {
     pub api: Vec<(String, String)>,
     pub middleware: Option<String>,
+    /// The source files the bundles were built from.
+    pub watch_files: Vec<String>,
 }
 
 /// The directory of API route and middleware bundles, relative to the
@@ -226,6 +228,7 @@ pub fn build_server_routes(
     if routes.middleware.is_some() {
         built.middleware = Some(file_of("middleware")?);
     }
+    built.watch_files = out.watch_files.clone();
     Ok(built)
 }
 
