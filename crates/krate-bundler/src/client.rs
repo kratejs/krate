@@ -434,6 +434,7 @@ impl ClientCompiler {
         } else {
             source
         };
+        let source = crate::show_if::lower(path, &source).unwrap_or(source);
         crate::scope_parts::lower(path, &source).unwrap_or(source)
     }
 

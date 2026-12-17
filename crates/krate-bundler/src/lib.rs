@@ -36,6 +36,7 @@ pub mod rolldown_backend;
 mod scope_parts;
 pub mod server;
 pub mod server_islands;
+mod show_if;
 mod signals;
 pub mod sources;
 pub mod ssr;
