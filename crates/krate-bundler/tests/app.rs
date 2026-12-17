@@ -96,14 +96,91 @@ export default function P() {{
         "src/components/Shared.tsx",
         "export function Shared({ n }: { n: number }) { return <p>shared {n}</p>; }",
     );
+    for (name, base) in [
+        ("react", "packages/react-oracle"),
+        ("react-dom", "packages/react-oracle"),
+        ("preact", "examples"),
+    ] {
+        link_package(
+            &root,
+            name,
+            &repo()
+                .join(base)
+                .join("node_modules")
+                .join(name)
+                .canonicalize()
+                .unwrap(),
+        );
+    }
+    write(
+        &root,
+        "node_modules/mixed/package.json",
+        r#"{"name":"mixed"}"#,
+    );
+    write(
+        &root,
+        "node_modules/mixed/utils.js",
+        "export const label='plain'",
+    );
+    write(
+        &root,
+        "node_modules/mixed/Badge.js",
+        r#"import {jsx} from 'react/jsx-runtime';
+import {createContext,useContext} from 'react';
+const Context=createContext('context');
+export function Badge(){return jsx('b',{children:useContext(Context)})}"#,
+    );
+    write(
+        &root,
+        "node_modules/heavy/package.json",
+        r#"{"name":"heavy","main":"index.js"}"#,
+    );
+    write(
+        &root,
+        "node_modules/heavy/index.js",
+        "export {Badge as Heavy} from 'mixed/Badge.js'",
+    );
+    write(
+        &root,
+        "src/a.js",
+        "import './b'; export {Heavy} from 'heavy'",
+    );
+    write(&root, "src/b.js", "export {Heavy} from './a'");
+    write(
+        &root,
+        "src/pages/plain.tsx",
+        "import {label} from 'mixed/utils.js'; export default function Plain(){return <p>{label}</p>}",
+    );
+    write(
+        &root,
+        "src/pages/mixed.tsx",
+        "import {Badge} from 'mixed/Badge.js'; import {Heavy} from '../b'; export default function Mixed(){return <main><Badge/><Heavy/></main>}",
+    );
     let snapshot = |threads: usize| {
-        let cfg = config(&root);
+        let mut cfg = config(&root);
+        cfg.out_dir = root.join(format!("dist-{threads}"));
+        assert!(!cfg.out_dir.exists());
+        cfg.react_islands = vec!["heavy".into()];
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
             .unwrap();
-        pool.install(|| build(&cfg))
+        let result = pool
+            .install(|| build(&cfg))
             .unwrap_or_else(|e| panic!("{e:#?}"));
+        let mixed = result.pages.iter().find(|p| p.route == "/mixed/").unwrap();
+        assert_eq!(mixed.islands.get(&krate_bundler::Tier::Preact), Some(&1));
+        assert_eq!(mixed.islands.get(&krate_bundler::Tier::React), Some(&1));
+        assert!(read(&cfg.out_dir, "mixed/index.html").contains("<b>context</b>"));
+        assert!(
+            result
+                .pages
+                .iter()
+                .find(|p| p.route == "/plain/")
+                .unwrap()
+                .islands
+                .is_empty()
+        );
         let mut files = Vec::new();
         let mut stack = vec![cfg.out_dir.clone()];
         while let Some(d) = stack.pop() {

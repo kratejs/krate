@@ -190,11 +190,31 @@ export default function Page() { return <main><Badge label="plain" /></main>; }"
 }
 
 fn ready() -> bool {
-    if !runtime_built() {
+    prerequisites(browser().is_some(), runtime_built(), which("node"))
+}
+
+fn prerequisites(required: bool, runtime: bool, node: bool) -> bool {
+    if required {
+        assert!(runtime, "packages/runtime is not built");
+        assert!(node, "Node is required for SSR and browser tests");
+    }
+    if !runtime {
         eprintln!("skipped: packages/runtime is not built");
         return false;
     }
     true
+}
+
+#[test]
+#[should_panic(expected = "packages/runtime is not built")]
+fn required_browser_cannot_skip_missing_runtime() {
+    prerequisites(true, false, true);
+}
+
+#[test]
+#[should_panic(expected = "Node is required")]
+fn required_browser_cannot_skip_missing_node() {
+    prerequisites(true, true, false);
 }
 
 fn page<'o>(out: &'o krate_bundler::AppOutput, route: &str) -> &'o krate_bundler::BuiltPage {
@@ -539,6 +559,10 @@ fn browser() -> Option<String> {
         .ok()
         .map(|b| b.trim().to_lowercase())
         .filter(|b| !b.is_empty())
+        .or_else(|| {
+            (std::env::var("KRATE_REQUIRE_E2E").as_deref() == Ok("1"))
+                .then(|| "chromium".to_owned())
+        })
 }
 
 /// Runs scripts/smoke.mjs on the built app.
@@ -577,6 +601,7 @@ fn assert_clean(r: &serde_json::Value) {
 #[test]
 fn deferred_islands_wait_for_their_trigger() {
     let Some(browser) = browser() else { return };
+    assert!(ready());
     let (root, cfg) = island_project("tier-delay");
     write(
         &root,
@@ -634,6 +659,7 @@ export default function Page() { const n = read(); return <p>{n}</p>; }"#,
 #[test]
 fn router_preserves_layout_island_through_navigation_and_back() {
     let Some(browser) = browser() else { return };
+    assert!(ready());
     let (root, cfg) = island_project("tier-navigation");
     write(
         &root,
@@ -676,4 +702,67 @@ export default function Layout(children) {return <main><Counter />{children}</ma
         ]}]),
     );
     assert_clean(&result);
+}
+
+fn check_orders(name: &str, files: &[(&str, &str)], cases: [(&str, Tier); 2]) {
+    let root = project(name);
+    for &(path, source) in files {
+        write(&root, path, source);
+    }
+    for threads in [1, 4] {
+        for first in 0..2 {
+            let analyzer =
+                krate_bundler::tiers::TierAnalyzer::new(krate_frontend::Resolver::new(), vec![]);
+            std::thread::scope(|scope| {
+                for i in 0..threads {
+                    let check = &analyzer;
+                    let root = &root;
+                    scope.spawn(move || {
+                        for j in 0..2 {
+                            let (path, want) = cases[(first + i + j) % 2];
+                            assert_eq!(
+                                check.tier_of_target(root.join(path).to_str().unwrap()),
+                                want,
+                                "{path}"
+                            );
+                        }
+                    });
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn package_subpaths_are_independent() {
+    check_orders(
+        "subpaths",
+        &[
+            ("node_modules/pkg/package.json", r#"{"name":"pkg"}"#),
+            ("node_modules/pkg/utils.js", "export const x=1"),
+            ("node_modules/pkg/Button.js", "import 'react/jsx-runtime'"),
+            ("node_modules/pkg/index.js", "export * from './Button.js'"),
+        ],
+        [
+            ("node_modules/pkg/utils.js", Tier::Krate),
+            ("node_modules/pkg/index.js", Tier::Preact),
+        ],
+    );
+}
+
+#[test]
+fn cycle_propagates_react_in_either_order() {
+    check_orders(
+        "tier-cycle",
+        &[
+            ("a.js", "import './b.js'; import '@react-three/fiber'"),
+            ("b.js", "import './a.js'"),
+            (
+                "node_modules/@react-three/fiber/package.json",
+                r#"{"name":"@react-three/fiber","main":"index.js"}"#,
+            ),
+            ("node_modules/@react-three/fiber/index.js", "export {}"),
+        ],
+        [("a.js", Tier::React), ("b.js", Tier::React)],
+    );
 }

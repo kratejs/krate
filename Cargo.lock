@@ -1006,6 +1006,7 @@ dependencies = [
  "oxc_semantic",
  "oxc_span",
  "oxc_syntax",
+ "petgraph",
  "rayon",
  "rolldown",
  "rolldown_common",

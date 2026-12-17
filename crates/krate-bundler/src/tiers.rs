@@ -95,6 +95,7 @@ pub struct TierAnalyzer {
     modules: Mutex<BTreeMap<String, Arc<ModuleImports>>>,
     tiers: Mutex<BTreeMap<String, Tier>>,
     reaches: Mutex<BTreeMap<String, bool>>,
+    package_reaches: Mutex<BTreeMap<String, bool>>,
 }
 
 impl TierAnalyzer {
@@ -106,6 +107,7 @@ impl TierAnalyzer {
             modules: Mutex::default(),
             tiers: Mutex::default(),
             reaches: Mutex::default(),
+            package_reaches: Mutex::default(),
         }
     }
 
@@ -121,6 +123,67 @@ impl TierAnalyzer {
     /// The package a resolved file belongs to, when it is under
     /// node_modules.
     pub fn package_of(&self, path: &str) -> Option<Arc<PackageInfo>> {
+        let p = self.metadata(path)?;
+        // Source packages can import React hooks directly. Only infer
+        // undeclared runtime requirements from compiled JavaScript.
+        if p.react
+            || path.ends_with(".tsx")
+            || path.ends_with(".ts")
+            || matches!(
+                p.name.as_str(),
+                "react" | "react-dom" | "scheduler" | "preact" | "react-reconciler"
+            )
+            || !self.package_uses_react(path, &p.root)
+        {
+            return Some(p);
+        }
+        Some(Arc::new(PackageInfo {
+            react: true,
+            tier: Tier::Preact,
+            ..(*p).clone()
+        }))
+    }
+
+    fn package_uses_react(&self, path: &str, root: &Path) -> bool {
+        if let Some(&cached) = self
+            .package_reaches
+            .lock()
+            .expect("package reachability")
+            .get(path)
+        {
+            return cached;
+        }
+        let reaches = self.scan_package(path, root);
+        self.package_reaches
+            .lock()
+            .expect("package reachability")
+            .insert(path.to_owned(), reaches);
+        reaches
+    }
+
+    fn scan_package(&self, path: &str, root: &Path) -> bool {
+        let mut pending = vec![path.to_owned()];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(file) = pending.pop() {
+            if !seen.insert(file.clone()) {
+                continue;
+            }
+            let imports = self.imports_of(&file);
+            if imports.specifiers.iter().any(|s| is_react_specifier(s)) {
+                return true;
+            }
+            pending.extend(
+                imports
+                    .targets
+                    .iter()
+                    .filter(|t| Path::new(t).starts_with(root) && is_script(t))
+                    .cloned(),
+            );
+        }
+        false
+    }
+
+    fn metadata(&self, path: &str) -> Option<Arc<PackageInfo>> {
         if !in_node_modules(path) {
             return None;
         }
@@ -134,23 +197,7 @@ impl TierAnalyzer {
                 if let Some(cached) = self.packages.lock().expect("packages").get(d) {
                     return cached.clone();
                 }
-                let info = self.read_package(d, &pj).map(|mut p| {
-                    // Built against React without declaring it: its code
-                    // imports React (jsx from react/jsx-runtime).
-                    if !p.react
-                        && self
-                            .imports_of(path)
-                            .specifiers
-                            .iter()
-                            .any(|s| is_react_specifier(s))
-                    {
-                        p.react = true;
-                        if p.tier == Tier::Krate {
-                            p.tier = Tier::Preact;
-                        }
-                    }
-                    Arc::new(p)
-                });
+                let info = self.read_package(d, &pj).map(Arc::new);
                 // Subpath package.json files ({"type":"module"}) have no
                 // name; the package is further up.
                 if info.is_none() {
@@ -307,42 +354,54 @@ impl TierAnalyzer {
 
     /// The tier of a local (non-entry) module.
     pub fn module_tier(&self, path: &str) -> Tier {
-        self.module_tier_inner(path, &mut Vec::new())
-    }
-
-    fn module_tier_inner(&self, path: &str, stack: &mut Vec<String>) -> Tier {
+        use petgraph::{algo::kosaraju_scc, graph::DiGraph, visit::EdgeRef};
         if let Some(t) = self.tiers.lock().expect("tiers").get(path) {
             return *t;
         }
-        if stack.iter().any(|p| p == path) {
-            // A cycle: decided by the rest of it.
-            return Tier::Krate;
+        let mut graph = DiGraph::new();
+        let start = graph.add_node(Tier::Krate);
+        let mut ids = BTreeMap::from([(path.to_owned(), start)]);
+        let mut pending = vec![path.to_owned()];
+        while let Some(file) = pending.pop() {
+            let from = ids[&file];
+            for (target, names) in &self.imports_of(&file).imports {
+                if let Some(package) = self.package_of(target) {
+                    graph[from] = graph[from].max(package.tier);
+                } else if !in_node_modules(target) && is_script(target) {
+                    let to = *ids.entry(target.clone()).or_insert_with(|| {
+                        pending.push(target.clone());
+                        graph.add_node(Tier::Krate)
+                    });
+                    graph.add_edge(from, to, names.iter().any(|n| is_hook_name(n) || n == "*"));
+                }
+            }
         }
-        stack.push(path.to_owned());
-        let imports = self.imports_of(path);
-        let mut tier = Tier::Krate;
-        for (target, names) in &imports.imports {
-            let t = match self.package_of(target) {
-                Some(p) => p.tier,
-                None if in_node_modules(target) || !is_script(target) => Tier::Krate,
-                None => match self.module_tier_inner(target, stack) {
-                    // Hooks of a Preact island module run on Preact; its
-                    // components are islands where they are used.
-                    Tier::Preact if names.iter().any(|n| is_hook_name(n) || n == "*") => {
-                        Tier::Preact
-                    }
-                    Tier::Preact => Tier::Krate,
-                    t => t,
-                },
-            };
-            tier = tier.max(t);
+        // Dependencies first. Preact crosses only hook and namespace edges,
+        // so members of a cycle can have different final tiers.
+        for group in kosaraju_scc(&graph) {
+            loop {
+                let mut changed = false;
+                for &id in &group {
+                    let tier =
+                        graph
+                            .edges(id)
+                            .fold(graph[id], |tier, edge| match graph[edge.target()] {
+                                Tier::Preact if !edge.weight() => tier,
+                                t => tier.max(t),
+                            });
+                    changed |= tier != graph[id];
+                    graph[id] = tier;
+                }
+                if !changed {
+                    break;
+                }
+            }
         }
-        stack.pop();
         self.tiers
             .lock()
             .expect("tiers")
-            .insert(path.to_owned(), tier);
-        tier
+            .extend(ids.into_iter().map(|(p, id)| (p, graph[id])));
+        graph[start]
     }
 }
 
