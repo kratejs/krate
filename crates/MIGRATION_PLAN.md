@@ -393,14 +393,16 @@ intact and serve as the live compatibility oracle throughout the migration.
     function components, PureComponent, boundaries, componentWillMount, a
     class page; lazy resolved, in Suspense, imported, class and errors;
     useId in several components, nesting, lists, deep trees, Suspense).
-    `tests/nojs.rs`: the server HTML of the 29 browser fixtures that use
-    these features matches React's renderToStaticMarkup, 28 of them (one
-    listed, below). The browser differential probes those pages (Suspense
-    aside): hydration creates, removes and changes no element. Chromium:
-    181 fixtures, 174 match, 5 listed P2: `hook_useid` is now
-    `[id-format]`, because the page keeps React's server ids as a hydrated
-    React page does while the oracle renders with createRoot (client ids);
-    the Go list has the same entry.
+    The no-JS check now matches all 29 pages. Chromium matches 188
+    of 194 including the review fixtures. React hydrates its own HTML
+    for the useId oracle. The 25 adoption probes include a Suspense
+    input whose node identity and user-entered value must survive.
+  - Review regressions in `krate-renderer/tests/fixtures/review` cover
+    dynamic dispatch, render snapshots, keyed callbacks, changing spreads,
+    URL actions, generated names, Suspense owners, display and layout
+    effects, lazy rejection and component aliases. The IR also rejects
+    event strings on custom elements. Immediate content skips fallback
+    lowering, and hydration reads server ids with a cursor.
 - **Not yet done:**
   - Cross-module evaluation: done in Stage 6 (`r18/class_derived_state`
     matches). A lazy `import()` renders the
@@ -533,52 +535,60 @@ intact and serve as the live compatibility oracle throughout the migration.
 
     | Build | JS (gzip) | Build time |
     |-------|-----------|------------|
-    | Krate (Rust) | 14.1 kB | 0.06 s |
+    | Krate (Rust) | 12.94 kB | 0.071 s |
     | Krate (Go) | 22.1 kB (11.4 kB runtime and page, 10.7 kB router) | 0.27 s |
     | Next 16.5 | 175.9 kB | 6.96 s |
     | Astro 5 + React | 47.4 kB | 3.73 s |
 
-    The Rust page has no SPA router yet; against Go's runtime and page
-    alone it is 2.7 kB larger, mostly the keyed list runtime the client
-    compiler uses for every `.map` child (Go renders the constant list
-    statically).
-  - examples/ hydration in Chromium: partly met. `tests/examples.rs`
-    builds a copy of examples/: 37 pages built (3 left out, listed:
-    `krate/content` is Stage 8, Go components are removed), 16 hydrate
-    with no change and no error (the counter, a class component and the
-    Radix islands are driven), 21 are listed in
-    `tests/fixtures/examples_divergences.json` with their reason.
-  - Existing gates: green. krate-ir React differential 137/137;
-    krate-eval Node differential 0 mismatches (17,208 exact, 3,620
-    declined of 20,828); no-JS check 29/29 with no listed divergence
-    (`r18/class_derived_state` now matches); Chromium browser
-    differential 174/181 (5 P2, 2 server); `cargo test --workspace`,
-    clippy and fmt.
+    All five Rust runs produced byte-identical files. The benchmark
+    changed from 14,044 to 12,940 gzip bytes and the counter from 11,614
+    to 12,886. Both now include the 1,157-byte SPA router.
+    Static unkeyed maps use native map
+    without the keyed list runtime. The other three rows are the earlier
+    comparison measurements. The benchmark test also checks the rendered
+    list and drives the counter in Chromium.
+  - Examples in Chromium: 21 clean out of 37 built. The branch and key
+    demos assert the exact log rows appended by mount effects. Three of
+    40 are excluded: blog-index needs content collections, and go-component
+    and server-runtime-demo import removed Go components.
+  - Workspace tests, clippy with warnings denied, fmt, lint and 1/2/4/8
+    thread determinism pass. Node differential has 17,208 exact, 3,620
+    declined and zero mismatches of 20,828. IR React differential passes
+    137/137 and the no-JS check passes 29/29.
+  - Chromium differential: 188/194 including 13 review fixtures, four
+    exact P2 differences and two server cases. All 25 adoption probes pass.
+    The useId oracle hydrates React server HTML, checks label references
+    and verifies later client mounts. The browser runner rejects unrelated
+    failures even on listed cases.
+  - All nine tier tests pass in Chromium. Idle and visible directives
+    defer loading and cancel pending work on disposal. Eager chunks are
+    preloaded. Preact SSR accepts spreads resolved by the IR. Direct
+    package hook calls in a page produce a diagnostic. The router retains
+    matching layout island hosts and state through navigation and back.
+  - CSS signal controls and panels, conditional visibility, intrinsic
+    component aliases and public instance field and method decorators
+    are exercised in examples. Decorator coverage is limited to the
+    example forms. Server evaluation of decorated initializers is incomplete.
 - **Remaining for Stage 6:**
-  - The 21 examples pages listed in `examples_divergences.json`: CSS
-    signals (`showIf`) are not lowered; `@krate/components` compound
-    components and overlay handles fail in the client compiler; package
-    helpers (`cva`, `cn` of `@krate/runtime`) are not evaluated at build
-    time, so their class names are missing from the server HTML; several
-    pages re-render lists and regions on the client instead of adopting
-    them; the Go zero-JS globals (`<Tabs>` without import) and TC39
-    decorators are not supported.
-  - The Go suite's other island browser tests (in-place, keyed, swap,
-    pathname, globals, markers, cycle, dynamic, context) have no Rust
-    counterpart yet; they depend on the SPA router and island swaps
-    (`island-swap.ts`), which need the router in the Rust pipeline.
-  - Island directives `client:load`/`client:idle`/`client:visible` are
-    accepted but every island mounts at load; module preloads do not
-    include island chunks.
-  - Islands in async pages (server components) and Preact islands with
-    unknown build-time props render on the client only; islands are
-    `<krate-island>` elements (Go uses comment markers for Preact
-    islands).
-  - Hook calls of React packages in a page or layout itself (Go makes the
-    page one island) are not detected.
-  - Build-time evaluation of package code (node_modules) is not done;
-    package helpers stay unknown at build time.
-  - The keyed-list size cost above; an SPA router chunk.
+  - Sixteen built routes remain in `examples_divergences.json`.
+    component-keyboard, components-demo, tabs-demo, overlay-control,
+    overlay-novalue and ui-demo need server nodes and attributes from
+    compound components. react-demo, react-forms and react-dashboard
+    need package helper evaluation (cn and cva) and client component
+    dispatch fixes. zerojs-demo uses undeclared Go component globals.
+    edge-cases needs list adoption and API handling, jsx-values and
+    react-suspense replace regions, syntax-robustness and interactive-demo
+    add missing markup, and react-class logs a caught error and replaces
+    the server output with a fallback.
+  - Finish the Go island browser counterparts for in-place updates, keyed
+    swaps, pathname, globals, markers, cycles, dynamic imports and context.
+    The Rust tests currently exercise a shared layout swap and history.
+  - Async pages lack island extraction and hydration. Preact props still
+    unknown after IR evaluation need request-time rendering. React islands
+    currently use a fallback and createRoot. Hosts use elements instead
+    of the Go Preact comment markers.
+  - Complete server evaluation of decorated values and verify initial text
+    as well as interactions. General package code remains unevaluated.
 
 ### Stage 7: Static Build Pipeline, Images & Precompression
 - **Crates:** `krate-build`.
