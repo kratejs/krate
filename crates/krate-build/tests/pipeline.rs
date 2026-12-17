@@ -250,3 +250,90 @@ fn a_failed_build_keeps_the_previous_output() {
         "the previous output changed"
     );
 }
+
+#[test]
+fn images_and_icons_in_pages() {
+    if !runtime_built() {
+        eprintln!("skipped: the runtime is not built");
+        return;
+    }
+    let root = project("builtins");
+    link_runtime(&root);
+    let mut img = image::RgbaImage::new(600, 300);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        *p = image::Rgba([(x % 256) as u8, (y % 256) as u8, 128, 255]);
+    }
+    img.save(root.join("public/photo.png")).unwrap();
+    write(
+        &root,
+        ".krate/cache/icons/lucide/home.svg",
+        "<svg viewBox=\"0 0 24 24\"><path d=\"M3 9l9-7 9 7\"/></svg>",
+    );
+    write(
+        &root,
+        "src/pages/media.tsx",
+        r#"export default function Media() {
+  return (
+    <div>
+      <Image src="/photo.png" width={200} alt="A photo" class="hero" />
+      <Icon name="lucide:home" size={20} class="icon" strokeWidth={1.5} />
+    </div>
+  );
+}
+"#,
+    );
+    builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let html = read(&root, "dist/media/index.html");
+    let start = html.find("<picture").expect("picture");
+    let picture = &html[start..start + html[start..].find("</picture>").unwrap()];
+    assert!(
+        picture.contains("width=\"200\" height=\"100\""),
+        "{picture}"
+    );
+    assert!(picture.contains("alt=\"A photo\""), "{picture}");
+    assert!(
+        picture.contains("background-image:url(data:image/"),
+        "{picture}"
+    );
+    assert!(
+        picture.contains("sizes=\"(max-width: 200px) 100vw, 200px\""),
+        "{picture}"
+    );
+    let srcset = picture
+        .split("srcset=\"")
+        .last()
+        .and_then(|s| s.split('"').next())
+        .unwrap();
+    let urls: Vec<&str> = srcset.split(", ").collect();
+    assert_eq!(urls.len(), 2, "{srcset}");
+    for (u, w) in urls.iter().zip([200u32, 400]) {
+        let (path, descriptor) = u.split_once(' ').unwrap();
+        assert_eq!(descriptor, format!("{w}w"));
+        assert!(
+            path.starts_with("/_krate/images/") && path.ends_with(&format!("_{w}.png")),
+            "{path}"
+        );
+        let bytes = std::fs::read(root.join("dist").join(path.trim_start_matches('/'))).unwrap();
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (w, w / 2));
+    }
+    let svg = &html[html.find("<svg").expect("svg")..];
+    let svg = &svg[..svg.find("</svg>").unwrap() + 6];
+    let open = &svg[..svg.find('>').unwrap()];
+    for attr in [
+        "xmlns=\"http://www.w3.org/2000/svg\"",
+        "viewBox=\"0 0 24 24\"",
+        "width=\"20\"",
+        "height=\"20\"",
+        "fill=\"none\"",
+        "stroke=\"currentColor\"",
+        "stroke-width=\"1.5\"",
+        "class=\"icon\"",
+    ] {
+        assert!(open.contains(attr), "{attr} missing: {svg}");
+    }
+    assert_eq!(open.matches('=').count(), 8, "{svg}");
+    assert!(svg.ends_with("><path d=\"M3 9l9-7 9 7\" /></svg>"), "{svg}");
+}
