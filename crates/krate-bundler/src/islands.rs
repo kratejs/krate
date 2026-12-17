@@ -105,10 +105,34 @@ struct ImportBinding<'a> {
     /// "default", "*" or the imported name.
     imported: &'a str,
     tier: Tier,
+    /// A hydrating Krate component of another module, rendered by a
+    /// server component: its instances are Krate islands.
+    client: bool,
+}
+
+impl ImportBinding<'_> {
+    /// The tier of the islands its tags start, if any.
+    fn island_tier(&self) -> Option<Tier> {
+        (self.tier != Tier::Krate || self.client).then_some(self.tier)
+    }
 }
 
 /// Extracts the islands of a module (see the module docs).
 pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
+    extract_with(path, source, tiers, &|_, _| false)
+}
+
+/// [`extract`] for a server component module (see
+/// [`crate::server_islands`]): an element whose tag is an import for which
+/// `client(resolved module, imported name)` holds is a Krate island too.
+/// It stays a Krate island whatever tags it contains; the client compiler
+/// extracts their islands from the island module.
+pub fn extract_with(
+    path: &str,
+    source: &str,
+    tiers: &TierAnalyzer,
+    client: &dyn Fn(&str, &str) -> bool,
+) -> Extracted {
     let alloc = Allocator::default();
     let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
     let ret = Parser::new(&alloc, source, st).parse();
@@ -134,9 +158,10 @@ pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
         let Some(src) = d.source.value.as_str() else {
             continue;
         };
-        let tier = tiers
-            .resolve(path, src)
-            .map_or(Tier::Krate, |t| tiers.tier_of_target(&t));
+        let target = tiers.resolve(path, src);
+        let tier = target
+            .as_deref()
+            .map_or(Tier::Krate, |t| tiers.tier_of_target(t));
         for spec in d.specifiers.iter().flatten() {
             let (imported, kind_type) = match spec {
                 ImportDeclarationSpecifier::ImportSpecifier(s) => {
@@ -156,11 +181,14 @@ pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
                     source: src,
                     imported,
                     tier,
+                    client: tier == Tier::Krate
+                        && imported != "*"
+                        && target.as_deref().is_some_and(|t| client(t, imported)),
                 });
             }
         }
     }
-    if !imports.iter().any(|i| i.tier != Tier::Krate) {
+    if !imports.iter().any(|i| i.island_tier().is_some()) {
         return Extracted::default();
     }
 
@@ -180,6 +208,9 @@ pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
             .iter_mut()
             .find(|(o, _)| o.start <= span.start && span.end <= o.end)
         {
+            // A Krate island keeps its tier: its island module is Krate
+            // code, whose own islands the client compiler extracts.
+            Some((_, t)) if *t == Tier::Krate => {}
             Some((_, t)) => *t = (*t).max(tier),
             None => outer.push((span, tier)),
         }
@@ -548,9 +579,9 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
     fn visit_jsx_element(&mut self, el: &JSXElement<'a>) {
         if let Some(sym) = tag_symbol(self.scoping, &el.opening_element.name)
             && let Some(imp) = self.imports.iter().find(|i| i.symbol == sym)
-            && imp.tier != Tier::Krate
+            && let Some(tier) = imp.island_tier()
         {
-            self.found.push((el.span, imp.tier));
+            self.found.push((el.span, tier));
         }
         walk::walk_jsx_element(self, el);
     }
