@@ -466,7 +466,7 @@ function isLate(el: Element, key: string): boolean {
 }
 
 /** Applies props; `late` false skips the late ones (isLate), true applies only those. */
-function applyProps(el: Element, props: Record<string, unknown>, late?: boolean): void {
+function applyProps(el: Element, props: Record<string, unknown>, late?: boolean, adopting?: boolean): void {
   for (const key in props) {
     if (late !== undefined && isLate(el, key) !== late) continue;
     const value = key === 'href' && isLinkProps(props) ? linkHref(props[key]) : props[key];
@@ -478,7 +478,10 @@ function applyProps(el: Element, props: Record<string, unknown>, late?: boolean)
       setAttr(el, key, value);
     }
   }
-  if (late) return;
+  // An adopted element keeps the server's markup, as React's hydration
+  // does: the browser serializes parsed HTML differently from the source
+  // string, so comparing them would rebuild identical content.
+  if (late || adopting) return;
   const html = props.dangerouslySetInnerHTML as { __html?: unknown } | undefined;
   if (html && typeof html === 'object' && html.__html != null) {
     const next = String(html.__html);
@@ -830,7 +833,7 @@ function adoptElement(v: KrateVNode, c: AdoptCursor): void {
     }
     trackVNodeOwners(v, el);
     withOwner(v.o, () => {
-      if (v.props) applyProps(el, v.props, false);
+      if (v.props) applyProps(el, v.props, false, true);
       if (!v.props || !v.props.dangerouslySetInnerHTML) {
         const inner: AdoptCursor = { parent: el, next: el.firstChild };
         for (const child of v.children) adoptValue(child, inner);

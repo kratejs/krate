@@ -198,3 +198,22 @@ describe('unmount ownership of non-element returns', () => {
     expect(log).toEqual(['gone']);
   });
 });
+
+describe('adopting server innerHTML', () => {
+  it('keeps the server nodes of dangerouslySetInnerHTML', () => {
+    const host = document.createElement('div');
+    // The source string and the browser's serialization differ (quotes,
+    // void tags); adoption must not rebuild the content.
+    host.innerHTML = '<div class="md"><p id="a">x<br>y</p><input checked disabled></div>';
+    const p = host.querySelector('#a');
+    const c: AdoptCursor = { parent: host, next: host.firstChild };
+    adoptValue(
+      withVNodes(() =>
+        h('div', { class: 'md', dangerouslySetInnerHTML: { __html: '<p id="a">x<br/>y</p><input checked="" disabled="" />' } }),
+      ),
+      c,
+    );
+    expect(host.querySelector('#a')).toBe(p);
+    expect(host.querySelectorAll('p').length).toBe(1);
+  });
+});

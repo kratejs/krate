@@ -593,13 +593,23 @@ export function spreadRef(...parts) {
   };
 }
 
-/** `dangerouslySetInnerHTML` that can change. */
+/**
+ * `dangerouslySetInnerHTML` that can change. An element the server
+ * rendered keeps its markup at first (the browser serializes parsed HTML
+ * differently from the source string, so comparing would rebuild the same
+ * content); later values replace it.
+ */
 export function innerHTML(get) {
   return (el) => {
     if (!el) return;
+    let first = el.firstChild != null;
     createEffect(() => {
       const v = get();
       const html = v && v.__html != null ? String(v.__html) : '';
+      if (first) {
+        first = false;
+        return;
+      }
       if (el.innerHTML !== html) el.innerHTML = html;
     });
   };
@@ -1172,6 +1182,17 @@ function builtTag(value, tag, make) {
       adoptValue(value, c);
     },
   };
+}
+
+/**
+ * `<SyntaxHighlight>`: the server highlighted the code (token spans in a
+ * `<pre class="chroma">`); hydration keeps that markup. Mounted in the
+ * browser it is the plain code.
+ */
+export function syntaxHighlight(props) {
+  const lang = props.lang;
+  const make = () => h('pre', { class: lang ? 'chroma' : null }, h('code', { class: lang ? 'chroma language-' + lang : 'chroma' }, props.children));
+  return builtTag(make(), 'pre', make);
 }
 
 /** `<Icon>`: the server inlined its SVG; the client keeps it. */

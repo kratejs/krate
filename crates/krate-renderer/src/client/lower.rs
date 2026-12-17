@@ -1481,6 +1481,7 @@ impl<'a> Lower<'a, '_> {
         Some(match api {
             Api::Image => self.cl("image"),
             Api::Icon => self.cl("icon"),
+            Api::SyntaxHighlight => self.cl("syntaxHighlight"),
             Api::Children => self.cl("Children"),
             Api::CloneElement => self.cl("cloneElement"),
             Api::IsValidElement => self.cl("isValidElement"),
