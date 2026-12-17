@@ -402,10 +402,8 @@ intact and serve as the live compatibility oracle throughout the migration.
     React page does while the oracle renders with createRoot (client ids);
     the Go list has the same entry.
 - **Not yet done:**
-  - Cross-module evaluation (Stage 6): a class or lazy loader that calls
-    an imported function while mounting stays partial or opaque
-    (`r18/class_derived_state`: `getDerivedStateFromProps` calls `log()`,
-    listed in `nojs_divergences.json`). A lazy `import()` renders the
+  - Cross-module evaluation: done in Stage 6 (`r18/class_derived_state`
+    matches). A lazy `import()` renders the
     fallback as React's static renderers do; rendering the module, as a
     streaming renderer would, needs the bundler and a client Suspense that
     keeps server content while the module loads.
@@ -418,44 +416,169 @@ intact and serve as the live compatibility oracle throughout the migration.
   - The old gate (`packages/benchmark/fixtures/krate`) needs multi-module
     bundling and moved to Stage 6.
 
-### Stage 6: Bundler Boundary (Islands, Chunks & SSR Bundles)
-- **Crates:** `krate-bundler`.
-- **Go reference:** `internal/bundler`, `internal/build/serverbundle*.go`,
-  `internal/build/clientboundary.go`, `internal/build/islandcss.go`.
-- **Dependencies:** `rolldown` (or focused `oxc` bundler behind `Bundler` trait),
-  `oxc_minifier`.
-- **Scope:**
-  - Runtime tiers, chosen per component and island, cheapest first:
-    1. **Krate runtime.** Source components, including React source, compile
-       to signals with no virtual DOM. Stages 4-5 do this for single modules,
-       and here it extends across modules.
-    2. **Preact island.** Compiled npm packages built against React (no
-       source to transpile, e.g. `@radix-ui/react-*`) bundle into an isolated
-       Preact island, server-rendered where possible and hydrated in place.
-    3. **Real React island.** Only for libraries that need React itself
-       (react-reconciler based, e.g. `@react-three/fiber`, `react-konva`, or
-       listed in `react.islands`). These are client-rendered from one entry
-       per page, and the React chunk is shared across the pages that need it.
-    Each tier is chosen from what the code uses, never by default; a page with
-    no tier 2 or 3 island ships the trimmed Krate runtime alone. Signal props
-    bridge into islands.
-  - Client island chunk splitting, shared runtime chunks, content-hashed asset
-    imports (`/assets/<name>-<hash>.<ext>`), and `.krate/server-bundles/*.server.mjs`
-    with React server shims, CSS module maps, and `WatchFiles` tracking.
-- **Exit gate:**
-  - Island + SSR bundle smoke tests, and `examples/` client hydration in
-    Chromium.
-  - DOM-equivalent output on `packages/benchmark/fixtures/krate`. This was
-    moved here from Stage 5, because it needs multi-module bundling.
-  - Tier selection tests. A pure source page loads no Preact or React. A
-    compiled React package becomes a Preact island. A reconciler library
-    becomes a real React island. The real-React and island browser tests from
-    the Go suite pass.
-  - Size and speed, measured against the same apps in
-    `packages/benchmark/fixtures` (`next`, `astro`): JS shipped per page
-    (gzip), and build time. Krate output must be smaller than the React
-    (Next) and Astro builds of the same pages, and no larger than the Go
-    compiler's output.
+### Stage 6: Bundler Boundary (Islands, Chunks & SSR Bundles) (In progress)
+- **Crates:** `krate-bundler` (and changes in `krate-eval`, `krate-ir`,
+  `krate-renderer`; `krate-build` and `krate-rs build` call it until
+  Stage 7).
+- **Go reference (behaviour only):** `internal/bundler`,
+  `internal/build/serverbundle*.go`, `clientboundary.go`, `islandcss.go`,
+  `islandgraph.go`, `packageboundary.go`.
+- **Decision: Rolldown, behind `Bundler`.** `rolldown` 1.5.1 depends on
+  the same oxc release as the workspace (0.163: one copy of every oxc
+  crate, no duplicates), adds about 100 crates and 80 s to a cold debug
+  build of the crate, and its Rust API is small (options, one plugin
+  trait, `generate()`). It brings what a focused oxc bundler would have
+  to rebuild: ESM/CommonJS interop for npm packages (React, Radix, zod),
+  scope hoisting, code splitting, tree shaking across packages,
+  `oxc_minifier`, content hashes and a module graph with module ids per
+  chunk. Its output is deterministic. It is async and uses rayon itself,
+  so a build runs on its own thread with a current-thread tokio runtime,
+  never on a rayon worker (no pool deadlock). The pipeline only sees
+  `krate_bundler::Bundler` (`BundleRequest`: entries, virtual modules, a
+  source transform, aliases, import contexts, defines, externals;
+  `BundleOutput`: content-hashed files with their imports and source
+  modules), so the backend can be swapped. API stability is the cost:
+  Rolldown is pinned (`=1.5.1`) and upgraded with oxc.
+- **Cross-module compilation:**
+  - `krate-eval` evaluates a page's modules in one realm: closures,
+    scopes and JSX values remember their module and run there; import
+    bindings read the exports of linked modules (named, default,
+    namespace objects, re-exports, `export *`), resolved lazily and
+    cached per evaluation; cycles and unlinked imports read as unknown.
+    Browser-only globals are absent at build time, as on the server
+    (`typeof window` is "undefined", reading it throws).
+  - `krate-ir`: `ModuleSet` loads the modules a page reaches through a
+    `SourceLoader` (the loader decides what is a module: project sources,
+    and CSS modules as their class maps) and `compile_page_in` lowers
+    them in that realm. Imported components are lowered in their own
+    module, imported helpers and constants fold, contexts keep their
+    identity across modules. `External` nodes remain for packages and
+    island modules, with their module path and the caller's bindings
+    they read. `function Layout(children)` gets the page as its argument.
+  - Top-level code is evaluated on demand (a binding's declaration when
+    it is first read, once per evaluation), not as a statement list: the
+    evaluator's mutation analysis keeps that sound. Lazy `import()`
+    targets are compiled and split into their own chunks; the server HTML
+    keeps React's static behaviour (the Suspense fallback).
+- **Runtime tiers** (`tiers.rs`): packages from their package.json
+  (a dependency on a reconciler library or a `react.islands` listing:
+  React; on react or react-dom, or code that imports React: Preact;
+  otherwise plain JavaScript bundled with the page); local modules from
+  what they import (a React-tier import makes the module React; a
+  Preact-tier import, or a hook of a local Preact module, makes it
+  Preact; the components of an island module become islands where they
+  are used). Pages and layouts always run on Krate. A page with no
+  island loads only the trimmed Krate runtime.
+- **Islands** (`islands.rs`): an outermost JSX element whose tag (or a
+  tag inside it) is from an island tier is moved into an island module
+  of its own; the page keeps `__krateIsland(id, tier, getter)`. The
+  root's attributes are evaluated by the page in the getter (signal
+  reads re-render the island, functions pass by reference); other
+  bindings the subtree reads are captured. Hosts are
+  `<krate-island data-island>` elements (display: contents) that the
+  client adopts in place. Preact islands with build-time props are
+  server-rendered once per build in Node (vendored
+  preact-render-to-string) and hydrated; React islands are
+  client-rendered, with `client:fallback` text. Both tiers are one
+  bundle with import contexts: `react` is Preact's compat layer by
+  default and real React in the `react` context, and only modules that
+  reach React get a copy per context, so a library both use (zod) is
+  one shared, tree-shaken chunk. One island entry per page and tier;
+  the React chunk is shared across pages. A reconciler pulled into a
+  Preact island fails the build (KR8009, naming `react.islands`).
+- **Client bundle** (`client.rs`, `app.rs`): one Rolldown build of every
+  page's hydration entry. Project and workspace sources go through the
+  Krate client compiler (cached per module, compiled with the pages on
+  rayon); `krate:runtime` is a facade re-exporting exactly the runtime
+  names the modules use from the runtime's ES modules, and the client
+  helpers are trimmed to the same names; names imported from
+  `@krate/runtime` that the trimmed runtime has go through the facade.
+  Shared chunks, minification, `assets/<name>-<hash>.js`. Imported
+  assets get `/assets/<name>-<hash>.<ext>` (content hash, the same in
+  the HTML and every bundle); stylesheets (CSS modules scoped by
+  krate-css) are collected per page from its chunks and its islands'
+  chunks and written as one hashed stylesheet. Pages are written with
+  module preloads of their static imports. Async pages (server
+  components) ship no hydration entry.
+- **Server bundles** (`server.rs`): `.krate/server-bundles/<page>.server.mjs`
+  for request-time pages (a render mode other than SSG, or an async
+  page): the page and its project imports for Node, JSX on the server
+  runtime, `react` on `@krate/runtime/react-server`, CSS modules as class
+  maps, packages external, the runtime bundled in. Each exports the page
+  and `render(props)`, with `<page>.watch.json` (source files) and
+  `<page>.css.json` (CSS module maps).
+- **Concurrency:** pages compile on rayon with per-page arenas; shared
+  caches (tier analysis, compiled modules, stylesheets) are `Send + Sync`;
+  results are collected in route order. Output is byte-identical on 1,
+  2, 4 and 8 threads, content hashes included (`tests/app.rs`).
+- **Gate status:**
+  - Island and SSR bundle smoke tests: met (`tests/tiers.rs`,
+    `tests/server.rs`: server bundles load and render in Node).
+  - Benchmark fixture: met. `tests/benchmark.rs` builds a copy of
+    `packages/benchmark/fixtures/krate`: DOM-equivalent to React's render
+    and, with `KRATE_GO_BIN`, to the Go build of the same fixture;
+    hydrates in Chromium (the counter counts).
+  - Tier selection: met for the Go suite's real-React and zod tests
+    (`tests/tiers.rs`, Chromium with `KRATE_BROWSER`): a source page loads
+    no Preact or React; a compiled React package is a Preact island,
+    server-rendered, hydrated, with a signal prop bridged; a reconciler
+    library is a real React island (a signal recolors the canvas), the
+    React chunk is shared by the pages that use it and not loaded by the
+    others; `react.islands`; KR8009; zod tree shaken (no locales, under
+    40 kB gzipped) and one chunk shared by both kinds of island, both
+    validating in the browser.
+  - Size and speed: met. Median of 5 builds of the benchmark page
+    (release `krate-rs`, 2026-12-17), gzip -9 of the JavaScript the page
+    loads:
+
+    | Build | JS (gzip) | Build time |
+    |-------|-----------|------------|
+    | Krate (Rust) | 14.1 kB | 0.06 s |
+    | Krate (Go) | 22.1 kB (11.4 kB runtime and page, 10.7 kB router) | 0.27 s |
+    | Next 16.5 | 175.9 kB | 6.96 s |
+    | Astro 5 + React | 47.4 kB | 3.73 s |
+
+    The Rust page has no SPA router yet; against Go's runtime and page
+    alone it is 2.7 kB larger, mostly the keyed list runtime the client
+    compiler uses for every `.map` child (Go renders the constant list
+    statically).
+  - examples/ hydration in Chromium: partly met. `tests/examples.rs`
+    builds a copy of examples/: 37 pages built (3 left out, listed:
+    `krate/content` is Stage 8, Go components are removed), 16 hydrate
+    with no change and no error (the counter, a class component and the
+    Radix islands are driven), 21 are listed in
+    `tests/fixtures/examples_divergences.json` with their reason.
+  - Existing gates: green. krate-ir React differential 137/137;
+    krate-eval Node differential 0 mismatches (17,208 exact, 3,620
+    declined of 20,828); no-JS check 29/29 with no listed divergence
+    (`r18/class_derived_state` now matches); Chromium browser
+    differential 174/181 (5 P2, 2 server); `cargo test --workspace`,
+    clippy and fmt.
+- **Remaining for Stage 6:**
+  - The 21 examples pages listed in `examples_divergences.json`: CSS
+    signals (`showIf`) are not lowered; `@krate/components` compound
+    components and overlay handles fail in the client compiler; package
+    helpers (`cva`, `cn` of `@krate/runtime`) are not evaluated at build
+    time, so their class names are missing from the server HTML; several
+    pages re-render lists and regions on the client instead of adopting
+    them; the Go zero-JS globals (`<Tabs>` without import) and TC39
+    decorators are not supported.
+  - The Go suite's other island browser tests (in-place, keyed, swap,
+    pathname, globals, markers, cycle, dynamic, context) have no Rust
+    counterpart yet; they depend on the SPA router and island swaps
+    (`island-swap.ts`), which need the router in the Rust pipeline.
+  - Island directives `client:load`/`client:idle`/`client:visible` are
+    accepted but every island mounts at load; module preloads do not
+    include island chunks.
+  - Islands in async pages (server components) and Preact islands with
+    unknown build-time props render on the client only; islands are
+    `<krate-island>` elements (Go uses comment markers for Preact
+    islands).
+  - Hook calls of React packages in a page or layout itself (Go makes the
+    page one island) are not detected.
+  - Build-time evaluation of package code (node_modules) is not done;
+    package helpers stay unknown at build time.
+  - The keyed-list size cost above; an SPA router chunk.
 
 ### Stage 7: Static Build Pipeline, Images & Precompression
 - **Crates:** `krate-build`.
