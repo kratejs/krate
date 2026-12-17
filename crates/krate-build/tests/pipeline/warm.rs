@@ -1,0 +1,206 @@
+use super::*;
+use krate_build::BuildReport;
+
+fn build(root: &Path) -> BuildReport {
+    let mut cfg = config(root);
+    cfg.react.islands.push("react-select".into());
+    Builder::for_project(root, cfg)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics))
+}
+
+fn warm_build(
+    setup: impl FnOnce(&Path),
+    edit: impl FnOnce(&Path, &BuildReport),
+    hits: usize,
+    verify: impl FnOnce(&Path, BuildReport),
+) {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    link_runtime(root);
+    write(
+        root,
+        "src/pages/control.tsx",
+        "export default function Control(){return <p>control</p>}",
+    );
+    setup(root);
+    let first = build(root);
+    assert_eq!(first.app.cache_hits, 0);
+    edit(root, &first);
+    let warm = build(root);
+    assert_eq!(warm.app.cache_hits, hits);
+    assert!(read(root, "dist/control/index.html").contains("<p>control</p>"));
+    verify(root, warm);
+}
+
+#[cfg(unix)]
+#[test]
+fn inserted_route_keeps_cached_island_markup_distinct() {
+    fn page(root: &Path, label: &str) {
+        write(
+            root,
+            &format!("src/pages/{label}.tsx"),
+            &format!(
+                r#"
+import {{ Badge }} from 'ui-lib';
+export default function Page() {{ return <Badge label="{label}" />; }}"#
+            ),
+        );
+    }
+    warm_build(
+        |root| {
+            std::os::unix::fs::symlink(
+                repo().join("examples/node_modules/preact"),
+                root.join("node_modules/preact"),
+            )
+            .unwrap();
+            write(
+                root,
+                "node_modules/ui-lib/package.json",
+                r#"{"name":"ui-lib","main":"index.js","peerDependencies":{"react":"*"}}"#,
+            );
+            write(
+                root,
+                "node_modules/ui-lib/index.js",
+                "import { jsx } from 'react/jsx-runtime'; export function Badge({label}) { return jsx('i', { children: label }); }",
+            );
+            page(root, "alpha");
+            page(root, "charlie");
+        },
+        |root, _| page(root, "bravo"),
+        3,
+        |root, _| {
+            for label in ["alpha", "bravo", "charlie"] {
+                let html = read(root, &format!("dist/{label}/index.html"));
+                assert!(html.contains(&format!("<i>{label}</i>")), "{html}");
+            }
+        },
+    );
+}
+
+#[test]
+fn cached_stylesheet_publishes_its_font() {
+    warm_build(
+        |root| {
+            write(
+                root,
+                "src/pages/index.tsx",
+                "import '../style.css'; export default function Page(){return <div>text</div>}",
+            );
+            write(
+                root,
+                "src/style.css",
+                "@font-face { font-family: demo; src: url('./demo.woff2'); }",
+            );
+            write(root, "src/demo.woff2", "font bytes");
+        },
+        |_, _| {},
+        2,
+        |root, report| {
+            assert!(report.cache.unwrap().bundle_hits > 0);
+            let dist = root.join("dist");
+            let urls = root_relative_urls(&dist);
+            let (_, font) = urls
+                .iter()
+                .find(|(_, url)| url.ends_with(".woff2"))
+                .expect("font URL");
+            assert_eq!(read(&dist, font.trim_start_matches('/')), "font bytes");
+        },
+    );
+}
+
+#[test]
+fn cached_dynamic_island_keeps_its_runtime_imports() {
+    warm_build(
+        |root| {
+            write(
+                root,
+                "src/Counter.tsx",
+                r#"import {createSignal} from '@krate/runtime';
+export function Counter({children}) { const [n,set] = createSignal(0); return <button onClick={()=>set(n()+1)}>{children}{n()}</button>; }"#,
+            );
+            write(
+                root,
+                "src/pages/index.tsx",
+                r#"import {Counter} from '../Counter';
+import {createMemo} from '@krate/runtime';
+export const dynamic = 'force-dynamic';
+export default async function Page(){return <Counter>{createMemo(() => 'label')()}</Counter>}"#,
+            );
+        },
+        |root, first| {
+            assert!(
+                first
+                    .routes
+                    .iter()
+                    .any(|r| r.path == "/" && r.mode == "ssr")
+            );
+            assert!(
+                snapshot(&root.join("dist/assets"))
+                    .iter()
+                    .any(|(f, _)| f.ends_with(".js"))
+            );
+        },
+        2,
+        |root, report| {
+            assert!(report.cache.unwrap().bundle_hits > 0);
+            let warm = snapshot(&root.join("dist/assets"));
+            std::fs::remove_dir_all(root.join(".krate/cache/build")).unwrap();
+            build(root);
+            assert_eq!(warm, snapshot(&root.join("dist/assets")));
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn transitive_tier_change_matches_clean_build() {
+    warm_build(
+        |root| {
+            for name in ["react", "react-dom"] {
+                std::os::unix::fs::symlink(
+                    repo().join("packages/react-oracle/node_modules").join(name),
+                    root.join("node_modules").join(name),
+                )
+                .unwrap();
+            }
+            write(
+                root,
+                "node_modules/react-select/package.json",
+                r#"{"name":"react-select","main":"index.js"}"#,
+            );
+            write(
+                root,
+                "node_modules/react-select/index.js",
+                "export const label = 'before';",
+            );
+            write(root, "src/helper.ts", "export {label} from 'react-select';");
+            write(
+                root,
+                "src/Badge.tsx",
+                "import {label} from './helper'; export function Badge(){return <i>{label}</i>}",
+            );
+            write(
+                root,
+                "src/pages/index.tsx",
+                "import {Badge} from '../Badge'; export default function Page(){return <Badge/>}",
+            );
+        },
+        |root, _| {
+            assert!(read(root, "dist/index.html").contains("<krate-island"));
+            write(root, "src/helper.ts", "export const label = 'after';");
+        },
+        1,
+        |root, _| {
+            let html = read(root, "dist/index.html");
+            assert!(html.contains("<i>after</i>"), "{html}");
+            std::fs::remove_dir_all(root.join(".krate/cache/build")).unwrap();
+            build(root);
+            assert_eq!(html, read(root, "dist/index.html"));
+        },
+    );
+}

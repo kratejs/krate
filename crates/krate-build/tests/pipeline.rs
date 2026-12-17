@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 
 use krate_build::{BuildOptions, Builder};
 
+#[path = "pipeline/warm.rs"]
+mod warm;
+
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")

@@ -22,7 +22,7 @@
 //! too. Pages and layouts are never islands: what they render from an
 //! island module becomes an island inside them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -419,6 +419,21 @@ impl TierAnalyzer {
             None if in_node_modules(path) => Tier::Krate,
             None => self.module_tier(path),
         }
+    }
+
+    /// Local inputs that determine the tiers of a page's imports.
+    pub(crate) fn local_inputs(&self, mut pending: Vec<String>) -> BTreeSet<String> {
+        let mut seen = BTreeSet::new();
+        while let Some(file) = pending.pop() {
+            if seen.insert(file.clone()) && is_script(&file) {
+                for (target, _) in &self.imports_of(&file).imports {
+                    if !in_node_modules(target) && is_script(target) {
+                        pending.push(target.clone());
+                    }
+                }
+            }
+        }
+        seen
     }
 
     /// The tier of a local (non-entry) module.

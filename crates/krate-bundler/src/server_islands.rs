@@ -93,7 +93,7 @@ fn client_components(set: &ModuleSet<'_>) -> BTreeSet<(String, String)> {
 
 /// The path of a Krate island's module (virtual, beside the module the
 /// island was written in).
-fn island_module_path(island: &Island) -> String {
+pub(crate) fn island_module_path(island: &Island) -> String {
     let dir = Path::new(&island.module)
         .parent()
         .map_or_else(PathBuf::new, Path::to_path_buf);

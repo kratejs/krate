@@ -514,8 +514,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     let hits = std::sync::atomic::AtomicUsize::new(0);
     let mut compiled: Vec<CompiledPage> = pages
         .par_iter()
-        .enumerate()
-        .map(|(i, p)| {
+        .map(|p| {
             if let Some(cache) = &cfg.cache
                 && let Some(c) = cache.page(p)
             {
@@ -524,12 +523,21 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                         compiler.compile(m, &src);
                     }
                 }
+                if let Some(server) = &c.server_islands {
+                    for island in &server.islands {
+                        if island.tier == Tier::Krate {
+                            compiler.compile(
+                                &crate::server_islands::island_module_path(island),
+                                &island.source,
+                            );
+                        }
+                    }
+                }
                 precompile_imports(&c.modules, &tiers, &compiler);
                 hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return c;
             }
             let c = compile_page(
-                i,
                 p,
                 &ctx,
                 &tiers,
@@ -577,7 +585,10 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     // Island bundle: both tiers in one, so modules without React are
     // shared by both kinds of island.
     let t1 = Instant::now();
-    let users: Vec<&CompiledPage> = compiled.iter().filter(|c| !c.islands.is_empty()).collect();
+    let users: Vec<&CompiledPage> = compiled
+        .iter()
+        .filter(|c| c.islands.iter().any(|u| u.island.tier != Tier::Krate))
+        .collect();
     let island_out = if users.is_empty() {
         None
     } else {
@@ -779,14 +790,6 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     if let Some(out) = &island_out {
         write_bundle(&cfg.out_dir, out)?;
     }
-    // Imported assets, at their content-hashed URLs, with the bytes that
-    // were hashed.
-    for asset in compiler.assets().values() {
-        write_file(
-            &cfg.out_dir.join(asset.url.trim_start_matches('/')),
-            &asset.bytes,
-        )?;
-    }
     let mut built = Vec::new();
     // Pages are written in parallel; the results keep route order.
     let written_css = WrittenStyles::default();
@@ -810,6 +813,13 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     // The first failing page in route order reports, whatever finished first.
     for page in pages {
         built.push(page?);
+    }
+    // A cached bundle first resolves relative CSS URLs while writing pages.
+    for asset in compiler.assets().values() {
+        write_file(
+            &cfg.out_dir.join(asset.url.trim_start_matches('/')),
+            &asset.bytes,
+        )?;
     }
     timings.push(("write", t3.elapsed()));
 
@@ -916,7 +926,6 @@ fn ships_entry(c: &CompiledPage) -> bool {
 }
 
 fn compile_page(
-    index: usize,
     page: &Page,
     ctx: &IrContext,
     tiers: &TierAnalyzer,
@@ -1125,7 +1134,7 @@ fn compile_page(
                 let failed = std::cell::RefCell::new(Vec::new());
                 let external = |x: &krate_ir::ir::External<'_>| {
                     let island = islands.get(&(x.module.to_owned(), x.span.start))?;
-                    let key = format!("{index}-{}", uses_cell.borrow().len());
+                    let key = format!("{}-{}", page.slug, uses_cell.borrow().len());
                     let props = server_props(island, x);
                     uses_cell.borrow_mut().push(IslandUse {
                         island: island.clone(),
@@ -1204,7 +1213,7 @@ fn compile_page(
         .filter(|(i, _)| Some(*i) != wrapper)
         .map(|(_, m)| m.path.to_owned())
         .collect();
-    inputs.extend(imported);
+    inputs.extend(tiers.local_inputs(imported));
     inputs.sort();
     inputs.dedup();
     CompiledPage {
