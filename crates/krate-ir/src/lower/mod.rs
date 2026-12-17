@@ -30,7 +30,7 @@ use oxc_ast::ast::{AssignmentTarget, BindingPattern, Class, Expression, Property
 use oxc_span::{GetSpan, Span};
 
 use crate::IrContext;
-use crate::analysis::{Api, ComponentId, DepAtom, FunctionRef, Library, Tier};
+use crate::analysis::{Api, ComponentId, DepAtom, FunctionRef, Imported, Library, Tier};
 use crate::ir::*;
 use crate::module::Module;
 use crate::modules::{Link, ModuleSet};
@@ -82,8 +82,27 @@ struct Frame<'a> {
     spread: Vec<CellId>,
 }
 
+/// Modules the embedder implements (`krate/content`): their imports are
+/// bound to the values it builds, instead of being linked or unresolved.
+/// Implementations live for one page, so they may record what the page
+/// reads.
+pub trait HostModules {
+    /// Whether an import specifier names a host module.
+    fn is_host_module(&self, specifier: &str) -> bool;
+
+    /// The value of an export of a host module (`"default"` and `"*"` for
+    /// default and namespace imports), or None when it has no such export.
+    fn export<'a>(
+        &self,
+        specifier: &str,
+        name: &str,
+        ev: &mut Evaluator<'a, '_>,
+    ) -> Option<Value<'a>>;
+}
+
 pub(crate) struct Lowerer<'a, 'm> {
     alloc: &'a Allocator,
+    hosts: Option<&'m dyn HostModules>,
     /// The page's modules; module i is the evaluator's `ModuleId(i)`.
     mods: Vec<&'m Module<'a>>,
     /// One realm for all of them.
@@ -145,7 +164,7 @@ pub fn compile_page<'a>(
     let mut modules: Vec<&Module<'a>> = layouts.to_vec();
     modules.push(page);
     entries.push(entry);
-    let mut lw = Lowerer::new(ctx, alloc, &modules, &[])?;
+    let mut lw = Lowerer::new(ctx, alloc, &modules, &[], None)?;
     // Layout i renders layout i + 1 (or the page) as its children.
     lw.pending_pages = (0..modules.len()).rev().map(|i| (i, entries[i])).collect();
     let root = lw.next_page().unwrap_or(&[]);
@@ -163,13 +182,25 @@ pub fn compile_page_in<'a>(
     page: usize,
     layouts: &[usize],
 ) -> Result<PageIr<'a>, CompileError> {
+    compile_page_with(ctx, alloc, set, page, layouts, None)
+}
+
+/// [`compile_page_in`] with host modules bound.
+pub fn compile_page_with<'a, 'm>(
+    ctx: &'m IrContext,
+    alloc: &'a Allocator,
+    set: &'m ModuleSet<'a>,
+    page: usize,
+    layouts: &[usize],
+    hosts: Option<&'m dyn HostModules>,
+) -> Result<PageIr<'a>, CompileError> {
     let mut chain: Vec<(usize, Entry<'a>)> = Vec::new();
     for &l in layouts {
         chain.push((l, entry_of(set.get(l))?));
     }
     chain.push((page, entry_of(set.get(page))?));
     let modules: Vec<&Module<'a>> = set.modules().iter().collect();
-    let mut lw = Lowerer::new(ctx, alloc, &modules, set.links())?;
+    let mut lw = Lowerer::new(ctx, alloc, &modules, set.links(), hosts)?;
     lw.pending_pages = chain.into_iter().rev().collect();
     let root = lw.next_page().unwrap_or(&[]);
     Ok(lw.finish(root))
@@ -183,7 +214,7 @@ pub fn compile_component<'a>(
     module: &Module<'a>,
     component: ComponentId,
 ) -> PageIr<'a> {
-    let mut lw = Lowerer::new(ctx, alloc, &[module], &[]).expect("no linked modules");
+    let mut lw = Lowerer::new(ctx, alloc, &[module], &[], None).expect("no linked modules");
     lw.pending_pages = vec![(0, Entry::Function(component))];
     let root = lw.next_page().unwrap_or(&[]);
     lw.finish(root)
@@ -195,6 +226,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         alloc: &'a Allocator,
         modules: &[&'m Module<'a>],
         links: &[Link<'a>],
+        hosts: Option<&'m dyn HostModules>,
     ) -> Result<Self, CompileError> {
         let host: Shared<'a> = Rc::new(RefCell::new(HostState::default()));
         host.borrow_mut().id_sites = modules
@@ -225,6 +257,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         }
         let mut lw = Lowerer {
             alloc,
+            hosts,
             mods: modules.to_vec(),
             linked: links.iter().map(|l| (l.from, l.specifier)).collect(),
             evaluator,
@@ -392,6 +425,21 @@ impl<'a, 'm> Lowerer<'a, 'm> {
     fn bind_imports(&mut self, m: usize) {
         let module = self.mods[m];
         for (sym, imp) in module.imports.iter() {
+            if let Some(hosts) = self.hosts
+                && hosts.is_host_module(imp.source)
+            {
+                let name = match imp.imported {
+                    Imported::Named(n) => n,
+                    Imported::Default => "default",
+                    Imported::Namespace => "*",
+                };
+                self.evaluator.set_module(krate_eval::ModuleId(m as u32));
+                if let Some(v) = hosts.export(imp.source, name, &mut self.evaluator) {
+                    self.ev(m).bind(sym, v);
+                    self.ev(m).mark_pure_callee(sym);
+                }
+                continue;
+            }
             if let Some(api) = imp.api() {
                 let v = self.api_value(m, api);
                 self.ev(m).bind(sym, v);

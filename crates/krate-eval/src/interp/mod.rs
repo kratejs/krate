@@ -383,6 +383,38 @@ impl<'a, 's> Evaluator<'a, 's> {
         Value::Object(o)
     }
 
+    /// A new plain object with data properties and getter properties (a
+    /// getter is a function value, typically a host function, called with
+    /// the object as `this` on each read). Data properties come first.
+    pub fn object_with_getters(
+        &mut self,
+        data: Vec<(String, Value<'a>)>,
+        getters: Vec<(String, Value<'a>)>,
+    ) -> Value<'a> {
+        let o = self.plain_object();
+        {
+            let mut d = o.borrow_mut();
+            for (k, v) in data {
+                d.props.insert(JsStr::from(k), Prop::data(v));
+            }
+            for (k, get) in getters {
+                d.props.insert(
+                    JsStr::from(k),
+                    Prop {
+                        slot: crate::value::Slot::Accessor {
+                            get: Some(get),
+                            set: None,
+                        },
+                        enumerable: true,
+                        writable: false,
+                        configurable: true,
+                    },
+                );
+            }
+        }
+        Value::Object(o)
+    }
+
     /// A new ordinary object with the given properties and prototype (an
     /// object or null; anything else is `Object.prototype`).
     pub fn object_with_proto(

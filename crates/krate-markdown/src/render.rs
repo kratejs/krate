@@ -83,6 +83,8 @@ pub struct Heading {
     pub id: String,
     /// The visible text.
     pub text: String,
+    /// The inner HTML as rendered (links, code, emphasis).
+    pub html: String,
 }
 
 /// A rendered document.
@@ -549,22 +551,26 @@ impl Writer<'_, '_> {
         let text = self.plain_text(&self.events[i + 1..end]);
         let n = level as u8;
         let text = collapse_ws(&self.plain.plain(&text));
-        if self.cfg.heading_anchors {
+        let id = if self.cfg.heading_anchors {
             let id = self.ids.unique(&text);
             let _ = write!(self.out, "<h{n} id=\"{}\">", escape::attr(&id));
-            self.headings.push(Heading { level: n, id, text });
+            id
         } else {
             let _ = write!(self.out, "<h{n}>");
-            self.headings.push(Heading {
-                level: n,
-                id: String::new(),
-                text,
-            });
-        }
+            String::new()
+        };
+        let start = self.out.len();
         let mut k = i + 1;
         while k < end {
             k = self.event(k);
         }
+        let html = self.out[start..].to_owned();
+        self.headings.push(Heading {
+            level: n,
+            id,
+            text,
+            html,
+        });
         let _ = writeln!(self.out, "</h{n}>");
         end + 1
     }

@@ -40,7 +40,9 @@ pub mod snapshot;
 
 pub use analysis::{ComponentId, Tier, TierConfig};
 pub use ir::PageIr;
-pub use lower::{CompileError, compile_component, compile_page, compile_page_in};
+pub use lower::{
+    CompileError, HostModules, compile_component, compile_page, compile_page_in, compile_page_with,
+};
 pub use module::{Module, ParseError};
 pub use modules::{FsLoader, Link, ModuleSet, SourceLoader};
 
