@@ -50,6 +50,9 @@ pub struct BuildOptions {
     /// Publish the pages that built when others failed (the build still
     /// reports failure).
     pub keep_going: bool,
+    /// Replace an output directory that a Krate build did not write
+    /// (its dotfiles are kept).
+    pub replace_out_dir: bool,
 }
 
 /// A built page.
@@ -146,6 +149,23 @@ impl Builder {
         }
     }
 
+    /// Where the build may publish: never over the project, its sources,
+    /// pages or public files.
+    pub fn publish_options(&self, opts: &BuildOptions) -> krate_bundler::publish::PublishOptions {
+        krate_bundler::publish::PublishOptions {
+            protected: vec![
+                self.root.clone(),
+                self.root.join("src"),
+                self.pages_dir(),
+                self.public_dir(),
+            ],
+            not_inside: vec![self.pages_dir(), self.public_dir()],
+            replace_unmarked: opts.replace_out_dir,
+            keep: Vec::new(),
+            base_path: String::new(),
+        }
+    }
+
     /// The bundler stage's configuration for this project.
     pub fn app_config(&self) -> Result<AppConfig, Vec<Diagnostic>> {
         let runtime_dist = runtime_dist(&self.root).ok_or_else(|| {
@@ -205,7 +225,8 @@ impl Builder {
         }
         timings.push(("routes", t.elapsed()));
 
-        let generation = krate_bundler::publish::Generation::begin(&app.out_dir)?;
+        let generation =
+            krate_bundler::publish::Generation::begin(&app.out_dir, &self.publish_options(opts))?;
         let staging = generation.dir().to_path_buf();
 
         // public/ first: build output of the same name wins.

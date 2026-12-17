@@ -74,6 +74,16 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
+    /// The publication rules for this project: the output may not hold
+    /// the project or its pages.
+    pub fn publish_options(&self) -> crate::publish::PublishOptions {
+        crate::publish::PublishOptions {
+            protected: vec![self.root.clone(), self.pages_dir.clone()],
+            not_inside: vec![self.pages_dir.clone()],
+            ..Default::default()
+        }
+    }
+
     /// The defaults for a project: src/pages, dist, the runtime from the
     /// project's node_modules (or `runtime_dist`).
     pub fn for_project(root: impl Into<PathBuf>, runtime_dist: impl Into<PathBuf>) -> Self {
@@ -368,7 +378,7 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
     if !cfg.publish {
         return build_into(cfg, bundler);
     }
-    let generation = crate::publish::Generation::begin(&cfg.out_dir)?;
+    let generation = crate::publish::Generation::begin(&cfg.out_dir, &cfg.publish_options())?;
     let mut staged = cfg.clone();
     staged.out_dir = generation.dir().to_path_buf();
     let out = build_into(&staged, bundler)?;

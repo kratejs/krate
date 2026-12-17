@@ -1,5 +1,5 @@
 //! `krate-rs build [dir] [--config <path>] [--out-dir <path>] [--mode <name>]
-//! [--precompress] [--no-summary] [--keep-going]`.
+//! [--precompress] [--no-summary] [--keep-going] [--replace-out-dir]`.
 //!
 //! Exit codes as `krate build`: 0 when the site was built and published,
 //! 1 for a config error or a failed build (the previous output is kept).
@@ -17,7 +17,7 @@ const C_BOLD: &str = "\x1b[1m";
 const C_DIM: &str = "\x1b[90m";
 const C_RESET: &str = "\x1b[0m";
 
-const USAGE: &str = "Usage: krate build [dir] [--config <path>] [--out-dir <path>] [--mode <name>] [--precompress] [--no-summary] [--keep-going]\n\nCompile the project to static output.\nPrints a per-route size table (gzip); --no-summary hides it. --keep-going publishes the pages that built when others failed (the build still fails).\n";
+const USAGE: &str = "Usage: krate build [dir] [--config <path>] [--out-dir <path>] [--mode <name>] [--precompress] [--no-summary] [--keep-going] [--replace-out-dir]\n\nCompile the project to static output.\nPrints a per-route size table (gzip); --no-summary hides it. --keep-going publishes the pages that built when others failed (the build still fails).\nThe output directory is only replaced when a Krate build wrote it; --replace-out-dir allows replacing another directory (its dotfiles are kept).\nFiles in the output that no build wrote (.git, CNAME) are kept.\n";
 
 pub fn run(argv: &[String]) -> ExitCode {
     if argv.iter().skip(1).any(|a| a == "--help" || a == "-h") {
@@ -25,10 +25,11 @@ pub fn run(argv: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let keep_going = argv.iter().any(|a| a == "--keep-going");
+    let replace_out_dir = argv.iter().any(|a| a == "--replace-out-dir");
     let no_summary = argv.iter().any(|a| a == "--no-summary");
     let args: Vec<String> = argv
         .iter()
-        .filter(|a| *a != "--keep-going")
+        .filter(|a| *a != "--keep-going" && *a != "--replace-out-dir")
         .cloned()
         .collect();
     let loaded = match load_command(&Invocation::from_process(args)) {
@@ -46,7 +47,10 @@ pub fn run(argv: &[String]) -> ExitCode {
         loaded.root,
         builder.out_dir().display()
     );
-    let result = builder.build(&BuildOptions { keep_going });
+    let result = builder.build(&BuildOptions {
+        keep_going,
+        replace_out_dir,
+    });
     let mut stderr = std::io::stderr().lock();
     match result {
         Ok(report) => {

@@ -19,6 +19,15 @@ fn runtime_built() -> bool {
         .is_file()
 }
 
+/// Missing prerequisites skip a test, except under `KRATE_REQUIRE_E2E=1`
+/// (CI), where they fail it.
+fn require_e2e() {
+    if std::env::var("KRATE_REQUIRE_E2E").is_ok_and(|v| v == "1") {
+        panic!("KRATE_REQUIRE_E2E=1: the runtime is not built (pnpm build)");
+    }
+    eprintln!("skipped: the runtime is not built");
+}
+
 fn write(root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -137,7 +146,7 @@ fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
 #[test]
 fn builds_routes_documents_and_site_files() {
     if !runtime_built() {
-        eprintln!("skipped: the runtime is not built");
+        require_e2e();
         return;
     }
     let root = project("site");
@@ -196,7 +205,7 @@ fn builds_routes_documents_and_site_files() {
 #[test]
 fn output_is_the_same_on_every_thread_count() {
     if !runtime_built() {
-        eprintln!("skipped: the runtime is not built");
+        require_e2e();
         return;
     }
     let mut snaps = Vec::new();
@@ -223,7 +232,7 @@ fn output_is_the_same_on_every_thread_count() {
 #[test]
 fn a_failed_build_keeps_the_previous_output() {
     if !runtime_built() {
-        eprintln!("skipped: the runtime is not built");
+        require_e2e();
         return;
     }
     let root = project("failure");
@@ -254,7 +263,7 @@ fn a_failed_build_keeps_the_previous_output() {
 #[test]
 fn images_and_icons_in_pages() {
     if !runtime_built() {
-        eprintln!("skipped: the runtime is not built");
+        require_e2e();
         return;
     }
     let root = project("builtins");
@@ -336,4 +345,77 @@ fn images_and_icons_in_pages() {
     }
     assert_eq!(open.matches('=').count(), 8, "{svg}");
     assert!(svg.ends_with("><path d=\"M3 9l9-7 9 7\" /></svg>"), "{svg}");
+}
+
+/// An output path that is, or holds, the project is refused before
+/// anything is written, and the sources survive.
+#[test]
+fn never_publishes_over_the_project() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("over-project");
+    link_runtime(&root);
+    let name = root.file_name().unwrap().to_string_lossy().into_owned();
+    for out in [
+        "src".to_owned(),
+        ".".to_owned(),
+        format!("../{name}"),
+        "..".to_owned(),
+        "src/pages/out".to_owned(),
+        "public".to_owned(),
+        root.display().to_string(),
+    ] {
+        let mut cfg = config(&root);
+        cfg.out_dir = out.clone();
+        let err = Builder::for_project(&root, cfg)
+            .build(&BuildOptions::default())
+            .expect_err(&out);
+        assert!(
+            err.diagnostics
+                .iter()
+                .any(|d| d.message.contains("publishing would delete it")),
+            "{out}: {:#?}",
+            err.diagnostics
+        );
+        assert!(root.join("src/pages/index.tsx").is_file(), "{out}");
+        assert!(root.join("public/robots-extra.txt").is_file(), "{out}");
+    }
+}
+
+/// A rebuild keeps the files of the output no build wrote (a gh-pages
+/// checkout, a CNAME) and refuses a directory a build did not write.
+#[test]
+fn keeps_user_files_in_the_output() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("user-files");
+    link_runtime(&root);
+    write(&root, "dist/notes.txt", "mine\n");
+    let err = builder(&root)
+        .build(&BuildOptions::default())
+        .expect_err("an unmarked dist is not replaced");
+    assert!(
+        err.diagnostics
+            .iter()
+            .any(|d| d.message.contains("not written by a Krate build")),
+        "{:#?}",
+        err.diagnostics
+    );
+    assert_eq!(read(&root, "dist/notes.txt"), "mine\n");
+    std::fs::remove_file(root.join("dist/notes.txt")).unwrap();
+    builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    write(&root, "dist/.git/HEAD", "ref: refs/heads/gh-pages\n");
+    write(&root, "dist/CNAME", "example.com\n");
+    builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    assert_eq!(read(&root, "dist/.git/HEAD"), "ref: refs/heads/gh-pages\n");
+    assert_eq!(read(&root, "dist/CNAME"), "example.com\n");
+    assert!(root.join("dist/index.html").is_file());
 }

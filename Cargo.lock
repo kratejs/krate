@@ -1364,10 +1364,12 @@ dependencies = [
  "rolldown_error",
  "rolldown_utils",
  "rustc-hash",
+ "rustix",
  "scraper",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "tokio",
 ]
 

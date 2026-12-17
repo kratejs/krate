@@ -2,37 +2,190 @@
 //!
 //! A build writes into a staging directory next to the output directory
 //! (same filesystem), checks it, and only then swaps it in place of the
-//! previous output with two renames. Until the swap the previous output
-//! is untouched, so a failed build leaves it intact, a reader never sees
-//! HTML from one build next to assets of another, and files of routes
-//! that no longer exist go with the old generation.
+//! previous output. Until the swap the previous output is untouched, so a
+//! failed build leaves it intact, and a reader never sees HTML from one
+//! build next to assets of another.
+//!
+//! Safety rules:
+//!
+//! - The output may not be, or contain, a directory the build reads (the
+//!   project root, its sources, pages or public files).
+//! - A previous output is only replaced when it carries the marker a Krate
+//!   build writes (`.krate/publish.json`, or the older
+//!   `.krate/manifest.json`), or is empty. Anything else fails with a
+//!   diagnostic unless [`PublishOptions::replace_unmarked`] is set.
+//! - Only files a previous build wrote are removed. `.krate/publish.json`
+//!   lists them; every other file of the previous output (a `.git`
+//!   directory for gh-pages, a `CNAME`, anything copied in by hand) is
+//!   carried into the new generation unless the build writes a file of the
+//!   same name. Without a file list (an older marker, or
+//!   `replace_unmarked`) the top-level dotfiles and the names in
+//!   [`PublishOptions::keep`] are carried over.
+//!
+//! The swap is atomic where the OS has an exchange rename (Linux
+//! `renameat2(RENAME_EXCHANGE)`, macOS `renamex_np(RENAME_SWAP)`).
+//! Elsewhere, and when the output is a mount point or a symlink, the
+//! output is updated in place: the new files are renamed over the old
+//! ones one by one, then the files the previous list names and the new one
+//! does not are removed. A symlinked output is never replaced by a
+//! directory.
+//!
+//! Concurrency: a lock file beside the output (`.krate-<name>.lock`)
+//! serializes builds into the same output for the whole generation. Once
+//! the lock is held, staging directories that an interrupted build left
+//! (`.<name>.next-*`, `.<name>.prev-*`) are removed: nothing else can be
+//! using them. That sweep is the cleanup for a build killed by a signal,
+//! so no process-wide signal handler is installed.
 
-use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use krate_diag::Diagnostic;
+
+/// The marker and file list of a published generation, relative to it.
+pub const MARKER: &str = ".krate/publish.json";
+/// The manifest earlier Krate builds wrote; also accepted as a marker.
+const LEGACY_MARKER: &str = ".krate/manifest.json";
+
+/// How a generation may replace the previous output.
+#[derive(Clone, Debug, Default)]
+pub struct PublishOptions {
+    /// Directories the output may not be, contain, or be inside of (the
+    /// project root is checked only for being or containing the output's
+    /// parent chain, see [`check_target`]).
+    pub protected: Vec<PathBuf>,
+    /// Directories the output may not be inside of (pages and public).
+    pub not_inside: Vec<PathBuf>,
+    /// Replace an existing output that has no Krate marker.
+    pub replace_unmarked: bool,
+    /// Top-level names carried over when the previous output has no file
+    /// list (dotfiles always are).
+    pub keep: Vec<String>,
+    /// The base path pages are served under ("" or "/docs"), for the
+    /// reference check.
+    pub base_path: String,
+}
+
+/// How a generation was published.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Published {
+    /// There was no previous output.
+    Created,
+    /// Exchanged with the previous output in one atomic rename.
+    Swapped,
+    /// Two renames (the OS has no exchange rename).
+    Renamed,
+    /// Written into the existing output file by file.
+    InPlace,
+}
 
 /// A generation being built.
 #[derive(Debug)]
 pub struct Generation {
     target: PathBuf,
     staging: PathBuf,
+    opts: PublishOptions,
     published: bool,
+    /// Held for the life of the generation.
+    _lock: std::fs::File,
+}
+
+/// The paths a generation uses beside its target.
+struct Siblings {
+    parent: PathBuf,
+    name: String,
+}
+
+impl Siblings {
+    fn of(target: &Path) -> Result<Self, Vec<Diagnostic>> {
+        let parent = target.parent().filter(|p| !p.as_os_str().is_empty());
+        let (Some(parent), Some(name)) = (parent, target.file_name()) else {
+            return Err(vec![Diagnostic::error(format!(
+                "the output directory {} has no parent directory",
+                target.display()
+            ))]);
+        };
+        Ok(Siblings {
+            parent: parent.to_path_buf(),
+            name: name.to_string_lossy().into_owned(),
+        })
+    }
+
+    fn lock(&self) -> PathBuf {
+        self.parent.join(format!(".krate-{}.lock", self.name))
+    }
+
+    /// `<parent>/.<name>.<kind>-<pid>-<nanos>`: unique, on one filesystem.
+    fn unique(&self, kind: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        self.parent.join(format!(
+            ".{}.{kind}-{}-{nanos}",
+            self.name,
+            std::process::id()
+        ))
+    }
+
+    /// Staging directories of earlier builds into this target.
+    fn stale(&self) -> Vec<PathBuf> {
+        let prefixes = [
+            format!(".{}.next-", self.name),
+            format!(".{}.prev-", self.name),
+        ];
+        std::fs::read_dir(&self.parent)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                let n = e.file_name();
+                let n = n.to_string_lossy();
+                prefixes.iter().any(|p| n.starts_with(p.as_str()))
+            })
+            .map(|e| e.path())
+            .collect()
+    }
+}
+
+fn err(msg: impl Into<String>) -> Vec<Diagnostic> {
+    vec![Diagnostic::error(msg)]
 }
 
 impl Generation {
-    /// Starts a generation that will replace `target`.
-    pub fn begin(target: &Path) -> Result<Self, Vec<Diagnostic>> {
-        let staging = sibling(target, "next")?;
-        std::fs::create_dir_all(&staging).map_err(|e| {
-            vec![Diagnostic::error(format!(
-                "cannot create {}: {e}",
-                staging.display()
-            ))]
-        })?;
+    /// Starts a generation that will replace `target`: checks the target,
+    /// takes the output lock (waiting for another build into the same
+    /// output) and creates the staging directory.
+    pub fn begin(target: &Path, opts: &PublishOptions) -> Result<Self, Vec<Diagnostic>> {
+        let target = std::path::absolute(target).unwrap_or_else(|_| target.to_path_buf());
+        let target = normalize(&target);
+        check_target(&target, opts)?;
+        let sib = Siblings::of(&target)?;
+        std::fs::create_dir_all(&sib.parent)
+            .map_err(|e| err(format!("cannot create {}: {e}", sib.parent.display())))?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(sib.lock())
+            .map_err(|e| err(format!("cannot open {}: {e}", sib.lock().display())))?;
+        lock.lock()
+            .map_err(|e| err(format!("cannot lock {}: {e}", sib.lock().display())))?;
+        // Holding the lock, no other build is using these.
+        for stale in sib.stale() {
+            let _ = std::fs::remove_dir_all(stale);
+        }
+        check_previous(&target, opts)?;
+        let staging = sib.unique("next");
+        std::fs::create_dir_all(&staging)
+            .map_err(|e| err(format!("cannot create {}: {e}", staging.display())))?;
         Ok(Generation {
-            target: target.to_path_buf(),
+            target,
             staging,
+            opts: opts.clone(),
             published: false,
+            _lock: lock,
         })
     }
 
@@ -41,10 +194,15 @@ impl Generation {
         &self.staging
     }
 
+    /// The output directory being replaced.
+    pub fn target(&self) -> &Path {
+        &self.target
+    }
+
     /// Checks the staged output and swaps it in. On error nothing changes
     /// and the staging directory is removed.
-    pub fn publish(mut self) -> Result<(), Vec<Diagnostic>> {
-        let missing = missing_references(&self.staging);
+    pub fn publish(mut self) -> Result<Published, Vec<Diagnostic>> {
+        let missing = missing_references_under(&self.staging, &self.opts.base_path);
         if !missing.is_empty() {
             return Err(missing
                 .into_iter()
@@ -55,32 +213,56 @@ impl Generation {
                 })
                 .collect());
         }
-        let previous = if self.target.exists() {
-            let prev = sibling(&self.target, "prev")?;
-            std::fs::rename(&self.target, &prev).map_err(|e| {
-                vec![Diagnostic::error(format!(
-                    "cannot move the previous output {} aside: {e}",
-                    self.target.display()
-                ))]
-            })?;
-            Some(prev)
-        } else {
-            None
-        };
-        if let Err(e) = std::fs::rename(&self.staging, &self.target) {
-            if let Some(prev) = &previous {
-                let _ = std::fs::rename(prev, &self.target);
+        let new_files = list_files(&self.staging)
+            .map_err(|e| err(format!("reading {}: {e}", self.staging.display())))?;
+        write_marker(&self.staging, &new_files)
+            .map_err(|e| err(format!("writing the output marker: {e}")))?;
+        let previous = check_previous(&self.target, &self.opts)?;
+        let how = match previous {
+            Previous::Missing => {
+                rename_retrying(&self.staging, &self.target)
+                    .map_err(|e| err(format!("cannot publish {}: {e}", self.target.display())))?;
+                Published::Created
             }
-            return Err(vec![Diagnostic::error(format!(
-                "cannot publish {}: {e}",
-                self.target.display()
-            ))]);
-        }
+            Previous::Directory { listed, symlink } => {
+                carry_over(
+                    &self.target,
+                    &self.staging,
+                    listed.as_ref(),
+                    &self.opts.keep,
+                )
+                .map_err(|e| {
+                    err(format!(
+                        "cannot keep the files of {}: {e}",
+                        self.target.display()
+                    ))
+                })?;
+                let swapped = if symlink {
+                    None
+                } else {
+                    swap(&self.staging, &self.target)
+                };
+                match swapped {
+                    Some(how) => {
+                        // The staging path now holds the previous output.
+                        let _ = std::fs::remove_dir_all(&self.staging);
+                        how
+                    }
+                    None => {
+                        in_place(&self.staging, &self.target, listed.as_ref()).map_err(|e| {
+                            err(format!(
+                                "cannot publish into {}: {e}",
+                                self.target.display()
+                            ))
+                        })?;
+                        let _ = std::fs::remove_dir_all(&self.staging);
+                        Published::InPlace
+                    }
+                }
+            }
+        };
         self.published = true;
-        if let Some(prev) = previous {
-            let _ = std::fs::remove_dir_all(prev);
-        }
-        Ok(())
+        Ok(how)
     }
 }
 
@@ -92,30 +274,338 @@ impl Drop for Generation {
     }
 }
 
-/// `<parent>/.<name>.<kind>-<pid>-<nanos>`: a unique directory beside
-/// `target`, so renames stay on one filesystem.
-fn sibling(target: &Path, kind: &str) -> Result<PathBuf, Vec<Diagnostic>> {
-    let parent = target.parent().filter(|p| !p.as_os_str().is_empty());
-    let (Some(parent), Some(name)) = (parent, target.file_name()) else {
-        return Err(vec![Diagnostic::error(format!(
-            "the output directory {} has no parent directory",
-            target.display()
-        ))]);
+/// What is at the output path.
+enum Previous {
+    Missing,
+    /// An empty, marked or (with `replace_unmarked`) any directory. With a
+    /// file list, the files the build that wrote it published.
+    Directory {
+        listed: Option<BTreeSet<String>>,
+        symlink: bool,
+    },
+}
+
+fn check_previous(target: &Path, opts: &PublishOptions) -> Result<Previous, Vec<Diagnostic>> {
+    let meta = match std::fs::symlink_metadata(target) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Previous::Missing),
+        Err(e) => return Err(err(format!("cannot read {}: {e}", target.display()))),
     };
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    Ok(parent.join(format!(
-        ".{}.{kind}-{}-{nanos}",
-        name.to_string_lossy(),
-        std::process::id()
-    )))
+    let symlink = meta.file_type().is_symlink();
+    if !target.is_dir() {
+        return Err(vec![
+            Diagnostic::error(format!(
+                "the output path {} exists and is not a directory",
+                target.display()
+            ))
+            .with_hint("set outDir to a directory the build may own"),
+        ]);
+    }
+    if let Some(listed) = read_marker(target) {
+        return Ok(Previous::Directory {
+            listed: Some(listed),
+            symlink,
+        });
+    }
+    let empty = std::fs::read_dir(target)
+        .map(|mut d| d.next().is_none())
+        .unwrap_or(false);
+    if empty || target.join(LEGACY_MARKER).is_file() || opts.replace_unmarked {
+        return Ok(Previous::Directory {
+            listed: None,
+            symlink,
+        });
+    }
+    Err(vec![
+        Diagnostic::error(format!(
+            "the output directory {} has files but was not written by a Krate build; it was left as it is",
+            target.display()
+        ))
+        .with_code("KR8020")
+        .with_hint(
+            "point outDir at a new or empty directory, or pass --replace-out-dir to let the build replace it (dotfiles are kept)",
+        ),
+    ])
+}
+
+/// Refuses an output that would replace a directory the build reads.
+pub fn check_target(target: &Path, opts: &PublishOptions) -> Result<(), Vec<Diagnostic>> {
+    let out = resolve(target);
+    let refuse = |what: &Path, how: &str| {
+        vec![
+            Diagnostic::error(format!(
+                "the output directory {} {how} {}; publishing would delete it",
+                target.display(),
+                what.display()
+            ))
+            .with_code("KR8021")
+            .with_hint("set outDir (or --out-dir) to a directory of its own, such as dist"),
+        ]
+    };
+    if out.parent().is_none() {
+        return Err(refuse(&out, "is the filesystem root, which contains"));
+    }
+    for p in &opts.protected {
+        let p = resolve(p);
+        if out == p {
+            return Err(refuse(&p, "is"));
+        }
+        if p.starts_with(&out) {
+            return Err(refuse(&p, "contains"));
+        }
+    }
+    for p in &opts.not_inside {
+        let p = resolve(p);
+        if out.starts_with(&p) {
+            return Err(refuse(&p, "is inside"));
+        }
+    }
+    Ok(())
+}
+
+/// The real path of `p`: the longest existing prefix canonicalized (symlinks
+/// resolved), the rest normalized.
+fn resolve(p: &Path) -> PathBuf {
+    let abs = normalize(&std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
+    let mut rest = Vec::new();
+    let mut cur = abs.as_path();
+    loop {
+        if let Ok(real) = std::fs::canonicalize(cur) {
+            let mut out = real;
+            for c in rest.iter().rev() {
+                out.push(c);
+            }
+            return out;
+        }
+        match (cur.parent(), cur.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                cur = parent;
+            }
+            _ => return abs,
+        }
+    }
+}
+
+/// `.` and `..` removed lexically.
+fn normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Every file under `dir`, relative, with `/`.
+fn list_files(dir: &Path) -> io::Result<BTreeSet<String>> {
+    fn walk(base: &Path, dir: &Path, out: &mut BTreeSet<String>) -> io::Result<()> {
+        for e in std::fs::read_dir(dir)? {
+            let e = e?;
+            let ty = e.file_type()?;
+            let p = e.path();
+            if ty.is_dir() {
+                walk(base, &p, out)?;
+            } else {
+                out.insert(rel(base, &p));
+            }
+        }
+        Ok(())
+    }
+    let mut out = BTreeSet::new();
+    walk(dir, dir, &mut out)?;
+    Ok(out)
+}
+
+fn rel(base: &Path, p: &Path) -> String {
+    p.strip_prefix(base)
+        .unwrap_or(p)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+fn write_marker(dir: &Path, files: &BTreeSet<String>) -> io::Result<()> {
+    let mut files = files.clone();
+    files.insert(MARKER.to_owned());
+    let text = serde_json::json!({ "version": 1, "files": files });
+    let path = dir.join(MARKER);
+    std::fs::create_dir_all(path.parent().unwrap_or(dir))?;
+    std::fs::write(path, format!("{text:#}\n"))
+}
+
+/// The file list of a published generation.
+fn read_marker(dir: &Path) -> Option<BTreeSet<String>> {
+    let text = std::fs::read(dir.join(MARKER)).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&text).ok()?;
+    Some(
+        v.get("files")?
+            .as_array()?
+            .iter()
+            .filter_map(|f| f.as_str().map(str::to_owned))
+            .collect(),
+    )
+}
+
+/// Moves the files of the previous output that no build wrote into the
+/// staging directory, unless the new build wrote the same path.
+fn carry_over(
+    old: &Path,
+    staging: &Path,
+    listed: Option<&BTreeSet<String>>,
+    keep: &[String],
+) -> io::Result<()> {
+    match listed {
+        Some(listed) => carry_unlisted(old, old, staging, listed),
+        None => {
+            for e in std::fs::read_dir(old)? {
+                let e = e?;
+                let name = e.file_name().to_string_lossy().into_owned();
+                let dotfile = name.starts_with('.') && name != ".krate";
+                if dotfile || keep.iter().any(|k| k.trim_matches('/') == name) {
+                    let to = staging.join(&name);
+                    if std::fs::symlink_metadata(&to).is_err() {
+                        rename_retrying(&e.path(), &to)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn carry_unlisted(
+    base: &Path,
+    dir: &Path,
+    staging: &Path,
+    listed: &BTreeSet<String>,
+) -> io::Result<()> {
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        let p = e.path();
+        let r = rel(base, &p);
+        if r == ".krate" || r.starts_with(".krate/") {
+            continue;
+        }
+        let to = staging.join(&r);
+        let exists = std::fs::symlink_metadata(&to).is_ok();
+        if e.file_type()?.is_dir() {
+            let prefix = format!("{r}/");
+            let has_listed = listed
+                .range(prefix.clone()..)
+                .next()
+                .is_some_and(|f| f.starts_with(&prefix));
+            if !has_listed && !exists {
+                // Nothing in it is the build's: moved whole (`.git`).
+                rename_retrying(&p, &to)?;
+            } else {
+                carry_unlisted(base, &p, staging, listed)?;
+            }
+        } else if !listed.contains(&r) && !exists {
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            rename_retrying(&p, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Exchanges `staging` and `target` atomically: None when the OS or the
+/// filesystem cannot (the caller updates in place).
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+fn swap(staging: &Path, target: &Path) -> Option<Published> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    renameat_with(CWD, staging, CWD, target, RenameFlags::EXCHANGE)
+        .ok()
+        .map(|()| Published::Swapped)
+}
+
+/// Without an exchange rename: the previous output moved aside and the
+/// staging directory moved in, retried while a file is busy (Windows).
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+fn swap(staging: &Path, target: &Path) -> Option<Published> {
+    let sib = Siblings::of(target).ok()?;
+    let prev = sib.unique("prev");
+    rename_retrying(target, &prev).ok()?;
+    if rename_retrying(staging, target).is_err() {
+        let _ = std::fs::rename(&prev, target);
+        return None;
+    }
+    // The caller removes `staging`: put the previous output there.
+    let _ = std::fs::rename(&prev, staging);
+    Some(Published::Renamed)
+}
+
+/// Writes the staged files over the output one by one, then removes the
+/// files the previous generation listed that the new one does not have.
+fn in_place(staging: &Path, target: &Path, listed: Option<&BTreeSet<String>>) -> io::Result<()> {
+    let new_files = list_files(staging)?;
+    for f in &new_files {
+        let to = target.join(f);
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if to.is_dir() {
+            std::fs::remove_dir_all(&to)?;
+        }
+        rename_retrying(&staging.join(f), &to)?;
+    }
+    if let Some(listed) = listed {
+        for old in listed.difference(&new_files) {
+            let p = target.join(old);
+            match std::fs::remove_file(&p) {
+                Ok(()) => remove_empty_parents(target, &p),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn remove_empty_parents(root: &Path, file: &Path) {
+    let mut dir = file.parent();
+    while let Some(d) = dir {
+        if d == root || !d.starts_with(root) || std::fs::remove_dir(d).is_err() {
+            break;
+        }
+        dir = d.parent();
+    }
+}
+
+/// A rename, retried a few times when the OS reports the file busy (a
+/// scanner or an open handle on Windows).
+fn rename_retrying(from: &Path, to: &Path) -> io::Result<()> {
+    let mut delay = Duration::from_millis(20);
+    for _ in 0..5 {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && cfg!(windows) => {
+                std::thread::sleep(delay);
+                delay *= 2;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    std::fs::rename(from, to)
 }
 
 /// Scripts and stylesheets under `/assets/` (the build's own output) that
 /// the staged pages load but the staged output lacks: (page, URL). Other
 /// URLs may be served by something else and are not checked.
 pub fn missing_references(dir: &Path) -> Vec<(String, String)> {
+    missing_references_under(dir, "")
+}
+
+/// [`missing_references`] for pages served under a base path ("/docs"):
+/// `/docs/assets/x.js` is the file `assets/x.js`.
+pub fn missing_references_under(dir: &Path, base_path: &str) -> Vec<(String, String)> {
+    let base = base_path.trim_end_matches('/');
     let mut pages = Vec::new();
     collect_html(dir, &mut pages);
     pages.sort();
@@ -124,13 +614,10 @@ pub fn missing_references(dir: &Path) -> Vec<(String, String)> {
         let Ok(html) = std::fs::read_to_string(&page) else {
             continue;
         };
-        let rel = page
-            .strip_prefix(dir)
-            .unwrap_or(&page)
-            .to_string_lossy()
-            .replace('\\', "/");
-        for url in local_asset_urls(&html) {
+        let rel = rel(dir, &page);
+        for url in local_asset_urls(&html, base) {
             let path = url.split(['?', '#']).next().unwrap_or("");
+            let path = path.strip_prefix(base).unwrap_or(path);
             if !dir.join(path.trim_start_matches('/')).is_file() {
                 out.push((rel.clone(), url));
             }
@@ -153,8 +640,9 @@ fn collect_html(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// `src`/`href` values of a page that name a `.js`, `.mjs` or `.css` file
-/// under `/assets/`.
-fn local_asset_urls(html: &str) -> Vec<String> {
+/// under `<base>/assets/`.
+fn local_asset_urls(html: &str, base: &str) -> Vec<String> {
+    let assets = format!("{base}/assets/");
     let mut out = Vec::new();
     for attr in ["src=\"", "href=\"", "data-krate-page=\""] {
         let mut rest = html;
@@ -163,7 +651,7 @@ fn local_asset_urls(html: &str) -> Vec<String> {
             let Some(end) = rest.find('"') else { break };
             let url = &rest[..end];
             let path = url.split(['?', '#']).next().unwrap_or("");
-            if path.starts_with("/assets/")
+            if path.starts_with(&assets)
                 && (path.ends_with(".js") || path.ends_with(".mjs") || path.ends_with(".css"))
                 && !out.iter().any(|u| u == url)
             {
@@ -173,4 +661,222 @@ fn local_asset_urls(html: &str) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(p: &Path, text: &str) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    fn publish(target: &Path, files: &[(&str, &str)], opts: &PublishOptions) -> Published {
+        let g = Generation::begin(target, opts).unwrap_or_else(|e| panic!("{e:#?}"));
+        for (f, t) in files {
+            write(&g.dir().join(f), t);
+        }
+        g.publish().unwrap_or_else(|e| panic!("{e:#?}"))
+    }
+
+    fn opts(root: &Path) -> PublishOptions {
+        PublishOptions {
+            protected: vec![root.to_path_buf(), root.join("src")],
+            not_inside: vec![root.join("src/pages"), root.join("public")],
+            ..Default::default()
+        }
+    }
+
+    fn project() -> tempfile::TempDir {
+        let t = tempfile::tempdir().unwrap();
+        write(&t.path().join("src/pages/index.tsx"), "page");
+        write(&t.path().join("public/a.txt"), "a");
+        t
+    }
+
+    #[test]
+    fn refuses_outputs_that_hold_the_project() {
+        let t = project();
+        let root = t.path();
+        for bad in [
+            root.to_path_buf(),
+            root.join("src"),
+            root.join("src/pages"),
+            root.join("src/pages/out"),
+            root.join("public/dist"),
+            root.join("x/../src"),
+            root.parent().unwrap().to_path_buf(),
+            PathBuf::from("/"),
+        ] {
+            let e = Generation::begin(&bad, &opts(root)).expect_err(&bad.display().to_string());
+            assert!(
+                e[0].message.contains("publishing would delete it"),
+                "{bad:?}: {e:#?}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.join("src/pages/index.tsx")).unwrap(),
+            "page"
+        );
+        // A symlink to the project is the project.
+        #[cfg(unix)]
+        {
+            let link = root.parent().unwrap().join(format!(
+                "{}-link",
+                root.file_name().unwrap().to_string_lossy()
+            ));
+            std::os::unix::fs::symlink(root, &link).unwrap();
+            let e = Generation::begin(&link, &opts(root));
+            let _ = std::fs::remove_file(&link);
+            assert!(e.is_err());
+        }
+        assert!(Generation::begin(&root.join("dist"), &opts(root)).is_ok());
+    }
+
+    #[test]
+    fn refuses_to_replace_an_unmarked_directory() {
+        let t = project();
+        let out = t.path().join("dist");
+        write(&out.join("notes.txt"), "mine");
+        let e = Generation::begin(&out, &opts(t.path())).expect_err("unmarked");
+        assert!(
+            e[0].message.contains("not written by a Krate build"),
+            "{e:#?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(out.join("notes.txt")).unwrap(),
+            "mine"
+        );
+        // Allowed: the dotfiles are kept, the rest replaced.
+        write(&out.join(".git/HEAD"), "ref");
+        let mut o = opts(t.path());
+        o.replace_unmarked = true;
+        publish(&out, &[("index.html", "new")], &o);
+        assert!(!out.join("notes.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(out.join(".git/HEAD")).unwrap(),
+            "ref"
+        );
+        // An empty directory is fine.
+        let empty = t.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        publish(&empty, &[("index.html", "x")], &opts(t.path()));
+    }
+
+    #[test]
+    fn keeps_files_no_build_wrote() {
+        let t = project();
+        let out = t.path().join("dist");
+        let o = opts(t.path());
+        assert_eq!(
+            publish(&out, &[("index.html", "1"), ("old/index.html", "1")], &o),
+            Published::Created
+        );
+        write(&out.join(".git/HEAD"), "ref");
+        write(&out.join("CNAME"), "example.com");
+        write(&out.join("old/extra.txt"), "mine");
+        write(&out.join("index.html.bak"), "mine");
+        let how = publish(&out, &[("index.html", "2"), ("CNAME", "build")], &o);
+        if cfg!(target_os = "linux") {
+            assert_eq!(how, Published::Swapped);
+        }
+        let files = list_files(&out).unwrap();
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        assert_eq!(
+            files,
+            [
+                ".git/HEAD",
+                ".krate/publish.json",
+                "CNAME",
+                "index.html",
+                "index.html.bak",
+                "old/extra.txt"
+            ]
+        );
+        // The build wins for a path it writes; the stale route is gone.
+        assert_eq!(std::fs::read_to_string(out.join("CNAME")).unwrap(), "build");
+        assert_eq!(
+            std::fs::read_to_string(out.join("index.html")).unwrap(),
+            "2"
+        );
+        let sib = Siblings::of(&out).unwrap();
+        assert!(sib.stale().is_empty());
+    }
+
+    #[test]
+    fn sweeps_stale_staging_and_updates_symlinked_outputs_in_place() {
+        let t = project();
+        let o = opts(t.path());
+        let real = t.path().join("real-dist");
+        publish(&real, &[("index.html", "1"), ("gone.html", "1")], &o);
+        write(&real.join("keep.txt"), "mine");
+        let stale = t.path().join(".dist.next-1-2");
+        write(&stale.join("x"), "x");
+        #[cfg(unix)]
+        {
+            let link = t.path().join("dist");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert_eq!(
+                publish(&link, &[("index.html", "2")], &o),
+                Published::InPlace
+            );
+            assert!(
+                std::fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert_eq!(
+                std::fs::read_to_string(real.join("index.html")).unwrap(),
+                "2"
+            );
+            assert!(!real.join("gone.html").exists());
+            assert_eq!(
+                std::fs::read_to_string(real.join("keep.txt")).unwrap(),
+                "mine"
+            );
+            assert!(!stale.exists());
+        }
+    }
+
+    #[test]
+    fn concurrent_generations_serialize() {
+        let t = project();
+        let out = t.path().join("dist");
+        let o = opts(t.path());
+        std::thread::scope(|s| {
+            for i in 0..4 {
+                let (out, o) = (&out, &o);
+                s.spawn(move || {
+                    let g = Generation::begin(out, o).unwrap();
+                    let text = format!("{i}");
+                    write(&g.dir().join("index.html"), &text);
+                    write(&g.dir().join("assets/a.js"), &text);
+                    std::thread::sleep(Duration::from_millis(20));
+                    g.publish().unwrap();
+                });
+            }
+        });
+        let a = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let b = std::fs::read_to_string(out.join("assets/a.js")).unwrap();
+        assert_eq!(a, b);
+        let sib = Siblings::of(&out).unwrap();
+        assert!(sib.stale().is_empty());
+    }
+
+    #[test]
+    fn base_path_references() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        write(
+            &d.join("index.html"),
+            "<script type=\"module\" src=\"/docs/assets/a.js\"></script><link href=\"/docs/assets/b.css\">",
+        );
+        write(&d.join("assets/a.js"), "");
+        assert_eq!(
+            missing_references_under(d, "/docs"),
+            vec![("index.html".to_owned(), "/docs/assets/b.css".to_owned())]
+        );
+    }
 }
