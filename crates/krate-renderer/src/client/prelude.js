@@ -1213,7 +1213,7 @@ function hasBindings(props) {
     Object.getOwnPropertyDescriptor(props, key)?.get);
 }
 
-function builtTag(props, tag, make) {
+function builtTag(props, tag, make, bind) {
   const live = hasBindings(props);
   const mount = () => {
     const f = document.createDocumentFragment();
@@ -1228,7 +1228,9 @@ function builtTag(props, tag, make) {
       if (n && n !== c.end && n.nodeType === 1 &&
           (n.localName === tag || (tag === 'svg' && n.localName === 'span'))) {
         c.next = n.nextSibling;
-        if (live || n.localName !== tag) n.replaceWith(mount());
+        if (tag === 'svg' && !iconAssets.has(props.name) && !live) return;
+        if (live && bind) bind(n);
+        else if (live || n.localName !== tag) n.replaceWith(mount());
         return;
       }
       adoptValue(withVNodes(make), c);
@@ -1237,9 +1239,32 @@ function builtTag(props, tag, make) {
 }
 
 export function syntaxHighlight(props) {
-  return builtTag(props, 'pre', () => h('pre', { class: () => props.lang ? 'chroma' : null },
-    h('code', { class: () => props.lang ? 'language-' + props.lang : null },
-      () => String(props.children ?? '').trim())));
+  const text = () => String(props.children ?? '').trim();
+  const make = () => h('pre', {
+    class: () => props.lang ? 'chroma' : null,
+    'data-highlight-lines': () => props.highlight || null,
+  }, h('code', { class: () => props.lang ? 'language-' + props.lang : null }, text));
+  return builtTag(props, 'pre', make, (pre) => {
+    const code = pre.querySelector('code');
+    if (!code) return;
+    let previous;
+    krateTrackNode(pre, createEffect(() => {
+      const current = text();
+      const lang = props.lang;
+      if (lang) {
+        pre.className = 'chroma';
+        code.className = 'language-' + lang;
+      } else {
+        pre.removeAttribute('class');
+        code.removeAttribute('class');
+      }
+      if (props.highlight) pre.setAttribute('data-highlight-lines', props.highlight);
+      else pre.removeAttribute('data-highlight-lines');
+      // Keep highlighted tokens until the source changes.
+      if (previous !== current && (previous !== undefined || !code.childElementCount)) code.textContent = current;
+      previous = current;
+    }));
+  });
 }
 
 // The build supplies sanitized SVGs for statically discoverable names.

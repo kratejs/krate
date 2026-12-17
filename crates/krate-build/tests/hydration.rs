@@ -62,6 +62,7 @@ export default function Page() {
     <div>
       <Image src="/hero.png" width={400} alt="hero" />
       <Icon name="lucide:home" class="icon" />
+      <aside><SyntaxHighlight lang="ts" highlight={n() ? "1" : ""}>{" const preserved = true; "}</SyntaxHighlight></aside>
       <section>
         <Image src={n() ? "/hero.png?v=2" : "/hero.png"} width={400} alt="live" />
         <Icon name={n() ? "second" : "first"} class="live" size={20+n()} />
@@ -109,6 +110,7 @@ export default function Page() {
         "{v}"
     );
     assert_eq!(v["preserved"], true, "{v}");
+    assert_eq!(v["highlight"], "1", "{v}");
     assert_eq!(v["picture"], true, "{v}");
     assert_eq!(v["svg"], true, "{v}");
     assert_eq!(v["errors"], serde_json::json!([]), "{v}");

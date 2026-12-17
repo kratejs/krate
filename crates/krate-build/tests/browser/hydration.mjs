@@ -28,6 +28,7 @@ page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
 await page.addInitScript(() => {
   const observe = new MutationObserver(() => {
     window.originalPicture ||= document.querySelector('picture');
+    window.originalToken ||= document.querySelector('aside pre code span');
     window.originalIcon ||= document.querySelector('svg.icon');
   });
   observe.observe(document, { childList: true, subtree: true });
@@ -42,7 +43,8 @@ const initial = await page.evaluate(() => [
 await page.click('#b');
 await page.click('#b');
 const out = await page.evaluate(() => ({
-  preserved: window.originalPicture === document.querySelector('picture') && window.originalIcon === document.querySelector('svg.icon'),
+  highlight: document.querySelector('aside pre')?.dataset.highlightLines,
+  preserved: !!window.originalToken && window.originalToken === document.querySelector('aside pre code span') && window.originalPicture === document.querySelector('picture') && window.originalIcon === document.querySelector('svg.icon'),
   live: [
     !!document.querySelector('svg.live rect'),
     !!document.querySelector('svg.mounted circle'),

@@ -203,7 +203,7 @@ impl<'a> Lowerer<'a, '_> {
                     highlight,
                 };
                 let text = match (code_str, &code) {
-                    (Some(s), _) => Node::Text(s),
+                    (Some(s), _) => Node::Text(s.trim()),
                     (None, Some(c)) => {
                         let region = self.region(&c.deps, c.expr, c.span);
                         self.unresolved += u32::from(c.value.is_none());
@@ -218,19 +218,21 @@ impl<'a> Lowerer<'a, '_> {
                     }
                     (None, None) => Node::Text(""),
                 };
-                let code_class = match lang {
-                    Some(l) => self.str(&format!("chroma language-{l}")),
-                    None => "chroma",
+                let class = |name| -> &'a [Attr<'a>] {
+                    if lang.is_none() {
+                        return &[];
+                    }
+                    self.alloc.alloc_slice_copy(&[Attr {
+                        name: "class",
+                        value: AttrValue::Static(name),
+                    }])
                 };
                 let code_el = Element {
                     tag: "code",
                     ns: Namespace::Html,
                     hoistable: false,
                     slot: None,
-                    attrs: self.alloc.alloc_slice_copy(&[Attr {
-                        name: "class",
-                        value: AttrValue::Static(code_class),
-                    }]),
+                    attrs: class(self.str(&format!("language-{}", lang.unwrap_or_default()))),
                     spreads: &[],
                     bindings: &[],
                     content: Content::Children(self.nodes(vec![text])),
@@ -241,10 +243,7 @@ impl<'a> Lowerer<'a, '_> {
                     ns: Namespace::Html,
                     hoistable: false,
                     slot: None,
-                    attrs: self.alloc.alloc_slice_copy(&[Attr {
-                        name: "class",
-                        value: AttrValue::Static("chroma"),
-                    }]),
+                    attrs: class("chroma"),
                     spreads: &[],
                     bindings: &[],
                     content: Content::Children(self.nodes(vec![code_node])),
