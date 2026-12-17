@@ -289,9 +289,11 @@ impl Images {
             cache_cap: 2 << 30,
             base_path: String::new(),
             pool: OnceLock::new(),
+            // One resized copy per thread is alive at a time; eight keep the
+            // largest sources (512 MB decode limit) well inside a few GB.
             threads: std::thread::available_parallelism()
                 .map_or(2, |n| n.get())
-                .min(4),
+                .min(8),
             limits: SourceLimits::default(),
             imported: std::sync::OnceLock::new(),
         }
@@ -1358,7 +1360,10 @@ fn encode_png(img: &RgbaImage) -> Result<Vec<u8>, String> {
     }
     {
         let mut enc = png::Encoder::new(&mut out, w, h);
-        enc.set_compression(png::Compression::High);
+        // zlib level 6 with each row's filter chosen by entropy: faster than
+        // level 9 and smaller (photos shrink by about a tenth).
+        enc.set_deflate_compression(png::DeflateCompression::Level(6));
+        enc.set_filter(png::Filter::MinEntropy);
         if paletted {
             // Sorted palette: the output depends only on the pixels.
             let mut order: Vec<usize> = (0..palette.len()).collect();
