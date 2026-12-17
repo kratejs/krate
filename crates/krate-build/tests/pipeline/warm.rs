@@ -89,7 +89,7 @@ fn cached_stylesheet_publishes_its_font() {
             write(
                 root,
                 "src/pages/index.tsx",
-                "import '../style.css'; export default function Page(){return <div>text</div>}",
+                "import '../style.css'; export default function Page(){return <div onClick={() => {}}>text</div>}",
             );
             write(
                 root,
@@ -303,7 +303,7 @@ fn cached_forwarded_icon_is_available_to_the_client() {
                 "src/pages/index.tsx",
                 r#"
                 function Badge({symbol}) { return <Icon name={symbol}/> }
-                export default function Page(){return <Badge symbol="mark"/>}"#,
+                export default function Page(){return <div><Badge symbol="mark"/><button onClick={() => {}}>b</button></div>}"#,
             );
         },
         |_, first| check(first),

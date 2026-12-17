@@ -2389,6 +2389,11 @@ fn write_page(
         Some(h) => h.document(&c.page, &doc),
         None => default_document(&doc),
     };
+    let html = if cfg.minify {
+        crate::html_min::minify(&html)
+    } else {
+        html
+    };
     write_file(&cfg.out_dir.join(&c.page.html_file), html.as_bytes())?;
     Ok(BuiltPage {
         route: c.page.route.clone(),

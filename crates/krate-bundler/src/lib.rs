@@ -27,6 +27,7 @@ pub mod bundler;
 pub mod cache;
 pub mod client;
 mod decorators;
+mod html_min;
 pub mod islands;
 mod links;
 pub mod params;

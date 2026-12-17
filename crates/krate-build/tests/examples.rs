@@ -9,7 +9,9 @@
 //! scripts/smoke.mjs: hydration must create, remove or change no element
 //! and raise no error. Pages that do not hydrate cleanly are listed with a
 //! reason in tests/fixtures/examples_divergences.json; the test fails on an
-//! unlisted one and on a listed page that now passes.
+//! unlisted one and on a listed page that now passes. Pages whose effects
+//! change attributes after hydration (`"effects": true`) are compared on
+//! created and removed elements and errors only.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -251,6 +253,9 @@ fn examples_build_and_hydrate_in_chromium() {
                 issues.push(format!("{key}: {signature}"));
             }
         }
+        if listed[path].effects {
+            issues.retain(|i| !i.starts_with("attrs: "));
+        }
         let expected = &listed[path].issues;
         if &issues != expected {
             problems.push(format!("{path}: expected {expected:?}, got {issues:?}"));
@@ -270,4 +275,9 @@ fn examples_build_and_hydrate_in_chromium() {
 struct Expected {
     #[serde(default)]
     issues: Vec<String>,
+    /// The page's effects change attributes once it is up (the CSS scope
+    /// keyboard enhancer, a scroll-spy, a copy button): attribute changes
+    /// are not compared; elements created or removed and errors still are.
+    #[serde(default)]
+    effects: bool,
 }

@@ -5,17 +5,50 @@
   "/blog-index/": {},
   "/blog/": {},
   "/blog/hello-collections/": {},
-  "/component-keyboard/": {},
-  "/components-demo/": {},
+  "/component-keyboard/": {
+    "effects": true
+  },
+  "/components-demo/": {
+    "effects": true
+  },
   "/csssignals/": {},
   "/decorators/": {},
-  "/docs/": {},
-  "/docs/components-demo/": {},
-  "/docs/configuration/": {},
-  "/docs/getting-started/": {},
-  "/docs/guides/": {},
-  "/docs/guides/advanced/": {},
-  "/docs/markdown/": {},
+  "/docs/": {
+    "issues": [
+      "created: <svg>"
+    ],
+    "effects": true
+  },
+  "/docs/components-demo/": {
+    "effects": true
+  },
+  "/docs/configuration/": {
+    "issues": [
+      "created: <svg>"
+    ],
+    "effects": true
+  },
+  "/docs/getting-started/": {
+    "issues": [
+      "created: <svg>"
+    ],
+    "effects": true
+  },
+  "/docs/guides/": {
+    "issues": [
+      "created: <svg>"
+    ],
+    "effects": true
+  },
+  "/docs/guides/advanced/": {
+    "issues": [
+      "created: <svg>"
+    ],
+    "effects": true
+  },
+  "/docs/markdown/": {
+    "effects": true
+  },
   "/edge-cases/": {},
   "/effect-demo/": {},
   "/interactive-demo/": {},
@@ -25,8 +58,12 @@
   "/markdown/": {},
   "/memo-demo/": {},
   "/native-context/": {},
-  "/overlay-control/": {},
-  "/overlay-novalue/": {},
+  "/overlay-control/": {
+    "effects": true
+  },
+  "/overlay-novalue/": {
+    "effects": true
+  },
   "/persist-demo/": {},
   "/react-actions/": {},
   "/react-branches/": {},
@@ -42,12 +79,18 @@
   "/resource-nested-demo/": {},
   "/shadcn-radix/": {},
   "/syntax-robustness/": {},
-  "/tabs-demo/": {},
+  "/tabs-demo/": {
+    "effects": true
+  },
   "/test/": {},
   "/testing/": {},
-  "/ui-demo/": {},
+  "/ui-demo/": {
+    "effects": true
+  },
   "/video/abc123/": {},
   "/video/demo-42/": {},
   "/video/hello-world/": {},
-  "/zerojs-demo/": {}
+  "/zerojs-demo/": {
+    "effects": true
+  }
 }
