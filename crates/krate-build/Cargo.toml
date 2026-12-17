@@ -9,6 +9,9 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+blake3 = "1.8"
+brotli = "9"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 krate-bundler.workspace = true
 krate-config.workspace = true
 krate-css.workspace = true
@@ -16,3 +19,9 @@ krate-diag.workspace = true
 krate-frontend.workspace = true
 krate-ir.workspace = true
 krate-renderer.workspace = true
+rayon = "1"
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+
+[dev-dependencies]

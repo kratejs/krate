@@ -4,6 +4,9 @@
 //! Until Stage 7, a build is the bundler stage's: pages compiled, bundled
 //! by tier and written with a minimal document (krate_bundler::app).
 
+pub mod precompress;
+pub mod site;
+
 use std::path::{Path, PathBuf};
 
 use krate_bundler::{AppConfig, AppOutput, RolldownBundler, build_app};
