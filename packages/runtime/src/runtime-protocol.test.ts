@@ -214,6 +214,6 @@ describe('adopting server innerHTML', () => {
       c,
     );
     expect(host.querySelector('#a')).toBe(p);
-    expect(host.querySelectorAll('p').length).toBe(1);
+    expect(host.querySelectorAll('p')).toHaveLength(1);
   });
 });

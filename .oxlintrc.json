@@ -37,6 +37,7 @@
     "crates/krate-bundler/assets/preact-render-to-string.js",
     "packages/benchmark/fixtures/**",
     "crates/*/tests/fixtures/**",
+    "crates/krate-highlight/tests/corpus/**",
     "crates/krate-ir/tests/ir/**",
     "examples/native-tasks/src/lib/build.host.ts",
     "examples/src/pages/decorators.tsx",
@@ -356,6 +357,7 @@
         "crates/krate-css/src/tailwind/exec_config.js",
         "packages/compiler/internal/renderer/cssaria.js",
         "packages/compiler/internal/plugin/searchassets/search.js",
+        "crates/krate-build/assets/docs/search.js",
         "packages/base-docs-theme/src/chrome.tsx"
       ],
       "rules": {
