@@ -92,12 +92,65 @@ impl PageRequest {
 struct Pending {
     frames: Option<Frames>,
     got: HashMap<String, Frame>,
+    /// Where rendered holes are cached (PPR).
+    cache: Option<HoleCache>,
+}
+
+/// Caches the runtime holes of one page render (`ppr`).
+struct HoleCache {
+    app: Arc<App>,
+    route: String,
+    path: String,
+    prefix: String,
+    window: Duration,
+    epoch: u64,
+}
+
+impl HoleCache {
+    fn new(app: &Arc<App>, page: &Page, params: &Params, path: &str) -> Option<HoleCache> {
+        let window = app.ppr?;
+        Some(HoleCache {
+            app: app.clone(),
+            route: page.route.clone(),
+            path: normalize(path),
+            prefix: format!("hole\0{}", isr_key(page, params)),
+            window,
+            epoch: app.isr.epoch(),
+        })
+    }
+
+    fn key(&self, id: &str) -> String {
+        format!("{}\0{id}", self.prefix)
+    }
+
+    fn store(&self, f: &Frame) {
+        if !f.ok() || f.no_store || f.error.is_some() {
+            return;
+        }
+        let window = if f.revalidate > 0 {
+            Duration::from_secs(f.revalidate)
+        } else {
+            self.window
+        };
+        self.app.isr.put(
+            self.key(&f.id),
+            Entry {
+                body: Bytes::from(f.html.clone()),
+                route: self.route.clone(),
+                path: self.path.clone(),
+                tags: f.tags.clone(),
+                created: std::time::Instant::now(),
+                revalidate: window,
+            },
+            self.epoch,
+        );
+    }
 }
 
 impl Pending {
     async fn pull(&mut self) -> Option<Frame> {
         let f = self.frames.as_mut()?;
-        match f.next().await {
+        let frame: Option<Frame> = match f.next().await {
             Ok(Some(v)) => serde_json::from_value(v).ok(),
             Ok(None) => {
                 self.frames = None;
@@ -108,7 +161,11 @@ impl Pending {
                 self.frames = None;
                 None
             }
+        };
+        if let (Some(c), Some(f)) = (&self.cache, &frame) {
+            c.store(f);
         }
+        frame
     }
 
     async fn wait_for(&mut self, id: &str) -> Option<Frame> {
@@ -183,6 +240,7 @@ async fn start(
     Ok(Pending {
         frames: Some(Frames::new(res.into_body())),
         got: HashMap::new(),
+        cache: None,
     })
 }
 
@@ -565,10 +623,47 @@ pub async fn serve_page(
         }
         Mode::Ssr | Mode::Streaming => {
             let holes: Vec<String> = shell.holes().map(|(id, _)| id.to_owned()).collect();
-            let mut pending = match start(app, &page, &params, &req, &holes).await {
-                Ok(p) => p,
-                Err(e) => return unavailable(&e, &page.route),
+            // With PPR, cached holes are filled from the cache; stale ones
+            // are refreshed after the response.
+            let cache = HoleCache::new(app, &page, &params, &req.path);
+            let mut cached = HashMap::new();
+            let mut stale = Vec::new();
+            if let Some(c) = &cache {
+                for id in &holes {
+                    match app.isr.get(&c.key(id)) {
+                        Lookup::Fresh(e) => {
+                            cached.insert(id.clone(), cached_frame(id, &e));
+                        }
+                        Lookup::Stale(e) => {
+                            cached.insert(id.clone(), cached_frame(id, &e));
+                            stale.push(id.clone());
+                        }
+                        Lookup::Miss => {}
+                    }
+                }
+            }
+            let missing: Vec<String> = holes
+                .iter()
+                .filter(|h| !cached.contains_key(*h))
+                .cloned()
+                .collect();
+            let mut pending = if missing.is_empty() {
+                Pending {
+                    frames: None,
+                    got: HashMap::new(),
+                    cache: None,
+                }
+            } else {
+                match start(app, &page, &params, &req, &missing).await {
+                    Ok(p) => p,
+                    Err(e) => return unavailable(&e, &page.route),
+                }
             };
+            pending.got.extend(cached);
+            pending.cache = cache;
+            if !stale.is_empty() {
+                refresh_holes(app, &page, &params, &req, stale);
+            }
             let (tx, body) = Body::channel();
             let route = page.route.clone();
             tokio::spawn(async move {
@@ -580,6 +675,47 @@ pub async fn serve_page(
             html_response(StatusCode::OK, "no-store", body)
         }
     }
+}
+
+fn cached_frame(id: &str, e: &Entry) -> Frame {
+    Frame {
+        id: id.to_owned(),
+        html: String::from_utf8_lossy(&e.body).into_owned(),
+        tags: e.tags.clone(),
+        ..Frame::default()
+    }
+}
+
+/// Renders stale PPR holes again in the background, once per hole.
+fn refresh_holes(
+    app: &Arc<App>,
+    page: &Arc<Page>,
+    params: &Params,
+    req: &PageRequest,
+    ids: Vec<String>,
+) {
+    let Some(cache) = HoleCache::new(app, page, params, &req.path) else {
+        return;
+    };
+    let guards: Vec<_> = ids
+        .into_iter()
+        .filter_map(|id| Some((app.isr.flight(&cache.key(&id)).try_lock_owned().ok()?, id)))
+        .collect();
+    if guards.is_empty() {
+        return;
+    }
+    let (app, page, params, req) = (app.clone(), page.clone(), params.clone(), req.clone());
+    tokio::spawn(async move {
+        let ids: Vec<String> = guards.iter().map(|(_, id)| id.clone()).collect();
+        match start(&app, &page, &params, &req, &ids).await {
+            Ok(mut p) => {
+                p.cache = Some(cache);
+                while p.pull().await.is_some() {}
+            }
+            Err(e) => eprintln!("  [krate] PPR refresh of {} failed: {e}", page.route),
+        }
+        drop(guards);
+    });
 }
 
 async fn serve_isr(

@@ -63,6 +63,8 @@ pub struct App {
     base_path: String,
     pub sidecar: Option<Sidecar>,
     pub isr: IsrCache,
+    /// `ppr`: how long rendered runtime holes are cached.
+    pub ppr: Option<Duration>,
     max_body: u64,
     middleware: Option<(PathBuf, Option<Vec<Pattern>>)>,
     public_dir: PathBuf,
@@ -241,6 +243,13 @@ impl Server {
             base_path: base,
             sidecar,
             isr: IsrCache::new(max_entries, max_bytes),
+            ppr: cfg.ppr.then(|| {
+                Duration::from_secs(if cfg.ppr_revalidate > 0 {
+                    cfg.ppr_revalidate as u64
+                } else {
+                    60
+                })
+            }),
             max_body: if cfg.server.max_body_size > 0 {
                 cfg.server.max_body_size as u64
             } else {

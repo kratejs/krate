@@ -251,11 +251,17 @@ pub struct Running {
 
 impl Running {
     pub async fn start(root: &Path) -> Running {
+        Running::start_with(root, |_| {}).await
+    }
+
+    pub async fn start_with(root: &Path, edit: impl FnOnce(&mut krate_config::Config)) -> Running {
         let site = Arc::new(BuiltSite::open(&root.join("dist")).unwrap());
+        let mut cfg = config(root);
+        edit(&mut cfg);
         let server = Server::bind(
             ServeOptions {
                 root: root.to_path_buf(),
-                config: config(root),
+                config: cfg,
                 host: "127.0.0.1".into(),
                 port: 0,
                 log_requests: false,

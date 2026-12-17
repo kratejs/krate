@@ -420,3 +420,32 @@ async fn sidecar_requires_its_secret_and_stops_with_the_server() {
             .is_err()
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ppr_caches_runtime_holes() {
+    if !prerequisites() {
+        return;
+    }
+    let s = Running::start_with(fixture(), |c| {
+        c.ppr = true;
+        c.ppr_revalidate = 30;
+    })
+    .await;
+    let fast = |b: &str| {
+        let at = b.find("<p id=\"fast\">").unwrap();
+        b[at..at + b[at..].find("</p>").unwrap()].to_owned()
+    };
+    let first = get(&s.url("/stream/"), &[]).await.text();
+    assert!(first.contains("slow done"));
+    let t = std::time::Instant::now();
+    let second = get(&s.url("/stream/"), &[]).await.text();
+    // Both holes come from the cache: the same render, without the wait.
+    assert_eq!(fast(&first), fast(&second));
+    assert!(
+        t.elapsed() < Duration::from_millis(slow_ms()),
+        "{:?}",
+        t.elapsed()
+    );
+    assert!(second.contains("<p id=\"slow\">slow done</p>"));
+    s.stop().await;
+}
