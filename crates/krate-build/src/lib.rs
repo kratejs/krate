@@ -1206,15 +1206,10 @@ impl Builder {
         };
         let content_dts = types_dir.join("content.d.ts");
         let content_spec = content.map(|_| site::rel_import_spec(&bridge, &content_dts));
-        let mut text = site::env_bridge(
+        let text = site::env_bridge(
             &site::rel_import_spec(&bridge, &routes_dts),
             content_spec.as_deref(),
         );
-        // The ambient `krate/content` module rides along, so a project that
-        // includes only the bridge still types its content imports.
-        if let Some(c) = content {
-            text.push_str(&c.module_dts());
-        }
         write_if_changed(&bridge, &text)?;
         Ok(())
     }

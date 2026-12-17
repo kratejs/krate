@@ -891,7 +891,7 @@ export default function Item(props: { params: { id: string } }) {
 }
 
 #[test]
-fn the_env_bridge_declares_the_content_module() {
+fn the_env_bridge_references_the_content_module_once() {
     if !runtime_built() {
         require_e2e();
         return;
@@ -935,7 +935,8 @@ fn the_env_bridge_declares_the_content_module() {
         bridge.contains("import type { ContentTypes } from \"../.krate/types/content.js\";"),
         "{bridge}"
     );
-    assert!(bridge.ends_with(&ambient), "{bridge}");
+    assert!(bridge.contains(r#"/// <reference path="./krate-content.d.ts" />"#));
+    assert!(!bridge.contains("declare module"), "{bridge}");
     // A rebuild leaves the bridge as it was.
     let opts = krate_config::LoadOptions {
         command: "build".into(),
