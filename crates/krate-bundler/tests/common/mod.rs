@@ -70,7 +70,8 @@ pub fn read(root: &Path, rel: &str) -> String {
 pub fn root_html(html: &str) -> &str {
     let start = html.find("<div id=\"root\">").expect("root") + "<div id=\"root\">".len();
     let end = html
-        .rfind("</div>\n<script")
+        .rfind("</div>\n<template data-krate-loading>")
+        .or_else(|| html.rfind("</div>\n<script"))
         .or_else(|| html.rfind("</div>\n</body>"))
         .expect("root end");
     &html[start..end]

@@ -28,6 +28,7 @@ pub mod cache;
 pub mod client;
 mod decorators;
 pub mod islands;
+mod links;
 pub mod params;
 pub mod publish;
 pub mod react_ssr;

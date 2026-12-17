@@ -103,12 +103,61 @@ impl<'a> Lowerer<'a, '_> {
                 }
             }
             BuiltinKind::Link => {
+                // The router's attributes, as the runtime's server Link
+                // writes them: external links are marked, internal ones get
+                // prefetch, replace and scroll as data attributes.
+                let value = |name: &str| props.get(name).and_then(|e| e.value.clone());
+                let href = value("href");
+                let href = href.as_ref().and_then(|v| v.as_str()).unwrap_or("");
+                let no_base = matches!(value("basePath"), Some(Value::Bool(false)));
+                let external = no_base
+                    || [
+                        "http:",
+                        "https:",
+                        "mailto:",
+                        "tel:",
+                        "#",
+                        "javascript:",
+                        "//",
+                    ]
+                    .iter()
+                    .any(|p| href.starts_with(p))
+                    || value("target").as_ref().and_then(|v| v.as_str()) == Some("_blank")
+                    || props.get("download").is_some();
+                let mut extra = Vec::new();
+                if external {
+                    extra.push(("data-krate-external", ""));
+                    if no_base {
+                        extra.push(("data-krate-no-base", ""));
+                    }
+                } else {
+                    extra.push(("data-krate-link", ""));
+                    if !matches!(value("prefetch"), Some(Value::Bool(false))) {
+                        extra.push(("data-prefetch", ""));
+                    }
+                    if value("replace").as_ref().is_some_and(is_truthy) {
+                        extra.push(("data-krate-replace", ""));
+                    }
+                    if matches!(value("scroll"), Some(Value::Bool(false))) {
+                        extra.push(("data-krate-scroll", "false"));
+                    }
+                }
+                let span = el.span;
                 props.entries.retain(|e| {
                     !matches!(
                         e.name,
                         "prefetch" | "replace" | "scroll" | "basePath" | "passHref"
                     )
                 });
+                let at = props
+                    .entries
+                    .iter()
+                    .position(|e| e.name == "href")
+                    .map_or(0, |i| i + 1);
+                for (i, (name, v)) in extra.into_iter().enumerate() {
+                    let entry = self.synthetic(name, v, span);
+                    props.entries.insert(at + i, entry);
+                }
                 self.intrinsic_with_props(m, "a", el, scope, props, &mut render);
                 if let Some(Node::Element(a)) = render.first()
                     && let Content::Children(c) = a.content

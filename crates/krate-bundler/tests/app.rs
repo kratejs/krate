@@ -455,3 +455,47 @@ fn pages_without_client_work_ship_no_scripts() {
     assert!(!page("/app").scripts.is_empty());
     assert!(!page("/effect").scripts.is_empty());
 }
+
+#[test]
+fn links_carry_router_attributes_base_path_and_loading_ui() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("links");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { createSignal } from '@krate/runtime';
+export default function P() {
+  const [n, setN] = createSignal(0);
+  return <nav><Link href="/" id="home">H</Link><Link href="/b/" replace scroll={false} prefetch={false} id="b">B</Link><Link href="https://example.org/" id="ext">E</Link><button onClick={() => setN(n() + 1)}>{n()}</button></nav>;
+}"#,
+    );
+    write(
+        &root,
+        "src/pages/b.tsx",
+        "export default function B() { return <p>b</p>; }",
+    );
+    write(
+        &root,
+        "src/pages/loading.tsx",
+        "export default function L() { return <p class=\"spin\">Loading</p>; }",
+    );
+    let mut cfg = config(&root);
+    cfg.base_path = "/sub".into();
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let html = read(&cfg.out_dir, "index.html");
+    assert!(html.contains(r#"<a href="/sub/" data-krate-link="" data-prefetch="" id="home" aria-current="page" data-krate-active="exact">"#), "{html}");
+    assert!(html.contains(r#"<a href="/sub/b/" data-krate-link="" data-krate-replace="" data-krate-scroll="false" id="b">"#), "{html}");
+    assert!(
+        html.contains(r#"<a href="https://example.org/" data-krate-external="" id="ext">"#),
+        "{html}"
+    );
+    // loading.tsx, outside the root, for the router.
+    assert!(
+        html.contains(r#"<template data-krate-loading><p class="spin">Loading</p></template>"#),
+        "{html}"
+    );
+    assert!(!root_html(&html).contains("data-krate-loading"), "{html}");
+}

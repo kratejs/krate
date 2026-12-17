@@ -389,6 +389,9 @@ pub struct CompiledPage {
     pub scope_css: String,
     #[serde(default)]
     pub scope_aria: bool,
+    /// The rendered loading.tsx the router shows during a slow navigation.
+    #[serde(default)]
+    pub loading_html: String,
     /// The stylesheets the page's modules import, in execution order (for
     /// a page that ships no entry, whose bundle would tell).
     #[serde(default)]
@@ -602,6 +605,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 &compiler,
                 cfg.hooks.as_deref(),
                 cfg.hosts.as_deref(),
+                loading_module(&p.source, &cfg.pages_dir).as_deref(),
             );
             if let Some(cache) = &cfg.cache
                 && !c.diagnostics.iter().any(|d| d.severity == Severity::Error)
@@ -1136,6 +1140,7 @@ fn compile_page(
     compiler: &ClientCompiler,
     hooks: Option<&dyn PageHooks>,
     hosts: Option<&dyn crate::sources::HostProvider>,
+    loading: Option<&Path>,
 ) -> CompiledPage {
     let mut diagnostics = Vec::new();
     let host_modules = hosts.map(|h| h.for_page(&page.html_file));
@@ -1166,6 +1171,14 @@ fn compile_page(
             Err(_) => {}
         }
     }
+    // The nearest loading.tsx, shown by the router while a navigation
+    // from this page is pending.
+    let loading_id = loading.and_then(|path| {
+        let p = path.to_string_lossy().into_owned();
+        let src = compiler.read(&p).ok()?;
+        let src = compiler.prepare(&p, src);
+        set.add_entry(&alloc, &p, &src, &ctx.tiers).ok()
+    });
     // A page with props renders through a wrapper module that passes
     // them, so the page is evaluated as it is called in the browser.
     let wrapper = match (&page.props, entry) {
@@ -1215,6 +1228,7 @@ fn compile_page(
             || crate::client::is_asset(m.path)
             || (server_only && Some(i) == entry)
             || Some(i) == wrapper
+            || Some(i) == loading_id
         {
             continue;
         }
@@ -1335,6 +1349,7 @@ fn compile_page(
     let mut scope_css = String::new();
     let mut scope_aria = false;
     let mut client_static = false;
+    let mut loading_html = String::new();
     if let Some(entry) = entry {
         let m = set.get(entry);
         let route = krate_frontend::graph::route_exports(m.program, m.source, m.path);
@@ -1391,6 +1406,25 @@ fn compile_page(
                     layout_ids.len(),
                 );
                 body = html;
+                if let Some(l) = loading_id
+                    && let Ok(lir) = krate_ir::compile_page_with(
+                        ctx,
+                        &alloc,
+                        &set,
+                        l,
+                        &[],
+                        host_modules.as_deref(),
+                    )
+                {
+                    loading_html = krate_renderer::html::render_document_parts(
+                        lir.root,
+                        HtmlOptions::default(),
+                        render_hooks_of,
+                        lir.page,
+                        0,
+                    )
+                    .0;
+                }
                 // Runtime components make a prerendered page a streaming one:
                 // only they render per request, unless one cannot be
                 // rendered on its own (then the whole page does).
@@ -1481,12 +1515,32 @@ fn compile_page(
         scope_css,
         scope_aria,
         client_static,
+        loading_html,
         stylesheets: if client_static {
             page_stylesheets(&set, &layout_ids, entry, tiers)
         } else {
             Vec::new()
         },
     }
+}
+
+/// The nearest loading.tsx (or .ts, .jsx, .js) from a page's directory up
+/// to the pages directory.
+fn loading_module(page: &Path, pages_dir: &Path) -> Option<PathBuf> {
+    let mut dir = page.parent();
+    while let Some(d) = dir {
+        for ext in ["tsx", "ts", "jsx", "js"] {
+            let f = d.join(format!("loading.{ext}"));
+            if f.is_file() {
+                return Some(f);
+            }
+        }
+        if d == pages_dir || !d.starts_with(pages_dir) {
+            break;
+        }
+        dir = d.parent();
+    }
+    None
 }
 
 /// The stylesheets a page's modules import, in the order the browser
@@ -2227,7 +2281,7 @@ fn write_page(
     }
 
     // Island hosts.
-    let mut body = c.body.clone();
+    let mut body = crate::links::mark(&c.body, &c.page.route, &cfg.base_path);
     for u in &c.islands {
         if u.key.is_empty() {
             continue;
@@ -2301,6 +2355,14 @@ fn write_page(
     if c.per_request && c.holes.is_empty() {
         body = format!("<!--krate:hole:page-->{body}<!--/krate:hole:page-->");
     }
+    let script = if c.loading_html.is_empty() {
+        script
+    } else {
+        format!(
+            "<template data-krate-loading>{}</template>\n{script}",
+            c.loading_html
+        )
+    };
     // Labels of scopes with a widget role get keyboard and ARIA support,
     // before the page's modules run.
     let script = if c.scope_aria {

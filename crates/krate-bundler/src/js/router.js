@@ -10,6 +10,12 @@ const assets = script.dataset.kratePage.slice(0, script.dataset.kratePage.indexO
 const positions = new Map();
 let sequence = history.state?.krateEntry ?? 0;
 let mounted = sequence;
+// Documents fetched ahead of a navigation (hover, focus), by URL.
+const prefetched = new Map();
+const PREFETCH_DELAY = 65;
+const LOADING_DELAY = 100;
+// Head elements that belong to a page and follow it on navigation.
+const PAGE_HEAD = 'meta[name]:not([name=viewport]):not([name=krate-build]), meta[property], link[rel=canonical], link[rel=alternate], link[rel=prev], link[rel=next], script[type="application/ld+json"], style:not([data-krate-boot])';
 
 function restore(url, key) {
   const pos = positions.get(key);
@@ -23,10 +29,80 @@ function restore(url, key) {
   scrollTo(0, 0);
 }
 
-function pushEntry(url) {
+function pushEntry(url, replace) {
   positions.set(mounted, [scrollX, scrollY]);
-  history.pushState({ krateEntry: ++sequence }, '', url);
+  history[replace ? 'replaceState' : 'pushState']({ krateEntry: ++sequence }, '', url);
   return sequence;
+}
+
+function fetchDocument(url, signal) {
+  const key = url.href.split('#')[0];
+  const hit = prefetched.get(key);
+  prefetched.delete(key);
+  if (hit && Date.now() - hit.at < 30000) return hit.text;
+  return fetch(url, { signal }).then((response) => {
+    if (!response.ok || response.redirected || !response.headers.get('content-type')?.includes('text/html')) throw new Error('Expected same-origin HTML');
+    return response.text();
+  });
+}
+
+function prefetch(link) {
+  const url = new URL(link.href, location.href);
+  const key = url.href.split('#')[0];
+  if (url.origin !== location.origin || prefetched.has(key) || key === location.href.split('#')[0]) return;
+  const text = fetch(url, { headers: { 'X-Krate-Prefetch': '1' } }).then((response) => {
+    if (!response.ok || response.redirected || !response.headers.get('content-type')?.includes('text/html')) throw new Error('Expected same-origin HTML');
+    return response.text();
+  });
+  text.catch(() => prefetched.delete(key));
+  prefetched.set(key, { at: Date.now(), text });
+  // Its entry module loads too, so the navigation only swaps.
+  text.then((html) => {
+    const page = /data-krate-page="([^"]+)"/.exec(html)?.[1];
+    if (page && page.startsWith(assets) && !document.querySelector(`link[rel=modulepreload][href="${page}"]`)) {
+      const l = document.createElement('link');
+      l.rel = 'modulepreload';
+      l.href = page;
+      document.head.append(l);
+    }
+  }, () => {});
+}
+
+// The page's own head elements (description, canonical, og:*, styles)
+// follow it: those the next page lacks go, its new ones come in.
+function syncHead(doc) {
+  const next = [...doc.head.querySelectorAll(PAGE_HEAD)];
+  const keep = new Set();
+  for (const el of document.head.querySelectorAll(PAGE_HEAD)) {
+    const same = next.find((n) => !keep.has(n) && n.isEqualNode(el));
+    if (same) keep.add(same);
+    else el.remove();
+  }
+  for (const el of next) if (!keep.has(el)) document.head.append(document.importNode(el, true));
+}
+
+// loading.tsx: shown when a navigation is still pending after a moment.
+let loadingNodes = [];
+let loadingTimer;
+function beginLoading() {
+  clearTimeout(loadingTimer);
+  loadingTimer = setTimeout(() => {
+    const tpl = document.querySelector('template[data-krate-loading]');
+    if (!tpl || loadingNodes.length) return;
+    const frag = tpl.content.cloneNode(true);
+    loadingNodes = [...frag.childNodes];
+    document.body.append(frag);
+  }, LOADING_DELAY);
+}
+function endLoading() {
+  clearTimeout(loadingTimer);
+  for (const n of loadingNodes) n.remove();
+  loadingNodes = [];
+}
+function syncLoading(doc) {
+  for (const t of document.querySelectorAll('template[data-krate-loading]')) t.remove();
+  const next = doc.querySelector('template[data-krate-loading]');
+  if (next) document.getElementById('root').after(document.importNode(next, true));
 }
 
 function identity(host) {
@@ -70,31 +146,37 @@ function restoreFocus(active) {
   }
 }
 
-async function navigate(url, push, key) {
+async function navigate(url, push, key, opts = {}) {
   const origin = location.href;
   pending?.abort();
   const controller = new AbortController();
   pending = controller;
+  beginLoading();
   try {
-    const response = await fetch(url, { signal: controller.signal });
-    if (!response.ok || response.redirected || !response.headers.get('content-type')?.includes('text/html')) throw new Error('Expected same-origin HTML');
-    const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+    const text = await fetchDocument(url, controller.signal);
+    const doc = new DOMParser().parseFromString(text, 'text/html');
     if (controller.signal.aborted) return;
     const page = doc.querySelector(selector)?.dataset.kratePage;
     const next = doc.getElementById('root');
-    if (!next || !page || !page.startsWith(assets)) throw new Error('Missing page entry');
-    const entry = await import(page);
+    if (!next || (page && !page.startsWith(assets))) throw new Error('Missing page root');
+    // A page with nothing to hydrate has no entry: it is swapped in as it is.
+    const entry = page ? await import(page) : null;
     if (controller.signal.aborted || location.href !== (push ? origin : url.href)) return;
-    mounted = push ? pushEntry(url) : key;
+    mounted = push ? pushEntry(url, opts.replace) : key;
     for (const link of document.head.querySelectorAll('link[data-krate-style]')) link.remove();
     document.head.append(...doc.head.querySelectorAll('link[data-krate-style]'));
     document.title = doc.title;
+    syncHead(doc);
+    syncLoading(doc);
+    endLoading();
     const active = swap(next, current.pathname !== url.pathname);
     current = url;
-    dispose = entry.mount();
+    dispose = entry ? entry.mount() : () => {};
     restoreFocus(active);
-    restore(url, mounted);
+    if (opts.scroll === false && !url.hash) positions.delete(mounted);
+    else restore(url, mounted);
   } catch {
+    endLoading();
     if (!controller.signal.aborted && (location.href === origin || location.href === url.href)) location.assign(url.href);
   }
 }
@@ -112,15 +194,29 @@ async function start() {
     const url = new URL(link.href, location.href);
     if (url.origin !== location.origin || !/^https?:$/.test(url.protocol)) return;
     event.preventDefault();
-    if (url.pathname === current.pathname && url.search === current.search && url.hash) {
+    // A link to the page itself does not add a history entry.
+    const same = url.pathname === current.pathname && url.search === current.search;
+    const replace = link.hasAttribute('data-krate-replace') || (same && !url.hash);
+    if (same && url.hash) {
       pending?.abort();
-      mounted = pushEntry(url);
+      mounted = pushEntry(url, replace);
       current = url;
       restore(url, mounted);
       return;
     }
-    navigate(url, true);
+    navigate(url, true, undefined, { replace, scroll: link.getAttribute('data-krate-scroll') !== 'false' });
   });
+  // Links prefetch their page on hover or focus.
+  let hoverTimer;
+  const intent = (event) => {
+    const link = event.target.closest?.('a[data-prefetch]');
+    if (!link) return;
+    clearTimeout(hoverTimer);
+    hoverTimer = setTimeout(() => prefetch(link), event.type === 'focusin' ? 0 : PREFETCH_DELAY);
+  };
+  document.addEventListener('pointerover', intent);
+  document.addEventListener('focusin', intent);
+  document.addEventListener('pointerout', () => clearTimeout(hoverTimer));
   addEventListener('popstate', () => {
     pending?.abort();
     positions.set(mounted, [scrollX, scrollY]);
