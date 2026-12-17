@@ -22,12 +22,10 @@
 //!
 //! Concurrency: lookups and stores run on the page workers; the index of
 //! this build is behind a mutex and file digests are memoized for the
-//! build. At the end, [`DiskCache::finish`] writes the index only if it
-//! gets the writer lock without waiting (another process writing keeps
-//! its index; this build's objects stay valid, as they are content
-//! addressed). Objects no index references are retired, and deleted one
-//! build later, so a reader that loaded the previous index still finds
-//! every object it names.
+//! build. The project build lock covers stores through publication.
+//! Under the additional writer lock, finish retires unreferenced objects
+//! and removes them after another successful generation. Failed builds
+//! leave objects for the next sweep without advancing the generation.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -118,16 +116,19 @@ impl DiskCache {
         markdown: Arc<MarkdownEnv>,
     ) -> Self {
         let dir = root.join(".krate/cache/build");
-        let previous = std::fs::read(dir.join("index.json"))
+        let mut previous = std::fs::read(dir.join("index.json"))
             .ok()
             .and_then(|b| serde_json::from_slice::<Index>(&b).ok())
-            .filter(|i| i.version == VERSION && i.compiler == identity)
             .unwrap_or_default();
+        if previous.version != VERSION || previous.compiler != identity {
+            previous.pages.clear();
+            previous.modules.clear();
+            previous.bundles.clear();
+        }
         let current = Index {
             version: VERSION,
             compiler: identity.clone(),
-            generation: previous.generation + 1,
-            retired: previous.retired.clone(),
+            generation: previous.generation.saturating_add(1),
             ..Default::default()
         };
         DiskCache {
@@ -241,35 +242,48 @@ impl DiskCache {
             .chain(index.modules.values().cloned())
             .chain(index.bundles.values().map(|r| r.object.clone()))
             .collect();
-        // Objects the previous index used that this one does not are
-        // retired now; those retired before this build go.
-        let before: BTreeSet<String> = self
-            .previous
-            .pages
-            .values()
-            .map(|r| r.object.clone())
-            .chain(self.previous.modules.values().cloned())
-            .chain(self.previous.bundles.values().map(|r| r.object.clone()))
-            .collect();
-        let generation = index.generation;
-        index.retired.retain(|h, _| !live.contains(h));
-        for h in before.difference(&live) {
-            index.retired.entry(h.clone()).or_insert(generation);
+        // A failed build can leave objects that never appeared in an index.
+        let mut expired = Vec::new();
+        if let Ok(shards) = std::fs::read_dir(self.dir.join("objects")) {
+            for shard in shards.flatten() {
+                if !shard.file_type().is_ok_and(|t| t.is_dir()) {
+                    continue;
+                }
+                let Ok(files) = std::fs::read_dir(shard.path()) else {
+                    continue;
+                };
+                for file in files.flatten() {
+                    let path = file.path();
+                    let Some(hash) = path.file_stem().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    if live.contains(hash)
+                        || blake3::Hash::from_hex(hash).is_err()
+                        || path != self.object_path(hash)
+                    {
+                        continue;
+                    }
+                    if self
+                        .previous
+                        .retired
+                        .get(hash)
+                        .is_some_and(|g| *g < index.generation)
+                    {
+                        expired.push(path);
+                    } else {
+                        index.retired.insert(hash.to_owned(), index.generation);
+                    }
+                }
+            }
         }
-        let expired: Vec<String> = index
-            .retired
-            .iter()
-            .filter(|(_, g)| **g < generation)
-            .map(|(h, _)| h.clone())
-            .collect();
-        for h in &expired {
-            let _ = std::fs::remove_file(self.object_path(h));
-            index.retired.remove(h);
+        let Ok(bytes) = serde_json::to_vec(&index) else {
+            return;
+        };
+        if crate::precompress::write_atomic(&self.dir.join("index.json"), &bytes).is_ok() {
+            for path in expired {
+                let _ = std::fs::remove_file(path);
+            }
         }
-        if let Ok(bytes) = serde_json::to_vec(&index) {
-            let _ = crate::precompress::write_atomic(&self.dir.join("index.json"), &bytes);
-        }
-        let _ = lock.unlock();
     }
 
     /// Files a page read, with the image sources and local images of its
@@ -462,4 +476,64 @@ pub fn identity(root: &Path, runtime_dist: &Path, config: &krate_config::Config)
 /// value).
 pub fn disabled() -> bool {
     std::env::var("KRATE_NO_BUILD_CACHE").is_ok_and(|v| !v.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sweeps_abandoned_objects_across_identity_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cfg = krate_config::Config::default_for(root);
+        let _lock = crate::Builder::for_project(root, cfg.clone())
+            .lock()
+            .unwrap();
+        let images = Arc::new(Images::new(root, &root.join("public"), &cfg));
+        let markdown = Arc::new(MarkdownEnv::new(
+            &cfg,
+            root,
+            Arc::new(krate_highlight::Registry::new()),
+            None,
+        ));
+        let open =
+            |id: &str| DiskCache::open(root, id.into(), None, images.clone(), markdown.clone());
+        let keep = |cache: &DiskCache, text: &str| {
+            let hash = cache.put_object(text.as_bytes()).unwrap();
+            cache
+                .current
+                .lock()
+                .unwrap()
+                .modules
+                .insert(text.into(), hash.clone());
+            cache.object_path(&hash)
+        };
+        let first = open("one");
+        let old = keep(&first, "old");
+        let reused = keep(&first, "reused");
+        first.finish();
+
+        let abandoned = keep(&open("one"), "abandoned");
+        let second = open("two");
+        assert!(second.previous.modules.is_empty());
+        second.finish();
+        assert!(old.exists() && abandoned.exists());
+
+        let interrupted = open("three");
+        let writer = std::fs::File::options()
+            .write(true)
+            .open(first.dir.join("writer.lock"))
+            .unwrap();
+        writer.lock().unwrap();
+        interrupted.finish();
+        drop(writer);
+        assert!(old.exists() && abandoned.exists());
+
+        let third = open("three");
+        keep(&third, "reused");
+        third.finish();
+        assert!(reused.exists());
+        assert!(!old.exists() && !abandoned.exists());
+    }
 }
