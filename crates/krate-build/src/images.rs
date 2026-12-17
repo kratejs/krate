@@ -209,11 +209,15 @@ pub struct Images {
     remote_hosts: Vec<String>,
     jobs: Mutex<BTreeMap<Job, Slot>>,
     hits: Mutex<BTreeSet<Job>>,
+    /// The base path the site is served under ("" or "/docs").
+    base_path: String,
 }
 
 impl Images {
     pub fn new(root: &Path, public: &Path, cfg: &krate_config::Config) -> Self {
-        Self::with_options(root, public, Options::from_config(cfg)).with_remote_hosts(
+        let mut images = Self::with_options(root, public, Options::from_config(cfg));
+        images.base_path = crate::site::base_url_path(cfg);
+        images.with_remote_hosts(
             cfg.images
                 .remote_patterns
                 .iter()
@@ -231,6 +235,7 @@ impl Images {
             remote_hosts: Vec::new(),
             jobs: Mutex::default(),
             hits: Mutex::default(),
+            base_path: String::new(),
         }
     }
 
@@ -365,7 +370,7 @@ impl Images {
         let url = if remote {
             src.to_owned()
         } else {
-            format!("/{}", src.trim_start_matches('/'))
+            format!("{}/{}", self.base_path, src.trim_start_matches('/'))
         };
         img_attrs.push(("src".into(), url));
         img_attrs.push((
@@ -437,6 +442,7 @@ impl Images {
             out.push_str("/>");
             return Ok(Some(out));
         };
+        let srcset = |set: &VariantSet| srcset(&self.base_path, set);
         let fallback = p.fallback().map(srcset).unwrap_or_default();
         if !fallback.is_empty() {
             img_attrs.push(("srcset".into(), fallback.clone()));
@@ -469,6 +475,14 @@ impl Images {
 
     /// The file of a public-directory URL, inside the public directory.
     fn resolve(&self, src: &str) -> Result<PathBuf, String> {
+        // A URL already under the base path names the same file.
+        let src = if self.base_path.is_empty() {
+            src
+        } else {
+            src.strip_prefix(self.base_path.as_str())
+                .filter(|r| r.starts_with('/'))
+                .unwrap_or(src)
+        };
         let rel = src
             .split(['?', '#'])
             .next()
@@ -755,10 +769,10 @@ fn push_attrs(out: &mut String, attrs: &[(String, String)]) {
     }
 }
 
-fn srcset(set: &VariantSet) -> String {
+fn srcset(base_path: &str, set: &VariantSet) -> String {
     set.variants
         .iter()
-        .map(|v| format!("{URL_PREFIX}/{} {}w", v.file, v.width))
+        .map(|v| format!("{base_path}{URL_PREFIX}/{} {}w", v.file, v.width))
         .collect::<Vec<_>>()
         .join(", ")
 }

@@ -620,3 +620,162 @@ fn page_head_wins_wherever_layouts_put_theirs() {
         "{plain}"
     );
 }
+
+/// Root-relative URLs in the output (HTML attributes, srcset, stylesheet
+/// `url()`, script imports): (file, URL).
+fn root_relative_urls(dist: &Path) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (file, bytes) in snapshot(dist) {
+        let Ok(text) = String::from_utf8(bytes) else {
+            continue;
+        };
+        let mut push = |u: &str| {
+            let u = u.trim();
+            if u.starts_with('/') && !u.starts_with("//") {
+                out.push((file.clone(), u.to_owned()));
+            }
+        };
+        if file.ends_with(".html") {
+            for attr in ["src=\"", "href=\"", "data-krate-page=\"", "srcset=\""] {
+                for part in text.split(attr).skip(1) {
+                    let v = &part[..part.find('"').unwrap_or(0)];
+                    if attr == "srcset=\"" {
+                        for c in v.split(',') {
+                            push(c.split_whitespace().next().unwrap_or(""));
+                        }
+                    } else {
+                        push(v);
+                    }
+                }
+            }
+        }
+        if file.ends_with(".css") || file.ends_with(".html") {
+            for part in text.split("url(").skip(1) {
+                let v = part.trim_start_matches(['"', '\'']);
+                push(&v[..v.find([')', '"', '\'']).unwrap_or(0)]);
+            }
+        }
+        if file.ends_with(".js") {
+            for q in ['"', '\''] {
+                for part in text.split(&format!("{q}/")).skip(1) {
+                    let v = &part[..part.find(q).unwrap_or(0)];
+                    if v.starts_with("assets/")
+                        || v.starts_with("_krate/")
+                        || v.starts_with("base/")
+                    {
+                        push(&format!("/{v}"));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Built under a base path, every URL the build generates (stylesheets,
+/// preloads, entries, island and asset imports, image variants, public
+/// files named by CSS or the head) carries it, and each resolves in the
+/// output served under that prefix.
+#[test]
+fn base_path_prefixes_every_generated_url() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("base-path");
+    link_runtime(&root);
+    let mut img = image::RgbaImage::new(320, 160);
+    for (x, _, p) in img.enumerate_pixels_mut() {
+        *p = image::Rgba([(x % 256) as u8, 40, 90, 255]);
+    }
+    img.save(root.join("public/photo.png")).unwrap();
+    write(
+        &root,
+        "public/favicon.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+    );
+    write(
+        &root,
+        "src/logo.svg",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><rect/></svg>",
+    );
+    write(
+        &root,
+        "src/pages/styled.css",
+        ".hero { background: url(/photo.png) } .ext { background: url(/elsewhere.png) }\n",
+    );
+    write(
+        &root,
+        "src/pages/media.tsx",
+        r#"import './styled.css';
+import logo from '../logo.svg';
+import { createSignal } from '@krate/runtime';
+export default function Media() {
+  const [n, setN] = createSignal(0);
+  return (
+    <div class="hero">
+      <Head><link rel="icon" href="/favicon.svg" /></Head>
+      <Image src="/photo.png" width={160} alt="photo" />
+      <img src={logo} alt="logo" />
+      <button onClick={() => setN(n() + 1)}>{n()}</button>
+    </div>
+  );
+}
+"#,
+    );
+    let mut cfg = config(&root);
+    cfg.base_path = "/base".into();
+    Builder::for_project(&root, cfg)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let dist = root.join("dist");
+    let media = read(&root, "dist/media/index.html");
+    assert!(
+        media.contains("<script type=\"application/json\" id=\"__krate_cfg__\">{\"basePath\":\"/base\"}</script>"),
+        "{media}"
+    );
+    assert!(media.contains("href=\"/base/favicon.svg\""), "{media}");
+    let urls = root_relative_urls(&dist);
+    let mut checked = 0;
+    for (file, url) in &urls {
+        // Left as written: not a file of this site.
+        if url == "/elsewhere.png" {
+            continue;
+        }
+        let rest = url
+            .strip_prefix("/base")
+            .filter(|r| r.starts_with('/'))
+            .unwrap_or_else(|| panic!("{file} has {url}, outside the base path"));
+        let path = rest.split(['?', '#']).next().unwrap();
+        let mut f = dist.join(path.trim_start_matches('/'));
+        if path.ends_with('/') {
+            f = f.join("index.html");
+        }
+        assert!(
+            f.is_file(),
+            "{file} references {url}, which does not resolve"
+        );
+        checked += 1;
+    }
+    for kind in [
+        "/base/assets/",
+        "/base/_krate/images/",
+        "/base/photo.png",
+        "/base/favicon.svg",
+    ] {
+        assert!(
+            urls.iter().any(|(_, u)| u.starts_with(kind)),
+            "no {kind} URL in {urls:#?}"
+        );
+    }
+    assert!(checked > 10, "{urls:#?}");
+    let css: String = snapshot(&dist)
+        .into_iter()
+        .filter(|(f, _)| f.ends_with(".css"))
+        .map(|(_, b)| String::from_utf8(b).unwrap())
+        .collect();
+    assert!(
+        css.contains("url(/base/photo.png)") && css.contains("url(/elsewhere.png)"),
+        "{css}"
+    );
+}

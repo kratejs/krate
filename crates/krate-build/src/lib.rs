@@ -179,7 +179,7 @@ impl Builder {
             not_inside: vec![self.pages_dir(), self.public_dir()],
             replace_unmarked: opts.replace_out_dir,
             keep: Vec::new(),
-            base_path: String::new(),
+            base_path: site::base_url_path(&self.config),
         }
     }
 
@@ -199,6 +199,8 @@ impl Builder {
         cfg.spa = self.config.spa.unwrap_or(true);
         cfg.react_islands = self.config.react.islands.clone();
         cfg.resolver = krate_frontend::Resolver::from_config(&self.config);
+        cfg.base_path = site::base_url_path(&self.config);
+        cfg.public_dir = Some(self.public_dir());
         Ok(cfg)
     }
 
@@ -271,7 +273,7 @@ impl Builder {
         ));
         let icons = Arc::new(icons::Icons::new(&self.root));
         let hooks = Arc::new(Hooks {
-            shell: Shell::from_config(&self.config),
+            shell: Shell::from_config(&self.config).with_public_dir(self.public_dir()),
             pages: planned
                 .iter()
                 .map(|p| (p.page.html_file.clone(), p.clone()))

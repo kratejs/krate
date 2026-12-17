@@ -154,6 +154,9 @@ pub struct ClientCompiler {
     asset_roots: std::sync::OnceLock<AssetRoots>,
     /// Asset imports refused (outside the asset roots, unreadable).
     asset_errors: Mutex<Vec<Diagnostic>>,
+    /// The base path the site is served under ("" or "/docs"): asset
+    /// imports evaluate to URLs under it.
+    base_path: String,
 }
 
 impl ClientCompiler {
@@ -173,7 +176,14 @@ impl ClientCompiler {
             assets: Mutex::default(),
             asset_roots: std::sync::OnceLock::new(),
             asset_errors: Mutex::default(),
+            base_path: String::new(),
         }
+    }
+
+    /// Sets the base path imported assets' URLs start with.
+    pub fn with_base_path(mut self, base_path: &str) -> Self {
+        self.base_path = base_path.trim_end_matches('/').to_owned();
+        self
     }
 
     /// Sets where imported assets may come from (see [`AssetRoots`]).
@@ -310,7 +320,7 @@ impl ClientCompiler {
         };
         Ok(format!(
             "export default {};\n",
-            serde_json::to_string(&asset.url).unwrap_or_default()
+            serde_json::to_string(&format!("{}{}", self.base_path, asset.url)).unwrap_or_default()
         ))
     }
 

@@ -71,6 +71,13 @@ pub struct AppConfig {
     /// everything is written (see [`crate::publish`]). When false the
     /// build writes into `out_dir` directly: the caller staged it.
     pub publish: bool,
+    /// The path the site is served under: "" or "/docs" (no trailing
+    /// slash). Every URL the build generates starts with it; files are
+    /// written without it.
+    pub base_path: String,
+    /// The public directory, whose files `url()` references in
+    /// stylesheets may name (they get the base path too).
+    pub public_dir: Option<PathBuf>,
 }
 
 impl AppConfig {
@@ -80,6 +87,7 @@ impl AppConfig {
         crate::publish::PublishOptions {
             protected: vec![self.root.clone(), self.pages_dir.clone()],
             not_inside: vec![self.pages_dir.clone()],
+            base_path: self.base_path.clone(),
             ..Default::default()
         }
     }
@@ -102,7 +110,14 @@ impl AppConfig {
             pages: None,
             hooks: None,
             publish: true,
+            base_path: String::new(),
+            public_dir: None,
         }
+    }
+
+    /// `url` (root-relative) under the base path.
+    pub fn url(&self, url: &str) -> String {
+        format!("{}{url}", self.base_path)
     }
 }
 
@@ -433,7 +448,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         .collect();
     let compiler = Arc::new(
         ClientCompiler::new(tiers.clone(), entries, Some(Arc::new(manifest.clone())))
-            .with_asset_roots(crate::client::AssetRoots::for_project(&cfg.root)),
+            .with_asset_roots(crate::client::AssetRoots::for_project(&cfg.root))
+            .with_base_path(&cfg.base_path),
     );
     let ctx = IrContext::default();
 
@@ -561,7 +577,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                     t.as_str(),
                     c.page.slug
                 ))?;
-                Some((t, format!("/{}", f.path)))
+                Some((t, cfg.url(&format!("/{}", f.path))))
             })
             .collect();
         req.virtual_modules
@@ -1252,6 +1268,48 @@ pub(crate) fn write_file(path: &Path, contents: &[u8]) -> Result<(), Vec<Diagnos
     })
 }
 
+/// Root-relative `url()` references in a stylesheet that name a file of
+/// the site (a generated asset or a file of the public directory) moved
+/// under the base path. Others may belong to another app on the host and
+/// stay as written (Go: prefixCSSURLs).
+fn prefix_css_urls(cfg: &AppConfig, css: &str) -> String {
+    if cfg.base_path.is_empty() || !css.contains("url(") {
+        return css.to_owned();
+    }
+    let mut out = String::with_capacity(css.len() + 64);
+    let mut rest = css;
+    while let Some(i) = rest.find("url(") {
+        out.push_str(&rest[..i + 4]);
+        rest = &rest[i + 4..];
+        let lead = rest.len() - rest.trim_start_matches([' ', '"', '\'']).len();
+        out.push_str(&rest[..lead]);
+        rest = &rest[lead..];
+        let end = rest.find([')', '"', '\'', ' ']).unwrap_or(rest.len());
+        let url = &rest[..end];
+        if url.starts_with('/') && !url.starts_with("//") && is_site_file(cfg, url) {
+            out.push_str(&cfg.base_path);
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Whether a root-relative URL names a generated file or a public file.
+pub fn is_site_file(cfg: &AppConfig, url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    if ["/assets/", "/_krate/", "/chunks/"]
+        .iter()
+        .any(|p| path.starts_with(p))
+    {
+        return true;
+    }
+    let Some(public) = &cfg.public_dir else {
+        return false;
+    };
+    let rel = path.trim_start_matches('/');
+    !rel.split('/').any(|s| s == "..") && public.join(rel).is_file()
+}
+
 /// A short content hash for file names.
 pub fn content_hash(bytes: &[u8]) -> String {
     let d = Sha256::digest(bytes);
@@ -1352,6 +1410,7 @@ fn write_page(
         } else {
             css
         };
+        let css = prefix_css_urls(cfg, &css);
         let name = format!(
             "assets/{}-{}.css",
             c.page.slug,
@@ -1396,21 +1455,29 @@ fn write_page(
         body = body.replacen(&placeholder, &host, 1);
     }
 
-    let style_urls: Vec<String> = stylesheets.iter().map(|s| format!("/{s}")).collect();
+    let style_urls: Vec<String> = stylesheets
+        .iter()
+        .map(|s| cfg.url(&format!("/{s}")))
+        .collect();
     let preloads: Vec<String> = scripts
         .iter()
         .skip(1)
         .chain(&eager)
-        .map(|s| format!("/{s}"))
+        .map(|s| cfg.url(&format!("/{s}")))
         .collect();
     let script = entry.map_or_else(String::new, |e| {
+        let src = |path: &str| krate_diag::escape::html_attr(&cfg.url(&format!("/{path}")));
         if let Some(router) = router {
             format!(
-                "<script type=\"module\" src=\"/{}\" data-krate-page=\"/{}\"></script>\n",
-                router.path, e.path
+                "<script type=\"module\" src=\"{}\" data-krate-page=\"{}\"></script>\n",
+                src(&router.path),
+                src(&e.path)
             )
         } else {
-            format!("<script type=\"module\" src=\"/{}\"></script>\n", e.path)
+            format!(
+                "<script type=\"module\" src=\"{}\"></script>\n",
+                src(&e.path)
+            )
         }
     });
     let doc = Document {

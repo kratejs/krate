@@ -5,6 +5,8 @@ const script = document.querySelector(selector);
 let dispose;
 let pending;
 let current = new URL(location.href);
+// Entries live under <base>/assets/; the first page's tells the base path.
+const assets = script.dataset.kratePage.slice(0, script.dataset.kratePage.indexOf('/assets/') + 8);
 const positions = new Map();
 let sequence = 0;
 let mounted = sequence;
@@ -80,7 +82,7 @@ async function navigate(url, push, key) {
     if (controller.signal.aborted) return;
     const page = doc.querySelector(selector)?.dataset.kratePage;
     const next = doc.getElementById('root');
-    if (!next || !page || !page.startsWith('/assets/')) throw new Error('Missing page entry');
+    if (!next || !page || !page.startsWith(assets)) throw new Error('Missing page entry');
     const entry = await import(page);
     if (controller.signal.aborted || location.href !== (push ? origin : url.href)) return;
     mounted = push ? pushEntry(url) : key;

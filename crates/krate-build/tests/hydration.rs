@@ -79,3 +79,80 @@ export default function Page() {
     assert_eq!(v["svg"], true, "{v}");
     assert_eq!(v["errors"], serde_json::json!([]), "{v}");
 }
+
+/// Under a base path the page hydrates, a link navigates on the client and
+/// every request the pages make resolves under the prefix.
+#[test]
+fn hydrates_and_navigates_under_a_base_path() {
+    if std::env::var("KRATE_BROWSER").ok().as_deref() != Some("chromium") {
+        eprintln!("skipped: set KRATE_BROWSER=chromium");
+        return;
+    }
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-build-base-path");
+    let _ = std::fs::remove_dir_all(&root);
+    let runtime = root.join("node_modules/@krate/runtime");
+    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(repo().join("packages/runtime"), &runtime).unwrap();
+    std::fs::create_dir_all(root.join("public")).unwrap();
+    std::fs::copy(
+        repo().join("examples/public/hero.png"),
+        root.join("public/hero.png"),
+    )
+    .unwrap();
+    write(
+        &root,
+        "src/pages/_layout.tsx",
+        "export default function Layout({ children }) { return <main>{children}</main>; }\n",
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { createSignal } from '@krate/runtime';
+export default function Page() {
+  const [n, setN] = createSignal(0);
+  return (
+    <div>
+      <Head><title>Home</title></Head>
+      <Image src="/hero.png" width={200} alt="hero" />
+      <button id="b" onClick={() => setN(n() + 1)}>{n()}</button>
+      <a id="go" href="/base/about/">About</a>
+    </div>
+  );
+}
+"#,
+    );
+    write(
+        &root,
+        "src/pages/about.tsx",
+        r#"import { createSignal } from '@krate/runtime';
+export default function About() {
+  const [n, setN] = createSignal(0);
+  return <div><Head><title>About</title></Head><button id="c" onClick={() => setN(n() + 1)}>{n()}</button></div>;
+}
+"#,
+    );
+    let mut cfg = krate_config::Config::default_for(&root);
+    cfg.minify = true;
+    cfg.base_path = "/base".into();
+    Builder::for_project(&root, cfg)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let out = std::process::Command::new("node")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/base_path.mjs"))
+        .arg(root.join("dist"))
+        .arg("/base")
+        .output()
+        .expect("node");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("result");
+    assert_eq!(v["home"], "2", "{v}");
+    assert_eq!(v["about"], "1", "{v}");
+    assert_eq!(v["path"], "/base/about/", "{v}");
+    assert_eq!(v["client"], true, "{v}");
+    assert_eq!(v["errors"], serde_json::json!([]), "{v}");
+}

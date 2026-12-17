@@ -30,6 +30,8 @@ pub struct Shell {
     view_transitions: bool,
     html_attrs: Vec<(String, String)>,
     body_attrs: Vec<(String, String)>,
+    /// The public directory: head URLs naming its files get the base path.
+    public_dir: Option<std::path::PathBuf>,
 }
 
 /// What kind of page a document is for.
@@ -65,7 +67,94 @@ impl Shell {
             view_transitions: cfg.view_transitions != "off",
             html_attrs,
             body_attrs: attrs(&cfg.site.body_attributes),
+            public_dir: None,
         }
+    }
+
+    /// Sets the public directory (see [`Shell::document`]).
+    pub fn with_public_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.public_dir = Some(dir);
+        self
+    }
+
+    /// The site config the runtime reads (`__krate_cfg__`, see the
+    /// runtime's site-config.ts): only what differs from its defaults.
+    fn runtime_config(&self) -> Option<String> {
+        let mut cfg = serde_json::Map::new();
+        if !self.url.base_path.is_empty() {
+            cfg.insert("basePath".into(), self.url.base_path.clone().into());
+        }
+        if !self.view_transitions {
+            cfg.insert("viewTransitions".into(), false.into());
+        }
+        if cfg.is_empty() {
+            return None;
+        }
+        // `<` escaped: the value can never close the block.
+        let json = serde_json::Value::Object(cfg)
+            .to_string()
+            .replace('<', "\\u003c");
+        Some(format!(
+            "<script type=\"application/json\" id=\"__krate_cfg__\">{json}</script>\n"
+        ))
+    }
+
+    /// Whether a root-relative URL names a file this site serves: a
+    /// generated one or a file of the public directory.
+    fn is_site_file(&self, url: &str) -> bool {
+        let path = url.split(['?', '#']).next().unwrap_or("");
+        if ["/assets/", "/_krate/", "/chunks/"]
+            .iter()
+            .any(|p| path.starts_with(p))
+        {
+            return true;
+        }
+        let rel = path.trim_start_matches('/');
+        self.public_dir.as_ref().is_some_and(|d| {
+            !rel.is_empty() && !rel.split('/').any(|s| s == "..") && d.join(rel).is_file()
+        })
+    }
+
+    /// `<link href>` and `<script src>` URLs of the head that name a file
+    /// of the site, moved under the base path (Go: prefixHeadURLs). Other
+    /// root-relative URLs may belong to another app on the host.
+    fn prefix_head_urls(&self, head: &str) -> String {
+        let base = &self.url.base_path;
+        if base.is_empty() {
+            return head.to_owned();
+        }
+        let mut out = String::with_capacity(head.len() + 64);
+        for t in tokenize_with_text(head) {
+            let lower = t.to_ascii_lowercase();
+            let attr = if lower.starts_with("<link") {
+                "href=\""
+            } else if lower.starts_with("<script") {
+                "src=\""
+            } else {
+                out.push_str(t);
+                continue;
+            };
+            let open_end = t.find('>').unwrap_or(t.len());
+            match t[..open_end].find(attr) {
+                Some(i)
+                    if t[..i].ends_with(char::is_whitespace)
+                        && t[i + attr.len()..].starts_with('/')
+                        && !t[i + attr.len()..].starts_with("//") =>
+                {
+                    let v = i + attr.len();
+                    let end = v + t[v..].find('"').unwrap_or(t.len() - v);
+                    if self.is_site_file(&unescape(&t[v..end])) {
+                        out.push_str(&t[..v]);
+                        out.push_str(&escape::html_attr(base));
+                        out.push_str(&t[v..]);
+                    } else {
+                        out.push_str(t);
+                    }
+                }
+                _ => out.push_str(t),
+            }
+        }
+        out
     }
 
     /// The page's final head content from its head parts (the page's
@@ -332,7 +421,10 @@ impl Shell {
         if self.view_transitions {
             out.push_str("<style>@view-transition{navigation:auto}@media (prefers-reduced-motion: reduce){::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important}}</style>\n");
         }
-        out.push_str(head);
+        if let Some(block) = self.runtime_config() {
+            out.push_str(&block);
+        }
+        out.push_str(&self.prefix_head_urls(head));
         for s in doc.stylesheets {
             let _ = writeln!(
                 out,
@@ -482,6 +574,24 @@ fn tag_attr(tag: &str, name: &str) -> Option<String> {
         return Some(unescape(&rest[..end]));
     }
     None
+}
+
+/// Head markup as tags and the text between them, in order.
+fn tokenize_with_text(head: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    for t in tokenize(head) {
+        let start = i + head[i..].find(t.html.as_str()).unwrap_or(0);
+        if start > i {
+            out.push(&head[i..start]);
+        }
+        out.push(&head[start..start + t.html.len()]);
+        i = start + t.html.len();
+    }
+    if i < head.len() {
+        out.push(&head[i..]);
+    }
+    out
 }
 
 /// Splits head markup into tags (raw-text elements whole).
