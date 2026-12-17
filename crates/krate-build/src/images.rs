@@ -238,6 +238,8 @@ pub struct Images {
     threads: usize,
     /// The largest source decoded.
     limits: SourceLimits,
+    /// Imported files by URL: an `<Image src={imported}>` names one.
+    imported: std::sync::OnceLock<krate_bundler::client::AssetIndex>,
 }
 
 /// The largest image a build decodes. Decoding allocates width x height x
@@ -291,6 +293,7 @@ impl Images {
                 .map_or(2, |n| n.get())
                 .min(4),
             limits: SourceLimits::default(),
+            imported: std::sync::OnceLock::new(),
         }
     }
 
@@ -683,6 +686,11 @@ impl Images {
     }
 
     /// The file of a public-directory URL, inside the public directory.
+    /// Shares the index of imported files with the build's compiler.
+    pub fn set_imported(&self, index: krate_bundler::client::AssetIndex) {
+        let _ = self.imported.set(index);
+    }
+
     fn resolve(&self, src: &str) -> Result<PathBuf, String> {
         // A URL already under the base path names the same file.
         let src = if self.base_path.is_empty() {
@@ -692,6 +700,15 @@ impl Images {
                 .filter(|r| r.starts_with('/'))
                 .unwrap_or(src)
         };
+        // An imported image: its URL names the source file.
+        if let Some(index) = self.imported.get()
+            && let Some(file) = index
+                .lock()
+                .expect("asset index")
+                .get(src.split(['?', '#']).next().unwrap_or(""))
+        {
+            return std::fs::canonicalize(file).map_err(|e| format!("<Image> {src:?}: {e}"));
+        }
         let rel = src
             .split(['?', '#'])
             .next()

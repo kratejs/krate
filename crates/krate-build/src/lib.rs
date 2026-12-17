@@ -336,6 +336,9 @@ impl Builder {
             &self.public_dir(),
             &self.config,
         ));
+        let imported = krate_bundler::client::AssetIndex::default();
+        images.set_imported(imported.clone());
+        app.asset_index = Some(imported);
         let highlighter = Arc::new(krate_highlight::Registry::new());
         let md_env = Arc::new(markdown::MarkdownEnv::new(
             &self.config,

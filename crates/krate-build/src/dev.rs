@@ -123,6 +123,8 @@ pub struct Failed {
 struct Shared {
     md_env: Arc<markdown::MarkdownEnv>,
     images: Arc<crate::images::Images>,
+    /// Imported files by URL, for `<Image src={imported}>`.
+    imported: krate_bundler::client::AssetIndex,
     icons: Arc<crate::icons::Icons>,
     highlighter: Arc<krate_highlight::Registry>,
     content: Option<Arc<content::Content>>,
@@ -329,6 +331,8 @@ impl DevSession {
             &b.public_dir(),
             &b.config,
         ));
+        let imported = krate_bundler::client::AssetIndex::default();
+        images.set_imported(imported.clone());
         let highlighter = Arc::new(krate_highlight::Registry::new());
         let md_env = Arc::new(markdown::MarkdownEnv::new(
             &b.config,
@@ -373,6 +377,7 @@ impl DevSession {
             icons: Arc::new(crate::icons::Icons::new(&b.root)),
             md_env,
             images,
+            imported,
             highlighter,
             content,
             provider,
@@ -660,6 +665,7 @@ impl DevSession {
         app.pages = Some(targets.iter().map(|t| t.page.page.clone()).collect());
         app.hooks = Some(hooks.clone());
         app.cache = Some(recorder.clone() as Arc<dyn BuildCache>);
+        app.asset_index = Some(shared.imported.clone());
         app.module_source = Some(Arc::new(markdown::MarkdownModules(shared.md_env.clone())));
         app.hosts = shared
             .provider

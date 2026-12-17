@@ -278,6 +278,10 @@ pub struct Asset {
     pub bytes: Arc<[u8]>,
 }
 
+/// Imported files by their published URL (without the base path), shared
+/// with other stages that meet the URL (an `<Image>` of an imported file).
+pub type AssetIndex = Arc<Mutex<BTreeMap<String, std::path::PathBuf>>>;
+
 /// A stylesheet a module imported.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stylesheet {
@@ -323,6 +327,8 @@ pub struct ClientCompiler {
     css_import_roots: Vec<String>,
     /// Stylesheets that could not be built (a missing `@import`).
     style_errors: Mutex<Vec<Diagnostic>>,
+    /// Where imported files' URLs are recorded.
+    asset_index: Option<AssetIndex>,
 }
 
 impl ClientCompiler {
@@ -349,7 +355,14 @@ impl ClientCompiler {
             tailwind: None,
             css_import_roots: Vec::new(),
             style_errors: Mutex::default(),
+            asset_index: None,
         }
+    }
+
+    /// Records each imported file's URL in `index`.
+    pub fn with_asset_index(mut self, index: Option<AssetIndex>) -> Self {
+        self.asset_index = index;
+        self
     }
 
     /// Runs stylesheets through the project's Tailwind directive pass and
@@ -592,6 +605,12 @@ impl ClientCompiler {
                     url: asset_url(path, &bytes),
                     bytes: bytes.into(),
                 };
+                if let Some(index) = &self.asset_index {
+                    index
+                        .lock()
+                        .expect("asset index")
+                        .insert(asset.url.clone(), path.into());
+                }
                 self.assets
                     .lock()
                     .expect("assets")

@@ -954,3 +954,49 @@ fn the_env_bridge_references_the_content_module_once() {
         .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
     assert_eq!(read(&root, "src/krate-env.d.ts"), bridge);
 }
+
+#[test]
+fn image_of_an_imported_file() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("imported-image");
+    link_runtime(&root);
+    let mut img = image::RgbaImage::new(600, 300);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        *p = image::Rgba([(x % 256) as u8, (y % 256) as u8, 64, 255]);
+    }
+    std::fs::create_dir_all(root.join("src/assets")).unwrap();
+    img.save(root.join("src/assets/pic.png")).unwrap();
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "import pic from '../assets/pic.png';\nexport default function P() { return <main><Image src={pic} alt=\"pic\" width={300} /></main>; }",
+    );
+    builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let html = read(&root, "dist/index.html");
+    let start = html.find("<picture").expect("picture");
+    let picture = &html[start..start + html[start..].find("</picture>").unwrap()];
+    assert!(
+        picture.contains("width=\"300\" height=\"150\""),
+        "{picture}"
+    );
+    // The imported file itself is published under its hashed URL.
+    let src = picture
+        .split("src=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    assert!(src.starts_with("/assets/pic-"), "{src}");
+    assert!(
+        root.join("dist")
+            .join(src.trim_start_matches('/'))
+            .is_file(),
+        "{src}"
+    );
+}

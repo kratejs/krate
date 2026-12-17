@@ -91,6 +91,8 @@ pub struct AppConfig {
     pub tailwind: Option<Arc<krate_css::TailwindProject>>,
     /// Directories outside the project stylesheets may `@import` from.
     pub css_import_roots: Vec<PathBuf>,
+    /// Where imported files' URLs are recorded (for `<Image>`).
+    pub asset_index: Option<crate::client::AssetIndex>,
     /// Earlier builds' pages, modules and bundles.
     pub cache: Option<Arc<dyn crate::cache::BuildCache>>,
     /// API routes (`/api/users/[id]` and their module) and the middleware
@@ -144,6 +146,7 @@ impl AppConfig {
             code_css: None,
             tailwind: None,
             css_import_roots: Vec::new(),
+            asset_index: None,
             cache: None,
             server_routes: Default::default(),
             runtime_url: None,
@@ -562,7 +565,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             .with_base_path(&cfg.base_path)
             .with_cache(cfg.cache.clone())
             .with_host_globals(cfg.hosts.as_ref().map_or(&[][..], |h| h.globals()))
-            .with_css(cfg.tailwind.clone(), &cfg.css_import_roots),
+            .with_css(cfg.tailwind.clone(), &cfg.css_import_roots)
+            .with_asset_index(cfg.asset_index.clone()),
     );
     let ctx = IrContext {
         root: cfg.root.clone(),
