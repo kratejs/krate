@@ -452,7 +452,15 @@ impl Builder {
                 path: p.path.clone(),
                 html_file: p.page.html_file.clone(),
                 source: self.rel(&p.page.source),
-                mode: p.mode.clone(),
+                mode: if p.mode == "ssg"
+                    && built
+                        .get(p.page.html_file.as_str())
+                        .is_some_and(|b| b.streaming)
+                {
+                    "streaming".into()
+                } else {
+                    p.mode.clone()
+                },
                 kind: p.kind,
                 template: p.rank == 2,
             })

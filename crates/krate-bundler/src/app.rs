@@ -352,6 +352,12 @@ pub struct CompiledPage {
     /// is a shell whose body the server fills in: the build-time render
     /// stays between `<!--krate:hole:page-->` markers as the fallback.
     pub per_request: bool,
+    /// Runtime components the server renders per request into the page's
+    /// shell (the page itself stays prerendered). Empty when the whole
+    /// page renders per request.
+    pub holes: Vec<krate_renderer::html::RuntimeHole>,
+    /// The page streams because it renders runtime components.
+    pub streaming: bool,
     /// An async page (server component): no hydration entry of its own.
     pub server_only: bool,
     /// For an async page, its islands (see [`crate::server_islands`]).
@@ -395,6 +401,8 @@ pub struct BuiltPage {
     pub stylesheets: Vec<String>,
     /// Islands by tier.
     pub islands: BTreeMap<Tier, usize>,
+    /// The page streams because it renders runtime components.
+    pub streaming: bool,
 }
 
 /// Loads the project modules that run on the Krate runtime; packages and
@@ -1155,6 +1163,8 @@ fn compile_page(
     let rendered_icons = std::cell::RefCell::new(BTreeSet::new());
     let mut request_time = false;
     let mut per_request = false;
+    let mut holes = Vec::new();
+    let mut streaming = false;
     if let Some(entry) = entry {
         let m = set.get(entry);
         let route = krate_frontend::graph::route_exports(m.program, m.source, m.path);
@@ -1202,12 +1212,30 @@ fn compile_page(
                 };
                 let (html, parts) = krate_renderer::html::render_document_parts(
                     ir.root,
-                    HtmlOptions::default(),
+                    HtmlOptions {
+                        runtime_holes: true,
+                        ..HtmlOptions::default()
+                    },
                     render_hooks_of,
                     ir.page,
                     layout_ids.len(),
                 );
                 body = html;
+                // Runtime components make a prerendered page a streaming one:
+                // only they render per request, unless one cannot be
+                // rendered on its own (then the whole page does).
+                if !parts.holes.is_empty() && !per_request && !server_only {
+                    per_request = true;
+                    request_time = true;
+                    streaming = true;
+                    if parts
+                        .holes
+                        .iter()
+                        .all(krate_renderer::html::RuntimeHole::standalone)
+                    {
+                        holes = parts.holes.clone();
+                    }
+                }
                 heads = parts.parts;
                 head = heads.concat();
                 diagnostics.extend(failed.into_inner());
@@ -1272,6 +1300,8 @@ fn compile_page(
         islands: uses,
         request_time,
         per_request,
+        holes,
+        streaming,
         server_only,
         server_islands,
         layout_children,
@@ -2027,7 +2057,7 @@ fn write_page(
             )
         }
     });
-    if c.per_request {
+    if c.per_request && c.holes.is_empty() {
         body = format!("<!--krate:hole:page-->{body}<!--/krate:hole:page-->");
     }
     let doc = Document {
@@ -2050,6 +2080,7 @@ fn write_page(
         island_scripts,
         stylesheets,
         islands: counts,
+        streaming: c.streaming,
     })
 }
 

@@ -388,6 +388,14 @@ pub struct Boundary<'a> {
     /// The props as JavaScript source, when they can be serialized (an
     /// island's hydration props; `children` excluded).
     pub props_js: Option<&'a str>,
+    /// The module that defines the component (a runtime component is
+    /// rendered per request from it).
+    pub module: &'a str,
+    /// The export that names the component there ("default" or its name).
+    pub export: Option<&'a str>,
+    /// The call passes children (markup a per-request render cannot take
+    /// from the build).
+    pub has_children: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -469,9 +477,15 @@ pub struct Builtin<'a> {
     /// Lowered children: `<Head>` content, `<Suspense>` content,
     /// `<Link>` content.
     pub children: Nodes<'a>,
-    /// `<Suspense fallback>`.
+    /// `<Suspense fallback>` (lowered when it shows, or when the content
+    /// holds a runtime component, which streams in after it).
     pub fallback: Nodes<'a>,
     pub render: Nodes<'a>,
+    /// `<Suspense>`: the content suspended or threw, `render` is the
+    /// fallback.
+    pub suspended: bool,
+    /// `<Suspense>`: the content holds a runtime component.
+    pub runtime: bool,
     /// Static prop values later stages need without re-evaluating
     /// (`src`, `name`, `lang`, the code of `<SyntaxHighlight>`).
     pub data: BuiltinData<'a>,

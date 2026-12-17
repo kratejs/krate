@@ -26,6 +26,34 @@ use krate_ir::ir::*;
 pub struct HtmlOptions {
     /// Writes island boundary markers.
     pub islands: bool,
+    /// Writes runtime components as holes the server renders per request:
+    /// `<!--krate:hole:rSLOT-->` + the build-time render +
+    /// `<!--/krate:hole:rSLOT-->`, or with `:defer` and the `<Suspense>`
+    /// fallback inside a Suspense boundary.
+    pub runtime_holes: bool,
+}
+
+/// A runtime component written as a hole.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RuntimeHole {
+    pub id: String,
+    /// The module that defines the component.
+    pub module: String,
+    /// Its export ("default" or the name), when it has one.
+    pub export: Option<String>,
+    /// The props as JavaScript source, when they can be serialized.
+    pub props_js: Option<String>,
+    pub has_children: bool,
+    /// Inside `<Suspense>`: streamed in after the first flush.
+    pub defer: bool,
+}
+
+impl RuntimeHole {
+    /// Whether the server can render it on its own (else the whole page
+    /// renders per request).
+    pub fn standalone(&self) -> bool {
+        self.export.is_some() && self.props_js.is_some() && !self.has_children
+    }
 }
 
 /// The page's initial render.
@@ -104,6 +132,8 @@ pub struct HeadParts {
     /// first. Each holds hoisted `<title>`, `<meta>` and `<link>` elements
     /// and `<Head>` content in document order.
     pub parts: Vec<String>,
+    /// Runtime components written as holes ([`HtmlOptions::runtime_holes`]).
+    pub holes: Vec<RuntimeHole>,
 }
 
 /// [`render_document`] with the head content split by owner. `page` is the
@@ -128,7 +158,8 @@ pub fn render_document_parts(
     });
     w.nodes(nodes, Raw::No);
     let parts = w.owners.take().map(|o| o.parts).unwrap_or_default();
-    (w.out, HeadParts { parts })
+    let holes = std::mem::take(&mut w.holes);
+    (w.out, HeadParts { parts, holes })
 }
 
 fn write_nodes(
@@ -197,6 +228,9 @@ struct Writer<'f, 'h> {
     opts: HtmlOptions,
     text_only: u32,
     hooks: Hooks<'f>,
+    /// Rendered fallbacks of the `<Suspense>` boundaries entered.
+    suspense: Vec<String>,
+    holes: Vec<RuntimeHole>,
 }
 
 /// Which part of the head the content being rendered belongs to.
@@ -221,6 +255,8 @@ impl<'f, 'h> Writer<'f, 'h> {
             opts,
             text_only: 0,
             hooks,
+            suspense: Vec::new(),
+            holes: Vec::new(),
         }
     }
 
@@ -327,6 +363,33 @@ impl<'f, 'h> Writer<'f, 'h> {
                 self.marker(&format!("/k:{id}"));
             }
             Node::Component(i) => match i.boundary {
+                Some(b)
+                    if self.opts.runtime_holes
+                        && b.kind == BoundaryKind::Runtime
+                        && self.text_only == 0 =>
+                {
+                    let id = format!("r{}", b.slot);
+                    let defer = self.suspense.last().cloned();
+                    self.holes.push(RuntimeHole {
+                        id: id.clone(),
+                        module: b.module.to_owned(),
+                        export: b.export.map(str::to_owned),
+                        props_js: b.props_js.map(str::to_owned),
+                        has_children: b.has_children,
+                        defer: defer.is_some(),
+                    });
+                    match defer {
+                        Some(fallback) => {
+                            self.out.push_str(&format!("<!--krate:hole:{id}:defer-->"));
+                            self.out.push_str(&fallback);
+                        }
+                        None => {
+                            self.out.push_str(&format!("<!--krate:hole:{id}-->"));
+                            self.owned(i, |w| w.nodes(i.body, raw));
+                        }
+                    }
+                    self.out.push_str(&format!("<!--/krate:hole:{id}-->"));
+                }
                 Some(b) if self.opts.islands && b.kind == BoundaryKind::Island => {
                     self.marker(&format!("k:{}", b.slot));
                     self.owned(i, |w| w.nodes(i.body, raw));
@@ -346,14 +409,23 @@ impl<'f, 'h> Writer<'f, 'h> {
             },
             Node::Slot(s) => self.nodes(s.nodes, raw),
             Node::Builtin(b) if b.kind == BuiltinKind::Suspense => {
-                let side = if b.fallback.is_empty() {
-                    "content"
+                if self.opts.runtime_holes && b.runtime {
+                    // The content renders, its runtime components as
+                    // deferred holes showing the fallback until they stream in.
+                    self.marker(&format!("k:{}:content", b.slot));
+                    let saved = std::mem::take(&mut self.out);
+                    self.nodes(b.fallback, raw);
+                    let fallback = std::mem::replace(&mut self.out, saved);
+                    self.suspense.push(fallback);
+                    self.nodes(b.children, raw);
+                    self.suspense.pop();
+                    self.marker(&format!("/k:{}:content", b.slot));
                 } else {
-                    "fallback"
-                };
-                self.marker(&format!("k:{}:{side}", b.slot));
-                self.nodes(b.render, raw);
-                self.marker(&format!("/k:{}:{side}", b.slot));
+                    let side = if b.suspended { "fallback" } else { "content" };
+                    self.marker(&format!("k:{}:{side}", b.slot));
+                    self.nodes(b.render, raw);
+                    self.marker(&format!("/k:{}:{side}", b.slot));
+                }
             }
             Node::Builtin(b) if b.kind == BuiltinKind::Head && self.owners.is_some() => {
                 // `<Head>` content goes to its owner's part as it is (not

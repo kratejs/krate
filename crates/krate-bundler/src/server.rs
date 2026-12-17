@@ -182,5 +182,22 @@ pub(crate) fn server_entry(p: &CompiledPage) -> String {
     out.push_str(&format!(
         "/** Renders the page (in its layouts) to HTML. */\nexport function render(props = {{}}) {{\n  return renderToStringAsync({tree});\n}}\n"
     ));
+    if !p.holes.is_empty() {
+        // The runtime components of the shell, by hole id, with the props
+        // the build evaluated.
+        let mut table = String::new();
+        for (i, h) in p.holes.iter().enumerate() {
+            out.push_str(&format!("import * as H{i} from {:?};\n", h.module));
+            table.push_str(&format!(
+                "  {:?}: () => jsx(H{i}[{:?}], ({})),\n",
+                h.id,
+                h.export.as_deref().unwrap_or("default"),
+                h.props_js.as_deref().unwrap_or("{}")
+            ));
+        }
+        out.push_str(&format!(
+            "const __krateHoles = {{\n{table}}};\n/** Renders one runtime component of the shell. */\nexport function renderHole(id) {{\n  const h = __krateHoles[id];\n  if (!h) throw new Error(\"unknown hole \" + id);\n  return renderToStringAsync(h());\n}}\n"
+        ));
+    }
     out
 }
