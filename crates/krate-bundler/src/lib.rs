@@ -20,6 +20,7 @@
 
 pub mod app;
 pub mod bundler;
+pub mod cache;
 pub mod client;
 mod decorators;
 pub mod islands;
@@ -28,6 +29,7 @@ pub mod publish;
 pub mod rolldown_backend;
 pub mod server;
 mod signals;
+pub mod sources;
 pub mod ssr;
 pub mod tiers;
 
@@ -39,5 +41,7 @@ pub use bundler::{
     BundleOutput, BundleRequest, Bundler, EntryPoint, FileKind, OutputFile, Platform, ResolveHook,
     SourceTransform,
 };
+pub use cache::{BuildCache, CachedModule};
 pub use rolldown_backend::{RolldownBundler, RolldownThreads};
+pub use sources::{HostProvider, ModuleSource};
 pub use tiers::{Tier, TierAnalyzer};

@@ -10,7 +10,7 @@
 use std::path::Path;
 
 use krate_diag::Diagnostic;
-use krate_ir::{IrContext, ModuleSet, compile_page_in};
+use krate_ir::{IrContext, ModuleSet};
 use oxc_allocator::Allocator;
 
 use crate::app::KrateLoader;
@@ -86,6 +86,7 @@ pub fn static_params(
     page: &Path,
     tiers: &TierAnalyzer,
     compiler: &ClientCompiler,
+    hosts: Option<&dyn crate::sources::HostProvider>,
 ) -> Result<Vec<serde_json::Map<String, serde_json::Value>>, Box<Diagnostic>> {
     let ctx = IrContext::default();
     let alloc = Allocator::default();
@@ -100,8 +101,9 @@ pub fn static_params(
         .add_entry(&alloc, &path, &src, &ctx.tiers)
         .map_err(|_| Box::new(at("cannot evaluate generateStaticParams".into())))?;
     set.load_imports(&alloc, &ctx.tiers, &KrateLoader { tiers, compiler });
-    let ir =
-        compile_page_in(&ctx, &alloc, &set, id, &[]).map_err(|e| Box::new(at(e.to_string())))?;
+    let host_modules = hosts.map(|h| h.for_page(&format!("params:{}", page.display())));
+    let ir = krate_ir::compile_page_with(&ctx, &alloc, &set, id, &[], host_modules.as_deref())
+        .map_err(|e| Box::new(at(e.to_string())))?;
     let html = krate_ir::html::render_page(&ir, Default::default());
     let unknown = || {
         Box::new(
@@ -147,12 +149,13 @@ pub fn static_params_for(
     cfg: &crate::AppConfig,
     page: &Path,
 ) -> Result<Vec<serde_json::Map<String, serde_json::Value>>, Box<Diagnostic>> {
-    let tiers = std::sync::Arc::new(TierAnalyzer::new(
-        cfg.resolver.clone(),
-        cfg.react_islands.clone(),
-    ));
+    let tiers = std::sync::Arc::new(
+        TierAnalyzer::new(cfg.resolver.clone(), cfg.react_islands.clone())
+            .with_sources(cfg.module_source.clone()),
+    );
     let entries = std::iter::once(page.to_string_lossy().into_owned()).collect();
     let compiler = ClientCompiler::new(tiers.clone(), entries, None)
-        .with_asset_roots(crate::client::AssetRoots::for_project(&cfg.root));
-    static_params(page, &tiers, &compiler)
+        .with_asset_roots(crate::client::AssetRoots::for_project(&cfg.root))
+        .with_host_globals(cfg.hosts.as_ref().map_or(&[][..], |h| h.globals()));
+    static_params(page, &tiers, &compiler, cfg.hosts.as_deref())
 }

@@ -28,7 +28,7 @@ pub const ISLANDS_RUNTIME: &[&str] = &[
 ];
 
 /// A project module compiled for the Krate runtime.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct CompiledModule {
     pub client: ClientModule,
     pub islands: Vec<Island>,
@@ -193,6 +193,10 @@ pub struct ClientCompiler {
     /// The base path the site is served under ("" or "/docs"): asset
     /// imports evaluate to URLs under it.
     base_path: String,
+    /// Modules compiled by earlier builds.
+    cache: Option<Arc<dyn crate::cache::BuildCache>>,
+    /// Names modules may use without importing them: (name, specifier).
+    host_globals: Vec<(&'static str, &'static str)>,
 }
 
 impl ClientCompiler {
@@ -213,7 +217,23 @@ impl ClientCompiler {
             asset_roots: std::sync::OnceLock::new(),
             asset_errors: Mutex::default(),
             base_path: String::new(),
+            cache: None,
+            host_globals: Vec::new(),
         }
+    }
+
+    /// Imports the names modules use without importing them (see
+    /// [`crate::sources::HostProvider::globals`]).
+    pub fn with_host_globals(mut self, globals: &[(&'static str, &'static str)]) -> Self {
+        self.host_globals = globals.to_vec();
+        self
+    }
+
+    /// Reuses modules compiled by earlier builds (before the runtime
+    /// facade is sealed: their code does not depend on it then).
+    pub fn with_cache(mut self, cache: Option<Arc<dyn crate::cache::BuildCache>>) -> Self {
+        self.cache = cache;
+        self
     }
 
     /// Sets the base path imported assets' URLs start with.
@@ -233,6 +253,11 @@ impl ClientCompiler {
         &self.tiers
     }
 
+    /// The source of a module (see [`TierAnalyzer::read_module`]).
+    pub fn read(&self, path: &str) -> Result<String, Vec<Diagnostic>> {
+        self.tiers.read_module(path)
+    }
+
     /// The tier a project module runs on: entries always on Krate.
     pub fn tier(&self, path: &str) -> Tier {
         if self.entries.contains(path) {
@@ -243,6 +268,7 @@ impl ClientCompiler {
     }
 
     pub(crate) fn prepare(&self, path: &str, source: String) -> String {
+        let source = with_global_imports(path, &source, &self.host_globals).unwrap_or(source);
         let source = crate::decorators::lower(path, &source).unwrap_or(source);
         if let Some((lowered, css)) = crate::signals::lower(path, &source) {
             self.signal_css
@@ -259,6 +285,36 @@ impl ClientCompiler {
     pub fn compile(&self, path: &str, source: &str) -> Arc<CompiledModule> {
         if let Some(m) = self.modules.lock().expect("modules").get(path) {
             return m.clone();
+        }
+        let cacheable = self.facade.get().is_none();
+        // Island extraction reads the tiers of the modules it imports.
+        let cache_key = || {
+            let mut key = String::from(source);
+            for t in self.tiers.import_targets(path) {
+                key.push('\0');
+                key.push_str(&t);
+                key.push(':');
+                key.push_str(self.tier(&t).as_str());
+            }
+            key
+        };
+        if cacheable
+            && let Some(cache) = &self.cache
+            && let Some(cached) = cache.module(path, &cache_key())
+        {
+            if let Some(css) = cached.signal_css {
+                self.signal_css
+                    .lock()
+                    .expect("signal styles")
+                    .insert(path.to_owned(), css);
+            }
+            return self
+                .modules
+                .lock()
+                .expect("modules")
+                .entry(path.to_owned())
+                .or_insert(Arc::new(cached.module))
+                .clone();
         }
         // Krate tier decorators (`@server`, `@static`) are blanked, offsets
         // kept, as krate-ir parses the module.
@@ -308,6 +364,25 @@ impl ClientCompiler {
             islands,
             diagnostics,
         });
+        if cacheable
+            && let Some(cache) = &self.cache
+            && !m.diagnostics.iter().any(|d| !d.is_warning())
+        {
+            let signal_css = self
+                .signal_css
+                .lock()
+                .expect("signal styles")
+                .get(path)
+                .cloned();
+            cache.store_module(
+                path,
+                &cache_key(),
+                &crate::cache::CachedModule {
+                    module: (*m).clone(),
+                    signal_css,
+                },
+            );
+        }
         self.modules
             .lock()
             .expect("modules")
@@ -542,6 +617,60 @@ fn with_builtin_imports(path: &str, source: &str) -> Option<String> {
     ))
 }
 
+/// `source` with imports of the host names it uses without declaring
+/// them, before its first line.
+fn with_global_imports(
+    path: &str,
+    source: &str,
+    globals: &[(&'static str, &'static str)],
+) -> Option<String> {
+    use oxc_ast_visit::Visit;
+    if !globals.iter().any(|(n, _)| source.contains(n)) {
+        return None;
+    }
+    struct Free<'s> {
+        scoping: &'s oxc_semantic::Scoping,
+        names: &'s [(&'static str, &'static str)],
+        found: BTreeSet<usize>,
+    }
+    impl<'a> Visit<'a> for Free<'_> {
+        fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+            if let Some(i) = self.names.iter().position(|(n, _)| *n == id.name.as_str())
+                && id
+                    .reference_id
+                    .get()
+                    .is_some_and(|r| self.scoping.get_reference(r).symbol_id().is_none())
+            {
+                self.found.insert(i);
+            }
+        }
+    }
+    let alloc = oxc_allocator::Allocator::default();
+    let st = oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+    let ret = oxc_parser::Parser::new(&alloc, source, st).parse();
+    if ret.diagnostics.has_errors() {
+        return None;
+    }
+    let semantic = oxc_semantic::SemanticBuilder::new()
+        .build(&ret.program)
+        .semantic;
+    let mut f = Free {
+        scoping: semantic.scoping(),
+        names: globals,
+        found: BTreeSet::new(),
+    };
+    f.visit_program(&ret.program);
+    if f.found.is_empty() {
+        return None;
+    }
+    let mut imports = String::new();
+    for i in f.found {
+        let (name, spec) = globals[i];
+        imports.push_str(&format!("import {{ {name} }} from \"{spec}\";"));
+    }
+    Some(format!("{imports}{source}"))
+}
+
 /// The JavaScript module a stylesheet import becomes: the class map of a
 /// CSS module, nothing for a plain stylesheet (its CSS is linked by the
 /// page).
@@ -578,6 +707,17 @@ impl SourceTransform for KrateTransform {
         {
             return None;
         }
+        // A Markdown module is compiled from its page module.
+        let markdown;
+        let source = if crate::sources::is_markdown(path) {
+            markdown = match self.compiler.read(path) {
+                Ok(s) => s,
+                Err(d) => return Some(Err(d)),
+            };
+            markdown.as_str()
+        } else {
+            source
+        };
         if self.compiler.tier(path) != Tier::Krate {
             return Some(Err(vec![
                 Diagnostic::error(

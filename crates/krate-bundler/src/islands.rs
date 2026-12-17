@@ -38,7 +38,7 @@ use sha2::{Digest, Sha256};
 use crate::tiers::{Tier, TierAnalyzer};
 
 /// One extracted island.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Island {
     /// Stable id: a hash of the module path and the element's offset.
     pub id: String,

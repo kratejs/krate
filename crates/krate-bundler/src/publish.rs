@@ -201,7 +201,17 @@ impl Generation {
 
     /// Checks the staged output and swaps it in. On error nothing changes
     /// and the staging directory is removed.
-    pub fn publish(mut self) -> Result<Published, Vec<Diagnostic>> {
+    pub fn publish(self) -> Result<Published, Vec<Diagnostic>> {
+        self.publish_with(|_| Ok(()))
+    }
+
+    /// [`Generation::publish`], calling `finish` on the staging directory
+    /// once its file list (`.krate/publish.json`) is written and before it
+    /// is swapped in: the last chance to rewrite a file the list names.
+    pub fn publish_with(
+        mut self,
+        finish: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<Published, Vec<Diagnostic>> {
         let missing = missing_references_under(&self.staging, &self.opts.base_path);
         if !missing.is_empty() {
             return Err(missing
@@ -217,6 +227,7 @@ impl Generation {
             .map_err(|e| err(format!("reading {}: {e}", self.staging.display())))?;
         write_marker(&self.staging, &new_files)
             .map_err(|e| err(format!("writing the output marker: {e}")))?;
+        finish(&self.staging).map_err(|e| err(format!("finishing the output: {e}")))?;
         let previous = check_previous(&self.target, &self.opts)?;
         let how = match previous {
             Previous::Missing => {

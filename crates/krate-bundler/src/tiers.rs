@@ -33,7 +33,9 @@ use oxc_parser::Parser;
 use oxc_span::SourceType;
 
 /// A runtime tier.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum Tier {
     /// The Krate runtime: the code is compiled to signals.
     Krate,
@@ -96,11 +98,14 @@ pub struct TierAnalyzer {
     tiers: Mutex<BTreeMap<String, Tier>>,
     reaches: Mutex<BTreeMap<String, bool>>,
     package_reaches: Mutex<BTreeMap<String, bool>>,
+    /// Modules that are not read as they are (Markdown).
+    sources: Option<Arc<dyn crate::sources::ModuleSource>>,
 }
 
 impl TierAnalyzer {
     pub fn new(resolver: Resolver, react_islands: Vec<String>) -> Self {
         TierAnalyzer {
+            sources: None,
             resolver,
             react_islands,
             packages: Mutex::default(),
@@ -113,6 +118,25 @@ impl TierAnalyzer {
 
     pub fn resolver(&self) -> &Resolver {
         &self.resolver
+    }
+
+    /// Reads modules the embedder compiles (Markdown) through `sources`.
+    pub fn with_sources(mut self, sources: Option<Arc<dyn crate::sources::ModuleSource>>) -> Self {
+        self.sources = sources;
+        self
+    }
+
+    /// The source of a module: the embedder's for the modules it compiles,
+    /// else the file. Errors are the module's diagnostics.
+    pub fn read_module(&self, path: &str) -> Result<String, Vec<krate_diag::Diagnostic>> {
+        if let Some(r) = self.sources.as_ref().and_then(|s| s.load(path)) {
+            return r;
+        }
+        std::fs::read_to_string(path).map_err(|e| {
+            vec![krate_diag::Diagnostic::error(format!(
+                "cannot read {path}: {e}"
+            ))]
+        })
     }
 
     /// Resolves an import to a file path.
@@ -252,12 +276,17 @@ impl TierAnalyzer {
         })
     }
 
+    /// The files a module's imports resolve to.
+    pub fn import_targets(&self, path: &str) -> Vec<String> {
+        self.imports_of(path).targets.clone()
+    }
+
     fn imports_of(&self, path: &str) -> Arc<ModuleImports> {
         if let Some(m) = self.modules.lock().expect("modules").get(path) {
             return m.clone();
         }
         let mut out = ModuleImports::default();
-        if let Ok(source) = std::fs::read_to_string(path) {
+        if let Ok(source) = self.read_module(path) {
             let alloc = Allocator::default();
             let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
             let ret = Parser::new(&alloc, &source, st).parse();
@@ -414,5 +443,8 @@ pub fn is_hook_name(n: &str) -> bool {
 
 /// A JavaScript or TypeScript module.
 pub fn is_script(path: &str) -> bool {
-    krate_ir::modules::is_source_path(path) || path.ends_with(".cjs") || path.ends_with(".cts")
+    krate_ir::modules::is_source_path(path)
+        || path.ends_with(".cjs")
+        || path.ends_with(".cts")
+        || crate::sources::is_markdown(path)
 }

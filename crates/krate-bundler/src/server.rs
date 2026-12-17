@@ -56,7 +56,7 @@ pub fn build_server_bundles(
         return Ok(Vec::new());
     }
     let mut req = server_request(cfg, compiler);
-    req.resolve_hook = Some(Arc::new(crate::app::AliasHook(tiers.clone())));
+    req.resolve_hook = Some(Arc::new(crate::app::AliasHook::new(tiers.clone())));
     for p in &pages {
         let id = format!("krate:server/{}", p.page.slug);
         req.virtual_modules.insert(id.clone(), server_entry(p));

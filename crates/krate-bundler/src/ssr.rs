@@ -63,7 +63,9 @@ pub fn render_islands(
         return Ok(IslandHtml::default());
     }
     let mut req = BundleRequest::new(Platform::Node, &cfg.root);
-    req.resolve_hook = Some(std::sync::Arc::new(crate::app::AliasHook(tiers.clone())));
+    req.resolve_hook = Some(std::sync::Arc::new(crate::app::AliasHook::new(
+        tiers.clone(),
+    )));
     req.minify = false;
     req.alias = preact_alias();
     req.jsx_import_source = Some("preact".into());

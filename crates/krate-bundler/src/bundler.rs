@@ -124,7 +124,7 @@ impl BundleRequest {
 }
 
 /// What a file of the output is.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FileKind {
     /// The chunk of an entry point.
     Entry { name: String },
@@ -135,7 +135,7 @@ pub enum FileKind {
 }
 
 /// One output file. `path` is relative to the output directory, with `/`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OutputFile {
     pub path: String,
     pub contents: Vec<u8>,
@@ -149,7 +149,7 @@ pub struct OutputFile {
 }
 
 /// The result of a bundling job.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BundleOutput {
     /// Files sorted by path.
     pub files: Vec<OutputFile>,

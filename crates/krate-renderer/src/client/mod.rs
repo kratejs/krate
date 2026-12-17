@@ -47,7 +47,7 @@ pub const CLIENT_SPECIFIER: &str = "krate:client";
 pub const PRELUDE: &str = concat!(include_str!("prelude.js"), include_str!("ids.js"));
 
 /// A compiled client module.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClientModule {
     pub code: String,
     /// Runtime exports the module imports.
