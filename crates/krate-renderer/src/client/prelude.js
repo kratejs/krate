@@ -96,7 +96,7 @@ function fieldEdit(el) {
     const initial = options.findLastIndex(o => o.defaultSelected);
     const dirty = el.multiple
       ? options.some((o, i) => o.defaultSelected !== selected[i])
-      : el.selectedIndex !== (initial < 0 ? options.findIndex(o => !o.disabled) : initial);
+      : el.selectedIndex !== (initial === -1 ? options.findIndex(o => !o.disabled) : initial);
     if (dirty) return () => options.forEach((o, i) => { o.selected = selected[i]; });
   } else if ((el.localName === 'input' || el.localName === 'textarea') && el.type !== 'file') {
     const check = el.type === 'checkbox' || el.type === 'radio';
