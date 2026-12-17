@@ -21,6 +21,10 @@ const GZIP_LEVEL: u32 = 6;
 
 fn compressible(ct: &str) -> bool {
     let ct = ct.to_ascii_lowercase();
+    // An event stream goes out event by event, as written.
+    if ct.starts_with("text/event-stream") {
+        return false;
+    }
     ct.starts_with("text/")
         || ct.contains("javascript")
         || ct.contains("json")

@@ -165,9 +165,7 @@ impl Server {
         let internal_addr = internal.local_addr().map_err(|e| e.to_string())?;
         let internal_secret = crate::sidecar::random_secret();
 
-        let needs_sidecar = !site.pages().is_empty()
-            || !site.server().api.is_empty()
-            || site.server().middleware.is_some();
+        let needs_sidecar = site.needs_sidecar();
         let sidecar = if needs_sidecar {
             let runtime = Runtime::parse(&cfg.ssr.ssr_runtime)?;
             let env = vec![
@@ -438,7 +436,9 @@ async fn handle(app: Arc<App>, req: Request<Incoming>) -> Response {
         let path = crate::url::clean_path(&raw_path).unwrap_or_default();
         app.rules.headers(&path, &view)
     };
-    let (res, _original, extra) = route(&app, req).await;
+    let stamp = app.site.stamp(req.method(), req.headers());
+    let (res, _original, mut extra) = route(&app, req).await;
+    extra.extend(stamp);
     let mut res = finish(
         &app,
         res,
@@ -540,6 +540,20 @@ fn slash_redirect(path: &str, query: &str) -> Response {
 }
 
 async fn route(
+    app: &Arc<App>,
+    req: Request<Incoming>,
+) -> (Response, String, Vec<(HeaderName, HeaderValue)>) {
+    let raw_path = req.uri().path().to_owned();
+    if raw_path != "/healthz" && raw_path != "/readyz" {
+        match app.site.intercept(req) {
+            crate::site::Intercept::Answer(f) => return (f.await, raw_path, Vec::new()),
+            crate::site::Intercept::Pass(r) => return route_pipeline(app, r).await,
+        }
+    }
+    route_pipeline(app, req).await
+}
+
+async fn route_pipeline(
     app: &Arc<App>,
     req: Request<Incoming>,
 ) -> (Response, String, Vec<(HeaderName, HeaderValue)>) {
@@ -669,6 +683,17 @@ async fn route(
 
 async fn dispatch(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Response {
     let path = ctx.path.clone();
+    let prepared = app
+        .site
+        .prepare(&crate::site::Prepare {
+            method: &ctx.method,
+            path: &path,
+            headers: &ctx.headers,
+        })
+        .await;
+    if let Some(r) = prepared {
+        return r;
+    }
     if path.starts_with("/api/") || path == "/api" {
         if let Some((_, bundle, params)) = app.site.server().api_route(&path) {
             return proxy_api(app, ctx, bundle.to_path_buf(), params, incoming).await;

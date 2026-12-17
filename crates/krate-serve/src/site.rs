@@ -126,7 +126,7 @@ impl RoutePattern {
 
     /// Sort key: more specific routes first (static before param before
     /// catch-all, segment by segment), then longer routes.
-    fn rank(&self) -> Vec<u8> {
+    pub fn rank(&self) -> Vec<u8> {
         let mut k: Vec<u8> = self
             .segs
             .iter()
@@ -151,8 +151,31 @@ pub enum Resolved {
     Template(PathBuf, Params),
 }
 
+/// A boxed future, for the hooks a site may implement.
+pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// What [`Site::intercept`] did with a request.
+pub enum Intercept {
+    /// Not the site's: the pipeline handles it.
+    Pass(hyper::Request<hyper::body::Incoming>),
+    /// The site answers it (the dev server's own endpoints).
+    Answer(BoxFuture<'static, crate::body::Response>),
+}
+
+/// A request about to be dispatched (see [`Site::prepare`]).
+pub struct Prepare<'a> {
+    pub method: &'a hyper::Method,
+    /// Decoded, below the base path, after rewrites.
+    pub path: &'a str,
+    pub headers: &'a hyper::HeaderMap,
+}
+
 /// The routes and files a server answers. `Send + Sync`: one instance is
 /// shared by every connection.
+///
+/// The last four methods are hooks with defaults for a finished build; the
+/// dev server uses them to build pages on demand and to serve its own
+/// endpoints.
 pub trait Site: Send + Sync + 'static {
     /// The output directory static files are served from.
     fn out_dir(&self) -> &Path;
@@ -171,6 +194,37 @@ pub trait Site: Send + Sync + 'static {
     fn pages(&self) -> Vec<Arc<Page>>;
     /// API routes, middleware and actions the sidecar serves.
     fn server(&self) -> &ServerParts;
+
+    /// Whether the server starts the JavaScript sidecar.
+    fn needs_sidecar(&self) -> bool {
+        !self.pages().is_empty()
+            || !self.server().api.is_empty()
+            || self.server().middleware.is_some()
+    }
+
+    /// Sees every request first (after the health checks), before the base
+    /// path and the rules.
+    fn intercept(&self, req: hyper::Request<hyper::body::Incoming>) -> Intercept {
+        Intercept::Pass(req)
+    }
+
+    /// Runs before a request is dispatched to API routes, pages and files.
+    /// An answer ends the request.
+    fn prepare<'a>(
+        &'a self,
+        _req: &'a Prepare<'a>,
+    ) -> BoxFuture<'a, Option<crate::body::Response>> {
+        Box::pin(std::future::ready(None))
+    }
+
+    /// Headers taken when a request arrives and added to its response.
+    fn stamp(
+        &self,
+        _method: &hyper::Method,
+        _headers: &hyper::HeaderMap,
+    ) -> Vec<(hyper::header::HeaderName, hyper::header::HeaderValue)> {
+        Vec::new()
+    }
 }
 
 /// The server code a build produced for the sidecar.

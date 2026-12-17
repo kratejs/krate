@@ -113,6 +113,11 @@ impl BodySender {
     pub fn is_closed(&self) -> bool {
         self.0.is_closed()
     }
+
+    /// Resolves once the client is gone.
+    pub async fn closed(&self) {
+        self.0.closed().await
+    }
 }
 
 impl HttpBody for Body {
