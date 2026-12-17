@@ -43,24 +43,64 @@ pub fn render(nodes: Nodes<'_>, opts: HtmlOptions) -> String {
 /// nothing (the client renders it).
 pub type ExternalHtml<'f> = &'f dyn Fn(&External<'_>) -> Option<String>;
 
+/// The markup of a built-in tag (`<Image>`, `<Icon>`, ...) that a later
+/// stage finished, or None to write the tag's own render.
+pub type BuiltinHtml<'f> = &'f dyn Fn(&Builtin<'_>) -> Option<String>;
+
+/// What a render asks its caller for.
+#[derive(Clone, Copy)]
+pub struct Hooks<'f> {
+    pub external: ExternalHtml<'f>,
+    pub builtin: BuiltinHtml<'f>,
+}
+
+impl Default for Hooks<'_> {
+    fn default() -> Self {
+        Hooks {
+            external: &|_| None,
+            builtin: &|_| None,
+        }
+    }
+}
+
 /// [`render_page`], with the markup of external components from `external`.
 pub fn render_page_with(
     page: &PageIr<'_>,
     opts: HtmlOptions,
     external: ExternalHtml<'_>,
 ) -> String {
-    render_with(page.root, opts, external)
+    render_hooks(
+        page.root,
+        opts,
+        Hooks {
+            external,
+            ..Hooks::default()
+        },
+    )
 }
 
-fn render_with(nodes: Nodes<'_>, opts: HtmlOptions, external: ExternalHtml<'_>) -> String {
+/// Renders nodes, asking `hooks` for external components and finished
+/// built-in tags.
+pub fn render_hooks(nodes: Nodes<'_>, opts: HtmlOptions, hooks: Hooks<'_>) -> String {
     let mut w = Writer {
         out: String::new(),
         opts,
         text_only: 0,
-        external,
+        hooks,
     };
     w.nodes(nodes, Raw::No);
     w.out
+}
+
+fn render_with(nodes: Nodes<'_>, opts: HtmlOptions, external: ExternalHtml<'_>) -> String {
+    render_hooks(
+        nodes,
+        opts,
+        Hooks {
+            external,
+            ..Hooks::default()
+        },
+    )
 }
 
 /// The marker key of a list row: `$` + its key, or its index.
@@ -100,7 +140,7 @@ struct Writer<'f> {
     out: String,
     opts: HtmlOptions,
     text_only: u32,
-    external: ExternalHtml<'f>,
+    hooks: Hooks<'f>,
 }
 
 impl Writer<'_> {
@@ -173,10 +213,16 @@ impl Writer<'_> {
                 self.nodes(b.render, raw);
                 self.marker(&format!("/k:{}:{side}", b.slot));
             }
-            Node::Builtin(b) => self.nodes(b.render, raw),
+            Node::Builtin(b) => match (self.text_only == 0)
+                .then(|| (self.hooks.builtin)(b))
+                .flatten()
+            {
+                Some(html) => self.out.push_str(&html),
+                None => self.nodes(b.render, raw),
+            },
             Node::External(x) => {
                 if self.text_only == 0
-                    && let Some(html) = (self.external)(x)
+                    && let Some(html) = (self.hooks.external)(x)
                 {
                     self.out.push_str(&html);
                 }

@@ -23,6 +23,7 @@ pub mod bundler;
 pub mod client;
 mod decorators;
 pub mod islands;
+pub mod params;
 pub mod publish;
 pub mod rolldown_backend;
 pub mod server;
@@ -30,7 +31,10 @@ mod signals;
 pub mod ssr;
 pub mod tiers;
 
-pub use app::{AppConfig, AppOutput, BuiltPage, Page, build_app, discover_pages};
+pub use app::{
+    AppConfig, AppOutput, BuiltPage, Document, Page, PageHooks, build_app, default_document,
+    discover_pages,
+};
 pub use bundler::{
     BundleOutput, BundleRequest, Bundler, EntryPoint, FileKind, OutputFile, Platform, ResolveHook,
     SourceTransform,

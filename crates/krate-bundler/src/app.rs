@@ -28,7 +28,7 @@ use krate_diag::{Diagnostic, Severity};
 use krate_frontend::Resolver;
 use krate_frontend::resolve::in_node_modules;
 use krate_ir::{IrContext, ModuleSet, SourceLoader, compile_page_in};
-use krate_renderer::html::{HtmlOptions, render_page_with};
+use krate_renderer::html::{Hooks, HtmlOptions, render_hooks};
 use krate_renderer::runtime::RuntimeManifest;
 use oxc_allocator::Allocator;
 use rayon::prelude::*;
@@ -61,6 +61,12 @@ pub struct AppConfig {
     pub island_ssr: bool,
     /// Module resolution (tsconfig paths and Krate's package rules).
     pub resolver: Resolver,
+    /// The pages to build, when the caller discovered them (dynamic
+    /// routes with their params, segment pages); else `pages_dir` is
+    /// scanned (see [`discover_pages`]).
+    pub pages: Option<Vec<Page>>,
+    /// Built-in tag markup and the document shell (see [`PageHooks`]).
+    pub hooks: Option<Arc<dyn PageHooks>>,
     /// Build into a staging directory and swap it in for `out_dir` when
     /// everything is written (see [`crate::publish`]). When false the
     /// build writes into `out_dir` directly: the caller staged it.
@@ -83,6 +89,8 @@ impl AppConfig {
             server_bundles: true,
             island_ssr: true,
             resolver: Resolver::new(),
+            pages: None,
+            hooks: None,
             publish: true,
         }
     }
@@ -100,6 +108,68 @@ pub struct Page {
     pub layouts: Vec<PathBuf>,
     /// The HTML file, relative to the output directory.
     pub html_file: String,
+    /// The props the page component is rendered with, as a JSON object
+    /// (`{"params":{"id":"abc"}}` for a dynamic route); None for `{}`.
+    pub props: Option<String>,
+    /// For the fallback template of a dynamic route, its pattern
+    /// (`/video/[id]`): the browser reads the params from the URL.
+    pub pattern: Option<String>,
+}
+
+/// What a build asks its caller for while rendering pages. Called from
+/// the rayon workers that compile pages, so it must be `Send + Sync`.
+pub trait PageHooks: Send + Sync + std::fmt::Debug {
+    /// The markup of a built-in tag (`<Image>`, `<Icon>`): Ok(None) keeps
+    /// the tag's own render, Err fails the page.
+    fn builtin(
+        &self,
+        page: &Page,
+        tag: &krate_ir::ir::Builtin<'_>,
+    ) -> Result<Option<String>, Box<Diagnostic>>;
+
+    /// The HTML document of a page.
+    fn document(&self, page: &Page, doc: &Document<'_>) -> String;
+}
+
+/// The parts of a page's document.
+#[derive(Clone, Debug)]
+pub struct Document<'d> {
+    /// The rendered `<Head>` content of the page and its layouts, in
+    /// document order.
+    pub head: &'d str,
+    /// The content of `<div id="root">`.
+    pub body: &'d str,
+    /// Stylesheet URLs.
+    pub stylesheets: &'d [String],
+    /// Module preload URLs.
+    pub preloads: &'d [String],
+    /// The script tags at the end of the body.
+    pub scripts: &'d str,
+}
+
+/// The document a build writes without hooks: the head content, the
+/// stylesheets and preloads, the root and the scripts.
+pub fn default_document(doc: &Document<'_>) -> String {
+    let mut head = String::new();
+    if !doc.head.contains("<title") {
+        head.push_str("<title>Krate App</title>\n");
+    }
+    if !doc.head.is_empty() {
+        head.push_str(doc.head);
+        head.push('\n');
+    }
+    for s in doc.stylesheets {
+        head.push_str(&format!(
+            "<link rel=\"stylesheet\" href=\"{s}\" data-krate-style>\n"
+        ));
+    }
+    for s in doc.preloads {
+        head.push_str(&format!("<link rel=\"modulepreload\" href=\"{s}\">\n"));
+    }
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n{head}</head>\n<body>\n<div id=\"root\">{}</div>\n{}</body>\n</html>\n",
+        doc.body, doc.scripts
+    )
 }
 
 /// Finds the pages under `pages_dir`. Files starting with `_` (layouts)
@@ -161,6 +231,8 @@ pub fn discover_pages(pages_dir: &Path) -> (Vec<Page>, Vec<PathBuf>) {
             source: f,
             layouts,
             html_file,
+            props: None,
+            pattern: None,
         });
     }
     (pages, skipped)
@@ -198,6 +270,8 @@ pub struct CompiledPage {
     pub page: Page,
     /// The root's server HTML, with island placeholders.
     pub body: String,
+    /// The `<Head>` content, rendered.
+    pub head: String,
     pub ids: Option<Vec<String>>,
     /// Project modules the page reaches through Krate code.
     pub modules: Vec<String>,
@@ -241,9 +315,9 @@ pub struct BuiltPage {
 /// Loads the project modules that run on the Krate runtime; packages and
 /// island modules stay out (their components are left to the islands).
 /// CSS modules load as their class maps, so `styles.card` folds.
-struct KrateLoader<'t> {
-    tiers: &'t TierAnalyzer,
-    compiler: &'t ClientCompiler,
+pub(crate) struct KrateLoader<'t> {
+    pub(crate) tiers: &'t TierAnalyzer,
+    pub(crate) compiler: &'t ClientCompiler,
 }
 
 impl SourceLoader for KrateLoader<'_> {
@@ -296,7 +370,10 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
 fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<Diagnostic>> {
     let mut timings = Vec::new();
     let t0 = Instant::now();
-    let (pages, _skipped) = discover_pages(&cfg.pages_dir);
+    let pages = match &cfg.pages {
+        Some(p) => p.clone(),
+        None => discover_pages(&cfg.pages_dir).0,
+    };
     if pages.is_empty() {
         return Err(vec![Diagnostic::error(format!(
             "no pages in {}",
@@ -336,7 +413,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     let compiled: Vec<CompiledPage> = pages
         .par_iter()
         .enumerate()
-        .map(|(i, p)| compile_page(i, p, &ctx, &tiers, &compiler))
+        .map(|(i, p)| compile_page(i, p, &ctx, &tiers, &compiler, cfg.hooks.as_deref()))
         .collect();
     timings.push(("compile", t0.elapsed()));
     // An asset that may not be published fails the build.
@@ -545,6 +622,7 @@ fn compile_page(
     ctx: &IrContext,
     tiers: &TierAnalyzer,
     compiler: &ClientCompiler,
+    hooks: Option<&dyn PageHooks>,
 ) -> CompiledPage {
     let mut diagnostics = Vec::new();
     let alloc = Allocator::default();
@@ -570,6 +648,18 @@ fn compile_page(
             Err(_) => {}
         }
     }
+    // A page with props renders through a wrapper module that passes
+    // them, so the page is evaluated as it is called in the browser.
+    let wrapper = match (&page.props, entry) {
+        (Some(props), Some(_)) => match crate::params::props_wrapper(&page.source, props) {
+            Ok((path, src)) => set.add_entry(&alloc, &path, &src, &ctx.tiers).ok(),
+            Err(d) => {
+                diagnostics.push(*d);
+                None
+            }
+        },
+        _ => None,
+    };
     set.load_imports(&alloc, &ctx.tiers, &KrateLoader { tiers, compiler });
     // An async page is a server component: it renders on the server and
     // ships no hydration code of its own.
@@ -591,6 +681,7 @@ fn compile_page(
         if m.path.ends_with(".css")
             || crate::client::is_asset(m.path)
             || (server_only && Some(i) == entry)
+            || Some(i) == wrapper
         {
             continue;
         }
@@ -603,7 +694,10 @@ fn compile_page(
     }
     // Go components were removed with the Go compiler (see the plan's
     // principles); a page that imports one does not build.
-    for m in set.modules() {
+    for (i, m) in set.modules().iter().enumerate() {
+        if Some(i) == wrapper {
+            continue;
+        }
         let info = krate_frontend::graph::module_info(m.program, m.source, m.path);
         for r in &info.imports {
             let dynamic = r.kind == krate_frontend::graph::ImportKind::Dynamic;
@@ -682,16 +776,18 @@ fn compile_page(
         .collect();
     let mut uses = Vec::new();
     let mut body = String::new();
+    let mut head = String::new();
     let mut ids = None;
     let mut request_time = false;
     if let Some(entry) = entry {
         let m = set.get(entry);
         let route = krate_frontend::graph::route_exports(m.program, m.source, m.path);
         request_time = route.render_mode.0 != krate_frontend::graph::RenderMode::Ssg || server_only;
-        match compile_page_in(ctx, &alloc, &set, entry, &layout_ids) {
+        match compile_page_in(ctx, &alloc, &set, wrapper.unwrap_or(entry), &layout_ids) {
             Ok(ir) => {
                 let uses_cell = std::cell::RefCell::new(Vec::new());
-                body = render_page_with(&ir, HtmlOptions::default(), &|x| {
+                let failed = std::cell::RefCell::new(Vec::new());
+                let external = |x: &krate_ir::ir::External<'_>| {
                     let island = islands.get(&(x.module.to_owned(), x.span.start))?;
                     let key = format!("{index}-{}", uses_cell.borrow().len());
                     let props = server_props(island, x);
@@ -702,7 +798,30 @@ fn compile_page(
                         props,
                     });
                     Some(format!("<!--krate:island:{key}-->"))
-                });
+                };
+                let builtin = |b: &krate_ir::ir::Builtin<'_>| match hooks?.builtin(page, b) {
+                    Ok(html) => html,
+                    Err(d) => {
+                        failed.borrow_mut().push(*d);
+                        None
+                    }
+                };
+                let render_hooks_of = Hooks {
+                    external: &external,
+                    builtin: &builtin,
+                };
+                body = render_hooks(ir.root, HtmlOptions::default(), render_hooks_of);
+                for nodes in ir.head() {
+                    head.push_str(&render_hooks(
+                        nodes,
+                        HtmlOptions::default(),
+                        Hooks {
+                            external: &|_| None,
+                            builtin: &builtin,
+                        },
+                    ));
+                }
+                diagnostics.extend(failed.into_inner());
                 uses = uses_cell.into_inner();
                 ids = ir.ids().map(<[String]>::to_vec);
             }
@@ -728,6 +847,7 @@ fn compile_page(
     CompiledPage {
         page: page.clone(),
         body,
+        head,
         ids,
         modules,
         islands: uses,
@@ -871,7 +991,19 @@ fn hydration_entry(c: &CompiledPage, island_entries: &BTreeMap<Tier, String>, sp
             loaders.join(", ")
         ));
     }
-    let mut root = "el(Page, {})".to_owned();
+    let props = match (&c.page.pattern, &c.page.props) {
+        // A fallback template serves any params: read them from the URL.
+        (Some(pattern), _) => format!(
+            "{{ params: krateRouteParams({}, location.pathname) }}",
+            serde_json::to_string(pattern).unwrap_or_default()
+        ),
+        (None, Some(p)) => p.clone(),
+        (None, None) => "{}".to_owned(),
+    };
+    if c.page.pattern.is_some() {
+        out.push_str(ROUTE_PARAMS_JS);
+    }
+    let mut root = format!("el(Page, {props})");
     for n in names.iter().rev() {
         root = format!("el({n}, {{ children: {root} }})");
     }
@@ -894,6 +1026,23 @@ fn hydration_entry(c: &CompiledPage, island_entries: &BTreeMap<Tier, String>, sp
     }
     out
 }
+
+/// Reads a dynamic route's params from a path: `/video/[id]` and
+/// `/video/abc/` give `{ id: "abc" }`; a catch-all gets the rest of the
+/// path joined with `/`.
+const ROUTE_PARAMS_JS: &str = r#"function krateRouteParams(pattern, path) {
+  const segs = pattern.split('/').filter(Boolean);
+  const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
+  const out = {};
+  for (let i = 0; i < segs.length; i++) {
+    const m = /^\[(\[)?(\.\.\.)?([^\]]+)\]?\]$/.exec(segs[i]);
+    if (!m) continue;
+    if (m[2]) { out[m[3]] = parts.slice(i).join('/'); break; }
+    out[m[3]] = parts[i] ?? '';
+  }
+  return out;
+}
+"#;
 
 /// How the entry renders layout `i`: itself, or for `Layout(children)` a
 /// component handing it its children.
@@ -1218,15 +1367,13 @@ fn write_page(
         body = body.replacen(&placeholder, &host, 1);
     }
 
-    let mut head = String::new();
-    for s in &stylesheets {
-        head.push_str(&format!(
-            "<link rel=\"stylesheet\" href=\"/{s}\" data-krate-style>\n"
-        ));
-    }
-    for s in scripts.iter().skip(1).chain(&eager) {
-        head.push_str(&format!("<link rel=\"modulepreload\" href=\"/{s}\">\n"));
-    }
+    let style_urls: Vec<String> = stylesheets.iter().map(|s| format!("/{s}")).collect();
+    let preloads: Vec<String> = scripts
+        .iter()
+        .skip(1)
+        .chain(&eager)
+        .map(|s| format!("/{s}"))
+        .collect();
     let script = entry.map_or_else(String::new, |e| {
         if let Some(router) = router {
             format!(
@@ -1237,9 +1384,17 @@ fn write_page(
             format!("<script type=\"module\" src=\"/{}\"></script>\n", e.path)
         }
     });
-    let html = format!(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>Krate App</title>\n{head}</head>\n<body>\n<div id=\"root\">{body}</div>\n{script}</body>\n</html>\n"
-    );
+    let doc = Document {
+        head: &c.head,
+        body: &body,
+        stylesheets: &style_urls,
+        preloads: &preloads,
+        scripts: &script,
+    };
+    let html = match &cfg.hooks {
+        Some(h) => h.document(&c.page, &doc),
+        None => default_document(&doc),
+    };
     write_file(&cfg.out_dir.join(&c.page.html_file), html.as_bytes())?;
     Ok(BuiltPage {
         route: c.page.route.clone(),
