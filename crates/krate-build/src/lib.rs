@@ -268,6 +268,23 @@ impl Builder {
                 .with_severity(Severity::Warning),
             );
         }
+        if self.config.sourcemap {
+            diagnostics.push(
+                Diagnostic::error(
+                    "sourcemap: true is not supported by krate-rs yet; no source maps were written",
+                )
+                .with_severity(Severity::Warning),
+            );
+        }
+        if images::Options::avif_unavailable(&self.config) {
+            diagnostics.push(
+                Diagnostic::error(
+                    "images.formats asks for AVIF, but this build of Krate has no AVIF encoder; AVIF variants were left out",
+                )
+                .with_severity(Severity::Warning)
+                .with_hint("use a build with the avif feature (the default)"),
+            );
+        }
         let planned = self.plan_pages(&scan.routes, &app, &mut diagnostics);
         if planned.is_empty() {
             diagnostics.push(Diagnostic::error(format!(

@@ -40,7 +40,7 @@ krate-eval = { path = "crates/krate-eval" }
 krate-ir = { path = "crates/krate-ir" }
 krate-renderer = { path = "crates/krate-renderer" }
 krate-bundler = { path = "crates/krate-bundler" }
-krate-build = { path = "crates/krate-build" }
+krate-build = { path = "crates/krate-build", default-features = false }
 krate-tools = { path = "crates/krate-tools" }
 krate-native = { path = "crates/krate-native" }
 

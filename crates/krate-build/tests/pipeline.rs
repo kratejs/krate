@@ -821,3 +821,28 @@ fn builds_of_one_project_serialize() {
             .unwrap()
     );
 }
+
+/// `sourcemap: true` is not supported yet: the build says so instead of
+/// ignoring it.
+#[test]
+fn an_unsupported_sourcemap_option_is_reported() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("sourcemap");
+    link_runtime(&root);
+    let mut cfg = config(&root);
+    cfg.sourcemap = true;
+    let report = Builder::for_project(&root, cfg)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.is_warning() && d.message.contains("sourcemap")),
+        "{:#?}",
+        report.diagnostics
+    );
+}

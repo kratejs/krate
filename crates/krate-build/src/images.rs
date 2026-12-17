@@ -111,7 +111,9 @@ impl Options {
                 .filter(|q| (1..=100).contains(q))
                 .unwrap_or(82),
             breakpoints,
-            avif: has("avif"),
+            // Without the encoder (the `avif` feature), AVIF is left out
+            // and the build reports it (see [`Options::avif_unavailable`]).
+            avif: has("avif") && cfg!(feature = "avif"),
             webp: has("webp"),
             original: has("original") || !(formats.iter().any(|x| x == "avif" || x == "webp")),
             placeholder: c.placeholder.unwrap_or(true),
@@ -122,6 +124,18 @@ impl Options {
             },
             unoptimized: c.unoptimized,
         }
+    }
+}
+
+impl Options {
+    /// Whether the config asks for AVIF but this build has no encoder.
+    pub fn avif_unavailable(cfg: &krate_config::Config) -> bool {
+        !cfg!(feature = "avif")
+            && cfg
+                .images
+                .formats
+                .iter()
+                .any(|f| f.trim().eq_ignore_ascii_case("avif"))
     }
 }
 
@@ -1135,6 +1149,7 @@ fn encode(f: Format, img: &RgbaImage, quality: u32) -> Result<Vec<u8>, String> {
                 .map_err(|e| format!("webp: {e:?}"))?
                 .to_vec();
         }
+        #[cfg(feature = "avif")]
         Format::Avif => {
             use image::ImageEncoder;
             // AVIF at the same nominal quality looks better than JPEG;
@@ -1146,6 +1161,11 @@ fn encode(f: Format, img: &RgbaImage, quality: u32) -> Result<Vec<u8>, String> {
                 .with_num_threads(Some(1))
                 .write_image(img.as_raw(), w, h, image::ExtendedColorType::Rgba8)
                 .map_err(|e| e.to_string())?;
+        }
+        #[cfg(not(feature = "avif"))]
+        Format::Avif => {
+            let _ = (w, h, quality);
+            return Err("this build of Krate has no AVIF encoder (the avif feature)".into());
         }
     }
     Ok(out)

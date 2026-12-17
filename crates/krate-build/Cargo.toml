@@ -8,13 +8,18 @@ repository.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["avif"]
+# The AVIF encoder (ravif and rav1e): most of the codec code in the binary.
+avif = ["image/avif"]
+
 [dependencies]
 base64 = "0.23"
 blake3 = "1.8"
 brotli = "9"
 fast_image_resize = "6"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "avif", "rayon"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "rayon"] }
 krate-bundler.workspace = true
 krate-config.workspace = true
 krate-css.workspace = true
