@@ -7,10 +7,10 @@
 //! constants must also be stable: every reference reads them (member reads,
 //! non-mutating builtin methods, iteration, spread, JSX), and the declaring
 //! function or module contains no mutation syntax at all (member
-//! assignment, captured writes, updates, deletes or mutating calls). The
-//! value is computed fresh for each top-level evaluation.
+//! assignment, captured writes, updates, deletes or mutating calls).
+//! Linked module bindings retain identity for the life of the realm.
 //!
-//! Residual assumption: functions outside the page (imports) and
+//! Residual assumption: unlinked functions and
 //! components receiving these values as props do not mutate them.
 
 use oxc_ast::AstKind;
@@ -325,6 +325,13 @@ impl<'a> Evaluator<'a, '_> {
     /// True when an object-valued constant cannot be observed in a mutated
     /// state by any reference.
     fn is_stable(&mut self, sym: SymbolId) -> bool {
+        // Another exported object can hold this one, even through a
+        // destructuring initializer or a helper. Decline possible aliases.
+        if self.scoping().symbol_scope_id(sym) == self.scoping().root_scope_id()
+            && !self.module_rec(self.cur).unsafe_exports.is_empty()
+        {
+            return false;
+        }
         self.scope_is_mutation_free(self.declaring_scope_span(sym)) && self.aliases_safe(sym)
     }
 
@@ -491,7 +498,7 @@ impl<'a> Evaluator<'a, '_> {
     /// Follows every expression that may evaluate to the binding's object
     /// (or contain it) and checks that none of them can reach a mutation or
     /// unknown code.
-    fn aliases_safe(&self, sym: SymbolId) -> bool {
+    pub(super) fn aliases_safe(&self, sym: SymbolId) -> bool {
         let nodes = self.semantic().nodes();
         let scoping = self.scoping();
         let mut work: Vec<NodeId> = scoping
@@ -697,6 +704,11 @@ impl<'a> Evaluator<'a, '_> {
                     // A JSX tag (`<Card>`, `<ui.Card>`) only renders the
                     // value; the component model never writes to it.
                     AstKind::JSXMemberExpression(_) => Some(parent_id),
+                    AstKind::ExportSpecifier(_) | AstKind::ExportDefaultDeclaration(_)
+                        if self.modules.len() > 1 =>
+                    {
+                        None
+                    }
                     AstKind::ForInStatement(_)
                     | AstKind::JSXOpeningElement(_)
                     | AstKind::JSXClosingElement(_)

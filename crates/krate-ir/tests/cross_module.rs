@@ -167,3 +167,133 @@ export default function Page() { return <main><Badge label="x" /></main>; }"#,
     assert_eq!(externals, 1);
     assert_eq!(html, "<main></main>");
 }
+
+fn linked(a: &str, b: &str, c: &str, imports: &str, expr: &str) -> String {
+    let page = format!("{imports}; export default function Page(){{return <p>{{{expr}}}</p>}}");
+    build(
+        &[("a.ts", a), ("b.ts", b), ("c.ts", c), ("page.tsx", &page)],
+        "page.tsx",
+    )
+    .0
+}
+
+#[test]
+fn linked_writes_never_fold_the_initial_object() {
+    assert_eq!(
+        linked(
+            "export const x={n:1};export const y=x; export function get(){return x.n}",
+            "import {y} from './a'; y.n=2",
+            "",
+            "import './b';import {get} from './a'",
+            "get()"
+        ),
+        "<p></p>"
+    );
+    for (b, page) in [
+        (
+            "import {x} from './a'; x.n=2",
+            "import './b'; import {x} from './a'",
+        ),
+        ("", "import {x} from './a'; x.n=2"),
+        (
+            "import * as ns from './c'; const alias=ns.x; alias.n++",
+            "import './b'; import {x} from './a'",
+        ),
+        (
+            "import {x} from './a'; unknown(x)",
+            "import './b'; import {x} from './a'",
+        ),
+    ] {
+        assert_eq!(
+            linked(
+                "export const x={n:1}",
+                b,
+                "export * from './a'",
+                page,
+                "x.n"
+            ),
+            "<p></p>"
+        );
+    }
+}
+
+#[test]
+fn linked_cycle_declines_tdz_read() {
+    assert_eq!(
+        linked(
+            "import './b';export const n=1",
+            "import {n} from './a'; export const x=n",
+            "",
+            "import './a'; import {x} from './b'",
+            "x"
+        ),
+        "<p></p>"
+    );
+}
+
+#[test]
+fn linked_identity() {
+    assert_eq!(
+        linked(
+            "export const x={};export default x; export function get(){return x}",
+            "import {x} from './a';export {x}",
+            "export * from './a'; export * from './b'",
+            "import d,{get} from './a';import {x} from './c'",
+            "x===get() && d===x ? 1:0"
+        ),
+        "<p>1</p>"
+    );
+    for a in [
+        "export default {}",
+        "export default function(){}",
+        "export default class {}",
+    ] {
+        assert_eq!(
+            linked(
+                a,
+                "",
+                "",
+                "import x from './a'; import y from './a'; import * as m from './a'; import * as n from './a'",
+                "x===y && m===n && m.default===x ? 1:0"
+            ),
+            "<p>1</p>"
+        );
+    }
+}
+
+#[test]
+fn linked_star_resolution() {
+    let a = "export const n=1";
+    let p = "import * as ns from './c'";
+    assert_eq!(
+        linked(
+            a,
+            "export * from './a';export * from './c'",
+            "export * from './b'",
+            p,
+            "ns.n"
+        ),
+        "<p>1</p>"
+    );
+    let c = "export * from './a'; export * from './b'";
+    assert_eq!(
+        linked(a, "export const n=1", c, p, "'n' in ns ? 1:0"),
+        "<p>0</p>"
+    );
+    assert_eq!(
+        linked(a, "import {n} from './a'; export {n}", c, p, "ns.n"),
+        "<p>1</p>"
+    );
+}
+
+#[test]
+#[should_panic(expected = "ambiguous export")]
+fn linked_ambiguous_named_import_fails_even_when_unused() {
+    linked(
+        "export const n=1",
+        "export const n=2",
+        "export * from './a';export * from './b'",
+        "import {n} from './c'",
+        "0",
+    );
+}

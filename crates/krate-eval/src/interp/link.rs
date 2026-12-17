@@ -7,6 +7,7 @@
 //! package, an unlinked file, a cycle still being resolved) reads as
 //! unknown, never as a wrong value.
 
+use rustc_hash::FxHashSet;
 use std::rc::Rc;
 
 use oxc_ast::AstKind;
@@ -228,10 +229,21 @@ fn export_name<'a>(n: &ModuleExportName<'a>) -> Option<&'a str> {
     }
 }
 
-/// What an import binding imports.
-enum Imported<'a> {
-    Name(&'a str),
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(super) enum Binding {
+    Local(SymbolId),
+    Default,
     Namespace,
+}
+
+type Cell = (ModuleId, Binding);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Resolution {
+    Found(Cell),
+    Missing,
+    Ambiguous,
+    Unknown,
 }
 
 impl<'a> Evaluator<'a, '_> {
@@ -252,124 +264,295 @@ impl<'a> Evaluator<'a, '_> {
         e
     }
 
-    /// The value of an import binding of the current module, or None when
-    /// the symbol is not an import binding.
-    pub(crate) fn read_import(&mut self, sym: SymbolId) -> Option<R<'a>> {
-        let semantic = self.semantic();
-        if semantic.nodes().is_empty() {
-            return None;
+    fn dependencies(&self, m: ModuleId) -> Vec<usize> {
+        let rec = self.module_rec(m);
+        let nodes = rec.semantic.nodes();
+        if nodes.is_empty() {
+            return vec![];
         }
-        let scoping = semantic.scoping();
-        let decl = scoping.symbol_declaration(sym);
-        let nodes = semantic.nodes();
-        let imported = match nodes.kind(decl) {
-            AstKind::ImportSpecifier(s) => {
-                if s.import_kind.is_type() {
-                    return Some(Ok(Value::Unknown));
-                }
-                match export_name(&s.imported) {
-                    Some(n) => Imported::Name(n),
-                    None => return Some(Ok(Value::Unknown)),
-                }
+        nodes
+            .program()
+            .body
+            .iter()
+            .filter_map(|stmt| {
+                let spec = match stmt {
+                    Statement::ImportDeclaration(d) if !d.import_kind.is_type() => &d.source,
+                    Statement::ExportFromDeclaration(d) if !d.export_kind.is_type() => &d.source,
+                    Statement::ExportAllDeclaration(d) if !d.export_kind.is_type() => &d.source,
+                    _ => return None,
+                };
+                Some(rec.links.get(spec.value.as_str()?)?.index())
+            })
+            .collect()
+    }
+
+    fn imported(&self, m: ModuleId, sym: SymbolId) -> Option<(ModuleId, Option<&'a str>)> {
+        let sem = self.module_rec(m).semantic;
+        let nodes = sem.nodes();
+        let decl = sem.scoping().symbol_declaration(sym);
+        let name = match nodes.kind(decl) {
+            AstKind::ImportSpecifier(s) if !s.import_kind.is_type() => {
+                Some(export_name(&s.imported)?)
             }
-            AstKind::ImportDefaultSpecifier(_) => Imported::Name("default"),
-            AstKind::ImportNamespaceSpecifier(_) => Imported::Namespace,
+            AstKind::ImportDefaultSpecifier(_) => Some("default"),
+            AstKind::ImportNamespaceSpecifier(_) => None,
             _ => return None,
         };
-        let source = nodes.ancestor_kinds(decl).find_map(|k| match k {
-            AstKind::ImportDeclaration(d) => Some(d),
+        let spec = nodes.ancestor_kinds(decl).find_map(|k| match k {
+            AstKind::ImportDeclaration(d) if !d.import_kind.is_type() => d.source.value.as_str(),
             _ => None,
         })?;
-        if source.import_kind.is_type() {
-            return Some(Ok(Value::Unknown));
-        }
-        let Some(spec) = source.source.value.as_str() else {
-            return Some(Ok(Value::Unknown));
-        };
-        let Some(target) = self.module_rec(self.cur).links.get(spec).copied() else {
-            return Some(Ok(Value::Unknown));
-        };
-        Some(self.in_module(target, |ev| match imported {
-            Imported::Name(name) => Ok(ev.export_value(name, 0)?.unwrap_or(Value::Unknown)),
-            Imported::Namespace => ev.namespace_object(0),
-        }))
+        Some((*self.module_rec(m).links.get(spec)?, name))
     }
 
-    /// The value of an export of the current module. None when the module
-    /// does not export the name.
-    fn export_value(&mut self, name: &str, depth: u32) -> R<'a, Option<Value<'a>>> {
-        if depth > 32 {
-            return Ok(Some(Value::Unknown));
-        }
-        let exports = self.exports_of(self.cur);
-        let Some(target) = exports.get(name) else {
-            if name == "default" {
-                return Ok(None);
-            }
-            for star in exports.stars.clone() {
-                let Some(m) = self.module_rec(self.cur).links.get(star).copied() else {
-                    // An unlinked star export may provide the name.
-                    return Ok(Some(Value::Unknown));
-                };
-                if let Some(v) = self.in_module(m, |ev| ev.export_value(name, depth + 1))? {
-                    return Ok(Some(v));
-                }
-            }
-            return Ok(None);
+    fn resolve(
+        &mut self,
+        m: ModuleId,
+        name: Option<&'a str>,
+        seen: &mut FxHashSet<(ModuleId, &'a str)>,
+    ) -> Resolution {
+        use Resolution::*;
+        let Some(name) = name else {
+            return Found((m, Binding::Namespace));
         };
-        let env = self.root_env();
-        let v = match target {
-            ExportTarget::Local(sym) => self.read_symbol(sym, &env)?,
-            ExportTarget::Expr(e) => match self.eval_expr(e, &env) {
-                Ok(v) => v,
-                Err(super::Abort::Throw(_)) => Value::Unknown,
-                Err(e) => return Err(e),
+        if !seen.insert((m, name)) {
+            return Missing;
+        }
+        if seen.len() > 256 {
+            return Unknown;
+        }
+        let exports = self.exports_of(m);
+        match exports.get(name) {
+            Some(ExportTarget::Local(sym)) => match self.imported(m, sym) {
+                Some((to, n)) => self.resolve(to, n, seen),
+                None => Found((m, Binding::Local(sym))),
             },
-            ExportTarget::Function(f) => {
-                self.make_closure(FuncNode::Function(f), &env, Some("default".into()))
-            }
-            ExportTarget::Class(c) => self.eval_class(c, &env, None).unwrap_or(Value::Unknown),
-            ExportTarget::Reexport { source, name: n } => {
-                let Some(m) = self.module_rec(self.cur).links.get(source).copied() else {
-                    return Ok(Some(Value::Unknown));
-                };
-                return self.in_module(m, |ev| match n {
-                    Some(n) => Ok(Some(
-                        ev.export_value(n, depth + 1)?.unwrap_or(Value::Unknown),
-                    )),
-                    None => ev.namespace_object(depth + 1).map(Some),
-                });
-            }
-        };
-        Ok(Some(v))
-    }
-
-    /// The module namespace object of the current module.
-    fn namespace_object(&mut self, depth: u32) -> R<'a> {
-        let exports = self.exports_of(self.cur);
-        let mut names: Vec<String> = exports.own_names().map(str::to_owned).collect();
-        for star in exports.stars.clone() {
-            match self.module_rec(self.cur).links.get(star).copied() {
-                Some(m) => {
-                    let inner = self.exports_of(m);
-                    names.extend(
-                        inner
-                            .own_names()
-                            .filter(|n| *n != "default")
-                            .map(str::to_owned),
-                    );
+            Some(ExportTarget::Reexport { source, name }) => {
+                match self.module_rec(m).links.get(source).copied() {
+                    Some(to) => self.resolve(to, name, seen),
+                    None => Unknown,
                 }
-                // The names an unlinked module adds are not known.
-                None => return Ok(Value::Unknown),
+            }
+            Some(_) => Found((m, Binding::Default)),
+            None if name == "default" => Missing,
+            None => {
+                let mut result = Missing;
+                for star in &exports.stars {
+                    let Some(&to) = self.module_rec(m).links.get(*star) else {
+                        return Unknown;
+                    };
+                    match self.resolve(to, Some(name), seen) {
+                        Missing => (),
+                        Found(cell) if result == Missing || result == Found(cell) => {
+                            result = Found(cell)
+                        }
+                        Found(_) | Ambiguous => return Ambiguous,
+                        Unknown => return Unknown,
+                    }
+                }
+                result
             }
         }
-        // Namespace keys are sorted by code unit.
+    }
+
+    fn names(&mut self, m: ModuleId) -> Option<Vec<&'a str>> {
+        let mut pending = vec![m];
+        let mut seen = FxHashSet::default();
+        let mut names = vec![];
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let exports = self.exports_of(id);
+            names.extend(exports.own_names().filter(|n| id == m || *n != "default"));
+            for star in &exports.stars {
+                pending.push(*self.module_rec(id).links.get(*star)?);
+            }
+        }
         names.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
         names.dedup();
+        Some(names)
+    }
+
+    /// Validate imports before evaluating any initializer. Unsafe consumers
+    /// invalidate the original cell, including through namespace aliases.
+    pub fn instantiate(&mut self) -> Result<Vec<usize>, String> {
+        let dependencies: Vec<_> = (0..self.modules.len())
+            .map(|i| self.dependencies(ModuleId(i as u32)))
+            .collect();
+        let mut reverse = vec![vec![]; dependencies.len()];
+        for (i, deps) in dependencies.iter().enumerate() {
+            for &d in deps {
+                reverse[d].push(i);
+            }
+        }
+        let mut order = vec![];
+        let mut visited = vec![false; dependencies.len()];
+        for root in 0..dependencies.len() {
+            if visited[root] {
+                continue;
+            }
+            let mut stack = vec![(root, 0)];
+            visited[root] = true;
+            while let Some((id, index)) = stack.last_mut() {
+                let id = *id;
+                if let Some(&next) = dependencies[id].get(*index) {
+                    *index += 1;
+                    if !visited[next] {
+                        visited[next] = true;
+                        stack.push((next, 0));
+                    }
+                } else {
+                    order.push(id);
+                    stack.pop();
+                }
+            }
+        }
+        // The transpose in reverse finish order gives exactly the cycles.
+        visited.fill(false);
+        for &root in order.iter().rev() {
+            if visited[root] {
+                continue;
+            }
+            let mut group = vec![root];
+            visited[root] = true;
+            let mut cursor = 0;
+            while cursor < group.len() {
+                for &next in &reverse[group[cursor]] {
+                    if !visited[next] {
+                        visited[next] = true;
+                        group.push(next);
+                    }
+                }
+                cursor += 1;
+            }
+            let cyclic = group.len() > 1 || dependencies[root].contains(&root);
+            for id in group {
+                self.modules[id].cyclic = cyclic;
+            }
+        }
+        for i in 0..self.modules.len() {
+            let m = ModuleId(i as u32);
+            let semantic = self.module_rec(m).semantic;
+            if semantic.nodes().is_empty() {
+                continue;
+            }
+            for &(name, target) in &self.exports_of(m).names {
+                if matches!(target, ExportTarget::Reexport { .. })
+                    && self.resolve(m, Some(name), &mut FxHashSet::default())
+                        == Resolution::Ambiguous
+                {
+                    return Err(format!("ambiguous export {name}"));
+                }
+            }
+            for sym in semantic.scoping().symbol_ids() {
+                let Some((to, name)) = self.imported(m, sym) else {
+                    continue;
+                };
+                let cell = match self.resolve(to, name, &mut FxHashSet::default()) {
+                    Resolution::Ambiguous => {
+                        return Err(format!("ambiguous export {}", name.unwrap_or_default()));
+                    }
+                    Resolution::Found(cell) => cell,
+                    _ => continue,
+                };
+                if !self.in_module(m, |ev| ev.aliases_safe(sym)) {
+                    self.invalidate(cell);
+                }
+            }
+        }
+        self.instantiated = true;
+        Ok(order)
+    }
+
+    fn invalidate(&mut self, cell: Cell) {
+        let mut work = vec![cell];
+        while let Some((m, b)) = work.pop() {
+            if !self.module_rec_mut(m).unsafe_exports.insert(b) {
+                continue;
+            }
+            // An exported initializer may wrap or alias another import.
+            // Conservatively follow its dependencies before folding them.
+            let sem = self.module_rec(m).semantic;
+            if !sem.nodes().is_empty() {
+                for sym in sem.scoping().symbol_ids() {
+                    if let Some((to, name)) = self.imported(m, sym)
+                        && let Resolution::Found(dep) =
+                            self.resolve(to, name, &mut FxHashSet::default())
+                    {
+                        work.push(dep);
+                    }
+                }
+            }
+            if b == Binding::Namespace {
+                for name in self.names(m).unwrap_or_default() {
+                    if let Resolution::Found(c) =
+                        self.resolve(m, Some(name), &mut FxHashSet::default())
+                    {
+                        work.push(c);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn read_import(&mut self, sym: SymbolId) -> Option<R<'a>> {
+        if !self.instantiated && self.instantiate().is_err() {
+            return Some(Ok(Value::Unknown));
+        }
+        let (to, name) = self.imported(self.cur, sym)?;
+        let Resolution::Found(cell) = self.resolve(to, name, &mut FxHashSet::default()) else {
+            return Some(Ok(Value::Unknown));
+        };
+        Some(self.read_cell(cell))
+    }
+
+    fn read_cell(&mut self, (m, b): Cell) -> R<'a> {
+        if let Some(v) = self.module_rec(m).cells.get(&b) {
+            return Ok(v.clone());
+        }
+        if self.module_rec(m).cyclic && b != Binding::Namespace {
+            return Ok(Value::Unknown);
+        }
+        if !matches!(b, Binding::Local(_)) {
+            self.module_rec_mut(m).cells.insert(b, Value::Unknown);
+        }
+        let result = self.in_module(m, |ev| {
+            let env = ev.root_env();
+            match b {
+                Binding::Namespace => ev.namespace_object(),
+                Binding::Local(s) => ev.read_symbol(s, &env),
+                Binding::Default => match ev.exports_of(m).get("default") {
+                    Some(ExportTarget::Expr(e)) => ev.eval_named(e, &env, "default".into()),
+                    Some(ExportTarget::Function(f)) => {
+                        Ok(ev.make_closure(FuncNode::Function(f), &env, Some("default".into())))
+                    }
+                    Some(ExportTarget::Class(c)) => ev.eval_class(c, &env, Some("default".into())),
+                    _ => Ok(Value::Unknown),
+                },
+            }
+        });
+        let value = result.unwrap_or(Value::Unknown);
+        let value = if !value.is_primitive() && self.module_rec(m).unsafe_exports.contains(&b) {
+            Value::Unknown
+        } else {
+            value
+        };
+        self.module_rec_mut(m).cells.insert(b, value.clone());
+        Ok(value)
+    }
+
+    fn namespace_object(&mut self) -> R<'a> {
+        let Some(names) = self.names(self.cur) else {
+            return Ok(Value::Unknown);
+        };
         let mut entries = Vec::new();
-        for n in names {
-            let v = self.export_value(&n, depth + 1)?.unwrap_or(Value::Unknown);
-            entries.push((n, v));
+        for name in names {
+            match self.resolve(self.cur, Some(name), &mut FxHashSet::default()) {
+                Resolution::Found(cell) => entries.push((name.to_owned(), self.read_cell(cell)?)),
+                Resolution::Unknown => return Ok(Value::Unknown),
+                _ => (),
+            }
         }
         let o = self.object_with_proto(entries, Value::Null);
         if let Value::Object(obj) = &o {

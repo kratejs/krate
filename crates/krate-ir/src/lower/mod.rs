@@ -44,8 +44,11 @@ pub(crate) const RENDER_UPDATE: &str = "state update during render";
 /// Why a page could not be compiled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CompileError {
+    Link(String),
     /// The module has no default-exported (or single exported) component.
-    NoEntry { path: String },
+    NoEntry {
+        path: String,
+    },
 }
 
 /// What a page or layout module renders.
@@ -58,6 +61,7 @@ enum Entry<'a> {
 impl std::fmt::Display for CompileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            CompileError::Link(message) => f.write_str(message),
             CompileError::NoEntry { path } => {
                 write!(f, "{path}: no default-exported component to render")
             }
@@ -138,7 +142,7 @@ pub fn compile_page<'a>(
     let mut modules: Vec<&Module<'a>> = layouts.to_vec();
     modules.push(page);
     entries.push(entry);
-    let mut lw = Lowerer::new(ctx, alloc, &modules, &[]);
+    let mut lw = Lowerer::new(ctx, alloc, &modules, &[])?;
     // Layout i renders layout i + 1 (or the page) as its children.
     lw.pending_pages = (0..modules.len()).rev().map(|i| (i, entries[i])).collect();
     let root = lw.next_page().unwrap_or(&[]);
@@ -162,7 +166,7 @@ pub fn compile_page_in<'a>(
     }
     chain.push((page, entry_of(set.get(page))?));
     let modules: Vec<&Module<'a>> = set.modules().iter().collect();
-    let mut lw = Lowerer::new(ctx, alloc, &modules, set.links());
+    let mut lw = Lowerer::new(ctx, alloc, &modules, set.links())?;
     lw.pending_pages = chain.into_iter().rev().collect();
     let root = lw.next_page().unwrap_or(&[]);
     Ok(lw.finish(root))
@@ -176,7 +180,7 @@ pub fn compile_component<'a>(
     module: &Module<'a>,
     component: ComponentId,
 ) -> PageIr<'a> {
-    let mut lw = Lowerer::new(ctx, alloc, &[module], &[]);
+    let mut lw = Lowerer::new(ctx, alloc, &[module], &[]).expect("no linked modules");
     lw.pending_pages = vec![(0, Entry::Function(component))];
     let root = lw.next_page().unwrap_or(&[]);
     lw.finish(root)
@@ -188,7 +192,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         alloc: &'a Allocator,
         modules: &[&'m Module<'a>],
         links: &[Link<'a>],
-    ) -> Self {
+    ) -> Result<Self, CompileError> {
         let host: Shared<'a> = Rc::new(RefCell::new(HostState::default()));
         host.borrow_mut().module_calls = modules
             .iter()
@@ -199,6 +203,9 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             evaluator.add_module(&m.semantic);
         }
         for l in links {
+            if l.dynamic {
+                continue;
+            }
             evaluator.link(
                 krate_eval::ModuleId(l.from as u32),
                 l.specifier,
@@ -230,10 +237,11 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         for i in 0..modules.len() {
             lw.bind_imports(i);
         }
-        for i in 0..modules.len() {
+        let order = lw.evaluator.instantiate().map_err(CompileError::Link)?;
+        for i in order {
             lw.prebind(i);
         }
-        lw
+        Ok(lw)
     }
 
     /// Binds the module's top-level components and API results

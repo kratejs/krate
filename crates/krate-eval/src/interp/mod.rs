@@ -97,6 +97,7 @@ pub(crate) enum Hint {
 /// [`Evaluator::link`] to the exports of the linked module.
 pub struct Evaluator<'a, 's> {
     pub(crate) ctx: &'s EvalContext,
+    instantiated: bool,
     modules: Vec<ModuleRec<'a, 's>>,
     /// The module whose code is running.
     pub(crate) cur: ModuleId,
@@ -124,6 +125,9 @@ pub(crate) struct ModuleRec<'a, 's> {
     pub(crate) semantic: &'s Semantic<'a>,
     /// Import specifiers to the modules they resolve to.
     pub(crate) links: FxHashMap<String, ModuleId>,
+    cells: FxHashMap<link::Binding, Value<'a>>,
+    unsafe_exports: FxHashSet<link::Binding>,
+    cyclic: bool,
     /// The module's exports, scanned on first use.
     pub(crate) exports: Option<Rc<crate::interp::link::Exports<'a>>>,
 }
@@ -137,6 +141,7 @@ impl<'a, 's> Evaluator<'a, 's> {
     pub fn new(ctx: &'s EvalContext, semantic: &'s Semantic<'a>) -> Self {
         let mut ev = Self {
             ctx,
+            instantiated: false,
             modules: Vec::new(),
             cur: ModuleId(0),
             bound: FxHashMap::default(),
@@ -161,6 +166,9 @@ impl<'a, 's> Evaluator<'a, 's> {
         self.modules.push(ModuleRec {
             semantic,
             links: FxHashMap::default(),
+            cells: FxHashMap::default(),
+            unsafe_exports: FxHashSet::default(),
+            cyclic: false,
             exports: None,
         });
         ModuleId(self.modules.len() as u32 - 1)
@@ -175,6 +183,7 @@ impl<'a, 's> Evaluator<'a, 's> {
     /// Imports that are never linked (packages, unresolved files) read as
     /// unknown unless bound with [`Evaluator::bind`].
     pub fn link(&mut self, from: ModuleId, specifier: &str, to: ModuleId) {
+        self.instantiated = false;
         self.modules[from.index()]
             .links
             .insert(specifier.to_owned(), to);
@@ -652,7 +661,20 @@ impl<'a, 's> Evaluator<'a, 's> {
         if self.unknown.contains(&(self.cur, sym)) {
             return Ok(Value::Unknown);
         }
-        self.resolve_lazy(sym)
+        let binding = link::Binding::Local(sym);
+        if let Some(value) = self.module_rec(self.cur).cells.get(&binding) {
+            return Ok(value.clone());
+        }
+        let value = self.resolve_lazy(sym)?;
+        if self.instantiated
+            && self.modules.len() > 1
+            && self.scoping().symbol_scope_id(sym) == self.scoping().root_scope_id()
+        {
+            self.module_rec_mut(self.cur)
+                .cells
+                .insert(binding, value.clone());
+        }
+        Ok(value)
     }
 
     pub(crate) fn write_symbol(
