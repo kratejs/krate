@@ -28,6 +28,7 @@ pub enum Api {
     /// `useEffect`, `useLayoutEffect`, `useInsertionEffect`.
     UseEffect,
     UseContext,
+    Use,
     UseId,
     UseTransition,
     UseDeferredValue,
@@ -37,6 +38,13 @@ pub enum Api {
     UseActionState,
     StartTransition,
     CreateSignal,
+    CreateCssScope,
+    CreateCssFlags,
+    ClassNames,
+    Children,
+    CloneElement,
+    JsxFactory,
+    ClassVariants,
     /// `createMemo`, `krateDerived`.
     CreateMemo,
     /// `createEffect`, `onMount`, `onCleanup`, `createRenderEffect`.
@@ -62,6 +70,8 @@ impl Api {
     /// The API for a name exported by React or a Krate package.
     pub fn by_name(name: &str, krate: bool) -> Option<Api> {
         Some(match name {
+            "Children" => Api::Children,
+            "cloneElement" => Api::CloneElement,
             "useState" => Api::UseState,
             "useReducer" => Api::UseReducer,
             "useRef" => Api::UseRef,
@@ -70,6 +80,7 @@ impl Api {
             "useMemo" => Api::UseMemo,
             "useCallback" => Api::UseCallback,
             "useEffect" | "useLayoutEffect" | "useInsertionEffect" => Api::UseEffect,
+            "use" => Api::Use,
             "useContext" => Api::UseContext,
             "useId" => Api::UseId,
             "useTransition" => Api::UseTransition,
@@ -88,7 +99,13 @@ impl Api {
             "Fragment" => Api::Fragment,
             "StrictMode" => Api::StrictMode,
             "Suspense" => Api::Builtin(BuiltinKind::Suspense),
+            "createCSSFlags" if krate => Api::CreateCssFlags,
+            "cn" if krate => Api::ClassNames,
+            "cva" if krate => Api::ClassVariants,
             "createSignal" if krate => Api::CreateSignal,
+            "createCSSChoice" | "createCSSGroup" | "createCSSToggle" if krate => {
+                Api::CreateCssScope
+            }
             "createScope" | "createScopeFlags" if krate => Api::CreateScope,
             "createMemo" | "krateDerived" if krate => Api::CreateMemo,
             "createEffect" | "createRenderEffect" | "onMount" | "onCleanup" if krate => {
@@ -176,6 +193,11 @@ pub struct Import<'a> {
 impl Import<'_> {
     /// The API a named import binds.
     pub fn api(&self) -> Option<Api> {
+        if self.source == "react/jsx-runtime"
+            && matches!(self.imported, Imported::Named("jsx" | "jsxs"))
+        {
+            return Some(Api::JsxFactory);
+        }
         match (self.library, self.imported) {
             (Library::Other, _) => None,
             (lib, Imported::Named(n)) => Api::by_name(n, lib == Library::Krate),

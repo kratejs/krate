@@ -75,3 +75,109 @@ fn string_handlers_never_reach_custom_element_html() {
     );
     assert_eq!(out, r#"<my-box on1="ok"></my-box>"#);
 }
+
+#[test]
+fn compound_component_properties_keep_function_identity() {
+    let out = html(
+        r#"
+        function Tabs({children}) { return <section>{children}</section> }
+        function Tab({value}) { return <button value={value}>{value}</button> }
+        Tabs.Trigger = Tab;
+        export default function Page() {
+            return <Tabs><Tabs.Trigger value="one" /></Tabs>
+        }
+    "#,
+    );
+    assert_eq!(
+        out,
+        r#"<section><button value="one">one</button></section>"#
+    );
+}
+
+#[test]
+fn runtime_class_variants_merge_overrides() {
+    let out = html(
+        r#"
+        import { cva, cn } from '@krate/runtime';
+        const style = cva('p-2', {variants:{size:{sm:'text-sm'}}, defaultVariants:{size:'sm'}});
+        export default function Page(){return <button className={cn(style(), 'p-4')}>Go</button>}
+    "#,
+    );
+    assert_eq!(out, r#"<button class="text-sm p-4">Go</button>"#);
+}
+
+#[test]
+fn literal_rows_survive_unrelated_module_writes() {
+    let out = html(
+        r#"
+        const items = ['one','two'];
+        const result = [];
+        for (const item of items) result.push(item);
+        export default function Page(){return <ul>{items.map(x => <li key={x}>{x}</li>)}</ul>}
+    "#,
+    );
+    assert_eq!(out, "<ul><li>one</li><li>two</li></ul>");
+}
+
+#[test]
+fn map_callback_can_mutate_the_original_array() {
+    let out = html(
+        r#"
+        const items = ['old'];
+        items.map((x, i, a) => a[i] = 'new');
+        export default function Page(){return <ul>{items.map(x => <li>{x}</li>)}</ul>}
+    "#,
+    );
+    assert!(!out.contains("old"), "{out}");
+}
+
+#[test]
+fn react_factories_and_clones_keep_created_children() {
+    let out = html(
+        r#"
+        import { Children, cloneElement } from 'react';
+        import { jsx } from 'react/jsx-runtime';
+        export default function Page(){
+            const child = <em className="old">one</em>;
+            return <div>{Children.map([child], c => cloneElement(c, {className:"new"}))}
+                {jsx("span", {children:"two"})}{Children.count([null,[child]])}</div>
+        }
+    "#,
+    );
+    assert_eq!(
+        out,
+        r#"<div><em class="new">one</em><span>two</span>2</div>"#
+    );
+}
+
+#[test]
+fn use_suspends_at_the_nearest_boundary() {
+    let out = html(
+        r#"
+        import { Suspense, use } from "react";
+        function Message({source}) { const text = use(source); return <p>{text}</p> }
+        export default function Page(){return <Suspense fallback="outer">
+            <Message source={{status:"fulfilled",value:"ready",then(){}}}/>
+            <Suspense fallback={<i>waiting</i>}><Message source={{status:"pending",then(){}}}/></Suspense>
+        </Suspense>}
+    "#,
+    );
+    assert_eq!(out, "<p>ready</p><i>waiting</i>");
+}
+
+#[test]
+fn descendant_error_renders_boundary_state() {
+    let out = html(
+        r#"
+        import { Component } from "react";
+        class Boundary extends Component {
+            state = {message: ""};
+            static getDerivedStateFromError(e) { return {message: e.message} }
+            render() { return this.state.message ? <b>{this.state.message}</b> : this.props.children }
+        }
+        function Broken(){throw new Error("failed: <x>")}
+        export default function Page(){return <Boundary><Broken/></Boundary>}
+    "#,
+    );
+    assert_eq!(out, "<b>failed: &lt;x&gt;</b>");
+}

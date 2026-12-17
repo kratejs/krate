@@ -107,6 +107,7 @@ pub(crate) struct HostState<'a> {
     pub local_ids: u32,
     /// Every id `useId` returned, in call order.
     pub ids: Vec<String>,
+    pub id_sites: Vec<FxHashMap<u32, String>>,
     pub lazies: Vec<LazyDef<'a>>,
     pub mounting: Option<Mounting<'a>>,
     /// `Component` and `PureComponent`, created once per page.
@@ -284,6 +285,63 @@ impl<'a> ApiFn<'a> {
                 self.cell(cx, CellKind::Store, &v);
                 Ok(v)
             }
+            Api::CloneElement | Api::JsxFactory => elements::element(self, cx, args),
+            Api::ClassNames => class_helpers::evaluate(cx, "cn", args),
+            Api::ClassVariants => {
+                Ok(cx.host_function(Rc::new(class_helpers::Variants(args.to_vec()))))
+            }
+            Api::CreateCssFlags => {
+                let Value::Object(flags) = arg(args, 0) else {
+                    return Ok(Value::Unknown);
+                };
+                let Some(keys) = flags.array_elements() else {
+                    return Ok(Value::Unknown);
+                };
+                let mut getters = Vec::new();
+                for key in keys {
+                    let Some(Value::String(key)) = key else {
+                        return Ok(Value::Unknown);
+                    };
+                    getters.push((
+                        key.as_str().to_owned(),
+                        cx.host_function(Rc::new(Getter {
+                            value: Value::Bool(false),
+                        })),
+                    ));
+                }
+                let get = cx.object(getters);
+                let set = self.setter(cx);
+                let scope = cx.array(vec![get, set])?;
+                let is = cx.host_function(Rc::new(Getter {
+                    value: Value::Bool(false),
+                }));
+                cx.set(&scope, "is", is)?;
+                for name in ["trigger", "panel", "close"] {
+                    let method = cx.host_function(Rc::new(ScopeMethod {
+                        name,
+                        initial: Value::Undefined,
+                    }));
+                    cx.set(&scope, name, method)?;
+                }
+                Ok(scope)
+            }
+            Api::CreateCssScope => {
+                let initial = arg(args, 0);
+                let get = cx.host_function(Rc::new(Getter {
+                    value: initial.clone(),
+                }));
+                let set = self.setter(cx);
+                let scope = cx.array(vec![get.clone(), set])?;
+                cx.set(&scope, "current", get)?;
+                for name in ["trigger", "panel", "close", "is", "on", "off"] {
+                    let method = cx.host_function(Rc::new(ScopeMethod {
+                        name,
+                        initial: initial.clone(),
+                    }));
+                    cx.set(&scope, name, method)?;
+                }
+                Ok(scope)
+            }
             Api::CreateSignal => {
                 let v = arg(args, 0);
                 self.cell(cx, CellKind::Signal, &v);
@@ -311,6 +369,9 @@ impl<'a> ApiFn<'a> {
                 let f = arg(args, 0);
                 cx.call(&f, Value::Undefined, &[])
             }
+            Api::UseDeferredValue if args.len() > 1 && !matches!(args[1], Value::Undefined) => {
+                Ok(arg(args, 1))
+            }
             Api::UseCallback | Api::UseDeferredValue | Api::Memo | Api::ForwardRef => {
                 Ok(arg(args, 0))
             }
@@ -324,9 +385,23 @@ impl<'a> ApiFn<'a> {
                 }));
                 cx.array(vec![Value::Bool(false), start])
             }
-            Api::UseContext => {
+            Api::UseContext | Api::Use => {
                 let ctx = arg(args, 0);
                 let Some(Special::Provider(id)) = self.state.borrow().special(&ctx) else {
+                    if self.api == Api::Use {
+                        // React reads a fulfilled thenable or suspends the nearest boundary.
+                        if !ctx.is_unknown()
+                            && !ctx.is_nullish()
+                            && let Value::String(status) = cx.get(&ctx, "status")?
+                        {
+                            match status.as_str() {
+                                "fulfilled" => return cx.get(&ctx, "value"),
+                                "rejected" => return Err(Abort::Throw(cx.get(&ctx, "reason")?)),
+                                _ => {}
+                            }
+                        }
+                        return Err(Abort::Throw(Value::Unknown));
+                    }
                     return Err(cx.decline("context from another module"));
                 };
                 Ok(read_context(&self.state, self.module, id, cx.span()))
@@ -370,7 +445,10 @@ impl<'a> ApiFn<'a> {
                 let local = st.local_ids;
                 st.local_ids += 1;
                 let id = server_id(&st.tree, local);
-                st.ids.push(id.clone());
+                if let Some(site) = st.id_sites[self.module].get(&cx.span().start) {
+                    let entry = format!("{site}:{id}");
+                    st.ids.push(entry);
+                }
                 Ok(Value::str(id))
             }
             Api::Lazy => {
@@ -391,9 +469,12 @@ impl<'a> ApiFn<'a> {
             Api::Component | Api::PureComponent => {
                 Err(cx.decline("Component called as a function"))
             }
-            Api::Fragment | Api::StrictMode | Api::Show | Api::For | Api::Builtin(_) => {
-                Err(cx.decline("component called as a function"))
-            }
+            Api::Children
+            | Api::Fragment
+            | Api::StrictMode
+            | Api::Show
+            | Api::For
+            | Api::Builtin(_) => Err(cx.decline("component called as a function")),
         }
     }
 }
@@ -434,7 +515,43 @@ impl<'a> HostFunction<'a> for ContextRead<'a> {
     }
 }
 
-/// Returns a fixed value (a signal or memo getter at build time).
+mod class_helpers;
+mod elements;
+
+struct ScopeMethod<'a> {
+    name: &'static str,
+    initial: Value<'a>,
+}
+
+impl<'a> HostFunction<'a> for ScopeMethod<'a> {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn call(
+        &self,
+        cx: &mut HostCall<'a, '_, '_>,
+        args: &[Value<'a>],
+    ) -> Result<Value<'a>, Abort<'a>> {
+        let value = arg(args, 0);
+        match self.name {
+            "is" | "on" | "off" if self.initial.is_unknown() => Ok(Value::Unknown),
+            "is" if value.is_unknown() => Ok(Value::Unknown),
+            "is" => Ok(Value::Bool(self.initial.strict_equals(&value))),
+            "on" | "off" => Ok(Value::Bool(
+                super::jsx::is_truthy(&self.initial) == (self.name == "on"),
+            )),
+            _ => {
+                let mut props = vec![("data-krate-scope".into(), Value::str(self.name))];
+                if self.name != "close" {
+                    props.push(("value".into(), value));
+                }
+                Ok(cx.object(props))
+            }
+        }
+    }
+}
+
 struct Getter<'a> {
     value: Value<'a>,
 }
@@ -467,6 +584,8 @@ impl<'a> HostFunction<'a> for Inert {
 
 /// Names a namespace import (`import * as React from "react"`) exposes.
 pub(crate) const NAMESPACE_APIS: &[&str] = &[
+    "Children",
+    "cloneElement",
     "useState",
     "useReducer",
     "useRef",
@@ -477,6 +596,7 @@ pub(crate) const NAMESPACE_APIS: &[&str] = &[
     "useLayoutEffect",
     "useInsertionEffect",
     "useContext",
+    "use",
     "useId",
     "useTransition",
     "useDeferredValue",
@@ -496,7 +616,13 @@ pub(crate) const NAMESPACE_APIS: &[&str] = &[
     "Fragment",
     "StrictMode",
     "Suspense",
+    "cn",
+    "cva",
     "createSignal",
+    "createCSSChoice",
+    "createCSSGroup",
+    "createCSSFlags",
+    "createCSSToggle",
     "createMemo",
     "createEffect",
     "onMount",
@@ -619,4 +745,17 @@ impl<'a> HostFunction<'a> for ForceUpdate {
     fn call(&self, _: &mut HostCall<'a, '_, '_>, _: &[Value<'a>]) -> Result<Value<'a>, Abort<'a>> {
         Ok(Value::Undefined)
     }
+}
+
+pub(super) fn children_api<'a>(ev: &mut Evaluator<'a, '_>) -> Value<'a> {
+    let entries = ["map", "count", "forEach"]
+        .into_iter()
+        .map(|name| {
+            (
+                name.to_owned(),
+                ev.host_function(Rc::new(elements::Children(name))),
+            )
+        })
+        .collect();
+    ev.object(entries)
 }

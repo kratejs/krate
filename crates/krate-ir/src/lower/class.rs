@@ -12,9 +12,8 @@
 //! calls, and `render()`.
 //!
 //! No other lifecycle runs on the server: `componentDidMount` and the
-//! update lifecycles never do, and an error boundary's
-//! `getDerivedStateFromError` does not catch server render errors, so a
-//! boundary renders its children like any other class.
+//! update lifecycles never do. A static page can recover a failed descendant
+//! by rendering its boundary again with the derived error state.
 
 use krate_eval::{Abort, Decline, Outcome, Value};
 
@@ -45,22 +44,72 @@ fn known(o: Outcome<'_>) -> R<'_> {
     }
 }
 
+pub(super) struct Recovery<'a> {
+    instance: Value<'a>,
+    render: Value<'a>,
+    derive: Value<'a>,
+}
+
 impl<'a> Lowerer<'a, '_> {
+    pub(super) fn recover_class(
+        &mut self,
+        m: usize,
+        recovery: Recovery<'a>,
+        error: &Value<'a>,
+    ) -> Option<(Value<'a>, &'a str, &'a str)> {
+        let Recovery {
+            instance,
+            render,
+            derive,
+        } = recovery;
+        let Value::String(message) = self.get(m, error, "message").ok()? else {
+            return None;
+        };
+        let Value::String(name) = self.get(m, error, "name").ok()? else {
+            return None;
+        };
+        let partial = self
+            .call(m, &derive, Value::Undefined, std::slice::from_ref(error))
+            .ok()?;
+        if partial.is_nullish() {
+            return None;
+        }
+        let state = self.get(m, &instance, "state").ok()?;
+        let state = self.assign(m, None, &[&state, &partial]).ok()?;
+        self.set(m, &instance, "state", state).ok()?;
+        let fallback = self.call(m, &render, instance, &[]).ok()?;
+        Some((
+            fallback,
+            self.str(name.as_str()),
+            self.str(message.as_str()),
+        ))
+    }
+
     /// Mounts a class component and returns what `render()` returns. When
     /// mounting works but `render()` declines, its return expression is
     /// evaluated with `this` bound (as a function component is lowered
     /// from its return expression); the decline comes back with that
     /// value.
-    pub(crate) fn render_class(
+    pub(super) fn render_class(
         &mut self,
         m: usize,
         class: &Value<'a>,
         props: &Value<'a>,
+        recovery: &mut Option<Recovery<'a>>,
     ) -> (Outcome<'a>, Option<Decline>) {
         let (render, instance) = match self.mount_class(m, class, props) {
             Ok(r) => r,
             Err(e) => return (outcome(Err(e)), None),
         };
+        if let Ok(derive) = self.get(m, class, "getDerivedStateFromError")
+            && self.is_function(m, &derive)
+        {
+            *recovery = Some(Recovery {
+                instance: instance.clone(),
+                render: render.clone(),
+                derive,
+            });
+        }
         match self.call(m, &render, instance.clone(), &[]) {
             Err(Abort::Decline(d)) => {
                 let ret = render.as_object().and_then(|o| match o.function_node() {

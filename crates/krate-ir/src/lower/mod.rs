@@ -26,7 +26,7 @@ use std::rc::Rc;
 
 use krate_eval::{Evaluator, Value};
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{BindingPattern, Class, Expression, PropertyKey, Statement};
+use oxc_ast::ast::{AssignmentTarget, BindingPattern, Class, Expression, PropertyKey, Statement};
 use oxc_span::{GetSpan, Span};
 
 use crate::IrContext;
@@ -112,6 +112,7 @@ pub(crate) struct Lowerer<'a, 'm> {
     /// something in its content suspended or threw (React's static
     /// renderer then writes the fallback).
     pub(crate) suspense: Vec<bool>,
+    errors: Vec<Option<Value<'a>>>,
     pub(crate) lazy_imports: Vec<LazyImport<'a>>,
 }
 
@@ -194,6 +195,14 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         links: &[Link<'a>],
     ) -> Result<Self, CompileError> {
         let host: Shared<'a> = Rc::new(RefCell::new(HostState::default()));
+        host.borrow_mut().id_sites = modules
+            .iter()
+            .map(|m| {
+                crate::ir::id_sites(m.path, &m.semantic, |e| {
+                    m.imports.api_of(m.semantic.scoping(), e) == Some(Api::UseId)
+                })
+            })
+            .collect();
         host.borrow_mut().module_calls = modules
             .iter()
             .map(|m| m.module_level_calls().clone())
@@ -232,6 +241,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             jsx_values: Vec::new(),
             work_left: std::cell::Cell::new(PAGE_WORK_BUDGET),
             suspense: Vec::new(),
+            errors: Vec::new(),
             lazy_imports: Vec::new(),
         };
         for i in 0..modules.len() {
@@ -262,6 +272,30 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             };
             self.ev(m).bind(sym, v);
         }
+        // A compound component stores its parts on the function object.
+        // Resolve both local bindings before linking consumers render JSX.
+        let symbol = |id: &oxc_ast::ast::IdentifierReference<'_>| {
+            id.reference_id
+                .get()
+                .and_then(|r| scoping.get_reference(r).symbol_id())
+        };
+        for stmt in &module.program.body {
+            if let Statement::ExpressionStatement(stmt) = stmt
+                && let Expression::AssignmentExpression(a) = jsx::inner(&stmt.expression)
+                && a.operator == oxc_syntax::operator::AssignmentOperator::Assign
+                && let AssignmentTarget::StaticMemberExpression(member) = &a.left
+                && let Expression::Identifier(root) = jsx::inner(&member.object)
+                && let Expression::Identifier(part) = jsx::inner(&a.right)
+                && let Some(root) = symbol(root).and_then(|s| self.ev(m).bound_value(s))
+                && let Some(part) = symbol(part).and_then(|s| self.ev(m).bound_value(s))
+                && self.ev(m).is_function(&root)
+                && self.ev(m).is_function(&part)
+            {
+                let _ = self
+                    .ev(m)
+                    .set_property(&root, member.property.name.as_str(), part);
+            }
+        }
         for stmt in &module.program.body {
             let decl = match stmt {
                 Statement::VariableDeclaration(d) => d,
@@ -276,6 +310,28 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             }
             for d in &decl.declarations {
                 let Some(init) = &d.init else { continue };
+                // Literal data used only inside components is initialized before
+                // rendering. Later event handlers cannot affect the first read.
+                if matches!(stmt, Statement::VariableDeclaration(_))
+                    && matches!(
+                        jsx::inner(init),
+                        Expression::ArrayExpression(_) | Expression::ObjectExpression(_)
+                    )
+                    && literal_data(jsx::inner(init))
+                    && let BindingPattern::BindingIdentifier(id) = &d.id
+                    && !scoping.symbol_is_mutated(id.symbol_id())
+                    && scoping.get_resolved_references(id.symbol_id()).all(|r| {
+                        let span = module.semantic.nodes().kind(r.node_id()).span();
+                        module
+                            .components
+                            .iter()
+                            .any(|c| c.function.span().contains_inclusive(span))
+                    })
+                    && let Some(v) = self.ev(m).eval_expression(init).value()
+                {
+                    self.ev(m).bind(id.symbol_id(), v);
+                    continue;
+                }
                 let Expression::CallExpression(call) = jsx::inner(init) else {
                     continue;
                 };
@@ -354,6 +410,9 @@ impl<'a, 'm> Lowerer<'a, 'm> {
 
     /// The value an API import evaluates to.
     fn api_value(&mut self, m: usize, api: Api) -> Value<'a> {
+        if api == Api::Children {
+            return host::children_api(self.ev(m));
+        }
         if matches!(api, Api::Component | Api::PureComponent) {
             self.evaluator.set_module(krate_eval::ModuleId(m as u32));
             let (component, pure) = HostState::class_bases(&self.host, &mut self.evaluator);
@@ -634,8 +693,10 @@ impl<'a, 'm> Lowerer<'a, 'm> {
 
         let mut body = Vec::new();
         let mut partial = false;
+        let mut recovery = None;
         let outcome = if call.class {
-            let (outcome, fell_back) = self.render_class(m, &call.value, &call.props);
+            let (outcome, fell_back) =
+                self.render_class(m, &call.value, &call.props, &mut recovery);
             if let Some(d) = fell_back {
                 partial = true;
                 self.declined.push(Declined {
@@ -660,6 +721,13 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             let forked = host.tree.push(1, 0);
             std::mem::replace(&mut host.tree, forked)
         });
+        let mut recovered = None;
+        let start = self.host.borrow().ids.len();
+        if recovery.is_some() && matches!(outcome, krate_eval::Outcome::Value(_)) {
+            self.errors.push(None);
+        } else {
+            recovery = None;
+        }
         match outcome {
             krate_eval::Outcome::Value(v) => {
                 if !self.lower_value(m, &v, &mut body) {
@@ -671,10 +739,12 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             // React's static renderer writes the fallback (the boundary
             // renders on the client); elsewhere where it runs decides (an
             // error boundary on the client, or the request fails).
-            krate_eval::Outcome::Threw(_) => {
+            krate_eval::Outcome::Threw(error) => {
                 partial = true;
                 if let Some(s) = self.suspense.last_mut() {
                     *s = true;
+                } else if let Some(slot) = self.errors.last_mut() {
+                    slot.get_or_insert(error);
                 }
                 self.opaque_child(None, call.span, &mut body);
             }
@@ -700,6 +770,19 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             }
         }
 
+        if let Some(handler) = recovery {
+            recovered = Some(BoundaryState::Healthy);
+            if let Some(error) = self.errors.pop().flatten() {
+                if let Some((fallback, name, message)) = self.recover_class(m, handler, &error) {
+                    body.clear();
+                    self.host.borrow_mut().ids.truncate(start);
+                    self.lower_value(m, &fallback, &mut body);
+                    recovered = Some(BoundaryState::Recovered { name, message });
+                } else if let Some(parent) = self.errors.last_mut() {
+                    parent.get_or_insert(error);
+                }
+            }
+        }
         {
             let mut host = self.host.borrow_mut();
             if let Some(t) = tree {
@@ -716,6 +799,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         }
         self.instances[id.0 as usize].partial = partial;
         let inst = Instance {
+            recovery: recovered,
             id,
             component: call.component,
             name: call.name,
@@ -901,4 +985,14 @@ fn cell_name<'a>(m: &Module<'a>, span: Span) -> &'a str {
         };
     }
     ""
+}
+
+fn literal_data(expr: &Expression<'_>) -> bool {
+    use oxc_ast::ast::ObjectPropertyKind;
+    match expr {
+        Expression::StringLiteral(_) | Expression::NumericLiteral(_) | Expression::BooleanLiteral(_) | Expression::NullLiteral(_) => true,
+        Expression::ArrayExpression(a) => a.elements.iter().all(|e| e.as_expression().is_some_and(literal_data)),
+        Expression::ObjectExpression(o) => o.properties.iter().all(|p| matches!(p, ObjectPropertyKind::ObjectProperty(p) if matches!(p.key, PropertyKey::StaticIdentifier(_) | PropertyKey::StringLiteral(_)) && literal_data(&p.value))),
+        _ => false,
+    }
 }

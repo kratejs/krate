@@ -330,9 +330,18 @@ pub struct ListItem<'a> {
     pub nodes: Nodes<'a>,
 }
 
+/// State needed to adopt a class error boundary.
+#[derive(Clone, Copy, Debug)]
+pub enum BoundaryState<'a> {
+    Healthy,
+    Recovered { name: &'a str, message: &'a str },
+}
+
 /// A rendered component.
 #[derive(Clone, Copy, Debug)]
 pub struct Instance<'a> {
+    /// A class boundary, with the error name and message if it recovered.
+    pub recovery: Option<BoundaryState<'a>>,
     pub id: InstanceId,
     /// The component definition, when it was discovered in the module.
     pub component: Option<ComponentId>,
@@ -537,8 +546,7 @@ pub struct PageIr<'a> {
     pub unresolved: u32,
     /// Components the evaluator could not run, with its reason.
     pub declined: Vec<Declined>,
-    /// What every `useId` call returned, in call order: React's server
-    /// ids. Hydration hands them to the same calls (see [`PageIr::ids`]).
+    /// Each useId call site and its server id, in render order.
     pub server_ids: Vec<String>,
     /// `lazy(() => import(..))` components whose module the build did not
     /// load (rendered as React's static renderer does, see
@@ -577,11 +585,51 @@ pub struct InstanceSummary<'a> {
     pub partial: bool,
 }
 
+/// Island extraction changes byte offsets. Identify hook sites by their
+/// enclosing bindings and ordinal within that scope instead.
+pub fn id_sites(
+    path: &str,
+    semantic: &oxc_semantic::Semantic<'_>,
+    is_id: impl Fn(&Expression<'_>) -> bool,
+) -> rustc_hash::FxHashMap<u32, String> {
+    use oxc_ast::AstKind;
+    use std::hash::{Hash, Hasher};
+
+    let nodes = semantic.nodes();
+    let mut ordinals = rustc_hash::FxHashMap::default();
+    let mut sites = rustc_hash::FxHashMap::default();
+    for node in nodes.iter() {
+        let AstKind::CallExpression(call) = node.kind() else {
+            continue;
+        };
+        if !is_id(&call.callee) {
+            continue;
+        }
+        let mut hash = rustc_hash::FxHasher::default();
+        std::path::Path::new(path).file_name().hash(&mut hash);
+        for ancestor in nodes.ancestor_kinds(node.id()) {
+            match ancestor {
+                AstKind::Function(f) => f.id.as_ref().map(|id| id.name.as_str()).hash(&mut hash),
+                AstKind::VariableDeclarator(d) => {
+                    d.id.get_binding_identifier()
+                        .map(|id| id.name.as_str())
+                        .hash(&mut hash)
+                }
+                _ => {}
+            }
+        }
+        let key = hash.finish();
+        let ordinal = ordinals.entry(key).or_insert(0u32);
+        sites.insert(call.span.start, format!("{key:x}.{ordinal}"));
+        *ordinal += 1;
+    }
+    sites
+}
+
 impl<'a> PageIr<'a> {
-    /// The server ids for hydration: None when a region the build did not
-    /// render could call `useId` on the client and shift the order.
+    /// Server ids grouped by call site, including on partially rendered pages.
     pub fn ids(&self) -> Option<&[String]> {
-        (self.unresolved == 0 && !self.server_ids.is_empty()).then_some(&self.server_ids[..])
+        (!self.server_ids.is_empty()).then_some(&self.server_ids[..])
     }
 
     /// The hoisted `<Head>` content, in document order.

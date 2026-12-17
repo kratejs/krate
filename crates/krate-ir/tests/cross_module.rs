@@ -297,3 +297,26 @@ fn linked_ambiguous_named_import_fails_even_when_unused() {
         "0",
     );
 }
+
+#[test]
+fn compound_scope_from_a_barrel() {
+    let (html, _) = build(
+        &[
+            (
+                "page.tsx",
+                r#"import { Tabs } from "./index";
+        export default function Page(){return <Tabs><Tabs.Trigger value="one">One</Tabs.Trigger></Tabs>}"#,
+            ),
+            ("index.ts", "export * from './tabs';"),
+            (
+                "tabs.tsx",
+                include_str!("../../../packages/components/src/tabs/tabs.tsx"),
+            ),
+        ],
+        "page.tsx",
+    );
+    assert!(
+        html.contains("class=\"krate-tabs-trigger\"") && html.contains("value=\"one\""),
+        "{html}"
+    );
+}

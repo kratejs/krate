@@ -8,6 +8,7 @@
 //! non-mutating builtin methods, iteration, spread, JSX), and the declaring
 //! function or module contains no mutation syntax at all (member
 //! assignment, captured writes, updates, deletes or mutating calls).
+//! Fresh literal arrays with only read-only uses need no scope-wide check.
 //! Linked module bindings retain identity for the life of the realm.
 //!
 //! Residual assumption: unlinked functions and
@@ -269,7 +270,12 @@ impl<'a> Evaluator<'a, '_> {
         let result = self.eval_lazy_declarator(decl, init, sym);
         match result {
             Ok(v) => {
-                let stable = v.is_primitive() || v.is_unknown() || self.is_stable(sym);
+                let stable = v.is_primitive()
+                    || v.is_unknown()
+                    || self.is_stable(sym)
+                    || (matches!(&v, Value::Object(o) if o.jsx().is_some())
+                        && self.aliases_safe(sym))
+                    || self.read_only_literal_array(sym, init);
                 let v = if stable { v } else { Value::Unknown };
                 self.lazy.insert((self.cur, sym), Some(v.clone()));
                 Ok(v)
@@ -320,6 +326,90 @@ impl<'a> Evaluator<'a, '_> {
             .nodes()
             .kind(scoping.get_node_id(scope))
             .span()
+    }
+
+    /// A fresh literal array can be independent of unrelated writes.
+    /// No use may expose the array itself, including to a callback.
+    fn read_only_literal_array(&self, sym: SymbolId, init: &Expression<'a>) -> bool {
+        let Expression::ArrayExpression(array) = unwrap_expr(init) else {
+            return false;
+        };
+        let mut records = false;
+        for element in &array.elements {
+            match element {
+                ArrayExpressionElement::StringLiteral(_)
+                | ArrayExpressionElement::NumericLiteral(_)
+                | ArrayExpressionElement::BooleanLiteral(_)
+                | ArrayExpressionElement::NullLiteral(_) => {}
+                ArrayExpressionElement::ObjectExpression(o) if o.properties.iter().all(|p| {
+                    matches!(p, ObjectPropertyKind::ObjectProperty(p)
+                        if matches!(p.key, PropertyKey::StaticIdentifier(_)) && matches!(p.value,
+                            Expression::StringLiteral(_) | Expression::NumericLiteral(_) | Expression::BooleanLiteral(_) | Expression::NullLiteral(_)))
+                }) => records = true,
+                _ => return false,
+            }
+        }
+        let nodes = self.semantic().nodes();
+        let scopes = self.scoping();
+        let decl = scopes.symbol_declaration(sym);
+        if !matches!(nodes.kind(decl), AstKind::VariableDeclarator(d) if matches!(d.id, BindingPattern::BindingIdentifier(_)))
+            || matches!(
+                nodes.parent_kind(nodes.parent_id(decl)),
+                AstKind::ExportDeclaration(_)
+            )
+        {
+            return false;
+        }
+        scopes.get_resolved_references(sym).all(|r| {
+            let id = r.node_id();
+            let span = nodes.kind(id).span();
+            let parent = nodes.parent_id(id);
+            if records {
+                // A record may escape through a shallow copy or callback.
+                // Only allow direct rendering and read-only map callbacks.
+                if matches!(nodes.kind(parent), AstKind::JSXExpressionContainer(_)) {
+                    return true;
+                }
+                if !matches!(nodes.kind(parent), AstKind::StaticMemberExpression(m) if m.property.name == "map") {
+                    return false;
+                }
+            }
+            match nodes.kind(parent) {
+                AstKind::ForOfStatement(f) => f.right.span() == span,
+                AstKind::SpreadElement(_) => {
+                    matches!(nodes.parent_kind(parent), AstKind::ArrayExpression(_))
+                }
+                AstKind::VariableDeclarator(d) => {
+                    matches!(d.id, BindingPattern::ArrayPattern(_))
+                        && d.init.as_ref().is_some_and(|e| e.span() == span)
+                }
+                AstKind::StaticMemberExpression(m) if m.object.span() == span => {
+                    let AstKind::CallExpression(c) = nodes.parent_kind(parent) else {
+                        return false;
+                    };
+                    if c.callee.span() != m.span {
+                        return false;
+                    }
+                    match m.property.name.as_str() {
+                        "entries" | "values" | "keys" | "slice" | "join" => true,
+                        name @ ("map" | "filter" | "reduce") => {
+                            let Some(Argument::ArrowFunctionExpression(cb)) = c.arguments.first()
+                            else {
+                                return false;
+                            };
+                            if records && let Some(item) = cb.params.items.first() {
+                                let Some(id) = item.pattern.get_binding_identifier() else { return false };
+                                if !self.aliases_safe(id.symbol_id()) { return false; }
+                            }
+                            cb.params.rest.is_none()
+                                && cb.params.items.len() <= if name == "reduce" { 3 } else { 2 }
+                        }
+                        _ => false,
+                    }
+                }
+                _ => false,
+            }
+        })
     }
 
     /// True when an object-valued constant cannot be observed in a mutated
@@ -499,6 +589,14 @@ impl<'a> Evaluator<'a, '_> {
     /// (or contain it) and checks that none of them can reach a mutation or
     /// unknown code.
     pub(super) fn aliases_safe(&self, sym: SymbolId) -> bool {
+        self.check_aliases(sym, false)
+    }
+
+    pub(super) fn import_aliases_safe(&self, sym: SymbolId) -> bool {
+        self.check_aliases(sym, true)
+    }
+
+    fn check_aliases(&self, sym: SymbolId, imported: bool) -> bool {
         let nodes = self.semantic().nodes();
         let scoping = self.scoping();
         let mut work: Vec<NodeId> = scoping
@@ -530,6 +628,18 @@ impl<'a> Evaluator<'a, '_> {
             true
         };
         while let Some(start) = work.pop() {
+            // Inline DOM listeners run after the initial render. Component
+            // props may invoke callbacks during render, so keep checking them.
+            if imported && nodes.ancestor_ids(start).any(|id| {
+                let AstKind::ArrowFunctionExpression(_) = nodes.kind(id) else { return false };
+                let container = nodes.parent_id(id);
+                if !matches!(nodes.kind(container), AstKind::JSXExpressionContainer(_)) { return false; }
+                let attr = nodes.parent_id(container);
+                matches!(nodes.kind(attr), AstKind::JSXAttribute(a) if matches!(&a.name, JSXAttributeName::Identifier(n) if n.name.as_str().strip_prefix("on").and_then(|s| s.chars().next()).is_some_and(|c| c.is_ascii_uppercase())))
+                    && matches!(nodes.parent_kind(attr), AstKind::JSXOpeningElement(e) if matches!(e.name, JSXElementName::Identifier(_)))
+            }) {
+                continue;
+            }
             let mut child = start;
             loop {
                 budget = budget.saturating_sub(1);

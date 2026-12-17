@@ -112,6 +112,12 @@ impl<'a, 's> HostCall<'a, 's, '_> {
         self.ev.new_array_values(items)
     }
 
+    /// JSX created by a runtime factory with already evaluated props.
+    pub fn jsx(&mut self, node: crate::JsxNode<'a>, values: crate::JsxValues<'a>) -> Value<'a> {
+        let scope = self.ev.root_env();
+        self.ev.jsx_value(node, &scope, Rc::new(values))
+    }
+
     /// A new plain object with the given properties, in order.
     pub fn object(&mut self, entries: Vec<(String, Value<'a>)>) -> Value<'a> {
         self.ev.object(entries)
