@@ -62,19 +62,51 @@ pub fn asset_url(path: &str, bytes: &[u8]) -> String {
 /// `/assets`, so a symlink in the project that points elsewhere must not
 /// publish what it points to: the asset's canonical path has to be in the
 /// project, in a workspace package the project links in node_modules, or
-/// in an installed package (a path with a `node_modules` directory).
+/// in a `node_modules` directory inside the project or its workspace
+/// (never one in a directory above them, such as the home directory).
 #[derive(Clone, Debug, Default)]
 pub struct AssetRoots {
     roots: Vec<std::path::PathBuf>,
+    /// Where an installed package's files may be: the project and, in a
+    /// monorepo, the workspace root.
+    installed: Vec<std::path::PathBuf>,
+}
+
+/// The workspace root above a project: the nearest directory with a
+/// `pnpm-workspace.yaml` or a package.json declaring `workspaces`.
+fn workspace_root(root: &Path) -> Option<std::path::PathBuf> {
+    let mut dir = Some(root);
+    while let Some(d) = dir {
+        if d.join("pnpm-workspace.yaml").is_file()
+            || std::fs::read_to_string(d.join("package.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .is_some_and(|v| v.get("workspaces").is_some())
+        {
+            return Some(d.to_path_buf());
+        }
+        dir = d.parent();
+    }
+    None
 }
 
 impl AssetRoots {
     /// The roots of a project: the project itself and the workspace
-    /// packages linked from its node_modules (and its ancestors').
+    /// packages linked from its node_modules (and those of the directories
+    /// up to its workspace root).
     pub fn for_project(root: &Path) -> Self {
         let mut roots = Vec::new();
-        if let Ok(r) = std::fs::canonicalize(root) {
-            roots.push(r);
+        let mut installed = Vec::new();
+        let real_root = std::fs::canonicalize(root).ok();
+        if let Some(r) = &real_root {
+            roots.push(r.clone());
+            installed.push(r.clone());
+        }
+        let top = workspace_root(root);
+        if let Some(w) = top.as_deref().and_then(|w| std::fs::canonicalize(w).ok())
+            && !installed.contains(&w)
+        {
+            installed.push(w);
         }
         let mut dir = Some(root);
         while let Some(d) = dir {
@@ -99,20 +131,24 @@ impl AssetRoots {
                     roots.push(t);
                 }
             }
+            if top.as_deref().is_none_or(|t| d == t) {
+                break;
+            }
             dir = d.parent();
         }
-        AssetRoots { roots }
+        AssetRoots { roots, installed }
     }
 
     /// The canonical path of an asset that may be published, or why not.
     pub fn check(&self, path: &str) -> Result<std::path::PathBuf, String> {
         let real = std::fs::canonicalize(path).map_err(|e| format!("cannot read {path}: {e}"))?;
         let s = real.to_string_lossy();
-        if in_node_modules(&s) || self.roots.iter().any(|r| real.starts_with(r)) {
+        let installed = in_node_modules(&s) && self.installed.iter().any(|r| real.starts_with(r));
+        if installed || self.roots.iter().any(|r| real.starts_with(r)) {
             Ok(real)
         } else {
             Err(format!(
-                "the imported asset {path} resolves to {s}, outside the project, its workspace packages and node_modules"
+                "the imported asset {path} resolves to {s}, outside the project, its workspace packages and their node_modules"
             ))
         }
     }
@@ -621,4 +657,48 @@ pub fn runtime_facade(
         .cloned()
         .collect();
     RuntimeUsage { names }.esm_entry(manifest, &dist.to_string_lossy())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(p: &Path) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "x").unwrap();
+    }
+
+    /// node_modules directories above the project and its workspace are
+    /// not asset sources; the project's and the workspace's are.
+    #[test]
+    fn assets_come_from_the_project_and_its_workspace_only() {
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let outside = base.join("node_modules/pkg/evil.png");
+        write(&outside);
+        let ws = base.join("ws");
+        write(&ws.join("pnpm-workspace.yaml"));
+        let in_ws = ws.join("node_modules/.pnpm/pkg/node_modules/pkg/logo.png");
+        write(&in_ws);
+        let app = ws.join("apps/a");
+        let own = app.join("node_modules/pkg/own.png");
+        write(&own);
+        write(&app.join("src/x.png"));
+        let roots = AssetRoots::for_project(&app);
+        assert!(roots.check(&own.to_string_lossy()).is_ok());
+        assert!(roots.check(&in_ws.to_string_lossy()).is_ok());
+        assert!(
+            roots
+                .check(&app.join("src/x.png").to_string_lossy())
+                .is_ok()
+        );
+        let e = roots.check(&outside.to_string_lossy()).unwrap_err();
+        assert!(e.contains("outside the project"), "{e}");
+        // A project without a workspace: only its own node_modules.
+        let solo = base.join("solo");
+        write(&solo.join("src/x.png"));
+        let roots = AssetRoots::for_project(&solo);
+        assert!(roots.check(&outside.to_string_lossy()).is_err());
+        assert!(roots.check(&in_ws.to_string_lossy()).is_err());
+    }
 }

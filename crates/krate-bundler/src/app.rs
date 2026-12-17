@@ -994,11 +994,109 @@ fn server_props(island: &Island, x: &krate_ir::ir::External<'_>) -> Option<Strin
     Some(format!("{{{}}}", fields.join(", ")))
 }
 
-/// `onClick`, `onPointerDown`: a prop the renderer only attaches.
+/// React's DOM event handler props (and their `Capture` forms): a prop the
+/// renderer only attaches, which a server render never calls. A callback
+/// such as `onRenderItem` or `onValueChange` is not one: it may decide the
+/// markup, so an island given one is not server-rendered.
 fn is_event_handler(name: &str) -> bool {
-    name.strip_prefix("on")
-        .and_then(|r| r.chars().next())
-        .is_some_and(|c| c.is_ascii_uppercase())
+    const EVENTS: &[&str] = &[
+        "Abort",
+        "AnimationEnd",
+        "AnimationIteration",
+        "AnimationStart",
+        "AuxClick",
+        "BeforeInput",
+        "BeforeToggle",
+        "Blur",
+        "CanPlay",
+        "CanPlayThrough",
+        "Change",
+        "Click",
+        "Close",
+        "CompositionEnd",
+        "CompositionStart",
+        "CompositionUpdate",
+        "ContextMenu",
+        "Copy",
+        "Cut",
+        "DoubleClick",
+        "Drag",
+        "DragEnd",
+        "DragEnter",
+        "DragExit",
+        "DragLeave",
+        "DragOver",
+        "DragStart",
+        "Drop",
+        "DurationChange",
+        "Emptied",
+        "Encrypted",
+        "Ended",
+        "Error",
+        "Focus",
+        "FocusIn",
+        "FocusOut",
+        "GotPointerCapture",
+        "Input",
+        "Invalid",
+        "KeyDown",
+        "KeyPress",
+        "KeyUp",
+        "Load",
+        "LoadedData",
+        "LoadedMetadata",
+        "LoadStart",
+        "LostPointerCapture",
+        "MouseDown",
+        "MouseEnter",
+        "MouseLeave",
+        "MouseMove",
+        "MouseOut",
+        "MouseOver",
+        "MouseUp",
+        "Paste",
+        "Pause",
+        "Play",
+        "Playing",
+        "PointerCancel",
+        "PointerDown",
+        "PointerEnter",
+        "PointerLeave",
+        "PointerMove",
+        "PointerOut",
+        "PointerOver",
+        "PointerUp",
+        "Progress",
+        "RateChange",
+        "Reset",
+        "Resize",
+        "Scroll",
+        "ScrollEnd",
+        "Seeked",
+        "Seeking",
+        "Select",
+        "Stalled",
+        "Submit",
+        "Suspend",
+        "TimeUpdate",
+        "Toggle",
+        "TouchCancel",
+        "TouchEnd",
+        "TouchMove",
+        "TouchStart",
+        "TransitionCancel",
+        "TransitionEnd",
+        "TransitionRun",
+        "TransitionStart",
+        "VolumeChange",
+        "Waiting",
+        "Wheel",
+    ];
+    let Some(rest) = name.strip_prefix("on") else {
+        return false;
+    };
+    let rest = rest.strip_suffix("Capture").unwrap_or(rest);
+    EVENTS.contains(&rest)
 }
 
 /// The page's hydration entry: hydrates #root with its layouts and page,
@@ -1501,4 +1599,33 @@ fn write_page(
         stylesheets,
         islands: counts,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_dom_event_handlers_are_stubbed() {
+        for yes in [
+            "onClick",
+            "onClickCapture",
+            "onPointerDown",
+            "onKeyDown",
+            "onChange",
+        ] {
+            assert!(is_event_handler(yes), "{yes}");
+        }
+        for no in [
+            "onRenderItem",
+            "onValueChange",
+            "onOpenChange",
+            "once",
+            "on",
+            "onclick",
+            "format",
+        ] {
+            assert!(!is_event_handler(no), "{no}");
+        }
+    }
 }
