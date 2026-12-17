@@ -13,6 +13,7 @@
 //! collection, a line that is not `key: value`), with 1-based positions in
 //! the whole file.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -212,7 +213,44 @@ pub fn parse_block(block: &str) -> Map {
     if block.trim().is_empty() {
         return Map::new();
     }
-    parse_map(&lines, 0).0
+    parse_map(&lines, 0, Depth::new(&Cell::new(None))).0
+}
+
+const MAX_DEPTH: usize = 64;
+
+#[derive(Clone, Copy)]
+struct Depth<'a> {
+    level: usize,
+    line: usize,
+    exceeded: &'a Cell<Option<usize>>,
+}
+
+impl<'a> Depth<'a> {
+    fn new(exceeded: &'a Cell<Option<usize>>) -> Self {
+        Self {
+            level: 0,
+            line: 0,
+            exceeded,
+        }
+    }
+
+    fn child(self, offset: usize) -> Self {
+        Self {
+            level: self.level + 1,
+            line: self.line + offset,
+            ..self
+        }
+    }
+
+    fn too_deep(self) -> bool {
+        if self.level < MAX_DEPTH {
+            return false;
+        }
+        if self.exceeded.get().is_none() {
+            self.exceeded.set(Some(self.line));
+        }
+        true
+    }
 }
 
 fn indentation(line: &str) -> usize {
@@ -250,7 +288,10 @@ fn split_simple_key_value(s: &str) -> Option<(&str, &str)> {
 }
 
 /// A map at `indent`; returns it and the number of lines it used.
-fn parse_map(lines: &[&str], indent: usize) -> (Map, usize) {
+fn parse_map(lines: &[&str], indent: usize, depth: Depth<'_>) -> (Map, usize) {
+    if depth.too_deep() {
+        return (Map::new(), lines.len());
+    }
     let mut out = Map::new();
     let mut i = 0;
     while i < lines.len() {
@@ -281,10 +322,10 @@ fn parse_map(lines: &[&str], indent: usize) -> (Map, usize) {
             if next < lines.len() && indentation(lines[next]) > indent {
                 let child = indentation(lines[next]);
                 let (v, n) = if is_list_item(lines[next].trim()) {
-                    let (l, n) = parse_list(&lines[i + 1..], child);
+                    let (l, n) = parse_list(&lines[i + 1..], child, depth.child(i + 1));
                     (Value::List(l), n)
                 } else {
-                    let (m, n) = parse_map(&lines[i + 1..], child);
+                    let (m, n) = parse_map(&lines[i + 1..], child, depth.child(i + 1));
                     (Value::Map(m), n)
                 };
                 out.insert(key, v);
@@ -302,7 +343,7 @@ fn parse_map(lines: &[&str], indent: usize) -> (Map, usize) {
             i += 1 + n;
             continue;
         } else {
-            out.insert(key, parse_scalar(rest));
+            out.insert(key, scalar_at(rest, depth.child(i)));
         }
         i += 1;
     }
@@ -320,7 +361,10 @@ fn unquote_key(k: &str) -> &str {
 }
 
 /// A list at `indent`; returns it and the number of lines it used.
-fn parse_list(lines: &[&str], indent: usize) -> (Vec<Value>, usize) {
+fn parse_list(lines: &[&str], indent: usize, depth: Depth<'_>) -> (Vec<Value>, usize) {
+    if depth.too_deep() {
+        return (Vec::new(), lines.len());
+    }
     let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -347,10 +391,10 @@ fn parse_list(lines: &[&str], indent: usize) -> (Vec<Value>, usize) {
             if next < lines.len() && indentation(lines[next]) > indent {
                 let child = indentation(lines[next]);
                 let (v, n) = if is_list_item(lines[next].trim()) {
-                    let (l, n) = parse_list(&lines[i + 1..], child);
+                    let (l, n) = parse_list(&lines[i + 1..], child, depth.child(i + 1));
                     (Value::List(l), n)
                 } else {
-                    let (m, n) = parse_map(&lines[i + 1..], child);
+                    let (m, n) = parse_map(&lines[i + 1..], child, depth.child(i + 1));
                     (Value::Map(m), n)
                 };
                 out.push(v);
@@ -377,18 +421,18 @@ fn parse_list(lines: &[&str], indent: usize) -> (Vec<Value>, usize) {
             let child = indent + 2;
             let (block, j) = continued(format!("{}- {rest}", " ".repeat(child)));
             let refs: Vec<&str> = block.iter().map(String::as_str).collect();
-            out.push(Value::List(parse_list(&refs, child).0));
+            out.push(Value::List(parse_list(&refs, child, depth.child(i)).0));
             i = j;
             continue;
         }
         if split_simple_key_value(item).is_some() {
             let (block, j) = continued(format!("{}{item}", " ".repeat(indent + 2)));
             let refs: Vec<&str> = block.iter().map(String::as_str).collect();
-            out.push(Value::Map(parse_map(&refs, indent + 2).0));
+            out.push(Value::Map(parse_map(&refs, indent + 2, depth.child(i)).0));
             i = j;
             continue;
         }
-        out.push(parse_scalar(item));
+        out.push(scalar_at(item, depth.child(i)));
         i += 1;
     }
     (out, i)
@@ -532,6 +576,10 @@ fn multi_line_quoted(rest: &str, following: &[&str]) -> Option<(Value, usize)> {
 
 /// A scalar or flow collection.
 pub fn parse_scalar(raw: &str) -> Value {
+    scalar_at(raw, Depth::new(&Cell::new(None)))
+}
+
+fn scalar_at(raw: &str, depth: Depth<'_>) -> Value {
     let mut raw = raw.trim();
     if raw.is_empty() {
         return Value::Str(String::new());
@@ -567,23 +615,24 @@ pub fn parse_scalar(raw: &str) -> Value {
             return Value::Float(f);
         }
     }
-    if raw.starts_with('[') {
-        let inner = raw.trim_start_matches('[');
+    if raw.starts_with(['[', '{']) && depth.too_deep() {
+        return Value::Null;
+    }
+    if let Some(inner) = raw.strip_prefix('[') {
         let inner = inner.strip_suffix(']').unwrap_or(inner);
         return Value::List(
             split_outside_quotes(inner, b',')
                 .into_iter()
-                .map(|p| parse_scalar(&p))
+                .map(|p| scalar_at(&p, depth.child(0)))
                 .collect(),
         );
     }
-    if raw.starts_with('{') {
-        let inner = raw.trim_start_matches('{');
+    if let Some(inner) = raw.strip_prefix('{') {
         let inner = inner.strip_suffix('}').unwrap_or(inner);
         let mut m = Map::new();
         for part in split_outside_quotes(inner, b',') {
             if let Some((k, v)) = split_key_value(&part) {
-                m.insert(unquote_key(k).to_owned(), parse_scalar(v));
+                m.insert(unquote_key(k).to_owned(), scalar_at(v, depth.child(0)));
             }
         }
         return Value::Map(m);
@@ -786,6 +835,26 @@ pub fn check(src: &str) -> Vec<Issue> {
             warning: false,
         });
     };
+    // Only reparse blocks long enough to contain that many collections.
+    if block.len()
+        + block
+            .iter()
+            .map(|line| line.matches(['-', '[', '{']).count())
+            .sum::<usize>()
+        >= MAX_DEPTH
+    {
+        let exceeded = Cell::new(None);
+        parse_map(block, 0, Depth::new(&exceeded));
+        if let Some(line) = exceeded.get() {
+            report(
+                line,
+                1,
+                format!("nesting exceeds {MAX_DEPTH} levels"),
+                "reduce the nesting of maps and lists",
+            );
+            return issues;
+        }
+    }
     // The indent of the last key or item a plain scalar may continue from.
     let mut cont: Option<usize> = None;
     let mut i = 0;
@@ -945,6 +1014,30 @@ mod tests {
 
     fn s(v: &str) -> Value {
         Value::Str(v.into())
+    }
+
+    #[test]
+    fn excessive_block_and_flow_nesting_is_diagnosed() {
+        let maps: String = (0..100)
+            .map(|i| format!("{}key:\n", " ".repeat(i)))
+            .collect();
+        for block in [
+            maps,
+            format!("key:\n  {}end", "- ".repeat(1000)),
+            format!("key: {}0{}", "[".repeat(1000), "]".repeat(1000)),
+        ] {
+            let src = format!("---\n{block}\n---\nbody");
+            assert_eq!(parse(&src).1, "body");
+            let issues = check(&src);
+            assert!(
+                issues
+                    .iter()
+                    .any(|i| !i.warning && i.message.contains("64 levels")),
+                "{issues:?}"
+            );
+        }
+        let shallow = format!("---\nkey: {}0{}\n---", "[".repeat(63), "]".repeat(63));
+        assert!(check(&shallow).is_empty());
     }
 
     #[test]
