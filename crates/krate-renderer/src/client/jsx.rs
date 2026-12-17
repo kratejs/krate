@@ -166,7 +166,24 @@ impl<'a> Lower<'a, '_> {
                 }
             }
             Tag::Component(c) => {
-                let (props, k) = self.component_props(attrs, children);
+                let api = match &el.opening_element.name {
+                    JSXElementName::IdentifierReference(id) => {
+                        self.symbol_of(id).and_then(|sym| self.imports.kind(sym))
+                    }
+                    _ => None,
+                };
+                if matches!(api, Some(super::api::ImportKind::Api(Api::Icon))) {
+                    for attr in &attrs {
+                        if let JSXAttributeItem::Attribute(a) = attr
+                            && Self::attr_name(&a.name) == "name"
+                            && let Some(expr) = self.attr_expr(a.value.as_ref())
+                        {
+                            self.collect_icons(&expr);
+                        }
+                    }
+                }
+                let code = matches!(api, Some(super::api::ImportKind::Api(Api::SyntaxHighlight)));
+                let (props, k) = self.component_props(attrs, children, code);
                 key = k;
                 let f = self.cl("el");
                 self.g.call(f, vec![c, props])
@@ -587,11 +604,31 @@ impl<'a> Lower<'a, '_> {
         }
     }
 
+    fn collect_icons(&mut self, expr: &Expression<'a>) {
+        match expr.without_parentheses() {
+            Expression::StringLiteral(s) => {
+                if let Some(name) = s.value.as_str() {
+                    self.icon_names.insert(name.to_owned());
+                }
+            }
+            Expression::ConditionalExpression(c) => {
+                self.collect_icons(&c.consequent);
+                self.collect_icons(&c.alternate);
+            }
+            Expression::LogicalExpression(l) => {
+                self.collect_icons(&l.left);
+                self.collect_icons(&l.right);
+            }
+            _ => {}
+        }
+    }
+
     /// Props of a component element; returns them and the `key`.
     fn component_props(
         &mut self,
         attrs: oxc_allocator::ArenaVec<'a, JSXAttributeItem<'a>>,
         children: oxc_allocator::ArenaVec<'a, JSXChild<'a>>,
+        code: bool,
     ) -> (Expression<'a>, Option<Expression<'a>>) {
         let mut parts: Vec<Expression<'a>> = Vec::new();
         let mut props: Vec<ObjectPropertyKind<'a>> = Vec::new();
@@ -669,7 +706,17 @@ impl<'a> Lower<'a, '_> {
             JSXChild::ExpressionContainer(ec) => ec.expression.as_expression().is_some(),
             _ => true,
         });
-        if has_children {
+        if code
+            && let [JSXChild::ExpressionContainer(child)] = children.as_slice()
+            && let Some(expr) = child.expression.as_expression()
+        {
+            let text = self.lowered(self.clone_expr(expr));
+            props.push(if self.is_dynamic(expr) {
+                self.g.getter("children", text)
+            } else {
+                self.g.prop("children", text)
+            });
+        } else if has_children {
             let single_fn = {
                 let real: Vec<&JSXChild<'a>> = children
                     .iter()

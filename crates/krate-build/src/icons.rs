@@ -54,7 +54,7 @@ impl Icon {
     /// The root attributes the inlined `<svg>` carries: the namespace, the
     /// geometry, a 1em size, and the paint the source intended (a bare
     /// icon is drawn as a 2px currentColor stroke).
-    fn base_attrs(&self) -> Vec<(String, String)> {
+    pub(crate) fn base_attrs(&self) -> Vec<(String, String)> {
         let vb = if self.view_box.is_empty() {
             "0 0 24 24"
         } else {

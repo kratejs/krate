@@ -44,6 +44,16 @@ fn hydration_keeps_built_images_and_icons() {
     );
     write(
         &root,
+        "icons/first.svg",
+        r#"<svg><circle cx="10" cy="10" r="5"/></svg>"#,
+    );
+    write(
+        &root,
+        "icons/second.svg",
+        r#"<svg><rect width="8" height="8"/></svg>"#,
+    );
+    write(
+        &root,
         "src/pages/index.tsx",
         r#"import { createSignal } from '@krate/runtime';
 export default function Page() {
@@ -52,6 +62,12 @@ export default function Page() {
     <div>
       <Image src="/hero.png" width={400} alt="hero" />
       <Icon name="lucide:home" class="icon" />
+      <section>
+        <Image src={n() ? "/hero.png?v=2" : "/hero.png"} width={400} alt="live" />
+        <Icon name={n() ? "second" : "first"} class="live" size={20+n()} />
+        {n() > 0 && <Icon name="first" class="mounted" />}
+        <SyntaxHighlight lang="ts">{'  const a = ' + n() + '  '}</SyntaxHighlight>
+      </section>
       <button id="b" onClick={() => setN(n() + 1)}>{n()}</button>
     </div>
   );
@@ -75,6 +91,24 @@ export default function Page() {
     );
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("result");
     assert_eq!(v["button"], "2", "{v}");
+    assert_eq!(
+        v["initial"],
+        serde_json::json!([true, "/hero.png", "const a = 0"]),
+        "{v}"
+    );
+    assert_eq!(
+        v["live"],
+        serde_json::json!([
+            true,
+            true,
+            "22",
+            "/hero.png?v=2",
+            "const a = 2",
+            "language-ts"
+        ]),
+        "{v}"
+    );
+    assert_eq!(v["preserved"], true, "{v}");
     assert_eq!(v["picture"], true, "{v}");
     assert_eq!(v["svg"], true, "{v}");
     assert_eq!(v["errors"], serde_json::json!([]), "{v}");

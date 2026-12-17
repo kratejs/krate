@@ -25,17 +25,38 @@ const page = await browser.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+await page.addInitScript(() => {
+  const observe = new MutationObserver(() => {
+    window.originalPicture ||= document.querySelector('picture');
+    window.originalIcon ||= document.querySelector('svg.icon');
+  });
+  observe.observe(document, { childList: true, subtree: true });
+});
 await page.goto(`http://127.0.0.1:${port}/`);
 await page.waitForLoadState('networkidle');
+const initial = await page.evaluate(() => [
+  !!document.querySelector('svg.live circle'),
+  document.querySelector('section img')?.getAttribute('src'),
+  document.querySelector('section code')?.textContent,
+]);
 await page.click('#b');
 await page.click('#b');
 const out = await page.evaluate(() => ({
+  preserved: window.originalPicture === document.querySelector('picture') && window.originalIcon === document.querySelector('svg.icon'),
+  live: [
+    !!document.querySelector('svg.live rect'),
+    !!document.querySelector('svg.mounted circle'),
+    document.querySelector('svg.live')?.getAttribute('width'),
+    document.querySelector('section img')?.getAttribute('src'),
+    document.querySelector('section code')?.textContent,
+    document.querySelector('section code')?.className,
+  ],
   button: document.querySelector('#b').textContent,
   picture: !!document.querySelector('picture > img[srcset]'),
   sources: document.querySelectorAll('picture > source').length,
   svg: !!document.querySelector('svg.icon path'),
   img: document.querySelector('picture img')?.currentSrc ?? '',
 }));
-console.log(JSON.stringify({ ...out, errors }));
+console.log(JSON.stringify({ ...out, initial, errors }));
 await browser.close();
 server.close();

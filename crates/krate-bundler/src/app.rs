@@ -178,6 +178,11 @@ pub trait PageHooks: Send + Sync + std::fmt::Debug {
         tag: &krate_ir::ir::Builtin<'_>,
     ) -> Result<Option<String>, Box<Diagnostic>>;
 
+    /// Sanitized SVG for icons that can mount in the browser.
+    fn client_icon(&self, _name: &str) -> Option<serde_json::Value> {
+        None
+    }
+
     /// The HTML document of a page.
     fn document(&self, page: &Page, doc: &Document<'_>) -> String;
 }
@@ -660,7 +665,21 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         &["hydrateRoot", "el", "krateHydrateIds"],
         any_islands,
     );
-    let (prelude, prelude_names) = krate_renderer::runtime::trimmed_prelude(&usage.names);
+    let (mut prelude, prelude_names) = krate_renderer::runtime::trimmed_prelude(&usage.names);
+    if let Some(hooks) = &cfg.hooks {
+        let icons: BTreeSet<_> = compiled_modules
+            .values()
+            .flat_map(|m| &m.client.icon_names)
+            .collect();
+        for name in icons {
+            if let Some(icon) = hooks.client_icon(name) {
+                prelude.push_str(&format!(
+                    "\niconAssets.set({}, {icon});",
+                    serde_json::json!(name)
+                ));
+            }
+        }
+    }
     let mut usage = usage;
     usage.names.extend(prelude_names);
     if cfg.spa {

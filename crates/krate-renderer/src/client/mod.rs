@@ -50,6 +50,7 @@ pub const PRELUDE: &str = concat!(include_str!("prelude.js"), include_str!("ids.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClientModule {
     pub code: String,
+    pub icon_names: BTreeSet<String>,
     /// Runtime exports the module imports.
     pub runtime: BTreeSet<String>,
     /// Client helpers the module imports.
@@ -254,6 +255,7 @@ pub fn compile_module(path: &str, source: &str) -> Result<ClientModule, Vec<Diag
             .collect();
         head.push(lw.g.import(CLIENT_SPECIFIER, &refs));
     }
+    let icon_names = std::mem::take(&mut lw.icon_names);
     let diagnostics = std::mem::take(&mut lw.diagnostics);
     let mut body = lw.g.vec_from(head);
     body.extend(program.body.drain(..));
@@ -277,6 +279,7 @@ pub fn compile_module(path: &str, source: &str) -> Result<ClientModule, Vec<Diag
             .collect());
     }
     Ok(ClientModule {
+        icon_names,
         code,
         runtime,
         client,
@@ -345,6 +348,7 @@ pub fn hydration_entry_with_ids(page_specifier: &str, ids: Option<&[String]>) ->
         &g,
     );
     ClientModule {
+        icon_names: BTreeSet::new(),
         code: Codegen::new().build(&program).code,
         runtime: BTreeSet::new(),
         client: helpers.iter().map(|(n, _)| (*n).to_owned()).collect(),

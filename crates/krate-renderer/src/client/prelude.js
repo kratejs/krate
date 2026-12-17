@@ -1182,43 +1182,60 @@ export function image(props) {
   if (!('fetchpriority' in props || 'fetchPriority' in props)) attrs.fetchpriority = () => props.priority ? 'high' : null;
   if (!('loading' in props)) attrs.loading = () => props.priority ? null : 'lazy';
   if (!('decoding' in props)) attrs.decoding = () => props.priority ? null : 'async';
-  return builtTag(h('img', attrs), 'picture', () => h('img', attrs));
+  return builtTag(props, 'picture', () => h('img', attrs));
 }
 
-/**
- * A tag the build finished on the server: `<Image>` became a `<picture>`
- * of optimized variants, `<Icon>` an inline `<svg>`. Hydration keeps the
- * server's element as it is (it is static); otherwise the client's render
- * is adopted or mounted as usual.
- */
-function builtTag(value, tag, make) {
-  if (!value || value.__kv !== 1) return value;
+// Compiler-generated getters read reactive props. Event handlers and refs
+// also need a live element even when their identity is constant.
+function hasBindings(props) {
+  return Object.keys(props).some((key) => key === 'ref' || /^on[A-Z]/.test(key) ||
+    Object.getOwnPropertyDescriptor(props, key)?.get);
+}
+
+function builtTag(props, tag, make) {
+  const live = hasBindings(props);
+  const mount = () => {
+    const f = document.createDocumentFragment();
+    withDOM(() => appendChild(f, make()));
+    return f;
+  };
   return {
     __ka: 1,
-    mount: () => withDOM(make),
+    mount,
     adopt(c) {
       const n = c.next;
-      if (n && n !== c.end && n.nodeType === 1 && n.localName === tag) {
+      if (n && n !== c.end && n.nodeType === 1 &&
+          (n.localName === tag || (tag === 'svg' && n.localName === 'span'))) {
         c.next = n.nextSibling;
+        if (live || n.localName !== tag) n.replaceWith(mount());
         return;
       }
-      adoptValue(value, c);
+      adoptValue(withVNodes(make), c);
     },
   };
 }
 
-/**
- * `<SyntaxHighlight>`: the server highlighted the code (token spans in a
- * `<pre class="chroma">`); hydration keeps that markup. Mounted in the
- * browser it is the plain code.
- */
 export function syntaxHighlight(props) {
-  const lang = props.lang;
-  const make = () => h('pre', { class: lang ? 'chroma' : null }, h('code', { class: lang ? 'chroma language-' + lang : 'chroma' }, props.children));
-  return builtTag(make(), 'pre', make);
+  return builtTag(props, 'pre', () => h('pre', { class: () => props.lang ? 'chroma' : null },
+    h('code', { class: () => props.lang ? 'language-' + props.lang : null },
+      () => String(props.children ?? '').trim())));
 }
 
-/** `<Icon>`: the server inlined its SVG; the client keeps it. */
-export function icon() {
-  return builtTag(h('span', {}), 'svg', () => h('span', {}));
+// The build supplies sanitized SVGs for statically discoverable names.
+const iconAssets = new Map();
+
+export function icon(props) {
+  const make = () => {
+    const asset = iconAssets.get(props.name);
+    if (!asset) return h('span', {});
+    const attrs = { ...asset[0] };
+    for (const key of Object.keys(props)) {
+      if (key === 'name' || key === 'children') continue;
+      if (key === 'size') attrs.width = attrs.height = props.size;
+      else attrs[key] = props[key];
+    }
+    attrs.dangerouslySetInnerHTML = { __html: asset[1] };
+    return h('svg', attrs);
+  };
+  return builtTag(props, 'svg', hasBindings(props) ? () => dyn(() => withDOM(make)) : make);
 }

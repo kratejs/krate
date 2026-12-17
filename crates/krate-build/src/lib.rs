@@ -1289,6 +1289,12 @@ struct Hooks {
 }
 
 impl PageHooks for Hooks {
+    fn client_icon(&self, name: &str) -> Option<serde_json::Value> {
+        let icon = self.icons.resolve(name).ok()?;
+        let attrs: BTreeMap<_, _> = icon.base_attrs().into_iter().collect();
+        Some(serde_json::json!([attrs, icon.inner]))
+    }
+
     fn builtin(
         &self,
         page: &Page,
