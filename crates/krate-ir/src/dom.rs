@@ -208,12 +208,18 @@ pub fn is_reserved_prop(name: &str) -> bool {
 /// Whether a prop is an event handler React drops from the markup.
 pub fn is_event_prop(name: &str) -> bool {
     let b = name.as_bytes();
-    b.len() > 2 && (b[0] == b'o' || b[0] == b'O') && (b[1] == b'n' || b[1] == b'N')
+    b.len() > 2
+        && b[2].is_ascii_alphabetic()
+        && (b[0] == b'o' || b[0] == b'O')
+        && (b[1] == b'n' || b[1] == b'N')
 }
 
 /// The attribute name and rule for a prop on an element, or None when the
 /// prop never produces an attribute.
 pub fn attr_spec(tag: &str, prop: &str) -> Option<(Cow<'static, str>, AttrRule)> {
+    if is_event_prop(prop) {
+        return None;
+    }
     if is_custom_element(tag) {
         return match prop {
             "style" => Some((Cow::Borrowed("style"), AttrRule::Style)),
@@ -296,7 +302,6 @@ pub fn attr_spec(tag: &str, prop: &str) -> Option<(Cow<'static, str>, AttrRule)>
         "xmlBase" => fixed("xml:base", AttrRule::String),
         "xmlLang" => fixed("xml:lang", AttrRule::String),
         "xmlSpace" => fixed("xml:space", AttrRule::String),
-        _ if is_event_prop(prop) => None,
         _ => {
             let name = alias(prop).unwrap_or(prop);
             if !is_attribute_name_safe(name) {

@@ -124,7 +124,6 @@ impl<'a> Lowerer<'a, '_> {
         let mut attrs: Vec<Attr<'a>> = Vec::new();
         let mut bindings: Vec<Binding<'a>> = Vec::new();
         let mut needs_slot = false;
-        let custom = dom::is_custom_element(tag);
 
         // Spreads the build could not expand.
         let mut spreads = Vec::new();
@@ -168,12 +167,11 @@ impl<'a> Lowerer<'a, '_> {
                 }
                 continue;
             }
-            if dom::is_event_prop(name) && !custom {
-                let is_fn = match &e.value {
-                    None => true,
-                    Some(v) => !v.is_nullish(),
-                };
-                if is_fn {
+            if dom::is_event_prop(name) {
+                if e.value.as_ref().is_none_or(|v| {
+                    v.as_object()
+                        .is_some_and(|o| o.class() == krate_eval::ObjectClass::Function)
+                }) {
                     bindings.push(Binding {
                         kind: BindingKind::Event,
                         prop: name,
@@ -182,22 +180,6 @@ impl<'a> Lowerer<'a, '_> {
                     });
                     needs_slot = true;
                 }
-                continue;
-            }
-            if custom
-                && dom::is_event_prop(name)
-                && e.value.as_ref().is_none_or(|v| {
-                    v.as_object()
-                        .is_some_and(|o| o.class() == krate_eval::ObjectClass::Function)
-                })
-            {
-                bindings.push(Binding {
-                    kind: BindingKind::Event,
-                    prop: name,
-                    expr: e.expr,
-                    span: e.span,
-                });
-                needs_slot = true;
                 continue;
             }
             if self.element_owned_prop(tag, name) {

@@ -67,3 +67,11 @@ fn child_flattening_is_bounded() {
     );
     assert!(out.len() < 100_000_000);
 }
+
+#[test]
+fn string_handlers_never_reach_custom_element_html() {
+    let out = html(
+        r#"export default function Page(){return <my-box onclick="unsafe()" {...{ONload:"unsafe()",on1:"ok"}}/>}"#,
+    );
+    assert_eq!(out, r#"<my-box on1="ok"></my-box>"#);
+}
