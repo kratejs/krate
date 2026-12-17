@@ -6,9 +6,13 @@
 //! names chunks by content hash. Krate's parts plug in through one
 //! plugin: virtual modules, the source transform, and externals.
 //!
-//! Rolldown is async and uses rayon internally. A build runs on its own
-//! thread with a current-thread tokio runtime, never on a rayon worker,
-//! so a caller inside a rayon pool cannot deadlock it.
+//! Rolldown is async and runs its parallel stages on rayon. A build runs
+//! on its own thread with a current-thread tokio runtime, inside a rayon
+//! pool of its own (sized by [`RolldownBundler::threads`]), never on the
+//! caller's pool: a caller that occupies every worker of the global pool
+//! (pages compiling in parallel, each waiting on a bundle) cannot starve
+//! the bundler's parallel work, and the bundler cannot take workers the
+//! caller's jobs wait for.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -34,13 +38,34 @@ use crate::bundler::{
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RolldownBundler;
 
+impl RolldownBundler {
+    /// The number of threads a bundle runs on: `KRATE_BUNDLER_THREADS`
+    /// when set to a positive number, else the available parallelism.
+    pub fn threads() -> usize {
+        std::env::var("KRATE_BUNDLER_THREADS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()))
+    }
+}
+
 impl Bundler for RolldownBundler {
     fn bundle(&self, req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
         let req = req.clone();
+        // A plain thread, not a worker of any pool: it blocks on the
+        // dedicated pool without stealing the caller's pool's jobs.
         std::thread::scope(|s| {
-            s.spawn(move || run(req))
-                .join()
-                .unwrap_or_else(|_| Err(vec![Diagnostic::error("the bundler panicked")]))
+            s.spawn(move || {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(Self::threads())
+                    .thread_name(|i| format!("krate-bundler-{i}"))
+                    .build()
+                    .map_err(|e| vec![Diagnostic::error(format!("bundler threads: {e}"))])?;
+                pool.install(|| run(req))
+            })
+            .join()
+            .unwrap_or_else(|_| Err(vec![Diagnostic::error("the bundler panicked")]))
         })
     }
 }
