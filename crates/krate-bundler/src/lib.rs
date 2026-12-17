@@ -12,6 +12,8 @@
 //!                  write
 //! ssr              build-time server rendering of Preact islands (Node)
 //! server           .krate/server-bundles for request-time rendering
+//! server_islands   async pages: server components and their islands,
+//!                  prerendered in Node
 //! publish          staged output, checked and swapped in as one generation
 //! ```
 //!
@@ -27,6 +29,7 @@ pub mod params;
 pub mod publish;
 pub mod rolldown_backend;
 pub mod server;
+pub mod server_islands;
 mod signals;
 pub mod ssr;
 pub mod tiers;
