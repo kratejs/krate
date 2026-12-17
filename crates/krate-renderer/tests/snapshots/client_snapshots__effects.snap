@@ -1,13 +1,14 @@
 ---
 source: crates/krate-renderer/tests/client_snapshots.rs
+assertion_line: 33
 expression: "format!(\"runtime: {:?}\\nclient: {:?}\\ndiagnostics: {diags:?}\\n\\n{}\",\nm.runtime, m.client, m.code)"
 ---
-runtime: {"createCallbackDeps", "createEffectDeps", "createMemoDeps", "createReducer", "h", "krateDepsOf", "krateHookState", "untrack"}
-client: {"dyn", "guard", "krateUseId"}
+runtime: {"createEffectDeps", "createMemoDeps", "createReducer", "h", "krateDepsOf", "krateHookState", "untrack"}
+client: {"callbackDeps", "dyn", "guard", "krateUseId"}
 diagnostics: []
 
-import { createCallbackDeps as $createCallbackDeps, createEffectDeps as $createEffectDeps, createMemoDeps as $createMemoDeps, createReducer as $createReducer, h as $h, krateDepsOf as $krateDepsOf, krateHookState as $krateHookState, untrack as $untrack } from "krate:runtime";
-import { dyn as $$dyn, guard as $$guard, krateUseId as $$krateUseId } from "krate:client";
+import { createEffectDeps as $createEffectDeps, createMemoDeps as $createMemoDeps, createReducer as $createReducer, h as $h, krateDepsOf as $krateDepsOf, krateHookState as $krateHookState, untrack as $untrack } from "krate:runtime";
+import { callbackDeps as $$callbackDeps, dyn as $$dyn, guard as $$guard, krateUseId as $$krateUseId } from "krate:client";
 function reducer(s, a) {
 	return a === "inc" ? s + 1 : s;
 }
@@ -17,7 +18,10 @@ export default function Page($props2) {
 		const [n, dispatch] = $createReducer(reducer, 0, null, $krateHookState);
 		const id = $$krateUseId();
 		const squared = $createMemoDeps(() => n() * n(), () => [n()]);
-		const log = $createCallbackDeps(() => console.log(n()), () => [n()]);
+		const log = $$callbackDeps(() => {
+			const $c3 = n();
+			return () => console.log($c3);
+		}, () => [n()]);
 		$createEffectDeps($$guard(() => {
 			log()();
 			return () => console.log("cleanup");
