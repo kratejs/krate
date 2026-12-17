@@ -485,10 +485,19 @@ function actionEndpoint(action: any, name: string): string {
   return action.actionUrl + (action.actionUrl.includes('?') ? '&' : '?') + '__krate_bound=' + encodeURIComponent(token);
 }
 
+const ATTR_START = ':A-Z_a-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u02FF\u0370-\u037D\u037F-\u1FFF\u200C-\u200D\u2070-\u218F\u2C00-\u2FEF\u3001-\uD7FF\uF900-\uFDCF\uFDF0-\uFFFD';
+const VALID_ATTRIBUTE = new RegExp('^[' + ATTR_START + '][' + ATTR_START + '.0-9\u00B7\u0300-\u036F\u203F-\u2040-]*$');
+
+function attributeName(key: string): string {
+  if (!VALID_ATTRIBUTE.test(key)) return "";
+  return Object.prototype.hasOwnProperty.call(ATTR_ALIASES, key) ? ATTR_ALIASES[key] : key;
+}
+
 function setAttr(key: string, val: any): string {
   if (/^on[a-z]/i.test(key) || key.startsWith("__")) return "";
   if (key === "children" || key === "key" || key === "ref" || key === "dangerouslySetInnerHTML") return "";
-  const name = ATTR_ALIASES[key] || key;
+  const name = attributeName(key);
+  if (!name) return "";
   if (val == null || val === false) return "";
   if (val === true) return ` ${name}`;
   if (name === "action" && isServerAction(val)) {
@@ -1302,7 +1311,8 @@ function linkAttributes(props: Record<string, any>): Record<string, string> {
   // Every other attribute reaches the anchor, so data-*, aria-*, class and
   // style that a Slot (asChild) merges onto a Link are not lost.
   for (const [key, v] of Object.entries(rest)) {
-    const name = ATTR_ALIASES[key] || key;
+    const name = attributeName(key);
+    if (!name) continue;
     if (name in attrs || v == null || v === false || typeof v === "function") continue;
     if (key === "key" || key === "ref" || key === "className" || key === "dangerouslySetInnerHTML" || /^on[a-z]/i.test(key) || key.startsWith("__")) continue;
     if (key === "style" && typeof v === "object") {
@@ -1347,7 +1357,8 @@ export function Image(props: { src?: string; alt?: string; width?: number; heigh
   for (const [key, v] of Object.entries(props)) {
     if (v == null || v === false || typeof v === "function" || IMAGE_ONLY_PROPS.has(key)) continue;
     if (key === "key" || key === "ref" || key === "dangerouslySetInnerHTML" || /^on[a-z]/i.test(key) || key.startsWith("__")) continue;
-    const name = ATTR_ALIASES[key] || key;
+    const name = attributeName(key);
+    if (!name) continue;
     if (key === "style" && typeof v === "object") {
       const css = styleString(v as Record<string, unknown>);
       if (css) attrs.style = css;

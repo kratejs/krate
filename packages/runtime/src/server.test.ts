@@ -10,6 +10,13 @@ describe('renderToString', () => {
     expect(renderToString(node)).toBe('<div class="x"><span>a &amp; b</span></div>');
   });
 
+  it('rejects invalid spread attribute names on native and custom tags', () => {
+    for (const tag of ['div', 'my-tag']) {
+      const props = { 'x onclick': 'bad', 'x="y': true, 'a/b': 'bad', 'data-é': 'safe', 'xml:lang': 'en' };
+      expect(renderToString(jsx(tag, props))).toBe(`<${tag} data-é="safe" xml:lang="en"></${tag}>`);
+    }
+  });
+
   it('drops event and internal props', () => {
     const node = jsx('button', { onClick: () => {}, children: 'x' });
     expect(renderToString(node)).toBe('<button>x</button>');

@@ -748,6 +748,16 @@ mod tests {
     }
 
     #[test]
+    fn rejects_invalid_spread_attribute_names() {
+        for tag in ["div", "my-tag"] {
+            for name in ["x onclick", "x=\"y", "a/b"] {
+                assert!(attr_spec(tag, name).is_none());
+            }
+            assert!(attr_spec(tag, "data-é").is_some());
+        }
+    }
+
+    #[test]
     fn attribute_rules() {
         let v = |s: &str| PropInput::Str(s.into());
         assert_eq!(
