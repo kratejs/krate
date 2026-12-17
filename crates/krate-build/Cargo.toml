@@ -9,9 +9,12 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+base64 = "0.23"
 blake3 = "1.8"
 brotli = "9"
+fast_image_resize = "6"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "avif", "rayon"] }
 krate-bundler.workspace = true
 krate-config.workspace = true
 krate-css.workspace = true
@@ -22,10 +25,12 @@ krate-renderer.workspace = true
 oxc_allocator.workspace = true
 oxc_parser.workspace = true
 oxc_span.workspace = true
+png = "0.18"
 rayon = "1"
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"
+webp = { version = "0.3", default-features = false }
 
 [dev-dependencies]
 krate-config.workspace = true

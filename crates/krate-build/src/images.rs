@@ -1,35 +1,1120 @@
-//! `<Image>`: responsive variants (placeholder until the image stage).
+//! `<Image>`: responsive variants, `<picture>` markup and blur
+//! placeholders.
+//!
+//! An `<Image>` whose source is a raster file of the public directory
+//! becomes a `<picture>` with a `<source>` per modern format (AVIF and
+//! WebP when configured and smaller than the fallback at every width), the
+//! original format as the fallback set, and an `<img>` sized for layout
+//! stability, with a tiny blurred placeholder painted behind it until the
+//! image loads. An image with a requested width gets 1x and 2x variants;
+//! one without, a variant per breakpoint below its own width and the full
+//! size. Vector and animated sources, and remote URLs, are passed through.
+//!
+//! Processing is content addressed: a source is identified by the hash of
+//! its bytes and the options that shape its variants. Each one is decoded,
+//! resized (SIMD, Catmull-Rom) and encoded once per build, on the first
+//! page worker that needs it while others wait, and the encoded files and
+//! a record of the result are kept in `.krate/cache/images`, so a rebuild
+//! reads the record and copies the files without decoding anything.
+//! Output URLs are `/_krate/images/<hash>_q<quality>_<width>.<ext>`.
+//!
+//! Codecs: PNG, JPEG, GIF and the WebP decoder are the pure-Rust ones of
+//! the `image` crate; AVIF is ravif (rav1e, pure Rust, no assembly); lossy
+//! WebP is libwebp, compiled from source by `libwebp-sys` with the C
+//! compiler the workspace already needs for QuickJS.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use krate_diag::Diagnostic;
+use image::{DynamicImage, ImageDecoder, ImageFormat, RgbaImage};
+use krate_diag::{Diagnostic, escape};
+use krate_ir::ir::{AttrValue, Builtin, Node, PropValue};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+/// The URL directory of variants.
+pub const URL_PREFIX: &str = "/_krate/images";
+/// Widths used when none are configured.
+pub const DEFAULT_BREAKPOINTS: &[u32] = &[640, 768, 1024, 1280, 1536];
+/// Width of the blur placeholder.
+const PLACEHOLDER_WIDTH: u32 = 16;
+/// Bumped when the variants of the same options change.
+const PIPELINE_VERSION: u32 = 1;
+
+/// An output format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Format {
+    Avif,
+    Webp,
+    Png,
+    Jpeg,
+}
+
+impl Format {
+    pub fn mime(self) -> &'static str {
+        match self {
+            Format::Avif => "image/avif",
+            Format::Webp => "image/webp",
+            Format::Png => "image/png",
+            Format::Jpeg => "image/jpeg",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Format::Avif => "avif",
+            Format::Webp => "webp",
+            Format::Png => "png",
+            Format::Jpeg => "jpg",
+        }
+    }
+}
+
+/// The options that shape every variant set.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Options {
+    /// Encode quality, 1 to 100.
+    pub quality: u32,
+    pub breakpoints: Vec<u32>,
+    pub avif: bool,
+    pub webp: bool,
+    /// The original format as the fallback set.
+    pub original: bool,
+    pub placeholder: bool,
+    /// The default `sizes` for images without a requested width.
+    pub sizes: String,
+    /// No processing at all: `<img>` as written.
+    pub unoptimized: bool,
+}
+
+impl Options {
+    pub fn from_config(cfg: &krate_config::Config) -> Self {
+        let c = &cfg.images;
+        let formats: Vec<String> = c.formats.iter().map(|f| f.trim().to_lowercase()).collect();
+        let has = |f: &str| formats.is_empty() && f != "avif" || formats.iter().any(|x| x == f);
+        let mut breakpoints: Vec<u32> = c
+            .breakpoints
+            .iter()
+            .filter_map(|&b| u32::try_from(b).ok().filter(|&b| b > 0))
+            .collect();
+        breakpoints.sort_unstable();
+        breakpoints.dedup();
+        if breakpoints.is_empty() {
+            breakpoints = DEFAULT_BREAKPOINTS.to_vec();
+        }
+        Options {
+            quality: u32::try_from(c.quality)
+                .ok()
+                .filter(|q| (1..=100).contains(q))
+                .unwrap_or(82),
+            breakpoints,
+            avif: has("avif"),
+            webp: has("webp"),
+            original: has("original") || !(formats.iter().any(|x| x == "avif" || x == "webp")),
+            placeholder: c.placeholder.unwrap_or(true),
+            sizes: if c.sizes.is_empty() {
+                "(max-width: 768px) 100vw, 50vw".into()
+            } else {
+                c.sizes.clone()
+            },
+            unoptimized: c.unoptimized,
+        }
+    }
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            quality: 82,
+            breakpoints: DEFAULT_BREAKPOINTS.to_vec(),
+            avif: false,
+            webp: true,
+            original: true,
+            placeholder: true,
+            sizes: "(max-width: 768px) 100vw, 50vw".into(),
+            unoptimized: false,
+        }
+    }
+}
 
 /// What the image stage did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
+    /// Distinct sources processed.
     pub sources: usize,
+    /// Variant files published.
     pub variants: usize,
+    /// Sources whose variants came from the cache.
     pub cache_hits: usize,
 }
 
+/// One variant file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Variant {
+    pub width: u32,
+    pub height: u32,
+    /// The file name under `_krate/images`.
+    pub file: String,
+    pub bytes: u64,
+}
+
+/// The variants of one format.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VariantSet {
+    pub format: Format,
+    pub variants: Vec<Variant>,
+}
+
+/// A processed source: what every `<Image>` of it needs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Processed {
+    pub version: u32,
+    pub width: u32,
+    pub height: u32,
+    /// Modern formats first, the fallback last.
+    pub sets: Vec<VariantSet>,
+    /// `data:` URI, when placeholders are on.
+    pub placeholder: Option<String>,
+}
+
+impl Processed {
+    pub fn fallback(&self) -> Option<&VariantSet> {
+        self.sets.last()
+    }
+}
+
+/// A source of an `<Image>` and how to show it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct Job {
+    /// The canonical source path.
+    path: PathBuf,
+    /// The requested width and height (0 when not given).
+    req: (u32, u32),
+    quality: u32,
+}
+
+type Slot = Arc<OnceLock<Result<Arc<Processed>, String>>>;
+
+/// The images of a build (`Send + Sync`, shared by the page workers).
 #[derive(Debug)]
-pub struct Images {}
+pub struct Images {
+    root: PathBuf,
+    public: PathBuf,
+    cache: PathBuf,
+    opts: Options,
+    /// Allowed remote hosts.
+    remote_hosts: Vec<String>,
+    jobs: Mutex<BTreeMap<Job, Slot>>,
+    hits: Mutex<BTreeSet<Job>>,
+}
 
 impl Images {
-    pub fn new(_root: &Path, _public: &Path, _cfg: &krate_config::Config) -> Self {
-        Images {}
+    pub fn new(root: &Path, public: &Path, cfg: &krate_config::Config) -> Self {
+        Self::with_options(root, public, Options::from_config(cfg)).with_remote_hosts(
+            cfg.images
+                .remote_patterns
+                .iter()
+                .map(|p| p.hostname.clone())
+                .collect(),
+        )
     }
 
-    pub fn render(
+    pub fn with_options(root: &Path, public: &Path, opts: Options) -> Self {
+        Images {
+            root: root.to_path_buf(),
+            public: public.to_path_buf(),
+            cache: root.join(".krate/cache/images"),
+            opts,
+            remote_hosts: Vec::new(),
+            jobs: Mutex::default(),
+            hits: Mutex::default(),
+        }
+    }
+
+    fn with_remote_hosts(mut self, hosts: Vec<String>) -> Self {
+        self.remote_hosts = hosts;
+        self
+    }
+
+    /// The markup of an `<Image>`, or None to keep its plain `<img>`.
+    pub fn render(&self, tag: &Builtin<'_>, file: &str) -> Result<Option<String>, Box<Diagnostic>> {
+        let krate_ir::ir::BuiltinData::Image {
+            src,
+            width,
+            height,
+            priority,
+        } = tag.data
+        else {
+            return Ok(None);
+        };
+        let at = |msg: String, hint: &str| {
+            Box::new(
+                Diagnostic::error(msg)
+                    .with_code("KR8803")
+                    .with_span(file, 0, 0)
+                    .with_hint(hint.to_owned()),
+            )
+        };
+        let Some(img) = tag.render.iter().find_map(|n| match n {
+            Node::Element(e) if e.tag == "img" => Some(*e),
+            _ => None,
+        }) else {
+            return Ok(None);
+        };
+        let mut attrs: Vec<(String, String)> = Vec::new();
+        for a in img.attrs {
+            match a.value {
+                AttrValue::Static(v) => attrs.push((a.name.to_owned(), v.to_owned())),
+                // A value that changes in the browser stays the browser's.
+                AttrValue::Dynamic(_) => return Ok(None),
+            }
+        }
+        if !img.spreads.is_empty() || !img.bindings.is_empty() {
+            return Ok(None);
+        }
+        let Some(src) = src else {
+            return Err(at(
+                "<Image> src is not known at build time".into(),
+                "use a string literal, a const initialised with one, or an imported image; for a src known only in the browser render a plain <img>",
+            ));
+        };
+        let req_w = width
+            .and_then(|w| w.trim().parse::<f64>().ok())
+            .map_or(0, |w| w as u32);
+        let req_h = height
+            .and_then(|h| h.trim().parse::<f64>().ok())
+            .map_or(0, |h| h as u32);
+        let quality = prop_number(tag, "quality").map_or(self.opts.quality, |q| q.clamp(1, 100));
+        let placeholder = match prop_string(tag, "placeholder").as_deref() {
+            Some("empty") => false,
+            Some(_) => true,
+            None => self.opts.placeholder,
+        };
+        let remote = src.starts_with("http://") || src.starts_with("https://");
+        let processed = if remote {
+            let host = src
+                .split("://")
+                .nth(1)
+                .and_then(|r| r.split(['/', '?', '#', ':']).next())
+                .unwrap_or("");
+            if !self.remote_hosts.iter().any(|h| host_matches(h, host)) {
+                return Err(at(
+                    format!("<Image> remote src {src:?} is not allowed"),
+                    &format!(
+                        "add {host:?} to images.remotePatterns in krate.config.ts, or download the file into the public directory"
+                    ),
+                ));
+            }
+            None
+        } else if self.opts.unoptimized || is_passthrough(src) {
+            None
+        } else {
+            let path = self
+                .resolve(src)
+                .map_err(|m| at(m, "a src starting with / is a file of the public directory"))?;
+            let job = Job {
+                path,
+                req: (req_w, req_h),
+                quality,
+            };
+            match self.process(&job) {
+                Ok(Some(p)) => Some(p),
+                Ok(None) => None,
+                Err(e) => {
+                    return Err(at(
+                        format!("<Image> {src:?} cannot be processed: {e}"),
+                        "use a PNG, JPEG, GIF, WebP or SVG file",
+                    ));
+                }
+            }
+        };
+
+        // Display size: the request, else the intrinsic size.
+        let (disp_w, disp_h) = match &processed {
+            Some(p) => display_dims(p.width, p.height, req_w, req_h),
+            None => (req_w, req_h),
+        };
+        let auto_sizes = req_w > 0 || req_h > 0;
+        let sizes = attrs
+            .iter()
+            .find(|(k, _)| k == "sizes")
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| {
+                if auto_sizes && disp_w > 0 {
+                    format!("(max-width: {disp_w}px) 100vw, {disp_w}px")
+                } else {
+                    self.opts.sizes.clone()
+                }
+            });
+        let user_style = attrs
+            .iter()
+            .find(|(k, _)| k == "style")
+            .map(|(_, v)| v.clone());
+        let class = attrs
+            .iter()
+            .find(|(k, _)| k == "class")
+            .map(|(_, v)| v.clone());
+        let user_loading = attrs
+            .iter()
+            .find(|(k, _)| k == "loading")
+            .map(|(_, v)| v.clone());
+        let mut img_attrs: Vec<(String, String)> = Vec::new();
+        let url = if remote {
+            src.to_owned()
+        } else {
+            format!("/{}", src.trim_start_matches('/'))
+        };
+        img_attrs.push(("src".into(), url));
+        img_attrs.push((
+            "alt".into(),
+            attrs
+                .iter()
+                .find(|(k, _)| k == "alt")
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default(),
+        ));
+        let loading = if priority {
+            "eager".to_owned()
+        } else {
+            user_loading.unwrap_or_else(|| "lazy".into())
+        };
+        img_attrs.push(("loading".into(), loading));
+        img_attrs.push(("decoding".into(), "async".into()));
+        if disp_w > 0 {
+            img_attrs.push(("width".into(), disp_w.to_string()));
+        }
+        if disp_h > 0 {
+            img_attrs.push(("height".into(), disp_h.to_string()));
+        }
+        let mut decls: Vec<String> = Vec::new();
+        if let Some(p) = &processed
+            && disp_w > 0
+            && disp_h > 0
+        {
+            decls.push("max-width:100%".into());
+            decls.push("height:auto".into());
+            decls.push(format!("aspect-ratio:{disp_w}/{disp_h}"));
+            if req_w > 0 && req_h > 0 {
+                decls.push("object-fit:cover".into());
+            }
+            if placeholder && let Some(ph) = &p.placeholder {
+                decls.push(format!("background-image:url({ph})"));
+                decls.push("background-size:cover".into());
+                decls.push("background-position:center".into());
+            }
+        }
+        let style = match (decls.is_empty(), user_style) {
+            (true, None) => None,
+            (true, Some(u)) => Some(u),
+            (false, None) => Some(decls.join(";")),
+            (false, Some(u)) => Some(format!(
+                "{};{}",
+                decls.join(";"),
+                u.trim_start_matches([';', ' '])
+            )),
+        };
+        if let Some(s) = style {
+            img_attrs.push(("style".into(), s));
+        }
+        if priority {
+            img_attrs.push(("fetchpriority".into(), "high".into()));
+        }
+        if let Some(c) = &class {
+            img_attrs.push(("class".into(), c.clone()));
+        }
+        let Some(p) = processed else {
+            // Passthrough: the plain <img> with sizing.
+            for (k, v) in &attrs {
+                if !img_attrs.iter().any(|(n, _)| n == k) && !is_managed(k) {
+                    img_attrs.push((k.clone(), v.clone()));
+                }
+            }
+            let mut out = String::from("<img");
+            push_attrs(&mut out, &img_attrs);
+            out.push_str("/>");
+            return Ok(Some(out));
+        };
+        let fallback = p.fallback().map(srcset).unwrap_or_default();
+        if !fallback.is_empty() {
+            img_attrs.push(("srcset".into(), fallback.clone()));
+            img_attrs.push(("sizes".into(), sizes.clone()));
+        }
+        for (k, v) in &attrs {
+            if !img_attrs.iter().any(|(n, _)| n == k) && !is_managed(k) {
+                img_attrs.push((k.clone(), v.clone()));
+            }
+        }
+        let mut out = String::from("<picture");
+        if let Some(c) = &class {
+            push_attrs(&mut out, &[("class".into(), c.clone())]);
+        }
+        out.push('>');
+        for set in &p.sets {
+            let _ = write!(
+                out,
+                "<source type=\"{}\" srcset=\"{}\" sizes=\"{}\"/>",
+                set.format.mime(),
+                escape::html_attr(&srcset(set)),
+                escape::html_attr(&sizes)
+            );
+        }
+        out.push_str("<img");
+        push_attrs(&mut out, &img_attrs);
+        out.push_str("/></picture>");
+        Ok(Some(out))
+    }
+
+    /// The file of a public-directory URL, inside the public directory.
+    fn resolve(&self, src: &str) -> Result<PathBuf, String> {
+        let rel = src
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('/');
+        let rel = percent_decode(rel);
+        let path = self.public.join(&rel);
+        let real = std::fs::canonicalize(&path).map_err(|_| {
+            format!(
+                "<Image> source {src:?} was not found (looked for {})",
+                path.strip_prefix(&self.root).unwrap_or(&path).display()
+            )
+        })?;
+        let public = std::fs::canonicalize(&self.public).unwrap_or_else(|_| self.public.clone());
+        if !real.starts_with(&public) {
+            return Err(format!("<Image> src {src:?} resolves outside public/"));
+        }
+        Ok(real)
+    }
+
+    /// Processes a source file as an `<Image>` with that requested size
+    /// and quality would (0 for none), for tools and tests.
+    pub fn process_file(
         &self,
-        _tag: &krate_ir::ir::Builtin<'_>,
-        _file: &str,
-    ) -> Result<Option<String>, Box<Diagnostic>> {
-        Ok(None)
+        path: &Path,
+        req_w: u32,
+        req_h: u32,
+        quality: u32,
+    ) -> Result<Option<Arc<Processed>>, String> {
+        let path = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+        self.process(&Job {
+            path,
+            req: (req_w, req_h),
+            quality,
+        })
     }
 
-    pub fn write_variants(&self, _out: &Path) -> io::Result<Report> {
-        Ok(Report::default())
+    /// The directory variants are cached in.
+    pub fn cache_dir(&self) -> &Path {
+        &self.cache
+    }
+
+    /// Processes a source once per build; None for an animated GIF (served
+    /// as is).
+    fn process(&self, job: &Job) -> Result<Option<Arc<Processed>>, String> {
+        let slot = self
+            .jobs
+            .lock()
+            .expect("image jobs")
+            .entry(job.clone())
+            .or_default()
+            .clone();
+        let r = slot.get_or_init(|| self.process_uncached(job).map(Arc::new));
+        match r {
+            Ok(p) if p.sets.is_empty() => Ok(None),
+            Ok(p) => Ok(Some(p.clone())),
+            Err(e) => Err(e.clone()),
+        }
+    }
+
+    fn options_key(&self, job: &Job) -> String {
+        let mut h = blake3::Hasher::new();
+        let o = &self.opts;
+        let _ = write!(
+            Hasher(&mut h),
+            "v{PIPELINE_VERSION},{}x{},q{},{:?},a{}w{}o{}p{}",
+            job.req.0,
+            job.req.1,
+            job.quality,
+            o.breakpoints,
+            o.avif,
+            o.webp,
+            o.original,
+            o.placeholder
+        );
+        h.finalize().to_hex()[..8].to_owned()
+    }
+
+    fn process_uncached(&self, job: &Job) -> Result<Processed, String> {
+        let bytes = std::fs::read(&job.path).map_err(|e| e.to_string())?;
+        let key = blake3::hash(&bytes).to_hex()[..16].to_owned();
+        let record = self
+            .cache
+            .join(format!("{key}_{}.json", self.options_key(job)));
+        if let Some(p) = std::fs::read(&record)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Processed>(&b).ok())
+            .filter(|p| p.version == PIPELINE_VERSION)
+            .filter(|p| {
+                p.sets
+                    .iter()
+                    .flat_map(|s| &s.variants)
+                    .all(|v| self.cache.join(&v.file).is_file())
+            })
+        {
+            self.hits.lock().expect("image hits").insert(job.clone());
+            return Ok(p);
+        }
+        let format = image::guess_format(&bytes).map_err(|e| e.to_string())?;
+        if format == ImageFormat::Gif && is_animated_gif(&bytes) {
+            return Ok(Processed {
+                version: PIPELINE_VERSION,
+                width: 0,
+                height: 0,
+                sets: Vec::new(),
+                placeholder: None,
+            });
+        }
+        let img = decode(&bytes, format)?;
+        let (w, h) = (img.width(), img.height());
+        let alpha = has_alpha(&img);
+        let fallback = if alpha || matches!(format, ImageFormat::Png | ImageFormat::Gif) {
+            Format::Png
+        } else {
+            Format::Jpeg
+        };
+        let widths = if job.req.0 > 0 || job.req.1 > 0 {
+            let (dw, _) = display_dims(w, h, job.req.0, job.req.1);
+            density_widths(dw, w)
+        } else {
+            breakpoint_widths(&self.opts.breakpoints, w)
+        };
+        let rgba = img.to_rgba8();
+        drop(img);
+        // Resize once per width; encode every format of it.
+        let resized: Vec<(u32, u32, Arc<RgbaImage>)> = widths
+            .par_iter()
+            .map(|&vw| {
+                let vh = scaled_height(w, h, vw);
+                if vw == w && vh == h {
+                    Ok((vw, vh, Arc::new(rgba.clone())))
+                } else {
+                    resize(&rgba, vw, vh).map(|r| (vw, vh, Arc::new(r)))
+                }
+            })
+            .collect::<Result<_, String>>()?;
+        let mut formats = Vec::new();
+        if self.opts.avif {
+            formats.push(Format::Avif);
+        }
+        if self.opts.webp {
+            formats.push(Format::Webp);
+        }
+        if self.opts.original || formats.is_empty() {
+            formats.push(fallback);
+        }
+        let tasks: Vec<(Format, usize)> = formats
+            .iter()
+            .flat_map(|&f| (0..resized.len()).map(move |i| (f, i)))
+            .collect();
+        let encoded: Vec<(Format, usize, Vec<u8>)> = tasks
+            .par_iter()
+            .map(|&(f, i)| {
+                let (vw, vh, px) = &resized[i];
+                let q = width_quality(job.quality, *vw);
+                let full = *vw == w && *vh == h;
+                let mut out = encode(f, px, q)?;
+                // A PNG source smaller than its re-encode is served as is.
+                if f == Format::Png && full && format == ImageFormat::Png && bytes.len() < out.len()
+                {
+                    out = bytes.clone();
+                }
+                Ok((f, i, out))
+            })
+            .collect::<Result<_, String>>()?;
+        std::fs::create_dir_all(&self.cache).map_err(|e| e.to_string())?;
+        let fallback_sizes: Vec<usize> = encoded
+            .iter()
+            .filter(|(f, _, _)| *f == fallback)
+            .map(|(_, _, b)| b.len())
+            .collect();
+        let mut sets = Vec::new();
+        for f in formats {
+            let mine: Vec<&(Format, usize, Vec<u8>)> =
+                encoded.iter().filter(|(x, _, _)| *x == f).collect();
+            // A modern set that is not smaller at every width would cost
+            // the visitor more than the fallback: leave it out.
+            if f != fallback
+                && self.opts.original
+                && mine
+                    .iter()
+                    .zip(&fallback_sizes)
+                    .any(|((_, _, b), &fb)| b.len() >= fb)
+            {
+                continue;
+            }
+            let mut variants = Vec::new();
+            for (_, i, b) in mine {
+                let (vw, vh, _) = &resized[*i];
+                let file = format!("{key}_q{}_{vw}.{}", job.quality, f.extension());
+                crate::precompress::write_atomic(&self.cache.join(&file), b)
+                    .map_err(|e| e.to_string())?;
+                variants.push(Variant {
+                    width: *vw,
+                    height: *vh,
+                    file,
+                    bytes: b.len() as u64,
+                });
+            }
+            sets.push(VariantSet {
+                format: f,
+                variants,
+            });
+        }
+        let placeholder = self
+            .opts
+            .placeholder
+            .then(|| placeholder(&rgba, alpha))
+            .transpose()?;
+        let p = Processed {
+            version: PIPELINE_VERSION,
+            width: w,
+            height: h,
+            sets,
+            placeholder,
+        };
+        if let Ok(text) = serde_json::to_vec(&p) {
+            let _ = crate::precompress::write_atomic(&record, &text);
+        }
+        Ok(p)
+    }
+
+    /// Copies the variants the pages use into `<out>/_krate/images`.
+    pub fn write_variants(&self, out: &Path) -> io::Result<Report> {
+        let jobs = self.jobs.lock().expect("image jobs").clone();
+        let mut files = BTreeSet::new();
+        let mut sources = BTreeSet::new();
+        for slot in jobs.values() {
+            if let Some(Ok(p)) = slot.get() {
+                for v in p.sets.iter().flat_map(|s| &s.variants) {
+                    files.insert(v.file.clone());
+                }
+            }
+        }
+        for j in jobs.keys() {
+            sources.insert(j.path.clone());
+        }
+        let dir = out.join("_krate/images");
+        if !files.is_empty() {
+            std::fs::create_dir_all(&dir)?;
+        }
+        files.par_iter().try_for_each(|f| -> io::Result<()> {
+            std::fs::copy(self.cache.join(f), dir.join(f)).map(|_| ())
+        })?;
+        Ok(Report {
+            sources: sources.len(),
+            variants: files.len(),
+            cache_hits: self.hits.lock().expect("image hits").len(),
+        })
+    }
+}
+
+/// `fmt::Write` into a BLAKE3 hasher.
+struct Hasher<'h>(&'h mut blake3::Hasher);
+
+impl std::fmt::Write for Hasher<'_> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.0.update(s.as_bytes());
+        Ok(())
+    }
+}
+
+/// Attributes the `<picture>` markup sets itself.
+fn is_managed(name: &str) -> bool {
+    matches!(
+        name,
+        "src"
+            | "alt"
+            | "loading"
+            | "decoding"
+            | "width"
+            | "height"
+            | "style"
+            | "fetchpriority"
+            | "class"
+            | "srcset"
+            | "sizes"
+    )
+}
+
+fn push_attrs(out: &mut String, attrs: &[(String, String)]) {
+    for (k, v) in attrs {
+        let _ = write!(out, " {k}=\"{}\"", escape::html_attr(v));
+    }
+}
+
+fn srcset(set: &VariantSet) -> String {
+    set.variants
+        .iter()
+        .map(|v| format!("{URL_PREFIX}/{} {}w", v.file, v.width))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn prop_static<'a>(tag: &Builtin<'a>, name: &str) -> Option<&'a str> {
+    tag.props
+        .iter()
+        .rev()
+        .find(|p| p.name == name)
+        .and_then(|p| match p.value {
+            PropValue::Static(s) => Some(s),
+            _ => None,
+        })
+}
+
+fn prop_number(tag: &Builtin<'_>, name: &str) -> Option<u32> {
+    let s = prop_static(tag, name)?;
+    let s = s.trim().trim_matches(['"', '\'']);
+    s.parse::<f64>().ok().filter(|f| *f > 0.0).map(|f| f as u32)
+}
+
+fn prop_string(tag: &Builtin<'_>, name: &str) -> Option<String> {
+    let s = prop_static(tag, name)?.trim();
+    serde_json::from_str::<String>(s)
+        .ok()
+        .or_else(|| Some(s.trim_matches(['"', '\'']).to_owned()))
+}
+
+fn host_matches(pattern: &str, host: &str) -> bool {
+    match pattern.strip_prefix("**.") {
+        Some(suffix) => host == suffix || host.ends_with(&format!(".{suffix}")),
+        None => match pattern.strip_prefix("*.") {
+            Some(suffix) => host
+                .strip_suffix(&format!(".{suffix}"))
+                .is_some_and(|sub| !sub.contains('.')),
+            None => pattern.eq_ignore_ascii_case(host),
+        },
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(v) =
+                u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or(""), 16)
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Formats served as they are: vectors and formats this stage does not
+/// re-encode.
+fn is_passthrough(src: &str) -> bool {
+    let path = src.split(['?', '#']).next().unwrap_or("");
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "svg" | "svgz" | "avif" | "ico" | "cur" | "bmp" | "tif" | "tiff" | "heic" | "heif"
+    )
+}
+
+fn is_animated_gif(bytes: &[u8]) -> bool {
+    use image::AnimationDecoder;
+    let Ok(d) = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)) else {
+        return false;
+    };
+    d.into_frames().take(2).count() > 1
+}
+
+/// Decodes with the orientation a JPEG's EXIF data asks for applied, so
+/// the variants (written without EXIF) show upright.
+fn decode(bytes: &[u8], format: ImageFormat) -> Result<DynamicImage, String> {
+    let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+    let orientation = decoder.orientation().ok();
+    let mut img = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    if let Some(o) = orientation {
+        img.apply_orientation(o);
+    }
+    Ok(img)
+}
+
+fn has_alpha(img: &DynamicImage) -> bool {
+    if !img.color().has_alpha() {
+        return false;
+    }
+    img.to_rgba8().pixels().any(|p| p.0[3] < 255)
+}
+
+/// `width` x `height` with a requested width or height (or both).
+fn display_dims(w: u32, h: u32, req_w: u32, req_h: u32) -> (u32, u32) {
+    match (req_w, req_h) {
+        (0, 0) => (w, h),
+        (rw, 0) => (rw, scaled_height(w, h, rw)),
+        (0, rh) => (scaled_height(h, w, rh), rh),
+        (rw, rh) => (rw, rh),
+    }
+}
+
+fn scaled_height(w: u32, h: u32, to_w: u32) -> u32 {
+    if w == 0 {
+        return 0;
+    }
+    ((u64::from(to_w) * u64::from(h)) / u64::from(w)).max(1) as u32
+}
+
+/// 1x and 2x of the display width, capped at the source width.
+fn density_widths(display: u32, orig: u32) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    for w in [display.max(1), display.max(1) * 2] {
+        let w = w.min(orig);
+        if out.last() != Some(&w) {
+            out.push(w);
+        }
+    }
+    out
+}
+
+/// The breakpoints below the source width, and the source width.
+fn breakpoint_widths(breakpoints: &[u32], orig: u32) -> Vec<u32> {
+    let mut out: Vec<u32> = breakpoints.iter().copied().filter(|&b| b < orig).collect();
+    if out.last() != Some(&orig) {
+        out.push(orig);
+    }
+    out
+}
+
+/// Small variants are shown on small screens, where artifacts hide well.
+fn width_quality(base: u32, width: u32) -> u32 {
+    if width < 768 && base >= 58 {
+        base - 8
+    } else {
+        base
+    }
+}
+
+/// Catmull-Rom resampling with alpha premultiplied (SIMD where the CPU
+/// has it).
+fn resize(src: &RgbaImage, w: u32, h: u32) -> Result<RgbaImage, String> {
+    use fast_image_resize::images::Image;
+    use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
+    let from = Image::from_vec_u8(
+        src.width(),
+        src.height(),
+        src.as_raw().clone(),
+        PixelType::U8x4,
+    )
+    .map_err(|e| e.to_string())?;
+    let mut to = Image::new(w.max(1), h.max(1), PixelType::U8x4);
+    Resizer::new()
+        .resize(
+            &from,
+            &mut to,
+            &ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::CatmullRom)),
+        )
+        .map_err(|e| e.to_string())?;
+    RgbaImage::from_raw(w.max(1), h.max(1), to.into_vec()).ok_or_else(|| "resize buffer".into())
+}
+
+fn encode(f: Format, img: &RgbaImage, quality: u32) -> Result<Vec<u8>, String> {
+    let (w, h) = img.dimensions();
+    let mut out = Vec::new();
+    match f {
+        Format::Jpeg => {
+            let rgb = DynamicImage::ImageRgba8(img.clone()).to_rgb8();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality as u8)
+                .encode_image(&rgb)
+                .map_err(|e| e.to_string())?;
+        }
+        Format::Png => out = encode_png(img)?,
+        Format::Webp => {
+            let enc = webp::Encoder::from_rgba(img.as_raw(), w, h);
+            out = enc
+                .encode_simple(false, quality as f32)
+                .map_err(|e| format!("webp: {e:?}"))?
+                .to_vec();
+        }
+        Format::Avif => {
+            use image::ImageEncoder;
+            // AVIF at the same nominal quality looks better than JPEG;
+            // speed 6 balances size and build time. One thread: ravif
+            // derives its tile count from the thread count, which would
+            // make the bytes depend on the pool size (images are already
+            // encoded in parallel).
+            image::codecs::avif::AvifEncoder::new_with_speed_quality(&mut out, 6, quality as u8)
+                .with_num_threads(Some(1))
+                .write_image(img.as_raw(), w, h, image::ExtendedColorType::Rgba8)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(out)
+}
+
+/// PNG at the best compression; an opaque image of at most 256 colours is
+/// written with a palette, which is lossless and much smaller for flat
+/// graphics.
+fn encode_png(img: &RgbaImage) -> Result<Vec<u8>, String> {
+    let (w, h) = img.dimensions();
+    let mut out = Vec::new();
+    let mut palette: Vec<[u8; 3]> = Vec::new();
+    let mut index: std::collections::HashMap<[u8; 3], u8> = std::collections::HashMap::new();
+    let mut indices = Vec::with_capacity((w * h) as usize);
+    let mut paletted = true;
+    for p in img.pixels() {
+        if p.0[3] != 255 {
+            paletted = false;
+            break;
+        }
+        let c = [p.0[0], p.0[1], p.0[2]];
+        let i = match index.get(&c) {
+            Some(&i) => i,
+            None => {
+                if palette.len() == 256 {
+                    paletted = false;
+                    break;
+                }
+                let i = palette.len() as u8;
+                index.insert(c, i);
+                palette.push(c);
+                i
+            }
+        };
+        indices.push(i);
+    }
+    {
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_compression(png::Compression::High);
+        if paletted {
+            // Sorted palette: the output depends only on the pixels.
+            let mut order: Vec<usize> = (0..palette.len()).collect();
+            order.sort_by_key(|&i| palette[i]);
+            let mut remap = vec![0u8; palette.len()];
+            for (new, &old) in order.iter().enumerate() {
+                remap[old] = new as u8;
+            }
+            let pal: Vec<u8> = order.iter().flat_map(|&i| palette[i]).collect();
+            for i in &mut indices {
+                *i = remap[*i as usize];
+            }
+            enc.set_color(png::ColorType::Indexed);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.set_palette(pal);
+            let mut wr = enc.write_header().map_err(|e| e.to_string())?;
+            wr.write_image_data(&indices).map_err(|e| e.to_string())?;
+        } else {
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut wr = enc.write_header().map_err(|e| e.to_string())?;
+            wr.write_image_data(img.as_raw())
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(out)
+}
+
+/// A 16 px wide, box-blurred copy as a `data:` URI: PNG for transparent
+/// sources, otherwise whichever of PNG and JPEG is smaller.
+fn placeholder(img: &RgbaImage, alpha: bool) -> Result<String, String> {
+    let (w, h) = img.dimensions();
+    let ph = scaled_height(w, h, PLACEHOLDER_WIDTH).max(1);
+    let tiny = resize(img, PLACEHOLDER_WIDTH, ph)?;
+    let blurred = box_blur(&tiny, 2);
+    let png = encode_png(&blurred)?;
+    let (mime, data) = if alpha {
+        ("image/png", png)
+    } else {
+        let jpg = encode(Format::Jpeg, &blurred, 50)?;
+        if jpg.len() < png.len() {
+            ("image/jpeg", jpg)
+        } else {
+            ("image/png", png)
+        }
+    };
+    use base64::Engine as _;
+    Ok(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(data)
+    ))
+}
+
+/// A separable box blur (edges average what is inside the image).
+fn box_blur(img: &RgbaImage, r: i64) -> RgbaImage {
+    let (w, h) = (i64::from(img.width()), i64::from(img.height()));
+    let pass = |src: &RgbaImage, horizontal: bool| -> RgbaImage {
+        let mut out = RgbaImage::new(src.width(), src.height());
+        for y in 0..h {
+            for x in 0..w {
+                let mut sum = [0u32; 4];
+                let mut n = 0u32;
+                for d in -r..=r {
+                    let (xx, yy) = if horizontal { (x + d, y) } else { (x, y + d) };
+                    if xx < 0 || yy < 0 || xx >= w || yy >= h {
+                        continue;
+                    }
+                    let p = src.get_pixel(xx as u32, yy as u32).0;
+                    for c in 0..4 {
+                        sum[c] += u32::from(p[c]);
+                    }
+                    n += 1;
+                }
+                let px = sum.map(|s| (s / n.max(1)) as u8);
+                out.put_pixel(x as u32, y as u32, image::Rgba(px));
+            }
+        }
+        out
+    };
+    pass(&pass(img, false), true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn widths() {
+        assert_eq!(density_widths(800, 1600), vec![800, 1600]);
+        assert_eq!(density_widths(800, 1000), vec![800, 1000]);
+        assert_eq!(density_widths(2000, 1000), vec![1000]);
+        assert_eq!(
+            breakpoint_widths(DEFAULT_BREAKPOINTS, 1000),
+            vec![640, 768, 1000]
+        );
+        assert_eq!(breakpoint_widths(DEFAULT_BREAKPOINTS, 500), vec![500]);
+        assert_eq!(display_dims(1600, 1000, 800, 0), (800, 500));
+        assert_eq!(display_dims(1600, 1000, 0, 250), (400, 250));
+        assert_eq!(width_quality(80, 640), 72);
+        assert_eq!(width_quality(80, 1024), 80);
+    }
+
+    #[test]
+    fn hosts() {
+        assert!(host_matches("images.example.com", "images.example.com"));
+        assert!(host_matches("*.example.com", "a.example.com"));
+        assert!(!host_matches("*.example.com", "a.b.example.com"));
+        assert!(host_matches("**.example.com", "a.b.example.com"));
+        assert!(!host_matches("example.com", "evil.com"));
+    }
+
+    #[test]
+    fn paletted_png_round_trips() {
+        let mut img = RgbaImage::new(8, 4);
+        for (x, _, p) in img.enumerate_pixels_mut() {
+            *p = image::Rgba([if x < 4 { 255 } else { 0 }, 10, 20, 255]);
+        }
+        let png = encode_png(&img).unwrap();
+        let back = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(back, img);
     }
 }
