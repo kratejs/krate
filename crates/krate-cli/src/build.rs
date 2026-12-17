@@ -96,13 +96,13 @@ pub fn run(argv: &[String]) -> ExitCode {
                 return ExitCode::FAILURE;
             }
             println!(
-                "\n{C_BOLD}{C_GREEN}  Done! ({pages} page(s), built in {:.3}s){C_RESET}",
+                "\n{C_BOLD}{C_GREEN}  Done! (built in {:.3}s){C_RESET}",
                 start.elapsed().as_secs_f64()
             );
             ExitCode::SUCCESS
         }
         Err(failure) => {
-            let _ = write!(
+            let _ = writeln!(
                 stderr,
                 "{}",
                 krate_diag::format_diagnostics(&failure.diagnostics)
