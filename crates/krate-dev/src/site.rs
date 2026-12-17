@@ -759,6 +759,13 @@ impl Inner {
         if krate_serve::url::is_file_like(path) || path.starts_with("/api/") || path == "/api" {
             return None;
         }
+        // A page built for this URL is answered without resolving it again
+        // (any edit to it drops its entry).
+        if let Some(key) = self.key_for(path)
+            && self.ready(&key).is_some()
+        {
+            return None;
+        }
         let priority = if is_prefetch(req.headers) { LOW } else { HIGH };
         let session = self.session.clone();
         let p = path.to_owned();
