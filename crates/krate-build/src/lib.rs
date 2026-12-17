@@ -1336,7 +1336,7 @@ impl Hooks {
         if lang.is_empty() {
             return Some(format!(
                 "<pre><code>{}</code></pre>",
-                krate_markdown::escape::html(code)
+                krate_markdown::escape::attr(code)
             ));
         }
         let marked = self
@@ -1552,13 +1552,20 @@ fn utc_day(iso: &str) -> Option<String> {
     Some(site::ymd(days * 86_400 + h * 3600 + mi * 60 + se - offset))
 }
 
-/// @krate/runtime's dist: `KRATE_RUNTIME_DIST`, or the package in the
+/// @krate/runtime's dist: `KRATE_RUNTIME_DIST`; else, for a project
+/// inside a pnpm workspace that has @krate/runtime as one of its packages
+/// (Krate's own repository), that package: the compiler and its runtime
+/// are developed together, and an installed release of the runtime can be
+/// older than the protocol this compiler emits; else the package in the
 /// project's (or an ancestor's) node_modules.
 pub fn runtime_dist(root: &Path) -> Option<PathBuf> {
     if let Ok(d) = std::env::var("KRATE_RUNTIME_DIST")
         && !d.is_empty()
     {
         return Some(PathBuf::from(d));
+    }
+    if let Some(d) = workspace_runtime(root) {
+        return Some(d);
     }
     let mut dir = Some(root);
     while let Some(d) = dir {
@@ -1571,9 +1578,78 @@ pub fn runtime_dist(root: &Path) -> Option<PathBuf> {
     None
 }
 
+/// The dist of a built @krate/runtime that is a package of the pnpm
+/// workspace `root` is in (`pnpm-workspace.yaml` globs of the form
+/// `dir/*` or `dir`).
+fn workspace_runtime(root: &Path) -> Option<PathBuf> {
+    let mut dir = Some(root);
+    while let Some(d) = dir {
+        if let Ok(text) = std::fs::read_to_string(d.join("pnpm-workspace.yaml")) {
+            let mut in_packages = false;
+            for line in text.lines() {
+                let t = line.trim();
+                if !line.starts_with(' ') && !line.starts_with('-') {
+                    in_packages = t == "packages:";
+                    continue;
+                }
+                let Some(glob) = t.strip_prefix("- ").filter(|_| in_packages) else {
+                    continue;
+                };
+                let glob = glob.trim_matches(['\'', '"']);
+                let candidates: Vec<PathBuf> = match glob.strip_suffix("/*") {
+                    Some(parent) => std::fs::read_dir(d.join(parent))
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .map(|e| e.path())
+                        .collect(),
+                    None => vec![d.join(glob)],
+                };
+                for c in candidates {
+                    let is_runtime = std::fs::read_to_string(c.join("package.json"))
+                        .ok()
+                        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                        .is_some_and(|v| v["name"] == "@krate/runtime");
+                    if is_runtime && c.join("dist/krate-features.json").is_file() {
+                        return c.join("dist").canonicalize().ok();
+                    }
+                }
+            }
+            return None;
+        }
+        dir = d.parent();
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_runtime_wins_over_an_installed_release() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path();
+        std::fs::write(
+            ws.join("pnpm-workspace.yaml"),
+            "packages:\n  - packages/*\n  - site\n",
+        )
+        .unwrap();
+        let rt = ws.join("packages/runtime");
+        std::fs::create_dir_all(rt.join("dist")).unwrap();
+        std::fs::write(rt.join("package.json"), r#"{"name":"@krate/runtime"}"#).unwrap();
+        std::fs::write(rt.join("dist/krate-features.json"), "{}").unwrap();
+        let installed = ws.join("site/node_modules/@krate/runtime/dist");
+        std::fs::create_dir_all(&installed).unwrap();
+        std::fs::write(installed.join("krate-features.json"), "{}").unwrap();
+        assert_eq!(
+            workspace_runtime(&ws.join("site")),
+            Some(rt.join("dist").canonicalize().unwrap())
+        );
+        // Outside a workspace the installed package is used.
+        let lone = tempfile::tempdir().unwrap();
+        assert_eq!(workspace_runtime(lone.path()), None);
+    }
 
     #[test]
     fn git_dates_are_utc_days_and_paths_are_exact() {

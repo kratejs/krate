@@ -416,6 +416,15 @@ impl Writer<'_, '_> {
     }
 
     fn start(&mut self, tag: &Tag<'_>, i: usize) -> usize {
+        // A block after inline text in a tight list item starts on its own
+        // line (goldmark ends the item's text block with a newline).
+        if is_block(tag)
+            && !self.list_stack.is_empty()
+            && !self.out.ends_with('\n')
+            && !self.out.ends_with("<li>")
+        {
+            self.out.push('\n');
+        }
         match tag {
             Tag::Paragraph => self.out.push_str("<p>"),
             Tag::Heading { level, .. } => return self.heading(*level, i),
@@ -444,7 +453,11 @@ impl Writer<'_, '_> {
                 self.list_stack.push(false);
                 self.out.push_str("<ul>\n");
             }
-            Tag::Item => self.out.push_str("<li>"),
+            // A loose item's paragraphs start on a new line.
+            Tag::Item => match self.events.get(i + 1) {
+                Some(Event::Start(t)) if is_block(t) => self.out.push_str("<li>\n"),
+                _ => self.out.push_str("<li>"),
+            },
             Tag::FootnoteDefinition(label) => return self.footnote_definition(label, i),
             Tag::DefinitionList => self.out.push_str("<dl>\n"),
             Tag::DefinitionListTitle => self.out.push_str("<dt>"),
@@ -797,6 +810,22 @@ impl Writer<'_, '_> {
     }
 }
 
+/// Whether a tag is a block (not inline content).
+fn is_block(tag: &Tag<'_>) -> bool {
+    matches!(
+        tag,
+        Tag::Paragraph
+            | Tag::Heading { .. }
+            | Tag::BlockQuote(_)
+            | Tag::CodeBlock(_)
+            | Tag::HtmlBlock
+            | Tag::List(_)
+            | Tag::Table(_)
+            | Tag::DefinitionList
+            | Tag::FootnoteDefinition(_)
+    )
+}
+
 /// The index of the `End` matching the `Start` at `i`.
 fn matching_end(events: &[Event<'_>], i: usize) -> usize {
     let mut depth = 0usize;
@@ -965,7 +994,7 @@ pub fn render_code(code: &str, lang: &str, meta: &str, cfg: &Config, host: &dyn 
         Some(h) => format!("<pre class=\"chroma\"{attrs}><code{class}>{h}</code></pre>\n"),
         None => format!(
             "<pre{attrs}><code{class}>{}</code></pre>\n",
-            escape::html(code)
+            escape::attr(code)
         ),
     };
     if title.is_empty() {

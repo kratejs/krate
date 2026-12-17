@@ -313,6 +313,9 @@ pub struct DocPage {
     pub updated: String,
     pub entry: Arc<Entry>,
     pub source: PathBuf,
+    /// A page the plugin makes (a tag or category list): no breadcrumbs,
+    /// table of contents, edit link or previous and next links.
+    synthetic: bool,
 }
 
 fn path_to_title(path: &str) -> String {
@@ -457,6 +460,7 @@ impl DocPage {
                 .filter(|u| !u.is_empty())
                 .unwrap_or_else(|| text("updated")),
             source: root.join(&entry.path),
+            synthetic: false,
             path,
             entry: entry.clone(),
         };
@@ -1278,7 +1282,88 @@ impl DocsSite {
                 root_layout: self.opts.root_layout,
             });
         }
+        // A page per tag and per category, listing its pages.
+        for page in self.taxonomy_pages() {
+            let file = gen_root.join(format!("docs/{}.tsx", page.path));
+            let src = self.page_module(&page, None, None, &file, cx);
+            if std::fs::read_to_string(&file).ok().as_deref() != Some(src.as_str()) {
+                if let Some(dir) = file.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                crate::precompress::write_atomic(&file, src.as_bytes())?;
+            }
+            out.push(GeneratedPage {
+                source: file,
+                path: page.url.clone(),
+                root_layout: self.opts.root_layout,
+            });
+        }
         Ok(out)
+    }
+
+    /// The tag and category pages: `tags/<slug>` and `categories/<slug>`.
+    fn taxonomy_pages(&self) -> Vec<DocPage> {
+        let mut out = Vec::new();
+        for (kind, title, describe) in [
+            ("tags", "Tag: ", "Documentation pages tagged "),
+            ("categories", "Category: ", "Documentation pages in the "),
+        ] {
+            let mut groups: BTreeMap<&str, Vec<&DocPage>> = BTreeMap::new();
+            for p in &self.pages {
+                let names = if kind == "tags" {
+                    &p.tags
+                } else {
+                    &p.categories
+                };
+                for n in names {
+                    groups.entry(n.as_str()).or_default().push(p);
+                }
+            }
+            for (name, mut pages) in groups {
+                pages.sort_by(|a, b| a.title.cmp(&b.title));
+                let rel = format!("{kind}/{}", slug(name));
+                let page_title = format!("{title}{name}");
+                let mut html = format!(
+                    "<h1>{}</h1>\n<ul class=\"taxonomy-list\">\n",
+                    krate_markdown::escape::html(&page_title)
+                );
+                for p in pages {
+                    html.push_str(&format!(
+                        "<li><a href=\"{}\">{}</a></li>\n",
+                        krate_markdown::escape::attr(&p.url),
+                        krate_markdown::escape::html(&p.title)
+                    ));
+                }
+                html.push_str("</ul>");
+                let description = if kind == "tags" {
+                    format!("{describe}{name}.")
+                } else {
+                    format!("{describe}{name} category.")
+                };
+                let doc = krate_markdown::Document {
+                    segments: vec![Segment::Html(html.clone())],
+                    ..Default::default()
+                };
+                let entry = Arc::new(Entry {
+                    slug: rel.clone(),
+                    path: String::new(),
+                    data: Default::default(),
+                    body: String::new(),
+                    html,
+                    headings: Vec::new(),
+                    inputs: Vec::new(),
+                    doc: Arc::new(doc),
+                });
+                let mut page = DocPage::from_entry(entry, Path::new(""), &DocsOptions::default());
+                page.title = page_title;
+                page.description = description;
+                page.url = format!("{BASE}/{rel}/");
+                page.synthetic = true;
+                page.edit_url.clear();
+                out.push(page);
+            }
+        }
+        out
     }
 
     fn page_module(
@@ -1379,8 +1464,12 @@ impl DocsSite {
             *first = rest;
         }
 
-        let toc = if opts.toc { page.toc() } else { Vec::new() };
-        let crumbs = if opts.breadcrumbs {
+        let toc = if opts.toc && !page.synthetic {
+            page.toc()
+        } else {
+            Vec::new()
+        };
+        let crumbs = if opts.breadcrumbs && !page.synthetic {
             breadcrumbs(&page.path, &self.pages)
         } else {
             Vec::new()
@@ -1429,7 +1518,7 @@ impl DocsSite {
             let links: Vec<serde_json::Value> = page
                 .tags
                 .iter()
-                .map(|t| serde_json::json!({"label": t, "url": format!("{BASE}/tags/{}/", crate::docs::slug(t))}))
+                .map(|t| serde_json::json!({"name": t, "url": format!("{BASE}/tags/{}/", crate::docs::slug(t))}))
                 .collect();
             prop("tagLinks", to_json(&links));
         }
@@ -1438,7 +1527,7 @@ impl DocsSite {
             let links: Vec<serde_json::Value> = page
                 .categories
                 .iter()
-                .map(|t| serde_json::json!({"label": t, "url": format!("{BASE}/categories/{}/", crate::docs::slug(t))}))
+                .map(|t| serde_json::json!({"name": t, "url": format!("{BASE}/categories/{}/", crate::docs::slug(t))}))
                 .collect();
             prop("categoryLinks", to_json(&links));
         }
@@ -1448,7 +1537,7 @@ impl DocsSite {
         if !page.updated.is_empty() {
             prop("lastUpdated", json(&page.updated));
         }
-        if opts.pagination {
+        if opts.pagination && !page.synthetic {
             let resolve =
                 |o: &Option<NavOverride>, auto: Option<&DocPage>| -> Option<(String, String)> {
                     match o {
@@ -1739,7 +1828,18 @@ pub fn rfc3339(s: &str) -> String {
 
 /// A tag's URL segment.
 pub fn slug(s: &str) -> String {
-    krate_markdown::slugify(s)
+    let mut out = String::new();
+    let mut dash = false;
+    for c in s.trim().to_lowercase().chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            out.push(c);
+            dash = false;
+        } else if !dash && !out.is_empty() {
+            out.push('-');
+            dash = true;
+        }
+    }
+    out.trim_matches('-').to_owned()
 }
 
 fn label_from_icon(icon: &str) -> String {
