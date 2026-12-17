@@ -1158,20 +1158,10 @@ pub fn normalize(path: &str) -> String {
 /// ranks first, so `/docs` comes before `/docs/[[...rest]]`.
 fn sort_routes(routes: &mut [RouteFile]) {
     routes.sort_by_cached_key(|r| {
-        let mut k: Vec<u8> = r
-            .pattern
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .map(|s| match segment_param(s) {
-                None => 0,
-                Some((_, SegmentKind::One)) => 1,
-                Some((_, SegmentKind::CatchAll)) => 2,
-                Some((_, SegmentKind::OptionalCatchAll)) => 3,
-            })
-            .map(|r| r + 1)
-            .collect();
-        k.push(0);
-        (k, r.pattern.clone())
+        (
+            krate_config::route_order::pattern_rank(&r.pattern),
+            r.pattern.clone(),
+        )
     });
 }
 

@@ -124,21 +124,16 @@ impl RoutePattern {
         (parts.len() == self.segs.len()).then_some(params)
     }
 
-    /// Sort key: more specific routes first (static before param before
-    /// catch-all, segment by segment), then longer routes.
+    /// Sort key: more specific routes first, as the dev server orders them
+    /// (see [`krate_config::route_order`]).
     pub fn rank(&self) -> Vec<u8> {
-        let mut k: Vec<u8> = self
-            .segs
-            .iter()
-            .map(|s| match s {
-                Seg::Static(_) => 0,
-                Seg::Param(_) => 1,
-                Seg::CatchAll(_) => 2,
-                Seg::OptionalCatchAll(_) => 3,
-            })
-            .collect();
-        k.push(4);
-        k
+        use krate_config::route_order::{RouteSegment, rank};
+        rank(self.segs.iter().map(|s| match s {
+            Seg::Static(_) => RouteSegment::Static,
+            Seg::Param(_) => RouteSegment::Param,
+            Seg::CatchAll(_) => RouteSegment::CatchAll,
+            Seg::OptionalCatchAll(_) => RouteSegment::OptionalCatchAll,
+        }))
     }
 }
 
@@ -466,6 +461,26 @@ impl Site for BuiltSite {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn index_ranks_before_an_optional_catch_all() {
+        let mut v: Vec<RoutePattern> = ["/[[...rest]]", "/docs/[[...rest]]", "/", "/docs", "/[id]"]
+            .iter()
+            .map(|p| RoutePattern::parse(p))
+            .collect();
+        v.sort_by_key(|p| p.rank());
+        let found: Vec<bool> = ["/", "/docs", "/x", "/docs/a"]
+            .iter()
+            .map(|u| v.iter().find(|p| p.matches(u).is_some()).is_some())
+            .collect();
+        assert_eq!(found, [true; 4]);
+        // `/` is answered by the index page, not the catch-all.
+        let first_for_root = v.iter().position(|p| p.matches("/").is_some());
+        let root = v
+            .iter()
+            .position(|p| p.rank() == RoutePattern::parse("/").rank());
+        assert_eq!(first_for_root, root);
+    }
 
     #[test]
     fn route_patterns() {

@@ -28,6 +28,7 @@ pub mod model;
 pub mod native;
 pub mod paths;
 pub mod plugin_warnings;
+pub mod route_order;
 pub mod routesource;
 pub mod schema;
 pub mod static_parse;
