@@ -18,9 +18,14 @@ pub fn runtime_dist() -> PathBuf {
     repo().join("packages/runtime/dist")
 }
 
-/// Whether the runtime is built (tests that bundle need it).
+/// Whether the runtime is built. Tests skip without it, except under
+/// `KRATE_REQUIRE_E2E=1` (CI), where a missing runtime fails them.
 pub fn runtime_built() -> bool {
-    runtime_dist().join("krate-features.json").is_file()
+    let built = runtime_dist().join("krate-features.json").is_file();
+    if !built && std::env::var("KRATE_REQUIRE_E2E").is_ok_and(|v| v == "1") {
+        panic!("KRATE_REQUIRE_E2E=1: the runtime is not built (pnpm build)");
+    }
+    built
 }
 
 /// A fresh project directory under the test target's temp dir.

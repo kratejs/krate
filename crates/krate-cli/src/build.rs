@@ -50,6 +50,7 @@ pub fn run(argv: &[String]) -> ExitCode {
     let result = builder.build(&BuildOptions {
         keep_going,
         replace_out_dir,
+        ..Default::default()
     });
     let mut stderr = std::io::stderr().lock();
     match result {

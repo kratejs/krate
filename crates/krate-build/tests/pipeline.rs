@@ -209,15 +209,21 @@ fn output_is_the_same_on_every_thread_count() {
         return;
     }
     let mut snaps = Vec::new();
-    for threads in [1, 2, 8] {
-        let root = project(&format!("threads-{threads}"));
+    // The page pool and the bundler's pool, varied independently.
+    for (threads, bundler) in [(1, 1), (2, 8), (8, 1), (8, 8), (1, 4)] {
+        let root = project(&format!("threads-{threads}-{bundler}"));
         link_runtime(&root);
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
             .unwrap();
-        pool.install(|| builder(&root).build(&BuildOptions::default()))
-            .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+        pool.install(|| {
+            builder(&root).build(&BuildOptions {
+                bundler_threads: Some(bundler),
+                ..Default::default()
+            })
+        })
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
         snaps.push(snapshot(&root.join("dist")));
     }
     assert!(!snaps[0].is_empty());

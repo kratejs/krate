@@ -53,6 +53,9 @@ pub struct BuildOptions {
     /// Replace an output directory that a Krate build did not write
     /// (its dotfiles are kept).
     pub replace_out_dir: bool,
+    /// Threads of the bundler's pool; None for `KRATE_BUNDLER_THREADS` or
+    /// the available parallelism.
+    pub bundler_threads: Option<usize>,
 }
 
 /// A built page.
@@ -288,7 +291,10 @@ impl Builder {
         app.hooks = Some(hooks.clone());
 
         let t = Instant::now();
-        let output = build_app(&app, &RolldownBundler)?;
+        let output = match opts.bundler_threads {
+            Some(n) => build_app(&app, &RolldownBundler::with_threads(n))?,
+            None => build_app(&app, &RolldownBundler)?,
+        };
         timings.push(("pages", t.elapsed()));
         timings.extend(output.timings.iter().map(|(n, d)| (*n, *d)));
         diagnostics.extend(output.diagnostics.iter().cloned());

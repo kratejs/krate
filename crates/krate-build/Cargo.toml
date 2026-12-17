@@ -35,6 +35,10 @@ tempfile = "3"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 webp = { version = "0.3", default-features = false }
 
+[[example]]
+name = "compare"
+test = true
+
 [dev-dependencies]
 krate-config.workspace = true
 scraper = "0.29"

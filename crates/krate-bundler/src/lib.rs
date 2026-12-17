@@ -39,5 +39,5 @@ pub use bundler::{
     BundleOutput, BundleRequest, Bundler, EntryPoint, FileKind, OutputFile, Platform, ResolveHook,
     SourceTransform,
 };
-pub use rolldown_backend::RolldownBundler;
+pub use rolldown_backend::{RolldownBundler, RolldownThreads};
 pub use tiers::{Tier, TierAnalyzer};

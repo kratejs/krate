@@ -1,16 +1,26 @@
 //! Compares two build outputs of the same site semantically, for the Go
-//! parity gate: `cargo run -p krate-build --example compare -- <go-dist>
-//! <rust-dist>`.
+//! parity gate:
+//!
+//! ```text
+//! cargo run -p krate-build --example compare -- <go-dist> <rust-dist> [--allow <file>]
+//! ```
 //!
 //! - Routes: the HTML files of each side.
 //! - Pages: the `#root` content as DOM trees, with comments, scripts,
-//!   whitespace-only text and each side's hydration attributes removed,
-//!   island host elements unwrapped and attributes sorted.
-//! - Heads: the title and every `<meta name|property>` and canonical link.
-//! - Site files: sitemap locations, robots.txt lines.
-//! - Images: the published variants by format and size.
+//!   whitespace-only text and the hydration and navigation attributes of
+//!   both implementations (an exact list) removed, island host elements
+//!   unwrapped and attributes sorted.
+//! - Heads: the titles, every `<meta name|property>` and canonical link, as
+//!   a multiset (a duplicated tag is a difference).
+//! - Site files: sitemap entries (location, lastmod, changefreq,
+//!   priority), robots.txt.
+//! - Images: the published variants by format and dimensions.
 //!
-//! Hashed asset names differ by design and are not compared.
+//! Hashed asset names differ by design and are not compared. Every
+//! difference has a key (`page about/index.html`, `only-go llms.txt`, ...);
+//! the exit status is 1 when a difference is not listed in the allow-list
+//! file (one key per line, `*` matching any run of characters, `#`
+//! comments), 0 otherwise.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -19,38 +29,77 @@ use scraper::{ElementRef, Html, Node, Selector};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [go, rs] = &args[..] else {
-        eprintln!("usage: compare <go-dist> <rust-dist>");
-        std::process::exit(2);
+    let (paths, allow) = match &args[..] {
+        [go, rs] => ([go, rs], None),
+        [go, rs, flag, file] if flag == "--allow" => ([go, rs], Some(file)),
+        _ => {
+            eprintln!("usage: compare <go-dist> <rust-dist> [--allow <file>]");
+            std::process::exit(2);
+        }
     };
-    let (go, rs) = (PathBuf::from(go), PathBuf::from(rs));
-    let go_pages = html_files(&go);
-    let rs_pages = html_files(&rs);
+    let allow = allow
+        .map(|f| {
+            std::fs::read_to_string(f).unwrap_or_else(|e| {
+                eprintln!("{f}: {e}");
+                std::process::exit(2);
+            })
+        })
+        .map(|t| parse_allow(&t))
+        .unwrap_or_default();
+    let diffs = compare(&PathBuf::from(paths[0]), &PathBuf::from(paths[1]));
+    let unexpected: Vec<&Diff> = diffs
+        .iter()
+        .filter(|d| !allow.iter().any(|a| glob(a, &d.key)))
+        .collect();
+    println!(
+        "\n{} difference(s), {} listed as known, {} unexpected",
+        diffs.len(),
+        diffs.len() - unexpected.len(),
+        unexpected.len()
+    );
+    for d in &unexpected {
+        println!("unexpected: {}", d.key);
+    }
+    std::process::exit(i32::from(!unexpected.is_empty()));
+}
+
+/// A difference between the two outputs: its allow-list key and what it
+/// is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Diff {
+    key: String,
+    detail: String,
+}
+
+fn diff(out: &mut Vec<Diff>, key: String, detail: String) {
+    println!("- {key}: {detail}");
+    out.push(Diff { key, detail });
+}
+
+/// Compares two outputs, printing a report; every difference found.
+fn compare(go: &Path, rs: &Path) -> Vec<Diff> {
+    let mut out = Vec::new();
+    let go_pages = html_files(go);
+    let rs_pages = html_files(rs);
     println!("## Routes");
     println!("Go {} pages, Rust {} pages", go_pages.len(), rs_pages.len());
     for p in go_pages.difference(&rs_pages) {
-        println!("only Go:   {p}");
+        diff(&mut out, format!("only-go {p}"), "page".into());
     }
     for p in rs_pages.difference(&go_pages) {
-        println!("only Rust: {p}");
+        diff(&mut out, format!("only-rust {p}"), "page".into());
     }
     println!("\n## Pages (DOM of #root)");
     let mut same = 0;
-    let mut differ = Vec::new();
     for p in go_pages.intersection(&rs_pages) {
-        let a = read(&go.join(p));
-        let b = read(&rs.join(p));
-        let (ra, rb) = (root_tree(&a), root_tree(&b));
+        let (ra, rb) = (root_tree(&read(&go.join(p))), root_tree(&read(&rs.join(p))));
         if ra == rb {
             same += 1;
         } else {
-            differ.push((p.clone(), first_difference(&ra, &rb)));
+            diff(&mut out, format!("page {p}"), first_difference(&ra, &rb));
         }
     }
-    println!("{same} equivalent, {} different", differ.len());
-    for (p, d) in &differ {
-        println!("- {p}: {d}");
-    }
+    println!("{same} equivalent");
     println!("\n## Heads");
     let mut head_same = 0;
     for p in go_pages.intersection(&rs_pages) {
@@ -58,47 +107,135 @@ fn main() {
         let hb = head_tags(&read(&rs.join(p)));
         if ha == hb {
             head_same += 1;
-            continue;
+        } else {
+            let (a, b) = multiset_difference(&ha, &hb);
+            diff(
+                &mut out,
+                format!("head {p}"),
+                format!("only Go {a:?}; only Rust {b:?}"),
+            );
         }
-        let only_a: Vec<_> = ha.difference(&hb).collect();
-        let only_b: Vec<_> = hb.difference(&ha).collect();
-        println!("- {p}: only Go {only_a:?}; only Rust {only_b:?}");
     }
     println!("{head_same} pages with the same head tags");
     println!("\n## Sitemap");
-    let (sa, sb) = (locs(&go.join("sitemap.xml")), locs(&rs.join("sitemap.xml")));
+    let (sa, sb) = (
+        sitemap(&read(&go.join("sitemap.xml"))),
+        sitemap(&read(&rs.join("sitemap.xml"))),
+    );
     println!("Go {} URLs, Rust {} URLs", sa.len(), sb.len());
-    for l in sa.difference(&sb) {
-        println!("only Go:   {l}");
+    for (loc, a) in &sa {
+        match sb.get(loc) {
+            None => diff(&mut out, format!("sitemap-only-go {loc}"), String::new()),
+            Some(b) if a != b => diff(
+                &mut out,
+                format!("sitemap {loc}"),
+                format!("Go {a:?} / Rust {b:?}"),
+            ),
+            Some(_) => {}
+        }
     }
-    for l in sb.difference(&sa) {
-        println!("only Rust: {l}");
+    for loc in sb.keys().filter(|l| !sa.contains_key(*l)) {
+        diff(&mut out, format!("sitemap-only-rust {loc}"), String::new());
     }
     println!("\n## robots.txt");
-    let (ra, rb) = (read(&go.join("robots.txt")), read(&rs.join("robots.txt")));
-    println!("{}", if ra == rb { "identical" } else { "different" });
+    if read(&go.join("robots.txt")) != read(&rs.join("robots.txt")) {
+        diff(&mut out, "robots.txt".into(), "different".into());
+    }
     println!("\n## Images");
-    for (side, dir) in [("Go", &go), ("Rust", &rs)] {
-        let mut kinds: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for f in files(&dir.join("_krate/images")) {
-            let path = dir.join("_krate/images").join(&f);
-            let ext = f.rsplit('.').next().unwrap_or("").to_owned();
-            let dims = image::open(&path)
-                .map(|i| format!("{}x{}", i.width(), i.height()))
-                .unwrap_or_else(|_| "(not decoded)".into());
-            kinds.entry(ext).or_default().push(dims);
-        }
-        println!("{side}: {kinds:?}");
+    let (ia, ib) = (image_variants(go), image_variants(rs));
+    let (a, b) = multiset_difference(&ia, &ib);
+    for v in a {
+        diff(&mut out, format!("image-only-go {v}"), String::new());
+    }
+    for v in b {
+        diff(&mut out, format!("image-only-rust {v}"), String::new());
     }
     println!("\n## Other files");
-    let fa: BTreeSet<String> = files(&go).into_iter().filter(|f| plain_file(f)).collect();
-    let fb: BTreeSet<String> = files(&rs).into_iter().filter(|f| plain_file(f)).collect();
+    let fa: BTreeSet<String> = files(go).into_iter().filter(|f| plain_file(f)).collect();
+    let fb: BTreeSet<String> = files(rs).into_iter().filter(|f| plain_file(f)).collect();
     for f in fa.difference(&fb) {
-        println!("only Go:   {f}");
+        diff(&mut out, format!("only-go {f}"), "file".into());
     }
     for f in fb.difference(&fa) {
-        println!("only Rust: {f}");
+        diff(&mut out, format!("only-rust {f}"), "file".into());
     }
+    out
+}
+
+/// The allow-list: one key pattern per line, `#` comments.
+fn parse_allow(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim())
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `*` matches any run of characters.
+fn glob(pat: &str, s: &str) -> bool {
+    match pat.split_once('*') {
+        None => pat == s,
+        Some((head, rest)) => {
+            s.starts_with(head)
+                && (0..=s.len() - head.len())
+                    .any(|i| s.is_char_boundary(head.len() + i) && glob(rest, &s[head.len() + i..]))
+        }
+    }
+}
+
+/// What one side has more of than the other.
+fn multiset_difference(
+    a: &BTreeMap<String, usize>,
+    b: &BTreeMap<String, usize>,
+) -> (Vec<String>, Vec<String>) {
+    let more = |x: &BTreeMap<String, usize>, y: &BTreeMap<String, usize>| {
+        x.iter()
+            .filter_map(|(k, n)| {
+                let m = y.get(k).copied().unwrap_or(0);
+                (*n > m).then(|| {
+                    if *n - m > 1 || m > 0 {
+                        format!("{k} (x{})", n - m)
+                    } else {
+                        k.clone()
+                    }
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    (more(a, b), more(b, a))
+}
+
+/// Published image variants by format and dimensions, counted.
+fn image_variants(dir: &Path) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    let base = dir.join("_krate/images");
+    for f in files(&base) {
+        let ext = f.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        if !matches!(
+            ext.as_str(),
+            "png" | "jpg" | "jpeg" | "webp" | "avif" | "gif"
+        ) {
+            continue;
+        }
+        let bytes = std::fs::read(base.join(&f)).unwrap_or_default();
+        let format = image::guess_format(&bytes)
+            .map(|f| format!("{f:?}").to_ascii_lowercase())
+            .unwrap_or(ext);
+        let dims = image::load_from_memory(&bytes)
+            .map(|i| format!("{}x{}", i.width(), i.height()))
+            .or_else(|_| avif_dims(&bytes).ok_or(()))
+            .unwrap_or_else(|()| "?".into());
+        *out.entry(format!("{format} {dims}")).or_default() += 1;
+    }
+    out
+}
+
+/// AVIF dimensions from its `ispe` box (the image crate here encodes AVIF
+/// but does not decode it).
+fn avif_dims(bytes: &[u8]) -> Option<String> {
+    let i = bytes.windows(4).position(|w| w == b"ispe")?;
+    let be = |o: usize| Some(u32::from_be_bytes(bytes.get(o..o + 4)?.try_into().ok()?));
+    Some(format!("{}x{}", be(i + 8)?, be(i + 12)?))
 }
 
 /// Files that are not pages, hashed assets, precompressed siblings,
@@ -156,20 +293,56 @@ enum N {
     Text(String),
 }
 
-/// Attributes that carry each implementation's hydration and navigation
-/// protocol, not content.
+/// Attributes of the hydration and navigation protocols of Go and Rust
+/// Krate, by exact name (island host elements are unwrapped, so their own
+/// attributes need no entry). Any other `data-*` is content.
+const PROTOCOL_ATTRS: &[&str] = &[
+    "data-k",
+    "data-ka",
+    "data-kb",
+    "data-kc",
+    "data-kd",
+    "data-kh",
+    "data-kz",
+    "data-khead",
+    "data-kopen",
+    "data-krate-action",
+    "data-krate-active",
+    "data-krate-boot",
+    "data-krate-comp",
+    "data-krate-dyn",
+    "data-krate-external",
+    "data-krate-flash",
+    "data-krate-hl",
+    "data-krate-island",
+    "data-krate-island-error",
+    "data-krate-island-hydrated",
+    "data-krate-island-id",
+    "data-krate-island-ssr",
+    "data-krate-link",
+    "data-krate-loading",
+    "data-krate-no-base",
+    "data-krate-once",
+    "data-krate-page",
+    "data-krate-portal",
+    "data-krate-props",
+    "data-krate-replace",
+    "data-krate-rerender",
+    "data-krate-scope",
+    "data-krate-scroll",
+    "data-krate-spa",
+    "data-krate-src",
+    "data-krate-stream",
+    "data-krate-style",
+    "data-prefetch",
+];
+
 fn protocol_attr(name: &str) -> bool {
     let ignored = std::env::var("COMPARE_IGNORE_ATTRS").unwrap_or_default();
-    if ignored.split(',').any(|a| a == name) {
-        return true;
-    }
-    name.starts_with("data-krate")
-        || name.starts_with("data-k")
-        || name == "data-prefetch"
-        || name == "data-island"
-        || name == "data-props"
-        || name == "data-ssr"
-        || name == "data-key"
+    ignored.split(',').any(|a| a == name)
+        || PROTOCOL_ATTRS.contains(&name)
+        // Go's per-attribute binding markers.
+        || name.starts_with("data-kattr-")
 }
 
 fn root_tree(html: &str) -> Vec<N> {
@@ -273,12 +446,13 @@ fn first_difference(a: &[N], b: &[N]) -> String {
     go(a, b, &mut Vec::new()).unwrap_or_else(|| "same".into())
 }
 
-/// The title, meta name/property contents and the canonical link.
-fn head_tags(html: &str) -> BTreeSet<String> {
+/// The titles, meta name/property contents and canonical links, counted.
+fn head_tags(html: &str) -> BTreeMap<String, usize> {
     let doc = Html::parse_document(html);
-    let mut out = BTreeSet::new();
-    if let Some(t) = doc.select(&Selector::parse("head title").unwrap()).next() {
-        out.insert(format!("title={}", t.text().collect::<String>().trim()));
+    let mut out = BTreeMap::new();
+    let mut add = |k: String| *out.entry(k).or_default() += 1;
+    for t in doc.select(&Selector::parse("head title").unwrap()) {
+        add(format!("title={}", t.text().collect::<String>().trim()));
     }
     for m in doc.select(&Selector::parse("head meta").unwrap()) {
         let e = m.value();
@@ -290,11 +464,11 @@ fn head_tags(html: &str) -> BTreeSet<String> {
             if k == "name:krate-build" || k == "name:generator" {
                 continue;
             }
-            out.insert(format!("{k}={}", e.attr("content").unwrap_or("")));
+            add(format!("{k}={}", e.attr("content").unwrap_or("")));
         }
     }
     for l in doc.select(&Selector::parse("head link[rel=canonical]").unwrap()) {
-        out.insert(format!(
+        add(format!(
             "canonical={}",
             l.value().attr("href").unwrap_or("")
         ));
@@ -302,11 +476,118 @@ fn head_tags(html: &str) -> BTreeSet<String> {
     out
 }
 
-fn locs(p: &Path) -> BTreeSet<String> {
-    read(p)
-        .split("<loc>")
+/// Sitemap entries by location: (lastmod, changefreq, priority).
+fn sitemap(xml: &str) -> BTreeMap<String, (String, String, String)> {
+    let field = |entry: &str, tag: &str| {
+        entry
+            .split(&format!("<{tag}>"))
+            .nth(1)
+            .and_then(|s| s.split(&format!("</{tag}>")).next())
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_default()
+    };
+    xml.split("<url>")
         .skip(1)
-        .filter_map(|s| s.split("</loc>").next())
-        .map(str::to_owned)
+        .map(|e| {
+            let e = e.split("</url>").next().unwrap_or("");
+            (
+                field(e, "loc"),
+                (
+                    field(e, "lastmod"),
+                    field(e, "changefreq"),
+                    field(e, "priority"),
+                ),
+            )
+        })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(root: &Path, rel: &str, text: &[u8]) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    fn page(head: &str, body: &str) -> String {
+        format!(
+            "<!DOCTYPE html><html><head>{head}</head><body><div id=\"root\">{body}</div></body></html>"
+        )
+    }
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        image::RgbaImage::new(w, h)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    fn sitemap_xml(lastmod: &str, priority: &str) -> String {
+        format!(
+            "<urlset><url><loc>https://x.dev/</loc><lastmod>{lastmod}</lastmod><changefreq>weekly</changefreq><priority>{priority}</priority></url></urlset>"
+        )
+    }
+
+    /// Differences the old comparison hid: a duplicated head tag, a
+    /// content `data-*` attribute, sitemap fields and image dimensions.
+    #[test]
+    fn finds_what_the_old_comparison_hid() {
+        let t = tempfile::tempdir().unwrap();
+        let (go, rs) = (t.path().join("go"), t.path().join("rs"));
+        write(
+            &go,
+            "index.html",
+            page(
+                "<title>A</title>",
+                "<p data-kind=\"a\" data-krate-link=\"\">x</p>",
+            )
+            .as_bytes(),
+        );
+        write(
+            &rs,
+            "index.html",
+            page(
+                "<title>A</title><title>A</title>",
+                "<p data-kind=\"b\">x</p>",
+            )
+            .as_bytes(),
+        );
+        write(
+            &go,
+            "sitemap.xml",
+            sitemap_xml("2026-01-01", "0.5").as_bytes(),
+        );
+        write(
+            &rs,
+            "sitemap.xml",
+            sitemap_xml("2026-01-02", "0.8").as_bytes(),
+        );
+        write(&go, "_krate/images/a_q82_10.png", &png(10, 5));
+        write(&rs, "_krate/images/b_q82_10.png", &png(10, 6));
+        let keys: Vec<String> = compare(&go, &rs).into_iter().map(|d| d.key).collect();
+        assert_eq!(
+            keys,
+            [
+                "page index.html",
+                "head index.html",
+                "sitemap https://x.dev/",
+                "image-only-go png 10x5",
+                "image-only-rust png 10x6",
+            ]
+        );
+        // Identical outputs: nothing.
+        assert!(compare(&go, &go).is_empty());
+    }
+
+    #[test]
+    fn allow_lists() {
+        let allow = parse_allow("# known\npage blog/*  # Stage 8\nonly-go llms.txt\n");
+        assert!(allow.iter().any(|a| glob(a, "page blog/x/index.html")));
+        assert!(allow.iter().any(|a| glob(a, "only-go llms.txt")));
+        assert!(!allow.iter().any(|a| glob(a, "page index.html")));
+    }
 }

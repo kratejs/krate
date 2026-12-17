@@ -50,24 +50,50 @@ impl RolldownBundler {
     }
 }
 
+impl RolldownBundler {
+    /// The bundler on exactly `threads` threads (at least 1), whatever the
+    /// environment says.
+    pub fn with_threads(threads: usize) -> RolldownThreads {
+        RolldownThreads(threads.max(1))
+    }
+}
+
+/// [`RolldownBundler`] on a fixed number of threads.
+#[derive(Clone, Copy, Debug)]
+pub struct RolldownThreads(pub usize);
+
 impl Bundler for RolldownBundler {
     fn bundle(&self, req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
-        let req = req.clone();
-        // A plain thread, not a worker of any pool: it blocks on the
-        // dedicated pool without stealing the caller's pool's jobs.
-        std::thread::scope(|s| {
-            s.spawn(move || {
-                let pool = rayon::ThreadPoolBuilder::new()
-                    .num_threads(Self::threads())
-                    .thread_name(|i| format!("krate-bundler-{i}"))
-                    .build()
-                    .map_err(|e| vec![Diagnostic::error(format!("bundler threads: {e}"))])?;
-                pool.install(|| run(req))
-            })
-            .join()
-            .unwrap_or_else(|_| Err(vec![Diagnostic::error("the bundler panicked")]))
-        })
+        bundle_on(Self::threads(), req)
     }
+}
+
+impl Bundler for RolldownThreads {
+    fn bundle(&self, req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
+        bundle_on(self.0.max(1), req)
+    }
+}
+
+fn bundle_on(threads: usize, req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
+    let req = req.clone();
+    // A plain thread, not a worker of any pool: it blocks on the
+    // dedicated pool without stealing the caller's pool's jobs.
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            // One more worker than the parallelism asked for: the
+            // worker that `install` runs `run` on blocks in the runtime
+            // until the bundle is done, and Rolldown's parallel stages need
+            // the others (with one worker in all, a bundle never finished).
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads + 1)
+                .thread_name(|i| format!("krate-bundler-{i}"))
+                .build()
+                .map_err(|e| vec![Diagnostic::error(format!("bundler threads: {e}"))])?;
+            pool.install(|| run(req))
+        })
+        .join()
+        .unwrap_or_else(|_| Err(vec![Diagnostic::error("the bundler panicked")]))
+    })
 }
 
 fn run(req: BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
