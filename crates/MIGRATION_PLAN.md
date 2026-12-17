@@ -610,25 +610,183 @@ intact and serve as the live compatibility oracle throughout the migration.
   - Complete server evaluation of decorated values and verify initial text
     as well as interactions. General package code remains unevaluated.
 
-### Stage 7: Static Build Pipeline, Images & Precompression
-- **Crates:** `krate-build`.
-- **Go reference:** `internal/build/build.go`, `image.go`, `precompress.go`,
-  `icon.go`, `sitemap.go`, `search.go`, `feeds.go`.
-- **Dependencies:** `rayon`, `image`, `fast_image_resize`, `webp`, `brotli`,
-  `flate2` (`zlib-rs`), `sha2`, `blake3`.
-- **Scope:**
-  - `rayon`-parallel page compilation with per-page arena drop.
-  - `<Image>` SIMD resizing + WebP/AVIF/JPEG/PNG variants + blur placeholders.
-  - Content-addressed `.br`/`.gz` precompression (immune to coarse mtimes).
-  - Sitemap, RSS/Atom feeds, search index, `public/` sync, Iconify cache,
-    `krate-env.d.ts` / `krate-content.d.ts` generation.
-- **Exit gate:** `krate-rs build examples` and `krate-rs build packages/web`
-  succeed; output matches Go `krate` on `fixtures/krate`.
+### Stage 7: Static Build Pipeline, Images & Precompression (In progress)
+- **Crates:** `krate-build` (and `krate-rs build` in `krate-cli`; hooks in
+  `krate-bundler` and `krate-renderer`).
+- **Go reference (behaviour only):** `internal/build` (build.go, htmlgen.go,
+  headtags.go, segments.go, generatestaticparams.go, image.go,
+  precompress.go, routetypes.go), `internal/imageproc`, `internal/icons`,
+  `internal/plugin` (sitemap.go, robots.go, feed.go). The product contract
+  kept from Go: URLs and the dist layout, status pages, head and SEO tags,
+  the sitemap, robots.txt and feed formats, the image URL scheme
+  (`/_krate/images/<hash>_q<quality>_<width>.<ext>`), the icon caches and
+  `KRATE_ICON_CACHE_DIR`, `krate-env.d.ts` and `.krate/types/routes.d.ts`.
+- **Design:**
+  - `routes.rs`: file-based routing with the established conventions
+    (index and home, nested index, route groups, `_layout`, `[id]`,
+    `[...slug]`, `[[...slug]]`, 404/500/403/401 and their aliases written
+    as `<dir>/<status>.html`; `_*`, loading, template, `@slot`, `api/`,
+    endpoints, route handlers and metadata routes are not pages).
+    Dynamic routes get one page per `generateStaticParams` entry, evaluated
+    with the build-time evaluator (`krate_bundler::params`, through a
+    wrapper module), and a fallback template rendered with
+    `__KRATE_PARAM_<name>__` sentinels when other params are served
+    (`dynamicParams`). A page with props is compiled through a wrapper
+    that passes them; its hydration entry passes the same props, or for a
+    template reads the params from the URL.
+  - `document.rs`: the `<Head>` content of a page and its layouts as tags
+    with identities (the last title, meta name/property and singleton link
+    wins), the title template, the site title and icon fallbacks, the
+    `head` config, canonical, OpenGraph, Twitter and theme-color tags a
+    page does not set, `noindex` on status pages, `lang` and the html and
+    body attributes, view transitions.
+  - Built-in tags: `krate-renderer::html::Hooks` lets the build finish a
+    built-in tag; `krate_bundler::PageHooks` (`Send + Sync`) is called on
+    the page workers for `<Image>`/`<Icon>` markup and for the document.
+    The client helpers adopt the build's `<picture>`/`<svg>` as they are
+    (they are static), so hydration keeps them.
+  - `images.rs`: `<picture>` with AVIF (opt in, `images.formats`) and WebP
+    sources kept only when smaller than the fallback at every width, the
+    original format as fallback (PNG for transparency and PNG/GIF sources,
+    else JPEG), 1x/2x for a requested width or the breakpoints, aspect
+    ratio and a 16 px box-blurred placeholder; EXIF orientation applied;
+    vector, animated and allowed remote sources passed through. Each source
+    is processed once per build (a per-source `OnceLock`; resize and encode
+    in parallel on rayon), cached by the BLAKE3 hash of the source and the
+    options in `.krate/cache/images`, so a rebuild decodes nothing.
+  - `icons.rs`: project cache, `KRATE_ICON_CACHE_DIR`, then the Iconify API
+    (retries with backoff and Retry-After, `KRATE_ICON_OFFLINE=1` to forbid
+    it); local `icons/<name>.svg`; once per build per icon; markup sanitized
+    (scripts, embeds, handlers, external resources, script and data URLs
+    with character references decoded).
+  - `precompress.rs`: `.br` (q8 scripts/styles, q6 else) and `.gz` (level 9,
+    fixed header) for text over 1 KiB when smaller, cached by the BLAKE3 hash
+    of the input and the encoder settings in `.krate/cache/precompress`;
+    nothing reads mtimes.
+  - `site.rs`: sitemap (git last-commit dates in one `git log`, else the
+    build day or `SOURCE_DATE_EPOCH`), robots.txt, RSS/Atom/JSON feed
+    renderers, route types and the `krate-env.d.ts` bridge.
+  - Publication: everything (public/, pages, bundles, server bundles in
+    `<out>/.krate/server-bundles`, variants, site files,
+    `.krate/manifest.json`, siblings) is staged next to the output and
+    swapped in only when the build succeeded (`krate_bundler::publish`).
+    A failed page fails the build and keeps the previous output;
+    `--keep-going` publishes the pages that built and still exits 1.
+  - CLI: `krate-rs build [dir] --config --out-dir --mode --precompress
+    --no-summary --keep-going`, exit 0 or 1, the route size table.
+  - Concurrency: pages compile on rayon with per-page arenas; Rolldown runs
+    on a pool of its own (`KRATE_BUNDLER_THREADS`); shared state (hooks,
+    image and icon slots, caches) is `Send + Sync`; results are ordered by
+    route; ravif is pinned to one thread because it derives its tile count
+    from the pool size. Output is byte-identical on 1, 2 and 8 threads.
+- **Dependencies:** `rayon`, `image` (PNG, JPEG, GIF, WebP decoder, AVIF via
+  `ravif`/rav1e without assembly), `fast_image_resize` (SIMD),
+  `webp`/`libwebp-sys` (lossy WebP; C, built with the C compiler QuickJS
+  already needs), `png`, `brotli`, `flate2` (`zlib-rs`), `blake3`,
+  `ureq` with `rustls` on `ring` (ring builds with a plain C compiler on
+  every platform; aws-lc-rs needs cmake and NASM on Windows). Cost: a cold
+  debug build of krate-build's new dependencies takes about 40 s (libwebp
+  and rav1e are most of it), the release binary grows from 23.6 MB to
+  31.8 MB. Codec crates are `opt-level = 3` in dev builds.
+- **Gate status:**
+  - Images: met (`tests/images.rs`: variant sizes and formats decoded per
+    width (AVIF through its `ispe` box), the resize keeps the picture, the
+    placeholder decodes to 16 px, density widths, PNG for alpha, a WebP set
+    larger than the paletted PNG left out, a cache hit on rebuild, the same
+    bytes on 1 and 4 threads; `tests/pipeline.rs`: srcset, sizes and the
+    published variants of a page).
+  - Precompression: met (`tests/precompress.rs`: every sibling decodes to
+    its source, none for small or incompressible files, rebuilds with
+    mtimes in the past and future encode nothing and write the same bytes,
+    a stale sibling with a newer mtime is replaced; same output on 1 and 4
+    threads).
+  - Pipeline: `tests/pipeline.rs` (routes, params, template, status page,
+    head, public, sitemap, route types, manifest, same bytes on 1/2/8
+    threads, a failed build keeps the previous output),
+    `tests/hydration.rs` (Chromium: `<picture>` and `<svg>` survive
+    hydration), `tests/icons.rs` (no network).
+  - Benchmark fixture: met. Same route set, DOM-equivalent `#root`, same
+    head tags as Go.
+  - Examples (`cargo run -p krate-build --example compare -- <go> <rust>`,
+    both built from copies without the JS demo plugin, plugins being Stage
+    11): not met.
+    - Routes: Rust builds 40, Go 55. Missing in Rust: 3 Markdown pages,
+      the docs plugin's 7 pages and blog/hello-collections (Stage 8),
+      blog-index (`krate/content`, Stage 8), go-component and
+      server-runtime-demo (Go components, removed by design). These 3 fail
+      the build, so `krate-rs build examples` exits 1 (`--keep-going`
+      publishes the other 40).
+    - Heads: the same title, meta and canonical tags on all 40 pages.
+    - Sitemap: the same URLs for the routes both build; robots.txt
+      identical.
+    - `#root` DOM: 15 of 40 equivalent (ignoring `aria-current`). The rest
+      are Stage 6 rendering differences or Go specifics: the active-link
+      `aria-current="page"` Go adds (6 pages), React's useId ids
+      (component-keyboard), CSS module and CSS signal class hashes (blog,
+      csssignals), React's controlled-input `value=""` and `class=""`
+      (5 pages), `showIf` writing a hidden element (index), compound
+      components and Go's display:contents wrappers (overlay-control,
+      overlay-novalue, tabs-demo, zerojs-demo, shadcn-radix), cn/cva
+      helpers (react-dashboard, react-demo), resources and Suspense text
+      (resource-demo, resource-nested-demo), server action URLs
+      (react-actions, Stage 9), the class fallback (react-class), the
+      unhighlighted `<code class="chroma ...">` (components-demo, Stage 8),
+      Go's `readonly` and duplicated class (edge-cases, ui-demo), and the
+      initial state Go leaves out (native-context).
+    - Images: the same variants (PNG 800x500 and 1600x1000; no WebP on
+      either side, it is larger for this image), Rust's 26-41% smaller.
+      Go also publishes its internal `.meta.json` record; Rust does not.
+    - Other files only in Go: llms.txt and llms-full.txt (plugin, Stage
+      11), demo-notice.txt and demo-stats.json (demo plugin), the docs
+      search index, sidebar and pagefind files (Stage 8).
+    - Not adopted from Go: the build id meta, the Preact importmap, the
+      `__krate_route`/`__krate_page` JSON and `<!--kl:-->` layout markers
+      of Go's router (the Rust router has its own protocol, Stage 6).
+  - `packages/web`: moved to Stage 8. It is the docs site: 111 Markdown
+    docs through the docs plugin and content collections. It also needs
+    the `@renderer` decorator in @krate/three's sources (the bundler
+    rejects it, a Stage 6 gap) and pins @krate/runtime 0.5.0-rc.21, older
+    than the runtime protocol the Rust compiler emits.
+  - Speed (release, median of 5 warm builds, 2026-12-17; caches as each
+    tool keeps them):
+
+    | Project | Krate (Rust) | Krate (Go) | Cold Rust | Cold Go |
+    |---------|--------------|------------|-----------|---------|
+    | examples | 1.30 s (40 pages) | 7.13 s (55 pages) | 1.62 s | 33.7 s |
+    | benchmark fixture | 0.088 s | 0.246 s | 0.108 s | 0.283 s |
+
+    In the warm Rust examples build the page stage (compile 0.47 s, island
+    bundle and Node SSR 0.65 s, client bundle 0.20 s) is almost all of it;
+    precompression from the cache takes 36 ms and the rest under 40 ms.
+  - Existing gates at 3b497f85 (a worktree of the commit, because the
+    other fixer's uncommitted work did not compile): fmt, clippy with
+    warnings denied, oxlint and the Chromium differential (197 fixtures,
+    191 match, 4 listed P2, 2 server) pass. `cargo test --workspace`
+    passes except krate-css `scan_matches_go`/`examples_matches_go`, whose
+    Go goldens predate e7001d7d's example and component edits, and three
+    krate-frontend goldens that read generated files a worktree lacks. The
+    examples browser test still has 21 clean and 16 listed pages; seven
+    listed signatures changed (four already at 653f5d9b, three from
+    e7001d7d's source edits).
+- **Remaining for Stage 7:**
+  - The active-link state (`aria-current="page"`) on `<Link>`, kept in
+    sync by the router after client navigation.
+  - `<Image src={importedImage}>`: imported files are published as hashed
+    assets, but not optimized (the hook sees only the asset URL).
+  - Pages with nothing to hydrate still load their entry and the router
+    (Go ships no script for them).
+  - The render mode of pages that stream because they use `<Suspense>`
+    (the manifest and route types say ssg).
+  - The examples gate above: DOM equivalence on the pages listed, which
+    mostly depends on the Stage 6 items.
+  - An `<Icon>` mounted only in the browser renders nothing (its SVG is not
+    in the bundle).
 
 ### Stage 8: Content Collections, Markdown & Narrow Disk Cache
 - **Crates:** `krate-build`.
 - **Go reference:** `internal/markdown`, `internal/build/diskcache.go`,
-  `page_content.go`, `contenttypes.go`.
+  `page_content.go`, `contenttypes.go`, `internal/syntaxhighlight`,
+  `internal/plugin` (docs*.go, feed.go, llms.go).
 - **Dependencies:** `pulldown-cmark`, `syntect` or `tree-sitter-highlight`,
   `serde_yaml` / frontmatter parser.
 - **Scope:**
@@ -637,8 +795,20 @@ intact and serve as the live compatibility oracle throughout the migration.
   - Content-addressed disk cache with parsed-input digests, narrow per-page
     collection dependency keys, nonblocking writer lock, and safe GC of retired
     entries.
+  - Syntax highlighting, moved from Stage 7: one highlighter for Markdown
+    code fences and `<SyntaxHighlight>`, with Go's chroma token classes and
+    theme CSS (sites style them). Markdown is its main consumer and Go's
+    parity corpus is written for it; until then `<SyntaxHighlight>` writes
+    unhighlighted `<pre class="chroma"><code>`.
+  - From Stage 7: Markdown pages in the pages directory, `krate/content`
+    and `krate-content.d.ts`, generateStaticParams over collections, the
+    feed plugin's items (docs frontmatter; the RSS, Atom and JSON renderers
+    are in `krate_build::site`), and the docs plugin's search index and
+    pagefind output.
 - **Exit gate:** `pnpm test:standalone <go-krate> <krate-rs>` passes **12/12**
-  stages AND `pnpm test:collections <krate-rs>` passes **13/13** stages.
+  stages AND `pnpm test:collections <krate-rs>` passes **13/13** stages, and
+  `krate-rs build packages/web` succeeds (moved from Stage 7: it needs
+  Markdown, the docs plugin and content collections).
 
 ### Stage 9: Production Server, SSR / ISR / Streaming / PPR & API Sidecars
 - **Crates:** `krate-build` (`serve`).
