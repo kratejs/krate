@@ -765,10 +765,18 @@ fn precompile_imports(start: &[String], tiers: &TierAnalyzer, compiler: &ClientC
 fn server_props(island: &Island, x: &krate_ir::ir::External<'_>) -> Option<String> {
     use krate_ir::ir::PropValue;
     let mut root = Vec::new();
-    for name in &island.props {
-        if name == "..." {
-            return None;
-        }
+    // The IR has already applied spread precedence. An unresolved spread
+    // remains an opaque entry and prevents a partial server render.
+    let names = if island.props.iter().any(|n| n == "...") {
+        x.props
+            .iter()
+            .map(|p| p.name)
+            .filter(|n| !n.starts_with("client:") && !matches!(*n, "key" | "children"))
+            .collect::<Vec<_>>()
+    } else {
+        island.props.iter().map(String::as_str).collect()
+    };
+    for name in names {
         let p = x.props.iter().rev().find(|p| p.name == name)?;
         let v = match p.value {
             PropValue::Static(js) => js.to_owned(),

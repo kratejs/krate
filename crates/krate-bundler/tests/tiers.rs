@@ -253,7 +253,7 @@ export default function Page() {
   const [label, setLabel] = createSignal('hello');
   return (
     <div>
-      <Badge label={label()} onPing={setLabel} />
+      <Badge {...{label: label()}} onPing={setLabel} />
       <button id="bye" onClick={() => setLabel('bye')}>x</button>
     </div>
   );
