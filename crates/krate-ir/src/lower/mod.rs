@@ -828,11 +828,11 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         if let Some(handler) = recovery {
             recovered = Some(BoundaryState::Healthy);
             if let Some(error) = self.errors.pop().flatten() {
-                if let Some((fallback, name, message)) = self.recover_class(m, handler, &error) {
+                if let Some(fallback) = self.recover_class(m, handler, &error) {
                     body.clear();
                     self.host.borrow_mut().ids.truncate(start);
                     self.lower_value(m, &fallback, &mut body);
-                    recovered = Some(BoundaryState::Recovered { name, message });
+                    recovered = Some(BoundaryState::Recovered);
                 } else if let Some(parent) = self.errors.last_mut() {
                     parent.get_or_insert(error);
                 }

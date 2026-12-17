@@ -929,3 +929,41 @@ export default function Page(){
     );
     assert_clean(&result);
 }
+
+#[test]
+fn recovered_boundary_retries_children_in_the_browser() {
+    if !ready() {
+        return;
+    }
+    let root = project("retry-boundary");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import {Component} from 'react';
+class Boundary extends Component {
+  state = {failed: false};
+  static getDerivedStateFromError() {return {failed:true}}
+  render() {return this.state.failed ? <b>fallback</b> : this.props.children}
+}
+function Child(){if(typeof window === 'undefined') throw new Error('private build message'); return <b>ready</b>}
+export default function Page(){return <main><Boundary><Child/></Boundary><i>after</i></main>}"#,
+    );
+    let cfg = config(&root);
+    build(&cfg).unwrap();
+    let html = read(&root, "dist/index.html");
+    assert!(html.contains("<b>fallback</b>"), "{html}");
+    assert!(
+        !html.contains("private") && !html.contains("build%20message"),
+        "{html}"
+    );
+    if let Some(browser) = browser() {
+        let result = smoke(
+            &cfg,
+            &browser,
+            serde_json::json!([{"path":"/","steps":[
+                {"text":"main b","is":"ready"}, {"text":"main i","is":"after"}
+            ]}]),
+        );
+        assert_clean(&result);
+    }
+}

@@ -337,10 +337,7 @@ impl<'f, 'h> Writer<'f, 'h> {
                 }
                 _ => {
                     match i.recovery {
-                        Some(BoundaryState::Recovered { name, message }) => {
-                            let name = encode_key(name).replace(':', "%3A");
-                            self.marker(&format!("krate-catch:{name}:{}", encode_key(message)));
-                        }
+                        Some(BoundaryState::Recovered) => self.marker("krate-catch:retry"),
                         Some(BoundaryState::Healthy) => self.marker("krate-catch:"),
                         None => {}
                     }

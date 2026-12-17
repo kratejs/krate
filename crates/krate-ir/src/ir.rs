@@ -332,16 +332,16 @@ pub struct ListItem<'a> {
 
 /// State needed to adopt a class error boundary.
 #[derive(Clone, Copy, Debug)]
-pub enum BoundaryState<'a> {
+pub enum BoundaryState {
     Healthy,
-    Recovered { name: &'a str, message: &'a str },
+    Recovered,
 }
 
 /// A rendered component.
 #[derive(Clone, Copy, Debug)]
 pub struct Instance<'a> {
-    /// A class boundary, with the error name and message if it recovered.
-    pub recovery: Option<BoundaryState<'a>>,
+    /// Whether a class boundary rendered its fallback on the server.
+    pub recovery: Option<BoundaryState>,
     pub id: InstanceId,
     /// The component definition, when it was discovered in the module.
     pub component: Option<ComponentId>,

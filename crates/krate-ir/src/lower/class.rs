@@ -56,18 +56,12 @@ impl<'a> Lowerer<'a, '_> {
         m: usize,
         recovery: Recovery<'a>,
         error: &Value<'a>,
-    ) -> Option<(Value<'a>, &'a str, &'a str)> {
+    ) -> Option<Value<'a>> {
         let Recovery {
             instance,
             render,
             derive,
         } = recovery;
-        let Value::String(message) = self.get(m, error, "message").ok()? else {
-            return None;
-        };
-        let Value::String(name) = self.get(m, error, "name").ok()? else {
-            return None;
-        };
         let partial = self
             .call(m, &derive, Value::Undefined, std::slice::from_ref(error))
             .ok()?;
@@ -77,12 +71,7 @@ impl<'a> Lowerer<'a, '_> {
         let state = self.get(m, &instance, "state").ok()?;
         let state = self.assign(m, None, &[&state, &partial]).ok()?;
         self.set(m, &instance, "state", state).ok()?;
-        let fallback = self.call(m, &render, instance, &[]).ok()?;
-        Some((
-            fallback,
-            self.str(name.as_str()),
-            self.str(message.as_str()),
-        ))
+        self.call(m, &render, instance, &[]).ok()
     }
 
     /// Mounts a class component and returns what `render()` returns. When

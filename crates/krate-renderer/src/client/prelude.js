@@ -1005,14 +1005,7 @@ export function classInstance(props, getState, setState, spec) {
     const marker = adoptingCursor.next;
     if (marker && marker !== adoptingCursor.end && marker.nodeType === 8 && marker.data.startsWith('krate-catch:')) {
       adoptingCursor.next = marker.nextSibling;
-      const payload = marker.data.slice('krate-catch:'.length);
-      if (payload) {
-        const split = payload.indexOf(':');
-        const error = new Error(decodeURIComponent(payload.slice(split + 1)));
-        error.name = decodeURIComponent(payload.slice(0, split));
-        spec.buildError = error;
-        setState({ ...untrack(getState), ...spec.getDerivedStateFromError(error) });
-      }
+      // A server failure may be browser-only. Try the children normally.
     }
   }
   const owner = createOwner(spec.name || 'Component', componentOwner());
