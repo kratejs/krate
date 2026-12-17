@@ -258,8 +258,13 @@ impl<'a> Lower<'a, '_> {
             }
             Api::UseId => {
                 // ids.js: the server's id while hydrating.
+                let site = self
+                    .fns
+                    .id_sites
+                    .get(&call.span.start)
+                    .map_or("", String::as_str);
                 let f = self.cl("krateUseId");
-                let call = self.g.call(f, vec![]);
+                let call = self.g.call(f, vec![self.g.str(site)]);
                 vec![stmt(self, call)]
             }
             Api::UseTransition => {

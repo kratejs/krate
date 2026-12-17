@@ -65,6 +65,49 @@ import {
   onCleanup,
 } from 'krate:runtime';
 
+// Module initializers run outside the hydration root.
+export function moduleElement(...args) {
+  return withVNodes(() => h(...args));
+}
+
+// Preserve edits made before the first controlled binding runs. Subsequent
+// events and reactive updates use the runtime's normal control semantics.
+export function field(...args) {
+  const v = h(...args);
+  if (v.__kv !== 1) return v;
+  return {
+    __ka: 1,
+    mount: () => withDOM(() => h(...args)),
+    adopt(c) {
+      let el = c.next;
+      while (el && el !== c.end && el.nodeType === 8) el = el.nextSibling;
+      if (!el || el === c.end || el.localName !== v.tag) return adoptValue(v, c);
+      const restore = fieldEdit(el);
+      adoptValue(v, c);
+      if (restore) restore();
+    },
+  };
+}
+
+function fieldEdit(el) {
+  if (el.localName === 'select') {
+    const options = Array.from(el.options);
+    const selected = options.map(o => o.selected);
+    const initial = options.findLastIndex(o => o.defaultSelected);
+    const dirty = el.multiple
+      ? options.some((o, i) => o.defaultSelected !== selected[i])
+      : el.selectedIndex !== (initial < 0 ? options.findIndex(o => !o.disabled) : initial);
+    if (dirty) return () => options.forEach((o, i) => { o.selected = selected[i]; });
+  } else if ((el.localName === 'input' || el.localName === 'textarea') && el.type !== 'file') {
+    const check = el.type === 'checkbox' || el.type === 'radio';
+    const key = check ? 'checked' : 'value';
+    const before = el[key];
+    if (before !== (check ? el.defaultChecked : el.defaultValue)) {
+      return () => { if (el[key] !== before) el[key] = before; };
+    }
+  }
+}
+
 // Owners and markers.
 
 /** Runs fn with `owner` as the current component owner. */
@@ -301,6 +344,7 @@ export function root(value) {
 
 // Elements.
 
+let adoptingCursor;
 const ELEMENT = Symbol.for('krate.client.element');
 
 /** A component element: an instance of `type` where it is placed. */
@@ -316,7 +360,17 @@ export function el(type, props) {
       return f;
     },
     adopt(c) {
-      krateRefsBatch(() => adoptValue(instantiate(node, true), c));
+      krateRefsBatch(() => {
+        const previous = adoptingCursor;
+        let value;
+        adoptingCursor = c;
+        try {
+          value = instantiate(node, true);
+        } finally {
+          adoptingCursor = previous;
+        }
+        adoptValue(value, c);
+      });
     },
   };
   return node;
@@ -524,7 +578,10 @@ export function bindRef(get) {
 export function spreadRef(...parts) {
   const view = spread(...parts);
   return (el) => {
-    if (el) krateSpread(el, () => {
+    if (!el) return;
+    // Live spread bindings attach at ref commit, after element adoption.
+    const restore = fieldEdit(el);
+    krateSpread(el, () => {
       const out = Object.create(null);
       for (const key of Object.keys(view)) {
         const value = view[key];
@@ -532,6 +589,7 @@ export function spreadRef(...parts) {
       }
       return out;
     });
+    if (restore) restore();
   };
 }
 
@@ -673,7 +731,21 @@ export function hoist(build) {
     mount: () => krateRefsBatch(mount),
     adopt(c) {
       dropStale(c);
-      // The server wrote the tag in place: it moves to the head.
+      const marker = c.next;
+      if (marker && marker !== c.end && marker.nodeType === 8 && /^krate-head:\d+$/.test(marker.data)) {
+        const node = document.head.querySelector('[data-khead="' + marker.data.slice(11) + '"]');
+        if (node) {
+          c.next = marker.nextSibling;
+          marker[MARK] = 1;
+          krateRefsBatch(() => withOwner(owner, () => adoptValue(withVNodes(build), { parent: document.head, next: node, end: node.nextSibling })));
+          krateTrackNode(marker, () => {
+            disposeNode(node);
+            node.remove();
+          });
+          return;
+        }
+      }
+      // Standalone fragments may still carry metadata inline.
       const n = c.next;
       if (n && n !== c.end && n.nodeType === 1 && /^(title|meta|link)$/.test(n.localName)) {
         c.next = n.nextSibling;
@@ -906,6 +978,20 @@ export function classInstance(props, getState, setState, spec) {
     const cur = untrack(getState);
     const d = spec.getDerivedStateFromProps(p, cur);
     if (d != null) setState({ ...cur, ...d });
+  }
+  if (spec.getDerivedStateFromError && adoptingCursor) {
+    const marker = adoptingCursor.next;
+    if (marker && marker !== adoptingCursor.end && marker.nodeType === 8 && marker.data.startsWith('krate-catch:')) {
+      adoptingCursor.next = marker.nextSibling;
+      const payload = marker.data.slice('krate-catch:'.length);
+      if (payload) {
+        const split = payload.indexOf(':');
+        const error = new Error(decodeURIComponent(payload.slice(split + 1)));
+        error.name = decodeURIComponent(payload.slice(0, split));
+        spec.buildError = error;
+        setState({ ...untrack(getState), ...spec.getDerivedStateFromError(error) });
+      }
+    }
   }
   const owner = createOwner(spec.name || 'Component', componentOwner());
   attachOwner(owner);

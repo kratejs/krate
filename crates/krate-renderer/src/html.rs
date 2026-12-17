@@ -82,7 +82,28 @@ pub fn render_page_with(
 /// Renders nodes, asking `hooks` for external components and finished
 /// built-in tags.
 pub fn render_hooks(nodes: Nodes<'_>, opts: HtmlOptions, hooks: Hooks<'_>) -> String {
+    write_nodes(nodes, opts, hooks, None)
+}
+
+/// Render document metadata into the head and leave positional markers in the body.
+pub fn render_document(
+    nodes: Nodes<'_>,
+    opts: HtmlOptions,
+    hooks: Hooks<'_>,
+    head: &mut String,
+) -> String {
+    write_nodes(nodes, opts, hooks, Some(head))
+}
+
+fn write_nodes(
+    nodes: Nodes<'_>,
+    opts: HtmlOptions,
+    hooks: Hooks<'_>,
+    head: Option<&mut String>,
+) -> String {
     let mut w = Writer {
+        head,
+        foreign: 0,
         out: String::new(),
         opts,
         text_only: 0,
@@ -117,7 +138,7 @@ fn encode_key(k: &str) -> String {
     let mut out = String::with_capacity(k.len());
     for c in k.chars() {
         match c {
-            '%' | '-' | '>' | '<' | '!' => {
+            '%' | '-' | '>' | '<' | '!' | '\0' | '\r' => {
                 let mut buf = [0u8; 4];
                 for b in c.encode_utf8(&mut buf).bytes() {
                     out.push_str(&format!("%{b:02X}"));
@@ -136,14 +157,16 @@ enum Raw {
     Style,
 }
 
-struct Writer<'f> {
+struct Writer<'f, 'h> {
+    head: Option<&'h mut String>,
+    foreign: usize,
     out: String,
     opts: HtmlOptions,
     text_only: u32,
     hooks: Hooks<'f>,
 }
 
-impl Writer<'_> {
+impl Writer<'_, '_> {
     fn marker(&mut self, value: &str) {
         if self.text_only == 0 {
             self.out.push_str("<!--");
@@ -168,7 +191,26 @@ impl Writer<'_> {
 
     fn node(&mut self, n: &Node<'_>, raw: Raw) {
         match n {
-            Node::Element(e) => self.element(e),
+            Node::Element(e) => {
+                let foreign = usize::from(matches!(e.tag, "svg" | "math"));
+                self.foreign += foreign;
+                if self.foreign == 0
+                    && matches!(e.tag, "title" | "meta" | "link")
+                    && let Some(head) = self.head.take()
+                {
+                    let id = head.len();
+                    let start = self.out.len();
+                    self.element(e);
+                    let mut tag = self.out.split_off(start);
+                    tag.insert_str(1 + e.tag.len(), &format!(" data-khead=\"{id}\""));
+                    head.push_str(&tag);
+                    self.out.push_str(&format!("<!--krate-head:{id}-->"));
+                    self.head = Some(head);
+                } else {
+                    self.element(e);
+                }
+                self.foreign -= foreign;
+            }
             Node::Text(t) => self.text(t, raw),
             Node::DynText(d) => {
                 if let Initial::Known(t) = d.initial {
@@ -185,8 +227,17 @@ impl Writer<'_> {
                 let id = l.region.slot.to_string();
                 self.marker(&format!("k:{id}"));
                 if let Initial::Known(items) = l.items {
+                    let mut occurrences = std::collections::HashMap::new();
                     for (i, it) in items.iter().enumerate() {
-                        let key = row_key(it.key, i);
+                        let mut key = row_key(it.key, i);
+                        // Match the duplicate namespace in runtime list reconciliation.
+                        if let Some(raw) = it.key {
+                            let count = occurrences.entry(raw).or_insert(0usize);
+                            if *count > 0 {
+                                key = format!("!{count}:{key}");
+                            }
+                            *count += 1;
+                        }
                         self.marker(&format!("k:{id}:{key}"));
                         self.nodes(it.nodes, raw);
                         self.marker(&format!("/k:{id}:{key}"));
@@ -200,7 +251,17 @@ impl Writer<'_> {
                     self.nodes(i.body, raw);
                     self.marker(&format!("/k:{}", b.slot));
                 }
-                _ => self.nodes(i.body, raw),
+                _ => {
+                    match i.recovery {
+                        Some(BoundaryState::Recovered { name, message }) => {
+                            let name = encode_key(name).replace(':', "%3A");
+                            self.marker(&format!("krate-catch:{name}:{}", encode_key(message)));
+                        }
+                        Some(BoundaryState::Healthy) => self.marker("krate-catch:"),
+                        None => {}
+                    }
+                    self.nodes(i.body, raw);
+                }
             },
             Node::Slot(s) => self.nodes(s.nodes, raw),
             Node::Builtin(b) if b.kind == BuiltinKind::Suspense => {
@@ -269,9 +330,7 @@ impl Writer<'_> {
             }
         };
         self.out.push('>');
-        if dom::drops_leading_newline(e.tag) && starts_with_newline(children) {
-            self.out.push('\n');
-        }
+        let content_start = self.out.len();
         let raw = match e.tag {
             "script" => Raw::Script,
             "style" => Raw::Style,
@@ -281,6 +340,10 @@ impl Writer<'_> {
         self.text_only += u32::from(text_only);
         self.nodes(children, raw);
         self.text_only -= u32::from(text_only);
+        // HTML strips one leading LF even when several children emitted the text.
+        if dom::drops_leading_newline(e.tag) && self.out[content_start..].starts_with('\n') {
+            self.out.insert(content_start, '\n');
+        }
         self.end(e.tag);
     }
 
@@ -291,10 +354,25 @@ impl Writer<'_> {
     }
 }
 
-fn starts_with_newline(children: Nodes<'_>) -> bool {
-    match children {
-        [Node::Text(t)] => t.starts_with('\n'),
-        [Node::DynText(d)] => matches!(d.initial, Initial::Known(t) if t.starts_with('\n')),
-        _ => false,
+#[cfg(test)]
+mod tests {
+    use super::row_key;
+
+    #[test]
+    fn pre_preserves_newline_before_dynamic_siblings() {
+        let page = crate::PageSource {
+            path: "page.tsx".into(),
+            source: include_str!("../tests/fixtures/review/adoption_boundaries.tsx").into(),
+        };
+        let html = crate::render_page(&krate_ir::IrContext::default(), &page).html;
+        assert!(html.contains("<pre>\n\n b  </pre>"), "{html}");
+    }
+
+    #[test]
+    fn comment_keys_survive_html_input_preprocessing() {
+        assert_eq!(
+            row_key(Some("a\0b\r\n%00--!"), 0),
+            "$a%00b%0D\n%2500%2D%2D%21"
+        );
     }
 }

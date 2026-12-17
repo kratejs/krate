@@ -25,6 +25,10 @@ pub enum RenderKind {
 /// The render functions of a module, by the start offset of the function.
 #[derive(Debug, Default)]
 pub struct RenderFns {
+    /// JSX evaluated during module initialization, before hydration starts.
+    pub module_elements: FxHashSet<u32>,
+    pub foreign_metadata: FxHashSet<u32>,
+    pub id_sites: FxHashMap<u32, String>,
     pub by_start: FxHashMap<u32, RenderKind>,
     /// Class components, by the start offset of the class.
     pub classes: FxHashMap<u32, bool>,

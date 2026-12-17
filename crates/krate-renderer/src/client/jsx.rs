@@ -134,14 +134,29 @@ impl<'a> Lower<'a, '_> {
         let mut key = None;
         let out = match tag {
             Tag::Intrinsic(name) => {
+                let control = matches!(name.as_str(), "input" | "select" | "textarea")
+                    && attrs.iter().any(|a| match a {
+                        JSXAttributeItem::SpreadAttribute(_) => true,
+                        JSXAttributeItem::Attribute(a) => {
+                            matches!(Self::attr_name(&a.name).as_str(), "value" | "checked")
+                                || name == "select" && Self::attr_name(&a.name) == "defaultValue"
+                        }
+                    });
                 let (props, k, text) = self.intrinsic_props(&name, attrs);
                 key = k;
-                let hoisted =
-                    self.in_render() && matches!(name.as_str(), "title" | "meta" | "link");
+                let hoisted = self.in_render()
+                    && !self.fns.foreign_metadata.contains(&el.span.start)
+                    && matches!(name.as_str(), "title" | "meta" | "link");
                 let mut args = vec![self.g.str(&name), props];
                 args.extend(self.children(children));
                 args.extend(text);
-                let h = self.rt("h");
+                let h = if self.fns.module_elements.contains(&el.span.start) {
+                    self.cl("moduleElement")
+                } else if control {
+                    self.cl("field")
+                } else {
+                    self.rt("h")
+                };
                 let el = self.g.call(h, args);
                 if hoisted {
                     let f = self.cl("hoist");

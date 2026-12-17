@@ -525,6 +525,10 @@ impl<'a, 's> Lower<'a, 's> {
                         .as_ref()
                         .is_some_and(|t| assigns(t, sym, self.scoping))
                 })
+                // A lazy getter cannot cross intervening setup statements.
+                && setup[i + 1..=last].iter().all(|slot| {
+                    slot.as_ref().is_some_and(|t| assigns(t, sym, self.scoping))
+                })
             {
                 let mut group = vec![s];
                 for slot in setup.iter_mut().take(last + 1).skip(i + 1) {

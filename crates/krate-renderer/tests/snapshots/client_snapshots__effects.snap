@@ -3,11 +3,11 @@ source: crates/krate-renderer/tests/client_snapshots.rs
 expression: "format!(\"runtime: {:?}\\nclient: {:?}\\ndiagnostics: {diags:?}\\n\\n{}\",\nm.runtime, m.client, m.code)"
 ---
 runtime: {"createEffectDeps", "createReducer", "h", "krateDepsOf", "krateHookState", "untrack"}
-client: {"callbackDeps", "dispatch", "dyn", "guard", "krateUseId", "layoutEffect"}
+client: {"callbackDeps", "dispatch", "dyn", "field", "guard", "krateUseId", "layoutEffect"}
 diagnostics: []
 
 import { createEffectDeps as $createEffectDeps, createReducer as $createReducer, h as $h, krateDepsOf as $krateDepsOf, krateHookState as $krateHookState, untrack as $untrack } from "krate:runtime";
-import { callbackDeps as $$callbackDeps, dispatch as $$dispatch, dyn as $$dyn, guard as $$guard, krateUseId as $$krateUseId, layoutEffect as $$layoutEffect } from "krate:client";
+import { callbackDeps as $$callbackDeps, dispatch as $$dispatch, dyn as $$dyn, field as $$field, guard as $$guard, krateUseId as $$krateUseId, layoutEffect as $$layoutEffect } from "krate:client";
 function reducer(s, a) {
 	return a === "inc" ? s + 1 : s;
 }
@@ -15,7 +15,7 @@ export default function Page($props2) {
 	return $untrack(() => {
 		const $render1 = () => [n(), ...$krateDepsOf($props2)];
 		const [n, dispatch] = $createReducer(reducer, 0, null, $krateHookState);
-		const id = $$krateUseId();
+		const id = $$krateUseId("abaf1bb0d3789f09.0");
 		const squared = $$callbackDeps(() => (() => {
 			const $c3 = n();
 			return () => $c3 * $c3;
@@ -37,7 +37,7 @@ export default function Page($props2) {
 				document.title = String($c6);
 			};
 		})()()), $render1, "layout");
-		return $h("label", { for: id }, $$dyn(() => squared()), $h("input", {
+		return $h("label", { for: id }, $$dyn(() => squared()), $$field("input", {
 			id,
 			value: () => String(n()),
 			onChange: $$dispatch(() => {

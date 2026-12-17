@@ -56,3 +56,24 @@ fn static_rows_do_not_pull_in_the_keyed_reconciler() {
     assert!(!module.client.contains("list"), "{}", module.code);
     assert!(module.code.contains(".map("));
 }
+
+#[test]
+fn id_sites_are_independent_across_partial_and_nested_hydration() {
+    let source = include_str!("../src/client/ids.js");
+    let test = r#"
+        import assert from "node:assert/strict";
+        krateHydrateIds(["skipped:a", "row:b", "row:c", "tail:d"], () => {
+          assert.equal(krateUseId("row"), "b");
+          assert.match(krateUseId("client"), /^_r_/);
+          krateHydrateIds(["row:nested"], () => assert.equal(krateUseId("row"), "nested"));
+          assert.equal(krateUseId("tail"), "d");
+          assert.equal(krateUseId("row"), "c");
+        });
+        assert.match(krateUseId("skipped"), /^_r_/);
+    "#;
+    let status = std::process::Command::new("node")
+        .args(["--input-type=module", "-e", &format!("{source}\n{test}")])
+        .status()
+        .expect("node");
+    assert!(status.success());
+}

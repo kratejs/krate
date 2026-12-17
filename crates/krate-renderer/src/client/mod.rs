@@ -102,13 +102,29 @@ pub fn compile_module(path: &str, source: &str) -> Result<ClientModule, Vec<Diag
         .build(&program)
         .semantic;
     let imports = api::ApiImports::collect(&program);
-    let fns = scan::scan(&program, &semantic, &imports);
+    let mut fns = scan::scan(&program, &semantic, &imports);
+    fns.id_sites = krate_ir::ir::id_sites(path, &semantic, |e| {
+        imports.api_of(semantic.scoping(), e) == Some(api::Api::UseId)
+    });
     let mutable = scan::mutable_module_bindings(&semantic);
     let contexts = scan::context_bindings(&program, &semantic, &imports);
     let (local_imports, package_imports) = import_bindings(&program);
     let mut row_functions = rustc_hash::FxHashMap::default();
     let scope = semantic.scoping();
     for node in semantic.nodes().iter() {
+        if let oxc_ast::AstKind::JSXElement(el) = node.kind()
+            && node.scope_id() == scope.root_scope_id()
+        {
+            fns.module_elements.insert(el.span.start);
+        }
+        if let oxc_ast::AstKind::JSXElement(el) = node.kind()
+            && matches!(el.opening_element.name.get_identifier_name().as_deref(), Some("title" | "meta" | "link"))
+            && semantic.nodes().ancestor_kinds(node.id()).any(|ancestor| {
+                matches!(ancestor, oxc_ast::AstKind::JSXElement(parent) if matches!(parent.opening_element.name.get_identifier_name().as_deref(), Some("svg" | "math")))
+            })
+        {
+            fns.foreign_metadata.insert(el.span.start);
+        }
         let oxc_ast::AstKind::CallExpression(call) = node.kind() else {
             continue;
         };

@@ -14,13 +14,8 @@
 //! Fixtures that declare `expectBuildDiagnostic` must make the compiler
 //! report a matching code instead.
 //!
-//! Adoption: for the fixtures that use class components, `React.lazy` or
-//! `useId`, the Krate page is also loaded with a probe
-//! (scripts/adoption.mjs) that checks hydration adopts the server markup:
-//! no element created or removed and no attribute changed. Fixtures with
-//! `<Suspense>` are not probed (the client renders a boundary's content
-//! again by design), nor those whose server HTML is listed in
-//! tests/fixtures/nojs_divergences.json.
+//! Every fixture with server markup is probed for adoption, including Suspense.
+//! The observer checks synchronous hydration before deferred updates run.
 //!
 //! Known divergences are listed in tests/fixtures/browser_divergences.json
 //! (fixture to {severity, reason}). Only two kinds may be listed: "P2"
@@ -45,12 +40,10 @@ use std::process::Command;
 
 use krate_ir::{FsLoader, IrContext, ModuleSet, compile_page_in};
 use krate_renderer::client::{self, ClientModule};
-use krate_renderer::html::{HtmlOptions, render_page};
+use krate_renderer::html::{Hooks, HtmlOptions, render_document};
 use krate_renderer::runtime::{RuntimeManifest, RuntimeUsage};
 use oxc_allocator::Allocator;
 use serde_json::{Value, json};
-
-mod features;
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -189,7 +182,7 @@ fn compile_modules(gen_dir: &Path) -> BTreeMap<PathBuf, (PathBuf, ClientModule)>
 }
 
 /// The page's server HTML from krate-ir, and its server ids for hydration.
-fn page_html(path: &Path) -> (String, Option<Vec<String>>) {
+fn page_html(path: &Path, head: &mut String) -> (String, Option<Vec<String>>) {
     let ctx = IrContext::default();
     let alloc = Allocator::default();
     let src = std::fs::read_to_string(path).expect("source");
@@ -201,7 +194,7 @@ fn page_html(path: &Path) -> (String, Option<Vec<String>>) {
     set.load_imports(&alloc, &ctx.tiers, &FsLoader::default());
     match compile_page_in(&ctx, &alloc, &set, page, &[]) {
         Ok(ir) => (
-            render_page(&ir, HtmlOptions::default()),
+            render_document(ir.root, HtmlOptions::default(), Hooks::default(), head),
             ir.ids().map(<[String]>::to_vec),
         ),
         Err(_) => (String::new(), None),
@@ -444,8 +437,13 @@ fn react_browser_differential() {
         let build = work.join("build").join(&fx.name);
         std::fs::create_dir_all(&kdir).expect("mkdir");
         std::fs::create_dir_all(&build).expect("mkdir");
-        let (html, ids) = page_html(&fx.path);
-        std::fs::write(kdir.join("index.html"), shell(&html)).expect("write");
+        let mut head = String::new();
+        let (html, ids) = page_html(&fx.path, &mut head);
+        std::fs::write(
+            kdir.join("index.html"),
+            shell(&html).replacen("<title>", &format!("{head}<title>"), 1),
+        )
+        .expect("write");
         let entry = client::hydration_entry_with_ids(&fx.path.to_string_lossy(), ids.as_deref());
         std::fs::write(build.join("entry.js"), &entry.code).expect("write");
         let mut used = RuntimeUsage::of(
@@ -663,33 +661,35 @@ struct Adoption {
     removed: Vec<String>,
     attrs: Vec<String>,
     errors: Vec<String>,
+    diagnostics: Vec<String>,
     probed: bool,
 }
 
-/// Loads the built Krate pages of the fixtures that use class components,
-/// `React.lazy` or `useId` (Suspense aside) with the adoption probe.
+/// Check server element identity independently of interaction snapshots.
 fn adoption_failures(
     work: &Path,
     www: &Path,
     fixtures: &[&Fixture],
     plan: &[Value],
 ) -> Vec<String> {
-    // Pages whose server HTML is known to lack content (tests/nojs.rs).
-    let nojs_listed: BTreeMap<String, String> = serde_json::from_str(
-        &std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/nojs_divergences.json"),
-        )
-        .expect("nojs_divergences.json"),
-    )
-    .expect("json");
     let pages: Vec<String> = fixtures
         .iter()
         .filter(|fx| plan.iter().any(|p| p["name"] == fx.name.as_str()))
         .filter(|fx| {
-            let src = std::fs::read_to_string(&fx.path).expect("fixture");
-            features::uses_features(&src)
-                && (!src.contains("Suspense") || src.contains("data-preserve"))
-                && !nojs_listed.contains_key(&fx.name)
+            let html = std::fs::read_to_string(www.join("k").join(&fx.name).join("index.html"))
+                .expect("server HTML");
+            let empty = html.contains("<div id=\"root\"></div>");
+            // Both initialize window.__gates during render and require a browser.
+            assert!(
+                !empty
+                    || matches!(
+                        fx.name.as_str(),
+                        "r19/optimistic_failure_rollback" | "r19/optimistic_overlapping_actions"
+                    ),
+                "{} lost its server markup",
+                fx.name
+            );
+            !empty
         })
         .map(|fx| format!("k/{}", fx.name))
         .collect();
@@ -721,6 +721,20 @@ fn adoption_failures(
     let mut failures = Vec::new();
     for page in &pages {
         let a = results.remove(page).unwrap_or_default();
+        // This negative fixture deliberately renders invalid duplicate keys.
+        let expected = if page == "k/r18/key_duplicate" {
+            vec![
+                "Encountered two children with the same key, `red`. Keys should be unique so that components maintain their identity across updates. Krate keeps the first occurrence on its existing row and renders each duplicate as its own row.",
+            ]
+        } else {
+            vec![]
+        };
+        if a.diagnostics != expected {
+            failures.push(format!(
+                "{page}: unexpected console diagnostics {:?}",
+                a.diagnostics
+            ));
+        }
         if !a.probed
             || !a.errors.is_empty()
             || !a.created.is_empty()
