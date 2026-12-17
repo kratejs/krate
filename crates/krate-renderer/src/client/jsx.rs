@@ -830,6 +830,7 @@ impl<'a> Lower<'a, '_> {
                     source,
                     Expression::Identifier(_) | Expression::ArrayExpression(_)
                 ) && !self.is_dynamic(source)
+                    && !self.imported_rows(source)
                     && let Some(Expression::ArrowFunctionExpression(row)) =
                         c.arguments[0].as_expression()
                     && let Some(Expression::JSXElement(_)) = row
@@ -939,6 +940,11 @@ impl<'a> Lower<'a, '_> {
         check.safe
     }
 
+    fn imported_rows(&self, source: &Expression<'a>) -> bool {
+        matches!(source.without_parentheses(),Expression::Identifier(id)
+            if self.symbol_of(id).is_some_and(|s|self.scoping.symbol_flags(s).contains(oxc_syntax::symbol::SymbolFlags::Import)))
+    }
+
     /// `items.map(fn)`: a keyed list. An expression-bodied callback gets
     /// its item and index as getters (rows update in place); any other
     /// callback gets plain values and a changed row is rendered again.
@@ -948,8 +954,15 @@ impl<'a> Lower<'a, '_> {
             Expression::ComputedMemberExpression(mut m) => m.object.take_in(&self.g),
             other => other,
         };
+        // Imported arrays may change in place without a signal write.
+        let refresh = self.in_render() && self.imported_rows(&items);
         let items = self.lowered(items);
-        let items = self.thunk(items);
+        let mut items = self.thunk(items);
+        if refresh {
+            let triggers = self.render_triggers();
+            let derived = self.rt("krateDerived");
+            items = self.g.call(derived, vec![items, triggers]);
+        }
         let cb = c.arguments[0]
             .as_expression_mut()
             .map(|x| x.take_in(&self.g))
