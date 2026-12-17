@@ -155,11 +155,12 @@ export default async function Post({ params }) {
     write(
         root,
         "src/pages/stream.tsx",
-        r#"import { Suspense } from '@krate/runtime';
+        r#"import { Suspense, createSignal } from '@krate/runtime';
 import Slow from '../components/Slow.runtime';
 import Fast from '../components/Fast.runtime';
 export default function Stream() {
-  return <main><h1>Stream</h1><Fast label="fast" /><Suspense fallback={<p id="fallback">loading</p>}><Slow label="slow" /></Suspense><footer>end</footer></main>;
+  const [n, setN] = createSignal(0);
+  return <main><h1>Stream</h1><Fast label="fast" /><Suspense fallback={<p id="fallback">loading</p>}><Slow label="slow" /></Suspense><button id="inc" onClick={() => setN(n() + 1)}>{n()}</button><footer>end</footer></main>;
 }
 "#,
     );
