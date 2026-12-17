@@ -564,3 +564,37 @@ export default function P() {
     }
     assert!(out.diagnostics.iter().all(|d| d.is_warning()));
 }
+
+#[test]
+fn client_pages_cannot_import_runtime_components() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("composition");
+    write(
+        &root,
+        "src/components/Clock.runtime.tsx",
+        "export default function Clock() { return <time>now</time>; }",
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "import Clock from '../components/Clock.runtime';\nexport default function P() { return <main><Clock /></main>; }",
+    );
+    write(
+        &root,
+        "src/pages/server.tsx",
+        "// @server\nimport Clock from '../components/Clock.runtime';\nexport default function S() { return <main><Clock /></main>; }",
+    );
+    let errs = build(&config(&root)).expect_err("composition rule");
+    let rule: Vec<_> = errs
+        .iter()
+        .filter(|d| d.message.contains("composition rule violation"))
+        .collect();
+    assert_eq!(rule.len(), 1, "{errs:#?}");
+    assert!(
+        rule[0].file.ends_with("src/pages/index.tsx") && rule[0].line == 1,
+        "{rule:#?}"
+    );
+}

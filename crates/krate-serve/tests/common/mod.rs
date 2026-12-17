@@ -155,12 +155,25 @@ export default async function Post({ params }) {
     write(
         root,
         "src/pages/stream.tsx",
-        r#"import { Suspense, createSignal } from '@krate/runtime';
+        r#"// @server
+import { Suspense } from '@krate/runtime';
 import Slow from '../components/Slow.runtime';
 import Fast from '../components/Fast.runtime';
+import Inc from '../components/Inc';
 export default function Stream() {
+  return <main><h1>Stream</h1><Fast label="fast" /><Suspense fallback={<p id="fallback">loading</p>}><Slow label="slow" /></Suspense><Inc /><footer>end</footer></main>;
+}
+"#,
+    );
+    // A server page imports runtime components; its interactive part is a
+    // client component (Go's composition rule).
+    write(
+        root,
+        "src/components/Inc.tsx",
+        r#"import { createSignal } from '@krate/runtime';
+export default function Inc() {
   const [n, setN] = createSignal(0);
-  return <main><h1>Stream</h1><Fast label="fast" /><Suspense fallback={<p id="fallback">loading</p>}><Slow label="slow" /></Suspense><button id="inc" onClick={() => setN(n() + 1)}>{n()}</button><footer>end</footer></main>;
+  return <button id="inc" onClick={() => setN(n() + 1)}>{n()}</button>;
 }
 "#,
     );

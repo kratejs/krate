@@ -581,11 +581,10 @@ async fn route_pipeline(
     // Krate's server-only output is not part of the site: a plain 404,
     // as Go's server answers it (not the site's not-found page).
     if internal_output_path(&raw_path) {
-        return (
-            body::text(StatusCode::NOT_FOUND, "404 page not found"),
-            raw_path,
-            Vec::new(),
-        );
+        let mut r = body::text(StatusCode::NOT_FOUND, "404 page not found");
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return (r, raw_path, Vec::new());
     }
     let Some(mut path) = crate::url::clean_path(&raw_path) else {
         return (body::status(StatusCode::BAD_REQUEST), raw_path, Vec::new());

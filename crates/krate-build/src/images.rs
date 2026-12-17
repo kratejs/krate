@@ -357,12 +357,12 @@ impl Images {
         else {
             return Ok(None);
         };
-        let (file, line, col) = tag_position(&self.root, tag, file);
+        let (at_file, line, col) = tag_position(&self.root, tag, file);
         let at = |msg: String, hint: &str| {
             Box::new(
                 Diagnostic::error(msg)
                     .with_code("KR8801")
-                    .with_span(file.clone(), line, col)
+                    .with_span(at_file.clone(), line, col)
                     .with_hint(hint.to_owned()),
             )
         };
@@ -691,12 +691,13 @@ impl Images {
         &job.path
     }
 
-    /// The file of a public-directory URL, inside the public directory.
     /// Shares the index of imported files with the build's compiler.
     pub fn set_imported(&self, index: krate_bundler::client::AssetIndex) {
         let _ = self.imported.set(index);
     }
 
+    /// The file of a public-directory URL, inside the public directory
+    /// (or the imported file the URL names).
     fn resolve(&self, src: &str) -> Result<PathBuf, String> {
         // A URL already under the base path names the same file.
         let src = if self.base_path.is_empty() {

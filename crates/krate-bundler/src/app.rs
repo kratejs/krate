@@ -1254,6 +1254,36 @@ fn compile_page(
         diagnostics.extend(c.diagnostics.iter().cloned());
         modules.push(m.path.to_owned());
     }
+    // Go's composition rule: a client or static module cannot import a
+    // server or runtime component (it can render one passed as children).
+    'rule: for m in set.modules() {
+        if !matches!(component_class(m.path, m.source), "client" | "static") {
+            continue;
+        }
+        let info = krate_frontend::graph::module_info(m.program, m.source, m.path);
+        for r in &info.imports {
+            if r.type_only {
+                continue;
+            }
+            let Some(t) = tiers.resolve(m.path, &r.specifier) else {
+                continue;
+            };
+            let Some(i) = set.index_of(&t) else { continue };
+            let target = set.get(i);
+            let class = component_class(target.path, target.source);
+            if matches!(class, "server" | "runtime") {
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "composition rule violation: client component {} cannot import {class} component {}",
+                        m.path, target.path
+                    ))
+                    .with_span(m.path, m.line_of(r.start) as i64, m.col_of(r.start) as i64)
+                    .with_hint("Server/runtime components can only be imported by other server/runtime components, or rendered as children via props."),
+                );
+                break 'rule;
+            }
+        }
+    }
     // Go components were removed with the Go compiler (see the plan's
     // principles); a page that imports one does not build.
     // Local files the modules import are inputs too: an island module is
@@ -1467,7 +1497,8 @@ fn compile_page(
                 uses = uses_cell.into_inner();
                 ids = ir.ids().map(<[String]>::to_vec);
                 (scope_css, scope_aria) = crate::scope_parts::stylesheet(&ir.css_scopes);
-                for h in ir.deferred_heads() {
+                // A page rendered per request computes its head then.
+                for h in ir.deferred_heads().into_iter().filter(|_| !per_request) {
                     diagnostics.push(
                         Diagnostic::error("a value in <Head> cannot be evaluated at build time, so crawlers will not see it")
                             .with_severity(Severity::Warning)
@@ -1571,6 +1602,76 @@ fn compile_page(
             Vec::new()
         },
     }
+}
+
+/// The component class of a module, as Go classifies it: a `@server`,
+/// `@runtime`, `@static` or `@client` directive, else the file name
+/// (`x.server.tsx`, `x.runtime.tsx`, `x.static.tsx`), else "client".
+fn component_class(path: &str, source: &str) -> &'static str {
+    for class in ["server", "runtime", "static"] {
+        if has_directive_comment(source, &format!("@{class}")) {
+            return class;
+        }
+    }
+    match krate_jseval::tiers::module_tier(Path::new(path), source).as_str() {
+        "server" => return "server",
+        "runtime" => return "runtime",
+        "static" => return "static",
+        "client" => return "client",
+        _ => {}
+    }
+    let stem = Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if stem.ends_with(".server") {
+        "server"
+    } else if stem.ends_with(".runtime") || crate::client::is_runtime_module(path, source) {
+        "runtime"
+    } else if stem.ends_with(".static") {
+        "static"
+    } else {
+        "client"
+    }
+}
+
+/// Whether the first comment block of a module (its first ten lines) is
+/// or starts with the directive (`// @server`, `/* @runtime */`).
+fn has_directive_comment(source: &str, directive: &str) -> bool {
+    let matches = |c: &str| {
+        c.eq_ignore_ascii_case(directive)
+            || c.to_ascii_lowercase().starts_with(&format!("{directive} "))
+    };
+    for line in source.splitn(10, '\n') {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if let Some(c) = t.strip_prefix("//") {
+            let c = c.trim();
+            if matches(c) {
+                return true;
+            }
+            if !c.starts_with('@') {
+                return false;
+            }
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("/*") {
+            match rest.find("*/") {
+                Some(end) => {
+                    let inner = rest[..end].trim().trim_start_matches('*').trim();
+                    if matches(inner) {
+                        return true;
+                    }
+                    continue;
+                }
+                None => return false,
+            }
+        }
+        break;
+    }
+    false
 }
 
 /// The nearest loading.tsx (or .ts, .jsx, .js) from a page's directory up
