@@ -323,9 +323,19 @@ pub(crate) struct KrateLoader<'t> {
 impl SourceLoader for KrateLoader<'_> {
     fn resolve(&self, importer: &str, specifier: &str) -> Option<String> {
         let path = self.tiers.resolve(importer, specifier)?;
-        if in_node_modules(&path) {
-            return None;
-        }
+        // The component library ships Krate source, including its barrel exports.
+        let path = if in_node_modules(&path) {
+            if self.tiers.package_of(&path)?.name != "@krate/components" {
+                return None;
+            }
+            // Match the client resolver's module identity for scoped CSS.
+            std::fs::canonicalize(path)
+                .ok()?
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            path
+        };
         if path.ends_with(".module.css") || crate::client::is_asset(&path) {
             return Some(path);
         }
@@ -810,7 +820,12 @@ fn compile_page(
                     external: &external,
                     builtin: &builtin,
                 };
-                body = render_hooks(ir.root, HtmlOptions::default(), render_hooks_of);
+                body = krate_renderer::html::render_document(
+                    ir.root,
+                    HtmlOptions::default(),
+                    render_hooks_of,
+                    &mut head,
+                );
                 for nodes in ir.head() {
                     head.push_str(&render_hooks(
                         nodes,

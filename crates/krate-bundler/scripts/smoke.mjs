@@ -19,6 +19,7 @@
 // Reported per page: page errors and console errors, the hydration
 // changes, the failed steps, and the files the page requested.
 import fs from "node:fs";
+import { pathToFileURL } from "node:url";
 import http from "node:http";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -66,7 +67,25 @@ const probe = `<script>(() => {
 
 const types = { ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".html": "text/html", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png" };
 
+// Serve the fixture API handlers alongside the static build.
+const routes = new Map();
+for (const [url, file] of Object.entries(plan.api || {})) {
+  routes.set(url, (await import(pathToFileURL(file).href)).default);
+}
 const server = http.createServer((req, res) => {
+  const handler = routes.get(req.url);
+  if (handler) return handler(req, res);
+  // Snapshot synchronous adoption before promises reveal new content.
+  if (req.url.startsWith("/assets/") && req.url.endsWith(".js?probe")) {
+    res.setHeader("content-type", "text/javascript");
+    res.end(`import { mount as run } from ${JSON.stringify(req.url.split("?")[0])};
+      export function mount() {
+        const dispose = run();
+        queueMicrotask(() => { window.__mounted = structuredClone(window.__kAdoption()); });
+        return dispose;
+      }`);
+    return;
+  }
   let p = path.join(plan.root, decodeURIComponent(req.url.split("?")[0]));
   if (p.endsWith(path.sep) || p.endsWith("/")) p += "index.html";
   fs.readFile(p, (err, body) => {
@@ -79,7 +98,10 @@ const server = http.createServer((req, res) => {
     res.setHeader("content-type", types[ext] || "application/octet-stream");
     if (ext === ".html") {
       let html = body.toString("utf8");
-      html = html.replace("<script", probe + "<script");
+      html = html.includes("<script") ? html.replace("<script", probe + "<script") : html.replace("</body>", probe + "</body>");
+      if (plan.pages.some((pg) => pg.path === req.url && pg.captureMount)) {
+        html = html.replace(/data-krate-page="([^"]+)"/, 'data-krate-page="$1?probe"');
+      }
       res.end(html);
       return;
     }
@@ -115,7 +137,8 @@ for (const pg of plan.pages) {
   try {
     await page.goto(base + pg.path, { waitUntil: "networkidle" });
     await page.waitForTimeout(100);
-    const a = await page.evaluate(() => (window.__kAdoption ? window.__kAdoption() : null));
+    const a = await page.evaluate((capture) => capture ? window.__mounted : window.__kAdoption?.(), pg.captureMount);
+    if (!a) rec.failures.push("missing adoption snapshot");
     Object.assign(rec, a || {});
     for (const s of pg.steps || []) {
       try {

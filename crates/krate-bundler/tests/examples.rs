@@ -109,6 +109,23 @@ fn examples_hydrate_in_chromium() {
             ]),
         ),
         (
+            "/react-suspense/",
+            serde_json::json!([
+                {"text":"[data-testid=use-content]","is":"Hello from use()"},
+                {"text":"[data-testid=sibling-slow]","is":"slow"},
+                {"text":"[data-testid=inner-content]","is":"nested content"},
+                {"click":"[data-testid=lazy-panel]"},
+                {"text":"[data-testid=lazy-panel]","is":"Lazy panel: 1"}
+            ]),
+        ),
+        (
+            "/edge-cases/",
+            serde_json::json!([
+                {"text":".api-method","is":"GET"},
+                {"text":".api-message","is":"Hello from your custom krate API route!"}
+            ]),
+        ),
+        (
             "/decorators/",
             serde_json::json!([
                 {"text":"#dec-js","is":"FROM JS"},
@@ -131,6 +148,8 @@ fn examples_hydrate_in_chromium() {
         (
             "/react-class/",
             serde_json::json!([
+                { "contains": "[data-testid=fallback-build]", "has": "no data at build time" },
+                { "contains": "[data-testid=class-log]", "has": "caught build: no data at build time" },
                 { "text": "[data-testid=count]", "is": "n=1 doubled=2" },
                 { "click": "[data-testid=inc]" },
                 { "text": "[data-testid=count]", "is": "n=2 doubled=4" }
@@ -159,14 +178,16 @@ fn examples_hydrate_in_chromium() {
                 p.route.clone()
             };
             let s = steps.get(p.route.as_str()).cloned().unwrap_or_default();
-            serde_json::json!({ "path": path, "steps": s })
+            serde_json::json!({ "path": path, "steps": s, "captureMount": matches!(path.as_str(), "/edge-cases/" | "/react-suspense/") })
         })
         .collect();
+    // The standalone bundler does not publish the static assets.
+    copy_dir(&root.join("public"), &builder.out_dir);
     let dir = root.join(".smoke");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("plan.json"),
-        serde_json::json!({ "root": builder.out_dir, "browser": browser, "pages": pages })
+        serde_json::json!({ "root": builder.out_dir, "browser": browser, "pages": pages, "api": {"/api/hello":root.join("src/api/hello.ts")} })
             .to_string(),
     )
     .unwrap();
@@ -231,10 +252,6 @@ fn verify(
             }
             for v in r[key].as_array().into_iter().flatten() {
                 let s = v.as_str().unwrap_or_default();
-                // public/ is copied in Stage 7.
-                if key == "errors" && ignored_resource(path, s) {
-                    continue;
-                }
                 let mut signature = if key == "errors" {
                     s.lines().next().unwrap_or_default()
                 } else {
@@ -285,27 +302,6 @@ fn verify(
 struct Expected {
     #[serde(default)]
     issues: Vec<String>,
-}
-
-fn ignored_resource(path: &str, message: &str) -> bool {
-    let Some(resource) = message.strip_prefix(
-        "console: Failed to load resource: the server responded with a status of 404 (Not Found) ",
-    ) else {
-        return false;
-    };
-    matches!(
-        (path, resource),
-        ("/", "/hero.png") | ("/edge-cases/", "/api/hello")
-    )
-}
-
-#[test]
-fn unknown_missing_resources_are_errors() {
-    let prefix =
-        "console: Failed to load resource: the server responded with a status of 404 (Not Found)";
-    assert!(ignored_resource("/", &format!("{prefix} /hero.png")));
-    assert!(!ignored_resource("/", &format!("{prefix} /assets/page.js")));
-    assert!(!ignored_resource("/other/", &format!("{prefix} /hero.png")));
 }
 
 #[test]

@@ -885,3 +885,43 @@ export default function Page(){
     );
     assert_clean(&result);
 }
+
+#[test]
+fn adjacent_island_tiers_keep_server_nodes_and_receive_signal_updates() {
+    let Some(browser) = browser() else { return };
+    assert!(ready());
+    let (root, cfg) = island_project("tier-adoption");
+    real_react(&root, true);
+    scene_site(&root);
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import {createSignal} from '@krate/runtime';
+import {Badge} from 'fake-lib';
+import Scene from '../components/Scene';
+export default function Page(){
+    const [label, setLabel] = createSignal('red');
+    return <main>
+        <button id="change" onClick={() => setLabel('blue')}>{label()}</button>
+        <Badge label={label()} />
+        <Scene color={label()} />
+        <output>{label()}</output>
+    </main>;
+}"#,
+    );
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let result = smoke(
+        &cfg,
+        &browser,
+        serde_json::json!([{"path":"/","steps":[
+            {"wait":"#cv"},
+            {"eval":"['#change','.badge','krate-island','output'].every(s => document.querySelector(s).__kServer === 1)","is":true},
+            {"text":".badge","is":"red"},
+            {"click":"#change"},
+            {"text":".badge","is":"blue"},
+            {"text":"output","is":"blue"},
+            {"eval":"Array.from(document.querySelector('#cv').getContext('2d').getImageData(6,1,1,1).data)","is":[0,0,255,255]}
+        ]}]),
+    );
+    assert_clean(&result);
+}
