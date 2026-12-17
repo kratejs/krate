@@ -405,14 +405,200 @@ impl Fetch for Iconify {
     }
 }
 
+/// The SVG namespace.
+const SVG_NS: &str = "http://www.w3.org/2000/svg";
+/// The XLink namespace (`xlink:href`).
+const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+
+/// Elements an inlined icon keeps: shapes, groups, gradients, clipping,
+/// masks, filters and text. Anything else is dropped with its content.
+const ELEMENTS: &[&str] = &[
+    "g",
+    "defs",
+    "symbol",
+    "path",
+    "circle",
+    "ellipse",
+    "line",
+    "polyline",
+    "polygon",
+    "rect",
+    "linearGradient",
+    "radialGradient",
+    "stop",
+    "pattern",
+    "clipPath",
+    "mask",
+    "marker",
+    "use",
+    "title",
+    "desc",
+    "text",
+    "tspan",
+    "filter",
+    "feBlend",
+    "feColorMatrix",
+    "feComponentTransfer",
+    "feComposite",
+    "feDropShadow",
+    "feFlood",
+    "feFuncA",
+    "feFuncB",
+    "feFuncG",
+    "feFuncR",
+    "feGaussianBlur",
+    "feImage",
+    "feMerge",
+    "feMergeNode",
+    "feMorphology",
+    "feOffset",
+    "feTile",
+];
+
+/// Elements whose text content is kept (escaped).
+const TEXT_ELEMENTS: &[&str] = &["title", "desc", "text", "tspan"];
+
+/// Elements that are nothing without a same-document reference.
+const NEEDS_HREF: &[&str] = &["use", "feImage"];
+
+/// Geometry and presentation attributes an icon may carry.
+const ATTRIBUTES: &[&str] = &[
+    "id",
+    "class",
+    "d",
+    "x",
+    "y",
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+    "cx",
+    "cy",
+    "r",
+    "rx",
+    "ry",
+    "fx",
+    "fy",
+    "fr",
+    "dx",
+    "dy",
+    "rotate",
+    "width",
+    "height",
+    "points",
+    "pathLength",
+    "transform",
+    "transform-origin",
+    "viewBox",
+    "preserveAspectRatio",
+    "offset",
+    "gradientUnits",
+    "gradientTransform",
+    "spreadMethod",
+    "patternUnits",
+    "patternContentUnits",
+    "patternTransform",
+    "clipPathUnits",
+    "maskUnits",
+    "maskContentUnits",
+    "markerUnits",
+    "markerWidth",
+    "markerHeight",
+    "refX",
+    "refY",
+    "orient",
+    "filterUnits",
+    "primitiveUnits",
+    "in",
+    "in2",
+    "result",
+    "stdDeviation",
+    "mode",
+    "operator",
+    "k1",
+    "k2",
+    "k3",
+    "k4",
+    "values",
+    "type",
+    "tableValues",
+    "slope",
+    "intercept",
+    "amplitude",
+    "exponent",
+    "radius",
+    "edgeMode",
+    "text-anchor",
+    "dominant-baseline",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "font-style",
+    "letter-spacing",
+    "textLength",
+    "lengthAdjust",
+    "style",
+];
+
+/// Presentation attributes, also the CSS properties `style` may set.
+const PAINT: &[&str] = &[
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "clip-path",
+    "clip-rule",
+    "mask",
+    "filter",
+    "stroke",
+    "stroke-width",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-opacity",
+    "opacity",
+    "color",
+    "display",
+    "visibility",
+    "stop-color",
+    "stop-opacity",
+    "flood-color",
+    "flood-opacity",
+    "lighting-color",
+    "marker-start",
+    "marker-mid",
+    "marker-end",
+    "vector-effect",
+    "shape-rendering",
+    "paint-order",
+    "mix-blend-mode",
+    "isolation",
+    "color-interpolation-filters",
+    "transform-origin",
+    "transform-box",
+];
+
 /// The inner markup, viewBox and root paint of an SVG document (or of bare
-/// inner markup, as older caches stored it), sanitized.
+/// inner markup, as older caches stored it), rebuilt from an allow-list.
+///
+/// Icon markup comes from the network and from shared caches, so it is
+/// untrusted. It is parsed as XML (no DTD: entity tricks fail), and only
+/// SVG shape, group, gradient, clipping, mask, filter and text elements
+/// with geometry and presentation attributes are kept. `href` survives
+/// only as a same-document `#id`, `url()` only as `url(#id)`, and values
+/// with CSS escapes or markup characters are dropped. Comments, processing
+/// instructions and unknown elements go with their content. Every value is
+/// escaped on output, so the HTML parser sees exactly the tree built here.
 pub fn parse_svg(data: &str) -> Result<Icon, String> {
-    let lower = data.to_ascii_lowercase();
-    let Some(start) = lower.find("<svg") else {
+    let wrapped;
+    let text = if data.contains("<svg") {
+        data
+    } else {
         let probes = [
             "<path",
             "<g ",
+            "<g>",
             "<circle",
             "<rect",
             "<line",
@@ -420,411 +606,238 @@ pub fn parse_svg(data: &str) -> Result<Icon, String> {
             "<polygon",
             "<ellipse",
         ];
-        if probes.iter().any(|p| lower.contains(p)) {
-            return Ok(Icon {
-                inner: sanitize(data.trim()),
-                ..Icon::default()
-            });
+        if !probes.iter().any(|p| data.contains(p)) {
+            return Err("no <svg> element".into());
         }
-        return Err("no <svg> element".into());
+        wrapped = format!("<svg xmlns=\"{SVG_NS}\">{data}</svg>");
+        &wrapped
     };
-    let tag = parse_start_tag(data, start).ok_or("an unterminated <svg> tag")?;
-    let end = lower[tag.end..]
-        .find("</svg>")
-        .map(|i| tag.end + i)
-        .ok_or("no </svg>")?;
-    let mut icon = Icon {
-        inner: sanitize(data[tag.end..end].trim()),
-        ..Icon::default()
-    };
-    for a in &tag.attrs {
-        let v = unescape(a.value.trim());
-        match a.name.to_ascii_lowercase().as_str() {
-            "viewbox" => icon.view_box = v,
+    let doc = roxmltree::Document::parse_with_options(
+        text.trim(),
+        roxmltree::ParsingOptions {
+            allow_dtd: false,
+            nodes_limit: 100_000,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| format!("not well-formed SVG: {e}"))?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "svg" || !svg_namespace(root.tag_name().namespace()) {
+        return Err("the root element is not <svg>".into());
+    }
+    let mut icon = Icon::default();
+    for a in root.attributes() {
+        if a.namespace().is_some() {
+            continue;
+        }
+        match a.name() {
+            "viewBox" if is_number_list(a.value()) => icon.view_box = a.value().trim().to_owned(),
             n @ ("fill" | "stroke" | "stroke-width" | "stroke-linecap" | "stroke-linejoin") => {
-                icon.paint.push((n.to_owned(), v));
+                if let Some(v) = safe_value(n, a.value()) {
+                    icon.paint.push((n.to_owned(), v));
+                }
             }
             _ => {}
         }
     }
+    let mut out = String::new();
+    for c in root.children() {
+        write_node(c, &mut out);
+    }
+    icon.inner = out;
     Ok(icon)
 }
 
-/// Decodes character references as a browser does in attribute values:
-/// numeric ones (`&#115;`, `&#x73;`, with or without `;`) and the named
-/// ones that matter for URLs and markup.
-fn unescape(s: &str) -> String {
-    if !s.contains('&') {
-        return s.to_owned();
+/// Removes what could run code or load something from icon markup (the
+/// inner markup of an `<svg>`), see [`parse_svg`].
+pub fn sanitize(s: &str) -> Result<String, String> {
+    parse_svg(&format!("<svg xmlns=\"{SVG_NS}\">{s}</svg>")).map(|i| i.inner)
+}
+
+fn svg_namespace(ns: Option<&str>) -> bool {
+    ns.is_none_or(|n| n == SVG_NS)
+}
+
+fn write_node(n: roxmltree::Node<'_, '_>, out: &mut String) {
+    if n.is_text() {
+        let parent = n.parent_element().map(|p| p.tag_name().name());
+        if parent.is_some_and(|p| TEXT_ELEMENTS.contains(&p)) {
+            out.push_str(&escape_text(n.text().unwrap_or("")));
+        }
+        return;
     }
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find('&') {
-        out.push_str(&rest[..i]);
-        rest = &rest[i..];
-        let numeric = rest.strip_prefix("&#").map(|r| {
-            let (hex, digits) = match r.strip_prefix(['x', 'X']) {
-                Some(h) => (true, h),
-                None => (false, r),
-            };
-            let n = digits
-                .find(|c: char| {
-                    !(if hex {
-                        c.is_ascii_hexdigit()
-                    } else {
-                        c.is_ascii_digit()
-                    })
-                })
-                .unwrap_or(digits.len());
-            let value = u32::from_str_radix(&digits[..n], if hex { 16 } else { 10 }).ok();
-            let used = 2 + usize::from(hex) + n + usize::from(digits[n..].starts_with(';'));
-            (value.and_then(char::from_u32), n, used)
-        });
-        if let Some((Some(c), n, used)) = numeric
-            && n > 0
-        {
-            out.push(c);
-            rest = &rest[used..];
-            continue;
-        }
-        let named = [
-            ("&quot;", '"'),
-            ("&apos;", '\''),
-            ("&lt;", '<'),
-            ("&gt;", '>'),
-            ("&amp;", '&'),
-            ("&colon;", ':'),
-            ("&Tab;", '\t'),
-            ("&NewLine;", '\n'),
-        ];
-        if let Some((name, c)) = named.iter().find(|(n, _)| rest.starts_with(n)) {
-            out.push(*c);
-            rest = &rest[name.len()..];
-            continue;
-        }
-        out.push('&');
-        rest = &rest[1..];
+    if !n.is_element() {
+        // Comments and processing instructions.
+        return;
     }
-    out.push_str(rest);
-    out
-}
-
-#[derive(Debug)]
-struct Attr {
-    name: String,
-    value: String,
-    has_value: bool,
-    quote: Option<u8>,
-}
-
-#[derive(Debug)]
-struct StartTag {
-    name: String,
-    attrs: Vec<Attr>,
-    self_closing: bool,
-    /// Just past the closing `>`.
-    end: usize,
-}
-
-fn is_space(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c')
-}
-
-/// Tokenizes the start tag at `s[i]` (`<` and a letter) as the HTML
-/// tokenizer does, so the sanitizer and the browser agree on where a tag
-/// and its attributes end.
-fn parse_start_tag(s: &str, i: usize) -> Option<StartTag> {
-    let b = s.as_bytes();
-    let mut j = i + 1;
-    while j < b.len() && !is_space(b[j]) && b[j] != b'/' && b[j] != b'>' {
-        j += 1;
+    let tag = n.tag_name();
+    if !svg_namespace(tag.namespace()) {
+        return;
     }
-    let mut tag = StartTag {
-        name: s[i + 1..j].to_owned(),
-        attrs: Vec::new(),
-        self_closing: false,
-        end: 0,
-    };
-    loop {
-        let mut slash = false;
-        while j < b.len() && (is_space(b[j]) || b[j] == b'/') {
-            slash = b[j] == b'/';
-            j += 1;
+    let name = tag.name();
+    if name == "a" {
+        // A link is unwrapped: its drawing stays, the navigation goes.
+        for c in n.children() {
+            write_node(c, out);
         }
-        if j >= b.len() {
-            return None;
-        }
-        if b[j] == b'>' {
-            tag.self_closing = slash;
-            tag.end = j + 1;
-            return Some(tag);
-        }
-        let ns = j;
-        if b[j] == b'=' {
-            j += 1;
-        }
-        while j < b.len() && !is_space(b[j]) && b[j] != b'/' && b[j] != b'>' && b[j] != b'=' {
-            j += 1;
-        }
-        let mut attr = Attr {
-            name: s[ns..j].to_owned(),
-            value: String::new(),
-            has_value: false,
-            quote: None,
-        };
-        let mut k = j;
-        while k < b.len() && is_space(b[k]) {
-            k += 1;
-        }
-        if k < b.len() && b[k] == b'=' {
-            k += 1;
-            while k < b.len() && is_space(b[k]) {
-                k += 1;
-            }
-            if k >= b.len() {
-                return None;
-            }
-            attr.has_value = true;
-            match b[k] {
-                q @ (b'"' | b'\'') => {
-                    let e = s[k + 1..].find(q as char)?;
-                    attr.quote = Some(q);
-                    attr.value = s[k + 1..k + 1 + e].to_owned();
-                    j = k + 2 + e;
-                }
-                b'>' => j = k,
-                _ => {
-                    let vs = k;
-                    while k < b.len() && !is_space(b[k]) && b[k] != b'>' {
-                        k += 1;
-                    }
-                    attr.value = s[vs..k].to_owned();
-                    j = k;
-                }
-            }
-        }
-        tag.attrs.push(attr);
+        return;
     }
-}
-
-/// Elements removed with everything inside them.
-const DROP: &[&str] = &[
-    "script",
-    "foreignobject",
-    "iframe",
-    "frame",
-    "frameset",
-    "embed",
-    "object",
-    "applet",
-    "meta",
-    "link",
-    "base",
-];
-
-fn dangerous_url(v: &str) -> bool {
-    let v = unescape(v).trim().to_ascii_lowercase();
-    let v: String = v
-        .chars()
-        .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
-        .collect();
-    v.starts_with("javascript:") || v.starts_with("data:") || v.starts_with("vbscript:")
-}
-
-/// CSS that imports or loads anything but an in-document fragment.
-fn unsafe_css(css: &str) -> bool {
-    let css = unescape(css).to_ascii_lowercase();
-    if css.contains("@import") || css.contains("expression(") {
-        return true;
+    if !ELEMENTS.contains(&name) {
+        return;
     }
-    css.split("url(").skip(1).any(|rest| {
-        !rest
-            .trim_start_matches([' ', '\t', '\r', '\n', '\x0c', '\'', '"'])
-            .starts_with('#')
-    })
-}
-
-fn drop_element(name: &str, tag: &StartTag) -> bool {
-    if DROP.contains(&name) {
-        return true;
-    }
-    match name {
-        "image" => tag.attrs.iter().any(|a| {
-            let n = a.name.to_ascii_lowercase();
-            (n == "href" || n == "xlink:href") && !unescape(a.value.trim()).starts_with('#')
-        }),
-        "set" | "animate" | "animatetransform" | "animatemotion" => {
-            tag.attrs
-                .iter()
-                .any(|a| match a.name.to_ascii_lowercase().as_str() {
-                    "attributename" => {
-                        let v = unescape(a.value.trim()).to_ascii_lowercase();
-                        let v = v.trim_start_matches("xlink:");
-                        matches!(v, "href" | "src" | "action") || v.starts_with("on")
-                    }
-                    "to" | "from" | "by" | "values" => dangerous_url(&a.value),
-                    _ => false,
-                })
+    let mut attrs: Vec<(&str, String)> = Vec::new();
+    let mut href = None;
+    for a in n.attributes() {
+        let local = a.name();
+        match a.namespace() {
+            None => {}
+            Some(XLINK_NS) if local == "href" => {}
+            Some(_) => continue,
         }
-        _ => false,
-    }
-}
-
-/// The index just past the close tag of the element started by `tag`,
-/// counting nested elements of the same name.
-fn block_end(s: &str, tag: &StartTag, name: &str) -> Option<usize> {
-    let lower = s.to_ascii_lowercase();
-    let raw = matches!(name, "script" | "style" | "iframe");
-    let close = format!("</{name}");
-    let open = format!("<{name}");
-    let boundary = |i: usize| {
-        i >= lower.len() || {
-            let c = lower.as_bytes()[i];
-            is_space(c) || c == b'>' || c == b'/'
-        }
-    };
-    let mut depth = 1;
-    let mut pos = tag.end;
-    while pos < lower.len() {
-        let next = lower[pos..].find('<')?;
-        pos += next;
-        if lower[pos..].starts_with(&close) && boundary(pos + close.len()) {
-            let gt = lower[pos..].find('>')?;
-            depth -= 1;
-            pos += gt + 1;
-            if depth == 0 {
-                return Some(pos);
+        if local == "href" {
+            if is_fragment(a.value()) {
+                href = Some(a.value().to_owned());
             }
             continue;
         }
-        if !raw && lower[pos..].starts_with(&open) && boundary(pos + open.len()) {
-            let inner = parse_start_tag(s, pos)?;
-            if !inner.self_closing {
-                depth += 1;
-            }
-            pos = inner.end;
+        if !ATTRIBUTES.contains(&local) && !PAINT.contains(&local) {
             continue;
         }
-        pos += 1;
-    }
-    None
-}
-
-fn rebuild(tag: &StartTag) -> String {
-    let mut out = format!("<{}", tag.name);
-    for a in &tag.attrs {
-        let n = a.name.to_ascii_lowercase();
-        if n.starts_with("on")
-            || (n == "style" && unsafe_css(&a.value))
-            || (matches!(n.as_str(), "href" | "xlink:href" | "src" | "action")
-                && dangerous_url(&a.value))
-        {
-            continue;
-        }
-        out.push(' ');
-        out.push_str(&a.name);
-        if !a.has_value {
-            continue;
-        }
-        let q = a.quote.map(char::from).or(if !a.value.contains('"') {
-            Some('"')
-        } else if !a.value.contains('\'') {
-            Some('\'')
+        let value = if local == "style" {
+            safe_style(a.value())
         } else {
-            None
-        });
-        out.push('=');
-        match q {
-            Some(q) => {
-                out.push(q);
-                out.push_str(&a.value);
-                out.push(q);
-            }
-            None => out.push_str(&a.value.replace(['"', '\''], "")),
+            safe_value(local, a.value())
+        };
+        if let Some(v) = value {
+            attrs.retain(|(k, _)| *k != local);
+            attrs.push((local, v));
         }
     }
-    out.push_str(if tag.self_closing { " />" } else { ">" });
-    out
+    if NEEDS_HREF.contains(&name) && href.is_none() {
+        return;
+    }
+    out.push('<');
+    out.push_str(name);
+    for (k, v) in &attrs {
+        let _ = write!(out, " {k}=\"{}\"", escape_attr(v));
+    }
+    if let Some(h) = &href {
+        let _ = write!(out, " href=\"{}\"", escape_attr(h));
+    }
+    let mut inner = String::new();
+    for c in n.children() {
+        write_node(c, &mut inner);
+    }
+    if inner.is_empty() {
+        out.push_str(" />");
+    } else {
+        out.push('>');
+        out.push_str(&inner);
+        let _ = write!(out, "</{name}>");
+    }
 }
 
-/// Removes what could run code or load something from icon markup.
-pub fn sanitize(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] != b'<' {
-            let next = s[i..].find('<').map_or(s.len(), |n| i + n);
-            out.push_str(&s[i..next]);
-            i = next;
-            continue;
-        }
-        if s[i..].starts_with("<!--") {
-            match s[i + 4..].find("-->") {
-                Some(e) => {
-                    i += 4 + e + 3;
-                    continue;
-                }
-                None => return out,
-            }
-        }
-        if i + 1 < b.len() && b[i + 1].is_ascii_alphabetic() {
-            let Some(tag) = parse_start_tag(s, i) else {
-                return out;
-            };
-            let name = tag.name.to_ascii_lowercase();
-            if drop_element(&name, &tag) {
-                if tag.self_closing {
-                    i = tag.end;
-                } else {
-                    match block_end(s, &tag, &name) {
-                        Some(e) => i = e,
-                        None => return out,
-                    }
-                }
-                continue;
-            }
-            if name == "style"
-                && !tag.self_closing
-                && let Some(e) = block_end(s, &tag, &name)
-                && unsafe_css(&s[tag.end..e])
-            {
-                i = e;
-                continue;
-            }
-            out.push_str(&rebuild(&tag));
-            i = tag.end;
-            continue;
-        }
-        if i + 1 >= b.len() || !matches!(b[i + 1], b'/' | b'!' | b'?') {
-            out.push_str("&lt;");
-            i += 1;
-            continue;
-        }
-        // End tags, declarations, processing instructions: through the
-        // first unquoted '>'.
-        let mut j = i + 1;
-        let mut quote = 0u8;
-        while j < b.len() {
-            let c = b[j];
-            if quote != 0 {
-                if c == quote {
-                    quote = 0;
-                }
-            } else if c == b'"' || c == b'\'' {
-                quote = c;
-            } else if c == b'>' {
-                break;
-            }
-            j += 1;
-        }
-        if j >= b.len() {
-            return out;
-        }
-        out.push_str(&s[i..=j]);
-        i = j + 1;
+/// `#id`: a reference inside the document.
+fn is_fragment(v: &str) -> bool {
+    let v = v.trim();
+    v.len() > 1
+        && v.starts_with('#')
+        && v[1..]
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+}
+
+fn is_number_list(v: &str) -> bool {
+    !v.trim().is_empty()
+        && v.chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, ' ' | ',' | '.' | '-' | '+' | 'e' | 'E'))
+}
+
+/// An attribute value without anything a browser could turn into a
+/// request or code: no escapes, no markup characters, and `url()` only as
+/// `url(#id)`.
+fn safe_value(name: &str, v: &str) -> Option<String> {
+    let v = v.trim();
+    if v.chars().any(|c| {
+        matches!(c, '\\' | '<' | '>' | '`' | '{' | '}' | ';' | '@')
+            || (c.is_control() && !c.is_ascii_whitespace())
+    }) {
+        return None;
     }
-    out
+    let lower = v.to_ascii_lowercase();
+    if lower.contains("javascript:")
+        || lower.contains("data:")
+        || lower.contains("expression(")
+        || lower.contains("image(")
+        || lower.contains("image-set(")
+        || lower.contains("element(")
+        || lower.contains("/*")
+    {
+        return None;
+    }
+    if name != "id" && name != "class" && !urls_are_fragments(&lower) {
+        return None;
+    }
+    if name == "id"
+        && !v
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+    {
+        return None;
+    }
+    Some(v.to_owned())
+}
+
+/// Every `url(` in a value is `url(#id)` (quoted or not).
+fn urls_are_fragments(lower: &str) -> bool {
+    let mut rest = lower;
+    while let Some(i) = rest.find("url") {
+        let after = rest[i + 3..].trim_start();
+        if let Some(args) = after.strip_prefix('(') {
+            let inner = args.trim_start().trim_start_matches(['"', '\'']);
+            let end = inner.find(')').unwrap_or(inner.len());
+            let target = inner[..end].trim_end().trim_end_matches(['"', '\'']);
+            if !is_fragment(target) {
+                return false;
+            }
+        }
+        rest = &rest[i + 3..];
+    }
+    true
+}
+
+/// A `style` attribute rebuilt from its presentation declarations.
+fn safe_style(v: &str) -> Option<String> {
+    let mut decls = Vec::new();
+    for d in v.split(';') {
+        let Some((prop, value)) = d.split_once(':') else {
+            continue;
+        };
+        let prop = prop.trim().to_ascii_lowercase();
+        if !PAINT.contains(&prop.as_str())
+            && !matches!(prop.as_str(), "font-size" | "font-family" | "font-weight")
+        {
+            continue;
+        }
+        if let Some(v) = safe_value(&prop, value) {
+            decls.push(format!("{prop}:{v}"));
+        }
+    }
+    (!decls.is_empty()).then(|| decls.join(";"))
+}
+
+fn escape_attr(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+fn escape_text(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 #[cfg(test)]
@@ -840,34 +853,49 @@ mod tests {
                 "<path d=\"x\" />",
             ),
             ("<g onclick=\"alert(1)\"><path/></g>", "<g><path /></g>"),
-            ("<a href=\"javascript:alert(1)\">x</a>", "<a>x</a>"),
-            ("<a href=\"java&#115;cript:x\">x</a>", "<a>x</a>"),
-            ("<a href=\"java&#x73;cript:x\">x</a>", "<a>x</a>"),
-            ("<a href=\"java&#115cript:x\">x</a>", "<a>x</a>"),
-            ("<a href=\"jav\tascript&colon;x\">x</a>", "<a>x</a>"),
+            ("<a href=\"javascript:alert(1)\"><path/></a>", "<path />"),
+            ("<use href=\"https://evil/x.svg#a\"/><g/>", "<g />"),
+            ("<use href=\"#a\"/>", "<use href=\"#a\" />"),
             (
-                "<a href=\"https://x.dev/?a=1&amp;b=2\">x</a>",
-                "<a href=\"https://x.dev/?a=1&amp;b=2\">x</a>",
+                "<use xmlns:x=\"http://www.w3.org/1999/xlink\" x:href=\"#a\"/>",
+                "<use href=\"#a\" />",
             ),
-            ("<image href=\"https://evil/x.png\"/><g/>", "<g />"),
-            ("<image href=\"#local\"/>", "<image href=\"#local\" />"),
+            ("<feImage href=\"https://evil/x.png\"/><g/>", "<g />"),
+            ("<image href=\"#local\"/><g/>", "<g />"),
             ("<foreignObject><div>x</div></foreignObject><g/>", "<g />"),
             ("<style>@import url(x.css)</style><g/>", "<g />"),
+            ("<g fill=\"url(#g)\"/>", "<g fill=\"url(#g)\" />"),
+            ("<g fill=\"url(https://evil/x)\"/>", "<g />"),
+            ("<g fill=\"u\\72l(https://evil/x)\"/>", "<g />"),
             (
-                "<style>.a{fill:url(#g)}</style>",
-                "<style>.a{fill:url(#g)}</style>",
+                "<g style=\"fill:red;background:url(https://evil)\"/>",
+                "<g style=\"fill:red\" />",
             ),
+            ("<g style=\"fill:url('https://evil')\"/>", "<g />"),
             (
                 "<set attributeName=\"href\" to=\"javascript:x\"/><g/>",
                 "<g />",
             ),
             ("<!-- c --><g/>", "<g />"),
-            ("a < b", "a &lt; b"),
-            ("<g title='a\"b'/>", "<g title='a\"b' />"),
-            ("<g><script>", "<g>"),
+            ("<?pi x?><g/>", "<g />"),
+            (
+                "<title>a &lt;b&gt; &amp; c</title>",
+                "<title>a &lt;b&gt; &amp; c</title>",
+            ),
+            (
+                "<g id=\"x&quot; onload=&quot;a()\" class=\"a&quot;b\"/>",
+                "<g class=\"a&quot;b\" />",
+            ),
         ];
         for (input, want) in cases {
-            assert_eq!(sanitize(input), want, "{input}");
+            assert_eq!(sanitize(input).unwrap(), want, "{input}");
+        }
+        for bad in [
+            "<g><script>",
+            "a < b",
+            "<!DOCTYPE svg [<!ENTITY x \"y\">]><g>&x;</g>",
+        ] {
+            assert!(sanitize(bad).is_err(), "{bad}");
         }
     }
 
@@ -889,6 +917,11 @@ mod tests {
         let painted = parse_svg("<svg><path fill=\"red\" d=\"M1 1\"/></svg>").unwrap();
         assert!(!painted.base_attrs().iter().any(|(k, _)| k == "stroke"));
         assert!(parse_svg("hello").is_err());
+        let hostile = parse_svg(
+            "<svg fill=\"url(https://evil)\" viewBox=\"0 0 1 1&quot;&gt;&lt;img\"><path/></svg>",
+        )
+        .unwrap();
+        assert!(hostile.paint.is_empty() && hostile.view_box.is_empty());
     }
 
     #[test]
