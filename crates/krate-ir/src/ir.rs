@@ -152,6 +152,7 @@ pub enum Namespace {
 pub struct Element<'a> {
     pub tag: &'a str,
     pub ns: Namespace,
+    pub hoistable: bool,
     /// Present when the element has dynamic attributes, a spread or
     /// bindings (the hydration target).
     pub slot: Option<SlotId>,

@@ -354,9 +354,9 @@ export function el(type, props) {
     [ELEMENT]: 1,
     type,
     props: props || {},
-    mount() {
+    mount(parent) {
       const f = document.createDocumentFragment();
-      krateRefsBatch(() => appendChild(f, instantiate(node, false)));
+      krateRefsBatch(() => appendChild(f, instantiate(node, false), parent));
       return f;
     },
     adopt(c) {
@@ -731,11 +731,24 @@ export function portal(build, target) {
  */
 export function hoist(build) {
   const owner = krateGetOwner();
-  const mount = () => {
+  const inline = (parent, v) => {
+    if (parent?.closest?.('svg,math,noscript')) return true;
+    const p = v.props || {};
+    const read = (x) => typeof x === 'function' ? x() : x;
+    if (read(p.itemProp ?? p.itemprop) != null) return true;
+    if (v.tag !== 'link') return false;
+    const rel = read(p.rel);
+    const href = read(p.href);
+    return typeof rel !== 'string' || !rel || typeof href !== 'string' || !href ||
+      p.onLoad != null || p.onError != null || (rel === 'stylesheet' && typeof read(p.precedence) !== 'string');
+  };
+  const mount = (parent) => {
+    const v = withOwner(owner, () => withVNodes(build));
+    const f = document.createDocumentFragment();
+    withOwner(owner, () => withDOM(() => appendChild(f, v, parent)));
+    if (inline(parent, v)) return f;
     const anchor = document.createComment('');
     anchor[MARK] = 1;
-    const f = document.createDocumentFragment();
-    withOwner(owner, () => withDOM(() => appendChild(f, build())));
     const nodes = Array.from(f.childNodes);
     // The document title is the first <title>: a hoisted one goes first.
     const title = nodes.some((n) => n.localName === 'title') ? document.head.querySelector('title') : null;
@@ -750,7 +763,7 @@ export function hoist(build) {
   };
   return {
     __ka: 1,
-    mount: () => krateRefsBatch(mount),
+    mount: (parent) => krateRefsBatch(() => mount(parent)),
     adopt(c) {
       dropStale(c);
       const marker = c.next;
@@ -770,10 +783,15 @@ export function hoist(build) {
       // Standalone fragments may still carry metadata inline.
       const n = c.next;
       if (n && n !== c.end && n.nodeType === 1 && /^(title|meta|link)$/.test(n.localName)) {
+        const v = withOwner(owner, () => withVNodes(build));
+        if (inline(c.parent, v)) {
+          adoptValue(v, c);
+          return;
+        }
         c.next = n.nextSibling;
         n.parentNode.removeChild(n);
       }
-      insertAt(c, krateRefsBatch(mount));
+      insertAt(c, krateRefsBatch(() => mount(c.parent)));
     },
   };
 }

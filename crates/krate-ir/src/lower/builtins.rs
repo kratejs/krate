@@ -174,6 +174,7 @@ impl<'a> Lowerer<'a, '_> {
                 render.push(Node::Element(self.alloc.alloc(Element {
                     tag: "span",
                     ns: Namespace::Html,
+                    hoistable: false,
                     slot: None,
                     attrs: &[],
                     spreads: &[],
@@ -224,6 +225,7 @@ impl<'a> Lowerer<'a, '_> {
                 let code_el = Element {
                     tag: "code",
                     ns: Namespace::Html,
+                    hoistable: false,
                     slot: None,
                     attrs: self.alloc.alloc_slice_copy(&[Attr {
                         name: "class",
@@ -237,6 +239,7 @@ impl<'a> Lowerer<'a, '_> {
                 let pre = Element {
                     tag: "pre",
                     ns: Namespace::Html,
+                    hoistable: false,
                     slot: None,
                     attrs: self.alloc.alloc_slice_copy(&[Attr {
                         name: "class",

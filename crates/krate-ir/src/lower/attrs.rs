@@ -272,6 +272,7 @@ impl<'a> Lowerer<'a, '_> {
 
         let slot = needs_slot.then(|| self.slot());
         let element = Element {
+            hoistable: hoistable_metadata(tag, &props),
             tag,
             ns,
             slot,
@@ -614,4 +615,26 @@ impl<'a> Lowerer<'a, '_> {
         };
         Some(Node::DynText(self.alloc.alloc(DynText { region, initial })))
     }
+}
+
+fn hoistable_metadata(tag: &str, props: &Props<'_>) -> bool {
+    if !matches!(tag, "title" | "meta" | "link") || !props.unknown_spreads.is_empty() {
+        return false;
+    }
+    let absent = |key| {
+        props
+            .get(key)
+            .is_none_or(|p| p.value.as_ref().is_some_and(Value::is_nullish))
+    };
+    let string = |key| match props.get(key)?.value.as_ref()? {
+        Value::String(s) => Some(s.as_str()),
+        _ => None,
+    };
+    absent("itemProp")
+        && (tag != "link"
+            || (string("rel").is_some_and(|s| !s.is_empty())
+                && string("href").is_some_and(|s| !s.is_empty())
+                && absent("onLoad")
+                && absent("onError")
+                && (string("rel") != Some("stylesheet") || string("precedence").is_some())))
 }

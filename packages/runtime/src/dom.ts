@@ -89,10 +89,10 @@ export function krateOwn<T>(value: T, owner: unknown): T {
 // Mounts an adoptable under the component that returned it. The first node
 // it renders (a region's or list's start marker, a portal's anchor) stays
 // while the content changes, so it carries the component's unmount.
-function mountAdoptable(a: KrateAdoptable): Node {
+function mountAdoptable(a: KrateAdoptable, parent: Node): Node {
   const u = a.u;
-  if (!u) return a.mount();
-  const n = withOwner(u[0], () => a.mount());
+  if (!u) return a.mount(parent);
+  const n = withOwner(u[0], () => a.mount(parent));
   trackFirst(n.nodeType === 11 ? n.firstChild : n, u);
   return n;
 }
@@ -553,7 +553,7 @@ function withOwner<T>(owner: unknown, fn: () => T): T {
 /** A value that knows how to mount itself or adopt server-rendered DOM. */
 export interface KrateAdoptable {
   __ka: 1;
-  mount(): Node;
+  mount(parent?: Node): Node;
   adopt(cursor: AdoptCursor): void;
   /** Components that returned this value (innermost first), see krateOwn. */
   u?: unknown[];
@@ -664,11 +664,11 @@ function textOf(v: unknown): string {
 }
 
 /** Append any renderable value (node, text, array, reactive function) to parent. */
-export function appendChild(parent: Node, child: unknown): void {
+export function appendChild(parent: Node, child: unknown, context: Node = parent): void {
   if (child == null || child === false || child === true) return;
 
   if (Array.isArray(child)) {
-    for (const c of child) appendChild(parent, c);
+    for (const c of child) appendChild(parent, c, context);
     return;
   }
 
@@ -678,12 +678,12 @@ export function appendChild(parent: Node, child: unknown): void {
   }
 
   if (isVNode(child)) {
-    parent.appendChild(adoptSvgChild(parent, materialize(child)));
+    parent.appendChild(adoptSvgChild(context, materialize(child)));
     return;
   }
 
   if (isAdoptable(child)) {
-    parent.appendChild(mountAdoptable(child));
+    parent.appendChild(mountAdoptable(child, context));
     return;
   }
 
@@ -834,7 +834,8 @@ function adoptElement(v: KrateVNode, c: AdoptCursor): void {
     trackVNodeOwners(v, el);
     withOwner(v.o, () => {
       if (v.props) applyProps(el, v.props, false, true);
-      if (!v.props || !v.props.dangerouslySetInnerHTML) {
+      // With scripting enabled the parser leaves noscript content as raw text.
+      if (v.tag !== 'noscript' && (!v.props || !v.props.dangerouslySetInnerHTML)) {
         const inner: AdoptCursor = { parent: el, next: el.firstChild };
         for (const child of v.children) adoptValue(child, inner);
         removeRest(inner, null);

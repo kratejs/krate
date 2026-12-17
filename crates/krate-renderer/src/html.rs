@@ -274,12 +274,9 @@ impl<'f, 'h> Writer<'f, 'h> {
     fn node(&mut self, n: &Node<'_>, raw: Raw) {
         match n {
             Node::Element(e) => {
-                let foreign = usize::from(matches!(e.tag, "svg" | "math"));
+                let foreign = usize::from(matches!(e.tag, "svg" | "math" | "noscript"));
                 self.foreign += foreign;
-                if self.foreign == 0
-                    && matches!(e.tag, "title" | "meta" | "link")
-                    && self.hoist_sink().is_some()
-                {
+                if self.foreign == 0 && e.hoistable && self.hoist_sink().is_some() {
                     let id = self.hoisted;
                     let start = self.out.len();
                     self.element(e);

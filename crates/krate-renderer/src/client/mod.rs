@@ -120,7 +120,7 @@ pub fn compile_module(path: &str, source: &str) -> Result<ClientModule, Vec<Diag
         if let oxc_ast::AstKind::JSXElement(el) = node.kind()
             && matches!(el.opening_element.name.get_identifier_name().as_deref(), Some("title" | "meta" | "link"))
             && semantic.nodes().ancestor_kinds(node.id()).any(|ancestor| {
-                matches!(ancestor, oxc_ast::AstKind::JSXElement(parent) if matches!(parent.opening_element.name.get_identifier_name().as_deref(), Some("svg" | "math")))
+                matches!(ancestor, oxc_ast::AstKind::JSXElement(parent) if matches!(parent.opening_element.name.get_identifier_name().as_deref(), Some("svg" | "math" | "noscript")))
             })
         {
             fns.foreign_metadata.insert(el.span.start);

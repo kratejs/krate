@@ -2,7 +2,7 @@
 // adoption and unmount ownership of non-element returns.
 import { describe, expect, it } from 'vitest';
 import { createEffect, createSignal, krateFlushSync, krateGetOwner, onCleanup } from './signal.js';
-import { adoptRange, adoptValue, disposeNode, h, krateOwn, withVNodes, type AdoptCursor, type KrateAdoptable } from './dom.js';
+import { appendChild, adoptRange, adoptValue, disposeNode, h, krateOwn, withVNodes, type AdoptCursor, type KrateAdoptable } from './dom.js';
 import { krateContextGetter, krateLookup, krateProvide, krateProvideContext, krateWithOwner } from './effects.js';
 import { createContext } from './context.js';
 import { krateRefsBatch, krateRefsCommit } from './refs.js';
@@ -216,4 +216,28 @@ describe('adopting server innerHTML', () => {
     expect(host.querySelector('#a')).toBe(p);
     expect(host.querySelectorAll('p')).toHaveLength(1);
   });
+});
+
+it('passes the SVG parent through an adoptable fragment', () => {
+  const title: KrateAdoptable = {
+    __ka: 1,
+    mount(parent) {
+      const fragment = document.createDocumentFragment();
+      appendChild(fragment, withVNodes(() => h('title', null, 'Tip')), parent);
+      return fragment;
+    },
+    adopt() {},
+  };
+  const svg = h('svg', null, title);
+  expect((svg.firstChild as Element).namespaceURI).toBe('http://www.w3.org/2000/svg');
+});
+
+it('leaves noscript text inert during adoption', () => {
+  const host = document.createElement('div');
+  const el = document.createElement('noscript');
+  el.textContent = '<meta name="fallback">';
+  host.appendChild(el);
+  adoptValue(withVNodes(() => h('noscript', null, h('meta', { name: 'fallback' }))), { parent: host, next: el });
+  expect(el.childElementCount).toBe(0);
+  expect(el.textContent).toBe('<meta name="fallback">');
 });

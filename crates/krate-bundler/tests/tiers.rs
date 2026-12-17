@@ -967,3 +967,60 @@ export default function Page(){return <main><Boundary><Child/></Boundary><i>afte
         assert_clean(&result);
     }
 }
+
+#[test]
+fn metadata_respects_noscript_itemprop_link_rules_and_svg_parents() {
+    if !ready() {
+        return;
+    }
+    let root = project("inline-metadata");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import {useState} from 'react';
+function Tip(){return <title>Diagram</title>}
+export default function Page(){
+  const [n,set] = useState(0);
+  return <main><title>Document</title>
+    <noscript><meta httpEquiv="refresh" content="999"/></noscript>
+    <meta itemProp="name" content="Item"/>
+    <link id="missing" rel="author"/>
+    <link id="handler" rel="author" href="/author" onLoad={()=>{}}/>
+    <link id="style" rel="stylesheet" href="data:text/css,body%7B%7D"/>
+    <link id="valid" rel="author" href="/author"/>
+    <svg><Tip/></svg><button onClick={()=>set(n+1)}>{n}</button>
+  </main>
+}"#,
+    );
+    let cfg = config(&root);
+    build(&cfg).unwrap();
+    let html = read(&root, "dist/index.html");
+    let (head, body) = html.split_once("</head>").unwrap();
+    assert!(
+        head.contains("id=\"valid\"") && !head.contains("refresh") && !head.contains("Diagram"),
+        "{html}"
+    );
+    for expected in [
+        "<noscript><meta",
+        "Item",
+        "id=\"missing\"",
+        "id=\"handler\"",
+        "id=\"style\"",
+        "<svg><title>Diagram</title>",
+    ] {
+        assert!(body.contains(expected), "{expected}: {html}");
+    }
+    if let Some(browser) = browser() {
+        let result = smoke(
+            &cfg,
+            &browser,
+            serde_json::json!([{"path":"/","steps":[
+                {"click":"button"},{"text":"button","is":"1"},
+                {"eval":"document.title","is":"Document"},
+                {"eval":"document.querySelector('main svg title')?.namespaceURI","is":"http://www.w3.org/2000/svg"},
+                {"eval":"document.querySelectorAll('main link,main meta[itemprop]').length","is":4}
+            ]}]),
+        );
+        assert_clean(&result);
+    }
+}
