@@ -29,9 +29,15 @@ pub const SHARED_CACHE_ENV: &str = "KRATE_ICON_CACHE_DIR";
 pub const OFFLINE_ENV: &str = "KRATE_ICON_OFFLINE";
 const API: &str = "https://api.iconify.design";
 /// Requests made for one icon, at most.
-const ATTEMPTS: u32 = 5;
-/// The longest a single icon waits for the API in total.
-const WAIT_BUDGET: Duration = Duration::from_secs(45);
+const ATTEMPTS: u32 = 4;
+/// The longest one request may take.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// The longest one icon may take, retries and waits included.
+const ICON_BUDGET: Duration = Duration::from_secs(15);
+/// The longest a build spends on the Iconify API in all.
+const BUILD_BUDGET: Duration = Duration::from_secs(60);
+/// Redirects followed, each only to the API's own host.
+const MAX_REDIRECTS: u32 = 3;
 
 /// A resolved icon.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -316,13 +322,46 @@ fn read_cached(path: &Path) -> Option<Icon> {
     }
 }
 
-/// The Iconify API over HTTPS (rustls with ring, Mozilla's roots).
-#[derive(Debug, Default)]
+/// The Iconify API over HTTPS (rustls with ring). Certificates are checked
+/// against the OS store where it can be read, else Mozilla's roots.
+/// Redirects are followed only to the API's own host, one request takes at
+/// most 5 s, one icon 15 s with its retries, and a build 60 s in all.
+#[derive(Debug)]
 pub struct Iconify {
+    api: String,
     agent: OnceLock<ureq::Agent>,
+    icon_budget: Duration,
+    build_budget: Duration,
+    /// When the first request of the build was made.
+    started: OnceLock<std::time::Instant>,
+}
+
+impl Default for Iconify {
+    fn default() -> Self {
+        Iconify::with_api(API)
+    }
 }
 
 impl Iconify {
+    /// A client for an Iconify-compatible API at `api` (tests use a local
+    /// server).
+    pub fn with_api(api: &str) -> Self {
+        Iconify {
+            api: api.trim_end_matches('/').to_owned(),
+            agent: OnceLock::new(),
+            icon_budget: ICON_BUDGET,
+            build_budget: BUILD_BUDGET,
+            started: OnceLock::new(),
+        }
+    }
+
+    /// Sets the per-icon and per-build time budgets.
+    pub fn with_budgets(mut self, icon: Duration, build: Duration) -> Self {
+        self.icon_budget = icon;
+        self.build_budget = build;
+        self
+    }
+
     // ring has no post-quantum key exchange, which rustls now flags. The
     // connection only downloads public icon SVGs, and ring builds with a
     // plain C compiler on every platform, where aws-lc-rs needs cmake (and
@@ -335,73 +374,161 @@ impl Iconify {
                 .unversioned_rustls_crypto_provider(Arc::new(
                     rustls::crypto::ring::default_provider(),
                 ))
+                .root_certs(root_certs())
                 .build();
             ureq::Agent::config_builder()
                 .tls_config(tls)
-                .timeout_global(Some(Duration::from_secs(10)))
+                .timeout_global(Some(REQUEST_TIMEOUT))
+                .max_redirects(0)
                 .http_status_as_error(false)
                 .user_agent("krate-build")
                 .build()
                 .new_agent()
         })
     }
+
+    /// The host (and port) of a URL.
+    fn host(url: &str) -> Option<&str> {
+        let rest = url.split_once("://")?.1;
+        Some(rest.split(['/', '?', '#']).next().unwrap_or(rest))
+    }
+
+    /// A redirect target this client follows: the API's own scheme and
+    /// host.
+    fn allowed_redirect(&self, location: &str) -> bool {
+        let scheme = |u: &str| u.split_once("://").map(|(s, _)| s.to_ascii_lowercase());
+        scheme(location) == scheme(&self.api)
+            && Self::host(location).map(str::to_ascii_lowercase)
+                == Self::host(&self.api).map(str::to_ascii_lowercase)
+    }
+
+    /// One GET with pinned redirects: (status, Retry-After, body).
+    fn get(&self, url: &str) -> Result<(u16, Option<Duration>, Vec<u8>), String> {
+        let mut url = url.to_owned();
+        for _ in 0..=MAX_REDIRECTS {
+            let mut resp = self
+                .agent()
+                .get(&url)
+                .call()
+                .map_err(|e| format!("failed to reach the Iconify API: {e}"))?;
+            let status = resp.status().as_u16();
+            let header = |name: &str| {
+                resp.headers()
+                    .get(name)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned)
+            };
+            if (300..400).contains(&status) {
+                let location = header("location").unwrap_or_default();
+                let next = if location.starts_with('/') {
+                    format!("{}{location}", self.api_origin())
+                } else {
+                    location
+                };
+                if !self.allowed_redirect(&next) {
+                    return Err(format!(
+                        "the Iconify API redirected to {next:?}, outside {}; not followed",
+                        self.api
+                    ));
+                }
+                url = next;
+                continue;
+            }
+            let after = header("retry-after")
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .map(Duration::from_secs);
+            let body = if status == 200 {
+                resp.body_mut()
+                    .with_config()
+                    .limit(1 << 20)
+                    .read_to_vec()
+                    .map_err(|e| format!("reading the icon: {e}"))?
+            } else {
+                Vec::new()
+            };
+            return Ok((status, after, body));
+        }
+        Err(format!(
+            "the Iconify API redirected more than {MAX_REDIRECTS} times"
+        ))
+    }
+
+    fn api_origin(&self) -> String {
+        match self.api.split_once("://") {
+            Some((scheme, rest)) => {
+                format!("{scheme}://{}", rest.split('/').next().unwrap_or(rest))
+            }
+            None => self.api.clone(),
+        }
+    }
+}
+
+/// The OS certificate store when it can be read, else Mozilla's roots
+/// (webpki-roots).
+fn root_certs() -> ureq::tls::RootCerts {
+    let loaded = rustls_native_certs::load_native_certs();
+    let certs: Vec<ureq::tls::Certificate<'static>> = loaded
+        .certs
+        .iter()
+        .map(|c| ureq::tls::Certificate::from_der(c.as_ref()).to_owned())
+        .collect();
+    if certs.is_empty() {
+        ureq::tls::RootCerts::WebPki
+    } else {
+        ureq::tls::RootCerts::Specific(Arc::new(certs))
+    }
 }
 
 impl Fetch for Iconify {
     /// One icon, retrying network failures, 429 and 5xx with exponential
-    /// backoff (honouring Retry-After) within a time budget.
+    /// backoff (honouring Retry-After) within the icon's and the build's
+    /// time budgets.
     fn fetch(&self, set: &str, name: &str) -> Result<Vec<u8>, String> {
-        let url = format!("{API}/{set}/{name}.svg");
-        let mut waited = Duration::ZERO;
+        let url = format!("{}/{set}/{name}.svg", self.api);
+        let start = std::time::Instant::now();
+        let build_start = *self.started.get_or_init(std::time::Instant::now);
+        let left = || {
+            self.icon_budget
+                .saturating_sub(start.elapsed())
+                .min(self.build_budget.saturating_sub(build_start.elapsed()))
+        };
         let mut last = String::new();
         for attempt in 0..ATTEMPTS {
-            let retry_after = match self.agent().get(&url).call() {
-                Ok(mut resp) => {
-                    let status = resp.status().as_u16();
-                    let after = resp
-                        .headers()
-                        .get("retry-after")
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|v| v.trim().parse::<u64>().ok())
-                        .map(Duration::from_secs);
-                    match status {
-                        200 => {
-                            return resp
-                                .body_mut()
-                                .with_config()
-                                .limit(1 << 20)
-                                .read_to_vec()
-                                .map_err(|e| format!("reading the icon: {e}"));
-                        }
-                        404 => {
-                            return Err(format!(
-                                "icon {set}:{name} not found in the Iconify registry"
-                            ));
-                        }
-                        429 | 500..=599 => {
-                            last = format!("the Iconify API answered {status}");
-                            after
-                        }
-                        s => return Err(format!("the Iconify API answered {s}")),
-                    }
+            if left().is_zero() {
+                break;
+            }
+            let retry_after = match self.get(&url) {
+                Ok((200, _, body)) => return Ok(body),
+                Ok((404, _, _)) => {
+                    return Err(format!(
+                        "icon {set}:{name} not found in the Iconify registry"
+                    ));
                 }
+                Ok((status @ (429 | 500..=599), after, _)) => {
+                    last = format!("the Iconify API answered {status}");
+                    after
+                }
+                Ok((status, _, _)) => return Err(format!("the Iconify API answered {status}")),
+                Err(e) if e.contains("redirect") => return Err(e),
                 Err(e) => {
-                    last = format!("failed to reach the Iconify API: {e}");
+                    last = e;
                     None
                 }
             };
             if attempt + 1 == ATTEMPTS {
                 break;
             }
-            let backoff = Duration::from_millis(500 << attempt).min(Duration::from_secs(8));
+            let backoff = Duration::from_millis(500 << attempt).min(Duration::from_secs(4));
             let delay = retry_after.map_or(backoff, |a| a.max(backoff));
-            if waited + delay > WAIT_BUDGET {
+            if delay >= left() {
                 break;
             }
             std::thread::sleep(delay);
-            waited += delay;
         }
-        Err(format!("{last} (gave up after {}s)", waited.as_secs()))
+        Err(format!(
+            "{last} (gave up after {:.1}s)",
+            start.elapsed().as_secs_f64()
+        ))
     }
 }
 

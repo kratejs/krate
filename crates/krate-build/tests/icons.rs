@@ -86,3 +86,75 @@ fn an_icon_is_fetched_once_and_cached_in_both_caches() {
     let err = next.resolve("lucide:nope").unwrap_err();
     assert!(err.contains("not found"), "{err}");
 }
+
+/// A local HTTP server answering every request with `respond(path)`.
+fn serve(respond: impl Fn(&str) -> String + Send + 'static) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            let path = line.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                    break;
+                }
+            }
+            let mut stream = stream;
+            let _ = stream.write_all(respond(&path).as_bytes());
+        }
+    });
+    format!("http://{addr}")
+}
+
+/// Redirects are followed only to the API's own host.
+#[test]
+fn iconify_redirects_stay_on_the_api_host() {
+    use krate_build::icons::Iconify;
+    let api = serve(|path| {
+        match path {
+        "/lucide/home.svg" => "HTTP/1.1 302 Found\r\nLocation: /v2/lucide/home.svg\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+        "/v2/lucide/home.svg" => format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{HOME}",
+            HOME.len()
+        ),
+        _ => "HTTP/1.1 302 Found\r\nLocation: http://evil.invalid/x.svg\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+    }
+    });
+    let client = Iconify::with_api(&api);
+    assert_eq!(client.fetch("lucide", "home").unwrap(), HOME.as_bytes());
+    let err = client.fetch("lucide", "away").unwrap_err();
+    assert!(
+        err.contains("evil.invalid") && err.contains("not followed"),
+        "{err}"
+    );
+}
+
+/// A failing API costs a bounded time per icon and per build.
+#[test]
+fn iconify_retries_are_bounded_in_time() {
+    use krate_build::icons::Iconify;
+    use std::time::{Duration, Instant};
+    let api = serve(|_| {
+        "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+    });
+    let client = Iconify::with_api(&api)
+        .with_budgets(Duration::from_millis(1500), Duration::from_millis(2500));
+    let t = Instant::now();
+    let err = client.fetch("lucide", "a").unwrap_err();
+    assert!(err.contains("503"), "{err}");
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    // The build's budget is shared: later icons give up sooner.
+    let _ = client.fetch("lucide", "b");
+    let t = Instant::now();
+    let _ = client.fetch("lucide", "c");
+    assert!(
+        t.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        t.elapsed()
+    );
+}

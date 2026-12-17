@@ -28,6 +28,7 @@ oxc_span.workspace = true
 png = "0.18"
 rayon = "1"
 roxmltree = "0.21"
+rustls-native-certs = "0.8"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde.workspace = true
 serde_json.workspace = true
