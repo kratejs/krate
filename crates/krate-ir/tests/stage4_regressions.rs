@@ -181,3 +181,22 @@ fn descendant_error_renders_boundary_state() {
     );
     assert_eq!(out, "<b>failed: &lt;x&gt;</b>");
 }
+
+/// Calling a module function gives a new value, not the function: passing
+/// that value to another function must not make the function unknown
+/// (a docs theme's search hotkey rendered empty).
+#[test]
+fn call_result_does_not_alias_the_function() {
+    let out = html(
+        r#"
+function resolve(h) { return h === undefined ? "mod+k" : h; }
+function label(h) { return h.toUpperCase(); }
+export default function P() {
+  const k = resolve("x");
+  const shown = label(k);
+  return <p data-k={k}>{shown}</p>;
+}
+"#,
+    );
+    assert_eq!(out, r#"<p data-k="x">X</p>"#);
+}

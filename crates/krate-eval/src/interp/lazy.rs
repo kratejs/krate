@@ -588,6 +588,28 @@ impl<'a> Evaluator<'a, '_> {
     /// Follows every expression that may evaluate to the binding's object
     /// (or contain it) and checks that none of them can reach a mutation or
     /// unknown code.
+    /// True for a function declaration that cannot hand itself out: every
+    /// reference to it inside its own body is a call.
+    fn returns_no_alias(&self, sym: SymbolId) -> bool {
+        let scoping = self.scoping();
+        let nodes = self.semantic().nodes();
+        if !scoping.symbol_flags(sym).contains(SymbolFlags::Function) {
+            return false;
+        }
+        let AstKind::Function(f) = nodes.kind(scoping.symbol_declaration(sym)) else {
+            return false;
+        };
+        scoping.get_resolved_references(sym).all(|r| {
+            let id = r.node_id();
+            let span = nodes.kind(id).span();
+            if span.start < f.span.start || span.end > f.span.end {
+                return true;
+            }
+            matches!(nodes.parent_kind(id), AstKind::CallExpression(c)
+                if unwrap_expr(&c.callee).span() == span)
+        })
+    }
+
     pub(super) fn aliases_safe(&self, sym: SymbolId) -> bool {
         self.check_aliases(sym, false)
     }
@@ -663,7 +685,11 @@ impl<'a> Evaluator<'a, '_> {
                         }
                     }
                     AstKind::CallExpression(c) => {
-                        if same(&c.callee) {
+                        if same(&c.callee) && child == start && self.returns_no_alias(sym) {
+                            // A call of the function itself: its result is
+                            // a new value, not the function.
+                            None
+                        } else if same(&c.callee) {
                             let callee = unwrap_expr(&c.callee);
                             match member_name(callee) {
                                 None if matches!(
