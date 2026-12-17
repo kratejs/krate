@@ -488,11 +488,14 @@ export function cloneElement(
 ): Node {
   if (!(element instanceof Node)) return element;
   if (props) applySlotProps(element, props);
+  if (!children.length && props && Object.prototype.hasOwnProperty.call(props, 'children')) {
+    children = [props.children];
+  }
   if (children.length > 0 && element instanceof Element) {
     element.textContent = '';
-    for (const child of children) {
+    for (const child of children.flat(Infinity)) {
       if (child instanceof Node) element.appendChild(child);
-      else if (child != null) element.appendChild(document.createTextNode(String(child)));
+      else if (child != null && typeof child !== "boolean") element.appendChild(document.createTextNode(String(child)));
     }
   }
   return element;

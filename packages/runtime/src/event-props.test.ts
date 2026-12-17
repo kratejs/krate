@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest';
-import { Slot } from './class-helpers.js';
+import { cloneElement, Slot } from './class-helpers.js';
 import { adoptValue, h, krateCustomProp, krateSpread, withVNodes } from './dom.js';
 import { Image, jsx, Link, renderToString } from './server.js';
 import { createSignal, krateFlushSync } from './signal.js';
@@ -65,4 +65,15 @@ test('omits mixed-case and boolean event props from server HTML', () => {
   for (const node of [jsx('button', props), Link({ href: '/', ...props }), Image(props)]) {
     expect(renderToString(node)).not.toMatch(/\son[a-z]/i);
   }
+});
+
+test('cloneElement replaces children from props unless explicit children win', () => {
+  const node = document.createElement('span');
+  node.textContent = 'old';
+  cloneElement(node, { children: ['new', null, false, 2] });
+  expect(node.textContent).toBe('new2');
+  cloneElement(node, { children: 'ignored' }, 'last');
+  expect(node.textContent).toBe('last');
+  cloneElement(node, { children: undefined });
+  expect(node.textContent).toBe('');
 });

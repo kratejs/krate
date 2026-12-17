@@ -437,7 +437,8 @@ export function cloneElement(element, props, ...children) {
   const extra = children.length ? { children: children.length === 1 ? children[0] : children } : null;
   if (element[ELEMENT] === 1) return el(element.type, spread(element.props, props, extra));
   if (element.__kv === 1) {
-    return { ...element, props: spread(element.props, props), children: children.length ? children : element.children };
+    const replacement = props && Object.prototype.hasOwnProperty.call(props, 'children');
+    return { ...element, props: spread(element.props, props), children: children.length ? children : replacement ? [props.children] : element.children };
   }
   return element;
 }
@@ -452,24 +453,35 @@ function flatten(children, out) {
   return out;
 }
 
+function childList(children) {
+  if (children == null) return [];
+  return [children].flat(Infinity).map(c => typeof c === 'boolean' || c === undefined ? null : c);
+}
+
 /** React's Children helpers. */
 export const Children = {
-  map(children, fn) {
-    return children == null ? children : flatten(children, []).map((c, i) => fn(c, i));
+  map(children, fn, context) {
+    if (children == null) return children;
+    const out = [];
+    childList(children).forEach((c, i) => {
+      const result = fn.call(context, c, i);
+      if (Array.isArray(result)) flatten(result, out);
+      else if (result != null) out.push(result);
+    });
+    return out;
   },
-  forEach(children, fn) {
-    flatten(children, []).forEach((c, i) => fn(c, i));
+  forEach(children, fn, context) {
+    childList(children).forEach((c, i) => fn.call(context, c, i));
   },
   count(children) {
-    return flatten(children, []).length;
+    return childList(children).length;
   },
   toArray(children) {
     return flatten(children, []);
   },
   only(children) {
-    const list = flatten(children, []);
-    if (list.length !== 1) throw new Error('React.Children.only expected to receive a single React element child.');
-    return list[0];
+    if (!isValidElement(children)) throw new Error('React.Children.only expected to receive a single React element child.');
+    return children;
   },
 };
 

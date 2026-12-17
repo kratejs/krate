@@ -400,6 +400,12 @@ impl<'a> ApiFn<'a> {
                                 _ => {}
                             }
                         }
+                        else if matches!(ctx, Value::Object(_)) {
+                            let then = cx.get(&ctx, "then")?;
+                            if !cx.is_callable(&then) {
+                                return Err(cx.decline("unrecognized React context"));
+                            }
+                        }
                         return Err(Abort::Throw(Value::Unknown));
                     }
                     return Err(cx.decline("context from another module"));
@@ -748,7 +754,7 @@ impl<'a> HostFunction<'a> for ForceUpdate {
 }
 
 pub(super) fn children_api<'a>(ev: &mut Evaluator<'a, '_>) -> Value<'a> {
-    let entries = ["map", "count", "forEach"]
+    let entries = ["map", "count", "forEach", "toArray", "only"]
         .into_iter()
         .map(|name| {
             (

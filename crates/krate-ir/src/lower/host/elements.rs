@@ -21,18 +21,28 @@ impl<'a> HostFunction<'a> for Children {
         args: &[Value<'a>],
     ) -> Result<Value<'a>, Abort<'a>> {
         let children = arg(args, 0);
+        if self.0 == "only" {
+            return if matches!(&children, Value::Object(o) if o.jsx().is_some()) {
+                Ok(children)
+            } else {
+                Err(cx.decline("Children.only requires one element"))
+            };
+        }
         if children.is_nullish() {
+            if self.0 == "toArray" {
+                return cx.array(Vec::new());
+            }
             return Ok(if self.0 == "count" {
                 Value::Number(0.)
             } else {
                 children
             });
         }
-        let mut stack = vec![children];
+        let mut stack = vec![(children, false)];
         let mut count = 0;
         let mut output = Vec::new();
         let mut budget = 100_000;
-        while let Some(child) = stack.pop() {
+        while let Some((child, mapped)) = stack.pop() {
             if budget == 0 {
                 return Err(cx.decline("child traversal limit"));
             }
@@ -46,7 +56,7 @@ impl<'a> HostFunction<'a> for Children {
                         items
                             .into_iter()
                             .rev()
-                            .map(|v| v.unwrap_or(Value::Undefined)),
+                            .map(|v| (v.unwrap_or(Value::Undefined), mapped)),
                     );
                     continue;
                 }
@@ -56,6 +66,12 @@ impl<'a> HostFunction<'a> for Children {
             }
             if child.is_unknown() {
                 return Ok(Value::Unknown);
+            }
+            if mapped || self.0 == "toArray" {
+                if !child.is_nullish() && !matches!(child, Value::Bool(_)) {
+                    output.push(child);
+                }
+                continue;
             }
             if self.0 != "count" {
                 let item = match child {
@@ -68,14 +84,18 @@ impl<'a> HostFunction<'a> for Children {
                     &[item, Value::Number(count as f64)],
                 )?;
                 if self.0 == "map" && !result.is_nullish() {
-                    output.push(result);
+                    if matches!(&result, Value::Object(o) if o.array_elements().is_some()) {
+                        stack.push((result, true));
+                    } else {
+                        output.push(result);
+                    }
                 }
             }
             count += 1;
         }
         match self.0 {
             "count" => Ok(Value::Number(count as f64)),
-            "map" => cx.array(output),
+            "map" | "toArray" => cx.array(output),
             _ => Ok(Value::Undefined),
         }
     }
@@ -132,6 +152,11 @@ pub(super) fn element<'a>(
         .unwrap_or_default();
     if values.iter().any(|(span, _)| *span == (0, 0)) {
         return Ok(Value::Unknown);
+    }
+    if let Value::Object(o) = &props
+        && o.enumerable_keys().iter().any(|key| key == "children")
+    {
+        el.children.clear();
     }
     let spread = JSXAttributeItem::new_spread_attribute(
         SPAN,
