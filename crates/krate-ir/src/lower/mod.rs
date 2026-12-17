@@ -101,6 +101,8 @@ pub(crate) struct Lowerer<'a, 'm> {
     runtime_depth: u32,
     /// Modules still to render into a layout's page slot, innermost last.
     pending_pages: Vec<(usize, Entry<'a>)>,
+    /// The innermost pending page's instance, once lowered.
+    page_instance: Option<InstanceId>,
     /// The value of the enclosing `<select>` for its options.
     select: Vec<SelectCtx>,
     ns: Vec<Namespace>,
@@ -236,6 +238,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             island_depth: 0,
             runtime_depth: 0,
             pending_pages: Vec::new(),
+            page_instance: None,
             select: Vec::new(),
             ns: vec![Namespace::Html],
             jsx_values: Vec::new(),
@@ -459,6 +462,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             declined: self.declined,
             server_ids,
             lazy_imports: self.lazy_imports,
+            page: self.page_instance,
         }
     }
 
@@ -524,6 +528,9 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             class,
         };
         let node = self.lower_instance(call);
+        if !has_inner && let Node::Component(i) = node {
+            self.page_instance = Some(i.id);
+        }
         Some(self.nodes(vec![node]))
     }
 

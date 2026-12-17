@@ -28,7 +28,7 @@ use krate_diag::{Diagnostic, Severity};
 use krate_frontend::Resolver;
 use krate_frontend::resolve::in_node_modules;
 use krate_ir::{IrContext, ModuleSet, SourceLoader, compile_page_in};
-use krate_renderer::html::{Hooks, HtmlOptions, render_hooks};
+use krate_renderer::html::{Hooks, HtmlOptions};
 use krate_renderer::runtime::RuntimeManifest;
 use oxc_allocator::Allocator;
 use rayon::prelude::*;
@@ -144,9 +144,13 @@ pub trait PageHooks: Send + Sync + std::fmt::Debug {
 /// The parts of a page's document.
 #[derive(Clone, Debug)]
 pub struct Document<'d> {
-    /// The rendered `<Head>` content of the page and its layouts, in
-    /// document order.
+    /// The rendered `<Head>` content of the page and its layouts: the
+    /// page's first, then its layouts' from the innermost out.
     pub head: &'d str,
+    /// The same by owner: `heads[0]` is the page's, `heads[1..]` its
+    /// layouts', innermost first. Within one owner a later tag overrides
+    /// an earlier one; across owners the page's wins.
+    pub heads: &'d [String],
     /// The content of `<div id="root">`.
     pub body: &'d str,
     /// Stylesheet URLs.
@@ -280,8 +284,12 @@ pub struct CompiledPage {
     pub page: Page,
     /// The root's server HTML, with island placeholders.
     pub body: String,
-    /// The `<Head>` content, rendered.
+    /// The `<Head>` content and hoisted metadata, rendered: the page's,
+    /// then its layouts' from the innermost out.
     pub head: String,
+    /// [`Self::head`] by owner: `heads[0]` is the page's, `heads[1..]` its
+    /// layouts', innermost first.
+    pub heads: Vec<String>,
     pub ids: Option<Vec<String>>,
     /// Project modules the page reaches through Krate code.
     pub modules: Vec<String>,
@@ -797,6 +805,7 @@ fn compile_page(
     let mut uses = Vec::new();
     let mut body = String::new();
     let mut head = String::new();
+    let mut heads = Vec::new();
     let mut ids = None;
     let mut request_time = false;
     if let Some(entry) = entry {
@@ -830,22 +839,16 @@ fn compile_page(
                     external: &external,
                     builtin: &builtin,
                 };
-                body = krate_renderer::html::render_document(
+                let (html, parts) = krate_renderer::html::render_document_parts(
                     ir.root,
                     HtmlOptions::default(),
                     render_hooks_of,
-                    &mut head,
+                    ir.page,
+                    layout_ids.len(),
                 );
-                for nodes in ir.head() {
-                    head.push_str(&render_hooks(
-                        nodes,
-                        HtmlOptions::default(),
-                        Hooks {
-                            external: &|_| None,
-                            builtin: &builtin,
-                        },
-                    ));
-                }
+                body = html;
+                heads = parts.parts;
+                head = heads.concat();
                 diagnostics.extend(failed.into_inner());
                 uses = uses_cell.into_inner();
                 ids = ir.ids().map(<[String]>::to_vec);
@@ -873,6 +876,7 @@ fn compile_page(
         page: page.clone(),
         body,
         head,
+        heads,
         ids,
         modules,
         islands: uses,
@@ -1411,6 +1415,7 @@ fn write_page(
     });
     let doc = Document {
         head: &c.head,
+        heads: &c.heads,
         body: &body,
         stylesheets: &style_urls,
         preloads: &preloads,

@@ -95,20 +95,49 @@ pub fn render_document(
     write_nodes(nodes, opts, hooks, Some(head))
 }
 
+/// Head content by owner: what the page renders (with the components it
+/// calls) and what each layout renders, so a document can let the page's
+/// tags win.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeadParts {
+    /// `parts[0]` is the page's; `parts[1..]` its layouts', innermost
+    /// first. Each holds hoisted `<title>`, `<meta>` and `<link>` elements
+    /// and `<Head>` content in document order.
+    pub parts: Vec<String>,
+}
+
+/// [`render_document`] with the head content split by owner. `page` is the
+/// page's instance ([`krate_ir::ir::PageIr::page`]) and `layouts` the
+/// number of layouts around it. `<Head>` content is rendered in place of
+/// the tag (into its owner's part), hoisted elements as by
+/// [`render_document`].
+pub fn render_document_parts(
+    nodes: Nodes<'_>,
+    opts: HtmlOptions,
+    hooks: Hooks<'_>,
+    page: Option<krate_ir::ir::InstanceId>,
+    layouts: usize,
+) -> (String, HeadParts) {
+    let mut w = Writer::new(opts, hooks, None);
+    w.owners = Some(Owners {
+        parts: vec![String::new(); layouts + 1],
+        page,
+        layouts,
+        depth: 0,
+        owner: layouts,
+    });
+    w.nodes(nodes, Raw::No);
+    let parts = w.owners.take().map(|o| o.parts).unwrap_or_default();
+    (w.out, HeadParts { parts })
+}
+
 fn write_nodes(
     nodes: Nodes<'_>,
     opts: HtmlOptions,
     hooks: Hooks<'_>,
     head: Option<&mut String>,
 ) -> String {
-    let mut w = Writer {
-        head,
-        foreign: 0,
-        out: String::new(),
-        opts,
-        text_only: 0,
-        hooks,
-    };
+    let mut w = Writer::new(opts, hooks, head);
     w.nodes(nodes, Raw::No);
     w.out
 }
@@ -159,6 +188,10 @@ enum Raw {
 
 struct Writer<'f, 'h> {
     head: Option<&'h mut String>,
+    /// Head content split by owner ([`render_document_parts`]).
+    owners: Option<Owners>,
+    /// The bytes of hoisted elements so far: the next one's id.
+    hoisted: usize,
     foreign: usize,
     out: String,
     opts: HtmlOptions,
@@ -166,7 +199,56 @@ struct Writer<'f, 'h> {
     hooks: Hooks<'f>,
 }
 
-impl Writer<'_, '_> {
+/// Which part of the head the content being rendered belongs to.
+struct Owners {
+    parts: Vec<String>,
+    page: Option<krate_ir::ir::InstanceId>,
+    layouts: usize,
+    /// Layout instances entered.
+    depth: usize,
+    /// The current part.
+    owner: usize,
+}
+
+impl<'f, 'h> Writer<'f, 'h> {
+    fn new(opts: HtmlOptions, hooks: Hooks<'f>, head: Option<&'h mut String>) -> Self {
+        Writer {
+            hoisted: head.as_ref().map_or(0, |h| h.len()),
+            head,
+            owners: None,
+            foreign: 0,
+            out: String::new(),
+            opts,
+            text_only: 0,
+            hooks,
+        }
+    }
+
+    /// Renders an instance's body with the head owner it sets.
+    fn owned(&mut self, i: &krate_ir::ir::Instance<'_>, f: impl FnOnce(&mut Self)) {
+        let Some(o) = self.owners.as_mut() else {
+            return f(self);
+        };
+        let saved = (o.depth, o.owner);
+        if o.page == Some(i.id) {
+            o.owner = 0;
+        } else if i.layout && o.owner != 0 {
+            o.depth += 1;
+            o.owner = o.layouts.saturating_sub(o.depth - 1).max(1).min(o.layouts);
+        }
+        f(self);
+        if let Some(o) = self.owners.as_mut() {
+            (o.depth, o.owner) = saved;
+        }
+    }
+
+    /// Where a hoisted element goes, if anywhere.
+    fn hoist_sink(&mut self) -> Option<&mut String> {
+        match &mut self.owners {
+            Some(o) => o.parts.get_mut(o.owner),
+            None => self.head.as_deref_mut(),
+        }
+    }
     fn marker(&mut self, value: &str) {
         if self.text_only == 0 {
             self.out.push_str("<!--");
@@ -196,16 +278,18 @@ impl Writer<'_, '_> {
                 self.foreign += foreign;
                 if self.foreign == 0
                     && matches!(e.tag, "title" | "meta" | "link")
-                    && let Some(head) = self.head.take()
+                    && self.hoist_sink().is_some()
                 {
-                    let id = head.len();
+                    let id = self.hoisted;
                     let start = self.out.len();
                     self.element(e);
                     let mut tag = self.out.split_off(start);
                     tag.insert_str(1 + e.tag.len(), &format!(" data-khead=\"{id}\""));
-                    head.push_str(&tag);
+                    self.hoisted += tag.len();
+                    if let Some(sink) = self.hoist_sink() {
+                        sink.push_str(&tag);
+                    }
                     self.out.push_str(&format!("<!--krate-head:{id}-->"));
-                    self.head = Some(head);
                 } else {
                     self.element(e);
                 }
@@ -248,7 +332,7 @@ impl Writer<'_, '_> {
             Node::Component(i) => match i.boundary {
                 Some(b) if self.opts.islands && b.kind == BoundaryKind::Island => {
                     self.marker(&format!("k:{}", b.slot));
-                    self.nodes(i.body, raw);
+                    self.owned(i, |w| w.nodes(i.body, raw));
                     self.marker(&format!("/k:{}", b.slot));
                 }
                 _ => {
@@ -260,7 +344,7 @@ impl Writer<'_, '_> {
                         Some(BoundaryState::Healthy) => self.marker("krate-catch:"),
                         None => {}
                     }
-                    self.nodes(i.body, raw);
+                    self.owned(i, |w| w.nodes(i.body, raw));
                 }
             },
             Node::Slot(s) => self.nodes(s.nodes, raw),
@@ -273,6 +357,18 @@ impl Writer<'_, '_> {
                 self.marker(&format!("k:{}:{side}", b.slot));
                 self.nodes(b.render, raw);
                 self.marker(&format!("/k:{}:{side}", b.slot));
+            }
+            Node::Builtin(b) if b.kind == BuiltinKind::Head && self.owners.is_some() => {
+                // `<Head>` content goes to its owner's part as it is (not
+                // hoisted again).
+                let saved_out = std::mem::take(&mut self.out);
+                let saved_owners = self.owners.take();
+                self.nodes(b.children, raw);
+                self.owners = saved_owners;
+                let html = std::mem::replace(&mut self.out, saved_out);
+                if let Some(sink) = self.hoist_sink() {
+                    sink.push_str(&html);
+                }
             }
             Node::Builtin(b) => match (self.text_only == 0)
                 .then(|| (self.hooks.builtin)(b))

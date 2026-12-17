@@ -542,3 +542,81 @@ export default function Tag(props: { params: { tag: string } }) { return <p>{pro
         err.diagnostics
     );
 }
+
+/// The page's head tags win over its layouts', and an inner layout's over
+/// an outer one's, whether a layout puts `<Head>` before or after
+/// `{children}`.
+#[test]
+fn page_head_wins_wherever_layouts_put_theirs() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("head-order");
+    link_runtime(&root);
+    write(
+        &root,
+        "src/pages/_layout.tsx",
+        r#"export default function Layout({ children }) {
+  return <div><main>{children}</main><Head><title>Outer</title><meta name="description" content="outer" /><meta name="author" content="outer" /><meta name="keywords" content="outer" /></Head></div>;
+}
+"#,
+    );
+    write(
+        &root,
+        "src/pages/blog/_layout.tsx",
+        r#"export default function BlogLayout({ children }) {
+  return <section><Head><title>Blog</title><meta name="author" content="blog" /></Head>{children}<footer><title>Late</title></footer></section>;
+}
+"#,
+    );
+    write(
+        &root,
+        "src/pages/blog/post.tsx",
+        r#"export default function Post() {
+  return <article><h1>Post</h1><Head><title>Draft</title></Head><Head><title>Post</title><meta name="description" content="post" /></Head></article>;
+}
+"#,
+    );
+    write(
+        &root,
+        "src/pages/blog/plain.tsx",
+        "export default function Plain() { return <p>plain</p>; }\n",
+    );
+    builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let head = |rel: &str| {
+        let html = read(&root, rel);
+        html[..html.find("</head>").unwrap()].to_owned()
+    };
+    let home = head("dist/index.html");
+    assert!(home.contains("<title>Home | Example</title>"), "{home}");
+    assert!(home.contains("content=\"The home page\""), "{home}");
+    assert!(
+        !home.contains("content=\"outer\"><meta name=\"author")
+            && home.matches("name=\"description\"").count() == 1,
+        "{home}"
+    );
+    let post = head("dist/blog/post/index.html");
+    assert!(post.contains("<title>Post | Example</title>"), "{post}");
+    assert_eq!(post.matches("<title").count(), 1, "{post}");
+    assert!(
+        post.contains("name=\"description\" content=\"post\""),
+        "{post}"
+    );
+    assert!(post.contains("name=\"author\" content=\"blog\""), "{post}");
+    assert!(
+        post.contains("name=\"keywords\" content=\"outer\""),
+        "{post}"
+    );
+    assert_eq!(post.matches("name=\"author\"").count(), 1, "{post}");
+    let plain = head("dist/blog/plain/index.html");
+    // The inner layout's last title is its own.
+    assert!(plain.contains("<title"), "{plain}");
+    assert!(!plain.contains(">Outer"), "{plain}");
+    assert!(
+        plain.contains("name=\"description\" content=\"outer\""),
+        "{plain}"
+    );
+}

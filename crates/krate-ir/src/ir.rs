@@ -552,6 +552,10 @@ pub struct PageIr<'a> {
     /// load (rendered as React's static renderer does, see
     /// [`LazyImport`]).
     pub lazy_imports: Vec<LazyImport<'a>>,
+    /// The instance of the page component below its layouts (the entry
+    /// itself without layouts), so later stages can tell what the page
+    /// renders from what its layouts render.
+    pub page: Option<InstanceId>,
 }
 
 /// A lazy component whose loader imports a module. React's static

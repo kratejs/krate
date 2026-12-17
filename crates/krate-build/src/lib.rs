@@ -712,7 +712,7 @@ impl PageHooks for Hooks {
             error_page: planned.is_some_and(|p| matches!(p.kind, PageKind::Status(_))),
             lang: planned.and_then(|p| p.lang.as_deref()),
         };
-        let head = self.shell.head(doc.head, &info);
+        let head = self.shell.head(doc.heads, &info);
         let html = self.shell.document(&head, &info, doc);
         self.heads
             .lock()

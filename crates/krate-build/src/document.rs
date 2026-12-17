@@ -3,10 +3,13 @@
 //! the configured head tags, canonical and social metadata), the
 //! stylesheets and preloads, and the root with the page's scripts.
 //!
-//! Head content is handled as a list of tags with identities: a later
-//! `<title>`, `<meta name>`, `<meta property>` or singleton `<link>` (the
-//! page's, after its layouts') replaces an earlier one, and a configured or
-//! generated tag is only added when the page has none of its kind. Search
+//! Head content is handled as a list of tags with identities (`<title>`,
+//! `<meta name>`, `<meta property>`, singleton `<link>`). Within what one
+//! component tree renders (the page, or one layout) a later tag replaces an
+//! earlier one; across them the page's tag wins over its layouts', and an
+//! inner layout's over an outer one's, wherever a layout puts its `<Head>`
+//! relative to `{children}`. A configured or generated tag is only added
+//! when the page has none of its kind. Search
 //! engines and social previews read these, so the generated tags are the
 //! established ones.
 
@@ -65,13 +68,21 @@ impl Shell {
         }
     }
 
-    /// The page's final head content: its `<Head>` tags deduplicated (the
-    /// last of each kind wins) with the title template applied, then the
-    /// site title and icon when it sets none, the configured head tags and
-    /// the canonical and social tags it does not set itself.
-    pub fn head(&self, page_head: &str, info: &PageInfo<'_>) -> String {
-        let mut tags = tokenize(page_head);
-        dedupe_last(&mut tags);
+    /// The page's final head content from its head parts (the page's
+    /// first, then its layouts' from the innermost out, see
+    /// `krate_bundler::Document::heads`): each part deduplicated keeping
+    /// its last tag of a kind, then the parts merged keeping the first
+    /// (the page's), the title template applied, the site title and icon
+    /// when it sets none, the configured head tags and the canonical and
+    /// social tags it does not set itself.
+    pub fn head(&self, parts: &[String], info: &PageInfo<'_>) -> String {
+        let mut tags = Vec::new();
+        for part in parts {
+            let mut own = tokenize(part);
+            dedupe_last(&mut own);
+            tags.extend(own);
+        }
+        dedupe_first(&mut tags);
         let mut out = String::new();
         let mut has_title = false;
         for t in &tags {
@@ -545,6 +556,12 @@ fn key_of(tag: &str) -> Option<String> {
     None
 }
 
+/// Keeps the first tag of each identity, in place.
+fn dedupe_first(tags: &mut Vec<Tag>) {
+    let mut seen = std::collections::HashSet::new();
+    tags.retain(|t| t.key.as_ref().is_none_or(|k| seen.insert(k.clone())));
+}
+
 /// Keeps the last tag of each identity, in place.
 fn dedupe_last(tags: &mut Vec<Tag>) {
     let mut seen = std::collections::HashSet::new();
@@ -601,7 +618,10 @@ mod tests {
     fn page_head_wins_and_defaults_fill_in() {
         let s = shell();
         let head = s.head(
-            "<title>Layout</title><meta name=\"description\" content=\"layout\"/><title>About &amp; Us</title><meta name=\"description\" content=\"Page &quot;desc&quot;\"/>",
+            &[
+                "<title>Draft</title><title>About &amp; Us</title><meta name=\"description\" content=\"Page &quot;desc&quot;\"/>".into(),
+                "<title>Layout</title><meta name=\"description\" content=\"layout\"/>".into(),
+            ],
             &PageInfo {
                 path: "/about/",
                 ..Default::default()
@@ -611,7 +631,10 @@ mod tests {
             head.contains("<title>About &amp; Us | Site</title>"),
             "{head}"
         );
-        assert!(!head.contains("Layout"), "{head}");
+        assert!(
+            !head.contains("Layout") && !head.contains("Draft"),
+            "{head}"
+        );
         assert_eq!(head.matches("name=\"description\"").count(), 1, "{head}");
         assert!(head.contains("<link rel=\"canonical\" href=\"https://example.com/about/\">"));
         assert!(head.contains("<meta property=\"og:title\" content=\"About &amp; Us | Site\">"));
@@ -624,11 +647,46 @@ mod tests {
         assert!(head.contains("<meta name=\"theme-color\" content=\"#000\">"));
     }
 
+    /// The page's tags win over its layouts' and an inner layout's over an
+    /// outer one's, wherever each puts its `<Head>`.
+    #[test]
+    fn page_first_across_layouts() {
+        let s = shell();
+        let info = PageInfo {
+            path: "/a/",
+            ..Default::default()
+        };
+        let head = s.head(
+            &[
+                "<meta name=\"description\" content=\"page\">".into(),
+                "<title>Inner</title><meta name=\"description\" content=\"inner\"><meta name=\"author\" content=\"inner\">".into(),
+                "<title>Outer</title><meta name=\"author\" content=\"outer\"><meta name=\"keywords\" content=\"outer\">".into(),
+            ],
+            &info,
+        );
+        assert!(head.contains("<title>Inner | Site</title>"), "{head}");
+        assert!(head.contains("content=\"page\""), "{head}");
+        assert!(
+            head.contains("<meta name=\"author\" content=\"inner\">"),
+            "{head}"
+        );
+        assert!(
+            head.contains("<meta name=\"keywords\" content=\"outer\">"),
+            "{head}"
+        );
+        assert!(
+            !head.contains("Outer") && !head.contains("content=\"outer\"><meta name=\"author"),
+            "{head}"
+        );
+        assert_eq!(head.matches("name=\"description\"").count(), 1, "{head}");
+        assert_eq!(head.matches("name=\"author\"").count(), 1, "{head}");
+    }
+
     #[test]
     fn error_pages_and_missing_titles() {
         let s = shell();
         let head = s.head(
-            "",
+            &[String::new()],
             &PageInfo {
                 path: "/",
                 error_page: true,
