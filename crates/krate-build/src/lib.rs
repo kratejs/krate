@@ -1016,7 +1016,7 @@ impl Builder {
                 "# {}\n\nURL: {}\n\n{}\n\n---\n\n",
                 p.title,
                 url(p),
-                p.entry.html.trim()
+                plain_images(p.entry.html.trim(), &p.entry.body)
             ));
         }
         let write = |rel: &str, text: &str| -> Result<(), BuildFailure> {
@@ -1861,22 +1861,113 @@ fn unsupported_config(config: &Config, root: &Path) -> Vec<Diagnostic> {
         serde_json::Value::Bool(b) => *b,
         serde_json::Value::Number(_) => true,
     };
-    UNSUPPORTED_CONFIG
-        .iter()
-        .filter(|(key, _)| {
-            let at = |root| {
-                key.split('.')
-                    .try_fold(root, |v: &serde_json::Value, k| v.get(k))
-            };
-            at(&json).is_some_and(set) && at(&json) != at(&defaults)
-        })
-        .map(|(key, why)| {
+    // The built-in plugins are built; others are not run yet.
+    let mut out = Vec::new();
+    let foreign: Vec<String> = json
+        .get("plugins")
+        .and_then(|p| p.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.get("name").and_then(|n| n.as_str()))
+        .filter(|n| !matches!(*n, "sitemap" | "robots" | "feed" | "llms" | "docs"))
+        .map(str::to_owned)
+        .collect();
+    if !foreign.is_empty() {
+        out.push(
             Diagnostic::error(format!(
+                "krate.config.ts uses plugins krate-rs does not run yet ({}); they were ignored",
+                foreign.join(", ")
+            ))
+            .with_severity(Severity::Warning)
+            .with_span("krate.config.ts", 0, 0)
+            .with_hint("build plugins run in a later stage of the Rust build; the built-in sitemap, robots, feed, llms and docs plugins are built"),
+        );
+    }
+    out.extend(
+        UNSUPPORTED_CONFIG
+            .iter()
+            .filter(|(key, _)| *key != "plugins")
+            .filter(|(key, _)| {
+                let at = |root| {
+                    key.split('.')
+                        .try_fold(root, |v: &serde_json::Value, k| v.get(k))
+                };
+                at(&json).is_some_and(set) && at(&json) != at(&defaults)
+            })
+            .map(|(key, why)| {
+                Diagnostic::error(format!(
                 "krate.config.ts sets `{key}`, which krate-rs does not support yet; it was ignored"
             ))
             .with_severity(Severity::Warning)
             .with_span("krate.config.ts", 0, 0)
             .with_hint(*why)
-        })
-        .collect()
+            }),
+    );
+    out
+}
+
+/// Each `<picture>` of rendered Markdown as a plain `<img src alt>` with
+/// the src the Markdown source wrote (else the fallback image's URL):
+/// text for readers, not variants.
+fn plain_images(html: &str, markdown: &str) -> String {
+    // `![alt](src)` of the source, in order.
+    let mut written = Vec::new();
+    let mut m = markdown;
+    while let Some(i) = m.find("![") {
+        m = &m[i + 2..];
+        let Some(close) = m.find("](") else { break };
+        let after = &m[close + 2..];
+        let src: String = after
+            .chars()
+            .take_while(|c| *c != ')' && !c.is_whitespace())
+            .collect();
+        written.push(src);
+        m = after;
+    }
+    let mut written = written.into_iter();
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(i) = rest.find("<picture") {
+        out.push_str(&rest[..i]);
+        let Some(end) = rest[i..]
+            .find("</picture>")
+            .map(|e| i + e + "</picture>".len())
+        else {
+            out.push_str(&rest[i..]);
+            return out;
+        };
+        let picture = &rest[i..end];
+        let attr = |tag: &str, name: &str| -> Option<String> {
+            let key = format!(" {name}=\"");
+            let at = tag.find(&key)? + key.len();
+            Some(tag[at..at + tag[at..].find('"')?].to_owned())
+        };
+        match picture.find("<img").map(|j| &picture[j..]) {
+            Some(img) => {
+                let src = written
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| attr(img, "src"))
+                    .unwrap_or_default();
+                let alt = attr(img, "alt").unwrap_or_default();
+                out.push_str(&format!("<img src=\"{src}\" alt=\"{alt}\">"));
+            }
+            None => out.push_str(picture),
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod llms_tests {
+    #[test]
+    fn pictures_become_plain_images() {
+        let html = r#"<p>a <picture><source type="image/webp" srcset="/_krate/images/x_64.webp 64w"/><img src="/assets/local-1.png" alt="Local" style="background-image:url(data:image/png;base64,AAAA)" width="64"/></picture> b</p>"#;
+        assert_eq!(
+            super::plain_images(html, "a ![Local](./local.png) b"),
+            r#"<p>a <img src="./local.png" alt="Local"> b</p>"#
+        );
+    }
 }
