@@ -446,7 +446,10 @@ intact and serve as the live compatibility oracle throughout the migration.
     scopes and JSX values remember their module and run there; import
     bindings read the exports of linked modules (named, default,
     namespace objects, re-exports, `export *`), resolved lazily and
-    cached per evaluation; cycles and unlinked imports read as unknown.
+    cached per realm. Recursive star resolution compares canonical bindings,
+    omits ambiguous namespace entries and rejects ambiguous named imports.
+    Defaults and namespaces preserve identity. Reads of cyclic bindings
+    and unlinked imports conservatively decline.
     Browser-only globals are absent at build time, as on the server
     (`typeof window` is "undefined", reading it throws).
   - `krate-ir`: `ModuleSet` loads the modules a page reaches through a
@@ -457,10 +460,11 @@ intact and serve as the live compatibility oracle throughout the migration.
     identity across modules. `External` nodes remain for packages and
     island modules, with their module path and the caller's bindings
     they read. `function Layout(children)` gets the page as its argument.
-  - Top-level code is evaluated on demand (a binding's declaration when
-    it is first read, once per evaluation), not as a statement list: the
-    evaluator's mutation analysis keeps that sound. Lazy `import()`
-    targets are compiled and split into their own chunks; the server HTML
+  - Instantiation precedes initialization in dependency source order.
+    Top-level declarations still evaluate on demand. A linked consumer
+    that may mutate or leak an object prevents folding it. Arbitrary
+    top-level effects are not replayed. See `krate-ir/tests/cross_module.rs`.
+    Lazy `import()` targets are compiled and split into their own chunks; the server HTML
     keeps React's static behaviour (the Suspense fallback).
 - **Runtime tiers** (`tiers.rs`): packages from their package.json
   (a dependency on a reconciler library or a `react.islands` listing:
@@ -470,13 +474,18 @@ intact and serve as the live compatibility oracle throughout the migration.
   Preact-tier import, or a hook of a local Preact module, makes it
   Preact; the components of an island module become islands where they
   are used). Pages and layouts always run on Krate. A page with no
-  island loads only the trimmed Krate runtime.
+  island loads only the trimmed Krate runtime. Package metadata is cached
+  independently of React reachability from each compiled subpath. Local
+  tiers converge within each strongly connected component before caching.
 - **Islands** (`islands.rs`): an outermost JSX element whose tag (or a
   tag inside it) is from an island tier is moved into an island module
   of its own; the page keeps `__krateIsland(id, tier, getter)`. The
-  root's attributes are evaluated by the page in the getter (signal
+  root's ordinary attributes are evaluated by the page in the getter (signal
   reads re-render the island, functions pass by reference); other
-  bindings the subtree reads are captured. Hosts are
+  bindings the subtree reads are captured. With JSX-valued attributes or
+  keys the whole attribute sequence stays together in the island to preserve
+  spread precedence and call order. The rewritten page's semantic references
+  determine which import specifiers remain. Hosts are
   `<krate-island data-island>` elements (display: contents) that the
   client adopts in place. Preact islands with build-time props are
   server-rendered once per build in Node (vendored
@@ -512,7 +521,9 @@ intact and serve as the live compatibility oracle throughout the migration.
 - **Concurrency:** pages compile on rayon with per-page arenas; shared
   caches (tier analysis, compiled modules, stylesheets) are `Send + Sync`;
   results are collected in route order. Output is byte-identical on 1,
-  2, 4 and 8 threads, content hashes included (`tests/app.rs`).
+  2, 4 and 8 threads, content hashes included (`tests/app.rs`). Fresh output
+  directories cover cyclic imports, competing subpaths, both React contexts
+  and server-rendered Preact markup.
 - **Gate status:**
   - Island and SSR bundle smoke tests: met (`tests/tiers.rs`,
     `tests/server.rs`: server bundles load and render in Node).
@@ -542,29 +553,38 @@ intact and serve as the live compatibility oracle throughout the migration.
 
     All five Rust runs produced byte-identical files. The benchmark
     changed from 14,044 to 12,940 gzip bytes and the counter from 11,614
-    to 12,886. Both now include the 1,157-byte SPA router.
+    to 12,886. These measurements include the earlier 1,157-byte SPA
+    router and predate the history and focus changes.
     Static unkeyed maps use native map
-    without the keyed list runtime. The other three rows are the earlier
-    comparison measurements. The benchmark test also checks the rendered
+    without the keyed list runtime. Imported arrays use a list refreshed
+    on render because their contents can change in place. The other three
+    rows are the earlier comparison measurements. The benchmark test also checks the rendered
     list and drives the counter in Chromium.
   - Examples in Chromium: 21 clean out of 37 built. The branch and key
-    demos assert the exact log rows appended by mount effects. Three of
+    demos assert the exact log rows appended by mount effects. The gate
+    compares all built and probed routes and ordered issue signatures.
+    It checks generated ID references and allows missing /hero.png on /
+    and /api/hello on /edge-cases/ only. Three of
     40 are excluded: blog-index needs content collections, and go-component
     and server-runtime-demo import removed Go components.
   - Workspace tests, clippy with warnings denied, fmt, lint and 1/2/4/8
     thread determinism pass. Node differential has 17,208 exact, 3,620
     declined and zero mismatches of 20,828. IR React differential passes
     137/137 and the no-JS check passes 29/29.
-  - Chromium differential: 188/194 including 13 review fixtures, four
+  - Chromium differential: 191/197 including 16 review fixtures, four
     exact P2 differences and two server cases. All 25 adoption probes pass.
     The useId oracle hydrates React server HTML, checks label references
     and verifies later client mounts. The browser runner rejects unrelated
     failures even on listed cases.
-  - All nine tier tests pass in Chromium. Idle and visible directives
+  - All 16 tier tests pass in Chromium. A browser or mandatory E2E run
+    fails on missing prerequisites. Idle and visible directives
     defer loading and cancel pending work on disposal. Eager chunks are
     preloaded. Preact SSR accepts spreads resolved by the IR. Direct
     package hook calls in a page produce a diagnostic. The router retains
     matching layout island hosts and state through navigation and back.
+    A delayed response cannot overwrite a later history destination.
+    Scroll positions are per entry, pushes target the fragment or top,
+    and focus moves to the main landmark or heading when needed.
   - CSS signal controls and panels, conditional visibility, intrinsic
     component aliases and public instance field and method decorators
     are exercised in examples. Decorator coverage is limited to the
