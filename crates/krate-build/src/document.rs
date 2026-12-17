@@ -106,6 +106,11 @@ impl Shell {
                 escape::html_attr(&href)
             );
         }
+        // A status page is served for other URLs: search engines must not
+        // index it in their place.
+        if info.error_page && !has_attr(&out, "name", "robots") {
+            out.push_str("<meta name=\"robots\" content=\"noindex\">\n");
+        }
         out.push_str(&self.configured_head(&out));
         out.push_str(&self.seo_tags(&out, info));
         out
@@ -631,6 +636,10 @@ mod tests {
             },
         );
         assert!(head.contains("<title>Site</title>"), "{head}");
+        assert!(
+            head.contains("<meta name=\"robots\" content=\"noindex\">"),
+            "{head}"
+        );
         assert!(!head.contains("canonical"), "{head}");
         assert!(!head.contains("og:url"), "{head}");
         assert!(head.contains("<meta name=\"description\" content=\"Default\">"));
