@@ -1,0 +1,435 @@
+//! What the server serves: a [`Site`] answers which page or file a URL
+//! names. [`BuiltSite`] reads a finished build (`.krate/manifest.json` in
+//! the output directory). The dev server (Stage 10) implements [`Site`]
+//! over pages it compiles on demand, and reuses everything else.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use serde::Deserialize;
+
+use crate::shell::Shell;
+
+/// How a request-time page renders.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Rendered for every request.
+    Ssr,
+    /// Rendered, then cached for `revalidate` seconds and refreshed in the
+    /// background (stale-while-revalidate).
+    Isr,
+    /// Rendered per request, flushing the shell before slow holes finish.
+    Streaming,
+}
+
+impl Mode {
+    pub fn parse(s: &str) -> Option<Mode> {
+        match s {
+            "ssr" => Some(Mode::Ssr),
+            "isr" => Some(Mode::Isr),
+            "streaming" => Some(Mode::Streaming),
+            _ => None,
+        }
+    }
+}
+
+/// The default ISR window when a page does not state one.
+pub const DEFAULT_REVALIDATE: u64 = 60;
+
+/// A page rendered at request time.
+#[derive(Debug)]
+pub struct Page {
+    /// The route as the build names it (`/posts/[id]/`).
+    pub route: String,
+    pub pattern: RoutePattern,
+    pub mode: Mode,
+    /// ISR window in seconds.
+    pub revalidate: u64,
+    /// The server bundle (absolute).
+    pub bundle: PathBuf,
+    /// The HTML shell (absolute).
+    pub shell: PathBuf,
+}
+
+/// Route parameters of a match, in route order.
+pub type Params = Vec<(String, String)>;
+
+/// One segment of a file-system route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Seg {
+    Static(String),
+    Param(String),
+    CatchAll(String),
+    OptionalCatchAll(String),
+}
+
+/// A route such as `/posts/[id]/` or `/docs/[...slug]/`.
+#[derive(Debug, Clone)]
+pub struct RoutePattern {
+    segs: Vec<Seg>,
+}
+
+impl RoutePattern {
+    pub fn parse(route: &str) -> RoutePattern {
+        let segs = route
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                if let Some(n) = s.strip_prefix("[[...").and_then(|s| s.strip_suffix("]]")) {
+                    Seg::OptionalCatchAll(n.to_owned())
+                } else if let Some(n) = s.strip_prefix("[...").and_then(|s| s.strip_suffix(']')) {
+                    Seg::CatchAll(n.to_owned())
+                } else if let Some(n) = s.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                    Seg::Param(n.to_owned())
+                } else {
+                    Seg::Static(s.to_owned())
+                }
+            })
+            .collect();
+        RoutePattern { segs }
+    }
+
+    pub fn is_dynamic(&self) -> bool {
+        self.segs.iter().any(|s| !matches!(s, Seg::Static(_)))
+    }
+
+    /// The parameters when `path` (decoded, any trailing slash) matches.
+    pub fn matches(&self, path: &str) -> Option<Params> {
+        let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+        let mut params = Vec::new();
+        for (i, seg) in self.segs.iter().enumerate() {
+            match seg {
+                Seg::Static(s) => {
+                    if parts.get(i) != Some(&s.as_str()) {
+                        return None;
+                    }
+                }
+                Seg::Param(n) => params.push((n.clone(), (*parts.get(i)?).to_owned())),
+                Seg::CatchAll(n) => {
+                    if parts.len() <= i {
+                        return None;
+                    }
+                    params.push((n.clone(), parts[i..].join("/")));
+                    return Some(params);
+                }
+                Seg::OptionalCatchAll(n) => {
+                    if parts.len() > i {
+                        params.push((n.clone(), parts[i..].join("/")));
+                    }
+                    return Some(params);
+                }
+            }
+        }
+        (parts.len() == self.segs.len()).then_some(params)
+    }
+
+    /// Sort key: more specific routes first (static before param before
+    /// catch-all, segment by segment), then longer routes.
+    fn rank(&self) -> Vec<u8> {
+        let mut k: Vec<u8> = self
+            .segs
+            .iter()
+            .map(|s| match s {
+                Seg::Static(_) => 0,
+                Seg::Param(_) => 1,
+                Seg::CatchAll(_) => 2,
+                Seg::OptionalCatchAll(_) => 3,
+            })
+            .collect();
+        k.push(4);
+        k
+    }
+}
+
+/// A file a URL resolves to without rendering.
+pub enum Resolved {
+    File(PathBuf),
+    /// A directory URL without its trailing slash, whose index exists.
+    DirIndex(PathBuf),
+    /// A dynamic route's fallback template, with the URL's params.
+    Template(PathBuf, Params),
+}
+
+/// The routes and files a server answers. `Send + Sync`: one instance is
+/// shared by every connection.
+pub trait Site: Send + Sync + 'static {
+    /// The output directory static files are served from.
+    fn out_dir(&self) -> &Path;
+    /// The request-time page for a URL path, with its params.
+    fn page(&self, path: &str) -> Option<(Arc<Page>, Params)>;
+    /// The shell of a request-time page.
+    fn shell(&self, page: &Page) -> std::io::Result<Arc<Shell>>;
+    /// A prerendered page or file for a URL path.
+    fn resolve(&self, path: &str) -> Option<Resolved>;
+    /// Whether a dynamic route without a fallback matches the path (unknown
+    /// params answer 404).
+    fn closed_route(&self, path: &str) -> bool;
+    /// The status page (404, 500) closest to a path.
+    fn status_page(&self, code: u16, path: &str) -> Option<PathBuf>;
+    /// Every request-time page (for revalidation by pattern or layout).
+    fn pages(&self) -> Vec<Arc<Page>>;
+    /// API routes, middleware and actions the sidecar serves.
+    fn server(&self) -> &ServerParts;
+}
+
+/// The server code a build produced for the sidecar.
+#[derive(Debug, Default, Clone)]
+pub struct ServerParts {
+    /// API route bundles: `(pattern, bundle)`, most specific first.
+    pub api: Vec<(RoutePattern, String, PathBuf)>,
+    /// The middleware bundle and its matcher sources.
+    pub middleware: Option<PathBuf>,
+}
+
+impl ServerParts {
+    pub fn api_route(&self, path: &str) -> Option<(&str, &Path, Params)> {
+        self.api
+            .iter()
+            .find_map(|(p, route, f)| Some((route.as_str(), f.as_path(), p.matches(path)?)))
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct Manifest {
+    #[serde(default)]
+    pages: Vec<ManifestPage>,
+    #[serde(default)]
+    templates: Vec<ManifestPage>,
+    #[serde(default, rename = "statusPages")]
+    status_pages: Vec<ManifestStatus>,
+    #[serde(default, rename = "serverBundles")]
+    server_bundles: Vec<ManifestBundle>,
+    #[serde(default, rename = "staticOnlyRoutes")]
+    static_only_routes: Vec<String>,
+    #[serde(default, rename = "apiRoutes")]
+    api_routes: Vec<ManifestBundle>,
+    #[serde(default)]
+    middleware: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ManifestPage {
+    path: String,
+    file: String,
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    revalidate: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct ManifestStatus {
+    status: u16,
+    #[serde(default)]
+    dir: String,
+    file: String,
+}
+
+#[derive(Deserialize)]
+struct ManifestBundle {
+    route: String,
+    file: String,
+}
+
+/// A finished build in an output directory.
+pub struct BuiltSite {
+    out: PathBuf,
+    pages: Vec<Arc<Page>>,
+    templates: Vec<(RoutePattern, PathBuf)>,
+    closed: Vec<RoutePattern>,
+    status: Vec<(u16, String, PathBuf)>,
+    server: ServerParts,
+    shells: Mutex<HashMap<PathBuf, Arc<Shell>>>,
+}
+
+impl BuiltSite {
+    /// Reads the build in `out`. A missing manifest is a site of static
+    /// files only; a corrupt one is an error (it would silently drop every
+    /// request-time page).
+    pub fn open(out: &Path) -> Result<BuiltSite, String> {
+        let out = out
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", out.display()))?;
+        let path = out.join(".krate/manifest.json");
+        let manifest: Manifest = match std::fs::read(&path) {
+            Ok(b) => serde_json::from_slice(&b)
+                .map_err(|e| format!("{}: corrupt build manifest: {e}", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Manifest::default(),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        let bundles: HashMap<&str, &str> = manifest
+            .server_bundles
+            .iter()
+            .map(|b| (b.route.as_str(), b.file.as_str()))
+            .collect();
+        let mut pages = Vec::new();
+        let mut templates = Vec::new();
+        for (p, template) in manifest
+            .pages
+            .iter()
+            .map(|p| (p, false))
+            .chain(manifest.templates.iter().map(|p| (p, true)))
+        {
+            let pattern = RoutePattern::parse(&p.path);
+            match (Mode::parse(&p.mode), bundles.get(p.path.as_str())) {
+                (Some(mode), Some(bundle)) => pages.push(Arc::new(Page {
+                    route: p.path.clone(),
+                    pattern,
+                    mode,
+                    revalidate: p
+                        .revalidate
+                        .filter(|r| *r > 0)
+                        .unwrap_or(DEFAULT_REVALIDATE),
+                    bundle: out.join(bundle),
+                    shell: out.join(&p.file),
+                })),
+                _ if template => templates.push((pattern, out.join(&p.file))),
+                _ => {}
+            }
+        }
+        pages.sort_by_key(|p| p.pattern.rank());
+        templates.sort_by_key(|(p, _)| p.rank());
+        let mut api: Vec<(RoutePattern, String, PathBuf)> = manifest
+            .api_routes
+            .iter()
+            .map(|b| {
+                (
+                    RoutePattern::parse(&b.route),
+                    b.route.clone(),
+                    out.join(&b.file),
+                )
+            })
+            .collect();
+        api.sort_by_key(|(p, _, _)| p.rank());
+        let mut status: Vec<(u16, String, PathBuf)> = manifest
+            .status_pages
+            .iter()
+            .map(|s| (s.status, s.dir.clone(), out.join(&s.file)))
+            .collect();
+        // Deepest directory first.
+        status.sort_by_key(|(_, d, _)| std::cmp::Reverse(d.len()));
+        Ok(BuiltSite {
+            server: ServerParts {
+                api,
+                middleware: manifest.middleware.map(|m| out.join(m)),
+            },
+            closed: manifest
+                .static_only_routes
+                .iter()
+                .map(|r| RoutePattern::parse(r))
+                .collect(),
+            out,
+            pages,
+            templates,
+            status,
+            shells: Mutex::new(HashMap::new()),
+        })
+    }
+}
+
+impl Site for BuiltSite {
+    fn out_dir(&self) -> &Path {
+        &self.out
+    }
+
+    fn page(&self, path: &str) -> Option<(Arc<Page>, Params)> {
+        self.pages
+            .iter()
+            .find_map(|p| Some((p.clone(), p.pattern.matches(path)?)))
+    }
+
+    fn shell(&self, page: &Page) -> std::io::Result<Arc<Shell>> {
+        if let Some(s) = self.shells.lock().expect("shell cache").get(&page.shell) {
+            return Ok(s.clone());
+        }
+        let text = std::fs::read_to_string(&page.shell)?;
+        let shell = Arc::new(Shell::parse(text));
+        self.shells
+            .lock()
+            .expect("shell cache")
+            .insert(page.shell.clone(), shell.clone());
+        Ok(shell)
+    }
+
+    fn resolve(&self, path: &str) -> Option<Resolved> {
+        let file = crate::files::safe_join(&self.out, path)?;
+        let meta = std::fs::metadata(&file).ok();
+        match meta {
+            Some(m) if m.is_file() => return Some(Resolved::File(file)),
+            Some(m) if m.is_dir() => {
+                let index = file.join("index.html");
+                if index.is_file() {
+                    return Some(if path.ends_with('/') {
+                        Resolved::File(index)
+                    } else {
+                        Resolved::DirIndex(index)
+                    });
+                }
+            }
+            _ => {}
+        }
+        // `/about` may also be `about.html` (status pages, flat output).
+        if !path.ends_with('/') && !crate::url::is_file_like(path) {
+            let html = file.with_extension("html");
+            if html.is_file() {
+                return Some(Resolved::File(html));
+            }
+        }
+        self.templates
+            .iter()
+            .find_map(|(p, f)| Some(Resolved::Template(f.clone(), p.matches(path)?)))
+    }
+
+    fn closed_route(&self, path: &str) -> bool {
+        self.closed.iter().any(|p| p.matches(path).is_some())
+    }
+
+    fn status_page(&self, code: u16, path: &str) -> Option<PathBuf> {
+        self.status
+            .iter()
+            .filter(|(c, _, _)| *c == code)
+            .find(|(_, dir, _)| {
+                let d = dir.trim_end_matches('/');
+                d.is_empty() || path == d || path.starts_with(&format!("{d}/"))
+            })
+            .map(|(_, _, f)| f.clone())
+            .or_else(|| {
+                let f = self.out.join(format!("{code}.html"));
+                f.is_file().then_some(f)
+            })
+    }
+
+    fn pages(&self) -> Vec<Arc<Page>> {
+        self.pages.clone()
+    }
+
+    fn server(&self) -> &ServerParts {
+        &self.server
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_patterns() {
+        let p = RoutePattern::parse("/posts/[id]/");
+        assert_eq!(
+            p.matches("/posts/7/"),
+            Some(vec![("id".into(), "7".into())])
+        );
+        assert_eq!(p.matches("/posts/7/x"), None);
+        let c = RoutePattern::parse("/docs/[...slug]/");
+        assert_eq!(
+            c.matches("/docs/a/b"),
+            Some(vec![("slug".into(), "a/b".into())])
+        );
+        assert_eq!(c.matches("/docs/"), None);
+        let o = RoutePattern::parse("/shop/[[...rest]]/");
+        assert_eq!(o.matches("/shop"), Some(vec![]));
+        assert!(RoutePattern::parse("/posts/new/").rank() < p.rank());
+        assert_eq!(RoutePattern::parse("/").matches("/"), Some(vec![]));
+    }
+}

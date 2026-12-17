@@ -241,7 +241,47 @@ impl Builder {
         cfg.resolver = krate_frontend::Resolver::from_config(&self.config);
         cfg.base_path = site::base_url_path(&self.config);
         cfg.public_dir = Some(self.public_dir());
+        cfg.server_routes = self.server_routes();
         Ok(cfg)
+    }
+
+    /// API routes under `src/api` (files starting with `_` and `.d.ts`
+    /// files are not routes) and `middleware.ts` at the root or in `src`.
+    pub fn server_routes(&self) -> krate_bundler::server::ServerRoutes {
+        let mut out = krate_bundler::server::ServerRoutes::default();
+        let api_dir = self.root.join("src/api");
+        let mut files = Vec::new();
+        collect_api_routes(&api_dir, &mut files);
+        files.sort();
+        for f in files {
+            let Ok(rel) = f.strip_prefix(&api_dir) else {
+                continue;
+            };
+            let rel = rel.with_extension("");
+            let mut segs: Vec<String> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            if segs.last().is_some_and(|l| l == "index") {
+                segs.pop();
+            }
+            let route = if segs.is_empty() {
+                "/api".to_owned()
+            } else {
+                format!("/api/{}", segs.join("/"))
+            };
+            out.api.push((route, f));
+        }
+        out.middleware = [
+            "middleware.ts",
+            "src/middleware.ts",
+            "middleware.js",
+            "src/middleware.js",
+        ]
+        .iter()
+        .map(|p| self.root.join(p))
+        .find(|p| p.is_file());
+        out
     }
 
     /// The bundler stage alone (Stage 6 behaviour): pages in `pages_dir`,
@@ -452,7 +492,15 @@ impl Builder {
                 path: p.path.clone(),
                 html_file: p.page.html_file.clone(),
                 source: self.rel(&p.page.source),
-                mode: p.mode.clone(),
+                mode: if p.mode == "ssg"
+                    && built
+                        .get(p.page.html_file.as_str())
+                        .is_some_and(|b| b.streaming)
+                {
+                    "streaming".into()
+                } else {
+                    p.mode.clone()
+                },
                 kind: p.kind,
                 template: p.rank == 2,
             })
@@ -521,7 +569,7 @@ impl Builder {
             })
             .map(|r| r.pattern.clone())
             .collect();
-        write_manifest(&staging, &routes, &output, &static_only)?;
+        write_manifest(&self.root, &staging, &routes, &output, &static_only)?;
         timings.push(("site files", t.elapsed()));
         // Any error fails the build and keeps the previous output, unless
         // the caller asked to publish what built.
@@ -1230,6 +1278,31 @@ struct PlannedPage {
     lang: Option<String>,
 }
 
+fn collect_api_routes(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('_') || name.starts_with('.') {
+            continue;
+        }
+        if p.is_dir() {
+            if name != "node_modules" {
+                collect_api_routes(&p, out);
+            }
+        } else if [".ts", ".js", ".tsx", ".jsx", ".mts", ".mjs"]
+            .iter()
+            .any(|x| name.ends_with(x))
+            && !name.ends_with(".d.ts")
+            && !name.contains(".test.")
+        {
+            out.push(p);
+        }
+    }
+}
+
 /// The bundler's route for a URL path ("/" or "/about/").
 fn route_path(path: &str, kind: PageKind) -> String {
     let p = path.trim_matches('/');
@@ -1243,6 +1316,8 @@ fn route_path(path: &str, kind: PageKind) -> String {
 #[derive(Clone, Debug, Default)]
 struct ModuleInfo {
     mode: String,
+    /// The ISR window in seconds.
+    revalidate: i64,
     lang: Option<String>,
     dynamic_params: Option<bool>,
     has_static_params: bool,
@@ -1269,6 +1344,7 @@ fn page_module_info(path: &Path) -> ModuleInfo {
     let route = krate_frontend::graph::route_exports(&ret.program, &src, &p);
     ModuleInfo {
         mode: route.render_mode.0.as_str().to_owned(),
+        revalidate: route.render_mode.1,
         lang: Some(route.page_config.lang.clone()).filter(|l| !l.is_empty()),
         dynamic_params: route.page_config.dynamic_params,
         has_static_params: route.has_generate_static_params,
@@ -1377,6 +1453,7 @@ impl Hooks {
 /// build (routes, their files and modes, fallback templates, status pages,
 /// server bundles).
 fn write_manifest(
+    root: &Path,
     out: &Path,
     routes: &[BuiltRoute],
     app: &AppOutput,
@@ -1386,12 +1463,15 @@ fn write_manifest(
     let mut templates = Vec::new();
     let mut status = Vec::new();
     for r in routes {
-        let entry = serde_json::json!({
+        let mut entry = serde_json::json!({
             "path": r.path,
             "file": r.html_file,
             "source": r.source,
             "mode": r.mode,
         });
+        if r.mode == "isr" {
+            entry["revalidate"] = page_module_info(&root.join(&r.source)).revalidate.into();
+        }
         match (r.kind, r.template) {
             (PageKind::Status(code), _) => status.push(serde_json::json!({
                 "status": code,
@@ -1407,7 +1487,7 @@ fn write_manifest(
         .iter()
         .map(|b| serde_json::json!({ "route": b.route, "file": b.file }))
         .collect();
-    let manifest = serde_json::json!({
+    let mut manifest = serde_json::json!({
         "version": 1,
         "pages": pages,
         "templates": templates,
@@ -1415,6 +1495,17 @@ fn write_manifest(
         "serverBundles": server,
         "staticOnlyRoutes": static_only,
     });
+    let routes = &app.server_routes;
+    if !routes.api.is_empty() {
+        manifest["apiRoutes"] = routes
+            .api
+            .iter()
+            .map(|(route, file)| serde_json::json!({ "route": route, "file": file }))
+            .collect();
+    }
+    if let Some(m) = &routes.middleware {
+        manifest["middleware"] = m.clone().into();
+    }
     let mut text = serde_json::to_string_pretty(&manifest).unwrap_or_default();
     text.push('\n');
     precompress::write_atomic(&out.join(".krate/manifest.json"), text.as_bytes())

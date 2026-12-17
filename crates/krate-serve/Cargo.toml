@@ -1,0 +1,34 @@
+[package]
+name = "krate-serve"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = "0.23"
+brotli = "9"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+http-body = "1"
+bytes = "1"
+getrandom = "0.3"
+http-body-util = "0.1"
+httpdate = "1"
+hyper = { version = "1", features = ["server", "client", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio", "server", "server-auto", "server-graceful", "client-legacy", "http1"] }
+krate-config.workspace = true
+regex = "1"
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "signal", "process", "fs", "macros"] }
+
+[dev-dependencies]
+krate-build.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+

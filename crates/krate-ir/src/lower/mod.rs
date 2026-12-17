@@ -134,6 +134,8 @@ pub(crate) struct Lowerer<'a, 'm> {
     /// something in its content suspended or threw (React's static
     /// renderer then writes the fallback).
     pub(crate) suspense: Vec<bool>,
+    /// Per enclosing `<Suspense>`: its content holds a runtime component.
+    pub(crate) suspense_runtime: Vec<bool>,
     errors: Vec<Option<Value<'a>>>,
     pub(crate) lazy_imports: Vec<LazyImport<'a>>,
 }
@@ -297,6 +299,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             jsx_values: Vec::new(),
             work_left: std::cell::Cell::new(PAGE_WORK_BUDGET),
             suspense: Vec::new(),
+            suspense_runtime: Vec::new(),
             errors: Vec::new(),
             lazy_imports: Vec::new(),
         };
@@ -804,11 +807,29 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             }
             _ => None,
         };
+        let export = comp.and_then(|c| match c.export {
+            crate::analysis::components::Export::Default => Some("default"),
+            crate::analysis::components::Export::Named if !c.name.is_empty() => Some(c.name),
+            _ => None,
+        });
+        let has_children = call
+            .props
+            .as_object()
+            .and_then(|o| o.own_entries())
+            .is_some_and(|e| e.iter().any(|(k, _)| k == "children"));
         let boundary = boundary_kind.map(|kind| Boundary {
             slot: self.slot(),
             kind,
             props_js: self.props_js(m, &call.props),
+            module: module.path,
+            export,
+            has_children,
         });
+        if boundary_kind == Some(BoundaryKind::Runtime)
+            && let Some(r) = self.suspense_runtime.last_mut()
+        {
+            *r = true;
+        }
         match boundary_kind {
             Some(BoundaryKind::Island) => self.island_depth += 1,
             Some(BoundaryKind::Runtime) => self.runtime_depth += 1,

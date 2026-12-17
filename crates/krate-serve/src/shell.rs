@@ -1,0 +1,471 @@
+//! The HTML shell of a request-time page and the holes rendered into it.
+//!
+//! The build writes the whole document with each request-time part between
+//! markers: `<!--krate:hole:ID-->fallback<!--/krate:hole:ID-->`. The page
+//! hole (`page`) is the whole page body (SSR and ISR pages); other holes
+//! are runtime components. A deferred hole (`<!--krate:hole:ID:defer-->`,
+//! a runtime component inside `<Suspense>`) keeps its fallback in the
+//! first flush and is swapped in when it finishes. The fallback is the
+//! build-time render, so the file still reads as a page on a static host.
+//!
+//! The document's `<head>` takes the `<Head>` content of request-time
+//! renders (async pages read their title from awaited data): the rules are
+//! the runtime's (`head-tags.ts`).
+
+use std::ops::Range;
+
+/// One part of a shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Part {
+    Text(Range<usize>),
+    Hole {
+        id: String,
+        defer: bool,
+        /// The build-time content between the markers.
+        fallback: Range<usize>,
+    },
+}
+
+#[derive(Debug)]
+pub struct Shell {
+    text: String,
+    pub parts: Vec<Part>,
+    /// Offset of `</head>`.
+    head_end: Option<usize>,
+}
+
+const OPEN: &str = "<!--krate:hole:";
+const CLOSE: &str = "<!--/krate:hole:";
+
+impl Shell {
+    pub fn parse(text: String) -> Shell {
+        let mut parts = Vec::new();
+        let mut at = 0;
+        let mut text_start = 0;
+        while let Some(rel) = text[at..].find(OPEN) {
+            let open = at + rel;
+            let Some(end_rel) = text[open..].find("-->") else {
+                break;
+            };
+            let label = &text[open + OPEN.len()..open + end_rel];
+            let (id, defer) = match label.strip_suffix(":defer") {
+                Some(id) => (id, true),
+                None => (label, false),
+            };
+            let body_start = open + end_rel + 3;
+            let close_marker = format!("{CLOSE}{id}-->");
+            let Some(close_rel) = text[body_start..].find(&close_marker) else {
+                at = body_start;
+                continue;
+            };
+            let body_end = body_start + close_rel;
+            if text_start < open {
+                parts.push(Part::Text(text_start..open));
+            }
+            parts.push(Part::Hole {
+                id: id.to_owned(),
+                defer,
+                fallback: body_start..body_end,
+            });
+            at = body_end + close_marker.len();
+            text_start = at;
+        }
+        if text_start < text.len() {
+            parts.push(Part::Text(text_start..text.len()));
+        }
+        let head_end = find_ci(&text, "</head>");
+        Shell {
+            text,
+            parts,
+            head_end,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn slice(&self, r: &Range<usize>) -> &str {
+        &self.text[r.clone()]
+    }
+
+    pub fn holes(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.parts.iter().filter_map(|p| match p {
+            Part::Hole { id, defer, .. } => Some((id.as_str(), *defer)),
+            Part::Text(_) => None,
+        })
+    }
+
+    pub fn has_holes(&self) -> bool {
+        self.holes().next().is_some()
+    }
+
+    /// Offset of `</head>`, when it comes before every hole.
+    pub fn head_end(&self) -> Option<usize> {
+        let first_hole = self.parts.iter().find_map(|p| match p {
+            Part::Hole { fallback, .. } => Some(fallback.start),
+            Part::Text(_) => None,
+        });
+        self.head_end.filter(|h| first_hole.is_none_or(|f| *h < f))
+    }
+
+    /// Offset where the body's scripts start (they are held back until
+    /// every deferred hole has been swapped in), else `</body>`.
+    pub fn scripts_at(&self) -> usize {
+        let lower_body = find_ci(&self.text, "<body").unwrap_or(0);
+        let last_hole_end = self
+            .parts
+            .iter()
+            .rev()
+            .find_map(|p| match p {
+                Part::Hole { fallback, .. } => Some(fallback.end),
+                Part::Text(_) => None,
+            })
+            .unwrap_or(lower_body);
+        let from = lower_body.max(last_hole_end);
+        find_ci(&self.text[from..], "<script")
+            .or_else(|| find_ci(&self.text[from..], "</body>"))
+            .map_or(self.text.len(), |i| from + i)
+    }
+}
+
+pub fn find_ci(hay: &str, needle: &str) -> Option<usize> {
+    let h = hay.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || h.len() < n.len() {
+        return None;
+    }
+    (0..=h.len() - n.len()).find(|&i| h[i..i + n.len()].eq_ignore_ascii_case(n))
+}
+
+/// `<Head>` content lifted out of rendered HTML.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct HeadSplit {
+    pub title: Option<String>,
+    pub head: String,
+}
+
+const HEAD_OPEN: &str = "<!--krate-head-->";
+const HEAD_CLOSE: &str = "<!--/krate-head-->";
+
+/// Splits `<Head>` blocks and the last `<title>` (outside `<svg>`) out of
+/// rendered HTML, returning the body without them.
+pub fn take_head(html: &str) -> (HeadSplit, String) {
+    let mut split = HeadSplit::default();
+    let mut body = String::with_capacity(html.len());
+    let mut i = 0;
+    while let Some(rel) = html[i..].find(HEAD_OPEN) {
+        let open = i + rel;
+        body.push_str(&html[i..open]);
+        let mut depth = 1;
+        let mut j = open + HEAD_OPEN.len();
+        let inner_start = j;
+        let mut inner_end = html.len();
+        while depth > 0 {
+            let next_open = html[j..].find(HEAD_OPEN).map(|r| j + r);
+            let next_close = html[j..].find(HEAD_CLOSE).map(|r| j + r);
+            match (next_open, next_close) {
+                (Some(o), Some(c)) if o < c => {
+                    depth += 1;
+                    j = o + HEAD_OPEN.len();
+                }
+                (_, Some(c)) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        inner_end = c;
+                    }
+                    j = c + HEAD_CLOSE.len();
+                }
+                (_, None) => {
+                    j = html.len();
+                    break;
+                }
+            }
+        }
+        let inner = html[inner_start..inner_end]
+            .replace(HEAD_OPEN, "")
+            .replace(HEAD_CLOSE, "");
+        let (title, rest) = take_titles(&inner);
+        if title.is_some() {
+            split.title = title;
+        }
+        split.head.push_str(&keep_head_tags(&rest));
+        i = j;
+    }
+    body.push_str(&html[i..]);
+    let (title, body) = take_titles(&body);
+    if title.is_some() {
+        split.title = title;
+    }
+    (split, body)
+}
+
+/// Removes `<title>` elements outside `<svg>`; returns the last one's text.
+fn take_titles(html: &str) -> (Option<String>, String) {
+    let mut out = String::with_capacity(html.len());
+    let mut title = None;
+    let mut i = 0;
+    let mut svg_depth = 0usize;
+    let lower = html.to_ascii_lowercase();
+    while i < html.len() {
+        let next_title = lower[i..].find("<title").map(|r| i + r);
+        let next_svg = lower[i..].find("<svg").map(|r| i + r);
+        let next_svg_end = lower[i..].find("</svg").map(|r| i + r);
+        let next = [next_title, next_svg, next_svg_end]
+            .into_iter()
+            .flatten()
+            .min();
+        let Some(at) = next else { break };
+        if Some(at) == next_svg {
+            svg_depth += 1;
+            out.push_str(&html[i..at + 4]);
+            i = at + 4;
+            continue;
+        }
+        if Some(at) == next_svg_end {
+            svg_depth = svg_depth.saturating_sub(1);
+            out.push_str(&html[i..at + 5]);
+            i = at + 5;
+            continue;
+        }
+        let tag_ok = lower[at + 6..].starts_with(['>', ' ', '\t', '\n', '/']);
+        if svg_depth > 0 || !tag_ok {
+            out.push_str(&html[i..at + 6]);
+            i = at + 6;
+            continue;
+        }
+        let Some(gt) = html[at..].find('>').map(|r| at + r + 1) else {
+            break;
+        };
+        let Some(end) = lower[gt..].find("</title>").map(|r| gt + r) else {
+            break;
+        };
+        out.push_str(&html[i..at]);
+        title = Some(html[gt..end].to_owned());
+        i = end + "</title>".len();
+    }
+    out.push_str(&html[i..]);
+    (title, out)
+}
+
+/// Keeps only head content (meta, link, base, script, style, noscript).
+fn keep_head_tags(html: &str) -> String {
+    let mut out = String::new();
+    for (tag, start, end) in elements(html) {
+        if matches!(
+            tag.as_str(),
+            "meta" | "link" | "base" | "script" | "style" | "noscript"
+        ) {
+            out.push_str(&html[start..end]);
+        }
+    }
+    out
+}
+
+/// Top-level elements of an HTML fragment: name, start and end offsets.
+fn elements(html: &str) -> Vec<(String, usize, usize)> {
+    let mut out = Vec::new();
+    let lower = html.to_ascii_lowercase();
+    let mut i = 0;
+    while let Some(rel) = html[i..].find('<') {
+        let at = i + rel;
+        if html[at..].starts_with("<!--") {
+            i = html[at..].find("-->").map_or(html.len(), |r| at + r + 3);
+            continue;
+        }
+        let name: String = lower[at + 1..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect();
+        if name.is_empty() {
+            i = at + 1;
+            continue;
+        }
+        let Some(gt) = html[at..].find('>').map(|r| at + r + 1) else {
+            break;
+        };
+        let void = matches!(name.as_str(), "meta" | "link" | "base") || html[..gt].ends_with("/>");
+        let end = if void {
+            gt
+        } else {
+            let close = format!("</{name}");
+            match lower[gt..].find(&close) {
+                Some(r) => lower[gt + r..]
+                    .find('>')
+                    .map_or(html.len(), |e| gt + r + e + 1),
+                None => html.len(),
+            }
+        };
+        out.push((name, at, end));
+        i = end;
+    }
+    out
+}
+
+/// The identity of a head tag: tags with the same key replace each other.
+fn head_key(tag: &str, html: &str) -> Option<(String, bool)> {
+    let attr = |name: &str| attr_value(html, name);
+    match tag {
+        "meta" => {
+            if let Some(v) = attr("name") {
+                return Some((format!("name:{}", v.to_ascii_lowercase()), false));
+            }
+            if let Some(v) = attr("http-equiv") {
+                return Some((format!("http-equiv:{}", v.to_ascii_lowercase()), false));
+            }
+            if attr("charset").is_some() {
+                return Some(("charset".into(), false));
+            }
+            // A repeated property keeps every value (og:image).
+            attr("property").map(|v| (format!("property:{v}"), true))
+        }
+        "link" if attr("rel").is_some_and(|r| r.eq_ignore_ascii_case("canonical")) => {
+            Some(("canonical".into(), false))
+        }
+        "base" => Some(("base".into(), false)),
+        _ => None,
+    }
+}
+
+fn attr_value(tag_html: &str, name: &str) -> Option<String> {
+    let lower = tag_html.to_ascii_lowercase();
+    let end = lower.find('>').unwrap_or(lower.len());
+    let mut from = 0;
+    while let Some(rel) = lower[from..end].find(name) {
+        let at = from + rel;
+        let before_ok = at > 0 && lower.as_bytes()[at - 1].is_ascii_whitespace();
+        let rest = lower[at + name.len()..end].trim_start();
+        if before_ok && rest.starts_with('=') {
+            let vstart = end - rest.len() + 1;
+            let raw = tag_html[vstart..end].trim_start();
+            let v = if let Some(r) = raw.strip_prefix('"') {
+                r.split('"').next().unwrap_or("")
+            } else if let Some(r) = raw.strip_prefix('\'') {
+                r.split('\'').next().unwrap_or("")
+            } else {
+                raw.split(|c: char| c.is_whitespace() || c == '>' || c == '/')
+                    .next()
+                    .unwrap_or("")
+            };
+            return Some(v.to_owned());
+        }
+        from = at + name.len();
+    }
+    None
+}
+
+/// Merges request-time head content into the shell's `<head>` section
+/// (`head_section` is the document up to `</head>`).
+pub fn merge_head(head_section: &str, split: &HeadSplit) -> String {
+    if split.title.is_none() && split.head.is_empty() {
+        return head_section.to_owned();
+    }
+    let new_tags = elements(&split.head);
+    // Keys the page sets: the last of a repeated non-multi key wins.
+    let mut page_keys = std::collections::HashMap::new();
+    for (i, (tag, s, e)) in new_tags.iter().enumerate() {
+        if let Some((k, multi)) = head_key(tag, &split.head[*s..*e]) {
+            page_keys.insert(k, (i, multi));
+        }
+    }
+    let mut out = String::with_capacity(head_section.len() + split.head.len());
+    let head_open =
+        find_ci(head_section, "<head").and_then(|h| head_section[h..].find('>').map(|r| h + r + 1));
+    let Some(body_start) = head_open else {
+        return head_section.to_owned();
+    };
+    out.push_str(&head_section[..body_start]);
+    let baked = &head_section[body_start..];
+    let mut i = 0;
+    let mut had_title = false;
+    for (tag, s, e) in elements(baked) {
+        let html = &baked[s..e];
+        let drop = if tag == "title" {
+            had_title = true;
+            split.title.is_some()
+        } else {
+            head_key(&tag, html).is_some_and(|(k, _)| page_keys.contains_key(&k))
+        };
+        out.push_str(&baked[i..s]);
+        if drop {
+            if tag == "title"
+                && let Some(t) = &split.title
+            {
+                out.push_str(&format!("<title>{t}</title>"));
+            }
+        } else {
+            out.push_str(html);
+        }
+        i = e;
+    }
+    out.push_str(&baked[i..]);
+    if !had_title && let Some(t) = &split.title {
+        out.push_str(&format!("<title>{t}</title>\n"));
+    }
+    for (idx, (tag, s, e)) in new_tags.iter().enumerate() {
+        let html = &split.head[*s..*e];
+        if let Some((k, multi)) = head_key(tag, html)
+            && !multi
+            && page_keys.get(&k).is_some_and(|(last, _)| *last != idx)
+        {
+            continue;
+        }
+        if out.contains(html) {
+            continue;
+        }
+        out.push_str(html);
+        out.push('\n');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_holes() {
+        let s = Shell::parse(
+            "<html><head><title>x</title></head><body><div id=\"root\"><!--krate:hole:page-->old<!--/krate:hole:page--></div><script src=a.js></script></body></html>".into(),
+        );
+        let holes: Vec<_> = s.holes().collect();
+        assert_eq!(holes, vec![("page", false)]);
+        assert!(s.head_end().is_some());
+        assert!(s.text()[s.scripts_at()..].starts_with("<script"));
+        let Part::Hole { fallback, .. } = &s.parts[1] else {
+            panic!()
+        };
+        assert_eq!(s.slice(fallback), "old");
+    }
+
+    #[test]
+    fn deferred_holes() {
+        let s = Shell::parse("a<!--krate:hole:r1:defer-->wait<!--/krate:hole:r1-->b".into());
+        assert_eq!(s.holes().collect::<Vec<_>>(), vec![("r1", true)]);
+    }
+
+    #[test]
+    fn head_split_and_merge() {
+        let (split, body) = take_head(
+            "<main><!--krate-head--><title>Post 7</title><meta name=\"description\" content=\"seven\"><p>drop</p><!--/krate-head--><h1>7</h1></main>",
+        );
+        assert_eq!(split.title.as_deref(), Some("Post 7"));
+        assert_eq!(split.head, "<meta name=\"description\" content=\"seven\">");
+        assert_eq!(body, "<main><h1>7</h1></main>");
+        let merged = merge_head(
+            "<html><head>\n<title>Site</title>\n<meta name=\"description\" content=\"site\">\n<link rel=\"stylesheet\" href=\"/a.css\">\n",
+            &split,
+        );
+        assert!(merged.contains("<title>Post 7</title>"), "{merged}");
+        assert!(!merged.contains("content=\"site\""), "{merged}");
+        assert!(merged.contains("content=\"seven\""), "{merged}");
+        assert!(merged.contains("/a.css"));
+    }
+
+    #[test]
+    fn svg_titles_stay() {
+        let (split, body) = take_head("<svg><title>icon</title></svg><title>Page</title>");
+        assert_eq!(split.title.as_deref(), Some("Page"));
+        assert_eq!(body, "<svg><title>icon</title></svg>");
+    }
+}

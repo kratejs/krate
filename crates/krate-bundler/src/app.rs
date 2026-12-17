@@ -88,6 +88,9 @@ pub struct AppConfig {
     pub code_css: Option<String>,
     /// Earlier builds' pages, modules and bundles.
     pub cache: Option<Arc<dyn crate::cache::BuildCache>>,
+    /// API routes (`/api/users/[id]` and their module) and the middleware
+    /// module, bundled for the server's sidecar.
+    pub server_routes: crate::server::ServerRoutes,
 }
 
 impl AppConfig {
@@ -130,6 +133,7 @@ impl AppConfig {
             hosts: None,
             code_css: None,
             cache: None,
+            server_routes: Default::default(),
         }
     }
 
@@ -348,6 +352,16 @@ pub struct CompiledPage {
     pub islands: Vec<IslandUse>,
     /// Pages rendered per request get a server bundle.
     pub request_time: bool,
+    /// The page renders per request (SSR, ISR, streaming), so its document
+    /// is a shell whose body the server fills in: the build-time render
+    /// stays between `<!--krate:hole:page-->` markers as the fallback.
+    pub per_request: bool,
+    /// Runtime components the server renders per request into the page's
+    /// shell (the page itself stays prerendered). Empty when the whole
+    /// page renders per request.
+    pub holes: Vec<krate_renderer::html::RuntimeHole>,
+    /// The page streams because it renders runtime components.
+    pub streaming: bool,
     /// An async page (server component): no hydration entry of its own.
     pub server_only: bool,
     /// For an async page, its islands (see [`crate::server_islands`]).
@@ -370,6 +384,8 @@ pub struct AppOutput {
     /// The island bundle (Preact and React islands), when a page has one.
     pub islands: Option<BundleOutput>,
     pub server_bundles: Vec<crate::server::ServerBundle>,
+    /// The bundled API routes and middleware, relative to the output.
+    pub server_routes: crate::server::BuiltServerRoutes,
     /// Real React islands left to the browser, with the reason.
     pub client_only_islands: Vec<crate::react_ssr::ClientOnlyIsland>,
     pub diagnostics: Vec<Diagnostic>,
@@ -391,6 +407,8 @@ pub struct BuiltPage {
     pub stylesheets: Vec<String>,
     /// Islands by tier.
     pub islands: BTreeMap<Tier, usize>,
+    /// The page streams because it renders runtime components.
+    pub streaming: bool,
 }
 
 /// Loads the project modules that run on the Krate runtime; packages and
@@ -861,6 +879,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     } else {
         Vec::new()
     };
+    let server_routes = crate::server::build_server_routes(cfg, &compiler, bundler, &tiers)?;
     timings.push(("server", t4.elapsed()));
     diagnostics.sort_by(|a, b| (&a.file, a.line, &a.message).cmp(&(&b.file, b.line, &b.message)));
     diagnostics.dedup();
@@ -869,6 +888,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         client,
         islands: island_out,
         server_bundles,
+        server_routes,
         client_only_islands,
         diagnostics,
         timings,
@@ -1150,10 +1170,14 @@ fn compile_page(
     let mut ids = None;
     let rendered_icons = std::cell::RefCell::new(BTreeSet::new());
     let mut request_time = false;
+    let mut per_request = false;
+    let mut holes = Vec::new();
+    let mut streaming = false;
     if let Some(entry) = entry {
         let m = set.get(entry);
         let route = krate_frontend::graph::route_exports(m.program, m.source, m.path);
-        request_time = route.render_mode.0 != krate_frontend::graph::RenderMode::Ssg || server_only;
+        per_request = route.render_mode.0 != krate_frontend::graph::RenderMode::Ssg;
+        request_time = per_request || server_only;
         match krate_ir::compile_page_with(
             ctx,
             &alloc,
@@ -1196,12 +1220,30 @@ fn compile_page(
                 };
                 let (html, parts) = krate_renderer::html::render_document_parts(
                     ir.root,
-                    HtmlOptions::default(),
+                    HtmlOptions {
+                        runtime_holes: true,
+                        ..HtmlOptions::default()
+                    },
                     render_hooks_of,
                     ir.page,
                     layout_ids.len(),
                 );
                 body = html;
+                // Runtime components make a prerendered page a streaming one:
+                // only they render per request, unless one cannot be
+                // rendered on its own (then the whole page does).
+                if !parts.holes.is_empty() && !per_request && !server_only {
+                    per_request = true;
+                    request_time = true;
+                    streaming = true;
+                    if parts
+                        .holes
+                        .iter()
+                        .all(krate_renderer::html::RuntimeHole::standalone)
+                    {
+                        holes = parts.holes.clone();
+                    }
+                }
                 heads = parts.parts;
                 head = heads.concat();
                 diagnostics.extend(failed.into_inner());
@@ -1265,6 +1307,9 @@ fn compile_page(
         modules,
         islands: uses,
         request_time,
+        per_request,
+        holes,
+        streaming,
         server_only,
         server_islands,
         layout_children,
@@ -2020,6 +2065,9 @@ fn write_page(
             )
         }
     });
+    if c.per_request && c.holes.is_empty() {
+        body = format!("<!--krate:hole:page-->{body}<!--/krate:hole:page-->");
+    }
     let doc = Document {
         head: &c.head,
         heads: &c.heads,
@@ -2040,6 +2088,7 @@ fn write_page(
         island_scripts,
         stylesheets,
         islands: counts,
+        streaming: c.streaming,
     })
 }
 

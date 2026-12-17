@@ -40,7 +40,7 @@ use crate::images::{Images, Job};
 use crate::markdown::MarkdownEnv;
 
 /// Bump when the record format or what records mean changes.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const MISSING: &str = "missing";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

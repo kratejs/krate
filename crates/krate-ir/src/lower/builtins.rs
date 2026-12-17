@@ -66,6 +66,8 @@ impl<'a> Lowerer<'a, '_> {
         let mut children: Nodes<'a> = &[];
         let mut fallback: Nodes<'a> = &[];
         let mut render = Vec::new();
+        let mut suspense_shown = false;
+        let mut runtime = false;
         let mut data = BuiltinData::None;
         match kind {
             BuiltinKind::Head => {
@@ -78,12 +80,15 @@ impl<'a> Lowerer<'a, '_> {
                 // it suspends (a lazy component) or throws, React's static
                 // renderer writes the fallback instead.
                 self.suspense.push(false);
+                self.suspense_runtime.push(false);
                 let mut c = Vec::new();
                 self.lower_children(m, &el.children, scope, &mut c);
                 let suspended = self.suspense.pop().unwrap_or(false);
+                runtime = self.suspense_runtime.pop().unwrap_or(false);
+                suspense_shown = suspended;
                 children = self.nodes(c);
                 // A fallback that does not show calls no useId.
-                if suspended
+                if (suspended || runtime)
                     && let Some(f) = props.get("fallback")
                     && let Some(v) = f.value.clone()
                 {
@@ -259,6 +264,8 @@ impl<'a> Lowerer<'a, '_> {
             children,
             fallback,
             render,
+            suspended: suspense_shown,
+            runtime,
             data,
             span: el.span,
         })));

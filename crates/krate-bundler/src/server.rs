@@ -144,6 +144,91 @@ pub fn build_server_bundles(
     Ok(bundles)
 }
 
+const RUNTIME_TAGS: &str = "krate:runtime-server-tags";
+
+/// API routes and middleware to bundle for the server.
+#[derive(Clone, Debug, Default)]
+pub struct ServerRoutes {
+    /// `(route, module)`: `/api/users/[id]` and its source.
+    pub api: Vec<(String, PathBuf)>,
+    pub middleware: Option<PathBuf>,
+}
+
+/// The bundled API routes and middleware (paths relative to the output).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BuiltServerRoutes {
+    pub api: Vec<(String, String)>,
+    pub middleware: Option<String>,
+}
+
+/// The directory of API route and middleware bundles, relative to the
+/// output directory.
+pub const SERVER_ROUTES_DIR: &str = ".krate/server";
+
+/// Bundles the API routes and middleware for Node: one ES module each in
+/// `.krate/server`, sharing chunks, packages left to node_modules.
+pub fn build_server_routes(
+    cfg: &AppConfig,
+    compiler: &Arc<ClientCompiler>,
+    bundler: &dyn Bundler,
+    tiers: &Arc<crate::tiers::TierAnalyzer>,
+) -> Result<BuiltServerRoutes, Vec<Diagnostic>> {
+    let routes = &cfg.server_routes;
+    let dir = cfg.out_dir.join(SERVER_ROUTES_DIR);
+    let _ = std::fs::remove_dir_all(&dir);
+    if routes.api.is_empty() && routes.middleware.is_none() {
+        return Ok(BuiltServerRoutes::default());
+    }
+    let mut req = server_request(cfg, compiler);
+    req.resolve_hook = Some(Arc::new(crate::app::AliasHook::new(tiers.clone())));
+    req.entry_names = "[name].mjs".into();
+    let name_of = |i: usize, route: &str| {
+        let slug: String = route
+            .trim_start_matches('/')
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        format!("r{i}-{slug}")
+    };
+    for (i, (route, file)) in routes.api.iter().enumerate() {
+        req.entries.push(EntryPoint {
+            name: name_of(i, route),
+            module: file.to_string_lossy().into_owned(),
+        });
+    }
+    if let Some(m) = &routes.middleware {
+        req.entries.push(EntryPoint {
+            name: "middleware".into(),
+            module: m.to_string_lossy().into_owned(),
+        });
+    }
+    let out = bundler.bundle(&req)?;
+    for f in &out.files {
+        write_file(&dir.join(&f.path), &f.contents)?;
+    }
+    let file_of = |name: &str| -> Result<String, Vec<Diagnostic>> {
+        out.entry(name)
+            .map(|e| format!("{SERVER_ROUTES_DIR}/{}", e.path))
+            .ok_or_else(|| vec![Diagnostic::error(format!("no server bundle for {name}"))])
+    };
+    let mut built = BuiltServerRoutes::default();
+    for (i, (route, _)) in routes.api.iter().enumerate() {
+        built
+            .api
+            .push((route.clone(), file_of(&name_of(i, route))?));
+    }
+    if routes.middleware.is_some() {
+        built.middleware = Some(file_of("middleware")?);
+    }
+    Ok(built)
+}
+
 pub(crate) fn server_request(cfg: &AppConfig, compiler: &Arc<ClientCompiler>) -> BundleRequest {
     let mut req = BundleRequest::new(Platform::Node, &cfg.root);
     req.minify = false;
@@ -158,6 +243,17 @@ pub(crate) fn server_request(cfg: &AppConfig, compiler: &Arc<ClientCompiler>) ->
             "@krate/runtime/server/jsx-runtime".into(),
         ),
     ];
+    // `import { Head } from "@krate/runtime"` renders with the server
+    // renderer's tags (the client entry's are inert on the server).
+    req.virtual_modules.insert(
+        RUNTIME_TAGS.into(),
+        format!(
+            "export * from {:?};\nexport {{ Head, Suspense, Script, Style, Link, Image, Icon, SyntaxHighlight }} from \"@krate/runtime/server\";\n",
+            cfg.runtime_dist.join("index.js").to_string_lossy()
+        ),
+    );
+    req.alias
+        .push(("@krate/runtime$".into(), RUNTIME_TAGS.into()));
     req.self_resolve = runtime_self_resolve(&cfg.runtime_dist);
     req.external_packages = Some(vec!["@krate/runtime".into()]);
     req.transform = Some(Arc::new(StyleTransform {
@@ -182,5 +278,22 @@ pub(crate) fn server_entry(p: &CompiledPage) -> String {
     out.push_str(&format!(
         "/** Renders the page (in its layouts) to HTML. */\nexport function render(props = {{}}) {{\n  return renderToStringAsync({tree});\n}}\n"
     ));
+    if !p.holes.is_empty() {
+        // The runtime components of the shell, by hole id, with the props
+        // the build evaluated.
+        let mut table = String::new();
+        for (i, h) in p.holes.iter().enumerate() {
+            out.push_str(&format!("import * as H{i} from {:?};\n", h.module));
+            table.push_str(&format!(
+                "  {:?}: () => jsx(H{i}[{:?}], ({})),\n",
+                h.id,
+                h.export.as_deref().unwrap_or("default"),
+                h.props_js.as_deref().unwrap_or("{}")
+            ));
+        }
+        out.push_str(&format!(
+            "const __krateHoles = {{\n{table}}};\n/** Renders one runtime component of the shell. */\nexport function renderHole(id) {{\n  const h = __krateHoles[id];\n  if (!h) throw new Error(\"unknown hole \" + id);\n  return renderToStringAsync(h());\n}}\n"
+        ));
+    }
     out
 }

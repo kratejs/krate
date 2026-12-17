@@ -1,0 +1,24 @@
+//! The Krate production server (`krate serve`, `krate start`).
+//!
+//! A [`site::Site`] says what a URL names: a prerendered file, a
+//! request-time page (a shell with holes the JavaScript sidecar renders),
+//! an API route. [`site::BuiltSite`] reads a finished build; the dev server
+//! provides pages it compiles on demand and reuses the rest: the request
+//! pipeline ([`server`]), rendering and ISR ([`render`], [`isr`]), the
+//! sidecar ([`sidecar`]) and revalidation ([`revalidate`]).
+
+pub mod body;
+pub mod compress;
+pub mod files;
+pub mod isr;
+pub mod render;
+pub mod revalidate;
+pub mod rules;
+pub mod server;
+pub mod shell;
+pub mod sidecar;
+pub mod site;
+pub mod url;
+
+pub use server::{ServeOptions, Server, shutdown_signal};
+pub use site::{BuiltSite, Site};

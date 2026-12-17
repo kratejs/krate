@@ -375,7 +375,9 @@ impl KratePlugin {
     /// The alias target of a specifier.
     fn aliased(&self, spec: &str) -> Option<String> {
         self.alias.iter().find_map(|(from, to)| {
-            if spec == from {
+            if let Some(exact) = from.strip_suffix('$') {
+                (spec == exact).then(|| to.clone())
+            } else if spec == from {
                 Some(to.clone())
             } else {
                 spec.strip_prefix(from.as_str())
