@@ -468,12 +468,17 @@ impl<'a> Evaluator<'a, '_> {
     fn invalidate(&mut self, cell: Cell) {
         let mut work = vec![cell];
         while let Some((m, b)) = work.pop() {
+            // A constant primitive literal can be passed anywhere: it holds
+            // and aliases nothing.
+            let sem = self.module_rec(m).semantic;
+            if !sem.nodes().is_empty() && is_literal_const(sem, b) {
+                continue;
+            }
             if !self.module_rec_mut(m).unsafe_exports.insert(b) {
                 continue;
             }
             // An exported initializer may wrap or alias another import.
             // Conservatively follow its dependencies before folding them.
-            let sem = self.module_rec(m).semantic;
             if !sem.nodes().is_empty() {
                 for sym in sem.scoping().symbol_ids() {
                     if let Some((to, name)) = self.imported(m, sym)
@@ -565,5 +570,41 @@ impl<'a> Evaluator<'a, '_> {
             debug_assert!(matches!(d.kind, ObjectKind::Ordinary));
         }
         Ok(o)
+    }
+}
+
+/// True when `b` is a `const` whose initializer is a primitive literal
+/// (`export const MODE = "x"`): its value aliases nothing.
+fn is_literal_const(sem: &oxc_semantic::Semantic<'_>, b: Binding) -> bool {
+    let Binding::Local(sym) = b else {
+        return false;
+    };
+    let scoping = sem.scoping();
+    if !scoping
+        .symbol_flags(sym)
+        .contains(oxc_syntax::symbol::SymbolFlags::ConstVariable)
+    {
+        return false;
+    }
+    let AstKind::VariableDeclarator(d) = sem.nodes().kind(scoping.symbol_declaration(sym)) else {
+        return false;
+    };
+    let mut init = d.init.as_ref();
+    while let Some(Expression::TSAsExpression(e)) = init {
+        init = Some(&e.expression);
+    }
+    match init {
+        Some(
+            Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::BigIntLiteral(_),
+        ) => true,
+        Some(Expression::TemplateLiteral(t)) => t.expressions.is_empty(),
+        Some(Expression::UnaryExpression(u)) => {
+            matches!(u.argument, Expression::NumericLiteral(_))
+        }
+        _ => false,
     }
 }

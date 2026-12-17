@@ -187,3 +187,38 @@ fn sorting_a_copy_keeps_the_data() {
         "1"
     );
 }
+
+#[test]
+fn a_function_returning_part_of_the_data_keeps_it_known() {
+    let json = r#"export default { "apps": [{ "id": "a", "r": { "x": 1 } }, { "id": "b", "native": true, "r": { "x": 2 } }] };"#;
+    let data = "import raw from './data.json';\nexport const sites = raw.apps;\nexport const migrated = sites.filter((s) => !s.native);\nexport function result(id: string, t: string) { const app = (raw.apps as any[]).find((a) => a.id === id); return app.r[t]; }";
+    let fig = "import { result } from './data';\nexport const y = result('a', 'x');";
+    let page = "import { migrated } from './data';\nimport './fig';\nmigrated.length";
+    assert_eq!(
+        run(&[
+            ("page", page),
+            ("data", data),
+            ("fig", fig),
+            ("data.json", json)
+        ]),
+        "1"
+    );
+}
+
+#[test]
+fn passing_a_literal_constant_keeps_its_module_known() {
+    let json = r#"export default { "apps": [{ "id": "a" }, { "id": "b", "native": true }] };"#;
+    let data = "import raw from './data.json';\nexport const migrated = raw.apps.filter((s) => !s.native);\nexport function result(id, t, p) { return raw.apps.find((a) => a.id === id); }\nexport const STANDARD = 'x';";
+    // The constant goes to a function the linker cannot see into.
+    let fig = "import { result, STANDARD } from './data';\nexport function at(id) { return result(id, 'next', STANDARD); }";
+    let page = "import { migrated } from './data';\nimport './fig';\nmigrated.length";
+    assert_eq!(
+        run(&[
+            ("page", page),
+            ("data", data),
+            ("fig", fig),
+            ("data.json", json)
+        ]),
+        "1"
+    );
+}
