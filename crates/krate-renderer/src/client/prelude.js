@@ -327,11 +327,17 @@ export function el(type, props) {
 // and holds the nearest Suspense boundary meanwhile.
 function instantiate(node, virtual) {
   const owner = krateGetOwner();
-  const attempt = (v) => (v ? withVNodes(() => h(node.type, node.props)) : withDOM(() => h(node.type, node.props)));
+  let attempt;
+  const render = () => h((props) => {
+    attempt = krateGetOwner();
+    const type = node.type;
+    return type(props);
+  }, node.props);
   try {
-    return attempt(virtual);
+    return virtual ? withVNodes(render) : withDOM(render);
   } catch (err) {
-    if (isSuspend(err)) return placeholder(err.thenable, () => withOwner(owner, () => attempt(false)), owner);
+    if (attempt) krateUnmount(attempt);
+    if (isSuspend(err)) return placeholder(err.thenable, () => withOwner(owner, () => instantiate(node, false)), owner);
     if (routeError && routeError(err, owner, node.type)) return document.createComment('');
     throw err;
   }
@@ -348,18 +354,11 @@ function isSuspend(err) {
 function placeholder(thenable, retry, owner) {
   const marker = document.createComment('');
   const boundary = krateLookup(SUSPENSE, owner);
+  let disposed = false;
+  krateTrackNode(marker, () => { disposed = true; });
   const settle = () => {
-    let next;
-    try {
-      next = retry();
-    } catch (err) {
-      if (isSuspend(err)) {
-        err.thenable.then(settle, settle);
-        if (boundary) boundary.suspend(err.thenable);
-        return;
-      }
-      throw err;
-    }
+    if (disposed || !marker.parentNode) return;
+    const next = retry();
     krateRefsBatch(() => {
       const f = document.createDocumentFragment();
       withDOM(() => appendChild(f, next));
@@ -835,7 +834,7 @@ export function suspense(fallback, content) {
     };
     const swap = (show) => {
       const parent = s.parentNode;
-      if (!parent) return;
+      if (!parent || e.parentNode !== parent) return;
       if (!revealed) {
         if (!show) return;
         revealed = true;
