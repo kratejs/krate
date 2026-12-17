@@ -31,9 +31,6 @@ tree:
     builtin Suspense s9 None
       <p>
         "done"
-      fallback:
-        <p>
-          "loading"
     builtin SyntaxHighlight s10 Code { lang: Some("ts"), code: Some("const a = 1 < 2;"), highlight: None }
       <pre> class="chroma"
         <code> class="chroma language-ts"
