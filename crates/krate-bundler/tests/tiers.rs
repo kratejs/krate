@@ -630,3 +630,50 @@ export default function Page() { const n = read(); return <p>{n}</p>; }"#,
         "{diagnostics:?}"
     );
 }
+
+#[test]
+fn router_preserves_layout_island_through_navigation_and_back() {
+    let Some(browser) = browser() else { return };
+    let (root, cfg) = island_project("tier-navigation");
+    write(
+        &root,
+        "node_modules/fake-lib/index.js",
+        r#"import { jsx } from 'react/jsx-runtime';
+import { useState } from 'react';
+export function Counter() {
+  const [n,set] = useState(0);
+  return jsx('button', { id: 'keep', onClick: () => set(n+1), children: n });
+}"#,
+    );
+    write(
+        &root,
+        "src/pages/_layout.tsx",
+        r#"import { Counter } from 'fake-lib';
+export default function Layout(children) {return <main><Counter />{children}</main>}"#,
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"export default function Page(){return <a id="next" href="/other/">next</a>}"#,
+    );
+    write(
+        &root,
+        "src/pages/other.tsx",
+        r#"export default function Page(){return <p id="other">other</p>}"#,
+    );
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let result = smoke(
+        &cfg,
+        &browser,
+        serde_json::json!([{"path":"/","steps":[
+            {"click":"#keep"},{"text":"#keep","is":"1"},
+            {"eval":"window.first = document.getElementById('keep'), true","is":true},
+            {"click":"#next"},{"wait":"#other"},
+            {"eval":"window.first === document.getElementById('keep')","is":true},
+            {"text":"#keep","is":"1"},
+            {"eval":"history.back(), true","is":true},{"wait":"#next"},
+            {"click":"#keep"},{"text":"#keep","is":"2"}
+        ]}]),
+    );
+    assert_clean(&result);
+}

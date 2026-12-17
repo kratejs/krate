@@ -64,6 +64,7 @@ impl Builder {
             cfg.out_dir = abs(&self.config.out_dir);
         }
         cfg.minify = self.config.minify;
+        cfg.spa = self.config.spa.unwrap_or(true);
         cfg.react_islands = self.config.react.islands.clone();
         cfg.resolver = krate_frontend::Resolver::from_config(&self.config);
         Ok(cfg)

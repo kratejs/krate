@@ -27,14 +27,17 @@ function start(id, tier, props, node, schedule) {
   const load = entries[tier];
   if (!load) return;
   let gone = false;
-  let handle = null;
+  let handle = node.__krateHandle;
   let cancel;
   let stop;
   krateTrackNode(node, () => {
     gone = true;
     cancel?.();
     stop?.();
-    handle?.unmount();
+    if (!node.__krateKeep) {
+      handle?.unmount();
+      delete node.__krateHandle;
+    }
   });
   const mount = () => load().then((m) => {
     if (gone) return;
@@ -44,14 +47,15 @@ function start(id, tier, props, node, schedule) {
         const next = props();
         untrack(() => {
           if (handle) handle.update(next);
-          else handle = m.mount(id, node, next);
+          else node.__krateHandle = handle = m.mount(id, node, next);
         });
       });
     } finally {
       krateSetOwner(p);
     }
   });
-  if (schedule === 'idle' && window.requestIdleCallback) {
+  if (handle) mount();
+  else if (schedule === 'idle' && window.requestIdleCallback) {
     const task = requestIdleCallback(mount, { timeout: 2000 });
     cancel = () => cancelIdleCallback(task);
   } else if (schedule === 'idle') {

@@ -51,6 +51,7 @@ pub struct AppConfig {
     /// krate-features.json).
     pub runtime_dist: PathBuf,
     pub minify: bool,
+    pub spa: bool,
     /// `react.islands`: packages that run on real React.
     pub react_islands: Vec<String>,
     /// Write `.krate/server-bundles` for pages rendered per request.
@@ -72,6 +73,7 @@ impl AppConfig {
             runtime_dist: runtime_dist.into(),
             root,
             minify: true,
+            spa: true,
             react_islands: Vec::new(),
             server_bundles: true,
             island_ssr: true,
@@ -176,6 +178,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 #[derive(Clone, Debug)]
 pub struct IslandUse {
     pub island: Island,
+    pub react_key: Option<String>,
     /// The placeholder in the page's HTML.
     pub key: String,
     /// The captured bindings as a JavaScript object, when all are known at
@@ -387,6 +390,9 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
     let (prelude, prelude_names) = krate_renderer::runtime::trimmed_prelude(&usage.names);
     let mut usage = usage;
     usage.names.extend(prelude_names);
+    if cfg.spa {
+        usage.names.insert("disposeNode".into());
+    }
     compiler.seal_facade(usage.names.clone());
     let facade = runtime_facade(&usage, &manifest, &cfg.runtime_dist).map_err(|missing| {
         vec![Diagnostic::error(format!(
@@ -423,10 +429,18 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
             })
             .collect();
         req.virtual_modules
-            .insert(id.clone(), hydration_entry(c, &island_entries));
+            .insert(id.clone(), hydration_entry(c, &island_entries, cfg.spa));
         req.entries.push(EntryPoint {
             name: c.page.slug.clone(),
             module: id,
+        });
+    }
+    if cfg.spa && !req.entries.is_empty() {
+        req.virtual_modules
+            .insert("krate:router".into(), include_str!("js/router.js").into());
+        req.entries.push(EntryPoint {
+            name: "krate-router".into(),
+            module: "krate:router".into(),
         });
     }
     let client = if req.entries.is_empty() {
@@ -650,6 +664,7 @@ fn compile_page(
                     let props = server_props(island, x);
                     uses_cell.borrow_mut().push(IslandUse {
                         island: island.clone(),
+                        react_key: x.key.map(str::to_owned),
                         key: key.clone(),
                         props,
                     });
@@ -670,6 +685,7 @@ fn compile_page(
         if !uses.iter().any(|u| u.island.id == i.id) {
             uses.push(IslandUse {
                 island: i.clone(),
+                react_key: None,
                 key: String::new(),
                 props: None,
             });
@@ -772,7 +788,7 @@ fn server_props(island: &Island, x: &krate_ir::ir::External<'_>) -> Option<Strin
 
 /// The page's hydration entry: hydrates #root with its layouts and page,
 /// after telling the island hosts where their entries are.
-fn hydration_entry(c: &CompiledPage, island_entries: &BTreeMap<Tier, String>) -> String {
+fn hydration_entry(c: &CompiledPage, island_entries: &BTreeMap<Tier, String>, spa: bool) -> String {
     let mut out = String::new();
     let ids = c.ids.as_ref().filter(|i| !i.is_empty());
     out.push_str("import { hydrateRoot, el");
@@ -792,6 +808,9 @@ fn hydration_entry(c: &CompiledPage, island_entries: &BTreeMap<Tier, String>) ->
         "import Page from {:?};\n",
         c.page.source.to_string_lossy()
     ));
+    if spa {
+        out.push_str("import { disposeNode } from 'krate:runtime';\nexport function mount() {\n");
+    }
     if !island_entries.is_empty() {
         let loaders: Vec<String> = island_entries
             .iter()
@@ -819,6 +838,9 @@ fn hydration_entry(c: &CompiledPage, island_entries: &BTreeMap<Tier, String>) ->
             serde_json::to_string(ids).unwrap_or_default()
         )),
         None => out.push_str(&format!("{call};\n")),
+    }
+    if spa {
+        out.push_str("return () => disposeNode(document.getElementById('root'));\n}\n");
     }
     out
 }
@@ -1025,13 +1047,29 @@ fn write_page(
                 .ok_or_else(|| vec![Diagnostic::error(format!("no entry for {}", c.page.route))])?,
         )
     };
-    let scripts = entry.map_or_else(Vec::new, |e| client.static_closure(&e.path));
+    let router = entry.and_then(|_| client.entry("krate-router"));
+    let mut scripts = router.map_or_else(Vec::new, |e| client.static_closure(&e.path));
+    if let Some(e) = entry {
+        for file in client.static_closure(&e.path) {
+            if !scripts.contains(&file) {
+                scripts.push(file);
+            }
+        }
+    }
     let mut island_scripts = Vec::new();
+    let mut eager = Vec::new();
     let mut counts = BTreeMap::new();
     for tier in [Tier::Preact, Tier::React] {
         let Some(out) = islands else { break };
         if let Some(f) = out.entry(&format!("islands-{}-{}", tier.as_str(), c.page.slug)) {
+            let preload = c
+                .islands
+                .iter()
+                .any(|u| u.island.tier == tier && !u.island.deferred);
             for s in out.static_closure(&f.path) {
+                if preload && !eager.contains(&s) {
+                    eager.push(s.clone());
+                }
                 if !island_scripts.contains(&s) {
                     island_scripts.push(s);
                 }
@@ -1105,8 +1143,18 @@ fn write_page(
                     .unwrap_or_default(),
             ),
         };
+        let mut identity = String::new();
+        if let Some(key) = &u.react_key {
+            identity.push_str(&format!(" data-key=\"{}\"", krate_diag::escape::html(key)));
+        }
+        if let Some(props) = &u.props {
+            identity.push_str(&format!(
+                " data-props=\"{:x}\"",
+                Sha256::digest(props.as_bytes())
+            ));
+        }
         let host = format!(
-            "<krate-island data-island=\"{}\" style=\"display:contents\"{attrs}>{inner}</krate-island>",
+            "<krate-island data-island=\"{}\" style=\"display:contents\"{identity}{attrs}>{inner}</krate-island>",
             u.island.id
         );
         body = body.replacen(&placeholder, &host, 1);
@@ -1114,13 +1162,22 @@ fn write_page(
 
     let mut head = String::new();
     for s in &stylesheets {
-        head.push_str(&format!("<link rel=\"stylesheet\" href=\"/{s}\">\n"));
+        head.push_str(&format!(
+            "<link rel=\"stylesheet\" href=\"/{s}\" data-krate-style>\n"
+        ));
     }
-    for s in scripts.iter().skip(1) {
+    for s in scripts.iter().skip(1).chain(&eager) {
         head.push_str(&format!("<link rel=\"modulepreload\" href=\"/{s}\">\n"));
     }
     let script = entry.map_or_else(String::new, |e| {
-        format!("<script type=\"module\" src=\"/{}\"></script>\n", e.path)
+        if let Some(router) = router {
+            format!(
+                "<script type=\"module\" src=\"/{}\" data-krate-page=\"/{}\"></script>\n",
+                router.path, e.path
+            )
+        } else {
+            format!("<script type=\"module\" src=\"/{}\"></script>\n", e.path)
+        }
     });
     let html = format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n<title>Krate App</title>\n{head}</head>\n<body>\n<div id=\"root\">{body}</div>\n{script}</body>\n</html>\n"

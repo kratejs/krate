@@ -700,7 +700,13 @@ impl<'a> Lowerer<'a, '_> {
                 self.lower_children(m, &el.children, scope, &mut children);
                 let slot = self.slot();
                 let captures = self.captures(m, el, scope);
+                let key = props
+                    .key
+                    .as_ref()
+                    .and_then(|v| self.ev(m).to_js_string(v).ok())
+                    .map(|s| self.str(&s));
                 out.push(Node::External(self.alloc.alloc(External {
+                    key,
                     slot,
                     module: self.module(m).path,
                     captures,

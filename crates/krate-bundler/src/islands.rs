@@ -55,6 +55,7 @@ pub struct Island {
     pub captures: Vec<String>,
     /// `client:fallback` text.
     pub fallback: Option<String>,
+    pub deferred: bool,
 }
 
 /// A module after extraction.
@@ -397,6 +398,7 @@ pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
             props: prop_names,
             captures,
             fallback,
+            deferred: !schedule.is_empty(),
         });
     }
     // Imports only the islands used are dropped from the Krate module:

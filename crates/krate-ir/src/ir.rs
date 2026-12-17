@@ -494,6 +494,7 @@ pub enum BuiltinData<'a> {
 /// A component from another module.
 #[derive(Clone, Copy, Debug)]
 pub struct External<'a> {
+    pub key: Option<&'a str>,
     pub slot: SlotId,
     /// The path of the module whose JSX this is.
     pub module: &'a str,
