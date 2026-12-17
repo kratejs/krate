@@ -26,7 +26,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use krate_diag::Diagnostic;
-use oxc_allocator::Allocator;
+use oxc_allocator::{Allocator, CloneIn};
 use oxc_ast::ast::*;
 use oxc_ast_visit::VisitMut;
 use oxc_codegen::Codegen;
@@ -106,6 +106,61 @@ pub fn compile_module(path: &str, source: &str) -> Result<ClientModule, Vec<Diag
     let mutable = scan::mutable_module_bindings(&semantic);
     let contexts = scan::context_bindings(&program, &semantic, &imports);
     let (local_imports, package_imports) = import_bindings(&program);
+    let mut row_functions = rustc_hash::FxHashMap::default();
+    let scope = semantic.scoping();
+    for node in semantic.nodes().iter() {
+        let oxc_ast::AstKind::CallExpression(call) = node.kind() else {
+            continue;
+        };
+        let Some(member) = call.callee.as_member_expression() else {
+            continue;
+        };
+        if member.static_property_name().and_then(|n| n.as_str()) != Some("map") {
+            continue;
+        }
+        let [Argument::Identifier(id)] = call.arguments.as_slice() else {
+            continue;
+        };
+        let Some(sym) = id
+            .reference_id
+            .get()
+            .and_then(|r| scope.get_reference(r).symbol_id())
+        else {
+            continue;
+        };
+        if row_functions.contains_key(&sym) {
+            continue;
+        }
+        if scope.symbol_is_mutated(sym) {
+            continue;
+        }
+        let decl = semantic.nodes().kind(scope.symbol_declaration(sym));
+        let callback = match decl {
+            oxc_ast::AstKind::Function(f) if !f.r#async && !f.generator && f.body.is_some() => {
+                let body = f.body.as_ref().expect("body");
+                if !matches!(body.statements.as_slice(), [Statement::ReturnStatement(_)]) {
+                    continue;
+                }
+                Expression::new_arrow_function_expression(
+                    f.span,
+                    false,
+                    None,
+                    f.params.clone_in_with_semantic_ids(&alloc),
+                    None,
+                    ArrowFunctionBody::FunctionBody(body.clone_in_with_semantic_ids(&alloc)),
+                    &build::Gen::new(&alloc),
+                )
+            }
+            oxc_ast::AstKind::VariableDeclarator(d) => {
+                let Some(e @ Expression::ArrowFunctionExpression(_)) = d.init.as_ref() else {
+                    continue;
+                };
+                e.clone_in_with_semantic_ids(&alloc)
+            }
+            _ => continue,
+        };
+        row_functions.insert(sym, callback);
+    }
     let scoping = semantic.into_scoping();
 
     let mut lw = lower::Lower::new(
@@ -118,6 +173,7 @@ pub fn compile_module(path: &str, source: &str) -> Result<ClientModule, Vec<Diag
         path,
         source,
     );
+    lw.row_functions = row_functions;
     lw.local_imports = local_imports;
     lw.package_imports = package_imports;
     lw.visit_program(&mut program);

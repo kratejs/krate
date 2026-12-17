@@ -861,6 +861,42 @@ impl<'a> Lower<'a, '_> {
         c.arguments.len() == 1 && c.arguments[0].as_expression().is_some()
     }
 
+    fn can_inline_row(&self, callback: &Expression<'a>, id: &IdentifierReference<'a>) -> bool {
+        use oxc_span::GetSpan;
+        struct Captures<'s> {
+            scope: &'s oxc_semantic::Scoping,
+            target: oxc_syntax::scope::ScopeId,
+            span: oxc_span::Span,
+            safe: bool,
+        }
+        impl<'a> oxc_ast_visit::Visit<'a> for Captures<'_> {
+            fn visit_this_expression(&mut self, _: &ThisExpression) {
+                self.safe = false;
+            }
+            fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+                let sym = id
+                    .reference_id
+                    .get()
+                    .and_then(|r| self.scope.get_reference(r).symbol_id());
+                if !sym.is_some_and(|s| self.span.contains_inclusive(self.scope.symbol_span(s))) {
+                    self.safe &= id.name != "arguments"
+                        && self.scope.find_binding(self.target, id.name) == sym;
+                }
+            }
+        }
+        let Some(reference) = id.reference_id.get() else {
+            return false;
+        };
+        let mut check = Captures {
+            scope: self.scoping,
+            target: self.scoping.get_reference(reference).scope_id(),
+            span: callback.span(),
+            safe: true,
+        };
+        oxc_ast_visit::Visit::visit_expression(&mut check, callback);
+        check.safe
+    }
+
     /// `items.map(fn)`: a keyed list. An expression-bodied callback gets
     /// its item and index as getters (rows update in place); any other
     /// callback gets plain values and a changed row is rendered again.
@@ -876,6 +912,38 @@ impl<'a> Lower<'a, '_> {
             .as_expression_mut()
             .map(|x| x.take_in(&self.g))
             .expect("callback");
+        let cb = match cb {
+            Expression::Identifier(ref id) => {
+                let candidate = self
+                    .symbol_of(id)
+                    .and_then(|sym| self.row_functions.get(&sym))
+                    .filter(|e| self.can_inline_row(e, id))
+                    .map(|e| self.clone_expr(e));
+                match candidate {
+                    Some(Expression::ArrowFunctionExpression(a))
+                        if self.list_key(&a.body).is_some() =>
+                    {
+                        Expression::ArrowFunctionExpression(a)
+                    }
+                    _ => cb,
+                }
+            }
+            Expression::FunctionExpression(mut f)
+                if !f.r#async && !f.generator && f.body.is_some() =>
+            {
+                let body = ArrowFunctionBody::FunctionBody(f.body.take().expect("body"));
+                Expression::new_arrow_function_expression(
+                    f.span,
+                    false,
+                    None,
+                    f.unbox().params,
+                    None,
+                    body,
+                    &self.g,
+                )
+            }
+            other => other,
+        };
         let f = self.cl("list");
         match cb {
             Expression::ArrowFunctionExpression(mut a) => {
@@ -1001,7 +1069,64 @@ impl<'a> Lower<'a, '_> {
             if let JSXAttributeItem::Attribute(at) = a
                 && at.name.as_identifier().is_some_and(|n| n.name == "key")
             {
-                return self.attr_expr(at.value.as_ref());
+                let mut key = self.attr_expr(at.value.as_ref())?;
+                if let ArrowFunctionBody::FunctionBody(block) = body {
+                    if let Expression::Identifier(id) = &key
+                        && let Some(sym) = self.symbol_of(id)
+                        && block.span.contains_inclusive(self.scoping.symbol_span(sym))
+                    {
+                        let init = block.statements.iter().find_map(|s| {
+                            let Statement::VariableDeclaration(d) = s else {
+                                return None;
+                            };
+                            if d.kind != VariableDeclarationKind::Const {
+                                return None;
+                            }
+                            d.declarations.iter().find_map(|v| match &v.id {
+                                BindingPattern::BindingIdentifier(i)
+                                    if i.symbol_id.get() == Some(sym) =>
+                                {
+                                    v.init.as_ref()
+                                }
+                                _ => None,
+                            })
+                        })?;
+                        if !matches!(
+                            init,
+                            Expression::Identifier(_) | Expression::StaticMemberExpression(_)
+                        ) {
+                            return None;
+                        }
+                        key = self.clone_expr(init);
+                    }
+                    struct Locals<'s> {
+                        scope: &'s oxc_semantic::Scoping,
+                        span: oxc_span::Span,
+                        found: bool,
+                    }
+                    impl<'a> oxc_ast_visit::Visit<'a> for Locals<'_> {
+                        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+                            if let Some(sym) = id
+                                .reference_id
+                                .get()
+                                .and_then(|r| self.scope.get_reference(r).symbol_id())
+                            {
+                                self.found |=
+                                    self.span.contains_inclusive(self.scope.symbol_span(sym));
+                            }
+                        }
+                    }
+                    let mut locals = Locals {
+                        scope: self.scoping,
+                        span: block.span,
+                        found: false,
+                    };
+                    oxc_ast_visit::Visit::visit_expression(&mut locals, &key);
+                    if locals.found {
+                        return None;
+                    }
+                }
+                return Some(key);
             }
         }
         None
