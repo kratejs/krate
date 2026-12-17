@@ -600,6 +600,11 @@ pub fn id_sites(
     use oxc_ast::AstKind;
     use std::hash::{Hash, Hasher};
 
+    let path = path.replace('\\', "/");
+    let relative = path
+        .split_once("/src/")
+        .map_or(path.as_str(), |(_, rest)| rest);
+    let relative = relative.strip_prefix("src/").unwrap_or(relative);
     let nodes = semantic.nodes();
     let mut ordinals = rustc_hash::FxHashMap::default();
     let mut sites = rustc_hash::FxHashMap::default();
@@ -611,7 +616,7 @@ pub fn id_sites(
             continue;
         }
         let mut hash = rustc_hash::FxHasher::default();
-        std::path::Path::new(path).file_name().hash(&mut hash);
+        relative.hash(&mut hash);
         for ancestor in nodes.ancestor_kinds(node.id()) {
             match ancestor {
                 AstKind::Function(f) => f.id.as_ref().map(|id| id.name.as_str()).hash(&mut hash),

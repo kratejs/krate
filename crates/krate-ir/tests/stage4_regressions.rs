@@ -236,3 +236,30 @@ fn unknown_context_does_not_suspend() {
     );
     assert!(!out.contains("waiting"), "{out}");
 }
+
+#[test]
+fn id_sites_distinguish_layout_paths_and_skip_only_ambiguous_instances() {
+    use krate_ir::{Module, compile_page};
+    use oxc_allocator::Allocator;
+    let ctx = context();
+    let alloc = Allocator::default();
+    let parse = |path, src| Module::parse(&alloc, path, src, &ctx.tiers).unwrap();
+    let layout = "import {useId} from 'react'; export default function Layout({children}) {const id=useId(); return <div id={id}>{children}</div>}";
+    let outer = parse("/app/src/pages/_layout.tsx", layout);
+    let inner = parse("/app/src/pages/docs/_layout.tsx", layout);
+    let page = parse(
+        "src/pages/docs/index.tsx",
+        r#"import {useId} from 'react';
+function Field(){const id=useId(); return <input id={id}/>}
+function Other(){const id=useId(); return <span id={id}/>}
+export default function Page(){return <main>{unknown && <Field/>}<Field/><Other/></main>}"#,
+    );
+    let ir = compile_page(&ctx, &alloc, &page, &[&outer, &inner]).unwrap();
+    assert!(ir.unresolved > 0);
+    let ids = ir.ids().unwrap();
+    assert_eq!(ids.len(), 3, "{ids:?}");
+    assert_ne!(
+        ids[0].split_once(':').unwrap().0,
+        ids[1].split_once(':').unwrap().0
+    );
+}

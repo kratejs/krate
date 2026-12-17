@@ -322,6 +322,7 @@ impl<'a> Lowerer<'a, '_> {
         }
         if taken.is_none() {
             self.unresolved += 1;
+            self.unknown_regions.push((m, el.span));
         }
         let region = self.region(&deps, expr, expr.map_or(el.span, GetSpan::span));
         out.push(Node::Cond(self.alloc.alloc(Cond {
@@ -379,6 +380,7 @@ impl<'a> Lowerer<'a, '_> {
             Some((items, keyed)) => (Initial::Known(items), keyed),
             None => {
                 self.unresolved += 1;
+                self.unknown_regions.push((m, el.span));
                 (Initial::Unknown, false)
             }
         };

@@ -674,6 +674,7 @@ impl<'a> Lowerer<'a, '_> {
                             let region = self.region(&deps, None, el.span);
                             if !ok {
                                 self.unresolved += 1;
+                                self.unknown_regions.push((m, el.span));
                             }
                             let initial = if ok {
                                 Initial::Known(self.nodes(nodes))
@@ -1067,6 +1068,7 @@ impl<'a> Lowerer<'a, '_> {
         let region = self.region(deps, Some(e), e.span());
         let Some(v) = v else {
             self.unresolved += 1;
+            self.unknown_regions.push((m, e.span()));
             out.push(Node::DynText(self.alloc.alloc(DynText {
                 region,
                 initial: Initial::Unknown,
@@ -1095,6 +1097,7 @@ impl<'a> Lowerer<'a, '_> {
             None => {
                 self.unsupported(e.span(), "value cannot be rendered as a child");
                 self.unresolved += 1;
+                self.unknown_regions.push((m, e.span()));
                 Initial::Unknown
             }
         };
@@ -1152,6 +1155,7 @@ impl<'a> Lowerer<'a, '_> {
             }
             None => {
                 self.unresolved += 1;
+                self.unknown_regions.push((m, whole.span()));
                 Initial::Unknown
             }
         };
@@ -1179,6 +1183,7 @@ impl<'a> Lowerer<'a, '_> {
             Some((items, keyed)) => (Initial::Known(items), keyed),
             None => {
                 self.unresolved += 1;
+                self.unknown_regions.push((m, e.span()));
                 (Initial::Unknown, false)
             }
         };

@@ -108,7 +108,8 @@ pub(crate) struct Lowerer<'a, 'm> {
     /// One realm for all of them.
     evaluator: Evaluator<'a, 'm>,
     /// Imports linked to another module of the set: (module, specifier).
-    linked: rustc_hash::FxHashSet<(usize, &'a str)>,
+    linked: rustc_hash::FxHashMap<(usize, &'a str), usize>,
+    unknown_regions: Vec<(usize, Span)>,
     host: Shared<'a>,
     frames: Vec<Frame<'a>>,
     next_slot: u32,
@@ -259,7 +260,11 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             alloc,
             hosts,
             mods: modules.to_vec(),
-            linked: links.iter().map(|l| (l.from, l.specifier)).collect(),
+            linked: links
+                .iter()
+                .map(|l| ((l.from, l.specifier), l.to))
+                .collect(),
+            unknown_regions: Vec::new(),
             evaluator,
             host,
             frames: Vec::new(),
@@ -493,13 +498,76 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         v
     }
 
-    fn finish(self, root: Nodes<'a>) -> PageIr<'a> {
+    // An unresolved subtree can consume ids from later instances of the same hooks.
+    fn discard_ambiguous_ids(&mut self, ids: &mut Vec<String>) {
+        if ids.is_empty() || self.unknown_regions.is_empty() {
+            return;
+        }
+        let host = self.host.borrow();
+        let mut seen = rustc_hash::FxHashSet::default();
+        let mut skip = rustc_hash::FxHashSet::default();
+        while let Some((m, span)) = self.unknown_regions.pop() {
+            if !seen.insert((m, span.start, span.end)) {
+                continue;
+            }
+            for (offset, site) in &host.id_sites[m] {
+                if (span.start..span.end).contains(offset) {
+                    skip.insert(site.as_str());
+                }
+            }
+            let module = self.mods[m];
+            let scopes = module.semantic.scoping();
+            let nodes = module.semantic.nodes();
+            for node in nodes.iter() {
+                let oxc_ast::AstKind::IdentifierReference(id) = node.kind() else {
+                    continue;
+                };
+                if !span.contains_inclusive(id.span) {
+                    continue;
+                }
+                let Some(sym) = id
+                    .reference_id
+                    .get()
+                    .and_then(|r| scopes.get_reference(r).symbol_id())
+                else {
+                    continue;
+                };
+                if let Some(import) = module.imports.get(sym) {
+                    if let Some(&target) = self.linked.get(&(m, import.source)) {
+                        for component in self.mods[target].components.iter() {
+                            if !matches!(import.imported, Imported::Named(name) if component.name != name)
+                            {
+                                self.unknown_regions
+                                    .push((target, component.function.span()));
+                            }
+                        }
+                    }
+                } else {
+                    let decl = nodes.kind(scopes.symbol_declaration(sym));
+                    if matches!(
+                        decl,
+                        oxc_ast::AstKind::Function(_) | oxc_ast::AstKind::VariableDeclarator(_)
+                    ) {
+                        self.unknown_regions.push((m, decl.span()));
+                    }
+                }
+            }
+        }
+        ids.retain(|entry| {
+            entry
+                .split_once(':')
+                .is_none_or(|(site, _)| !skip.contains(site))
+        });
+    }
+
+    fn finish(mut self, root: Nodes<'a>) -> PageIr<'a> {
         let mut cells = self.host.borrow().cells.clone();
         for c in &mut cells {
             c.name = cell_name(self.mods[c.module as usize], c.span);
         }
         let cells = self.alloc.alloc_slice_copy(&cells);
-        let server_ids = std::mem::take(&mut self.host.borrow_mut().ids);
+        let mut server_ids = std::mem::take(&mut self.host.borrow_mut().ids);
+        self.discard_ambiguous_ids(&mut server_ids);
         PageIr {
             root,
             cells,
@@ -625,7 +693,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
 
     /// Whether an import of module `m` is linked to a module of the page.
     pub(crate) fn is_linked(&self, m: usize, source: &str) -> bool {
-        self.linked.contains(&(m, source))
+        self.linked.contains_key(&(m, source))
     }
 
     pub(crate) fn module(&self, m: usize) -> &'m Module<'a> {
@@ -846,6 +914,9 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             host.current = prev;
             host.local_ids = prev_ids;
         }
+        if partial && let Some(component) = comp {
+            self.unknown_regions.push((m, component.function.span()));
+        }
         self.frames.pop();
         match boundary_kind {
             Some(BoundaryKind::Island) => self.island_depth -= 1,
@@ -978,6 +1049,10 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         out: &mut Vec<Node<'a>>,
     ) {
         self.unresolved += 1;
+        if let Some(frame) = self.frames.last() {
+            self.unknown_regions
+                .push((frame.module, expr.map_or(span, GetSpan::span)));
+        }
         let region = self.region(&[], expr, span);
         out.push(Node::DynChild(self.alloc.alloc(DynChild {
             region,
