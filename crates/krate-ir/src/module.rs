@@ -116,6 +116,13 @@ impl<'a> Module<'a> {
         self.module_calls.contains(&span.start)
     }
 
+    /// 1-based column (in characters) of an offset.
+    pub fn col_of(&self, offset: u32) -> usize {
+        let end = (offset as usize).min(self.source.len());
+        let line_start = self.source[..end].rfind('\n').map_or(0, |i| i + 1);
+        self.source[line_start..end].chars().count() + 1
+    }
+
     /// 1-based line of an offset.
     pub fn line_of(&self, offset: u32) -> usize {
         let end = (offset as usize).min(self.source.len());

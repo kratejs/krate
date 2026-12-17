@@ -357,11 +357,12 @@ impl Images {
         else {
             return Ok(None);
         };
+        let (file, line, col) = tag_position(&self.root, tag, file);
         let at = |msg: String, hint: &str| {
             Box::new(
                 Diagnostic::error(msg)
-                    .with_code("KR8803")
-                    .with_span(file, 0, 0)
+                    .with_code("KR8801")
+                    .with_span(file.clone(), line, col)
                     .with_hint(hint.to_owned()),
             )
         };
@@ -383,10 +384,10 @@ impl Images {
             return Ok(None);
         }
         let Some(src) = src else {
-            return Err(at(
+            return Err(Box::new((*at(
                 "<Image> src is not known at build time".into(),
                 "use a string literal, a const initialised with one, or an imported image; for a src known only in the browser render a plain <img>",
-            ));
+            )).with_code("KR8803")));
         };
         let req_w = width
             .and_then(|w| w.trim().parse::<f64>().ok())
@@ -419,9 +420,12 @@ impl Images {
         } else if self.opts.unoptimized || is_passthrough(src) {
             None
         } else {
-            let path = self
-                .resolve(src)
-                .map_err(|m| at(m, "a src starting with / is a file of the public directory"))?;
+            let path = self.resolve(src).map_err(|m| {
+                at(
+                    m,
+                    "check the path: a src starting with / is relative to the public directory",
+                )
+            })?;
             let job = Job {
                 path,
                 req: (req_w, req_h),
@@ -1485,4 +1489,17 @@ mod tests {
         let back = image::load_from_memory(&png).unwrap().to_rgba8();
         assert_eq!(back, img);
     }
+}
+
+/// Where a built-in tag is written: its module relative to the project
+/// (else `fallback`), line and column.
+pub(crate) fn tag_position(root: &Path, tag: &Builtin<'_>, fallback: &str) -> (String, i64, i64) {
+    if tag.module.is_empty() || tag.line == 0 {
+        return (fallback.to_owned(), 0, 0);
+    }
+    let file = Path::new(tag.module).strip_prefix(root).map_or_else(
+        |_| tag.module.to_owned(),
+        |r| r.to_string_lossy().replace('\\', "/"),
+    );
+    (file, tag.line as i64, tag.col as i64)
 }

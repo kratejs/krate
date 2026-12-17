@@ -227,11 +227,12 @@ impl Icons {
         let Some(name) = name else {
             return Ok(None);
         };
+        let (file, line, col) = crate::images::tag_position(&self.root, tag, file);
         let icon = self.resolve(name).map_err(|e| {
             Box::new(
                 Diagnostic::error(format!("<Icon name={name:?}> could not be resolved: {e}"))
-                    .with_code("KR8804")
-                    .with_span(file, 0, 0)
+                    .with_code("KR8840")
+                    .with_span(file.clone(), line, col)
                     .with_hint("add icons/<name>.svg for a local icon, or check the set:name (such as lucide:home) and access to api.iconify.design; fetched icons are cached under .krate/cache/icons"),
             )
         })?;

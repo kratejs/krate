@@ -490,6 +490,11 @@ pub struct Builtin<'a> {
     /// (`src`, `name`, `lang`, the code of `<SyntaxHighlight>`).
     pub data: BuiltinData<'a>,
     pub span: Span,
+    /// The module the tag is written in, and its 1-based line and column
+    /// there (for diagnostics).
+    pub module: &'a str,
+    pub line: u32,
+    pub col: u32,
 }
 
 /// Inputs a later stage needs to finish a built-in tag.

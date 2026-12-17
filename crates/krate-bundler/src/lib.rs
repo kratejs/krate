@@ -30,6 +30,7 @@ mod decorators;
 mod html_min;
 pub mod islands;
 mod links;
+mod lints;
 pub mod params;
 pub mod publish;
 pub mod react_ssr;

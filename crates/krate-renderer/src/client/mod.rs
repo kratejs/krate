@@ -65,6 +65,42 @@ impl ClientModule {
     }
 }
 
+/// A parse or transform error at its line and column, with the line and
+/// the parser's help.
+fn syntax_error(path: &str, source: &str, e: &oxc_diagnostics::OxcDiagnostic) -> Diagnostic {
+    let labels: &[oxc_diagnostics::LabeledSpan] = e.labels.as_ref();
+    let offset = labels
+        .first()
+        .map_or(0, |l| l.offset() as usize)
+        .min(source.len());
+    let line_start = source[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = source[offset..]
+        .find('\n')
+        .map_or(source.len(), |i| offset + i);
+    let line = source[..offset].matches('\n').count() as i64 + 1;
+    let col = source[line_start..offset].chars().count() as i64 + 1;
+    let mut d = Diagnostic::new(
+        path,
+        line,
+        col,
+        e.message.to_string(),
+        e.help.as_deref().unwrap_or(""),
+        &source[line_start..line_end],
+    );
+    if d.hint.is_empty()
+        && let Some(second) = labels.get(1)
+    {
+        let at = (second.offset() as usize).min(source.len());
+        let l = source[..at].matches('\n').count() + 1;
+        let c = source[source[..at].rfind('\n').map_or(0, |i| i + 1)..at]
+            .chars()
+            .count()
+            + 1;
+        d.hint = format!("{} ({l}:{c})", second.label().unwrap_or("related"));
+    }
+    d
+}
+
 /// Compiles one module (`.tsx`, `.ts`, `.jsx`, `.js`) for the browser.
 pub fn compile_module(path: &str, source: &str) -> Result<ClientModule, Vec<Diagnostic>> {
     compile_module_in(Path::new(""), path, source)
@@ -82,7 +118,7 @@ pub fn compile_module_in(
         return Err(ret
             .diagnostics
             .errors()
-            .map(|e| Diagnostic::error(e.message.to_string()).with_code("KR2001"))
+            .map(|e| syntax_error(path, source, e))
             .collect());
     }
     let mut program = ret.program;
@@ -102,7 +138,7 @@ pub fn compile_module_in(
         return Err(tr
             .diagnostics
             .errors()
-            .map(|e| Diagnostic::error(e.message.to_string()).with_code("KR2001"))
+            .map(|e| syntax_error(path, source, e))
             .collect());
     }
 

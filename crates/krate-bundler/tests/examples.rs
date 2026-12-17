@@ -20,7 +20,7 @@ use common::*;
 
 /// Pages the build leaves out, with why.
 const NOT_BUILT: &[(&str, &str)] = &[
-    ("src/pages/blog-index.tsx", "KR2002"), // krate/content (Stage 8)
+    ("src/pages/blog-index.tsx", ""), // krate/content (Stage 8): could not resolve
     ("src/pages/go-component.tsx", "KR8010"), // Go components were removed
     ("src/pages/server-runtime-demo.tsx", "KR8010"),
 ];

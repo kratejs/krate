@@ -896,6 +896,11 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     if !style_errors.is_empty() {
         return Err(style_errors);
     }
+    for w in compiler.style_warnings() {
+        if !diagnostics.contains(&w) {
+            diagnostics.push(w);
+        }
+    }
     let t_tw = Instant::now();
     let global_css = match &cfg.tailwind {
         Some(tw) => {
@@ -1278,9 +1283,14 @@ fn compile_page(
                 && !r.specifier.starts_with("react/")
                 && tiers.resolve(m.path, &r.specifier).is_none()
             {
+                let hint = if r.specifier.starts_with('.') || r.specifier.starts_with('/') {
+                    "no file matches that path (tried .tsx, .ts, .jsx, .js, .css, .json and index files); check the spelling and the file extension"
+                } else {
+                    "install the package (it is not in node_modules), or check the spelling of its name"
+                };
                 let d = Diagnostic::error(format!("could not resolve {:?}", r.specifier))
-                    .with_code("KR2002")
-                    .with_span(m.path, m.line_of(r.start) as i64, 0);
+                    .with_span(m.path, m.line_of(r.start) as i64, m.col_of(r.start) as i64)
+                    .with_hint(hint);
                 // A lazy import that is missing fails when it runs.
                 diagnostics.push(if dynamic {
                     d.with_severity(Severity::Warning)
@@ -1311,12 +1321,19 @@ fn compile_page(
     // names they use.
     precompile_imports(&modules, tiers, compiler);
     for (path, errs) in &set.errors {
+        let source = std::fs::read_to_string(path).unwrap_or_default();
         for e in errs {
-            diagnostics.push(
-                Diagnostic::error(e.message.clone())
-                    .with_code("KR2001")
-                    .with_span(path.as_str(), 0, 0),
-            );
+            let at = (e.span.start as usize).min(source.len());
+            let line = source[..at].matches('\n').count() as i64 + 1;
+            let col = source[source[..at].rfind('\n').map_or(0, |i| i + 1)..at]
+                .chars()
+                .count() as i64
+                + 1;
+            diagnostics.push(Diagnostic::error(e.message.clone()).with_span(
+                path.as_str(),
+                line,
+                col,
+            ));
         }
     }
     // A page that failed to parse is compiled by the client compiler for

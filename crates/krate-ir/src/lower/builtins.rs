@@ -317,6 +317,9 @@ impl<'a> Lowerer<'a, '_> {
             runtime,
             data,
             span: el.span,
+            module: self.mods[m].path,
+            line: self.mods[m].line_of(el.span.start) as u32,
+            col: self.mods[m].col_of(el.span.start) as u32,
         })));
     }
 

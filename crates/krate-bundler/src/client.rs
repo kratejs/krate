@@ -327,6 +327,9 @@ pub struct ClientCompiler {
     css_import_roots: Vec<String>,
     /// Stylesheets that could not be built (a missing `@import`).
     style_errors: Mutex<Vec<Diagnostic>>,
+    /// Problems in stylesheets that still build (unbalanced braces, a
+    /// `url()` outside the project).
+    style_warnings: Mutex<Vec<Diagnostic>>,
     /// Where imported files' URLs are recorded.
     asset_index: Option<AssetIndex>,
 }
@@ -355,6 +358,7 @@ impl ClientCompiler {
             tailwind: None,
             css_import_roots: Vec::new(),
             style_errors: Mutex::default(),
+            style_warnings: Mutex::default(),
             asset_index: None,
         }
     }
@@ -383,6 +387,37 @@ impl ClientCompiler {
     /// Stylesheets that could not be built.
     pub fn style_errors(&self) -> Vec<Diagnostic> {
         self.style_errors.lock().expect("style errors").clone()
+    }
+
+    /// Problems found in stylesheets that still build.
+    pub fn style_warnings(&self) -> Vec<Diagnostic> {
+        self.style_warnings.lock().expect("style warnings").clone()
+    }
+
+    fn rel(&self, file: &str) -> String {
+        Path::new(file).strip_prefix(&self.root).map_or_else(
+            |_| file.to_owned(),
+            |r| r.to_string_lossy().replace('\\', "/"),
+        )
+    }
+
+    /// KR7141: braces, comments or strings a browser would recover from in
+    /// a way that changes the sheet.
+    fn check_css(&self, file: &str, css: &str) {
+        let problems = krate_css::check_syntax(css);
+        if problems.is_empty() {
+            return;
+        }
+        let mut w = self.style_warnings.lock().expect("style warnings");
+        for p in problems {
+            w.push(
+                Diagnostic::error(p.message)
+                    .with_severity(krate_diag::Severity::Warning)
+                    .with_code("KR7141")
+                    .with_span(self.rel(file), p.line as i64, p.col as i64)
+                    .with_hint("fix the braces in this file; Krate closes the damage at the end of the file so later stylesheets are not affected"),
+            );
+        }
     }
 
     /// Imports the names modules use without importing them (see
@@ -533,6 +568,10 @@ impl ClientCompiler {
                 d
             }
         }));
+        // The project's own modules get Go's source warnings.
+        if !in_node_modules(path) && Path::new(path).starts_with(&self.root) {
+            diagnostics.extend(crate::lints::module(path, source, &self.base_path));
+        }
         let m = Arc::new(CompiledModule {
             client,
             islands,
@@ -590,10 +629,9 @@ impl ClientCompiler {
                 let bytes = match loaded {
                     Ok(b) => b,
                     Err(msg) => {
-                        let d = Diagnostic::error(msg)
-                            .with_code("KR2002")
-                            .with_span(path, 0, 0)
-                            .with_hint("keep imported files inside the project, or install them as a package");
+                        let d = Diagnostic::error(msg).with_span(path, 0, 0).with_hint(
+                            "keep imported files inside the project, or install them as a package",
+                        );
                         self.asset_errors
                             .lock()
                             .expect("asset errors")
@@ -650,8 +688,9 @@ impl ClientCompiler {
             return Some(s.clone());
         }
         let text = std::fs::read_to_string(path).ok()?;
+        self.check_css(path, &text);
         let dir = Path::new(path).parent().unwrap_or(Path::new(""));
-        let text = krate_css::balance(&self.relative_urls(dir, &text));
+        let text = krate_css::balance(&self.relative_urls_of(path, dir, &text));
         let mut missing = None;
         let root = self.root.to_string_lossy().into_owned();
         let text = if text.contains("@import") {
@@ -671,7 +710,8 @@ impl ClientCompiler {
                     })),
                     rewrite_urls: Some(Box::new(|css: &[u8], d: &str| {
                         let css = String::from_utf8_lossy(css);
-                        krate_css::balance(&self.relative_urls(Path::new(d), &css)).into_bytes()
+                        krate_css::balance(&self.relative_urls_of(d, Path::new(d), &css))
+                            .into_bytes()
                     })),
                     missing: Some(Box::new(|m| {
                         missing.get_or_insert(m);
@@ -772,6 +812,40 @@ impl ClientCompiler {
     /// `url(./x.woff2)` and `url("../img/a.png")` of a stylesheet as the
     /// published URLs of those files. Absolute, root-relative, `data:` and
     /// fragment URLs, and files that cannot be published, stay as they are.
+    /// [`Self::relative_urls`], with a warning for each relative `url()`
+    /// that points outside the project (it is left as written).
+    fn relative_urls_of(&self, file: &str, dir: &Path, css: &str) -> String {
+        let roots = self.asset_roots.get_or_init(AssetRoots::default);
+        let mut rest = css;
+        while let Some(i) = rest.find("url(") {
+            rest = &rest[i + 4..];
+            let Some(end) = rest.find(')') else { break };
+            let raw = rest[..end].trim();
+            let inner = raw.trim_matches(|c| c == '"' || c == '\'');
+            let target = inner.split(['?', '#']).next().unwrap_or("");
+            if !target.is_empty()
+                && !inner.starts_with('/')
+                && !inner.starts_with('#')
+                && !inner.contains(':')
+                && is_asset(target)
+            {
+                let f = dir.join(target);
+                let f = std::fs::canonicalize(&f).unwrap_or(f);
+                if f.exists() && roots.check(&f.to_string_lossy()).is_err() {
+                    self.style_warnings.lock().expect("style warnings").push(
+                        Diagnostic::error(format!(
+                            "url({raw}) points outside the project root and was left as written"
+                        ))
+                        .with_severity(krate_diag::Severity::Warning)
+                        .with_span(self.rel(file), 0, 0),
+                    );
+                }
+            }
+            rest = &rest[end..];
+        }
+        self.relative_urls(dir, css)
+    }
+
     fn relative_urls(&self, dir: &Path, css: &str) -> String {
         let mut out = String::with_capacity(css.len());
         let mut rest = css;
@@ -793,11 +867,16 @@ impl ClientCompiler {
                 && !inner.starts_with('#')
                 && !inner.contains(':')
                 && is_asset(target);
+            let roots = self.asset_roots.get_or_init(AssetRoots::default);
             let published = local
                 .then(|| {
                     let file = dir.join(target);
                     let file = std::fs::canonicalize(&file).unwrap_or(file);
-                    self.asset(&file.to_string_lossy()).ok()
+                    let file = file.to_string_lossy();
+                    // A file outside the project stays as written (with a
+                    // warning, see relative_urls_of).
+                    roots.check(&file).ok()?;
+                    self.asset(&file).ok()
                 })
                 .flatten();
             match published {
