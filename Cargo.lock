@@ -2081,6 +2081,7 @@ dependencies = [
  "httpdate",
  "hyper",
  "hyper-util",
+ "krate-build",
  "krate-config",
  "regex",
  "rustix",
