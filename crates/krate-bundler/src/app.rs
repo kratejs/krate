@@ -341,6 +341,8 @@ pub struct CompiledPage {
     /// layouts', innermost first.
     pub heads: Vec<String>,
     pub ids: Option<Vec<String>>,
+    /// Icon names resolved through props during server rendering.
+    pub rendered_icons: BTreeSet<String>,
     /// Project modules the page reaches through Krate code.
     pub modules: Vec<String>,
     pub islands: Vec<IslandUse>,
@@ -674,6 +676,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         let icons: BTreeSet<_> = compiled_modules
             .values()
             .flat_map(|m| &m.client.icon_names)
+            .chain(compiled.iter().filter(|c| ships_entry(c)).flat_map(|c| &c.rendered_icons))
             .collect();
         for name in icons {
             if let Some(icon) = hooks.client_icon(name) {
@@ -1140,6 +1143,7 @@ fn compile_page(
     let mut head = String::new();
     let mut heads = Vec::new();
     let mut ids = None;
+    let rendered_icons = std::cell::RefCell::new(BTreeSet::new());
     let mut request_time = false;
     if let Some(entry) = entry {
         let m = set.get(entry);
@@ -1170,7 +1174,12 @@ fn compile_page(
                     Some(format!("<!--krate:island:{key}-->"))
                 };
                 let builtin = |b: &krate_ir::ir::Builtin<'_>| match hooks?.builtin(page, b) {
-                    Ok(html) => html,
+                    Ok(html) => {
+                        if let krate_ir::ir::BuiltinData::Icon { name: Some(name) } = b.data {
+                            rendered_icons.borrow_mut().insert(name.to_owned());
+                        }
+                        html
+                    }
                     Err(d) => {
                         failed.borrow_mut().push(*d);
                         None
@@ -1247,6 +1256,7 @@ fn compile_page(
         head,
         heads,
         ids,
+        rendered_icons: rendered_icons.into_inner(),
         modules,
         islands: uses,
         request_time,
