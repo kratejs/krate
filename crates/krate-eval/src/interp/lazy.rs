@@ -269,8 +269,9 @@ impl<'a> Evaluator<'a, '_> {
                 && !c.declare
                 && !scoping.symbol_is_mutated(sym)
                 && self.references_follow(sym, c.span.end)
-                && self.scope_is_mutation_free(self.declaring_scope_span(sym))
-                && self.aliases_safe(sym)
+                && (self.only_constructed(sym, c)
+                    || (self.scope_is_mutation_free(self.declaring_scope_span(sym))
+                        && self.aliases_safe(sym)))
             {
                 self.lazy.insert((self.cur, sym), None);
                 let env = self.root_env();
@@ -306,7 +307,7 @@ impl<'a> Evaluator<'a, '_> {
             Ok(v) => {
                 let stable = v.is_primitive()
                     || v.is_unknown()
-                    || self.is_stable(sym)
+                    || (self.is_stable(sym) && !self.factory_state_used(sym, init))
                     || (matches!(&v, Value::Object(o) if o.jsx().is_some())
                         && self.aliases_safe(sym))
                     || self.read_only_literal_array(sym, init);
@@ -351,6 +352,73 @@ impl<'a> Evaluator<'a, '_> {
         self.scoping()
             .get_resolved_references(sym)
             .all(|r| nodes.kind(r.node_id()).span().start >= end)
+    }
+
+    /// A class without a superclass or static members that is only ever
+    /// instantiated (`new A(...)`): nothing can change what it is, so the
+    /// rest of its scope need not be free of mutation.
+    fn only_constructed(&self, sym: SymbolId, c: &Class<'a>) -> bool {
+        if c.heritage.is_some()
+            || !c.decorators.is_empty()
+            || c.body.body.iter().any(|e| match e {
+                ClassElement::StaticBlock(_) => true,
+                ClassElement::MethodDefinition(m) => m.r#static,
+                ClassElement::PropertyDefinition(p) => p.r#static,
+                ClassElement::AccessorProperty(a) => a.r#static,
+                ClassElement::TSIndexSignature(_) => false,
+            })
+        {
+            return false;
+        }
+        let nodes = self.semantic().nodes();
+        self.scoping().get_resolved_references(sym).all(|r| {
+            let id = r.node_id();
+            let span = nodes.kind(id).span();
+            matches!(nodes.parent_kind(id), AstKind::NewExpression(n) if n.callee.span() == span)
+        })
+    }
+
+    /// Whether a value made by a call of a user function (which can keep
+    /// state in its closure) has a method called on it that is not a known
+    /// builtin (`const c = counter(); c.inc()`): replaying the declaration
+    /// would lose what those calls changed.
+    fn factory_state_used(&self, sym: SymbolId, init: &Expression<'a>) -> bool {
+        let made_by_call = match unwrap_expr(init) {
+            Expression::CallExpression(c) => !self.is_pure_callee(unwrap_expr(&c.callee)),
+            // Builtin classes keep their state in what their (known)
+            // methods show; their mutators are checked with the scope.
+            Expression::NewExpression(n) => !self.is_global_ref(
+                &n.callee,
+                &[
+                    "Map",
+                    "Set",
+                    "Array",
+                    "Date",
+                    "Error",
+                    "TypeError",
+                    "RangeError",
+                    "URL",
+                    "URLSearchParams",
+                    "RegExp",
+                    "WeakMap",
+                    "WeakSet",
+                ],
+            ),
+            _ => false,
+        };
+        if !made_by_call {
+            return false;
+        }
+        let nodes = self.semantic().nodes();
+        self.scoping().get_resolved_references(sym).any(|r| {
+            let id = r.node_id();
+            let AstKind::StaticMemberExpression(m) = nodes.parent_kind(id) else {
+                return false;
+            };
+            let name = m.property.name.as_str();
+            matches!(nodes.parent_kind(nodes.parent_id(id)), AstKind::CallExpression(c) if c.callee.span() == m.span)
+                && !BUILTIN_METHODS.contains(&name)
+        })
     }
 
     fn declaring_scope_span(&self, sym: SymbolId) -> Span {

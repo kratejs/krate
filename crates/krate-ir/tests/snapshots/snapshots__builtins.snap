@@ -14,7 +14,7 @@ tree:
     external <UI.Button> s2 from "@acme/ui" (Button)
       "Go"
     builtin Link s3 None
-      <a> href="/about" class="nav"
+      <a> href="/about" data-krate-link="" class="nav"
         "About"
     builtin Image s4 Image { src: Some("/a.png"), width: Some("10"), height: Some("20"), priority: false }
       <img> src="/a.png" width="10" height="20" alt="A" loading="lazy" decoding="async"
@@ -37,4 +37,4 @@ tree:
           "const a = 1 < 2;"
 
 html:
-<!--k:s1--><!--/k:s1--><!--k:s2--><!--/k:s2--><a href="/about" class="nav">About</a><img src="/a.png" width="10" height="20" alt="A" loading="lazy" decoding="async"/><span></span><script src="/x.js"></script><script>if (a</\u0073cript>) {}</script><style>.a{}</style><p>done</p><pre class="chroma"><code class="language-ts">const a = 1 &lt; 2;</code></pre>
+<!--k:s1--><!--/k:s1--><!--k:s2--><!--/k:s2--><a href="/about" data-krate-link="" class="nav">About</a><img src="/a.png" width="10" height="20" alt="A" loading="lazy" decoding="async"/><span></span><script src="/x.js"></script><script>if (a</\u0073cript>) {}</script><style>.a{}</style><p>done</p><pre class="chroma"><code class="language-ts">const a = 1 &lt; 2;</code></pre>

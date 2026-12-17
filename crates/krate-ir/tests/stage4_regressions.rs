@@ -295,3 +295,16 @@ fn lazy_imports_do_not_invalidate_initial_data() {
     let out = krate_ir::html::render_page(&ir, Default::default());
     assert!(out.contains(">1</button>"), "{out}");
 }
+
+#[test]
+fn a_declined_body_does_not_render_stale_locals() {
+    // JavaScript: <p>2</p>. `new A()` runs now (A is only instantiated);
+    // when anything in the body declines, a return that reads its locals is
+    // left to the browser instead of shown with the values before.
+    let src = "class A {}\nfunction counter(){ let n = 0; return { inc: () => ++n, get value(){ return n; } }; }\nexport default function Page(){ const c = counter(); c.inc(); c.inc(); new A(); return <p>{c.value}</p>; }";
+    assert_eq!(html(src), "<p>2</p>");
+    let declined = html(
+        "function counter(){ let n = 0; return { inc: () => ++n, get value(){ return n; } }; }\nexport default function Page(){ const c = counter(); c.inc(); c.inc(); globalThis.unknownCall(); return <p>{c.value}</p>; }",
+    );
+    assert!(!declined.contains("<p>0</p>"), "stale render: {declined}");
+}
