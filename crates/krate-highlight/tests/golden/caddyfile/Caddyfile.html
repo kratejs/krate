@@ -1,0 +1,6 @@
+<span class="gh">example.com</span> <span class="p">{</span>
+  <span class="k">encode</span> <span class="s">zstd</span> <span class="s">gzip</span>
+  <span class="k">reverse_proxy</span> <span class="n"></span><span class="n">127.0.0.1</span><span class="p">:</span><span class="mi">3000</span><span class="n"></span> <span class="p">{</span>
+    <span class="k">health_uri</span> <span class="s">/readyz</span>
+  <span class="p">}</span>
+<span class="p">}</span>

@@ -561,9 +561,9 @@ func (x *exporter) build(cfg *chroma.Config, frontmatter bool) (*Table, error) {
 					return fmt.Errorf("state %s: pattern %q: %w", state, r.pattern, err)
 				}
 				rule.Pattern = res.Src
-				if r.emitter != nil && r.emitter.Name == "bygroups" && len(r.emitter.Children) != res.Groups {
-					return fmt.Errorf("state %s: pattern %q has %d groups for %d emitters", state, r.pattern, res.Groups, len(r.emitter.Children))
-				}
+				// A rule whose groups and emitters differ in number is kept:
+				// chroma emits its whole match as one error token, and so
+				// does the Rust lexer.
 			}
 			switch {
 			case r.special != nil:
