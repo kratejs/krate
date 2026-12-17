@@ -425,7 +425,7 @@ impl ClientCompiler {
     pub(crate) fn prepare(&self, path: &str, source: String) -> String {
         let source = with_global_imports(path, &source, &self.host_globals).unwrap_or(source);
         let source = crate::decorators::lower(path, &source).unwrap_or(source);
-        if let Some((lowered, css)) = crate::signals::lower(path, &source) {
+        let source = if let Some((lowered, css)) = crate::signals::lower(path, &source) {
             self.signal_css
                 .lock()
                 .expect("signal styles")
@@ -433,7 +433,8 @@ impl ClientCompiler {
             lowered
         } else {
             source
-        }
+        };
+        crate::scope_parts::lower(path, &source).unwrap_or(source)
     }
 
     /// The compiled form of a project module (cached).

@@ -226,6 +226,56 @@ impl Scope {
     }
 }
 
+/// A scope built from the options its parts used during a render (a
+/// component that provides the handle to parts in other components): the
+/// class is fixed by the caller, the role comes from the `as` preset.
+pub fn parts_scope(
+    kind: Kind,
+    class: &str,
+    as_: &str,
+    label: &str,
+    initial: &str,
+    parts: &[String],
+) -> Scope {
+    let mut s = Scope::new(kind, "", "");
+    s.class = class.to_owned();
+    s.role = role_for(kind, as_, "", None);
+    s.label = label.to_owned();
+    s.initial = initial.to_owned();
+    let mut options: Vec<String> = Vec::new();
+    for p in parts {
+        if !options.contains(p) {
+            options.push(p.clone());
+        }
+    }
+    match kind {
+        Kind::Group => {
+            options.retain(|o| o != CLOSED);
+            if initial == CLOSED {
+                options.insert(0, CLOSED.into());
+            } else {
+                options.push(CLOSED.into());
+                if !options.contains(&s.initial) {
+                    options.insert(0, s.initial.clone());
+                }
+            }
+            s.sentinel = CLOSED.into();
+        }
+        Kind::Toggle => options = vec!["on".into()],
+        Kind::Choice if !initial.is_empty() && !options.iter().any(|o| o == initial) => {
+            options.insert(0, initial.to_owned());
+        }
+        _ => {}
+    }
+    s.options = options;
+    s
+}
+
+/// The ARIA surface of an `as` preset ("" for none).
+pub fn preset_role(kind: Kind, as_: &str) -> Role {
+    role_for(kind, as_, "", None)
+}
+
 /// A matched setter call.
 #[derive(Clone, Debug)]
 pub struct Trigger {

@@ -113,6 +113,9 @@ pub(crate) struct HostState<'a> {
     pub mounting: Option<Mounting<'a>>,
     /// `Component` and `PureComponent`, created once per page.
     class_bases: Option<(Value<'a>, Value<'a>)>,
+    /// CSS scopes whose parts are in other components, as the render
+    /// used them.
+    pub css_scopes: Vec<CssScopeUse>,
 }
 
 impl<'a> HostState<'a> {
@@ -294,6 +297,7 @@ impl<'a> ApiFn<'a> {
                 args.to_vec(),
                 self.state.borrow().classes.clone(),
             )))),
+            Api::KrateCssScope => css_scope::decorate(&self.state, cx, args),
             Api::CreateCssFlags => {
                 let Value::Object(flags) = arg(args, 0) else {
                     return Ok(Value::Unknown);
@@ -525,6 +529,8 @@ impl<'a> HostFunction<'a> for ContextRead<'a> {
 }
 
 mod class_helpers;
+mod css_scope;
+pub use css_scope::CssScopeUse;
 mod elements;
 
 struct ScopeMethod<'a> {
@@ -632,6 +638,7 @@ pub(crate) const NAMESPACE_APIS: &[&str] = &[
     "createCSSGroup",
     "createCSSFlags",
     "createCSSToggle",
+    "__krateCssScope",
     "createMemo",
     "createEffect",
     "onMount",

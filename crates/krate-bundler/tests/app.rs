@@ -315,3 +315,89 @@ fn missing_css_import_fails_the_build() {
         "{errs:#?}"
     );
 }
+
+#[test]
+fn css_scope_parts_in_other_components_are_lowered() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("css-scope-parts");
+    write(
+        &root,
+        "src/components/tabs.tsx",
+        r#"import { createScope, createCSSChoice, createCSSGroup } from '@krate/runtime';
+const Ctx = createScope<string>();
+export function Tabs(props: { defaultValue?: string; children?: any }) {
+  const tab = createCSSChoice<string>('', { as: 'tabs' });
+  return <Ctx.Provider value={tab}><div class="tabs">{props.children}</div></Ctx.Provider>;
+}
+export function Trigger(props: { value?: string; children?: any }) {
+  const tab = Ctx.use();
+  return <button class="trigger" type="button" {...tab.trigger(props.value)}>{props.children}</button>;
+}
+export function Panel(props: { value?: string; children?: any }) {
+  const tab = Ctx.use();
+  return <div class="panel" {...tab.panel(props.value)}>{props.children}</div>;
+}
+const DCtx = createScope<string>();
+export function Dialog(props: { children?: any }) {
+  const open = createCSSGroup<string>(null, { as: 'dialog' });
+  return <DCtx.Provider value={open}><div class="dialog">{props.children}</div></DCtx.Provider>;
+}
+export function Open(props: { children?: any }) {
+  const open = DCtx.use();
+  return <button {...open.trigger()}>{props.children}</button>;
+}
+export function Content(props: { children?: any }) {
+  const open = DCtx.use();
+  return <div {...open.panel()}>{props.children}<button {...open.close()}>x</button></div>;
+}
+"#,
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { Tabs, Trigger, Panel, Dialog, Open, Content } from '../components/tabs';
+export default function P() {
+  return <main>
+    <Tabs defaultValue="b"><Trigger value="a">A</Trigger><Trigger value="b">B</Trigger><Panel value="a">PA</Panel><Panel value="b">PB</Panel></Tabs>
+    <Dialog><Open>open</Open><Content>hello</Content></Dialog>
+  </main>;
+}"#,
+    );
+    let cfg = config(&root);
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let html = read(&cfg.out_dir, "index.html");
+    let body = root_html(&html);
+    // Tabs: a radio per option (the default checked), labels, wrapped panels.
+    assert!(!body.contains("data-krate-scope"), "{body}");
+    assert_eq!(body.matches("type=\"radio\"").count(), 4, "{body}");
+    assert!(
+        body.contains("role=\"tab\"") && body.contains("role=\"tabpanel\""),
+        "{body}"
+    );
+    let checked: Vec<&str> = body
+        .split("<input")
+        .filter(|i| i.contains("checked"))
+        .collect();
+    assert_eq!(checked.len(), 2, "{body}");
+    assert!(checked.iter().any(|i| i.contains("value=\"b\"")), "{body}");
+    // The dialog starts closed: its sentinel radio is the checked one.
+    assert!(checked.iter().any(|i| i.contains("value=\"\"")), "{body}");
+    assert!(
+        body.contains("aria-modal=\"true\"") || body.contains("role=\"dialog\""),
+        "{body}"
+    );
+    assert!(!body.contains("<button"), "{body}");
+    // The stylesheet shows the checked option's panel.
+    let page = &out.pages[0];
+    let css = page
+        .stylesheets
+        .iter()
+        .map(|s| read(&cfg.out_dir, s))
+        .collect::<String>();
+    assert!(css.contains(":has(") && css.contains("-p-b"), "{css}");
+    // The keyboard and ARIA enhancer is on the page, outside the root.
+    assert!(html.contains("data-krate-boot"), "{html}");
+}

@@ -35,6 +35,7 @@ use crate::ir::*;
 use crate::module::Module;
 use crate::modules::{Link, ModuleSet};
 
+pub use host::CssScopeUse;
 use host::{ApiFn, NAMESPACE_APIS, Shared};
 pub(crate) use host::{HostState, Special};
 
@@ -597,6 +598,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             server_ids,
             lazy_imports: self.lazy_imports,
             page: self.page_instance,
+            css_scopes: std::mem::take(&mut self.host.borrow_mut().css_scopes),
         }
     }
 

@@ -124,6 +124,10 @@ impl<'a> Lower<'a, '_> {
                 }
             });
         };
+        // Not a hook: lowered where it stands.
+        if api == Api::CssScope {
+            return None;
+        }
         let mut args = self.args_of(call);
         let mut arg = |i: usize, lw: &mut Self| -> Option<Expression<'a>> {
             if i < args.len() {

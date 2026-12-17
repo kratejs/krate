@@ -32,6 +32,7 @@ pub mod params;
 pub mod publish;
 pub mod react_ssr;
 pub mod rolldown_backend;
+mod scope_parts;
 pub mod server;
 pub mod server_islands;
 mod signals;

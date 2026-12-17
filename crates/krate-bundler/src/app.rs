@@ -383,6 +383,12 @@ pub struct CompiledPage {
     /// (`function Layout(children)`).
     pub layout_children: Vec<bool>,
     pub diagnostics: Vec<Diagnostic>,
+    /// The stylesheet of the CSS scopes whose parts are in other
+    /// components, and whether they need the keyboard and ARIA enhancer.
+    #[serde(default)]
+    pub scope_css: String,
+    #[serde(default)]
+    pub scope_aria: bool,
     /// Every file the compilation read (sources, stylesheets, assets),
     /// sorted.
     #[serde(default)]
@@ -1280,6 +1286,8 @@ fn compile_page(
     let mut per_request = false;
     let mut holes = Vec::new();
     let mut streaming = false;
+    let mut scope_css = String::new();
+    let mut scope_aria = false;
     if let Some(entry) = entry {
         let m = set.get(entry);
         let route = krate_frontend::graph::route_exports(m.program, m.source, m.path);
@@ -1356,6 +1364,7 @@ fn compile_page(
                 diagnostics.extend(failed.into_inner());
                 uses = uses_cell.into_inner();
                 ids = ir.ids().map(<[String]>::to_vec);
+                (scope_css, scope_aria) = crate::scope_parts::stylesheet(&ir.css_scopes);
             }
             Err(e) => diagnostics.push(Diagnostic::error(e.to_string()).with_span(
                 page.source.to_string_lossy(),
@@ -1421,6 +1430,8 @@ fn compile_page(
         server_islands,
         layout_children,
         diagnostics,
+        scope_css,
+        scope_aria,
     }
 }
 
@@ -2064,6 +2075,7 @@ fn write_page(
             }
         }
     }
+    css.push_str(&c.scope_css);
     // Highlighted code is styled by the code theme.
     if let Some(code_css) = &cfg.code_css
         && c.body.contains("class=\"chroma")
@@ -2181,6 +2193,16 @@ fn write_page(
     if c.per_request && c.holes.is_empty() {
         body = format!("<!--krate:hole:page-->{body}<!--/krate:hole:page-->");
     }
+    // Labels of scopes with a widget role get keyboard and ARIA support,
+    // before the page's modules run.
+    let script = if c.scope_aria {
+        format!(
+            "<script data-krate-boot>{}</script>\n{script}",
+            cssaria_js()
+        )
+    } else {
+        script
+    };
     let doc = Document {
         head: &c.head,
         heads: &c.heads,
@@ -2202,6 +2224,17 @@ fn write_page(
         stylesheets,
         islands: counts,
         streaming: c.streaming,
+    })
+}
+
+/// The keyboard and ARIA enhancer of CSS scopes, lines joined.
+fn cssaria_js() -> &'static str {
+    static JS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    JS.get_or_init(|| {
+        include_str!("js/cssaria.js")
+            .lines()
+            .map(str::trim)
+            .collect::<String>()
     })
 }
 

@@ -571,6 +571,9 @@ pub struct PageIr<'a> {
     /// itself without layouts), so later stages can tell what the page
     /// renders from what its layouts render.
     pub page: Option<InstanceId>,
+    /// CSS scopes whose parts are in other components, with the options
+    /// the render used (for the page's stylesheet).
+    pub css_scopes: Vec<crate::lower::CssScopeUse>,
 }
 
 /// A lazy component whose loader imports a module. React's static

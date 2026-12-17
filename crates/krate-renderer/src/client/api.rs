@@ -33,6 +33,8 @@ pub enum Api {
     FlushSync,
     CreateContext,
     Image,
+    /// `__krateCssScope` (from the bundler's scope rewrite).
+    CssScope,
     Icon,
     SyntaxHighlight,
     CreateRef,
@@ -175,6 +177,9 @@ impl ApiImports {
                         &s.local,
                         match (d.source.value.as_str(), s.imported.name().as_str()) {
                             (Some("@krate/runtime"), "Image") => ImportKind::Api(Api::Image),
+                            (Some("@krate/runtime"), "__krateCssScope") => {
+                                ImportKind::Api(Api::CssScope)
+                            }
                             (Some("@krate/runtime"), "Icon") => ImportKind::Api(Api::Icon),
                             (Some("@krate/runtime"), "SyntaxHighlight") => {
                                 ImportKind::Api(Api::SyntaxHighlight)

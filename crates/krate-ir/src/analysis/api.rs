@@ -40,6 +40,9 @@ pub enum Api {
     CreateSignal,
     CreateCssScope,
     CreateCssFlags,
+    /// `__krateCssScope`: the markup helpers of a scope whose parts are in
+    /// other components (added by the bundler's rewrite).
+    KrateCssScope,
     ClassNames,
     Children,
     CloneElement,
@@ -100,6 +103,7 @@ impl Api {
             "StrictMode" => Api::StrictMode,
             "Suspense" => Api::Builtin(BuiltinKind::Suspense),
             "createCSSFlags" if krate => Api::CreateCssFlags,
+            "__krateCssScope" if krate => Api::KrateCssScope,
             "cn" if krate => Api::ClassNames,
             "cva" if krate => Api::ClassVariants,
             "createSignal" if krate => Api::CreateSignal,
