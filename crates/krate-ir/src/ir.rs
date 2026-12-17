@@ -674,6 +674,22 @@ impl<'a> PageIr<'a> {
         out
     }
 
+    /// Whether the browser has anything to do on the page: an event or
+    /// ref binding, content or an attribute the build could not fix (or
+    /// that reads state), a component it could not run, a boundary, a
+    /// pending lazy import or Suspense. A page without any ships no
+    /// hydration code. (Effects are in the compiled modules, not here.)
+    pub fn needs_client(&self) -> bool {
+        if self.unresolved > 0
+            || !self.declined.is_empty()
+            || !self.lazy_imports.is_empty()
+            || !self.unsupported.is_empty()
+        {
+            return true;
+        }
+        needs_client(self.root)
+    }
+
     /// The island boundaries, in document order.
     pub fn islands(&self) -> Vec<&'a Instance<'a>> {
         let mut out = Vec::new();
@@ -686,6 +702,60 @@ impl<'a> PageIr<'a> {
         });
         out
     }
+}
+
+/// Whether nodes need the browser (see [`PageIr::needs_client`]). A
+/// runtime component's markup is the server's per request: the client
+/// keeps it, so what it rendered at build time does not count.
+fn needs_client(nodes: Nodes<'_>) -> bool {
+    let fixed = |r: &Region<'_>| r.deps.is_empty();
+    nodes.iter().any(|n| match n {
+        Node::Element(e) => {
+            !e.bindings.is_empty()
+                || !e.spreads.is_empty()
+                || e.attrs.iter().any(|a| match a.value {
+                    AttrValue::Static(_) => false,
+                    AttrValue::Dynamic(d) => !fixed(&d.region) || d.initial == Initial::Unknown,
+                })
+                || match e.content {
+                    Content::Void => false,
+                    Content::Children(c) => needs_client(c),
+                    Content::InnerHtml(InnerHtml::Static(_)) => false,
+                    Content::InnerHtml(InnerHtml::Dynamic { region, initial }) => {
+                        !fixed(&region) || initial.is_none()
+                    }
+                }
+        }
+        Node::Text(_) => false,
+        Node::DynText(t) => !fixed(&t.region) || t.initial == Initial::Unknown,
+        Node::DynChild(d) => match d.initial {
+            Initial::Known(c) => !fixed(&d.region) || needs_client(c),
+            Initial::Unknown => true,
+        },
+        Node::Cond(c) => {
+            !fixed(&c.region) || c.taken == Initial::Unknown || needs_client(c.initial)
+        }
+        Node::List(l) => match l.items {
+            Initial::Known(items) => {
+                !fixed(&l.region) || items.iter().any(|it| needs_client(it.nodes))
+            }
+            Initial::Unknown => true,
+        },
+        Node::Component(i) => match i.boundary {
+            Some(b) if b.kind == BoundaryKind::Runtime => false,
+            Some(_) => true,
+            None => i.partial || i.recovery.is_some() || needs_client(i.body),
+        },
+        Node::Slot(s) => s.region.is_some_and(|r| !fixed(&r)) || needs_client(s.nodes),
+        Node::Builtin(b) => {
+            b.kind == BuiltinKind::Suspense
+                || needs_client(b.children)
+                || needs_client(b.fallback)
+                || (!matches!(b.kind, BuiltinKind::Head | BuiltinKind::Link)
+                    && needs_client(b.render))
+        }
+        Node::External(_) => true,
+    })
 }
 
 /// Visits every node, depth first, in document order. Head children,

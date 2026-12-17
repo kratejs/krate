@@ -389,6 +389,14 @@ pub struct CompiledPage {
     pub scope_css: String,
     #[serde(default)]
     pub scope_aria: bool,
+    /// The stylesheets the page's modules import, in execution order (for
+    /// a page that ships no entry, whose bundle would tell).
+    #[serde(default)]
+    pub stylesheets: Vec<String>,
+    /// Nothing on the page runs in the browser (no events, refs, effects,
+    /// state-dependent content or islands): it ships no hydration code.
+    #[serde(default)]
+    pub client_static: bool,
     /// Every file the compilation read (sources, stylesheets, assets),
     /// sorted.
     #[serde(default)]
@@ -871,6 +879,11 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             }
         }
     }
+    for c in &compiled {
+        for s in &c.stylesheets {
+            compiler.stylesheet(s);
+        }
+    }
     let style_errors = compiler.style_errors();
     if !style_errors.is_empty() {
         return Err(style_errors);
@@ -1087,8 +1100,34 @@ pub fn runtime_self_resolve(dist: &Path) -> Vec<(String, PathBuf)> {
 /// Whether a page loads a client entry: every page but an async one
 /// without islands.
 fn ships_entry(c: &CompiledPage) -> bool {
-    !c.server_only || !c.islands.is_empty()
+    (!c.server_only && !c.client_static) || !c.islands.is_empty()
 }
+
+/// Runtime and helper names that run code in the browser after the page
+/// renders (effects, lifecycles, subscriptions, actions). Refs, events
+/// and spreads are judged per element by the IR.
+const CLIENT_WORK: &[&str] = &[
+    "createEffect",
+    "createEffectDeps",
+    "createRenderEffect",
+    "createEffectEvent",
+    "createExternalStore",
+    "createResource",
+    "onMount",
+    "onCleanup",
+    "krateHook",
+    "useTransition",
+    "layoutEffect",
+    "imperativeHandle",
+    "portal",
+    "classInstance",
+    "lazy",
+    "suspense",
+    "formAction",
+    "actionState",
+    "optimistic",
+    "autoFocus",
+];
 
 fn compile_page(
     page: &Page,
@@ -1169,6 +1208,7 @@ fn compile_page(
     // reaches through Krate code.
     let mut islands: BTreeMap<(String, u32), Island> = BTreeMap::new();
     let mut modules = Vec::new();
+    let mut client_work = false;
     for (i, m) in set.modules().iter().enumerate() {
         if m.path.ends_with(".css")
             || m.path.ends_with(".json")
@@ -1179,6 +1219,12 @@ fn compile_page(
             continue;
         }
         let c = compiler.compile(m.path, &compiler.read(m.path).unwrap_or_default());
+        client_work |= c
+            .client
+            .runtime
+            .iter()
+            .chain(&c.client.client)
+            .any(|n| CLIENT_WORK.contains(&n.as_str()));
         for i in &c.islands {
             islands.insert((i.module.clone(), i.start), i.clone());
         }
@@ -1288,6 +1334,7 @@ fn compile_page(
     let mut streaming = false;
     let mut scope_css = String::new();
     let mut scope_aria = false;
+    let mut client_static = false;
     if let Some(entry) = entry {
         let m = set.get(entry);
         let route = krate_frontend::graph::route_exports(m.program, m.source, m.path);
@@ -1365,6 +1412,7 @@ fn compile_page(
                 uses = uses_cell.into_inner();
                 ids = ir.ids().map(<[String]>::to_vec);
                 (scope_css, scope_aria) = crate::scope_parts::stylesheet(&ir.css_scopes);
+                client_static = !client_work && !ir.needs_client();
             }
             Err(e) => diagnostics.push(Diagnostic::error(e.to_string()).with_span(
                 page.source.to_string_lossy(),
@@ -1432,7 +1480,59 @@ fn compile_page(
         diagnostics,
         scope_css,
         scope_aria,
+        client_static,
+        stylesheets: if client_static {
+            page_stylesheets(&set, &layout_ids, entry, tiers)
+        } else {
+            Vec::new()
+        },
     }
+}
+
+/// The stylesheets a page's modules import, in the order the browser
+/// would run them: each module's imports in source order, depth first.
+fn page_stylesheets(
+    set: &ModuleSet<'_>,
+    layouts: &[usize],
+    entry: Option<usize>,
+    tiers: &TierAnalyzer,
+) -> Vec<String> {
+    fn visit(
+        i: usize,
+        set: &ModuleSet<'_>,
+        tiers: &TierAnalyzer,
+        seen: &mut BTreeSet<usize>,
+        out: &mut Vec<String>,
+    ) {
+        if !seen.insert(i) {
+            return;
+        }
+        let m = set.get(i);
+        let info = krate_frontend::graph::module_info(m.program, m.source, m.path);
+        for r in &info.imports {
+            if r.type_only || r.kind == krate_frontend::graph::ImportKind::Dynamic {
+                continue;
+            }
+            let Some(target) = tiers.resolve(m.path, &r.specifier) else {
+                continue;
+            };
+            if target.ends_with(".css") && !target.ends_with(".module.css") {
+                let target = std::fs::canonicalize(&target)
+                    .map_or(target, |p| p.to_string_lossy().into_owned());
+                if !out.contains(&target) {
+                    out.push(target);
+                }
+            } else if let Some(j) = set.index_of(&target) {
+                visit(j, set, tiers, seen, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for &i in layouts.iter().chain(entry.as_ref()) {
+        visit(i, set, tiers, &mut seen, &mut out);
+    }
+    out
 }
 
 /// Compiles, transitively, the project and workspace source modules that
@@ -2063,6 +2163,14 @@ fn write_page(
         let Some(out) = islands else { break };
         if let Some(f) = out.entry(&format!("islands-{}-{}", tier.as_str(), c.page.slug)) {
             add_css(out, &out.static_closure(&f.path));
+        }
+    }
+    // A page that ships no entry still links the stylesheets it imports.
+    if entry.is_none() {
+        for s in &c.stylesheets {
+            if !sheets.contains(s) {
+                sheets.push(s.clone());
+            }
         }
     }
     let mut stylesheets: Vec<String> = global_css.iter().map(|s| s.to_string()).collect();

@@ -220,7 +220,7 @@ fn asset_imports_get_content_hashed_urls() {
     write(
         &root,
         "src/pages/index.tsx",
-        "import logo from './logo.png';\nexport default function Home() { return <img src={logo} alt=\"logo\" />; }",
+        "import logo from './logo.png';\nexport default function Home() { return <img src={logo} alt=\"logo\" onClick={() => {}} />; }",
     );
     std::fs::write(
         root.join("src/pages/logo.png"),
@@ -400,4 +400,58 @@ export default function P() {
     assert!(css.contains(":has(") && css.contains("-p-b"), "{css}");
     // The keyboard and ARIA enhancer is on the page, outside the root.
     assert!(html.contains("data-krate-boot"), "{html}");
+}
+
+#[test]
+fn pages_without_client_work_ship_no_scripts() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("static-pages");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "import './site.css';\nconst items = ['a', 'b'];\nexport default function P() { return <main><h1>Static</h1><ul>{items.map((i) => <li key={i}>{i}</li>)}</ul><a href=\"/app/\">app</a></main>; }",
+    );
+    write(&root, "src/pages/site.css", ".x { color: red; }");
+    write(
+        &root,
+        "src/pages/app.tsx",
+        "import { createSignal } from '@krate/runtime';\nexport default function A() { const [n, setN] = createSignal(0); return <button onClick={() => setN(n() + 1)}>{n()}</button>; }",
+    );
+    write(
+        &root,
+        "src/pages/effect.tsx",
+        "import { onMount } from '@krate/runtime';\nexport default function E() { onMount(() => { document.title = 'x'; }); return <p>e</p>; }",
+    );
+    let cfg = config(&root);
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let page = |route: &str| {
+        out.pages
+            .iter()
+            .find(|p| p.route.trim_end_matches('/') == route.trim_end_matches('/'))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{route}: {:?}",
+                    out.pages.iter().map(|p| &p.route).collect::<Vec<_>>()
+                )
+            })
+    };
+    // The static page: no script, no router, its stylesheet still linked.
+    let html = read(&cfg.out_dir, "index.html");
+    assert!(page("/").scripts.is_empty(), "{:?}", page("/").scripts);
+    assert!(
+        !html.contains("<script") && !html.contains("modulepreload"),
+        "{html}"
+    );
+    let css: String = page("/")
+        .stylesheets
+        .iter()
+        .map(|s| read(&cfg.out_dir, s))
+        .collect();
+    assert!(css.contains("color"), "{css}");
+    // State with handlers, and effects, hydrate.
+    assert!(!page("/app").scripts.is_empty());
+    assert!(!page("/effect").scripts.is_empty());
 }
