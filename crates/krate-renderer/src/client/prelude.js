@@ -328,7 +328,9 @@ export function el(type, props) {
 function instantiate(node, virtual) {
   const owner = krateGetOwner();
   let attempt;
-  const render = () => h((props) => {
+  const render = () => typeof node.type === 'string'
+    ? h(node.type, node.props, node.props.children)
+    : h((props) => {
     attempt = krateGetOwner();
     const type = node.type;
     return type(props);
@@ -779,6 +781,13 @@ export function suspense(fallback, content) {
     krateTrackNode(s, () => krateUnmount(inner));
     // Suspensions while the content is first built are collected, then
     // handed to the boundary once it knows which side shows first.
+    const layout = { visible: true, effects: new Set() };
+    krateProvide(LAYOUT, layout, inner);
+    const setVisible = (visible) => {
+      if (layout.visible === visible) return;
+      layout.visible = visible;
+      for (const effect of layout.effects) effect(visible);
+    };
     const early = [];
     krateProvide(SUSPENSE, { suspend: (t) => early.push(t) }, inner);
     let fallbackOwner;
@@ -806,6 +815,7 @@ export function suspense(fallback, content) {
     let shown = null;
     if (early.length) {
       if (server === 'content') while (s.nextSibling !== e) body.appendChild(s.nextSibling);
+      setVisible(false);
       shown = showFallback(server === 'fallback');
       noteFallbackShown();
     } else if (server !== 'content') {
@@ -848,10 +858,12 @@ export function suspense(fallback, content) {
         krateUnmount(fallbackOwner);
         fallbackOwner = shown = null;
         parent.insertBefore(body, e);
+        setVisible(true);
         krateRefsCommit();
         return;
       }
       if (!show) {
+        setVisible(false);
         hide(true);
         shown = showFallback(false);
       } else {
@@ -863,6 +875,7 @@ export function suspense(fallback, content) {
         }
         shown = null;
         hide(false);
+        setVisible(true);
       }
     };
     const boundary = createBoundary('client', swap, { anchor: s, initialContent: early.length === 0 });
@@ -905,6 +918,31 @@ export function classInstance(props, getState, setState, spec) {
  * An effect's setup. The runtime routes what it throws (and React's update
  * depth error) to the nearest error boundary of the component instance.
  */
+const LAYOUT = Symbol('layout');
+
+export function layoutEffect(fn) {
+  const owner = krateGetOwner();
+  const boundary = krateLookup(LAYOUT, owner);
+  if (!boundary) return fn;
+  return () => {
+    let cleanup;
+    const toggle = (visible) => withOwner(owner, () => {
+      if (visible) cleanup = fn();
+      else {
+        const previous = cleanup;
+        cleanup = undefined;
+        if (typeof previous === 'function') previous();
+      }
+    });
+    if (boundary.visible) toggle(true);
+    boundary.effects.add(toggle);
+    return () => {
+      boundary.effects.delete(toggle);
+      toggle(false);
+    };
+  };
+}
+
 export function guard(fn) {
   return fn;
 }

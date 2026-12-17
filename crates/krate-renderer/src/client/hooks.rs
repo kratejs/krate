@@ -455,7 +455,11 @@ impl<'a> Lower<'a, '_> {
                     })
                     .unwrap_or_else(|| self.g.undefined());
                 // Errors an effect throws go to the nearest error boundary.
-                let guard = self.cl("guard");
+                let guard = self.cl(if api == Api::UseLayoutEffect {
+                    "layoutEffect"
+                } else {
+                    "guard"
+                });
                 let f = self.g.call(guard, vec![f]);
                 let deps = take(1, self);
                 let dt = self.deps_thunk(deps);

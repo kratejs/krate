@@ -3,11 +3,11 @@ source: crates/krate-renderer/tests/client_snapshots.rs
 expression: "format!(\"runtime: {:?}\\nclient: {:?}\\ndiagnostics: {diags:?}\\n\\n{}\",\nm.runtime, m.client, m.code)"
 ---
 runtime: {"createEffectDeps", "createReducer", "h", "krateDepsOf", "krateHookState", "untrack"}
-client: {"callbackDeps", "dispatch", "dyn", "guard", "krateUseId"}
+client: {"callbackDeps", "dispatch", "dyn", "guard", "krateUseId", "layoutEffect"}
 diagnostics: []
 
 import { createEffectDeps as $createEffectDeps, createReducer as $createReducer, h as $h, krateDepsOf as $krateDepsOf, krateHookState as $krateHookState, untrack as $untrack } from "krate:runtime";
-import { callbackDeps as $$callbackDeps, dispatch as $$dispatch, dyn as $$dyn, guard as $$guard, krateUseId as $$krateUseId } from "krate:client";
+import { callbackDeps as $$callbackDeps, dispatch as $$dispatch, dyn as $$dyn, guard as $$guard, krateUseId as $$krateUseId, layoutEffect as $$layoutEffect } from "krate:client";
 function reducer(s, a) {
 	return a === "inc" ? s + 1 : s;
 }
@@ -31,7 +31,7 @@ export default function Page($props2) {
 				return () => console.log("cleanup");
 			};
 		})()()), () => [log()], "passive");
-		$createEffectDeps($$guard(() => (() => {
+		$createEffectDeps($$layoutEffect(() => (() => {
 			const $c6 = squared();
 			return () => {
 				document.title = String($c6);
