@@ -3,11 +3,11 @@ source: crates/krate-renderer/tests/client_snapshots.rs
 expression: "format!(\"runtime: {:?}\\nclient: {:?}\\ndiagnostics: {diags:?}\\n\\n{}\",\nm.runtime, m.client, m.code)"
 ---
 runtime: {"createSignal", "h", "krateDepsOf", "krateDerived", "krateHookState", "untrack"}
-client: {"dispatch", "dyn"}
+client: {"dispatch", "dyn", "named"}
 diagnostics: []
 
 import { createSignal as $createSignal, h as $h, krateDepsOf as $krateDepsOf, krateDerived as $krateDerived, krateHookState as $krateHookState, untrack as $untrack } from "krate:runtime";
-import { dispatch as $$dispatch, dyn as $$dyn } from "krate:client";
+import { dispatch as $$dispatch, dyn as $$dyn, named as $$named } from "krate:client";
 export default function Counter(props) {
 	return $untrack(() => {
 		const $render1 = () => [n(), ...$krateDepsOf(props)];
@@ -22,3 +22,4 @@ export default function Counter(props) {
 		}, $$dyn(() => props.label), ": ", $$dyn(() => n()), " (", $$dyn(() => doubled()), ")");
 	});
 }
+$$named(Counter, "Counter");

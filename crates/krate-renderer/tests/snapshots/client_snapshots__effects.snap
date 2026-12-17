@@ -3,11 +3,11 @@ source: crates/krate-renderer/tests/client_snapshots.rs
 expression: "format!(\"runtime: {:?}\\nclient: {:?}\\ndiagnostics: {diags:?}\\n\\n{}\",\nm.runtime, m.client, m.code)"
 ---
 runtime: {"createEffectDeps", "createReducer", "h", "krateDepsOf", "krateHookState", "untrack"}
-client: {"callbackDeps", "dispatch", "dyn", "field", "guard", "krateUseId", "layoutEffect"}
+client: {"callbackDeps", "dispatch", "dyn", "field", "guard", "krateUseId", "layoutEffect", "named"}
 diagnostics: []
 
 import { createEffectDeps as $createEffectDeps, createReducer as $createReducer, h as $h, krateDepsOf as $krateDepsOf, krateHookState as $krateHookState, untrack as $untrack } from "krate:runtime";
-import { callbackDeps as $$callbackDeps, dispatch as $$dispatch, dyn as $$dyn, field as $$field, guard as $$guard, krateUseId as $$krateUseId, layoutEffect as $$layoutEffect } from "krate:client";
+import { callbackDeps as $$callbackDeps, dispatch as $$dispatch, dyn as $$dyn, field as $$field, guard as $$guard, krateUseId as $$krateUseId, layoutEffect as $$layoutEffect, named as $$named } from "krate:client";
 function reducer(s, a) {
 	return a === "inc" ? s + 1 : s;
 }
@@ -46,3 +46,4 @@ export default function Page($props2) {
 		}));
 	});
 }
+$$named(Page, "Page");

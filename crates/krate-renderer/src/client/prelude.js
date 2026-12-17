@@ -228,7 +228,7 @@ function region(read, build) {
           err.thenable.then(again, again);
           return;
         }
-        if (routeError && routeError(err, owner, null)) return;
+        if (routeError && routeError(err, owner, owner && owner.__kname ? { displayName: owner.__kname } : null)) return;
         throw err;
       }
       // The same value (a memoized children prop) renders the same nodes.
@@ -401,6 +401,8 @@ function instantiate(node, virtual) {
     : h((props) => {
     attempt = krateGetOwner();
     const type = node.type;
+    // The instance is named after its component for error messages.
+    if (attempt && typeof type === 'function') attempt.__kname = nameOf(type);
     return type(props);
   }, node.props);
   try {
@@ -1012,6 +1014,11 @@ export function suspense(fallback, content) {
 }
 
 // Class components.
+
+/** A component's source name, which minification would lose. */
+export function named(fn, name) {
+  if (fn && !fn.displayName) fn.displayName = name;
+}
 
 function nameOf(type) {
   return (type && (type.displayName || type.name)) || 'Component';

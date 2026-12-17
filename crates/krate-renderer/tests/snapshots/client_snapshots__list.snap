@@ -3,11 +3,11 @@ source: crates/krate-renderer/tests/client_snapshots.rs
 expression: "format!(\"runtime: {:?}\\nclient: {:?}\\ndiagnostics: {diags:?}\\n\\n{}\",\nm.runtime, m.client, m.code)"
 ---
 runtime: {"createSignal", "h", "krateDerived", "krateHookState", "untrack"}
-client: {"dispatch", "dyn", "list", "root"}
+client: {"dispatch", "dyn", "list", "named", "root"}
 diagnostics: []
 
 import { createSignal as $createSignal, h as $h, krateDerived as $krateDerived, krateHookState as $krateHookState, untrack as $untrack } from "krate:runtime";
-import { dispatch as $$dispatch, dyn as $$dyn, list as $$list, root as $$root } from "krate:client";
+import { dispatch as $$dispatch, dyn as $$dyn, list as $$list, named as $$named, root as $$root } from "krate:client";
 export default function Todos($props2) {
 	return $untrack(() => {
 		const [items, setItems] = $createSignal([{
@@ -29,3 +29,4 @@ export default function Todos($props2) {
 		}, 1));
 	});
 }
+$$named(Todos, "Todos");

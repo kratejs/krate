@@ -135,3 +135,12 @@ fn typescript_enums_compile() {
     let m = krate_renderer::client::compile_module("c.tsx", src).expect("compile");
     assert!(m.code.contains("Color"), "{}", m.code);
 }
+
+#[test]
+fn components_keep_their_source_names() {
+    let src = "export function Bomb() { return <b>x</b>; }\nexport default function Page() { return <Bomb />; }\nfunction helper() { return 1; }";
+    let m = krate_renderer::client::compile_module("p.tsx", src).expect("compile");
+    assert!(m.code.contains("named(Bomb, \"Bomb\")"), "{}", m.code);
+    assert!(m.code.contains("named(Page, \"Page\")"), "{}", m.code);
+    assert!(!m.code.contains("\"helper\""), "{}", m.code);
+}

@@ -3,11 +3,11 @@ source: crates/krate-renderer/tests/client_snapshots.rs
 expression: "format!(\"runtime: {:?}\\nclient: {:?}\\ndiagnostics: {diags:?}\\n\\n{}\",\nm.runtime, m.client, m.code)"
 ---
 runtime: {"createEffectDeps", "createSignal", "h", "krateDerived", "krateHook", "krateHookState", "untrack"}
-client: {"dispatch", "dyn", "guard", "init"}
+client: {"dispatch", "dyn", "guard", "init", "named"}
 diagnostics: []
 
 import { createEffectDeps as $createEffectDeps, createSignal as $createSignal, h as $h, krateDerived as $krateDerived, krateHook as $krateHook, krateHookState as $krateHookState, untrack as $untrack } from "krate:runtime";
-import { dispatch as $$dispatch, dyn as $$dyn, guard as $$guard, init as $$init } from "krate:client";
+import { dispatch as $$dispatch, dyn as $$dyn, guard as $$guard, init as $$init, named as $$named } from "krate:client";
 function useCounter(start) {
 	const $render1 = () => [start(), n()];
 	const [n, setN] = $createSignal($$init(start()), $krateHookState);
@@ -28,3 +28,4 @@ export default function Page($props3) {
 		return $h("button", { onClick: $$dispatch(() => $h4().reset) }, $$dyn(() => $h4().n));
 	});
 }
+$$named(Page, "Page");

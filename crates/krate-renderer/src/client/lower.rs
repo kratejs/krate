@@ -1145,7 +1145,44 @@ impl<'a> Visit<'a> for Dynamic<'_, 'a, '_> {
 
 impl<'a> VisitMut<'a> for Lower<'a, '_> {
     fn visit_program(&mut self, program: &mut Program<'a>) {
+        // Components keep their source names for error messages and
+        // component stacks (minification renames the functions).
+        let mut names: Vec<String> = Vec::new();
+        {
+            let fns = self.fns;
+            let component =
+                |start: u32| fns.by_start.get(&start) == Some(&super::scan::RenderKind::Component);
+            let function = |f: &Function<'a>, names: &mut Vec<String>| {
+                if let Some(id) = &f.id
+                    && component(f.span.start)
+                {
+                    names.push(id.name.to_string());
+                }
+            };
+            for stmt in &program.body {
+                match stmt {
+                    Statement::FunctionDeclaration(f) => function(f, &mut names),
+                    Statement::ExportDefaultDeclaration(d) => {
+                        if let ExportDefaultDeclarationKind::FunctionDeclaration(f) = &d.declaration
+                        {
+                            function(f, &mut names);
+                        }
+                    }
+                    Statement::ExportDeclaration(e) => {
+                        if let Declaration::FunctionDeclaration(f) = &e.declaration {
+                            function(f, &mut names);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         walk_mut::walk_program(self, program);
+        for name in names {
+            let f = self.cl("named");
+            let call = self.g.call(f, vec![self.g.id(&name), self.g.str(&name)]);
+            program.body.push(self.g.expr_stmt(call));
+        }
         // API imports are replaced by the runtime; other names an API module
         // exports (`cn` from @krate/runtime, say) stay imported from it.
         let imports = self.imports;

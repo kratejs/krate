@@ -3,11 +3,11 @@ source: crates/krate-renderer/tests/client_snapshots.rs
 expression: "format!(\"runtime: {:?}\\nclient: {:?}\\ndiagnostics: {diags:?}\\n\\n{}\",\nm.runtime, m.client, m.code)"
 ---
 runtime: {"createSignal", "h", "krateHookState", "untrack"}
-client: {"consumer", "context", "dispatch", "dyn", "el", "provide", "root", "useContext"}
+client: {"consumer", "context", "dispatch", "dyn", "el", "named", "provide", "root", "useContext"}
 diagnostics: []
 
 import { createSignal as $createSignal, h as $h, krateHookState as $krateHookState, untrack as $untrack } from "krate:runtime";
-import { consumer as $$consumer, context as $$context, dispatch as $$dispatch, dyn as $$dyn, el as $$el, provide as $$provide, root as $$root, useContext as $$useContext } from "krate:client";
+import { consumer as $$consumer, context as $$context, dispatch as $$dispatch, dyn as $$dyn, el as $$el, named as $$named, provide as $$provide, root as $$root, useContext as $$useContext } from "krate:client";
 const Theme = $$context("light");
 function Label($props2) {
 	return $untrack(() => {
@@ -27,3 +27,5 @@ export default function Page($props4) {
 		]));
 	});
 }
+$$named(Label, "Label");
+$$named(Page, "Page");
