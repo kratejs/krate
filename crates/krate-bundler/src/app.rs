@@ -374,7 +374,10 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
     // Server-rendered Preact islands.
     let ssr = if cfg.island_ssr {
         match crate::ssr::render_islands(cfg, &compiled, bundler, &tiers) {
-            Ok(m) => m,
+            Ok(r) => {
+                diagnostics.extend(r.warnings);
+                r.html
+            }
             Err(w) => {
                 diagnostics.extend(w);
                 BTreeMap::new()

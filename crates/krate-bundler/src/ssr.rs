@@ -3,12 +3,27 @@
 //! Islands whose props are all known at build time are rendered once per
 //! build in Node: their modules are bundled for Node with Preact and a
 //! vendored preact-render-to-string, and one script renders every island
-//! instance and prints the HTML by placeholder key. An island that throws
-//! (a browser-only package, say) stays client-only, and so do all of them
-//! when Node is missing or the script fails; the build warns.
+//! instance and writes the HTML by placeholder key to a result file. An
+//! island that throws (a browser-only package, say) stays client-only with
+//! a warning naming its error, and so do all of them when Node is missing,
+//! the script fails or it runs past its deadline.
+//!
+//! Protocol: the result goes to a file named on the command line, never
+//! to stdout, so whatever a package prints cannot corrupt it. The script
+//! exits as soon as the file is written (a timer a package left running
+//! cannot keep it alive), and the build kills it at the deadline
+//! (`KRATE_ISLAND_SSR_TIMEOUT` seconds, 60 by default).
+//!
+//! Trust: the islands are the project's own components and the packages
+//! it installed. Rendering them runs that code in Node with the user's
+//! privileges, as running any of the project's build scripts would; it is
+//! not sandboxed. The child gets a minimal environment (PATH and the
+//! platform's temp and system directories, NODE_ENV=production): build
+//! secrets in the parent's environment are not passed to it.
 
 use std::collections::BTreeMap;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use krate_diag::{Diagnostic, Severity};
 
@@ -32,7 +47,7 @@ pub fn render_islands(
     pages: &[CompiledPage],
     bundler: &dyn Bundler,
     tiers: &std::sync::Arc<crate::tiers::TierAnalyzer>,
-) -> Result<BTreeMap<String, String>, Vec<Diagnostic>> {
+) -> Result<IslandHtml, Vec<Diagnostic>> {
     let jobs: Vec<_> = pages
         .iter()
         .flat_map(|p| p.islands.iter())
@@ -40,7 +55,7 @@ pub fn render_islands(
         .filter_map(|u| u.props.as_ref().map(|p| (u, p)))
         .collect();
     if jobs.is_empty() {
-        return Ok(BTreeMap::new());
+        return Ok(IslandHtml::default());
     }
     let mut req = BundleRequest::new(Platform::Node, &cfg.root);
     req.resolve_hook = Some(std::sync::Arc::new(crate::app::AliasHook(tiers.clone())));
@@ -71,7 +86,7 @@ pub fn render_islands(
         ));
     }
     driver.push_str(
-        "];\nconst out = {};\nfor (const [key, C, props] of jobs) {\n  try { out[key] = render(h(C(), props())); } catch (e) { out[key] = null; }\n}\nprocess.stdout.write(JSON.stringify(out));\n",
+        "];\nconst out = {};\nfor (const [key, C, props] of jobs) {\n  try { out[key] = { html: render(h(C(), props())) }; } catch (e) { out[key] = { error: String(e && e.message || e) }; }\n}\nconst { writeFileSync } = await import(\"node:fs\");\nwriteFileSync(process.argv[2], JSON.stringify(out));\nprocess.exit(0);\n",
     );
     req.virtual_modules
         .insert("krate:island-ssr".into(), driver);
@@ -103,40 +118,136 @@ pub fn render_islands(
     let Some(entry) = entry else {
         return Err(vec![warning("the island server bundle has no entry")]);
     };
-    let run = Command::new("node")
-        .arg(&entry)
-        .current_dir(&cfg.root)
-        .output();
+    let result_file = dir.join("result.json");
+    let run = run_node(&entry, &result_file, &cfg.root, deadline());
+    let result = std::fs::read(&result_file);
     let _ = std::fs::remove_dir_all(&dir);
-    let output = match run {
-        Ok(o) if o.status.success() => o,
-        Ok(o) => {
-            return Err(vec![warning(format!(
-                "Preact islands are rendered in the browser only: {}",
-                String::from_utf8_lossy(&o.stderr)
-                    .lines()
-                    .next()
-                    .unwrap_or("node failed")
-            ))]);
-        }
-        Err(e) => {
-            return Err(vec![warning(format!(
-                "Preact islands are rendered in the browser only (node: {e})"
-            ))]);
-        }
-    };
-    let map: BTreeMap<String, Option<String>> = serde_json::from_slice(&output.stdout)
+    if let Err(msg) = run {
+        return Err(vec![warning(format!(
+            "Preact islands are rendered in the browser only: {msg}"
+        ))]);
+    }
+    let result = result.map_err(|e| {
+        vec![warning(format!(
+            "Preact islands are rendered in the browser only: no result ({e})"
+        ))]
+    })?;
+    let map: BTreeMap<String, IslandResult> = serde_json::from_slice(&result)
         .map_err(|e| vec![warning(format!("island server render: {e}"))])?;
-    let mut warnings = Vec::new();
     let mut html = BTreeMap::new();
-    for (k, v) in map {
-        match v {
-            Some(v) => {
-                html.insert(k, v);
+    let mut warnings = Vec::new();
+    for (key, r) in map {
+        match (r.html, r.error) {
+            (Some(h), _) => {
+                html.insert(key, h);
             }
-            None => warnings.push(k),
+            (None, err) => {
+                let (id, module) = jobs
+                    .iter()
+                    .find(|(u, _)| u.key == key)
+                    .map(|(u, _)| (u.island.id.as_str(), u.island.module.as_str()))
+                    .unwrap_or(("", ""));
+                warnings.push(
+                    warning(format!(
+                        "island {id} is rendered in the browser only: it threw on the server ({})",
+                        err.unwrap_or_else(|| "unknown error".into())
+                    ))
+                    .with_span(module, 0, 0),
+                );
+            }
         }
     }
-    let _ = warnings;
-    Ok(html)
+    Ok(IslandHtml { html, warnings })
+}
+
+/// Rendered islands by placeholder key, and a warning for each island that
+/// could not be rendered.
+#[derive(Debug, Default)]
+pub struct IslandHtml {
+    pub html: BTreeMap<String, String>,
+    pub warnings: Vec<Diagnostic>,
+}
+
+#[derive(serde::Deserialize)]
+struct IslandResult {
+    html: Option<String>,
+    error: Option<String>,
+}
+
+/// How long the render may take.
+fn deadline() -> Duration {
+    let secs = std::env::var("KRATE_ISLAND_SSR_TIMEOUT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(60);
+    Duration::from_secs(secs)
+}
+
+/// The environment the render runs with: enough for Node to start and
+/// find its temp directory, nothing else.
+const PASSED_ENV: &[&str] = &[
+    "PATH",
+    "SYSTEMROOT",
+    "SystemRoot",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+];
+
+/// Runs `node script out`, killing it at the deadline. stdout and stdin
+/// are not used; the first stderr line explains a failure.
+fn run_node(
+    script: &std::path::Path,
+    out: &std::path::Path,
+    cwd: &std::path::Path,
+    limit: Duration,
+) -> Result<(), String> {
+    let mut cmd = Command::new("node");
+    cmd.arg(script)
+        .arg(out)
+        .current_dir(cwd)
+        .env_clear()
+        .env("NODE_ENV", "production")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    for k in PASSED_ENV {
+        if let Some(v) = std::env::var_os(k) {
+            cmd.env(k, v);
+        }
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("node: {e}"))?;
+    // stderr is read on a thread so a chatty child cannot block on a full
+    // pipe while the build waits for it.
+    let stderr = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        if let Some(mut e) = stderr {
+            let _ = std::io::Read::read_to_string(&mut e, &mut s);
+        }
+        s
+    });
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Ok(st),
+            Ok(None) if start.elapsed() >= limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(format!(
+                    "the island render did not finish in {}s and was stopped",
+                    limit.as_secs()
+                ));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => break Err(format!("node: {e}")),
+        }
+    };
+    let err = reader.join().unwrap_or_default();
+    match status? {
+        st if st.success() => Ok(()),
+        _ => Err(err.lines().next().unwrap_or("node failed").to_owned()),
+    }
 }
