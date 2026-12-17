@@ -16,7 +16,7 @@
 //! not depend on the thread count: each file's siblings depend only on its
 //! own bytes.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -181,17 +181,14 @@ pub fn precompress_dir(out_dir: &Path, opts: &Options) -> io::Result<Report> {
             for &enc in &encodings {
                 let tag = enc.tag(path);
                 let sibling = sibling_path(path, enc);
-                // A cached encoding is linked, not copied, into the output.
-                if let Some(c) = &cache
-                    && c.link(&data, &tag, &sibling)
-                {
-                    hits.fetch_add(1, Ordering::Relaxed);
-                    continue;
-                }
-                let out = match cache.as_ref().and_then(|c| c.get(&data, &tag)) {
+                let out = match cache.as_ref().and_then(|c| c.get(&data, &tag, &sibling)) {
                     Some(hit) => {
                         hits.fetch_add(1, Ordering::Relaxed);
-                        hit
+                        match hit {
+                            Hit::Linked => continue,
+                            Hit::Bytes(bytes) => Some(bytes),
+                            Hit::NoShrink => None,
+                        }
                     }
                     None => {
                         encoded.fetch_add(1, Ordering::Relaxed);
@@ -266,7 +263,13 @@ fn collect(dir: &Path, out: &mut Vec<(PathBuf, u64)>) -> io::Result<()> {
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    let mut temp = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        temp.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    let mut tmp = temp.tempfile_in(dir)?;
     tmp.write_all(bytes)?;
     tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
@@ -275,14 +278,25 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Encoded files by the hash of their input and the encoder tag.
 struct Cache {
     dir: PathBuf,
-    used: Mutex<BTreeSet<String>>,
+    checksums: BTreeMap<String, String>,
+    used: Mutex<BTreeMap<String, String>>,
+}
+
+enum Hit {
+    Linked,
+    Bytes(Vec<u8>),
+    NoShrink,
 }
 
 impl Cache {
     fn new(dir: &Path) -> Self {
         Cache {
             dir: dir.to_path_buf(),
-            used: Mutex::new(BTreeSet::new()),
+            checksums: std::fs::read(dir.join("checksums.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default(),
+            used: Mutex::default(),
         }
     }
 
@@ -292,26 +306,29 @@ impl Cache {
         (name, path)
     }
 
-    /// The cached encoding: Some(None) for an input that does not shrink.
-    fn get(&self, data: &[u8], tag: &str) -> Option<Option<Vec<u8>>> {
+    /// A published hard link may have been edited in place. Verify the
+    /// encoded bytes before reusing them, including the no-shrink marker.
+    fn get(&self, data: &[u8], tag: &str, dest: &Path) -> Option<Hit> {
         let (name, path) = self.entry(data, tag);
-        let bytes = std::fs::read(path).ok()?;
-        self.used.lock().expect("cache set").insert(name);
-        Some((bytes != NO_SHRINK).then_some(bytes))
+        let expected = self.checksums.get(&name)?;
+        let bytes = std::fs::read(&path).ok()?;
+        if blake3::hash(&bytes).to_hex().as_str() != expected {
+            return None;
+        }
+        self.used
+            .lock()
+            .expect("cache set")
+            .insert(name, expected.clone());
+        Some(if bytes == NO_SHRINK {
+            Hit::NoShrink
+        } else if Self::link(&path, dest) {
+            Hit::Linked
+        } else {
+            Hit::Bytes(bytes)
+        })
     }
 
-    /// Hard-links a cached encoding (one that shrank the input) to
-    /// `dest`. False when there is none or linking is not possible (the
-    /// caller copies). The cache never rewrites an entry in place, so the
-    /// output keeps its bytes whatever happens to the cache.
-    fn link(&self, data: &[u8], tag: &str, dest: &Path) -> bool {
-        let (name, path) = self.entry(data, tag);
-        let Ok(meta) = std::fs::metadata(&path) else {
-            return false;
-        };
-        if meta.len() == NO_SHRINK.len() as u64 {
-            return false;
-        }
+    fn link(path: &Path, dest: &Path) -> bool {
         // Linked beside the destination and renamed over it, so a reader
         // sees the old sibling or the new one, never neither.
         let Some(dir) = dest.parent() else {
@@ -319,22 +336,26 @@ impl Cache {
         };
         let Ok(tmp) = tempfile::Builder::new()
             .prefix(".link")
-            .make_in(dir, |p| std::fs::hard_link(&path, p))
+            .make_in(dir, |p| std::fs::hard_link(path, p))
         else {
             return false;
         };
         if tmp.persist(dest).is_err() {
             return false;
         }
-        self.used.lock().expect("cache set").insert(name);
         true
     }
 
     fn put(&self, data: &[u8], tag: &str, out: Option<&[u8]>) {
         let (name, path) = self.entry(data, tag);
         // A cache that cannot be written only costs the next build time.
-        let _ = write_atomic(&path, out.unwrap_or(NO_SHRINK));
-        self.used.lock().expect("cache set").insert(name);
+        let bytes = out.unwrap_or(NO_SHRINK);
+        if write_atomic(&path, bytes).is_ok() {
+            self.used
+                .lock()
+                .expect("cache set")
+                .insert(name, blake3::hash(bytes).to_hex().to_string());
+        }
     }
 
     /// Removes the entries this run did not use. The caller holds the
@@ -342,6 +363,9 @@ impl Cache {
     /// is writing entries meanwhile.
     fn prune(&self) {
         let used = self.used.lock().expect("cache set");
+        if let Ok(bytes) = serde_json::to_vec(&*used) {
+            let _ = write_atomic(&self.dir.join("checksums.json"), &bytes);
+        }
         let Ok(dirs) = std::fs::read_dir(&self.dir) else {
             return;
         };
@@ -352,7 +376,7 @@ impl Cache {
             let mut left = 0;
             for f in files.flatten() {
                 let name = f.file_name().to_string_lossy().into_owned();
-                if used.contains(&name) {
+                if used.contains_key(&name) {
                     left += 1;
                 } else {
                     let _ = std::fs::remove_file(f.path());

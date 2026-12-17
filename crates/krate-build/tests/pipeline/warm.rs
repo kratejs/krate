@@ -204,3 +204,50 @@ fn transitive_tier_change_matches_clean_build() {
         },
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn published_files_follow_normal_creation_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    fn check(root: &Path) {
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let expected = mode(&root.join("src/pages/index.tsx"));
+        let mut checked = [false; 3];
+        let dist = root.join("dist");
+        for (f, _) in snapshot(&dist) {
+            for (i, matches) in [
+                f.ends_with(".br"),
+                f == "sitemap.xml",
+                f.starts_with("_krate/images/"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if matches {
+                    assert_eq!(mode(&dist.join(&f)), expected, "{f}");
+                    checked[i] = true;
+                }
+            }
+        }
+        assert_eq!(checked, [true; 3]);
+    }
+    warm_build(
+        |root| {
+            write(root, "public/text.txt", &"text ".repeat(600));
+            image::RgbImage::new(120, 60)
+                .save(root.join("public/photo.png"))
+                .unwrap();
+            write(
+                root,
+                "src/pages/index.tsx",
+                r#"export default function Page(){return <Image src="/photo.png" width={60} alt="photo"/>}"#,
+            );
+        },
+        |root, _| check(root),
+        2,
+        |root, report| {
+            assert!(report.precompress.unwrap().cache_hits > 0);
+            check(root);
+        },
+    );
+}

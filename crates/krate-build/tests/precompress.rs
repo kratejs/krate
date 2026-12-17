@@ -218,3 +218,33 @@ fn output_does_not_depend_on_threads() {
     }
     assert_eq!(snaps[0], snaps[1]);
 }
+
+#[test]
+fn damaged_linked_encodings_are_replaced() {
+    let root = scratch("damaged");
+    let opts = options(&root.join("cache"));
+    let initial = root.join("first");
+    site(&initial);
+    precompress::precompress_dir(&initial, &opts).unwrap();
+    let linked = root.join("second");
+    site(&linked);
+    precompress::precompress_dir(&linked, &opts).unwrap();
+    for enc in [Encoding::Brotli, Encoding::Gzip] {
+        let path = precompress::sibling_path(&linked.join("index.html"), enc);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[1] ^= 1;
+        std::fs::write(path, bytes).unwrap();
+    }
+    let fresh = root.join("third");
+    site(&fresh);
+    precompress::precompress_dir(&fresh, &opts).unwrap();
+    assert_eq!(snapshot(&initial), snapshot(&fresh));
+    for enc in [Encoding::Brotli, Encoding::Gzip] {
+        let src = fresh.join("index.html");
+        let path = precompress::sibling_path(&src, enc);
+        assert_eq!(
+            decode(enc, &std::fs::read(path).unwrap()),
+            std::fs::read(src).unwrap()
+        );
+    }
+}

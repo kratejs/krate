@@ -42,7 +42,7 @@ pub const DEFAULT_BREAKPOINTS: &[u32] = &[640, 768, 1024, 1280, 1536];
 /// Width of the blur placeholder.
 const PLACEHOLDER_WIDTH: u32 = 16;
 /// Bumped when the variants of the same options change.
-const PIPELINE_VERSION: u32 = 1;
+const PIPELINE_VERSION: u32 = 2;
 
 /// An output format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
