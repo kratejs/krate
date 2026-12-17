@@ -431,6 +431,28 @@ impl<'a> Evaluator<'a, '_> {
                 self.modules[id].cyclic = cyclic;
             }
         }
+        // Imported functions that leave their arguments alone, so passing
+        // module data to them keeps it foldable.
+        self.arg_keeping_imports.clear();
+        for i in 0..self.modules.len() {
+            let m = ModuleId(i as u32);
+            let semantic = self.module_rec(m).semantic;
+            if semantic.nodes().is_empty() {
+                continue;
+            }
+            for sym in semantic.scoping().symbol_ids() {
+                let Some((to, name)) = self.imported(m, sym) else {
+                    continue;
+                };
+                if let Resolution::Found((fm, Binding::Local(f))) =
+                    self.resolve(to, name, &mut FxHashSet::default())
+                    && !self.module_rec(fm).semantic.nodes().is_empty()
+                    && self.in_module(fm, |ev| ev.function_keeps_args(f))
+                {
+                    self.arg_keeping_imports.insert((m, sym));
+                }
+            }
+        }
         for i in 0..self.modules.len() {
             let m = ModuleId(i as u32);
             let semantic = self.module_rec(m).semantic;

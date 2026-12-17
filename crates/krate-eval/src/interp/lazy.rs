@@ -631,7 +631,6 @@ impl<'a> Evaluator<'a, '_> {
     /// and calls only builtins: passing it a value cannot change the value.
     fn local_function_keeps_args(&self, id: &IdentifierReference<'a>) -> bool {
         let scoping = self.scoping();
-        let nodes = self.semantic().nodes();
         let Some(sym) = id
             .reference_id
             .get()
@@ -639,6 +638,14 @@ impl<'a> Evaluator<'a, '_> {
         else {
             return false;
         };
+        self.arg_keeping_imports.contains(&(self.cur, sym)) || self.function_keeps_args(sym)
+    }
+
+    /// True for a module-level function whose body mutates nothing and
+    /// calls only builtins that leave their arguments alone.
+    pub(super) fn function_keeps_args(&self, sym: SymbolId) -> bool {
+        let scoping = self.scoping();
+        let nodes = self.semantic().nodes();
         if scoping.symbol_is_mutated(sym) || scoping.symbol_scope_id(sym) != scoping.root_scope_id()
         {
             return false;
@@ -662,10 +669,11 @@ impl<'a> Evaluator<'a, '_> {
                 self.is_pure_callee(callee)
                     || match callee {
                         Expression::StaticMemberExpression(m) => {
-                            !MUTATORS.contains(&m.property.name.as_str())
-                                && !ARG_MUTATORS.contains(&m.property.name.as_str())
-                                && (self.is_global_ref(&m.object, PURE_NAMESPACES)
-                                    || BUILTIN_METHODS.contains(&m.property.name.as_str()))
+                            mutates_fresh_only(c)
+                                || !MUTATORS.contains(&m.property.name.as_str())
+                                    && !ARG_MUTATORS.contains(&m.property.name.as_str())
+                                    && (self.is_global_ref(&m.object, PURE_NAMESPACES)
+                                        || BUILTIN_METHODS.contains(&m.property.name.as_str()))
                         }
                         other => self.is_global_ref(
                             other,

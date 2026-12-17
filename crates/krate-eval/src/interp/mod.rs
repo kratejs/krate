@@ -103,6 +103,8 @@ pub struct Evaluator<'a, 's> {
     pub(crate) cur: ModuleId,
     bound: FxHashMap<(ModuleId, SymbolId), Value<'a>>,
     unknown: FxHashSet<(ModuleId, SymbolId)>,
+    /// Imported functions whose body leaves its arguments as they were.
+    pub(crate) arg_keeping_imports: FxHashSet<(ModuleId, SymbolId)>,
     /// Lazily resolved outer `const` bindings; None while resolving.
     lazy: FxHashMap<(ModuleId, SymbolId), Option<Value<'a>>>,
     steps: u64,
@@ -146,6 +148,7 @@ impl<'a, 's> Evaluator<'a, 's> {
             cur: ModuleId(0),
             bound: FxHashMap::default(),
             unknown: FxHashSet::default(),
+            arg_keeping_imports: FxHashSet::default(),
             lazy: FxHashMap::default(),
             steps: 0,
             depth: 0,

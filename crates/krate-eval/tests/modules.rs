@@ -222,3 +222,33 @@ fn passing_a_literal_constant_keeps_its_module_known() {
         "1"
     );
 }
+
+#[test]
+fn passing_data_to_an_imported_function_that_keeps_it() {
+    let json = r#"export default { "apps": [{ "id": "a", "n": 3 }, { "id": "b", "n": 1 }, { "id": "c", "n": 2 }] };"#;
+    let data = "import raw from './data.json';\nexport const apps = raw.apps.filter((s) => s.n > 0);\nexport function median(values) { const v = values.slice().sort((a, b) => a - b); return v[v.length >> 1]; }";
+    let util = "export function bump(values) { values.push(0); return values.length; }";
+    let page = "import { apps } from './data';\nimport './fig';\napps.length";
+    // median copies before sorting: the data stays known.
+    let fig = "import { apps, median } from './data';\nexport const m = median(apps.map((s) => s.n));\nexport const k = median(apps);";
+    assert_eq!(
+        run(&[
+            ("page", page),
+            ("data", data),
+            ("fig", fig),
+            ("data.json", json),
+            ("util", util),
+        ]),
+        "3"
+    );
+    // bump changes its argument: the data is no longer folded.
+    let fig = "import { apps } from './data';\nimport { bump } from './util';\nexport const k = bump(apps);";
+    let out = run(&[
+        ("page", page),
+        ("data", data),
+        ("fig", fig),
+        ("data.json", json),
+        ("util", util),
+    ]);
+    assert!(out.starts_with('<'), "{out}");
+}
