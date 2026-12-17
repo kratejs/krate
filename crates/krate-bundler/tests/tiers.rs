@@ -942,16 +942,16 @@ fn recovered_boundary_retries_children_in_the_browser() {
         r#"import {Component} from 'react';
 class Boundary extends Component {
   state = {failed: false};
-  static getDerivedStateFromError() {return {failed:true}}
-  render() {return this.state.failed ? <b>fallback</b> : this.props.children}
+  static getDerivedStateFromError(error) {return {failed:error.message}}
+  render() {return this.state.failed ? <b>{this.state.failed}</b> : this.props.children}
 }
-function Child(){if(typeof window === 'undefined') throw new Error('private build message'); return <b>ready</b>}
+function Child(){if(typeof window === 'undefined') throw new Error('private build message'); return <strong>ready</strong>}
 export default function Page(){return <main><Boundary><Child/></Boundary><i>after</i></main>}"#,
     );
     let cfg = config(&root);
     build(&cfg).unwrap();
     let html = read(&root, "dist/index.html");
-    assert!(html.contains("<b>fallback</b>"), "{html}");
+    assert!(html.contains("<b>Server render failed</b>"), "{html}");
     assert!(
         !html.contains("private") && !html.contains("build%20message"),
         "{html}"
@@ -961,10 +961,23 @@ export default function Page(){return <main><Boundary><Child/></Boundary><i>afte
             &cfg,
             &browser,
             serde_json::json!([{"path":"/","steps":[
-                {"text":"main b","is":"ready"}, {"text":"main i","is":"after"}
+                {"text":"main strong","is":"ready"}, {"text":"main i","is":"after"},
+                {"eval":"document.querySelector('main i').__kServer", "is":1}
             ]}]),
         );
-        assert_clean(&result);
+        assert_eq!(
+            result["/"]["created"],
+            serde_json::json!(["<strong>"]),
+            "{result}"
+        );
+        assert_eq!(
+            result["/"]["removed"],
+            serde_json::json!(["<b>"]),
+            "{result}"
+        );
+        for key in ["errors", "failures", "attrs"] {
+            assert_eq!(result["/"][key], serde_json::json!([]), "{result}");
+        }
     }
 }
 
@@ -1059,6 +1072,8 @@ export default function Page(){return <main><Base><Child/></Base><Derived><Child
         assert_eq!(result["/"]["failures"], serde_json::json!([]), "{result}");
         let messages = result["/"]["errors"].as_array().unwrap();
         assert_eq!(messages.len(), 4, "{result}");
+        assert_eq!(result["/"]["created"], serde_json::json!([]), "{result}");
+        assert_eq!(result["/"]["removed"], serde_json::json!([]), "{result}");
         for (pair, name) in messages.as_chunks::<2>().0.iter().zip(["Base", "Derived"]) {
             assert!(
                 pair[0]

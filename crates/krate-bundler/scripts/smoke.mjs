@@ -16,6 +16,7 @@
 //   { "eval": expression, "is": json }      page.evaluate result
 //   { "wait": selector }
 //   { "reload": true }
+//   { "caught": message, "boundary": boundaryName }
 //
 // Reported per page: page errors and console errors, the hydration
 // changes, the failed steps, and the files the page requested.
@@ -147,6 +148,14 @@ for (const pg of plan.pages) {
       try {
         if (s.click) await page.click(s.click, { timeout: 3000 });
         else if (s.reload) await page.reload({ waitUntil: "networkidle" });
+        else if (s.caught) {
+          const [error, diagnostic] = rec.errors;
+          if (error?.split("\n")[0] === "console: Error: " + s.caught &&
+              diagnostic?.startsWith("console: The above error occurred in the <") &&
+              diagnostic.endsWith("boundary you provided, " + s.boundary + ".")) {
+            rec.errors.splice(0, 2);
+          } else rec.failures.push("missing caught error in " + s.boundary);
+        }
         else if (s.fill) await page.fill(s.fill, s.value, { timeout: 3000 });
         else if (s.wait) await page.waitForSelector(s.wait, { timeout: 5000 });
         else if (s.text !== undefined) {

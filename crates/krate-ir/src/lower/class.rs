@@ -51,20 +51,15 @@ pub(super) struct Recovery<'a> {
 }
 
 impl<'a> Lowerer<'a, '_> {
-    pub(super) fn recover_class(
-        &mut self,
-        m: usize,
-        recovery: Recovery<'a>,
-        error: &Value<'a>,
-    ) -> Option<Value<'a>> {
+    pub(super) fn recover_class(&mut self, m: usize, recovery: Recovery<'a>) -> Option<Value<'a>> {
         let Recovery {
             instance,
             render,
             derive,
         } = recovery;
-        let partial = self
-            .call(m, &derive, Value::Undefined, std::slice::from_ref(error))
-            .ok()?;
+        // A fallback can render error.message itself.
+        let error = self.ev(m).error_value("Server render failed");
+        let partial = self.call(m, &derive, Value::Undefined, &[error]).ok()?;
         if partial.is_nullish() {
             return None;
         }

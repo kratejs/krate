@@ -58,6 +58,14 @@ fn steps() -> BTreeMap<&'static str, serde_json::Value> {
             ]),
         ),
         (
+            "/react-class/",
+            serde_json::json!([
+                { "caught": "no data at build time", "boundary": "ErrorBoundary" },
+                { "contains": "[data-testid=fallback-build]", "has": "no data at build time" },
+                { "contains": "[data-testid=class-log]", "has": "caught build: no data at build time" }
+            ]),
+        ),
+        (
             "/blog-index/",
             serde_json::json!([
                 { "text": ".blog-index li a", "is": "Hello, Collections" }

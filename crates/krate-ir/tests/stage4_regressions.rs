@@ -179,7 +179,7 @@ fn descendant_error_renders_boundary_state() {
         export default function Page(){return <Boundary><Broken/></Boundary>}
     "#,
     );
-    assert_eq!(out, "<b>failed: &lt;x&gt;</b>");
+    assert_eq!(out, "<b>Server render failed</b>");
 }
 
 /// Calling a module function gives a new value, not the function: passing

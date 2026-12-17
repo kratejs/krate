@@ -645,6 +645,11 @@ impl<'a, 's> Evaluator<'a, 's> {
         Value::Object(self.alloc(ObjectKind::Iterator(state), Value::Intrinsic(proto)))
     }
 
+    /// An ordinary Error with a caller-provided message.
+    pub fn error_value(&mut self, message: &str) -> Value<'a> {
+        self.make_error(ErrorKind::Error, Some(message.to_owned()))
+    }
+
     /// An error object. `message` None means an engine-generated message,
     /// whose text the evaluator does not reproduce (it reads as unknown).
     pub(crate) fn make_error(&mut self, kind: ErrorKind, message: Option<String>) -> Value<'a> {

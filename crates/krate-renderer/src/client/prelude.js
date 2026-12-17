@@ -173,6 +173,8 @@ function ranged(fill) {
       insertAt(c, s);
       const inner = { parent: c.parent, next: c.next, end: c.end };
       krateRefsBatch(() => fill(s, e, inner));
+      // The retry threw again. Keep the fallback inside the updating region.
+      if (c.retryOwner?.inError) inner.next = c.end;
       insertAt(inner, e);
       c.next = e.nextSibling;
     },
@@ -369,7 +371,16 @@ export function el(type, props) {
         } finally {
           adoptingCursor = previous;
         }
-        adoptValue(value, c);
+        const retry = c.retry;
+        if (retry) {
+          delete c.retry;
+          const inner = { parent: c.parent, next: c.next, end: retry.end, retryOwner: retry.owner };
+          adoptValue(value, inner);
+          removeRest(inner, retry.end);
+          c.next = retry.end.nextSibling;
+        } else {
+          adoptValue(value, c);
+        }
       });
     },
   };
@@ -1019,14 +1030,24 @@ export function classInstance(props, getState, setState, spec) {
     const d = spec.getDerivedStateFromProps(p, cur);
     if (d != null) setState({ ...cur, ...d });
   }
+  const owner = createOwner(spec.name || 'Component', componentOwner());
   if (spec.getDerivedStateFromError && adoptingCursor) {
     const marker = adoptingCursor.next;
     if (marker && marker !== adoptingCursor.end && marker.nodeType === 8 && marker.data.startsWith('krate-catch:')) {
       adoptingCursor.next = marker.nextSibling;
-      // A server failure may be browser-only. Try the children normally.
+      if (marker.data === 'krate-catch:retry') {
+        let depth = 1;
+        for (let n = marker.nextSibling; n && n !== adoptingCursor.end; n = n.nextSibling) {
+          if (n.nodeType !== 8) continue;
+          if (n.data === 'krate-catch:retry') depth++;
+          if (n.data === '/krate-catch' && --depth === 0) {
+            adoptingCursor.retry = { end: n, owner };
+            break;
+          }
+        }
+      }
     }
   }
-  const owner = createOwner(spec.name || 'Component', componentOwner());
   attachOwner(owner);
   const inst = runWithOwner(owner, () => __krateClass(props, getState, setState, spec));
   onCleanup(() => unmountOwner(owner));

@@ -339,6 +339,9 @@ impl<'f, 'h> Writer<'f, 'h> {
                         None => {}
                     }
                     self.owned(i, |w| w.nodes(i.body, raw));
+                    if matches!(i.recovery, Some(BoundaryState::Recovered)) {
+                        self.marker("/krate-catch");
+                    }
                 }
             },
             Node::Slot(s) => self.nodes(s.nodes, raw),
