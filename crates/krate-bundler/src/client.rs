@@ -35,6 +35,29 @@ pub struct CompiledModule {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// Files a module may import as a URL (images, fonts, media).
+const ASSET_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "svg", "webp", "avif", "ico", "bmp", "woff", "woff2", "ttf",
+    "otf", "eot", "mp4", "webm", "ogg", "mp3", "wav", "pdf", "txt",
+];
+
+/// Whether a resolved import is an asset file.
+pub fn is_asset(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| ASSET_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// The URL of an asset: `/assets/<name>-<hash>.<ext>`, the hash of its
+/// content, so the same file gets the same URL in every build and bundle.
+pub fn asset_url(path: &str, bytes: &[u8]) -> String {
+    let p = Path::new(path);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("asset");
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+    format!("/assets/{stem}-{}.{ext}", crate::app::content_hash(bytes))
+}
+
 /// A stylesheet a module imported.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stylesheet {
@@ -58,6 +81,8 @@ pub struct ClientCompiler {
     entries: BTreeSet<String>,
     modules: Mutex<BTreeMap<String, Arc<CompiledModule>>>,
     styles: Mutex<BTreeMap<String, Arc<Stylesheet>>>,
+    /// Assets imported so far: file to URL.
+    assets: Mutex<BTreeMap<String, String>>,
 }
 
 impl ClientCompiler {
@@ -73,6 +98,7 @@ impl ClientCompiler {
             entries,
             modules: Mutex::default(),
             styles: Mutex::default(),
+            assets: Mutex::default(),
         }
     }
 
@@ -145,6 +171,25 @@ impl ClientCompiler {
             .entry(path.to_owned())
             .or_insert(m)
             .clone()
+    }
+
+    /// The module an asset import becomes: its URL as the default export.
+    pub fn asset_module(&self, path: &str) -> Option<String> {
+        let bytes = std::fs::read(path).ok()?;
+        let url = asset_url(path, &bytes);
+        self.assets
+            .lock()
+            .expect("assets")
+            .insert(path.to_owned(), url.clone());
+        Some(format!(
+            "export default {};\n",
+            serde_json::to_string(&url).ok()?
+        ))
+    }
+
+    /// Every asset imported so far: file to URL.
+    pub fn assets(&self) -> BTreeMap<String, String> {
+        self.assets.lock().expect("assets").clone()
     }
 
     /// Records the names the runtime facade exports (see `facade`).
@@ -337,6 +382,9 @@ pub struct KrateTransform {
 
 impl SourceTransform for KrateTransform {
     fn transform(&self, path: &str, source: &str) -> Option<Result<String, Vec<Diagnostic>>> {
+        if is_asset(path) {
+            return self.compiler.asset_module(path).map(Ok);
+        }
         if path.ends_with(".css") {
             let sheet = self.compiler.stylesheet(path)?;
             return Some(Ok(stylesheet_module(&sheet)));
@@ -383,6 +431,9 @@ pub struct StyleTransform {
 
 impl SourceTransform for StyleTransform {
     fn transform(&self, path: &str, _source: &str) -> Option<Result<String, Vec<Diagnostic>>> {
+        if is_asset(path) {
+            return self.compiler.asset_module(path).map(Ok);
+        }
         if !path.ends_with(".css") {
             return None;
         }

@@ -476,9 +476,12 @@ impl Plugin for KratePlugin {
         if !std::path::Path::new(path).is_absolute() {
             return Ok(None);
         }
-        let Ok(source) = std::fs::read_to_string(path) else {
+        // Binary files (images an asset import names) are read lossily;
+        // the transform of an asset does not look at its text.
+        let Ok(bytes) = std::fs::read(path) else {
             return Ok(None);
         };
+        let source = String::from_utf8_lossy(&bytes);
         match t.transform(path, &source) {
             None => Ok(tagged.and_then(|_| load_file(path))),
             Some(Ok(code)) => Ok(Some(HookLoadOutput {

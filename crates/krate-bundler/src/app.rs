@@ -243,7 +243,7 @@ impl SourceLoader for KrateLoader<'_> {
         if in_node_modules(&path) {
             return None;
         }
-        if path.ends_with(".module.css") {
+        if path.ends_with(".module.css") || crate::client::is_asset(&path) {
             return Some(path);
         }
         if !krate_ir::modules::is_source_path(&path) || self.tiers.module_tier(&path) != Tier::Krate
@@ -254,6 +254,9 @@ impl SourceLoader for KrateLoader<'_> {
     }
 
     fn load(&self, path: &str) -> Option<String> {
+        if crate::client::is_asset(path) {
+            return self.compiler.asset_module(path);
+        }
         if path.ends_with(".css") {
             let sheet = self.compiler.stylesheet(path)?;
             return Some(crate::client::stylesheet_module(&sheet));
@@ -441,6 +444,12 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
     if let Some(out) = &island_out {
         write_bundle(&cfg.out_dir, out)?;
     }
+    // Imported assets, at their content-hashed URLs.
+    for (file, url) in compiler.assets() {
+        let bytes = std::fs::read(&file)
+            .map_err(|e| vec![Diagnostic::error(format!("cannot read {file}: {e}"))])?;
+        write_file(&cfg.out_dir.join(url.trim_start_matches('/')), &bytes)?;
+    }
     let mut built = Vec::new();
     for c in &compiled {
         let page = write_page(cfg, c, &client, island_out.as_ref(), &ssr, &compiler)?;
@@ -532,7 +541,10 @@ fn compile_page(
     let mut islands: BTreeMap<(String, u32), Island> = BTreeMap::new();
     let mut modules = Vec::new();
     for (i, m) in set.modules().iter().enumerate() {
-        if m.path.ends_with(".css") || (server_only && Some(i) == entry) {
+        if m.path.ends_with(".css")
+            || crate::client::is_asset(m.path)
+            || (server_only && Some(i) == entry)
+        {
             continue;
         }
         let c = compiler.compile(m.path, &std::fs::read_to_string(m.path).unwrap_or_default());

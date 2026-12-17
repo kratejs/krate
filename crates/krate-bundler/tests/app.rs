@@ -132,3 +132,45 @@ export default function P() {{
         assert!(snapshot(n) == first, "output differs on {n} threads");
     }
 }
+
+#[test]
+fn asset_imports_get_content_hashed_urls() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("assets");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "import logo from './logo.png';\nexport default function Home() { return <img src={logo} alt=\"logo\" />; }",
+    );
+    std::fs::write(
+        root.join("src/pages/logo.png"),
+        [0x89u8, b'P', b'N', b'G', 0, 1, 2, 255],
+    )
+    .unwrap();
+    let cfg = config(&root);
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let url = krate_bundler::client::asset_url(
+        &root.join("src/pages/logo.png").to_string_lossy(),
+        &[0x89u8, b'P', b'N', b'G', 0, 1, 2, 255],
+    );
+    assert!(
+        url.starts_with("/assets/logo-") && url.ends_with(".png"),
+        "{url}"
+    );
+    let html = read(&cfg.out_dir, "index.html");
+    assert_eq!(
+        root_html(&html),
+        format!("<img src=\"{url}\" alt=\"logo\"/>")
+    );
+    assert_eq!(
+        std::fs::read(cfg.out_dir.join(url.trim_start_matches('/'))).unwrap(),
+        [0x89u8, b'P', b'N', b'G', 0, 1, 2, 255]
+    );
+    // The client bundle refers to the same URL.
+    let js = all_js(&cfg.out_dir);
+    assert!(js.contains(&url));
+    assert_eq!(out.pages.len(), 1);
+}
