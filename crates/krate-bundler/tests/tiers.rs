@@ -610,3 +610,23 @@ export default function Page() {
     );
     assert_clean(&result);
 }
+#[test]
+fn direct_package_hook_reports_the_imported_name() {
+    let (root, cfg) = island_project("tier-hook");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { useThing as read } from 'fake-lib';
+export default function Page() { const n = read(); return <p>{n}</p>; }"#,
+    );
+    let diagnostics = match build(&cfg) {
+        Ok(out) => out.diagnostics,
+        Err(errors) => errors,
+    };
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.code.as_str() == "KR8011" && d.message.contains("useThing")),
+        "{diagnostics:?}"
+    );
+}

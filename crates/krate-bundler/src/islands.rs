@@ -183,11 +183,56 @@ pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
             None => outer.push((span, tier)),
         }
     }
+    let mut out = Extracted::default();
+    for node in semantic.nodes().iter() {
+        let AstKind::CallExpression(call) = node.kind() else {
+            continue;
+        };
+        if outer
+            .iter()
+            .any(|(span, _)| span.contains_inclusive(call.span))
+        {
+            continue;
+        }
+        let (id, method) = match call.callee.without_parentheses() {
+            Expression::Identifier(id) => (id.as_ref(), None),
+            Expression::StaticMemberExpression(m) => {
+                let Expression::Identifier(id) = m.object.without_parentheses() else {
+                    continue;
+                };
+                (id.as_ref(), Some(m.property.name.as_str()))
+            }
+            _ => continue,
+        };
+        let Some(symbol) = id
+            .reference_id
+            .get()
+            .and_then(|r| scoping.get_reference(r).symbol_id())
+        else {
+            continue;
+        };
+        let Some(import) = imports
+            .iter()
+            .find(|i| i.symbol == symbol && i.tier != Tier::Krate)
+        else {
+            continue;
+        };
+        let name = method.unwrap_or(if import.imported == "default" {
+            import.local
+        } else {
+            import.imported
+        });
+        if crate::tiers::is_hook_name(name) {
+            let (line, col) = line_col(source, call.span.start);
+            out.diagnostics.push(Diagnostic::error(format!("{name} from {} requires a {} component",import.source,import.tier.as_str()))
+                .with_code("KR8011").with_span(path,line,col)
+                .with_hint("Move the hook call into a component in a separate module and render that component as an island."));
+        }
+    }
     if outer.is_empty() {
-        return Extracted::default();
+        return out;
     }
 
-    let mut out = Extracted::default();
     let mut edits: Vec<(Span, String)> = Vec::new();
     for (span, tier) in outer {
         let Some(el) = element_at(&semantic, span) else {
