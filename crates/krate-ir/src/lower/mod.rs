@@ -248,7 +248,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         host.borrow_mut().id_sites = modules
             .iter()
             .map(|m| {
-                crate::ir::id_sites(m.path, &m.semantic, |e| {
+                crate::ir::id_sites(&ctx.root, m.path, &m.semantic, |e| {
                     m.imports.api_of(m.semantic.scoping(), e) == Some(Api::UseId)
                 })
             })

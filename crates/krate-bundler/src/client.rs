@@ -206,6 +206,7 @@ pub struct Stylesheet {
 /// Compiles project modules once per build, for every page and bundle
 /// that needs them (`Send + Sync`).
 pub struct ClientCompiler {
+    root: std::path::PathBuf,
     tiers: Arc<TierAnalyzer>,
     /// The runtime's manifest: names it lists are imported through the
     /// trimmed facade, not @krate/runtime's index.
@@ -239,6 +240,7 @@ impl ClientCompiler {
         manifest: Option<Arc<RuntimeManifest>>,
     ) -> Self {
         ClientCompiler {
+            root: Default::default(),
             tiers,
             manifest,
             facade: std::sync::OnceLock::new(),
@@ -266,6 +268,11 @@ impl ClientCompiler {
     /// facade is sealed: their code does not depend on it then).
     pub fn with_cache(mut self, cache: Option<Arc<dyn crate::cache::BuildCache>>) -> Self {
         self.cache = cache;
+        self
+    }
+
+    pub(crate) fn with_root(mut self, root: &Path) -> Self {
+        self.root = root.to_path_buf();
         self
     }
 
@@ -363,7 +370,7 @@ impl ClientCompiler {
         } = extract(path, &blanked, &self.tiers);
         let code = code.unwrap_or(blanked);
         let code = with_builtin_imports(path, &code).unwrap_or(code);
-        let client = match client::compile_module(path, &code) {
+        let client = match client::compile_module_in(&self.root, path, &code) {
             Ok(mut m) => {
                 if let Some(manifest) = &self.manifest {
                     let sealed = self.facade.get();

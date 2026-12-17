@@ -66,7 +66,7 @@ pub fn render_page(ctx: &IrContext, page: &PageSource) -> RenderedPage {
         // The client compiler reports the syntax errors.
         Err(_) => (String::new(), None),
     };
-    let module = match client::compile_module(&page.path, &page.source) {
+    let module = match client::compile_module_in(&ctx.root, &page.path, &page.source) {
         Ok(m) => m,
         Err(errs) => {
             diagnostics.extend(errs);

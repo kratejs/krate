@@ -507,12 +507,16 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         .collect();
     let compiler = Arc::new(
         ClientCompiler::new(tiers.clone(), entries, Some(Arc::new(manifest.clone())))
+            .with_root(&cfg.root)
             .with_asset_roots(crate::client::AssetRoots::for_project(&cfg.root))
             .with_base_path(&cfg.base_path)
             .with_cache(cfg.cache.clone())
             .with_host_globals(cfg.hosts.as_ref().map_or(&[][..], |h| h.globals())),
     );
-    let ctx = IrContext::default();
+    let ctx = IrContext {
+        root: cfg.root.clone(),
+        ..Default::default()
+    };
 
     // Pages, in parallel; results in route order. A page whose inputs are
     // unchanged comes from the cache, with its modules compiled again

@@ -67,6 +67,14 @@ impl ClientModule {
 
 /// Compiles one module (`.tsx`, `.ts`, `.jsx`, `.js`) for the browser.
 pub fn compile_module(path: &str, source: &str) -> Result<ClientModule, Vec<Diagnostic>> {
+    compile_module_in(Path::new(""), path, source)
+}
+
+pub fn compile_module_in(
+    root: &Path,
+    path: &str,
+    source: &str,
+) -> Result<ClientModule, Vec<Diagnostic>> {
     let alloc = Allocator::default();
     let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
     let ret = Parser::new(&alloc, source, source_type).parse();
@@ -104,7 +112,7 @@ pub fn compile_module(path: &str, source: &str) -> Result<ClientModule, Vec<Diag
         .semantic;
     let imports = api::ApiImports::collect(&program);
     let mut fns = scan::scan(&program, &semantic, &imports);
-    fns.id_sites = krate_ir::ir::id_sites(path, &semantic, |e| {
+    fns.id_sites = krate_ir::ir::id_sites(root, path, &semantic, |e| {
         imports.api_of(semantic.scoping(), e) == Some(api::Api::UseId)
     });
     let mutable = scan::mutable_module_bindings(&semantic);

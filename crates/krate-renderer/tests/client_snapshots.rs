@@ -77,3 +77,16 @@ fn id_sites_are_independent_across_partial_and_nested_hydration() {
         .expect("node");
     assert!(status.success());
 }
+
+#[test]
+fn hook_keys_are_relative_to_the_project() {
+    let compile = |root: &str, file: &str| {
+        let path = format!("{root}/{file}");
+        krate_renderer::client::compile_module_in(Path::new(root), &path,
+            "import {useId} from 'react'; export default function Layout(){const id=useId(); return <div id={id}/>}")
+            .unwrap().code
+    };
+    let outer = compile("/one", "pages/_layout.tsx");
+    assert_eq!(outer, compile("/other/src/project", "pages/_layout.tsx"));
+    assert_ne!(outer, compile("/one", "pages/docs/_layout.tsx"));
+}

@@ -63,6 +63,7 @@ pub fn fixture_source(name: &str) -> String {
 
 pub fn context() -> IrContext {
     IrContext {
+        root: Default::default(),
         eval: EvalContext::new(
             BuildClock::fixed(1_765_553_445_123.0),
             EvalLimits::default(),

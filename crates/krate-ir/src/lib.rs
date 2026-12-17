@@ -51,6 +51,7 @@ use krate_eval::EvalContext;
 /// Build-wide inputs shared by every page.
 #[derive(Debug, Default)]
 pub struct IrContext {
+    pub root: std::path::PathBuf,
     pub eval: EvalContext,
     pub tiers: TierConfig,
 }

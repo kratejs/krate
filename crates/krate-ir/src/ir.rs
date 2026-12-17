@@ -593,6 +593,7 @@ pub struct InstanceSummary<'a> {
 /// Island extraction changes byte offsets. Identify hook sites by their
 /// enclosing bindings and ordinal within that scope instead.
 pub fn id_sites(
+    root: &std::path::Path,
     path: &str,
     semantic: &oxc_semantic::Semantic<'_>,
     is_id: impl Fn(&Expression<'_>) -> bool,
@@ -600,11 +601,12 @@ pub fn id_sites(
     use oxc_ast::AstKind;
     use std::hash::{Hash, Hasher};
 
-    let path = path.replace('\\', "/");
+    let path = std::path::Path::new(path);
     let relative = path
-        .split_once("/src/")
-        .map_or(path.as_str(), |(_, rest)| rest);
-    let relative = relative.strip_prefix("src/").unwrap_or(relative);
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
     let nodes = semantic.nodes();
     let mut ordinals = rustc_hash::FxHashMap::default();
     let mut sites = rustc_hash::FxHashMap::default();
@@ -616,7 +618,7 @@ pub fn id_sites(
             continue;
         }
         let mut hash = rustc_hash::FxHasher::default();
-        relative.hash(&mut hash);
+        Some(std::ffi::OsStr::new(&relative)).hash(&mut hash);
         for ancestor in nodes.ancestor_kinds(node.id()) {
             match ancestor {
                 AstKind::Function(f) => f.id.as_ref().map(|id| id.name.as_str()).hash(&mut hash),
