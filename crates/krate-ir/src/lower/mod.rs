@@ -139,6 +139,9 @@ pub(crate) struct Lowerer<'a, 'm> {
     pub(crate) suspense_runtime: Vec<bool>,
     errors: Vec<Option<Value<'a>>>,
     pub(crate) lazy_imports: Vec<LazyImport<'a>>,
+    /// The last component that threw (for a boundary that recovers).
+    last_throw: Option<BoundaryFallback>,
+    boundary_fallbacks: Vec<BoundaryFallback>,
 }
 
 /// Children visited plus text bytes flattened for one page.
@@ -303,6 +306,8 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             suspense_runtime: Vec::new(),
             errors: Vec::new(),
             lazy_imports: Vec::new(),
+            last_throw: None,
+            boundary_fallbacks: Vec::new(),
         };
         for i in 0..modules.len() {
             lw.bind_imports(i);
@@ -600,6 +605,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             lazy_imports: self.lazy_imports,
             page: self.page_instance,
             css_scopes: std::mem::take(&mut self.host.borrow_mut().css_scopes),
+            boundary_fallbacks: self.boundary_fallbacks,
         }
     }
 
@@ -903,6 +909,19 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             // error boundary on the client, or the request fails).
             krate_eval::Outcome::Threw(error) => {
                 partial = true;
+                let message = self
+                    .ev(m)
+                    .get_property(&error, "message")
+                    .value()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "an error".into());
+                let module = self.mods[m];
+                self.last_throw = Some(BoundaryFallback {
+                    module: module.path.to_owned(),
+                    line: module.line_of(call.span.start) as u32,
+                    col: module.col_of(call.span.start) as u32,
+                    message,
+                });
                 if let Some(s) = self.suspense.last_mut() {
                     *s = true;
                 } else if let Some(slot) = self.errors.last_mut() {
@@ -940,6 +959,9 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                     self.host.borrow_mut().ids.truncate(start);
                     self.lower_value(m, &fallback, &mut body);
                     recovered = Some(BoundaryState::Recovered);
+                    if let Some(t) = self.last_throw.take() {
+                        self.boundary_fallbacks.push(t);
+                    }
                 } else if let Some(parent) = self.errors.last_mut() {
                     parent.get_or_insert(error);
                 }

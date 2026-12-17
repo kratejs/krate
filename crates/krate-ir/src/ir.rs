@@ -579,6 +579,20 @@ pub struct PageIr<'a> {
     /// CSS scopes whose parts are in other components, with the options
     /// the render used (for the page's stylesheet).
     pub css_scopes: Vec<crate::lower::CssScopeUse>,
+    /// Error boundaries that render their fallback because a component
+    /// inside threw while the page was built.
+    pub boundary_fallbacks: Vec<BoundaryFallback>,
+}
+
+/// A component that threw at build time inside an error boundary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoundaryFallback {
+    /// The module of the throwing call, its 1-based line and column.
+    pub module: String,
+    pub line: u32,
+    pub col: u32,
+    /// The error's message.
+    pub message: String,
 }
 
 /// A lazy component whose loader imports a module. React's static
@@ -693,6 +707,33 @@ impl<'a> PageIr<'a> {
             return true;
         }
         needs_client(self.root)
+    }
+
+    /// The `<Head>` tags whose content the build could not compute (the
+    /// browser fills it in, crawlers do not see it).
+    pub fn deferred_heads(&self) -> Vec<&'a Builtin<'a>> {
+        let mut out = Vec::new();
+        walk(self.root, &mut |n| {
+            if let Node::Builtin(b) = n
+                && b.kind == BuiltinKind::Head
+            {
+                let mut unknown = false;
+                walk(b.children, &mut |c| {
+                    unknown |= match c {
+                        Node::DynText(t) => t.initial == Initial::Unknown,
+                        Node::DynChild(d) => matches!(d.initial, Initial::Unknown),
+                        Node::Element(e) => e.attrs.iter().any(|a| {
+                            matches!(a.value, AttrValue::Dynamic(d) if d.initial == Initial::Unknown)
+                        }),
+                        _ => false,
+                    };
+                });
+                if unknown {
+                    out.push(*b);
+                }
+            }
+        });
+        out
     }
 
     /// The island boundaries, in document order.

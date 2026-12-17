@@ -128,3 +128,10 @@ export function View() {
     assert_eq!(m.code.matches("useContext(Mode)").count(), 2, "{}", m.code);
     assert!(!m.code.contains("Mode.useContext()"), "{}", m.code);
 }
+
+#[test]
+fn typescript_enums_compile() {
+    let src = "enum Color { Red, Green = 'g' }\nexport function C() { return <b>{Color.Red}{Color.Green}</b>; }";
+    let m = krate_renderer::client::compile_module("c.tsx", src).expect("compile");
+    assert!(m.code.contains("Color"), "{}", m.code);
+}

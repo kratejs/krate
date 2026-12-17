@@ -91,6 +91,7 @@ pub fn module(path: &str, source: &str, base_path: &str) -> Vec<Diagnostic> {
                 effect_deps(&mut cx, c, &semantic);
                 list_key(&mut cx, c, &semantic);
             }
+            AstKind::NewExpression(n) => intl(&mut cx, n, node.id(), &semantic),
             _ => {}
         }
     }
@@ -103,6 +104,41 @@ fn tag_name(o: &JSXOpeningElement<'_>) -> String {
         JSXElementName::IdentifierReference(i) => i.name.to_string(),
         n => n.span().source_text("").to_owned(),
     }
+}
+
+/// KR8358: `new Intl.X(...)` in markup cannot be evaluated by the build.
+fn intl(
+    cx: &mut Cx<'_>,
+    n: &NewExpression<'_>,
+    id: oxc_syntax::node::NodeId,
+    semantic: &Semantic<'_>,
+) {
+    let Expression::StaticMemberExpression(m) = n.callee.without_parentheses() else {
+        return;
+    };
+    if !matches!(m.object.without_parentheses(), Expression::Identifier(o) if o.name == "Intl") {
+        return;
+    }
+    let Some(container) = semantic.nodes().ancestor_kinds(id).find_map(|k| match k {
+        AstKind::JSXExpressionContainer(c) => c.expression.as_expression().map(|e| e.span()),
+        AstKind::Function(_) | AstKind::ArrowFunctionExpression(_) => Some(Span::default()),
+        _ => None,
+    }) else {
+        return;
+    };
+    if container.is_empty() {
+        return;
+    }
+    let text = container.source_text(cx.source).to_owned();
+    cx.warn(
+        container,
+        "KR8358",
+        format!(
+            "`{text}` cannot be evaluated at build time (new Intl.{}(...)), so it is empty in the HTML and the page ships the runtime to compute it",
+            m.property.name
+        ),
+        "format with toISOString(), the getUTC* methods or toLocaleDateString(\"en-US\", { timeZone: \"UTC\" }), which the build evaluates, or pass the formatted text as a prop",
+    );
 }
 
 fn duplicate_attrs(cx: &mut Cx<'_>, o: &JSXOpeningElement<'_>) {
@@ -333,7 +369,7 @@ mod tests {
         let src = r#"import { useLayoutEffect, useState } from 'react';
 export default function P(props) {
   useLayoutEffect(() => {});
-  return <main id="a" id="b"><a href="/x">x</a><img src="/sub/y.png"/><NotDefined/><Link href="/z">z</Link>{props.items.map((x) => <s>{x}</s>)}{items().map((i) => <li>{i}</li>)}{[1, 2].map((i) => <b>{i}</b>)}{props.rows.map((r) => <i>{r}</i>)}</main>;
+  return <main id="a" id="b"><a href="/x">x</a><img src="/sub/y.png"/><NotDefined/><i>{new Intl.NumberFormat('de-DE').format(1)}</i><Link href="/z">z</Link>{props.items.map((x) => <s>{x}</s>)}{items().map((i) => <li>{i}</li>)}{[1, 2].map((i) => <b>{i}</b>)}{props.rows.map((r) => <i>{r}</i>)}</main>;
 }"#;
         let got = codes(src, "/sub");
         assert!(

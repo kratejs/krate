@@ -403,7 +403,7 @@ impl Builder {
         };
         timings.push(("content", t.elapsed()));
         let t = Instant::now();
-        diagnostics.extend(unsupported_config(&self.config));
+        diagnostics.extend(unsupported_config(&self.config, &self.root));
         if self.config.sourcemap {
             diagnostics.push(
                 Diagnostic::error(
@@ -1846,10 +1846,13 @@ const UNSUPPORTED_CONFIG: &[(&str, &str)] = &[
     ),
 ];
 
-fn unsupported_config(config: &Config) -> Vec<Diagnostic> {
+fn unsupported_config(config: &Config, root: &Path) -> Vec<Diagnostic> {
     let Ok(json) = serde_json::from_str::<serde_json::Value>(&config.to_json()) else {
         return Vec::new();
     };
+    // Only what the project sets: the defaults have some of these.
+    let defaults = serde_json::from_str::<serde_json::Value>(&Config::default_for(root).to_json())
+        .unwrap_or_default();
     let set = |v: &serde_json::Value| match v {
         serde_json::Value::Null => false,
         serde_json::Value::Array(a) => !a.is_empty(),
@@ -1861,9 +1864,11 @@ fn unsupported_config(config: &Config) -> Vec<Diagnostic> {
     UNSUPPORTED_CONFIG
         .iter()
         .filter(|(key, _)| {
-            key.split('.')
-                .try_fold(&json, |v, k| v.get(k))
-                .is_some_and(set)
+            let at = |root| {
+                key.split('.')
+                    .try_fold(root, |v: &serde_json::Value, k| v.get(k))
+            };
+            at(&json).is_some_and(set) && at(&json) != at(&defaults)
         })
         .map(|(key, why)| {
             Diagnostic::error(format!(

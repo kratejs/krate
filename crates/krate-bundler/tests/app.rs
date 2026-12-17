@@ -533,3 +533,34 @@ export default function P() {
     let js = all_js(&cfg.out_dir);
     assert!(js.contains("__read"), "client Slot helper missing");
 }
+
+#[test]
+fn go_warnings_reach_the_build() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("go-warnings");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { createSignal } from '@krate/runtime';
+export default function P() {
+  const [items, set] = createSignal([1]);
+  return <main id="a" id="b">
+    <Head><title>{globalThis.unknownTitle()}</title></Head>
+    <ul onClick={() => set([2])}>{items().map((i) => <li>{i}</li>)}</ul>
+  </main>;
+}"#,
+    );
+    let out = build(&config(&root)).unwrap_or_else(|e| panic!("{e:#?}"));
+    let codes: Vec<&str> = out.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    for code in ["KR8359", "KR6001", "KR8353"] {
+        assert!(
+            codes.contains(&code),
+            "{code} missing: {:#?}",
+            out.diagnostics
+        );
+    }
+    assert!(out.diagnostics.iter().all(|d| d.is_warning()));
+}

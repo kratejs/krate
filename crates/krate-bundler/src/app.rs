@@ -1467,6 +1467,27 @@ fn compile_page(
                 uses = uses_cell.into_inner();
                 ids = ir.ids().map(<[String]>::to_vec);
                 (scope_css, scope_aria) = crate::scope_parts::stylesheet(&ir.css_scopes);
+                for h in ir.deferred_heads() {
+                    diagnostics.push(
+                        Diagnostic::error("a value in <Head> cannot be evaluated at build time, so crawlers will not see it")
+                            .with_severity(Severity::Warning)
+                            .with_code("KR8353")
+                            .with_span(h.module, h.line, h.col)
+                            .with_hint("compute it from plain values the build can run (strings, templates, URL, calls to project functions), or pass it as a prop"),
+                    );
+                }
+                for f in &ir.boundary_fallbacks {
+                    diagnostics.push(
+                        Diagnostic::error(format!(
+                            "a component inside <ErrorBoundary> threw while the page was built: {}; <ErrorBoundary> renders its error fallback",
+                            f.message
+                        ))
+                        .with_severity(Severity::Warning)
+                        .with_code("KR3009")
+                        .with_span(f.module.clone(), f.line, f.col)
+                        .with_hint("fix the error, or keep the fallback if it is expected; componentDidCatch receives the error when the page hydrates"),
+                    );
+                }
                 client_static = !client_work && !ir.needs_client();
             }
             // A default export that is not a component the build can run

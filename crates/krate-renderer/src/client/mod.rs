@@ -122,7 +122,9 @@ pub fn compile_module_in(
             .collect());
     }
     let mut program = ret.program;
+    // The TypeScript transform needs evaluated enum members.
     let scoping = SemanticBuilder::new()
+        .with_enum_eval(true)
         .build(&program)
         .semantic
         .into_scoping();
