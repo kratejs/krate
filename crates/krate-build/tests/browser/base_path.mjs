@@ -46,6 +46,12 @@ const out = await page.evaluate(() => ({
   client: window.__kept === true,
   title: document.title,
 }));
-console.log(JSON.stringify({ home, ...out, errors }));
+// A dynamic route's page, loaded directly: its params come from the URL
+// below the base path.
+await page.goto(`${origin}${base}/items/b/`);
+await page.waitForLoadState('networkidle');
+await page.click('#d');
+const item = await page.textContent('#d');
+console.log(JSON.stringify({ home, ...out, item, errors }));
 await browser.close();
 server.close();

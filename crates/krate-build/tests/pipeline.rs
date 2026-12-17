@@ -846,3 +846,46 @@ fn an_unsupported_sourcemap_option_is_reported() {
         report.diagnostics
     );
 }
+
+/// The pages of a dynamic route share one hydration entry (params come
+/// from the URL), so many param sets cost one entry chunk.
+#[test]
+fn the_pages_of_a_dynamic_route_share_their_entry() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("shared-entries");
+    link_runtime(&root);
+    write(
+        &root,
+        "src/pages/items/[id].tsx",
+        r#"import { createSignal } from '@krate/runtime';
+export function generateStaticParams() {
+  return Array.from({ length: 60 }, (_, i) => ({ id: 'item-' + i }));
+}
+export const dynamicParams = false;
+export default function Item(props: { params: { id: string } }) {
+  const [n, setN] = createSignal(0);
+  return <button onClick={() => setN(n() + 1)}>{props.params.id} {n()}</button>;
+}
+"#,
+    );
+    builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let mut entries = std::collections::BTreeSet::new();
+    for i in 0..60 {
+        let html = read(&root, &format!("dist/items/item-{i}/index.html"));
+        assert!(html.contains(&format!(">item-{i} 0</button>")), "{html}");
+        let page = html.split("data-krate-page=\"").nth(1).unwrap();
+        entries.insert(page[..page.find('"').unwrap()].to_owned());
+    }
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let scripts = std::fs::read_dir(root.join("dist/assets"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".js"))
+        .count();
+    assert!(scripts < 20, "{scripts} scripts");
+}

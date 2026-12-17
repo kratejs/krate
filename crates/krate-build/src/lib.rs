@@ -377,7 +377,7 @@ impl Builder {
                 source: self.rel(&p.page.source),
                 mode: p.mode.clone(),
                 kind: p.kind,
-                template: p.page.pattern.is_some(),
+                template: p.rank == 2,
             })
             .collect();
 
@@ -521,7 +521,9 @@ impl Builder {
                                     &path,
                                     slug_of(&format!("{}-{path}", r.rel)),
                                     Some(props.to_string()),
-                                    None,
+                                    // The browser reads the params from
+                                    // the URL: one entry for the route.
+                                    Some(r.pattern.clone()),
                                 ),
                                 path: route_path(&path, r.kind),
                                 mode: info.mode.clone(),

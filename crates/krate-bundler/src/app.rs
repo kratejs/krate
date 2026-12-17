@@ -136,8 +136,9 @@ pub struct Page {
     /// The props the page component is rendered with, as a JSON object
     /// (`{"params":{"id":"abc"}}` for a dynamic route); None for `{}`.
     pub props: Option<String>,
-    /// For the fallback template of a dynamic route, its pattern
-    /// (`/video/[id]`): the browser reads the params from the URL.
+    /// For the pages of a dynamic route (its listed param sets and its
+    /// fallback template), its pattern (`/video/[id]`): the browser reads
+    /// the params from the URL, so the pages share one hydration entry.
     pub pattern: Option<String>,
 }
 
@@ -567,6 +568,11 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     req.self_resolve = runtime_self_resolve(&cfg.runtime_dist);
     req.alias = krate_compat_alias();
     req.define = vec![("process.env.NODE_ENV".into(), "\"production\"".into())];
+    // Pages whose entries are the same module (the pages of one dynamic
+    // route read their params from the URL) share one entry chunk, so a
+    // route with thousands of param sets costs one entry.
+    let mut entry_of: BTreeMap<String, String> = BTreeMap::new();
+    let mut by_source: BTreeMap<String, String> = BTreeMap::new();
     for c in compiled.iter().filter(|c| !c.server_only) {
         let id = format!("krate:entry/{}", c.page.slug);
         let island_entries: BTreeMap<Tier, String> = [Tier::Preact, Tier::React]
@@ -580,8 +586,14 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 Some((t, cfg.url(&format!("/{}", f.path))))
             })
             .collect();
-        req.virtual_modules
-            .insert(id.clone(), hydration_entry(c, &island_entries, cfg.spa));
+        let source = hydration_entry(c, &island_entries, cfg.spa, &cfg.base_path);
+        if let Some(name) = by_source.get(&source) {
+            entry_of.insert(c.page.slug.clone(), name.clone());
+            continue;
+        }
+        by_source.insert(source.clone(), c.page.slug.clone());
+        entry_of.insert(c.page.slug.clone(), c.page.slug.clone());
+        req.virtual_modules.insert(id.clone(), source);
         req.entries.push(EntryPoint {
             name: c.page.slug.clone(),
             module: id,
@@ -619,7 +631,10 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     }
     let mut built = Vec::new();
     for c in &compiled {
-        let page = write_page(cfg, c, &client, island_out.as_ref(), &ssr, &compiler)?;
+        let entry = entry_of
+            .get(&c.page.slug)
+            .map_or(c.page.slug.as_str(), String::as_str);
+        let page = write_page(cfg, c, entry, &client, island_out.as_ref(), &ssr, &compiler)?;
         built.push(page);
     }
     timings.push(("write", t3.elapsed()));
@@ -1101,7 +1116,12 @@ fn is_event_handler(name: &str) -> bool {
 
 /// The page's hydration entry: hydrates #root with its layouts and page,
 /// after telling the island hosts where their entries are.
-fn hydration_entry(c: &CompiledPage, island_entries: &BTreeMap<Tier, String>, spa: bool) -> String {
+fn hydration_entry(
+    c: &CompiledPage,
+    island_entries: &BTreeMap<Tier, String>,
+    spa: bool,
+    base_path: &str,
+) -> String {
     let mut out = String::new();
     let ids = c.ids.as_ref().filter(|i| !i.is_empty());
     out.push_str("import { hydrateRoot, el");
@@ -1137,8 +1157,9 @@ fn hydration_entry(c: &CompiledPage, island_entries: &BTreeMap<Tier, String>, sp
     let props = match (&c.page.pattern, &c.page.props) {
         // A fallback template serves any params: read them from the URL.
         (Some(pattern), _) => format!(
-            "{{ params: krateRouteParams({}, location.pathname) }}",
-            serde_json::to_string(pattern).unwrap_or_default()
+            "{{ params: krateRouteParams({}, location.pathname, {}) }}",
+            serde_json::to_string(pattern).unwrap_or_default(),
+            serde_json::to_string(base_path).unwrap_or_default()
         ),
         (None, Some(p)) => p.clone(),
         (None, None) => "{}".to_owned(),
@@ -1170,10 +1191,11 @@ fn hydration_entry(c: &CompiledPage, island_entries: &BTreeMap<Tier, String>, sp
     out
 }
 
-/// Reads a dynamic route's params from a path: `/video/[id]` and
-/// `/video/abc/` give `{ id: "abc" }`; a catch-all gets the rest of the
-/// path joined with `/`.
-const ROUTE_PARAMS_JS: &str = r#"function krateRouteParams(pattern, path) {
+/// Reads a dynamic route's params from a path (below the base path):
+/// `/video/[id]` and `/video/abc/` give `{ id: "abc" }`; a catch-all gets
+/// the rest of the path joined with `/`.
+const ROUTE_PARAMS_JS: &str = r#"function krateRouteParams(pattern, path, base) {
+  if (base && (path === base || path.startsWith(base + '/'))) path = path.slice(base.length);
   const segs = pattern.split('/').filter(Boolean);
   const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
   const out = {};
@@ -1417,6 +1439,7 @@ pub fn content_hash(bytes: &[u8]) -> String {
 fn write_page(
     cfg: &AppConfig,
     c: &CompiledPage,
+    entry_name: &str,
     client: &BundleOutput,
     islands: Option<&BundleOutput>,
     ssr: &BTreeMap<String, String>,
@@ -1427,7 +1450,7 @@ fn write_page(
     } else {
         Some(
             client
-                .entry(&c.page.slug)
+                .entry(entry_name)
                 .ok_or_else(|| vec![Diagnostic::error(format!("no entry for {}", c.page.route))])?,
         )
     };

@@ -117,6 +117,7 @@ export default function Page() {
       <Image src="/hero.png" width={200} alt="hero" />
       <button id="b" onClick={() => setN(n() + 1)}>{n()}</button>
       <a id="go" href="/base/about/">About</a>
+      <a id="item" href="/base/items/b/">Item b</a>
     </div>
   );
 }
@@ -129,6 +130,18 @@ export default function Page() {
 export default function About() {
   const [n, setN] = createSignal(0);
   return <div><Head><title>About</title></Head><button id="c" onClick={() => setN(n() + 1)}>{n()}</button></div>;
+}
+"#,
+    );
+    write(
+        &root,
+        "src/pages/items/[id].tsx",
+        r#"import { createSignal } from '@krate/runtime';
+export function generateStaticParams() { return [{ id: 'a' }, { id: 'b' }]; }
+export const dynamicParams = false;
+export default function Item(props: { params: { id: string } }) {
+  const [n, setN] = createSignal(0);
+  return <button id="d" onClick={() => setN(n() + 1)}>{props.params.id}:{n()}</button>;
 }
 "#,
     );
@@ -154,5 +167,6 @@ export default function About() {
     assert_eq!(v["about"], "1", "{v}");
     assert_eq!(v["path"], "/base/about/", "{v}");
     assert_eq!(v["client"], true, "{v}");
+    assert_eq!(v["item"], "b:1", "{v}");
     assert_eq!(v["errors"], serde_json::json!([]), "{v}");
 }
