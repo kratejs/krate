@@ -1,0 +1,17 @@
+[package]
+name = "krate-highlight"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Syntax highlighting with chroma's lexers and token classes"
+
+[lints]
+workspace = true
+
+[dependencies]
+fancy-regex = { version = "0.21", default-features = false, features = ["std", "unicode", "perf", "variable-lookbehinds"] }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "perf", "unicode", "meta", "nfa", "dfa", "hybrid"] }
+serde.workspace = true
+serde_json.workspace = true

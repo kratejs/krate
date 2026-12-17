@@ -1,0 +1,92 @@
+<span class="p">[</span><span class="nx">workspace</span><span class="p">]</span>
+<span class="nx">resolver</span> <span class="p">=</span> <span class="s2">&#34;2&#34;</span>
+<span class="nx">members</span> <span class="p">=</span> <span class="p">[</span>
+  <span class="s2">&#34;crates/krate-diag&#34;</span><span class="p">,</span>
+  <span class="s2">&#34;crates/krate-config&#34;</span><span class="p">,</span>
+  <span class="s2">&#34;crates/krate-jseval&#34;</span><span class="p">,</span>
+  <span class="s2">&#34;crates/krate-frontend&#34;</span><span class="p">,</span>
+  <span class="s2">&#34;crates/krate-css&#34;</span><span class="p">,</span>
+  <span class="s2">&#34;crates/krate-markdown&#34;</span><span class="p">,</span>
+  <span class="s2">&#34;crates/krate-eval&#34;</span><span class="p">,</span>
+  <span class="s2">&#34;crates/krate-ir&#34;</span><span class="p">,</span>
+  <span class="s2">&#34;crates/krate-renderer&#34;</span><span class="p">,</span>
+  <span class="s2">&#34;crates/krate-bundler&#34;</span><span class="p">,</span>
+  <span class="s2">&#34;crates/krate-build&#34;</span><span class="p">,</span>
+  <span class="s2">&#34;crates/krate-tools&#34;</span><span class="p">,</span>
+  <span class="s2">&#34;crates/krate-native&#34;</span><span class="p">,</span>
+  <span class="s2">&#34;crates/krate-cli&#34;</span><span class="p">,</span>
+<span class="p">]</span>
+
+<span class="p">[</span><span class="nx">workspace</span><span class="p">.</span><span class="nx">package</span><span class="p">]</span>
+<span class="nx">version</span> <span class="p">=</span> <span class="s2">&#34;0.6.0&#34;</span>
+<span class="nx">edition</span> <span class="p">=</span> <span class="s2">&#34;2024&#34;</span>
+<span class="nx">license</span> <span class="p">=</span> <span class="s2">&#34;Apache-2.0&#34;</span>
+<span class="nx">repository</span> <span class="p">=</span> <span class="s2">&#34;https://github.com/kratejs/krate&#34;</span>
+<span class="nx">homepage</span> <span class="p">=</span> <span class="s2">&#34;https://krate.js.org&#34;</span>
+<span class="nx">rust-version</span> <span class="p">=</span> <span class="s2">&#34;1.85&#34;</span>
+
+<span class="p">[</span><span class="nx">workspace</span><span class="p">.</span><span class="nx">lints</span><span class="p">.</span><span class="nx">rust</span><span class="p">]</span>
+<span class="nx">unsafe_code</span> <span class="p">=</span> <span class="s2">&#34;deny&#34;</span>
+
+<span class="p">[</span><span class="nx">workspace</span><span class="p">.</span><span class="nx">lints</span><span class="p">.</span><span class="nx">clippy</span><span class="p">]</span>
+<span class="nx">all</span> <span class="p">=</span> <span class="p">{</span> <span class="nx">level</span> <span class="p">=</span> <span class="s2">&#34;warn&#34;</span><span class="p">,</span> <span class="nx">priority</span> <span class="p">=</span> <span class="mi">-1</span> <span class="p">}</span>
+
+<span class="p">[</span><span class="nx">workspace</span><span class="p">.</span><span class="nx">dependencies</span><span class="p">]</span>
+<span class="nx">krate-diag</span> <span class="p">=</span> <span class="p">{</span> <span class="nx">path</span> <span class="p">=</span> <span class="s2">&#34;crates/krate-diag&#34;</span> <span class="p">}</span>
+<span class="nx">krate-config</span> <span class="p">=</span> <span class="p">{</span> <span class="nx">path</span> <span class="p">=</span> <span class="s2">&#34;crates/krate-config&#34;</span> <span class="p">}</span>
+<span class="nx">krate-jseval</span> <span class="p">=</span> <span class="p">{</span> <span class="nx">path</span> <span class="p">=</span> <span class="s2">&#34;crates/krate-jseval&#34;</span> <span class="p">}</span>
+<span class="nx">krate-frontend</span> <span class="p">=</span> <span class="p">{</span> <span class="nx">path</span> <span class="p">=</span> <span class="s2">&#34;crates/krate-frontend&#34;</span> <span class="p">}</span>
+<span class="nx">krate-css</span> <span class="p">=</span> <span class="p">{</span> <span class="nx">path</span> <span class="p">=</span> <span class="s2">&#34;crates/krate-css&#34;</span> <span class="p">}</span>
+<span class="nx">krate-markdown</span> <span class="p">=</span> <span class="p">{</span> <span class="nx">path</span> <span class="p">=</span> <span class="s2">&#34;crates/krate-markdown&#34;</span> <span class="p">}</span>
+<span class="nx">krate-eval</span> <span class="p">=</span> <span class="p">{</span> <span class="nx">path</span> <span class="p">=</span> <span class="s2">&#34;crates/krate-eval&#34;</span> <span class="p">}</span>
+<span class="nx">krate-ir</span> <span class="p">=</span> <span class="p">{</span> <span class="nx">path</span> <span class="p">=</span> <span class="s2">&#34;crates/krate-ir&#34;</span> <span class="p">}</span>
+<span class="nx">krate-renderer</span> <span class="p">=</span> <span class="p">{</span> <span class="nx">path</span> <span class="p">=</span> <span class="s2">&#34;crates/krate-renderer&#34;</span> <span class="p">}</span>
+<span class="nx">krate-bundler</span> <span class="p">=</span> <span class="p">{</span> <span class="nx">path</span> <span class="p">=</span> <span class="s2">&#34;crates/krate-bundler&#34;</span> <span class="p">}</span>
+<span class="nx">krate-build</span> <span class="p">=</span> <span class="p">{</span> <span class="nx">path</span> <span class="p">=</span> <span class="s2">&#34;crates/krate-build&#34;</span><span class="p">,</span> <span class="nx">default-features</span> <span class="p">=</span> <span class="kc">false</span> <span class="p">}</span>
+<span class="nx">krate-tools</span> <span class="p">=</span> <span class="p">{</span> <span class="nx">path</span> <span class="p">=</span> <span class="s2">&#34;crates/krate-tools&#34;</span> <span class="p">}</span>
+<span class="nx">krate-native</span> <span class="p">=</span> <span class="p">{</span> <span class="nx">path</span> <span class="p">=</span> <span class="s2">&#34;crates/krate-native&#34;</span> <span class="p">}</span>
+
+<span class="c"># oxc crates move together; keep every oxc_* on the same version.</span>
+<span class="nx">oxc_allocator</span> <span class="p">=</span> <span class="s2">&#34;0.163&#34;</span>
+<span class="nx">oxc_ast</span> <span class="p">=</span> <span class="s2">&#34;0.163&#34;</span>
+<span class="nx">oxc_ast_visit</span> <span class="p">=</span> <span class="s2">&#34;0.163&#34;</span>
+<span class="nx">oxc_codegen</span> <span class="p">=</span> <span class="s2">&#34;0.163&#34;</span>
+<span class="nx">oxc_diagnostics</span> <span class="p">=</span> <span class="s2">&#34;0.163&#34;</span>
+<span class="nx">oxc_parser</span> <span class="p">=</span> <span class="s2">&#34;0.163&#34;</span>
+<span class="nx">oxc_semantic</span> <span class="p">=</span> <span class="s2">&#34;0.163&#34;</span>
+<span class="nx">oxc_span</span> <span class="p">=</span> <span class="s2">&#34;0.163&#34;</span>
+<span class="nx">oxc_syntax</span> <span class="p">=</span> <span class="s2">&#34;0.163&#34;</span>
+<span class="nx">oxc_transformer</span> <span class="p">=</span> <span class="s2">&#34;0.163&#34;</span>
+<span class="nx">oxc_resolver</span> <span class="p">=</span> <span class="s2">&#34;11.25&#34;</span>
+<span class="nx">serde</span> <span class="p">=</span> <span class="p">{</span> <span class="nx">version</span> <span class="p">=</span> <span class="s2">&#34;1&#34;</span><span class="p">,</span> <span class="nx">features</span> <span class="p">=</span> <span class="p">[</span><span class="s2">&#34;derive&#34;</span><span class="p">]</span> <span class="p">}</span>
+<span class="nx">serde_json</span> <span class="p">=</span> <span class="s2">&#34;1&#34;</span>
+
+<span class="p">[</span><span class="nx">profile</span><span class="p">.</span><span class="nx">release</span><span class="p">]</span>
+<span class="nx">lto</span> <span class="p">=</span> <span class="s2">&#34;thin&#34;</span>
+<span class="nx">codegen-units</span> <span class="p">=</span> <span class="mi">1</span>
+<span class="nx">strip</span> <span class="p">=</span> <span class="s2">&#34;symbols&#34;</span>
+
+<span class="c"># Image codecs run in tests and debug builds: unoptimized, an AVIF encode</span>
+<span class="c"># takes minutes.</span>
+<span class="p">[</span><span class="nx">profile</span><span class="p">.</span><span class="nx">dev</span><span class="p">.</span><span class="nx">package</span><span class="p">.</span><span class="nx">rav1e</span><span class="p">]</span>
+<span class="nx">opt-level</span> <span class="p">=</span> <span class="mi">3</span>
+<span class="p">[</span><span class="nx">profile</span><span class="p">.</span><span class="nx">dev</span><span class="p">.</span><span class="nx">package</span><span class="p">.</span><span class="nx">ravif</span><span class="p">]</span>
+<span class="nx">opt-level</span> <span class="p">=</span> <span class="mi">3</span>
+<span class="p">[</span><span class="nx">profile</span><span class="p">.</span><span class="nx">dev</span><span class="p">.</span><span class="nx">package</span><span class="p">.</span><span class="nx">image</span><span class="p">]</span>
+<span class="nx">opt-level</span> <span class="p">=</span> <span class="mi">3</span>
+<span class="p">[</span><span class="nx">profile</span><span class="p">.</span><span class="nx">dev</span><span class="p">.</span><span class="nx">package</span><span class="p">.</span><span class="nx">fast_image_resize</span><span class="p">]</span>
+<span class="nx">opt-level</span> <span class="p">=</span> <span class="mi">3</span>
+<span class="p">[</span><span class="nx">profile</span><span class="p">.</span><span class="nx">dev</span><span class="p">.</span><span class="nx">package</span><span class="p">.</span><span class="nx">png</span><span class="p">]</span>
+<span class="nx">opt-level</span> <span class="p">=</span> <span class="mi">3</span>
+<span class="p">[</span><span class="nx">profile</span><span class="p">.</span><span class="nx">dev</span><span class="p">.</span><span class="nx">package</span><span class="p">.</span><span class="nx">fdeflate</span><span class="p">]</span>
+<span class="nx">opt-level</span> <span class="p">=</span> <span class="mi">3</span>
+<span class="p">[</span><span class="nx">profile</span><span class="p">.</span><span class="nx">dev</span><span class="p">.</span><span class="nx">package</span><span class="p">.</span><span class="nx">zune-jpeg</span><span class="p">]</span>
+<span class="nx">opt-level</span> <span class="p">=</span> <span class="mi">3</span>
+<span class="p">[</span><span class="nx">profile</span><span class="p">.</span><span class="nx">dev</span><span class="p">.</span><span class="nx">package</span><span class="p">.</span><span class="nx">image-webp</span><span class="p">]</span>
+<span class="nx">opt-level</span> <span class="p">=</span> <span class="mi">3</span>
+<span class="p">[</span><span class="nx">profile</span><span class="p">.</span><span class="nx">dev</span><span class="p">.</span><span class="nx">package</span><span class="p">.</span><span class="nx">libwebp-sys</span><span class="p">]</span>
+<span class="nx">opt-level</span> <span class="p">=</span> <span class="mi">3</span>
+<span class="p">[</span><span class="nx">profile</span><span class="p">.</span><span class="nx">dev</span><span class="p">.</span><span class="nx">package</span><span class="p">.</span><span class="nx">brotli</span><span class="p">]</span>
+<span class="nx">opt-level</span> <span class="p">=</span> <span class="mi">3</span>
+<span class="p">[</span><span class="nx">profile</span><span class="p">.</span><span class="nx">dev</span><span class="p">.</span><span class="nx">package</span><span class="p">.</span><span class="nx">zlib-rs</span><span class="p">]</span>
+<span class="nx">opt-level</span> <span class="p">=</span> <span class="mi">3</span>

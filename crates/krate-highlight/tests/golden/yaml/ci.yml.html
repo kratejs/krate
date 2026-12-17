@@ -1,0 +1,144 @@
+<span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">CI</span><span class="w">
+</span><span class="w">
+</span><span class="c"># Pull requests run a fast set; pushes to dev and main, the nightly schedule</span><span class="w">
+</span><span class="c"># and manual runs are full runs. Each Krate Native job runs</span><span class="w">
+</span><span class="c"># .github/scripts/ci-scope.mjs as its first step to decide whether a pull</span><span class="w">
+</span><span class="c"># request reaches it (it path-filters them). What a pull request skips, and</span><span class="w">
+</span><span class="c"># where it runs instead:</span><span class="w">
+</span><span class="c">#   - packaging, install, update and signing smoke tests on every OS, the</span><span class="w">
+</span><span class="c">#     Flatpak and snap builds, the docs site as a native app: full runs.</span><span class="w">
+</span><span class="c">#   - the Wayland GUI pass, the native size and memory budgets, the memory</span><span class="w">
+</span><span class="c">#     reports, the native plugin tests on macOS and Windows: full runs.</span><span class="w">
+</span><span class="c">#   - the repeated GUI pass (a flake check): nightly and manual runs.</span><span class="w">
+</span><span class="c">#   - the two arm64 native runners run a thin smoke set on pull requests and</span><span class="w">
+</span><span class="c">#     everything on full runs.</span><span class="w">
+</span><span class="c">#   - the Go tests run in shards (.github/scripts/go-test-shards.mjs), so test</span><span class="w">
+</span><span class="c">#     results are not reused across runs; compiled packages still come from</span><span class="w">
+</span><span class="c">#     the shared build cache saved by shard 0. Full runs pass -count=1.</span><span class="w">
+</span><span class="c">#</span><span class="w">
+</span><span class="c"># Go test shard counts: Linux race 3 (go-test), Windows 2 and macOS 1</span><span class="w">
+</span><span class="c"># (go-matrix). They are sized for the GitHub Free plan&#39;s 20 concurrent jobs, 5</span><span class="w">
+</span><span class="c"># of them macOS: more shards queue behind each other and make a run slower.</span><span class="w">
+</span><span class="c"># Raise them in those two matrices (shard indexes and the shards value) once</span><span class="w">
+</span><span class="c"># the concurrency limit is raised.</span><span class="w">
+</span><span class="w">
+</span><span class="nt">on</span><span class="p">:</span><span class="w">
+</span><span class="w">  </span><span class="nt">pull_request</span><span class="p">:</span><span class="w">
+</span><span class="w">  </span><span class="nt">push</span><span class="p">:</span><span class="w">
+</span><span class="w">    </span><span class="nt">branches</span><span class="p">:</span><span class="w">
+</span><span class="w">      </span>- <span class="l">main</span><span class="w">
+</span><span class="w">      </span>- <span class="l">dev</span><span class="w">
+</span><span class="w">  </span><span class="nt">schedule</span><span class="p">:</span><span class="w">
+</span><span class="w">    </span>- <span class="nt">cron</span><span class="p">:</span><span class="w"> </span><span class="s2">&#34;37 2 * * *&#34;</span><span class="w">
+</span><span class="w">  </span><span class="nt">workflow_dispatch</span><span class="p">:</span><span class="w">
+</span><span class="w">
+</span><span class="c"># A new commit cancels the run in progress (and any queued one) of a pull</span><span class="w">
+</span><span class="c"># request or of dev, so a burst of merges into dev runs CI once, on the</span><span class="w">
+</span><span class="c"># latest commit, which holds them all. Pushes to main, the nightly run and</span><span class="w">
+</span><span class="c"># manual runs are never cancelled. A release of a dev commit whose run was</span><span class="w">
+</span><span class="c"># cancelled gets a fresh full run from scripts/release-ci-gate.mjs.</span><span class="w">
+</span><span class="nt">concurrency</span><span class="p">:</span><span class="w">
+</span><span class="w">  </span><span class="nt">group</span><span class="p">:</span><span class="w"> </span><span class="l">ci-${{ github.workflow }}-${{ github.ref }}-${{ (github.event_name == &#39;pull_request&#39; || (github.event_name == &#39;push&#39; &amp;&amp; github.ref == &#39;refs/heads/dev&#39;)) &amp;&amp; &#39;latest&#39; || github.sha }}</span><span class="w">
+</span><span class="w">  </span><span class="nt">cancel-in-progress</span><span class="p">:</span><span class="w"> </span><span class="l">${{ github.event_name == &#39;pull_request&#39; || (github.event_name == &#39;push&#39; &amp;&amp; github.ref == &#39;refs/heads/dev&#39;) }}</span><span class="w">
+</span><span class="w">
+</span><span class="nt">permissions</span><span class="p">:</span><span class="w">
+</span><span class="w">  </span><span class="nt">contents</span><span class="p">:</span><span class="w"> </span><span class="l">read</span><span class="w">
+</span><span class="w">
+</span><span class="nt">jobs</span><span class="p">:</span><span class="w">
+</span><span class="w">
+</span><span class="w">  </span><span class="nt">lint</span><span class="p">:</span><span class="w">
+</span><span class="w">    </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">Lint and checks</span><span class="w">
+</span><span class="w">    </span><span class="nt">runs-on</span><span class="p">:</span><span class="w"> </span><span class="l">ubuntu-latest</span><span class="w">
+</span><span class="w">    </span><span class="nt">steps</span><span class="p">:</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l">actions/checkout@v4</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">Set up Go</span><span class="w">
+</span><span class="w">        </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l">actions/setup-go@v5</span><span class="w">
+</span><span class="w">        </span><span class="nt">with</span><span class="p">:</span><span class="w">
+</span><span class="w">          </span><span class="nt">go-version-file</span><span class="p">:</span><span class="w"> </span><span class="l">packages/compiler/go.mod</span><span class="w">
+</span><span class="w">          </span><span class="nt">cache-dependency-path</span><span class="p">:</span><span class="w"> </span><span class="l">packages/*/go.sum</span><span class="w">
+</span><span class="w">          </span><span class="nt">cache</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">Enable pnpm</span><span class="w">
+</span><span class="w">        </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l">pnpm/action-setup@v4</span><span class="w">
+</span><span class="w">        </span><span class="nt">with</span><span class="p">:</span><span class="w">
+</span><span class="w">          </span><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="m">11.9</span><span class="m">.0</span><span class="w">
+</span><span class="w">          </span><span class="nt">run_install</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">Set up Node</span><span class="w">
+</span><span class="w">        </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l">actions/setup-node@v4</span><span class="w">
+</span><span class="w">        </span><span class="nt">with</span><span class="p">:</span><span class="w">
+</span><span class="w">          </span><span class="nt">node-version</span><span class="p">:</span><span class="w"> </span><span class="s2">&#34;22&#34;</span><span class="w">
+</span><span class="w">          </span><span class="nt">cache</span><span class="p">:</span><span class="w"> </span><span class="l">pnpm</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">Install JS dependencies</span><span class="w">
+</span><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l">pnpm install --frozen-lockfile</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">Lint (oxlint)</span><span class="w">
+</span><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l">pnpm run lint</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">Sync framework docs</span><span class="w">
+</span><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l">node scripts/sync-krate-docs.mjs</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">Go build</span><span class="w">
+</span><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l">go build ./...</span><span class="w">
+</span><span class="w">        </span><span class="nt">working-directory</span><span class="p">:</span><span class="w"> </span><span class="l">packages/compiler</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">Build JS packages</span><span class="w">
+</span><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l">pnpm -r --filter &#39;!@krate/web&#39; --filter &#39;!@krate/benchmark&#39; build</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">Go vet</span><span class="w">
+</span><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l">go vet ./...</span><span class="w">
+</span><span class="w">        </span><span class="nt">working-directory</span><span class="p">:</span><span class="w"> </span><span class="l">packages/compiler</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">Go vet (native)</span><span class="w">
+</span><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l">go vet ./...</span><span class="w">
+</span><span class="w">        </span><span class="nt">working-directory</span><span class="p">:</span><span class="w"> </span><span class="l">packages/native</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span><span class="c"># Build the linter with the project&#39;s Go toolchain (from go.mod) so its</span><span class="w">
+</span><span class="w">      </span><span class="c"># analysis Go version matches the targeted version. A prebuilt binary is</span><span class="w">
+</span><span class="w">      </span><span class="c"># built with an older Go and refuses to load the config.</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">golangci-lint</span><span class="w">
+</span><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="p">|</span><span class="sd">
+</span><span class="sd">          go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
+</span><span class="sd">          &#34;$(go env GOPATH)/bin/golangci-lint&#34; run --timeout=5m</span><span class="w">
+</span><span class="w">        </span><span class="nt">working-directory</span><span class="p">:</span><span class="w"> </span><span class="l">packages/compiler</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">golangci-lint (native)</span><span class="w">
+</span><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="s1">&#39;&#34;$(go env GOPATH)/bin/golangci-lint&#34; run --timeout=5m&#39;</span><span class="w">
+</span><span class="w">        </span><span class="nt">working-directory</span><span class="p">:</span><span class="w"> </span><span class="l">packages/native</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">Check embedded docs are in sync</span><span class="w">
+</span><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l">node scripts/sync-krate-docs.mjs --check</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">Check compatibility matrix</span><span class="w">
+</span><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l">pnpm run check:matrix</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">Check benchmarks page is in sync</span><span class="w">
+</span><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l">node scripts/sync-benchmarks.mjs --check</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">Check roadmap and v1 gates</span><span class="w">
+</span><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l">pnpm run check:roadmap</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">Check package versions</span><span class="w">
+</span><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l">pnpm run check:version</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">Check release readiness</span><span class="w">
+</span><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l">pnpm run check:release</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">gofmt</span><span class="w">
+</span><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="p">|</span><span class="sd">
+</span><span class="sd">          unformatted=$(gofmt -l packages/compiler packages/native)
+</span><span class="sd">          if [ -n &#34;$unformatted&#34; ]; then
+</span><span class="sd">            echo &#34;gofmt found unformatted files:&#34;
+</span><span class="sd">            echo &#34;$unformatted&#34;
+</span><span class="sd">            exit 1
+</span><span class="sd">          fi</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">TypeScript type-check</span><span class="w">
+</span><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l">pnpm run typecheck</span><span class="w">
+</span><span class="w">
+</span><span class="w">      </span>- <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l">JS unit tests (Vitest)</span><span class="w">
+</span><span class="w">        </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l">pnpm run test:js</span><span class="w">
+</span><span class="w">
+</span><span class="w">  </span><span class="c"># The Go tests on Linux, with the race detector, split into shards by the</span>

@@ -7,6 +7,7 @@ members = [
   "crates/krate-frontend",
   "crates/krate-css",
   "crates/krate-markdown",
+  "crates/krate-highlight",
   "crates/krate-eval",
   "crates/krate-ir",
   "crates/krate-renderer",
@@ -38,6 +39,7 @@ krate-jseval = { path = "crates/krate-jseval" }
 krate-frontend = { path = "crates/krate-frontend" }
 krate-css = { path = "crates/krate-css" }
 krate-markdown = { path = "crates/krate-markdown" }
+krate-highlight = { path = "crates/krate-highlight" }
 krate-eval = { path = "crates/krate-eval" }
 krate-ir = { path = "crates/krate-ir" }
 krate-renderer = { path = "crates/krate-renderer" }
@@ -89,4 +91,11 @@ opt-level = 3
 [profile.dev.package.brotli]
 opt-level = 3
 [profile.dev.package.zlib-rs]
+opt-level = 3
+# Highlighting compiles hundreds of patterns.
+[profile.dev.package.regex-automata]
+opt-level = 3
+[profile.dev.package.regex-syntax]
+opt-level = 3
+[profile.dev.package.fancy-regex]
 opt-level = 3
