@@ -186,6 +186,14 @@ fn examples_hydrate_in_chromium() {
         .unwrap(),
     )
     .unwrap();
+    verify(&pages, &results, &listed);
+}
+
+fn verify(
+    pages: &[serde_json::Value],
+    results: &BTreeMap<String, serde_json::Value>,
+    listed: &BTreeMap<String, Expected>,
+) {
     let mut routes: Vec<_> = pages.iter().map(|p| p["path"].as_str().unwrap()).collect();
     routes.sort();
     assert_eq!(
@@ -200,7 +208,7 @@ fn examples_hydrate_in_chromium() {
     );
     let mut problems = Vec::new();
     let mut clean = 0;
-    for (path, r) in &results {
+    for (path, r) in results {
         let mut issues = Vec::new();
         let mut random_ids = BTreeMap::new();
         // Passive effects append these rows after hydration. Check the
@@ -227,7 +235,12 @@ fn examples_hydrate_in_chromium() {
                 if key == "errors" && ignored_resource(path, s) {
                     continue;
                 }
-                let mut signature = s.lines().next().unwrap_or_default().to_owned();
+                let mut signature = if key == "errors" {
+                    s.lines().next().unwrap_or_default()
+                } else {
+                    s
+                }
+                .to_owned();
                 if key == "attrs"
                     && let Some((prefix, id)) = s.rsplit_once('-')
                     && matches!(
@@ -293,4 +306,28 @@ fn unknown_missing_resources_are_errors() {
     assert!(ignored_resource("/", &format!("{prefix} /hero.png")));
     assert!(!ignored_resource("/", &format!("{prefix} /assets/page.js")));
     assert!(!ignored_resource("/other/", &format!("{prefix} /hero.png")));
+}
+
+#[test]
+#[should_panic(expected = "unexpected error")]
+fn listed_changes_cannot_hide_new_errors() {
+    let pages = [serde_json::json!({"path":"/demo/"})];
+    let results = BTreeMap::from([(
+        "/demo/".into(),
+        serde_json::json!({"created":["<p>"],"errors":["unexpected error"]}),
+    )]);
+    let listed = BTreeMap::from([(
+        "/demo/".into(),
+        Expected {
+            issues: vec!["created: <p>".into()],
+        },
+    )]);
+    verify(&pages, &results, &listed);
+}
+
+#[test]
+#[should_panic(expected = "built routes")]
+fn missing_clean_route_is_a_failure() {
+    let listed = BTreeMap::from([("/demo/".into(), Expected { issues: vec![] })]);
+    verify(&[], &BTreeMap::new(), &listed);
 }
