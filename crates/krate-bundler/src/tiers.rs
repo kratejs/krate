@@ -6,7 +6,8 @@
 //! Preact    compiled npm packages built against React, and local modules
 //!           that use them, in isolated islands
 //! React     react-reconciler libraries and packages in react.islands, in
-//!           client-rendered islands
+//!           real React islands (server-rendered unless they draw through
+//!           a reconciler)
 //! ```
 //!
 //! Packages are classified from their package.json: a dependency (or peer
@@ -369,6 +370,45 @@ impl TierAnalyzer {
             reaches.insert(p, false);
         }
         false
+    }
+
+    /// The react-reconciler renderer a resolved module reaches, by package
+    /// name: the first package found (depth first, in import order) whose
+    /// code imports `react-reconciler`, or that is one of [`RECONCILERS`].
+    /// Such a renderer draws in the browser (a canvas, WebGL), so a React
+    /// island that uses one is not rendered on the server.
+    pub fn reconciler_reached(&self, path: &str) -> Option<String> {
+        let mut stack = vec![path.to_owned()];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(p) = stack.pop() {
+            if !seen.insert(p.clone()) {
+                continue;
+            }
+            let package = self.metadata(&p);
+            if let Some(pkg) = &package
+                && pkg.name != "react-reconciler"
+                && RECONCILERS.contains(&pkg.name.as_str())
+            {
+                return Some(pkg.name.clone());
+            }
+            let imports = self.imports_of(&p);
+            if imports
+                .specifiers
+                .iter()
+                .any(|s| s == "react-reconciler" || s.starts_with("react-reconciler/"))
+            {
+                return Some(package.map_or(p, |pkg| pkg.name.clone()));
+            }
+            stack.extend(
+                imports
+                    .targets
+                    .iter()
+                    .rev()
+                    .filter(|t| is_script(t))
+                    .cloned(),
+            );
+        }
+        None
     }
 
     /// The tier of a resolved import target: a package's tier, or a local

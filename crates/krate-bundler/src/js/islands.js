@@ -101,3 +101,11 @@ export function island(id, tier, props, schedule) {
     },
   };
 }
+
+/**
+ * Starts an island whose host is already in the document, outside any
+ * Krate tree: the islands of a server component (see the async page entry).
+ */
+export function startHost(id, tier, props, node, schedule) {
+  start(id, tier, props, node, schedule);
+}

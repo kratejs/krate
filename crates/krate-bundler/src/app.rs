@@ -7,8 +7,9 @@
 //! compile    per page on rayon, in its own arena: the modules it reaches
 //!            (krate-ir), the server HTML, the client modules (cached
 //!            across pages), the islands found in them
-//! islands    one bundle per island tier, one entry per page; Preact
-//!            islands with build-time props are server-rendered in Node
+//! islands    one bundle per island tier, one entry per page; islands
+//!            with build-time props are server-rendered in Node (Preact
+//!            with preact-render-to-string, real React with react-dom)
 //! client     one bundle of every page's hydration entry: shared chunks,
 //!            the trimmed runtime, content-hashed names
 //! write      HTML with module preloads and stylesheets, the bundles
@@ -57,7 +58,7 @@ pub struct AppConfig {
     pub react_islands: Vec<String>,
     /// Write `.krate/server-bundles` for pages rendered per request.
     pub server_bundles: bool,
-    /// Render Preact islands on the server (needs Node).
+    /// Render Preact and real React islands on the server (needs Node).
     pub island_ssr: bool,
     /// Module resolution (tsconfig paths and Krate's package rules).
     pub resolver: Resolver,
@@ -312,6 +313,10 @@ pub struct IslandUse {
     /// The captured bindings as a JavaScript object, when all are known at
     /// build time (the island can then be server-rendered).
     pub props: Option<String>,
+    /// For an island of a server component, what its host carries for the
+    /// browser (`data-krate-cap`): JSON with `\u` escapes for `<`, `>`,
+    /// `&` and `'` (see [`crate::server_islands`]).
+    pub cap: Option<String>,
 }
 
 /// A page after compilation, before bundling.
@@ -332,8 +337,10 @@ pub struct CompiledPage {
     pub islands: Vec<IslandUse>,
     /// Pages rendered per request get a server bundle.
     pub request_time: bool,
-    /// An async page (server component): no hydration entry.
+    /// An async page (server component): no hydration entry of its own.
     pub server_only: bool,
+    /// For an async page, its islands (see [`crate::server_islands`]).
+    pub server_islands: Option<crate::server_islands::AsyncIslands>,
     /// For each layout: it takes its children as its parameter
     /// (`function Layout(children)`).
     pub layout_children: Vec<bool>,
@@ -352,6 +359,8 @@ pub struct AppOutput {
     /// The island bundle (Preact and React islands), when a page has one.
     pub islands: Option<BundleOutput>,
     pub server_bundles: Vec<crate::server::ServerBundle>,
+    /// Real React islands left to the browser, with the reason.
+    pub client_only_islands: Vec<crate::react_ssr::ClientOnlyIsland>,
     pub diagnostics: Vec<Diagnostic>,
     pub timings: Vec<(&'static str, Duration)>,
     /// Pages compiled in an earlier build and reused, and pages compiled.
@@ -499,7 +508,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     // unchanged comes from the cache, with its modules compiled again
     // (from the module cache) for the client bundle.
     let hits = std::sync::atomic::AtomicUsize::new(0);
-    let compiled: Vec<CompiledPage> = pages
+    let mut compiled: Vec<CompiledPage> = pages
         .par_iter()
         .enumerate()
         .map(|(i, p)| {
@@ -534,6 +543,9 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         .collect();
     let cache_hits = hits.into_inner();
     let cache_misses = compiled.len() - cache_hits;
+    // Async pages rendered at build time, with their islands' props.
+    let krate_islands =
+        crate::server_islands::prerender(cfg, &mut compiled, bundler, &tiers, &compiler, &ctx);
     timings.push(("compile", t0.elapsed()));
     // An asset that may not be published fails the build.
     let refused = compiler.asset_errors();
@@ -588,9 +600,21 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         diagnostics.extend(out.warnings.iter().cloned());
         Some(out)
     };
-    // Server-rendered Preact islands.
+    // Server-rendered islands: the Preact and the real React render run
+    // side by side (their keys are distinct).
+    let mut client_only_islands = Vec::new();
     let ssr = if cfg.island_ssr {
-        match crate::ssr::render_islands(cfg, &compiled, bundler, &tiers) {
+        let (preact, react) = std::thread::scope(|s| {
+            let react = s.spawn(|| {
+                crate::react_ssr::render_react_islands(cfg, &compiled, bundler, &tiers, &compiler)
+            });
+            let preact = crate::ssr::render_islands(cfg, &compiled, bundler, &tiers);
+            (
+                preact,
+                react.join().expect("the React island render panicked"),
+            )
+        });
+        let mut html = match preact {
             Ok(r) => {
                 diagnostics.extend(r.warnings);
                 r.html
@@ -599,10 +623,16 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 diagnostics.extend(w);
                 BTreeMap::new()
             }
-        }
+        };
+        html.extend(react.html.html);
+        diagnostics.extend(react.html.warnings);
+        client_only_islands = react.client_only;
+        html
     } else {
         BTreeMap::new()
     };
+    let mut ssr = ssr;
+    ssr.extend(krate_islands);
     timings.push(("islands", t1.elapsed()));
 
     // The Krate client bundle.
@@ -687,7 +717,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     // route with thousands of param sets costs one entry.
     let mut entry_of: BTreeMap<String, String> = BTreeMap::new();
     let mut by_source: BTreeMap<String, String> = BTreeMap::new();
-    for c in compiled.iter().filter(|c| !c.server_only) {
+    for c in compiled.iter().filter(|c| ships_entry(c)) {
         let id = format!("krate:entry/{}", c.page.slug);
         let island_entries: BTreeMap<Tier, String> = [Tier::Preact, Tier::React]
             .into_iter()
@@ -700,7 +730,11 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 Some((t, cfg.url(&format!("/{}", f.path))))
             })
             .collect();
-        let source = hydration_entry(c, &island_entries, cfg.spa, &cfg.base_path);
+        let source = if c.server_only {
+            crate::server_islands::client_entry(c, &island_entries, cfg.spa)
+        } else {
+            hydration_entry(c, &island_entries, cfg.spa, &cfg.base_path)
+        };
         if let Some(name) = by_source.get(&source) {
             entry_of.insert(c.page.slug.clone(), name.clone());
             continue;
@@ -712,6 +746,12 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             name: c.page.slug.clone(),
             module: id,
         });
+    }
+    for a in compiled.iter().filter_map(|c| c.server_islands.as_ref()) {
+        for (id, code) in &a.krate_modules {
+            req.virtual_modules
+                .insert(crate::server_islands::krate_module_id(id), code.clone());
+        }
     }
     if cfg.spa && !req.entries.is_empty() {
         req.virtual_modules
@@ -783,6 +823,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         client,
         islands: island_out,
         server_bundles,
+        client_only_islands,
         diagnostics,
         timings,
         cache_hits,
@@ -864,6 +905,12 @@ pub fn runtime_self_resolve(dist: &Path) -> Vec<(String, PathBuf)> {
     vec![("@krate/runtime".into(), dir)]
 }
 
+/// Whether a page loads a client entry: every page but an async one
+/// without islands.
+fn ships_entry(c: &CompiledPage) -> bool {
+    !c.server_only || !c.islands.is_empty()
+}
+
 fn compile_page(
     index: usize,
     page: &Page,
@@ -926,6 +973,19 @@ fn compile_page(
                 krate_ir::analysis::FunctionRef::Arrow(a) => a.r#async,
             })
     });
+
+    let server_islands = match entry {
+        Some(e) if server_only => Some(crate::server_islands::analyze(
+            page,
+            &set,
+            e,
+            wrapper,
+            tiers,
+            compiler,
+            &mut diagnostics,
+        )),
+        _ => None,
+    };
 
     // Client modules (and their islands), for every module the page
     // reaches through Krate code.
@@ -1068,6 +1128,7 @@ fn compile_page(
                         react_key: x.key.map(str::to_owned),
                         key: key.clone(),
                         props,
+                        cap: None,
                     });
                     Some(format!("<!--krate:island:{key}-->"))
                 };
@@ -1103,6 +1164,22 @@ fn compile_page(
             )),
         }
     }
+    // An async page's islands are its server modules' (it is prerendered
+    // later, or rendered per request).
+    if let Some(a) = &server_islands {
+        uses = a
+            .islands
+            .iter()
+            .map(|i| IslandUse {
+                island: i.clone(),
+                react_key: None,
+                key: String::new(),
+                props: None,
+                cap: None,
+            })
+            .collect();
+        islands.clear();
+    }
     // Islands of client-only regions still load with the page.
     for i in islands.values() {
         if !uses.iter().any(|u| u.island.id == i.id) {
@@ -1111,6 +1188,7 @@ fn compile_page(
                 react_key: None,
                 key: String::new(),
                 props: None,
+                cap: None,
             });
         }
     }
@@ -1136,6 +1214,7 @@ fn compile_page(
         islands: uses,
         request_time,
         server_only,
+        server_islands,
         layout_children,
         diagnostics,
     }
@@ -1198,7 +1277,7 @@ fn precompile_imports(start: &[String], tiers: &TierAnalyzer, compiler: &ClientC
 /// handlers (`onClick`, ...) become no-ops, as a server render never
 /// calls them; any other function (a render callback, a formatter) may
 /// decide the markup, so an island given one is not server-rendered.
-fn server_props(island: &Island, x: &krate_ir::ir::External<'_>) -> Option<String> {
+pub(crate) fn server_props(island: &Island, x: &krate_ir::ir::External<'_>) -> Option<String> {
     use krate_ir::ir::PropValue;
     let mut root = Vec::new();
     // The IR has already applied spread precedence. An unresolved spread
@@ -1504,6 +1583,12 @@ fn island_request(
         if any {
             req.virtual_modules
                 .insert(runtime.0.into(), runtime.1.into());
+            if tier == Tier::React {
+                req.virtual_modules.insert(
+                    crate::react_ssr::TREE_SPECIFIER.into(),
+                    crate::react_ssr::TREE_JS.into(),
+                );
+            }
         }
     }
     req.contexts = Some(Arc::new(IslandContexts {
@@ -1526,6 +1611,7 @@ impl crate::bundler::ImportContexts for IslandContexts {
     fn context_of_virtual(&self, id: &str) -> Option<String> {
         (id.starts_with("krate:islands-entry/react/")
             || id == "krate:island-react"
+            || id == crate::react_ssr::TREE_SPECIFIER
             || self.react_islands.contains(id))
         .then(|| "react".to_owned())
     }
@@ -1697,7 +1783,7 @@ fn write_page(
         compiler,
         written_css,
     } = *w;
-    let entry = if c.server_only {
+    let entry = if !ships_entry(c) {
         None
     } else {
         Some(
@@ -1830,10 +1916,22 @@ fn write_page(
         if let Some(key) = &u.react_key {
             identity.push_str(&format!(" data-key=\"{}\"", krate_diag::escape::html(key)));
         }
+        if let Some(cap) = &u.cap {
+            identity.push_str(&format!(
+                " data-krate-cap=\"{}\"",
+                cap.replace('"', "&quot;")
+            ));
+        }
         if let Some(props) = &u.props {
             identity.push_str(&format!(
                 " data-props=\"{:x}\"",
                 Sha256::digest(props.as_bytes())
+            ));
+        }
+        if u.island.tier == Tier::React {
+            identity.push_str(&format!(
+                " data-id-prefix=\"{}\"",
+                crate::react_ssr::id_prefix(c, u)
             ));
         }
         let host = format!(

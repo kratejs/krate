@@ -1,0 +1,492 @@
+//! Islands of async pages (server components): Krate, Preact and real
+//! React islands inside an async page and its layout get their props from
+//! the page's awaited data, are server-rendered at build time where their
+//! tier allows, and hydrate in the browser (`KRATE_BROWSER=chromium`).
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use common::*;
+use krate_bundler::{AppConfig, Tier};
+
+fn oracle(name: &str) -> PathBuf {
+    repo()
+        .join("packages/react-oracle/node_modules")
+        .join(name)
+        .canonicalize()
+        .unwrap_or_else(|e| panic!("{name} is not installed (pnpm install): {e}"))
+}
+
+fn node() -> bool {
+    std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn browser() -> Option<String> {
+    std::env::var("KRATE_BROWSER")
+        .ok()
+        .map(|b| b.trim().to_lowercase())
+        .filter(|b| !b.is_empty())
+        .or_else(|| {
+            (std::env::var("KRATE_REQUIRE_E2E").as_deref() == Ok("1"))
+                .then(|| "chromium".to_owned())
+        })
+}
+
+/// Whether the build can run: the runtime is built and Node is installed
+/// (required under a browser or mandatory E2E run).
+fn ready() -> bool {
+    let required = browser().is_some();
+    let (runtime, node) = (runtime_built(), node());
+    if required {
+        assert!(runtime && node, "the runtime and Node are required");
+    }
+    runtime && node
+}
+
+/// The project: a package of Preact-tier components (built against
+/// React), a package that runs on real React (`react.islands`), Krate
+/// components and an async page with a layout.
+fn site(name: &str) -> (PathBuf, AppConfig) {
+    let root = project(name);
+    link_package(
+        &root,
+        "preact",
+        &repo()
+            .join("examples/node_modules/preact")
+            .canonicalize()
+            .unwrap(),
+    );
+    for n in ["react", "react-dom"] {
+        link_package(&root, n, &oracle(n));
+    }
+    write(
+        &root,
+        "node_modules/ui-lib/package.json",
+        r#"{"name":"ui-lib","version":"1.0.0","main":"index.js"}"#,
+    );
+    write(
+        &root,
+        "node_modules/ui-lib/index.js",
+        r#"import { jsx } from 'react/jsx-runtime';
+import { useState } from 'react';
+export function Badge({ id, label }) { return jsx('span', { id, className: 'badge', children: label }); }
+export function Stepper({ id, start }) {
+  const [n, set] = useState(start);
+  return jsx('button', { id, onClick: () => set(n + 1), children: 'step ' + n });
+}
+"#,
+    );
+    write(
+        &root,
+        "node_modules/react-widget/package.json",
+        r#"{"name":"react-widget","version":"1.0.0","main":"index.js","peerDependencies":{"react":"^19.0.0"}}"#,
+    );
+    write(
+        &root,
+        "node_modules/react-widget/index.js",
+        r#"import { createElement, useState } from 'react';
+export function Clicker({ label, start, tags }) {
+  const [n, set] = useState(start);
+  return createElement('button', { id: 'react', onClick: () => set(n + 1) }, label + ' ' + n + ' ' + tags.join('+'));
+}
+"#,
+    );
+    write(
+        &root,
+        "src/components/Counter.tsx",
+        r#"import { createSignal } from '@krate/runtime';
+import { Count } from './Count';
+export function Counter({ start, label, meta, children }: { start: number; label: string; meta: Record<string, unknown>; children?: unknown }) {
+  const [n, setN] = createSignal(start);
+  return (
+    <div class="counter">
+      <button id="inc" onClick={() => setN(n() + 1)}>{label} {n()}</button>
+      <p id="keys">{Object.keys(meta).join(',')}</p>
+      <Count value={n()} />
+      {children}
+    </div>
+  );
+}
+"#,
+    );
+    write(
+        &root,
+        "src/components/Count.tsx",
+        "export function Count({ value }: { value: number }) { return <output id=\"count\">n={value}</output>; }\n",
+    );
+    write(
+        &root,
+        "src/components/Toggle.tsx",
+        r#"import { createSignal } from '@krate/runtime';
+export default function Toggle({ name }: { name: string }) {
+  const [on, setOn] = createSignal(false);
+  return <button id={name} onClick={() => setOn(!on())}>{name} {on() ? 'on' : 'off'}</button>;
+}
+"#,
+    );
+    write(
+        &root,
+        "src/components/Note.tsx",
+        "export function Note({ text }: { text: string }) { return <aside id=\"note\">{text}</aside>; }\n",
+    );
+    write(
+        &root,
+        "src/pages/_layout.tsx",
+        r#"import { Badge } from 'ui-lib';
+import Toggle from '../components/Toggle';
+export default function Layout({ children }) {
+  return <div class="shell"><Badge id="layout-badge" label="layout" /><Toggle name="layout-toggle" />{children}</div>;
+}
+"#,
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { Badge, Stepper } from 'ui-lib';
+import { Clicker } from 'react-widget';
+import { Counter } from '../components/Counter';
+import Toggle from '../components/Toggle';
+import { Note } from '../components/Note';
+
+async function load() {
+  await new Promise((r) => setTimeout(r, 5));
+  if (Math.random() < 0) throw new Error('server-only-marker');
+  return {
+    title: 'Hi </script><!-- & \u2028 end',
+    n: 3,
+    tags: ['a', 'b'],
+    meta: JSON.parse('{"__proto__": {"polluted": true}, "ok": 1}'),
+  };
+}
+
+export default async function Page() {
+  const d = await load();
+  return (
+    <main>
+      <h1 id="title">{d.title}</h1>
+      <Note text={d.title} />
+      <Counter start={d.n} label={d.title} meta={d.meta}>
+        <Badge id="nested" label={'child ' + d.tags[1]} />
+      </Counter>
+      <Badge id="badge" label={d.title} />
+      <Stepper id="stepper" start={d.n} />
+      <Clicker client:fallback="loading" label={d.title} start={d.n} tags={d.tags} />
+      <div id="idle"><Badge client:idle id="idle-badge" label={'idle ' + d.n} /></div>
+      <div style={{ height: '3000px' }} />
+      <div id="far"><Toggle client:visible name={'far-' + d.tags[0]} /></div>
+    </main>
+  );
+}
+"#,
+    );
+    let mut cfg = config(&root);
+    cfg.react_islands = vec!["react-widget".into()];
+    (root, cfg)
+}
+
+const TITLE: &str = "Hi </script><!-- & \u{2028} end";
+
+/// The props of a page's island hosts (`data-krate-cap`), parsed.
+fn caps(html: &str) -> Vec<serde_json::Value> {
+    let open = "data-krate-cap=\"";
+    html.match_indices(open)
+        .map(|(i, _)| {
+            let s = &html[i + open.len()..];
+            let text = &s[..s.find('"').expect("closed")];
+            let json = text.replace("&quot;", "\"");
+            assert!(
+                !json.contains(['<', '>', '&', '\'', '\u{2028}', '\u{2029}']),
+                "unescaped props: {text}"
+            );
+            serde_json::from_str(&json).expect("JSON")
+        })
+        .collect()
+}
+
+#[test]
+fn async_page_islands_get_awaited_props_and_server_markup() {
+    if !ready() {
+        eprintln!("skipped: the runtime is not built or Node is missing");
+        return;
+    }
+    let (_root, cfg) = site("async-islands");
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(
+        !out.diagnostics.iter().any(|d| !d.is_warning()),
+        "{:#?}",
+        out.diagnostics
+    );
+    let page = out.pages.iter().find(|p| p.route == "/").unwrap();
+    assert!(!page.scripts.is_empty(), "the page loads its island entry");
+    assert!(page.islands.contains_key(&Tier::Preact) && page.islands.contains_key(&Tier::React));
+    let html = read(&cfg.out_dir, "index.html");
+    let body = root_html(&html);
+
+    // No script or element can end early: the props escape "<".
+    assert!(!body.contains("<script"), "{body}");
+    let caps = caps(body);
+    let tiers: Vec<&str> = caps.iter().map(|c| c["t"].as_str().unwrap()).collect();
+    // The layout's two islands, then the page's, in document order.
+    assert_eq!(
+        tiers,
+        [
+            "preact", "krate", "krate", "preact", "preact", "react", "preact", "krate"
+        ],
+        "{body}"
+    );
+    // Props are the awaited data, prototype keys included as data.
+    let counter = &caps[2]["c"]["__props"];
+    assert_eq!(counter["label"], TITLE);
+    assert_eq!(counter["start"], 3);
+    assert_eq!(
+        serde_json::to_string(&counter["meta"]).unwrap(),
+        r#"{"__proto__":{"polluted":true},"ok":1}"#
+    );
+    assert_eq!(
+        caps[5]["c"]["__props"]["tags"],
+        serde_json::json!(["a", "b"])
+    );
+    assert_eq!(caps[6]["s"], "idle");
+    assert_eq!(caps[7]["s"], "visible");
+    assert_eq!(caps[7]["c"]["__props"]["name"], "far-a");
+
+    // Server markup: the server component's own HTML, the Krate island
+    // rendered with its props (and the Preact island inside it), the
+    // Preact islands, the React island's fallback.
+    assert!(
+        body.contains("<h1 id=\"title\">Hi &lt;/script&gt;&lt;!-- &amp; \u{2028} end</h1>"),
+        "{body}"
+    );
+    assert!(
+        body.contains("<aside id=\"note\">Hi &lt;/script&gt;"),
+        "{body}"
+    );
+    assert!(
+        body.contains("<button id=\"inc\">Hi &lt;/script&gt;&lt;!-- &amp; \u{2028} end 3</button>"),
+        "{body}"
+    );
+    assert!(body.contains("<p id=\"keys\">__proto__,ok</p>"), "{body}");
+    assert!(body.contains("<output id=\"count\">n=3</output>"), "{body}");
+    assert!(
+        body.contains("<span id=\"nested\" class=\"badge\">child b</span>"),
+        "{body}"
+    );
+    assert!(
+        body.contains("<span id=\"badge\" class=\"badge\">Hi &lt;/script"),
+        "{body}"
+    );
+    assert!(
+        body.contains("<button id=\"stepper\">step 3</button>"),
+        "{body}"
+    );
+    assert!(
+        body.contains("<span id=\"layout-badge\" class=\"badge\">layout</span>"),
+        "{body}"
+    );
+    assert!(
+        body.contains("<button id=\"layout-toggle\">layout-toggle off</button>"),
+        "{body}"
+    );
+    // The React island is server-rendered too (react-dom/server).
+    assert!(
+        body.contains("<button id=\"react\">Hi &lt;/script&gt;"),
+        "{body}"
+    );
+    assert!(
+        body.contains(" end 3 a+b</button></krate-island>"),
+        "{body}"
+    );
+    assert!(!body.contains(">loading</krate-island>"), "{body}");
+    assert!(
+        body.contains("<button id=\"far-a\">far-a off</button>"),
+        "{body}"
+    );
+    // The server component ships no code: Note is not in the client bundle.
+    let js = all_js(&cfg.out_dir.join("assets"));
+    assert!(
+        !js.contains("server-only-marker") && !js.contains("aside"),
+        "server code shipped"
+    );
+
+    // The request-time server bundle writes the same hosts.
+    let bundle = out
+        .server_bundles
+        .iter()
+        .find(|b| b.route == "/")
+        .expect("server bundle");
+    let script = format!(
+        "const m = await import({:?}); process.stdout.write(await m.render({{}}));",
+        cfg.out_dir.join(&bundle.file).to_string_lossy()
+    );
+    let run = std::process::Command::new("node")
+        .arg("--input-type=module")
+        .arg("-e")
+        .arg(&script)
+        .current_dir(&cfg.root)
+        .output()
+        .expect("node");
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let live = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(self::caps(&live).len(), 8, "{live}");
+    assert!(!live.contains("Hi </script>"), "{live}");
+}
+
+#[test]
+fn a_function_prop_from_a_server_component_fails_the_page() {
+    if !ready() {
+        return;
+    }
+    let (root, cfg) = site("async-islands-function");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { Badge } from 'ui-lib';
+export default async function Page() {
+  const label = await Promise.resolve('x');
+  return <main><Badge label={label} onClick={() => {}} /></main>;
+}
+"#,
+    );
+    let errs = match build(&cfg) {
+        Ok(out) => out.diagnostics,
+        Err(e) => e,
+    };
+    assert!(
+        errs.iter()
+            .any(|d| d.code.as_str() == "KR8018" && d.message.contains("onClick")),
+        "{errs:#?}"
+    );
+}
+
+#[test]
+fn async_island_builds_are_deterministic() {
+    if !ready() {
+        return;
+    }
+    let (_root, cfg) = site("async-islands-det");
+    let mut seen: Option<Vec<(String, Vec<u8>)>> = None;
+    for _ in 0..2 {
+        build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+        let mut files = Vec::new();
+        collect(&cfg.out_dir, &cfg.out_dir, &mut files);
+        files.sort();
+        if let Some(prev) = &seen {
+            assert_eq!(prev.len(), files.len());
+            for (a, b) in prev.iter().zip(&files) {
+                assert_eq!(a.0, b.0);
+                assert!(a.1 == b.1, "{} differs", a.0);
+            }
+        }
+        seen = Some(files);
+    }
+}
+
+fn collect(base: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            collect(base, &p, out);
+        } else {
+            let rel = p.strip_prefix(base).unwrap().to_string_lossy().into_owned();
+            // The publication record is per build.
+            if rel != ".krate/publish.json" {
+                out.push((rel, std::fs::read(&p).unwrap()));
+            }
+        }
+    }
+}
+
+/// Runs scripts/smoke.mjs on the built app.
+fn smoke(cfg: &AppConfig, browser: &str, pages: serde_json::Value) -> serde_json::Value {
+    let dir = cfg.root.join(".smoke");
+    std::fs::create_dir_all(&dir).unwrap();
+    let plan = dir.join("plan.json");
+    let out = dir.join("out.json");
+    std::fs::write(
+        &plan,
+        serde_json::json!({ "root": cfg.out_dir, "browser": browser, "pages": pages }).to_string(),
+    )
+    .unwrap();
+    let status = std::process::Command::new("node")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/smoke.mjs"))
+        .arg(&plan)
+        .arg(&out)
+        .status()
+        .expect("node");
+    assert!(status.success(), "smoke.mjs failed");
+    serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap()
+}
+
+fn assert_clean(r: &serde_json::Value) {
+    for (path, v) in r.as_object().unwrap() {
+        for key in ["errors", "failures", "created", "removed", "attrs"] {
+            let empty = v
+                .get(key)
+                .and_then(|x| x.as_array())
+                .is_none_or(|a| a.is_empty());
+            assert!(empty, "{path}: {key}: {}", v[key]);
+        }
+    }
+}
+
+#[test]
+fn async_page_islands_hydrate_in_the_browser() {
+    let Some(browser) = browser() else { return };
+    assert!(ready());
+    let (_root, cfg) = site("async-islands-browser");
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    // Every element the server wrote is kept (`__kServer`) through
+    // hydration and the interactions.
+    let kept = "['#title','#note','#inc','#keys','#count','#nested','#badge','#stepper','#layout-badge','#layout-toggle','#idle-badge','#far-a'].filter(s => !(document.querySelector(s) && document.querySelector(s).__kServer === 1))";
+    let r = smoke(
+        &cfg,
+        &browser,
+        serde_json::json!([{ "path": "/", "holdIdle": true, "steps": [
+            { "wait": "#react" },
+            { "eval": kept, "is": [] },
+            { "text": "#title", "is": TITLE },
+            // The Krate island: its awaited props, its signal reaching its
+            // children, the Preact island in its children.
+            { "text": "#inc", "is": format!("{TITLE} 3") },
+            { "text": "#keys", "is": "__proto__,ok" },
+            { "eval": "({}).polluted === undefined", "is": true },
+            { "click": "#inc" },
+            { "text": "#inc", "is": format!("{TITLE} 4") },
+            { "text": "#count", "is": "n=4" },
+            { "text": "#nested", "is": "child b" },
+            // Preact islands hydrated with their props.
+            { "text": "#badge", "is": TITLE },
+            { "click": "#stepper" },
+            { "text": "#stepper", "is": "step 4" },
+            // The real React island, rendered by createRoot.
+            { "text": "#react", "is": format!("{TITLE} 3 a+b") },
+            { "click": "#react" },
+            { "text": "#react", "is": format!("{TITLE} 4 a+b") },
+            // The layout's islands.
+            { "click": "#layout-toggle" },
+            { "text": "#layout-toggle", "is": "layout-toggle on" },
+            { "text": "#layout-badge", "is": "layout" },
+            // client:idle waits for idle time, client:visible for the host
+            // to be seen.
+            { "eval": "!!document.querySelector('#idle krate-island').__krateHandle", "is": false },
+            { "eval": "window.releaseIdle()", "is": true },
+            { "eval": "new Promise(r => setTimeout(() => r(!!document.querySelector('#idle krate-island').__krateHandle), 100))", "is": true },
+            { "eval": "!!document.querySelector('#far krate-island').__krateHandle", "is": false },
+            { "eval": "document.querySelector('#far').scrollIntoView(), true", "is": true },
+            { "eval": "new Promise(r => setTimeout(() => r(!!document.querySelector('#far krate-island').__krateHandle), 200))", "is": true },
+            { "click": "#far-a" },
+            { "text": "#far-a", "is": "far-a on" },
+            { "eval": kept, "is": [] },
+            { "count": "[data-krate-island-error]", "is": 0 }
+        ]}]),
+    );
+    assert_clean(&r);
+}

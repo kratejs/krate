@@ -488,8 +488,10 @@ intact and serve as the live compatibility oracle throughout the migration.
   `<krate-island data-island>` elements (display: contents) that the
   client adopts in place. Preact islands with build-time props are
   server-rendered once per build in Node (vendored
-  preact-render-to-string) and hydrated; React islands are
-  client-rendered, with `client:fallback` text. Both tiers are one
+  preact-render-to-string) and hydrated; real React islands likewise
+  with react-dom/server and `hydrateRoot` (`react_ssr.rs`), except
+  reconciler canvases, browser-only props and islands that throw, which
+  keep their `client:fallback` text and a reason. Both tiers are one
   bundle with import contexts: `react` is Preact's compat layer by
   default and real React in the `react` context, and only modules that
   reach React get a copy per context, so a library both use (zod) is
@@ -594,10 +596,38 @@ intact and serve as the live compatibility oracle throughout the migration.
   - Finish the Go island browser counterparts for in-place updates, keyed
     swaps, pathname, globals, markers, cycles, dynamic imports and context.
     The Rust tests currently exercise a shared layout swap and history.
-  - Async pages lack island extraction and hydration. Preact props still
-    unknown after IR evaluation need request-time rendering. React islands
-    currently use a fallback and createRoot. Hosts use elements instead
-    of the Go Preact comment markers.
+  - Async pages (server components): done (`server_islands.rs`,
+    `tests/async_islands.rs`). Their modules and layouts are bundled for
+    Node in server form; an island (a Preact or React tier tag, or a
+    hydrating Krate component of another module) writes its host with its
+    props, checked to be plain data (KR8018), as JSON in `data-krate-cap`.
+    SSG async pages are prerendered in Node at build time; Preact islands
+    are server-rendered, Krate islands rendered by krate-ir with their
+    props (and the islands in their children), React islands by
+    react-dom/server. The page's entry mounts the outermost hosts, honouring
+    `client:idle`/`client:visible`. Chromium: adoption keeps the server
+    nodes, interactions and awaited props (`</script>`, U+2028,
+    `__proto__` keys) hold. Remaining: request-time and ISR async pages
+    get their hosts from the server bundle but no island SSR until Stage 9;
+    their `<Head>` comes from the IR render, not the awaited data; a Krate
+    module that imports a Preact package is Preact (tier rules), so a
+    nested island of a Krate island comes from its children, and signal
+    props reach Krate children only; JSX props other than children cannot
+    cross from a server component.
+  - Done: real React islands with build-time props are server-rendered
+    with react-dom/server and hydrated with `hydrateRoot` (one
+    `identifierPrefix` per island root, so `useId` agrees). Reconciler
+    renderers, browser-only props, islands that throw and unfinished
+    Suspense boundaries stay client-only, with a reason in
+    `AppOutput::client_only_islands` (`tests/react_ssr.rs`, Chromium:
+    server nodes adopted, no mismatch, signal props, shared React chunk).
+    React islands in request-time pages are rendered at build time, like
+    Preact ones; the resource hints of client-only React islands are not
+    collected (Go's realhints). React islands inside async pages are
+    server-rendered the same way.
+  - Preact and React props still unknown after IR evaluation need
+    request-time rendering. Hosts use elements instead of the Go Preact
+    comment markers.
   - Complete server evaluation of decorated values and verify initial text
     as well as interactions. General package code remains unevaluated.
 

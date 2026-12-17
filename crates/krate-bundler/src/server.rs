@@ -55,23 +55,42 @@ pub fn build_server_bundles(
         let _ = std::fs::remove_dir_all(&dir);
         return Ok(Vec::new());
     }
-    let mut req = server_request(cfg, compiler);
-    req.resolve_hook = Some(Arc::new(crate::app::AliasHook::new(tiers.clone())));
-    for p in &pages {
-        let id = format!("krate:server/{}", p.page.slug);
-        req.virtual_modules.insert(id.clone(), server_entry(p));
-        req.entries.push(EntryPoint {
-            name: p.page.slug.clone(),
-            module: id,
-        });
+    // Async pages (server components) are bundled apart: their modules
+    // are in server form, with their islands as hosts.
+    let order: Vec<String> = pages.iter().map(|p| p.page.route.clone()).collect();
+    let (server, plain): (Vec<&CompiledPage>, Vec<&CompiledPage>) =
+        pages.into_iter().partition(|p| p.server_islands.is_some());
+    let mut outs = Vec::new();
+    for group in [plain, server] {
+        if group.is_empty() {
+            continue;
+        }
+        let mut req = server_request(cfg, compiler);
+        req.resolve_hook = Some(Arc::new(crate::app::AliasHook::new(tiers.clone())));
+        if group[0].server_islands.is_some() {
+            crate::server_islands::server_request(&mut req, &group);
+        }
+        for p in &group {
+            let id = format!("krate:server/{}", p.page.slug);
+            req.virtual_modules.insert(id.clone(), server_entry(p));
+            req.entries.push(EntryPoint {
+                name: p.page.slug.clone(),
+                module: id,
+            });
+        }
+        outs.push((bundler.bundle(&req)?, group));
     }
-    let out = bundler.bundle(&req)?;
     let _ = std::fs::remove_dir_all(&dir);
-    for f in &out.files {
-        write_file(&dir.join(&f.path), &f.contents)?;
+    for (out, _) in &outs {
+        for f in &out.files {
+            write_file(&dir.join(&f.path), &f.contents)?;
+        }
     }
     let mut bundles = Vec::new();
-    for p in pages {
+    for (out, p) in outs
+        .iter()
+        .flat_map(|(o, g)| g.iter().map(move |p| (o, *p)))
+    {
         let entry = out.entry(&p.page.slug).ok_or_else(|| {
             vec![Diagnostic::error(format!(
                 "no server bundle for {}",
@@ -121,10 +140,11 @@ pub fn build_server_bundles(
             css_modules,
         });
     }
+    bundles.sort_by_key(|b| order.iter().position(|r| *r == b.route));
     Ok(bundles)
 }
 
-fn server_request(cfg: &AppConfig, compiler: &Arc<ClientCompiler>) -> BundleRequest {
+pub(crate) fn server_request(cfg: &AppConfig, compiler: &Arc<ClientCompiler>) -> BundleRequest {
     let mut req = BundleRequest::new(Platform::Node, &cfg.root);
     req.minify = false;
     req.entry_names = "[name].server.mjs".into();
@@ -146,7 +166,7 @@ fn server_request(cfg: &AppConfig, compiler: &Arc<ClientCompiler>) -> BundleRequ
     req
 }
 
-fn server_entry(p: &CompiledPage) -> String {
+pub(crate) fn server_entry(p: &CompiledPage) -> String {
     let page = p.page.source.to_string_lossy();
     let mut out = format!(
         "import Page from {page:?};\nimport {{ jsx, renderToStringAsync }} from \"@krate/runtime/server\";\nexport * from {page:?};\nexport {{ Page as default }};\n"
