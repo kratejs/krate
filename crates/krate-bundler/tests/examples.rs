@@ -110,6 +110,15 @@ fn examples_hydrate_in_chromium() {
             ]),
         ),
         (
+            "/decorators/",
+            serde_json::json!([
+                {"text":"#dec-js","is":"FROM JS"},
+                {"text":"#dec-ts","is":"one-ts two-ts"},
+                {"text":"#dec-other","is":"three-other"},
+                {"click":"#dec-button"},{"text":"#dec-button","is":"1"}
+            ]),
+        ),
+        (
             "/csssignals/",
             serde_json::json!([
                 {"click":"label:has-text('Toggle panel')"},

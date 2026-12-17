@@ -20,6 +20,7 @@
 pub mod app;
 pub mod bundler;
 pub mod client;
+mod decorators;
 pub mod islands;
 pub mod rolldown_backend;
 pub mod server;

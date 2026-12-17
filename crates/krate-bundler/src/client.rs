@@ -118,6 +118,7 @@ impl ClientCompiler {
     }
 
     pub(crate) fn prepare(&self, path: &str, source: String) -> String {
+        let source = crate::decorators::lower(path, &source).unwrap_or(source);
         if let Some((lowered, css)) = crate::signals::lower(path, &source) {
             self.signal_css
                 .lock()

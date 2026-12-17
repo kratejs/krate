@@ -6,7 +6,6 @@
   "/overlay-novalue/": "@krate/components overlay handles (close) fail in the client compiler",
   "/ui-demo/": "@krate/components overlay handles (close) fail in the client compiler",
   "/zerojs-demo/": "uses the Go compiler's zero-JS components as globals (<Tabs> without an import)",
-  "/decorators/": "TC39 decorators are not lowered (oxc 0.163 has legacy decorators only; see Stage 1)",
   "/react-demo/": "class names from cva() and cn() of @krate/runtime are not computed at build time (package code is not evaluated) and cva variants fail on the client",
   "/react-dashboard/": "cva variants of @krate/runtime fail on the client",
   "/react-forms/": "class names from cva() and cn() of @krate/runtime are not computed at build time (package code is not evaluated)",
