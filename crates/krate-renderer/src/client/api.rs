@@ -33,6 +33,7 @@ pub enum Api {
     FlushSync,
     CreateContext,
     Image,
+    Icon,
     CreateRef,
     Memo,
     ForwardRef,
@@ -173,6 +174,7 @@ impl ApiImports {
                         &s.local,
                         match (d.source.value.as_str(), s.imported.name().as_str()) {
                             (Some("@krate/runtime"), "Image") => ImportKind::Api(Api::Image),
+                            (Some("@krate/runtime"), "Icon") => ImportKind::Api(Api::Icon),
                             (Some("@krate/runtime"), "createScope" | "createScopeFlags") => {
                                 ImportKind::Api(Api::CreateContext)
                             }

@@ -1063,5 +1063,32 @@ export function image(props) {
   if (!('fetchpriority' in props || 'fetchPriority' in props)) attrs.fetchpriority = () => props.priority ? 'high' : null;
   if (!('loading' in props)) attrs.loading = () => props.priority ? null : 'lazy';
   if (!('decoding' in props)) attrs.decoding = () => props.priority ? null : 'async';
-  return h('img', attrs);
+  return builtTag(h('img', attrs), 'picture', () => h('img', attrs));
+}
+
+/**
+ * A tag the build finished on the server: `<Image>` became a `<picture>`
+ * of optimized variants, `<Icon>` an inline `<svg>`. Hydration keeps the
+ * server's element as it is (it is static); otherwise the client's render
+ * is adopted or mounted as usual.
+ */
+function builtTag(value, tag, make) {
+  if (!value || value.__kv !== 1) return value;
+  return {
+    __ka: 1,
+    mount: () => withDOM(make),
+    adopt(c) {
+      const n = c.next;
+      if (n && n !== c.end && n.nodeType === 1 && n.localName === tag) {
+        c.next = n.nextSibling;
+        return;
+      }
+      adoptValue(value, c);
+    },
+  };
+}
+
+/** `<Icon>`: the server inlined its SVG; the client keeps it. */
+export function icon() {
+  return builtTag(h('span', {}), 'svg', () => h('span', {}));
 }
