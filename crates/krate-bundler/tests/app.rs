@@ -251,3 +251,67 @@ fn asset_imports_get_content_hashed_urls() {
     assert!(js.contains(&url));
     assert_eq!(out.pages.len(), 1);
 }
+
+#[test]
+fn stylesheets_inline_imports_and_run_tailwind() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("tailwind-imports");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "import './app.css';\nexport default function P() { return <main class=\"mx-auto max-w-5xl p-4 b2 btn\">x</main>; }",
+    );
+    write(
+        &root,
+        "src/pages/app.css",
+        "@import \"tailwindcss\";\n@import \"./b2.css\";\n@theme { --color-brandy: #ff6600; }\n.btn { @apply font-bold; }",
+    );
+    write(&root, "src/pages/b2.css", ".b2 { margin-left: 17px; }");
+    let mut cfg = config(&root);
+    cfg.tailwind = Some(std::sync::Arc::new(krate_css::TailwindProject::new(
+        &root.to_string_lossy(),
+        true,
+        Default::default(),
+    )));
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let page = &out.pages[0];
+    // The shared Tailwind sheet first, then the page's own.
+    assert_eq!(page.stylesheets.len(), 2, "{:?}", page.stylesheets);
+    let squash = |s: String| s.split_whitespace().collect::<String>();
+    let tw = squash(read(&cfg.out_dir, &page.stylesheets[0]));
+    assert!(tw.contains(".max-w-5xl{max-width:64rem;}"), "{tw}");
+    assert!(tw.contains(".mx-auto") && tw.contains(".p-4"), "{tw}");
+    let own = squash(read(&cfg.out_dir, &page.stylesheets[1]));
+    assert!(own.contains(".b2{margin-left:17px;}"), "{own}");
+    assert!(own.contains("font-weight:700"), "{own}");
+    for directive in ["@import", "@theme", "@apply", "tailwindcss"] {
+        assert!(!own.contains(directive), "{own}");
+    }
+}
+
+#[test]
+fn missing_css_import_fails_the_build() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("css-import-missing");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "import './app.css';\nexport default function P() { return <main>x</main>; }",
+    );
+    write(
+        &root,
+        "src/pages/app.css",
+        "@import \"./gone.css\";\n.a { color: red; }",
+    );
+    let errs = build(&config(&root)).expect_err("missing import");
+    assert!(
+        errs.iter().any(|d| d.code.as_str() == "KR7145"),
+        "{errs:#?}"
+    );
+}

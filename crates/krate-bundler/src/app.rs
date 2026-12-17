@@ -86,6 +86,11 @@ pub struct AppConfig {
     /// CSS every page that renders highlighted code (`class="chroma"`)
     /// links, before its own.
     pub code_css: Option<String>,
+    /// The project's Tailwind state (also when Tailwind is off: the
+    /// directive pass strips `@tailwind`).
+    pub tailwind: Option<Arc<krate_css::TailwindProject>>,
+    /// Directories outside the project stylesheets may `@import` from.
+    pub css_import_roots: Vec<PathBuf>,
     /// Earlier builds' pages, modules and bundles.
     pub cache: Option<Arc<dyn crate::cache::BuildCache>>,
     /// API routes (`/api/users/[id]` and their module) and the middleware
@@ -137,6 +142,8 @@ impl AppConfig {
             module_source: None,
             hosts: None,
             code_css: None,
+            tailwind: None,
+            css_import_roots: Vec::new(),
             cache: None,
             server_routes: Default::default(),
             runtime_url: None,
@@ -537,7 +544,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             .with_asset_roots(crate::client::AssetRoots::for_project(&cfg.root))
             .with_base_path(&cfg.base_path)
             .with_cache(cfg.cache.clone())
-            .with_host_globals(cfg.hosts.as_ref().map_or(&[][..], |h| h.globals())),
+            .with_host_globals(cfg.hosts.as_ref().map_or(&[][..], |h| h.globals()))
+            .with_css(cfg.tailwind.clone(), &cfg.css_import_roots),
     );
     let ctx = IrContext {
         root: cfg.root.clone(),
@@ -848,6 +856,66 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     diagnostics.extend(client.warnings.iter().cloned());
     timings.push(("client", t2.elapsed()));
 
+    // Every stylesheet the bundles import, processed before the shared
+    // Tailwind sheet is generated: their directives configure it.
+    for out in std::iter::once(&client).chain(island_out.as_ref()) {
+        for f in &out.files {
+            for m in f.modules.iter().filter(|m| m.ends_with(".css")) {
+                compiler.stylesheet(m);
+            }
+        }
+    }
+    let style_errors = compiler.style_errors();
+    if !style_errors.is_empty() {
+        return Err(style_errors);
+    }
+    let t_tw = Instant::now();
+    let global_css = match &cfg.tailwind {
+        Some(tw) => {
+            let mut sources: Vec<String> = compiler.compiled().into_keys().collect();
+            sources.extend(
+                compiled
+                    .iter()
+                    .flat_map(|c| c.page.layouts.iter().chain(std::iter::once(&c.page.source)))
+                    .map(|p| p.to_string_lossy().into_owned()),
+            );
+            let sheet = tw.global_sheet(&sources);
+            for w in sheet.warnings {
+                let d = Diagnostic::error(w).with_severity(Severity::Warning);
+                if !diagnostics.contains(&d) {
+                    diagnostics.push(d);
+                }
+            }
+            if let Some((file, found)) = tw.disabled_use() {
+                let file = Path::new(&file)
+                    .strip_prefix(&cfg.root)
+                    .map_or(file.clone(), |r| r.to_string_lossy().into_owned());
+                diagnostics.push(
+                    Diagnostic::error(format!("{found} found but Tailwind is not enabled, so no Tailwind CSS (preflight or utilities) is generated"))
+                        .with_severity(Severity::Warning)
+                        .with_code("KR7140")
+                        .with_span(file, 1, 1)
+                        .with_hint("set `tailwind: { enabled: true }` in krate.config.ts, or remove the Tailwind config and directives if you do not use it"),
+                );
+            }
+            let css = if cfg.minify {
+                krate_css::minify(&sheet.css)
+            } else {
+                sheet.css
+            };
+            if css.trim().is_empty() {
+                None
+            } else {
+                let css = prefix_css_urls(cfg, &css);
+                let name = format!("assets/styles-{}.css", &full_hash(css.as_bytes())[..16]);
+                write_file(&cfg.out_dir.join(&name), css.as_bytes())?;
+                Some(name)
+            }
+        }
+        None => None,
+    };
+    timings.push(("tailwind", t_tw.elapsed()));
+
     // Write.
     let t3 = Instant::now();
     write_bundle(&cfg.out_dir, &client)?;
@@ -864,6 +932,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         ssr: &ssr,
         compiler: &compiler,
         written_css: &written_css,
+        global_css: global_css.as_deref(),
     };
     let pages: Vec<Result<BuiltPage, Vec<Diagnostic>>> = compiled
         .par_iter()
@@ -1878,9 +1947,9 @@ pub fn is_site_file(cfg: &AppConfig, url: &str) -> bool {
 }
 
 /// Stylesheets written so far, by the full hash of their unminified CSS:
-/// their file name, or the error writing them.
+/// their file name (None when nothing is left), or the error writing them.
 type WrittenStyles =
-    Mutex<BTreeMap<String, Arc<std::sync::OnceLock<Result<String, Vec<Diagnostic>>>>>>;
+    Mutex<BTreeMap<String, Arc<std::sync::OnceLock<Result<Option<String>, Vec<Diagnostic>>>>>>;
 
 /// The SHA-256 of bytes, in hex.
 fn full_hash(bytes: &[u8]) -> String {
@@ -1905,6 +1974,8 @@ struct PageWriter<'a> {
     ssr: &'a BTreeMap<String, String>,
     compiler: &'a ClientCompiler,
     written_css: &'a WrittenStyles,
+    /// The shared Tailwind sheet every page links first.
+    global_css: Option<&'a str>,
 }
 
 fn write_page(
@@ -1919,6 +1990,7 @@ fn write_page(
         ssr,
         compiler,
         written_css,
+        global_css,
     } = *w;
     let entry = if !ships_entry(c) {
         None
@@ -1982,7 +2054,7 @@ fn write_page(
             add_css(out, &out.static_closure(&f.path));
         }
     }
-    let mut stylesheets = Vec::new();
+    let mut stylesheets: Vec<String> = global_css.iter().map(|s| s.to_string()).collect();
     let mut css = String::new();
     {
         let generated = compiler.signal_css.lock().expect("signal styles");
@@ -2022,13 +2094,16 @@ fn write_page(
                 } else {
                     css
                 };
+                if css.trim().is_empty() {
+                    return Ok(None);
+                }
                 let css = prefix_css_urls(cfg, &css);
                 let name = format!("assets/styles-{}.css", &full_hash(css.as_bytes())[..16]);
                 write_file(&cfg.out_dir.join(&name), css.as_bytes())?;
-                Ok(name)
+                Ok(Some(name))
             })
             .clone()?;
-        stylesheets.push(name);
+        stylesheets.extend(name);
     }
 
     // Island hosts.

@@ -11,6 +11,7 @@ pub mod items;
 pub mod minify;
 pub mod module;
 pub mod parts;
+pub mod project;
 pub mod scan;
 pub mod signals;
 pub mod syntax;
@@ -39,6 +40,7 @@ pub use parts::{
     PART_MARKER_OPEN, Part, map_parts, part_marker, split_parts, starts_with_part,
     strip_part_markers,
 };
+pub use project::{GlobalSheet, TailwindProject, project_uses_tailwind};
 pub use scan::{rewrite_urls, rewrite_urls_bytes};
 pub use syntax::{SyntaxProblem, balance, balance_bytes, check_syntax, check_syntax_bytes};
 pub use tailwind::{

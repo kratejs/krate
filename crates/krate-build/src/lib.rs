@@ -243,6 +243,30 @@ impl Builder {
         cfg.base_path = site::base_url_path(&self.config);
         cfg.public_dir = Some(self.public_dir());
         cfg.server_routes = self.server_routes();
+        let tw = &self.config.tailwind;
+        // Importing Tailwind turns it on unless the config says otherwise.
+        let enabled = tw.enabled
+            || (!tw.enabled_set && krate_css::project_uses_tailwind(&self.root, &cfg.out_dir));
+        cfg.tailwind = Some(Arc::new(krate_css::TailwindProject::new(
+            &self.root.to_string_lossy(),
+            enabled,
+            krate_css::TailwindOptions {
+                scan_dirs: tw.scan_dirs.clone(),
+                content_overrides: tw.content.clone(),
+                preflight: tw.preflight,
+                preflight_set: tw.preflight_set,
+                strict: tw.strict,
+                dark_mode: tw.dark_mode.clone(),
+                execute_config: tw.execute_config,
+                ..Default::default()
+            },
+        )));
+        cfg.css_import_roots = self
+            .config
+            .css_import_roots
+            .iter()
+            .map(|r| self.root.join(r))
+            .collect();
         Ok(cfg)
     }
 

@@ -315,6 +315,14 @@ pub struct ClientCompiler {
     cache: Option<Arc<dyn crate::cache::BuildCache>>,
     /// Names modules may use without importing them: (name, specifier).
     host_globals: Vec<(&'static str, &'static str)>,
+    /// The project's Tailwind state; stylesheets go through its
+    /// directive pass.
+    tailwind: Option<Arc<krate_css::TailwindProject>>,
+    /// Directories outside the project whose stylesheets `@import` may
+    /// name (`cssImportRoots`).
+    css_import_roots: Vec<String>,
+    /// Stylesheets that could not be built (a missing `@import`).
+    style_errors: Mutex<Vec<Diagnostic>>,
 }
 
 impl ClientCompiler {
@@ -338,7 +346,30 @@ impl ClientCompiler {
             base_path: String::new(),
             cache: None,
             host_globals: Vec::new(),
+            tailwind: None,
+            css_import_roots: Vec::new(),
+            style_errors: Mutex::default(),
         }
+    }
+
+    /// Runs stylesheets through the project's Tailwind directive pass and
+    /// lets `@import` name the given directories outside the project.
+    pub fn with_css(
+        mut self,
+        tailwind: Option<Arc<krate_css::TailwindProject>>,
+        import_roots: &[std::path::PathBuf],
+    ) -> Self {
+        self.tailwind = tailwind;
+        self.css_import_roots = import_roots
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        self
+    }
+
+    /// Stylesheets that could not be built.
+    pub fn style_errors(&self) -> Vec<Diagnostic> {
+        self.style_errors.lock().expect("style errors").clone()
     }
 
     /// Imports the names modules use without importing them (see
@@ -590,12 +621,69 @@ impl ClientCompiler {
         self.modules.lock().expect("modules").clone()
     }
 
-    /// A stylesheet, processed once (CSS modules get scoped names).
+    /// A stylesheet, processed once: its `@import`s inlined (each file's
+    /// relative `url()`s published), Tailwind directives applied, and for
+    /// CSS modules, class names scoped.
     pub fn stylesheet(&self, path: &str) -> Option<Arc<Stylesheet>> {
         if let Some(s) = self.styles.lock().expect("styles").get(path) {
             return Some(s.clone());
         }
         let text = std::fs::read_to_string(path).ok()?;
+        let dir = Path::new(path).parent().unwrap_or(Path::new(""));
+        let text = krate_css::balance(&self.relative_urls(dir, &text));
+        let mut missing = None;
+        let root = self.root.to_string_lossy().into_owned();
+        let text = if text.contains("@import") {
+            let tiers = self.tiers.clone();
+            krate_css::inline_imports_with(
+                &text,
+                &dir.to_string_lossy(),
+                krate_css::ImportOptions {
+                    root: if root.is_empty() {
+                        dir.to_string_lossy().into_owned()
+                    } else {
+                        root.clone()
+                    },
+                    allow_roots: self.css_import_roots.clone(),
+                    resolve: Some(Box::new(move |spec: &str, from: &str| {
+                        resolve_css_specifier(&tiers, spec, from)
+                    })),
+                    rewrite_urls: Some(Box::new(|css: &[u8], d: &str| {
+                        let css = String::from_utf8_lossy(css);
+                        krate_css::balance(&self.relative_urls(Path::new(d), &css)).into_bytes()
+                    })),
+                    missing: Some(Box::new(|m| {
+                        missing.get_or_insert(m);
+                    })),
+                    tailwind: krate_css::TailwindImportMode::Keep,
+                    ..Default::default()
+                },
+            )
+        } else {
+            text
+        };
+        if let Some(m) = missing {
+            let file = if m.from.is_empty() { path } else { &m.from };
+            let file = Path::new(file).strip_prefix(&self.root).map_or_else(
+                |_| file.to_owned(),
+                |r| r.to_string_lossy().replace('\\', "/"),
+            );
+            let hint = if m.hint.is_empty() {
+                "fix the path, or restore the file if it was moved; a relative @import that does not resolve would otherwise be shipped as written and 404 in the browser".to_owned()
+            } else {
+                m.hint
+            };
+            self.style_errors.lock().expect("style errors").push(
+                Diagnostic::error(m.msg)
+                    .with_code("KR7145")
+                    .with_span(file, m.line as i64, m.col as i64)
+                    .with_hint(hint),
+            );
+        }
+        let text = match &self.tailwind {
+            Some(tw) => tw.process(path, &text),
+            None => text,
+        };
         let sheet = if path.ends_with(".module.css") {
             let (css, mapping) = krate_css::process_module(path, &text);
             Stylesheet {
@@ -613,12 +701,6 @@ impl ClientCompiler {
                 classes: BTreeMap::new(),
             }
         };
-        // Files the stylesheet names by a relative url() (fonts, images)
-        // are published with it; the sheet is linked from elsewhere.
-        let sheet = Stylesheet {
-            css: self.relative_urls(path, &sheet.css),
-            ..sheet
-        };
         let sheet = Arc::new(sheet);
         self.styles
             .lock()
@@ -628,12 +710,48 @@ impl ClientCompiler {
     }
 }
 
+/// A bare `@import` specifier (`pkg/dist/x.css`, `@scope/pkg`) as a file:
+/// a subpath through the module resolver when it names a stylesheet, a
+/// package name through its package.json `style` field.
+fn resolve_css_specifier(tiers: &TierAnalyzer, spec: &str, from_dir: &str) -> Option<String> {
+    let importer = Path::new(from_dir).join("index.css");
+    let importer = importer.to_string_lossy();
+    if let Some(p) = tiers.resolve(&importer, spec)
+        && p.to_ascii_lowercase().ends_with(".css")
+    {
+        return Some(p);
+    }
+    let parts: Vec<&str> = spec.split('/').collect();
+    let n = if spec.starts_with('@') { 2 } else { 1 };
+    if parts.len() < n {
+        return None;
+    }
+    let (pkg, sub) = (parts[..n].join("/"), parts[n..].join("/"));
+    let mut dir = Some(std::fs::canonicalize(from_dir).unwrap_or_else(|_| from_dir.into()));
+    while let Some(d) = dir {
+        let pkg_dir = d.join("node_modules").join(&pkg);
+        if pkg_dir.is_dir() {
+            if !sub.is_empty() {
+                let f = pkg_dir.join(&sub);
+                return f.is_file().then(|| f.to_string_lossy().into_owned());
+            }
+            let manifest: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(pkg_dir.join("package.json")).ok()?)
+                    .ok()?;
+            let style = manifest.get("style")?.as_str()?;
+            let f = pkg_dir.join(style);
+            return f.is_file().then(|| f.to_string_lossy().into_owned());
+        }
+        dir = d.parent().map(Path::to_path_buf);
+    }
+    None
+}
+
 impl ClientCompiler {
     /// `url(./x.woff2)` and `url("../img/a.png")` of a stylesheet as the
     /// published URLs of those files. Absolute, root-relative, `data:` and
     /// fragment URLs, and files that cannot be published, stay as they are.
-    fn relative_urls(&self, sheet: &str, css: &str) -> String {
-        let dir = Path::new(sheet).parent().unwrap_or(Path::new(""));
+    fn relative_urls(&self, dir: &Path, css: &str) -> String {
         let mut out = String::with_capacity(css.len());
         let mut rest = css;
         while let Some(i) = rest.find("url(") {
