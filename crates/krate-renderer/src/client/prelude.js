@@ -427,28 +427,31 @@ export function dispatch(get) {
   };
 }
 
-/** Merges props objects, keeping getters live (JSX spread props). */
-export function spread(...parts) {
-  const out = {};
-  for (const p of parts) {
-    if (p == null || typeof p !== 'object') continue;
-    for (const k of Object.keys(p)) {
-      const d = Object.getOwnPropertyDescriptor(p, k);
-      if (d && d.get) Object.defineProperty(out, k, { enumerable: true, configurable: true, get: d.get.bind(p) });
-      else Object.defineProperty(out, k, { enumerable: true, configurable: true, writable: true, value: p[k] });
+// Resolve both keys and values against the current spread sources.
+function propsView(parts, omit = []) {
+  function source(key) {
+    if (!omit.includes(key)) {
+      for (let i = parts.length - 1; i >= 0; i--) {
+        const part = parts[i]();
+        if (part != null && Object.prototype.propertyIsEnumerable.call(part, key)) return part;
+      }
     }
   }
-  return out;
+  return new Proxy({}, {
+    get: (_, key) => source(key)?.[key],
+    has: (_, key) => source(key) !== undefined,
+    ownKeys: () => [...new Set(parts.flatMap(read => Object.keys(read() ?? {})))].filter(k => !omit.includes(k)),
+    getOwnPropertyDescriptor: (_, key) => source(key) === undefined ? undefined :
+      { configurable: true, enumerable: true, get: () => source(key)?.[key] },
+  });
 }
 
-/** A spread object that can change: its keys read the latest object. */
+export function spread(...parts) {
+  return propsView(parts.map(part => () => part));
+}
+
 export function liveProps(get) {
-  const first = untrack(get) || {};
-  const out = {};
-  for (const k of Object.keys(first)) {
-    Object.defineProperty(out, k, { enumerable: true, configurable: true, get: () => (get() || {})[k] });
-  }
-  return out;
+  return propsView([get]);
 }
 
 const onceCache = new WeakMap();
@@ -463,13 +466,7 @@ export function once(obj, key, fn) {
 
 /** The props of `src` except `omit`, read live (`{ a, ...rest }`). */
 export function rest(src, omit) {
-  const out = {};
-  if (src == null) return out;
-  for (const k of Object.keys(src)) {
-    if (omit.includes(k)) continue;
-    Object.defineProperty(out, k, { enumerable: true, configurable: true, get: () => src[k] });
-  }
-  return out;
+  return propsView([() => src], omit);
 }
 
 /** A prop with a default: `({ a = 1 })`. */
@@ -523,9 +520,17 @@ export function bindRef(get) {
 }
 
 /** A spread that can change, applied to the element. */
-export function spreadRef(get) {
+export function spreadRef(...parts) {
+  const view = spread(...parts);
   return (el) => {
-    if (el) krateSpread(el, get);
+    if (el) krateSpread(el, () => {
+      const out = Object.create(null);
+      for (const key of Object.keys(view)) {
+        const value = view[key];
+        out[key] = typeof value === 'function' && !/^on[a-z]/i.test(key) && key !== 'ref' ? value() : value;
+      }
+      return out;
+    });
   };
 }
 

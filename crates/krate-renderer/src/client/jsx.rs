@@ -291,6 +291,7 @@ impl<'a> Lower<'a, '_> {
         let mut parts: Vec<Expression<'a>> = Vec::new();
         let mut props: Vec<ObjectPropertyKind<'a>> = Vec::new();
         let mut key = None;
+        let mut live_spread = false;
         let mut refs: Vec<Expression<'a>> = Vec::new();
         // A textarea's value is also its text, so adoption keeps it.
         let mut text_child = None;
@@ -305,10 +306,9 @@ impl<'a> Lower<'a, '_> {
                     let dynamic = self.is_dynamic(&arg);
                     let arg = self.lowered(arg);
                     if dynamic {
-                        // A spread that can change is applied by a ref.
-                        let f = self.cl("spreadRef");
-                        let t = self.thunk(arg);
-                        refs.push(self.g.call(f, vec![t]));
+                        live_spread = true;
+                        let f = self.cl("liveProps");
+                        parts.push(self.g.call(f, vec![self.thunk(arg)]));
                     } else {
                         parts.push(arg);
                     }
@@ -457,6 +457,13 @@ impl<'a> Lower<'a, '_> {
                 self.lowered(x)
             };
             props.push(self.g.prop(&attr, value));
+        }
+        if live_spread {
+            if !props.is_empty() {
+                parts.push(self.g.object(std::mem::take(&mut props)));
+            }
+            let f = self.cl("spreadRef");
+            refs.insert(0, self.g.call(f, std::mem::take(&mut parts)));
         }
         let r = match refs.len() {
             0 => None,
