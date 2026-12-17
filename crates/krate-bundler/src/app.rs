@@ -770,8 +770,10 @@ fn precompile_imports(start: &[String], tiers: &TierAnalyzer, compiler: &ClientC
 }
 
 /// The island's props at build time, as JavaScript, when all are known:
-/// the root's attributes from the IR (functions become no-ops, a server
-/// render does not call handlers) and the captured bindings.
+/// the root's attributes from the IR and the captured bindings. Event
+/// handlers (`onClick`, ...) become no-ops, as a server render never
+/// calls them; any other function (a render callback, a formatter) may
+/// decide the markup, so an island given one is not server-rendered.
 fn server_props(island: &Island, x: &krate_ir::ir::External<'_>) -> Option<String> {
     use krate_ir::ir::PropValue;
     let mut root = Vec::new();
@@ -790,7 +792,7 @@ fn server_props(island: &Island, x: &krate_ir::ir::External<'_>) -> Option<Strin
         let p = x.props.iter().rev().find(|p| p.name == name)?;
         let v = match p.value {
             PropValue::Static(js) => js.to_owned(),
-            PropValue::Function => "() => {}".to_owned(),
+            PropValue::Function if is_event_handler(name) => "() => {}".to_owned(),
             _ => return None,
         };
         root.push(format!("{}: {v}", serde_json::to_string(name).ok()?));
@@ -805,6 +807,13 @@ fn server_props(island: &Island, x: &krate_ir::ir::External<'_>) -> Option<Strin
         fields.push(format!("{}: {v}", serde_json::to_string(name).ok()?));
     }
     Some(format!("{{{}}}", fields.join(", ")))
+}
+
+/// `onClick`, `onPointerDown`: a prop the renderer only attaches.
+fn is_event_handler(name: &str) -> bool {
+    name.strip_prefix("on")
+        .and_then(|r| r.chars().next())
+        .is_some_and(|c| c.is_ascii_uppercase())
 }
 
 /// The page's hydration entry: hydrates #root with its layouts and page,
