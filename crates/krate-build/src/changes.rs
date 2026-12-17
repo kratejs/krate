@@ -51,9 +51,10 @@ pub fn out_rel(root: &Path, out: &Path) -> String {
 }
 
 /// Digests of the files of a staged output (paths `<out_rel>/<file>`),
-/// without the report itself.
+/// without the report itself. Files are hashed in parallel.
 pub fn hash_output(staging: &Path, out_rel: &str) -> io::Result<BTreeMap<String, String>> {
-    let mut out = BTreeMap::new();
+    use rayon::prelude::*;
+    let mut files = Vec::new();
     let mut stack = vec![staging.to_path_buf()];
     while let Some(dir) = stack.pop() {
         for e in std::fs::read_dir(&dir)? {
@@ -68,17 +69,21 @@ pub fn hash_output(staging: &Path, out_rel: &str) -> io::Result<BTreeMap<String,
                 .unwrap_or(&p)
                 .to_string_lossy()
                 .replace('\\', "/");
-            if rel == FILE {
-                continue;
+            if rel != FILE {
+                files.push((rel, p));
             }
-            let bytes = std::fs::read(&p)?;
-            out.insert(
-                format!("{out_rel}/{rel}"),
-                blake3::hash(&bytes).to_hex().to_string(),
-            );
         }
     }
-    Ok(out)
+    files
+        .par_iter()
+        .map(|(rel, p)| {
+            let bytes = std::fs::read(p)?;
+            Ok((
+                format!("{out_rel}/{rel}"),
+                blake3::hash(&bytes).to_hex().to_string(),
+            ))
+        })
+        .collect()
 }
 
 /// The report for `current` against the project's previous output.

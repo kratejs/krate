@@ -169,6 +169,16 @@ fn rebuilds_hit_the_cache_and_ignore_mtimes() {
     assert_eq!(second.encoded, 0);
     assert_eq!(second.cache_hits, first.encoded + first.cache_hits);
     assert_eq!(snapshot(&b), before);
+    // Cached encodings are hard-linked into the output, not copied.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let br = std::fs::metadata(b.join("index.html.br")).unwrap();
+        assert!(br.nlink() > 1, "cached sibling is a link");
+    }
+    // Removing the cache leaves the output intact.
+    std::fs::remove_dir_all(&cache).unwrap();
+    assert_eq!(snapshot(&b), before);
 
     // A sibling left from an older build with newer mtime than its source
     // is still replaced when the source changes.

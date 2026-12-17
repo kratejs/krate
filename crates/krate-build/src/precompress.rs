@@ -180,6 +180,14 @@ pub fn precompress_dir(out_dir: &Path, opts: &Options) -> io::Result<Report> {
             let data = std::fs::read(path)?;
             for &enc in &encodings {
                 let tag = enc.tag(path);
+                let sibling = sibling_path(path, enc);
+                // A cached encoding is linked, not copied, into the output.
+                if let Some(c) = &cache
+                    && c.link(&data, &tag, &sibling)
+                {
+                    hits.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
                 let out = match cache.as_ref().and_then(|c| c.get(&data, &tag)) {
                     Some(hit) => {
                         hits.fetch_add(1, Ordering::Relaxed);
@@ -195,7 +203,6 @@ pub fn precompress_dir(out_dir: &Path, opts: &Options) -> io::Result<Report> {
                         out
                     }
                 };
-                let sibling = sibling_path(path, enc);
                 match out {
                     Some(bytes) => {
                         if std::fs::read(&sibling).ok().as_deref() != Some(&bytes[..]) {
@@ -291,6 +298,36 @@ impl Cache {
         let bytes = std::fs::read(path).ok()?;
         self.used.lock().expect("cache set").insert(name);
         Some((bytes != NO_SHRINK).then_some(bytes))
+    }
+
+    /// Hard-links a cached encoding (one that shrank the input) to
+    /// `dest`. False when there is none or linking is not possible (the
+    /// caller copies). The cache never rewrites an entry in place, so the
+    /// output keeps its bytes whatever happens to the cache.
+    fn link(&self, data: &[u8], tag: &str, dest: &Path) -> bool {
+        let (name, path) = self.entry(data, tag);
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return false;
+        };
+        if meta.len() == NO_SHRINK.len() as u64 {
+            return false;
+        }
+        // Linked beside the destination and renamed over it, so a reader
+        // sees the old sibling or the new one, never neither.
+        let Some(dir) = dest.parent() else {
+            return false;
+        };
+        let Ok(tmp) = tempfile::Builder::new()
+            .prefix(".link")
+            .make_in(dir, |p| std::fs::hard_link(&path, p))
+        else {
+            return false;
+        };
+        if tmp.persist(dest).is_err() {
+            return false;
+        }
+        self.used.lock().expect("cache set").insert(name);
+        true
     }
 
     fn put(&self, data: &[u8], tag: &str, out: Option<&[u8]>) {
