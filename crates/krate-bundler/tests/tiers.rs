@@ -766,3 +766,65 @@ fn cycle_propagates_react_in_either_order() {
         [("a.js", Tier::React), ("b.js", Tier::React)],
     );
 }
+
+#[test]
+fn island_import_liveness_and_attribute_order() {
+    let (root, _) = island_project("tier-extract");
+    let path = root.join("page.tsx");
+    let tiers = krate_bundler::TierAnalyzer::new(krate_frontend::Resolver::new(), vec![]);
+    let extract = |src| krate_bundler::islands::extract(path.to_str().unwrap(), src, &tiers);
+    let result = extract(
+        "import 'fake-lib';import {Badge, DEFAULT_LABEL} from 'fake-lib'; export default () => <Badge label={DEFAULT_LABEL}/>",
+    );
+    let page = result.code.unwrap();
+    assert!(
+        page.contains("import 'fake-lib'")
+            && page.contains("DEFAULT_LABEL")
+            && !page.contains("Badge")
+            && page.matches("DEFAULT_LABEL").count() == 2,
+        "{page}"
+    );
+    let result = extract(
+        "import {Widget, Icon} from 'fake-lib'; export default () => <Widget a={first()} icon={<Icon b={second()}/>} {...last()} />",
+    );
+    let island = &result.islands[0].source;
+    assert!(
+        island.find("first()").unwrap() < island.find("second()").unwrap()
+            && island.find("second()").unwrap() < island.find("last()").unwrap(),
+        "{island}"
+    );
+}
+
+#[test]
+fn mixed_island_props_keep_spread_precedence_in_chromium() {
+    let Some(browser) = browser() else { return };
+    assert!(ready());
+    let (root, cfg) = island_project("tier-props");
+    write(
+        &root,
+        "node_modules/fake-lib/index.js",
+        r#"import {jsx} from 'react/jsx-runtime';
+export const DEFAULT_LABEL='label';
+export function Badge({label}) {return jsx('span',{id:'badge',children:label});}
+export function Widget({icon}) {return jsx('span',{id:'widget',children:icon});}
+export function Icon(){return jsx('b',{children:'icon'});}"#,
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import {Badge,DEFAULT_LABEL,Widget,Icon} from 'fake-lib';
+export default function Page(){
+    const overrides={icon:'spread'};
+    return <main><Badge label={DEFAULT_LABEL}/><Widget icon={<Icon/>} {...overrides}/></main>;
+}"#,
+    );
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let result = smoke(
+        &cfg,
+        &browser,
+        serde_json::json!([{"path":"/","steps":[
+            {"text":"#badge","is":"label"},{"text":"#widget","is":"spread"}
+        ]}]),
+    );
+    assert_clean(&result);
+}

@@ -251,6 +251,23 @@ pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
         let mut fallback = None;
         let mut schedule = "";
         let mut text_edits: Vec<(Span, String)> = Vec::new();
+        // Keep the entire sequence together when any expression needs
+        // the island runtime. Splitting it reorders spreads and calls.
+        let keep_attributes = el.opening_element.attributes.iter().any(|attr| match attr {
+            JSXAttributeItem::Attribute(a) => {
+                matches!(&a.name,JSXAttributeName::Identifier(n) if n.name=="key")
+                    || match &a.value {
+                        Some(JSXAttributeValue::ExpressionContainer(c)) => {
+                            c.expression.as_expression().is_some_and(has_jsx)
+                        }
+                        Some(JSXAttributeValue::Element(_) | JSXAttributeValue::Fragment(_)) => {
+                            true
+                        }
+                        _ => false,
+                    }
+            }
+            JSXAttributeItem::SpreadAttribute(sp) => has_jsx(&sp.argument),
+        });
         for attr in &el.opening_element.attributes {
             match attr {
                 JSXAttributeItem::Attribute(a) => {
@@ -276,7 +293,7 @@ pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
                             format!("{}:{}", n.namespace.name, n.name.name)
                         }
                     };
-                    if name == "key" {
+                    if keep_attributes {
                         continue;
                     }
                     let value = match &a.value {
@@ -287,11 +304,10 @@ pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
                         ),
                         Some(JSXAttributeValue::ExpressionContainer(c)) => {
                             match c.expression.as_expression() {
-                                Some(e) if !has_jsx(e) => Some(format!(
+                                Some(e) => Some(format!(
                                     "({})",
                                     &source[e.span().start as usize..e.span().end as usize]
                                 )),
-                                Some(_) => None,
                                 None => Some("undefined".to_owned()),
                             }
                         }
@@ -307,7 +323,7 @@ pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
                         text_edits.push((a.span, String::new()));
                     }
                 }
-                JSXAttributeItem::SpreadAttribute(sp) if !has_jsx(&sp.argument) => {
+                JSXAttributeItem::SpreadAttribute(sp) if !keep_attributes => {
                     props.push(format!(
                         "...({})",
                         &source[sp.argument.span().start as usize..sp.argument.span().end as usize]
@@ -358,10 +374,10 @@ pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
                 );
             }
         }
-        // The root gets the page's props first; attributes left in place
-        // (JSX-valued ones) follow.
-        let name_end = el.opening_element.name.span().end;
-        text_edits.push((Span::new(name_end, name_end), " {...__props}".to_owned()));
+        if !keep_attributes {
+            let name_end = el.opening_element.name.span().end;
+            text_edits.push((Span::new(name_end, name_end), " {...__props}".to_owned()));
+        }
         let subtree = apply_edits(source, span, &text_edits);
         let mut names = vec!["__props".to_owned()];
         names.extend(captures.iter().cloned());
@@ -401,35 +417,55 @@ pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
             deferred: !schedule.is_empty(),
         });
     }
-    // Imports only the islands used are dropped from the Krate module:
-    // their code runs in the island bundles, never in the page's.
-    let island_spans: Vec<Span> = edits.iter().map(|(s, _)| *s).collect();
-    for stmt in &program.body {
+    let body = apply_edits(source, Span::new(0, source.len() as u32), &edits);
+    let body = prune_imports(&body, st, &imports);
+    out.code = Some(format!("{ISLAND_IMPORT}{body}"));
+    out
+}
+
+fn prune_imports(source: &str, st: SourceType, imports: &[ImportBinding<'_>]) -> String {
+    use oxc_codegen::{Codegen, Context, Gen};
+    let alloc = Allocator::default();
+    let parsed = Parser::new(&alloc, source, st).parse();
+    if parsed.diagnostics.has_errors() {
+        return source.to_owned();
+    }
+    let mut program = parsed.program;
+    let semantic = SemanticBuilder::new().build(&program).semantic;
+    let scopes = semantic.scoping();
+    let dead: rustc_hash::FxHashSet<_> = imports
+        .iter()
+        .filter(|i| i.tier != Tier::Krate)
+        .filter_map(|i| scopes.get_root_binding(i.local.into()))
+        .filter(|&sym| scopes.get_resolved_references(sym).next().is_none())
+        .collect();
+    drop(semantic);
+    let mut edits = vec![];
+    for stmt in &mut program.body {
         let Statement::ImportDeclaration(d) = stmt else {
             continue;
         };
-        let Some(specs) = &d.specifiers else { continue };
-        let island_only = !specs.is_empty()
-            && specs.iter().all(|spec| {
-                let Some(sym) = spec.local().symbol_id.get() else {
-                    return false;
-                };
-                imports
-                    .iter()
-                    .any(|i| i.symbol == sym && i.tier != Tier::Krate)
-                    && scoping.get_resolved_references(sym).all(|r| {
-                        let at = semantic.nodes().kind(r.node_id()).span().start;
-                        island_spans.iter().any(|s| s.start <= at && at < s.end)
-                    })
-            });
-        if island_only {
-            edits.push((d.span, String::new()));
+        let Some(specs) = &mut d.specifiers else {
+            continue;
+        };
+        let before = specs.len();
+        specs.retain(|spec| {
+            !spec
+                .local()
+                .symbol_id
+                .get()
+                .is_some_and(|s| dead.contains(&s))
+        });
+        if specs.len() == before {
+            continue;
         }
+        let mut code = Codegen::new();
+        if !specs.is_empty() {
+            stmt.print(&mut code, Context::default());
+        }
+        edits.push((stmt.span(), code.into_source_text()));
     }
-    let whole = Span::new(0, source.len() as u32);
-    let body = apply_edits(source, whole, &edits);
-    out.code = Some(format!("{ISLAND_IMPORT}{body}"));
-    out
+    apply_edits(source, Span::new(0, source.len() as u32), &edits)
 }
 
 /// The specifier an island module imports `source` with: local files by
