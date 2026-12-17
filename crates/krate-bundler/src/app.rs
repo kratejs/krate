@@ -676,7 +676,12 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         let icons: BTreeSet<_> = compiled_modules
             .values()
             .flat_map(|m| &m.client.icon_names)
-            .chain(compiled.iter().filter(|c| ships_entry(c)).flat_map(|c| &c.rendered_icons))
+            .chain(
+                compiled
+                    .iter()
+                    .filter(|c| ships_entry(c))
+                    .flat_map(|c| &c.rendered_icons),
+            )
             .collect();
         for name in icons {
             if let Some(icon) = hooks.client_icon(name) {
