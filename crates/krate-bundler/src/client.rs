@@ -982,10 +982,11 @@ pub fn runtime_facade(
     manifest: &RuntimeManifest,
     dist: &Path,
 ) -> Result<String, Vec<String>> {
+    let prelude = prelude_imports();
     let names: BTreeSet<String> = usage
         .names
         .iter()
-        .filter(|n| prelude_imports().contains(*n) || manifest.module_of(n).is_some())
+        .filter(|n| prelude.contains(*n) || manifest.module_of(n).is_some())
         .cloned()
         .collect();
     RuntimeUsage { names }.esm_entry(manifest, &dist.to_string_lossy())

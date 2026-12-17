@@ -196,14 +196,20 @@ pub fn trimmed_prelude(names: &BTreeSet<String>) -> (String, BTreeSet<String>) {
 /// the helpers must resolve all of them; tree-shaking drops the ones the
 /// page's helpers do not reach.
 pub fn prelude_imports() -> BTreeSet<String> {
-    helper_runtime_names()
-        .values()
-        .flatten()
-        .cloned()
-        .collect::<BTreeSet<_>>()
-        .union(&all_prelude_imports())
-        .cloned()
-        .collect()
+    // The prelude is a constant: parse it once.
+    static IMPORTS: OnceLock<BTreeSet<String>> = OnceLock::new();
+    IMPORTS
+        .get_or_init(|| {
+            helper_runtime_names()
+                .values()
+                .flatten()
+                .cloned()
+                .collect::<BTreeSet<_>>()
+                .union(&all_prelude_imports())
+                .cloned()
+                .collect()
+        })
+        .clone()
 }
 
 fn all_prelude_imports() -> BTreeSet<String> {
