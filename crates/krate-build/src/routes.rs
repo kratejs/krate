@@ -1,0 +1,440 @@
+//! File-based routing: which files under the pages directory are pages,
+//! the URL and output file of each, their layouts, and the pages of
+//! dynamic routes.
+//!
+//! ```text
+//! index.tsx, home.tsx          /                    index.html
+//! about.tsx, about/index.tsx   /about/              about/index.html
+//! (group)/pricing.tsx          /pricing/            pricing/index.html
+//! video/[id].tsx               /video/<id>/         one page per param set
+//! docs/[...slug].tsx           /docs/a/b/           catch-all
+//! 404.tsx, not-found.tsx       404.html in its directory (status 404)
+//! error.tsx, 500.tsx           500.html (and 403, 401 for forbidden,
+//!                              unauthorized)
+//! _layout.tsx                  wraps the pages of its directory and below
+//! _*, loading, template        not pages
+//! @slot/                       parallel route slots, not pages
+//! ```
+//!
+//! These are the URLs and files a deployed Krate site has, so they follow
+//! the established layout exactly.
+
+use std::path::{Path, PathBuf};
+
+use krate_diag::Diagnostic;
+
+use crate::site::{SegmentKind as ParamKind, segment_param};
+
+/// The role of a page file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PageKind {
+    Page,
+    /// A not-found, error, forbidden or unauthorized page: written as
+    /// `<status>.html` in its directory and served for other URLs.
+    Status(u16),
+}
+
+/// A page file and where it goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RouteFile {
+    pub source: PathBuf,
+    /// The source relative to the pages directory, without extension,
+    /// with `/` ("blog/[slug]").
+    pub rel: String,
+    pub kind: PageKind,
+    /// The URL pattern, without the base path: "/", "/about",
+    /// "/video/[id]"; for a status page, its directory ("/" or "/docs").
+    pub pattern: String,
+    /// Layouts, outermost first.
+    pub layouts: Vec<PathBuf>,
+}
+
+impl RouteFile {
+    /// Whether the pattern has dynamic segments.
+    pub fn is_dynamic(&self) -> bool {
+        self.pattern.split('/').any(|s| segment_param(s).is_some())
+    }
+
+    /// The output file of the page for a URL path ("/a/b" gives
+    /// "a/b/index.html", "/" gives "index.html").
+    pub fn html_file(&self, path: &str) -> String {
+        let dir = path.trim_matches('/');
+        match self.kind {
+            PageKind::Status(code) if dir.is_empty() => format!("{code}.html"),
+            PageKind::Status(code) => format!("{dir}/{code}.html"),
+            PageKind::Page if dir.is_empty() => "index.html".into(),
+            PageKind::Page => format!("{dir}/index.html"),
+        }
+    }
+}
+
+/// What a scan found.
+#[derive(Debug, Default)]
+pub struct Scan {
+    pub routes: Vec<RouteFile>,
+    /// Markdown pages: built by a later stage.
+    pub markdown: Vec<PathBuf>,
+    /// Files that look like pages but are not built here (endpoints,
+    /// route handlers, metadata routes), with the reason.
+    pub skipped: Vec<(PathBuf, &'static str)>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+const SCRIPT_EXTENSIONS: &[&str] = &["tsx", "jsx", "ts", "js"];
+const LAYOUT_NAMES: &[&str] = &["_layout.tsx", "_layout.ts", "_layout.jsx", "_layout.js"];
+/// Metadata routes (`sitemap.ts`, `opengraph-image.tsx`, ...).
+const METADATA_BASES: &[&str] = &[
+    "sitemap",
+    "robots",
+    "manifest",
+    "opengraph-image",
+    "twitter-image",
+    "icon",
+    "apple-icon",
+];
+
+fn status_of(base: &str) -> Option<u16> {
+    Some(match base {
+        "404" | "not-found" => 404,
+        "500" | "error" => 500,
+        "403" | "forbidden" => 403,
+        "401" | "unauthorized" => 401,
+        _ => return None,
+    })
+}
+
+fn is_group(seg: &str) -> bool {
+    seg.len() > 2 && seg.starts_with('(') && seg.ends_with(')')
+}
+
+/// Scans the pages directory.
+pub fn scan(pages_dir: &Path) -> Scan {
+    let mut files = Vec::new();
+    walk(pages_dir, &mut files);
+    files.sort();
+    let mut out = Scan::default();
+    for f in files {
+        let rel_path = f.strip_prefix(pages_dir).unwrap_or(&f);
+        let rel_full = rel_path.to_string_lossy().replace('\\', "/");
+        let file_name = rel_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let Some((stem, ext)) = file_name.rsplit_once('.') else {
+            continue;
+        };
+        if ext == "md" || ext == "mdx" {
+            out.markdown.push(f.clone());
+            continue;
+        }
+        if !SCRIPT_EXTENSIONS.contains(&ext) || file_name.ends_with(".d.ts") {
+            continue;
+        }
+        if stem.starts_with('_') || matches!(stem, "loading" | "template") {
+            continue;
+        }
+        if rel_full.starts_with("api/") {
+            out.skipped
+                .push((f.clone(), "files under pages/api are not pages"));
+            continue;
+        }
+        // `feed.xml.ts`, `page.server.tsx`: endpoints and tier variants.
+        if stem.contains('.') {
+            out.skipped
+                .push((f.clone(), "endpoints and tier variants are not pages"));
+            continue;
+        }
+        if stem == "route" {
+            out.skipped
+                .push((f.clone(), "route handlers are not pages"));
+            continue;
+        }
+        if METADATA_BASES.contains(&stem) {
+            out.skipped
+                .push((f.clone(), "metadata routes are not pages"));
+            continue;
+        }
+        if (ext == "ts" || ext == "js") && !has_default_export(&f) {
+            continue;
+        }
+        let rel = match rel_full.rsplit_once('.') {
+            Some((r, _)) => r.to_owned(),
+            None => rel_full.clone(),
+        };
+        let dir_rel = rel.rsplit_once('/').map_or("", |(d, _)| d);
+        let kind = status_of(stem).map_or(PageKind::Page, PageKind::Status);
+        let pattern = match kind {
+            PageKind::Status(_) => url_of(dir_rel),
+            PageKind::Page => {
+                let mut r = rel.as_str();
+                if let Some(x) = r.strip_suffix("/index") {
+                    r = x;
+                }
+                if r == "index" || r == "home" {
+                    r = "";
+                }
+                url_of(r)
+            }
+        };
+        let layouts = layouts_of(&f, pages_dir);
+        out.routes.push(RouteFile {
+            source: f,
+            rel,
+            kind,
+            pattern,
+            layouts,
+        });
+    }
+    // Two files for one URL (index.tsx and home.tsx, about.tsx and
+    // about/index.tsx): the first in path order wins, the other is an
+    // error.
+    let mut seen: Vec<(String, PageKind, PathBuf)> = Vec::new();
+    out.routes.retain(|r| {
+        if let Some((_, _, first)) = seen
+            .iter()
+            .find(|(p, k, _)| *p == r.pattern && *k == r.kind)
+        {
+            out.diagnostics.push(
+                Diagnostic::error(format!(
+                    "{} and {} are both the page for {}",
+                    first.display(),
+                    r.source.display(),
+                    r.pattern
+                ))
+                .with_hint("remove or rename one of them"),
+            );
+            return false;
+        }
+        seen.push((r.pattern.clone(), r.kind, r.source.clone()));
+        true
+    });
+    out
+}
+
+/// "/" + the segments of a relative path, route groups removed.
+fn url_of(rel: &str) -> String {
+    let segs: Vec<&str> = rel
+        .split('/')
+        .filter(|s| !s.is_empty() && !is_group(s))
+        .collect();
+    format!("/{}", segs.join("/"))
+}
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        let path = e.path();
+        if path.is_dir() {
+            // Parallel route slots (@name) render inside their layout.
+            if name.starts_with('@') || name.starts_with('.') || name == "node_modules" {
+                continue;
+            }
+            walk(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// `_layout` files from the pages directory down to the file's directory.
+fn layouts_of(file: &Path, pages_dir: &Path) -> Vec<PathBuf> {
+    let mut layouts = Vec::new();
+    let mut dir = file.parent();
+    while let Some(d) = dir {
+        if let Some(l) = LAYOUT_NAMES.iter().map(|n| d.join(n)).find(|p| p.is_file()) {
+            layouts.push(l);
+        }
+        if d == pages_dir || !d.starts_with(pages_dir) {
+            break;
+        }
+        dir = d.parent();
+    }
+    layouts.reverse();
+    layouts
+}
+
+/// Whether a `.ts`/`.js` file in the pages directory default-exports
+/// something (a page component); other modules there are helpers.
+fn has_default_export(path: &Path) -> bool {
+    let Ok(src) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    src.contains("export default") || src.contains("as default")
+}
+
+/// The params of one page of a dynamic route.
+pub type Params = serde_json::Map<String, serde_json::Value>;
+
+/// The URL path of a dynamic route for `params`: `/video/[id]` with
+/// `{id: "abc"}` gives `/video/abc`. A catch-all takes an array of
+/// segments or a string with `/`; an optional catch-all may be missing.
+pub fn fill_pattern(pattern: &str, params: &Params) -> Result<String, String> {
+    let mut out = Vec::new();
+    for seg in pattern.split('/').filter(|s| !s.is_empty()) {
+        let Some((name, kind)) = segment_param(seg) else {
+            out.push(seg.to_owned());
+            continue;
+        };
+        let value = params.get(name);
+        let parts: Vec<String> = match (value, kind) {
+            (None | Some(serde_json::Value::Null), ParamKind::OptionalCatchAll) => Vec::new(),
+            (None, _) => return Err(format!("missing the {name:?} param")),
+            (
+                Some(serde_json::Value::Array(a)),
+                ParamKind::CatchAll | ParamKind::OptionalCatchAll,
+            ) => a.iter().map(param_text).collect::<Result<_, _>>()?,
+            (Some(v), ParamKind::CatchAll | ParamKind::OptionalCatchAll) => {
+                param_text(v)?.split('/').map(str::to_owned).collect()
+            }
+            (Some(v), ParamKind::One) => {
+                let t = param_text(v)?;
+                if t.contains('/') {
+                    return Err(format!("the {name:?} param {t:?} contains a slash"));
+                }
+                vec![t]
+            }
+        };
+        for p in parts {
+            if p.is_empty() || p == "." || p == ".." || p.contains(['\\', '\0']) {
+                return Err(format!("the {name:?} param has an invalid segment {p:?}"));
+            }
+            out.push(p);
+        }
+    }
+    Ok(format!("/{}", out.join("/")))
+}
+
+fn param_text(v: &serde_json::Value) -> Result<String, String> {
+    match v {
+        serde_json::Value::String(s) => Ok(s.clone()),
+        serde_json::Value::Number(n) => Ok(n.to_string()),
+        other => Err(format!("a param must be a string, not {other}")),
+    }
+}
+
+/// The params a page receives for a URL of its route: strings, and for a
+/// catch-all the segments joined with `/` (what the browser computes from
+/// the URL too, see the bundler's krateRouteParams).
+pub fn page_params(pattern: &str, path: &str) -> Params {
+    let segs: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let mut out = Params::new();
+    for (i, seg) in segs.iter().enumerate() {
+        let Some((name, kind)) = segment_param(seg) else {
+            continue;
+        };
+        let v = match kind {
+            ParamKind::One => parts.get(i).copied().unwrap_or("").to_owned(),
+            _ => parts.get(i..).map(|p| p.join("/")).unwrap_or_default(),
+        };
+        out.insert(name.to_owned(), v.into());
+        if kind != ParamKind::One {
+            break;
+        }
+    }
+    out
+}
+
+/// The placeholder a fallback template is rendered with for a param; the
+/// server substitutes the matched URL segment per request.
+pub fn sentinel(name: &str) -> String {
+    format!("__KRATE_PARAM_{name}__")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params(v: serde_json::Value) -> Params {
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn patterns_fill_and_read_back() {
+        let p = params(serde_json::json!({"id": "abc"}));
+        assert_eq!(fill_pattern("/video/[id]", &p).unwrap(), "/video/abc");
+        let p = params(serde_json::json!({"slug": ["a", "b"]}));
+        assert_eq!(fill_pattern("/docs/[...slug]", &p).unwrap(), "/docs/a/b");
+        assert_eq!(
+            fill_pattern("/docs/[[...slug]]", &Params::new()).unwrap(),
+            "/docs"
+        );
+        assert!(fill_pattern("/video/[id]", &Params::new()).is_err());
+        let bad = params(serde_json::json!({"id": "../x"}));
+        assert!(fill_pattern("/video/[id]", &bad).is_err());
+        assert_eq!(
+            page_params("/docs/[...slug]", "/docs/a/b"),
+            params(serde_json::json!({"slug": "a/b"}))
+        );
+    }
+
+    #[test]
+    fn scans_conventions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        for f in [
+            "index.tsx",
+            "about.tsx",
+            "_layout.tsx",
+            "loading.tsx",
+            "404.tsx",
+            "(marketing)/pricing.tsx",
+            "blog/index.tsx",
+            "blog/[slug].tsx",
+            "blog/_layout.tsx",
+            "blog/error.tsx",
+            "feed.xml.ts",
+            "sitemap.ts",
+            "notes.md",
+            "@modal/login.tsx",
+            "api/hello.ts",
+        ] {
+            let p = dir.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "export default function P() { return null }").unwrap();
+        }
+        let s = scan(&dir);
+        let got: Vec<(String, String, PageKind, usize)> = s
+            .routes
+            .iter()
+            .map(|r| (r.rel.clone(), r.pattern.clone(), r.kind, r.layouts.len()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "(marketing)/pricing".into(),
+                    "/pricing".into(),
+                    PageKind::Page,
+                    1
+                ),
+                ("404".into(), "/".into(), PageKind::Status(404), 1),
+                ("about".into(), "/about".into(), PageKind::Page, 1),
+                (
+                    "blog/[slug]".into(),
+                    "/blog/[slug]".into(),
+                    PageKind::Page,
+                    2
+                ),
+                (
+                    "blog/error".into(),
+                    "/blog".into(),
+                    PageKind::Status(500),
+                    2
+                ),
+                ("blog/index".into(), "/blog".into(), PageKind::Page, 2),
+                ("index".into(), "/".into(), PageKind::Page, 1),
+            ]
+        );
+        assert_eq!(s.markdown.len(), 1);
+        assert_eq!(s.skipped.len(), 3);
+        let blog_error = &s.routes[4];
+        assert_eq!(blog_error.html_file("/blog"), "blog/500.html");
+        assert_eq!(s.routes[1].html_file("/"), "404.html");
+        assert_eq!(s.routes[2].html_file("/about"), "about/index.html");
+    }
+}

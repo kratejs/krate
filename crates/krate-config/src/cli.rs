@@ -339,3 +339,36 @@ pub fn run_config(inv: &Invocation) -> Output {
     }
     out
 }
+
+/// A command's project and config, loaded as `krate config` loads them
+/// (flags, `.env` files, `--out-dir`, `--precompress`, ...): the parsed
+/// flags, the project root and config, and what was printed (warnings).
+/// Err is the message to print, with the exit code 1.
+#[derive(Debug)]
+pub struct Loaded {
+    pub flags: Flags,
+    pub args: Vec<String>,
+    pub root: String,
+    pub config: Config,
+    pub stderr: String,
+}
+
+/// Loads the config for a command (`args` start with the command name).
+pub fn load_command(inv: &Invocation) -> Result<Loaded, String> {
+    let (flags, args) = parse_flags(&inv.args)?;
+    let mut stderr = String::new();
+    match load_config(inv, &flags, &args, &mut stderr) {
+        Ok((root, config)) => Ok(Loaded {
+            flags,
+            args,
+            root,
+            config,
+            stderr,
+        }),
+        Err(LoadFail::Config(e)) => Err(format!(
+            "{stderr}{C_RED}Config error:{C_RESET} {}\n",
+            format_config_error(&e)
+        )),
+        Err(LoadFail::Env(e)) => Err(format!("{stderr}{C_RED}Env error:{C_RESET} {e}\n")),
+    }
+}

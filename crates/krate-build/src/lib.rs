@@ -1,23 +1,95 @@
-//! Build orchestration, content collections, narrow disk cache, dev watcher,
-//! dev/prod HTTP server, SSR/API sidecar supervision, images, and precompress.
+//! The static build: routes, pages, assets and site files, published as
+//! one generation.
 //!
-//! Until Stage 7, a build is the bundler stage's: pages compiled, bundled
-//! by tier and written with a minimal document (krate_bundler::app).
+//! ```text
+//! routes       the pages directory: pages, layouts, dynamic routes with
+//!              their generateStaticParams, status pages (404, 500, ...)
+//! compile      krate-bundler: pages on rayon with per-page arenas,
+//!              islands, the client bundle, server bundles; built-in tags
+//!              (<Image>, <Icon>) and the document come from this crate's
+//!              hooks, called on the page workers
+//! public       public/ copied as is
+//! images       variants of every <Image> source, encoded in parallel and
+//!              cached by content
+//! site files   sitemap.xml, robots.txt, route types, krate-env.d.ts
+//! manifest     .krate/manifest.json: routes, files, modes
+//! precompress  .br and .gz siblings, cached by content
+//! publish      the staged output checked and swapped in
+//! ```
+//!
+//! Concurrency: shared state is `Send + Sync` (the hooks, the image and
+//! icon caches), every collection is ordered by route, and content hashes
+//! name what may vary, so the output is the same for every thread count
+//! and every run. Nothing is global: two builds in one process share
+//! nothing.
 
+pub mod document;
+pub mod icons;
+pub mod images;
 pub mod precompress;
+pub mod public;
+pub mod routes;
 pub mod site;
+pub mod summary;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use krate_bundler::{AppConfig, AppOutput, RolldownBundler, build_app};
+use krate_bundler::{AppConfig, AppOutput, Document, Page, PageHooks, RolldownBundler, build_app};
 use krate_config::Config;
-use krate_diag::Diagnostic;
+use krate_diag::{Diagnostic, Severity};
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct BuildSummary {
-    pub pages_built: usize,
-    pub cache_hits: usize,
-    pub cache_misses: usize,
+use crate::document::{PageInfo, Shell};
+use crate::routes::{PageKind, RouteFile};
+
+/// How to build.
+#[derive(Clone, Debug, Default)]
+pub struct BuildOptions {
+    /// Publish the pages that built when others failed (the build still
+    /// reports failure).
+    pub keep_going: bool,
+}
+
+/// A built page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltRoute {
+    /// The URL path, without the base path ("/", "/about/").
+    pub path: String,
+    pub html_file: String,
+    /// The source, relative to the project root.
+    pub source: String,
+    /// "ssg", "ssr", "isr" or "streaming".
+    pub mode: String,
+    pub kind: PageKind,
+    /// The fallback template of a dynamic route.
+    pub template: bool,
+}
+
+/// What a build did.
+#[derive(Debug, Default)]
+pub struct BuildReport {
+    pub routes: Vec<BuiltRoute>,
+    pub app: AppOutput,
+    pub diagnostics: Vec<Diagnostic>,
+    pub images: images::Report,
+    pub precompress: Option<precompress::Report>,
+    pub timings: Vec<(&'static str, Duration)>,
+    /// Pages left out because they failed (with `keep_going`).
+    pub failed: usize,
+}
+
+/// A failed build: nothing was published.
+#[derive(Debug)]
+pub struct BuildFailure {
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl From<Vec<Diagnostic>> for BuildFailure {
+    fn from(diagnostics: Vec<Diagnostic>) -> Self {
+        BuildFailure { diagnostics }
+    }
 }
 
 pub struct Builder {
@@ -41,31 +113,51 @@ impl Builder {
         }
     }
 
+    fn abs(&self, p: &str) -> PathBuf {
+        let p = Path::new(p);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            self.root.join(p)
+        }
+    }
+
+    pub fn pages_dir(&self) -> PathBuf {
+        if self.config.pages_dir.is_empty() {
+            self.root.join("src/pages")
+        } else {
+            self.abs(&self.config.pages_dir)
+        }
+    }
+
+    pub fn out_dir(&self) -> PathBuf {
+        if self.config.out_dir.is_empty() {
+            self.root.join("dist")
+        } else {
+            self.abs(&self.config.out_dir)
+        }
+    }
+
+    pub fn public_dir(&self) -> PathBuf {
+        if self.config.public_dir.is_empty() {
+            self.root.join("public")
+        } else {
+            self.abs(&self.config.public_dir)
+        }
+    }
+
     /// The bundler stage's configuration for this project.
     pub fn app_config(&self) -> Result<AppConfig, Vec<Diagnostic>> {
-        let root = self.root.clone();
-        let abs = |p: &str| {
-            let p = Path::new(p);
-            if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                root.join(p)
-            }
-        };
-        let runtime_dist = runtime_dist(&root).ok_or_else(|| {
+        let runtime_dist = runtime_dist(&self.root).ok_or_else(|| {
             vec![
                 Diagnostic::error("@krate/runtime is not installed or not built").with_hint(
                     "install @krate/runtime, or set KRATE_RUNTIME_DIST to its dist directory",
                 ),
             ]
         })?;
-        let mut cfg = AppConfig::for_project(&root, runtime_dist);
-        if !self.config.pages_dir.is_empty() {
-            cfg.pages_dir = abs(&self.config.pages_dir);
-        }
-        if !self.config.out_dir.is_empty() {
-            cfg.out_dir = abs(&self.config.out_dir);
-        }
+        let mut cfg = AppConfig::for_project(&self.root, runtime_dist);
+        cfg.pages_dir = self.pages_dir();
+        cfg.out_dir = self.out_dir();
         cfg.minify = self.config.minify;
         cfg.spa = self.config.spa.unwrap_or(true);
         cfg.react_islands = self.config.react.islands.clone();
@@ -73,18 +165,596 @@ impl Builder {
         Ok(cfg)
     }
 
+    /// The bundler stage alone (Stage 6 behaviour): pages in `pages_dir`,
+    /// minimal documents.
     pub fn build_app(&self) -> Result<AppOutput, Vec<Diagnostic>> {
         build_app(&self.app_config()?, &RolldownBundler)
     }
 
-    pub fn build_all(&self) -> Result<BuildSummary, Vec<Diagnostic>> {
-        let out = self.build_app()?;
-        Ok(BuildSummary {
-            pages_built: out.pages.len(),
-            cache_hits: 0,
-            cache_misses: out.pages.len(),
+    /// Builds the site into the output directory. On failure the previous
+    /// output is left as it was.
+    pub fn build(&self, opts: &BuildOptions) -> Result<BuildReport, BuildFailure> {
+        let mut timings = Vec::new();
+        let t = Instant::now();
+        let mut diagnostics = Vec::new();
+        let mut app = self.app_config()?;
+        let pages_dir = app.pages_dir.clone();
+        let scan = routes::scan(&pages_dir);
+        diagnostics.extend(scan.diagnostics.iter().cloned());
+        if !scan.markdown.is_empty() {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "{} Markdown page(s) are not built yet (krate-rs builds Markdown from Stage 8): {}",
+                    scan.markdown.len(),
+                    scan.markdown
+                        .iter()
+                        .map(|p| self.rel(p))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+                .with_severity(Severity::Warning),
+            );
+        }
+        let planned = self.plan_pages(&scan.routes, &app, &mut diagnostics);
+        if planned.is_empty() {
+            diagnostics.push(Diagnostic::error(format!(
+                "no pages in {}",
+                pages_dir.display()
+            )));
+            return Err(diagnostics.into());
+        }
+        timings.push(("routes", t.elapsed()));
+
+        let generation = krate_bundler::publish::Generation::begin(&app.out_dir)?;
+        let staging = generation.dir().to_path_buf();
+
+        // public/ first: build output of the same name wins.
+        let t = Instant::now();
+        let (public_files, skipped) = public::copy_public(&self.public_dir(), &staging)
+            .map_err(|e| vec![Diagnostic::error(format!("copying public/: {e}"))])?;
+        for s in skipped {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "{} links outside the public directory and was not copied",
+                    self.rel(&s)
+                ))
+                .with_severity(Severity::Warning),
+            );
+        }
+        timings.push(("public", t.elapsed()));
+
+        let images = Arc::new(images::Images::new(
+            &self.root,
+            &self.public_dir(),
+            &self.config,
+        ));
+        let icons = Arc::new(icons::Icons::new(&self.root));
+        let hooks = Arc::new(Hooks {
+            shell: Shell::from_config(&self.config),
+            pages: planned
+                .iter()
+                .map(|p| (p.page.html_file.clone(), p.clone()))
+                .collect(),
+            images: images.clone(),
+            icons: icons.clone(),
+            heads: Mutex::default(),
+        });
+        app.out_dir = staging.clone();
+        app.publish = false;
+        app.pages = Some(planned.iter().map(|p| p.page.clone()).collect());
+        app.hooks = Some(hooks.clone());
+
+        let t = Instant::now();
+        let output = build_app(&app, &RolldownBundler)?;
+        timings.push(("pages", t.elapsed()));
+        timings.extend(output.timings.iter().map(|(n, d)| (*n, *d)));
+        diagnostics.extend(output.diagnostics.iter().cloned());
+        let built: BTreeMap<&str, &krate_bundler::BuiltPage> = output
+            .pages
+            .iter()
+            .map(|p| (p.html_file.as_str(), p))
+            .collect();
+        let failed = planned
+            .iter()
+            .filter(|p| !built.contains_key(p.page.html_file.as_str()))
+            .count();
+        if failed > 0 && !opts.keep_going {
+            diagnostics.push(Diagnostic::error(format!(
+                "{failed} page(s) failed to build; nothing was published"
+            )));
+            return Err(diagnostics.into());
+        }
+
+        let t = Instant::now();
+        let image_report = images
+            .write_variants(&staging)
+            .map_err(|e| vec![Diagnostic::error(format!("writing image variants: {e}"))])?;
+        timings.push(("images", t.elapsed()));
+
+        let routes: Vec<BuiltRoute> = planned
+            .iter()
+            .filter(|p| built.contains_key(p.page.html_file.as_str()))
+            .map(|p| BuiltRoute {
+                path: p.path.clone(),
+                html_file: p.page.html_file.clone(),
+                source: self.rel(&p.page.source),
+                mode: p.mode.clone(),
+                kind: p.kind,
+                template: p.page.pattern.is_some(),
+            })
+            .collect();
+
+        let t = Instant::now();
+        let heads = hooks.heads.lock().expect("heads").clone();
+        self.write_site_files(&staging, &routes, &heads, &public_files, &mut diagnostics)?;
+        write_manifest(&staging, &routes, &output)?;
+        timings.push(("site files", t.elapsed()));
+
+        let t = Instant::now();
+        let compress = &self.config.compress;
+        let precompress = if compress.brotli.unwrap_or(true) || compress.gzip.unwrap_or(true) {
+            let r = precompress::precompress_dir(
+                &staging,
+                &precompress::Options {
+                    brotli: compress.brotli.unwrap_or(true),
+                    gzip: compress.gzip.unwrap_or(true),
+                    cache_dir: Some(self.root.join(".krate/cache/precompress")),
+                },
+            )
+            .map_err(|e| vec![Diagnostic::error(format!("precompressing: {e}"))])?;
+            Some(r)
+        } else {
+            None
+        };
+        timings.push(("precompress", t.elapsed()));
+
+        let t = Instant::now();
+        generation.publish()?;
+        timings.push(("publish", t.elapsed()));
+        diagnostics
+            .sort_by(|a, b| (&a.file, a.line, &a.message).cmp(&(&b.file, b.line, &b.message)));
+        diagnostics.dedup();
+        Ok(BuildReport {
+            routes,
+            app: output,
+            diagnostics,
+            images: image_report,
+            precompress,
+            timings,
+            failed,
         })
     }
+
+    /// A path relative to the project root, with `/`.
+    fn rel(&self, p: &Path) -> String {
+        p.strip_prefix(&self.root)
+            .unwrap_or(p)
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+
+    /// The pages to build: one per static route, one per param set of a
+    /// dynamic route (and its fallback template when it serves other
+    /// params), and the status pages.
+    fn plan_pages(
+        &self,
+        routes: &[RouteFile],
+        app: &AppConfig,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Vec<PlannedPage> {
+        let mut out: Vec<PlannedPage> = Vec::new();
+        let mut slugs: BTreeMap<String, usize> = BTreeMap::new();
+        let mut slug_of = |base: &str| -> String {
+            let clean: String = base
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
+            let clean = clean.trim_matches('-').to_owned();
+            let clean = if clean.is_empty() {
+                "index".to_owned()
+            } else {
+                clean
+            };
+            let n = slugs.entry(clean.clone()).or_insert(0);
+            *n += 1;
+            if *n == 1 {
+                clean
+            } else {
+                format!("{clean}-{n}")
+            }
+        };
+        for r in routes {
+            let info = page_module_info(&r.source);
+            let page =
+                |path: &str, slug: String, props: Option<String>, pattern: Option<String>| Page {
+                    route: route_path(path, r.kind),
+                    slug,
+                    source: r.source.clone(),
+                    layouts: r.layouts.clone(),
+                    html_file: r.html_file(path),
+                    props,
+                    pattern,
+                };
+            if !r.is_dynamic() || matches!(r.kind, PageKind::Status(_)) {
+                out.push(PlannedPage {
+                    page: page(&r.pattern, slug_of(&r.rel), None, None),
+                    path: route_path(&r.pattern, r.kind),
+                    mode: info.mode.clone(),
+                    kind: r.kind,
+                    lang: info.lang.clone(),
+                });
+                continue;
+            }
+            // A dynamic route: its listed params, then the fallback
+            // template when other params are served too.
+            let mut listed = 0;
+            if info.has_static_params {
+                match krate_bundler::params::static_params_for(app, &r.source) {
+                    Ok(sets) => {
+                        for params in sets {
+                            let path =
+                                match routes::fill_pattern(&r.pattern, &params) {
+                                    Ok(p) => p,
+                                    Err(e) => {
+                                        diagnostics.push(
+                                            Diagnostic::error(format!(
+                                                "generateStaticParams of {}: {e}",
+                                                self.rel(&r.source)
+                                            ))
+                                            .with_span(r.source.to_string_lossy(), 0, 0),
+                                        );
+                                        continue;
+                                    }
+                                };
+                            let props = serde_json::json!({
+                                "params": routes::page_params(&r.pattern, &path)
+                            });
+                            listed += 1;
+                            out.push(PlannedPage {
+                                page: page(
+                                    &path,
+                                    slug_of(&format!("{}-{path}", r.rel)),
+                                    Some(props.to_string()),
+                                    None,
+                                ),
+                                path: route_path(&path, r.kind),
+                                mode: info.mode.clone(),
+                                kind: r.kind,
+                                lang: info.lang.clone(),
+                            });
+                        }
+                    }
+                    Err(d) => diagnostics.push(*d),
+                }
+            }
+            let serves_others = match info.dynamic_params {
+                Some(v) => v,
+                None => !info.has_static_params || info.mode != "ssg",
+            };
+            if serves_others {
+                let names = site::route_params(&r.pattern);
+                let params: serde_json::Map<String, serde_json::Value> = names
+                    .iter()
+                    .map(|n| (n.clone(), routes::sentinel(n).into()))
+                    .collect();
+                let props = serde_json::json!({ "params": params });
+                out.push(PlannedPage {
+                    page: page(
+                        &r.pattern,
+                        slug_of(&format!("{}-template", r.rel)),
+                        Some(props.to_string()),
+                        Some(r.pattern.clone()),
+                    ),
+                    path: route_path(&r.pattern, r.kind),
+                    mode: info.mode.clone(),
+                    kind: r.kind,
+                    lang: info.lang.clone(),
+                });
+            } else if listed == 0 && !info.has_static_params {
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "{} is a dynamic route with dynamicParams = false and no generateStaticParams: it serves no page",
+                        self.rel(&r.source)
+                    ))
+                    .with_hint("export generateStaticParams from the page, or remove dynamicParams = false"),
+                );
+            }
+        }
+        // Two pages for one file (a listed param equal to another route's
+        // path): the first wins.
+        let mut seen = std::collections::BTreeSet::new();
+        out.retain(|p| {
+            let fresh = seen.insert(p.page.html_file.clone());
+            if !fresh {
+                diagnostics.push(Diagnostic::error(format!(
+                    "two pages write {}; {} is left out",
+                    p.page.html_file,
+                    self.rel(&p.page.source)
+                )));
+            }
+            fresh
+        });
+        out.sort_by(|a, b| a.page.html_file.cmp(&b.page.html_file));
+        out
+    }
+
+    fn write_site_files(
+        &self,
+        out: &Path,
+        routes: &[BuiltRoute],
+        heads: &BTreeMap<String, String>,
+        public_files: &[String],
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Result<(), BuildFailure> {
+        let write = |rel: &str, text: &str| -> Result<(), BuildFailure> {
+            precompress::write_atomic(&out.join(rel), text.as_bytes())
+                .map_err(|e| vec![Diagnostic::error(format!("writing {rel}: {e}"))].into())
+        };
+        let today = build_day();
+        let lastmods = git_lastmods(&self.root, &self.pages_dir());
+        let site_routes: Vec<site::SiteRoute> = routes
+            .iter()
+            .map(|r| site::SiteRoute {
+                path: r.path.clone(),
+                source: r.source.clone(),
+                mode: r.mode.clone(),
+                error_page: matches!(r.kind, PageKind::Status(_)),
+                template: r.template,
+                head: heads.get(&r.html_file).cloned().unwrap_or_default(),
+                lastmod: lastmods.get(&r.source).cloned(),
+            })
+            .collect();
+        // A file in public/ is the site's own and wins.
+        if !public_files.iter().any(|f| f == "sitemap.xml") {
+            match site::sitemap(&self.config, &site_routes, &today) {
+                Ok(Some(xml)) => write("sitemap.xml", &xml)?,
+                Ok(None) => {}
+                Err(e) => diagnostics.push(Diagnostic::error(e)),
+            }
+        }
+        if !public_files.iter().any(|f| f == "robots.txt")
+            && let Some(txt) = site::robots(&self.config)
+        {
+            write("robots.txt", &txt)?;
+        }
+        // Route types live in the project, not the output.
+        let typed: Vec<site::TypedRoute> = routes
+            .iter()
+            .filter(|r| !matches!(r.kind, PageKind::Status(_)))
+            .map(|r| site::TypedRoute {
+                pattern: r.path.clone(),
+                source: r.source.clone(),
+                mode: r.mode.clone(),
+            })
+            .collect();
+        let types_dir = self.root.join(".krate/types");
+        let routes_dts = types_dir.join("routes.d.ts");
+        write_if_changed(&routes_dts, &(site::route_types(&typed) + "\n"))?;
+        let src = self.root.join("src");
+        let bridge = if src.is_dir() {
+            src.join("krate-env.d.ts")
+        } else {
+            self.root.join("krate-env.d.ts")
+        };
+        let content_dts = types_dir.join("content.d.ts");
+        let content_spec = content_dts
+            .is_file()
+            .then(|| site::rel_import_spec(&bridge, &content_dts));
+        let mut text = site::env_bridge(
+            &site::rel_import_spec(&bridge, &routes_dts),
+            content_spec.as_deref(),
+        );
+        // A content module declaration a content build appended is kept.
+        if let Ok(old) = std::fs::read_to_string(&bridge)
+            && let Some(i) = old.find("\ndeclare module \"krate/content\"")
+        {
+            text.push_str(&old[i + 1..]);
+        }
+        write_if_changed(&bridge, &text)?;
+        Ok(())
+    }
+}
+
+/// A page to build, with what the build knows about it.
+#[derive(Clone, Debug)]
+struct PlannedPage {
+    page: Page,
+    /// The URL path, without the base path.
+    path: String,
+    mode: String,
+    kind: PageKind,
+    lang: Option<String>,
+}
+
+/// The bundler's route for a URL path ("/" or "/about/").
+fn route_path(path: &str, kind: PageKind) -> String {
+    let p = path.trim_matches('/');
+    match (p.is_empty(), kind) {
+        (true, _) => "/".into(),
+        (false, _) => format!("/{p}/"),
+    }
+}
+
+/// What the build reads from a page module without compiling it.
+#[derive(Clone, Debug, Default)]
+struct ModuleInfo {
+    mode: String,
+    lang: Option<String>,
+    dynamic_params: Option<bool>,
+    has_static_params: bool,
+}
+
+fn page_module_info(path: &Path) -> ModuleInfo {
+    let Ok(src) = std::fs::read_to_string(path) else {
+        return ModuleInfo {
+            mode: "ssg".into(),
+            ..Default::default()
+        };
+    };
+    let alloc = oxc_allocator::Allocator::default();
+    let st = oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+    let ret = oxc_parser::Parser::new(&alloc, &src, st).parse();
+    let p = path.to_string_lossy();
+    let route = krate_frontend::graph::route_exports(&ret.program, &src, &p);
+    ModuleInfo {
+        mode: route.render_mode.0.as_str().to_owned(),
+        lang: Some(route.page_config.lang.clone()).filter(|l| !l.is_empty()),
+        dynamic_params: route.page_config.dynamic_params,
+        has_static_params: route.has_generate_static_params,
+    }
+}
+
+/// The build's hooks: built-in tags and documents, on the page workers.
+#[derive(Debug)]
+struct Hooks {
+    shell: Shell,
+    pages: BTreeMap<String, PlannedPage>,
+    images: Arc<images::Images>,
+    icons: Arc<icons::Icons>,
+    /// Final heads by HTML file (for the sitemap's noindex check).
+    heads: Mutex<BTreeMap<String, String>>,
+}
+
+impl PageHooks for Hooks {
+    fn builtin(
+        &self,
+        page: &Page,
+        tag: &krate_ir::ir::Builtin<'_>,
+    ) -> Result<Option<String>, Box<Diagnostic>> {
+        let file = page.source.to_string_lossy();
+        match tag.kind {
+            krate_ir::ir::BuiltinKind::Image => self.images.render(tag, &file),
+            krate_ir::ir::BuiltinKind::Icon => self.icons.render(tag, &file),
+            _ => Ok(None),
+        }
+    }
+
+    fn document(&self, page: &Page, doc: &Document<'_>) -> String {
+        let planned = self.pages.get(&page.html_file);
+        let info = PageInfo {
+            path: planned.map_or(page.route.as_str(), |p| p.path.as_str()),
+            error_page: planned.is_some_and(|p| matches!(p.kind, PageKind::Status(_))),
+            lang: planned.and_then(|p| p.lang.as_deref()),
+        };
+        let head = self.shell.head(doc.head, &info);
+        let html = self.shell.document(&head, &info, doc);
+        self.heads
+            .lock()
+            .expect("heads")
+            .insert(page.html_file.clone(), head);
+        html
+    }
+}
+
+/// `.krate/manifest.json` in the output: what a server needs to serve the
+/// build (routes, their files and modes, fallback templates, status pages,
+/// server bundles).
+fn write_manifest(out: &Path, routes: &[BuiltRoute], app: &AppOutput) -> Result<(), BuildFailure> {
+    let mut pages = Vec::new();
+    let mut templates = Vec::new();
+    let mut status = Vec::new();
+    for r in routes {
+        let entry = serde_json::json!({
+            "path": r.path,
+            "file": r.html_file,
+            "source": r.source,
+            "mode": r.mode,
+        });
+        match (r.kind, r.template) {
+            (PageKind::Status(code), _) => status.push(serde_json::json!({
+                "status": code,
+                "dir": r.path,
+                "file": r.html_file,
+            })),
+            (_, true) => templates.push(entry),
+            _ => pages.push(entry),
+        }
+    }
+    let server: Vec<serde_json::Value> = app
+        .server_bundles
+        .iter()
+        .map(|b| serde_json::json!({ "route": b.route, "file": b.file }))
+        .collect();
+    let manifest = serde_json::json!({
+        "version": 1,
+        "pages": pages,
+        "templates": templates,
+        "statusPages": status,
+        "serverBundles": server,
+    });
+    let mut text = serde_json::to_string_pretty(&manifest).unwrap_or_default();
+    text.push('\n');
+    precompress::write_atomic(&out.join(".krate/manifest.json"), text.as_bytes())
+        .map_err(|e| vec![Diagnostic::error(format!("writing the manifest: {e}"))].into())
+}
+
+fn write_if_changed(path: &Path, text: &str) -> Result<(), BuildFailure> {
+    if std::fs::read_to_string(path).is_ok_and(|old| old == text) {
+        return Ok(());
+    }
+    precompress::write_atomic(path, text.as_bytes()).map_err(|e| {
+        vec![Diagnostic::error(format!(
+            "writing {}: {e}",
+            path.display()
+        ))]
+        .into()
+    })
+}
+
+/// The build's date (YYYY-MM-DD, UTC): `SOURCE_DATE_EPOCH` when set, for
+/// reproducible builds, else today.
+pub fn build_day() -> String {
+    let secs = std::env::var("SOURCE_DATE_EPOCH")
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64)
+        });
+    site::ymd(secs)
+}
+
+/// The last commit date (YYYY-MM-DD) of every file under `dir` that git
+/// knows, by path relative to `root`: one `git log` for the whole
+/// directory. Empty outside a repository or without git.
+pub fn git_lastmods(root: &Path, dir: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let top = std::process::Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(root)
+        .output();
+    let Ok(top) = top else { return out };
+    if !top.status.success() {
+        return out;
+    }
+    let top = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim());
+    let log = std::process::Command::new("git")
+        .args([
+            "log",
+            "--format=%x00%cs",
+            "--name-only",
+            "--no-renames",
+            "--",
+        ])
+        .arg(dir)
+        .current_dir(root)
+        .output();
+    let Ok(log) = log else { return out };
+    let root_real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut date = String::new();
+    for line in String::from_utf8_lossy(&log.stdout).lines() {
+        if let Some(d) = line.strip_prefix('\0') {
+            date = d.trim().to_owned();
+        } else if !line.trim().is_empty() && !date.is_empty() {
+            let abs = top.join(line.trim());
+            if let Ok(rel) = abs.strip_prefix(&root_real) {
+                out.entry(rel.to_string_lossy().replace('\\', "/"))
+                    .or_insert_with(|| date.clone());
+            }
+        }
+    }
+    out
 }
 
 /// @krate/runtime's dist: `KRATE_RUNTIME_DIST`, or the package in the

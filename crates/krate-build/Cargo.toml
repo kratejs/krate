@@ -19,9 +19,13 @@ krate-diag.workspace = true
 krate-frontend.workspace = true
 krate-ir.workspace = true
 krate-renderer.workspace = true
+oxc_allocator.workspace = true
+oxc_parser.workspace = true
+oxc_span.workspace = true
 rayon = "1"
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"
 
 [dev-dependencies]
+krate-config.workspace = true

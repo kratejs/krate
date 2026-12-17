@@ -1,0 +1,99 @@
+//! `krate-rs build [dir] [--config <path>] [--out-dir <path>] [--mode <name>]
+//! [--precompress] [--no-summary] [--keep-going]`.
+//!
+//! Exit codes as `krate build`: 0 when the site was built and published,
+//! 1 for a config error or a failed build (the previous output is kept).
+
+use std::io::Write as _;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use krate_build::{BuildOptions, Builder};
+use krate_config::cli::{Invocation, load_command};
+
+const C_RED: &str = "\x1b[31m";
+const C_GREEN: &str = "\x1b[32m";
+const C_BOLD: &str = "\x1b[1m";
+const C_DIM: &str = "\x1b[90m";
+const C_RESET: &str = "\x1b[0m";
+
+const USAGE: &str = "Usage: krate build [dir] [--config <path>] [--out-dir <path>] [--mode <name>] [--precompress] [--no-summary] [--keep-going]\n\nCompile the project to static output.\nPrints a per-route size table (gzip); --no-summary hides it. --keep-going publishes the pages that built when others failed (the build still fails).\n";
+
+pub fn run(argv: &[String]) -> ExitCode {
+    if argv.iter().skip(1).any(|a| a == "--help" || a == "-h") {
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    let keep_going = argv.iter().any(|a| a == "--keep-going");
+    let no_summary = argv.iter().any(|a| a == "--no-summary");
+    let args: Vec<String> = argv
+        .iter()
+        .filter(|a| *a != "--keep-going")
+        .cloned()
+        .collect();
+    let loaded = match load_command(&Invocation::from_process(args)) {
+        Ok(l) => l,
+        Err(msg) => {
+            eprint!("{msg}");
+            return ExitCode::FAILURE;
+        }
+    };
+    eprint!("{}", loaded.stderr);
+    let start = Instant::now();
+    let builder = Builder::for_project(&loaded.root, loaded.config);
+    println!(
+        "{C_BOLD}  Building {} -> {}{C_RESET}",
+        loaded.root,
+        builder.out_dir().display()
+    );
+    let result = builder.build(&BuildOptions { keep_going });
+    let mut stderr = std::io::stderr().lock();
+    match result {
+        Ok(report) => {
+            if !report.diagnostics.is_empty() {
+                let _ = write!(
+                    stderr,
+                    "{}",
+                    krate_diag::format_diagnostics(&report.diagnostics)
+                );
+            }
+            if std::env::var("KRATE_BUILD_TIMINGS").is_ok_and(|v| !v.is_empty()) {
+                for (stage, t) in &report.timings {
+                    println!("  {C_DIM}{stage}: {t:.1?}{C_RESET}");
+                }
+            }
+            if !no_summary {
+                print!(
+                    "{}",
+                    krate_build::summary::table(&builder.out_dir(), &report)
+                );
+            }
+            let pages = report.routes.len();
+            if report.failed > 0 {
+                let _ = writeln!(
+                    stderr,
+                    "{C_RED}Build failed:{C_RESET} {} page(s) failed; the {pages} that built were published (--keep-going)",
+                    report.failed
+                );
+                return ExitCode::FAILURE;
+            }
+            println!(
+                "\n{C_BOLD}{C_GREEN}  Done! ({pages} page(s), built in {:.3}s){C_RESET}",
+                start.elapsed().as_secs_f64()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(failure) => {
+            let _ = write!(
+                stderr,
+                "{}",
+                krate_diag::format_diagnostics(&failure.diagnostics)
+            );
+            let _ = writeln!(
+                stderr,
+                "{C_RED}Build error:{C_RESET} the build failed; the previous output was kept"
+            );
+            ExitCode::FAILURE
+        }
+    }
+}

@@ -1,0 +1,102 @@
+//! The route size table printed after a build: gzip sizes of each page's
+//! HTML and of the scripts and stylesheets it loads.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::path::Path;
+
+use crate::BuildReport;
+
+fn gzip_len(path: &Path, cache: &mut BTreeMap<String, usize>) -> usize {
+    let key = path.to_string_lossy().into_owned();
+    if let Some(n) = cache.get(&key) {
+        return *n;
+    }
+    let n = std::fs::read(path)
+        .ok()
+        .and_then(|b| {
+            let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            e.write_all(&b).ok()?;
+            e.finish().ok()
+        })
+        .map_or(0, |v| v.len());
+    cache.insert(key, n);
+    n
+}
+
+fn kb(n: usize) -> String {
+    format!("{:.1} kB", n as f64 / 1000.0)
+}
+
+/// The table, heaviest routes first (at most 25 rows).
+pub fn table(out: &Path, report: &BuildReport) -> String {
+    let mut cache = BTreeMap::new();
+    let mut rows = Vec::new();
+    let mut shipped = std::collections::BTreeSet::new();
+    for r in &report.routes {
+        let Some(p) = report.app.pages.iter().find(|p| p.html_file == r.html_file) else {
+            continue;
+        };
+        let html = gzip_len(&out.join(&r.html_file), &mut cache);
+        let js: usize = p
+            .scripts
+            .iter()
+            .map(|s| {
+                shipped.insert(s.clone());
+                gzip_len(&out.join(s), &mut cache)
+            })
+            .sum();
+        let css: usize = p
+            .stylesheets
+            .iter()
+            .map(|s| {
+                shipped.insert(s.clone());
+                gzip_len(&out.join(s), &mut cache)
+            })
+            .sum();
+        shipped.insert(r.html_file.clone());
+        rows.push((
+            html + js + css,
+            r.path.clone(),
+            r.mode.clone(),
+            html,
+            js,
+            css,
+        ));
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let total: usize = shipped
+        .iter()
+        .map(|f| gzip_len(&out.join(f), &mut cache))
+        .sum();
+    let mut s = String::new();
+    let _ = writeln!(
+        s,
+        "\n\x1b[1m  {:<28} {:<10} {:>10} {:>10} {:>10} {:>11}\x1b[0m",
+        "Route", "Mode", "HTML", "JS", "CSS", "Total gzip"
+    );
+    for (total, path, mode, html, js, css) in rows.iter().take(25) {
+        let _ = writeln!(
+            s,
+            "  {path:<28} {mode:<10} {:>10} {:>10} {:>10} {:>11}",
+            kb(*html),
+            kb(*js),
+            kb(*css),
+            kb(*total)
+        );
+    }
+    if rows.len() > 25 {
+        let _ = writeln!(
+            s,
+            "  \x1b[90m... and {} more route(s); the 25 heaviest are shown\x1b[0m",
+            rows.len() - 25
+        );
+    }
+    let _ = writeln!(
+        s,
+        "  \x1b[90mgzip sizes of each page and the scripts and styles it loads; {} shipped in total (shared files counted once)\x1b[0m",
+        kb(total)
+    );
+    s
+}
