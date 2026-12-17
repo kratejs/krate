@@ -1,0 +1,15 @@
+[package]
+name = "krate-markdown"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Krate's Markdown and MDX compiler: frontmatter, GFM, MDX segments, heading ids"
+
+[lints]
+workspace = true
+
+[dependencies]
+pulldown-cmark = { version = "0.13", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
