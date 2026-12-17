@@ -608,8 +608,9 @@ intact and serve as the live compatibility oracle throughout the migration.
     `client:idle`/`client:visible`. Chromium: adoption keeps the server
     nodes, interactions and awaited props (`</script>`, U+2028,
     `__proto__` keys) hold. Remaining: request-time and ISR async pages
-    get their hosts from the server bundle but no island SSR until Stage 9;
-    their `<Head>` comes from the IR render, not the awaited data; a Krate
+    get their hosts from the server bundle but no island SSR (still open
+    after Stage 9); their `<Head>` now comes from the awaited data (Stage
+    9 merges request-time head content into the document); a Krate
     module that imports a Preact package is Preact (tier rules), so a
     nested island of a Krate island comes from its children, and signal
     props reach Krate children only; JSX props other than children cannot
@@ -1012,19 +1013,175 @@ Method:
   `krate-rs build packages/web` succeeds (moved from Stage 7: it needs
   Markdown, the docs plugin and content collections).
 
-### Stage 9: Production Server, SSR / ISR / Streaming / PPR & API Sidecars
-- **Crates:** `krate-build` (`serve`).
-- **Go reference:** `internal/build/serve.go`, `ssr.go`, `api.go`,
-  `revalidate_host.go`, `middleware.go`.
-- **Dependencies:** `tokio`, `hyper` / `axum`.
-- **Scope:**
-  - Production HTTP server with precompressed `.br`/`.gz` negotiation, security
-    headers, redirects, middleware, and clean shutdown.
-  - Node/Bun/Deno SSR & API sidecar supervision (ephemeral-safe port picking,
-    authenticated internal endpoints, ISR/PPR/streaming, route invalidation).
-- **Exit gate:** Full Playwright browser conformance (Chromium, Firefox,
-  WebKit) + `packages/benchmark/fixtures/krate-ssr-tsx` + all 5 OSS apps build
-  and serve cleanly.
+### Stage 9: Production Server, SSR / ISR / Streaming / PPR & API Sidecars (Gate met except the OSS apps)
+- **Crates:** `krate-serve` (new; `krate-build` stays the build), plus build
+  changes in `krate-ir`, `krate-renderer`, `krate-bundler`, `krate-build`;
+  `krate-rs serve|preview|start` in `krate-cli`.
+- **Go reference (behaviour only):** `internal/build/serve.go`, `ssr.go`,
+  `api.go`, `revalidate_host.go`, `middleware.go`, `serve_pages.go`,
+  `serve_hardening.go`, `region_stream.go`.
+- **Dependencies:** `tokio`, `hyper` 1 + `hyper-util` (server, graceful
+  shutdown, pooled client), `http-body-util`, `httpdate`, `getrandom`,
+  `brotli`, `flate2`, `rustix` (process groups). No axum: routing is driven
+  by the build's manifest, not by a static route table.
+- **Design:**
+  - Server core (`server.rs`): one `App` (`Send + Sync`, no globals) shared by
+    every connection. Pipeline: `/healthz` and `/readyz`, base path,
+    `trailingSlash: "never"` (308) and config redirects, hidden and `.krate`
+    paths (404), middleware, config rewrites, API routes, request-time
+    pages, prerendered files and dynamic templates, then the nearest status
+    page. Security headers (Go's defaults and `security.*`, CSP, HSTS for
+    https sites) and config header rules (`has`/`missing`, params) go on
+    every response; rules win except over the immutable Cache-Control of
+    hashed assets. Responses without a precompressed sibling are compressed
+    as they stream (brotli q4, else gzip 6, from 256 bytes, chunk by chunk).
+    SIGINT/SIGTERM stop accepting, drain in-flight requests for
+    `server.shutdownTimeout` (10 s) and stop the sidecar; a second signal
+    exits.
+  - What a URL names is a `Site` trait (`site.rs`): `BuiltSite` reads
+    `.krate/manifest.json`. Stage 10 implements `Site` over pages it
+    compiles on demand (`page`, `shell`, `resolve`, `status_page`,
+    `server()`), and reuses the pipeline, rendering, ISR, PPR, the
+    sidecar and revalidation unchanged. Nothing assumes a prebuilt site.
+  - Static files (`files.rs`): `.br`/`.gz` siblings by `Accept-Encoding`
+    q-values with `Vary`, weak ETags per representation, Last-Modified,
+    If-None-Match / If-Modified-Since, single ranges with If-Range, 64 KiB
+    chunks through a bounded channel (no file held in memory).
+  - Request-time pages are shells with holes (`shell.rs`). The build writes
+    the whole document; `<!--krate:hole:ID-->fallback<!--/krate:hole:ID-->`
+    marks what renders per request: `page` (an SSR/ISR page's body) or a
+    runtime component (`rSLOT`), deferred (`:defer`) inside `<Suspense>`,
+    where the fallback is the Suspense fallback. The fallback is the build's
+    render, so the file still reads as a page on a static host.
+  - Rendering (`render.rs`): the sidecar renders the holes and answers
+    newline-delimited JSON frames in completion order (html, status,
+    redirect, tags, revalidate, noStore). The page hole is awaited first (it
+    decides 404/401/403, 307/308, 500 with the nearest status page). Without
+    a page hole the document up to the first hole is flushed at once;
+    in-order holes follow in document order, deferred holes keep their
+    fallback and are swapped in by `<template>` + a small inline script as
+    they finish, before the page's scripts, so hydration sees the final
+    markup. Runtime holes keep `<!--krate:h:ID-->` delimiters the client
+    adopts in place. `<Head>` content and titles of request-time renders
+    (async pages, awaited data) are merged into the shell's head with the
+    runtime's rules (`head-tags.ts`).
+  - ISR (`isr.rs`): the host caches assembled pages (LRU by count and bytes,
+    `ssr.maxCacheSize`, `ssr.cacheMemory`, default 512 / 64 MiB) with
+    `Cache-Control: public, s-maxage=N, stale-while-revalidate=2N` and
+    `X-Krate-Cache` HIT/MISS/STALE. Stale pages are served while one
+    background render refreshes them; concurrent misses render once; a render
+    that started before an invalidation is not stored; `noStore` renders
+    answer `private, no-store`. PPR (`ppr: true`): runtime holes of non-ISR
+    pages are cached for `ppr.revalidate` (60 s) in the same cache, so
+    revalidation drops them too.
+  - Revalidation (`revalidate.rs`): `POST /__krate/internal/revalidate` on
+    a separate loopback-only listener with a per-process secret
+    (constant-time compare), the contract of the runtime's
+    `revalidatePath`/`revalidateTag` (`KRATE_HOST_URL`,
+    `KRATE_INTERNAL_SECRET`). Paths (page, pattern, layout) and tags drop
+    cache entries, the sidecar's data cache is told the tags and route tags,
+    static pages are reported as skipped.
+  - Sidecar (`sidecar.rs`, `sidecar.mjs`, our own script, not Go's
+    renderer): Node, Bun or Deno (`ssr.ssrRuntime`). It listens on
+    `127.0.0.1:0` and reports its port on its first stdout line, so no port
+    is chosen ahead of time. Every request carries a random secret header;
+    it exits when its stdin closes (a killed host leaves no orphan), runs in
+    its own process group (SIGTERM, then SIGKILL after a grace period), and
+    is restarted with backoff (100 ms to 5 s). Requests wait for a starting
+    sidecar and answer 503 `X-Krate-Error: renderer-unavailable` with
+    `Retry-After` when it is down. It installs the runtime's request,
+    render-scope and revalidate stores on `globalThis` (the runtime is
+    bundled into each server bundle), renders holes, runs API routes (Web
+    `Request`/`Response` handlers with awaitable params, Pages Router
+    `(req, res)`, streamed bodies, revalidation applied before the response)
+    and middleware (`NextResponse` next/rewrite/redirect/respond headers,
+    `config.matcher` compiled in Rust).
+  - Build changes: request-time pages wrap their body in the page hole and
+    the manifest gets ISR windows, `apiRoutes` and `middleware`. A page that
+    renders runtime-tier components (`.runtime.tsx`, `@runtime`) becomes a
+    streaming page whose holes are only those components; their server
+    bundle exports `renderHole(id)` with the props the build evaluated. A
+    runtime component with children or props that do not serialize makes
+    the whole page render per request. In the browser a runtime module is
+    a stub whose components adopt the server markup. Server bundles take
+    `Head`, `Suspense`, `Script`, `Style`, `Link`, `Image`, `Icon` and
+    `SyntaxHighlight` from `@krate/runtime` as the server renderer's
+    (exact-match aliases, `name$`). `src/api/**` routes and `middleware.ts`
+    are bundled for Node into `.krate/server`. The build cache version is
+    3 (compiled pages carry their holes).
+  - CLI: `krate-rs serve|preview [dir] [--config] [--port] [--host]
+    [--no-build] [--verbose]` builds then serves, `start` serves an
+    existing build (error and hint when there is none). Port: `--port`,
+    `KRATE_SERVE_PORT`, `PORT`, `server.port`; host: `--host`,
+    `KRATE_SERVE_HOST`, `server.host`.
+- **Decisions:**
+  - Rust owns the cache, assembly and streaming; the sidecar only runs user
+    code. Go's renderer (`server-renderer.ts`) and its server-manifest format
+    are not used.
+  - A page with runtime components may also hydrate (Go rejects a client
+    page importing a runtime component; Rust keeps the component's markup
+    through hydration).
+  - In-order runtime holes are written in place, not by script as Go does;
+    the DOM after load is the same.
+- **Gate status (2026-12-17):**
+  - Tests: `crates/krate-serve/tests/serve.rs` (9: static files, encodings,
+    validators and ranges, redirects, header rules and status pages, SSR
+    with request headers and on-the-fly compression, ISR
+    MISS/HIT/STALE/refresh and revalidatePath from an API route, dynamic
+    routes with request-time head, notFound and redirect, streaming order,
+    API routes and streamed API bodies, middleware, PPR, the sidecar's
+    secret, in-flight requests finishing during shutdown and nothing left
+    listening) and 16 unit tests.
+  - Browsers: met. `tests/browser.rs` in Chromium, Firefox and WebKit
+    (WebKit with `PLAYWRIGHT_BROWSERS_PATH=~/wt/pw-webkit`): the shell, a
+    fast runtime component and the Suspense fallback show before the slow
+    component (fallback at about 130 ms, slow at 950 ms in Chromium with a
+    600 ms component), which then replaces the fallback; the page hydrates
+    after that with the runtime markup kept and its counter working;
+    request-time title and description; SSR, ISR, the 404 page; no page
+    errors.
+  - `packages/benchmark/fixtures/krate-ssr-tsx`: met. It builds as a
+    streaming page with one runtime hole and serves the per-request widget.
+    Release builds, Node sidecar, keep-alive load from one client:
+
+    | Server | 1 connection | 32 connections | Host RSS |
+    |--------|--------------|----------------|----------|
+    | Krate (Rust) | 1,126 req/s, p50 0.79 ms | 3,501 req/s, p50 7.7 ms, p99 24 ms | 26 MB |
+    | Krate (Go) | 815 req/s, p50 1.09 ms | 2,999 req/s, p50 9.0 ms, p99 28 ms | 67 MB |
+
+    Before the one-write frame (same day) Rust did 2,901 req/s at 32
+    connections against Go's 3,200.
+  - Go comparison (`krate start` of both builds of the server test
+    fixture, compared by meaning): 20 requests, no status difference; DOM
+    of `#root` after load, title and description equal for every page;
+    JSON bodies equal; ISR sequences identical (MISS, HIT, STALE, HIT with
+    the new render, revalidate, MISS, HIT). Streaming: Go sends the
+    streamed page in one chunk at 605 ms; Rust sends the shell, fast hole
+    and fallback at 3 ms and the slow hole at 604 ms. Rust adds the 404
+    page and `no-store` to build-internal paths (Go answers plain text),
+    and redirects with `./about/` where Go writes `about/` (same target).
+  - Five OSS apps: not run. The repository does not name them (only this
+    plan mentions them), so there was nothing to build.
+- **Remaining:**
+  - Size: pages with nothing to hydrate still ship the router and entry
+    (Stage 7 follow-up). On the comparison fixture the streamed page is 817
+    bytes on the wire against Go's 432 and the 404 page 382 against 344;
+    `krate-ssr-tsx` loads 13.5 kB of JS where Go loads none (`@server`
+    pages are not yet server-only in the client build).
+  - From Stage 6: islands of request-time async pages are still mounted
+    from their hosts without server markup (the build-time fill uses
+    krate-ir and Node per page, which does not fit a request path; it needs
+    the island modules and their renderers in the server bundle), and
+    Preact/React props unknown after IR evaluation are not rendered per
+    request yet.
+  - Not ported: server actions (`/__krate/action/`), Go API routes and
+    `go:` regions (removed by design), API `maxDuration` budgets and
+    clustering (`ssr.apiWorkers`, `ssr.rendererWorkers`), the shared Redis
+    cache, flash cookies, user-agent documents, early hints, plugin serve
+    hooks, request-time `generateMetadata`, external rewrites (proxying),
+    CORS config, `server.trustProxy`.
+  - Windows: process groups and signals are Unix-only; the sidecar still
+    exits on stdin close there, untested.
 
 ### Stage 10: Dev Server, Watcher & HMR / SSE Reload
 - **Crates:** `krate-build` (`dev`).
