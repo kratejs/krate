@@ -164,11 +164,14 @@ impl Writer<'_> {
             },
             Node::Slot(s) => self.nodes(s.nodes, raw),
             Node::Builtin(b) if b.kind == BuiltinKind::Suspense => {
-                // Suspense renders on the client: its server content is
-                // replaced, so it is marked.
-                self.marker(&format!("k:{}", b.slot));
+                let side = if b.fallback.is_empty() {
+                    "content"
+                } else {
+                    "fallback"
+                };
+                self.marker(&format!("k:{}:{side}", b.slot));
                 self.nodes(b.render, raw);
-                self.marker(&format!("/k:{}", b.slot));
+                self.marker(&format!("/k:{}:{side}", b.slot));
             }
             Node::Builtin(b) => self.nodes(b.render, raw),
             Node::External(x) => {

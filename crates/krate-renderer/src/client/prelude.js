@@ -757,17 +757,15 @@ export function suspense(fallback, content) {
     },
     adopt(c) {
       dropStale(c);
-      // The server rendered the content between `k:` markers: it is
-      // rendered again here.
       const first = c.next;
       if (first && first.nodeType === 8 && (first.nodeValue || '').indexOf('k:') === 0) {
         const close = '/' + first.nodeValue;
         let n = first;
         while (n && !(n.nodeType === 8 && n.nodeValue === close)) n = n.nextSibling;
         if (n) {
-          const after = n.nextSibling;
-          removeRest({ parent: c.parent, next: first }, after);
-          c.next = after;
+          c.next = n.nextSibling;
+          krateRefsBatch(() => start(first, n, first.nodeValue.endsWith(':fallback') ? 'fallback' : 'content'));
+          return;
         }
       }
       const [s, e] = markers();
@@ -776,35 +774,62 @@ export function suspense(fallback, content) {
       krateRefsBatch(() => start(s, e));
     },
   };
-  function start(s, e) {
+  function start(s, e, server) {
     const { owner: inner } = withOwner(owner, () => krateWithOwner(() => {}));
     krateTrackNode(s, () => krateUnmount(inner));
     // Suspensions while the content is first built are collected, then
     // handed to the boundary once it knows which side shows first.
     const early = [];
     krateProvide(SUSPENSE, { suspend: (t) => early.push(t) }, inner);
+    let fallbackOwner;
+    const showFallback = (adopt) => {
+      fallbackOwner = withOwner(owner, () => krateWithOwner(() => {})).owner;
+      const before = adopt ? s : e.previousSibling;
+      withOwner(fallbackOwner, () => {
+        if (adopt) adoptRange(withVNodes(fallback), s, e);
+        else {
+          const fragment = document.createDocumentFragment();
+          withDOM(() => appendChild(fragment, fallback()));
+          e.parentNode.insertBefore(fragment, e);
+        }
+      });
+      const nodes = [];
+      for (let n = before.nextSibling; n && n !== e; n = n.nextSibling) nodes.push(n);
+      return nodes;
+    };
+    krateTrackNode(s, () => { if (fallbackOwner) krateUnmount(fallbackOwner); });
     const body = document.createDocumentFragment();
-    withOwner(inner, () => withDOM(() => appendChild(body, content())));
-    const fb = document.createDocumentFragment();
-    withOwner(owner, () => withDOM(() => appendChild(fb, fallback())));
-    let stash;
-    if (early.length) {
-      e.parentNode.insertBefore(fb, e);
-      stash = body;
-      noteFallbackShown();
-    } else {
-      e.parentNode.insertBefore(body, e);
-      stash = fb;
-    }
-    // The first reveal moves the content in; later suspensions hide it in
-    // place (React keeps revealed content mounted, hidden).
-    let revealed = !early.length;
+    withOwner(inner, () => {
+      if (server === 'content') adoptRange(withVNodes(content), s, e);
+      else withDOM(() => appendChild(body, content()));
+    });
     let shown = null;
+    if (early.length) {
+      if (server === 'content') while (s.nextSibling !== e) body.appendChild(s.nextSibling);
+      shown = showFallback(server === 'fallback');
+      noteFallbackShown();
+    } else if (server !== 'content') {
+      if (server) removeRest({ parent: e.parentNode, next: s.nextSibling }, e);
+      e.parentNode.insertBefore(body, e);
+    }
+    let revealed = !early.length;
+    const hidden = new Map();
     const hide = (on) => {
+      if (!on) {
+        for (const [node, value] of hidden) {
+          if (node.nodeType === 3) node.data = value;
+          else node.style.setProperty('display', ...value);
+        }
+        hidden.clear();
+        return;
+      }
       for (let n = s.nextSibling; n && n !== e; n = n.nextSibling) {
         if (n.nodeType === 1) {
-          if (on) n.style.setProperty('display', 'none', 'important');
-          else if (n.style) n.style.removeProperty('display');
+          hidden.set(n, [n.style.display, n.style.getPropertyPriority('display')]);
+          n.style.setProperty('display', 'none', 'important');
+        } else if (n.nodeType === 3) {
+          hidden.set(n, n.data);
+          n.data = '';
         }
       }
     };
@@ -820,19 +845,18 @@ export function suspense(fallback, content) {
           parent.removeChild(n);
           n = next;
         }
-        parent.insertBefore(stash, e);
-        stash = null;
+        krateUnmount(fallbackOwner);
+        fallbackOwner = shown = null;
+        parent.insertBefore(body, e);
         krateRefsCommit();
         return;
       }
       if (!show) {
         hide(true);
-        shown = document.createDocumentFragment();
-        withOwner(owner, () => withDOM(() => appendChild(shown, fallback())));
-        const nodes = Array.from(shown.childNodes);
-        parent.insertBefore(shown, e);
-        shown = nodes;
+        shown = showFallback(false);
       } else {
+        if (fallbackOwner) krateUnmount(fallbackOwner);
+        fallbackOwner = null;
         for (const n of shown || []) {
           disposeNode(n);
           if (n.parentNode) n.parentNode.removeChild(n);

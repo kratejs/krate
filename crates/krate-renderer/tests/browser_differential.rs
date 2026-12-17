@@ -631,7 +631,7 @@ fn adoption_failures(
         .filter(|fx| {
             let src = std::fs::read_to_string(&fx.path).expect("fixture");
             features::uses_features(&src)
-                && !src.contains("Suspense")
+                && (!src.contains("Suspense") || src.contains("data-preserve"))
                 && !nojs_listed.contains_key(&fx.name)
         })
         .map(|fx| format!("k/{}", fx.name))
@@ -664,7 +664,12 @@ fn adoption_failures(
     let mut failures = Vec::new();
     for page in &pages {
         let a = results.remove(page).unwrap_or_default();
-        if !a.probed || !a.created.is_empty() || !a.removed.is_empty() || !a.attrs.is_empty() {
+        if !a.probed
+            || !a.errors.is_empty()
+            || !a.created.is_empty()
+            || !a.removed.is_empty()
+            || !a.attrs.is_empty()
+        {
             failures.push(format!(
                 "{}: hydration did not adopt the server markup: created {:?}, removed {:?}, attributes changed {:?}, errors {:?}",
                 &page[2..],

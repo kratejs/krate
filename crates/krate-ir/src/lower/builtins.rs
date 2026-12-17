@@ -83,8 +83,8 @@ impl<'a> Lowerer<'a, '_> {
                 let suspended = self.suspense.pop().unwrap_or(false);
                 children = self.nodes(c);
                 // A fallback that does not show calls no useId.
-                let ids = self.host.borrow().ids.len();
-                if let Some(f) = props.get("fallback")
+                if suspended
+                    && let Some(f) = props.get("fallback")
                     && let Some(v) = f.value.clone()
                 {
                     let mut c = Vec::new();
@@ -94,7 +94,6 @@ impl<'a> Lowerer<'a, '_> {
                 if suspended {
                     render.extend_from_slice(fallback);
                 } else {
-                    self.host.borrow_mut().ids.truncate(ids);
                     render.extend_from_slice(children);
                 }
             }

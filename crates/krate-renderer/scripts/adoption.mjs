@@ -24,6 +24,8 @@ const probe = `<script>(() => {
   const root = document.getElementById("root");
   for (const el of root.querySelectorAll("*")) el.__kServer = 1;
   const rec = { created: [], removed: [], attrs: [] };
+  const input = root.querySelector("[data-preserve]");
+  if (input) input.value = "typed before hydration";
   const first = new Map();
   const name = (n) => "<" + n.localName + ">";
   new MutationObserver((ms) => {
@@ -40,6 +42,7 @@ const probe = `<script>(() => {
     }
   }).observe(root, { subtree: true, childList: true, attributes: true, attributeOldValue: true });
   window.__kAdoption = () => {
+    if (input && (input !== root.querySelector("[data-preserve]") || input.value !== "typed before hydration")) rec.attrs.push("lost input identity or value");
     for (const [el, attrs] of first) {
       for (const [n, old] of attrs) {
         if (el.getAttribute(n) !== old) rec.attrs.push(name(el) + " " + n + ": " + old + " -> " + el.getAttribute(n));

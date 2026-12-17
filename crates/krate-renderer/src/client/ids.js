@@ -13,16 +13,17 @@ let krateClientIds = 0;
 
 /** useId */
 export function krateUseId() {
-  if (krateServerIds && krateServerIds.length > 0) return krateServerIds.shift();
+  if (krateServerIds && krateServerIds.index < krateServerIds.ids.length) return krateServerIds.ids[krateServerIds.index++];
   return '_r_' + (krateClientIds++).toString(32) + '_';
 }
 
 /** Runs `hydrate` with the page's server ids for the useId calls it makes. */
 export function krateHydrateIds(ids, hydrate) {
-  krateServerIds = ids.slice();
+  const previous = krateServerIds;
+  krateServerIds = { ids, index: 0 };
   try {
     return hydrate();
   } finally {
-    krateServerIds = null;
+    krateServerIds = previous;
   }
 }
