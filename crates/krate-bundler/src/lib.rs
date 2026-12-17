@@ -12,6 +12,7 @@
 //!                  write
 //! ssr              build-time server rendering of Preact islands (Node)
 //! server           .krate/server-bundles for request-time rendering
+//! publish          staged output, checked and swapped in as one generation
 //! ```
 //!
 //! Nothing outside this crate depends on the bundler in use: the pipeline
@@ -22,6 +23,7 @@ pub mod bundler;
 pub mod client;
 mod decorators;
 pub mod islands;
+pub mod publish;
 pub mod rolldown_backend;
 pub mod server;
 mod signals;

@@ -29,7 +29,7 @@ use crate::client::{ClientCompiler, StyleTransform};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerBundle {
     pub route: String,
-    /// The bundle, relative to the project root.
+    /// The bundle, relative to the output directory.
     pub file: String,
     /// Source files it was built from, sorted.
     pub watch_files: Vec<String>,
@@ -37,7 +37,8 @@ pub struct ServerBundle {
     pub css_modules: BTreeMap<String, BTreeMap<String, String>>,
 }
 
-/// The directory of server bundles, relative to the project root.
+/// The directory of server bundles, relative to the output directory (it
+/// is published with the pages it renders).
 pub const SERVER_BUNDLE_DIR: &str = ".krate/server-bundles";
 
 /// Builds the server bundles of the pages rendered per request.
@@ -49,7 +50,7 @@ pub fn build_server_bundles(
     tiers: &Arc<crate::tiers::TierAnalyzer>,
 ) -> Result<Vec<ServerBundle>, Vec<Diagnostic>> {
     let pages: Vec<&CompiledPage> = pages.iter().filter(|p| p.request_time).collect();
-    let dir = cfg.root.join(SERVER_BUNDLE_DIR);
+    let dir = cfg.out_dir.join(SERVER_BUNDLE_DIR);
     if pages.is_empty() {
         let _ = std::fs::remove_dir_all(&dir);
         return Ok(Vec::new());

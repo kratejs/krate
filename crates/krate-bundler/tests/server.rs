@@ -79,14 +79,15 @@ export default async function Live() {
         .into_owned()];
     let class = css["box"].clone();
     assert!(
-        root.join(b.file.replace(".server.mjs", ".watch.json"))
+        root.join("dist")
+            .join(b.file.replace(".server.mjs", ".watch.json"))
             .is_file()
     );
 
     // Load it in Node and render.
     let script = format!(
         "const m = await import({:?}); process.stdout.write(await m.render({{}}));",
-        root.join(&b.file).to_string_lossy()
+        root.join("dist").join(&b.file).to_string_lossy()
     );
     let run = Command::new("node")
         .arg("--input-type=module")

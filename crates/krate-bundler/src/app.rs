@@ -12,7 +12,8 @@
 //! client     one bundle of every page's hydration entry: shared chunks,
 //!            the trimmed runtime, content-hashed names
 //! write      HTML with module preloads and stylesheets, the bundles
-//! server     .krate/server-bundles for pages rendered per request
+//! server     <out>/.krate/server-bundles for pages rendered per request
+//! publish    the staged output swapped in as one generation
 //! ```
 //!
 //! Output depends only on the inputs: pages are compiled in parallel but
@@ -60,6 +61,10 @@ pub struct AppConfig {
     pub island_ssr: bool,
     /// Module resolution (tsconfig paths and Krate's package rules).
     pub resolver: Resolver,
+    /// Build into a staging directory and swap it in for `out_dir` when
+    /// everything is written (see [`crate::publish`]). When false the
+    /// build writes into `out_dir` directly: the caller staged it.
+    pub publish: bool,
 }
 
 impl AppConfig {
@@ -78,6 +83,7 @@ impl AppConfig {
             server_bundles: true,
             island_ssr: true,
             resolver: Resolver::new(),
+            publish: true,
         }
     }
 }
@@ -271,8 +277,23 @@ impl SourceLoader for KrateLoader<'_> {
     }
 }
 
-/// Builds the app: compiles, bundles and writes it to `cfg.out_dir`.
+/// Builds the app: compiles, bundles and writes it to `cfg.out_dir`, as
+/// one generation when `cfg.publish` is set: a failed build leaves the
+/// previous output as it was.
 pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<Diagnostic>> {
+    if !cfg.publish {
+        return build_into(cfg, bundler);
+    }
+    let generation = crate::publish::Generation::begin(&cfg.out_dir)?;
+    let mut staged = cfg.clone();
+    staged.out_dir = generation.dir().to_path_buf();
+    let out = build_into(&staged, bundler)?;
+    generation.publish()?;
+    Ok(out)
+}
+
+/// [`build_app`] writing into `cfg.out_dir` as it goes.
+fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<Diagnostic>> {
     let mut timings = Vec::new();
     let t0 = Instant::now();
     let (pages, _skipped) = discover_pages(&cfg.pages_dir);
@@ -463,7 +484,6 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
 
     // Write.
     let t3 = Instant::now();
-    let _ = std::fs::remove_dir_all(cfg.out_dir.join("assets"));
     write_bundle(&cfg.out_dir, &client)?;
     if let Some(out) = &island_out {
         write_bundle(&cfg.out_dir, out)?;
