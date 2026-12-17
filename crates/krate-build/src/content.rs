@@ -576,7 +576,9 @@ impl Content {
         for (name, c) in &self.collections {
             let iface = exported_name(name);
             ifaces.push_str(&format!("  export interface {iface}Data {{\n"));
-            write_fields(&mut ifaces, &c.config.schema, "    ");
+            // Two spaces, as `.krate/types/content.d.ts` writes them: the
+            // file is byte-compatible with what earlier releases generated.
+            write_fields(&mut ifaces, &c.config.schema, "  ");
             ifaces.push_str("  }\n");
             ifaces.push_str(&format!(
                 "  export interface {iface}Entry {{\n    slug: string;\n    path: string;\n    body: string;\n    html: string;\n    data: {iface}Data;\n  }}\n"

@@ -488,7 +488,14 @@ impl Builder {
             content.as_deref(),
             &md_env,
         )?;
-        self.write_site_files(&staging, &routes, &heads, &public_files, &mut diagnostics)?;
+        self.write_site_files(
+            &staging,
+            &routes,
+            &heads,
+            &public_files,
+            content.as_deref(),
+            &mut diagnostics,
+        )?;
         if let Some((site, _)) = &docs_site
             && site.opts.search.enabled
             && site.opts.search.engine == "pagefind"
@@ -1144,6 +1151,7 @@ impl Builder {
         routes: &[BuiltRoute],
         heads: &BTreeMap<String, String>,
         public_files: &[String],
+        content: Option<&content::Content>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Result<(), BuildFailure> {
         let write = |rel: &str, text: &str| -> Result<(), BuildFailure> {
@@ -1197,18 +1205,15 @@ impl Builder {
             self.root.join("krate-env.d.ts")
         };
         let content_dts = types_dir.join("content.d.ts");
-        let content_spec = content_dts
-            .is_file()
-            .then(|| site::rel_import_spec(&bridge, &content_dts));
+        let content_spec = content.map(|_| site::rel_import_spec(&bridge, &content_dts));
         let mut text = site::env_bridge(
             &site::rel_import_spec(&bridge, &routes_dts),
             content_spec.as_deref(),
         );
-        // A content module declaration a content build appended is kept.
-        if let Ok(old) = std::fs::read_to_string(&bridge)
-            && let Some(i) = old.find("\ndeclare module \"krate/content\"")
-        {
-            text.push_str(&old[i + 1..]);
+        // The ambient `krate/content` module rides along, so a project that
+        // includes only the bridge still types its content imports.
+        if let Some(c) = content {
+            text.push_str(&c.module_dts());
         }
         write_if_changed(&bridge, &text)?;
         Ok(())

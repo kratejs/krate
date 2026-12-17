@@ -889,3 +889,64 @@ export default function Item(props: { params: { id: string } }) {
         .count();
     assert!(scripts < 20, "{scripts} scripts");
 }
+
+#[test]
+fn the_env_bridge_declares_the_content_module() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("krate-build-pipeline")
+        .join("content-bridge");
+    let _ = std::fs::remove_dir_all(&root);
+    write(
+        &root,
+        "krate.config.ts",
+        r#"export default {content:{docs:{dir:"src/content/docs",schema:{title:{type:"string",required:true}}}}}"#,
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "import { getCollection } from 'krate/content';\nexport default function Home() { return <ul>{getCollection('docs').map(d => <li>{d.data.title}</li>)}</ul>; }\n",
+    );
+    write(
+        &root,
+        "src/content/docs/one.md",
+        "---\ntitle: One\n---\n\nBody\n",
+    );
+    link_runtime(&root);
+    let opts = krate_config::LoadOptions {
+        command: "build".into(),
+        mode: "production".into(),
+        ..Default::default()
+    };
+    let cfg = krate_config::load_with(&root.to_string_lossy(), &opts)
+        .0
+        .expect("config");
+    Builder::for_project(&root, cfg)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let ambient = read(&root, "src/krate-content.d.ts");
+    assert!(ambient.contains("  export interface DocsData {\n  title: string;\n  }\n"));
+    // A project that includes only the bridge types its content imports.
+    let bridge = read(&root, "src/krate-env.d.ts");
+    assert!(
+        bridge.contains("import type { ContentTypes } from \"../.krate/types/content.js\";"),
+        "{bridge}"
+    );
+    assert!(bridge.ends_with(&ambient), "{bridge}");
+    // A rebuild leaves the bridge as it was.
+    let opts = krate_config::LoadOptions {
+        command: "build".into(),
+        mode: "production".into(),
+        ..Default::default()
+    };
+    let cfg = krate_config::load_with(&root.to_string_lossy(), &opts)
+        .0
+        .expect("config");
+    Builder::for_project(&root, cfg)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    assert_eq!(read(&root, "src/krate-env.d.ts"), bridge);
+}
