@@ -118,13 +118,14 @@ fn diag_matches(pattern: &str, code: &str) -> bool {
 struct Listed {
     severity: String,
     reason: String,
+    #[serde(default)]
+    differences: Vec<Value>,
 }
 
 /// The kinds of P2 divergence the Go list has.
 const P2_KINDS: &[&str] = &[
     "[render-count]",
     "[order]",
-    "[id-format]",
     "[ref-callback]",
     "[entanglement]",
 ];
@@ -259,6 +260,39 @@ fn line_diff(a: &[String], b: &[String]) -> String {
 }
 
 /// A readable diff of the two sides, or None when they match.
+fn matches_expected(r: &Outcome, entry: &Listed) -> bool {
+    if !r.krate.fatal.is_empty() || r.react.snaps.len() != r.krate.snaps.len() {
+        return false;
+    }
+    let mut differences = Vec::new();
+    for (step, (a, b)) in r.react.snaps.iter().zip(&r.krate.snaps).enumerate() {
+        if a.errors != b.errors
+            || a.extra != b.extra
+            || a.forms != b.forms
+            || a.focus != b.focus
+            || a.head != b.head
+            || a.step_error != b.step_error
+        {
+            return false;
+        }
+        for (channel, left, right) in [("dom", &a.dom, &b.dom), ("log", &a.log, &b.log)] {
+            if left == right {
+                continue;
+            }
+            let prefix = left.iter().zip(right).take_while(|(a, b)| a == b).count();
+            let (left, right) = (&left[prefix..], &right[prefix..]);
+            let suffix = left
+                .iter()
+                .rev()
+                .zip(right.iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            differences.push(json!({"step":step,"channel":channel,"react":&left[..left.len()-suffix],"krate":&right[..right.len()-suffix]}));
+        }
+    }
+    !differences.is_empty() && differences == entry.differences
+}
+
 fn compare(r: &Outcome) -> Option<String> {
     type Get = fn(&Snap) -> Vec<String>;
     let channels: [(&str, Get); 8] = [
@@ -393,6 +427,13 @@ fn react_browser_differential() {
             skipped.push(&fx.name);
             continue;
         }
+        let module = &modules[&fx.path].1;
+        assert!(
+            !module.has_errors(),
+            "{}: {:?}",
+            fx.name,
+            module.diagnostics
+        );
         // React side.
         let rdir = www.join("r").join(&fx.name);
         std::fs::create_dir_all(&rdir).expect("mkdir");
@@ -476,22 +517,10 @@ fn react_browser_differential() {
     let bundle_errors: BTreeMap<String, String> =
         serde_json::from_str(&std::fs::read_to_string(&bundle_result).expect("bundle result"))
             .expect("json");
-    for (k, v) in &bundle_errors {
-        if let Some(name) = k.strip_prefix("react:") {
-            panic!("{name}: React bundle failed (fixture bug): {v}");
-        }
-    }
-    let plan: Vec<Value> = plan
-        .into_iter()
-        .filter(|p| {
-            let name = p["name"].as_str().expect("name").to_owned();
-            if let Some(e) = bundle_errors.get(&format!("krate:{name}")) {
-                diverged.insert(name, format!("  krate bundle failed: {e}\n"));
-                return false;
-            }
-            true
-        })
-        .collect();
+    assert!(
+        bundle_errors.is_empty(),
+        "bundling failed: {bundle_errors:?}"
+    );
 
     // Drive the browser.
     let jobs: usize = std::env::var("KRATE_RENDERER_JOBS")
@@ -539,6 +568,28 @@ fn react_browser_differential() {
             "{name}: React side failed (fixture bug): {}",
             r.react.fatal
         );
+        assert!(r.krate.fatal.is_empty(), "{name}: {}", r.krate.fatal);
+        if name == "r18/hook_useid" {
+            for side in [&r.react, &r.krate] {
+                assert_eq!(side.snaps.len(), 2);
+                for (i, snap) in side.snaps.iter().enumerate() {
+                    assert!(snap.log.contains(&format!("unique ids true {}", i + 2)));
+                    assert_eq!(
+                        snap.log
+                            .iter()
+                            .filter(|l| l.ends_with("label linked true hint linked true"))
+                            .count(),
+                        if i == 0 { 2 } else { 1 }
+                    );
+                }
+                assert!(
+                    side.snaps[1]
+                        .log
+                        .iter()
+                        .any(|l| l.starts_with("field Phone "))
+                );
+            }
+        }
         if let Some(d) = compare(r) {
             diverged.insert(name.to_owned(), d);
         }
@@ -583,11 +634,17 @@ fn react_browser_differential() {
                 "{} diverges from React and is not listed:\n{d}",
                 fx.name
             )),
-            (Some(_), Some(l)) if l.severity == "P2" => listed_p2 += 1,
-            (Some(d), Some(_)) => failures.push(format!(
-                "{} diverges and is listed as server-only:\n{d}",
-                fx.name
-            )),
+            (Some(_), Some(l))
+                if l.severity == "P2"
+                    && results
+                        .get(&fx.name)
+                        .is_some_and(|r| matches_expected(r, l)) =>
+            {
+                listed_p2 += 1
+            }
+            (Some(d), Some(_)) => {
+                failures.push(format!("{} has an unexpected divergence:\n{d}", fx.name))
+            }
         }
     }
     eprintln!(
@@ -686,4 +743,31 @@ fn adoption_failures(
         failures.len()
     );
     failures
+}
+
+#[test]
+fn listed_difference_cannot_hide_a_second_failure() {
+    let entry = Listed {
+        severity: "P2".into(),
+        reason: "[render-count] counter".into(),
+        differences: vec![json!({"step":0,"channel":"dom","react":["2"],"krate":["1"]})],
+    };
+    let mut result = Outcome::default();
+    result.react.snaps.push(Snap {
+        dom: vec!["2".into()],
+        ..Default::default()
+    });
+    result.krate.snaps.push(Snap {
+        dom: vec!["1".into()],
+        ..Default::default()
+    });
+    assert!(matches_expected(&result, &entry));
+    result.krate.snaps[0].errors.push("uncaught".into());
+    assert!(!matches_expected(&result, &entry));
+    result.krate.snaps[0].errors.clear();
+    result.krate.snaps[0].dom.push("unexpected".into());
+    assert!(!matches_expected(&result, &entry));
+    result.krate.snaps[0].dom.pop();
+    result.krate.fatal = "navigation failed".into();
+    assert!(!matches_expected(&result, &entry));
 }

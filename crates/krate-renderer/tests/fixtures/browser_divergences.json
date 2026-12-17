@@ -1,23 +1,190 @@
 {
   "r18/hook_usecallback_identity": {
     "severity": "P2",
-    "reason": "[render-count] the render counter kept in a ref of the memo child that gets an inline handler stays at 1: React re-renders that child on every parent render, Krate does not re-run component bodies (as in the Go list). Handlers, logs and the useCallback child match"
-  },
-  "r18/hook_useid": {
-    "severity": "P2",
-    "reason": "[id-format] hydration keeps the ids of the server HTML, React's server ids (_R_1_, _R_2_), as react-dom's hydrateRoot does; the oracle client-renders with createRoot, whose ids are _r_0_, _r_1_. Ids are unique and the label/aria links work on both sides; the field mounted after hydration gets a client id (_r_0_)"
+    "reason": "[render-count] the render counter kept in a ref of the memo child that gets an inline handler stays at 1: React re-renders that child on every parent render, Krate does not re-run component bodies (as in the Go list). Handlers, logs and the useCallback child match",
+    "differences": [
+      {
+        "step": 1,
+        "channel": "dom",
+        "react": [
+          "    #text \"save inline (2)\""
+        ],
+        "krate": [
+          "    #text \"save inline (1)\""
+        ]
+      },
+      {
+        "step": 2,
+        "channel": "dom",
+        "react": [
+          "    #text \"save inline (2)\""
+        ],
+        "krate": [
+          "    #text \"save inline (1)\""
+        ]
+      },
+      {
+        "step": 3,
+        "channel": "dom",
+        "react": [
+          "    #text \"save stable (2)\"",
+          "  <button id=\"save-inline\">",
+          "    #text \"save inline (3)\""
+        ],
+        "krate": [
+          "    #text \"save stable (1)\"",
+          "  <button id=\"save-inline\">",
+          "    #text \"save inline (1)\""
+        ]
+      },
+      {
+        "step": 4,
+        "channel": "dom",
+        "react": [
+          "    #text \"save stable (2)\"",
+          "  <button id=\"save-inline\">",
+          "    #text \"save inline (3)\""
+        ],
+        "krate": [
+          "    #text \"save stable (1)\"",
+          "  <button id=\"save-inline\">",
+          "    #text \"save inline (1)\""
+        ]
+      },
+      {
+        "step": 5,
+        "channel": "dom",
+        "react": [
+          "    #text \"save stable (2)\"",
+          "  <button id=\"save-inline\">",
+          "    #text \"save inline (3)\""
+        ],
+        "krate": [
+          "    #text \"save stable (1)\"",
+          "  <button id=\"save-inline\">",
+          "    #text \"save inline (1)\""
+        ]
+      }
+    ]
   },
   "r18/ref_callback_inline_list_reorder": {
     "severity": "P2",
-    "reason": "[ref-callback] React detaches and re-attaches the inline callback refs of every list row on each re-render; Krate re-binds a row's ref when its own render changes, so the order of detach/attach calls differs (as in the Go list). The refs held after each step match"
+    "reason": "[ref-callback] React detaches and re-attaches the inline callback refs of every list row on each re-render; Krate re-binds a row's ref when its own render changes, so the order of detach/attach calls differs (as in the Go list). The refs held after each step match",
+    "differences": [
+      {
+        "step": 1,
+        "channel": "log",
+        "react": [
+          "ref c detach",
+          "ref b detach",
+          "ref a detach",
+          "ref c attach",
+          "ref b attach",
+          "ref a attach"
+        ],
+        "krate": [
+          "ref a detach",
+          "ref a attach",
+          "ref b detach",
+          "ref b attach",
+          "ref c detach",
+          "ref c attach"
+        ]
+      },
+      {
+        "step": 2,
+        "channel": "log",
+        "react": [
+          "ref c detach",
+          "ref b detach",
+          "ref c attach",
+          "ref b attach"
+        ],
+        "krate": [
+          "ref b detach",
+          "ref b attach",
+          "ref c detach",
+          "ref c attach"
+        ]
+      },
+      {
+        "step": 3,
+        "channel": "log",
+        "react": [
+          "ref c detach",
+          "ref b detach",
+          "ref c attach",
+          "ref b attach"
+        ],
+        "krate": [
+          "ref b detach",
+          "ref b attach",
+          "ref c detach",
+          "ref c attach"
+        ]
+      },
+      {
+        "step": 4,
+        "channel": "log",
+        "react": [
+          "ref n2 detach",
+          "ref b detach",
+          "ref c detach",
+          "ref n2 attach",
+          "ref b attach",
+          "ref c attach"
+        ],
+        "krate": [
+          "ref b detach",
+          "ref b attach",
+          "ref c detach",
+          "ref c attach",
+          "ref n2 detach",
+          "ref n2 attach"
+        ]
+      }
+    ]
   },
   "r19/action_state_sequence": {
     "severity": "P2",
-    "reason": "[entanglement] React holds the result of the first of two queued useActionState dispatches until the whole queue settles; Krate commits each result when its action finishes (the final state and pending flag match), as in the Go list"
+    "reason": "[entanglement] React holds the result of the first of two queued useActionState dispatches until the whole queue settles; Krate commits each result when its action finishes (the final state and pending flag match), as in the Go list",
+    "differences": [
+      {
+        "step": 3,
+        "channel": "dom",
+        "react": [
+          "    #text \"0\""
+        ],
+        "krate": [
+          "    #text \"1\""
+        ]
+      },
+      {
+        "step": 4,
+        "channel": "dom",
+        "react": [
+          "    #text \"0\""
+        ],
+        "krate": [
+          "    #text \"1\""
+        ]
+      }
+    ]
   },
   "r19/optimistic_overlapping_actions": {
     "severity": "P2",
-    "reason": "[entanglement] a second form action that finishes while an earlier one is pending: React keeps both optimistic items until all overlapping actions settle, Krate commits the finished action's update at once (the rollback of the failed one and the final list match), as in the Go list"
+    "reason": "[entanglement] a second form action that finishes while an earlier one is pending: React keeps both optimistic items until all overlapping actions settle, Krate commits the finished action's update at once (the rollback of the failed one and the final list match), as in the Go list",
+    "differences": [
+      {
+        "step": 5,
+        "channel": "dom",
+        "react": [],
+        "krate": [
+          "      #text \"ok2\"",
+          "    <li>"
+        ]
+      }
+    ]
   },
   "r19/action_server_direct": {
     "severity": "server",

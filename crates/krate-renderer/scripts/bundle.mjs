@@ -16,6 +16,7 @@
 // React itself must never be bundled on this side.
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 
 const [planPath] = process.argv.slice(2);
@@ -30,11 +31,27 @@ const esbuild = require("esbuild");
 const reactPkg = /^(react|react-dom|scheduler)(\/.*)?$/;
 
 async function bundleReact(fx) {
-  const entry = `import App from ${JSON.stringify(fx.fixture)};
-import { createElement } from "react";
-import { createRoot } from "react-dom/client";
-createRoot(document.getElementById("root")).render(createElement(App));
-`;
+  const hydrate = fx.name === "r18/hook_useid";
+  const imports = `import App from ${JSON.stringify(fx.fixture)};
+import { createElement } from "react";`;
+  if (hydrate) {
+    const server = path.join(fx.out, "server.cjs");
+    await esbuild.build({
+      stdin: { contents: `${imports}
+        import { renderToString } from "react-dom/server";
+        module.exports = renderToString(createElement(App));`, resolveDir: plan.oracle, loader: "tsx" },
+      bundle: true, platform: "node", jsx: "automatic", outfile: server,
+      alias: { react: path.join(plan.oracle, "node_modules/react"), "react-dom": path.join(plan.oracle, "node_modules/react-dom") },
+      define: { "process.env.NODE_ENV": '"production"' },
+    });
+    const index = path.join(fx.out, "index.html");
+    const { default: markup } = await import(pathToFileURL(server).href);
+    fs.writeFileSync(index, fs.readFileSync(index, "utf8").replace('<div id="root"></div>', () => `<div id="root">${markup}</div>`));
+  }
+  const entry = `${imports}
+import { createRoot, hydrateRoot } from "react-dom/client";
+const root = document.getElementById("root");
+${hydrate ? "hydrateRoot(root, createElement(App));" : "createRoot(root).render(createElement(App));"}`;
   await esbuild.build({
     stdin: { contents: entry, resolveDir: path.dirname(fx.fixture), loader: "tsx", sourcefile: "entry.tsx" },
     bundle: true,

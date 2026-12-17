@@ -41,8 +41,30 @@ fn same_output_on_one_and_many_threads() {
     let pages = pages();
     assert!(pages.len() > 150, "found {} fixtures", pages.len());
     let one = render_on(1, &pages);
+    assert_eq!(one.len(), pages.len());
+    for (page, result) in pages.iter().zip(&one) {
+        let spec = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/compiler/internal/build/testdata/reactbrowser")
+            .join(&page.path)
+            .with_extension("steps.json");
+        if !std::fs::read_to_string(spec)
+            .unwrap_or_default()
+            .contains("expectBuildDiagnostic")
+        {
+            assert!(
+                !result.module.code.is_empty()
+                    && !result.module.has_errors()
+                    && (page.path.starts_with("lib/")
+                        || !result.diagnostics.iter().any(|d| !d.is_warning())),
+                "{}: {:?}",
+                page.path,
+                result.diagnostics
+            );
+        }
+    }
     for n in [2, 4, 8] {
         let many = render_on(n, &pages);
+        assert_eq!(many.len(), pages.len());
         for (i, (a, b)) in one.iter().zip(&many).enumerate() {
             assert_eq!(a, b, "{} differs on {n} threads", pages[i].path);
         }
