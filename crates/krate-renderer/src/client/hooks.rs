@@ -91,6 +91,47 @@ impl<'a> Lower<'a, '_> {
         let Expression::CallExpression(call) = init.without_parentheses_mut() else {
             return None;
         };
+        // `Ctx.useContext()` / `Ctx.use()` of a Krate context: the owner
+        // based lookup that `<Ctx.Provider>` provides to, as useContext.
+        if call.arguments.is_empty()
+            && let Expression::StaticMemberExpression(m) = call.callee.without_parentheses()
+            && let Expression::Identifier(obj) = m.object.without_parentheses()
+            && (m.property.name == "useContext"
+                || (m.property.name == "use"
+                    && self.symbol_of(obj).is_some_and(|s| {
+                        self.contexts.contains(&s)
+                            || self
+                                .scoping
+                                .symbol_flags(s)
+                                .contains(oxc_syntax::symbol::SymbolFlags::Import)
+                    })))
+        {
+            let ctx = Expression::Identifier(oxc_allocator::CloneIn::clone_in_with_semantic_ids(
+                obj,
+                self.alloc(),
+            ));
+            let ctx = self.lowered(ctx);
+            let f = self.cl("useContext");
+            let live = self.g.call(f, vec![ctx]);
+            return Some(match id {
+                BindingPattern::BindingIdentifier(_) => {
+                    self.note_getter(id);
+                    vec![self.g.declare(
+                        VariableDeclarationKind::Const,
+                        id.clone_in_with_semantic_ids_pattern(self.alloc()),
+                        live,
+                    )]
+                }
+                pat => {
+                    let base = self.fresh("ctx");
+                    self.bind_pattern_from(pat, base, Vec::new());
+                    if let Some(f) = self.frames.last_mut() {
+                        f.getters.push(base);
+                    }
+                    vec![self.g.const_decl(base.as_str(), live)]
+                }
+            });
+        }
         let api = self.imports.api_of(self.scoping, &call.callee);
         let g_alloc = self.alloc();
         let id_owned = || id.clone_in_with_semantic_ids_pattern(g_alloc);

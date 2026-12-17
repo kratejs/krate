@@ -112,3 +112,19 @@ export function Box({ fwd }) {
     assert!(!m.code.contains("typeof kept"), "{}", m.code);
     assert!(!m.code.contains("typeof fwd"), "{}", m.code);
 }
+
+#[test]
+fn context_method_reads_use_the_owner_lookup() {
+    let src = r#"import { createContext } from '@krate/runtime';
+const Mode = createContext('a');
+export function View() {
+  const m = Mode.useContext();
+  const n = Mode.use();
+  return <span>{m}{n}</span>;
+}"#;
+    let m = krate_renderer::client::compile_module("view.tsx", src).expect("compile");
+    // Both reads go through the client's useContext (what <Mode.Provider>
+    // provides to) and stay live.
+    assert_eq!(m.code.matches("useContext(Mode)").count(), 2, "{}", m.code);
+    assert!(!m.code.contains("Mode.useContext()"), "{}", m.code);
+}

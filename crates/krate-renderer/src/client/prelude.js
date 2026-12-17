@@ -666,6 +666,7 @@ export function imperativeHandle(ref, create, deps) {
 export function context(defaultValue) {
   const ctx = krateCreateContext(defaultValue);
   ctx.use = () => krateContextGetter(ctx)();
+  ctx.useContext = ctx.use;
   ctx.Provider = (props) => provide(ctx, () => props.value, () => props.children);
   return ctx;
 }
