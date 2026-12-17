@@ -299,13 +299,40 @@ pub fn fill_pattern(pattern: &str, params: &Params) -> Result<String, String> {
             }
         };
         for p in parts {
-            if p.is_empty() || p == "." || p == ".." || p.contains(['\\', '\0']) {
+            if !portable_segment(&p) {
                 return Err(format!("the {name:?} param has an invalid segment {p:?}"));
             }
             out.push(p);
         }
     }
     Ok(format!("/{}", out.join("/")))
+}
+
+/// A path segment that names a directory inside the output on every OS:
+/// not empty, `.` or `..`; no separators, drive prefixes (`C:`) or
+/// characters Windows reserves; no trailing dot or space; not a Windows
+/// device name (`CON`, `nul.txt`, `COM1`).
+fn portable_segment(p: &str) -> bool {
+    const RESERVED: &[&str] = &["CON", "PRN", "AUX", "NUL"];
+    if p.is_empty() || p == "." || p == ".." || p.ends_with(['.', ' ']) {
+        return false;
+    }
+    if p.chars().any(|c| {
+        c.is_control() || matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
+    }) {
+        return false;
+    }
+    let stem = p
+        .split('.')
+        .next()
+        .unwrap_or(p)
+        .trim_end()
+        .to_ascii_uppercase();
+    let device = RESERVED.contains(&stem.as_str())
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit());
+    !device
 }
 
 fn param_text(v: &serde_json::Value) -> Result<String, String> {
@@ -366,6 +393,31 @@ mod tests {
         assert!(fill_pattern("/video/[id]", &Params::new()).is_err());
         let bad = params(serde_json::json!({"id": "../x"}));
         assert!(fill_pattern("/video/[id]", &bad).is_err());
+        for bad in [
+            "C:", "a:b", "x?", "a*", "a|b", "a<b", "a\"b", "con", "NUL.txt", "com1", "lpt9.md",
+            "a.", "a ", "\u{1}",
+        ] {
+            let p = params(serde_json::json!({ "id": bad }));
+            assert!(fill_pattern("/video/[id]", &p).is_err(), "{bad:?}");
+        }
+        // A catch-all never leaves the output, whatever its segments.
+        for bad in [
+            serde_json::json!(["a", "..", "b"]),
+            serde_json::json!(["C:", "x"]),
+            serde_json::json!("a/../../x"),
+            serde_json::json!("a\\..\\x"),
+            serde_json::json!(["/etc"]),
+        ] {
+            let p = params(serde_json::json!({ "slug": bad }));
+            assert!(fill_pattern("/docs/[...slug]", &p).is_err(), "{p:?}");
+        }
+        for ok in ["caf\u{e9}", "a.b", "v1.2", "com10", "console", "-x_"] {
+            let p = params(serde_json::json!({ "id": ok }));
+            assert_eq!(
+                fill_pattern("/video/[id]", &p).unwrap(),
+                format!("/video/{ok}")
+            );
+        }
         assert_eq!(
             page_params("/docs/[...slug]", "/docs/a/b"),
             params(serde_json::json!({"slug": "a/b"}))

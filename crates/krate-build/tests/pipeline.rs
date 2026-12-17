@@ -785,3 +785,39 @@ export default function Media() {
         "{css}"
     );
 }
+
+/// Builds of one project run one at a time (they share its caches, which a
+/// build prunes): a build waits for the project's lock.
+#[test]
+fn builds_of_one_project_serialize() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("project-lock");
+    link_runtime(&root);
+    let b = builder(&root);
+    std::fs::create_dir_all(root.join(".krate")).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(b.lock_path())
+        .unwrap();
+    held.lock().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let r = root.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(builder(&r).build(&BuildOptions::default()).is_ok());
+    });
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_millis(1500))
+            .is_err(),
+        "the build ran while another held the project lock"
+    );
+    held.unlock().unwrap();
+    assert!(
+        rx.recv_timeout(std::time::Duration::from_secs(120))
+            .unwrap()
+    );
+}

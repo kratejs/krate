@@ -169,6 +169,33 @@ impl Builder {
         }
     }
 
+    /// The project's build lock (`.krate/build.lock`), held while a build
+    /// runs.
+    pub fn lock_path(&self) -> PathBuf {
+        self.root.join(".krate/build.lock")
+    }
+
+    /// Waits for and takes the project's build lock.
+    fn lock(&self) -> Result<std::fs::File, BuildFailure> {
+        let path = self.lock_path();
+        let fail = |e: std::io::Error| -> BuildFailure {
+            vec![Diagnostic::error(format!(
+                "cannot lock {}: {e}",
+                path.display()
+            ))]
+            .into()
+        };
+        std::fs::create_dir_all(path.parent().unwrap_or(&self.root)).map_err(fail)?;
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(fail)?;
+        f.lock().map_err(fail)?;
+        Ok(f)
+    }
+
     /// Where the build may publish: never over the project, its sources,
     /// pages or public files.
     pub fn publish_options(&self, opts: &BuildOptions) -> krate_bundler::publish::PublishOptions {
@@ -216,6 +243,10 @@ impl Builder {
     /// Builds the site into the output directory. On failure the previous
     /// output is left as it was.
     pub fn build(&self, opts: &BuildOptions) -> Result<BuildReport, BuildFailure> {
+        // Builds of one project share its caches (precompressed and image
+        // variants, island renders): they run one at a time, so a cache
+        // prune never removes what a concurrent build just wrote.
+        let _project = self.lock()?;
         let mut timings = Vec::new();
         let t = Instant::now();
         let mut diagnostics = Vec::new();
@@ -799,9 +830,10 @@ pub fn build_day() -> String {
     site::ymd(secs)
 }
 
-/// The last commit date (YYYY-MM-DD) of every file under `dir` that git
-/// knows, by path relative to `root`: one `git log` for the whole
-/// directory. Empty outside a repository or without git.
+/// The last commit date (YYYY-MM-DD, UTC) of every file under `dir` that
+/// git knows, by path relative to `root`: one `git log` for the whole
+/// directory. Empty outside a repository or without git. Paths are read
+/// NUL-separated (`-z`), so names with non-ASCII characters match.
 pub fn git_lastmods(root: &Path, dir: &Path) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let top = std::process::Command::new("git")
@@ -816,7 +848,8 @@ pub fn git_lastmods(root: &Path, dir: &Path) -> BTreeMap<String, String> {
     let log = std::process::Command::new("git")
         .args([
             "log",
-            "--format=%x00%cs",
+            "-z",
+            "--format=%x01%cI",
             "--name-only",
             "--no-renames",
             "--",
@@ -826,12 +859,9 @@ pub fn git_lastmods(root: &Path, dir: &Path) -> BTreeMap<String, String> {
         .output();
     let Ok(log) = log else { return out };
     let root_real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let mut date = String::new();
-    for line in String::from_utf8_lossy(&log.stdout).lines() {
-        if let Some(d) = line.strip_prefix('\0') {
-            date = d.trim().to_owned();
-        } else if !line.trim().is_empty() && !date.is_empty() {
-            let abs = top.join(line.trim());
+    for (date, files) in parse_git_log(&log.stdout) {
+        for f in files {
+            let abs = top.join(f);
             if let Ok(rel) = abs.strip_prefix(&root_real) {
                 out.entry(rel.to_string_lossy().replace('\\', "/"))
                     .or_insert_with(|| date.clone());
@@ -839,6 +869,57 @@ pub fn git_lastmods(root: &Path, dir: &Path) -> BTreeMap<String, String> {
         }
     }
     out
+}
+
+/// `git log -z --format=%x01%cI --name-only` output: per commit, newest
+/// first, its date (UTC day) and files.
+fn parse_git_log(out: &[u8]) -> Vec<(String, Vec<String>)> {
+    let text = String::from_utf8_lossy(out);
+    let mut commits = Vec::new();
+    for chunk in text.split('\u{1}').skip(1) {
+        let mut parts = chunk.split('\0');
+        let Some(date) = parts.next().and_then(utc_day) else {
+            continue;
+        };
+        let files = parts
+            .map(|f| f.trim_start_matches('\n'))
+            .filter(|f| !f.is_empty())
+            .map(str::to_owned)
+            .collect();
+        commits.push((date, files));
+    }
+    commits
+}
+
+/// The UTC day of a strict ISO 8601 time (`2026-12-17T00:30:00+02:00`
+/// gives 2026-12-16).
+fn utc_day(iso: &str) -> Option<String> {
+    let iso = iso.trim();
+    let num = |s: &str| s.parse::<i64>().ok();
+    let (y, mo, d) = (
+        num(iso.get(0..4)?)?,
+        num(iso.get(5..7)?)?,
+        num(iso.get(8..10)?)?,
+    );
+    let (h, mi, se) = (
+        num(iso.get(11..13)?)?,
+        num(iso.get(14..16)?)?,
+        num(iso.get(17..19)?)?,
+    );
+    let zone = iso.get(19..)?;
+    let offset = match zone {
+        "Z" | "" => 0,
+        z => {
+            let sign = match z.as_bytes()[0] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            sign * (num(z.get(1..3)?)? * 3600 + num(z.get(4..6)?)? * 60)
+        }
+    };
+    let days = site::days_from_civil(y, u32::try_from(mo).ok()?, u32::try_from(d).ok()?);
+    Some(site::ymd(days * 86_400 + h * 3600 + mi * 60 + se - offset))
 }
 
 /// @krate/runtime's dist: `KRATE_RUNTIME_DIST`, or the package in the
@@ -858,4 +939,39 @@ pub fn runtime_dist(root: &Path) -> Option<PathBuf> {
         dir = d.parent();
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_dates_are_utc_days_and_paths_are_exact() {
+        assert_eq!(
+            utc_day("2026-12-17T00:30:00+02:00").as_deref(),
+            Some("2026-12-16")
+        );
+        assert_eq!(
+            utc_day("2026-12-31T23:30:00-01:00").as_deref(),
+            Some("2027-01-01")
+        );
+        assert_eq!(
+            utc_day("2026-03-01T12:00:00Z").as_deref(),
+            Some("2026-03-01")
+        );
+        let log = "\u{1}2026-12-17T00:30:00+02:00\0\nsrc/pages/caf\u{e9}.tsx\0src/pages/a b.tsx\0\u{1}2026-01-02T10:00:00+00:00\0\nsrc/pages/x.tsx\0";
+        assert_eq!(
+            parse_git_log(log.as_bytes()),
+            vec![
+                (
+                    "2026-12-16".to_owned(),
+                    vec![
+                        "src/pages/caf\u{e9}.tsx".to_owned(),
+                        "src/pages/a b.tsx".to_owned()
+                    ]
+                ),
+                ("2026-01-02".to_owned(), vec!["src/pages/x.tsx".to_owned()]),
+            ]
+        );
+    }
 }

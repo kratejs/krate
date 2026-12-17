@@ -300,7 +300,9 @@ impl Cache {
         self.used.lock().expect("cache set").insert(name);
     }
 
-    /// Removes the entries this run did not use.
+    /// Removes the entries this run did not use. The caller holds the
+    /// project's build lock (see `Builder::lock_path`), so no other build
+    /// is writing entries meanwhile.
     fn prune(&self) {
         let used = self.used.lock().expect("cache set");
         let Ok(dirs) = std::fs::read_dir(&self.dir) else {
