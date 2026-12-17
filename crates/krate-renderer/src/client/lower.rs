@@ -104,6 +104,7 @@ pub(crate) struct Lower<'a, 's> {
     /// Functions entered since the render region started.
     pub fn_depth_in_render: u32,
     /// Bindings imported from local modules (compiled the same way).
+    pub inherited: FxHashMap<u32, Vec<ClassElement<'a>>>,
     pub row_functions: FxHashMap<SymbolId, Expression<'a>>,
     pub local_imports: FxHashSet<SymbolId>,
     /// Bindings imported from packages (not compiled here).
@@ -170,6 +171,7 @@ impl<'a, 's> Lower<'a, 's> {
             class_depth: 0,
             render_returns: 0,
             fn_depth_in_render: 0,
+            inherited: FxHashMap::default(),
             row_functions: FxHashMap::default(),
             local_imports: FxHashSet::default(),
             package_imports: FxHashSet::default(),

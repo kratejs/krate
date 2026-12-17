@@ -77,7 +77,10 @@ impl<'a> Lower<'a, '_> {
         }
 
         let saved = self.class_this.replace(cx);
-        let body = c.body.body.take_in(&self.g);
+        let mut body = c.body.body.take_in(&self.g);
+        if let Some(inherited) = self.inherited.remove(&c.span.start) {
+            body.extend(inherited);
+        }
         for el in body {
             match el {
                 ClassElement::MethodDefinition(mut m) => {
@@ -152,10 +155,12 @@ impl<'a> Lower<'a, '_> {
                     let value = p.value.take();
                     if p.r#static {
                         match key.as_str() {
-                            "defaultProps" => {
+                            "defaultProps"
+                            | "getDerivedStateFromProps"
+                            | "getDerivedStateFromError" => {
                                 if let Some(v) = value {
                                     let v = self.lowered(v);
-                                    spec.push(self.g.prop("defaultProps", v));
+                                    spec.push(self.g.prop(&key, v));
                                 }
                             }
                             "contextType" => context_type = value,

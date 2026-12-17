@@ -109,9 +109,43 @@ pub fn compile_module(path: &str, source: &str) -> Result<ClientModule, Vec<Diag
     let mutable = scan::mutable_module_bindings(&semantic);
     let contexts = scan::context_bindings(&program, &semantic, &imports);
     let (local_imports, package_imports) = import_bindings(&program);
+    let mut inherited = rustc_hash::FxHashMap::default();
     let mut row_functions = rustc_hash::FxHashMap::default();
     let scope = semantic.scoping();
     for node in semantic.nodes().iter() {
+        if let oxc_ast::AstKind::Class(class) = node.kind()
+            && let Some(Expression::Identifier(id)) = class
+                .heritage
+                .as_ref()
+                .map(|h| h.expression.without_parentheses())
+            && let Some(sym) = id
+                .reference_id
+                .get()
+                .and_then(|r| scope.get_reference(r).symbol_id())
+            && let oxc_ast::AstKind::Class(base) =
+                semantic.nodes().kind(scope.symbol_declaration(sym))
+            && let Some(&pure) = fns.classes.get(&base.span.start)
+        {
+            fns.classes.insert(class.span.start, pure);
+            let mut members = Vec::new();
+            for member in base
+                .body
+                .body
+                .iter()
+                .chain(inherited.get(&base.span.start).into_iter().flatten())
+            {
+                let Some(name) = member.static_name() else {
+                    continue;
+                };
+                if class.body.body.iter().any(|own| {
+                    own.r#static() == member.r#static() && own.static_name().as_ref() == Some(&name)
+                }) {
+                    continue;
+                }
+                members.push(member.clone_in_with_semantic_ids(&alloc));
+            }
+            inherited.insert(class.span.start, members);
+        }
         if let oxc_ast::AstKind::JSXElement(el) = node.kind()
             && node.scope_id() == scope.root_scope_id()
         {
@@ -189,6 +223,7 @@ pub fn compile_module(path: &str, source: &str) -> Result<ClientModule, Vec<Diag
         path,
         source,
     );
+    lw.inherited = inherited;
     lw.row_functions = row_functions;
     lw.local_imports = local_imports;
     lw.package_imports = package_imports;

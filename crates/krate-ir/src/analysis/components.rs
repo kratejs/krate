@@ -350,7 +350,10 @@ pub fn discover<'a>(input: &DiscoverInput<'_, 'a>) -> Components<'a> {
                         Expression::StaticMemberExpression(m) => m.property.name.as_str(),
                         _ => "",
                     };
-                    if matches!(name, "Component" | "PureComponent") {
+                    let inherited = matches!(sup.without_parentheses(), Expression::Identifier(id)
+                        if id.reference_id.get().and_then(|r| scoping.get_reference(r).symbol_id())
+                            .is_some_and(|sym| out.classes.iter().any(|base| base.symbol == Some(sym))));
+                    if matches!(name, "Component" | "PureComponent") || inherited {
                         out.classes.push(ClassComponent {
                             name: c.id.as_ref().map_or("", |i| i.name.as_str()),
                             class: c,

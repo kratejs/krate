@@ -1024,3 +1024,56 @@ export default function Page(){
         assert_clean(&result);
     }
 }
+
+#[test]
+fn static_field_and_inherited_error_boundaries_catch_browser_errors() {
+    if !ready() {
+        return;
+    }
+    let root = project("inherited-boundary");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import {Component} from 'react';
+class Base extends Component {
+  state = {failed:false};
+  static getDerivedStateFromError = () => ({failed:true});
+  render(){return this.state.failed ? <b>caught</b> : this.props.children}
+}
+class Derived extends Base {}
+function Child(){throw new Error('test failure')}
+export default function Page(){return <main><Base><Child/></Base><Derived><Child/></Derived></main>}"#,
+    );
+    let cfg = config(&root);
+    build(&cfg).unwrap();
+    let html = read(&root, "dist/index.html");
+    assert_eq!(html.matches("<b>caught</b>").count(), 2, "{html}");
+    if let Some(browser) = browser() {
+        let result = smoke(
+            &cfg,
+            &browser,
+            serde_json::json!([{"path":"/","steps":[
+                {"eval":"Array.from(document.querySelectorAll('main b'), x => x.textContent)","is":["caught","caught"]}
+            ]}]),
+        );
+        assert_eq!(result["/"]["failures"], serde_json::json!([]), "{result}");
+        let messages = result["/"]["errors"].as_array().unwrap();
+        assert_eq!(messages.len(), 4, "{result}");
+        for (pair, name) in messages.chunks_exact(2).zip(["Base", "Derived"]) {
+            assert!(
+                pair[0]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("console: Error: test failure"),
+                "{result}"
+            );
+            assert!(
+                pair[1]
+                    .as_str()
+                    .unwrap()
+                    .ends_with(&format!("boundary you provided, {name}.")),
+                "{result}"
+            );
+        }
+    }
+}
