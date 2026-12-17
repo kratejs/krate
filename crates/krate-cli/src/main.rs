@@ -2,6 +2,7 @@
 
 mod build;
 mod configcmd;
+mod dev;
 mod serve;
 
 use std::env;
@@ -54,6 +55,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "build" => build::run(&args),
+        "dev" => dev::run(&args),
         "config" => configcmd::run(&args),
         "serve" | "preview" | "start" => serve::run(&args),
         other if COMMANDS.contains(&other) => {
