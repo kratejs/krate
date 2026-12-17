@@ -509,6 +509,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             Api::Show => Some(Special::Show),
             Api::For => Some(Special::For),
             Api::Builtin(k) => Some(Special::Builtin(k)),
+            Api::Slot => Some(Special::Slot),
             _ => None,
         };
         if let Some(s) = special {

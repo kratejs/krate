@@ -29,6 +29,8 @@ pub(crate) enum Special {
     Show,
     For,
     Builtin(BuiltinKind),
+    /// `Slot` (asChild).
+    Slot,
     /// Where a layout renders the page below it.
     PageSlot,
     /// A `lazy(load)` component (an index into [`HostState::lazies`]).

@@ -544,6 +544,7 @@ impl<'a> Lowerer<'a, '_> {
                 Special::Consumer(c) => Tag::Consumer(c),
                 Special::Fragment => Tag::Fragment,
                 Special::Show => Tag::Show,
+                Special::Slot => Tag::Slot,
                 Special::For => Tag::For,
                 Special::Builtin(k) => Tag::Builtin(k),
                 Special::PageSlot => Tag::Unknown("the page slot is not a component".into()),
