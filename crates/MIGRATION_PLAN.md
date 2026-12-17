@@ -1011,6 +1011,52 @@ Method:
   stages AND `pnpm test:collections <krate-rs>` passes **13/13** stages, and
   `krate-rs build packages/web` succeeds (moved from Stage 7: it needs
   Markdown, the docs plugin and content collections).
+- **Status (2026-12-17):** done apart from the standalone control.
+  - **Collections control:** 13/13.
+  - **`packages/web`:** builds in about 4 s (Go: 12.5 s), with the same 145
+    routes. `llms.txt`, `llms-full.txt`, `sitemap.xml`, `robots.txt` and
+    `feed.xml` are byte-identical. Pagefind indexes the same 119 pages.
+    - DOM comparison: 91/145 pages are equivalent to Go's.
+    - 42 more differ only in the table of contents. Go misses some
+      headings; Rust's matches the Markdown.
+    - The rest are renderer differences on demo pages.
+  - **`examples/`:** all 51 built routes hydrate cleanly in Chromium,
+    including the Markdown, docs and collection pages.
+  - **1000 pages:** cold builds take 2.17-2.52 s (Go 1.72-1.85 s). Warm
+    builds take 0.78-1.00 s (Go 0.81-0.89 s).
+  - **Review:** the post-Stage 5 work (Stages 6-8, the hydration fixes and
+    runtime changes) was reviewed in three areas, and all 32 findings are
+    fixed with regression tests. The fixes include:
+    - island keys and CSS `url()` assets on page and bundle cache hits;
+    - publishing that keeps carried user files when a swap fails;
+    - file modes 0644;
+    - icon and missing-image cache inputs, and a cache object sweep;
+    - `<noscript>`/`itemProp` metadata hoisting;
+    - error boundaries retrying their children in the browser;
+    - dynamic built-in tags after hydration;
+    - evaluator callback aliasing.
+
+    Warm-build tests (`crates/krate-build/tests/pipeline/warm.rs`) build
+    twice into one cache.
+  - **Gates at 1c02711a:**
+    - 476 Rust tests pass (4 ignored corpus tests) with Chromium and
+      `KRATE_REQUIRE_E2E=1`;
+    - runtime Vitest 577 pass;
+    - `pnpm test:js`, `pnpm typecheck`, `pnpm lint`, clippy and fmt are
+      clean;
+    - Go's browser tests are unchanged (conformance and trimmed runtime
+      pass; React differential 173/181, 8 P2).
+  - **Standalone control:** open, needs a decision. It requires published
+    bytes identical to Go's, but Rust's layout differs by design
+    (`assets/*-hash.js`, extra `.br`/`.gz`, `.krate/publish.json`).
+    - With the `check` stage skipped, exit codes, unchanged inputs and
+      messages match on 10 of 11 stages.
+    - Still different: `krate check` (Stage 11), the invalid-content
+      error wording, and Go emptying `dist` after a failed build while
+      Rust keeps the previous output.
+    - Both controls need `KRATE_RUNTIME_DIST` for projects outside the
+      repo. Go falls back to `packages/runtime/dist` relative to the
+      working directory.
 
 ### Stage 9: Production Server, SSR / ISR / Streaming / PPR & API Sidecars
 - **Crates:** `krate-build` (`serve`).
