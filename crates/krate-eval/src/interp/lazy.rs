@@ -247,6 +247,27 @@ impl<'a> Evaluator<'a, '_> {
             .semantic()
             .nodes()
             .kind(scoping.symbol_declaration(sym));
+        // A TypeScript enum: its members, in order (numbers count up from
+        // the last one; numeric members map back to their names).
+        if let AstKind::TSEnumDeclaration(e) = decl_kind
+            && !e.declare
+            && !scoping.symbol_is_mutated(sym)
+        {
+            self.lazy.insert((self.cur, sym), None);
+            let v = self.eval_enum(e).unwrap_or(Value::Unknown);
+            self.lazy.insert((self.cur, sym), Some(v.clone()));
+            return Ok(v);
+        }
+        // A namespace of exported consts and functions.
+        if let AstKind::TSNamespaceDeclaration(n) = decl_kind
+            && !n.declare
+            && !scoping.symbol_is_mutated(sym)
+        {
+            self.lazy.insert((self.cur, sym), None);
+            let v = self.eval_namespace(n).unwrap_or(Value::Unknown);
+            self.lazy.insert((self.cur, sym), Some(v.clone()));
+            return Ok(v);
+        }
         if flags.contains(SymbolFlags::Function) {
             if let AstKind::Function(f) = decl_kind
                 && f.body.is_some()
@@ -268,9 +289,9 @@ impl<'a> Evaluator<'a, '_> {
                 && c.r#type == ClassType::ClassDeclaration
                 && !c.declare
                 && !scoping.symbol_is_mutated(sym)
-                && self.references_follow(sym, c.span.end)
+                && self.references_follow_except(sym, c.span.end, c.span)
                 && (self.only_constructed(sym, c)
-                    || (self.scope_is_mutation_free(self.declaring_scope_span(sym))
+                    || (self.scope_is_mutation_free_except(self.declaring_scope_span(sym), c.span)
                         && self.aliases_safe(sym)))
             {
                 self.lazy.insert((self.cur, sym), None);
@@ -308,6 +329,12 @@ impl<'a> Evaluator<'a, '_> {
                 let stable = v.is_primitive()
                     || v.is_unknown()
                     || (self.is_stable(sym) && !self.factory_state_used(sym, init))
+                    || (self.self_contained(init)
+                        && self.aliases_safe(sym)
+                        && self.scope_has_no_member_writes(self.declaring_scope_span(sym))
+                        && !(self.scoping().symbol_scope_id(sym)
+                            == self.scoping().root_scope_id()
+                            && !self.module_rec(self.cur).unsafe_exports.is_empty()))
                     || (matches!(&v, Value::Object(o) if o.jsx().is_some())
                         && self.aliases_safe(sym))
                     || self.read_only_literal_array(sym, init);
@@ -323,6 +350,142 @@ impl<'a> Evaluator<'a, '_> {
                 Ok(Value::Unknown)
             }
         }
+    }
+
+    /// Whether an initializer depends on nothing but itself: literals,
+    /// callbacks written in it, its own parameters, builtin methods and
+    /// pure global functions (`[3, 1, 2].map((x) => ({ id: x }))`).
+    fn self_contained(&self, init: &Expression<'a>) -> bool {
+        let span = init.span();
+        let scoping = self.scoping();
+        let inside = |s: Span| s.start >= span.start && s.end <= span.end;
+        const GLOBALS: &[&str] = &[
+            "Math",
+            "JSON",
+            "Object",
+            "Array",
+            "String",
+            "Number",
+            "Boolean",
+            "undefined",
+            "NaN",
+            "Infinity",
+        ];
+        self.semantic().nodes().iter().all(|node| {
+            let kind = node.kind();
+            if !inside(kind.span()) {
+                return true;
+            }
+            match kind {
+                AstKind::IdentifierReference(id) => match id
+                    .reference_id
+                    .get()
+                    .and_then(|r| scoping.get_reference(r).symbol_id())
+                {
+                    Some(sym) => inside(scoping.symbol_span(sym)),
+                    None => GLOBALS.contains(&id.name.as_str()),
+                },
+                AstKind::CallExpression(c) => match c.callee.without_parentheses() {
+                    Expression::StaticMemberExpression(m) => {
+                        BUILTIN_METHODS.contains(&m.property.name.as_str())
+                            || matches!(m.object.without_parentheses(), Expression::Identifier(o)
+                                if GLOBALS.contains(&o.name.as_str()))
+                    }
+                    Expression::Identifier(f) => {
+                        matches!(f.name.as_str(), "String" | "Number" | "Boolean")
+                    }
+                    _ => false,
+                },
+                AstKind::NewExpression(_)
+                | AstKind::AssignmentExpression(_)
+                | AstKind::UpdateExpression(_)
+                | AstKind::TaggedTemplateExpression(_) => false,
+                _ => true,
+            }
+        })
+    }
+
+    fn eval_enum(&mut self, e: &'a TSEnumDeclaration<'a>) -> Option<Value<'a>> {
+        let env = self.root_env();
+        let mut entries: Vec<(String, Value<'a>)> = Vec::new();
+        let mut reverse: Vec<(String, Value<'a>)> = Vec::new();
+        let mut next = 0.0f64;
+        for m in &e.body.members {
+            let name = match &m.id {
+                TSEnumMemberName::Identifier(i) => i.name.to_string(),
+                TSEnumMemberName::String(s) | TSEnumMemberName::ComputedString(s) => {
+                    s.value.as_str()?.to_owned()
+                }
+                TSEnumMemberName::ComputedTemplateString(_) => return None,
+            };
+            let v = match &m.initializer {
+                None => Value::Number(next),
+                Some(init) => {
+                    // Earlier members are read by name.
+                    let scope = self.new_scope(&env);
+                    for (k, v) in &entries {
+                        if let Some(sym) = self
+                            .scoping()
+                            .find_binding(e.body.scope_id.get()?, k.as_str().into())
+                        {
+                            scope.declare(sym, Some(v.clone()), false);
+                        }
+                    }
+                    self.eval_expr(init, &scope).ok()?
+                }
+            };
+            match &v {
+                Value::Number(n) => {
+                    next = n + 1.0;
+                    reverse.push((crate::number::to_js_string(*n), Value::str(name.clone())));
+                }
+                Value::String(_) => {}
+                _ => return None,
+            }
+            entries.push((name, v));
+        }
+        entries.extend(reverse);
+        Some(self.object(entries))
+    }
+
+    fn eval_namespace(&mut self, n: &'a TSNamespaceDeclaration<'a>) -> Option<Value<'a>> {
+        let TSNamespaceDeclarationBody::TSModuleBlock(block) = &n.body else {
+            return None;
+        };
+        let env = self.root_env();
+        let mut entries: Vec<(String, Value<'a>)> = Vec::new();
+        for stmt in &block.body {
+            let Statement::ExportDeclaration(x) = stmt else {
+                // Only exported members; anything else could run code.
+                match stmt {
+                    Statement::FunctionDeclaration(_)
+                    | Statement::TSTypeAliasDeclaration(_)
+                    | Statement::TSInterfaceDeclaration(_) => continue,
+                    _ => return None,
+                }
+            };
+            match &x.declaration {
+                Declaration::VariableDeclaration(v) if v.kind == VariableDeclarationKind::Const => {
+                    for d in &v.declarations {
+                        let BindingPattern::BindingIdentifier(id) = &d.id else {
+                            return None;
+                        };
+                        let value = self.eval_expr(d.init.as_ref()?, &env).ok()?;
+                        if !value.is_primitive() {
+                            return None;
+                        }
+                        entries.push((id.name.to_string(), value));
+                    }
+                }
+                Declaration::FunctionDeclaration(f) => {
+                    let id = f.id.as_ref()?;
+                    let v = self.make_closure(FuncNode::Function(f.as_ref()), &env, None);
+                    entries.push((id.name.to_string(), v));
+                }
+                _ => return None,
+            }
+        }
+        Some(self.object(entries))
     }
 
     fn eval_lazy_declarator(
@@ -354,27 +517,28 @@ impl<'a> Evaluator<'a, '_> {
             .all(|r| nodes.kind(r.node_id()).span().start >= end)
     }
 
-    /// A class without a superclass or static members that is only ever
-    /// instantiated (`new A(...)`): nothing can change what it is, so the
-    /// rest of its scope need not be free of mutation.
+    /// A class without a superclass or static blocks that is only ever
+    /// instantiated outside its own body (`new A(...)`): nothing else can
+    /// change what it is, so the rest of its scope need not be free of
+    /// mutation.
     fn only_constructed(&self, sym: SymbolId, c: &Class<'a>) -> bool {
         if c.heritage.is_some()
             || !c.decorators.is_empty()
-            || c.body.body.iter().any(|e| match e {
-                ClassElement::StaticBlock(_) => true,
-                ClassElement::MethodDefinition(m) => m.r#static,
-                ClassElement::PropertyDefinition(p) => p.r#static,
-                ClassElement::AccessorProperty(a) => a.r#static,
-                ClassElement::TSIndexSignature(_) => false,
-            })
+            || c.body
+                .body
+                .iter()
+                .any(|e| matches!(e, ClassElement::StaticBlock(_)))
         {
             return false;
         }
+        // Its own body (a static counter, say) runs through the evaluator
+        // on the one class object; elsewhere it is only instantiated.
         let nodes = self.semantic().nodes();
         self.scoping().get_resolved_references(sym).all(|r| {
             let id = r.node_id();
             let span = nodes.kind(id).span();
-            matches!(nodes.parent_kind(id), AstKind::NewExpression(n) if n.callee.span() == span)
+            (span.start >= c.span.start && span.end <= c.span.end)
+                || matches!(nodes.parent_kind(id), AstKind::NewExpression(n) if n.callee.span() == span)
         })
     }
 
@@ -418,6 +582,16 @@ impl<'a> Evaluator<'a, '_> {
             let name = m.property.name.as_str();
             matches!(nodes.parent_kind(nodes.parent_id(id)), AstKind::CallExpression(c) if c.callee.span() == m.span)
                 && !BUILTIN_METHODS.contains(&name)
+        })
+    }
+
+    /// [`Self::references_follow`], not counting references inside
+    /// `except` (a class's own body runs after the class exists).
+    fn references_follow_except(&self, sym: SymbolId, end: u32, except: Span) -> bool {
+        let nodes = self.semantic().nodes();
+        self.scoping().get_resolved_references(sym).all(|r| {
+            let s = nodes.kind(r.node_id()).span();
+            s.start >= end || (s.start >= except.start && s.end <= except.end)
         })
     }
 
@@ -554,44 +728,86 @@ impl<'a> Evaluator<'a, '_> {
     }
 
     fn scope_is_mutation_free(&self, span: Span) -> bool {
+        self.scope_is_mutation_free_except(span, Span::default())
+    }
+
+    fn scope_is_mutation_free_except(&self, span: Span, except: Span) -> bool {
+        self.mutation_scan(span, except, true)
+    }
+
+    /// No member writes, deletes or mutating calls in the scope (writes
+    /// to other variables, `++n` in a counter, do not count).
+    fn scope_has_no_member_writes(&self, span: Span) -> bool {
+        self.mutation_scan(span, Span::default(), false)
+    }
+
+    /// [`Self::scope_is_mutation_free`], not counting what `except` (a
+    /// class's own body, which runs through the evaluator) writes.
+    fn mutation_scan(&self, span: Span, except: Span, identifier_writes: bool) -> bool {
         let inside = |s: Span| s.start >= span.start && s.end <= span.end;
+        let excepted =
+            |s: Span| !except.is_empty() && s.start >= except.start && s.end <= except.end;
+        // Without identifier writes: a write to `this` or to a class's own
+        // statics changes that class's objects, not a value read elsewhere.
+        let scoping = self.scoping();
+        let own = |o: &Expression<'a>| {
+            !identifier_writes
+                && match o.without_parentheses() {
+                    Expression::ThisExpression(_) => true,
+                    Expression::Identifier(id) => id
+                        .reference_id
+                        .get()
+                        .and_then(|r| scoping.get_reference(r).symbol_id())
+                        .is_some_and(|s| scoping.symbol_flags(s).contains(SymbolFlags::Class)),
+                    _ => false,
+                }
+        };
         for node in self.semantic().nodes().iter() {
             let kind = node.kind();
-            if !inside(kind.span()) {
+            if !inside(kind.span()) || excepted(kind.span()) {
                 continue;
             }
             let mutation = match kind {
                 // Replaying a factory loses writes made by earlier calls,
                 // including implicit calls through getters and setters.
-                AstKind::IdentifierReference(id) => id.reference_id.get().is_some_and(|rid| {
-                    let scopes = self.scoping();
-                    let reference = scopes.get_reference(rid);
-                    reference.is_write()
-                        && reference.symbol_id().is_some_and(|sym| {
-                            scopes
-                                .scope_ancestors(reference.scope_id())
-                                .take_while(|&s| s != scopes.symbol_scope_id(sym))
-                                .any(|s| scopes.scope_flags(s).is_function())
+                AstKind::IdentifierReference(id) => {
+                    identifier_writes
+                        && id.reference_id.get().is_some_and(|rid| {
+                            let scopes = self.scoping();
+                            let reference = scopes.get_reference(rid);
+                            reference.is_write()
+                                && reference.symbol_id().is_some_and(|sym| {
+                                    scopes
+                                        .scope_ancestors(reference.scope_id())
+                                        .take_while(|&s| s != scopes.symbol_scope_id(sym))
+                                        .any(|s| scopes.scope_flags(s).is_function())
+                                })
                         })
-                }),
+                }
                 AstKind::AssignmentExpression(a) => match &a.left {
                     AssignmentTarget::AssignmentTargetIdentifier(_) => false,
                     AssignmentTarget::StaticMemberExpression(m) => {
                         !self.is_constructor_this_write(node.id(), Some(&m.object))
+                            && !own(&m.object)
                     }
                     AssignmentTarget::ComputedMemberExpression(m) => {
                         !self.is_constructor_this_write(node.id(), Some(&m.object))
+                            && !own(&m.object)
                     }
+                    AssignmentTarget::PrivateFieldExpression(m) => !own(&m.object),
                     _ => true,
                 },
                 AstKind::UpdateExpression(u) => match &u.argument {
                     SimpleAssignmentTarget::AssignmentTargetIdentifier(_) => false,
                     SimpleAssignmentTarget::StaticMemberExpression(m) => {
                         !self.is_constructor_this_write(node.id(), Some(&m.object))
+                            && !own(&m.object)
                     }
                     SimpleAssignmentTarget::ComputedMemberExpression(m) => {
                         !self.is_constructor_this_write(node.id(), Some(&m.object))
+                            && !own(&m.object)
                     }
+                    SimpleAssignmentTarget::PrivateFieldExpression(m) => !own(&m.object),
                     _ => true,
                 },
                 AstKind::UnaryExpression(u) => {

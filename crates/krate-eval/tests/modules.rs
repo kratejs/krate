@@ -333,3 +333,13 @@ fn private_reducer_with_mutating_projection_invalidates_rows() {
     ]);
     assert!(out.starts_with('<'), "{out}");
 }
+
+#[test]
+fn typescript_enums_namespaces_and_private_fields() {
+    let lib = "export enum Color { Red = 'red', Green = 'green' }\nexport const enum Num { A = 1, B = A * 2, C }\nexport namespace Geo { export const PI2 = Math.PI * 2; export function area(r) { return Math.PI * r * r; } }\nexport function counter() { let n = 0; return { inc: () => ++n, get value() { return n; } }; }\nexport const items = [3, 1, 2].map((x) => ({ id: x, label: `item-${x}` }));\nexport class Box { #v; static count = 0; constructor(v) { this.#v = v; Box.count++; } get v() { return this.#v; } }";
+    let page = "import { Color, Num, Geo, items, Box } from './lib';\n(() => { const b = new Box(42); new Box('x'); return [Color.Red, Num.B, Num.C, Num[2], Geo.PI2.toFixed(3), Geo.area(1).toFixed(2), items.map((i) => i.label).join(','), b.v, Box.count, Object.keys(b)]; })()";
+    assert_eq!(
+        run(&[("page", page), ("lib", lib)]),
+        r#"["red",2,3,"B","6.283","3.14","item-3,item-1,item-2",42,2,[]]"#
+    );
+}

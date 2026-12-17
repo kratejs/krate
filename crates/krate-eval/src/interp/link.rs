@@ -173,6 +173,12 @@ impl<'a> Exports<'a> {
                         .push((e.id.name.as_str(), ExportTarget::Local(sym)));
                 }
             }
+            Declaration::TSNamespaceDeclaration(n) => {
+                if let Some(sym) = n.id.symbol_id.get() {
+                    self.names
+                        .push((n.id.name.as_str(), ExportTarget::Local(sym)));
+                }
+            }
             _ => {}
         }
     }

@@ -380,7 +380,7 @@ impl<'a> Evaluator<'a, '_> {
                 Ok(JsStr::from(crate::number::to_js_string(n.value)))
             }
             PropertyKey::StaticBigIntLiteral(b) => Ok(JsStr::Borrowed(b.value.as_str())),
-            PropertyKey::PrivateIdentifier(_) => Err(self.decline("private name")),
+            PropertyKey::PrivateIdentifier(p) => Ok(private_key(p.name.as_str())),
             _ => {
                 let e = key.as_expression().expect("computed key");
                 let v = self.eval_expr(e, env)?;
@@ -576,9 +576,7 @@ impl<'a> Evaluator<'a, '_> {
         let (object, optional) = match m {
             MemberExpression::StaticMemberExpression(s) => (&s.object, s.optional),
             MemberExpression::ComputedMemberExpression(c) => (&c.object, c.optional),
-            MemberExpression::PrivateFieldExpression(_) => {
-                return Err(self.decline("private field"));
-            }
+            MemberExpression::PrivateFieldExpression(p) => (&p.object, p.optional),
         };
         if let Expression::Super(_) = object {
             let key = self.member_key(m, env)?;
@@ -607,7 +605,7 @@ impl<'a> Evaluator<'a, '_> {
                 let k = self.eval_expr(&c.expression, env)?;
                 self.to_property_key(&k)
             }
-            MemberExpression::PrivateFieldExpression(_) => Err(self.decline("private field")),
+            MemberExpression::PrivateFieldExpression(p) => Ok(private_key(p.field.name.as_str())),
         }
     }
 
@@ -1285,4 +1283,15 @@ impl From<Abort<'_>> for super::Decline {
             },
         }
     }
+}
+
+/// The key a private member (`#name`) is stored under: hidden from
+/// enumeration (see [`is_private_key`]) and from string keys a program can
+/// write.
+pub(crate) fn private_key<'a>(name: &str) -> JsStr<'a> {
+    JsStr::from(format!("\0#{name}"))
+}
+
+pub(crate) fn is_private_key(key: &str) -> bool {
+    key.starts_with("\0#")
 }

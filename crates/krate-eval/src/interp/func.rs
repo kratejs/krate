@@ -485,7 +485,11 @@ impl<'a> Evaluator<'a, '_> {
                 None => Value::Undefined,
             };
             self.writable(target)?;
-            self.define(target, key, v)?;
+            let private = super::expr::is_private_key(key.as_str());
+            self.define(target, key.clone(), v)?;
+            if private && let Some(p) = target.borrow_mut().props.get_mut(&key) {
+                p.enumerable = false;
+            }
         }
         Ok(())
     }
@@ -717,7 +721,11 @@ impl<'a> Evaluator<'a, '_> {
                         Some(e) => self.eval_named(e, &senv, key.clone())?,
                         None => Value::Undefined,
                     };
-                    self.define(&f, key, v)?;
+                    let private = super::expr::is_private_key(key.as_str());
+                    self.define(&f, key.clone(), v)?;
+                    if private && let Some(p) = f.borrow_mut().props.get_mut(&key) {
+                        p.enumerable = false;
+                    }
                 }
                 Static::Block(b) => {
                     self.declare_scope(b.scope_id.get(), &senv);
