@@ -128,7 +128,7 @@ pub fn compile_module(path: &str, source: &str) -> Result<ClientModule, Vec<Diag
     if !runtime.is_empty() {
         let names: Vec<(String, String)> = runtime
             .iter()
-            .map(|n| (n.clone(), format!("${n}")))
+            .map(|n| (n.clone(), format!("{}{n}", lw.prefix)))
             .collect();
         let refs: Vec<(&str, &str)> = names
             .iter()
@@ -139,7 +139,7 @@ pub fn compile_module(path: &str, source: &str) -> Result<ClientModule, Vec<Diag
     if !client.is_empty() {
         let names: Vec<(String, String)> = client
             .iter()
-            .map(|n| (n.clone(), format!("$${n}")))
+            .map(|n| (n.clone(), format!("{}${n}", lw.prefix)))
             .collect();
         let refs: Vec<(&str, &str)> = names
             .iter()
@@ -152,6 +152,23 @@ pub fn compile_module(path: &str, source: &str) -> Result<ClientModule, Vec<Diag
     body.extend(program.body.drain(..));
     program.body = body;
     let code = Codegen::new().build(&program).code;
+    let output = Parser::new(&alloc, &code, SourceType::mjs()).parse();
+    let mut diagnostics_out = output.diagnostics;
+    if !diagnostics_out.has_errors() {
+        diagnostics_out = SemanticBuilder::new()
+            .with_check_syntax_error(true)
+            .build(&output.program)
+            .diagnostics;
+    }
+    if diagnostics_out.has_errors() {
+        return Err(diagnostics_out
+            .errors()
+            .map(|e| {
+                Diagnostic::error(format!("{path}: invalid generated module: {}", e.message))
+                    .with_code("KR5004")
+            })
+            .collect());
+    }
     Ok(ClientModule {
         code,
         runtime,

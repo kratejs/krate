@@ -95,6 +95,7 @@ pub(crate) struct Lower<'a, 's> {
     pub path: &'s str,
     pub source: &'s str,
     uid: u32,
+    pub(super) prefix: String,
     /// Set while lowering a class component's render (reads of `this`
     /// are dynamic).
     pub class_depth: u32,
@@ -138,7 +139,19 @@ impl<'a, 's> Lower<'a, 's> {
         path: &'s str,
         source: &'s str,
     ) -> Self {
+        let depth = scoping
+            .symbol_names()
+            .chain(
+                scoping
+                    .root_unresolved_references()
+                    .keys()
+                    .map(|name| name.as_str()),
+            )
+            .map(|name| name.bytes().take_while(|&b| b == b'$').count())
+            .max()
+            .unwrap_or_default();
         Lower {
+            prefix: "$".repeat(depth + 1),
             g,
             scoping,
             imports,
@@ -171,19 +184,19 @@ impl<'a, 's> Lower<'a, 's> {
     /// A runtime export, imported as `$name`.
     pub fn rt(&mut self, name: &'static str) -> Expression<'a> {
         self.runtime.insert(name);
-        self.g.id(&format!("${name}"))
+        self.g.id(&format!("{}{name}", self.prefix))
     }
 
     /// A client helper, imported as `$$name`.
     pub fn cl(&mut self, name: &'static str) -> Expression<'a> {
         self.client.insert(name);
-        self.g.id(&format!("$${name}"))
+        self.g.id(&format!("{}${name}", self.prefix))
     }
 
     /// A fresh local name.
     pub fn fresh(&mut self, base: &str) -> Ident<'a> {
         self.uid += 1;
-        self.g.ident(&format!("${base}{}", self.uid))
+        self.g.ident(&format!("{}{base}{}", self.prefix, self.uid))
     }
 
     pub fn symbol_of(&self, id: &IdentifierReference<'a>) -> Option<SymbolId> {

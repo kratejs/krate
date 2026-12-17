@@ -362,7 +362,7 @@ impl<'a> Lower<'a, '_> {
     }
 
     pub fn member_local(&mut self, key: &str) -> Ident<'a> {
-        self.g.ident(&format!("$m_{key}"))
+        self.g.ident(&format!("{}m_{key}", self.prefix))
     }
 
     fn assign(&self, target: Expression<'a>, value: Expression<'a>) -> Statement<'a> {
@@ -409,7 +409,9 @@ impl<'a> Lower<'a, '_> {
                         );
                         return false;
                     }
-                    _ if self.class_members.contains(key) => self.g.id(&format!("$m_{key}")),
+                    _ if self.class_members.contains(key) => {
+                        self.g.id(&format!("{}m_{key}", self.prefix))
+                    }
                     _ => self.g.member(self.g.id(cx.this.as_str()), key),
                 };
                 *e = new;
