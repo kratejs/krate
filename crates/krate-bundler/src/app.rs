@@ -1469,6 +1469,13 @@ fn compile_page(
                 (scope_css, scope_aria) = crate::scope_parts::stylesheet(&ir.css_scopes);
                 client_static = !client_work && !ir.needs_client();
             }
+            // A default export that is not a component the build can run
+            // (a function that only throws, say) renders in the browser,
+            // as Go's build leaves it.
+            Err(krate_ir::CompileError::NoEntry { .. })
+                if krate_frontend::graph::module_info(m.program, m.source, m.path)
+                    .exports
+                    .has_default => {}
             Err(e) => diagnostics.push(Diagnostic::error(e.to_string()).with_span(
                 page.source.to_string_lossy(),
                 0,

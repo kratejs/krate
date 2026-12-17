@@ -403,6 +403,7 @@ impl Builder {
         };
         timings.push(("content", t.elapsed()));
         let t = Instant::now();
+        diagnostics.extend(unsupported_config(&self.config));
         if self.config.sourcemap {
             diagnostics.push(
                 Diagnostic::error(
@@ -1815,4 +1816,62 @@ mod tests {
             ]
         );
     }
+}
+
+/// Config keys the Go build reads that krate-rs accepts but does not act
+/// on yet: each one set gets a warning instead of being dropped silently.
+const UNSUPPORTED_CONFIG: &[(&str, &str)] = &[
+    (
+        "plugins",
+        "build plugins run in a later stage of the Rust build",
+    ),
+    (
+        "markdown.plugins",
+        "Markdown plugins run in a later stage of the Rust build",
+    ),
+    ("i18n", "localised routes are not built yet"),
+    ("compat", "the legacy-browser build is not made yet"),
+    (
+        "deploy",
+        "deploy adapters come in a later stage of the Rust build",
+    ),
+    ("auth", "the auth routes are not built yet"),
+    (
+        "checks",
+        "quality checks come in a later stage of the Rust build",
+    ),
+    (
+        "prefetch",
+        "links prefetch on hover and focus; other prefetch modes are not supported yet",
+    ),
+];
+
+fn unsupported_config(config: &Config) -> Vec<Diagnostic> {
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&config.to_json()) else {
+        return Vec::new();
+    };
+    let set = |v: &serde_json::Value| match v {
+        serde_json::Value::Null => false,
+        serde_json::Value::Array(a) => !a.is_empty(),
+        serde_json::Value::Object(o) => !o.is_empty(),
+        serde_json::Value::String(s) => !s.is_empty(),
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::Number(_) => true,
+    };
+    UNSUPPORTED_CONFIG
+        .iter()
+        .filter(|(key, _)| {
+            key.split('.')
+                .try_fold(&json, |v, k| v.get(k))
+                .is_some_and(set)
+        })
+        .map(|(key, why)| {
+            Diagnostic::error(format!(
+                "krate.config.ts sets `{key}`, which krate-rs does not support yet; it was ignored"
+            ))
+            .with_severity(Severity::Warning)
+            .with_span("krate.config.ts", 0, 0)
+            .with_hint(*why)
+        })
+        .collect()
 }

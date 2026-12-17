@@ -269,7 +269,15 @@ fn list_key(cx: &mut Cx<'_>, c: &CallExpression<'_>, semantic: &Semantic<'_>) {
     let Expression::StaticMemberExpression(m) = c.callee.without_parentheses() else {
         return;
     };
-    if m.property.name != "map" || c.arguments.len() != 1 || fixed_array(&m.object, semantic) {
+    // Rows of a list that changes (a signal read, `items().map`); lists
+    // over values fixed at build time never reorder.
+    let reads_signal = matches!(m.object.without_parentheses(),
+        Expression::CallExpression(g) if g.arguments.is_empty() && matches!(g.callee, Expression::Identifier(_)));
+    if m.property.name != "map"
+        || c.arguments.len() != 1
+        || fixed_array(&m.object, semantic)
+        || !reads_signal
+    {
         return;
     }
     let Some(Expression::ArrowFunctionExpression(f)) =
@@ -325,7 +333,7 @@ mod tests {
         let src = r#"import { useLayoutEffect, useState } from 'react';
 export default function P(props) {
   useLayoutEffect(() => {});
-  return <main id="a" id="b"><a href="/x">x</a><img src="/sub/y.png"/><NotDefined/><Link href="/z">z</Link>{props.items.map((i) => <li>{i}</li>)}{[1, 2].map((i) => <b>{i}</b>)}</main>;
+  return <main id="a" id="b"><a href="/x">x</a><img src="/sub/y.png"/><NotDefined/><Link href="/z">z</Link>{props.items.map((x) => <s>{x}</s>)}{items().map((i) => <li>{i}</li>)}{[1, 2].map((i) => <b>{i}</b>)}{props.rows.map((r) => <i>{r}</i>)}</main>;
 }"#;
         let got = codes(src, "/sub");
         assert!(

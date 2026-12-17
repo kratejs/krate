@@ -16,6 +16,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use arcstr::ArcStr;
@@ -210,7 +211,7 @@ async fn generate(req: BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
     let fail = |e| {
         let mut own = std::mem::take(&mut *errors.lock().expect("errors"));
         if own.is_empty() {
-            own = to_diagnostics(e);
+            own = to_diagnostics(e, &req.cwd);
         }
         own
     };
@@ -276,7 +277,7 @@ async fn generate(req: BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
                     | rolldown_error::EventKind::ConfigurationFieldConflict
             )
         })
-        .map(|w| Diagnostic::error(w.to_string()).with_severity(krate_diag::Severity::Warning))
+        .map(|w| to_diagnostic(w, &req.cwd).with_severity(krate_diag::Severity::Warning))
         .collect();
     Ok(BundleOutput {
         files,
@@ -285,16 +286,130 @@ async fn generate(req: BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
     })
 }
 
-fn to_diagnostics(e: rolldown_error::BatchedBuildDiagnostic) -> Vec<Diagnostic> {
+fn to_diagnostics(e: rolldown_error::BatchedBuildDiagnostic, cwd: &Path) -> Vec<Diagnostic> {
     e.into_vec()
         .into_iter()
-        .map(|d| {
-            let opts = rolldown_error::DiagnosticOptions {
-                cwd: std::path::PathBuf::from("/"),
-            };
-            Diagnostic::error(d.to_diagnostic_with(&opts).to_string())
-        })
+        .map(|d| to_diagnostic(&d, cwd))
         .collect()
+}
+
+/// The line, column and text of the first import of `binding` in a
+/// source file (the module the bundler saw was compiled from it).
+fn import_site(file: &Path, binding: &str) -> Option<(i64, i64, String)> {
+    let source = std::fs::read_to_string(file).ok()?;
+    for (i, line) in source.lines().enumerate() {
+        if !line.trim_start().starts_with("import") {
+            continue;
+        }
+        let mut from = 0;
+        while let Some(at) = line[from..].find(binding) {
+            let at = from + at;
+            let before = line[..at].chars().last();
+            let after = line[at + binding.len()..].chars().next();
+            let word =
+                |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$');
+            if !word(before) && !word(after) {
+                return Some((
+                    i as i64 + 1,
+                    line[..at].chars().count() as i64 + 1,
+                    line.to_owned(),
+                ));
+            }
+            from = at + binding.len();
+        }
+    }
+    None
+}
+
+/// A bundler error as a Krate diagnostic: the user's file, line and column
+/// (not a generated module's), the message and a hint for the common cases.
+fn to_diagnostic(d: &rolldown_error::BuildDiagnostic, cwd: &Path) -> Diagnostic {
+    use rolldown_error::EventKind;
+    let opts = rolldown_error::DiagnosticOptions {
+        cwd: cwd.to_path_buf(),
+    };
+    let message = d.to_message_with(&opts);
+    let rendered = d.to_diagnostic_with(&opts);
+    let location = rendered.get_primary_location();
+    let generated = |f: &str| f.starts_with("krate:") || f.contains('\0');
+    let abs = |f: &str| {
+        let p = Path::new(f);
+        let p = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            cwd.join(p)
+        };
+        std::fs::canonicalize(&p).unwrap_or(p)
+    };
+    let mut out = Diagnostic::error(message.clone());
+    match d.kind() {
+        EventKind::JsonParseError => {
+            if let Some((file, line, col, _)) = &location {
+                out = out.with_span(abs(file).to_string_lossy(), *line as i64, *col as i64 + 1);
+                if let Some(text) = std::fs::read_to_string(abs(file))
+                    .ok()
+                    .and_then(|t| t.lines().nth(line.saturating_sub(1)).map(str::to_owned))
+                {
+                    out.source = text;
+                }
+            }
+            out.hint = "fix the JSON syntax (no comments or trailing commas), or import a .js/.ts module instead".into();
+        }
+        EventKind::MissingExportError => {
+            // `"x" is not exported by "a", imported by "b".`
+            let quoted: Vec<&str> = message.split('"').skip(1).step_by(2).collect();
+            let (binding, exporter, importer) = (
+                quoted.first().copied().unwrap_or(""),
+                quoted.get(1).copied().unwrap_or(""),
+                quoted.get(2).copied().unwrap_or(""),
+            );
+            if generated(importer) {
+                // A page entry imports the page's default export.
+                return Diagnostic::error(format!(
+                    "page {} has no entry module (no default export found); a page must export a default component",
+                    abs(exporter).display()
+                ))
+                .with_span(abs(exporter).to_string_lossy(), 0, 0)
+                .with_hint("export the page component as default: export default function Page() { ... }");
+            }
+            let runtime =
+                exporter.contains("packages/runtime/") || exporter.contains("@krate/runtime");
+            out = if runtime {
+                Diagnostic::error(format!(
+                    "\"{binding}\" is not exported by \"@krate/runtime\""
+                ))
+                .with_code("KR7124")
+                .with_hint(
+                    "check the runtime API reference for the names \"@krate/runtime\" exports",
+                )
+            } else {
+                Diagnostic::error(format!("\"{binding}\" is not exported by \"{exporter}\""))
+                    .with_code("KR7128")
+                    .with_hint(format!(
+                        "export {binding} from that module, or fix the import path"
+                    ))
+            };
+            let file = abs(importer);
+            match import_site(&file, binding) {
+                Some((line, col, text)) => {
+                    out = out.with_span(file.to_string_lossy(), line, col);
+                    out.source = text;
+                }
+                None => out = out.with_span(file.to_string_lossy(), 0, 0),
+            }
+        }
+        _ => {
+            if let Some((file, line, col, _)) = &location
+                && !generated(file)
+            {
+                out = out.with_span(abs(file).to_string_lossy(), *line as i64, *col as i64 + 1);
+            }
+            if matches!(d.kind(), EventKind::UnresolvedImport) {
+                out.hint = "install the package, or check the path and its file extension".into();
+            }
+        }
+    }
+    out
 }
 
 /// A file loaded as it is (a module id with a context tag is not a path
