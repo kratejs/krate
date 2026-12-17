@@ -1059,7 +1059,7 @@ export default function Page(){return <main><Base><Child/></Base><Derived><Child
         assert_eq!(result["/"]["failures"], serde_json::json!([]), "{result}");
         let messages = result["/"]["errors"].as_array().unwrap();
         assert_eq!(messages.len(), 4, "{result}");
-        for (pair, name) in messages.chunks_exact(2).zip(["Base", "Derived"]) {
+        for (pair, name) in messages.as_chunks::<2>().0.iter().zip(["Base", "Derived"]) {
             assert!(
                 pair[0]
                     .as_str()

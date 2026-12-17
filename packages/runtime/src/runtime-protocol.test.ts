@@ -218,26 +218,28 @@ describe('adopting server innerHTML', () => {
   });
 });
 
-it('passes the SVG parent through an adoptable fragment', () => {
-  const title: KrateAdoptable = {
-    __ka: 1,
-    mount(parent) {
-      const fragment = document.createDocumentFragment();
-      appendChild(fragment, withVNodes(() => h('title', null, 'Tip')), parent);
-      return fragment;
-    },
-    adopt() {},
-  };
-  const svg = h('svg', null, title);
-  expect((svg.firstChild as Element).namespaceURI).toBe('http://www.w3.org/2000/svg');
-});
+describe('metadata placement', () => {
+  it('passes the SVG parent through an adoptable fragment', () => {
+    const title: KrateAdoptable = {
+      __ka: 1,
+      mount(parent) {
+        const fragment = document.createDocumentFragment();
+        appendChild(fragment, withVNodes(() => h('title', null, 'Tip')), parent);
+        return fragment;
+      },
+      adopt() {},
+    };
+    const svg = h('svg', null, title);
+    expect((svg.firstChild as Element).namespaceURI).toBe('http://www.w3.org/2000/svg');
+  });
 
-it('leaves noscript text inert during adoption', () => {
-  const host = document.createElement('div');
-  const el = document.createElement('noscript');
-  el.textContent = '<meta name="fallback">';
-  host.appendChild(el);
-  adoptValue(withVNodes(() => h('noscript', null, h('meta', { name: 'fallback' }))), { parent: host, next: el });
-  expect(el.childElementCount).toBe(0);
-  expect(el.textContent).toBe('<meta name="fallback">');
+  it('leaves noscript text inert during adoption', () => {
+    const host = document.createElement('div');
+    const el = document.createElement('noscript');
+    el.textContent = '<meta name="fallback">';
+    host.appendChild(el);
+    adoptValue(withVNodes(() => h('noscript', null, h('meta', { name: 'fallback' }))), { parent: host, next: el });
+    expect(el.childElementCount).toBe(0);
+    expect(el.textContent).toBe('<meta name="fallback">');
+  });
 });
