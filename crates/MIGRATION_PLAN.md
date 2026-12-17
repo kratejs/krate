@@ -1248,8 +1248,12 @@ Method:
   - Windows: process groups and signals are Unix-only; the sidecar still
     exits on stdin close there, untested.
 
-### Stage 10: Dev Server, Watcher & HMR / SSE Reload
-- **Crates:** `krate-build` (`dev`).
+### Stage 10: Dev Server, Watcher & HMR / SSE Reload (Gate met on Linux)
+- **Crates:** `krate-build` (`dev`: pages built on demand) and `krate-dev`
+  (new: the server's `Site` over them, the watcher, the reload stream),
+  plus hooks in `krate-serve`, a served-runtime mode in `krate-bundler` and
+  `krate-rs dev` in `krate-cli`. The server side is its own crate so
+  `krate-build` stays free of tokio and hyper.
 - **Go reference:** `internal/build/dev.go`, `dev_startup.go`, `devcontent.go`.
 - **Dependencies:** `notify`.
 - **Scope:**
@@ -1309,6 +1313,186 @@ Method:
       other pages update on their next request, and their HTML and
       assets match a clean `krate build`.
     - `--eager` matches Go's startup behaviour.
+- **Design:**
+  - Startup reads the config, scans the pages directory (`DevSession::open`),
+    starts the watcher and binds the server. Nothing is built: on the
+    1000-page fixture the server listens 60 ms after the process starts.
+  - `krate_build::dev::DevSession` resolves a URL to a `Target` (route,
+    concrete page, mode) and builds it with the bundler stage for one page
+    into a private staging directory, then renames every file into
+    `.krate/dev-out` (hashed names are equal for equal content; a rename
+    never shows half a file) and adds the dev client before `</body>`. A
+    recording `BuildCache` wrapper collects what the page read; the
+    client, island and server bundles' inputs are added. Collections, the
+    disk cache and the docs plugin's routes load on the first build. The
+    build cache can forget digests, drop one page's record, and finds
+    records stored earlier in a session.
+  - The whole runtime is served, not bundled: `AppConfig::runtime_url`
+    makes the bundler import `<runtime dist>/x.js` as
+    `/_krate/runtime-<version>/x.js` (`BundleRequest::served`), so a page
+    bundles only its own code, the browser loads the untrimmed runtime
+    once, and the files are cached as immutable (the version hashes the
+    dist). The page's client helpers stay trimmed. Dev output is not
+    minified (`KRATE_DEV_MINIFY=1` minifies like the build).
+  - `krate_dev::DevSite` implements `Site`. Each page has an entry:
+    building (a flight with a `watch` channel), ready (the build, its
+    input digests, the request-time page record) or failed (diagnostics).
+    Concurrent requests join the flight. Builds run on build slots (half
+    the cores, 2 to 8 threads); priority is read when a slot picks a job,
+    so a navigation raises a queued prefetch (`Sec-Purpose`/`Purpose:
+    prefetch`, `X-Krate-Prefetch`), and low-priority jobs (prefetch, the
+    idle warm-up) use one slot at most.
+  - Server hooks (defaults keep `BuiltSite` unchanged): `intercept` (the
+    dev endpoints), `prepare` (runs before dispatch: builds the page, or
+    answers the error page of a failed one), `stamp` (the
+    `Server-Timing: krate-revision` of a document, taken when its request
+    arrives), `needs_sidecar`. The pipeline, rendering, ISR, PPR, the
+    sidecar and revalidation are Stage 9's, unchanged.
+  - Invalidation: the watcher (notify; root non-recursive, each top-level
+    directory recursive except node_modules, hidden and output
+    directories) debounces 75 ms, flushes after 8 windows of continuous
+    writes, and asks for a rescan on overflow or errors. A batch marks the
+    ready entries that read a changed file stale. Entries open in a tab
+    build again at once (`build-start`, `build-end`, then `reload` with
+    their route patterns); the rest are dropped and build on their next
+    request. A build that read a file changed while it ran is dropped with
+    its cache record and built again. A rescan compares the recorded input
+    digests, scans the routes again and reloads collections. Pages added
+    or removed and collection edits drop every entry. Config, env,
+    `package.json`, middleware and API route set changes restart the
+    server (as Go does); lockfile and runtime changes drop every entry.
+    The startup snapshot of the restart-trigger files is compared once
+    the watch is on.
+  - Open tabs: the document's bootstrap names its page key in the stream
+    URL (`/__krate/hotreload?page=`), else the stream's Referer is used.
+  - The reload stream speaks the runtime dev client's protocol unchanged
+    (`connected` with `resume`, `reload` with `pages`, `build-error`,
+    `build-start`, `build-end`, `client-error`). A subscriber's revision
+    (`?since=`, `Last-Event-ID`) that is not the current one gets one
+    catch-up `reload`; a tab on a failed page gets its `build-error` at
+    once; a slow subscriber's backlog becomes one full reload; every
+    stream ends when the server stops. Also `/__krate/client-error`,
+    `/__krate/status`, `/__krate/state`, `/__krate/open` (loopback or
+    configured host names only, no foreign Origin).
+  - Failed pages answer 500 with their diagnostics and the dev client,
+    which shows the overlay; only visited pages report errors. The SPA
+    router falls back to a full navigation on a 500, which lands on that
+    page (no reload loop).
+  - Dynamic routes: a static route builds once per URL with that URL's
+    params; a param `generateStaticParams` does not list builds with a
+    warning, `dynamicParams = false` keeps the 404. A request-time
+    dynamic route builds its template once and the sidecar renders every
+    param. Its server bundle is rewritten in place, and the sidecar (hot
+    mode) imports it again by mtime; ISR entries are dropped on rebuild.
+  - API routes and middleware are bundled once at startup and again when
+    a file they read changes.
+  - Site files (sitemap, robots.txt, feeds, `llms.txt`, docs data and
+    search) are written on their first request after a change, from the
+    planned routes and the heads of the pages built so far (unbuilt pages
+    count as indexable). Pagefind builds the docs pages first.
+  - `--eager` plans every page (with `generateStaticParams`) and builds
+    them in one bundler run before binding, as Go does. `--warm` builds
+    unvisited pages one at a time at low priority after 1 s without
+    requests. Ready entries are kept in an LRU by count and bytes
+    (`KRATE_DEV_MAX_PAGES`, default 2048; `KRATE_DEV_MAX_MB`, default 512);
+    open pages are never evicted.
+  - CLI: `krate-rs dev [dir] [--config] [--port] [--host] [--open] [--qr]
+    [--repl] [--verbose] [--out-dir] [--eager] [--warm]`. Port: `--port`
+    (a busy port is an error), else `devServer.port`, `server.port`, 3000
+    (a busy port moves on, up to 20). `--qr` prints the network URL
+    without drawing a QR code.
+- **Decisions:**
+  - The serve-time fallback templates and `staticOnlyRoutes` of the build
+    are not used in dev: any param renders (Next's `dynamicParams`).
+  - Tailwind: the Rust build does not generate Tailwind CSS yet (Stage 3
+    ported it, no pipeline stage calls it), so there is nothing to grow
+    per page. When it is wired into the build, the dev session should
+    generate for the pages built so far.
+  - Fixed on the way: `runtime_facade` parsed the client prelude once per
+    runtime name (15 ms per production build, 166 ms with a whole
+    runtime); `krate-rs build` of the 1000-page fixture went from 2.0 s
+    (Stage 7 table) to 1.2 s. Event streams are no longer compressed.
+- **Gate status (2026-12-17, Linux):**
+  - Tests: `crates/krate-dev/tests/dev.rs` (10: on-demand builds and
+    single-flight, open-page-only rebuilds, the missed-revision catch-up,
+    failed pages and recovery, SSR and API routes with edits, `--eager`,
+    the LRU, the warm-up, site files, overflow rescans) and 7 unit tests;
+    `tests/browser.rs` drives Chromium, Firefox and WebKit (WebKit with
+    `PLAYWRIGHT_BROWSERS_PATH=~/wt/pw-webkit`): all three pass.
+    - Delayed subscription (Go's
+      `TestBrowserDevReloadBetweenDocumentAndSubscription`, ported): the
+      dev client is held until the page was edited and rebuilt; the tab
+      catches up with exactly one reload (2 streams).
+    - Repeated-save freshness: 24 alternating saves with a tab open; the
+      last one shows 160-430 ms after it (debug build); over HTTP four
+      readers in a row see it and the tab's last `reload` names their
+      revision. A broken save shows the overlay without a reload and the
+      fix reloads.
+    - Firefox and WebKit report imports a reload cuts off during the save
+      storm and the catch-up reload; the test keeps those apart and
+      requires none in the other phases.
+  - macOS and Windows: not run (no machines here). Process groups and the
+    sidecar are Unix-tested only; notify's backends there are untested.
+  - 1000-page fixture (`p/pageN`, each with one of ten interactive
+    components, and a layout), release builds:
+    - First response 0.13-0.14 s after the process starts (listening at
+      0.06 s), against 1.2 s for `krate-rs build`.
+    - A cold page costs 38 ms (compile 17, client bundle 14); a warm one
+      0.9 ms. A 1-page site's `krate-rs build` is about 0.15 s, mostly
+      process start-up.
+    - 32 concurrent first requests to one cold page: one build, one body,
+      108 ms in all.
+    - With tabs on page500 (reads Card0) and page501 (Card1) and page510
+      (Card0) built but not open, an edit to Card0 builds page500 only,
+      reloads in 115 ms, keeps page501, and drops page510, which is fresh
+      on its next request.
+    - Equivalence with a clean `krate-rs build` by meaning (`#root`
+      markup with scripts dropped and hashes removed, title, description,
+      linked CSS; dev with `KRATE_DEV_MINIFY=1`): 1001 of 1001 pages
+      equal. On `examples/` (pruned of its two Go-component pages): 51
+      pages, 42 equal and 9 with the same CSS rules in a different order
+      (the build orders a page's sheets by its shared-chunk layout, a
+      one-page bundle by import order); all 50 routes load in Chromium
+      without failed requests, the only page error being the one the
+      `react-class` demo throws on purpose, which the build shows too.
+- **Go comparison (`krate dev`, same fixture, same machine, medians of 3
+  runs, release binaries; edit = a component one open page reads, with an
+  SSE subscriber on that page):**
+
+  | | Rust lazy | Rust `--eager` | Go |
+  |---|---|---|---|
+  | Listening | 0.06 s | 1.42 s | 0.96 s |
+  | First page | 0.13 s | 1.44 s | 1.03 s |
+  | Cold page | 38 ms | 1.5 ms | 1.2 ms |
+  | Warm page | 0.9 ms | 1.4 ms | 0.9 ms |
+  | Edit to reload event | 113 ms | 114 ms | 193 ms |
+  | Edit to fresh document | 118 ms | 117 ms | 197 ms |
+  | Stale page not open, next request | 40 ms | 48 ms | 1.6 ms |
+  | RSS (peak) | 52 MB (52) | 127 MB (127) | 117 MB (130) |
+
+  Rust is slower in two places. `--eager` starts 0.46 s later than Go: one
+  bundler run for 1001 pages takes about 1.1 s (client bundling 0.6 s),
+  then publishing 3000 staged files about 0.2 s. And a stale page that
+  was not open costs one build on its next request (40 ms) where Go
+  rebuilt it with everything else at edit time; that is the lazy design.
+- **Remaining:**
+  - macOS and Windows runs of the browser tests and the probe, including
+    NTFS coarse mtimes (the rescan compares content digests, not mtimes).
+  - Tailwind (see Decisions), CSS sheet order between dev and build on
+    pages whose sheets come from shared chunks, `--eager` startup.
+  - Not ported: Go's `/__krate/dev/*` overlay API (route info, logs,
+    source frames, fixes, actions; the overlay hides what needs it), text
+    patches and CSS-only swaps (every change reloads), the dev snapshot
+    for anonymous probes, `.krate/dev.log`, Go components and Go API
+    sidecars (removed by design), native dev frames, and QR drawing.
+  - A page whose mode turns request-time while the sidecar is not running
+    restarts the server (the sidecar starts when a page source mentions a
+    render-mode word, or there are API routes or middleware).
+  - Collection edits drop every page rather than the pages that read the
+    entry (the content provider's per-page reads could narrow it).
+  - From Stage 9: `krate-serve` ranks `/` after `/[[...rest]]` in its own
+    route order (`RoutePattern::rank`); the dev session's order is fixed,
+    the production server's is not.
 
 ### Stage 11: Plugins (JS + WASM), Quality Checks, Deploy & Media
 - **Crates:** `krate-build`.
