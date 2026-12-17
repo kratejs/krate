@@ -1,6 +1,6 @@
 # Krate JS reliability and performance register
 
-Updated 15 December 2026. The local P0 pass uses `e30d116` as its baseline.
+Updated 17 December 2026. The local P0 pass uses `e30d116` as its baseline.
 Earlier results use the candidate based on `d39e93b`. See
 [AGENTS.md](AGENTS.md) for local checks. Keep the original IDs
 when updating a finding. The K01–K12 findings and the 80 coverage scenarios
@@ -16,13 +16,37 @@ their elements during synchronous adoption. The two optimistic fixtures
 that access window during render run only the interaction comparison.
 The duplicate-key negative test intentionally emits a diagnostic.
 
-The probes distinguish initial adoption from subsequent effects, API
-responses and Suspense reveals. They check element identity and form
-values independently of the interaction snapshots. The class boundary
-demo now adopts the server fallback and records the caught error. Hook
-ids are scoped to call sites, with ordering still significant for repeated
-instances of the same site. Real React islands still mount their own
-contents in a retained host.
+The probes compare element identity and typed input values both during
+adoption and 100 ms later. The deferred filter removes three specific rows
+after its query changes. The test checks those rows and rejects any other
+replacement. The time limit leaves slower asynchronous work unmeasured.
+
+A class boundary now retries the children in the browser. The demo throws
+again and keeps the fallback and its neighbouring button. A browser-only
+child that succeeds replaces the fallback. The server hides the original
+exception even when the fallback renders the message. Hook IDs use the
+project-relative file path and skip sites reachable from unresolved
+regions. Real React islands still mount their own contents in a retained
+host.
+
+The runtime checks passed in Chromium with the Go compiler. Its separate
+React comparison matched 173 of 181 fixtures with eight P2 differences
+and no P0 or P1 differences.
+
+## Rust warm builds and publication · 17 December 2026
+
+The pipeline tests build twice with one cache, assert the hit count and
+inspect the output. They cover inserted routes, CSS fonts, runtime imports
+of async islands, transitive tier changes, edited icons and newly available
+Markdown images. The tier test also compares a clean build. A fresh copy of
+the docs project rendered the count of five sites on the comparison page.
+
+Publication keeps the original unlisted files reachable through a failed
+swap. The regression injects a failure and checks their contents. Encoded
+assets are verified on reuse, so an in-place edit to a hard link causes
+recompression on the next build. An edit can still affect other readers
+of the same inode before that build. The cache retires abandoned objects
+by generation under the project lock.
 
 ## Local P2 optimisation · keyed tables and navigation
 
