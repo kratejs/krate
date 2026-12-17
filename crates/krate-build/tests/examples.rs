@@ -1,0 +1,265 @@
+//! examples/ built by the whole pipeline (content collections, Markdown
+//! and MDX pages, the docs plugin, images, public files), hydrated in
+//! Chromium.
+//!
+//! Opt-in like the other browser tests (`KRATE_BROWSER=chromium`, under the
+//! shared browser lock). A copy of examples/ (its node_modules linked) is
+//! built; the only pages left out are the two that import Go components,
+//! which were removed. Every page is loaded with krate-bundler's
+//! scripts/smoke.mjs: hydration must create, remove or change no element
+//! and raise no error. Pages that do not hydrate cleanly are listed with a
+//! reason in tests/fixtures/examples_divergences.json; the test fails on an
+//! unlisted one and on a listed page that now passes.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use krate_build::{BuildOptions, Builder};
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+/// Pages the build leaves out, with the diagnostic code.
+const NOT_BUILT: &[(&str, &str)] = &[
+    ("src/pages/go-component.tsx", "KR8010"), // Go components were removed
+    ("src/pages/server-runtime-demo.tsx", "KR8010"),
+];
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let p = e.path();
+        let name = e.file_name();
+        if name == "node_modules" || name == "dist" || name == ".krate" {
+            continue;
+        }
+        if p.is_dir() {
+            copy_dir(&p, &to.join(&name));
+        } else {
+            std::fs::copy(&p, to.join(&name)).unwrap();
+        }
+    }
+}
+
+/// Browser checks beyond clean hydration, by route.
+fn steps() -> BTreeMap<&'static str, serde_json::Value> {
+    [
+        (
+            "/",
+            serde_json::json!([
+                { "text": ".counter .count", "is": "0" },
+                { "click": ".counter button" },
+                { "text": ".counter .count", "is": "1" }
+            ]),
+        ),
+        (
+            "/blog-index/",
+            serde_json::json!([
+                { "text": ".blog-index li a", "is": "Hello, Collections" }
+            ]),
+        ),
+        (
+            "/blog/hello-collections/",
+            serde_json::json!([
+                { "text": ".blog-post h1", "is": "Hello, Collections" },
+                { "contains": ".blog-post .body", "has": "Collections" }
+            ]),
+        ),
+        (
+            "/docs/configuration/",
+            serde_json::json!([
+                { "eval": "document.querySelectorAll('.md-content pre.chroma span.kr').length > 0", "is": true },
+                { "eval": "document.querySelectorAll('.heading-anchor').length > 0", "is": true },
+                { "count": ".krate-docs-search-kbd", "is": 1 }
+            ]),
+        ),
+        (
+            "/docs/components-demo/",
+            serde_json::json!([
+                { "eval": "document.querySelectorAll('.md-content .krate-code-block pre.chroma').length > 0", "is": true }
+            ]),
+        ),
+        (
+            "/markdown-demo/",
+            serde_json::json!([
+                { "text": ".md-content h1", "is": "Markdown Plugin Demo" }
+            ]),
+        ),
+    ]
+    .into_iter()
+    .collect()
+}
+
+#[test]
+fn examples_build_and_hydrate_in_chromium() {
+    let Some(browser) = std::env::var("KRATE_BROWSER")
+        .ok()
+        .map(|b| b.trim().to_lowercase())
+        .filter(|b| !b.is_empty())
+    else {
+        eprintln!("skipped: set KRATE_BROWSER=chromium");
+        return;
+    };
+    let examples = repo().join("examples");
+    assert!(
+        examples.join("node_modules").is_dir()
+            && repo()
+                .join("packages/runtime/dist/krate-features.json")
+                .is_file(),
+        "the runtime or examples/node_modules is missing"
+    );
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-build-examples");
+    let _ = std::fs::remove_dir_all(&root);
+    copy_dir(&examples, &root);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(examples.join("node_modules"), root.join("node_modules"))
+        .expect("link node_modules");
+    let opts = krate_config::LoadOptions {
+        command: "build".into(),
+        mode: "production".into(),
+        ..Default::default()
+    };
+    let (cfg, _) = krate_config::load_with(&root.to_string_lossy(), &opts);
+    let cfg = cfg.expect("examples config");
+    let report = Builder::for_project(&root, cfg)
+        .build(&BuildOptions {
+            keep_going: true,
+            ..Default::default()
+        })
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let mut left_out: Vec<(String, String)> = report
+        .diagnostics
+        .iter()
+        .filter(|d| !d.is_warning())
+        .map(|d| {
+            let rel = Path::new(&d.file)
+                .strip_prefix(&root)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| d.file.clone());
+            (rel, d.code.as_str().to_owned())
+        })
+        .collect();
+    left_out.sort();
+    left_out.dedup();
+    let want: Vec<(String, String)> = NOT_BUILT
+        .iter()
+        .map(|(f, c)| ((*f).to_owned(), (*c).to_owned()))
+        .collect();
+    assert_eq!(left_out, want, "pages left out of the build");
+    assert_eq!(report.failed, NOT_BUILT.len(), "pages that failed");
+    // Markdown, MDX, collection and docs pages are built.
+    let built: Vec<&str> = report.routes.iter().map(|r| r.path.as_str()).collect();
+    for p in [
+        "/markdown/",
+        "/markdown-demo/",
+        "/testing/",
+        "/blog-index/",
+        "/blog/hello-collections/",
+        "/docs/",
+        "/docs/guides/advanced/",
+    ] {
+        assert!(built.contains(&p), "{p} not built: {built:?}");
+    }
+
+    let steps = steps();
+    let pages: Vec<serde_json::Value> = report
+        .routes
+        .iter()
+        .filter(|r| !r.template)
+        .map(|r| {
+            let path = if r.html_file == "404.html" {
+                "/404.html".to_owned()
+            } else {
+                r.path.clone()
+            };
+            let s = steps.get(path.as_str()).cloned().unwrap_or_default();
+            serde_json::json!({ "path": path, "steps": s, "captureMount": matches!(path.as_str(), "/edge-cases/" | "/react-suspense/") })
+        })
+        .collect();
+    let dir = root.join(".smoke");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("plan.json"),
+        serde_json::json!({ "root": root.join("dist"), "browser": browser, "pages": pages, "api": {"/api/hello":root.join("src/api/hello.ts")} })
+            .to_string(),
+    )
+    .unwrap();
+    let status = Command::new("node")
+        .arg(repo().join("crates/krate-bundler/scripts/smoke.mjs"))
+        .arg(dir.join("plan.json"))
+        .arg(dir.join("out.json"))
+        .status()
+        .expect("node");
+    assert!(status.success(), "smoke.mjs failed");
+    let results: BTreeMap<String, serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("out.json")).unwrap()).unwrap();
+    let listed: BTreeMap<String, Expected> = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/examples_divergences.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut routes: Vec<&str> = pages.iter().map(|p| p["path"].as_str().unwrap()).collect();
+    routes.sort();
+    assert_eq!(
+        routes,
+        listed.keys().map(String::as_str).collect::<Vec<_>>(),
+        "built routes"
+    );
+    let mut problems = Vec::new();
+    let mut clean = 0;
+    for (path, r) in &results {
+        let mut issues = Vec::new();
+        // Passive effects append these rows after hydration.
+        let expected_log = match path.as_str() {
+            "/react-branches/" => Some(serde_json::json!(["log: mount new ref"])),
+            "/react-keys/" => Some(serde_json::json!([
+                "log: mount 1",
+                "log: mount 2",
+                "log: mount 3"
+            ])),
+            _ => None,
+        };
+        if let Some(expected) = &expected_log {
+            assert_eq!(&r["created"], expected, "{path}");
+        }
+        for key in ["errors", "failures", "created", "removed", "attrs"] {
+            if key == "created" && expected_log.is_some() {
+                continue;
+            }
+            for v in r[key].as_array().into_iter().flatten() {
+                let s = v.as_str().unwrap_or_default();
+                let signature = if key == "errors" {
+                    s.lines().next().unwrap_or_default()
+                } else {
+                    s
+                };
+                issues.push(format!("{key}: {signature}"));
+            }
+        }
+        let expected = &listed[path].issues;
+        if &issues != expected {
+            problems.push(format!("{path}: expected {expected:?}, got {issues:?}"));
+        } else if issues.is_empty() {
+            clean += 1;
+        }
+    }
+    eprintln!(
+        "examples: {} pages built, {clean} hydrate cleanly, {} listed",
+        results.len(),
+        listed.values().filter(|v| !v.issues.is_empty()).count()
+    );
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+#[derive(serde::Deserialize)]
+struct Expected {
+    #[serde(default)]
+    issues: Vec<String>,
+}

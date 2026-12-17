@@ -1323,6 +1323,9 @@ impl DocsSite {
             }
         }
         for name in imports {
+            if krate_markdown::mdx::esm_declares(&doc.esm, name) {
+                continue;
+            }
             let from = match name {
                 "Code" => "@krate/components/code",
                 "Aside" => "@krate/components/aside",

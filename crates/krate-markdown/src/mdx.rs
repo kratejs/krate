@@ -1445,7 +1445,7 @@ pub fn page_module(doc: &Document, cfg: &Config, host: &dyn Host) -> String {
         matches!(seg, Segment::Aside { .. })
             || matches!(seg, Segment::Jsx { jsx, .. } if jsx.contains("<Aside "))
     });
-    if asides {
+    if asides && !esm_declares(&doc.esm, "Aside") {
         s.push_str("import { Aside } from \"@krate/components/aside\";\n");
     }
     s.push_str("\nexport default function MDXContent() {\n  return (\n    <>\n");
@@ -1492,6 +1492,25 @@ pub fn page_module(doc: &Document, cfg: &Config, host: &dyn Host) -> String {
     }
     s.push_str("    </div>\n    </>\n  );\n}\n");
     s
+}
+
+/// Whether ESM statements declare `name` (an import binding or an exported
+/// declaration).
+pub fn esm_declares(esm: &[String], name: &str) -> bool {
+    esm.iter().any(|stmt| {
+        let mut rest = stmt.as_str();
+        while let Some(i) = rest.find(name) {
+            let before = rest[..i].chars().next_back();
+            let after = rest[i + name.len()..].chars().next();
+            let boundary =
+                |c: Option<char>| !c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$');
+            if boundary(before) && boundary(after) {
+                return true;
+            }
+            rest = &rest[i + name.len()..];
+        }
+        false
+    })
 }
 
 /// `<div dangerouslySetInnerHTML={{__html: `...`}} />`.
