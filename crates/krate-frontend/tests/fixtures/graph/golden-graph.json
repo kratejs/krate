@@ -6878,6 +6878,10 @@
     "default": "",
     "named": [
      [
+      "Tabs",
+      "Tabs"
+     ],
+     [
       "Accordion",
       "Accordion"
      ],
@@ -8594,12 +8598,20 @@
     "default": "",
     "named": [
      [
+      "useId",
+      "useId"
+     ]
+    ],
+    "namespace": "",
+    "source": "react"
+   },
+   {
+    "attrs": null,
+    "default": "",
+    "named": [
+     [
       "createContext",
       "createContext"
-     ],
-     [
-      "onMount",
-      "onMount"
      ],
      [
       "Slot",
@@ -8612,6 +8624,7 @@
   ],
   "imports": [
    "./hover-card.css",
+   "react",
    "@krate/runtime"
   ],
   "inlineUseServer": false,
@@ -10413,12 +10426,20 @@
     "default": "",
     "named": [
      [
+      "useId",
+      "useId"
+     ]
+    ],
+    "namespace": "",
+    "source": "react"
+   },
+   {
+    "attrs": null,
+    "default": "",
+    "named": [
+     [
       "createContext",
       "createContext"
-     ],
-     [
-      "onMount",
-      "onMount"
      ],
      [
       "Slot",
@@ -10431,6 +10452,7 @@
   ],
   "imports": [
    "./tooltip.css",
+   "react",
    "@krate/runtime"
   ],
   "inlineUseServer": false,

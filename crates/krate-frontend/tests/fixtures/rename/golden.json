@@ -1020,7 +1020,7 @@
  "examples/src/pages/zerojs-demo.tsx": {
   "ambiguous": 0,
   "renamed": {},
-  "sites": 217
+  "sites": 218
  },
  "packages/base-docs-theme/src/chrome.tsx": {
   "ambiguous": 0,
@@ -1211,20 +1211,8 @@
  },
  "packages/components/src/hover-card/hover-card.tsx": {
   "ambiguous": 0,
-  "renamed": {
-   "1566": "root2",
-   "1609": "root2",
-   "1727": "root2",
-   "1833": "root2",
-   "1914": "root2",
-   "1970": "root2",
-   "2067": "root2",
-   "2107": "root2",
-   "2342": "root2",
-   "2390": "root2",
-   "2437": "root2"
-  },
-  "sites": 107
+  "renamed": {},
+  "sites": 93
  },
  "packages/components/src/index.ts": {
   "ambiguous": 0,
@@ -1263,19 +1251,7 @@
  },
  "packages/components/src/otp-field/otp-field.tsx": {
   "ambiguous": 0,
-  "renamed": {
-   "2041": "i2",
-   "2048": "i2",
-   "2076": "i2",
-   "2095": "i2",
-   "2123": "i2",
-   "2140": "i2",
-   "4603": "i2",
-   "4610": "i2",
-   "4629": "i2",
-   "4649": "i2",
-   "4666": "i2"
-  },
+  "renamed": {},
   "sites": 208
  },
  "packages/components/src/overlay/overlay-bridge.tsx": {
@@ -1403,20 +1379,8 @@
  },
  "packages/components/src/tooltip/tooltip.tsx": {
   "ambiguous": 0,
-  "renamed": {
-   "1702": "root2",
-   "1745": "root2",
-   "1863": "root2",
-   "1969": "root2",
-   "2049": "root2",
-   "2105": "root2",
-   "2201": "root2",
-   "2240": "root2",
-   "2475": "root2",
-   "2523": "root2",
-   "2570": "root2"
-  },
-  "sites": 107
+  "renamed": {},
+  "sites": 93
  },
  "packages/components/src/visually-hidden/visually-hidden.tsx": {
   "ambiguous": 0,

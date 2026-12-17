@@ -37720,7 +37720,6 @@
     "text-xs",
     "font-semibold",
     "visible",
-    "filter",
     "mx-auto",
     "max-w-5xl",
     "space-y-6",
@@ -37786,7 +37785,6 @@
     "text-xs",
     "font-semibold",
     "visible",
-    "filter",
     "mx-auto",
     "max-w-5xl",
     "space-y-6",
@@ -40033,21 +40031,23 @@
    "key": "packages/components/src/hover-card/hover-card.tsx",
    "names": [
     "/hover-card.css",
+    "per-instance",
     "card",
     "aria-describedby",
-    "krate-hover-card-trigger",
-    "krate-hover-card-content",
     "data-dismissed",
-    "krate-hover-card"
+    "krate-hover-card",
+    "krate-hover-card-trigger",
+    "krate-hover-card-content"
    ],
    "refs": [],
    "tokens": [
     "/hover-card.css",
+    "per-instance",
     "aria-describedby",
-    "krate-hover-card-trigger",
-    "krate-hover-card-content",
     "data-dismissed",
-    "krate-hover-card"
+    "krate-hover-card",
+    "krate-hover-card-trigger",
+    "krate-hover-card-content"
    ]
   },
   {
@@ -40835,19 +40835,21 @@
    "decls": [],
    "key": "packages/components/src/tooltip/tooltip.tsx",
    "names": [
+    "per-instance",
     "aria-describedby",
-    "krate-tooltip-trigger",
-    "krate-tooltip-content",
     "data-dismissed",
-    "krate-tooltip"
+    "krate-tooltip",
+    "krate-tooltip-trigger",
+    "krate-tooltip-content"
    ],
    "refs": [],
    "tokens": [
+    "per-instance",
     "aria-describedby",
-    "krate-tooltip-trigger",
-    "krate-tooltip-content",
     "data-dismissed",
-    "krate-tooltip"
+    "krate-tooltip",
+    "krate-tooltip-trigger",
+    "krate-tooltip-content"
    ]
   },
   {
