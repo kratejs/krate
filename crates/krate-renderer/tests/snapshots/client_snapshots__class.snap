@@ -3,11 +3,11 @@ source: crates/krate-renderer/tests/client_snapshots.rs
 expression: "format!(\"runtime: {:?}\\nclient: {:?}\\ndiagnostics: {diags:?}\\n\\n{}\",\nm.runtime, m.client, m.code)"
 ---
 runtime: {"createSignal", "h", "untrack"}
-client: {"classInstance", "cond", "dyn", "root"}
+client: {"classInstance", "cond", "dispatch", "dyn", "root"}
 diagnostics: []
 
 import { createSignal as $createSignal, h as $h, untrack as $untrack } from "krate:runtime";
-import { classInstance as $$classInstance, cond as $$cond, dyn as $$dyn, root as $$root } from "krate:client";
+import { classInstance as $$classInstance, cond as $$cond, dispatch as $$dispatch, dyn as $$dyn, root as $$root } from "krate:client";
 export default function Boundary($props1) {
 	return $untrack(() => {
 		const [$cs2, $setCs3] = $createSignal({ error: null });
@@ -24,6 +24,6 @@ export default function Boundary($props1) {
 			},
 			expose: () => ({ reset: $m_reset })
 		});
-		return $$root($$cond(() => $cs2().error, () => $h("button", { onClick: $m_reset }, "retry ", $$dyn(() => $props1.name)), () => $$dyn(() => $props1.children)));
+		return $$root($$cond(() => $cs2().error, () => $h("button", { onClick: $$dispatch(() => $m_reset) }, "retry ", $$dyn(() => $props1.name)), () => $$dyn(() => $props1.children)));
 	});
 }
