@@ -438,7 +438,8 @@ impl SourceLoader for KrateLoader<'_> {
             let text = std::fs::read_to_string(path).ok()?;
             // Only well-formed JSON becomes a module (its default export).
             serde_json::from_str::<serde_json::Value>(&text).ok()?;
-            return Some(format!("export default {text};\n"));
+            let literal = serde_json::to_string(&text).ok()?;
+            return Some(format!("export default JSON.parse({literal});\n"));
         }
         self.compiler
             .read(path)
@@ -1513,7 +1514,9 @@ fn hydration_entry(
 const ROUTE_PARAMS_JS: &str = r#"function krateRouteParams(pattern, path, base) {
   if (base && (path === base || path.startsWith(base + '/'))) path = path.slice(base.length);
   const segs = pattern.split('/').filter(Boolean);
-  const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
+  const parts = path.split('/').filter(Boolean).map(part => {
+    try { return decodeURIComponent(part); } catch { return part; }
+  });
   const out = {};
   for (let i = 0; i < segs.length; i++) {
     const m = /^\[(\[)?(\.\.\.)?([^\]]+)\]?\]$/.exec(segs[i]);
@@ -2005,6 +2008,37 @@ fn write_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_route_segment_stays_raw() {
+        let params = krate_jseval::eval(&krate_jseval::Options {
+            resolve_dir: std::env::current_dir().unwrap(),
+            source: format!("{ROUTE_PARAMS_JS} globalThis.__krateEvalResult = krateRouteParams('/video/[id]/[...rest]', '/video/%E0%A4%A/a%20b/c', '');"),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(params, serde_json::json!({"id":"%E0%A4%A","rest":"a b/c"}));
+    }
+
+    #[test]
+    fn json_module_preserves_proto_as_own_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input.json");
+        std::fs::write(&path, r#"{"nested":{"__proto__":{"label":"data"}}}"#).unwrap();
+        let tiers = Arc::new(TierAnalyzer::new(Resolver::new(), Vec::new()));
+        let compiler = ClientCompiler::new(tiers.clone(), BTreeSet::new(), None);
+        let loader = KrateLoader {
+            tiers: &tiers,
+            compiler: &compiler,
+        };
+        let module = loader.load(path.to_str().unwrap()).unwrap();
+        let result = krate_jseval::eval(&krate_jseval::Options {
+            source: "import value from './input.js'; globalThis.__krateEvalResult = [Object.keys(value.nested),value.nested.label ?? null,value.nested.__proto__.label];".into(),
+            resolve_dir: dir.path().into(),
+            virtual_files: [(dir.path().join("input.js"), module)].into(),
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(result, serde_json::json!([["__proto__"], null, "data"]));
+    }
 
     #[test]
     fn only_dom_event_handlers_are_stubbed() {

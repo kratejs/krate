@@ -846,7 +846,11 @@ fn history_cancels_stale_fetch_and_restores_scroll_and_focus() {
             {"eval":"document.querySelector('#jump').click(),location.hash","is":"#end"},
             {"eval":"document.getElementById('end').getBoundingClientRect().bottom<=innerHeight","is":true},
             {"eval":"history.back(),true","is":true},
-            {"eval":"new Promise(resolve=>setTimeout(()=>resolve(scrollY),100))","is":720}
+            {"eval":"new Promise(resolve=>setTimeout(()=>resolve(scrollY),100))","is":720},
+            {"eval":"sessionStorage.entry = history.state.krateEntry, true","is":true},
+            {"reload":true},
+            {"eval":"String(history.state.krateEntry) === sessionStorage.entry","is":true},
+            {"eval":"document.querySelector('#jump').click(), history.state.krateEntry > Number(sessionStorage.entry)","is":true}
         ]}]),
     );
     assert_clean(&result);

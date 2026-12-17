@@ -8,7 +8,7 @@ let current = new URL(location.href);
 // Entries live under <base>/assets/; the first page's tells the base path.
 const assets = script.dataset.kratePage.slice(0, script.dataset.kratePage.indexOf('/assets/') + 8);
 const positions = new Map();
-let sequence = 0;
+let sequence = history.state?.krateEntry ?? 0;
 let mounted = sequence;
 
 function restore(url, key) {
