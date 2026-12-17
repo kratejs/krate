@@ -162,3 +162,28 @@ fn import_cycles_do_not_hang() {
     ]);
     assert!(out.starts_with('<'), "{out}");
 }
+
+#[test]
+fn sorting_a_copy_keeps_the_data() {
+    let data = r#"export default { "rows": [{ "id": "b", "n": 2 }, { "id": "a", "n": 1 }] };"#;
+    let page =
+        "import data from './data.json';\nimport './view';\ndata.rows.find((r) => r.id === 'a')!.n";
+    // Another module sorts a filtered copy: the data keeps its values.
+    let copy = "import data from './data.json';\nexport function rows() { return data.rows.filter((r) => r.n > 0).sort((x, y) => x.n - y.n); }";
+    assert_eq!(
+        run(&[("page", page), ("view", copy), ("data.json", data)]),
+        "1"
+    );
+    // Sorting the data itself in place does not fold it.
+    let in_place = "import data from './data.json';\nexport function rows() { return data.rows.sort((x, y) => x.n - y.n); }";
+    let out = run(&[("page", page), ("view", in_place), ("data.json", data)]);
+    assert!(out.starts_with('<'), "{out}");
+    // A module constant stays known beside a helper that sorts a copy of
+    // its argument.
+    let lib = "import data from './data.json';\nexport const rows = data.rows.filter((r) => r.n > 1);\nexport function median(v) { const s = v.slice().sort((a, b) => a - b); return s[s.length >> 1]; }";
+    let page_lib = "import { rows } from './lib';\nrows.length";
+    assert_eq!(
+        run(&[("page", page_lib), ("lib", lib), ("data.json", data)]),
+        "1"
+    );
+}

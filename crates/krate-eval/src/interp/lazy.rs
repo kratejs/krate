@@ -11,8 +11,10 @@
 //! Fresh literal arrays with only read-only uses need no scope-wide check.
 //! Linked module bindings retain identity for the life of the realm.
 //!
-//! Residual assumption: unlinked functions and
-//! components receiving these values as props do not mutate them.
+//! Residual assumptions: unlinked functions and components receiving these
+//! values as props do not mutate them, and the array-copying methods
+//! (`slice`, `filter`, `map`, ...) return a new array, so `xs.slice().sort()`
+//! reorders only the copy.
 
 use oxc_ast::AstKind;
 use oxc_ast::ast::*;
@@ -106,7 +108,38 @@ fn mutates_fresh_only(c: &CallExpression<'_>) -> bool {
             .and_then(Argument::as_expression)
             .is_some_and(is_fresh);
     }
-    is_fresh(object)
+    is_fresh(object) || reorders_copy(c)
+}
+
+/// Array methods that return a new array.
+const ARRAY_COPIES: &[&str] = &[
+    "filter",
+    "map",
+    "slice",
+    "concat",
+    "flat",
+    "flatMap",
+    "toSorted",
+    "toReversed",
+];
+
+/// True when a call reorders an array that a copying method just made
+/// (`xs.slice().sort(..)`, `data.items.filter(..).reverse()`): the copy
+/// changes, the array it came from does not.
+fn reorders_copy(c: &CallExpression<'_>) -> bool {
+    let callee = unwrap_expr(&c.callee);
+    let (Expression::StaticMemberExpression(m), Some(name)) = (callee, member_name(callee)) else {
+        return false;
+    };
+    if !matches!(name, "sort" | "reverse") {
+        return false;
+    }
+    match unwrap_expr(&m.object) {
+        Expression::CallExpression(inner) => {
+            member_name(unwrap_expr(&inner.callee)).is_some_and(|n| ARRAY_COPIES.contains(&n))
+        }
+        _ => false,
+    }
 }
 
 /// Builtin methods that do not mutate their receiver or arguments.
