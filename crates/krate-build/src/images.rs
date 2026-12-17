@@ -209,6 +209,10 @@ pub struct Images {
     remote_hosts: Vec<String>,
     jobs: Mutex<BTreeMap<Job, Slot>>,
     hits: Mutex<BTreeSet<Job>>,
+    /// Cache records read or written by this build.
+    records: Mutex<BTreeSet<String>>,
+    /// Cache size above which the least recently used entries go.
+    cache_cap: u64,
     /// The base path the site is served under ("" or "/docs").
     base_path: String,
     /// The pool sources are resized and encoded on (see [`Images::process`]).
@@ -262,6 +266,8 @@ impl Images {
             remote_hosts: Vec::new(),
             jobs: Mutex::default(),
             hits: Mutex::default(),
+            records: Mutex::default(),
+            cache_cap: 2 << 30,
             base_path: String::new(),
             pool: OnceLock::new(),
             threads: std::thread::available_parallelism()
@@ -274,6 +280,12 @@ impl Images {
     /// Resizes and encodes on `threads` threads (at least 1).
     pub fn with_threads(mut self, threads: usize) -> Self {
         self.threads = threads.max(1);
+        self
+    }
+
+    /// Sets the image cache's size cap in bytes (2 GiB by default).
+    pub fn with_cache_cap(mut self, bytes: u64) -> Self {
+        self.cache_cap = bytes;
         self
     }
 
@@ -632,9 +644,12 @@ impl Images {
     fn process_uncached(&self, job: &Job) -> Result<Processed, String> {
         let bytes = std::fs::read(&job.path).map_err(|e| e.to_string())?;
         let key = blake3::hash(&bytes).to_hex()[..16].to_owned();
-        let record = self
-            .cache
-            .join(format!("{key}_{}.json", self.options_key(job)));
+        let record_name = format!("{key}_{}.json", self.options_key(job));
+        self.records
+            .lock()
+            .expect("image records")
+            .insert(record_name.clone());
+        let record = self.cache.join(&record_name);
         if let Some(p) = std::fs::read(&record)
             .ok()
             .and_then(|b| serde_json::from_slice::<Processed>(&b).ok())
@@ -807,12 +822,76 @@ impl Images {
         files.par_iter().try_for_each(|f| -> io::Result<()> {
             std::fs::copy(self.cache.join(f), dir.join(f)).map(|_| ())
         })?;
+        let mut used = files.clone();
+        used.extend(self.records.lock().expect("image records").iter().cloned());
+        // A cache that cannot be pruned only costs disk.
+        let _ = prune_cache(&self.cache, &used, self.cache_cap);
         Ok(Report {
             sources: sources.len(),
             variants: files.len(),
             cache_hits: self.hits.lock().expect("image hits").len(),
         })
     }
+}
+
+/// Builds a cache entry may go unused before it is removed.
+const CACHE_KEEP_BUILDS: u64 = 5;
+/// The cache's record of when each entry was last used.
+const USAGE_FILE: &str = "usage.json";
+
+/// Removes image cache entries no build used in the last
+/// [`CACHE_KEEP_BUILDS`] builds, then, while the cache is over `cap`
+/// bytes, the least recently used ones. Entries of this build stay. The
+/// caller holds the project's build lock.
+fn prune_cache(cache: &Path, used: &BTreeSet<String>, cap: u64) -> io::Result<()> {
+    #[derive(Default, Serialize, Deserialize)]
+    struct Usage {
+        build: u64,
+        last: BTreeMap<String, u64>,
+    }
+    let usage_path = cache.join(USAGE_FILE);
+    let mut usage: Usage = std::fs::read(&usage_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    usage.build += 1;
+    let now = usage.build;
+    let mut entries: Vec<(String, u64, u64)> = Vec::new();
+    for e in std::fs::read_dir(cache)? {
+        let e = e?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name == USAGE_FILE || !e.file_type()?.is_file() {
+            continue;
+        }
+        let last = if used.contains(&name) {
+            now
+        } else {
+            // An entry from before usage was recorded starts now.
+            *usage.last.get(&name).unwrap_or(&now)
+        };
+        entries.push((name, last, e.metadata()?.len()));
+    }
+    entries.sort_by_key(|(name, last, _)| (*last, name.clone()));
+    let mut total: u64 = entries.iter().map(|(_, _, n)| n).sum();
+    let mut last = BTreeMap::new();
+    for (name, at, size) in entries {
+        let stale = now.saturating_sub(at) >= CACHE_KEEP_BUILDS;
+        let over = total > cap && at < now;
+        if stale || over {
+            match std::fs::remove_file(cache.join(&name)) {
+                Ok(()) => total -= size,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => total -= size,
+                Err(_) => {
+                    last.insert(name, at);
+                }
+            }
+        } else {
+            last.insert(name, at);
+        }
+    }
+    usage.last = last;
+    let text = serde_json::to_vec(&usage).map_err(io::Error::other)?;
+    crate::precompress::write_atomic(&usage_path, &text)
 }
 
 /// `fmt::Write` into a BLAKE3 hasher.

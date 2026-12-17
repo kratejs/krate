@@ -303,3 +303,52 @@ fn oversized_sources_are_refused() {
         .unwrap();
     assert!(ok.is_some());
 }
+
+/// The image cache drops entries no build used in the last five builds,
+/// and the least recently used ones above its size cap.
+#[test]
+fn the_image_cache_is_pruned() {
+    let dir = scratch("cache-prune");
+    let (a, b) = (dir.join("public/a.png"), dir.join("public/b.png"));
+    save(&photo(300, 200, false), &a, ImageFormat::Png);
+    save(&photo(320, 200, false), &b, ImageFormat::Png);
+    let out = dir.join("out");
+    let build = |src: &Path, cap: Option<u64>| {
+        let mut images = Images::with_options(&dir, &dir.join("public"), Options::default());
+        if let Some(c) = cap {
+            images = images.with_cache_cap(c);
+        }
+        images.process_file(src, 0, 0, 82).unwrap();
+        images.write_variants(&out).unwrap();
+        images
+    };
+    let cached = |images: &Images| -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(images.cache_dir())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "usage.json")
+            .collect();
+        v.sort();
+        v
+    };
+    let first = build(&a, None);
+    let a_files = cached(&first);
+    assert!(!a_files.is_empty());
+    let mut last = first;
+    for _ in 0..4 {
+        last = build(&b, None);
+    }
+    // Four builds without a: still kept.
+    assert!(a_files.iter().all(|f| cached(&last).contains(f)));
+    last = build(&b, None);
+    let now = cached(&last);
+    assert!(a_files.iter().all(|f| !now.contains(f)), "{now:?}");
+    assert!(!now.is_empty());
+    // Over the cap: what this build did not use goes, what it used stays.
+    build(&a, None);
+    let capped = build(&b, Some(1));
+    let left = cached(&capped);
+    assert!(a_files.iter().all(|f| !left.contains(f)), "{left:?}");
+    assert_eq!(left, now);
+}
