@@ -11,6 +11,8 @@
 //! app              discover, compile (rayon, per-page arenas), bundle,
 //!                  write
 //! ssr              build-time server rendering of Preact islands (Node)
+//! react_ssr        build-time server rendering of real React islands
+//!                  (react-dom/server in Node), hydrated with hydrateRoot
 //! server           .krate/server-bundles for request-time rendering
 //! publish          staged output, checked and swapped in as one generation
 //! ```
@@ -25,6 +27,7 @@ mod decorators;
 pub mod islands;
 pub mod params;
 pub mod publish;
+pub mod react_ssr;
 pub mod rolldown_backend;
 pub mod server;
 mod signals;

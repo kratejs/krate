@@ -7,8 +7,9 @@
 //! compile    per page on rayon, in its own arena: the modules it reaches
 //!            (krate-ir), the server HTML, the client modules (cached
 //!            across pages), the islands found in them
-//! islands    one bundle per island tier, one entry per page; Preact
-//!            islands with build-time props are server-rendered in Node
+//! islands    one bundle per island tier, one entry per page; islands
+//!            with build-time props are server-rendered in Node (Preact
+//!            with preact-render-to-string, real React with react-dom)
 //! client     one bundle of every page's hydration entry: shared chunks,
 //!            the trimmed runtime, content-hashed names
 //! write      HTML with module preloads and stylesheets, the bundles
@@ -57,7 +58,7 @@ pub struct AppConfig {
     pub react_islands: Vec<String>,
     /// Write `.krate/server-bundles` for pages rendered per request.
     pub server_bundles: bool,
-    /// Render Preact islands on the server (needs Node).
+    /// Render Preact and real React islands on the server (needs Node).
     pub island_ssr: bool,
     /// Module resolution (tsconfig paths and Krate's package rules).
     pub resolver: Resolver,
@@ -328,6 +329,8 @@ pub struct AppOutput {
     /// The island bundle (Preact and React islands), when a page has one.
     pub islands: Option<BundleOutput>,
     pub server_bundles: Vec<crate::server::ServerBundle>,
+    /// Real React islands left to the browser, with the reason.
+    pub client_only_islands: Vec<crate::react_ssr::ClientOnlyIsland>,
     pub diagnostics: Vec<Diagnostic>,
     pub timings: Vec<(&'static str, Duration)>,
 }
@@ -514,9 +517,21 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         diagnostics.extend(out.warnings.iter().cloned());
         Some(out)
     };
-    // Server-rendered Preact islands.
+    // Server-rendered islands: the Preact and the real React render run
+    // side by side (their keys are distinct).
+    let mut client_only_islands = Vec::new();
     let ssr = if cfg.island_ssr {
-        match crate::ssr::render_islands(cfg, &compiled, bundler, &tiers) {
+        let (preact, react) = std::thread::scope(|s| {
+            let react = s.spawn(|| {
+                crate::react_ssr::render_react_islands(cfg, &compiled, bundler, &tiers, &compiler)
+            });
+            let preact = crate::ssr::render_islands(cfg, &compiled, bundler, &tiers);
+            (
+                preact,
+                react.join().expect("the React island render panicked"),
+            )
+        });
+        let mut html = match preact {
             Ok(r) => {
                 diagnostics.extend(r.warnings);
                 r.html
@@ -525,7 +540,11 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 diagnostics.extend(w);
                 BTreeMap::new()
             }
-        }
+        };
+        html.extend(react.html.html);
+        diagnostics.extend(react.html.warnings);
+        client_only_islands = react.client_only;
+        html
     } else {
         BTreeMap::new()
     };
@@ -653,6 +672,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         client,
         islands: island_out,
         server_bundles,
+        client_only_islands,
         diagnostics,
         timings,
     })
@@ -1280,6 +1300,12 @@ fn island_request(
         if any {
             req.virtual_modules
                 .insert(runtime.0.into(), runtime.1.into());
+            if tier == Tier::React {
+                req.virtual_modules.insert(
+                    crate::react_ssr::TREE_SPECIFIER.into(),
+                    crate::react_ssr::TREE_JS.into(),
+                );
+            }
         }
     }
     req.contexts = Some(Arc::new(IslandContexts {
@@ -1302,6 +1328,7 @@ impl crate::bundler::ImportContexts for IslandContexts {
     fn context_of_virtual(&self, id: &str) -> Option<String> {
         (id.starts_with("krate:islands-entry/react/")
             || id == "krate:island-react"
+            || id == crate::react_ssr::TREE_SPECIFIER
             || self.react_islands.contains(id))
         .then(|| "react".to_owned())
     }
@@ -1567,6 +1594,12 @@ fn write_page(
             identity.push_str(&format!(
                 " data-props=\"{:x}\"",
                 Sha256::digest(props.as_bytes())
+            ));
+        }
+        if u.island.tier == Tier::React {
+            identity.push_str(&format!(
+                " data-id-prefix=\"{}\"",
+                crate::react_ssr::id_prefix(c, u)
             ));
         }
         let host = format!(
