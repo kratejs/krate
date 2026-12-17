@@ -34,6 +34,8 @@ pub struct RenderFns {
     pub classes: FxHashMap<u32, bool>,
     /// Hook functions declared in the module, by symbol.
     pub hooks: FxHashSet<SymbolId>,
+    /// Bindings declared with `let` or `var` (a `ref={el}` assigns them).
+    pub mutable_locals: FxHashSet<SymbolId>,
 }
 
 pub fn scan<'a>(program: &Program<'a>, semantic: &Semantic<'a>, imports: &ApiImports) -> RenderFns {
@@ -185,6 +187,19 @@ impl<'a> Visit<'a> for Scan<'_> {
             _ => {}
         }
         walk::walk_export_default_declaration(self, it);
+    }
+
+    fn visit_variable_declaration(&mut self, d: &VariableDeclaration<'a>) {
+        if d.kind != VariableDeclarationKind::Const {
+            for decl in &d.declarations {
+                if let BindingPattern::BindingIdentifier(id) = &decl.id
+                    && let Some(sym) = id.symbol_id.get()
+                {
+                    self.out.mutable_locals.insert(sym);
+                }
+            }
+        }
+        walk::walk_variable_declaration(self, d);
     }
 
     fn visit_variable_declarator(&mut self, d: &VariableDeclarator<'a>) {

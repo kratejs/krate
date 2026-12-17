@@ -395,6 +395,45 @@ impl<'a> Lower<'a, '_> {
                         let get = self.g.call(derived, vec![body, triggers]);
                         let f = self.cl("bindRef");
                         refs.push(self.g.call(f, vec![get]));
+                    } else if let Expression::Identifier(id) = x.without_parentheses()
+                        && self
+                            .symbol_of(id)
+                            .is_some_and(|s| self.fns.mutable_locals.contains(&s))
+                    {
+                        // `let el; <div ref={el}>`: the element is assigned
+                        // to the binding (a function in it is called).
+                        let name = id.name.as_str().to_owned();
+                        let n = self.fresh("node");
+                        let target = AssignmentTarget::new_assignment_target_identifier(
+                            SPAN,
+                            self.g.ident(&name),
+                            &self.g,
+                        );
+                        let assign = Expression::new_assignment_expression(
+                            SPAN,
+                            AssignmentOperator::Assign,
+                            target,
+                            self.g.id(n.as_str()),
+                            &self.g,
+                        );
+                        let kind = Expression::new_unary_expression(
+                            SPAN,
+                            UnaryOperator::Typeof,
+                            self.g.id(&name),
+                            &self.g,
+                        );
+                        let is_fn = Expression::new_binary_expression(
+                            SPAN,
+                            kind,
+                            BinaryOperator::StrictEquality,
+                            self.g.str("function"),
+                            &self.g,
+                        );
+                        let call = self.g.call(self.g.id(&name), vec![self.g.id(n.as_str())]);
+                        let body = Expression::new_conditional_expression(
+                            SPAN, is_fn, call, assign, &self.g,
+                        );
+                        refs.push(self.g.arrow(&[n.as_str()], body));
                     } else {
                         let x = self.lowered(x);
                         refs.push(x);

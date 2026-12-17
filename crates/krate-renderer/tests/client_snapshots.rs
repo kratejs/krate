@@ -90,3 +90,25 @@ fn hook_keys_are_relative_to_the_project() {
     assert_eq!(outer, compile("/other/src/project", "pages/_layout.tsx"));
     assert_ne!(outer, compile("/one", "pages/docs/_layout.tsx"));
 }
+
+#[test]
+fn variable_refs_assign_the_binding() {
+    let src = r#"import { onMount } from '@krate/runtime';
+export function Box({ fwd }) {
+  let el = null;
+  const kept = { current: null };
+  onMount(() => { if (el) el.setAttribute('data-mounted', 'yes'); });
+  return <div><p ref={el}>a</p><p ref={kept}>b</p><p ref={fwd}>c</p></div>;
+}"#;
+    let m = krate_renderer::client::compile_module("box.tsx", src).expect("compile");
+    // The let binding is assigned the element (or called when it holds a
+    // function); objects and props are passed as they are.
+    assert!(
+        m.code.contains("typeof el === \"function\" ? el("),
+        "{}",
+        m.code
+    );
+    assert!(m.code.contains(": el = "), "{}", m.code);
+    assert!(!m.code.contains("typeof kept"), "{}", m.code);
+    assert!(!m.code.contains("typeof fwd"), "{}", m.code);
+}
