@@ -106,6 +106,28 @@ fn digest_str(s: &str) -> String {
 }
 
 impl DiskCache {
+    /// Forgets the file digests read so far, so the next lookup reads the
+    /// files again (a dev session calls it when files change).
+    pub fn forget(&self, paths: &[PathBuf]) {
+        let mut d = self.digests.lock().expect("digests");
+        for p in paths {
+            d.remove(p);
+        }
+    }
+
+    /// Drops the record this cache stored for a page: a file it read
+    /// changed while it compiled, so the record may name the new digest
+    /// for output made from the old contents.
+    pub fn drop_page(&self, page: &Page) {
+        let key = self.page_key(page);
+        self.current.lock().expect("index").pages.remove(&key);
+    }
+
+    /// Forgets every file digest read so far.
+    pub fn forget_all(&self) {
+        self.digests.lock().expect("digests").clear();
+    }
+
     /// Opens the cache of a project. `identity` names everything every
     /// record depends on (see [`identity`]).
     pub fn open(
@@ -325,7 +347,13 @@ impl DiskCache {
 impl BuildCache for DiskCache {
     fn page(&self, page: &Page) -> Option<CompiledPage> {
         let key = self.page_key(page);
-        let record = self.previous.pages.get(&key)?;
+        // A record stored earlier in this cache's life (a dev session
+        // builds a page again after an edit or an eviction) comes first.
+        let stored = self.current.lock().expect("index").pages.get(&key).cloned();
+        let record = match &stored {
+            Some(r) => r,
+            None => self.previous.pages.get(&key)?,
+        };
         let hit = self.inputs_valid(&record.inputs)
             && self.content_digest(&record.reads) == record.reads_digest;
         let compiled: Option<CompiledPage> = if hit {

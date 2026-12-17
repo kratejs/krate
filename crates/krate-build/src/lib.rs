@@ -26,6 +26,7 @@
 pub mod cache;
 pub mod changes;
 pub mod content;
+pub mod dev;
 pub mod docs;
 pub mod document;
 pub mod icons;

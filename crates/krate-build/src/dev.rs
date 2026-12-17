@@ -1,0 +1,1309 @@
+//! Pages built on demand, for the dev server.
+//!
+//! A [`DevSession`] knows the project's routes from a scan of the pages
+//! directory and builds nothing up front. [`DevSession::resolve`] maps a
+//! URL to a [`Target`] (a route and the concrete page for that URL), and
+//! [`DevSession::build`] compiles, bundles and renders that page into the
+//! dev output directory:
+//!
+//! ```text
+//! stage    the bundler stage with one page, into a private staging dir;
+//!          the whole runtime as its own entry (no trimming), so pages
+//!          built at different times share the same runtime chunks
+//! publish  every staged file renamed into the output (hashed names are
+//!          equal for equal content; a rename never shows a reader half a
+//!          file); the document gets the dev client
+//! record   what the page read: compiled inputs, bundle inputs, server
+//!          bundle inputs; the watcher marks the page stale when one of
+//!          them changes
+//! ```
+//!
+//! Collections, the build cache and the docs plugin's routes load on the
+//! first build, not at startup. Dynamic routes render any param; a param
+//! that `generateStaticParams` does not list gets a warning, not a 404
+//! (unless the route sets `dynamicParams = false`).
+//!
+//! Concurrency: a session is `Send + Sync`; builds of different pages run
+//! at the same time and share the module and page caches.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use krate_bundler::app::CompiledPage;
+use krate_bundler::{AppConfig, BuildCache, CachedModule, Page, RolldownBundler, build_app};
+use krate_config::Config;
+use krate_diag::{Diagnostic, Severity};
+
+use crate::document::Shell;
+use crate::routes::{PageKind, RouteFile};
+use crate::site::{SegmentKind, segment_param};
+use crate::{Builder, Hooks, PlannedPage, content, docs, markdown, page_module_info};
+
+/// The dev output directory: private, under `.krate` (the watcher ignores
+/// it), so `krate build` can run while dev is up.
+pub fn dev_out_dir(root: &Path) -> PathBuf {
+    root.join(".krate/dev-out")
+}
+
+/// The page a URL names.
+#[derive(Clone, Debug)]
+pub struct Target {
+    /// What identifies the page's entry: its HTML file in the output.
+    pub key: String,
+    /// The URL path without the base path ("/", "/blog/a").
+    pub path: String,
+    pub route: RouteFile,
+    /// "ssg", "ssr", "isr" (streaming is known after the build).
+    pub mode: String,
+    /// A request-time dynamic route: one build serves every param.
+    pub template: bool,
+    page: PlannedPage,
+    /// A param `generateStaticParams` does not list.
+    pub unlisted: Option<String>,
+}
+
+impl Target {
+    /// The route pattern ("/blog/[slug]"), as the dev client matches it.
+    pub fn pattern(&self) -> &str {
+        &self.route.pattern
+    }
+}
+
+/// What a URL resolved to.
+pub enum Resolution {
+    Page(Box<Target>),
+    /// A dynamic route with `dynamicParams = false` and an unlisted param.
+    NotFound,
+    None,
+}
+
+/// A built page.
+#[derive(Clone, Debug)]
+pub struct Built {
+    pub key: String,
+    pub path: String,
+    pub pattern: String,
+    /// The source, relative to the project.
+    pub source: String,
+    /// "ssg", "ssr", "isr" or "streaming".
+    pub mode: String,
+    /// ISR window in seconds (0 when the page does not set one).
+    pub revalidate: u64,
+    pub kind: PageKind,
+    pub template: bool,
+    /// The document, relative to the output directory.
+    pub html_file: String,
+    /// The server bundle of a request-time page, relative to the output.
+    pub server_bundle: Option<String>,
+    /// Every file the page was made from.
+    pub inputs: BTreeSet<PathBuf>,
+    /// Warnings of the build.
+    pub warnings: Vec<Diagnostic>,
+    /// The final `<head>` (the sitemap's noindex check).
+    pub head: String,
+    /// Bytes of the files the page owns (its document and server bundle).
+    pub bytes: usize,
+    pub elapsed: Duration,
+}
+
+/// A page that did not build.
+#[derive(Clone, Debug)]
+pub struct Failed {
+    pub diagnostics: Vec<Diagnostic>,
+    /// What to watch to try again: the page, its layouts and the files
+    /// the diagnostics name.
+    pub inputs: BTreeSet<PathBuf>,
+}
+
+/// Everything loaded on the first build: collections, the build cache,
+/// the docs plugin's site.
+struct Shared {
+    md_env: Arc<markdown::MarkdownEnv>,
+    images: Arc<crate::images::Images>,
+    icons: Arc<crate::icons::Icons>,
+    highlighter: Arc<krate_highlight::Registry>,
+    content: Option<Arc<content::Content>>,
+    provider: Option<Arc<content::ContentProvider>>,
+    cache: Option<Arc<crate::cache::DiskCache>>,
+    docs: Option<(docs::DocsSite, Option<(String, String)>)>,
+    docs_routes: Vec<RouteFile>,
+    /// Problems found while loading (shown with every failed page).
+    diagnostics: Vec<Diagnostic>,
+    shell: Shell,
+}
+
+/// The params `generateStaticParams` lists for a route, evaluated once.
+type Listed = Option<BTreeSet<String>>;
+
+/// The project, served page by page.
+pub struct DevSession {
+    builder: Builder,
+    base: AppConfig,
+    out: PathBuf,
+    staging: PathBuf,
+    routes: RwLock<Arc<Vec<RouteFile>>>,
+    pub scan_diagnostics: RwLock<Vec<Diagnostic>>,
+    shared: Mutex<Option<Arc<Shared>>>,
+    listed: Mutex<HashMap<PathBuf, Arc<Listed>>>,
+    seq: AtomicU64,
+    bundler_threads: usize,
+    bootstrap: serde_json::Value,
+    /// Where the runtime's modules are served (below the base path).
+    runtime_path: String,
+}
+
+impl DevSession {
+    /// Opens a project for on-demand builds into `out`. Only the config
+    /// and the pages directory are read.
+    pub fn open(builder: Builder, out: PathBuf) -> Result<DevSession, Vec<Diagnostic>> {
+        let mut base = builder.app_config()?;
+        base.out_dir = out.clone();
+        base.publish = false;
+        // Readable output, and no minifier on every page build.
+        base.minify = false;
+        let runtime_path = format!("/_krate/runtime-{}", runtime_version(&base.runtime_dist));
+        base.runtime_url = Some(format!("{}{runtime_path}", base.base_path));
+        let cfg = &builder.config;
+        let bootstrap = serde_json::json!({
+            "sse": "/__krate/hotreload",
+            "errors": "/__krate/client-error",
+            "open": "/__krate/open",
+            "version": env!("CARGO_PKG_VERSION"),
+            "overlay": cfg.dev_server.overlay.unwrap_or(true),
+            "toolbar": cfg.dev_server.toolbar.unwrap_or(true),
+            "basePath": base.base_path,
+        });
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let session = DevSession {
+            staging: out.join(".krate/dev-staging"),
+            out,
+            base,
+            routes: RwLock::default(),
+            scan_diagnostics: RwLock::default(),
+            shared: Mutex::default(),
+            listed: Mutex::default(),
+            seq: AtomicU64::new(0),
+            bundler_threads: (threads / 2).max(1),
+            bootstrap,
+            runtime_path,
+            builder,
+        };
+        let _ = std::fs::remove_dir_all(&session.staging);
+        session.rescan();
+        Ok(session)
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.builder.root
+    }
+
+    pub fn config(&self) -> &Config {
+        &self.builder.config
+    }
+
+    pub fn out_dir(&self) -> &Path {
+        &self.out
+    }
+
+    pub fn pages_dir(&self) -> PathBuf {
+        self.builder.pages_dir()
+    }
+
+    pub fn public_dir(&self) -> PathBuf {
+        self.builder.public_dir()
+    }
+
+    /// The runtime's dist directory.
+    pub fn runtime_dist(&self) -> &Path {
+        &self.base.runtime_dist
+    }
+
+    /// The runtime module a URL path (below the base path) names, when it
+    /// is one: pages import the runtime's own modules, served as they are.
+    pub fn runtime_file(&self, path: &str) -> Option<PathBuf> {
+        let rel = path.strip_prefix(&self.runtime_path)?.strip_prefix('/')?;
+        if rel
+            .split('/')
+            .any(|s| s.is_empty() || s == "." || s == "..")
+            || !rel.ends_with(".js")
+        {
+            return None;
+        }
+        Some(self.base.runtime_dist.join(rel))
+    }
+
+    /// The base path ("" or "/docs").
+    pub fn base_path(&self) -> &str {
+        &self.base.base_path
+    }
+
+    /// Scans the pages directory again (a page was added or removed).
+    pub fn rescan(&self) {
+        let scan = crate::routes::scan(&self.base.pages_dir);
+        *self.scan_diagnostics.write().expect("scan") = scan.diagnostics;
+        let mut routes = scan.routes;
+        sort_routes(&mut routes);
+        *self.routes.write().expect("routes") = Arc::new(routes);
+        self.listed.lock().expect("listed").clear();
+    }
+
+    /// Forgets what the first build loaded (collections, the docs site,
+    /// the build cache): a collection entry changed.
+    pub fn reload_shared(&self) {
+        *self.shared.lock().expect("shared") = None;
+        self.listed.lock().expect("listed").clear();
+    }
+
+    /// Whether the first build's state is loaded.
+    pub fn shared_loaded(&self) -> bool {
+        self.shared.lock().expect("shared").is_some()
+    }
+
+    /// The files whose change reloads collections and the docs site.
+    pub fn content_inputs(&self) -> BTreeSet<PathBuf> {
+        let Some(s) = self.shared.lock().expect("shared").clone() else {
+            return BTreeSet::new();
+        };
+        let mut out = s.content.as_ref().map(|c| c.inputs()).unwrap_or_default();
+        if let Some((site, _)) = &s.docs {
+            out.insert(self.builder.root.join(&site.opts.content_dir));
+        }
+        out
+    }
+
+    /// The directories of the content collections and the docs plugin
+    /// (any file added there reloads them).
+    pub fn content_dirs(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = content::collections(&self.builder.config)
+            .values()
+            .map(|c| self.builder.root.join(&c.dir))
+            .collect();
+        if let Some(o) = docs::DocsOptions::from_config(&self.builder.config) {
+            out.push(self.builder.root.join(&o.content_dir));
+        }
+        out
+    }
+
+    /// Files changed: the build cache reads them again.
+    pub fn forget(&self, paths: &[PathBuf]) {
+        if let Some(s) = self.shared.lock().expect("shared").as_ref()
+            && let Some(c) = &s.cache
+        {
+            c.forget(paths);
+        }
+    }
+
+    /// Every file changed (a lockfile or the runtime): the build cache reads
+    /// them all again.
+    pub fn forget_all(&self) {
+        if let Some(s) = self.shared.lock().expect("shared").as_ref()
+            && let Some(c) = &s.cache
+        {
+            c.forget_all();
+        }
+    }
+
+    /// Drops the cached compile of a page (a file it read changed while
+    /// it built).
+    pub fn drop_cached(&self, t: &Target) {
+        if let Some(s) = self.shared.lock().expect("shared").as_ref()
+            && let Some(c) = &s.cache
+        {
+            c.drop_page(&t.page.page);
+        }
+    }
+
+    fn shared(&self) -> Result<Arc<Shared>, Vec<Diagnostic>> {
+        let mut slot = self.shared.lock().expect("shared");
+        if let Some(s) = slot.as_ref() {
+            return Ok(s.clone());
+        }
+        let b = &self.builder;
+        let mut diagnostics = Vec::new();
+        let images = Arc::new(crate::images::Images::new(
+            &b.root,
+            &b.public_dir(),
+            &b.config,
+        ));
+        let highlighter = Arc::new(krate_highlight::Registry::new());
+        let md_env = Arc::new(markdown::MarkdownEnv::new(
+            &b.config,
+            &b.root,
+            highlighter.clone(),
+            Some(images.clone()),
+        ));
+        let collections = content::collections(&b.config);
+        let content = if collections.is_empty() {
+            None
+        } else {
+            let (c, d) = content::Content::load(&b.root, &collections, &md_env);
+            diagnostics.extend(d);
+            Some(Arc::new(c))
+        };
+        if let Some(c) = &content {
+            b.write_content_types(c).map_err(|f| f.diagnostics)?;
+        }
+        let provider = content
+            .clone()
+            .map(|c| Arc::new(content::ContentProvider::new(c)));
+        let cache = (!crate::cache::disabled()).then(|| {
+            Arc::new(crate::cache::DiskCache::open(
+                &b.root,
+                crate::cache::identity(&b.root, &self.base.runtime_dist, &b.config),
+                provider.clone(),
+                images.clone(),
+                md_env.clone(),
+            ))
+        });
+        let (docs, docs_routes) = match docs::DocsOptions::from_config(&b.config) {
+            Some(opts) => {
+                let (site, generated) = b
+                    .docs_site(opts, content.as_deref(), &md_env, &mut diagnostics)
+                    .map_err(|f| f.diagnostics)?;
+                (Some(site), generated)
+            }
+            None => (None, Vec::new()),
+        };
+        let shared = Arc::new(Shared {
+            shell: Shell::from_config(&b.config).with_public_dir(b.public_dir()),
+            icons: Arc::new(crate::icons::Icons::new(&b.root)),
+            md_env,
+            images,
+            highlighter,
+            content,
+            provider,
+            cache,
+            docs,
+            docs_routes,
+            diagnostics,
+        });
+        *slot = Some(shared.clone());
+        Ok(shared)
+    }
+
+    /// Every route: the pages directory's, then the docs plugin's (which
+    /// loads the docs content on first use).
+    pub fn routes(&self) -> Vec<RouteFile> {
+        let mut out: Vec<RouteFile> = self.routes.read().expect("routes").as_ref().clone();
+        if docs::DocsOptions::from_config(&self.builder.config).is_some()
+            && let Ok(s) = self.shared()
+        {
+            out.extend(s.docs_routes.iter().cloned());
+            sort_routes(&mut out);
+        }
+        out
+    }
+
+    /// The page for a URL path (decoded, without the base path).
+    pub fn resolve(&self, path: &str) -> Resolution {
+        let routes = self.routes();
+        let norm = normalize(path);
+        for r in routes.iter().filter(|r| r.kind == PageKind::Page) {
+            let Some(params) = match_pattern(&r.pattern, &norm) else {
+                continue;
+            };
+            return match self.target(r, &norm, params) {
+                Some(t) => Resolution::Page(Box::new(t)),
+                None => Resolution::NotFound,
+            };
+        }
+        Resolution::None
+    }
+
+    /// The status page (404, 500, ...) closest to a URL path.
+    pub fn status_target(&self, code: u16, path: &str) -> Option<Target> {
+        let norm = normalize(path);
+        let mut best: Option<&RouteFile> = None;
+        let routes = self.routes();
+        for r in routes.iter().filter(|r| r.kind == PageKind::Status(code)) {
+            let dir = r.pattern.trim_end_matches('/');
+            let inside = dir.is_empty() || norm == dir || norm.starts_with(&format!("{dir}/"));
+            if inside && best.is_none_or(|b| b.pattern.len() < r.pattern.len()) {
+                best = Some(r);
+            }
+        }
+        let r = best?.clone();
+        let info = page_module_info(&r.source);
+        let page = PlannedPage {
+            page: Page {
+                route: crate::route_path(&r.pattern, r.kind),
+                slug: slug_of(&r.rel, ""),
+                source: r.source.clone(),
+                layouts: r.layouts.clone(),
+                html_file: r.html_file(&r.pattern),
+                props: None,
+                pattern: None,
+            },
+            rank: 0,
+            path: crate::route_path(&r.pattern, r.kind),
+            mode: info.mode.clone(),
+            kind: r.kind,
+            lang: info.lang.clone(),
+        };
+        Some(Target {
+            key: page.page.html_file.clone(),
+            path: r.pattern.clone(),
+            mode: info.mode,
+            template: false,
+            page,
+            unlisted: None,
+            route: r,
+        })
+    }
+
+    fn target(&self, r: &RouteFile, path: &str, params: crate::routes::Params) -> Option<Target> {
+        let info = page_module_info(&r.source);
+        let dynamic = r.is_dynamic();
+        let request_time = info.mode != "ssg";
+        let mut unlisted = None;
+        if dynamic && !request_time && info.has_static_params {
+            let listed = self.listed(r);
+            if let Some(set) = listed.as_ref()
+                && !set.contains(path)
+            {
+                if info.dynamic_params == Some(false) {
+                    return None;
+                }
+                unlisted = Some(format!(
+                    "{} is not listed by generateStaticParams of {}: it renders in dev, but `krate build` does not prerender it",
+                    path,
+                    self.builder.rel(&r.source)
+                ));
+            }
+        } else if dynamic && info.dynamic_params == Some(false) && !info.has_static_params {
+            return None;
+        }
+        // A request-time dynamic route renders every param per request
+        // from one build: its template, as `krate build` writes it.
+        let template = dynamic && request_time;
+        let (page_path, props) = if template {
+            let names = crate::site::route_params(&r.pattern);
+            let sentinels: serde_json::Map<String, serde_json::Value> = names
+                .iter()
+                .map(|n| (n.clone(), crate::routes::sentinel(n).into()))
+                .collect();
+            (
+                r.pattern.clone(),
+                Some(serde_json::json!({ "params": sentinels }).to_string()),
+            )
+        } else if dynamic {
+            (
+                path.to_owned(),
+                Some(serde_json::json!({ "params": params }).to_string()),
+            )
+        } else {
+            (r.pattern.clone(), None)
+        };
+        let page = PlannedPage {
+            page: Page {
+                route: crate::route_path(&page_path, r.kind),
+                slug: slug_of(&r.rel, if dynamic && !template { path } else { "" }),
+                source: r.source.clone(),
+                layouts: r.layouts.clone(),
+                html_file: r.html_file(&page_path),
+                props,
+                pattern: dynamic.then(|| r.pattern.clone()),
+            },
+            rank: if template { 2 } else { u8::from(dynamic) },
+            path: crate::route_path(&page_path, r.kind),
+            mode: info.mode.clone(),
+            kind: r.kind,
+            lang: info.lang.clone(),
+        };
+        Some(Target {
+            key: page.page.html_file.clone(),
+            path: if template {
+                r.pattern.clone()
+            } else {
+                path.to_owned()
+            },
+            route: r.clone(),
+            mode: info.mode,
+            template,
+            page,
+            unlisted,
+        })
+    }
+
+    /// The URL paths `generateStaticParams` lists for a route, evaluated
+    /// once per session (and again after its inputs change).
+    fn listed(&self, r: &RouteFile) -> Arc<Listed> {
+        if let Some(l) = self.listed.lock().expect("listed").get(&r.source) {
+            return l.clone();
+        }
+        let mut app = self.base.clone();
+        if let Ok(s) = self.shared() {
+            app.module_source = Some(Arc::new(markdown::MarkdownModules(s.md_env.clone())));
+            app.hosts = s
+                .provider
+                .clone()
+                .map(|p| p as Arc<dyn krate_bundler::HostProvider>);
+        }
+        let listed = krate_bundler::params::static_params_for(&app, &r.source)
+            .ok()
+            .map(|sets| {
+                sets.iter()
+                    .filter_map(|p| crate::routes::fill_pattern(&r.pattern, p).ok())
+                    .collect()
+            });
+        let listed = Arc::new(listed);
+        self.listed
+            .lock()
+            .expect("listed")
+            .insert(r.source.clone(), listed.clone());
+        listed
+    }
+
+    /// Every page `krate build` would build (`krate dev --eager`, the
+    /// idle warm-up, the sitemap and Pagefind).
+    pub fn all_targets(&self) -> Vec<Target> {
+        let mut out = Vec::new();
+        for r in self.routes() {
+            match r.kind {
+                PageKind::Status(code) => {
+                    if let Some(t) = self.status_target(code, &r.pattern)
+                        && t.route.source == r.source
+                    {
+                        out.push(t);
+                    }
+                }
+                PageKind::Page if !r.is_dynamic() => {
+                    if let Some(t) = self.target(&r, &r.pattern, Default::default()) {
+                        out.push(t);
+                    }
+                }
+                PageKind::Page => {
+                    let info = page_module_info(&r.source);
+                    if info.mode != "ssg" {
+                        let params = crate::routes::page_params(&r.pattern, &r.pattern);
+                        if let Some(t) = self.target(&r, &r.pattern, params) {
+                            out.push(t);
+                        }
+                        continue;
+                    }
+                    if let Some(paths) = self.listed(&r).as_ref() {
+                        for p in paths {
+                            let params = crate::routes::page_params(&r.pattern, p);
+                            if let Some(t) = self.target(&r, p, params) {
+                                out.push(t);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        out.retain(|t| seen.insert(t.key.clone()));
+        out
+    }
+
+    /// Builds one page.
+    pub fn build(&self, t: &Target) -> Result<Built, Failed> {
+        self.build_set(std::slice::from_ref(t))
+            .pop()
+            .expect("one result per target")
+    }
+
+    /// Builds pages in one bundler run (`--eager`): their client code is
+    /// split into chunks across pages, as `krate build` does.
+    pub fn build_set(&self, targets: &[Target]) -> Vec<Result<Built, Failed>> {
+        let t0 = Instant::now();
+        let fail_all = |diagnostics: Vec<Diagnostic>| -> Vec<Result<Built, Failed>> {
+            targets
+                .iter()
+                .map(|t| {
+                    Err(Failed {
+                        inputs: failure_inputs(t, &diagnostics, self.root()),
+                        diagnostics: diagnostics.clone(),
+                    })
+                })
+                .collect()
+        };
+        let shared = match self.shared() {
+            Ok(s) => s,
+            Err(d) => return fail_all(d),
+        };
+        let load_errors: Vec<Diagnostic> = shared
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .cloned()
+            .collect();
+        if !load_errors.is_empty() {
+            return fail_all(load_errors);
+        }
+        let n = self.seq.fetch_add(1, Ordering::Relaxed);
+        let staging = self.staging.join(format!("{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&staging);
+        let recorder = Arc::new(Recorder {
+            inner: shared.cache.clone(),
+            inputs: Mutex::default(),
+        });
+        let hooks = Arc::new(Hooks {
+            shell: shared.shell.clone(),
+            pages: targets
+                .iter()
+                .map(|t| (t.page.page.html_file.clone(), t.page.clone()))
+                .collect(),
+            images: shared.images.clone(),
+            icons: shared.icons.clone(),
+            cache: shared.cache.clone(),
+            highlighter: shared.highlighter.clone(),
+            heads: Mutex::default(),
+        });
+        let mut app = self.base.clone();
+        app.out_dir = staging.clone();
+        app.pages = Some(targets.iter().map(|t| t.page.page.clone()).collect());
+        app.hooks = Some(hooks.clone());
+        app.cache = Some(recorder.clone() as Arc<dyn BuildCache>);
+        app.module_source = Some(Arc::new(markdown::MarkdownModules(shared.md_env.clone())));
+        app.hosts = shared
+            .provider
+            .clone()
+            .map(|p| p as Arc<dyn krate_bundler::HostProvider>);
+        app.code_css = self
+            .builder
+            .config
+            .markdown
+            .code_highlight
+            .then(|| shared.md_env.theme_css());
+        app.server_routes = Default::default();
+        let output = build_app(&app, &RolldownBundler::with_threads(self.bundler_threads));
+        if std::env::var_os("KRATE_DEV_TIMINGS").is_some()
+            && let Ok(o) = &output
+        {
+            eprintln!("  timings {:?} total {:?}", o.timings, t0.elapsed());
+        }
+        let output = match output {
+            Ok(o) => o,
+            Err(d) => {
+                let _ = std::fs::remove_dir_all(&staging);
+                return fail_all(d);
+            }
+        };
+        let mut extra_errors = Vec::new();
+        if let Err(e) = shared.images.write_new_variants(&staging) {
+            extra_errors.push(Diagnostic::error(format!("writing image variants: {e}")));
+        }
+        for (url, src) in shared.md_env.assets() {
+            let dest = self.out.join(url.trim_start_matches('/'));
+            if dest.is_file() {
+                continue;
+            }
+            match std::fs::read(&src) {
+                Ok(bytes) => {
+                    if let Err(e) = crate::precompress::write_atomic(&dest, &bytes) {
+                        extra_errors.push(Diagnostic::error(format!("writing {url}: {e}")));
+                    }
+                }
+                Err(e) => extra_errors.push(Diagnostic::error(format!(
+                    "reading {}: {e}",
+                    self.builder.rel(&src)
+                ))),
+            }
+        }
+        let heads = hooks.heads.lock().expect("heads").clone();
+        let built: BTreeMap<&str, &krate_bundler::BuiltPage> = output
+            .pages
+            .iter()
+            .map(|p| (p.html_file.as_str(), p))
+            .collect();
+        // Documents get the dev client; everything else moves as it is.
+        let mut docs: BTreeMap<String, String> = BTreeMap::new();
+        for t in targets {
+            if built.contains_key(t.key.as_str()) {
+                docs.insert(t.key.clone(), self.client_tag(t));
+            }
+        }
+        if let Err(e) = publish(&staging, &self.out, &docs) {
+            extra_errors.push(Diagnostic::error(format!("publishing the page: {e}")));
+        }
+        let _ = std::fs::remove_dir_all(&staging);
+        let inputs = recorder.inputs.lock().expect("inputs").clone();
+        let mut shared_inputs: BTreeSet<PathBuf> = BTreeSet::new();
+        for f in output
+            .client
+            .watch_files
+            .iter()
+            .chain(output.islands.iter().flat_map(|o| &o.watch_files))
+        {
+            if !f.contains("/node_modules/") && Path::new(f).is_absolute() {
+                shared_inputs.insert(PathBuf::from(f));
+            }
+        }
+        let elapsed = t0.elapsed();
+        let warnings: Vec<Diagnostic> = output
+            .diagnostics
+            .iter()
+            .chain(&shared.diagnostics)
+            .filter(|d| d.severity != Severity::Error)
+            .cloned()
+            .collect();
+        let errors: Vec<Diagnostic> = output
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .cloned()
+            .chain(extra_errors)
+            .collect();
+        targets
+            .iter()
+            .map(|t| {
+                let Some(b) = built.get(t.key.as_str()) else {
+                    let own: Vec<Diagnostic> = errors
+                        .iter()
+                        .filter(|d| targets.len() == 1 || diag_belongs(d, t, &inputs))
+                        .cloned()
+                        .collect();
+                    let diagnostics = if own.is_empty() {
+                        vec![Diagnostic::error(format!(
+                            "{} failed to build",
+                            self.builder.rel(&t.route.source)
+                        ))]
+                    } else {
+                        own
+                    };
+                    return Err(Failed {
+                        inputs: failure_inputs(t, &diagnostics, self.root()),
+                        diagnostics,
+                    });
+                };
+                let mut page_inputs: BTreeSet<PathBuf> = inputs
+                    .get(&t.key)
+                    .into_iter()
+                    .flatten()
+                    .map(PathBuf::from)
+                    .collect();
+                page_inputs.insert(t.route.source.clone());
+                page_inputs.extend(t.route.layouts.iter().cloned());
+                if targets.len() == 1 {
+                    page_inputs.extend(shared_inputs.iter().cloned());
+                }
+                let server_bundle = output
+                    .server_bundles
+                    .iter()
+                    .find(|s| s.route == t.page.page.route)
+                    .map(|s| {
+                        page_inputs.extend(s.watch_files.iter().map(PathBuf::from));
+                        s.file.clone()
+                    });
+                let mode = if t.mode == "ssg" && b.streaming {
+                    "streaming".to_owned()
+                } else {
+                    t.mode.clone()
+                };
+                let mut bytes = file_len(&self.out.join(&t.key));
+                if let Some(s) = &server_bundle {
+                    bytes += file_len(&self.out.join(s));
+                }
+                let mut warnings = warnings.clone();
+                if let Some(w) = &t.unlisted {
+                    warnings.push(
+                        Diagnostic::error(w.clone())
+                            .with_severity(Severity::Warning)
+                            .with_span(t.route.source.to_string_lossy(), 0, 0),
+                    );
+                }
+                Ok(Built {
+                    key: t.key.clone(),
+                    path: t.path.clone(),
+                    pattern: t.route.pattern.clone(),
+                    source: self.builder.rel(&t.route.source),
+                    revalidate: if t.mode == "isr" {
+                        page_module_info(&t.route.source).revalidate.max(0) as u64
+                    } else {
+                        0
+                    },
+                    mode,
+                    kind: t.route.kind,
+                    template: t.template,
+                    html_file: t.key.clone(),
+                    server_bundle,
+                    inputs: page_inputs,
+                    warnings,
+                    head: heads.get(&t.key).cloned().unwrap_or_default(),
+                    bytes: bytes + t.key.len(),
+                    elapsed,
+                })
+            })
+            .collect()
+    }
+
+    /// The dev client tags a document gets before `</body>`.
+    fn client_tag(&self, t: &Target) -> String {
+        let mut cfg = self.bootstrap.clone();
+        // The stream names the page it shows: the server rebuilds the
+        // pages open in a tab right away.
+        let key: String = t
+            .key
+            .bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() || b"/._-".contains(&b) {
+                    (b as char).to_string()
+                } else {
+                    format!("%{b:02X}")
+                }
+            })
+            .collect();
+        cfg["sse"] = format!("/__krate/hotreload?page={key}").into();
+        cfg["page"] = serde_json::json!({
+            "route": t.route.pattern,
+            "source": self.builder.rel(&t.route.source),
+            "mode": t.mode,
+        });
+        dev_client_tags(&cfg, self.base_path())
+    }
+
+    /// The dev client tags for a page the server writes itself (the
+    /// error page of a page that failed).
+    pub fn bootstrap_tags(&self) -> String {
+        dev_client_tags(&self.bootstrap, self.base_path())
+    }
+
+    /// The API routes and middleware, bundled into the output.
+    pub fn build_server_routes(&self) -> Result<ServerRoutes, Vec<Diagnostic>> {
+        let mut app = self.base.clone();
+        let n = self.seq.fetch_add(1, Ordering::Relaxed);
+        let staging = self.staging.join(format!("{}-api-{n}", std::process::id()));
+        app.out_dir = staging.clone();
+        if let Ok(s) = self.shared() {
+            app.module_source = Some(Arc::new(markdown::MarkdownModules(s.md_env.clone())));
+            app.hosts = s
+                .provider
+                .clone()
+                .map(|p| p as Arc<dyn krate_bundler::HostProvider>);
+            app.cache = s.cache.clone().map(|c| c as Arc<dyn BuildCache>);
+        }
+        let built = krate_bundler::build_server_routes(
+            &app,
+            &RolldownBundler::with_threads(self.bundler_threads),
+        );
+        let result = built.and_then(|b| {
+            publish(&staging, &self.out, &BTreeMap::new())
+                .map_err(|e| vec![Diagnostic::error(format!("publishing the API routes: {e}"))])?;
+            Ok(ServerRoutes {
+                api: b.api,
+                middleware: b.middleware,
+                inputs: b
+                    .watch_files
+                    .iter()
+                    .filter(|f| !f.contains("/node_modules/"))
+                    .map(PathBuf::from)
+                    .chain(app.server_routes.api.iter().map(|(_, f)| f.clone()))
+                    .chain(app.server_routes.middleware.iter().cloned())
+                    .collect(),
+            })
+        });
+        let _ = std::fs::remove_dir_all(&staging);
+        result
+    }
+
+    /// The API route sources and the middleware (what `krate build` would
+    /// bundle).
+    pub fn server_sources(&self) -> krate_bundler::server::ServerRoutes {
+        self.base.server_routes.clone()
+    }
+
+    /// Writes the site files a URL names (sitemap, robots.txt, feeds,
+    /// llms.txt, the docs data and search) into the output. `built` are
+    /// the heads of the pages built so far (their noindex); the others
+    /// count as indexable. Pagefind is [`DevSession::pagefind`].
+    pub fn write_site_files(
+        &self,
+        heads: &BTreeMap<String, String>,
+    ) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
+        let shared = self.shared()?;
+        let mut diagnostics = Vec::new();
+        let n = self.seq.fetch_add(1, Ordering::Relaxed);
+        let staging = self
+            .staging
+            .join(format!("{}-site-{n}", std::process::id()));
+        let b = &self.builder;
+        let result = (|| -> Result<(), crate::BuildFailure> {
+            if let Some((site, search_js)) = &shared.docs {
+                let write = |rel: &str, text: &str| -> Result<(), crate::BuildFailure> {
+                    crate::precompress::write_atomic(&staging.join(rel), text.as_bytes())
+                        .map_err(|e| vec![Diagnostic::error(format!("writing {rel}: {e}"))].into())
+                };
+                write("docs/data/sidebar.json", &site.sidebar_json())?;
+                write(
+                    "docs/data/search-index.json",
+                    &site.search_index(&crate::site::base_url_path(&b.config)),
+                )?;
+                if let Some((js, url)) = search_js {
+                    let name = url.rsplit('/').next().unwrap_or("search.js");
+                    write(&format!("docs/search/{name}"), js)?;
+                    write("docs/search/search.css", docs::DocsSite::search_css())?;
+                }
+            }
+            b.write_feeds(
+                &staging,
+                shared.docs.as_ref().map(|d| &d.0),
+                shared.content.as_deref(),
+                &shared.md_env,
+                &mut diagnostics,
+            )?;
+            b.write_llms(
+                &staging,
+                shared.docs.as_ref().map(|d| &d.0),
+                shared.content.as_deref(),
+                &shared.md_env,
+            )?;
+            let routes: Vec<crate::BuiltRoute> = self
+                .all_targets()
+                .iter()
+                .map(|t| crate::BuiltRoute {
+                    path: t.page.path.clone(),
+                    html_file: t.key.clone(),
+                    source: b.rel(&t.route.source),
+                    mode: t.mode.clone(),
+                    kind: t.route.kind,
+                    template: t.template,
+                })
+                .collect();
+            let public = crate::public::list_public(&b.public_dir());
+            b.write_site_files(
+                &staging,
+                &routes,
+                heads,
+                &public,
+                shared.content.as_deref(),
+                &mut diagnostics,
+            )?;
+            Ok(())
+        })();
+        let published = result.map_err(|f| f.diagnostics).and_then(|()| {
+            publish(&staging, &self.out, &BTreeMap::new())
+                .map_err(|e| vec![Diagnostic::error(format!("publishing the site files: {e}"))])
+        });
+        let _ = std::fs::remove_dir_all(&staging);
+        published.map(|()| diagnostics)
+    }
+
+    /// Whether the docs plugin asks for a Pagefind index.
+    pub fn wants_pagefind(&self) -> bool {
+        docs::DocsOptions::from_config(&self.builder.config)
+            .is_some_and(|o| o.search.enabled && o.search.engine == "pagefind")
+    }
+
+    /// Indexes built documents with Pagefind into the output.
+    pub fn pagefind(&self, html_files: &[String]) -> Result<(), String> {
+        crate::pagefind::index(&self.out, html_files, &crate::pagefind::Options::default())
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// The pages directory's and the project's paths relative to the root.
+    pub fn rel(&self, p: &Path) -> String {
+        self.builder.rel(p)
+    }
+}
+
+/// The API routes and middleware the dev server bundled.
+#[derive(Clone, Debug, Default)]
+pub struct ServerRoutes {
+    /// `(route, bundle relative to the output)`.
+    pub api: Vec<(String, String)>,
+    pub middleware: Option<String>,
+    pub inputs: BTreeSet<PathBuf>,
+}
+
+/// A version of the runtime's dist (its feature manifest and every
+/// module's size and mtime), so its modules can be cached for good.
+fn runtime_version(dist: &Path) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(&std::fs::read(dist.join("krate-features.json")).unwrap_or_default());
+    let mut files: Vec<(String, u64, u128)> = std::fs::read_dir(dist)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.ends_with(".js").then(|| {
+                let t = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                (name, m.len(), t)
+            })
+        })
+        .collect();
+    files.sort();
+    for (n, l, t) in files {
+        h.update(format!("{n}:{l}:{t}\n").as_bytes());
+    }
+    h.finalize().to_hex()[..12].to_owned()
+}
+
+/// The dev client's bootstrap and script.
+fn dev_client_tags(cfg: &serde_json::Value, base_path: &str) -> String {
+    // `</` cannot end the inline script early.
+    let json = cfg.to_string().replace("</", "<\\/");
+    format!(
+        "<script>window.__KRATE_DEV__={json};</script>\n<script src=\"{base_path}/chunks/krate-dev.js\"></script>\n"
+    )
+}
+
+/// The page's own diagnostics among a shared run's errors.
+fn diag_belongs(d: &Diagnostic, t: &Target, inputs: &HashMap<String, BTreeSet<String>>) -> bool {
+    if d.file.is_empty() {
+        return true;
+    }
+    let file = Path::new(&d.file);
+    file == t.route.source
+        || t.route.layouts.iter().any(|l| l == file)
+        || inputs
+            .get(&t.key)
+            .is_some_and(|i| i.contains(&file.to_string_lossy().into_owned()))
+}
+
+fn failure_inputs(t: &Target, diagnostics: &[Diagnostic], root: &Path) -> BTreeSet<PathBuf> {
+    let mut out: BTreeSet<PathBuf> = std::iter::once(t.route.source.clone())
+        .chain(t.route.layouts.iter().cloned())
+        .collect();
+    for d in diagnostics {
+        if !d.file.is_empty() {
+            let p = Path::new(&d.file);
+            out.insert(if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                root.join(p)
+            });
+        }
+    }
+    out
+}
+
+fn file_len(p: &Path) -> usize {
+    std::fs::metadata(p).map_or(0, |m| m.len() as usize)
+}
+
+/// Moves every file staged under `from` to the same path under `to`. A
+/// rename replaces a file in one step, so a reader sees the old or the new
+/// file, never part of one. Documents named in `docs` get the dev client
+/// before `</body>`.
+fn publish(from: &Path, to: &Path, docs: &BTreeMap<String, String>) -> std::io::Result<()> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return Ok(());
+        };
+        for e in rd {
+            let e = e?;
+            if e.file_type()?.is_dir() {
+                walk(&e.path(), out)?;
+            } else {
+                out.push(e.path());
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(from, &mut files)?;
+    for f in files {
+        let rel = f.strip_prefix(from).expect("staged file");
+        let rel_s = rel.to_string_lossy().replace('\\', "/");
+        let dest = to.join(rel);
+        if let Some(d) = dest.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        if let Some(tags) = docs.get(&rel_s) {
+            let html = std::fs::read_to_string(&f)?;
+            let html = match html.rfind("</body>") {
+                Some(i) => format!("{}{tags}{}", &html[..i], &html[i..]),
+                None => format!("{html}{tags}"),
+            };
+            std::fs::write(&f, html)?;
+        }
+        std::fs::rename(&f, &dest)?;
+    }
+    Ok(())
+}
+
+/// A path with one leading slash and none at the end ("/" stays).
+pub fn normalize(path: &str) -> String {
+    let t = path.trim_matches('/');
+    if t.is_empty() {
+        "/".into()
+    } else {
+        format!("/{t}")
+    }
+}
+
+/// Routes in matching order: more specific first (static segments before
+/// params before catch-alls, segment by segment).
+fn sort_routes(routes: &mut [RouteFile]) {
+    routes.sort_by_cached_key(|r| {
+        let mut k: Vec<u8> = r
+            .pattern
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .map(|s| match segment_param(s) {
+                None => 0,
+                Some((_, SegmentKind::One)) => 1,
+                Some((_, SegmentKind::CatchAll)) => 2,
+                Some((_, SegmentKind::OptionalCatchAll)) => 3,
+            })
+            .collect();
+        k.push(4);
+        (k, r.pattern.clone())
+    });
+}
+
+/// The params of a URL path when it matches a route pattern.
+pub fn match_pattern(pattern: &str, path: &str) -> Option<crate::routes::Params> {
+    let segs: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    for (i, seg) in segs.iter().enumerate() {
+        match segment_param(seg) {
+            None => {
+                if parts.get(i) != Some(seg) {
+                    return None;
+                }
+            }
+            Some((_, SegmentKind::One)) => {
+                parts.get(i)?;
+            }
+            Some((_, SegmentKind::CatchAll)) => {
+                return (parts.len() > i).then(|| crate::routes::page_params(pattern, path));
+            }
+            Some((_, SegmentKind::OptionalCatchAll)) => {
+                return Some(crate::routes::page_params(pattern, path));
+            }
+        }
+    }
+    (parts.len() == segs.len()).then(|| crate::routes::page_params(pattern, path))
+}
+
+/// A bundle name for a page: its source and, for a param page, its path.
+fn slug_of(rel: &str, path: &str) -> String {
+    let base = format!("{rel}-{path}");
+    let clean: String = base
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let mut clean = clean.trim_matches('-').to_owned();
+    while clean.contains("--") {
+        clean = clean.replace("--", "-");
+    }
+    if clean.is_empty() {
+        "index".into()
+    } else {
+        clean
+    }
+}
+
+/// The build cache as one build sees it, recording what each page read.
+#[derive(Debug)]
+struct Recorder {
+    inner: Option<Arc<crate::cache::DiskCache>>,
+    inputs: Mutex<HashMap<String, BTreeSet<String>>>,
+}
+
+impl Recorder {
+    fn record<'a>(&self, page: &Page, inputs: impl IntoIterator<Item = &'a String>) {
+        self.inputs
+            .lock()
+            .expect("inputs")
+            .entry(page.html_file.clone())
+            .or_default()
+            .extend(inputs.into_iter().cloned());
+    }
+}
+
+impl BuildCache for Recorder {
+    fn page(&self, page: &Page) -> Option<CompiledPage> {
+        let c = self.inner.as_ref()?.page(page)?;
+        self.record(page, &c.inputs);
+        Some(c)
+    }
+
+    fn store_page(&self, page: &Page, compiled: &CompiledPage, inputs: &BTreeSet<String>) {
+        self.record(page, inputs);
+        if let Some(c) = &self.inner {
+            c.store_page(page, compiled, inputs);
+        }
+    }
+
+    fn module(&self, path: &str, source: &str) -> Option<CachedModule> {
+        self.inner.as_ref()?.module(path, source)
+    }
+
+    fn store_module(&self, path: &str, source: &str, module: &CachedModule) {
+        if let Some(c) = &self.inner {
+            c.store_module(path, source, module);
+        }
+    }
+
+    fn bundle(&self, name: &str, request: &str) -> Option<krate_bundler::BundleOutput> {
+        self.inner.as_ref()?.bundle(name, request)
+    }
+
+    fn store_bundle(&self, name: &str, request: &str, output: &krate_bundler::BundleOutput) {
+        if let Some(c) = &self.inner {
+            c.store_bundle(name, request, output);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patterns_match_like_the_server() {
+        assert!(match_pattern("/", "/").is_some());
+        assert!(match_pattern("/a", "/b").is_none());
+        let p = match_pattern("/blog/[slug]", "/blog/x").unwrap();
+        assert_eq!(p["slug"], "x");
+        assert!(match_pattern("/blog/[slug]", "/blog/x/y").is_none());
+        assert!(match_pattern("/docs/[...rest]", "/docs").is_none());
+        assert_eq!(
+            match_pattern("/docs/[...rest]", "/docs/a/b").unwrap()["rest"],
+            "a/b"
+        );
+        assert!(match_pattern("/shop/[[...rest]]", "/shop").is_some());
+        assert_eq!(normalize("/a/b/"), "/a/b");
+        assert_eq!(normalize(""), "/");
+    }
+
+    #[test]
+    fn static_routes_sort_first() {
+        let r = |p: &str| RouteFile {
+            source: PathBuf::from(p),
+            rel: p.into(),
+            kind: PageKind::Page,
+            pattern: p.into(),
+            layouts: Vec::new(),
+        };
+        let mut v = vec![r("/blog/[slug]"), r("/[...all]"), r("/blog/new"), r("/")];
+        sort_routes(&mut v);
+        let order: Vec<&str> = v.iter().map(|r| r.pattern.as_str()).collect();
+        assert_eq!(order, ["/", "/blog/new", "/blog/[slug]", "/[...all]"]);
+    }
+
+    #[test]
+    fn publish_moves_files_and_adds_the_client() {
+        let t = tempfile::tempdir().unwrap();
+        let from = t.path().join("stage");
+        let to = t.path().join("out");
+        std::fs::create_dir_all(from.join("a")).unwrap();
+        std::fs::write(
+            from.join("a/index.html"),
+            "<html><body><p>x</p></body></html>",
+        )
+        .unwrap();
+        std::fs::write(from.join("x.js"), "1").unwrap();
+        let docs = BTreeMap::from([("a/index.html".to_owned(), "<script></script>".to_owned())]);
+        publish(&from, &to, &docs).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(to.join("a/index.html")).unwrap(),
+            "<html><body><p>x</p><script></script></body></html>"
+        );
+        assert_eq!(std::fs::read_to_string(to.join("x.js")).unwrap(), "1");
+    }
+}

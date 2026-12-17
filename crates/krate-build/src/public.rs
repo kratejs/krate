@@ -35,6 +35,20 @@ pub fn copy_public(public: &Path, out: &Path) -> io::Result<(Vec<String>, Vec<Pa
     Ok((copy.into_iter().map(|(r, _)| r).collect(), skipped))
 }
 
+/// The relative paths of the public directory's files, sorted.
+pub fn list_public(public: &Path) -> Vec<String> {
+    let Ok(root) = std::fs::canonicalize(public) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    if collect(&root, &root, 0, &mut files).is_err() {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = files.into_iter().map(|(r, _)| r).collect();
+    out.sort();
+    out
+}
+
 /// Directory depth past which a symlink cycle is assumed.
 const MAX_DEPTH: usize = 64;
 

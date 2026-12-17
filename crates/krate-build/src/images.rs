@@ -930,6 +930,28 @@ impl Images {
     }
 
     /// Copies the variants the pages use into `<out>/_krate/images`.
+    /// Copies the variants made so far that `out` does not have yet (the
+    /// dev server publishes pages one at a time into one directory).
+    pub fn write_new_variants(&self, out: &Path) -> io::Result<()> {
+        let jobs = self.jobs.lock().expect("image jobs").clone();
+        let dir = out.join("_krate/images");
+        for slot in jobs.values() {
+            if let Some(Ok(p)) = slot.get() {
+                for v in p.sets.iter().flat_map(|s| &s.variants) {
+                    let dest = dir.join(&v.file);
+                    if !dest.is_file() {
+                        std::fs::create_dir_all(&dir)?;
+                        crate::precompress::write_atomic(
+                            &dest,
+                            &std::fs::read(self.cache.join(&v.file))?,
+                        )?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn write_variants(&self, out: &Path) -> io::Result<Report> {
         let jobs = self.jobs.lock().expect("image jobs").clone();
         let mut files = BTreeSet::new();
