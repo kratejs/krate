@@ -301,9 +301,7 @@ impl BuildCache for DiskCache {
         } else {
             None
         };
-        let Some(compiled) = compiled else {
-            return None;
-        };
+        let compiled = compiled?;
         self.images
             .replay(&page.source.to_string_lossy(), &record.images);
         self.current

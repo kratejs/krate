@@ -746,22 +746,21 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     let mut built = Vec::new();
     // Pages are written in parallel; the results keep route order.
     let written_css = WrittenStyles::default();
+    let writer = PageWriter {
+        cfg,
+        client: &client,
+        islands: island_out.as_ref(),
+        ssr: &ssr,
+        compiler: &compiler,
+        written_css: &written_css,
+    };
     let pages: Vec<Result<BuiltPage, Vec<Diagnostic>>> = compiled
         .par_iter()
         .map(|c| {
             let entry = entry_of
                 .get(&c.page.slug)
                 .map_or(c.page.slug.as_str(), String::as_str);
-            write_page(
-                cfg,
-                c,
-                entry,
-                &client,
-                island_out.as_ref(),
-                &ssr,
-                &compiler,
-                &written_css,
-            )
+            write_page(&writer, c, entry)
         })
         .collect();
     // The first failing page in route order reports, whatever finished first.
@@ -1674,16 +1673,30 @@ pub fn content_hash(bytes: &[u8]) -> String {
     d.iter().take(4).map(|b| format!("{b:02x}")).collect()
 }
 
+/// What every page of a build is written with.
+#[derive(Clone, Copy)]
+struct PageWriter<'a> {
+    cfg: &'a AppConfig,
+    client: &'a BundleOutput,
+    islands: Option<&'a BundleOutput>,
+    ssr: &'a BTreeMap<String, String>,
+    compiler: &'a ClientCompiler,
+    written_css: &'a WrittenStyles,
+}
+
 fn write_page(
-    cfg: &AppConfig,
+    w: &PageWriter<'_>,
     c: &CompiledPage,
     entry_name: &str,
-    client: &BundleOutput,
-    islands: Option<&BundleOutput>,
-    ssr: &BTreeMap<String, String>,
-    compiler: &ClientCompiler,
-    written_css: &WrittenStyles,
 ) -> Result<BuiltPage, Vec<Diagnostic>> {
+    let PageWriter {
+        cfg,
+        client,
+        islands,
+        ssr,
+        compiler,
+        written_css,
+    } = *w;
     let entry = if c.server_only {
         None
     } else {
