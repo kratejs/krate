@@ -41,6 +41,39 @@ const ASSET_EXTENSIONS: &[&str] = &[
     "otf", "eot", "mp4", "webm", "ogg", "mp3", "wav", "pdf", "txt",
 ];
 
+/// Krate's own packages that ship component source (`@krate/components`,
+/// `@krate/three`, themes): their modules are compiled like the project's.
+/// The runtime and the tooling packages are not.
+pub fn is_krate_source_package(name: &str) -> bool {
+    name.starts_with("@krate/")
+        && !matches!(name, "@krate/runtime" | "@krate/core" | "@krate/plugin")
+}
+
+/// The package name a bare specifier names (`@krate/three/engine` gives
+/// `@krate/three`).
+pub fn package_name(spec: &str) -> &str {
+    let mut parts = spec.splitn(3, '/');
+    let first = parts.next().unwrap_or("");
+    if first.starts_with('@') {
+        let second = parts.next().unwrap_or("");
+        &spec[..(first.len() + 1 + second.len()).min(spec.len())]
+    } else {
+        first
+    }
+}
+
+/// Whether an installed file is source of a Krate source package.
+pub fn is_krate_package_source(tiers: &TierAnalyzer, path: &str) -> bool {
+    (path.ends_with(".tsx") || path.ends_with(".ts") || path.ends_with(".jsx"))
+        && !path.ends_with(".d.ts")
+        && !Path::new(path)
+            .components()
+            .any(|c| c.as_os_str() == "dist")
+        && tiers
+            .package_of(path)
+            .is_some_and(|p| is_krate_source_package(&p.name))
+}
+
 /// Whether a resolved import is an asset file.
 pub fn is_asset(path: &str) -> bool {
     Path::new(path)
@@ -757,7 +790,10 @@ impl SourceTransform for KrateTransform {
             let sheet = self.compiler.stylesheet(path)?;
             return Some(Ok(stylesheet_module(&sheet)));
         }
-        if in_node_modules(path) || !is_script(path) || path.ends_with(".d.ts") {
+        if (in_node_modules(path) && !is_krate_package_source(&self.compiler.tiers, path))
+            || !is_script(path)
+            || path.ends_with(".d.ts")
+        {
             return None;
         }
         // Workspace packages that ship compiled JavaScript stay as they are.

@@ -386,7 +386,7 @@ impl SourceLoader for KrateLoader<'_> {
         let path = self.tiers.resolve(importer, specifier)?;
         // The component library ships Krate source, including its barrel exports.
         let path = if in_node_modules(&path) {
-            if self.tiers.package_of(&path)?.name != "@krate/components" {
+            if !crate::client::is_krate_package_source(self.tiers, &path) {
                 return None;
             }
             // Match the client resolver's module identity for scoped CSS.
@@ -397,7 +397,11 @@ impl SourceLoader for KrateLoader<'_> {
         } else {
             path
         };
-        if path.ends_with(".module.css") || crate::client::is_asset(&path) {
+        // JSON imports are data the page renders at build time.
+        if path.ends_with(".module.css")
+            || crate::client::is_asset(&path)
+            || path.ends_with(".json")
+        {
             return Some(path);
         }
         if !(krate_ir::modules::is_source_path(&path) || crate::sources::is_markdown(&path))
@@ -416,6 +420,12 @@ impl SourceLoader for KrateLoader<'_> {
         if path.ends_with(".css") {
             let sheet = self.compiler.stylesheet(path)?;
             return Some(crate::client::stylesheet_module(&sheet));
+        }
+        if path.ends_with(".json") {
+            let text = std::fs::read_to_string(path).ok()?;
+            // Only well-formed JSON becomes a module (its default export).
+            serde_json::from_str::<serde_json::Value>(&text).ok()?;
+            return Some(format!("export default {text};\n"));
         }
         self.compiler
             .read(path)
@@ -612,10 +622,16 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     }
     compiler.seal_facade(usage.names.clone());
     let facade = runtime_facade(&usage, &manifest, &cfg.runtime_dist).map_err(|missing| {
-        vec![Diagnostic::error(format!(
-            "runtime exports not found in krate-features.json: {}",
-            missing.join(", ")
-        ))]
+        vec![
+            Diagnostic::error(format!(
+                "the runtime at {} is older than this compiler: it does not export {}",
+                cfg.runtime_dist.display(),
+                missing.join(", ")
+            ))
+            .with_hint(
+                "install the @krate/runtime release that matches this compiler, or set KRATE_RUNTIME_DIST to a matching runtime's dist directory",
+            ),
+        ]
     })?;
     let mut req = BundleRequest::new(Platform::Browser, &cfg.root);
     req.minify = cfg.minify;
@@ -911,6 +927,7 @@ fn compile_page(
     let mut modules = Vec::new();
     for (i, m) in set.modules().iter().enumerate() {
         if m.path.ends_with(".css")
+            || m.path.ends_with(".json")
             || crate::client::is_asset(m.path)
             || (server_only && Some(i) == entry)
             || Some(i) == wrapper
@@ -1139,8 +1156,9 @@ fn precompile_imports(start: &[String], tiers: &TierAnalyzer, compiler: &ClientC
         for r in &info.imports {
             if r.type_only
                 || krate_renderer::client::is_api_source(&r.specifier)
-                    && r.specifier != "@krate/components"
-                    && !r.specifier.starts_with("@krate/components/")
+                    && !crate::client::is_krate_source_package(crate::client::package_name(
+                        &r.specifier,
+                    ))
             {
                 continue;
             }
@@ -1150,7 +1168,7 @@ fn precompile_imports(start: &[String], tiers: &TierAnalyzer, compiler: &ClientC
             let real = std::fs::canonicalize(&target)
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or(target);
-            if in_node_modules(&real)
+            if (in_node_modules(&real) && !crate::client::is_krate_package_source(tiers, &real))
                 || !crate::tiers::is_script(&real)
                 || real.ends_with(".d.ts")
                 || Path::new(&real)
