@@ -12,8 +12,9 @@ use hyper::{Method, StatusCode};
 
 use crate::body::{Body, Response};
 
-/// Bodies with a known length below this are sent as they are.
-const MIN_SIZE: u64 = 1024;
+/// Bodies with a known length below this are sent as they are (the
+/// encoding would not make them smaller).
+const MIN_SIZE: u64 = 256;
 /// Brotli quality for on-the-fly compression: fast, and smaller than gzip.
 const BR_QUALITY: u32 = 4;
 const GZIP_LEVEL: u32 = 6;

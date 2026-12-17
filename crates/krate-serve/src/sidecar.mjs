@@ -195,8 +195,9 @@ async function flushRevalidate(scope) {
 const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
 
 function sendJSON(res, status, value, extra = {}) {
-  res.writeHead(status, { 'content-type': 'application/json', ...extra });
-  res.end(JSON.stringify(value));
+  const body = Buffer.from(JSON.stringify(value));
+  res.writeHead(status, { 'content-type': 'application/json', 'content-length': String(body.length), ...extra });
+  res.end(body);
 }
 
 async function sendResponse(res, response, headOnly) {
@@ -207,19 +208,40 @@ async function sendResponse(res, response, headOnly) {
   }
   const cookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : [];
   if (cookies.length) headers['set-cookie'] = cookies;
-  res.writeHead(response.status, response.statusText || undefined, headers);
+  const head = () => res.writeHead(response.status, response.statusText || undefined, headers);
   if (headOnly || !response.body || response.status === 204 || response.status === 304) {
     if (response.body) await response.body.cancel().catch(() => {});
+    head();
     return res.end();
   }
   const reader = response.body.getReader();
   res.on('close', () => { reader.cancel().catch(() => {}); });
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (!res.write(typeof value === 'string' ? value : Buffer.from(value))) {
-      await new Promise((ok) => res.once('drain', ok));
+  const chunk = (v) => (typeof v === 'string' ? Buffer.from(v) : Buffer.from(v));
+  let r = await reader.read();
+  if (r.done) {
+    head();
+    return res.end();
+  }
+  if (!('content-length' in headers)) {
+    // A body that is already complete (Response.json, a string) ends in
+    // microtasks: send it in one write with its length. One still being
+    // produced streams from the next macrotask on.
+    const first = chunk(r.value);
+    const pending = reader.read();
+    const settled = await Promise.race([pending, new Promise((ok) => setImmediate(ok, null))]);
+    if (settled && settled.done) {
+      headers['content-length'] = String(first.length);
+      head();
+      return res.end(first);
     }
+    head();
+    if (!res.write(first)) await new Promise((ok) => res.once('drain', ok));
+    r = settled || (await pending);
+  } else {
+    head();
+  }
+  for (; !r.done; r = await reader.read()) {
+    if (!res.write(chunk(r.value))) await new Promise((ok) => res.once('drain', ok));
   }
   res.end();
 }
@@ -261,7 +283,7 @@ async function handleAPI(req, res) {
       res.writeHead(204, { allow });
       return res.end();
     }
-    return sendJSON(res, 405, { error: 'Method Not Allowed' }, { allow });
+    return sendJSON(res, 405, { error: 'Method Not Allowed' }, { allow, 'cache-control': 'no-store' });
   }
   const scope = { kind: 'api', paths: [], tags: [], after: [] };
   for (const k of ['x-krate-sidecar', 'x-krate-api-bundle', 'x-krate-api-params', 'x-krate-url']) delete req.headers[k];

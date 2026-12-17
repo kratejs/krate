@@ -676,7 +676,7 @@ async fn dispatch(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Response
         if app.site.resolve(&path).is_none() {
             let mut r = body::json(
                 StatusCode::NOT_FOUND,
-                &serde_json::json!({ "error": format!("API Route Not Found: {path}") }),
+                &serde_json::json!({ "error": "API Route Not Found" }),
             );
             r.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -837,12 +837,7 @@ async fn proxy_api(
     match sc.send("/api", req).await {
         Ok(res) => {
             let (parts, b) = res.into_parts();
-            let mut out = hyper::Response::from_parts(parts, Body::incoming(b));
-            if !out.headers().contains_key(header::CACHE_CONTROL) {
-                out.headers_mut()
-                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            }
-            out
+            hyper::Response::from_parts(parts, Body::incoming(b))
         }
         Err(e) => {
             eprintln!("  [krate] API sidecar unavailable: {e}");

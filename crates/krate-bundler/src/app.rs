@@ -739,8 +739,6 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         .insert(krate_renderer::client::CLIENT_SPECIFIER.into(), prelude);
     req.virtual_modules
         .insert("krate:islands".into(), ISLANDS_JS.into());
-    req.virtual_modules
-        .insert("krate:hole".into(), include_str!("js/hole.js").into());
     req.self_resolve = runtime_self_resolve(&cfg.runtime_dist);
     req.alias = krate_compat_alias();
     req.define = vec![("process.env.NODE_ENV".into(), "\"production\"".into())];

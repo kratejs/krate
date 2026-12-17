@@ -3,7 +3,7 @@
  * A runtime component: the server renders it per request between
  * `<!--krate:h:ID-->` markers, and the client keeps that markup as it is.
  */
-export function hole() {
+function __krateHole() {
   return {
     __ka: 1,
     mount() {

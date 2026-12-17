@@ -35,6 +35,10 @@ pub struct CompiledModule {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// The client side of a runtime component, inlined into each stub module
+/// (an import would be classified as a package by the tier analysis).
+const HOLE_JS: &str = include_str!("js/hole.js");
+
 /// Whether a module is runtime tier as a whole: a `.runtime` file name or a
 /// leading `// @runtime` comment.
 pub fn is_runtime_module(path: &str, source: &str) -> bool {
@@ -56,7 +60,7 @@ pub fn is_runtime_module(path: &str, source: &str) -> bool {
 }
 
 /// The client form of a runtime module: each exported component adopts
-/// the markup the server rendered for it (`hole()` in `krate:hole`).
+/// the markup the server rendered for it (`js/hole.js`).
 fn runtime_module_stub(path: &str, source: &str) -> Option<String> {
     use oxc_ast::ast::Statement;
     if !is_runtime_module(path, source) {
@@ -103,7 +107,7 @@ fn runtime_module_stub(path: &str, source: &str) -> Option<String> {
             _ => {}
         }
     }
-    let mut out = String::from("import { hole as __krateHole } from \"krate:hole\";\n");
+    let mut out = String::from(HOLE_JS);
     if default {
         out.push_str("export default function RuntimeComponent() { return __krateHole(); }\n");
     }
