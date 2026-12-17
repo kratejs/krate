@@ -12,7 +12,6 @@
 use std::fmt::Write as _;
 
 use krate_config::Config;
-use krate_diag::escape;
 
 /// A built page, as the site files see it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,7 +171,13 @@ fn xml_escape(s: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
-            c => out.push(c),
+            '\t'
+            | '\n'
+            | '\r'
+            | ' '..='\u{d7ff}'
+            | '\u{e000}'..='\u{fffd}'
+            | '\u{10000}'..='\u{10ffff}' => out.push(c),
+            _ => {}
         }
     }
     out
@@ -471,7 +476,7 @@ impl Feed {
         );
         let el = |out: &mut String, tag: &str, v: &str| {
             if !v.is_empty() {
-                let _ = writeln!(out, "    <{tag}>{}</{tag}>", escape::html(v));
+                let _ = writeln!(out, "    <{tag}>{}</{tag}>", xml_escape(v));
             }
         };
         el(&mut out, "title", &self.title);
@@ -481,20 +486,20 @@ impl Feed {
         let _ = writeln!(
             out,
             "    <atom:link href=\"{}\" rel=\"self\" type=\"application/rss+xml\"/>",
-            escape::html_attr(&format!("{}/feed.xml", self.site))
+            xml_escape(&format!("{}/feed.xml", self.site))
         );
         for it in &self.items {
-            let url = escape::html(&it.url);
+            let url = xml_escape(&it.url);
             let _ = write!(
                 out,
                 "    <item>\n      <title>{}</title>\n      <link>{url}</link>\n      <guid isPermaLink=\"true\">{url}</guid>\n",
-                escape::html(&it.title)
+                xml_escape(&it.title)
             );
             if !it.summary.is_empty() {
                 let _ = writeln!(
                     out,
                     "      <description>{}</description>",
-                    escape::html(&it.summary)
+                    xml_escape(&it.summary)
                 );
             }
             if let Some(d) = rfc1123z(&it.date) {
@@ -511,27 +516,23 @@ impl Feed {
         let mut out = String::from(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\">\n",
         );
-        let _ = writeln!(out, "  <title>{}</title>", escape::html(&self.title));
+        let _ = writeln!(out, "  <title>{}</title>", xml_escape(&self.title));
         let _ = writeln!(
             out,
             "  <link href=\"{}\" rel=\"self\"/>",
-            escape::html_attr(&format!("{}/atom.xml", self.site))
+            xml_escape(&format!("{}/atom.xml", self.site))
         );
         let _ = writeln!(
             out,
             "  <link href=\"{}\"/>",
-            escape::html_attr(&format!("{}/", self.site))
+            xml_escape(&format!("{}/", self.site))
         );
-        let _ = writeln!(
-            out,
-            "  <id>{}</id>",
-            escape::html(&format!("{}/", self.site))
-        );
+        let _ = writeln!(out, "  <id>{}</id>", xml_escape(&format!("{}/", self.site)));
         if !self.description.is_empty() {
             let _ = writeln!(
                 out,
                 "  <subtitle>{}</subtitle>",
-                escape::html(&self.description)
+                xml_escape(&self.description)
             );
         }
         let updated = self
@@ -540,23 +541,25 @@ impl Feed {
             .map(|i| i.updated.as_str())
             .filter(|u| !u.is_empty())
             .unwrap_or(&self.now);
-        let _ = writeln!(out, "  <updated>{}</updated>", escape::html(updated));
+        if !updated.is_empty() {
+            let _ = writeln!(out, "  <updated>{}</updated>", xml_escape(updated));
+        }
         for it in &self.items {
-            let entry = if it.updated.is_empty() {
-                &it.date
-            } else {
-                &it.updated
-            };
+            let entry = [it.updated.as_str(), &it.date, updated]
+                .into_iter()
+                .find(|d| !d.is_empty());
             let _ = write!(
                 out,
-                "  <entry>\n    <title>{}</title>\n    <link href=\"{}\"/>\n    <id>{}</id>\n    <updated>{}</updated>\n",
-                escape::html(&it.title),
-                escape::html_attr(&it.url),
-                escape::html(&it.url),
-                escape::html(entry)
+                "  <entry>\n    <title>{}</title>\n    <link href=\"{}\"/>\n    <id>{}</id>\n",
+                xml_escape(&it.title),
+                xml_escape(&it.url),
+                xml_escape(&it.url)
             );
+            if let Some(date) = entry {
+                let _ = writeln!(out, "    <updated>{}</updated>", xml_escape(date));
+            }
             if !it.summary.is_empty() {
-                let _ = writeln!(out, "    <summary>{}</summary>", escape::html(&it.summary));
+                let _ = writeln!(out, "    <summary>{}</summary>", xml_escape(&it.summary));
             }
             out.push_str("  </entry>\n");
         }
@@ -987,6 +990,33 @@ mod tests {
         assert!(out.contains(
             "{ readonly route: \"/video/[id]\"; readonly source: \"src/pages/video/[id].tsx\"; readonly params: readonly [\"id\"]; readonly mode: \"ssg\" },"
         ));
+    }
+
+    #[test]
+    fn feeds_filter_invalid_xml_and_date_undated_entries() {
+        let feed = Feed {
+            title: "News\x0c & notes".into(),
+            now: "2026-01-01T00:00:00Z".into(),
+            items: vec![FeedItem {
+                title: "One\u{ffff}".into(),
+                url: "https://example.com/\x02".into(),
+                summary: "a\tline\nnext\0".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for xml in [feed.rss(), feed.atom()] {
+            roxmltree::Document::parse(&xml).unwrap();
+            assert!(xml.contains("News &amp; notes"));
+            assert!(xml.contains("a\tline\nnext"));
+        }
+        assert_eq!(
+            feed.atom()
+                .matches("<updated>2026-01-01T00:00:00Z</updated>")
+                .count(),
+            2
+        );
+        assert!(!Feed::default().atom().contains("<updated></updated>"));
     }
 
     #[test]

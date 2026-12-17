@@ -1308,7 +1308,7 @@ impl DocsSite {
             ("tags", "Tag: ", "Documentation pages tagged "),
             ("categories", "Category: ", "Documentation pages in the "),
         ] {
-            let mut groups: BTreeMap<&str, Vec<&DocPage>> = BTreeMap::new();
+            let mut groups: BTreeMap<String, (&str, Vec<&DocPage>)> = BTreeMap::new();
             for p in &self.pages {
                 let names = if kind == "tags" {
                     &p.tags
@@ -1316,12 +1316,15 @@ impl DocsSite {
                     &p.categories
                 };
                 for n in names {
-                    groups.entry(n.as_str()).or_default().push(p);
+                    let (_, pages) = groups.entry(slug(n)).or_insert_with(|| (n, Vec::new()));
+                    if pages.last().is_none_or(|last| last.url != p.url) {
+                        pages.push(p);
+                    }
                 }
             }
-            for (name, mut pages) in groups {
+            for (segment, (name, mut pages)) in groups {
                 pages.sort_by(|a, b| a.title.cmp(&b.title));
-                let rel = format!("{kind}/{}", slug(name));
+                let rel = format!("{kind}/{segment}");
                 let page_title = format!("{title}{name}");
                 let mut html = format!(
                     "<h1>{}</h1>\n<ul class=\"taxonomy-list\">\n",
@@ -1845,6 +1848,12 @@ pub fn slug(s: &str) -> String {
             dash = true;
         }
     }
+    if out.is_empty() {
+        return format!(
+            "group-{}",
+            &blake3::hash(s.trim().as_bytes()).to_hex()[..16]
+        );
+    }
     out.trim_matches('-').to_owned()
 }
 
@@ -1949,6 +1958,52 @@ fn any_value(a: &Any) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn taxonomy_merges_colliding_slugs_and_hashes_empty_ones() {
+        let pages = ["one", "two"]
+            .into_iter()
+            .map(|name| {
+                let entry = Arc::new(Entry {
+                    slug: name.into(),
+                    path: format!("{name}.md"),
+                    data: Default::default(),
+                    body: String::new(),
+                    html: String::new(),
+                    headings: Vec::new(),
+                    inputs: Vec::new(),
+                    doc: Arc::new(krate_markdown::Document::default()),
+                });
+                let mut page = DocPage::from_entry(entry, Path::new(""), &DocsOptions::default());
+                page.tags = if name == "one" {
+                    vec!["C++".into(), "C#".into()]
+                } else {
+                    vec!["C#".into()]
+                };
+                page.categories = vec!["日本語".into(), "中文".into()];
+                page
+            })
+            .collect();
+        let site = DocsSite {
+            opts: DocsOptions::default(),
+            pages,
+            sidebar: Vec::new(),
+        };
+        let groups = site.taxonomy_pages();
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].title, "Tag: C++");
+        assert_eq!(groups[0].url, "/docs/tags/c/");
+        assert_eq!(groups[0].entry.html.matches("<li>").count(), 2);
+        assert_ne!(groups[1].url, groups[2].url);
+        for name in ["日本語", "中文"] {
+            assert!(!slug(name).is_empty());
+            assert!(
+                groups
+                    .iter()
+                    .any(|g| g.url == format!("/docs/categories/{}/", slug(name)))
+            );
+        }
+    }
 
     #[test]
     fn anchors_and_plain_text() {
