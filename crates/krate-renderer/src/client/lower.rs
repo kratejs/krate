@@ -259,7 +259,11 @@ impl<'a, 's> Lower<'a, 's> {
     // Reads of bound names.
 
     /// The compiled read of a bound name, or None to keep the reference.
-    fn read_bind(&mut self, sym: SymbolId, id: &IdentifierReference<'a>) -> Option<Expression<'a>> {
+    pub(super) fn read_bind(
+        &mut self,
+        sym: SymbolId,
+        id: &IdentifierReference<'a>,
+    ) -> Option<Expression<'a>> {
         let b = self.binds.get(&sym)?;
         let g = &self.g;
         Some(match b {

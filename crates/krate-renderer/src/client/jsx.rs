@@ -457,7 +457,11 @@ impl<'a> Lower<'a, '_> {
                     None => name.clone(),
                 }
             };
-            let value = if dynamic && event {
+            let value = if event && is_fn {
+                let build = self.capture_render_values(x);
+                let dispatch = self.cl("dispatch");
+                self.g.call(dispatch, vec![build])
+            } else if dynamic && event {
                 let x = self.lowered(x);
                 let dispatch = self.cl("dispatch");
                 self.g.call(dispatch, vec![self.thunk(x)])
@@ -512,7 +516,15 @@ impl<'a> Lower<'a, '_> {
         impl<'a> oxc_ast_visit::Visit<'a> for Reads<'_, 'a, '_> {
             fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
                 if let Some(sym) = self.lw.symbol_of(id)
-                    && matches!(self.lw.binds.get(&sym), Some(Bind::Getter))
+                    && matches!(
+                        self.lw.binds.get(&sym),
+                        Some(
+                            Bind::Getter
+                                | Bind::Prop { .. }
+                                | Bind::Member { .. }
+                                | Bind::GetterDefault { .. }
+                        )
+                    )
                     && !self.syms.contains(&sym)
                 {
                     self.syms.push(sym);
@@ -530,10 +542,11 @@ impl<'a> Lower<'a, '_> {
         for sym in syms {
             let name = self.scoping.symbol_name(sym).to_owned();
             let local = self.fresh("c");
-            stmts.push(
-                self.g
-                    .const_decl(local.as_str(), self.g.call(self.g.id(&name), vec![])),
-            );
+            let Expression::Identifier(id) = self.g.id(&name) else {
+                unreachable!()
+            };
+            let value = self.read_bind(sym, &id).expect("capturable binding");
+            stmts.push(self.g.const_decl(local.as_str(), value));
             saved.push((sym, self.binds.insert(sym, Bind::Captured(local))));
         }
         let f = self.lowered(f);

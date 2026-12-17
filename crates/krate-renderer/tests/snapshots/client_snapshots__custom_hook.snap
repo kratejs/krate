@@ -11,10 +11,12 @@ import { dispatch as $$dispatch, dyn as $$dyn, guard as $$guard, init as $$init 
 function useCounter(start) {
 	const $render1 = () => [start(), n()];
 	const [n, setN] = $createSignal($$init(start()), $krateHookState);
-	$createEffectDeps($$guard(() => {
-		const t = setInterval(() => setN((x) => x + 1), 1e3);
-		return () => clearInterval(t);
-	}), () => [], "passive");
+	$createEffectDeps($$guard(() => (() => {
+		return () => {
+			const t = setInterval(() => setN((x) => x + 1), 1e3);
+			return () => clearInterval(t);
+		};
+	})()()), () => [], "passive");
 	return $krateDerived(() => ({
 		n: n(),
 		reset: () => setN(start())

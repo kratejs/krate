@@ -3,11 +3,11 @@ source: crates/krate-renderer/tests/client_snapshots.rs
 expression: "format!(\"runtime: {:?}\\nclient: {:?}\\ndiagnostics: {diags:?}\\n\\n{}\",\nm.runtime, m.client, m.code)"
 ---
 runtime: {"createSignal", "h", "krateDerived", "krateHookState", "untrack"}
-client: {"dyn", "list", "root"}
+client: {"dispatch", "dyn", "list", "root"}
 diagnostics: []
 
 import { createSignal as $createSignal, h as $h, krateDerived as $krateDerived, krateHookState as $krateHookState, untrack as $untrack } from "krate:runtime";
-import { dyn as $$dyn, list as $$list, root as $$root } from "krate:client";
+import { dispatch as $$dispatch, dyn as $$dyn, list as $$list, root as $$root } from "krate:client";
 export default function Todos($props2) {
 	return $untrack(() => {
 		const [items, setItems] = $createSignal([{
@@ -17,10 +17,14 @@ export default function Todos($props2) {
 		}], $krateHookState);
 		return $h("ul", null, $$list(() => items(), (t) => t.id, (t) => $h("li", {
 			class: () => t().done ? "done" : "",
-			onClick: () => setItems(items().filter((x) => x.id !== t().id))
+			onClick: $$dispatch(() => {
+				const $c3 = items();
+				const $c4 = t();
+				return () => setItems($c3.filter((x) => x.id !== $c4.id));
+			})
 		}, $$dyn(() => t().text)), 1), $$list(() => items(), (t, i) => t.id, (t, i) => {
-			const $render3 = () => [t(), i()];
-			const label = $krateDerived(() => i() + ": " + t().text, $render3);
+			const $render5 = () => [t(), i()];
+			const label = $krateDerived(() => i() + ": " + t().text, $render5);
 			return $$root($h("li", null, $$dyn(() => label())));
 		}, 1));
 	});

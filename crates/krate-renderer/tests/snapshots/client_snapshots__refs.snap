@@ -3,11 +3,11 @@ source: crates/krate-renderer/tests/client_snapshots.rs
 expression: "format!(\"runtime: {:?}\\nclient: {:?}\\ndiagnostics: {diags:?}\\n\\n{}\",\nm.runtime, m.client, m.code)"
 ---
 runtime: {"createSignal", "h", "krateDepsOf", "krateDerived", "krateHookState", "untrack"}
-client: {"bindRef", "el", "imperativeHandle", "ref"}
+client: {"bindRef", "dispatch", "el", "imperativeHandle", "ref"}
 diagnostics: []
 
 import { createSignal as $createSignal, h as $h, krateDepsOf as $krateDepsOf, krateDerived as $krateDerived, krateHookState as $krateHookState, untrack as $untrack } from "krate:runtime";
-import { bindRef as $$bindRef, el as $$el, imperativeHandle as $$imperativeHandle, ref as $$ref } from "krate:client";
+import { bindRef as $$bindRef, dispatch as $$dispatch, el as $$el, imperativeHandle as $$imperativeHandle, ref as $$ref } from "krate:client";
 const Field = function Field(props) {
 	return $untrack(() => {
 		const ref = props.ref;
@@ -30,9 +30,12 @@ export default function Page($props3) {
 		}, $render2))) }, $$el(Field, {
 			ref: field,
 			label: "name"
-		}), $h("button", { onClick: () => {
-			field.current?.focus();
-			setN(n() + 1);
-		} }, "focus"));
+		}), $h("button", { onClick: $$dispatch(() => {
+			const $c5 = n();
+			return () => {
+				field.current?.focus();
+				setN($c5 + 1);
+			};
+		}) }, "focus"));
 	});
 }

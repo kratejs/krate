@@ -3,11 +3,11 @@ source: crates/krate-renderer/tests/client_snapshots.rs
 expression: "format!(\"runtime: {:?}\\nclient: {:?}\\ndiagnostics: {diags:?}\\n\\n{}\",\nm.runtime, m.client, m.code)"
 ---
 runtime: {"h", "untrack"}
-client: {"actionState", "cond", "dyn", "el", "formAction", "formStatus", "optimistic", "ref", "withStatus"}
+client: {"actionState", "cond", "dispatch", "dyn", "el", "formAction", "formStatus", "optimistic", "ref", "withStatus"}
 diagnostics: []
 
 import { h as $h, untrack as $untrack } from "krate:runtime";
-import { actionState as $$actionState, cond as $$cond, dyn as $$dyn, el as $$el, formAction as $$formAction, formStatus as $$formStatus, optimistic as $$optimistic, ref as $$ref, withStatus as $$withStatus } from "krate:client";
+import { actionState as $$actionState, cond as $$cond, dispatch as $$dispatch, dyn as $$dyn, el as $$el, formAction as $$formAction, formStatus as $$formStatus, optimistic as $$optimistic, ref as $$ref, withStatus as $$withStatus } from "krate:client";
 function Submit($props2) {
 	return $untrack(() => {
 		const $fs3 = $$formStatus();
@@ -23,7 +23,9 @@ export default function Page($props5) {
 			defaultValue: "1"
 		}), $$el(Submit, {}), $h("p", null, $$dyn(() => shown()), " ", $$cond(() => isPending(), () => "pending", () => "")), $h("button", {
 			type: "button",
-			onClick: () => add(1)
+			onClick: $$dispatch(() => {
+				return () => add(1);
+			})
 		}, "bump"));
 	});
 }

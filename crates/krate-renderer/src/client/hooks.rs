@@ -194,6 +194,8 @@ impl<'a> Lower<'a, '_> {
                     .map(|e| {
                         if snapshot {
                             self.capture_render_values(e)
+                        } else if api == Api::UseMemo {
+                            self.snapshot_call(e)
                         } else {
                             self.lowered(e)
                         }
@@ -202,7 +204,7 @@ impl<'a> Lower<'a, '_> {
                 let call = match (api, deps) {
                     (Api::UseMemo, Some(d)) => {
                         let dt = self.deps_thunk(Some(d));
-                        let m = self.rt("createMemoDeps");
+                        let m = self.cl("callbackDeps");
                         self.g.call(m, vec![f, dt])
                     }
                     (Api::UseMemo, None) => {
@@ -393,6 +395,12 @@ impl<'a> Lower<'a, '_> {
         })
     }
 
+    fn snapshot_call(&mut self, f: Expression<'a>) -> Expression<'a> {
+        let build = self.capture_render_values(f);
+        let closure = self.g.call(build, vec![]);
+        self.thunk(self.g.call(closure, vec![]))
+    }
+
     /// Lowers a hook call statement (`useEffect(...)`). None when it is not
     /// one.
     pub fn hook_statement(&mut self, e: &mut Expression<'a>) -> Option<Vec<Statement<'a>>> {
@@ -434,7 +442,17 @@ impl<'a> Lower<'a, '_> {
         Some(match api {
             Api::UseEffect | Api::UseLayoutEffect | Api::UseInsertionEffect => {
                 let f = take(0, self)
-                    .map(|x| self.lowered(x))
+                    .map(|x| {
+                        if matches!(
+                            x,
+                            Expression::ArrowFunctionExpression(_)
+                                | Expression::FunctionExpression(_)
+                        ) {
+                            self.snapshot_call(x)
+                        } else {
+                            self.lowered(x)
+                        }
+                    })
                     .unwrap_or_else(|| self.g.undefined());
                 // Errors an effect throws go to the nearest error boundary.
                 let guard = self.cl("guard");
