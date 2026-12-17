@@ -659,6 +659,11 @@ impl<'a> Evaluator<'a, '_> {
             },
             _ => return false,
         };
+        self.body_keeps_args(span)
+    }
+
+    fn body_keeps_args(&self, span: Span) -> bool {
+        let nodes = self.semantic().nodes();
         if !self.scope_is_mutation_free(span) {
             return false;
         }
@@ -669,6 +674,32 @@ impl<'a> Evaluator<'a, '_> {
                 self.is_pure_callee(callee)
                     || match callee {
                         Expression::StaticMemberExpression(m) => {
+                            // A callback supplied by the caller can mutate array elements.
+                            if matches!(
+                                m.property.name.as_str(),
+                                "sort"
+                                    | "toSorted"
+                                    | "map"
+                                    | "filter"
+                                    | "flatMap"
+                                    | "forEach"
+                                    | "reduce"
+                                    | "reduceRight"
+                                    | "some"
+                                    | "every"
+                                    | "find"
+                                    | "findIndex"
+                                    | "findLast"
+                                    | "findLastIndex"
+                            ) && let Some(arg) = c.arguments.first()
+                                && !matches!(
+                                    arg,
+                                    Argument::ArrowFunctionExpression(_)
+                                        | Argument::FunctionExpression(_)
+                                )
+                            {
+                                return false;
+                            }
                             mutates_fresh_only(c)
                                 || !MUTATORS.contains(&m.property.name.as_str())
                                     && !ARG_MUTATORS.contains(&m.property.name.as_str())
@@ -803,6 +834,17 @@ impl<'a> Evaluator<'a, '_> {
                                     callee,
                                     Expression::ComputedMemberExpression(_)
                                 ) =>
+                                {
+                                    return false;
+                                }
+                                Some("sort" | "toSorted")
+                                    if c.arguments.first().is_some_and(|arg| {
+                                        !matches!(
+                                            arg,
+                                            Argument::ArrowFunctionExpression(_)
+                                                | Argument::FunctionExpression(_)
+                                        ) || !self.body_keeps_args(arg.span())
+                                    }) =>
                                 {
                                     return false;
                                 }

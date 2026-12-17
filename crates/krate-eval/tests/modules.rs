@@ -252,3 +252,41 @@ fn passing_data_to_an_imported_function_that_keeps_it() {
     ]);
     assert!(out.starts_with('<'), "{out}");
 }
+
+#[test]
+fn imported_callbacks_cannot_mutate_folded_rows() {
+    for (helper, call) in [
+        (
+            "export const each = null",
+            "data.rows.slice().sort((x,y) => {x.seen = y.seen = true; return 0})",
+        ),
+        (
+            "export const each = xs => xs.slice().sort((x,y) => {x.seen = y.seen = true; return 0})",
+            "each(data.rows)",
+        ),
+        (
+            "export const each = (xs, f) => xs.forEach(f)",
+            "each(data.rows, r => {r.seen = true})",
+        ),
+        (
+            "export const each = (xs, f) => xs.slice().sort(f)",
+            "each(data.rows, (x, y) => {x.seen = y.seen = true; return 0})",
+        ),
+        (
+            "export const each = (xs, f) => f(xs[0])",
+            "each(data.rows, r => {r.seen = true})",
+        ),
+    ] {
+        let view = format!("import data from './data'; import {{ each }} from './helper'; {call};");
+        let out = run(&[
+            (
+                "page",
+                "import data from './data'; import './view'; data.rows[0].seen",
+            ),
+            ("view", &view),
+            ("helper", helper),
+            ("data", "export default {rows:[{seen:false},{seen:false}]}"),
+        ]);
+        assert!(out.starts_with('<'), "{helper}: {out}");
+    }
+}
