@@ -257,7 +257,10 @@ function region(read, build) {
 
 /** A region that renders what fn returns. */
 export function dyn(fn) {
-  return region(fn, (v) => v);
+  const r = region(fn, (v) => v);
+  // What it reads, for <Slot>, which renders the element itself.
+  r.__read = fn;
+  return r;
 }
 
 // A region that re-renders only when the branch `pick` selects changes.
@@ -1419,4 +1422,46 @@ export function cssScope(scope, d, token, props, label) {
     return a;
   };
   return scope;
+}
+
+// <Slot> (asChild): the single child element with the Slot's props merged
+// in as Radix does: the child's own props win, classes are joined (the
+// Slot's first), styles merged and event handlers both run.
+const slotValue = (v) => (typeof v === 'function' ? v() : v);
+export function Slot(props) {
+  let child = props.children;
+  for (let i = 0; i < 8; i++) {
+    if (child && typeof child.__read === 'function') child = withVNodes(child.__read);
+    else if (Array.isArray(child)) child = child.find((c) => Array.isArray(c) || isValidElement(c) || (c && c.__read));
+    else break;
+  }
+  if (!isValidElement(child)) return null;
+  const cp = child.props || {};
+  const merged = {};
+  let slotClass;
+  for (const k of Object.keys(props)) {
+    if (k === 'children') continue;
+    const v = props[k];
+    if (k === 'class' || k === 'className') {
+      slotClass = v;
+    } else if (k === 'ref') {
+      if (!('ref' in cp)) merged.ref = v;
+    } else if (/^on[A-Z]/.test(k) && typeof v === 'function' && typeof cp[k] === 'function') {
+      const own = cp[k];
+      merged[k] = (...a) => {
+        own(...a);
+        v(...a);
+      };
+    } else if (k === 'style' && cp.style && v && typeof slotValue(v) === 'object') {
+      merged.style = () => ({ ...slotValue(v), ...slotValue(cp.style) });
+    } else if (!(k in cp)) {
+      merged[k] = v;
+    }
+  }
+  if (slotClass !== undefined) {
+    const key = 'class' in cp || !('className' in cp) ? 'class' : 'className';
+    const theirs = cp[key];
+    merged[key] = () => [slotValue(slotClass), slotValue(theirs)].filter(Boolean).join(' ');
+  }
+  return cloneElement(child, merged);
 }

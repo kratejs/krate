@@ -35,6 +35,8 @@ pub enum Api {
     Image,
     /// `__krateCssScope` (from the bundler's scope rewrite).
     CssScope,
+    /// `Slot` from @krate/runtime (asChild).
+    Slot,
     Icon,
     SyntaxHighlight,
     CreateRef,
@@ -180,6 +182,7 @@ impl ApiImports {
                             (Some("@krate/runtime"), "__krateCssScope") => {
                                 ImportKind::Api(Api::CssScope)
                             }
+                            (Some("@krate/runtime"), "Slot") => ImportKind::Api(Api::Slot),
                             (Some("@krate/runtime"), "Icon") => ImportKind::Api(Api::Icon),
                             (Some("@krate/runtime"), "SyntaxHighlight") => {
                                 ImportKind::Api(Api::SyntaxHighlight)

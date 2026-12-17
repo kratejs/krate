@@ -499,3 +499,37 @@ export default function P() {
     );
     assert!(!root_html(&html).contains("data-krate-loading"), "{html}");
 }
+
+#[test]
+fn slot_renders_its_child_with_merged_props() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("slot");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { Slot, createSignal } from '@krate/runtime';
+function Trigger(props: { asChild?: boolean; children?: any }) {
+  if (props.asChild) return <Slot class="t" data-trigger="yes" id="ignored">{props.children}</Slot>;
+  return <span data-trigger="yes">{props.children}</span>;
+}
+export default function P() {
+  const [n, setN] = createSignal(0);
+  return <main><Trigger asChild><button id="real" class="b" onClick={() => setN(n() + 1)}>{n()}</button></Trigger></main>;
+}"#,
+    );
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let html = read(&cfg.out_dir, "index.html");
+    let body = root_html(&html);
+    // The child's own id wins; the classes are joined, the Slot's first.
+    assert!(
+        body.contains(r#"<button id="real" class="t b" data-trigger="yes">0</button>"#),
+        "{body}"
+    );
+    // The browser renders it through the client's Slot.
+    let js = all_js(&cfg.out_dir);
+    assert!(js.contains("__read"), "client Slot helper missing");
+}

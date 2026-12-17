@@ -40,6 +40,8 @@ pub enum Api {
     CreateSignal,
     CreateCssScope,
     CreateCssFlags,
+    /// `Slot`: renders its child with the Slot's props merged in.
+    Slot,
     /// `__krateCssScope`: the markup helpers of a scope whose parts are in
     /// other components (added by the bundler's rewrite).
     KrateCssScope,
@@ -104,6 +106,7 @@ impl Api {
             "Suspense" => Api::Builtin(BuiltinKind::Suspense),
             "createCSSFlags" if krate => Api::CreateCssFlags,
             "__krateCssScope" if krate => Api::KrateCssScope,
+            "Slot" if krate => Api::Slot,
             "cn" if krate => Api::ClassNames,
             "cva" if krate => Api::ClassVariants,
             "createSignal" if krate => Api::CreateSignal,

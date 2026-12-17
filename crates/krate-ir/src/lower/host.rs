@@ -298,6 +298,8 @@ impl<'a> ApiFn<'a> {
                 self.state.borrow().classes.clone(),
             )))),
             Api::KrateCssScope => css_scope::decorate(&self.state, cx, args),
+            // Rendered as a tag (see `lower_slot`); called directly it is not known.
+            Api::Slot => Ok(Value::Unknown),
             Api::CreateCssFlags => {
                 let Value::Object(flags) = arg(args, 0) else {
                     return Ok(Value::Unknown);

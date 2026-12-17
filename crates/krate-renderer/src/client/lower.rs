@@ -1485,6 +1485,7 @@ impl<'a> Lower<'a, '_> {
         Some(match api {
             Api::Image => self.cl("image"),
             Api::CssScope => self.cl("cssScope"),
+            Api::Slot => self.cl("Slot"),
             Api::Icon => self.cl("icon"),
             Api::SyntaxHighlight => self.cl("syntaxHighlight"),
             Api::Children => self.cl("Children"),

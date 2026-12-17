@@ -32,6 +32,8 @@ pub(crate) enum Tag<'a> {
     Show,
     For,
     Builtin(BuiltinKind),
+    /// `<Slot>` (asChild): its single child with its props merged in.
+    Slot,
     Provider(usize),
     Consumer(usize),
     External {
@@ -455,6 +457,7 @@ impl<'a> Lowerer<'a, '_> {
                         Some(Api::Show) => Tag::Show,
                         Some(Api::For) => Tag::For,
                         Some(Api::Builtin(k)) => Tag::Builtin(k),
+                        Some(Api::Slot) => Tag::Slot,
                         Some(_) => Tag::Unknown(format!("<{}> is not a component", id.name)),
                         None => Tag::External {
                             source: imp.source,
@@ -514,6 +517,7 @@ impl<'a> Lowerer<'a, '_> {
                             Some(Api::Builtin(k)) => Tag::Builtin(k),
                             Some(Api::Show) => Tag::Show,
                             Some(Api::For) => Tag::For,
+                            Some(Api::Slot) => Tag::Slot,
                             _ => Tag::Unknown(format!("<{full}> is not supported")),
                         };
                     }
@@ -632,6 +636,7 @@ impl<'a> Lowerer<'a, '_> {
                 super::lazy::LazyRender::Suspended => {}
             },
             Tag::Builtin(k) => self.lower_builtin(m, k, el, scope, out),
+            Tag::Slot => self.lower_slot(m, el, scope, out),
             Tag::Show => self.lower_show(m, el, scope, out),
             Tag::For => self.lower_for(m, el, scope, out),
             Tag::Provider(ctx) => {
@@ -782,6 +787,111 @@ impl<'a> Lowerer<'a, '_> {
             out.push((name, js));
         }
         self.alloc.alloc_slice_copy(&out)
+    }
+
+    /// `<Slot {...props}>{child}</Slot>`: the child element with the Slot's
+    /// props, as Radix merges them: the child's own props win, classes are
+    /// joined (the Slot's first). Without an element child nothing renders.
+    fn lower_slot(
+        &mut self,
+        m: usize,
+        el: &'a JSXElement<'a>,
+        scope: &Env<'a>,
+        out: &mut Vec<Node<'a>>,
+    ) {
+        use oxc_allocator::CloneIn;
+        use oxc_ast::builder::AstBuilder;
+        let props = self.props(m, el, scope);
+        let Some(child) = self
+            .children_prop(m, &el.children, scope)
+            .and_then(|c| c.value)
+        else {
+            return;
+        };
+        let Some(j) = self.child_values(&child).and_then(|c| {
+            c.into_iter().find_map(|c| match c {
+                ChildValue::Jsx(j, _) => Some(j),
+                _ => None,
+            })
+        }) else {
+            return;
+        };
+        let krate_eval::JsxNode::Element(child_el) = j.node else {
+            self.lower_value(m, &child, out);
+            return;
+        };
+        // The child's own attributes (name, string value when known).
+        let mut own: Vec<(String, Option<String>)> = Vec::new();
+        for a in &child_el.opening_element.attributes {
+            let JSXAttributeItem::Attribute(a) = a else {
+                continue;
+            };
+            let JSXAttributeName::Identifier(n) = &a.name else {
+                continue;
+            };
+            let value = match &a.value {
+                Some(JSXAttributeValue::StringLiteral(s)) => s.value.as_str().map(str::to_owned),
+                Some(JSXAttributeValue::ExpressionContainer(c)) => {
+                    c.expression.as_expression().and_then(|e| {
+                        let sp = e.span();
+                        j.values
+                            .iter()
+                            .find(|(k, _)| *k == (sp.start, sp.end))
+                            .and_then(|(_, v)| v.as_ref())
+                            .and_then(|v| v.as_str().map(str::to_owned))
+                    })
+                }
+                _ => None,
+            };
+            own.push((n.name.to_string(), value));
+        }
+        let is_class = |n: &str| n == "class" || n == "className";
+        let child_class = own.iter().find(|(n, _)| is_class(n));
+        let mut entries: Vec<(String, Value<'a>)> = Vec::new();
+        for e in &props.entries {
+            if e.name == "children" || e.name == "ref" {
+                continue;
+            }
+            let Some(v) = e.value.clone() else { continue };
+            if is_class(e.name) {
+                let slot_class = v.as_str().unwrap_or("").to_owned();
+                match child_class {
+                    Some((n, Some(c))) => {
+                        let joined = [slot_class.as_str(), c.as_str()]
+                            .into_iter()
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        entries.push((n.clone(), Value::str(joined)));
+                    }
+                    Some((_, None)) => {}
+                    None => entries.push((e.name.to_owned(), v)),
+                }
+                continue;
+            }
+            if own.iter().any(|(n, _)| n == e.name) {
+                continue;
+            }
+            entries.push((e.name.to_owned(), v));
+        }
+        let obj = self.ev(m).object(entries);
+        let builder = AstBuilder::new(self.alloc);
+        let mut clone = child_el.clone_in_with_semantic_ids(self.alloc);
+        clone
+            .opening_element
+            .attributes
+            .push(JSXAttributeItem::new_spread_attribute(
+                oxc_span::SPAN,
+                Expression::new_null_literal(oxc_span::SPAN, &builder),
+                &builder,
+            ));
+        let mut values = (*j.values).clone();
+        values.push(((0, 0), Some(obj)));
+        let node = krate_eval::JsxNode::Element(self.alloc.alloc(clone));
+        let v = self
+            .ev(m)
+            .jsx_value(node, &j.scope, std::rc::Rc::new(values));
+        self.lower_value(m, &v, out);
     }
 
     /// Lowers a call of a user component.
