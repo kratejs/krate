@@ -1,0 +1,628 @@
+//! Request-time pages: the sidecar renders a page's holes, the host fills
+//! them into the shell.
+//!
+//! - SSR: the page hole is awaited (it decides the status: `notFound()`,
+//!   `redirect()`, a render error), then the document is sent.
+//! - Streaming: with no page hole the document up to the first hole is
+//!   flushed at once; in-order holes follow in document order, deferred
+//!   holes (inside `<Suspense>`) keep their fallback and are swapped in as
+//!   they finish, before the page's scripts run.
+//! - ISR: the assembled page is cached for its window and refreshed in the
+//!   background once stale (see [`crate::isr`]).
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use hyper::header::{self, HeaderMap, HeaderValue};
+use hyper::{Method, StatusCode};
+use serde::Deserialize;
+
+use crate::body::{Body, BodySender, Response};
+use crate::isr::{Entry, Lookup};
+use crate::server::App;
+use crate::shell::{self, Part, Shell};
+use crate::sidecar::{Frames, SidecarError};
+use crate::site::{Mode, Page, Params};
+
+/// A rendered hole as the sidecar reports it.
+#[derive(Debug, Default, Deserialize, Clone)]
+pub struct Frame {
+    pub id: String,
+    #[serde(default)]
+    pub html: String,
+    #[serde(default)]
+    pub status: Option<u16>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default, rename = "noStore")]
+    pub no_store: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub revalidate: u64,
+}
+
+impl Frame {
+    fn ok(&self) -> bool {
+        self.status.is_none_or(|s| s == 200)
+    }
+}
+
+/// The request a page renders for.
+#[derive(Clone, Debug)]
+pub struct PageRequest {
+    pub method: Method,
+    /// The URL path (decoded).
+    pub path: String,
+    pub query: String,
+    /// The absolute URL the page sees.
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+}
+
+impl PageRequest {
+    pub fn new(method: &Method, path: &str, query: &str, headers: &HeaderMap) -> PageRequest {
+        let host = headers
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("localhost");
+        let url = if query.is_empty() {
+            format!("http://{host}{path}")
+        } else {
+            format!("http://{host}{path}?{query}")
+        };
+        PageRequest {
+            method: method.clone(),
+            path: path.to_owned(),
+            query: query.to_owned(),
+            url,
+            headers: headers
+                .iter()
+                .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
+                .collect(),
+        }
+    }
+}
+
+/// Frames of one render, in completion order, with the ones read ahead.
+struct Pending {
+    frames: Option<Frames>,
+    got: HashMap<String, Frame>,
+}
+
+impl Pending {
+    async fn pull(&mut self) -> Option<Frame> {
+        let f = self.frames.as_mut()?;
+        match f.next().await {
+            Ok(Some(v)) => serde_json::from_value(v).ok(),
+            Ok(None) => {
+                self.frames = None;
+                None
+            }
+            Err(e) => {
+                eprintln!("  [krate] {e}");
+                self.frames = None;
+                None
+            }
+        }
+    }
+
+    async fn wait_for(&mut self, id: &str) -> Option<Frame> {
+        loop {
+            if let Some(f) = self.got.remove(id) {
+                return Some(f);
+            }
+            let f = self.pull().await?;
+            if f.id == id {
+                return Some(f);
+            }
+            self.got.insert(f.id.clone(), f);
+        }
+    }
+
+    /// The next finished frame among `ids`.
+    async fn next_of(&mut self, ids: &mut Vec<String>) -> Option<Frame> {
+        loop {
+            if let Some(i) = ids.iter().position(|id| self.got.contains_key(id)) {
+                let id = ids.remove(i);
+                return self.got.remove(&id);
+            }
+            if ids.is_empty() {
+                return None;
+            }
+            match self.pull().await {
+                Some(f) => {
+                    self.got.insert(f.id.clone(), f);
+                }
+                None => return None,
+            }
+        }
+    }
+}
+
+async fn start(
+    app: &App,
+    page: &Page,
+    params: &Params,
+    req: &PageRequest,
+    holes: &[String],
+) -> Result<Pending, SidecarError> {
+    let sidecar = app
+        .sidecar
+        .as_ref()
+        .ok_or_else(|| SidecarError::Unavailable("no sidecar runs".into()))?;
+    let search: serde_json::Map<String, serde_json::Value> = crate::url::query_pairs(&req.query)
+        .into_iter()
+        .map(|(k, v)| (k, v.into()))
+        .collect();
+    let params: serde_json::Map<String, serde_json::Value> = params
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone().into()))
+        .collect();
+    let body = serde_json::json!({
+        "bundle": page.bundle,
+        "route": page.route,
+        "holes": holes,
+        "url": req.url,
+        "method": req.method.as_str(),
+        "headers": req.headers,
+        "params": params,
+        "searchParams": search,
+    });
+    let res = sidecar.post_json("/render", &body).await?;
+    if res.status() != StatusCode::OK {
+        return Err(SidecarError::Unavailable(format!(
+            "the sidecar answered {}",
+            res.status()
+        )));
+    }
+    Ok(Pending {
+        frames: Some(Frames::new(res.into_body())),
+        got: HashMap::new(),
+    })
+}
+
+/// Where assembled HTML goes.
+trait Out {
+    async fn write(&mut self, s: &str) -> bool;
+}
+
+struct Buffer(Vec<u8>);
+
+impl Out for Buffer {
+    async fn write(&mut self, s: &str) -> bool {
+        self.0.extend_from_slice(s.as_bytes());
+        true
+    }
+}
+
+struct Stream(BodySender);
+
+impl Out for Stream {
+    async fn write(&mut self, s: &str) -> bool {
+        self.0.send(Bytes::copy_from_slice(s.as_bytes())).await
+    }
+}
+
+/// What the holes of a render reported.
+#[derive(Debug, Default)]
+struct Meta {
+    no_store: bool,
+    tags: Vec<String>,
+    revalidate: u64,
+    errors: Vec<String>,
+}
+
+impl Meta {
+    fn add(&mut self, f: &Frame) {
+        self.no_store |= f.no_store;
+        self.tags.extend(f.tags.iter().cloned());
+        if f.revalidate > 0 && (self.revalidate == 0 || f.revalidate < self.revalidate) {
+            self.revalidate = f.revalidate;
+        }
+        if let Some(e) = &f.error {
+            self.errors.push(format!("{}: {e}", f.id));
+        }
+    }
+}
+
+const SWAP: &str = "<script>function $kh(i){var t=document.querySelector('template[data-krate-hole=\"'+i+'\"]'),w=document.createTreeWalker(document.body,128),s,e,n;while(n=w.nextNode()){if(n.data==='krate:h:'+i)s=n;else if(n.data==='/krate:h:'+i){e=n;break}}if(!t||!s||!e)return;while(s.nextSibling&&s.nextSibling!==e)s.parentNode.removeChild(s.nextSibling);e.parentNode.insertBefore(t.content,e);t.remove()}</script>";
+
+/// Writes the document: the shell with every hole filled. `page` is the
+/// page hole's frame when it was awaited before the response started.
+async fn assemble(
+    shell: &Shell,
+    pending: &mut Pending,
+    page: Option<&Frame>,
+    out: &mut impl Out,
+) -> Meta {
+    let mut meta = Meta::default();
+    let text = shell.text();
+    let mut page_body = None;
+    let mut skip_to = 0;
+    if let Some(f) = page {
+        meta.add(f);
+        let (split, body) = shell::take_head(&f.html);
+        page_body = Some(body);
+        if let Some(h) = shell.head_end() {
+            if !out.write(&shell::merge_head(&text[..h], &split)).await {
+                return meta;
+            }
+            skip_to = h;
+        }
+    }
+    let has_deferred = shell.holes().any(|(_, d)| d);
+    let scripts_at = if has_deferred {
+        shell.scripts_at()
+    } else {
+        text.len()
+    };
+    let mut deferred = Vec::new();
+    for part in &shell.parts {
+        let ok = match part {
+            Part::Text(r) => {
+                let start = r.start.max(skip_to);
+                let end = r.end.min(scripts_at);
+                start >= end || out.write(&text[start..end]).await
+            }
+            Part::Hole {
+                id,
+                defer: false,
+                fallback,
+            } => {
+                let html = if id == "page" {
+                    page_body.take()
+                } else {
+                    match pending.wait_for(id).await {
+                        Some(f) => {
+                            meta.add(&f);
+                            f.ok().then(|| shell::take_head(&f.html).1)
+                        }
+                        None => None,
+                    }
+                };
+                match html {
+                    Some(h) => out.write(&h).await,
+                    None => out.write(shell.slice(fallback)).await,
+                }
+            }
+            Part::Hole {
+                id,
+                defer: true,
+                fallback,
+            } => {
+                deferred.push(id.clone());
+                out.write(&format!(
+                    "<!--krate:h:{id}-->{}<!--/krate:h:{id}-->",
+                    shell.slice(fallback)
+                ))
+                .await
+            }
+        };
+        if !ok {
+            return meta;
+        }
+    }
+    let mut swap_written = false;
+    while let Some(f) = pending.next_of(&mut deferred).await {
+        meta.add(&f);
+        if !f.ok() {
+            continue;
+        }
+        let body = shell::take_head(&f.html).1;
+        let mut chunk = String::new();
+        if !swap_written {
+            chunk.push_str(SWAP);
+            swap_written = true;
+        }
+        let id = crate::files::header_value(&f.id)
+            .map(|_| f.id.replace(['"', '\'', '<', '>', '\\'], ""));
+        let id = id.unwrap_or_default();
+        chunk.push_str(&format!(
+            "<template data-krate-hole=\"{id}\">{body}</template><script>$kh(\"{id}\")</script>"
+        ));
+        if !out.write(&chunk).await {
+            return meta;
+        }
+    }
+    if scripts_at < text.len() {
+        out.write(&text[scripts_at..]).await;
+    }
+    meta
+}
+
+/// A finished render of a whole page.
+struct Rendered {
+    status: u16,
+    location: Option<String>,
+    body: Bytes,
+    meta: Meta,
+}
+
+async fn render_buffered(
+    app: &App,
+    page: &Page,
+    params: &Params,
+    req: &PageRequest,
+    shell: &Shell,
+) -> Result<Rendered, SidecarError> {
+    let holes: Vec<String> = shell.holes().map(|(id, _)| id.to_owned()).collect();
+    let mut pending = start(app, page, params, req, &holes).await?;
+    let page_frame = if holes.iter().any(|h| h == "page") {
+        match pending.wait_for("page").await {
+            Some(f) => Some(f),
+            None => {
+                return Err(SidecarError::Unavailable(
+                    "the render ended without the page".into(),
+                ));
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(f) = &page_frame
+        && !f.ok()
+    {
+        let mut meta = Meta::default();
+        meta.add(f);
+        return Ok(Rendered {
+            status: f.status.unwrap_or(500),
+            location: f.location.clone(),
+            body: Bytes::new(),
+            meta,
+        });
+    }
+    let mut buf = Buffer(Vec::with_capacity(shell.text().len() + 4096));
+    let meta = assemble(shell, &mut pending, page_frame.as_ref(), &mut buf).await;
+    Ok(Rendered {
+        status: 200,
+        location: None,
+        body: Bytes::from(buf.0),
+        meta,
+    })
+}
+
+fn html_response(status: StatusCode, cache: &str, body: Body) -> Response {
+    hyper::Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CACHE_CONTROL, cache)
+        .body(body)
+        .expect("valid response")
+}
+
+fn unavailable(e: &SidecarError, route: &str) -> Response {
+    eprintln!("  [krate] SSR renderer unavailable ({route}): {e}");
+    let mut r = html_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "no-store",
+        Body::full("<!doctype html><title>503</title><h1>Service Unavailable</h1>"),
+    );
+    r.headers_mut().insert(
+        "x-krate-error",
+        HeaderValue::from_static("renderer-unavailable"),
+    );
+    r.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+    r
+}
+
+/// The response for a non-200 page render (not found, denied, redirect,
+/// error).
+async fn status_response(app: &App, r: &Rendered, req: &PageRequest, route: &str) -> Response {
+    match r.status {
+        307 | 308 => {
+            let code = StatusCode::from_u16(r.status).unwrap_or(StatusCode::TEMPORARY_REDIRECT);
+            let mut res = crate::body::redirect(code, r.location.as_deref().unwrap_or("/"));
+            res.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            res
+        }
+        401 | 403 | 404 => {
+            let code = StatusCode::from_u16(r.status).unwrap_or(StatusCode::NOT_FOUND);
+            app.status_page(code, &req.path).await
+        }
+        _ => {
+            for e in &r.meta.errors {
+                eprintln!("  [krate] render error ({route}): {e}");
+            }
+            let mut res = app
+                .status_page(StatusCode::INTERNAL_SERVER_ERROR, &req.path)
+                .await;
+            res.headers_mut()
+                .insert("x-krate-error", HeaderValue::from_static("render"));
+            res
+        }
+    }
+}
+
+fn isr_key(page: &Page, params: &Params) -> String {
+    let mut k = page.route.clone();
+    for (n, v) in params {
+        k.push('\0');
+        k.push_str(n);
+        k.push('=');
+        k.push_str(v);
+    }
+    k
+}
+
+fn isr_cache_control(secs: u64) -> String {
+    format!(
+        "public, s-maxage={secs}, stale-while-revalidate={}",
+        secs * 2
+    )
+}
+
+fn isr_hit(entry: &Entry, status: &'static str) -> Response {
+    let mut r = html_response(
+        StatusCode::OK,
+        &isr_cache_control(entry.revalidate.as_secs()),
+        Body::full(entry.body.clone()),
+    );
+    r.headers_mut()
+        .insert("x-krate-cache", HeaderValue::from_static(status));
+    r
+}
+
+/// Renders an ISR page and stores it; the window it was cached for, when
+/// it was.
+async fn isr_render(
+    app: &App,
+    page: &Page,
+    params: &Params,
+    req: &PageRequest,
+    shell: &Shell,
+    key: &str,
+) -> Result<(Rendered, Option<Duration>), SidecarError> {
+    let epoch = app.isr.epoch();
+    let r = render_buffered(app, page, params, req, shell).await?;
+    if r.status != 200 || r.meta.no_store || !r.meta.errors.is_empty() {
+        return Ok((r, None));
+    }
+    let mut window = page.revalidate;
+    if r.meta.revalidate > 0 {
+        window = window.min(r.meta.revalidate);
+    }
+    let window = Duration::from_secs(window);
+    let stored = app.isr.put(
+        key.to_owned(),
+        Entry {
+            body: r.body.clone(),
+            route: page.route.clone(),
+            path: normalize(&req.path),
+            tags: r.meta.tags.clone(),
+            created: std::time::Instant::now(),
+            revalidate: window,
+        },
+        epoch,
+    );
+    Ok((r, stored.then_some(window)))
+}
+
+/// A path without its trailing slash ("/" stays).
+pub fn normalize(p: &str) -> String {
+    let t = p.trim_end_matches('/');
+    if t.is_empty() {
+        "/".into()
+    } else {
+        t.to_owned()
+    }
+}
+
+/// Answers a request for a request-time page.
+pub async fn serve_page(
+    app: &Arc<App>,
+    page: Arc<Page>,
+    params: Params,
+    req: PageRequest,
+) -> Response {
+    let shell = match app.site.shell(&page) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("  [krate] reading the shell of {}: {e}", page.route);
+            return app
+                .status_page(StatusCode::INTERNAL_SERVER_ERROR, &req.path)
+                .await;
+        }
+    };
+    if !shell.has_holes() {
+        return html_response(
+            StatusCode::OK,
+            "no-cache",
+            Body::full(shell.text().to_owned()),
+        );
+    }
+    let head_only = req.method == Method::HEAD;
+    match page.mode {
+        Mode::Isr => serve_isr(app, page, params, req, shell).await,
+        Mode::Ssr | Mode::Streaming if head_only || shell.holes().any(|(id, _)| id == "page") => {
+            match render_buffered(app, &page, &params, &req, &shell).await {
+                Err(e) => unavailable(&e, &page.route),
+                Ok(r) if r.status != 200 => status_response(app, &r, &req, &page.route).await,
+                Ok(r) => {
+                    for e in &r.meta.errors {
+                        eprintln!("  [krate] render error ({}): {e}", page.route);
+                    }
+                    let body = if head_only {
+                        Body::empty()
+                    } else {
+                        Body::full(r.body)
+                    };
+                    html_response(StatusCode::OK, "no-store", body)
+                }
+            }
+        }
+        Mode::Ssr | Mode::Streaming => {
+            let holes: Vec<String> = shell.holes().map(|(id, _)| id.to_owned()).collect();
+            let mut pending = match start(app, &page, &params, &req, &holes).await {
+                Ok(p) => p,
+                Err(e) => return unavailable(&e, &page.route),
+            };
+            let (tx, body) = Body::channel();
+            let route = page.route.clone();
+            tokio::spawn(async move {
+                let meta = assemble(&shell, &mut pending, None, &mut Stream(tx)).await;
+                for e in &meta.errors {
+                    eprintln!("  [krate] render error ({route}): {e}");
+                }
+            });
+            html_response(StatusCode::OK, "no-store", body)
+        }
+    }
+}
+
+async fn serve_isr(
+    app: &Arc<App>,
+    page: Arc<Page>,
+    params: Params,
+    req: PageRequest,
+    shell: Arc<Shell>,
+) -> Response {
+    let key = isr_key(&page, &params);
+    match app.isr.get(&key) {
+        Lookup::Fresh(e) => return isr_hit(&e, "HIT"),
+        Lookup::Stale(e) => {
+            // One background refresh per key; others keep serving stale.
+            if let Ok(guard) = app.isr.flight(&key).try_lock_owned() {
+                let app = app.clone();
+                tokio::spawn(async move {
+                    let _guard = guard;
+                    if let Err(e) = isr_render(&app, &page, &params, &req, &shell, &key).await {
+                        eprintln!("  [krate] ISR refresh of {} failed: {e}", page.route);
+                    }
+                });
+            }
+            return isr_hit(&e, "STALE");
+        }
+        Lookup::Miss => {}
+    }
+    let flight = app.isr.flight(&key);
+    let _guard = flight.lock().await;
+    if let Lookup::Fresh(e) | Lookup::Stale(e) = app.isr.get(&key) {
+        return isr_hit(&e, "HIT");
+    }
+    match isr_render(app, &page, &params, &req, &shell, &key).await {
+        Err(e) => unavailable(&e, &page.route),
+        Ok((r, _)) if r.status != 200 => status_response(app, &r, &req, &page.route).await,
+        Ok((r, window)) => {
+            let cache = match window {
+                Some(w) => isr_cache_control(w.as_secs()),
+                None => "private, no-store".to_owned(),
+            };
+            let body = if req.method == Method::HEAD {
+                Body::empty()
+            } else {
+                Body::full(r.body)
+            };
+            let mut res = html_response(StatusCode::OK, &cache, body);
+            res.headers_mut()
+                .insert("x-krate-cache", HeaderValue::from_static("MISS"));
+            res
+        }
+    }
+}

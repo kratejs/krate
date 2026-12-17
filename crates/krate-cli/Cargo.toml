@@ -24,4 +24,6 @@ krate-build.workspace = true
 krate-config.workspace = true
 krate-diag.workspace = true
 krate-native.workspace = true
+krate-serve.workspace = true
 krate-tools.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread"] }

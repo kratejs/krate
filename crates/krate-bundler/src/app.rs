@@ -348,6 +348,10 @@ pub struct CompiledPage {
     pub islands: Vec<IslandUse>,
     /// Pages rendered per request get a server bundle.
     pub request_time: bool,
+    /// The page renders per request (SSR, ISR, streaming), so its document
+    /// is a shell whose body the server fills in: the build-time render
+    /// stays between `<!--krate:hole:page-->` markers as the fallback.
+    pub per_request: bool,
     /// An async page (server component): no hydration entry of its own.
     pub server_only: bool,
     /// For an async page, its islands (see [`crate::server_islands`]).
@@ -676,7 +680,12 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         let icons: BTreeSet<_> = compiled_modules
             .values()
             .flat_map(|m| &m.client.icon_names)
-            .chain(compiled.iter().filter(|c| ships_entry(c)).flat_map(|c| &c.rendered_icons))
+            .chain(
+                compiled
+                    .iter()
+                    .filter(|c| ships_entry(c))
+                    .flat_map(|c| &c.rendered_icons),
+            )
             .collect();
         for name in icons {
             if let Some(icon) = hooks.client_icon(name) {
@@ -1145,10 +1154,12 @@ fn compile_page(
     let mut ids = None;
     let rendered_icons = std::cell::RefCell::new(BTreeSet::new());
     let mut request_time = false;
+    let mut per_request = false;
     if let Some(entry) = entry {
         let m = set.get(entry);
         let route = krate_frontend::graph::route_exports(m.program, m.source, m.path);
-        request_time = route.render_mode.0 != krate_frontend::graph::RenderMode::Ssg || server_only;
+        per_request = route.render_mode.0 != krate_frontend::graph::RenderMode::Ssg;
+        request_time = per_request || server_only;
         match krate_ir::compile_page_with(
             ctx,
             &alloc,
@@ -1260,6 +1271,7 @@ fn compile_page(
         modules,
         islands: uses,
         request_time,
+        per_request,
         server_only,
         server_islands,
         layout_children,
@@ -2015,6 +2027,9 @@ fn write_page(
             )
         }
     });
+    if c.per_request {
+        body = format!("<!--krate:hole:page-->{body}<!--/krate:hole:page-->");
+    }
     let doc = Document {
         head: &c.head,
         heads: &c.heads,

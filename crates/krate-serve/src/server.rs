@@ -1,0 +1,994 @@
+//! The HTTP server: binding, the request pipeline and clean shutdown.
+//!
+//! A request goes through, in order: health checks, the base path, the
+//! `trailingSlash: "never"` redirect and config redirects, middleware,
+//! config rewrites, API routes, request-time pages, prerendered files and
+//! finally the 404 page. Security headers and config header rules are
+//! added to every response; compressible responses without a precompressed
+//! sibling are compressed as they stream.
+
+use std::convert::Infallible;
+use std::future::Future;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use hyper::body::Incoming;
+use hyper::header::{self, HeaderName, HeaderValue};
+use hyper::service::service_fn;
+use hyper::{Method, Request, StatusCode};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::server::conn::auto;
+use krate_config::model::Config;
+use tokio::net::TcpListener;
+
+use crate::body::{self, Body, Response};
+use crate::isr::IsrCache;
+use crate::render::{self, PageRequest};
+use crate::rules::{Pattern, RequestView, Rules};
+use crate::sidecar::{Runtime, Sidecar, SidecarConfig};
+use crate::site::{Resolved, Site};
+
+/// How a server is set up.
+pub struct ServeOptions {
+    /// The project root (the sidecar's working directory).
+    pub root: PathBuf,
+    pub config: Config,
+    /// Listen address; port 0 picks a free one.
+    pub host: String,
+    pub port: u16,
+    /// Print one line per request.
+    pub log_requests: bool,
+    /// Development mode (no caching of HTML, modules re-imported on change).
+    pub dev: bool,
+}
+
+/// `trailingSlash`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slash {
+    Always,
+    Never,
+    Ignore,
+}
+
+/// State shared by every connection.
+pub struct App {
+    pub site: Arc<dyn Site>,
+    pub rules: Rules,
+    security: Vec<(HeaderName, HeaderValue)>,
+    pub slash: Slash,
+    base_path: String,
+    pub sidecar: Option<Sidecar>,
+    pub isr: IsrCache,
+    max_body: u64,
+    middleware: Option<(PathBuf, Option<Vec<Pattern>>)>,
+    public_dir: PathBuf,
+    dev: bool,
+    log: bool,
+    seq: AtomicU64,
+    pub internal_secret: String,
+}
+
+fn security_headers(cfg: &Config) -> Vec<(HeaderName, HeaderValue)> {
+    let sec = &cfg.security;
+    let pick = |v: &str, def: &'static str| {
+        if v.is_empty() {
+            def.to_owned()
+        } else {
+            v.to_owned()
+        }
+    };
+    let mut out = Vec::new();
+    let mut push = |name: &'static str, v: String| {
+        if v.is_empty() || krate_config::model::header_disabled(&v) {
+            return;
+        }
+        if let Ok(v) = HeaderValue::from_str(&v) {
+            out.push((HeaderName::from_static(name), v));
+        }
+    };
+    if sec.content_type_options.unwrap_or(true) {
+        push("x-content-type-options", "nosniff".into());
+    }
+    push("x-frame-options", pick(&sec.frame_options, "DENY"));
+    push(
+        "referrer-policy",
+        pick(&sec.referrer_policy, "strict-origin-when-cross-origin"),
+    );
+    push(
+        "permissions-policy",
+        pick(
+            &sec.permissions_policy,
+            "camera=(), microphone=(), geolocation=()",
+        ),
+    );
+    let mut hsts = sec.hsts.clone();
+    if hsts.is_empty()
+        && cfg
+            .seo
+            .base_url
+            .to_ascii_lowercase()
+            .starts_with("https://")
+    {
+        hsts = "max-age=31536000; includeSubDomains".into();
+    }
+    push("strict-transport-security", hsts);
+    if cfg.csp.enabled {
+        let d = cfg.csp.directive.trim();
+        push(
+            "content-security-policy",
+            if d.is_empty() {
+                "frame-ancestors 'none'".into()
+            } else {
+                d.to_owned()
+            },
+        );
+    }
+    out
+}
+
+/// A bound server, ready to run.
+pub struct Server {
+    listener: TcpListener,
+    internal: TcpListener,
+    app: Arc<App>,
+    grace: Duration,
+}
+
+impl Server {
+    /// Binds the listeners and starts the sidecar when the site needs one.
+    /// The listener is bound first, so a taken port fails before anything
+    /// is started.
+    pub async fn bind(opts: ServeOptions, site: Arc<dyn Site>) -> Result<Server, String> {
+        let cfg = &opts.config;
+        let addr = format!(
+            "{}:{}",
+            if opts.host.is_empty() {
+                "0.0.0.0"
+            } else {
+                opts.host.as_str()
+            },
+            opts.port
+        );
+        let listener = TcpListener::bind(&addr)
+            .await
+            .map_err(|e| format!("listening on {addr}: {e}"))?;
+        // On-demand revalidation reaches the host on a loopback-only port.
+        let internal = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| format!("listening for revalidation: {e}"))?;
+        let internal_addr = internal.local_addr().map_err(|e| e.to_string())?;
+        let internal_secret = crate::sidecar::random_secret();
+
+        let needs_sidecar = !site.pages().is_empty()
+            || !site.server().api.is_empty()
+            || site.server().middleware.is_some();
+        let sidecar = if needs_sidecar {
+            let runtime = Runtime::parse(&cfg.ssr.ssr_runtime)?;
+            let env = vec![
+                (
+                    "KRATE_HOST_URL".to_owned(),
+                    format!("http://{internal_addr}"),
+                ),
+                ("KRATE_INTERNAL_SECRET".to_owned(), internal_secret.clone()),
+                (
+                    "KRATE_PARENT_PID".to_owned(),
+                    std::process::id().to_string(),
+                ),
+                (
+                    "NODE_ENV".to_owned(),
+                    if opts.dev {
+                        "development"
+                    } else {
+                        "production"
+                    }
+                    .to_owned(),
+                ),
+            ];
+            Some(
+                Sidecar::start(SidecarConfig {
+                    runtime,
+                    cwd: opts.root.clone(),
+                    env,
+                    hot: opts.dev,
+                    ready_timeout: Duration::from_secs(if cfg.ssr.timeout > 0 {
+                        (cfg.ssr.timeout as u64 / 1000).max(5)
+                    } else {
+                        15
+                    }),
+                })
+                .map_err(|e| format!("starting the sidecar: {e}"))?,
+            )
+        } else {
+            None
+        };
+
+        let middleware = match (&site.server().middleware, &sidecar) {
+            (Some(m), Some(sc)) => {
+                let matcher = middleware_matcher(sc, m).await;
+                Some((m.clone(), matcher))
+            }
+            _ => None,
+        };
+        let max_entries = if cfg.ssr.max_cache_size > 0 {
+            cfg.ssr.max_cache_size as usize
+        } else {
+            512
+        };
+        let max_bytes = if cfg.ssr.cache_memory > 0 {
+            (cfg.ssr.cache_memory as usize) << 20
+        } else {
+            64 << 20
+        };
+        let base = cfg.base_path.trim_end_matches('/').to_owned();
+        let slash = match cfg.trailing_slash_mode() {
+            "never" => Slash::Never,
+            "ignore" => Slash::Ignore,
+            _ => Slash::Always,
+        };
+        let grace = Duration::from_secs(if cfg.server.shutdown_timeout > 0 {
+            cfg.server.shutdown_timeout as u64
+        } else {
+            10
+        });
+        let app = Arc::new(App {
+            rules: Rules::new(&cfg.redirects, &cfg.rewrites, &cfg.headers, &base),
+            security: security_headers(cfg),
+            slash,
+            base_path: base,
+            sidecar,
+            isr: IsrCache::new(max_entries, max_bytes),
+            max_body: if cfg.server.max_body_size > 0 {
+                cfg.server.max_body_size as u64
+            } else {
+                10 << 20
+            },
+            middleware,
+            public_dir: opts.root.join(if cfg.public_dir.is_empty() {
+                "public"
+            } else {
+                cfg.public_dir.as_str()
+            }),
+            dev: opts.dev,
+            log: opts.log_requests,
+            seq: AtomicU64::new(0),
+            internal_secret,
+            site,
+        });
+        Ok(Server {
+            listener,
+            internal,
+            app,
+            grace,
+        })
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.listener.local_addr().expect("bound listener")
+    }
+
+    pub fn app(&self) -> &Arc<App> {
+        &self.app
+    }
+
+    /// Serves until `shutdown` resolves, then stops accepting, lets
+    /// in-flight requests finish (up to `server.shutdownTimeout`, 10 s by
+    /// default) and stops the sidecar.
+    pub async fn run(self, shutdown: impl Future<Output = ()>) -> Result<(), String> {
+        let graceful = hyper_util::server::graceful::GracefulShutdown::new();
+        let builder = auto::Builder::new(TokioExecutor::new());
+        let internal_app = self.app.clone();
+        let internal_task = tokio::spawn(serve_internal(self.internal, internal_app));
+        tokio::pin!(shutdown);
+        loop {
+            tokio::select! {
+                conn = self.listener.accept() => {
+                    let Ok((stream, _)) = conn else { continue };
+                    let _ = stream.set_nodelay(true);
+                    let app = self.app.clone();
+                    let svc = service_fn(move |req| {
+                        let app = app.clone();
+                        async move { Ok::<_, Infallible>(handle(app, req).await) }
+                    });
+                    let conn = builder.serve_connection_with_upgrades(TokioIo::new(stream), svc);
+                    let conn = graceful.watch(conn.into_owned());
+                    tokio::spawn(async move {
+                        let _ = conn.await;
+                    });
+                }
+                _ = &mut shutdown => break,
+            }
+        }
+        drop(self.listener);
+        if tokio::time::timeout(self.grace, graceful.shutdown())
+            .await
+            .is_err()
+        {
+            eprintln!(
+                "  [krate] requests still running after {:?}; closing them",
+                self.grace
+            );
+        }
+        internal_task.abort();
+        if let Some(sc) = &self.app.sidecar {
+            sc.stop(Duration::from_secs(3)).await;
+        }
+        Ok(())
+    }
+}
+
+/// Resolves on SIGINT or SIGTERM.
+pub async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).expect("SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+async fn middleware_matcher(sc: &Sidecar, bundle: &std::path::Path) -> Option<Vec<Pattern>> {
+    let res = sc
+        .post_json("/middleware-info", &serde_json::json!({ "bundle": bundle }))
+        .await
+        .ok()?;
+    let v = read_json(res.into_body()).await?;
+    let list = v["matcher"].as_array()?;
+    Some(
+        list.iter()
+            .filter_map(|m| Pattern::compile(m.as_str()?))
+            .collect(),
+    )
+}
+
+async fn read_json(b: Incoming) -> Option<serde_json::Value> {
+    use http_body_util::BodyExt;
+    let bytes = http_body_util::Limited::new(b, 16 << 20)
+        .collect()
+        .await
+        .ok()?
+        .to_bytes();
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// The request as the pipeline sees it after rewrites.
+struct Ctx {
+    method: Method,
+    /// Decoded path below the base path.
+    path: String,
+    query: String,
+    headers: hyper::HeaderMap,
+    extra: Vec<(HeaderName, HeaderValue)>,
+}
+
+impl App {
+    /// The status page for `code` closest to `path`, or a plain one.
+    pub async fn status_page(&self, code: StatusCode, path: &str) -> Response {
+        let page = match self.site.status_page(code.as_u16(), path) {
+            Some(f) => crate::files::read_small(&f).await,
+            None => None,
+        };
+        let mut r = match page {
+            Some(b) => body::html(code, b),
+            None if code == StatusCode::NOT_FOUND => body::text(code, "404 page not found"),
+            None if code == StatusCode::INTERNAL_SERVER_ERROR => body::html(
+                code,
+                "<!doctype html><title>500</title><h1>Internal Server Error</h1>",
+            ),
+            None => body::status(code),
+        };
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        r
+    }
+
+    fn cache_control(&self, url_path: &str) -> &'static str {
+        if crate::files::is_hashed_asset(url_path)
+            && !self
+                .public_dir
+                .join(url_path.trim_start_matches('/'))
+                .is_file()
+        {
+            crate::files::IMMUTABLE
+        } else if self.dev {
+            "no-store"
+        } else {
+            "no-cache"
+        }
+    }
+}
+
+async fn handle(app: Arc<App>, req: Request<Incoming>) -> Response {
+    let start = Instant::now();
+    let method = req.method().clone();
+    let raw_path = req.uri().path().to_owned();
+    let accept = req.headers().get(header::ACCEPT_ENCODING).cloned();
+    let range = req.headers().contains_key(header::RANGE);
+    let id = app.seq.fetch_add(1, Ordering::Relaxed) + 1;
+    let rule_headers = {
+        let host = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|h| h.to_str().ok())
+            .unwrap_or("");
+        let view = RequestView {
+            headers: req.headers(),
+            query: req.uri().query().unwrap_or(""),
+            host,
+        };
+        let path = crate::url::clean_path(&raw_path).unwrap_or_default();
+        app.rules.headers(&path, &view)
+    };
+    let (res, _original, extra) = route(&app, req).await;
+    let mut res = finish(
+        &app,
+        res,
+        rule_headers,
+        extra,
+        accept.as_ref(),
+        range,
+        &method,
+    );
+    if let Ok(v) = HeaderValue::from_str(&format!("req-{id}")) {
+        res.headers_mut().insert("x-request-id", v);
+    }
+    if app.log {
+        println!(
+            "  {} {} {} {:.1?}",
+            method,
+            raw_path,
+            res.status().as_u16(),
+            start.elapsed()
+        );
+    }
+    res
+}
+
+/// Adds security and rule headers and compresses the body when it helps.
+fn finish(
+    app: &App,
+    mut res: Response,
+    rule_headers: Vec<(String, String)>,
+    extra: Vec<(HeaderName, HeaderValue)>,
+    accept: Option<&HeaderValue>,
+    range: bool,
+    method: &Method,
+) -> Response {
+    let h = res.headers_mut();
+    for (k, v) in &app.security {
+        h.insert(k.clone(), v.clone());
+    }
+    for (k, v) in extra {
+        if k == header::SET_COOKIE {
+            h.append(k, v);
+        } else {
+            h.insert(k, v);
+        }
+    }
+    let immutable = h
+        .get(header::CACHE_CONTROL)
+        .is_some_and(|v| v.as_bytes() == crate::files::IMMUTABLE.as_bytes());
+    for (k, v) in rule_headers {
+        let (Ok(k), Ok(v)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(&v),
+        ) else {
+            continue;
+        };
+        if k == header::CACHE_CONTROL && immutable {
+            continue;
+        }
+        h.insert(k, v);
+    }
+    crate::compress::maybe_compress(res, accept, range, method)
+}
+
+fn method_not_allowed(allow: &'static str) -> Response {
+    let mut r = body::text(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+    r.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allow));
+    r
+}
+
+fn page_method_ok(method: &Method) -> Result<(), Response> {
+    match *method {
+        Method::GET | Method::HEAD => Ok(()),
+        Method::OPTIONS => {
+            let mut r = hyper::Response::builder()
+                .status(StatusCode::NO_CONTENT)
+                .body(Body::empty())
+                .expect("valid response");
+            r.headers_mut().insert(
+                header::ALLOW,
+                HeaderValue::from_static("GET, HEAD, OPTIONS"),
+            );
+            Err(r)
+        }
+        _ => Err(method_not_allowed("GET, HEAD")),
+    }
+}
+
+/// The 301 `trailingSlash: "always"` sends a directory URL without its slash
+/// to. Relative, so it stays right under a base path.
+fn slash_redirect(path: &str, query: &str) -> Response {
+    let last = path.rsplit('/').next().unwrap_or("");
+    let mut target = format!("./{}/", crate::url::encode_segment(last));
+    if !query.is_empty() {
+        target.push('?');
+        target.push_str(query);
+    }
+    body::redirect(StatusCode::MOVED_PERMANENTLY, &target)
+}
+
+async fn route(
+    app: &Arc<App>,
+    req: Request<Incoming>,
+) -> (Response, String, Vec<(HeaderName, HeaderValue)>) {
+    let (parts, incoming) = req.into_parts();
+    let raw_path = parts.uri.path().to_owned();
+    let query = parts.uri.query().unwrap_or("").to_owned();
+    match raw_path.as_str() {
+        "/healthz" => return (body::text(StatusCode::OK, "ok"), raw_path, Vec::new()),
+        "/readyz" => {
+            let ready = match &app.sidecar {
+                Some(sc) => tokio::time::timeout(Duration::from_millis(200), sc.port())
+                    .await
+                    .is_ok_and(|r| r.is_ok()),
+                None => true,
+            };
+            let r = if ready {
+                body::text(StatusCode::OK, "ready")
+            } else {
+                body::text(StatusCode::SERVICE_UNAVAILABLE, "not ready")
+            };
+            return (r, raw_path, Vec::new());
+        }
+        _ => {}
+    }
+    let Some(mut path) = crate::url::clean_path(&raw_path) else {
+        return (body::status(StatusCode::BAD_REQUEST), raw_path, Vec::new());
+    };
+    if !app.base_path.is_empty() {
+        let base = app.base_path.as_str();
+        if path == base {
+            path = "/".into();
+        } else if let Some(rest) = path.strip_prefix(base).filter(|r| r.starts_with('/')) {
+            path = rest.to_owned();
+        } else {
+            let r = app.status_page(StatusCode::NOT_FOUND, &path).await;
+            return (r, raw_path, Vec::new());
+        }
+    }
+    let original = path.clone();
+    let host = parts
+        .headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+
+    // trailingSlash "never": any URL ending in "/" goes to its slashless form.
+    if app.slash == Slash::Never
+        && path.len() > 1
+        && path.ends_with('/')
+        && !path.starts_with("/__krate")
+    {
+        let mut target = format!("{}{}", app.base_path, raw_path.trim_end_matches('/'));
+        target = format!("/{}", target.trim_start_matches(['/', '\\']));
+        if !query.is_empty() {
+            target.push('?');
+            target.push_str(&query);
+        }
+        return (
+            body::redirect(StatusCode::PERMANENT_REDIRECT, &target),
+            original,
+            Vec::new(),
+        );
+    }
+    {
+        let view = RequestView {
+            headers: &parts.headers,
+            query: &query,
+            host: &host,
+        };
+        let full = format!("{}{}", app.base_path, path);
+        if let Some(r) = app.rules.redirect(&full, &view) {
+            let code = StatusCode::from_u16(r.status).unwrap_or(StatusCode::FOUND);
+            return (body::redirect(code, &r.location), original, Vec::new());
+        }
+    }
+    if crate::files::has_hidden_segment(&path) {
+        let r = app.status_page(StatusCode::NOT_FOUND, &path).await;
+        return (r, original, Vec::new());
+    }
+
+    let mut ctx = Ctx {
+        method: parts.method.clone(),
+        path,
+        query,
+        headers: parts.headers,
+        extra: Vec::new(),
+    };
+
+    if let Some((bundle, matcher)) = &app.middleware
+        && matcher
+            .as_ref()
+            .is_none_or(|m| m.iter().any(|p| p.matches(&ctx.path).is_some()))
+        && let Some(r) = run_middleware(app, bundle, &mut ctx).await
+    {
+        let extra = std::mem::take(&mut ctx.extra);
+        return (r, original, extra);
+    }
+
+    if app.rules.has_rewrites() {
+        let view = RequestView {
+            headers: &ctx.headers,
+            query: &ctx.query,
+            host: &host,
+        };
+        if let Some(dest) = app.rules.rewrite(&ctx.path, &view)
+            && dest.starts_with('/')
+        {
+            let (p, q) = dest.split_once('?').unwrap_or((&dest, ""));
+            if let Some(clean) = crate::url::clean_path(p) {
+                ctx.path = clean;
+                if !q.is_empty() {
+                    ctx.query = if ctx.query.is_empty() {
+                        q.to_owned()
+                    } else {
+                        format!("{q}&{}", ctx.query)
+                    };
+                }
+            }
+        }
+    }
+
+    let res = dispatch(app, &mut ctx, incoming).await;
+    let extra = std::mem::take(&mut ctx.extra);
+    (res, original, extra)
+}
+
+async fn dispatch(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Response {
+    let path = ctx.path.clone();
+    if path.starts_with("/api/") || path == "/api" {
+        if let Some((_, bundle, params)) = app.site.server().api_route(&path) {
+            return proxy_api(app, ctx, bundle.to_path_buf(), params, incoming).await;
+        }
+        if app.site.resolve(&path).is_none() {
+            let mut r = body::json(
+                StatusCode::NOT_FOUND,
+                &serde_json::json!({ "error": format!("API Route Not Found: {path}") }),
+            );
+            r.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return r;
+        }
+    }
+    let file_like = crate::url::is_file_like(&path);
+    if !file_like && let Some((page, params)) = app.site.page(&path) {
+        if let Err(r) = page_method_ok(&ctx.method) {
+            return r;
+        }
+        if app.slash == Slash::Always && !path.ends_with('/') {
+            return slash_redirect(&path, &ctx.query);
+        }
+        let req = PageRequest::new(&ctx.method, &path, &ctx.query, &ctx.headers);
+        return render::serve_page(app, page, params, req).await;
+    }
+    match app.site.resolve(&path) {
+        Some(Resolved::File(f)) => {
+            if let Err(r) = page_method_ok(&ctx.method) {
+                return r;
+            }
+            if path == "/404" || path == "/404/" || path == "/404.html" {
+                return app.status_page(StatusCode::NOT_FOUND, &path).await;
+            }
+            let cc = app.cache_control(&path);
+            crate::files::serve_file(&ctx.method, &ctx.headers, &f, cc).await
+        }
+        Some(Resolved::DirIndex(f)) => {
+            if let Err(r) = page_method_ok(&ctx.method) {
+                return r;
+            }
+            if app.slash == Slash::Always {
+                return slash_redirect(&path, &ctx.query);
+            }
+            let cc = app.cache_control(&path);
+            crate::files::serve_file(&ctx.method, &ctx.headers, &f, cc).await
+        }
+        Some(Resolved::Template(f, params)) if !app.site.closed_route(&path) => {
+            if let Err(r) = page_method_ok(&ctx.method) {
+                return r;
+            }
+            if app.slash == Slash::Always && !path.ends_with('/') {
+                return slash_redirect(&path, &ctx.query);
+            }
+            match crate::files::read_small(&f).await {
+                Some(b) => {
+                    let html = fill_template(&String::from_utf8_lossy(&b), &params);
+                    let mut r = body::html(StatusCode::OK, html);
+                    r.headers_mut()
+                        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+                    if ctx.method == Method::HEAD {
+                        *r.body_mut() = Body::empty();
+                    }
+                    r
+                }
+                None => app.status_page(StatusCode::NOT_FOUND, &path).await,
+            }
+        }
+        _ => {
+            if app.slash == Slash::Always
+                && !path.ends_with('/')
+                && !file_like
+                && !path.starts_with("/api")
+                && !path.starts_with("/__krate")
+                && matches!(ctx.method, Method::GET | Method::HEAD)
+                && path != "/404"
+            {
+                // Unknown URLs 404 at their canonical form.
+                return slash_redirect(&path, &ctx.query);
+            }
+            app.status_page(StatusCode::NOT_FOUND, &path).await
+        }
+    }
+}
+
+/// Fills a dynamic route's fallback template: every `__KRATE_PARAM_<name>__`
+/// sentinel becomes the URL's value, HTML-escaped (the sentinels sit in
+/// text and attribute values).
+pub fn fill_template(html: &str, params: &crate::site::Params) -> String {
+    let mut out = html.to_owned();
+    for (k, v) in params {
+        let esc = v
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&#39;");
+        out = out.replace(&format!("__KRATE_PARAM_{k}__"), &esc);
+    }
+    out
+}
+
+/// Request headers never passed to the sidecar from the client.
+fn forwardable(name: &HeaderName) -> bool {
+    let n = name.as_str();
+    !(n.starts_with("x-krate-")
+        || n == "x-middleware-subrequest"
+        || n == "connection"
+        || n == "keep-alive"
+        || n == "transfer-encoding"
+        || n == "upgrade"
+        || n == "proxy-connection"
+        || n == "te")
+}
+
+async fn proxy_api(
+    app: &Arc<App>,
+    ctx: &Ctx,
+    bundle: PathBuf,
+    params: crate::site::Params,
+    incoming: Incoming,
+) -> Response {
+    let Some(sc) = &app.sidecar else {
+        return body::status(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    if let Some(len) = ctx
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        && len > app.max_body
+    {
+        return body::json(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &serde_json::json!({ "error": "Payload Too Large" }),
+        );
+    }
+    let host = ctx
+        .headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("localhost");
+    let url = if ctx.query.is_empty() {
+        format!("http://{host}{}", ctx.path)
+    } else {
+        format!("http://{host}{}?{}", ctx.path, ctx.query)
+    };
+    let params: serde_json::Map<String, serde_json::Value> =
+        params.into_iter().map(|(k, v)| (k, v.into())).collect();
+    let mut b = Request::builder().method(ctx.method.clone());
+    for (k, v) in &ctx.headers {
+        if forwardable(k) {
+            b = b.header(k, v);
+        }
+    }
+    b = b
+        .header("x-krate-api-bundle", bundle.to_string_lossy().as_ref())
+        .header(
+            "x-krate-api-params",
+            serde_json::Value::Object(params).to_string(),
+        )
+        .header("x-krate-url", url);
+    let req = match b.body(Body::limited(incoming, app.max_body)) {
+        Ok(r) => r,
+        Err(_) => return body::status(StatusCode::BAD_REQUEST),
+    };
+    match sc.send("/api", req).await {
+        Ok(res) => {
+            let (parts, b) = res.into_parts();
+            let mut out = hyper::Response::from_parts(parts, Body::incoming(b));
+            if !out.headers().contains_key(header::CACHE_CONTROL) {
+                out.headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            }
+            out
+        }
+        Err(e) => {
+            eprintln!("  [krate] API sidecar unavailable: {e}");
+            let mut r = body::json(
+                StatusCode::SERVICE_UNAVAILABLE,
+                &serde_json::json!({ "error": "Service Unavailable" }),
+            );
+            r.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+            r
+        }
+    }
+}
+
+/// Runs the middleware; a response when it answers the request itself.
+async fn run_middleware(
+    app: &Arc<App>,
+    bundle: &std::path::Path,
+    ctx: &mut Ctx,
+) -> Option<Response> {
+    let sc = app.sidecar.as_ref()?;
+    let host = ctx
+        .headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("localhost")
+        .to_owned();
+    let url = if ctx.query.is_empty() {
+        format!("http://{host}{}{}", app.base_path, ctx.path)
+    } else {
+        format!("http://{host}{}{}?{}", app.base_path, ctx.path, ctx.query)
+    };
+    let headers: Vec<(String, String)> = ctx
+        .headers
+        .iter()
+        .filter(|(k, _)| forwardable(k))
+        .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
+        .collect();
+    let body = serde_json::json!({
+        "bundle": bundle,
+        "url": url,
+        "method": ctx.method.as_str(),
+        "headers": headers,
+    });
+    let res = match sc.post_json("/middleware", &body).await {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("  [krate] middleware unavailable: {e}");
+            return Some(body::status(StatusCode::SERVICE_UNAVAILABLE));
+        }
+    };
+    let v = read_json(res.into_body()).await?;
+    let pairs = |key: &str| -> Vec<(HeaderName, HeaderValue)> {
+        v[key]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| {
+                        let k = HeaderName::from_bytes(p[0].as_str()?.as_bytes()).ok()?;
+                        let val = HeaderValue::from_str(p[1].as_str()?).ok()?;
+                        Some((k, val))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let headers = pairs("headers");
+    for (k, val) in pairs("requestHeaders") {
+        ctx.headers.insert(k, val);
+    }
+    match v["action"].as_str().unwrap_or("next") {
+        "next" => {
+            ctx.extra.extend(headers);
+            None
+        }
+        "rewrite" => {
+            ctx.extra.extend(headers);
+            let dest = v["url"].as_str().unwrap_or("");
+            let target = hyper::Uri::try_from(dest).ok();
+            let (p, q) = match &target {
+                Some(u) => (u.path().to_owned(), u.query().unwrap_or("").to_owned()),
+                None => return None,
+            };
+            let p = p
+                .strip_prefix(&app.base_path)
+                .filter(|_| !app.base_path.is_empty())
+                .map(str::to_owned)
+                .unwrap_or(p);
+            if let Some(clean) = crate::url::clean_path(&p) {
+                ctx.path = clean;
+                ctx.query = q;
+            }
+            None
+        }
+        "redirect" => {
+            let code = StatusCode::from_u16(v["status"].as_u64().unwrap_or(307) as u16)
+                .unwrap_or(StatusCode::TEMPORARY_REDIRECT);
+            let mut r = body::redirect(code, v["location"].as_str().unwrap_or("/"));
+            for (k, val) in headers {
+                r.headers_mut().append(k, val);
+            }
+            Some(r)
+        }
+        "respond" => {
+            let code = StatusCode::from_u16(v["status"].as_u64().unwrap_or(200) as u16)
+                .unwrap_or(StatusCode::OK);
+            let data = {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD
+                    .decode(v["body"].as_str().unwrap_or(""))
+                    .unwrap_or_default()
+            };
+            let mut r = hyper::Response::builder()
+                .status(code)
+                .body(Body::full(data))
+                .expect("valid response");
+            for (k, val) in headers {
+                r.headers_mut().append(k, val);
+            }
+            Some(r)
+        }
+        _ => {
+            eprintln!(
+                "  [krate] middleware error: {}",
+                v["error"].as_str().unwrap_or("unknown")
+            );
+            Some(
+                app.status_page(StatusCode::INTERNAL_SERVER_ERROR, &ctx.path)
+                    .await,
+            )
+        }
+    }
+}
+
+/// The loopback-only internal endpoint: POST /__krate/internal/revalidate.
+async fn serve_internal(listener: TcpListener, app: Arc<App>) {
+    loop {
+        let Ok((stream, _)) = listener.accept().await else {
+            continue;
+        };
+        let app = app.clone();
+        tokio::spawn(async move {
+            let svc = service_fn(move |req: Request<Incoming>| {
+                let app = app.clone();
+                async move { Ok::<_, Infallible>(crate::revalidate::handle(&app, req).await) }
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), svc)
+                .await;
+        });
+    }
+}
+
+/// Bytes of a full response body (tests and small internal answers).
+pub async fn collect(b: Body) -> Bytes {
+    use http_body_util::BodyExt;
+    b.collect().await.map(|c| c.to_bytes()).unwrap_or_default()
+}

@@ -2,6 +2,7 @@
 
 mod build;
 mod configcmd;
+mod serve;
 
 use std::env;
 use std::process::ExitCode;
@@ -54,6 +55,7 @@ fn main() -> ExitCode {
         }
         "build" => build::run(&args),
         "config" => configcmd::run(&args),
+        "serve" | "preview" | "start" => serve::run(&args),
         other if COMMANDS.contains(&other) => {
             eprintln!("krate-rs: subcommand `{other}` is scheduled in a later feat/rust stage");
             ExitCode::FAILURE

@@ -521,7 +521,7 @@ impl Builder {
             })
             .map(|r| r.pattern.clone())
             .collect();
-        write_manifest(&staging, &routes, &output, &static_only)?;
+        write_manifest(&self.root, &staging, &routes, &output, &static_only)?;
         timings.push(("site files", t.elapsed()));
         // Any error fails the build and keeps the previous output, unless
         // the caller asked to publish what built.
@@ -1243,6 +1243,8 @@ fn route_path(path: &str, kind: PageKind) -> String {
 #[derive(Clone, Debug, Default)]
 struct ModuleInfo {
     mode: String,
+    /// The ISR window in seconds.
+    revalidate: i64,
     lang: Option<String>,
     dynamic_params: Option<bool>,
     has_static_params: bool,
@@ -1269,6 +1271,7 @@ fn page_module_info(path: &Path) -> ModuleInfo {
     let route = krate_frontend::graph::route_exports(&ret.program, &src, &p);
     ModuleInfo {
         mode: route.render_mode.0.as_str().to_owned(),
+        revalidate: route.render_mode.1,
         lang: Some(route.page_config.lang.clone()).filter(|l| !l.is_empty()),
         dynamic_params: route.page_config.dynamic_params,
         has_static_params: route.has_generate_static_params,
@@ -1377,6 +1380,7 @@ impl Hooks {
 /// build (routes, their files and modes, fallback templates, status pages,
 /// server bundles).
 fn write_manifest(
+    root: &Path,
     out: &Path,
     routes: &[BuiltRoute],
     app: &AppOutput,
@@ -1386,12 +1390,15 @@ fn write_manifest(
     let mut templates = Vec::new();
     let mut status = Vec::new();
     for r in routes {
-        let entry = serde_json::json!({
+        let mut entry = serde_json::json!({
             "path": r.path,
             "file": r.html_file,
             "source": r.source,
             "mode": r.mode,
         });
+        if r.mode == "isr" {
+            entry["revalidate"] = page_module_info(&root.join(&r.source)).revalidate.into();
+        }
         match (r.kind, r.template) {
             (PageKind::Status(code), _) => status.push(serde_json::json!({
                 "status": code,
