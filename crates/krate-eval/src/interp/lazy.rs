@@ -174,6 +174,7 @@ const BUILTIN_METHODS: &[&str] = &[
     "get",
     "has",
     "toString",
+    "toLocaleString",
     "toFixed",
     "padStart",
     "padEnd",
@@ -623,12 +624,6 @@ impl<'a> Evaluator<'a, '_> {
             .is_some_and(|s| self.pure_callees.contains(&(self.cur, s)))
     }
 
-    /// Follows every expression that may evaluate to the binding's object
-    /// (or contain it) and checks that none of them can reach a mutation or
-    /// unknown code.
-    /// True for a module function (a declaration, or a `const` arrow or
-    /// function expression, never reassigned) whose body mutates nothing
-    /// and calls only builtins: passing it a value cannot change the value.
     fn local_function_keeps_args(&self, id: &IdentifierReference<'a>) -> bool {
         let scoping = self.scoping();
         let Some(sym) = id
@@ -638,19 +633,70 @@ impl<'a> Evaluator<'a, '_> {
         else {
             return false;
         };
-        self.arg_keeping_imports.contains(&(self.cur, sym)) || self.function_keeps_args(sym)
+        self.known_function(sym, &mut 32)
     }
 
-    /// True for a module-level function whose body mutates nothing and
-    /// calls only builtins that leave their arguments alone.
+    /// Check direct calls and private callbacks with a bounded traversal.
     pub(super) fn function_keeps_args(&self, sym: SymbolId) -> bool {
-        let scoping = self.scoping();
-        let nodes = self.semantic().nodes();
-        if scoping.symbol_is_mutated(sym) || scoping.symbol_scope_id(sym) != scoping.root_scope_id()
-        {
+        self.known_function(sym, &mut 32)
+    }
+
+    fn known_function(&self, sym: SymbolId, budget: &mut usize) -> bool {
+        if self.arg_keeping_imports.contains(&(self.cur, sym)) {
+            return true;
+        }
+        if *budget == 0 {
             return false;
         }
-        let span = match nodes.kind(scoping.symbol_declaration(sym)) {
+        *budget -= 1;
+        let scoping = self.scoping();
+        let nodes = self.semantic().nodes();
+        if scoping.symbol_is_mutated(sym) {
+            return false;
+        }
+        let decl = scoping.symbol_declaration(sym);
+        // Only a private arrow called directly at every use has a closed set of callbacks.
+        if let AstKind::FormalParameter(param) = nodes.kind(decl) {
+            let arrow = nodes.parent_id(nodes.parent_id(decl));
+            let AstKind::ArrowFunctionExpression(a) = nodes.kind(arrow) else {
+                return false;
+            };
+            let AstKind::VariableDeclarator(d) = nodes.parent_kind(arrow) else {
+                return false;
+            };
+            let Some(binding) = d.id.get_binding_identifier() else {
+                return false;
+            };
+            let local = binding.symbol_id();
+            if scoping.symbol_scope_id(local) == scoping.root_scope_id()
+                || scoping.symbol_is_mutated(local)
+                || !matches!(param.pattern, BindingPattern::BindingIdentifier(_))
+                || param.initializer.is_some()
+            {
+                return false;
+            }
+            let Some(index) = a.params.items.iter().position(|p| p.span == param.span) else {
+                return false;
+            };
+            return scoping.get_resolved_references(local).all(|r| {
+                let AstKind::CallExpression(call) = nodes.parent_kind(r.node_id()) else {
+                    return false;
+                };
+                if call.callee.span() != nodes.kind(r.node_id()).span()
+                    || call.arguments.iter().take(index).any(Argument::is_spread)
+                {
+                    return false;
+                }
+                let Some(
+                    arg @ (Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)),
+                ) = call.arguments.get(index)
+                else {
+                    return false;
+                };
+                self.body_keeps_args(arg.span(), budget)
+            });
+        }
+        let span = match nodes.kind(decl) {
             AstKind::Function(f) if f.body.is_some() => f.span,
             AstKind::VariableDeclarator(d) => match d.init.as_ref().map(unwrap_expr) {
                 Some(Expression::ArrowFunctionExpression(a)) => a.span,
@@ -659,10 +705,10 @@ impl<'a> Evaluator<'a, '_> {
             },
             _ => return false,
         };
-        self.body_keeps_args(span)
+        self.body_keeps_args(span, budget)
     }
 
-    fn body_keeps_args(&self, span: Span) -> bool {
+    fn body_keeps_args(&self, span: Span, budget: &mut usize) -> bool {
         let nodes = self.semantic().nodes();
         if !self.scope_is_mutation_free(span) {
             return false;
@@ -672,26 +718,18 @@ impl<'a> Evaluator<'a, '_> {
             AstKind::CallExpression(c) if inside(c.span) => {
                 let callee = unwrap_expr(&c.callee);
                 self.is_pure_callee(callee)
+                    || matches!(callee, Expression::Identifier(id) if id.reference_id.get().and_then(|r| self.scoping().get_reference(r).symbol_id()).is_some_and(|sym| self.known_function(sym, budget)))
                     || match callee {
                         Expression::StaticMemberExpression(m) => {
                             // A callback supplied by the caller can mutate array elements.
-                            if matches!(
-                                m.property.name.as_str(),
-                                "sort"
-                                    | "toSorted"
-                                    | "map"
-                                    | "filter"
-                                    | "flatMap"
-                                    | "forEach"
-                                    | "reduce"
-                                    | "reduceRight"
-                                    | "some"
-                                    | "every"
-                                    | "find"
-                                    | "findIndex"
-                                    | "findLast"
-                                    | "findLastIndex"
-                            ) && let Some(arg) = c.arguments.first()
+                            let callback = match m.property.name.as_str() {
+                                "sort" | "toSorted" | "map" | "filter" | "flatMap" | "forEach"
+                                | "reduce" | "reduceRight" | "some" | "every" | "find" | "findIndex"
+                                | "findLast" | "findLastIndex" => c.arguments.first(),
+                                "from" | "groupBy" | "parse" | "stringify" | "replace" | "replaceAll" => c.arguments.get(1),
+                                _ => None,
+                            };
+                            if let Some(arg) = callback
                                 && !matches!(
                                     arg,
                                     Argument::ArrowFunctionExpression(_)
@@ -843,7 +881,7 @@ impl<'a> Evaluator<'a, '_> {
                                             arg,
                                             Argument::ArrowFunctionExpression(_)
                                                 | Argument::FunctionExpression(_)
-                                        ) || !self.body_keeps_args(arg.span())
+                                        ) || !self.body_keeps_args(arg.span(), &mut 32)
                                     }) =>
                                 {
                                     return false;

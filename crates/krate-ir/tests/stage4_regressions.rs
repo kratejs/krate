@@ -263,3 +263,35 @@ export default function Page(){return <main>{unknown && <Field/>}<Field/><Other/
         ids[1].split_once(':').unwrap().0
     );
 }
+
+#[test]
+fn lazy_imports_do_not_invalidate_initial_data() {
+    use krate_ir::{ModuleSet, SourceLoader, compile_page_in};
+    use oxc_allocator::Allocator;
+    struct Loader;
+    impl SourceLoader for Loader {
+        fn resolve(&self, _: &str, spec: &str) -> Option<String> {
+            Some(format!("{spec}.ts"))
+        }
+        fn load(&self, path: &str) -> Option<String> {
+            Some(
+                match path {
+                    "./data.ts" => "export const rows = [{id:'a'}];",
+                    "./lazy.ts" => "import {rows} from './data'; rows.push({id:'b'});",
+                    _ => return None,
+                }
+                .into(),
+            )
+        }
+    }
+    let ctx = context();
+    let alloc = Allocator::default();
+    let mut set = ModuleSet::new();
+    let src = "import {rows} from './data'; export default function Page(){return <button onClick={()=>import('./lazy')}>{rows.length}</button>}";
+    let page = set.add_entry(&alloc, "page.tsx", src, &ctx.tiers).unwrap();
+    set.load_imports(&alloc, &ctx.tiers, &Loader);
+    assert_eq!(set.modules().len(), 3);
+    let ir = compile_page_in(&ctx, &alloc, &set, page, &[]).unwrap();
+    let out = krate_ir::html::render_page(&ir, Default::default());
+    assert!(out.contains(">1</button>"), "{out}");
+}

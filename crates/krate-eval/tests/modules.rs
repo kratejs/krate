@@ -265,6 +265,10 @@ fn imported_callbacks_cannot_mutate_folded_rows() {
             "each(data.rows)",
         ),
         (
+            "export const each = (xs, f) => Array.from(xs, f)",
+            "each(data.rows, r => {r.seen = true})",
+        ),
+        (
             "export const each = (xs, f) => xs.forEach(f)",
             "each(data.rows, r => {r.seen = true})",
         ),
@@ -289,4 +293,43 @@ fn imported_callbacks_cannot_mutate_folded_rows() {
         ]);
         assert!(out.starts_with('<'), "{helper}: {out}");
     }
+}
+
+#[test]
+fn filtered_length_survives_aggregation_of_projected_ids() {
+    let out = run(&[
+        (
+            "page",
+            "import {visible} from './data'; import './summary'; visible.length",
+        ),
+        (
+            "raw",
+            r#"export default JSON.parse('{"rows":[{"id":"a"},{"id":"b","hidden":true}]}')"#,
+        ),
+        (
+            "data",
+            "import raw from './raw'; export const rows = raw.rows; export const visible = rows.filter(s => !s.hidden && !s.private);",
+        ),
+        (
+            "summary",
+            "import {visible} from './data'; function weight(ids) { const avg = pick => ids.reduce((n,id) => n + pick(id), 0) / ids.length; return avg(id => id.length) } export const total = weight(visible.map(s => s.id));",
+        ),
+    ]);
+    assert_eq!(out, "1");
+}
+
+#[test]
+fn private_reducer_with_mutating_projection_invalidates_rows() {
+    let out = run(&[
+        (
+            "page",
+            "import rows from './data'; import './summary'; rows[0].visible",
+        ),
+        ("data", "export default [{visible:true}]"),
+        (
+            "summary",
+            "import rows from './data'; function count(xs) { const avg = pick => xs.reduce((n,x) => n + pick(x), 0); return avg(x => { x.visible = false; return 0 }) } count(rows);",
+        ),
+    ]);
+    assert!(out.starts_with('<'), "{out}");
 }

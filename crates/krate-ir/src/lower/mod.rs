@@ -201,7 +201,22 @@ pub fn compile_page_with<'a, 'm>(
     }
     chain.push((page, entry_of(set.get(page))?));
     let modules: Vec<&Module<'a>> = set.modules().iter().collect();
-    let mut lw = Lowerer::new(ctx, alloc, &modules, set.links(), hosts)?;
+    // A lazy chunk's own imports cannot mutate data during the initial render.
+    let mut edges = vec![Vec::new(); modules.len()];
+    for link in set.links() {
+        edges[link.from].push(*link);
+    }
+    let mut links = Vec::new();
+    let mut pending: Vec<_> = chain.iter().map(|(m, _)| *m).collect();
+    while let Some(m) = pending.pop() {
+        for link in edges[m].drain(..) {
+            if !link.dynamic {
+                pending.push(link.to);
+                links.push(link);
+            }
+        }
+    }
+    let mut lw = Lowerer::new(ctx, alloc, &modules, &links, hosts)?;
     lw.pending_pages = chain.into_iter().rev().collect();
     let root = lw.next_page().unwrap_or(&[]);
     Ok(lw.finish(root))

@@ -434,7 +434,7 @@ impl<'a> Evaluator<'a, '_> {
         // Imported functions that leave their arguments alone, so passing
         // module data to them keeps it foldable.
         self.arg_keeping_imports.clear();
-        for i in 0..self.modules.len() {
+        for &i in &order {
             let m = ModuleId(i as u32);
             let semantic = self.module_rec(m).semantic;
             if semantic.nodes().is_empty() {
