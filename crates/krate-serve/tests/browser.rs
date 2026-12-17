@@ -36,7 +36,7 @@ async fn streaming_and_hydration_in_browsers() {
         );
         let v: serde_json::Value = serde_json::from_slice(&out.stdout)
             .unwrap_or_else(|e| panic!("{engine}: {e}: {}", String::from_utf8_lossy(&out.stdout)));
-        let slow = slow_ms() as u64;
+        let slow = slow_ms();
         assert_eq!(v["fastEarly"], true, "{v}");
         assert_eq!(v["slowEarly"], false, "{v}");
         assert!(v["fallbackAt"].as_u64().unwrap() < slow, "{v}");
