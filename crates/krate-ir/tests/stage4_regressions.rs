@@ -203,30 +203,36 @@ export default function P() {
 
 #[test]
 fn children_helpers_flatten_arrays_and_accept_a_single_element() {
-    let out = html(r#"import {Children} from 'react';
+    let out = html(
+        r#"import {Children} from 'react';
         export default function Page(){
             const child = <b>one</b>;
             const items = Children.toArray([false, [child, null], "two"]);
             const mapped = Children.map(items, c => [c, [c]]);
             return <div>{Children.only(child)}{items.length}:{mapped.length}{mapped}</div>
-        }"#);
-    assert_eq!(out,"<div><b>one</b>2:4<b>one</b><b>one</b>twotwo</div>");
+        }"#,
+    );
+    assert_eq!(out, "<div><b>one</b>2:4<b>one</b><b>one</b>twotwo</div>");
 }
 
 #[test]
 fn cloned_props_can_replace_or_clear_children() {
-    let out = html(r#"import {cloneElement} from 'react';
+    let out = html(
+        r#"import {cloneElement} from 'react';
         export default function Page(){
             const child = <b>old</b>;
             return <div>{cloneElement(child, {children:"new"})}{cloneElement(child, {children:null})}{child}</div>
-        }"#);
-    assert_eq!(out,"<div><b>new</b><b></b><b>old</b></div>");
+        }"#,
+    );
+    assert_eq!(out, "<div><b>new</b><b></b><b>old</b></div>");
 }
 
 #[test]
 fn unknown_context_does_not_suspend() {
-    let out = html(r#"import {Suspense, use} from 'react';
+    let out = html(
+        r#"import {Suspense, use} from 'react';
         function Reader(){const text = use({}); return <i>{text}</i>}
-        export default function Page(){return <Suspense fallback="waiting"><Reader/></Suspense>}"#);
+        export default function Page(){return <Suspense fallback="waiting"><Reader/></Suspense>}"#,
+    );
     assert!(!out.contains("waiting"), "{out}");
 }

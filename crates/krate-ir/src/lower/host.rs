@@ -83,6 +83,7 @@ pub(crate) struct Provided<'a> {
 /// State shared by the host functions and the lowering of one page.
 #[derive(Default)]
 pub(crate) struct HostState<'a> {
+    classes: class_helpers::Cache,
     /// The instance whose body or JSX is being lowered.
     pub current: Option<InstanceId>,
     pub cells: Vec<Cell<'a>>,
@@ -286,10 +287,13 @@ impl<'a> ApiFn<'a> {
                 Ok(v)
             }
             Api::CloneElement | Api::JsxFactory => elements::element(self, cx, args),
-            Api::ClassNames => class_helpers::evaluate(cx, "cn", args),
-            Api::ClassVariants => {
-                Ok(cx.host_function(Rc::new(class_helpers::Variants(args.to_vec()))))
+            Api::ClassNames => {
+                class_helpers::evaluate(&self.state.borrow().classes, cx, "cn", args)
             }
+            Api::ClassVariants => Ok(cx.host_function(Rc::new(class_helpers::Variants(
+                args.to_vec(),
+                self.state.borrow().classes.clone(),
+            )))),
             Api::CreateCssFlags => {
                 let Value::Object(flags) = arg(args, 0) else {
                     return Ok(Value::Unknown);
@@ -399,8 +403,7 @@ impl<'a> ApiFn<'a> {
                                 "rejected" => return Err(Abort::Throw(cx.get(&ctx, "reason")?)),
                                 _ => {}
                             }
-                        }
-                        else if matches!(ctx, Value::Object(_)) {
+                        } else if matches!(ctx, Value::Object(_)) {
                             let then = cx.get(&ctx, "then")?;
                             if !cx.is_callable(&then) {
                                 return Err(cx.decline("unrecognized React context"));
