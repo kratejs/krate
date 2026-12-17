@@ -587,14 +587,18 @@ fn client_pages_cannot_import_runtime_components() {
         "src/pages/server.tsx",
         "// @server\nimport Clock from '../components/Clock.runtime';\nexport default function S() { return <main><Clock /></main>; }",
     );
-    let errs = build(&config(&root)).expect_err("composition rule");
-    let rule: Vec<_> = errs
+    // The page is left out with the error; the @server page builds.
+    let out = build(&config(&root)).unwrap_or_else(|e| panic!("{e:#?}"));
+    let rule: Vec<_> = out
+        .diagnostics
         .iter()
         .filter(|d| d.message.contains("composition rule violation"))
         .collect();
-    assert_eq!(rule.len(), 1, "{errs:#?}");
+    assert_eq!(rule.len(), 1, "{:#?}", out.diagnostics);
     assert!(
-        rule[0].file.ends_with("src/pages/index.tsx") && rule[0].line == 1,
+        rule[0].file.ends_with("src/pages/index.tsx") && rule[0].line == 1 && !rule[0].is_warning(),
         "{rule:#?}"
     );
+    let routes: Vec<&str> = out.pages.iter().map(|p| p.route.as_str()).collect();
+    assert_eq!(routes, ["/server/"]);
 }
