@@ -529,6 +529,11 @@ impl<'a> Evaluator<'a, '_> {
         if self.is_pure_callee(unwrap_expr(&c.callee)) {
             return true;
         }
+        if let Expression::Identifier(id) = unwrap_expr(&c.callee)
+            && self.local_function_keeps_args(id)
+        {
+            return true;
+        }
         match unwrap_expr(&c.callee) {
             callee @ (Expression::StaticMemberExpression(_)
             | Expression::ComputedMemberExpression(_)) => {
@@ -588,6 +593,67 @@ impl<'a> Evaluator<'a, '_> {
     /// Follows every expression that may evaluate to the binding's object
     /// (or contain it) and checks that none of them can reach a mutation or
     /// unknown code.
+    /// True for a module function (a declaration, or a `const` arrow or
+    /// function expression, never reassigned) whose body mutates nothing
+    /// and calls only builtins: passing it a value cannot change the value.
+    fn local_function_keeps_args(&self, id: &IdentifierReference<'a>) -> bool {
+        let scoping = self.scoping();
+        let nodes = self.semantic().nodes();
+        let Some(sym) = id
+            .reference_id
+            .get()
+            .and_then(|r| scoping.get_reference(r).symbol_id())
+        else {
+            return false;
+        };
+        if scoping.symbol_is_mutated(sym) || scoping.symbol_scope_id(sym) != scoping.root_scope_id()
+        {
+            return false;
+        }
+        let span = match nodes.kind(scoping.symbol_declaration(sym)) {
+            AstKind::Function(f) if f.body.is_some() => f.span,
+            AstKind::VariableDeclarator(d) => match d.init.as_ref().map(unwrap_expr) {
+                Some(Expression::ArrowFunctionExpression(a)) => a.span,
+                Some(Expression::FunctionExpression(f)) => f.span,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        if !self.scope_is_mutation_free(span) {
+            return false;
+        }
+        let inside = |s: Span| s.start >= span.start && s.end <= span.end;
+        nodes.iter().all(|node| match node.kind() {
+            AstKind::CallExpression(c) if inside(c.span) => {
+                let callee = unwrap_expr(&c.callee);
+                self.is_pure_callee(callee)
+                    || match callee {
+                        Expression::StaticMemberExpression(m) => {
+                            !MUTATORS.contains(&m.property.name.as_str())
+                                && !ARG_MUTATORS.contains(&m.property.name.as_str())
+                                && (self.is_global_ref(&m.object, PURE_NAMESPACES)
+                                    || BUILTIN_METHODS.contains(&m.property.name.as_str()))
+                        }
+                        other => self.is_global_ref(
+                            other,
+                            &[
+                                "String",
+                                "Number",
+                                "Boolean",
+                                "parseInt",
+                                "parseFloat",
+                                "isNaN",
+                                "isFinite",
+                            ],
+                        ),
+                    }
+            }
+            AstKind::NewExpression(n) if inside(n.span) => false,
+            AstKind::TaggedTemplateExpression(t) if inside(t.span) => false,
+            _ => true,
+        })
+    }
+
     /// True for a function declaration that cannot hand itself out: every
     /// reference to it inside its own body is a call.
     fn returns_no_alias(&self, sym: SymbolId) -> bool {

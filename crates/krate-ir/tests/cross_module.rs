@@ -320,3 +320,29 @@ fn compound_scope_from_a_barrel() {
         "{html}"
     );
 }
+
+/// A value read from an imported object can be passed to a module function
+/// that mutates nothing and calls only builtins without making the import
+/// unknown (a home page's benchmark figures rendered empty).
+#[test]
+fn imported_value_passed_to_a_pure_module_function() {
+    let (html, _) = build(
+        &[
+            (
+                "/p/data.ts",
+                r#"export default { build: [{ id: "krate", bytes: 12940 }] };"#,
+            ),
+            (
+                "/p/page.tsx",
+                r#"import data from "./data";
+const kb = (n) => `${Math.round(n / 1024)} KB`;
+export default function P() {
+  const v = data.build[0].bytes;
+  return <p>{v}|{kb(v)}</p>;
+}"#,
+            ),
+        ],
+        "/p/page.tsx",
+    );
+    assert_eq!(html, "<p>12940|13 KB</p>");
+}
