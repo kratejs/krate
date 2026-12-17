@@ -1,12 +1,11 @@
 // Drives a running Krate server in one browser engine:
-//   node serve.mjs <base URL> <chromium|firefox|webkit> <slow hole ms>
+//   node serve.mjs <base URL> <chromium|firefox|webkit>
 // and prints what it saw as JSON.
 import { createRequire } from 'node:module';
 
 const require = createRequire(new URL('../../../../package.json', import.meta.url));
 const playwright = require('playwright');
-const [base, engine, slowArg] = process.argv.slice(2);
-const slow = Number(slowArg);
+const [base, engine] = process.argv.slice(2);
 
 const browser = await playwright[engine].launch();
 const out = { engine, errors: [] };

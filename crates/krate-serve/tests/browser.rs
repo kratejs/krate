@@ -25,7 +25,6 @@ async fn streaming_and_hydration_in_browsers() {
             .arg(&script)
             .arg(format!("http://{}", s.addr))
             .arg(engine)
-            .arg(slow_ms().to_string())
             .output()
             .await
             .expect("node");
