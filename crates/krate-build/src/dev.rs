@@ -1148,7 +1148,8 @@ pub fn normalize(path: &str) -> String {
 }
 
 /// Routes in matching order: more specific first (static segments before
-/// params before catch-alls, segment by segment).
+/// params before catch-alls, segment by segment). The end of a pattern
+/// ranks first, so `/docs` comes before `/docs/[[...rest]]`.
 fn sort_routes(routes: &mut [RouteFile]) {
     routes.sort_by_cached_key(|r| {
         let mut k: Vec<u8> = r
@@ -1161,8 +1162,9 @@ fn sort_routes(routes: &mut [RouteFile]) {
                 Some((_, SegmentKind::CatchAll)) => 2,
                 Some((_, SegmentKind::OptionalCatchAll)) => 3,
             })
+            .map(|r| r + 1)
             .collect();
-        k.push(4);
+        k.push(0);
         (k, r.pattern.clone())
     });
 }
@@ -1293,10 +1295,25 @@ mod tests {
             pattern: p.into(),
             layouts: Vec::new(),
         };
-        let mut v = vec![r("/blog/[slug]"), r("/[...all]"), r("/blog/new"), r("/")];
+        let mut v = vec![
+            r("/blog/[slug]"),
+            r("/[[...rest]]"),
+            r("/[...all]"),
+            r("/blog/new"),
+            r("/"),
+        ];
         sort_routes(&mut v);
         let order: Vec<&str> = v.iter().map(|r| r.pattern.as_str()).collect();
-        assert_eq!(order, ["/", "/blog/new", "/blog/[slug]", "/[...all]"]);
+        assert_eq!(
+            order,
+            [
+                "/",
+                "/blog/new",
+                "/blog/[slug]",
+                "/[...all]",
+                "/[[...rest]]"
+            ]
+        );
     }
 
     #[test]
