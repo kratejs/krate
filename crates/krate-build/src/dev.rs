@@ -292,6 +292,14 @@ impl DevSession {
 
     /// Files changed: the build cache reads them again.
     pub fn forget(&self, paths: &[PathBuf]) {
+        // A stylesheet may hold Tailwind directives (`@theme`, `@utility`).
+        if paths
+            .iter()
+            .any(|p| p.extension().is_some_and(|e| e == "css"))
+            && let Some(tw) = &self.base.tailwind
+        {
+            tw.refresh();
+        }
         if let Some(s) = self.shared.lock().expect("shared").as_ref()
             && let Some(c) = &s.cache
         {
@@ -302,6 +310,9 @@ impl DevSession {
     /// Every file changed (a lockfile or the runtime): the build cache reads
     /// them all again.
     pub fn forget_all(&self) {
+        if let Some(tw) = &self.base.tailwind {
+            tw.refresh();
+        }
         if let Some(s) = self.shared.lock().expect("shared").as_ref()
             && let Some(c) = &s.cache
         {

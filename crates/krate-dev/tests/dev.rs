@@ -527,3 +527,84 @@ async fn a_rescan_finds_edits_whose_events_were_lost() {
     );
     dev.stop().await;
 }
+
+/// The linked stylesheets of a document, read over HTTP, whitespace dropped.
+async fn sheets(dev: &Dev, html: &str) -> String {
+    let mut css = String::new();
+    for part in html.split("<link").skip(1) {
+        let tag = part.split('>').next().unwrap_or("");
+        if !tag.contains("stylesheet") {
+            continue;
+        }
+        let Some(href) = tag
+            .split("href=\"")
+            .nth(1)
+            .and_then(|s| s.split('"').next())
+        else {
+            continue;
+        };
+        let r = get(dev.addr, href, &[]).await;
+        assert_eq!(r.status, 200, "{href}");
+        css.push_str(&r.body);
+    }
+    css.split_whitespace().collect()
+}
+
+/// Dev generates Tailwind as the build does (the scan directories, plus
+/// the sources of the pages built so far), and class and `@theme` edits
+/// reach the sheet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tailwind_in_dev_matches_the_build_and_follows_edits() {
+    if !prerequisites() {
+        return;
+    }
+    let css = "@import \"tailwindcss\";\n@theme { --color-brandy: #ff6600; }\n";
+    let about = "import '../app.css';\nexport default function About() { return <main class=\"mt-7\">about</main>; }\n";
+    let dir = project(&[
+        ("src/app.css", css),
+        (
+            "src/pages/index.tsx",
+            "import '../app.css';\nexport default function Home() { return <main class=\"max-w-5xl text-brandy\">home</main>; }\n",
+        ),
+        ("src/pages/about.tsx", about),
+    ]);
+    let dev = Dev::start(dir.path(), false).await;
+    let home = dev.get("/").await;
+    assert_eq!(home.status, 200, "{}", home.body);
+    let first = sheets(&dev, &home.body).await;
+    assert!(first.contains(".max-w-5xl{max-width:64rem;}"), "{first}");
+    assert!(
+        first.contains(".text-brandy{color:var(--color-brandy);}"),
+        "{first}"
+    );
+    assert!(first.contains("--color-brandy:#ff6600"), "{first}");
+    // Like the build, the sheet covers the whole source tree.
+    assert!(first.contains(".mt-7{"), "{first}");
+
+    // A class added to a page reaches that page's sheet.
+    write(
+        &dev.root,
+        "src/pages/about.tsx",
+        &about.replace("mt-7", "mt-7 mb-9"),
+    );
+    assert!(
+        eventually(WAIT, || async {
+            let doc = dev.get("/about/").await;
+            sheets(&dev, &doc.body).await.contains(".mb-9{")
+        })
+        .await
+    );
+
+    // A theme edit: the page that imports the sheet builds with it.
+    write(&dev.root, "src/app.css", &css.replace("#ff6600", "#0066ff"));
+    assert!(
+        eventually(WAIT, || async {
+            let doc = dev.get("/").await;
+            sheets(&dev, &doc.body)
+                .await
+                .contains("--color-brandy:#0066ff")
+        })
+        .await
+    );
+    dev.stop().await;
+}

@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use crate::tailwind::config::{
     TailwindConfig, TailwindOptions, generate_tailwind_directives,
@@ -31,8 +31,11 @@ pub struct TailwindProject {
     root: String,
     enabled: bool,
     opts: TailwindOptions,
-    config: OnceLock<TailwindConfig>,
-    scanned: OnceLock<TailwindDirectives>,
+    config: Mutex<Option<Arc<TailwindConfig>>>,
+    scanned: Mutex<Option<Arc<TailwindDirectives>>>,
+    /// Every source scanned so far: a dev session's sheet grows with the
+    /// pages it built.
+    sources: Mutex<BTreeSet<String>>,
     sheets: Mutex<BTreeMap<String, SheetInfo>>,
     warnings: Mutex<BTreeSet<String>>,
     /// The first directive found while Tailwind is off.
@@ -52,8 +55,9 @@ impl TailwindProject {
             root: root.to_owned(),
             enabled,
             opts,
-            config: OnceLock::new(),
-            scanned: OnceLock::new(),
+            config: Mutex::default(),
+            scanned: Mutex::default(),
+            sources: Mutex::default(),
             sheets: Mutex::default(),
             warnings: Mutex::default(),
             off_use: Mutex::default(),
@@ -64,14 +68,30 @@ impl TailwindProject {
         self.enabled
     }
 
-    fn config(&self) -> &TailwindConfig {
+    fn config(&self) -> Arc<TailwindConfig> {
         self.config
-            .get_or_init(|| load_tailwind_config_with_options(&self.root, &self.opts))
+            .lock()
+            .expect("tailwind config")
+            .get_or_insert_with(|| {
+                Arc::new(load_tailwind_config_with_options(&self.root, &self.opts))
+            })
+            .clone()
     }
 
-    fn scanned(&self) -> &TailwindDirectives {
+    fn scanned(&self) -> Arc<TailwindDirectives> {
         self.scanned
-            .get_or_init(|| scan_tailwind_directives(&self.root, &self.opts))
+            .lock()
+            .expect("tailwind directives")
+            .get_or_insert_with(|| Arc::new(scan_tailwind_directives(&self.root, &self.opts)))
+            .clone()
+    }
+
+    /// Reads the Tailwind config and the project's CSS directives again
+    /// on next use (a dev session calls it before each build: an edit may
+    /// have changed them).
+    pub fn refresh(&self) {
+        *self.config.lock().expect("tailwind config") = None;
+        *self.scanned.lock().expect("tailwind directives") = None;
     }
 
     fn warn(&self, msg: String) {
@@ -121,8 +141,8 @@ impl TailwindProject {
         };
         let out = if text.contains("@apply") || text.contains("@variant") {
             let mut g = TailwindGenerator::new();
-            g.merge_config(Some(self.config()));
-            let mut d = self.scanned().clone();
+            g.merge_config(Some(&self.config()));
+            let mut d = (*self.scanned()).clone();
             d.merge_from(info.dirs.as_ref());
             d.apply_to(&mut g.theme);
             g.theme.live_vars = d.live_vars(&g.theme);
@@ -160,25 +180,30 @@ impl TailwindProject {
             return out;
         }
         let mut opts = self.opts.clone();
-        opts.source_files = sources
-            .iter()
-            .filter(|f| {
-                Path::new(f).starts_with(&self.root)
-                    && !f.replace('\\', "/").contains("/node_modules/")
-            })
-            .cloned()
-            .collect();
-        opts.source_files.sort();
-        opts.source_files.dedup();
+        {
+            let mut seen = self.sources.lock().expect("tailwind sources");
+            seen.extend(
+                sources
+                    .iter()
+                    .filter(|f| {
+                        Path::new(f).starts_with(&self.root)
+                            && !f.replace('\\', "/").contains("/node_modules/")
+                    })
+                    .cloned(),
+            );
+            // Sources deleted since stop counting.
+            seen.retain(|f| Path::new(f).is_file());
+            opts.source_files = seen.iter().cloned().collect();
+        }
         let mut d = TailwindDirectives::new(&self.root);
         let mut extras = Vec::new();
         for info in self.sheets.lock().expect("sheets").values() {
             d.merge_from(info.dirs.as_ref());
             extras.extend(info.extras.iter().cloned());
         }
-        d.merge_from(Some(self.scanned()));
+        d.merge_from(Some(&self.scanned()));
         let res =
-            generate_tailwind_directives(&self.root, Some(self.config()), &opts, Some(&mut d));
+            generate_tailwind_directives(&self.root, Some(&self.config()), &opts, Some(&mut d));
         for w in res.warnings {
             out.warnings.push(format!("Tailwind: {w}"));
         }
