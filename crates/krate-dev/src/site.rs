@@ -931,10 +931,23 @@ impl Inner {
     /// what `krate dev` in Go does at startup).
     pub async fn build_eagerly(self: &Arc<Self>) -> (usize, usize) {
         let session = self.session.clone();
-        let (targets, results) = tokio::task::spawn_blocking(move || {
+        let (targets, results, digests) = tokio::task::spawn_blocking(move || {
             let targets = session.all_targets();
             let results = session.build_set(&targets);
-            (targets, results)
+            // Pages share most inputs: read each file once.
+            let files: BTreeSet<PathBuf> = results
+                .iter()
+                .filter_map(|r| r.as_ref().ok())
+                .flat_map(|b| b.inputs.iter().cloned())
+                .collect();
+            let digests: HashMap<PathBuf, Option<blake3::Hash>> = files
+                .into_iter()
+                .map(|p| {
+                    let d = std::fs::read(&p).ok().map(|b| blake3::hash(&b));
+                    (p, d)
+                })
+                .collect();
+            (targets, results, digests)
         })
         .await
         .expect("eager build");
@@ -947,7 +960,7 @@ impl Inner {
                     let digests = built
                         .inputs
                         .iter()
-                        .map(|p| (p.clone(), std::fs::read(p).ok().map(|b| blake3::hash(&b))))
+                        .map(|p| (p.clone(), digests.get(p).copied().flatten()))
                         .collect();
                     let page = request_time_page(&self.out, &built);
                     State::Ready(Arc::new(Ready {

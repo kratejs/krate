@@ -162,8 +162,9 @@ impl DevSession {
         let mut base = builder.app_config()?;
         base.out_dir = out.clone();
         base.publish = false;
-        // Readable output, and no minifier on every page build.
-        base.minify = false;
+        // Readable output, and no minifier on every page build
+        // (KRATE_DEV_MINIFY=1 minifies as the build does).
+        base.minify = std::env::var("KRATE_DEV_MINIFY").is_ok_and(|v| v == "1");
         let runtime_path = format!("/_krate/runtime-{}", runtime_version(&base.runtime_dist));
         base.runtime_url = Some(format!("{}{runtime_path}", base.base_path));
         let cfg = &builder.config;
@@ -671,7 +672,15 @@ impl DevSession {
             .code_highlight
             .then(|| shared.md_env.theme_css());
         app.server_routes = Default::default();
-        let output = build_app(&app, &RolldownBundler::with_threads(self.bundler_threads));
+        // One page: a few bundler threads (other pages build beside it).
+        // Many pages (--eager): all of them.
+        let threads = if targets.len() == 1 {
+            self.bundler_threads
+        } else {
+            std::thread::available_parallelism().map_or(4, |n| n.get())
+        };
+        let output = build_app(&app, &RolldownBundler::with_threads(threads));
+        // KRATE_DEV_TIMINGS=1: the bundler's stages of every build.
         if std::env::var_os("KRATE_DEV_TIMINGS").is_some()
             && let Ok(o) = &output
         {
@@ -718,10 +727,14 @@ impl DevSession {
                 docs.insert(t.key.clone(), self.client_tag(t));
             }
         }
+        let tp = Instant::now();
         if let Err(e) = publish(&staging, &self.out, &docs) {
             extra_errors.push(Diagnostic::error(format!("publishing the page: {e}")));
         }
         let _ = std::fs::remove_dir_all(&staging);
+        if std::env::var_os("KRATE_DEV_TIMINGS").is_some() {
+            eprintln!("  publish {:?}", tp.elapsed());
+        }
         let inputs = recorder.inputs.lock().expect("inputs").clone();
         let mut shared_inputs: BTreeSet<PathBuf> = BTreeSet::new();
         for f in output
@@ -1104,7 +1117,8 @@ fn publish(from: &Path, to: &Path, docs: &BTreeMap<String, String>) -> std::io::
     }
     let mut files = Vec::new();
     walk(from, &mut files)?;
-    for f in files {
+    use rayon::prelude::*;
+    files.par_iter().try_for_each(|f| -> std::io::Result<()> {
         let rel = f.strip_prefix(from).expect("staged file");
         let rel_s = rel.to_string_lossy().replace('\\', "/");
         let dest = to.join(rel);
@@ -1112,16 +1126,15 @@ fn publish(from: &Path, to: &Path, docs: &BTreeMap<String, String>) -> std::io::
             std::fs::create_dir_all(d)?;
         }
         if let Some(tags) = docs.get(&rel_s) {
-            let html = std::fs::read_to_string(&f)?;
+            let html = std::fs::read_to_string(f)?;
             let html = match html.rfind("</body>") {
                 Some(i) => format!("{}{tags}{}", &html[..i], &html[i..]),
                 None => format!("{html}{tags}"),
             };
-            std::fs::write(&f, html)?;
+            std::fs::write(f, html)?;
         }
-        std::fs::rename(&f, &dest)?;
-    }
-    Ok(())
+        std::fs::rename(f, &dest)
+    })
 }
 
 /// A path with one leading slash and none at the end ("/" stays).
