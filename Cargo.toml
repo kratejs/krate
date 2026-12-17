@@ -14,6 +14,7 @@ members = [
   "crates/krate-bundler",
   "crates/krate-build",
   "crates/krate-serve",
+  "crates/krate-dev",
   "crates/krate-tools",
   "crates/krate-native",
   "crates/krate-cli",
@@ -47,6 +48,7 @@ krate-renderer = { path = "crates/krate-renderer" }
 krate-bundler = { path = "crates/krate-bundler" }
 krate-build = { path = "crates/krate-build", default-features = false }
 krate-serve = { path = "crates/krate-serve" }
+krate-dev = { path = "crates/krate-dev" }
 krate-tools = { path = "crates/krate-tools" }
 krate-native = { path = "crates/krate-native" }
 

@@ -1,0 +1,467 @@
+//! `krate dev`: the dev server, its file watcher and live reload.
+//!
+//! Startup reads the config, scans the routes, starts watching and binds
+//! the server. No page is built until a request asks for it (`--eager`
+//! builds everything first, as `krate dev` in Go does).
+//!
+//! ```text
+//! site       the server's Site over pages built on demand: entries,
+//!            single-flight builds, invalidation, the LRU
+//! sched      build slots with priorities (prefetch and warm-up low)
+//! hub        the reload stream's subscribers and revisions
+//! endpoints  /__krate/hotreload, client-error, status, state, open
+//! watch      notify events, debounced into batches
+//! ```
+//!
+//! The request pipeline, rendering, ISR, the sidecar and revalidation are
+//! the production server's (`krate-serve`), unchanged.
+
+pub mod endpoints;
+pub mod hub;
+pub mod sched;
+pub mod site;
+pub mod watch;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use krate_build::Builder;
+use krate_build::dev::DevSession;
+use krate_config::Config;
+use krate_serve::site::{RoutePattern, ServerParts};
+use krate_serve::{ServeOptions, Server};
+
+pub use site::{DevSite, Limits};
+
+const C_BOLD: &str = "\x1b[1m";
+const C_CYAN: &str = "\x1b[36m";
+const C_GREEN: &str = "\x1b[32m";
+const C_RED: &str = "\x1b[31m";
+const C_YELLOW: &str = "\x1b[33m";
+const C_RESET: &str = "\x1b[0m";
+
+/// Called once the server listens.
+pub type OnReady = Box<dyn FnOnce(std::net::SocketAddr, &DevSite) + Send>;
+
+/// How `krate dev` runs.
+pub struct DevOptions {
+    pub root: PathBuf,
+    pub config: Config,
+    pub host: String,
+    pub port: u16,
+    /// `--port` was given: a busy port is an error, not the next one.
+    pub port_fixed: bool,
+    /// Build every page before serving (Go's behaviour).
+    pub eager: bool,
+    /// Build unvisited pages in the background while idle.
+    pub warm: bool,
+    pub verbose: bool,
+    /// Where pages are written (default `.krate/dev-out`).
+    pub out_dir: Option<PathBuf>,
+    /// The restart-trigger files as they were before the config was read.
+    pub snapshot: ConfigSnapshot,
+    /// The debounce window of the watcher.
+    pub debounce: Duration,
+    pub limits: Limits,
+    /// Called with the server's address once it listens.
+    pub on_ready: Option<OnReady>,
+}
+
+impl DevOptions {
+    pub fn new(root: PathBuf, config: Config) -> DevOptions {
+        DevOptions {
+            snapshot: ConfigSnapshot::capture(&root),
+            root,
+            config,
+            host: String::new(),
+            port: 0,
+            port_fixed: false,
+            eager: false,
+            warm: false,
+            verbose: false,
+            out_dir: None,
+            debounce: Duration::from_millis(75),
+            limits: Limits::default(),
+            on_ready: None,
+        }
+    }
+}
+
+/// Why the dev server stopped.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Exit {
+    /// Ctrl+C or SIGTERM.
+    Stopped,
+    /// The config or the environment changed: start again.
+    Restart(String),
+}
+
+/// Files at the project root whose change restarts the dev server.
+pub fn restart_trigger(root: &Path, p: &Path) -> Option<String> {
+    if p.parent() != Some(root) {
+        return None;
+    }
+    let base = p.file_name()?.to_string_lossy().into_owned();
+    let hit = base.starts_with("krate.config.")
+        || base.starts_with("tailwind.config.")
+        || base == "tsconfig.json"
+        || base == ".env"
+        || base.starts_with(".env.")
+        || base == "package.json";
+    hit.then_some(base)
+}
+
+/// Lockfiles: a change drops every page (dependencies may have changed).
+fn is_lockfile(root: &Path, p: &Path) -> bool {
+    p.parent() == Some(root)
+        && p.file_name().is_some_and(|n| {
+            matches!(
+                n.to_string_lossy().as_ref(),
+                "pnpm-lock.yaml" | "package-lock.json" | "yarn.lock" | "bun.lock" | "bun.lockb"
+            )
+        })
+}
+
+/// Digests of the restart-trigger files, taken before the config is read:
+/// an edit made while the server starts is not lost.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConfigSnapshot(BTreeMap<String, Option<blake3::Hash>>);
+
+impl ConfigSnapshot {
+    pub fn capture(root: &Path) -> ConfigSnapshot {
+        let mut m = BTreeMap::new();
+        if let Ok(rd) = std::fs::read_dir(root) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if let Some(name) = restart_trigger(root, &p) {
+                    m.insert(name, std::fs::read(&p).ok().map(|b| blake3::hash(&b)));
+                }
+            }
+        }
+        ConfigSnapshot(m)
+    }
+
+    /// The files that differ between two snapshots.
+    pub fn changes(&self, next: &ConfigSnapshot) -> Vec<String> {
+        let mut out: BTreeSet<String> = BTreeSet::new();
+        for (k, v) in &self.0 {
+            if next.0.get(k) != Some(v) {
+                out.insert(k.clone());
+            }
+        }
+        for k in next.0.keys() {
+            if !self.0.contains_key(k) {
+                out.insert(k.clone());
+            }
+        }
+        out.into_iter().collect()
+    }
+}
+
+/// Whether any page may render per request, so the sidecar must run. A
+/// cheap textual check of the page sources (a false positive only starts
+/// the sidecar).
+fn may_render_per_request(session: &DevSession) -> bool {
+    const WORDS: &[&str] = &[
+        "revalidate",
+        "dynamic",
+        "ssr",
+        "isr",
+        "streaming",
+        "runtime",
+    ];
+    session.routes().iter().any(|r| {
+        std::fs::read_to_string(&r.source).is_ok_and(|s| WORDS.iter().any(|w| s.contains(w)))
+    })
+}
+
+/// Runs the dev server until `shutdown` resolves or a restart is needed.
+pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Result<Exit, String> {
+    let t0 = Instant::now();
+    let root = opts
+        .root
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", opts.root.display()))?;
+    let out = opts
+        .out_dir
+        .clone()
+        .unwrap_or_else(|| krate_build::dev::dev_out_dir(&root));
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut builder = Builder::for_project(&root, opts.config.clone());
+    builder.dev_mode = true;
+    let session = Arc::new(
+        DevSession::open(builder, out.clone())
+            .map_err(|d| d.iter().map(site::diag_line).collect::<Vec<_>>().join("\n"))?,
+    );
+    for d in session.scan_diagnostics.read().expect("scan").iter() {
+        eprintln!("  {C_YELLOW}warning{C_RESET} {}", site::diag_line(d));
+    }
+
+    // Watch before anything is read for a page: every later edit is seen.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<watch::Batch>();
+    let mut ignore = vec![
+        root.join(".krate"),
+        out.clone(),
+        root.join("node_modules"),
+        root.join(".git"),
+    ];
+    let prod_out = Builder::for_project(&root, opts.config.clone()).out_dir();
+    ignore.push(prod_out);
+    let runtime_dist = session
+        .runtime_dist()
+        .canonicalize()
+        .unwrap_or_else(|_| session.runtime_dist().to_path_buf());
+    let _watcher = watch::start(
+        &root,
+        std::slice::from_ref(&runtime_dist),
+        ignore,
+        opts.debounce,
+        move |b| tx.send(b).is_ok(),
+    )
+    .map_err(|e| format!("watching {}: {e}", root.display()))?;
+
+    // API routes and middleware: bundled once, rebuilt when they change.
+    let sources = session.server_sources();
+    let mut server = ServerParts::default();
+    let mut server_inputs = BTreeSet::new();
+    if !sources.api.is_empty() || sources.middleware.is_some() {
+        let s = session.clone();
+        match tokio::task::spawn_blocking(move || s.build_server_routes()).await {
+            Ok(Ok(routes)) => {
+                let mut api: Vec<(RoutePattern, String, PathBuf)> = routes
+                    .api
+                    .iter()
+                    .map(|(r, f)| (RoutePattern::parse(r), r.clone(), out.join(f)))
+                    .collect();
+                api.sort_by_key(|(p, _, _)| p.rank());
+                server = ServerParts {
+                    api,
+                    middleware: routes.middleware.map(|m| out.join(m)),
+                };
+                server_inputs = routes.inputs;
+            }
+            Ok(Err(d)) => {
+                eprintln!("  {C_RED}API routes failed to build{C_RESET}");
+                for x in &d {
+                    eprintln!("    {}", site::diag_line(x));
+                }
+            }
+            Err(e) => return Err(format!("building the API routes: {e}")),
+        }
+    }
+    let api_files: BTreeSet<PathBuf> = sources
+        .api
+        .iter()
+        .map(|(_, f)| f.clone())
+        .chain(sources.middleware.iter().cloned())
+        .collect();
+    let sidecar =
+        !server.api.is_empty() || server.middleware.is_some() || may_render_per_request(&session);
+    let hub = Arc::new(hub::Hub::default());
+    let slots = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 8));
+    let site = DevSite::new(
+        session.clone(),
+        hub.clone(),
+        site::SiteOptions {
+            server,
+            server_inputs,
+            sidecar,
+            limits: opts.limits,
+            slots,
+            verbose: opts.verbose,
+        },
+    );
+    if opts.eager {
+        println!("{C_BOLD}{C_CYAN}  Building every page (--eager)...{C_RESET}");
+        let te = Instant::now();
+        let (ok, failed) = site.inner().build_eagerly().await;
+        println!(
+            "  built {ok} pages{} in {:.0?}",
+            if failed > 0 {
+                format!(", {C_RED}{failed} failed{C_RESET}")
+            } else {
+                String::new()
+            },
+            te.elapsed()
+        );
+    }
+
+    // Bind: without --port a busy port moves on to the next free one.
+    let host = if opts.host.is_empty() {
+        "127.0.0.1".to_owned()
+    } else {
+        opts.host.clone()
+    };
+    let mut port = opts.port;
+    let srv = loop {
+        let o = ServeOptions {
+            root: root.clone(),
+            config: opts.config.clone(),
+            host: host.clone(),
+            port,
+            log_requests: opts.verbose,
+            dev: true,
+        };
+        match Server::bind(o, Arc::new(site.clone())).await {
+            Ok(s) => break s,
+            Err(e)
+                if !opts.port_fixed
+                    && port != 0
+                    && e.contains("in use")
+                    && port < opts.port.saturating_add(20) =>
+            {
+                port += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    site.attach(srv.app());
+    let addr = srv.local_addr();
+    let shown = if host == "0.0.0.0" || host == "127.0.0.1" {
+        "localhost".to_owned()
+    } else {
+        host.clone()
+    };
+    println!(
+        "{C_BOLD}{C_GREEN}  Krate dev server ready in {:.0?}{C_RESET}\n  Local: http://{shown}:{}{}/",
+        t0.elapsed(),
+        addr.port(),
+        session.base_path()
+    );
+    if port != opts.port && opts.port != 0 {
+        println!(
+            "  {C_YELLOW}port {} was busy; using {}{C_RESET}",
+            opts.port,
+            addr.port()
+        );
+    }
+    if let Some(f) = opts.on_ready.take() {
+        f(addr, &site);
+    }
+
+    // An edit to the config between the snapshot and the watch.
+    let missed = opts.snapshot.changes(&ConfigSnapshot::capture(&root));
+    let (restart_tx, mut restart_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    if let Some(f) = missed.first() {
+        let _ = restart_tx.send(f.clone());
+    }
+    let mut need = site.inner().restart.subscribe();
+    {
+        let tx = restart_tx.clone();
+        tokio::spawn(async move {
+            while need.changed().await.is_ok() {
+                if *need.borrow() {
+                    let _ = tx.send("a page that renders per request".into());
+                    return;
+                }
+            }
+        });
+    }
+    let inner = site.inner().clone();
+    let pages_dir = session.pages_dir();
+    let api_dir = root.join("src/api");
+    let changes = tokio::spawn(async move {
+        while let Some(batch) = rx.recv().await {
+            if inner.verbose {
+                println!("  changed: {:?}", batch.paths);
+            }
+            if let Some(name) = batch.paths.iter().find_map(|p| restart_trigger(&root, p)) {
+                let _ = restart_tx.send(name);
+                continue;
+            }
+            // A new or removed API route or middleware changes the routes
+            // the server was started with.
+            if batch.paths.iter().any(|p| {
+                (p.starts_with(&api_dir) && (p.exists() != api_files.contains(p)))
+                    || (api_files.contains(p) && !p.exists())
+                    || (is_middleware(&root, p) && p.exists() != api_files.contains(p))
+            }) {
+                let _ = restart_tx.send("the API routes".into());
+                continue;
+            }
+            if batch
+                .paths
+                .iter()
+                .any(|p| is_lockfile(&root, p) || p.starts_with(&runtime_dist))
+            {
+                println!("  {C_YELLOW}dependencies changed; every page builds again{C_RESET}");
+                inner.drop_all().await;
+                continue;
+            }
+            let _ = &pages_dir;
+            inner.changed(batch.paths, batch.rescan).await;
+        }
+    });
+    if opts.warm {
+        tokio::spawn(site.inner().clone().warm_up());
+    }
+
+    let reason = tokio::sync::Mutex::new(None::<String>);
+    let stop = async {
+        tokio::select! {
+            _ = shutdown => {}
+            r = restart_rx.recv() => {
+                *reason.lock().await = r;
+            }
+        }
+        // Open tabs' streams would hold the graceful shutdown.
+        hub.close();
+    };
+    srv.run(stop).await?;
+    changes.abort();
+    let r = reason.lock().await.take();
+    Ok(match r {
+        Some(name) => {
+            println!("  {C_YELLOW}{name} changed; restarting...{C_RESET}");
+            Exit::Restart(name)
+        }
+        None => Exit::Stopped,
+    })
+}
+
+fn is_middleware(root: &Path, p: &Path) -> bool {
+    [
+        "middleware.ts",
+        "src/middleware.ts",
+        "middleware.js",
+        "src/middleware.js",
+    ]
+    .iter()
+    .any(|m| root.join(m) == p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_triggers_are_root_config_files() {
+        let root = Path::new("/p");
+        assert_eq!(
+            restart_trigger(root, Path::new("/p/krate.config.ts")).as_deref(),
+            Some("krate.config.ts")
+        );
+        assert!(restart_trigger(root, Path::new("/p/.env.local")).is_some());
+        assert!(restart_trigger(root, Path::new("/p/src/krate.config.ts")).is_none());
+        assert!(is_lockfile(root, Path::new("/p/pnpm-lock.yaml")));
+    }
+
+    #[test]
+    fn snapshots_name_changed_files() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        std::fs::write(root.join("krate.config.ts"), "a").unwrap();
+        let a = ConfigSnapshot::capture(root);
+        std::fs::write(root.join("krate.config.ts"), "b").unwrap();
+        std::fs::write(root.join(".env"), "X=1").unwrap();
+        let b = ConfigSnapshot::capture(root);
+        assert_eq!(
+            a.changes(&b),
+            vec![".env".to_owned(), "krate.config.ts".to_owned()]
+        );
+        assert!(b.changes(&b).is_empty());
+    }
+}

@@ -1,0 +1,374 @@
+//! The dev server over HTTP: pages build on demand, once for concurrent
+//! requests; an edit rebuilds only the open pages that read the changed
+//! file; a tab that missed a rebuild before subscribing reloads once; a
+//! failed page shows its errors and recovers; request-time pages and API
+//! routes run through the sidecar; `--eager` builds everything first.
+
+mod common;
+
+use std::time::Duration;
+
+use common::*;
+
+const SHARED: &str = "export function Shared() { return <p class=\"shared\">shared-v1</p>; }\n";
+const OTHER: &str = "export function Other() { return <p>other-v1</p>; }\n";
+
+fn site() -> tempfile::TempDir {
+    project(&[
+        (
+            "src/pages/index.tsx",
+            "import { Shared } from '../components/Shared';\nexport default function Home() { return <main><h1>home</h1><Shared /></main>; }\n",
+        ),
+        (
+            "src/pages/about.tsx",
+            "import { Shared } from '../components/Shared';\nexport default function About() { return <main><h1>about</h1><Shared /></main>; }\n",
+        ),
+        (
+            "src/pages/blog/[slug].tsx",
+            "import { Other } from '../../components/Other';\nexport function generateStaticParams() { return [{ slug: 'a' }, { slug: 'b' }]; }\nexport default function Post({ params }: { params: { slug: string } }) { return <article><h1>post {params.slug}</h1><Other /></article>; }\n",
+        ),
+        ("src/components/Shared.tsx", SHARED),
+        ("src/components/Other.tsx", OTHER),
+        (
+            "src/pages/404.tsx",
+            "export default function NotFound() { return <main><h1>missing page</h1></main>; }\n",
+        ),
+    ])
+}
+
+const WAIT: Duration = Duration::from_secs(60);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pages_build_on_demand_once_and_only_open_pages_rebuild() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = site();
+    let dev = Dev::start(dir.path(), false).await;
+    // Nothing is built at startup.
+    assert_eq!(dev.builds().await, 0);
+
+    // Eight concurrent first requests share one build.
+    let reqs = (0..8).map(|_| {
+        let addr = dev.addr;
+        tokio::spawn(async move { get(addr, "/", &[("accept", "text/html")]).await })
+    });
+    let mut bodies = Vec::new();
+    for r in reqs {
+        let r = r.await.unwrap();
+        assert_eq!(r.status, 200);
+        bodies.push(r.body);
+    }
+    assert!(bodies.iter().all(|b| b == &bodies[0]));
+    assert!(bodies[0].contains("shared-v1"), "{}", bodies[0]);
+    assert!(bodies[0].contains("window.__KRATE_DEV__"));
+    assert_eq!(dev.builds().await, 1);
+
+    let about = dev.get("/about/").await;
+    assert!(about.body.contains("<h1>about</h1>"));
+    assert!(dev.get("/blog/a/").await.body.contains("post a"));
+    assert_eq!(dev.builds().await, 3);
+
+    // An unlisted param renders (with a warning), dev does not 404 it.
+    let z = dev.get("/blog/zzz/").await;
+    assert_eq!(z.status, 200);
+    assert!(z.body.contains("post zzz"));
+    assert_eq!(dev.builds().await, 4);
+
+    // /about is open in a tab; / is not.
+    let mut tab = Stream::open(dev.addr, "/about/", &about.revision()).await;
+    let (c, _) = tab.until("connected", WAIT).await.unwrap();
+    assert_eq!(c.data["resume"], true);
+    assert!(eventually(WAIT, || async { dev.state().await["subscribers"] == 1 }).await);
+
+    write(
+        &dev.root,
+        "src/components/Shared.tsx",
+        &SHARED.replace("v1", "v2"),
+    );
+    let (reload, before) = tab.until("reload", WAIT).await.expect("a reload");
+    assert!(before.iter().any(|e| e.name == "build-start"), "{before:?}");
+    assert!(before.iter().any(|e| e.name == "build-end"), "{before:?}");
+    let pages: Vec<String> = serde_json::from_value(reload.data["pages"].clone()).unwrap();
+    assert!(pages.contains(&"/about".to_owned()), "{pages:?}");
+    assert!(pages.contains(&"/".to_owned()), "{pages:?}");
+    assert!(!pages.iter().any(|p| p.starts_with("/blog")), "{pages:?}");
+    // Only the open page was built again; the blog pages kept their build.
+    assert_eq!(dev.builds().await, 5);
+    let st = dev.state().await;
+    let states: Vec<(String, String)> = st["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            (
+                p["key"].as_str().unwrap().to_owned(),
+                p["state"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert!(
+        states.contains(&("about/index.html".into(), "ready".into())),
+        "{states:?}"
+    );
+    assert!(
+        states.contains(&("blog/a/index.html".into(), "ready".into())),
+        "{states:?}"
+    );
+    assert!(!states.iter().any(|(k, _)| k == "index.html"), "{states:?}");
+    // The reload event names the new revision, and the page is fresh.
+    let again = dev.get("/about/").await;
+    assert!(again.body.contains("shared-v2"));
+    assert_eq!(Some(again.revision()), reload.id);
+    // The page that was not open builds on its next request.
+    assert!(dev.get("/").await.body.contains("shared-v2"));
+    assert_eq!(dev.builds().await, 6);
+
+    // An edit no page read changes nothing.
+    write(&dev.root, "src/unused.ts", "export const x = 1;\n");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(dev.builds().await, 6);
+
+    // Unknown URLs get the 404 page.
+    let missing = dev.get("/nope/").await;
+    assert_eq!(missing.status, 404);
+    assert!(missing.body.contains("missing page"));
+    dev.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tab_that_missed_a_rebuild_before_subscribing_reloads_once() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = site();
+    let dev = Dev::start(dir.path(), false).await;
+    let first = dev.get("/").await;
+    let r1 = first.revision();
+    assert!(!r1.is_empty());
+    // The edit lands before the tab subscribes: no tab is open, so the
+    // page is only marked stale, and the revision moves on.
+    write(
+        &dev.root,
+        "src/components/Shared.tsx",
+        &SHARED.replace("v1", "late"),
+    );
+    assert!(
+        eventually(WAIT, || async {
+            dev.state().await["reloads"].as_u64() == Some(1)
+        })
+        .await
+    );
+    let mut tab = Stream::open(dev.addr, "/", &r1).await;
+    let (c, _) = tab.until("connected", WAIT).await.unwrap();
+    assert!(c.id.is_none(), "a missed revision is not acknowledged");
+    let next = tab.next(WAIT).await.unwrap();
+    assert_eq!(next.name, "reload");
+    assert_eq!(next.data, serde_json::json!({}));
+    let reloaded = dev.get("/").await;
+    assert!(reloaded.body.contains("shared-late"));
+    // The reloaded document's revision is current: no second reload.
+    let mut tab2 = Stream::open(dev.addr, "/", &reloaded.revision()).await;
+    let (c, _) = tab2.until("connected", WAIT).await.unwrap();
+    assert_eq!(c.id.as_deref(), Some(reloaded.revision().as_str()));
+    assert!(tab2.next(Duration::from_millis(300)).await.is_none());
+    dev.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_page_shows_its_errors_and_recovers() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = site();
+    write(
+        dir.path(),
+        "src/pages/about.tsx",
+        "export default function About() { return <main><h1>about</h1></main>;\n",
+    );
+    let dev = Dev::start(dir.path(), false).await;
+    let r = dev.get("/about/").await;
+    assert_eq!(r.status, 500);
+    assert!(r.body.contains("Build failed"), "{}", r.body);
+    assert!(r.body.contains("about.tsx"), "{}", r.body);
+    assert!(r.body.contains("krate-dev.js"));
+    // Other pages are not affected.
+    assert_eq!(dev.get("/").await.status, 200);
+    // A tab opened on the failed page is told why at once.
+    let mut tab = Stream::open(dev.addr, "/about/", &r.revision()).await;
+    let (err, _) = tab.until("build-error", WAIT).await.expect("the errors");
+    assert!(
+        err.data["diagnostics"][0]["file"]
+            .as_str()
+            .unwrap()
+            .contains("about.tsx")
+    );
+    // A second request does not build again.
+    let builds = dev.builds().await;
+    assert_eq!(dev.get("/about/").await.status, 500);
+    assert_eq!(dev.builds().await, builds);
+    // The fix rebuilds the open page and reloads the tab.
+    write(
+        &dev.root,
+        "src/pages/about.tsx",
+        "export default function About() { return <main><h1>about fixed</h1></main>; }\n",
+    );
+    let (reload, _) = tab.until("reload", WAIT).await.expect("a reload");
+    assert!(
+        reload.data["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == "/about")
+    );
+    let fixed = dev.get("/about/").await;
+    assert_eq!(fixed.status, 200);
+    assert!(fixed.body.contains("about fixed"));
+    dev.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn request_time_pages_and_api_routes_run_in_dev() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = project(&[
+        (
+            "src/pages/index.tsx",
+            "export default function Home() { return <main><h1>home</h1></main>; }\n",
+        ),
+        (
+            "src/pages/now/[id].tsx",
+            "export const config = { ssr: true };\nexport default function Now({ params }: { params: { id: string } }) { return <main><h1>ssr {params.id} v1</h1></main>; }\n",
+        ),
+        (
+            "src/api/hello.ts",
+            "export function GET() { return Response.json({ hello: 'v1' }); }\n",
+        ),
+    ]);
+    let dev = Dev::start(dir.path(), false).await;
+    let a = dev.get("/now/7/").await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    assert!(a.body.contains("ssr 7 v1"), "{}", a.body);
+    // Every param renders from the one build of the route.
+    assert!(dev.get("/now/8/").await.body.contains("ssr 8 v1"));
+    assert_eq!(dev.builds().await, 1, "one build serves every param");
+    let api = get(dev.addr, "/api/hello", &[]).await;
+    assert_eq!(api.status, 200);
+    assert!(api.body.contains("\"v1\""), "{}", api.body);
+
+    // The server bundle and the API bundle are rebuilt on edit and the
+    // sidecar loads the new code.
+    let mut tab = Stream::open(dev.addr, "/now/7/", &a.revision()).await;
+    tab.until("connected", WAIT).await.unwrap();
+    assert!(eventually(WAIT, || async { dev.state().await["subscribers"] == 1 }).await);
+    write(
+        &dev.root,
+        "src/pages/now/[id].tsx",
+        "export const config = { ssr: true };\nexport default function Now({ params }: { params: { id: string } }) { return <main><h1>ssr {params.id} v2</h1></main>; }\n",
+    );
+    tab.until("reload", WAIT).await.expect("a reload");
+    assert!(dev.get("/now/9/").await.body.contains("ssr 9 v2"));
+    write(
+        &dev.root,
+        "src/api/hello.ts",
+        "export function GET() { return Response.json({ hello: 'v2' }); }\n",
+    );
+    assert!(
+        eventually(WAIT, || async {
+            get(dev.addr, "/api/hello", &[])
+                .await
+                .body
+                .contains("\"v2\"")
+        })
+        .await
+    );
+    dev.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn eager_builds_every_page_before_serving() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = site();
+    let dev = Dev::start(dir.path(), true).await;
+    let st = dev.state().await;
+    let mut keys: Vec<&str> = st["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["key"].as_str().unwrap())
+        .collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "404.html",
+            "about/index.html",
+            "blog/a/index.html",
+            "blog/b/index.html",
+            "index.html"
+        ]
+    );
+    assert!(
+        st["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["state"] == "ready")
+    );
+    // Served without another build.
+    assert!(dev.get("/blog/b/").await.body.contains("post b"));
+    assert_eq!(dev.builds().await, 0);
+    dev.stop().await;
+}
+
+/// Alternating saves, as an editor's autosave makes them: after the last
+/// one the next reads see it, and an open tab's last event names it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn repeated_saves_end_fresh() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = site();
+    let dev = Dev::start(dir.path(), false).await;
+    let doc = dev.get("/about/").await;
+    let mut tab = Stream::open(dev.addr, "/about/", &doc.revision()).await;
+    tab.until("connected", WAIT).await.unwrap();
+    assert!(eventually(WAIT, || async { dev.state().await["subscribers"] == 1 }).await);
+    let saves = 24;
+    for i in 0..saves {
+        write(
+            &dev.root,
+            "src/components/Shared.tsx",
+            &SHARED.replace("v1", &format!("save{i}")),
+        );
+        tokio::time::sleep(Duration::from_millis(if i % 2 == 0 { 15 } else { 60 })).await;
+    }
+    let last = format!("save{}", saves - 1);
+    let t0 = std::time::Instant::now();
+    assert!(
+        eventually(WAIT, || async {
+            dev.get("/about/").await.body.contains(&last)
+        })
+        .await
+    );
+    let fresh = t0.elapsed();
+    // Four readers in a row all see the last save.
+    for _ in 0..4 {
+        assert!(dev.get("/about/").await.body.contains(&last));
+    }
+    // Once the saves settle, the tab's last reload names the revision a
+    // read carries.
+    let mut last_reload = None;
+    while let Some(e) = tab.next(Duration::from_millis(800)).await {
+        if e.name == "reload" {
+            last_reload = e.id;
+        }
+    }
+    let rev = dev.get("/about/").await.revision();
+    assert_eq!(last_reload.as_deref(), Some(rev.as_str()));
+    eprintln!("freshness: last of {saves} saves readable after {fresh:?}");
+    dev.stop().await;
+}

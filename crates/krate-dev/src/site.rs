@@ -1,0 +1,1287 @@
+//! The dev server's [`Site`]: pages built on their first request.
+//!
+//! Each page has an entry: building, ready or failed (absent means not
+//! built). Requests for a page that is building wait for that build
+//! (single-flight). A file change marks the entries that read it stale:
+//! the ones open in a tab (subscribed over SSE) build again at once and
+//! their tabs reload; the others are dropped and build on their next
+//! request.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
+
+use hyper::header::{self, HeaderName, HeaderValue};
+use hyper::{Method, Request, StatusCode};
+use krate_build::dev::{Built, DevSession, Failed, Resolution, Target};
+use krate_build::routes::PageKind;
+use krate_diag::{Diagnostic, Severity};
+use krate_serve::body::{self, Body, Response};
+use krate_serve::server::App;
+use krate_serve::shell::Shell;
+use krate_serve::site::{
+    BoxFuture, Intercept, Mode, Page, Params, Prepare, Resolved, RoutePattern, ServerParts, Site,
+};
+use tokio::sync::watch;
+
+use crate::hub::{Hub, Kind};
+use crate::sched::{HIGH, LOW, Scheduler};
+
+const C_RED: &str = "\x1b[31m";
+const C_GREEN: &str = "\x1b[32m";
+const C_YELLOW: &str = "\x1b[33m";
+const C_DIM: &str = "\x1b[2m";
+const C_RESET: &str = "\x1b[0m";
+
+/// A page that built.
+pub struct Ready {
+    pub built: Built,
+    /// The request-time page, for the server's renderer.
+    page: Option<Arc<Page>>,
+    /// Input digests when the build finished (an overflow rescan compares
+    /// them).
+    digests: Vec<(PathBuf, Option<blake3::Hash>)>,
+}
+
+type Outcome = Result<Arc<Ready>, Arc<Failed>>;
+
+struct Flight {
+    done: watch::Sender<Option<Outcome>>,
+    priority: Arc<AtomicU8>,
+    /// The change sequence when the build started.
+    seq: u64,
+    /// A file it read changed while it ran.
+    dirty: bool,
+}
+
+enum State {
+    Building(Flight),
+    Ready(Arc<Ready>),
+    Failed(Arc<Failed>),
+}
+
+struct Entry {
+    target: Arc<Target>,
+    state: State,
+    used: u64,
+}
+
+#[derive(Default)]
+struct Entries {
+    map: HashMap<String, Entry>,
+    tick: u64,
+}
+
+/// Limits of the ready pages kept.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub entries: usize,
+    pub bytes: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok());
+        Limits {
+            entries: env("KRATE_DEV_MAX_PAGES").unwrap_or(2048),
+            bytes: env("KRATE_DEV_MAX_MB").unwrap_or(512) << 20,
+        }
+    }
+}
+
+/// Counters for `/__krate/state` and the tests.
+#[derive(Default)]
+pub struct Stats {
+    pub builds: AtomicU64,
+    pub failures: AtomicU64,
+    pub evictions: AtomicU64,
+}
+
+/// The dev site's state (shared by the server, the watcher and the
+/// build slots).
+pub struct Inner {
+    pub session: Arc<DevSession>,
+    pub hub: Arc<Hub>,
+    sched: Scheduler,
+    entries: Mutex<Entries>,
+    /// URL path to the entry key that answers it.
+    resolved: Mutex<HashMap<String, Option<String>>>,
+    server: ServerParts,
+    pub server_inputs: Mutex<BTreeSet<PathBuf>>,
+    pub app: OnceLock<Weak<App>>,
+    out: PathBuf,
+    public: PathBuf,
+    sidecar: bool,
+    limits: Limits,
+    /// Bumped for every batch of changes; builds compare against it.
+    seq: AtomicU64,
+    /// Changed files by sequence, for builds that were running.
+    changes: Mutex<Vec<(u64, BTreeSet<PathBuf>)>>,
+    pub stats: Stats,
+    /// Site files written for the current state (sitemap, feeds).
+    site_files: Mutex<bool>,
+    pagefind: Mutex<bool>,
+    pub verbose: bool,
+    pub last_request: Mutex<Instant>,
+    /// The runtime the server runs on (build slots hand work back to it).
+    rt: tokio::runtime::Handle,
+    /// Asks the dev server to restart (a page needs the sidecar).
+    pub restart: tokio::sync::watch::Sender<bool>,
+}
+
+/// The dev server's site. Cloning shares the state.
+#[derive(Clone)]
+pub struct DevSite(pub(crate) Arc<Inner>);
+
+/// What the dev site needs at start.
+pub struct SiteOptions {
+    pub server: ServerParts,
+    pub server_inputs: BTreeSet<PathBuf>,
+    pub sidecar: bool,
+    pub limits: Limits,
+    pub slots: usize,
+    pub verbose: bool,
+}
+
+impl DevSite {
+    pub fn new(session: Arc<DevSession>, hub: Arc<Hub>, opts: SiteOptions) -> DevSite {
+        let out = session.out_dir().to_path_buf();
+        let public = session.public_dir();
+        DevSite(Arc::new(Inner {
+            sched: Scheduler::new(opts.slots),
+            entries: Mutex::default(),
+            resolved: Mutex::default(),
+            server: opts.server,
+            server_inputs: Mutex::new(opts.server_inputs),
+            app: OnceLock::new(),
+            out,
+            public,
+            sidecar: opts.sidecar,
+            limits: opts.limits,
+            seq: AtomicU64::new(0),
+            changes: Mutex::default(),
+            stats: Stats::default(),
+            site_files: Mutex::new(false),
+            pagefind: Mutex::new(false),
+            verbose: opts.verbose,
+            last_request: Mutex::new(Instant::now()),
+            rt: tokio::runtime::Handle::current(),
+            restart: tokio::sync::watch::channel(false).0,
+            session,
+            hub,
+        }))
+    }
+
+    /// Ties the site to the server's state (its ISR cache).
+    pub fn attach(&self, app: &Arc<App>) {
+        let _ = self.0.app.set(Arc::downgrade(app));
+    }
+
+    pub fn inner(&self) -> &Arc<Inner> {
+        &self.0
+    }
+}
+
+/// Whether a request is a prefetch (built at low priority).
+fn is_prefetch(h: &hyper::HeaderMap) -> bool {
+    let has = |name: &str| {
+        h.get(name)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.to_ascii_lowercase().contains("prefetch"))
+    };
+    has("sec-purpose") || has("purpose") || h.contains_key("x-krate-prefetch")
+}
+
+fn wants_html(h: &hyper::HeaderMap) -> bool {
+    h.get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("text/html"))
+}
+
+/// The site files the dev server writes on request.
+fn is_site_file(path: &str) -> bool {
+    matches!(
+        path,
+        "/sitemap.xml"
+            | "/robots.txt"
+            | "/feed.xml"
+            | "/atom.xml"
+            | "/feed.json"
+            | "/llms.txt"
+            | "/llms-full.txt"
+    ) || path.starts_with("/docs/data/")
+        || path.starts_with("/docs/search/")
+}
+
+impl Inner {
+    /// The entry key for a URL path, or for a tab's identity (`key:...`,
+    /// see [`Inner::tab_of`]).
+    fn key_for(&self, path: &str) -> Option<String> {
+        if let Some(k) = path.strip_prefix("key:") {
+            return Some(k.to_owned());
+        }
+        let norm = krate_build::dev::normalize(path);
+        if let Some(k) = self.resolved.lock().expect("resolved").get(&norm) {
+            return k.clone();
+        }
+        None
+    }
+
+    fn remember(&self, path: &str, key: Option<String>) {
+        let mut r = self.resolved.lock().expect("resolved");
+        if r.len() > 65_536 {
+            r.clear();
+        }
+        r.insert(krate_build::dev::normalize(path), key);
+    }
+
+    /// The ready entry for a key, marking it used.
+    fn ready(&self, key: &str) -> Option<Arc<Ready>> {
+        let mut e = self.entries.lock().expect("entries");
+        e.tick += 1;
+        let tick = e.tick;
+        let entry = e.map.get_mut(key)?;
+        entry.used = tick;
+        match &entry.state {
+            State::Ready(r) => Some(r.clone()),
+            _ => None,
+        }
+    }
+
+    /// The page built, building it first when needed (one build for all
+    /// concurrent requests).
+    pub async fn ensure(self: &Arc<Self>, target: Target, priority: u8) -> Outcome {
+        let key = target.key.clone();
+        let mut rx = {
+            let mut e = self.entries.lock().expect("entries");
+            e.tick += 1;
+            let tick = e.tick;
+            match e.map.get_mut(&key) {
+                Some(entry) => {
+                    entry.used = tick;
+                    match &entry.state {
+                        State::Ready(r) => return Ok(r.clone()),
+                        State::Failed(f) => return Err(f.clone()),
+                        State::Building(f) => {
+                            if f.priority.fetch_max(priority, Ordering::Relaxed) < priority {
+                                self.sched.wake();
+                            }
+                            f.done.subscribe()
+                        }
+                    }
+                }
+                None => {
+                    let (done, rx) = watch::channel(None);
+                    let prio = Arc::new(AtomicU8::new(priority));
+                    let target = Arc::new(target);
+                    e.map.insert(
+                        key.clone(),
+                        Entry {
+                            target: target.clone(),
+                            state: State::Building(Flight {
+                                done,
+                                priority: prio.clone(),
+                                seq: self.seq.load(Ordering::SeqCst),
+                                dirty: false,
+                            }),
+                            used: tick,
+                        },
+                    );
+                    let me = self.clone();
+                    self.sched.submit(prio, move || me.run_build(&target));
+                    rx
+                }
+            }
+        };
+        loop {
+            if let Some(o) = rx.borrow_and_update().clone() {
+                return o;
+            }
+            if rx.changed().await.is_err() {
+                return Err(Arc::new(Failed {
+                    diagnostics: vec![Diagnostic::error("the dev server stopped while building")],
+                    inputs: BTreeSet::new(),
+                }));
+            }
+        }
+    }
+
+    /// Runs on a build slot.
+    fn run_build(self: &Arc<Self>, target: &Arc<Target>) {
+        let t0 = Instant::now();
+        let result = self.session.build(target);
+        self.stats.builds.fetch_add(1, Ordering::Relaxed);
+        let outcome: Outcome = match result {
+            Ok(built) => {
+                let digests = built
+                    .inputs
+                    .iter()
+                    .map(|p| (p.clone(), std::fs::read(p).ok().map(|b| blake3::hash(&b))))
+                    .collect();
+                let page = request_time_page(&self.out, &built);
+                Ok(Arc::new(Ready {
+                    built,
+                    page,
+                    digests,
+                }))
+            }
+            Err(f) => {
+                self.stats.failures.fetch_add(1, Ordering::Relaxed);
+                Err(Arc::new(f))
+            }
+        };
+        self.log_build(target, &outcome, t0.elapsed());
+        let (dirty, flight) = {
+            let mut e = self.entries.lock().expect("entries");
+            let Some(entry) = e.map.get_mut(&target.key) else {
+                return;
+            };
+            let State::Building(f) = &entry.state else {
+                return;
+            };
+            let inputs: BTreeSet<PathBuf> = match &outcome {
+                Ok(r) => r.built.inputs.clone(),
+                Err(f) => f.inputs.clone(),
+            };
+            let changed_since = self
+                .changes
+                .lock()
+                .expect("changes")
+                .iter()
+                .filter(|(s, _)| *s > f.seq)
+                .any(|(_, paths)| paths.iter().any(|p| inputs.contains(p)));
+            let dirty = f.dirty || changed_since;
+            let state = match &outcome {
+                Ok(r) => State::Ready(r.clone()),
+                Err(f) => State::Failed(f.clone()),
+            };
+            let State::Building(flight) = std::mem::replace(&mut entry.state, state) else {
+                unreachable!()
+            };
+            (dirty, flight)
+        };
+        if let Ok(r) = &outcome
+            && r.page.is_some()
+            && let Some(app) = self.app.get().and_then(Weak::upgrade)
+        {
+            app.isr.invalidate(|_| true);
+        }
+        let _ = flight.done.send(Some(outcome));
+        if dirty {
+            // It read a file that changed while it ran: its output and its
+            // cached compile may be from the old contents.
+            self.session.drop_cached(target);
+            let me = self.clone();
+            let key = target.key.clone();
+            self.rt
+                .spawn(async move { me.invalidate_keys(vec![key], Vec::new()).await });
+        }
+        self.evict();
+    }
+
+    fn log_build(&self, t: &Target, outcome: &Outcome, took: Duration) {
+        let label;
+        let path = match t.route.kind {
+            PageKind::Status(code) => {
+                label = format!("{code} page ({})", t.route.pattern);
+                label.as_str()
+            }
+            PageKind::Page if t.template => t.pattern(),
+            PageKind::Page => t.path.as_str(),
+        };
+        match outcome {
+            Ok(r) => {
+                println!(
+                    "  {C_GREEN}built{C_RESET} {path} {C_DIM}({}, {:.0?}){C_RESET}",
+                    r.built.mode, took
+                );
+                for w in &r.built.warnings {
+                    println!("  {C_YELLOW}warning{C_RESET} {}", diag_line(w));
+                }
+            }
+            Err(f) => {
+                eprintln!("  {C_RED}failed{C_RESET} {path} {C_DIM}({took:.0?}){C_RESET}");
+                for d in &f.diagnostics {
+                    eprintln!("    {}", diag_line(d));
+                }
+            }
+        }
+    }
+
+    /// Keeps the ready pages within the limits, dropping the least recently
+    /// used ones that no tab shows.
+    fn evict(&self) {
+        let open: BTreeSet<String> = self
+            .hub
+            .open_pages()
+            .iter()
+            .filter_map(|p| self.key_for(p))
+            .collect();
+        let mut e = self.entries.lock().expect("entries");
+        loop {
+            let (count, bytes) = e
+                .map
+                .values()
+                .filter_map(|x| match &x.state {
+                    State::Ready(r) => Some(r.built.bytes),
+                    _ => None,
+                })
+                .fold((0usize, 0usize), |(c, b), x| (c + 1, b + x));
+            if count <= self.limits.entries && bytes <= self.limits.bytes {
+                return;
+            }
+            let victim = e
+                .map
+                .iter()
+                .filter(|(k, x)| matches!(x.state, State::Ready(_)) && !open.contains(*k))
+                .min_by_key(|(_, x)| x.used)
+                .map(|(k, _)| k.clone());
+            let Some(k) = victim else { return };
+            e.map.remove(&k);
+            self.stats.evictions.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The keys of the entries the open tabs show.
+    fn open_keys(&self) -> BTreeSet<String> {
+        self.hub
+            .open_pages()
+            .iter()
+            .filter_map(|p| self.key_for(p))
+            .collect()
+    }
+
+    /// Files changed: the entries that read them are stale.
+    pub async fn changed(self: &Arc<Self>, paths: BTreeSet<PathBuf>, rescan: bool) {
+        let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut paths = paths;
+        if rescan {
+            paths.extend(self.rescan_digests());
+        }
+        {
+            let mut c = self.changes.lock().expect("changes");
+            c.push((seq, paths.clone()));
+            // Builds older than the oldest one running do not need these.
+            let oldest = self.oldest_flight().unwrap_or(seq);
+            c.retain(|(s, _)| *s >= oldest);
+        }
+        let list: Vec<PathBuf> = paths.iter().cloned().collect();
+        self.session.forget(&list);
+        *self.site_files.lock().expect("site files") = false;
+        *self.pagefind.lock().expect("pagefind") = false;
+
+        let pages_dir = self.session.pages_dir();
+        let structural = rescan
+            || paths.iter().any(|p| {
+                p.starts_with(&pages_dir)
+                    && is_route_file(p)
+                    && (!p.exists() || !self.known_source(p))
+            });
+        let content_dirs = self.session.content_dirs();
+        let content = paths
+            .iter()
+            .any(|p| content_dirs.iter().any(|d| p.starts_with(d)));
+        if structural || content {
+            // Running builds may have planned against the old routes.
+            for entry in self.entries.lock().expect("entries").map.values_mut() {
+                if let State::Building(f) = &mut entry.state {
+                    f.dirty = true;
+                }
+            }
+            if content {
+                self.session.reload_shared();
+            }
+            self.session.rescan();
+            self.resolved.lock().expect("resolved").clear();
+            let keys: Vec<String> = self
+                .entries
+                .lock()
+                .expect("entries")
+                .map
+                .keys()
+                .cloned()
+                .collect();
+            self.invalidate_keys(keys, list).await;
+            return;
+        }
+        // Entries that read a changed file, and failed entries (a fix may
+        // be in a file they did not get to read). A running build checks
+        // the change log against its inputs when it finishes.
+        let stale: Vec<String> = self
+            .entries
+            .lock()
+            .expect("entries")
+            .map
+            .iter()
+            .filter(|(_, entry)| match &entry.state {
+                State::Ready(r) => r.built.inputs.iter().any(|i| paths.contains(i)),
+                State::Failed(_) => true,
+                State::Building(_) => false,
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        let has_api = !self.server.api.is_empty() || self.server.middleware.is_some();
+        if has_api
+            && paths.iter().any(|p| {
+                self.server_inputs
+                    .lock()
+                    .expect("server inputs")
+                    .contains(p)
+            })
+        {
+            self.rebuild_server_routes().await;
+        }
+        if stale.is_empty() {
+            return;
+        }
+        self.invalidate_keys(stale, list).await;
+    }
+
+    fn known_source(&self, p: &Path) -> bool {
+        self.session.routes().iter().any(|r| r.source == p)
+    }
+
+    fn oldest_flight(&self) -> Option<u64> {
+        self.entries
+            .lock()
+            .expect("entries")
+            .map
+            .values()
+            .filter_map(|e| match &e.state {
+                State::Building(f) => Some(f.seq),
+                _ => None,
+            })
+            .min()
+    }
+
+    /// The recorded inputs whose contents differ from their digest at
+    /// build time (after the OS dropped events).
+    fn rescan_digests(&self) -> Vec<PathBuf> {
+        let ready: Vec<Arc<Ready>> = self
+            .entries
+            .lock()
+            .expect("entries")
+            .map
+            .values()
+            .filter_map(|e| match &e.state {
+                State::Ready(r) => Some(r.clone()),
+                _ => None,
+            })
+            .collect();
+        let mut memo: HashMap<PathBuf, Option<blake3::Hash>> = HashMap::new();
+        let mut out = BTreeSet::new();
+        for r in ready {
+            for (p, d) in &r.digests {
+                let now = memo
+                    .entry(p.clone())
+                    .or_insert_with(|| std::fs::read(p).ok().map(|b| blake3::hash(&b)));
+                if now != d {
+                    out.insert(p.clone());
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Drops entries: the open ones build again now and their tabs
+    /// reload; the others build on their next request.
+    pub async fn invalidate_keys(self: &Arc<Self>, keys: Vec<String>, files: Vec<PathBuf>) {
+        let open = self.open_keys();
+        let mut rebuild = Vec::new();
+        let mut patterns = BTreeSet::new();
+        {
+            let mut e = self.entries.lock().expect("entries");
+            for k in &keys {
+                let Some(entry) = e.map.get(k) else { continue };
+                if matches!(entry.state, State::Building(_)) {
+                    continue;
+                }
+                patterns.insert(reload_pattern(&entry.target));
+                let target = entry.target.clone();
+                e.map.remove(k);
+                if open.contains(k) {
+                    rebuild.push(target);
+                }
+            }
+        }
+        if patterns.is_empty() {
+            return;
+        }
+        let rel: Vec<String> = files.iter().map(|f| self.session.rel(f)).collect();
+        if rebuild.is_empty() {
+            self.hub.reload(Some(patterns.into_iter().collect()), false);
+            return;
+        }
+        self.hub.send(
+            Kind::BuildStart,
+            serde_json::json!({ "files": rel }),
+            |_| true,
+        );
+        let t0 = Instant::now();
+        let builds = rebuild.into_iter().map(|t| {
+            let me = self.clone();
+            async move { ((*t).clone(), me.ensure((*t).clone(), HIGH).await) }
+        });
+        let results = join_all(builds).await;
+        let mut failed: Vec<(Target, Arc<Failed>)> = Vec::new();
+        for (t, r) in results {
+            if let Err(f) = r {
+                failed.push((t, f));
+            }
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let record = serde_json::json!({
+            "id": self.hub.reloads.load(Ordering::Relaxed) + 1,
+            "start": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0).saturating_sub(ms as u64),
+            "durationMs": ms,
+            "kind": "partial",
+            "files": rel,
+            "routes": patterns.iter().collect::<Vec<_>>(),
+            "pages": patterns.len(),
+            "ok": failed.is_empty(),
+            "diagnostics": failed.iter().map(|(_, f)| f.diagnostics.len()).sum::<usize>(),
+        });
+        self.hub.send(
+            Kind::BuildEnd,
+            serde_json::json!({ "build": record }),
+            |_| true,
+        );
+        // A tab whose page failed shows the errors instead of reloading
+        // into the error page.
+        let failed_paths = failed;
+        if !failed_paths.is_empty() {
+            for (t, f) in &failed_paths {
+                let key = t.key.clone();
+                let me = self.clone();
+                self.hub.send(
+                    Kind::BuildError,
+                    serde_json::json!({ "diagnostics": diag_json(&f.diagnostics, &self.session) }),
+                    move |p| me.key_for(p).as_deref() == Some(key.as_str()),
+                );
+            }
+            let failed_patterns: BTreeSet<String> = failed_paths
+                .iter()
+                .map(|(t, _)| reload_pattern(t))
+                .collect();
+            let ok: Vec<String> = patterns.difference(&failed_patterns).cloned().collect();
+            if !ok.is_empty() {
+                self.hub.reload(Some(ok), false);
+            }
+            return;
+        }
+        self.hub.reload(Some(patterns.into_iter().collect()), false);
+    }
+
+    /// Drops every entry (a lockfile or the runtime changed).
+    pub async fn drop_all(self: &Arc<Self>) {
+        self.session.forget_all();
+        self.resolved.lock().expect("resolved").clear();
+        let keys: Vec<String> = self
+            .entries
+            .lock()
+            .expect("entries")
+            .map
+            .keys()
+            .cloned()
+            .collect();
+        self.invalidate_keys(keys, Vec::new()).await;
+        self.hub.reload(None, false);
+    }
+
+    async fn rebuild_server_routes(self: &Arc<Self>) {
+        let session = self.session.clone();
+        let res = tokio::task::spawn_blocking(move || session.build_server_routes()).await;
+        match res {
+            Ok(Ok(routes)) => {
+                *self.server_inputs.lock().expect("server inputs") = routes.inputs;
+                println!("  {C_GREEN}rebuilt{C_RESET} API routes");
+                self.hub.clear_server_error("api");
+            }
+            Ok(Err(d)) => {
+                eprintln!("  {C_RED}failed{C_RESET} API routes");
+                for x in &d {
+                    eprintln!("    {}", diag_line(x));
+                }
+                self.hub.send(
+                    Kind::BuildError,
+                    serde_json::json!({ "diagnostics": diag_json(&d, &self.session) }),
+                    |_| true,
+                );
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// The page a request names, built. An answer when it failed.
+    async fn prepare_page(self: &Arc<Self>, req: &Prepare<'_>) -> Option<Response> {
+        if !matches!(*req.method, Method::GET | Method::HEAD) {
+            return None;
+        }
+        *self.last_request.lock().expect("last request") = Instant::now();
+        let path = req.path;
+        if path == "/chunks/krate-dev.js" {
+            return Some(self.dev_client().await);
+        }
+        if let Some(file) = self.session.runtime_file(path) {
+            // Versioned by the runtime's contents: cached for good.
+            return Some(
+                krate_serve::files::serve_file(
+                    req.method,
+                    req.headers,
+                    &file,
+                    krate_serve::files::IMMUTABLE,
+                )
+                .await,
+            );
+        }
+        if is_site_file(path) || (path.starts_with("/pagefind/") && self.session.wants_pagefind()) {
+            self.site_files(path.starts_with("/pagefind/")).await;
+            return None;
+        }
+        if krate_serve::url::is_file_like(path) || path.starts_with("/api/") || path == "/api" {
+            return None;
+        }
+        let priority = if is_prefetch(req.headers) { LOW } else { HIGH };
+        let session = self.session.clone();
+        let p = path.to_owned();
+        let resolution = tokio::task::spawn_blocking(move || session.resolve(&p))
+            .await
+            .ok()?;
+        let target = match resolution {
+            Resolution::Page(t) => *t,
+            Resolution::NotFound | Resolution::None => {
+                self.remember(path, None);
+                self.ensure_status(404, path).await;
+                return None;
+            }
+        };
+        self.remember(path, Some(target.key.clone()));
+        let request_time = target.mode != "ssg";
+        match self.ensure(target.clone(), priority).await {
+            Ok(_) => {
+                if request_time && !self.sidecar {
+                    println!(
+                        "  {C_YELLOW}{} renders per request; restarting with the renderer{C_RESET}",
+                        self.session.rel(&target.route.source)
+                    );
+                    let _ = self.restart.send(true);
+                }
+                if request_time {
+                    let me = self.clone();
+                    let p = path.to_owned();
+                    tokio::spawn(async move { me.ensure_status(404, &p).await });
+                }
+                None
+            }
+            Err(f) => Some(self.error_page(&target, &f, req.method)),
+        }
+    }
+
+    /// Builds the status page for a path when there is one.
+    async fn ensure_status(self: &Arc<Self>, code: u16, path: &str) {
+        let session = self.session.clone();
+        let p = path.to_owned();
+        let Ok(Some(t)) =
+            tokio::task::spawn_blocking(move || session.status_target(code, &p)).await
+        else {
+            return;
+        };
+        let _ = self.ensure(t, HIGH).await;
+    }
+
+    /// Writes the site files (and the Pagefind index) for the current
+    /// state, once per change.
+    async fn site_files(self: &Arc<Self>, pagefind: bool) {
+        if pagefind && !*self.pagefind.lock().expect("pagefind") {
+            // Pagefind indexes the docs pages: build every page first.
+            let session = self.session.clone();
+            let targets = tokio::task::spawn_blocking(move || session.all_targets())
+                .await
+                .unwrap_or_default();
+            let builds = targets
+                .into_iter()
+                .filter(|t| t.route.kind == PageKind::Page && t.mode == "ssg")
+                .map(|t| {
+                    let me = self.clone();
+                    async move { me.ensure(t, HIGH).await }
+                });
+            let files: Vec<String> = join_all(builds)
+                .await
+                .into_iter()
+                .filter_map(|r| r.ok().map(|r| r.built.html_file.clone()))
+                .collect();
+            let session = self.session.clone();
+            if let Ok(Err(e)) = tokio::task::spawn_blocking(move || session.pagefind(&files)).await
+            {
+                eprintln!("  {C_YELLOW}warning{C_RESET} docs search: pagefind: {e}");
+            }
+            *self.pagefind.lock().expect("pagefind") = true;
+        }
+        if *self.site_files.lock().expect("site files") {
+            return;
+        }
+        let heads: BTreeMap<String, String> = self
+            .entries
+            .lock()
+            .expect("entries")
+            .map
+            .iter()
+            .filter_map(|(k, e)| match &e.state {
+                State::Ready(r) => Some((k.clone(), r.built.head.clone())),
+                _ => None,
+            })
+            .collect();
+        let session = self.session.clone();
+        match tokio::task::spawn_blocking(move || session.write_site_files(&heads)).await {
+            Ok(Ok(warnings)) => {
+                for w in warnings {
+                    eprintln!("  {C_YELLOW}warning{C_RESET} {}", diag_line(&w));
+                }
+            }
+            Ok(Err(d)) => {
+                for x in d {
+                    eprintln!("  {C_RED}error{C_RESET} {}", diag_line(&x));
+                }
+            }
+            Err(_) => {}
+        }
+        *self.site_files.lock().expect("site files") = true;
+    }
+
+    async fn dev_client(&self) -> Response {
+        let file = self.session.runtime_dist().join("krate-dev.js");
+        let js = tokio::fs::read(&file)
+            .await
+            .unwrap_or_else(|_| FALLBACK_CLIENT.as_bytes().to_vec());
+        let mut r = hyper::Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/javascript; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::full(js))
+            .expect("valid response");
+        r.headers_mut()
+            .insert("x-krate-dev", HeaderValue::from_static("1"));
+        r
+    }
+
+    /// The page shown for a page that failed to build: its diagnostics,
+    /// and the dev client, which shows the overlay and reloads once a save
+    /// fixes it.
+    fn error_page(&self, t: &Target, f: &Failed, method: &Method) -> Response {
+        let mut html = String::from(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Build failed</title></head><body style=\"font-family:system-ui,sans-serif;padding:2rem;color:#222\"><h1>Build failed</h1>",
+        );
+        html.push_str(&format!(
+            "<p>{} did not build. Fix the errors below; this page reloads when it builds.</p><pre style=\"white-space:pre-wrap\">",
+            esc(&self.session.rel(&t.route.source))
+        ));
+        for d in &f.diagnostics {
+            html.push_str(&esc(&diag_line(d)));
+            if !d.hint.is_empty() {
+                html.push_str("\n  hint: ");
+                html.push_str(&esc(&d.hint));
+            }
+            html.push_str("\n\n");
+        }
+        html.push_str("</pre>");
+        html.push_str(&self.session.bootstrap_tags());
+        html.push_str("</body></html>");
+        let mut r = body::html(StatusCode::INTERNAL_SERVER_ERROR, html);
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        if *method == Method::HEAD {
+            *r.body_mut() = Body::empty();
+        }
+        r
+    }
+
+    /// The failure of the page a tab shows, if it failed.
+    fn failure_for(&self, page: &str) -> Option<Arc<Failed>> {
+        let key = self.key_for(page)?;
+        match &self.entries.lock().expect("entries").map.get(&key)?.state {
+            State::Failed(f) => Some(f.clone()),
+            _ => None,
+        }
+    }
+
+    /// Builds pages no one asked for yet, one at a time at low priority,
+    /// while the server is idle.
+    pub async fn warm_up(self: Arc<Self>) {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let session = self.session.clone();
+        let targets = tokio::task::spawn_blocking(move || session.all_targets())
+            .await
+            .unwrap_or_default();
+        for t in targets {
+            loop {
+                let idle = self.last_request.lock().expect("last request").elapsed()
+                    > Duration::from_secs(1);
+                if idle && self.sched.busy() == 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            let _ = self.ensure(t, LOW).await;
+        }
+    }
+
+    /// Builds every page in one bundler run before serving (`--eager`,
+    /// what `krate dev` in Go does at startup).
+    pub async fn build_eagerly(self: &Arc<Self>) -> (usize, usize) {
+        let session = self.session.clone();
+        let (targets, results) = tokio::task::spawn_blocking(move || {
+            let targets = session.all_targets();
+            let results = session.build_set(&targets);
+            (targets, results)
+        })
+        .await
+        .expect("eager build");
+        let (mut ok, mut failed) = (0, 0);
+        let mut e = self.entries.lock().expect("entries");
+        for (t, r) in targets.into_iter().zip(results) {
+            let state = match r {
+                Ok(built) => {
+                    ok += 1;
+                    let digests = built
+                        .inputs
+                        .iter()
+                        .map(|p| (p.clone(), std::fs::read(p).ok().map(|b| blake3::hash(&b))))
+                        .collect();
+                    let page = request_time_page(&self.out, &built);
+                    State::Ready(Arc::new(Ready {
+                        built,
+                        page,
+                        digests,
+                    }))
+                }
+                Err(f) => {
+                    failed += 1;
+                    for d in &f.diagnostics {
+                        eprintln!("    {}", diag_line(d));
+                    }
+                    State::Failed(Arc::new(f))
+                }
+            };
+            if !t.template {
+                let p = t.path.clone();
+                self.remember(&p, Some(t.key.clone()));
+            }
+            e.map.insert(
+                t.key.clone(),
+                Entry {
+                    target: Arc::new(t),
+                    state,
+                    used: 0,
+                },
+            );
+        }
+        (ok, failed)
+    }
+
+    /// The state for `/__krate/state` and `/__krate/status`.
+    fn state_json(&self) -> serde_json::Value {
+        let e = self.entries.lock().expect("entries");
+        let mut pages: Vec<serde_json::Value> = e
+            .map
+            .iter()
+            .map(|(k, x)| {
+                let (state, ms) = match &x.state {
+                    State::Building(_) => ("building", None),
+                    State::Ready(r) => ("ready", Some(r.built.elapsed.as_secs_f64() * 1000.0)),
+                    State::Failed(_) => ("failed", None),
+                };
+                serde_json::json!({ "key": k, "route": x.target.route.pattern, "state": state, "ms": ms })
+            })
+            .collect();
+        pages.sort_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));
+        let failures: Vec<serde_json::Value> = e
+            .map
+            .values()
+            .filter_map(|x| match &x.state {
+                State::Failed(f) => Some(diag_json(&f.diagnostics, &self.session)),
+                _ => None,
+            })
+            .collect();
+        serde_json::json!({
+            "revision": self.hub.revision(),
+            "buildOk": failures.is_empty(),
+            "pages": pages,
+            "diagnostics": failures,
+            "builds": self.stats.builds.load(Ordering::Relaxed),
+            "failures": self.stats.failures.load(Ordering::Relaxed),
+            "evictions": self.stats.evictions.load(Ordering::Relaxed),
+            "reloads": self.hub.reloads.load(Ordering::Relaxed),
+            "subscribers": self.hub.subscribers(),
+            "openPages": self.hub.open_pages(),
+            "clientErrors": self.hub.client_errors(),
+            "serverErrors": self.hub.server_errors(),
+        })
+    }
+}
+
+/// The route the dev client matches a reload against: the pattern, or
+/// `/404` (and the like) for a status page, which every tab showing one
+/// reloads for.
+fn reload_pattern(t: &Target) -> String {
+    match t.route.kind {
+        PageKind::Status(code) => format!("/{code}"),
+        PageKind::Page => t.route.pattern.clone(),
+    }
+}
+
+/// The server's page record of a request-time page.
+fn request_time_page(out: &Path, b: &Built) -> Option<Arc<Page>> {
+    let mode = Mode::parse(&b.mode)?;
+    let bundle = b.server_bundle.as_ref()?;
+    let route = if b.path == "/" {
+        "/".to_owned()
+    } else {
+        format!("{}/", b.path.trim_end_matches('/'))
+    };
+    Some(Arc::new(Page {
+        pattern: RoutePattern::parse(&route),
+        route,
+        mode,
+        revalidate: if b.revalidate > 0 {
+            b.revalidate
+        } else {
+            krate_serve::site::DEFAULT_REVALIDATE
+        },
+        bundle: out.join(bundle),
+        shell: out.join(&b.html_file),
+    }))
+}
+
+fn is_route_file(p: &Path) -> bool {
+    matches!(
+        p.extension().and_then(|e| e.to_str()),
+        Some("tsx" | "jsx" | "ts" | "js" | "md" | "mdx")
+    ) || p.extension().is_none()
+}
+
+pub fn diag_line(d: &Diagnostic) -> String {
+    if d.file.is_empty() {
+        d.message.clone()
+    } else if d.line > 0 {
+        format!("{}:{}:{}: {}", d.file, d.line, d.col, d.message)
+    } else {
+        format!("{}: {}", d.file, d.message)
+    }
+}
+
+/// Diagnostics as the dev overlay reads them.
+fn diag_json(ds: &[Diagnostic], session: &DevSession) -> serde_json::Value {
+    ds.iter()
+        .map(|d| {
+            let file = if d.file.is_empty() {
+                String::new()
+            } else {
+                session.rel(Path::new(&d.file))
+            };
+            serde_json::json!({
+                "file": file,
+                "line": d.line,
+                "col": d.col,
+                "message": d.message,
+                "hint": d.hint,
+                "code": d.code,
+                "severity": if d.severity == Severity::Error { "error" } else { "warning" },
+            })
+        })
+        .collect()
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// The reload client when the runtime's dev bundle is missing.
+const FALLBACK_CLIENT: &str = "(function(){var c=window.__KRATE_DEV__||{};var u=c.sse||'/__krate/hotreload';var e=performance.getEntriesByType&&performance.getEntriesByType('navigation')[0];var r=e&&e.serverTiming&&e.serverTiming.find(function(m){return m.name==='krate-revision'});if(r)u+=(u.indexOf('?')<0?'?':'&')+'since='+encodeURIComponent(r.description);var s=new EventSource(u);s.addEventListener('reload',function(){location.reload()});s.addEventListener('build-error',function(e){try{console.error('Krate build error',JSON.parse(e.data).diagnostics)}catch(_){}});})();";
+
+async fn join_all<F: std::future::Future + Send + 'static>(
+    futs: impl IntoIterator<Item = F>,
+) -> Vec<F::Output>
+where
+    F::Output: Send + 'static,
+{
+    let handles: Vec<_> = futs.into_iter().map(tokio::spawn).collect();
+    let mut out = Vec::with_capacity(handles.len());
+    for h in handles {
+        if let Ok(v) = h.await {
+            out.push(v);
+        }
+    }
+    out
+}
+
+impl Site for DevSite {
+    fn out_dir(&self) -> &Path {
+        &self.0.out
+    }
+
+    fn page(&self, path: &str) -> Option<(Arc<Page>, Params)> {
+        let key = self.0.key_for(path)?;
+        let r = self.0.ready(&key)?;
+        let page = r.page.clone()?;
+        let params = page.pattern.matches(path)?;
+        Some((page, params))
+    }
+
+    fn shell(&self, page: &Page) -> std::io::Result<Arc<Shell>> {
+        Ok(Arc::new(Shell::parse(std::fs::read_to_string(
+            &page.shell,
+        )?)))
+    }
+
+    fn resolve(&self, path: &str) -> Option<Resolved> {
+        for dir in [&self.0.out, &self.0.public] {
+            let Some(file) = krate_serve::files::safe_join(dir, path) else {
+                continue;
+            };
+            match std::fs::metadata(&file) {
+                Ok(m) if m.is_file() => return Some(Resolved::File(file)),
+                Ok(m) if m.is_dir() => {
+                    let index = file.join("index.html");
+                    if index.is_file() && dir == &self.0.out {
+                        return Some(if path.ends_with('/') {
+                            Resolved::File(index)
+                        } else {
+                            Resolved::DirIndex(index)
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !path.ends_with('/') && !krate_serve::url::is_file_like(path) {
+            let html = krate_serve::files::safe_join(&self.0.out, path)?.with_extension("html");
+            if html.is_file() {
+                return Some(Resolved::File(html));
+            }
+        }
+        None
+    }
+
+    fn closed_route(&self, _path: &str) -> bool {
+        false
+    }
+
+    fn status_page(&self, code: u16, path: &str) -> Option<PathBuf> {
+        let t = self.0.session.status_target(code, path)?;
+        let r = self.0.ready(&t.key)?;
+        Some(self.0.out.join(&r.built.html_file))
+    }
+
+    fn pages(&self) -> Vec<Arc<Page>> {
+        self.0
+            .entries
+            .lock()
+            .expect("entries")
+            .map
+            .values()
+            .filter_map(|e| match &e.state {
+                State::Ready(r) => r.page.clone(),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn server(&self) -> &ServerParts {
+        &self.0.server
+    }
+
+    fn needs_sidecar(&self) -> bool {
+        self.0.sidecar
+    }
+
+    fn intercept(&self, req: Request<hyper::body::Incoming>) -> Intercept {
+        let path = req.uri().path();
+        let endpoint = matches!(
+            path,
+            "/__krate/hotreload"
+                | "/__krate/client-error"
+                | "/__krate/status"
+                | "/__krate/state"
+                | "/__krate/open"
+        );
+        if !endpoint {
+            return Intercept::Pass(req);
+        }
+        let inner = self.0.clone();
+        Intercept::Answer(Box::pin(async move {
+            crate::endpoints::handle(inner, req).await
+        }))
+    }
+
+    fn prepare<'a>(&'a self, req: &'a Prepare<'a>) -> BoxFuture<'a, Option<Response>> {
+        Box::pin(self.0.prepare_page(req))
+    }
+
+    fn stamp(&self, method: &Method, headers: &hyper::HeaderMap) -> Vec<(HeaderName, HeaderValue)> {
+        if *method != Method::GET || !wants_html(headers) {
+            return Vec::new();
+        }
+        let v = format!("krate-revision;desc=\"{}\"", self.0.hub.revision());
+        HeaderValue::from_str(&v)
+            .map(|v| vec![(HeaderName::from_static("server-timing"), v)])
+            .unwrap_or_default()
+    }
+}
+
+impl Inner {
+    /// What page a tab's stream is for: the page key its document names
+    /// (`?page=`), else the URL path of its Referer.
+    pub(crate) fn tab_of(&self, query: &str, h: &hyper::HeaderMap) -> String {
+        let named = query
+            .split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find(|(k, _)| *k == "page")
+            .and_then(|(_, v)| krate_serve::url::clean_path(&format!("/{v}")))
+            .map(|p| p.trim_start_matches('/').to_owned())
+            .filter(|k| !k.is_empty());
+        match named {
+            Some(k) => format!("key:{k}"),
+            None => self.page_of_referer(h),
+        }
+    }
+
+    /// The URL path of the page a tab shows, from its stream request's
+    /// Referer (below the base path).
+    pub(crate) fn page_of_referer(&self, h: &hyper::HeaderMap) -> String {
+        let r = h
+            .get(header::REFERER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<hyper::Uri>().ok())
+            .map(|u| u.path().to_owned())
+            .unwrap_or_else(|| "/".into());
+        let base = self.session.base_path();
+        let p = if !base.is_empty() {
+            r.strip_prefix(base).map(str::to_owned).unwrap_or(r)
+        } else {
+            r
+        };
+        let p = krate_serve::url::clean_path(&p).unwrap_or(p);
+        krate_build::dev::normalize(&p)
+    }
+
+    pub(crate) fn sse_catch_up(&self, page: &str) -> Option<String> {
+        let f = self.failure_for(page)?;
+        Some(
+            crate::hub::Event {
+                kind: Kind::BuildError,
+                revision: None,
+                data: serde_json::json!({ "diagnostics": diag_json(&f.diagnostics, &self.session) }),
+            }
+            .wire(),
+        )
+    }
+
+    pub(crate) fn state(&self) -> serde_json::Value {
+        self.state_json()
+    }
+}
