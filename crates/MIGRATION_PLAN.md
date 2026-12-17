@@ -843,6 +843,117 @@ intact and serve as the live compatibility oracle throughout the migration.
   - An `<Icon>` mounted only in the browser renders nothing (its SVG is not
     in the bundle).
 
+#### Rust vs Go benchmark (2026-12-17)
+
+Release `krate-rs` and the Go `krate` built from the same HEAD (03feae91),
+same inputs, one build at a time. Figures are medians of 5 runs (3 for 100
+and 1000 pages), cold = `dist` and `.krate` removed before each run, warm =
+caches kept. The raw JSON lived in the scratch directory and was deleted
+with it; the tables below are the record.
+
+Real projects (Rust / Go):
+
+| Project | Pages | Cold s | Warm s | Peak MB cold / warm | Dist MB (no .br/.gz) | Files (no .br/.gz) | JS gz KB median / max |
+|---|---|---|---|---|---|---|---|
+| benchmark fixture | 1 | 0.148 / 0.313 | 0.129 / 0.276 | 27 / 64, 10 / 28 | 0.04 / 0.07 | 5 / 6 | 13.0 / 11.1 |
+| examples (pruned) | 40 | 1.34 / 5.02 | 1.24 / 4.60 | 382 / 568, 111 / 507 | 1.22 / 1.19 | 149 / 125 | 33.3 / 51.5 (max 104.4 / 131.0) |
+
+Scaling, static pages (Rust / Go):
+
+| N | Cold s | Warm s | Peak MB cold / warm | Dist MB (no .br/.gz) | Files | JS gz KB per page |
+|---|---|---|---|---|---|---|
+| 1 | 0.163 / 0.327 | 0.155 / 0.288 | 32 / 63, 15 / 27 | 0.05 / 0.07 | 6 / 7 | 18.6 / 12.3 |
+| 10 | 0.207 / 0.369 | 0.192 / 0.286 | 71 / 101, 22 / 30 | 0.09 / 0.09 | 34 / 25 | 18.9 / 12.3 |
+| 100 | 0.382 / 0.632 | 0.337 / 0.385 | 228 / 186, 35 / 42 | 0.44 / 0.30 | 304 / 205 | 18.9 / 12.3 |
+| 1000 | 2.01 / 2.21 | 1.97 / 1.20 | 380 / 396, 167 / 101 | 3.95 / 2.38 | 3004 / 2005 | 18.9 / 12.3 |
+
+Scaling, one dynamic route with N params plus the home page (Rust / Go):
+
+| N | Cold s | Warm s | Peak MB cold / warm | Dist MB (no .br/.gz) | Files | JS gz KB per page |
+|---|---|---|---|---|---|---|
+| 1 | 0.197 / 0.444 | 0.196 / 0.383 | 34 / 86, 16 / 46 | 0.06 / 0.07 | 10 / 9 | 19.2 / 12.3 |
+| 10 | 0.225 / 0.565 | 0.202 / 0.417 | 45 / 120, 24 / 45 | 0.08 / 0.09 | 28 / 27 | 19.4 / 12.3 |
+| 100 | 0.343 / 0.937 | 0.299 / 0.518 | 62 / 222, 26 / 56 | 0.32 / 0.32 | 208 / 207 | 19.4 / 12.3 |
+| 1000 | 0.765 / 2.41 | 0.874 / 0.989 | 111 / 470, 56 / 112 | 2.67 / 2.59 | 2008 / 2007 | 19.4 / 12.3 |
+
+Per page at N=1000 (Rust / Go): static cold 2.0 / 2.2 ms, warm 2.0 / 1.2 ms,
+peak 0.38 / 0.40 MB; dynamic cold 0.77 / 2.4 ms, warm 0.87 / 0.99 ms, peak
+0.11 / 0.47 MB. Memory and time grow about linearly from 100 to 1000 pages
+on both sides (no super-linear cell); the 1 and 10 page rows are mostly
+process start-up and Rolldown/esbuild set-up.
+
+Observations:
+- Rust is 1.1x to 3.7x faster cold (3.7x on the examples, about 2x on the
+  fixture and small sites, only 1.1x on static-1000: 2.0 s vs 2.2 s). Warm,
+  static-1000 is slower in Rust (1.97 s) than in Go (1.20 s). A warm Rust
+  build saves little at large sizes (cold/warm 1.02 at 1000 static pages,
+  0.88 at 1000 dynamic: noise with 3 runs), so its per-page work is not
+  covered by the caches; Go's warm build is 1.8x faster than its cold one
+  at 1000 static pages.
+- The dynamic route is where the shared entry shows: 1000 pages cost
+  0.77 s and 111 MB in Rust against 2.0 s and 380 MB for the same pages as
+  1000 static files, and Go does not share (2.4 s, 470 MB).
+- Rust ships more JS per page for the generated pages: 18.9 KB against
+  12.3 KB gz (the page entry plus the router chunk; Go ships the runtime
+  and one per-page script). On the fixture it is 13.0 against 11.1 KB, on
+  the examples 33.3 against 51.5 KB median (Rust smaller there).
+- Rust writes one stylesheet per static page (1000 files named
+  `<page>-<hash>.css` with identical content for the generated site, hence
+  3 files per page, 3.95 MB against 2.38 MB). Go writes one shared
+  stylesheet and, for each page, a byte-identical copy of the page script.
+  The dist is a little larger in Rust for static sites because of this.
+- Peak memory on the real examples is 382 MB against 568 MB cold, and 111
+  MB against 507 MB warm. Static 100 pages is the one cell where Rust
+  peaks higher (228 against 186 MB).
+
+Method:
+- Machine: AMD EPYC-Rome, `nproc` 12, 31 GiB RAM (about 20 GB available at
+  the start, other sessions running, swap nearly full).
+- Versions: rustc 1.99.0, Go built with `GOTOOLCHAIN=go1.26.1` (host go
+  1.27.2), node v24.22.2, hyperfine 2.0.0, `krate-rs` 0.6.0, Go `krate`
+  vdev, both from 03feae91.
+- Every build ran under `flock ~/wt/rust-browser.lock` in a cgroup with
+  `MemoryMax=4G` and `MemorySwapMax=0`, one at a time; the release build of
+  `krate-rs` used `CARGO_BUILD_JOBS=4` (peak 1.8 GB). The largest build
+  peaked at 568 MB, so no cap was reached or raised.
+- Both compilers ran `build --no-summary --precompress` (Go precompresses by
+  default, Rust on request); sourcemaps off. Cold removes `dist` and
+  `.krate` (neither tool has a cache outside the project; no icons are
+  used). Timing: hyperfine, `--warmup 1`, `--runs 5` (3 at 100 and 1000).
+- Peak memory is the `Memory peak` line of `systemd-run --user --wait
+  --pipe`, which is the whole cgroup: node (island SSR), esbuild and Go
+  helpers are counted, and so is page cache charged to the cgroup. One
+  cold and one warm run per cell, so no spread. Cross-check, largest single
+  process RSS: examples 420 MB (Rust) and 531 MB (Go), static-1000 334 and
+  389 MB.
+- JS per page: script `src`, preload/modulepreload, `data-krate-page` and
+  inline scripts of each HTML file, followed through static imports, each
+  unique file gzip -9, summed per page. Dist sizes count everything under
+  `dist` (including `dist/.krate`); "no .br/.gz" leaves out the
+  precompressed siblings.
+- Inputs: the benchmark fixture without `src/api` (Go bundles API routes,
+  Rust does not before Stage 9); examples copied to scratch without
+  blog-index, blog/[slug], go-component, server-runtime-demo, the Markdown
+  pages, `src/content`, `src/api`, `native-*`, both demo plugins and the
+  docs, llms, demo and `content` config; `sourcemap` false. Both build the
+  same 40 routes. The generated sites (1, 10, 100, 1000 static pages; 1, 10,
+  100, 1000 params of one dynamic route) use one template: heading and
+  text, a shared layout with CSS, an imported component, a `createSignal`
+  counter, a `showIf` block, a keyed list of 20 literal items and a link to
+  the next page. The route sets match on every cell; N=10 and the fixture
+  contain the heading, `Count: 0`, the button, the list and the link in both
+  outputs (grep). No browser was run.
+- Skipped or exceeded: none. Every size was within the 4 GB cap and the
+  memory estimate (linear from the previous two sizes) stayed far below it
+  (static 1000: 1.8 GB for Rust and 1.0 GB for Go; measured 380 and
+  396 MB).
+- Deviation: two extra builds of the 1000-page static site (one per
+  compiler, to count file types, about 400 MB each) ran without `flock` and
+  without a cgroup cap. They ran alone, one after the other.
+- Not covered: the Go API sidecar and server bundles (removed from the
+  inputs), the docs plugin, Markdown and collections (Stage 8), the
+  `package.json` install step, and runtime behaviour in a browser.
+
 ### Stage 8: Content Collections, Markdown & Narrow Disk Cache
 - **Crates:** `krate-build`.
 - **Go reference:** `internal/markdown`, `internal/build/diskcache.go`,
