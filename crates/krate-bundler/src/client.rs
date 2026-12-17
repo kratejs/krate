@@ -395,6 +395,16 @@ impl ClientCompiler {
     /// The file is read once; its URL is the hash of those bytes, and they
     /// are what the build publishes.
     pub fn asset_module(&self, path: &str) -> Result<String, Vec<Diagnostic>> {
+        let url = self.asset(path)?;
+        Ok(format!(
+            "export default {};\n",
+            serde_json::to_string(&url).unwrap_or_default()
+        ))
+    }
+
+    /// The published URL of an asset file (under the base path), read and
+    /// registered once.
+    pub fn asset(&self, path: &str) -> Result<String, Vec<Diagnostic>> {
         let existing = self.assets.lock().expect("assets").get(path).cloned();
         let asset = match existing {
             Some(a) => a,
@@ -429,10 +439,7 @@ impl ClientCompiler {
                     .clone()
             }
         };
-        Ok(format!(
-            "export default {};\n",
-            serde_json::to_string(&format!("{}{}", self.base_path, asset.url)).unwrap_or_default()
-        ))
+        Ok(format!("{}{}", self.base_path, asset.url))
     }
 
     /// Every asset imported so far, by file.
@@ -478,12 +485,66 @@ impl ClientCompiler {
                 classes: BTreeMap::new(),
             }
         };
+        // Files the stylesheet names by a relative url() (fonts, images)
+        // are published with it; the sheet is linked from elsewhere.
+        let sheet = Stylesheet {
+            css: self.relative_urls(path, &sheet.css),
+            ..sheet
+        };
         let sheet = Arc::new(sheet);
         self.styles
             .lock()
             .expect("styles")
             .insert(path.to_owned(), sheet.clone());
         Some(sheet)
+    }
+}
+
+impl ClientCompiler {
+    /// `url(./x.woff2)` and `url("../img/a.png")` of a stylesheet as the
+    /// published URLs of those files. Absolute, root-relative, `data:` and
+    /// fragment URLs, and files that cannot be published, stay as they are.
+    fn relative_urls(&self, sheet: &str, css: &str) -> String {
+        let dir = Path::new(sheet).parent().unwrap_or(Path::new(""));
+        let mut out = String::with_capacity(css.len());
+        let mut rest = css;
+        while let Some(i) = rest.find("url(") {
+            out.push_str(&rest[..i + 4]);
+            rest = &rest[i + 4..];
+            let Some(end) = rest.find(')') else { break };
+            let raw = &rest[..end];
+            let trimmed = raw.trim();
+            let (quote, inner) = match trimmed.chars().next() {
+                Some(q @ ('"' | '\'')) if trimmed.len() >= 2 && trimmed.ends_with(q) => {
+                    (Some(q), &trimmed[1..trimmed.len() - 1])
+                }
+                _ => (None, trimmed),
+            };
+            let target = inner.split(['?', '#']).next().unwrap_or("");
+            let local = !target.is_empty()
+                && !inner.starts_with('/')
+                && !inner.starts_with('#')
+                && !inner.contains(':')
+                && is_asset(target);
+            let published = local
+                .then(|| {
+                    let file = dir.join(target);
+                    let file = std::fs::canonicalize(&file).unwrap_or(file);
+                    self.asset(&file.to_string_lossy()).ok()
+                })
+                .flatten();
+            match published {
+                Some(url) => {
+                    let suffix = &inner[target.len()..];
+                    let q = quote.map(String::from).unwrap_or_default();
+                    out.push_str(&format!("{q}{url}{suffix}{q}"));
+                }
+                None => out.push_str(raw),
+            }
+            rest = &rest[end..];
+        }
+        out.push_str(rest);
+        out
     }
 }
 

@@ -98,7 +98,9 @@ const server = http.createServer((req, res) => {
     res.setHeader("content-type", types[ext] || "application/octet-stream");
     if (ext === ".html") {
       let html = body.toString("utf8");
-      html = html.includes("<script") ? html.replace("<script", probe + "<script") : html.replace("</body>", probe + "</body>");
+      // At the end of the body: the root exists, and module scripts run
+      // after it (head scripts of a full document come before the root).
+      html = html.replace("</body>", probe + "</body>");
       if (plan.pages.some((pg) => pg.path === req.url && pg.captureMount)) {
         html = html.replace(/data-krate-page="([^"]+)"/, 'data-krate-page="$1?probe"');
       }
