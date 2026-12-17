@@ -578,6 +578,15 @@ async fn route_pipeline(
         }
         _ => {}
     }
+    // Krate's server-only output is not part of the site: a plain 404,
+    // as Go's server answers it (not the site's not-found page).
+    if internal_output_path(&raw_path) {
+        return (
+            body::text(StatusCode::NOT_FOUND, "404 page not found"),
+            raw_path,
+            Vec::new(),
+        );
+    }
     let Some(mut path) = crate::url::clean_path(&raw_path) else {
         return (body::status(StatusCode::BAD_REQUEST), raw_path, Vec::new());
     };
@@ -1020,4 +1029,54 @@ async fn serve_internal(listener: TcpListener, app: Arc<App>) {
 pub async fn collect(b: Body) -> Bytes {
     use http_body_util::BodyExt;
     b.collect().await.map(|c| c.to_bytes()).unwrap_or_default()
+}
+
+/// Whether a request targets Krate's server-only output (`/.krate/...`), a
+/// segment page's per-request shell (`/x/__404/`) or the server files
+/// older builds wrote into the site root. Encoded, backslash and repeated
+/// separators are normalized first.
+fn internal_output_path(raw: &str) -> bool {
+    let decoded = crate::url::decode(raw).replace('\\', "/");
+    let mut segs: Vec<&str> = Vec::new();
+    for seg in decoded.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                segs.pop();
+            }
+            s => segs.push(s),
+        }
+    }
+    if segs.first() == Some(&".krate") {
+        return true;
+    }
+    let shell = match segs.as_slice() {
+        [.., last] if matches!(*last, "__401" | "__403" | "__404" | "__500") => true,
+        [.., dir, "index.html"] if matches!(*dir, "__401" | "__403" | "__404" | "__500") => true,
+        _ => false,
+    };
+    shell || segs.as_slice() == ["server-manifest.json"] || segs.first() == Some(&"api-node")
+}
+
+#[cfg(test)]
+mod internal_tests {
+    #[test]
+    fn internal_output_paths() {
+        for p in [
+            "/.krate",
+            "/.krate/manifest.json",
+            "/%2ekrate/x",
+            "/a/../.krate/x",
+            "//.krate//y",
+            "/x/__404/",
+            "/x/__500/index.html",
+            "/server-manifest.json",
+            "/api-node/a.js",
+        ] {
+            assert!(super::internal_output_path(p), "{p}");
+        }
+        for p in ["/", "/about/", "/krate/x", "/.well-known/x", "/x/__4040/"] {
+            assert!(!super::internal_output_path(p), "{p}");
+        }
+    }
 }
