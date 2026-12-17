@@ -211,6 +211,33 @@ pub struct Images {
     hits: Mutex<BTreeSet<Job>>,
     /// The base path the site is served under ("" or "/docs").
     base_path: String,
+    /// The pool sources are resized and encoded on (see [`Images::process`]).
+    pool: OnceLock<Result<rayon::ThreadPool, String>>,
+    /// Threads of that pool: how many variants of one source are in memory
+    /// at once.
+    threads: usize,
+    /// The largest source decoded.
+    limits: SourceLimits,
+}
+
+/// The largest image a build decodes. Decoding allocates width x height x
+/// 4 bytes (and more for 16-bit sources) before anything is resized, so an
+/// oversized or hostile file would otherwise decide the build's memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceLimits {
+    /// Per side, in pixels.
+    pub max_side: u32,
+    /// Bytes the decoder may allocate.
+    pub max_alloc: u64,
+}
+
+impl Default for SourceLimits {
+    fn default() -> Self {
+        SourceLimits {
+            max_side: 16_384,
+            max_alloc: 512 << 20,
+        }
+    }
 }
 
 impl Images {
@@ -236,7 +263,48 @@ impl Images {
             jobs: Mutex::default(),
             hits: Mutex::default(),
             base_path: String::new(),
+            pool: OnceLock::new(),
+            threads: std::thread::available_parallelism()
+                .map_or(2, |n| n.get())
+                .min(4),
+            limits: SourceLimits::default(),
         }
+    }
+
+    /// Resizes and encodes on `threads` threads (at least 1).
+    pub fn with_threads(mut self, threads: usize) -> Self {
+        self.threads = threads.max(1);
+        self
+    }
+
+    /// Sets the largest source decoded.
+    pub fn with_limits(mut self, limits: SourceLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Runs `f` on the image pool from a plain thread. The page worker that
+    /// calls this blocks on the thread's join, which never runs other
+    /// rayon jobs, so a page job stolen while a source is processed cannot
+    /// re-enter the source's `OnceLock` on the same thread (a deadlock),
+    /// and the pool bounds how many variants are in memory at once.
+    fn on_pool<T: Send>(&self, f: impl FnOnce() -> Result<T, String> + Send) -> Result<T, String> {
+        let pool = self
+            .pool
+            .get_or_init(|| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(self.threads)
+                    .thread_name(|i| format!("krate-images-{i}"))
+                    .build()
+                    .map_err(|e| format!("image threads: {e}"))
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        std::thread::scope(|s| {
+            s.spawn(|| pool.install(f))
+                .join()
+                .unwrap_or_else(|_| Err("image processing panicked".into()))
+        })
     }
 
     fn with_remote_hosts(mut self, hosts: Vec<String>) -> Self {
@@ -535,7 +603,7 @@ impl Images {
             .entry(job.clone())
             .or_default()
             .clone();
-        let r = slot.get_or_init(|| self.process_uncached(job).map(Arc::new));
+        let r = slot.get_or_init(|| self.on_pool(|| self.process_uncached(job).map(Arc::new)));
         match r {
             Ok(p) if p.sets.is_empty() => Ok(None),
             Ok(p) => Ok(Some(p.clone())),
@@ -591,9 +659,13 @@ impl Images {
                 placeholder: None,
             });
         }
-        let img = decode(&bytes, format)?;
+        let img = decode(&bytes, format, &self.limits)?;
         let (w, h) = (img.width(), img.height());
-        let alpha = has_alpha(&img);
+        let source_alpha = img.color().has_alpha();
+        // One RGBA copy (none when the source decoded as RGBA), shared by
+        // every width.
+        let rgba = Arc::new(img.into_rgba8());
+        let alpha = source_alpha && rgba.pixels().any(|p| p.0[3] < 255);
         let fallback = if alpha || matches!(format, ImageFormat::Png | ImageFormat::Gif) {
             Format::Png
         } else {
@@ -605,20 +677,6 @@ impl Images {
         } else {
             breakpoint_widths(&self.opts.breakpoints, w)
         };
-        let rgba = img.to_rgba8();
-        drop(img);
-        // Resize once per width; encode every format of it.
-        let resized: Vec<(u32, u32, Arc<RgbaImage>)> = widths
-            .par_iter()
-            .map(|&vw| {
-                let vh = scaled_height(w, h, vw);
-                if vw == w && vh == h {
-                    Ok((vw, vh, Arc::new(rgba.clone())))
-                } else {
-                    resize(&rgba, vw, vh).map(|r| (vw, vh, Arc::new(r)))
-                }
-            })
-            .collect::<Result<_, String>>()?;
         let mut formats = Vec::new();
         if self.opts.avif {
             formats.push(Format::Avif);
@@ -629,25 +687,47 @@ impl Images {
         if self.opts.original || formats.is_empty() {
             formats.push(fallback);
         }
-        let tasks: Vec<(Format, usize)> = formats
-            .iter()
-            .flat_map(|&f| (0..resized.len()).map(move |i| (f, i)))
-            .collect();
-        let encoded: Vec<(Format, usize, Vec<u8>)> = tasks
+        // Per width: resize from the shared source, encode every format,
+        // drop the resized copy. At most one resized copy per pool thread
+        // is alive at a time.
+        let per_width: Vec<Vec<(Format, Vec<u8>)>> = widths
             .par_iter()
-            .map(|&(f, i)| {
-                let (vw, vh, px) = &resized[i];
-                let q = width_quality(job.quality, *vw);
-                let full = *vw == w && *vh == h;
-                let mut out = encode(f, px, q)?;
-                // A PNG source smaller than its re-encode is served as is.
-                if f == Format::Png && full && format == ImageFormat::Png && bytes.len() < out.len()
-                {
-                    out = bytes.clone();
-                }
-                Ok((f, i, out))
+            .map(|&vw| {
+                let vh = scaled_height(w, h, vw);
+                let px = if vw == w && vh == h {
+                    rgba.clone()
+                } else {
+                    Arc::new(resize(&rgba, vw, vh)?)
+                };
+                let q = width_quality(job.quality, vw);
+                let full = vw == w && vh == h;
+                formats
+                    .iter()
+                    .map(|&f| {
+                        let mut out = encode(f, &px, q)?;
+                        // A PNG source smaller than its re-encode is
+                        // served as is.
+                        if f == Format::Png
+                            && full
+                            && format == ImageFormat::Png
+                            && bytes.len() < out.len()
+                        {
+                            out = bytes.clone();
+                        }
+                        Ok((f, out))
+                    })
+                    .collect::<Result<Vec<_>, String>>()
             })
             .collect::<Result<_, String>>()?;
+        let resized: Vec<(u32, u32)> = widths
+            .iter()
+            .map(|&vw| (vw, scaled_height(w, h, vw)))
+            .collect();
+        let encoded: Vec<(Format, usize, Vec<u8>)> = per_width
+            .into_iter()
+            .enumerate()
+            .flat_map(|(i, v)| v.into_iter().map(move |(f, b)| (f, i, b)))
+            .collect();
         std::fs::create_dir_all(&self.cache).map_err(|e| e.to_string())?;
         let fallback_sizes: Vec<usize> = encoded
             .iter()
@@ -671,7 +751,7 @@ impl Images {
             }
             let mut variants = Vec::new();
             for (_, i, b) in mine {
-                let (vw, vh, _) = &resized[*i];
+                let (vw, vh) = &resized[*i];
                 let file = format!("{key}_q{}_{vw}.{}", job.quality, f.extension());
                 crate::precompress::write_atomic(&self.cache.join(&file), b)
                     .map_err(|e| e.to_string())?;
@@ -853,23 +933,43 @@ fn is_animated_gif(bytes: &[u8]) -> bool {
 }
 
 /// Decodes with the orientation a JPEG's EXIF data asks for applied, so
-/// the variants (written without EXIF) show upright.
-fn decode(bytes: &[u8], format: ImageFormat) -> Result<DynamicImage, String> {
-    let reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+/// the variants (written without EXIF) show upright. A source over the
+/// limits is refused before its pixels are allocated.
+fn decode(
+    bytes: &[u8],
+    format: ImageFormat,
+    limits: &SourceLimits,
+) -> Result<DynamicImage, String> {
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    // The header is read without limits, to name the size; the pixels are
+    // decoded with them.
+    reader.no_limits();
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+    let (w, h) = decoder.dimensions();
+    let refuse = || {
+        format!(
+            "the image ({w}x{h}) is larger than the build processes (at most {} px per side and {} MiB decoded); resize it, or mark the <Image> unoptimized",
+            limits.max_side,
+            limits.max_alloc >> 20
+        )
+    };
+    if w > limits.max_side || h > limits.max_side {
+        return Err(refuse());
+    }
+    let mut l = image::Limits::default();
+    l.max_image_width = Some(limits.max_side);
+    l.max_image_height = Some(limits.max_side);
+    l.max_alloc = Some(limits.max_alloc);
+    decoder.set_limits(l).map_err(|_| refuse())?;
     let orientation = decoder.orientation().ok();
-    let mut img = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    let mut img = DynamicImage::from_decoder(decoder).map_err(|e| match e {
+        image::ImageError::Limits(_) => refuse(),
+        e => e.to_string(),
+    })?;
     if let Some(o) = orientation {
         img.apply_orientation(o);
     }
     Ok(img)
-}
-
-fn has_alpha(img: &DynamicImage) -> bool {
-    if !img.color().has_alpha() {
-        return false;
-    }
-    img.to_rgba8().pixels().any(|p| p.0[3] < 255)
 }
 
 /// `width` x `height` with a requested width or height (or both).
@@ -922,15 +1022,11 @@ fn width_quality(base: u32, width: u32) -> u32 {
 /// Catmull-Rom resampling with alpha premultiplied (SIMD where the CPU
 /// has it).
 fn resize(src: &RgbaImage, w: u32, h: u32) -> Result<RgbaImage, String> {
-    use fast_image_resize::images::Image;
+    use fast_image_resize::images::{Image, ImageRef};
     use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
-    let from = Image::from_vec_u8(
-        src.width(),
-        src.height(),
-        src.as_raw().clone(),
-        PixelType::U8x4,
-    )
-    .map_err(|e| e.to_string())?;
+    // Borrowed: the source is shared by every width, never copied.
+    let from = ImageRef::new(src.width(), src.height(), src.as_raw(), PixelType::U8x4)
+        .map_err(|e| e.to_string())?;
     let mut to = Image::new(w.max(1), h.max(1), PixelType::U8x4);
     Resizer::new()
         .resize(

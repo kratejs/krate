@@ -234,3 +234,72 @@ fn variants_are_the_same_on_every_thread_count() {
         assert!(a.1 == b.1, "{} differs between thread counts", a.0);
     }
 }
+
+/// Many pages sharing one source on a small page pool: processing a
+/// source runs its parallel resize on a pool of its own, entered from a
+/// plain thread, so a page job stolen meanwhile cannot re-enter the
+/// source's slot on the same thread. Bounded in time: a deadlock fails.
+#[test]
+fn many_pages_sharing_one_image_do_not_deadlock() {
+    use rayon::prelude::*;
+    let dir = scratch("shared-source");
+    let src = dir.join("public/shared.png");
+    save(&photo(1100, 500, false), &src, ImageFormat::Png);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let d = dir.clone();
+    std::thread::spawn(move || {
+        let pages = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        let mut done = Vec::new();
+        // Fresh caches each round: every round processes the source.
+        for round in 0..3 {
+            let root = d.join(format!("round-{round}"));
+            let images = Images::with_options(&root, &d.join("public"), Options::default());
+            let sets: Vec<usize> = pages.install(|| {
+                (0..48)
+                    .into_par_iter()
+                    .map(|i| {
+                        // Pages of a few distinct sizes of the same source.
+                        let p = images
+                            .process_file(&src, [0, 300, 500, 700][i % 4], 0, 82)
+                            .unwrap()
+                            .unwrap();
+                        p.sets.len()
+                    })
+                    .collect()
+            });
+            done.push(sets.len());
+        }
+        let _ = tx.send(done);
+    });
+    let got = rx
+        .recv_timeout(std::time::Duration::from_secs(300))
+        .expect("processing a shared source deadlocked");
+    assert_eq!(got, vec![48; 3]);
+}
+
+/// A source over the limits is refused with a clear message before its
+/// pixels are allocated.
+#[test]
+fn oversized_sources_are_refused() {
+    let dir = scratch("oversized");
+    let src = dir.join("public/wide.png");
+    save(&photo(1200, 60, false), &src, ImageFormat::Png);
+    let images = Images::with_options(&dir, &dir.join("public"), Options::default()).with_limits(
+        krate_build::images::SourceLimits {
+            max_side: 1000,
+            max_alloc: 64 << 20,
+        },
+    );
+    let err = images.process_file(&src, 0, 0, 82).unwrap_err();
+    assert!(
+        err.contains("1200x60") && err.contains("at most 1000 px per side"),
+        "{err}"
+    );
+    let ok = Images::with_options(&dir, &dir.join("public"), Options::default())
+        .process_file(&src, 0, 0, 82)
+        .unwrap();
+    assert!(ok.is_some());
+}
