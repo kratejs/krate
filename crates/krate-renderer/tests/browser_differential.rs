@@ -15,7 +15,7 @@
 //! report a matching code instead.
 //!
 //! Every fixture with server markup is probed for adoption, including Suspense.
-//! The observer checks synchronous hydration before deferred updates run.
+//! The observer checks synchronous hydration and the DOM after effects settle.
 //!
 //! Known divergences are listed in tests/fixtures/browser_divergences.json
 //! (fixture to {severity, reason}). Only two kinds may be listed: "P2"
@@ -656,13 +656,47 @@ fn react_browser_differential() {
 
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default)]
-struct Adoption {
+struct AdoptionSnapshot {
     created: Vec<String>,
     removed: Vec<String>,
     attrs: Vec<String>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct Adoption {
+    synchronous: Option<AdoptionSnapshot>,
+    settled: Option<AdoptionSnapshot>,
     errors: Vec<String>,
     diagnostics: Vec<String>,
-    probed: bool,
+}
+
+impl AdoptionSnapshot {
+    fn expected(&self, page: &str, phase: &str) -> bool {
+        if !self.created.is_empty() || !self.attrs.is_empty() {
+            return false;
+        }
+        // The deferred query changes from empty to "a" after hydration.
+        if page == "k/r19/deferred_initial_value" && phase == "settled" {
+            let mut rows = self.removed.clone();
+            rows.sort();
+            return rows == ["<li>banana", "<li>blueberry", "<li>cherry"];
+        }
+        self.removed.is_empty()
+    }
+}
+
+#[test]
+fn deferred_filter_preserves_inputs_in_both_snapshots() {
+    let page = "k/r19/deferred_initial_value";
+    let mut snapshot = AdoptionSnapshot::default();
+    assert!(snapshot.expected(page, "synchronous"));
+    snapshot.removed = ["<li>banana", "<li>blueberry", "<li>cherry"]
+        .map(String::from)
+        .to_vec();
+    assert!(!snapshot.expected(page, "synchronous"));
+    assert!(snapshot.expected(page, "settled"));
+    snapshot.attrs.push("lost input identity or value".into());
+    assert!(!snapshot.expected(page, "settled"));
 }
 
 /// Check server element identity independently of interaction snapshots.
@@ -735,20 +769,17 @@ fn adoption_failures(
                 a.diagnostics
             ));
         }
-        if !a.probed
-            || !a.errors.is_empty()
-            || !a.created.is_empty()
-            || !a.removed.is_empty()
-            || !a.attrs.is_empty()
-        {
-            failures.push(format!(
-                "{}: hydration did not adopt the server markup: created {:?}, removed {:?}, attributes changed {:?}, errors {:?}",
-                &page[2..],
-                a.created,
-                a.removed,
-                a.attrs,
-                a.errors
-            ));
+        if !a.errors.is_empty() {
+            failures.push(format!("{page}: page errors {:?}", a.errors));
+        }
+        for (phase, snapshot) in [("synchronous", a.synchronous), ("settled", a.settled)] {
+            let Some(snapshot) = snapshot else {
+                failures.push(format!("{page}: missing {phase} adoption snapshot"));
+                continue;
+            };
+            if !snapshot.expected(page, phase) {
+                failures.push(format!("{page}: {phase} adoption changes {snapshot:?}"));
+            }
         }
     }
     eprintln!(

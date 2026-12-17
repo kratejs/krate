@@ -44,25 +44,26 @@ const probe = `<script>(() => {
         continue;
       }
       for (const n of m.addedNodes) if (n.nodeType === 1 && !n.__kServer) rec.created.push(name(n));
-      for (const n of m.removedNodes) if (n.nodeType === 1) rec.removed.push(name(n));
+      for (const n of m.removedNodes) if (n.nodeType === 1) rec.removed.push(name(n) + (n.localName === "li" ? n.textContent : ""));
     }
   };
   const observer = new MutationObserver(record);
   const options = { subtree: true, childList: true, attributes: true, attributeOldValue: true };
   observer.observe(root, options);
   observer.observe(document.head, options);
-  window.__kAdoption = () => {
+  window.__kAdoption = (settled = false) => {
     record(observer.takeRecords());
-    observer.disconnect();
+    if (settled) observer.disconnect();
+    const snapshot = { created: [...rec.created], removed: [...rec.removed], attrs: [] };
     for (const [input, value] of inputs) {
-      if (!root.contains(input) || input.value !== value) rec.attrs.push("lost " + name(input) + " identity or value");
+      if (!root.contains(input) || input.value !== value) snapshot.attrs.push("lost " + name(input) + " identity or value");
     }
     for (const [el, attrs] of first) {
       for (const [n, old] of attrs) {
-        if (el.getAttribute(n) !== old) rec.attrs.push(name(el) + " " + n + ": " + old + " -> " + el.getAttribute(n));
+        if (el.getAttribute(n) !== old) snapshot.attrs.push(name(el) + " " + n + ": " + old + " -> " + el.getAttribute(n));
       }
     }
-    return rec;
+    return snapshot;
   };
 })();</script>`;
 
@@ -97,8 +98,11 @@ try {
     await tab.goto(`${base}/${page}/`);
     // Hydration is synchronous in app.js; effects settle in a task or two.
     await tab.waitForTimeout(100);
-    const rec = await tab.evaluate(() => (window.__adopted ?? null));
-    out[page] = { ...(rec || { created: [], removed: [], attrs: [] }), errors, diagnostics, probed: rec !== null };
+    const snapshots = await tab.evaluate(() => ({
+      synchronous: window.__adopted,
+      settled: window.__kAdoption?.(true),
+    }));
+    out[page] = { ...snapshots, errors, diagnostics };
     await tab.close();
   }
 } finally {
