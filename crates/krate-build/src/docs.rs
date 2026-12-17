@@ -1656,18 +1656,24 @@ impl DocsSite {
             "      <main>"
         };
         s.push_str(open);
-        if doc.segments.len() == 1
-            && let Segment::Html(_) = &doc.segments[0]
-        {
+        // A page from a Markdown file keeps each HTML segment in its own
+        // element, also when it is the only one, so every docs page has the
+        // same structure under .md-content; a generated page has one block.
+        if page.synthetic || doc.segments.is_empty() {
             let _ = write!(
                 s,
                 "<div class=\"md-content\" data-pagefind-body dangerouslySetInnerHTML={{{{__html: `{}`}}}} />",
-                krate_markdown::escape::template_literal(&seg_html[0])
+                krate_markdown::escape::template_literal(
+                    seg_html.first().map_or("", String::as_str)
+                )
             );
         } else {
             s.push_str("\n      <div class=\"md-content\" data-pagefind-body>\n");
             for (i, seg) in doc.segments.iter().enumerate() {
                 match seg {
+                    // A segment left empty (its title moved to the slot)
+                    // writes nothing.
+                    Segment::Html(_) if seg_html[i].is_empty() => {}
                     Segment::Html(_) => {
                         let _ = writeln!(
                             s,
