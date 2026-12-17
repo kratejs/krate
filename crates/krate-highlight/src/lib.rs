@@ -43,14 +43,21 @@ struct Entry {
     compiled: OnceLock<Arc<Lexer>>,
 }
 
-/// The lexers and themes.
+/// The lexers and themes. Each is read from the embedded data on first
+/// use: a build that only links the theme stylesheet never parses the
+/// lexers.
+#[derive(Default)]
 pub struct Registry {
+    index: OnceLock<Index>,
+    styles: OnceLock<(Vec<String>, HashMap<String, StyleData>)>,
+}
+
+struct Index {
     classes: Vec<String>,
     class_index: HashMap<String, u16>,
     entries: Vec<Entry>,
     by_name: HashMap<String, usize>,
     by_alias: HashMap<String, usize>,
-    styles: OnceLock<(Vec<String>, HashMap<String, StyleData>)>,
     chroma: String,
     skipped: Vec<String>,
 }
@@ -58,20 +65,13 @@ pub struct Registry {
 impl std::fmt::Debug for Registry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Registry")
-            .field("lexers", &self.entries.len())
+            .field("loaded", &self.index.get().is_some())
             .finish()
     }
 }
 
-impl Default for Registry {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Registry {
-    /// Loads the lexer index (lexers compile on first use).
-    pub fn new() -> Self {
+impl Index {
+    fn load() -> Self {
         let raw = data::gunzip(data::LEXERS_GZ);
         let file: data::LexersFile =
             serde_json::from_slice(&raw).expect("embedded lexer data is valid");
@@ -91,7 +91,7 @@ impl Registry {
                 by_alias.insert(a.to_lowercase(), i);
             }
         }
-        Registry {
+        Index {
             classes: file.classes,
             class_index,
             entries: file
@@ -104,54 +104,66 @@ impl Registry {
                 .collect(),
             by_name,
             by_alias,
-            styles: OnceLock::new(),
             chroma: file.chroma,
             skipped: file.skipped,
         }
     }
+}
+
+impl Registry {
+    /// A registry; the data is read when first needed.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn idx(&self) -> &Index {
+        self.index.get_or_init(Index::load)
+    }
 
     /// The chroma version the data comes from.
     pub fn chroma_version(&self) -> &str {
-        &self.chroma
+        &self.idx().chroma
     }
 
     /// Lexers chroma has that the data leaves out, with the reason.
     pub fn skipped(&self) -> &[String] {
-        &self.skipped
+        &self.idx().skipped
     }
 
     /// The names of the lexers.
     pub fn lexer_names(&self) -> impl Iterator<Item = &str> {
-        self.entries.iter().map(|e| e.data.name.as_str())
+        self.idx().entries.iter().map(|e| e.data.name.as_str())
     }
 
     /// The class of a token (`""` for plain text).
     pub fn class(&self, token: &Token) -> &str {
-        self.classes
+        self.idx()
+            .classes
             .get(token.class as usize)
             .map_or("", String::as_str)
     }
 
     fn class_of(&self, name: &str) -> u16 {
-        self.class_index.get(name).copied().unwrap_or(0)
+        self.idx().class_index.get(name).copied().unwrap_or(0)
     }
 
     /// The lexer chroma's `lexers.Get` finds for a name: by name, alias,
     /// then file extension and file name.
     fn find(&self, name: &str) -> Option<usize> {
+        let ix = self.idx();
         let lower = name.to_lowercase();
-        if let Some(&i) = self
+        if let Some(&i) = ix
             .by_name
             .get(name)
-            .or_else(|| self.by_alias.get(name))
-            .or_else(|| self.by_name.get(&lower))
-            .or_else(|| self.by_alias.get(&lower))
+            .or_else(|| ix.by_alias.get(name))
+            .or_else(|| ix.by_name.get(&lower))
+            .or_else(|| ix.by_alias.get(&lower))
         {
             return Some(i);
         }
         let by_file = |file: &str| -> Option<usize> {
             let mut best: Option<(usize, f32)> = None;
-            for (i, e) in self.entries.iter().enumerate() {
+            for (i, e) in ix.entries.iter().enumerate() {
                 if e.data.filenames.iter().any(|g| glob_match(g, file)) {
                     let p = e.data.priority;
                     match best {
@@ -167,13 +179,10 @@ impl Registry {
             .flatten()
             .collect();
         candidates.sort_by(|a, b| {
-            let (pa, pb) = (
-                self.entries[*a].data.priority,
-                self.entries[*b].data.priority,
-            );
+            let (pa, pb) = (ix.entries[*a].data.priority, ix.entries[*b].data.priority);
             pb.partial_cmp(&pa)
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| self.entries[*a].data.name.cmp(&self.entries[*b].data.name))
+                .then_with(|| ix.entries[*a].data.name.cmp(&ix.entries[*b].data.name))
         });
         candidates.first().copied()
     }
@@ -181,7 +190,8 @@ impl Registry {
     /// The compiled lexer for a name, if chroma has one.
     pub fn lexer(&self, name: &str) -> Option<Arc<Lexer>> {
         let i = self.find(name)?;
-        let e = &self.entries[i];
+        let ix = self.idx();
+        let e = &ix.entries[i];
         Some(
             e.compiled
                 .get_or_init(|| {
@@ -190,7 +200,7 @@ impl Registry {
                         e.data.ensure_nl,
                         e.data.frontmatter,
                         &e.data.rules,
-                        &|c| self.class_index.get(c).copied(),
+                        &|c| ix.class_index.get(c).copied(),
                     ))
                 })
                 .clone(),
@@ -471,6 +481,17 @@ mod tests {
     #[test]
     fn line_ranges() {
         assert_eq!(parse_line_ranges("1, 3-5,x,7-6,0"), vec![(1, 1), (3, 5)]);
+    }
+
+    #[test]
+    fn lexer_index_loads_on_first_use() {
+        let reg = Registry::new();
+        let (theme, unknown) = reg.resolve_theme("", "");
+        assert!(unknown.is_empty());
+        assert!(!reg.theme_css(&theme).is_empty());
+        assert!(reg.index.get().is_none(), "themes alone leave the lexers");
+        assert!(!reg.highlight("let x = 1;", "rust", "", false).is_empty());
+        assert!(reg.index.get().is_some());
     }
 
     #[test]
