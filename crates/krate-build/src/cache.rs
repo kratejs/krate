@@ -42,7 +42,8 @@ use crate::images::{Images, Job};
 use crate::markdown::MarkdownEnv;
 
 /// Bump when the record format or what records mean changes.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+const MISSING: &str = "missing";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct PageRecord {
@@ -92,6 +93,7 @@ pub struct DiskCache {
     content: Option<Arc<ContentProvider>>,
     images: Arc<Images>,
     markdown: Arc<MarkdownEnv>,
+    builtin_inputs: Mutex<BTreeMap<String, BTreeSet<String>>>,
     stats: Mutex<Stats>,
 }
 
@@ -137,6 +139,7 @@ impl DiskCache {
             content,
             images,
             markdown,
+            builtin_inputs: Mutex::default(),
             stats: Mutex::default(),
         }
     }
@@ -157,10 +160,19 @@ impl DiskCache {
         d
     }
 
+    pub(crate) fn record_builtin_input(&self, page: &Page, path: &Path) {
+        self.builtin_inputs
+            .lock()
+            .expect("builtin inputs")
+            .entry(page.html_file.clone())
+            .or_default()
+            .insert(path.to_string_lossy().into_owned());
+    }
+
     fn inputs_valid(&self, inputs: &[(String, String)]) -> bool {
         inputs
             .iter()
-            .all(|(p, d)| self.digest(Path::new(p)).as_deref() == Some(d.as_str()))
+            .all(|(p, d)| self.digest(Path::new(p)).as_deref().unwrap_or(MISSING) == d)
     }
 
     fn object_path(&self, hash: &str) -> PathBuf {
@@ -267,7 +279,13 @@ impl DiskCache {
         page: &Page,
         inputs: &BTreeSet<String>,
     ) -> (Vec<(String, String)>, Vec<Job>) {
-        let mut files: BTreeSet<String> = inputs.clone();
+        let mut files = self
+            .builtin_inputs
+            .lock()
+            .expect("builtin inputs")
+            .remove(&page.html_file)
+            .unwrap_or_default();
+        files.extend(inputs.iter().cloned());
         for i in inputs {
             if krate_bundler::sources::is_markdown(i) {
                 for f in self.markdown.module_inputs(Path::new(i)) {
@@ -281,9 +299,9 @@ impl DiskCache {
         }
         let digests = files
             .into_iter()
-            .filter_map(|f| {
-                let d = self.digest(Path::new(&f))?;
-                Some((f, d))
+            .map(|f| {
+                let d = self.digest(Path::new(&f)).unwrap_or_else(|| MISSING.into());
+                (f, d)
             })
             .collect();
         (digests, jobs)

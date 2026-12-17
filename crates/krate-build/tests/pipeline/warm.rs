@@ -251,3 +251,49 @@ fn published_files_follow_normal_creation_permissions() {
         },
     );
 }
+
+#[test]
+fn local_icon_edit_invalidates_its_page() {
+    fn icon(root: &Path, path: &str) {
+        write(
+            root,
+            "icons/mark.svg",
+            &format!(r#"<svg viewBox="0 0 24 24"><path d="{path}"/></svg>"#),
+        );
+    }
+    warm_build(
+        |root| {
+            icon(root, "M1 2L3 4");
+            write(
+                root,
+                "src/pages/index.tsx",
+                r#"export default function Page(){return <Icon name="mark"/>}"#,
+            );
+        },
+        |root, _| {
+            assert!(read(root, "dist/index.html").contains("M1 2L3 4"));
+            icon(root, "M5 6L7 8");
+        },
+        1,
+        |root, _| assert!(read(root, "dist/index.html").contains("M5 6L7 8")),
+    );
+}
+
+#[test]
+fn newly_available_markdown_image_invalidates_its_page() {
+    const SVG: &str = "<svg><circle r='3'/></svg>";
+    warm_build(
+        |root| write(root, "src/pages/guide.md", "![diagram](../diagram.svg)"),
+        |root, _| {
+            assert!(read(root, "dist/guide/index.html").contains("../diagram.svg"));
+            write(root, "src/diagram.svg", SVG);
+        },
+        1,
+        |root, _| {
+            let url =
+                krate_build::markdown::asset_url(&root.join("src/diagram.svg"), SVG.as_bytes());
+            assert!(read(root, "dist/guide/index.html").contains(&url));
+            assert_eq!(read(&root.join("dist"), url.trim_start_matches('/')), SVG);
+        },
+    );
+}

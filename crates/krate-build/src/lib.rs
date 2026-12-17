@@ -393,6 +393,7 @@ impl Builder {
                 .collect(),
             images: images.clone(),
             icons: icons.clone(),
+            cache: build_cache.clone(),
             highlighter: highlighter.clone(),
             heads: Mutex::default(),
         });
@@ -1281,6 +1282,7 @@ struct Hooks {
     pages: BTreeMap<String, PlannedPage>,
     images: Arc<images::Images>,
     icons: Arc<icons::Icons>,
+    cache: Option<Arc<cache::DiskCache>>,
     /// Final heads by HTML file (for the sitemap's noindex check).
     heads: Mutex<BTreeMap<String, String>>,
     highlighter: Arc<krate_highlight::Registry>,
@@ -1295,7 +1297,15 @@ impl PageHooks for Hooks {
         let file = page.source.to_string_lossy();
         match tag.kind {
             krate_ir::ir::BuiltinKind::Image => self.images.render(tag, &file),
-            krate_ir::ir::BuiltinKind::Icon => self.icons.render(tag, &file),
+            krate_ir::ir::BuiltinKind::Icon => {
+                if let Some(cache) = &self.cache
+                    && let krate_ir::ir::BuiltinData::Icon { name: Some(name) } = tag.data
+                    && let Some(path) = self.icons.local_path(name)
+                {
+                    cache.record_builtin_input(page, &path);
+                }
+                self.icons.render(tag, &file)
+            }
             krate_ir::ir::BuiltinKind::SyntaxHighlight => Ok(self.syntax_highlight(tag)),
             _ => Ok(None),
         }

@@ -178,10 +178,13 @@ impl Host for DocHost<'_> {
     fn image(&self, dest: &str, alt: &str, title: &str) -> Option<String> {
         let rel = relative_image(dest)?;
         let abs = normalize(&self.dir.join(&rel.0));
-        if !abs.starts_with(&self.env.root) || !abs.is_file() {
+        if !abs.starts_with(&self.env.root) {
             return None;
         }
         self.inputs.lock().expect("inputs").push(abs.clone());
+        if !abs.is_file() {
+            return None;
+        }
         if let Some(images) = &self.env.images
             && let Ok(Some(html)) = images.render_local(&abs, alt, title)
         {

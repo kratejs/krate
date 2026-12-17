@@ -166,12 +166,15 @@ impl Icons {
             .clone()
     }
 
+    pub(crate) fn local_path(&self, name: &str) -> Option<PathBuf> {
+        valid_name(name).then(|| self.root.join("icons").join(format!("{name}.svg")))
+    }
+
     fn resolve_uncached(&self, full: &str) -> Result<Icon, String> {
         let Some((set, name)) = full.split_once(':') else {
-            if !valid_name(full) {
-                return Err(format!("invalid local icon name {full:?}"));
-            }
-            let path = self.root.join("icons").join(format!("{full}.svg"));
+            let path = self
+                .local_path(full)
+                .ok_or_else(|| format!("invalid local icon name {full:?}"))?;
             let data = std::fs::read_to_string(&path).map_err(|_| {
                 format!("local icon {full:?} not found (looked for icons/{full}.svg)")
             })?;
