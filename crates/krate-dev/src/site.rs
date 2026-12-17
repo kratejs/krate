@@ -473,16 +473,32 @@ impl Inner {
         *self.pagefind.lock().expect("pagefind") = false;
 
         let pages_dir = self.session.pages_dir();
-        let structural = rescan
-            || paths.iter().any(|p| {
-                p.starts_with(&pages_dir)
-                    && is_route_file(p)
-                    && (!p.exists() || !self.known_source(p))
-            });
+        let mut structural = paths.iter().any(|p| {
+            p.starts_with(&pages_dir) && is_route_file(p) && (!p.exists() || !self.known_source(p))
+        });
         let content_dirs = self.session.content_dirs();
-        let content = paths
+        let mut content = paths
             .iter()
             .any(|p| content_dirs.iter().any(|d| p.starts_with(d)));
+        if rescan {
+            // Lost events may hide added or removed pages, and collection
+            // entries (their files are not recorded per page).
+            let before: Vec<PathBuf> = self
+                .session
+                .routes()
+                .into_iter()
+                .map(|r| r.source)
+                .collect();
+            self.session.rescan();
+            let after: Vec<PathBuf> = self
+                .session
+                .routes()
+                .into_iter()
+                .map(|r| r.source)
+                .collect();
+            structural |= before != after;
+            content |= !content_dirs.is_empty();
+        }
         if structural || content {
             // Running builds may have planned against the old routes.
             for entry in self.entries.lock().expect("entries").map.values_mut() {

@@ -372,3 +372,158 @@ async fn repeated_saves_end_fresh() {
     eprintln!("freshness: last of {saves} saves readable after {fresh:?}");
     dev.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ready_pages_stay_within_the_lru_limits() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = site();
+    let dev = Dev::start_with(dir.path(), |o| {
+        o.limits = krate_dev::Limits {
+            entries: 2,
+            bytes: usize::MAX,
+        }
+    })
+    .await;
+    dev.get("/").await;
+    dev.get("/about/").await;
+    // "/" was used last: /about is the least recently used.
+    dev.get("/").await;
+    dev.get("/blog/a/").await;
+    let st = dev.state().await;
+    assert_eq!(st["evictions"], 1, "{st}");
+    let keys: Vec<&str> = st["pages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["key"].as_str().unwrap())
+        .collect();
+    assert!(
+        keys.contains(&"index.html") && keys.contains(&"blog/a/index.html"),
+        "{keys:?}"
+    );
+    // An evicted page builds again on its next request.
+    let builds = dev.builds().await;
+    assert!(dev.get("/about/").await.body.contains("<h1>about</h1>"));
+    assert_eq!(dev.builds().await, builds + 1);
+    dev.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_idle_warm_up_builds_unvisited_pages() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = site();
+    let dev = Dev::start_with(dir.path(), |o| o.warm = true).await;
+    // Nothing asked for a page: the warm-up builds all five.
+    assert!(
+        eventually(Duration::from_secs(90), || async {
+            let st = dev.state().await;
+            st["pages"].as_array().unwrap().len() == 5
+                && st["pages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|p| p["state"] == "ready")
+        })
+        .await,
+        "{}",
+        dev.state().await
+    );
+    dev.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn site_files_are_written_on_request() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = site();
+    let dev = Dev::start_with(dir.path(), |o| {
+        o.config.seo.base_url = "https://example.com".into();
+    })
+    .await;
+    let map = get(dev.addr, "/sitemap.xml", &[]).await;
+    assert_eq!(map.status, 200, "{}", map.body);
+    for loc in [
+        "https://example.com/about/",
+        "https://example.com/blog/a/",
+        "https://example.com/blog/b/",
+    ] {
+        assert!(map.body.contains(loc), "{loc}: {}", map.body);
+    }
+    // No page was built for it.
+    assert_eq!(dev.builds().await, 0);
+    let robots = get(dev.addr, "/robots.txt", &[]).await;
+    assert_eq!(robots.status, 200);
+    assert!(
+        robots
+            .body
+            .contains("Sitemap: https://example.com/sitemap.xml"),
+        "{}",
+        robots.body
+    );
+    // A new page shows in the next sitemap.
+    write(
+        &dev.root,
+        "src/pages/contact.tsx",
+        "export default function Contact() { return <main><h1>contact</h1></main>; }\n",
+    );
+    assert!(
+        eventually(WAIT, || async {
+            get(dev.addr, "/sitemap.xml", &[])
+                .await
+                .body
+                .contains("https://example.com/contact/")
+        })
+        .await
+    );
+    dev.stop().await;
+}
+
+/// Events the OS dropped: a rescan compares the inputs' digests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rescan_finds_edits_whose_events_were_lost() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = site();
+    // A debounce long enough that the watcher's own batch comes too late.
+    let dev = Dev::start_with(dir.path(), |o| o.debounce = Duration::from_secs(20)).await;
+    let doc = dev.get("/about/").await;
+    dev.get("/blog/a/").await;
+    let mut tab = Stream::open(dev.addr, "/about/", &doc.revision()).await;
+    tab.until("connected", WAIT).await.unwrap();
+    assert!(eventually(WAIT, || async { dev.state().await["subscribers"] == 1 }).await);
+    write(
+        &dev.root,
+        "src/components/Shared.tsx",
+        &SHARED.replace("v1", "lost"),
+    );
+    dev.site.inner().changed(Default::default(), true).await;
+    let (reload, _) = tab
+        .until("reload", Duration::from_secs(10))
+        .await
+        .expect("a reload");
+    assert!(
+        reload.data["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p == "/about")
+    );
+    assert!(dev.get("/about/").await.body.contains("shared-lost"));
+    // Only the page that read the file was dropped.
+    let st = dev.state().await;
+    assert!(
+        st["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["key"] == "blog/a/index.html" && p["state"] == "ready"),
+        "{st}"
+    );
+    dev.stop().await;
+}
