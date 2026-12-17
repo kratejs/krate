@@ -117,6 +117,30 @@ describe('keyed row updates', () => {
   });
 });
 
+describe('rows without markers (k:ID;1)', () => {
+  it('adopts one element per item with the items keys and reorders them', () => {
+    const ul = document.createElement('ul');
+    ul.innerHTML = '<!--k:3;1--><li>a</li><li>b</li><li>a</li><!--/k:3;1-->';
+    const [a, b, a2] = Array.from(ul.children);
+    const [items, setItems] = createSignal(['a', 'b', 'a']);
+    krateBindList(ul.firstChild as Comment, items, (i) => i, (item) => h('li', null, String(item)), 0);
+    expect(Array.from(ul.children)).toEqual([a, b, a2]);
+    setItems(['b', 'a', 'a', 'c']);
+    krateFlushSync();
+    expect(ul.textContent).toBe('baac');
+    expect(ul.children[0]).toBe(b);
+    expect(ul.children[1]).toBe(a);
+  });
+
+  it('renders again when the rows do not match the items', () => {
+    const ul = document.createElement('ul');
+    ul.innerHTML = '<!--k:4;1--><li>x</li><!--/k:4;1-->';
+    const [items] = createSignal(['a', 'b']);
+    krateBindList(ul.firstChild as Comment, items, (i) => i, (item) => h('li', null, String(item)), 0);
+    expect(ul.textContent).toBe('ab');
+  });
+});
+
 describe('keyed hydration and order changes', () => {
   it('adopts an unknown server key by position without stealing an explicit match', () => {
     const ul = document.createElement('ul');

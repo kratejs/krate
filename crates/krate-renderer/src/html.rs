@@ -341,7 +341,22 @@ impl<'f, 'h> Writer<'f, 'h> {
             }
             Node::Cond(c) => self.nodes(c.initial, raw),
             Node::List(l) => {
-                let id = l.region.slot.to_string();
+                let mut id = l.region.slot.to_string();
+                // Rows that are one element each need no markers: the
+                // runtime takes their keys from the items (`;1`).
+                if let Initial::Known(items) = l.items
+                    && !items.is_empty()
+                    && self.text_only == 0
+                    && items.iter().all(|it| single_element(it.nodes))
+                {
+                    id.push_str(";1");
+                    self.marker(&format!("k:{id}"));
+                    for it in items {
+                        self.nodes(it.nodes, raw);
+                    }
+                    self.marker(&format!("/k:{id}"));
+                    return;
+                }
                 self.marker(&format!("k:{id}"));
                 if let Initial::Known(items) = l.items {
                     let mut occurrences = std::collections::HashMap::new();
@@ -539,5 +554,16 @@ mod tests {
             row_key(Some("a\0b\r\n%00--!"), 0),
             "$a%00b%0D\n%2500%2D%2D%21"
         );
+    }
+}
+
+/// Whether nodes render as exactly one element (no text or comment beside
+/// it, no markers of their own around it).
+fn single_element(nodes: Nodes<'_>) -> bool {
+    match nodes {
+        [Node::Element(_)] => true,
+        [Node::Component(i)] => i.boundary.is_none() && single_element(i.body),
+        [Node::Slot(s)] => single_element(s.nodes),
+        _ => false,
     }
 }
