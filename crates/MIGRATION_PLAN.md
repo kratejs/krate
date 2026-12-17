@@ -27,6 +27,16 @@ intact and serve as the live compatibility oracle throughout the migration.
    Go plugin gRPC/SDK (`pluginsdk`), no `go:init`, and no `gohost` bridge. JS
    plugins run via `rquickjs`, and native compiled plugins target WASM
    (`wasmtime` or `wasmi`).
+6. **Parity means meaning, not bytes:** Rust output does not have to match
+   Go's byte for byte. Hashes, code splitting, chunk layout and file names
+   may differ.
+   - The rule: output is the same size or smaller, keeps every behaviour
+     and the same form (rendered DOM, hydration and interactions, URLs and
+     routes, site file contents), and builds faster.
+   - Differential checks compare decoded content, DOM equivalence, browser
+     behaviour, exit codes and diagnostics.
+   - A difference is a defect only when the Rust output is larger or slower,
+     or loses functionality or form.
 
 ---
 
@@ -1046,9 +1056,18 @@ Method:
       clean;
     - Go's browser tests are unchanged (conformance and trimmed runtime
       pass; React differential 173/181, 8 P2).
-  - **Standalone control:** open, needs a decision. It requires published
-    bytes identical to Go's, but Rust's layout differs by design
-    (`assets/*-hash.js`, extra `.br`/`.gz`, `.krate/publish.json`).
+  - **Standalone control:** open. It requires published bytes identical to
+    Go's, but Rust's layout differs by design (`assets/*-hash.js`, extra
+    `.br`/`.gz`, `.krate/publish.json`). Per principle 6 it needs a semantic
+    mode for Go-vs-Rust runs, comparing:
+    - decoded site files;
+    - route sets;
+    - DOM equivalence;
+    - exit codes and diagnostics.
+
+    Byte mode stays for Go-vs-Go baselines. Keeping the previous `dist`
+    after a failed build, where Go empties it, is acceptable: no
+    functionality is lost.
     - With the `check` stage skipped, exit codes, unchanged inputs and
       messages match on 10 of 11 stages.
     - Still different: `krate check` (Stage 11), the invalid-content
