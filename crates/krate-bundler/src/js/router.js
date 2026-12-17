@@ -129,6 +129,8 @@ async function start() {
     if (key == null) {
       key = ++sequence;
       history.replaceState({ ...history.state, krateEntry: key }, '');
+    } else {
+      sequence = Math.max(sequence, key);
     }
     if (current.pathname !== next.pathname || current.search !== next.search) {
       navigate(next, false, key);

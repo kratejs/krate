@@ -850,7 +850,8 @@ fn history_cancels_stale_fetch_and_restores_scroll_and_focus() {
             {"eval":"sessionStorage.entry = history.state.krateEntry, true","is":true},
             {"reload":true},
             {"eval":"String(history.state.krateEntry) === sessionStorage.entry","is":true},
-            {"eval":"document.querySelector('#jump').click(), history.state.krateEntry > Number(sessionStorage.entry)","is":true}
+            {"eval":"new Promise(resolve => { addEventListener('popstate', () => resolve(history.state.krateEntry > Number(sessionStorage.entry)), { once: true }); history.forward(); })","is":true},
+            {"eval":"sessionStorage.entry = history.state.krateEntry, document.querySelector('#jump').click(), history.state.krateEntry > Number(sessionStorage.entry)","is":true}
         ]}]),
     );
     assert_clean(&result);
