@@ -72,7 +72,7 @@ impl RouteFile {
 #[derive(Debug, Default)]
 pub struct Scan {
     pub routes: Vec<RouteFile>,
-    /// Markdown pages: built by a later stage.
+    /// Markdown and MDX pages (also in `routes`).
     pub markdown: Vec<PathBuf>,
     /// Files that look like pages but are not built here (endpoints,
     /// route handlers, metadata routes), with the reason.
@@ -123,11 +123,11 @@ pub fn scan(pages_dir: &Path) -> Scan {
         let Some((stem, ext)) = file_name.rsplit_once('.') else {
             continue;
         };
-        if ext == "md" || ext == "mdx" {
+        let markdown = ext == "md" || ext == "mdx";
+        if markdown {
             out.markdown.push(f.clone());
-            continue;
         }
-        if !SCRIPT_EXTENSIONS.contains(&ext) || file_name.ends_with(".d.ts") {
+        if !(markdown || SCRIPT_EXTENSIONS.contains(&ext)) || file_name.ends_with(".d.ts") {
             continue;
         }
         if stem.starts_with('_') || matches!(stem, "loading" | "template") {
@@ -255,6 +255,17 @@ fn layouts_of(file: &Path, pages_dir: &Path) -> Vec<PathBuf> {
     }
     layouts.reverse();
     layouts
+}
+
+/// The layouts of the pages directory's root (a generated page that asks
+/// for the site's root layout gets these).
+pub fn root_layouts(pages_dir: &Path) -> Vec<PathBuf> {
+    LAYOUT_NAMES
+        .iter()
+        .map(|n| pages_dir.join(n))
+        .find(|p| p.is_file())
+        .into_iter()
+        .collect()
 }
 
 /// Whether a `.ts`/`.js` file in the pages directory default-exports
@@ -480,6 +491,7 @@ mod tests {
                 ),
                 ("blog/index".into(), "/blog".into(), PageKind::Page, 2),
                 ("index".into(), "/".into(), PageKind::Page, 1),
+                ("notes".into(), "/notes".into(), PageKind::Page, 1),
             ]
         );
         assert_eq!(s.markdown.len(), 1);

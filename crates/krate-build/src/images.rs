@@ -201,8 +201,8 @@ impl Processed {
 }
 
 /// A source of an `<Image>` and how to show it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-struct Job {
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Job {
     /// The canonical source path.
     path: PathBuf,
     /// The requested width and height (0 when not given).
@@ -222,6 +222,8 @@ pub struct Images {
     /// Allowed remote hosts.
     remote_hosts: Vec<String>,
     jobs: Mutex<BTreeMap<Job, Slot>>,
+    /// The sources each page file showed (for cached pages).
+    used_by: Mutex<BTreeMap<String, BTreeSet<Job>>>,
     hits: Mutex<BTreeSet<Job>>,
     /// Cache records read or written by this build.
     records: Mutex<BTreeSet<String>>,
@@ -279,6 +281,7 @@ impl Images {
             opts,
             remote_hosts: Vec::new(),
             jobs: Mutex::default(),
+            used_by: Mutex::default(),
             hits: Mutex::default(),
             records: Mutex::default(),
             cache_cap: 2 << 30,
@@ -419,6 +422,12 @@ impl Images {
                 req: (req_w, req_h),
                 quality,
             };
+            self.used_by
+                .lock()
+                .expect("image uses")
+                .entry(file.to_owned())
+                .or_default()
+                .insert(job.clone());
             match self.process(&job) {
                 Ok(Some(p)) => Some(p),
                 Ok(None) => None,
@@ -565,6 +574,112 @@ impl Images {
         push_attrs(&mut out, &img_attrs);
         out.push_str("/></picture>");
         Ok(Some(out))
+    }
+
+    /// The markup of a Markdown image whose file is local (beside the
+    /// document): a `<picture>` of variants, as for `<Image>`. None when
+    /// the file is not a raster image the pipeline resizes (the caller
+    /// publishes it as it is).
+    pub fn render_local(
+        &self,
+        path: &Path,
+        alt: &str,
+        title: &str,
+    ) -> Result<Option<String>, String> {
+        if self.opts.unoptimized || is_passthrough(&path.to_string_lossy()) {
+            return Ok(None);
+        }
+        let path = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+        let Some(p) = self.process(&Job {
+            path,
+            req: (0, 0),
+            quality: self.opts.quality,
+        })?
+        else {
+            return Ok(None);
+        };
+        let Some(fallback) = p.fallback() else {
+            return Ok(None);
+        };
+        let Some(largest) = fallback.variants.iter().max_by_key(|v| v.width) else {
+            return Ok(None);
+        };
+        let (w, h) = (p.width, p.height);
+        let srcset = |set: &VariantSet| srcset(&self.base_path, set);
+        let sizes = self.opts.sizes.clone();
+        let mut style = vec![
+            "max-width:100%".to_owned(),
+            "height:auto".to_owned(),
+            format!("aspect-ratio:{w}/{h}"),
+        ];
+        if self.opts.placeholder
+            && let Some(ph) = &p.placeholder
+        {
+            style.push(format!("background-image:url({ph})"));
+            style.push("background-size:cover".into());
+            style.push("background-position:center".into());
+        }
+        let mut img: Vec<(String, String)> = vec![
+            (
+                "src".into(),
+                format!("{}/_krate/images/{}", self.base_path, largest.file),
+            ),
+            ("alt".into(), alt.to_owned()),
+            ("loading".into(), "lazy".into()),
+            ("decoding".into(), "async".into()),
+            ("width".into(), w.to_string()),
+            ("height".into(), h.to_string()),
+            ("style".into(), style.join(";")),
+            ("srcset".into(), srcset(fallback)),
+            ("sizes".into(), sizes.clone()),
+        ];
+        if !title.is_empty() {
+            img.push(("title".into(), title.to_owned()));
+        }
+        let mut out = String::from("<picture>");
+        for set in &p.sets {
+            let _ = write!(
+                out,
+                "<source type=\"{}\" srcset=\"{}\" sizes=\"{}\"/>",
+                set.format.mime(),
+                escape::html_attr(&srcset(set)),
+                escape::html_attr(&sizes)
+            );
+        }
+        out.push_str("<img");
+        push_attrs(&mut out, &img);
+        out.push_str("/></picture>");
+        Ok(Some(out))
+    }
+
+    /// The sources a page file showed in this build.
+    pub fn jobs_of(&self, file: &str) -> Vec<Job> {
+        self.used_by
+            .lock()
+            .expect("image uses")
+            .get(file)
+            .map(|s| s.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Processes the sources of a page that comes from the cache, so its
+    /// variants are published (from the variant cache: nothing is
+    /// decoded).
+    pub fn replay(&self, file: &str, jobs: &[Job]) {
+        for job in jobs {
+            self.used_by
+                .lock()
+                .expect("image uses")
+                .entry(file.to_owned())
+                .or_default()
+                .insert(job.clone());
+            let _ = self.process(job);
+        }
+    }
+
+    /// A job's source file.
+    pub fn job_path(job: &Job) -> &Path {
+        &job.path
     }
 
     /// The file of a public-directory URL, inside the public directory.

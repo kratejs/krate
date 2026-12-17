@@ -17,7 +17,7 @@ const C_BOLD: &str = "\x1b[1m";
 const C_DIM: &str = "\x1b[90m";
 const C_RESET: &str = "\x1b[0m";
 
-const USAGE: &str = "Usage: krate build [dir] [--config <path>] [--out-dir <path>] [--mode <name>] [--precompress] [--no-summary] [--keep-going] [--replace-out-dir]\n\nCompile the project to static output.\nPrints a per-route size table (gzip); --no-summary hides it. --keep-going publishes the pages that built when others failed (the build still fails).\nThe output directory is only replaced when a Krate build wrote it; --replace-out-dir allows replacing another directory (its dotfiles are kept).\nFiles in the output that no build wrote (.git, CNAME) are kept.\n";
+const USAGE: &str = "Usage: krate build [dir] [--config <path>] [--out-dir <path>] [--mode <name>] [--precompress] [--no-summary] [--keep-going] [--replace-out-dir] [--profile]\n\nCompile the project to static output.\n--profile prints the time of each stage, what the build cache reused and what changed in the output.\nPrints a per-route size table (gzip); --no-summary hides it. --keep-going publishes the pages that built when others failed (the build still fails).\nThe output directory is only replaced when a Krate build wrote it; --replace-out-dir allows replacing another directory (its dotfiles are kept).\nFiles in the output that no build wrote (.git, CNAME) are kept.\n";
 
 pub fn run(argv: &[String]) -> ExitCode {
     if argv.iter().skip(1).any(|a| a == "--help" || a == "-h") {
@@ -27,9 +27,10 @@ pub fn run(argv: &[String]) -> ExitCode {
     let keep_going = argv.iter().any(|a| a == "--keep-going");
     let replace_out_dir = argv.iter().any(|a| a == "--replace-out-dir");
     let no_summary = argv.iter().any(|a| a == "--no-summary");
+    let profile = argv.iter().any(|a| a == "--profile");
     let args: Vec<String> = argv
         .iter()
-        .filter(|a| *a != "--keep-going" && *a != "--replace-out-dir")
+        .filter(|a| *a != "--keep-going" && *a != "--replace-out-dir" && *a != "--profile")
         .cloned()
         .collect();
     let loaded = match load_command(&Invocation::from_process(args)) {
@@ -62,9 +63,21 @@ pub fn run(argv: &[String]) -> ExitCode {
                     krate_diag::format_diagnostics(&report.diagnostics)
                 );
             }
-            if std::env::var("KRATE_BUILD_TIMINGS").is_ok_and(|v| !v.is_empty()) {
+            if profile || std::env::var("KRATE_BUILD_TIMINGS").is_ok_and(|v| !v.is_empty()) {
                 for (stage, t) in &report.timings {
                     println!("  {C_DIM}{stage}: {t:.1?}{C_RESET}");
+                }
+            }
+            if profile {
+                match &report.cache {
+                    Some(c) => println!(
+                        "  build cache: {} hit / {} miss ({} modules, {} bundles reused)",
+                        c.page_hits, c.page_misses, c.module_hits, c.bundle_hits
+                    ),
+                    None => println!("  build cache: off (KRATE_NO_BUILD_CACHE)"),
+                }
+                if let Some((a, c, r)) = report.changes {
+                    println!("  changes: {a} added, {c} changed, {r} removed");
                 }
             }
             if !no_summary {

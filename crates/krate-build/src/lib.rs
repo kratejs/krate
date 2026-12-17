@@ -23,9 +23,14 @@
 //! and every run. Nothing is global: two builds in one process share
 //! nothing.
 
+pub mod cache;
+pub mod changes;
+pub mod content;
+pub mod docs;
 pub mod document;
 pub mod icons;
 pub mod images;
+pub mod markdown;
 pub mod precompress;
 pub mod public;
 pub mod routes;
@@ -87,6 +92,10 @@ pub struct BuildReport {
     /// Error diagnostics (with `keep_going`; without it any error fails
     /// the build). A build with errors exits 1 even when it published.
     pub errors: usize,
+    /// What the build cache served, when it was on.
+    pub cache: Option<cache::Stats>,
+    /// The output's change report (`.krate/changes.json`).
+    pub changes: Option<(usize, usize, usize)>,
 }
 
 impl BuildReport {
@@ -254,20 +263,77 @@ impl Builder {
         let pages_dir = app.pages_dir.clone();
         let scan = routes::scan(&pages_dir);
         diagnostics.extend(scan.diagnostics.iter().cloned());
-        if !scan.markdown.is_empty() {
+
+        // Markdown, code highlighting and content collections.
+        let images = Arc::new(images::Images::new(
+            &self.root,
+            &self.public_dir(),
+            &self.config,
+        ));
+        let highlighter = Arc::new(krate_highlight::Registry::new());
+        let md_env = Arc::new(markdown::MarkdownEnv::new(
+            &self.config,
+            &self.root,
+            highlighter.clone(),
+            Some(images.clone()),
+        ));
+        for name in &md_env.unknown_themes {
             diagnostics.push(
-                Diagnostic::error(format!(
-                    "{} Markdown page(s) are not built yet (krate-rs builds Markdown from Stage 8): {}",
-                    scan.markdown.len(),
-                    scan.markdown
-                        .iter()
-                        .map(|p| self.rel(p))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ))
-                .with_severity(Severity::Warning),
+                Diagnostic::error(format!("markdown.codeTheme {name:?} is not a known theme"))
+                    .with_severity(Severity::Warning)
+                    .with_hint(
+                        "use a chroma theme name such as github, github-dark, dracula or nord",
+                    ),
             );
         }
+        let collections = content::collections(&self.config);
+        let content = if collections.is_empty() {
+            None
+        } else {
+            let (c, d) = content::Content::load(&self.root, &collections, &md_env);
+            diagnostics.extend(d);
+            Some(Arc::new(c))
+        };
+        if let Some(c) = &content {
+            self.write_content_types(c)?;
+        }
+        let provider = content
+            .clone()
+            .map(|c| Arc::new(content::ContentProvider::new(c)));
+        app.module_source = Some(Arc::new(markdown::MarkdownModules(md_env.clone())));
+        app.hosts = provider
+            .clone()
+            .map(|p| p as Arc<dyn krate_bundler::HostProvider>);
+        app.code_css = self
+            .config
+            .markdown
+            .code_highlight
+            .then(|| md_env.theme_css());
+        let build_cache = (!cache::disabled()).then(|| {
+            Arc::new(cache::DiskCache::open(
+                &self.root,
+                cache::identity(&self.root, &app.runtime_dist, &self.config),
+                provider.clone(),
+                images.clone(),
+                md_env.clone(),
+            ))
+        });
+        app.cache = build_cache
+            .clone()
+            .map(|c| c as Arc<dyn krate_bundler::BuildCache>);
+        // The docs plugin's pages, generated as page modules.
+        let mut route_files = scan.routes.clone();
+        let docs_site = match docs::DocsOptions::from_config(&self.config) {
+            Some(opts) => {
+                let (site, generated) =
+                    self.docs_site(opts, content.as_deref(), &md_env, &mut diagnostics)?;
+                route_files.extend(generated);
+                Some(site)
+            }
+            None => None,
+        };
+        timings.push(("content", t.elapsed()));
+        let t = Instant::now();
         if self.config.sourcemap {
             diagnostics.push(
                 Diagnostic::error(
@@ -285,7 +351,7 @@ impl Builder {
                 .with_hint("use a build with the avif feature (the default)"),
             );
         }
-        let planned = self.plan_pages(&scan.routes, &app, &mut diagnostics);
+        let planned = self.plan_pages(&route_files, &app, &mut diagnostics);
         if planned.is_empty() {
             diagnostics.push(Diagnostic::error(format!(
                 "no pages in {}",
@@ -317,11 +383,6 @@ impl Builder {
         }
         timings.push(("public", t.elapsed()));
 
-        let images = Arc::new(images::Images::new(
-            &self.root,
-            &self.public_dir(),
-            &self.config,
-        ));
         let icons = Arc::new(icons::Icons::new(&self.root));
         let hooks = Arc::new(Hooks {
             shell: Shell::from_config(&self.config).with_public_dir(self.public_dir()),
@@ -331,6 +392,7 @@ impl Builder {
                 .collect(),
             images: images.clone(),
             icons: icons.clone(),
+            highlighter: highlighter.clone(),
             heads: Mutex::default(),
         });
         app.out_dir = staging.clone();
@@ -343,6 +405,7 @@ impl Builder {
             Some(n) => build_app(&app, &RolldownBundler::with_threads(n))?,
             None => build_app(&app, &RolldownBundler)?,
         };
+        let (report_hits, report_misses) = (output.cache_hits, output.cache_misses);
         timings.push(("pages", t.elapsed()));
         timings.extend(output.timings.iter().map(|(n, d)| (*n, *d)));
         diagnostics.extend(output.diagnostics.iter().cloned());
@@ -366,6 +429,18 @@ impl Builder {
         let image_report = images
             .write_variants(&staging)
             .map_err(|e| vec![Diagnostic::error(format!("writing image variants: {e}"))])?;
+        // Local files Markdown documents show, at their hashed URLs.
+        for (url, src) in md_env.assets() {
+            let dest = staging.join(url.trim_start_matches('/'));
+            let bytes = std::fs::read(&src).map_err(|e| {
+                vec![Diagnostic::error(format!(
+                    "reading {}: {e}",
+                    self.rel(&src)
+                ))]
+            })?;
+            precompress::write_atomic(&dest, &bytes)
+                .map_err(|e| vec![Diagnostic::error(format!("writing {url}: {e}"))])?;
+        }
         timings.push(("images", t.elapsed()));
 
         let routes: Vec<BuiltRoute> = planned
@@ -383,8 +458,41 @@ impl Builder {
 
         let t = Instant::now();
         let heads = hooks.heads.lock().expect("heads").clone();
+        if let Some((site, search_js)) = &docs_site {
+            let write = |rel: &str, text: &str| -> Result<(), BuildFailure> {
+                precompress::write_atomic(&staging.join(rel), text.as_bytes())
+                    .map_err(|e| vec![Diagnostic::error(format!("writing {rel}: {e}"))].into())
+            };
+            write("docs/data/sidebar.json", &site.sidebar_json())?;
+            write(
+                "docs/data/search-index.json",
+                &site.search_index(&site::base_url_path(&self.config)),
+            )?;
+            if let Some((js, url)) = search_js {
+                let name = url.rsplit('/').next().unwrap_or("search.js");
+                write(&format!("docs/search/{name}"), js)?;
+                write("docs/search/search.css", docs::DocsSite::search_css())?;
+            }
+        }
+        self.write_feeds(
+            &staging,
+            docs_site.as_ref().map(|d| &d.0),
+            content.as_deref(),
+            &md_env,
+            &mut diagnostics,
+        )?;
         self.write_site_files(&staging, &routes, &heads, &public_files, &mut diagnostics)?;
-        write_manifest(&staging, &routes, &output)?;
+        let static_only: Vec<String> = route_files
+            .iter()
+            .filter(|r| r.is_dynamic() && matches!(r.kind, PageKind::Page))
+            .filter(|r| {
+                !routes
+                    .iter()
+                    .any(|b| b.template && b.source == self.rel(&r.source))
+            })
+            .map(|r| r.pattern.clone())
+            .collect();
+        write_manifest(&staging, &routes, &output, &static_only)?;
         timings.push(("site files", t.elapsed()));
         // Any error fails the build and keeps the previous output, unless
         // the caller asked to publish what built.
@@ -412,7 +520,31 @@ impl Builder {
         timings.push(("precompress", t.elapsed()));
 
         let t = Instant::now();
-        generation.publish()?;
+        // The change report names every file but itself; it is written
+        // once the file list is final.
+        let out_rel = changes::out_rel(&self.root, &self.out_dir());
+        precompress::write_atomic(&staging.join(changes::FILE), b"{}\n")
+            .map_err(|e| vec![Diagnostic::error(format!("writing the change report: {e}"))])?;
+        let mut published_digests = None;
+        let mut change_counts = None;
+        generation.publish_with(|dir| {
+            let current = changes::hash_output(dir, &out_rel)?;
+            let report = changes::report(&self.root, &out_rel, &current);
+            change_counts = Some((
+                report.added.len(),
+                report.changed.len(),
+                report.removed.len(),
+            ));
+            precompress::write_atomic(&dir.join(changes::FILE), report.to_json().as_bytes())?;
+            published_digests = Some(current);
+            Ok(())
+        })?;
+        if let Some(d) = published_digests {
+            let _ = changes::save(&self.root, &out_rel, d);
+        }
+        if let Some(c) = &build_cache {
+            c.finish();
+        }
         timings.push(("publish", t.elapsed()));
         diagnostics
             .sort_by(|a, b| (&a.file, a.line, &a.message).cmp(&(&b.file, b.line, &b.message)));
@@ -426,7 +558,265 @@ impl Builder {
             timings,
             failed,
             errors,
+            cache: build_cache.map(|c| {
+                let mut s = c.stats();
+                s.page_hits = report_hits;
+                s.page_misses = report_misses;
+                s
+            }),
+            changes: change_counts,
         })
+    }
+
+    /// The docs plugin's site, and its pages as route files (their modules
+    /// written under `.krate/gen/docs`).
+    #[allow(clippy::type_complexity)]
+    fn docs_site(
+        &self,
+        opts: docs::DocsOptions,
+        content: Option<&content::Content>,
+        env: &markdown::MarkdownEnv,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Result<((docs::DocsSite, Option<(String, String)>), Vec<RouteFile>), BuildFailure> {
+        let dir = self.root.join(&opts.content_dir);
+        let entries = match content.and_then(|c| c.entries_in(&dir)) {
+            Some(e) => e.to_vec(),
+            None => {
+                let (e, d) = content::Content::load_entries(&self.root, &dir, env);
+                diagnostics.extend(d);
+                e
+            }
+        };
+        let git = if opts.last_updated {
+            git_lastmods(&self.root, &dir)
+        } else {
+            BTreeMap::new()
+        };
+        let site = docs::DocsSite::new(opts, &entries, &self.root, &git);
+        let base = site::base_url_path(&self.config);
+        let search = site.opts.search.enabled.then(|| site.search_script(&base));
+        let style = site::UrlStyle::from_config(&self.config);
+        let cx = docs::GenContext {
+            root: &self.root,
+            heading_anchors: self.config.markdown.heading_anchors,
+            search_url: search.as_ref().map(|(_, u)| u.clone()),
+            origin: style.origin.clone(),
+            base_path: base.clone(),
+            feeds: self.feed_links(),
+            math: self.config.markdown.math,
+            mermaid: self.config.markdown.mermaid,
+        };
+        let generated = site
+            .generate(&cx)
+            .map_err(|e| vec![Diagnostic::error(format!("writing the docs pages: {e}"))])?;
+        // Generated modules of pages that no longer exist go.
+        let keep: std::collections::BTreeSet<PathBuf> =
+            generated.iter().map(|g| g.source.clone()).collect();
+        remove_stale(&docs::gen_dir(&self.root).join("docs"), &keep);
+        let pages_dir = self.pages_dir();
+        let routes = generated
+            .into_iter()
+            .map(|g| RouteFile {
+                rel: format!("krate-docs{}", g.path.trim_end_matches('/')),
+                kind: PageKind::Page,
+                pattern: g.path.trim_end_matches('/').to_owned(),
+                layouts: if g.root_layout {
+                    routes::root_layouts(&pages_dir)
+                } else {
+                    Vec::new()
+                },
+                source: g.source,
+            })
+            .collect();
+        Ok(((site, search), routes))
+    }
+
+    /// The feed links docs pages advertise: (href, type, title).
+    fn feed_links(&self) -> Vec<(String, String, String)> {
+        let Some(o) = site::plugin_options(&self.config, "feed") else {
+            return Vec::new();
+        };
+        let get = |k: &str| o.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        let mut base = self.config.seo.base_url.trim_end_matches('/').to_owned();
+        if base.is_empty() {
+            base = get("baseUrl").trim_end_matches('/').to_owned();
+        }
+        if base.is_empty() {
+            return Vec::new();
+        }
+        let site_base = feed_site_base(&base, &site::base_url_path(&self.config));
+        let kind = match get("type").to_lowercase().as_str() {
+            "" => "all".to_owned(),
+            k => k.to_owned(),
+        };
+        let mut out = Vec::new();
+        for (k, file, ty, title) in [
+            ("rss", "/feed.xml", "application/rss+xml", "RSS"),
+            ("atom", "/atom.xml", "application/atom+xml", "Atom"),
+            ("json", "/feed.json", "application/feed+json", "JSON Feed"),
+        ] {
+            if kind == k || kind == "all" {
+                out.push((
+                    format!("{site_base}{file}"),
+                    ty.to_owned(),
+                    title.to_owned(),
+                ));
+            }
+        }
+        out
+    }
+
+    /// The feed plugin's RSS, Atom and JSON feeds of the docs pages.
+    fn write_feeds(
+        &self,
+        out: &Path,
+        docs_site: Option<&docs::DocsSite>,
+        content: Option<&content::Content>,
+        env: &markdown::MarkdownEnv,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Result<(), BuildFailure> {
+        let Some(o) = site::plugin_options(&self.config, "feed") else {
+            return Ok(());
+        };
+        let get = |k: &str| o.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        let mut base = get("baseUrl").trim_end_matches('/').to_owned();
+        if base.is_empty() {
+            base = self.config.seo.base_url.trim_end_matches('/').to_owned();
+        }
+        if base.is_empty() {
+            diagnostics.push(Diagnostic::error(
+                "feed plugin requires option \"baseUrl\" (e.g. https://example.com) or seo.baseUrl in config",
+            ));
+            return Ok(());
+        }
+        let docs_opts = docs::DocsOptions::from_config(&self.config);
+        let mut content_dir = get("contentDir");
+        if content_dir.is_empty() {
+            content_dir = docs_opts
+                .as_ref()
+                .map_or_else(|| "src/content/docs".to_owned(), |d| d.content_dir.clone());
+        }
+        let mut title = get("title");
+        if title.is_empty() {
+            title = docs_opts
+                .as_ref()
+                .map(|d| d.title.clone())
+                .unwrap_or_default();
+        }
+        if title.is_empty() {
+            title = self.config.seo.site_name.clone();
+        }
+        if title.is_empty() {
+            title = "Feed".into();
+        }
+        let mut description = get("description");
+        if description.is_empty() {
+            description = self.config.seo.description.clone();
+        }
+        let language = Some(get("language"))
+            .filter(|l| !l.is_empty())
+            .unwrap_or_else(|| "en".into());
+        let count = o
+            .get("count")
+            .and_then(serde_json::Value::as_u64)
+            .filter(|c| *c > 0)
+            .unwrap_or(20) as usize;
+        let mut prefix = get("pathPrefix");
+        if prefix.is_empty() {
+            prefix = docs::BASE.into();
+        }
+        let prefix = format!("/{}", prefix.trim_matches('/'));
+        // The pages: the docs site's when it reads the same directory.
+        let dir = self.root.join(&content_dir);
+        let owned;
+        let pages: &[docs::DocPage] = match docs_site {
+            Some(d) if self.root.join(&d.opts.content_dir) == dir => &d.pages,
+            _ => {
+                let entries = match content.and_then(|c| c.entries_in(&dir)) {
+                    Some(e) => e.to_vec(),
+                    None => content::Content::load_entries(&self.root, &dir, env).0,
+                };
+                let opts = docs_opts.clone().unwrap_or_default();
+                owned = docs::DocsSite::new(
+                    opts,
+                    &entries,
+                    &self.root,
+                    &git_lastmods(&self.root, &dir),
+                )
+                .pages;
+                &owned
+            }
+        };
+        let style = site::UrlStyle::from_config(&self.config);
+        let mut feed = site::Feed {
+            site: feed_site_base(&base, &style.base_path),
+            title,
+            description,
+            language,
+            items: Vec::new(),
+            now: format!("{}T00:00:00Z", build_day()),
+        };
+        for p in pages.iter().filter(|p| !p.draft) {
+            let path = match p.path.as_str() {
+                "index" => format!("{prefix}/"),
+                other => format!(
+                    "{prefix}/{}/",
+                    other.strip_suffix("/index").unwrap_or(other)
+                ),
+            };
+            let date = if p.date.is_empty() {
+                &p.updated
+            } else {
+                &p.date
+            };
+            feed.items.push(site::FeedItem {
+                title: p.title.clone(),
+                url: style.canonical(&base, &path),
+                summary: p.description.clone(),
+                date: if date.is_empty() {
+                    String::new()
+                } else {
+                    docs::rfc3339(date)
+                },
+                updated: if p.updated.is_empty() {
+                    String::new()
+                } else {
+                    docs::rfc3339(&p.updated)
+                },
+            });
+        }
+        feed.sort_and_limit(count);
+        let kind = match get("type").to_lowercase().as_str() {
+            "" => "all".to_owned(),
+            k => k.to_owned(),
+        };
+        let write = |rel: &str, text: &str| -> Result<(), BuildFailure> {
+            precompress::write_atomic(&out.join(rel), text.as_bytes())
+                .map_err(|e| vec![Diagnostic::error(format!("writing {rel}: {e}"))].into())
+        };
+        if kind == "rss" || kind == "all" {
+            write("feed.xml", &feed.rss())?;
+        }
+        if kind == "atom" || kind == "all" {
+            write("atom.xml", &feed.atom())?;
+        }
+        if kind == "json" || kind == "all" {
+            write("feed.json", &feed.json())?;
+        }
+        Ok(())
+    }
+
+    /// `.krate/types/content.d.ts` and the ambient `krate/content`
+    /// declaration beside the sources (`src/krate-content.d.ts`).
+    fn write_content_types(&self, c: &content::Content) -> Result<(), BuildFailure> {
+        write_if_changed(&self.root.join(".krate/types/content.d.ts"), &c.types_dts())?;
+        let src = self.root.join("src");
+        let ambient = if src.is_dir() {
+            src.join("krate-content.d.ts")
+        } else {
+            self.root.join("krate-content.d.ts")
+        };
+        write_if_changed(&ambient, &c.module_dts())
     }
 
     /// A path relative to the project root, with `/`.
@@ -719,6 +1109,13 @@ struct ModuleInfo {
 }
 
 fn page_module_info(path: &Path) -> ModuleInfo {
+    // A Markdown page is static.
+    if krate_bundler::sources::is_markdown(&path.to_string_lossy()) {
+        return ModuleInfo {
+            mode: "ssg".into(),
+            ..Default::default()
+        };
+    }
     let Ok(src) = std::fs::read_to_string(path) else {
         return ModuleInfo {
             mode: "ssg".into(),
@@ -747,6 +1144,7 @@ struct Hooks {
     icons: Arc<icons::Icons>,
     /// Final heads by HTML file (for the sitemap's noindex check).
     heads: Mutex<BTreeMap<String, String>>,
+    highlighter: Arc<krate_highlight::Registry>,
 }
 
 impl PageHooks for Hooks {
@@ -759,6 +1157,7 @@ impl PageHooks for Hooks {
         match tag.kind {
             krate_ir::ir::BuiltinKind::Image => self.images.render(tag, &file),
             krate_ir::ir::BuiltinKind::Icon => self.icons.render(tag, &file),
+            krate_ir::ir::BuiltinKind::SyntaxHighlight => Ok(self.syntax_highlight(tag)),
             _ => Ok(None),
         }
     }
@@ -780,10 +1179,54 @@ impl PageHooks for Hooks {
     }
 }
 
+impl Hooks {
+    /// `<SyntaxHighlight>` with code known at build time: chroma's token
+    /// markup in `<pre class="chroma">`.
+    fn syntax_highlight(&self, tag: &krate_ir::ir::Builtin<'_>) -> Option<String> {
+        let krate_ir::ir::BuiltinData::Code {
+            lang,
+            code,
+            highlight,
+        } = tag.data
+        else {
+            return None;
+        };
+        let code = code?.trim();
+        let lines = highlight.unwrap_or("");
+        let lang = lang.unwrap_or("");
+        if lang.is_empty() {
+            return Some(format!(
+                "<pre><code>{}</code></pre>",
+                krate_markdown::escape::html(code)
+            ));
+        }
+        let marked = self
+            .highlighter
+            .highlight(code, lang, lines, highlight.is_some());
+        let attr = if lines.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " data-highlight-lines=\"{}\"",
+                krate_markdown::escape::attr(lines)
+            )
+        };
+        Some(format!(
+            "<pre class=\"chroma\"{attr}><code class=\"language-{}\">{marked}</code></pre>",
+            krate_markdown::escape::attr(lang)
+        ))
+    }
+}
+
 /// `.krate/manifest.json` in the output: what a server needs to serve the
 /// build (routes, their files and modes, fallback templates, status pages,
 /// server bundles).
-fn write_manifest(out: &Path, routes: &[BuiltRoute], app: &AppOutput) -> Result<(), BuildFailure> {
+fn write_manifest(
+    out: &Path,
+    routes: &[BuiltRoute],
+    app: &AppOutput,
+    static_only: &[String],
+) -> Result<(), BuildFailure> {
     let mut pages = Vec::new();
     let mut templates = Vec::new();
     let mut status = Vec::new();
@@ -815,11 +1258,40 @@ fn write_manifest(out: &Path, routes: &[BuiltRoute], app: &AppOutput) -> Result<
         "templates": templates,
         "statusPages": status,
         "serverBundles": server,
+        "staticOnlyRoutes": static_only,
     });
     let mut text = serde_json::to_string_pretty(&manifest).unwrap_or_default();
     text.push('\n');
     precompress::write_atomic(&out.join(".krate/manifest.json"), text.as_bytes())
         .map_err(|e| vec![Diagnostic::error(format!("writing the manifest: {e}"))].into())
+}
+
+/// The absolute base a feed's URLs start with: the origin and the base
+/// path, unless the origin already ends with it.
+fn feed_site_base(origin: &str, base_path: &str) -> String {
+    let origin = origin.trim_end_matches('/');
+    if base_path.is_empty() || origin.ends_with(base_path) {
+        origin.to_owned()
+    } else {
+        format!("{origin}{base_path}")
+    }
+}
+
+/// Removes files under `dir` that are not in `keep` (generated modules of
+/// pages that are gone), and the directories left empty.
+fn remove_stale(dir: &Path, keep: &std::collections::BTreeSet<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            remove_stale(&p, keep);
+            let _ = std::fs::remove_dir(&p);
+        } else if !keep.contains(&p) {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
 }
 
 fn write_if_changed(path: &Path, text: &str) -> Result<(), BuildFailure> {
