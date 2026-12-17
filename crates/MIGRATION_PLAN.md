@@ -384,9 +384,9 @@ intact and serve as the live compatibility oracle throughout the migration.
     in a component) from Fizz's tree context: arrays of children fork it
     per child (JSX children, `.map` rows, nested arrays, holes counted), a
     component that called `useId` forks once for its output, overflow past
-    30 bits as React does. `PageIr::server_ids` keeps them in call order;
-    the hydration entry hands them to the same calls (`client/ids.js`), so
-    the markup keeps its ids; later mounts get client ids (`_r_N_`).
+    30 bits as React does. Each server id carries a hook site derived from
+    its module filename, enclosing bindings and local ordinal. Hydration
+    consumes each site's ids independently. Later mounts get client ids.
   - Gates: krate-ir's React differential 137/137 (20 new fixtures in
     `crates/krate-ir/tests/fixtures/reactdiff`: class state, fields,
     defaultProps, getDerivedStateFromProps, contextType, nesting with
@@ -395,24 +395,23 @@ intact and serve as the live compatibility oracle throughout the migration.
     useId in several components, nesting, lists, deep trees, Suspense).
     The no-JS check now matches all 29 pages. Chromium matches 188
     of 194 including the review fixtures. React hydrates its own HTML
-    for the useId oracle. The 25 adoption probes include a Suspense
+    for the useId oracle. The adoption probes include a Suspense
     input whose node identity and user-entered value must survive.
   - Review regressions in `krate-renderer/tests/fixtures/review` cover
     dynamic dispatch, render snapshots, keyed callbacks, changing spreads,
     URL actions, generated names, Suspense owners, display and layout
     effects, lazy rejection and component aliases. The IR also rejects
     event strings on custom elements. Immediate content skips fallback
-    lowering, and hydration reads server ids with a cursor.
+    lowering. Partial pages retain ids for successfully rendered sites.
 - **Not yet done:**
   - Cross-module evaluation: done in Stage 6 (`r18/class_derived_state`
     matches). A lazy `import()` renders the
     fallback as React's static renderers do; rendering the module, as a
     streaming renderer would, needs the bundler and a client Suspense that
     keeps server content while the module loads.
-  - Hydration hands server ids over in call order, so a region the build
-    could not render (an unknown value that calls `useId` on the client)
-    would shift them; `PageIr::ids` gives none then, and the page uses
-    client ids.
+  - Repeated instances of one hook site still consume ids in render
+    order. Skipping one instance can shift that site's later ids. Modules
+    with identical filenames and binding paths can also share a site.
   - Islands: a page hydrates as one root; per-island hydration (boundary
     markers are written) needs the bundler stage.
   - The old gate (`packages/benchmark/fixtures/krate`) needs multi-module
@@ -560,23 +559,25 @@ intact and serve as the live compatibility oracle throughout the migration.
     on render because their contents can change in place. The other three
     rows are the earlier comparison measurements. The benchmark test also checks the rendered
     list and drives the counter in Chromium.
-  - Examples in Chromium: 21 clean out of 37 built. The branch and key
-    demos assert the exact log rows appended by mount effects. The gate
-    compares all built and probed routes and ordered issue signatures.
-    It checks generated ID references and allows missing /hero.png on /
-    and /api/hello on /edge-cases/ only. Three of
-    40 are excluded: blog-index needs content collections, and go-component
-    and server-runtime-demo import removed Go components.
+  - Examples in Chromium: all 37 built routes hydrate cleanly and
+    `examples_divergences.json` lists none. The branch and key demos
+    assert the exact log rows appended by mount effects. The gate compares
+    all built and probed routes and ordered issue signatures. It checks
+    generated ID references and allows missing /hero.png on / and
+    /api/hello on /edge-cases/ only. Three of 40 are excluded: blog-index
+    needs content collections, and go-component and server-runtime-demo
+    import removed Go components.
   - Workspace tests, clippy with warnings denied, fmt, lint and 1/2/4/8
     thread determinism pass. Node differential has 17,208 exact, 3,620
     declined and zero mismatches of 20,828. IR React differential passes
     137/137 and the no-JS check passes 29/29.
-  - Chromium differential: 191/197 including 16 review fixtures, four
-    exact P2 differences and two server cases. All 25 adoption probes pass.
+  - Chromium differential: 192/198 including the review fixtures, four
+    exact P2 differences and two server cases. Every fixture with server
+    markup (186) keeps its elements during adoption.
     The useId oracle hydrates React server HTML, checks label references
     and verifies later client mounts. The browser runner rejects unrelated
     failures even on listed cases.
-  - All 16 tier tests pass in Chromium. A browser or mandatory E2E run
+  - All 17 tier tests pass in Chromium. A browser or mandatory E2E run
     fails on missing prerequisites. Idle and visible directives
     defer loading and cancel pending work on disposal. Eager chunks are
     preloaded. Preact SSR accepts spreads resolved by the IR. Direct
@@ -590,16 +591,6 @@ intact and serve as the live compatibility oracle throughout the migration.
     are exercised in examples. Decorator coverage is limited to the
     example forms. Server evaluation of decorated initializers is incomplete.
 - **Remaining for Stage 6:**
-  - Sixteen built routes remain in `examples_divergences.json`.
-    component-keyboard, components-demo, tabs-demo, overlay-control,
-    overlay-novalue and ui-demo need server nodes and attributes from
-    compound components. react-demo, react-forms and react-dashboard
-    need package helper evaluation (cn and cva) and client component
-    dispatch fixes. zerojs-demo uses undeclared Go component globals.
-    edge-cases needs list adoption and API handling, jsx-values and
-    react-suspense replace regions, syntax-robustness and interactive-demo
-    add missing markup, and react-class logs a caught error and replaces
-    the server output with a fallback.
   - Finish the Go island browser counterparts for in-place updates, keyed
     swaps, pathname, globals, markers, cycles, dynamic imports and context.
     The Rust tests currently exercise a shared layout swap and history.

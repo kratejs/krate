@@ -7,6 +7,23 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Rust hydration · 17 December 2026
+
+Chromium adopted 37 of 37 built examples, up from 21. The benchmark
+counter and list passed the same mutation check. The React differential
+matched 192 of 198 fixtures. All 186 fixtures with server markup retained
+their elements during synchronous adoption. The two optimistic fixtures
+that access window during render run only the interaction comparison.
+The duplicate-key negative test intentionally emits a diagnostic.
+
+The probes distinguish initial adoption from subsequent effects, API
+responses and Suspense reveals. They check element identity and form
+values independently of the interaction snapshots. The class boundary
+demo now adopts the server fallback and records the caught error. Hook
+ids are scoped to call sites, with ordering still significant for repeated
+instances of the same site. Real React islands still mount their own
+contents in a retained host.
+
 ## Local P2 optimisation · keyed tables and navigation
 
 The first P2 pass uses the P1 closing runtime and the same compiler for both
