@@ -47,6 +47,7 @@ fn island_project(name: &str) -> (PathBuf, AppConfig) {
         "node_modules/fake-lib/index.js",
         r#"import { jsx } from 'react/jsx-runtime';
 import { useState } from 'react';
+export function useThing() { return useState(1)[0]; }
 export function Badge({ label }) { return jsx('span', { className: 'badge', children: label }); }
 export function Counter() { const [n] = useState(7); return jsx('b', { className: 'counter', children: n }); }
 "#,
@@ -571,4 +572,41 @@ fn assert_clean(r: &serde_json::Value) {
             assert!(empty, "{path}: {key}: {}", v[key]);
         }
     }
+}
+
+#[test]
+fn deferred_islands_wait_for_their_trigger() {
+    let Some(browser) = browser() else { return };
+    let (root, cfg) = island_project("tier-delay");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { Badge } from 'fake-lib';
+import { useState } from 'react';
+export default function Page() {
+  const [label, set] = useState('before');
+  return <main>
+    <button id="update" onClick={() => set('after')}>change</button>
+    <div id="idle"><Badge client:idle label={label} /></div>
+    <div style={{height: 4000}} />
+    <div id="visible"><Badge client:visible label={label} /></div>
+  </main>;
+}"#,
+    );
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let result = smoke(
+        &cfg,
+        &browser,
+        serde_json::json!([{"path":"/","holdIdle":true,"steps":[
+            {"click":"#update"},
+            {"text":"#idle .badge","is":"before"},
+            {"text":"#visible .badge","is":"before"},
+            {"eval":"window.releaseIdle()","is":true},
+            {"text":"#idle .badge","is":"after"},
+            {"text":"#visible .badge","is":"before"},
+            {"eval":"document.querySelector('#visible').scrollIntoView(), true","is":true},
+            {"text":"#visible .badge","is":"after"}
+        ]}]),
+    );
+    assert_clean(&result);
 }

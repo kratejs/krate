@@ -90,6 +90,12 @@ const browser = await browserType.launch();
 const results = {};
 for (const pg of plan.pages) {
   const page = await browser.newPage();
+  if (pg.holdIdle) await page.addInitScript(() => {
+    window.requestIdleCallback = (fn) => {
+      window.releaseIdle = () => { fn(); return true; };
+      return 1;
+    };
+  });
   const rec = { errors: [], failures: [], requests: [] };
   page.on("pageerror", (e) => rec.errors.push(String(e && e.message ? e.message : e)));
   page.on("console", (m) => {

@@ -23,7 +23,7 @@ pub const ISLANDS_RUNTIME: &[&str] = &[
     "insertAt",
     "krateGetOwner",
     "krateSetOwner",
-    "onCleanup",
+    "krateTrackNode",
     "untrack",
 ];
 

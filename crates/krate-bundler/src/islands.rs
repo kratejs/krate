@@ -203,6 +203,7 @@ pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
         let mut prop_names: Vec<String> = Vec::new();
         let mut moved: Vec<Span> = Vec::new();
         let mut fallback = None;
+        let mut schedule = "";
         let mut text_edits: Vec<(Span, String)> = Vec::new();
         for attr in &el.opening_element.attributes {
             match attr {
@@ -210,6 +211,11 @@ pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
                     if let JSXAttributeName::NamespacedName(n) = &a.name
                         && n.namespace.name == "client"
                     {
+                        match n.name.name.as_str() {
+                            "idle" => schedule = ", \"idle\"",
+                            "visible" => schedule = ", \"visible\"",
+                            _ => {}
+                        }
                         if n.name.name == "fallback"
                             && let Some(JSXAttributeValue::StringLiteral(s)) = &a.value
                         {
@@ -319,7 +325,7 @@ pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
             names.join(", ")
         );
         let getter = format!(
-            "__krateIsland({id:?}, {:?}, () => ({{ __props: {{ {} }}{}{} }}))",
+            "__krateIsland({id:?}, {:?}, () => ({{ __props: {{ {} }}{}{} }}){schedule})",
             tier.as_str(),
             props.join(", "),
             if captures.is_empty() { "" } else { ", " },
