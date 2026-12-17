@@ -1,6 +1,4 @@
 {
-  "/": "CSS signals (showIf) are not lowered by the Rust pipeline yet: the client adds the attribute the server HTML lacks",
-  "/csssignals/": "CSS signals (showIf) are not lowered by the Rust pipeline yet",
   "/component-keyboard/": "@krate/components compound components (Tabs.Trigger) fail in the client compiler: trigger is not a function",
   "/components-demo/": "@krate/components compound components (Tabs.Trigger) fail in the client compiler: trigger is not a function",
   "/tabs-demo/": "@krate/components compound components (Tabs.Trigger) fail in the client compiler: trigger is not a function",

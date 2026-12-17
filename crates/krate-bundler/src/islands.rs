@@ -441,7 +441,7 @@ fn import_specifier(importer: &str, source: &str, tiers: &TierAnalyzer) -> Strin
     }
 }
 
-fn apply_edits(source: &str, within: Span, edits: &[(Span, String)]) -> String {
+pub(crate) fn apply_edits(source: &str, within: Span, edits: &[(Span, String)]) -> String {
     let mut edits: Vec<&(Span, String)> = edits.iter().collect();
     edits.sort_by_key(|(s, _)| s.start);
     let mut out = String::new();

@@ -23,6 +23,7 @@ pub mod client;
 pub mod islands;
 pub mod rolldown_backend;
 pub mod server;
+mod signals;
 pub mod ssr;
 pub mod tiers;
 

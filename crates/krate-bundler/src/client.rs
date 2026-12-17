@@ -80,6 +80,7 @@ pub struct ClientCompiler {
     /// Pages and layouts: Krate modules whatever they import.
     entries: BTreeSet<String>,
     modules: Mutex<BTreeMap<String, Arc<CompiledModule>>>,
+    pub(crate) signal_css: Mutex<BTreeMap<String, String>>,
     styles: Mutex<BTreeMap<String, Arc<Stylesheet>>>,
     /// Assets imported so far: file to URL.
     assets: Mutex<BTreeMap<String, String>>,
@@ -97,6 +98,7 @@ impl ClientCompiler {
             facade: std::sync::OnceLock::new(),
             entries,
             modules: Mutex::default(),
+            signal_css: Mutex::default(),
             styles: Mutex::default(),
             assets: Mutex::default(),
         }
@@ -115,6 +117,18 @@ impl ClientCompiler {
         }
     }
 
+    pub(crate) fn prepare(&self, path: &str, source: String) -> String {
+        if let Some((lowered, css)) = crate::signals::lower(path, &source) {
+            self.signal_css
+                .lock()
+                .expect("signal styles")
+                .insert(path.to_owned(), css);
+            lowered
+        } else {
+            source
+        }
+    }
+
     /// The compiled form of a project module (cached).
     pub fn compile(&self, path: &str, source: &str) -> Arc<CompiledModule> {
         if let Some(m) = self.modules.lock().expect("modules").get(path) {
@@ -122,7 +136,10 @@ impl ClientCompiler {
         }
         // Krate tier decorators (`@server`, `@static`) are blanked, offsets
         // kept, as krate-ir parses the module.
-        let blanked = krate_jseval::tiers::blank_tier_decorators(Path::new(path), source);
+        let blanked = self.prepare(
+            path,
+            krate_jseval::tiers::blank_tier_decorators(Path::new(path), source),
+        );
         // Islands are found at the offsets krate-ir sees.
         let Extracted {
             code,

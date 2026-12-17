@@ -103,7 +103,21 @@ fn examples_hydrate_in_chromium() {
             serde_json::json!([
                 { "text": ".counter .count", "is": "0" },
                 { "click": ".counter button" },
-                { "text": ".counter .count", "is": "1" }
+                { "text": ".counter .count", "is": "1" },
+                { "count": ".counter button[hidden]", "is": 0 },
+                { "click": ".tab-buttons label:nth-child(2)" },
+                { "eval": "document.querySelector('.tab-content').innerText.trim()", "is": "Content for Tab 2" }
+            ]),
+        ),
+        (
+            "/csssignals/",
+            serde_json::json!([
+                {"click":"label:has-text('Toggle panel')"},
+                {"eval":"document.querySelector('.sig-row').innerText.includes('Toggle is on')", "is":true},
+                {"click":"label:has-text('Open settings')"},
+                {"wait":"label:has-text('Notifications')"},
+                {"click":"label:has-text('Notifications')"},
+                {"wait":"label:has-text('Sound')"}
             ]),
         ),
         (

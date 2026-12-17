@@ -182,6 +182,19 @@ impl<'a> Lowerer<'a, '_> {
                 }
                 continue;
             }
+            if matches!(name, "showIf" | "visibleIf") {
+                let hidden = PropEntry {
+                    value: e
+                        .value
+                        .as_ref()
+                        .map(|v| Value::Bool(!super::jsx::is_truthy(v))),
+                    deps: e.deps.clone(),
+                    ..**e
+                };
+                needs_slot |=
+                    self.push_attr(m, &mut attrs, "hidden", name, AttrRule::Boolean, &hidden);
+                continue;
+            }
             if self.element_owned_prop(tag, name) {
                 continue;
             }

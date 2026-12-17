@@ -32,6 +32,7 @@ pub enum Api {
     StartTransition,
     FlushSync,
     CreateContext,
+    Image,
     CreateRef,
     Memo,
     ForwardRef,
@@ -170,8 +171,15 @@ impl ApiImports {
                 let (local, kind) = match spec {
                     ImportDeclarationSpecifier::ImportSpecifier(s) => (
                         &s.local,
-                        Api::by_name(s.imported.name().as_str())
-                            .map_or(ImportKind::Other, ImportKind::Api),
+                        match (d.source.value.as_str(), s.imported.name().as_str()) {
+                            (Some("@krate/runtime"), "Image") => ImportKind::Api(Api::Image),
+                            (Some("@krate/runtime"), "createScope" | "createScopeFlags") => {
+                                ImportKind::Api(Api::CreateContext)
+                            }
+                            (_, name) => {
+                                Api::by_name(name).map_or(ImportKind::Other, ImportKind::Api)
+                            }
+                        },
                     ),
                     ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
                         (&s.local, ImportKind::Namespace)

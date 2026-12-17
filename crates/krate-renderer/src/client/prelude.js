@@ -572,6 +572,7 @@ export function imperativeHandle(ref, create, deps) {
 /** createContext */
 export function context(defaultValue) {
   const ctx = krateCreateContext(defaultValue);
+  ctx.use = () => krateContextGetter(ctx)();
   ctx.Provider = (props) => provide(ctx, () => props.value, () => props.children);
   return ctx;
 }
@@ -1011,4 +1012,18 @@ export function callbackDeps(build, deps) {
   const read = createMemoDeps(build, deps);
   createEffect(() => { read(); });
   return read;
+}
+
+export function image(props) {
+  const attrs = {};
+  for (const name of Object.keys(props)) {
+    if (['priority', 'quality', 'placeholder', 'blurDataURL', 'loader', 'unoptimized', 'fill', 'layout', 'objectFit', 'objectPosition', 'lazyBoundary', 'lazyRoot', 'onLoadingComplete', 'children'].includes(name)) continue;
+    if (name === 'src') attrs.src = () => props.src?.src ?? props.src;
+    else if (name === 'ref' || /^on[a-z]/i.test(name)) attrs[name] = props[name];
+    else attrs[name] = () => props[name];
+  }
+  if (!('fetchpriority' in props || 'fetchPriority' in props)) attrs.fetchpriority = () => props.priority ? 'high' : null;
+  if (!('loading' in props)) attrs.loading = () => props.priority ? null : 'lazy';
+  if (!('decoding' in props)) attrs.decoding = () => props.priority ? null : 'async';
+  return h('img', attrs);
 }

@@ -1471,6 +1471,7 @@ impl<'a> Lower<'a, '_> {
     /// An API used as a value (not called where it stands).
     fn api_value(&mut self, api: Api) -> Option<Expression<'a>> {
         Some(match api {
+            Api::Image => self.cl("image"),
             Api::Children => self.cl("Children"),
             Api::CloneElement => self.cl("cloneElement"),
             Api::IsValidElement => self.cl("isValidElement"),

@@ -433,6 +433,17 @@ impl<'a> Lower<'a, '_> {
                 }
                 _ => {}
             }
+            if matches!(name.as_str(), "showIf" | "visibleIf") {
+                let value = self.lowered(x);
+                let hidden = Expression::new_unary_expression(
+                    SPAN,
+                    oxc_syntax::operator::UnaryOperator::LogicalNot,
+                    value,
+                    &self.g,
+                );
+                props.push(self.g.prop("hidden", self.thunk(hidden)));
+                continue;
+            }
             let event = krate_ir::dom::is_event_prop(&name);
             let attr = if event
                 || matches!(

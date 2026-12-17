@@ -264,7 +264,9 @@ impl SourceLoader for KrateLoader<'_> {
             let sheet = self.compiler.stylesheet(path)?;
             return Some(crate::client::stylesheet_module(&sheet));
         }
-        std::fs::read_to_string(path).ok()
+        std::fs::read_to_string(path)
+            .ok()
+            .map(|source| self.compiler.prepare(path, source))
     }
 }
 
@@ -530,6 +532,7 @@ fn compile_page(
             diagnostics.push(Diagnostic::error(format!("cannot read {p}")));
             continue;
         };
+        let src = compiler.prepare(&p, src);
         match set.add_entry(&alloc, &p, &src, &ctx.tiers) {
             Ok(id) if i < page.layouts.len() => layout_ids.push(id),
             Ok(id) => entry = Some(id),
@@ -1101,8 +1104,16 @@ fn write_page(
         }
     }
     let mut stylesheets = Vec::new();
-    if !sheets.is_empty() {
-        let mut css = String::new();
+    let mut css = String::new();
+    {
+        let generated = compiler.signal_css.lock().expect("signal styles");
+        for path in &c.modules {
+            if let Some(sheet) = generated.get(path) {
+                css.push_str(sheet);
+            }
+        }
+    }
+    if !sheets.is_empty() || !css.is_empty() {
         for s in &sheets {
             if let Some(sheet) = compiler.stylesheet(s) {
                 css.push_str(&sheet.css);
