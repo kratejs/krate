@@ -12,7 +12,12 @@
 //! to stdout, so whatever a package prints cannot corrupt it. The script
 //! exits as soon as the file is written (a timer a package left running
 //! cannot keep it alive), and the build kills it at the deadline
-//! (`KRATE_ISLAND_SSR_TIMEOUT` seconds, 60 by default).
+//! (`KRATE_ISLAND_SSR_TIMEOUT` seconds, 60 by default). Node runs in a
+//! process group of its own (Unix; on Windows `taskkill /T` ends its
+//! tree), and the whole group is killed when it exits or times out, so a
+//! process a package spawned cannot outlive the render or hold the build
+//! on its stderr pipe. Each render works in a directory of its own under
+//! `.krate`, so concurrent builds of one project do not share files.
 //!
 //! Trust: the islands are the project's own components and the packages
 //! it installed. Rendering them runs that code in Node with the user's
@@ -106,8 +111,9 @@ pub fn render_islands(
             return Err(w);
         }
     };
-    let dir = cfg.root.join(".krate/island-ssr");
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir_guard =
+        work_dir(&cfg.root).map_err(|e| vec![warning(format!("island server render: {e}"))])?;
+    let dir = dir_guard.path().to_path_buf();
     let mut entry = None;
     for f in &out.files {
         write_file(&dir.join(&f.path), &f.contents)?;
@@ -121,7 +127,7 @@ pub fn render_islands(
     let result_file = dir.join("result.json");
     let run = run_node(&entry, &result_file, &cfg.root, deadline());
     let result = std::fs::read(&result_file);
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(dir_guard);
     if let Err(msg) = run {
         return Err(vec![warning(format!(
             "Preact islands are rendered in the browser only: {msg}"
@@ -160,6 +166,16 @@ pub fn render_islands(
     Ok(IslandHtml { html, warnings })
 }
 
+/// A directory of this render's own under `<root>/.krate`, removed when
+/// dropped: concurrent builds of one project never share it.
+fn work_dir(root: &std::path::Path) -> std::io::Result<tempfile::TempDir> {
+    let work = root.join(".krate");
+    std::fs::create_dir_all(&work)?;
+    tempfile::Builder::new()
+        .prefix("island-ssr-")
+        .tempdir_in(&work)
+}
+
 /// Rendered islands by placeholder key, and a warning for each island that
 /// could not be rendered.
 #[derive(Debug, Default)]
@@ -196,8 +212,9 @@ const PASSED_ENV: &[&str] = &[
     "TMPDIR",
 ];
 
-/// Runs `node script out`, killing it at the deadline. stdout and stdin
-/// are not used; the first stderr line explains a failure.
+/// Runs `node script out`, killing it (and everything it started) at the
+/// deadline. stdout and stdin are not used; the first stderr line
+/// explains a failure.
 fn run_node(
     script: &std::path::Path,
     out: &std::path::Path,
@@ -205,9 +222,19 @@ fn run_node(
     limit: Duration,
 ) -> Result<(), String> {
     let mut cmd = Command::new("node");
-    cmd.arg(script)
-        .arg(out)
-        .current_dir(cwd)
+    cmd.arg(script).arg(out);
+    run_bounded(cmd, cwd, limit)
+}
+
+/// Runs a command in its own process group with a minimal environment,
+/// kills the group when the command exits or at the deadline, and waits
+/// for its stderr a bounded time.
+pub(crate) fn run_bounded(
+    mut cmd: Command,
+    cwd: &std::path::Path,
+    limit: Duration,
+) -> Result<(), String> {
+    cmd.current_dir(cwd)
         .env_clear()
         .env("NODE_ENV", "production")
         .stdin(Stdio::null())
@@ -218,24 +245,27 @@ fn run_node(
             cmd.env(k, v);
         }
     }
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd.spawn().map_err(|e| format!("node: {e}"))?;
     // stderr is read on a thread so a chatty child cannot block on a full
-    // pipe while the build waits for it.
+    // pipe while the build waits for it. A process the child started may
+    // keep the pipe open, so the build never joins the thread: it takes
+    // what arrived within a bounded wait.
     let stderr = child.stderr.take();
-    let reader = std::thread::spawn(move || {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut s = String::new();
         if let Some(mut e) = stderr {
             let _ = std::io::Read::read_to_string(&mut e, &mut s);
         }
-        s
+        let _ = tx.send(s);
     });
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
             Ok(Some(st)) => break Ok(st),
             Ok(None) if start.elapsed() >= limit => {
-                let _ = child.kill();
-                let _ = child.wait();
                 break Err(format!(
                     "the island render did not finish in {}s and was stopped",
                     limit.as_secs()
@@ -245,9 +275,98 @@ fn run_node(
             Err(e) => break Err(format!("node: {e}")),
         }
     };
-    let err = reader.join().unwrap_or_default();
+    kill_tree(&mut child);
+    let err = rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
     match status? {
         st if st.success() => Ok(()),
         _ => Err(err.lines().next().unwrap_or("node failed").to_owned()),
+    }
+}
+
+/// Kills a child and every process in its group (Unix) or tree (Windows).
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        use rustix::process::{Pid, Signal, kill_process_group};
+        let _ = kill_process_group(Pid::from_child(child), Signal::KILL);
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node() -> bool {
+        let found = Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !found && std::env::var("KRATE_REQUIRE_E2E").is_ok_and(|v| v == "1") {
+            panic!("KRATE_REQUIRE_E2E=1: node is not installed");
+        }
+        found
+    }
+
+    #[test]
+    fn each_render_has_its_own_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let a = work_dir(root.path()).unwrap();
+        let b = work_dir(root.path()).unwrap();
+        assert_ne!(a.path(), b.path());
+        assert!(a.path().starts_with(root.path().join(".krate")));
+        let (pa, pb) = (a.path().to_path_buf(), b.path().to_path_buf());
+        drop(a);
+        assert!(!pa.exists() && pb.exists());
+    }
+
+    /// A grandchild that holds stderr (and outlives node) cannot keep the
+    /// build waiting: the group is killed at the deadline or when node
+    /// exits, and stderr is read for a bounded time.
+    #[test]
+    fn a_sleeping_grandchild_cannot_hang_the_render() {
+        if !node() {
+            eprintln!("skipped: node is not installed");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for (name, tail, want_ok) in [
+            ("hangs.mjs", "setInterval(() => {}, 1000);", false),
+            ("exits.mjs", "process.exit(0);", true),
+        ] {
+            let script = dir.path().join(name);
+            std::fs::write(
+                &script,
+                format!(
+                    "import {{ spawn }} from 'node:child_process';\nspawn(process.execPath, ['-e', 'setTimeout(() => {{}}, 60000)'], {{ stdio: ['ignore', 'ignore', 'inherit'] }});\n{tail}\n"
+                ),
+            )
+            .unwrap();
+            let start = Instant::now();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (s, d) = (script.clone(), dir.path().to_path_buf());
+            std::thread::spawn(move || {
+                let _ = tx.send(run_node(
+                    &s,
+                    &d.join("out.json"),
+                    &d,
+                    Duration::from_secs(2),
+                ));
+            });
+            let r = rx
+                .recv_timeout(Duration::from_secs(20))
+                .unwrap_or_else(|_| panic!("{name}: the render hung"));
+            assert_eq!(r.is_ok(), want_ok, "{name}: {r:?}");
+            assert!(start.elapsed() < Duration::from_secs(10), "{name}");
+        }
     }
 }
