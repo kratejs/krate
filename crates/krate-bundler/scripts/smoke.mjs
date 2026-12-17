@@ -47,7 +47,10 @@ const probe = `<script>(() => {
         if (!a.has(m.attributeName)) a.set(m.attributeName, m.oldValue);
         continue;
       }
-      for (const n of m.addedNodes) if (n.nodeType === 1 && !n.__kServer) rec.created.push(name(n));
+      for (const n of m.addedNodes) if (n.nodeType === 1 && !n.__kServer) {
+        const log = m.target.matches?.('[data-testid="log"]') && n.localName === "li";
+        rec.created.push(log ? "log: " + n.textContent : name(n));
+      }
       for (const n of m.removedNodes) if (n.nodeType === 1) rec.removed.push(name(n));
     }
   }).observe(root, { subtree: true, childList: true, attributes: true, attributeOldValue: true });

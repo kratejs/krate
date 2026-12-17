@@ -191,7 +191,24 @@ fn examples_hydrate_in_chromium() {
     let mut clean = 0;
     for (path, r) in &results {
         let mut issues = Vec::new();
+        // Passive effects append these rows after hydration. Check the
+        // complete ordered log, including the ref observed by the effect.
+        let expected_log = match path.as_str() {
+            "/react-branches/" => Some(serde_json::json!(["log: mount new ref"])),
+            "/react-keys/" => Some(serde_json::json!([
+                "log: mount 1",
+                "log: mount 2",
+                "log: mount 3"
+            ])),
+            _ => None,
+        };
+        if let Some(expected) = &expected_log {
+            assert_eq!(&r["created"], expected, "{path}");
+        }
         for key in ["errors", "failures", "created", "removed", "attrs"] {
+            if key == "created" && expected_log.is_some() {
+                continue;
+            }
             for v in r[key].as_array().into_iter().flatten() {
                 let s = v.as_str().unwrap_or_default();
                 // public/ is copied in Stage 7.
