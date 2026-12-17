@@ -48,3 +48,11 @@ fn hydration_entry_imports_the_page() {
         "import $Page from \"./page.tsx\";\nimport { hydrateRoot as $$hydrateRoot } from \"krate:client\";\n$$hydrateRoot($Page, {}, \"root\");\n"
     );
 }
+
+#[test]
+fn static_rows_do_not_pull_in_the_keyed_reconciler() {
+    let source = "export default function Page(){const items=Array.from({length:100},(_,i)=>i);return <ul>{items.map(i=><li>Item {i}</li>)}</ul>}";
+    let module = krate_renderer::client::compile_module("page.tsx", source).unwrap();
+    assert!(!module.client.contains("list"), "{}", module.code);
+    assert!(module.code.contains(".map("));
+}

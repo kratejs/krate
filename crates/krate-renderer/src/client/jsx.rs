@@ -800,7 +800,25 @@ impl<'a> Lower<'a, '_> {
                 let (t, a, b) = (self.thunk(test), self.thunk(a), self.thunk(b));
                 self.g.call(f, vec![t, a, b])
             }
-            Expression::CallExpression(c) if self.is_map_call(&c) => self.list(c.unbox()),
+            Expression::CallExpression(c) if self.is_map_call(&c) => {
+                let source = c.callee.as_member_expression().expect("map").object();
+                if matches!(
+                    source,
+                    Expression::Identifier(_) | Expression::ArrayExpression(_)
+                ) && !self.is_dynamic(source)
+                    && let Some(Expression::ArrowFunctionExpression(row)) =
+                        c.arguments[0].as_expression()
+                    && let Some(Expression::JSXElement(_)) = row
+                        .body
+                        .as_expression()
+                        .map(Expression::without_parentheses)
+                    && self.list_key(&row.body).is_none()
+                {
+                    self.lowered(Expression::CallExpression(c))
+                } else {
+                    self.list(c.unbox())
+                }
+            }
             Expression::CallExpression(c)
                 if self.imports.api_of(self.scoping, &c.callee) == Some(Api::CreatePortal) =>
             {
