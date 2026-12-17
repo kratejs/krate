@@ -291,7 +291,16 @@ fn async_page_islands_get_awaited_props_and_server_markup() {
         body.contains("<button id=\"layout-toggle\">layout-toggle off</button>"),
         "{body}"
     );
-    assert!(body.contains(">loading</krate-island>"), "{body}");
+    // The React island is server-rendered too (react-dom/server).
+    assert!(
+        body.contains("<button id=\"react\">Hi &lt;/script&gt;"),
+        "{body}"
+    );
+    assert!(
+        body.contains(" end 3 a+b</button></krate-island>"),
+        "{body}"
+    );
+    assert!(!body.contains(">loading</krate-island>"), "{body}");
     assert!(
         body.contains("<button id=\"far-a\">far-a off</button>"),
         "{body}"

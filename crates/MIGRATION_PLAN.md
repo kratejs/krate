@@ -603,8 +603,8 @@ intact and serve as the live compatibility oracle throughout the migration.
     props, checked to be plain data (KR8018), as JSON in `data-krate-cap`.
     SSG async pages are prerendered in Node at build time; Preact islands
     are server-rendered, Krate islands rendered by krate-ir with their
-    props (and the islands in their children), React islands keep their
-    fallback. The page's entry mounts the outermost hosts, honouring
+    props (and the islands in their children), React islands by
+    react-dom/server. The page's entry mounts the outermost hosts, honouring
     `client:idle`/`client:visible`. Chromium: adoption keeps the server
     nodes, interactions and awaited props (`</script>`, U+2028,
     `__proto__` keys) hold. Remaining: request-time and ISR async pages
@@ -623,9 +623,8 @@ intact and serve as the live compatibility oracle throughout the migration.
     server nodes adopted, no mismatch, signal props, shared React chunk).
     React islands in request-time pages are rendered at build time, like
     Preact ones; the resource hints of client-only React islands are not
-    collected (Go's realhints). React islands inside async pages still
-    keep their fallback: the async prerender does not call the React
-    island render yet.
+    collected (Go's realhints). React islands inside async pages are
+    server-rendered the same way.
   - Preact and React props still unknown after IR evaluation need
     request-time rendering. Hosts use elements instead of the Go Preact
     comment markers.
