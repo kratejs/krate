@@ -282,16 +282,29 @@ fn local_icon_edit_invalidates_its_page() {
 #[test]
 fn cached_forwarded_icon_is_available_to_the_client() {
     fn check(report: &BuildReport) {
-        assert!(report.app.client.files.iter().any(|file| {
-            String::from_utf8_lossy(&file.contents).contains("M11 12L13 14")
-        }));
+        assert!(
+            report
+                .app
+                .client
+                .files
+                .iter()
+                .any(|file| { String::from_utf8_lossy(&file.contents).contains("M11 12L13 14") })
+        );
     }
     warm_build(
         |root| {
-            write(root, "icons/mark.svg", r#"<svg><path d="M11 12L13 14"/></svg>"#);
-            write(root, "src/pages/index.tsx", r#"
+            write(
+                root,
+                "icons/mark.svg",
+                r#"<svg><path d="M11 12L13 14"/></svg>"#,
+            );
+            write(
+                root,
+                "src/pages/index.tsx",
+                r#"
                 function Badge({symbol}) { return <Icon name={symbol}/> }
-                export default function Page(){return <Badge symbol="mark"/>}"#);
+                export default function Page(){return <Badge symbol="mark"/>}"#,
+            );
         },
         |_, first| check(first),
         2,
