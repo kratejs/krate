@@ -94,9 +94,13 @@ impl AppConfig {
     /// The publication rules for this project: the output may not hold
     /// the project or its pages.
     pub fn publish_options(&self) -> crate::publish::PublishOptions {
+        let mut not_inside = vec![self.pages_dir.clone()];
+        not_inside.extend(self.public_dir.iter().cloned());
         crate::publish::PublishOptions {
-            protected: vec![self.root.clone(), self.pages_dir.clone()],
-            not_inside: vec![self.pages_dir.clone()],
+            protected: std::iter::once(self.root.clone())
+                .chain(not_inside.iter().cloned())
+                .collect(),
+            not_inside,
             base_path: self.base_path.clone(),
             ..Default::default()
         }

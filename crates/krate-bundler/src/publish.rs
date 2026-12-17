@@ -223,7 +223,7 @@ impl Generation {
                 })
                 .collect());
         }
-        let new_files = list_files(&self.staging)
+        let mut new_files = list_files(&self.staging)
             .map_err(|e| err(format!("reading {}: {e}", self.staging.display())))?;
         write_marker(&self.staging, &new_files)
             .map_err(|e| err(format!("writing the output marker: {e}")))?;
@@ -236,21 +236,21 @@ impl Generation {
                 Published::Created
             }
             Previous::Directory { listed, symlink } => {
-                carry_over(
-                    &self.target,
-                    &self.staging,
-                    listed.as_ref(),
-                    &self.opts.keep,
-                )
-                .map_err(|e| {
-                    err(format!(
-                        "cannot keep the files of {}: {e}",
-                        self.target.display()
-                    ))
-                })?;
                 let swapped = if symlink {
                     None
                 } else {
+                    carry_over(
+                        &self.target,
+                        &self.staging,
+                        listed.as_ref(),
+                        &self.opts.keep,
+                    )
+                    .map_err(|e| {
+                        err(format!(
+                            "cannot keep the files of {}: {e}",
+                            self.target.display()
+                        ))
+                    })?;
                     swap(&self.staging, &self.target)
                 };
                 match swapped {
@@ -260,12 +260,14 @@ impl Generation {
                         how
                     }
                     None => {
-                        in_place(&self.staging, &self.target, listed.as_ref()).map_err(|e| {
-                            err(format!(
-                                "cannot publish into {}: {e}",
-                                self.target.display()
-                            ))
-                        })?;
+                        new_files.insert(MARKER.to_owned());
+                        in_place(&self.staging, &self.target, listed.as_ref(), &new_files)
+                            .map_err(|e| {
+                                err(format!(
+                                    "cannot publish into {}: {e}",
+                                    self.target.display()
+                                ))
+                            })?;
                         let _ = std::fs::remove_dir_all(&self.staging);
                         Published::InPlace
                     }
@@ -490,7 +492,41 @@ fn read_marker(dir: &Path) -> Option<BTreeSet<String>> {
     )
 }
 
-/// Moves the files of the previous output that no build wrote into the
+/// Keep the original reachable even if staging is discarded or interrupted.
+fn stage_kept(from: &Path, to: &Path) -> io::Result<()> {
+    let meta = std::fs::symlink_metadata(from)?;
+    if meta.is_dir() {
+        std::fs::create_dir(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            stage_kept(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        return std::fs::set_permissions(to, meta.permissions());
+    }
+    if meta.is_symlink() {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(std::fs::read_link(from)?, to);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::{FileTypeExt, symlink_dir, symlink_file};
+            let link = if meta.file_type().is_symlink_dir() {
+                symlink_dir
+            } else {
+                symlink_file
+            };
+            return link(std::fs::read_link(from)?, to);
+        }
+    }
+    std::fs::hard_link(from, to).or_else(|e| {
+        if meta.is_file() {
+            std::fs::copy(from, to).map(|_| ())
+        } else {
+            Err(e)
+        }
+    })
+}
+
+/// Stages the files of the previous output that no build wrote in the
 /// staging directory, unless the new build wrote the same path.
 fn carry_over(
     old: &Path,
@@ -508,7 +544,7 @@ fn carry_over(
                 if dotfile || keep.iter().any(|k| k.trim_matches('/') == name) {
                     let to = staging.join(&name);
                     if std::fs::symlink_metadata(&to).is_err() {
-                        rename_retrying(&e.path(), &to)?;
+                        stage_kept(&e.path(), &to)?;
                     }
                 }
             }
@@ -539,8 +575,7 @@ fn carry_unlisted(
                 .next()
                 .is_some_and(|f| f.starts_with(&prefix));
             if !has_listed && !exists {
-                // Nothing in it is the build's: moved whole (`.git`).
-                rename_retrying(&p, &to)?;
+                stage_kept(&p, &to)?;
             } else {
                 carry_unlisted(base, &p, staging, listed)?;
             }
@@ -548,7 +583,7 @@ fn carry_unlisted(
             if let Some(parent) = to.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            rename_retrying(&p, &to)?;
+            stage_kept(&p, &to)?;
         }
     }
     Ok(())
@@ -582,9 +617,13 @@ fn swap(staging: &Path, target: &Path) -> Option<Published> {
 
 /// Writes the staged files over the output one by one, then removes the
 /// files the previous generation listed that the new one does not have.
-fn in_place(staging: &Path, target: &Path, listed: Option<&BTreeSet<String>>) -> io::Result<()> {
-    let new_files = list_files(staging)?;
-    for f in &new_files {
+fn in_place(
+    staging: &Path,
+    target: &Path,
+    listed: Option<&BTreeSet<String>>,
+    new_files: &BTreeSet<String>,
+) -> io::Result<()> {
+    for f in new_files {
         let to = target.join(f);
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent)?;
@@ -595,7 +634,7 @@ fn in_place(staging: &Path, target: &Path, listed: Option<&BTreeSet<String>>) ->
         rename_retrying(&staging.join(f), &to)?;
     }
     if let Some(listed) = listed {
-        for old in listed.difference(&new_files) {
+        for old in listed.difference(new_files) {
             let p = target.join(old);
             match std::fs::remove_file(&p) {
                 Ok(()) => remove_empty_parents(target, &p),
@@ -801,6 +840,43 @@ mod tests {
         let empty = t.path().join("empty");
         std::fs::create_dir_all(&empty).unwrap();
         publish(&empty, &[("index.html", "x")], &opts(t.path()));
+    }
+
+    #[test]
+    fn failed_swap_preserves_unlisted_files() {
+        let t = project();
+        let out = t.path().join("dist");
+        let o = opts(t.path());
+        publish(&out, &[("index.html", "old")], &o);
+        write(&out.join(".git/HEAD"), "ref");
+        write(&out.join("CNAME"), "example.com");
+        for listed in [read_marker(&out), None] {
+            let fail = || -> io::Result<()> {
+                let g = Generation::begin(&out, &o).unwrap();
+                carry_over(&out, g.dir(), listed.as_ref(), &["CNAME".into()])?;
+                assert!(g.dir().join(".git/HEAD").exists());
+                Err(io::Error::other("injected swap failure"))
+            };
+            assert_eq!(fail().unwrap_err().to_string(), "injected swap failure");
+            assert_eq!(
+                std::fs::read_to_string(out.join(".git/HEAD")).unwrap(),
+                "ref"
+            );
+            assert_eq!(
+                std::fs::read_to_string(out.join("CNAME")).unwrap(),
+                "example.com"
+            );
+        }
+    }
+
+    #[test]
+    fn protects_configured_public_tree() {
+        let t = project();
+        let mut cfg = crate::app::AppConfig::for_project(t.path(), "runtime");
+        cfg.public_dir = Some(t.path().join("static/public"));
+        for path in ["static", "static/public", "static/public/out"] {
+            assert!(check_target(&t.path().join(path), &cfg.publish_options()).is_err());
+        }
     }
 
     #[test]
