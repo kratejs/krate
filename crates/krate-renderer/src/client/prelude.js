@@ -47,6 +47,7 @@ import {
   withDOM,
   withVNodes,
   krateSpread,
+  krateSanitizeAttr,
   krateFlushSync,
   createBoundary,
   noteFallbackShown,
@@ -884,7 +885,23 @@ export function guard(fn) {
 /** A function form action (`<form action={fn}>`, `formAction={fn}`). */
 export function formAction(get) {
   return (node) => {
-    if (node) __krateBindFormAction(node, get);
+    if (!node) return;
+    const form = node.tagName === 'FORM';
+    const attr = form ? 'action' : 'formaction';
+    const method = form ? 'method' : 'formmethod';
+    let saved;
+    krateTrackNode(node, createEffect(() => {
+      const value = get();
+      if (typeof value === 'function') {
+        if (saved === undefined) saved = node.getAttribute(method);
+        __krateBindFormAction(node, get);
+        return;
+      }
+      if (saved != null) node.setAttribute(method, saved);
+      saved = undefined;
+      if (typeof value === 'string') node.setAttribute(attr, krateSanitizeAttr(attr, value));
+      else node.removeAttribute(attr);
+    }));
   };
 }
 
