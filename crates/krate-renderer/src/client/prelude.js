@@ -20,6 +20,7 @@ import {
   createEffect,
   createEffectDeps,
   createMemo,
+  createMemoDeps,
   createSignal,
   disposeNode,
   h,
@@ -417,6 +418,13 @@ export const Children = {
 };
 
 // Props.
+
+export function dispatch(get) {
+  return function (event) {
+    const handler = get();
+    if (typeof handler === 'function') return handler.call(this, event);
+  };
+}
 
 /** Merges props objects, keeping getters live (JSX spread props). */
 export function spread(...parts) {
@@ -953,3 +961,9 @@ export function hydrateRoot(Component, props, container) {
 }
 
 export { createSignal };
+
+export function callbackDeps(build, deps) {
+  const read = createMemoDeps(build, deps);
+  createEffect(() => { read(); });
+  return read;
+}

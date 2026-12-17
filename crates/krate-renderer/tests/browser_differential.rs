@@ -59,8 +59,13 @@ fn repo() -> PathBuf {
         .expect("repo root")
 }
 
-fn fixtures_dir() -> PathBuf {
-    repo().join("packages/compiler/internal/build/testdata/reactbrowser")
+fn fixtures_dir(area: &str) -> PathBuf {
+    if area == "review" {
+        return Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/review");
+    }
+    repo()
+        .join("packages/compiler/internal/build/testdata/reactbrowser")
+        .join(area)
 }
 
 struct Fixture {
@@ -71,8 +76,8 @@ struct Fixture {
 
 fn load_fixtures() -> Vec<Fixture> {
     let mut out = Vec::new();
-    for area in ["r18", "r19"] {
-        let dir = fixtures_dir().join(area);
+    for area in ["r18", "r19", "review"] {
+        let dir = fixtures_dir(area);
         let mut entries: Vec<PathBuf> = std::fs::read_dir(&dir)
             .expect("fixture dir")
             .filter_map(|e| e.ok().map(|e| e.path()))
@@ -144,8 +149,8 @@ fn load_divergences() -> BTreeMap<String, Listed> {
 /// Compiles every client module of the fixture tree once.
 fn compile_modules(gen_dir: &Path) -> BTreeMap<PathBuf, (PathBuf, ClientModule)> {
     let mut out = BTreeMap::new();
-    for area in ["r18", "r19", "lib"] {
-        let dir = fixtures_dir().join(area);
+    for area in ["r18", "r19", "lib", "review"] {
+        let dir = fixtures_dir(area);
         let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
             .expect("dir")
             .filter_map(|e| e.ok().map(|e| e.path()))
@@ -505,7 +510,7 @@ fn react_browser_differential() {
     .expect("write");
     let started = std::time::Instant::now();
     let out = Command::new("node")
-        .arg(fixtures_dir().join("run.mjs"))
+        .arg(fixtures_dir("run.mjs"))
         .arg(&plan_path)
         .arg(&out_path)
         .output()

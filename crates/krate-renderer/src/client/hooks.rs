@@ -188,10 +188,17 @@ impl<'a> Lower<'a, '_> {
                 vec![stmt(self, obj)]
             }
             Api::UseMemo | Api::UseCallback => {
-                let f = arg(0, self)
-                    .map(|e| self.lowered(e))
-                    .unwrap_or_else(|| self.g.undefined());
                 let deps = arg(1, self);
+                let snapshot = api == Api::UseCallback && deps.is_some();
+                let f = arg(0, self)
+                    .map(|e| {
+                        if snapshot {
+                            self.capture_render_values(e)
+                        } else {
+                            self.lowered(e)
+                        }
+                    })
+                    .unwrap_or_else(|| self.g.undefined());
                 let call = match (api, deps) {
                     (Api::UseMemo, Some(d)) => {
                         let dt = self.deps_thunk(Some(d));
@@ -207,7 +214,7 @@ impl<'a> Lower<'a, '_> {
                     }
                     (_, Some(d)) => {
                         let dt = self.deps_thunk(Some(d));
-                        let m = self.rt("createCallbackDeps");
+                        let m = self.cl("callbackDeps");
                         self.g.call(m, vec![f, dt])
                     }
                     (_, None) => return Some(vec![stmt(self, f)]),

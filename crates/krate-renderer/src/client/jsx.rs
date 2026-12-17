@@ -446,7 +446,11 @@ impl<'a> Lower<'a, '_> {
                     None => name.clone(),
                 }
             };
-            let value = if dynamic && !event {
+            let value = if dynamic && event {
+                let x = self.lowered(x);
+                let dispatch = self.cl("dispatch");
+                self.g.call(dispatch, vec![self.thunk(x)])
+            } else if dynamic {
                 let x = self.lowered(x);
                 self.thunk(x)
             } else {
@@ -482,7 +486,7 @@ impl<'a> Lower<'a, '_> {
     /// `() => { const $c = state(); return (x) => ...$c... }`: a function
     /// that sees the values of the render that created it, as a React
     /// closure does.
-    fn capture_render_values(&mut self, f: Expression<'a>) -> Expression<'a> {
+    pub(super) fn capture_render_values(&mut self, f: Expression<'a>) -> Expression<'a> {
         struct Reads<'l, 'a, 's> {
             lw: &'l Lower<'a, 's>,
             syms: Vec<oxc_syntax::symbol::SymbolId>,
