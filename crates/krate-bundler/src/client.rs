@@ -58,6 +58,73 @@ pub fn asset_url(path: &str, bytes: &[u8]) -> String {
     format!("/assets/{stem}-{}.{ext}", crate::app::content_hash(bytes))
 }
 
+/// Where imported assets may come from. An asset is published under
+/// `/assets`, so a symlink in the project that points elsewhere must not
+/// publish what it points to: the asset's canonical path has to be in the
+/// project, in a workspace package the project links in node_modules, or
+/// in an installed package (a path with a `node_modules` directory).
+#[derive(Clone, Debug, Default)]
+pub struct AssetRoots {
+    roots: Vec<std::path::PathBuf>,
+}
+
+impl AssetRoots {
+    /// The roots of a project: the project itself and the workspace
+    /// packages linked from its node_modules (and its ancestors').
+    pub fn for_project(root: &Path) -> Self {
+        let mut roots = Vec::new();
+        if let Ok(r) = std::fs::canonicalize(root) {
+            roots.push(r);
+        }
+        let mut dir = Some(root);
+        while let Some(d) = dir {
+            let nm = d.join("node_modules");
+            let mut links = Vec::new();
+            for e in std::fs::read_dir(&nm).into_iter().flatten().flatten() {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with('@') {
+                    for s in std::fs::read_dir(e.path()).into_iter().flatten().flatten() {
+                        links.push(s.path());
+                    }
+                } else if !name.starts_with('.') {
+                    links.push(e.path());
+                }
+            }
+            for l in links {
+                if let Ok(t) = std::fs::canonicalize(&l)
+                    && !in_node_modules(&t.to_string_lossy())
+                    && !roots.contains(&t)
+                {
+                    roots.push(t);
+                }
+            }
+            dir = d.parent();
+        }
+        AssetRoots { roots }
+    }
+
+    /// The canonical path of an asset that may be published, or why not.
+    pub fn check(&self, path: &str) -> Result<std::path::PathBuf, String> {
+        let real = std::fs::canonicalize(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+        let s = real.to_string_lossy();
+        if in_node_modules(&s) || self.roots.iter().any(|r| real.starts_with(r)) {
+            Ok(real)
+        } else {
+            Err(format!(
+                "the imported asset {path} resolves to {s}, outside the project, its workspace packages and node_modules"
+            ))
+        }
+    }
+}
+
+/// An imported asset: the bytes that were hashed are the bytes published.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asset {
+    pub url: String,
+    pub bytes: Arc<[u8]>,
+}
+
 /// A stylesheet a module imported.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stylesheet {
@@ -82,8 +149,11 @@ pub struct ClientCompiler {
     modules: Mutex<BTreeMap<String, Arc<CompiledModule>>>,
     pub(crate) signal_css: Mutex<BTreeMap<String, String>>,
     styles: Mutex<BTreeMap<String, Arc<Stylesheet>>>,
-    /// Assets imported so far: file to URL.
-    assets: Mutex<BTreeMap<String, String>>,
+    /// Assets imported so far: file to URL and published bytes.
+    assets: Mutex<BTreeMap<String, Asset>>,
+    asset_roots: std::sync::OnceLock<AssetRoots>,
+    /// Asset imports refused (outside the asset roots, unreadable).
+    asset_errors: Mutex<Vec<Diagnostic>>,
 }
 
 impl ClientCompiler {
@@ -101,7 +171,16 @@ impl ClientCompiler {
             signal_css: Mutex::default(),
             styles: Mutex::default(),
             assets: Mutex::default(),
+            asset_roots: std::sync::OnceLock::new(),
+            asset_errors: Mutex::default(),
         }
+    }
+
+    /// Sets where imported assets may come from (see [`AssetRoots`]).
+    /// Without it only installed packages' assets are accepted.
+    pub fn with_asset_roots(self, roots: AssetRoots) -> Self {
+        let _ = self.asset_roots.set(roots);
+        self
     }
 
     pub fn tiers(&self) -> &Arc<TierAnalyzer> {
@@ -192,22 +271,57 @@ impl ClientCompiler {
     }
 
     /// The module an asset import becomes: its URL as the default export.
-    pub fn asset_module(&self, path: &str) -> Option<String> {
-        let bytes = std::fs::read(path).ok()?;
-        let url = asset_url(path, &bytes);
-        self.assets
-            .lock()
-            .expect("assets")
-            .insert(path.to_owned(), url.clone());
-        Some(format!(
+    /// The file is read once; its URL is the hash of those bytes, and they
+    /// are what the build publishes.
+    pub fn asset_module(&self, path: &str) -> Result<String, Vec<Diagnostic>> {
+        let existing = self.assets.lock().expect("assets").get(path).cloned();
+        let asset = match existing {
+            Some(a) => a,
+            None => {
+                let roots = self.asset_roots.get_or_init(AssetRoots::default);
+                let loaded = roots.check(path).and_then(|real| {
+                    std::fs::read(&real).map_err(|e| format!("cannot read {path}: {e}"))
+                });
+                let bytes = match loaded {
+                    Ok(b) => b,
+                    Err(msg) => {
+                        let d = Diagnostic::error(msg)
+                            .with_code("KR2002")
+                            .with_span(path, 0, 0)
+                            .with_hint("keep imported files inside the project, or install them as a package");
+                        self.asset_errors
+                            .lock()
+                            .expect("asset errors")
+                            .push(d.clone());
+                        return Err(vec![d]);
+                    }
+                };
+                let asset = Asset {
+                    url: asset_url(path, &bytes),
+                    bytes: bytes.into(),
+                };
+                self.assets
+                    .lock()
+                    .expect("assets")
+                    .entry(path.to_owned())
+                    .or_insert(asset)
+                    .clone()
+            }
+        };
+        Ok(format!(
             "export default {};\n",
-            serde_json::to_string(&url).ok()?
+            serde_json::to_string(&asset.url).unwrap_or_default()
         ))
     }
 
-    /// Every asset imported so far: file to URL.
-    pub fn assets(&self) -> BTreeMap<String, String> {
+    /// Every asset imported so far, by file.
+    pub fn assets(&self) -> BTreeMap<String, Asset> {
         self.assets.lock().expect("assets").clone()
+    }
+
+    /// The asset imports that were refused.
+    pub fn asset_errors(&self) -> Vec<Diagnostic> {
+        self.asset_errors.lock().expect("asset errors").clone()
     }
 
     /// Records the names the runtime facade exports (see `facade`).
@@ -401,7 +515,7 @@ pub struct KrateTransform {
 impl SourceTransform for KrateTransform {
     fn transform(&self, path: &str, source: &str) -> Option<Result<String, Vec<Diagnostic>>> {
         if is_asset(path) {
-            return self.compiler.asset_module(path).map(Ok);
+            return Some(self.compiler.asset_module(path));
         }
         if path.ends_with(".css") {
             let sheet = self.compiler.stylesheet(path)?;
@@ -450,7 +564,7 @@ pub struct StyleTransform {
 impl SourceTransform for StyleTransform {
     fn transform(&self, path: &str, _source: &str) -> Option<Result<String, Vec<Diagnostic>>> {
         if is_asset(path) {
-            return self.compiler.asset_module(path).map(Ok);
+            return Some(self.compiler.asset_module(path));
         }
         if !path.ends_with(".css") {
             return None;

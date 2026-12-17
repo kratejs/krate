@@ -258,7 +258,8 @@ impl SourceLoader for KrateLoader<'_> {
 
     fn load(&self, path: &str) -> Option<String> {
         if crate::client::is_asset(path) {
-            return self.compiler.asset_module(path);
+            // A refused asset is reported by the build (asset_errors).
+            return self.compiler.asset_module(path).ok();
         }
         if path.ends_with(".css") {
             let sheet = self.compiler.stylesheet(path)?;
@@ -304,11 +305,10 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
         .flat_map(|p| p.layouts.iter().chain(std::iter::once(&p.source)))
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
-    let compiler = Arc::new(ClientCompiler::new(
-        tiers.clone(),
-        entries,
-        Some(Arc::new(manifest.clone())),
-    ));
+    let compiler = Arc::new(
+        ClientCompiler::new(tiers.clone(), entries, Some(Arc::new(manifest.clone())))
+            .with_asset_roots(crate::client::AssetRoots::for_project(&cfg.root)),
+    );
     let ctx = IrContext::default();
 
     // Pages, in parallel; results in route order.
@@ -318,6 +318,11 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
         .map(|(i, p)| compile_page(i, p, &ctx, &tiers, &compiler))
         .collect();
     timings.push(("compile", t0.elapsed()));
+    // An asset that may not be published fails the build.
+    let refused = compiler.asset_errors();
+    if !refused.is_empty() {
+        return Err(refused);
+    }
 
     // A page with errors is reported and left out; the others build.
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
@@ -460,11 +465,13 @@ pub fn build_app(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Ve
     if let Some(out) = &island_out {
         write_bundle(&cfg.out_dir, out)?;
     }
-    // Imported assets, at their content-hashed URLs.
-    for (file, url) in compiler.assets() {
-        let bytes = std::fs::read(&file)
-            .map_err(|e| vec![Diagnostic::error(format!("cannot read {file}: {e}"))])?;
-        write_file(&cfg.out_dir.join(url.trim_start_matches('/')), &bytes)?;
+    // Imported assets, at their content-hashed URLs, with the bytes that
+    // were hashed.
+    for asset in compiler.assets().values() {
+        write_file(
+            &cfg.out_dir.join(asset.url.trim_start_matches('/')),
+            &asset.bytes,
+        )?;
     }
     let mut built = Vec::new();
     for c in &compiled {
