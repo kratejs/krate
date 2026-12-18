@@ -534,6 +534,17 @@ impl<'f, 'h> Writer<'f, 'h> {
     }
 }
 
+/// Whether nodes render as exactly one element (no text or comment beside
+/// it, no markers of their own around it).
+fn single_element(nodes: Nodes<'_>) -> bool {
+    match nodes {
+        [Node::Element(_)] => true,
+        [Node::Component(i)] => i.boundary.is_none() && single_element(i.body),
+        [Node::Slot(s)] => single_element(s.nodes),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::row_key;
@@ -554,16 +565,5 @@ mod tests {
             row_key(Some("a\0b\r\n%00--!"), 0),
             "$a%00b%0D\n%2500%2D%2D%21"
         );
-    }
-}
-
-/// Whether nodes render as exactly one element (no text or comment beside
-/// it, no markers of their own around it).
-fn single_element(nodes: Nodes<'_>) -> bool {
-    match nodes {
-        [Node::Element(_)] => true,
-        [Node::Component(i)] => i.boundary.is_none() && single_element(i.body),
-        [Node::Slot(s)] => single_element(s.nodes),
-        _ => false,
     }
 }

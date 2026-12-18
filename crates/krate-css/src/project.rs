@@ -236,7 +236,7 @@ impl TailwindProject {
 /// .krate and the output directory) uses a Tailwind directive: importing
 /// Tailwind turns it on unless the config says otherwise.
 pub fn project_uses_tailwind(root: &Path, out_dir: &Path) -> bool {
-    fn walk(dir: &Path, root: &Path, out_dir: &Path) -> bool {
+    fn walk(dir: &Path, out_dir: &Path) -> bool {
         let Ok(rd) = std::fs::read_dir(dir) else {
             return false;
         };
@@ -252,7 +252,7 @@ pub fn project_uses_tailwind(root: &Path, out_dir: &Path) -> bool {
                 {
                     continue;
                 }
-                if walk(&path, root, out_dir) {
+                if walk(&path, out_dir) {
                     return true;
                 }
             } else if path.extension().is_some_and(|x| x == "css")
@@ -264,7 +264,7 @@ pub fn project_uses_tailwind(root: &Path, out_dir: &Path) -> bool {
         }
         false
     }
-    walk(root, root, out_dir)
+    walk(root, out_dir)
 }
 
 fn split_top_level_blocks(text: &str) -> Vec<String> {

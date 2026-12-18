@@ -70,9 +70,7 @@ pub fn encode(text: &str) -> Option<Matrix> {
     let mut b = Builder::new(17 + 4 * version, version);
     b.draw_function_patterns();
     b.place_data(&codewords);
-    (0..8)
-        .map(|mask| b.with_mask(mask))
-        .min_by_key(|g| penalty(g))
+    (0..8).map(|mask| b.with_mask(mask)).min_by_key(penalty)
 }
 
 /// The byte mode header, the data, the terminator and the pad bytes, in
@@ -96,7 +94,7 @@ fn data_codewords(data: &[u8], version: usize, total: usize) -> Vec<u8> {
         }
         bits.push(false);
     }
-    while bits.len() % 8 != 0 {
+    while !bits.len().is_multiple_of(8) {
         bits.push(false);
     }
     let mut out: Vec<u8> = bits
@@ -294,7 +292,7 @@ impl Builder {
     fn draw_version(&mut self) {
         let mut rem = self.version;
         for _ in 0..12 {
-            rem = rem << 1 ^ (rem >> 11) * 0x1F25;
+            rem = (rem << 1) ^ ((rem >> 11) * 0x1F25);
         }
         let bits = self.version << 12 | rem;
         for i in 0..18 {
@@ -344,13 +342,13 @@ impl Builder {
         let data = 0b01 << 3 | mask;
         let mut rem = data;
         for _ in 0..10 {
-            rem = rem << 1 ^ (rem >> 9) * 0x537;
+            rem = (rem << 1) ^ ((rem >> 9) * 0x537);
         }
         let bits = (data << 10 | rem) ^ 0x5412;
         let bit = |i: usize| bits >> i & 1 == 1;
         let n = self.size;
-        for i in 0..=5 {
-            grid[i][8] = bit(i);
+        for (i, row) in grid.iter_mut().enumerate().take(6) {
+            row[8] = bit(i);
         }
         grid[7][8] = bit(6);
         grid[8][8] = bit(7);
@@ -371,19 +369,20 @@ impl Builder {
 
 fn mask_bit(mask: usize, x: usize, y: usize) -> bool {
     match mask {
-        0 => (x + y) % 2 == 0,
-        1 => y % 2 == 0,
-        2 => x % 3 == 0,
-        3 => (x + y) % 3 == 0,
-        4 => (x / 3 + y / 2) % 2 == 0,
+        0 => (x + y).is_multiple_of(2),
+        1 => y.is_multiple_of(2),
+        2 => x.is_multiple_of(3),
+        3 => (x + y).is_multiple_of(3),
+        4 => (x / 3 + y / 2).is_multiple_of(2),
         5 => x * y % 2 + x * y % 3 == 0,
-        6 => (x * y % 2 + x * y % 3) % 2 == 0,
-        _ => ((x + y) % 2 + x * y % 3) % 2 == 0,
+        6 => (x * y % 2 + x * y % 3).is_multiple_of(2),
+        _ => ((x + y) % 2 + x * y % 3).is_multiple_of(2),
     }
 }
 
 /// The standard's four penalty rules; the mask with the lowest score is
 /// used (the first on a tie).
+#[allow(clippy::needless_range_loop)]
 fn penalty(g: &Matrix) -> usize {
     let n = g.len();
     let mut score = 0;
@@ -409,8 +408,8 @@ fn penalty(g: &Matrix) -> usize {
             }
         }
     };
-    for y in 0..n {
-        line(&|i| g[y][i]);
+    for row in g {
+        line(&|i| row[i]);
     }
     for x in 0..n {
         line(&|i| g[i][x]);

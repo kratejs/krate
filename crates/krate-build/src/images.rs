@@ -1451,6 +1451,19 @@ fn box_blur(img: &RgbaImage, r: i64) -> RgbaImage {
     pass(&pass(img, false), true)
 }
 
+/// Where a built-in tag is written: its module relative to the project
+/// (else `fallback`), line and column.
+pub(crate) fn tag_position(root: &Path, tag: &Builtin<'_>, fallback: &str) -> (String, i64, i64) {
+    if tag.module.is_empty() || tag.line == 0 {
+        return (fallback.to_owned(), 0, 0);
+    }
+    let file = Path::new(tag.module).strip_prefix(root).map_or_else(
+        |_| tag.module.to_owned(),
+        |r| r.to_string_lossy().replace('\\', "/"),
+    );
+    (file, tag.line as i64, tag.col as i64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1490,17 +1503,4 @@ mod tests {
         let back = image::load_from_memory(&png).unwrap().to_rgba8();
         assert_eq!(back, img);
     }
-}
-
-/// Where a built-in tag is written: its module relative to the project
-/// (else `fallback`), line and column.
-pub(crate) fn tag_position(root: &Path, tag: &Builtin<'_>, fallback: &str) -> (String, i64, i64) {
-    if tag.module.is_empty() || tag.line == 0 {
-        return (fallback.to_owned(), 0, 0);
-    }
-    let file = Path::new(tag.module).strip_prefix(root).map_or_else(
-        |_| tag.module.to_owned(),
-        |r| r.to_string_lossy().replace('\\', "/"),
-    );
-    (file, tag.line as i64, tag.col as i64)
 }

@@ -309,7 +309,10 @@ fn parse(html: &str) -> Option<Vec<Node>> {
 }
 
 /// A start tag at the head of `s`: name, attributes, `/>`, length.
-fn start_tag(s: &str) -> Option<(String, Vec<(String, String)>, bool, usize)> {
+/// A start tag: name, attributes, `/>`, length.
+type StartTag = (String, Vec<(String, String)>, bool, usize);
+
+fn start_tag(s: &str) -> Option<StartTag> {
     let b = s.as_bytes();
     let mut i = 1;
     while i < b.len() && !b[i].is_ascii_whitespace() && b[i] != b'>' && b[i] != b'/' {
