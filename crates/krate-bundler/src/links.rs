@@ -2,12 +2,13 @@
 //! base path, and the links to the page itself (or a page above it) are
 //! marked `aria-current="page"` / `data-krate-active` as Go's build does.
 
-/// The page's anchors with `data-krate-link`, updated for its route.
+/// The page's anchors with `data-krate-link`, updated for its route (an
+/// empty route, an error page's, matches no link).
 pub fn mark(html: &str, route: &str, base_path: &str) -> String {
     if !html.contains("data-krate-link") {
         return html.to_owned();
     }
-    let current = norm(route);
+    let current = (!route.is_empty()).then(|| norm(route));
     let mut out = String::with_capacity(html.len() + 64);
     let mut rest = html;
     while let Some(i) = rest.find("<a ") {
@@ -17,7 +18,7 @@ pub fn mark(html: &str, route: &str, base_path: &str) -> String {
             None => break,
         };
         let tag = &rest[i..tag_end];
-        out.push_str(&mark_tag(tag, &current, route, base_path));
+        out.push_str(&mark_tag(tag, current.as_deref(), route, base_path));
         rest = &rest[tag_end..];
     }
     out.push_str(rest);
@@ -37,7 +38,7 @@ fn has(tag: &str, name: &str) -> bool {
         || tag.contains(&format!(" {name} "))
 }
 
-fn mark_tag(tag: &str, current: &str, route: &str, base: &str) -> String {
+fn mark_tag(tag: &str, current: Option<&str>, route: &str, base: &str) -> String {
     if !has(tag, "data-krate-link") {
         return tag.to_owned();
     }
@@ -60,6 +61,7 @@ fn mark_tag(tag: &str, current: &str, route: &str, base: &str) -> String {
             );
         }
     }
+    let Some(current) = current else { return tag };
     let target = norm(&resolved);
     let kind = if target == current {
         Some("exact")
@@ -149,5 +151,16 @@ mod tests {
         assert!(based.contains(r#"id="x" aria-current="page""#), "{based}");
         // A second pass changes nothing.
         assert_eq!(mark(&based, "/docs/a/", "/site"), based);
+    }
+
+    /// An error page is at no route: no link is current on it, and the
+    /// base path still applies.
+    #[test]
+    fn an_empty_route_marks_no_link() {
+        let html = r#"<a href="/" data-krate-link="">Home</a><a href="/docs/" data-krate-link="">Docs</a>"#;
+        let out = mark(html, "", "/site");
+        assert!(!out.contains("aria-current"), "{out}");
+        assert!(!out.contains("data-krate-active"), "{out}");
+        assert!(out.contains(r#"href="/site/""#), "{out}");
     }
 }

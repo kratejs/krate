@@ -90,7 +90,7 @@ export default function Post(props: { params: { slug: string } }) {
     write(
         &root,
         "src/pages/404.tsx",
-        "export default function NotFound() { return <p>Not found</p>; }\n",
+        "export default function NotFound() { return <><p>Not found</p><Link href=\"/\">Home</Link></>; }\n",
     );
     write(
         &root,
@@ -186,6 +186,10 @@ fn builds_routes_documents_and_site_files() {
     );
     let not_found = read(&root, "dist/404.html");
     assert!(not_found.contains("<p>Not found</p>"));
+    // The 404 page answers URLs no route matches: the link home is not the
+    // current page there.
+    assert!(not_found.contains("data-krate-link"), "{not_found}");
+    assert!(!not_found.contains("aria-current"), "{not_found}");
     assert!(!not_found.contains("rel=\"canonical\""), "{not_found}");
     assert!(!root.join("dist/loading").exists());
     assert_eq!(read(&root, "dist/robots-extra.txt"), "hello\n");

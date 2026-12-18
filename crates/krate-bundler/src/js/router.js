@@ -105,6 +105,18 @@ function syncLoading(doc) {
   if (next) document.getElementById('root').after(document.importNode(next, true));
 }
 
+// The next page's inline boot scripts (the keyboard and ARIA enhancer of
+// its CSS scopes) run as they would on a full load; each guards against
+// running twice.
+function runBoot(doc) {
+  for (const s of doc.querySelectorAll('script[data-krate-boot]')) {
+    const n = document.createElement('script');
+    n.textContent = s.textContent;
+    document.body.append(n);
+    n.remove();
+  }
+}
+
 function identity(host) {
   return JSON.stringify([host.dataset.island, host.dataset.key]);
 }
@@ -170,6 +182,7 @@ async function navigate(url, push, key, opts = {}) {
     syncLoading(doc);
     endLoading();
     const active = swap(next, current.pathname !== url.pathname);
+    runBoot(doc);
     current = url;
     dispose = entry ? entry.mount() : () => {};
     restoreFocus(active);

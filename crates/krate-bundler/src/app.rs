@@ -205,6 +205,18 @@ pub struct Page {
     pub pattern: Option<String>,
 }
 
+impl Page {
+    /// An error page (`404.html`, `docs/500.html`): it answers URLs that
+    /// match no route, so no link is the current page on it.
+    pub fn is_status_page(&self) -> bool {
+        std::path::Path::new(&self.html_file)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.parse::<u16>().ok())
+            .is_some_and(|code| (400..600).contains(&code))
+    }
+}
+
 /// What a build asks its caller for while rendering pages. Called from
 /// the rayon workers that compile pages, so it must be `Send + Sync`.
 pub trait PageHooks: Send + Sync + std::fmt::Debug {
@@ -2722,7 +2734,13 @@ fn write_page(
     }
 
     // Island hosts.
-    let mut body = crate::links::mark(&c.body, &c.page.route, &cfg.base_path);
+    // An error page is rendered as Go does, at no matching pathname.
+    let route = if c.page.is_status_page() {
+        ""
+    } else {
+        c.page.route.as_str()
+    };
+    let mut body = crate::links::mark(&c.body, route, &cfg.base_path);
     for u in &c.islands {
         if u.key.is_empty() {
             continue;

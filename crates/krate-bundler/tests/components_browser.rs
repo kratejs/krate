@@ -67,3 +67,70 @@ export default function Page() {
     );
     assert_clean(&r);
 }
+
+/// Overlays of a page reached by client navigation work as on a full load:
+/// the router runs the page's keyboard and ARIA enhancer, so a controlled
+/// dialog opens from its signal and reports onOpenChange.
+#[test]
+fn controlled_dialog_after_client_navigation() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let Some(browser) = browser() else {
+        eprintln!("skipped: KRATE_BROWSER is not set");
+        return;
+    };
+    let root = components_project("dialog-navigation");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { createSignal } from "@krate/runtime";
+export default function Home() {
+  const [n, setN] = createSignal(0);
+  return <main><button id="inc" onClick={() => setN(n() + 1)}>{n()}</button><Link href="/overlay/" id="go">Overlay</Link></main>;
+}"#,
+    );
+    write(
+        &root,
+        "src/pages/overlay.tsx",
+        r#"import { createSignal } from "@krate/runtime";
+import { Dialog } from "@krate/components";
+export default function Overlay() {
+  const [open, setOpen] = createSignal(false);
+  const [changes, setChanges] = createSignal(0);
+  return (
+    <main>
+      <button id="open" type="button" onClick={() => setOpen(true)}>Open</button>
+      <span id="state">{open() ? "open" : "closed"}</span>
+      <span id="changes">{changes()}</span>
+      <Dialog open={open()} onOpenChange={(next: boolean) => { setOpen(next); setChanges(changes() + 1); }}>
+        <Dialog.Content value="c">
+          <Dialog.Title>Controlled dialog</Dialog.Title>
+          <Dialog.Close>Close</Dialog.Close>
+        </Dialog.Content>
+      </Dialog>
+    </main>
+  );
+}"#,
+    );
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let title_visible = "(() => { const t = [...document.querySelectorAll('h2,[class*=title]')].find((e) => e.textContent.trim() === 'Controlled dialog'); return !!t && t.getClientRects().length > 0; })()";
+    let r = smoke(
+        &cfg,
+        &browser,
+        serde_json::json!([{ "path": "/", "steps": [
+            { "click": "#inc" },
+            { "click": "#go" },
+            { "wait": "#open" },
+            { "eval": "location.pathname", "is": "/overlay/" },
+            { "eval": title_visible, "is": false },
+            { "click": "#open" },
+            { "text": "#state", "is": "open" },
+            { "eval": title_visible, "is": true },
+            { "text": "#changes", "is": "1" },
+        ]}]),
+    );
+    assert_clean(&r);
+}
