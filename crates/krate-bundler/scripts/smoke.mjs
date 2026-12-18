@@ -16,6 +16,7 @@
 //   { "count": selector, "is": n }
 //   { "eval": expression, "is": json }      page.evaluate result
 //   { "wait": selector }
+//   { "until": expression }                 wait until it is truthy
 //   { "reload": true }
 //   { "caught": message, "boundary": boundaryName }
 //
@@ -172,6 +173,7 @@ for (const pg of plan.pages) {
           await page.keyboard.type(s.keys, { delay: 20 });
         }
         else if (s.wait) await page.waitForSelector(s.wait, { timeout: 5000 });
+        else if (s.until) await page.waitForFunction(s.until, null, { timeout: 5000 });
         else if (s.text !== undefined) {
           await page.waitForFunction(([sel, want]) => { const e = document.querySelector(sel); return e && e.textContent === want; }, [s.text, s.is], { timeout: 3000 }).catch(() => {});
           const got = await page.$eval(s.text, (e) => e.textContent);

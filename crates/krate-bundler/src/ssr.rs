@@ -75,7 +75,11 @@ pub fn render_islands(
         .iter()
         .flat_map(|page| page.islands.iter().map(move |u| (page, u)))
         .filter(|(_, u)| u.island.tier == Tier::Preact && !u.key.is_empty())
-        .filter_map(|(page, u)| u.props.as_ref().map(|p| (u, p, preact_id_mask(page, u))))
+        .filter_map(|(page, u)| {
+            u.props
+                .as_ref()
+                .map(|p| (u, p, preact_id_mask(page, u), crate::app::prerender_nav(&page.page)))
+        })
         .collect();
     if jobs.is_empty() {
         return Ok(IslandHtml::default());
@@ -89,6 +93,14 @@ pub fn render_islands(
     req.alias = preact_alias();
     req.virtual_modules
         .extend(crate::app::preact_compat_modules(&cfg.runtime_dist));
+    let shim = crate::app::island_runtime_modules(cfg);
+    if !shim.is_empty() {
+        req.alias.push((
+            "@krate/runtime$".into(),
+            crate::app::ISLAND_RUNTIME.into(),
+        ));
+        req.virtual_modules.extend(shim);
+    }
     req.jsx_import_source = Some("preact".into());
     req.define = vec![("process.env.NODE_ENV".into(), "\"production\"".into())];
     req.virtual_modules
@@ -97,7 +109,7 @@ pub fn render_islands(
         "import { h } from \"preact\";\nimport render from \"preact-render-to-string\";\n",
     );
     let mut ids: Vec<&str> = Vec::new();
-    for (u, _, _) in &jobs {
+    for (u, _, _, _) in &jobs {
         if !ids.contains(&u.island.id.as_str()) {
             ids.push(&u.island.id);
             let m = format!("krate:island/{}.tsx", u.island.id);
@@ -107,14 +119,16 @@ pub fn render_islands(
         }
     }
     driver.push_str("const jobs = [\n");
-    for (u, props, mask) in &jobs {
+    for (u, props, mask, nav) in &jobs {
         driver.push_str(&format!(
-            "  [{:?}, () => I_{}, () => ({props}), {mask:?}],\n",
-            u.key, u.island.id
+            "  [{:?}, () => I_{}, () => ({props}), {mask:?}, {}],\n",
+            u.key,
+            u.island.id,
+            nav.as_deref().unwrap_or("undefined")
         ));
     }
     driver.push_str(
-        "];\nconst out = {};\nfor (const [key, C, props, mask] of jobs) {\n  const root = h(C(), props());\n  root.__m = [mask, 0];\n  try { out[key] = { html: render(root) }; } catch (e) { out[key] = { error: String(e && e.message || e) }; }\n}\nconst { writeFileSync } = await import(\"node:fs\");\nwriteFileSync(process.argv[2], JSON.stringify(out));\nprocess.exit(0);\n",
+        "];\nconst out = {};\nfor (const [key, C, props, mask, nav] of jobs) {\n  globalThis.__KRATE_PRERENDER__ = nav;\n  const root = h(C(), props());\n  root.__m = [mask, 0];\n  try { out[key] = { html: render(root) }; } catch (e) { out[key] = { error: String(e && e.message || e) }; }\n}\nconst { writeFileSync } = await import(\"node:fs\");\nwriteFileSync(process.argv[2], JSON.stringify(out));\nprocess.exit(0);\n",
     );
     req.virtual_modules
         .insert("krate:island-ssr".into(), driver);
@@ -173,8 +187,8 @@ pub fn render_islands(
             (None, err) => {
                 let (id, module) = jobs
                     .iter()
-                    .find(|(u, _, _)| u.key == key)
-                    .map(|(u, _, _)| (u.island.id.as_str(), u.island.module.as_str()))
+                    .find(|(u, _, _, _)| u.key == key)
+                    .map(|(u, _, _, _)| (u.island.id.as_str(), u.island.module.as_str()))
                     .unwrap_or(("", ""));
                 warnings.push(
                     warning(format!(

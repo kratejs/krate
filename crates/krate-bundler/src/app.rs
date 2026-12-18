@@ -2425,12 +2425,67 @@ fn island_request(
             }
         }
     }
+    let island_runtime = island_runtime_modules(cfg);
+    let runtime_shim = !island_runtime.is_empty();
+    req.virtual_modules.extend(island_runtime);
     req.contexts = Some(Arc::new(IslandContexts {
         tiers: tiers.clone(),
         react_islands,
         preact: preact_alias(),
+        runtime_shim,
     }));
     req
+}
+
+/// `@krate/runtime` as Preact islands import it, in the browser and in
+/// their server render: the router hooks return values (the component
+/// re-renders when the URL changes) and the tags are Preact components, as
+/// in Go's island builds.
+pub(crate) const ISLAND_RUNTIME: &str = "krate:island-runtime";
+const ISLAND_TAGS: &str = "krate:island-tags";
+
+/// The virtual modules behind ISLAND_RUNTIME; empty for a runtime without
+/// its React-model navigation hooks.
+pub(crate) fn island_runtime_modules(cfg: &AppConfig) -> Vec<(String, String)> {
+    let dist = cfg.runtime_dist.canonicalize().unwrap_or(cfg.runtime_dist.clone());
+    let nav = dist.join("navigation-react.js");
+    if !nav.is_file() {
+        return Vec::new();
+    }
+    let mut src = format!(
+        "export * from {:?};\nimport {{ useSyncExternalStore as __uses }} from \"react\";\nimport {{ createValueNavigationHooks as __mk }} from {:?};\nconst __h = __mk(__uses);\n",
+        dist.join("index.js").to_string_lossy(),
+        nav.to_string_lossy()
+    );
+    for n in [
+        "usePathname",
+        "useSearchParams",
+        "useParams",
+        "useRouter",
+        "useSelectedLayoutSegment",
+        "useSelectedLayoutSegments",
+    ] {
+        src.push_str(&format!("export const {n} = __h.{n};\n"));
+    }
+    src.push_str(&format!("export {{ Head, Image, Link }} from {ISLAND_TAGS:?};\n"));
+    vec![
+        (ISLAND_RUNTIME.into(), src),
+        (ISLAND_TAGS.into(), include_str!("js/island-tags.js").into()),
+    ]
+}
+
+/// The page a build-time island render is for, as the runtime reads it
+/// (`globalThis.__KRATE_PRERENDER__`), so usePathname() is the page's path;
+/// None for a template of a dynamic route (its params are not known).
+pub(crate) fn prerender_nav(page: &Page) -> Option<String> {
+    if page.pattern.is_some() && page.props.is_none() {
+        return None;
+    }
+    let mut nav = serde_json::json!({ "pathname": page.route });
+    if let Some(p) = &page.pattern {
+        nav["route"] = serde_json::json!(p);
+    }
+    Some(nav.to_string())
 }
 
 /// The import contexts of the island bundle.
@@ -2439,6 +2494,8 @@ struct IslandContexts {
     /// The island modules of React islands.
     react_islands: BTreeSet<String>,
     preact: Vec<(String, String)>,
+    /// `@krate/runtime` resolves to ISLAND_RUNTIME in Preact islands.
+    runtime_shim: bool,
 }
 
 impl crate::bundler::ImportContexts for IslandContexts {
@@ -2453,6 +2510,9 @@ impl crate::bundler::ImportContexts for IslandContexts {
     fn alias(&self, ctx: Option<&str>, spec: &str) -> Option<String> {
         if ctx.is_some() {
             return None;
+        }
+        if self.runtime_shim && spec == "@krate/runtime" {
+            return Some(ISLAND_RUNTIME.into());
         }
         let mut best: Option<&(String, String)> = None;
         for a in &self.preact {
