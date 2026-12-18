@@ -1661,23 +1661,52 @@ Method:
     against names bound near the element (oxc visitor with Go's scope
     rules) and type-only imports are treated as erased, as in Go;
     extractComponent moves self-contained subtrees with their imports.
-  - MCP: JSON-RPC 2.0 over stdio with Go's protocol surface. The catalog
-    (50 tools, 5 resources, 2 templates, 13 prompts and the instructions)
-    is the one Go advertises, kept as data (`mcp/catalog.json`). Ported
-    tools: list_files, read_file, read_files, search_project,
-    explain_diagnostic, apply_safe_fixes, check, jsx_inspect, jsx_edit
-    (dry run, includeSources, apply) and undo, with Go's policy (default
-    deny list, `.krate/mcp.json`), result shapes and transactions
-    (backups under `.krate/mcp/transactions`).
+  - MCP: JSON-RPC 2.0 over stdio, and over HTTP with `--http` (hyper:
+    POST /mcp per message, GET /mcp for the session's SSE notifications,
+    DELETE to end a session, /healthz and /metrics, bearer token, host and
+    origin checks, the policy's rate limit, 128 sessions with a 30 minute
+    TTL; each session runs its own server on a thread). `mcp/catalog.json`
+    is Go's full registration (64 tools with schemas and annotations, 5
+    resources, 2 templates, 13 prompts with their bodies and argument
+    defaults), dumped from Go by a test in a patched copy; Rust applies
+    Go's tool profile (core/all), the allowTasks gates and the instructions
+    built from them. The protocol layer ports prompts/get (required
+    arguments, defaults, `{{name}}` substitution), resources/read and URI
+    templates, subscriptions, completions, Go's version negotiation,
+    redaction of every frame (secret env values, policy literals, bearer
+    and secret pairs), the audit log (`.krate/mcp-audit.jsonl`) and Go's
+    reg wrapper (config reload on change, reload warning, root scrubbing).
+    The service normalises its config as Go's build.New does (markdown
+    root, Tailwind on when imported). The framework docs are embedded at
+    build time (`krate-tools/build.rs`, from the synced kratedocs copy).
+    Ported tools (21 of 64): list_files, read_file, read_files,
+    search_project, explain_diagnostic, apply_safe_fixes, check,
+    jsx_inspect, jsx_edit, undo, create_file, delete_file, move_file
+    (import rewrites), create_component, edit_file, apply_patch,
+    batch_edit, get_config, list_api_routes, list_collections and
+    list_middleware (Go's matcher compiler on fancy-regex). Every write
+    goes through one transaction with backups for undo.
 - **Exit gate results (2026-12-18):**
   - jsx_edit: met. Go's 22 golden edits and 11 error cases pass
     unchanged, plus the inspect test.
-  - MCP: met for the ported surface. The same 24 requests (initialize,
-    the lists, ping, unknown method and tool, the file, search,
-    diagnostic, fix and JSX tools) sent to both servers over stdio on
-    examples give identical responses (24/24). Not met: the other 40
-    tools return a tool error naming the ported ones; resources/read and
-    prompts/get are not served; `--http` is refused.
+  - MCP: met for the ported surface; not met overall. The stdio script
+    (`mcpcmp.py`, fresh copies of examples per run) gives: protocol 41/42
+    (lists, ping, all 13 prompts, missing and unknown prompts, every
+    resource and template, subscriptions, completions, unknown tool and
+    method; the one difference is the `ast` field of krate://page, which
+    waits for Go's kind-tagged AST encoder from the AfterParse port),
+    file tools 26/26 (dry runs, applies, parse refusals, moves with
+    import rewrites, undo, policy refusals), project tools 10/10,
+    middleware 9/9 on examples and 15/16 on a matcher fixture. That one
+    is intended: for `export { GET as PUT }` Rust lists PUT (the method
+    the route serves) where Go lists the local name GET. Parse error
+    texts come from oxc rather than Go's parser; positions agree. The
+    HTTP script (auth, session, notification 202, call, bad session, bad
+    and empty body, method, origin, SSE handshake, healthz, metrics,
+    delete, non-loopback refusal) gives the same output as Go. Not
+    ported: the other 43 tools (they return a tool error naming the
+    ported ones), krate://graph, search_docs (Go runs docfind's search
+    wasm) and read_page's `ast`.
   - CLI: explain matches Go byte for byte (code forms, unknown codes,
     --json); clean removes the same directories with the same guards;
     info and doctor report the Rust toolchain where Go reported Go (Go
@@ -1687,15 +1716,14 @@ Method:
     create-krate-app as Go does. mcp install writes, merges and guards the
     same client files (claude, cursor, vscode, gemini, opencode, codex
     TOML, windsurf) with Go's statuses and output.
-  - migrate: not met. Go's Next.js migrator (15.7k lines of heuristics:
-    App and Pages Router conversion, next-auth, contentlayer, Google font
-    self-hosting, Tailwind v3 advice, next.config translation) is not
-    ported; `krate-rs migrate` is not available. Go has no Vite migrator
-    (it refuses non-Next projects), so the Vite apps below are refused by
-    both. The five OSS apps (cloned at the SHAs below) are recorded with
-    Go's results, and the Go-migrated Next apps (dependencies installed
-    with scripts off, as the migration's own advice leaves them) were built
-    with both compilers so the port can be gated on them:
+  - migrate: met. `krate-rs migrate` is the Go Next.js migrator ported
+    (App and Pages Router conversion, next-auth, contentlayer, fonts,
+    public env, build tool checks, library ports, next.config
+    translation). A corpus recorded from Go's own tests (196 scans, 154
+    tests, `tests/fixtures/migrate-go`) gives Go's results; on the three
+    Next apps below the dry-run text, `--json` and the `--apply` tree
+    are identical to Go's, and the Vite apps are refused with Go's text.
+    The apps were also built with both compilers after migration:
 
 | App | Repo @ SHA | Kind | Go migrate | Go build | Rust build |
 | --- | --- | --- | --- | --- | --- |
@@ -1707,7 +1735,25 @@ Method:
 
 - **Dependencies added:** `regex`, `sha2`, `base64` (all already in the
   workspace) for MCP search, hashes and cursors; `oxc_str` for oxc string
-  values.
+  values. For `mcp --http`: `hyper`, `hyper-util`, `http-body-util`,
+  `bytes`, `tokio`, `getrandom` and `futures-core`, the versions
+  krate-serve already links, so the binary gains no new crate.
+  `fancy-regex` (already used by krate-highlight) for the middleware
+  matcher's ECMAScript-style patterns.
+
+- **Remaining for Stages 11 and 12 (in order):** the other 43 MCP tools
+  (Go's service.go read tools, tools_context, tools_page, tools_project,
+  tools_quality, tools_task, the dev server and browser tools, the
+  content tools), krate://graph and search_docs; metadata routes
+  (sitemap, robots, manifest, icon, opengraph-image, twitter-image) and
+  internal/ogimage; serverless deploy output with Go's portable Node
+  `server.mjs`; scene3d; AfterParse with Go's kind-tagged AST (which
+  also completes read_page's `ast`); plugins in dev builds, inspect's
+  dependency lists and the info/doctor/inspect/init differences; the
+  earlier-stage bugs (React useId on react-demo, css-signals label ids,
+  docs pages embedding their Markdown HTML, extra JS on small pages,
+  taxonomy's baseUrl type imports and generated-layout `await`). Binary
+  size is out of scope by decision (2026-12-18).
 
 ### Stages 11 and 12: speed (release builds, same input, median of 5)
 
