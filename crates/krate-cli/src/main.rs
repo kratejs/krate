@@ -7,6 +7,7 @@ mod deploy;
 mod dev;
 mod fix;
 mod mcp;
+mod migrate;
 mod misc;
 mod serve;
 
@@ -64,6 +65,7 @@ fn main() -> ExitCode {
         "fix" => fix::run(&args),
         "deploy" => deploy::run(&args),
         "mcp" => mcp::run(&args),
+        "migrate" => migrate::run(&args),
         "explain" => misc::explain(&args),
         "clean" => misc::clean(&args),
         "info" => misc::info(&args),

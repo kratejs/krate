@@ -541,6 +541,87 @@ fn build(toks: &[Token], splat: bool) -> Result<(), RouteError> {
     Ok(())
 }
 
+/// A source translated to a JavaScript regular expression
+/// (routesource.JSSource).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct JsSource {
+    /// The body of a RegExp that matches a request pathname.
+    pub pattern: String,
+    /// The parameter name of each capture group, in order ("" for an
+    /// unnamed group); a trailing "splat" is the legacy /* tail.
+    pub names: Vec<String>,
+    /// The modifier of each repeated or optional named parameter.
+    pub mods: std::collections::BTreeMap<String, String>,
+}
+
+/// Translates a source to a JavaScript regular expression
+/// (routesource.CompileJS). Patterns are kept as written; only the syntax of
+/// the source is checked.
+pub fn compile_js(src: &str) -> Result<JsSource, RouteError> {
+    let mut out = JsSource::default();
+    if !src.contains([':', '(', '{']) {
+        if let Some(base) = src.strip_suffix("/*") {
+            out.pattern = format!("^{}(?:/([\\s\\S]*))?$", quote_meta(base));
+            out.names = vec!["splat".into()];
+            return Ok(out);
+        }
+        out.pattern = format!("^{}$", quote_meta(src));
+        return Ok(out);
+    }
+    let (pat, splat) = match src.strip_suffix("/*") {
+        Some(p) => (p, true),
+        None => (src, false),
+    };
+    let toks =
+        parse_pattern(pat).map_err(|e| unsupported(format!("source {}: {e}", go_quote(src))))?;
+    let mut re = String::from("^");
+    for t in &toks {
+        if let Some(lit) = &t.lit {
+            re.push_str(&quote_meta(lit));
+            continue;
+        }
+        let prefix = quote_meta(&t.prefix);
+        let suffix = quote_meta(&t.suffix);
+        if t.pattern.is_empty() {
+            if t.modifier == b'+' || t.modifier == b'*' {
+                return Err(unsupported(format!(
+                    "source {}: cannot repeat a group without a parameter or pattern",
+                    go_quote(src)
+                )));
+            }
+            re.push_str(&format!("(?:{prefix}{suffix}){}", mod_str(t.modifier)));
+            continue;
+        }
+        let pat = &t.pattern;
+        out.names.push(t.name.clone());
+        if !t.name.is_empty() && t.modifier != 0 {
+            out.mods
+                .insert(t.name.clone(), (t.modifier as char).to_string());
+        }
+        let m = t.modifier;
+        if (m == b'+' || m == b'*') && (!prefix.is_empty() || !suffix.is_empty()) {
+            let opt = if m == b'*' { "?" } else { "" };
+            re.push_str(&format!(
+                "(?:{prefix}((?:{pat})(?:{suffix}{prefix}(?:{pat}))*){suffix}){opt}"
+            ));
+        } else if !prefix.is_empty() || !suffix.is_empty() {
+            re.push_str(&format!("(?:{prefix}({pat}){suffix}){}", mod_str(m)));
+        } else if m == b'+' || m == b'*' {
+            re.push_str(&format!("((?:{pat}){})", m as char));
+        } else {
+            re.push_str(&format!("({pat}){}", mod_str(m)));
+        }
+    }
+    if splat {
+        re.push_str("(?:/([\\s\\S]*))?$");
+        out.names.push("splat".into());
+    } else {
+        re.push_str("/?$");
+    }
+    out.pattern = re;
+    Ok(out)
+}
+
 /// Checks that a source string compiles (routesource.Compile).
 pub fn compile(src: &str, kind: Kind) -> Result<(), RouteError> {
     let src = if kind == Kind::Header {
