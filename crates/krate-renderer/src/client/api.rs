@@ -146,6 +146,15 @@ pub fn is_api_source(source: &str) -> bool {
     ) || source.starts_with("@krate/")
 }
 
+/// Whether the names a module imports from `source` are the runtime's
+/// API: React and Preact, `krate` and `@krate/runtime` (with subpaths).
+fn is_runtime_api_source(source: &str) -> bool {
+    is_api_source(source)
+        && (!source.starts_with("@krate/")
+            || source == "@krate/runtime"
+            || source.starts_with("@krate/runtime/"))
+}
+
 /// What an import binds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportKind {
@@ -161,7 +170,13 @@ pub enum ImportKind {
 #[derive(Debug, Default)]
 pub struct ApiImports {
     by_symbol: FxHashMap<SymbolId, ImportKind>,
+    /// Krate lifecycle functions imported from the runtime (`onMount`).
+    lifecycle: rustc_hash::FxHashSet<SymbolId>,
 }
+
+/// Runtime functions that set up their own lifecycle when a component
+/// mounts: a component body calls them once, not on every render.
+const LIFECYCLE: &[&str] = &["onMount", "onCleanup", "createEffect", "createRenderEffect"];
 
 impl ApiImports {
     pub fn collect(program: &Program<'_>) -> Self {
@@ -170,11 +185,16 @@ impl ApiImports {
             let Statement::ImportDeclaration(d) = stmt else {
                 continue;
             };
-            if !is_api_source(d.source.value.as_str().unwrap_or("")) {
+            let src = d.source.value.as_str().unwrap_or("");
+            if !is_api_source(src) {
                 continue;
             }
+            // Another Krate package (`@krate/three/engine`) is a module
+            // like any other: its names and namespace are not the runtime's.
+            let runtime = is_runtime_api_source(src);
             for spec in d.specifiers.iter().flatten() {
                 let (local, kind) = match spec {
+                    _ if !runtime => (spec.local(), ImportKind::Other),
                     ImportDeclarationSpecifier::ImportSpecifier(s) => (
                         &s.local,
                         match (d.source.value.as_str(), s.imported.name().as_str()) {
@@ -204,6 +224,14 @@ impl ApiImports {
                 };
                 if let Some(sym) = local.symbol_id.get() {
                     out.by_symbol.insert(sym, kind);
+                    if runtime
+                        && let ImportDeclarationSpecifier::ImportSpecifier(s) = spec
+                        && LIFECYCLE.contains(&s.imported.name().as_str())
+                        && !src.starts_with("react")
+                        && !src.starts_with("preact")
+                    {
+                        out.lifecycle.insert(sym);
+                    }
                 }
             }
         }
@@ -212,6 +240,17 @@ impl ApiImports {
 
     pub fn kind(&self, sym: SymbolId) -> Option<ImportKind> {
         self.by_symbol.get(&sym).copied()
+    }
+
+    /// Whether a call of `callee` is a Krate lifecycle call ([`LIFECYCLE`]).
+    pub fn is_lifecycle_call(&self, scoping: &Scoping, callee: &Expression<'_>) -> bool {
+        let Expression::Identifier(id) = callee.without_parentheses() else {
+            return false;
+        };
+        id.reference_id
+            .get()
+            .and_then(|r| scoping.get_reference(r).symbol_id())
+            .is_some_and(|s| self.lifecycle.contains(&s))
     }
 
     /// The API an expression names: `useState` or `React.useState`.

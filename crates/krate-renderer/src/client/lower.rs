@@ -864,6 +864,15 @@ impl<'a, 's> Lower<'a, 's> {
                     out.extend(stmt);
                     return;
                 }
+                // `onMount(...)`, `createEffect(...)`: set up once, at mount.
+                if let Expression::CallExpression(c) = es.expression.without_parentheses()
+                    && self.imports.is_lifecycle_call(self.scoping, &c.callee)
+                {
+                    let mut s = Statement::ExpressionStatement(es);
+                    self.visit_statement(&mut s);
+                    out.push(s);
+                    return;
+                }
                 self.render_statement(Statement::ExpressionStatement(es), out);
             }
             Statement::FunctionDeclaration(_)
