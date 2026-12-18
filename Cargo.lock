@@ -1981,6 +1981,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "krate-build",
+ "krate-bundler",
  "krate-config",
  "krate-diag",
  "krate-serve",

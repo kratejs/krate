@@ -545,14 +545,48 @@ impl Inner {
             c.retain(|(s, _)| *s >= oldest);
         }
         let list: Vec<PathBuf> = paths.iter().cloned().collect();
+        // A file that gained, changed or lost server actions: the action
+        // bundles are built again, and the pages (whose bundles take the
+        // actions' proxies) when the set of actions changed.
+        let mut actions_changed = false;
+        if paths.iter().any(|p| self.session.touches_actions(p)) {
+            match self.session.refresh_actions() {
+                Ok(set_changed) => {
+                    if set_changed && !self.sidecar && self.session.has_actions() {
+                        println!(
+                            "  {C_YELLOW}server actions added; restarting with the renderer{C_RESET}"
+                        );
+                        let _ = self.restart.send(true);
+                        return;
+                    }
+                    self.rebuild_server_routes().await;
+                    actions_changed = set_changed;
+                }
+                Err(d) => {
+                    for x in &d {
+                        eprintln!("    {}", diag_line(x));
+                    }
+                    self.hub.send(
+                        Kind::BuildError,
+                        serde_json::json!({ "diagnostics": diag_json(&d, &self.session) }),
+                        |_| true,
+                    );
+                }
+            }
+        }
         self.session.forget(&list);
         self.site_files_stale();
         *self.pagefind.lock().expect("pagefind") = false;
 
         let pages_dir = self.session.pages_dir();
-        let mut structural = paths.iter().any(|p| {
-            p.starts_with(&pages_dir) && is_route_file(p) && (!p.exists() || !self.known_source(p))
-        });
+        // Every page bundle takes the actions' proxies: a changed set of
+        // actions drops them all, as a new or removed page does.
+        let mut structural = actions_changed
+            || paths.iter().any(|p| {
+                p.starts_with(&pages_dir)
+                    && is_route_file(p)
+                    && (!p.exists() || !self.known_source(p))
+            });
         let content_dirs = self.session.content_dirs();
         let mut content = paths
             .iter()

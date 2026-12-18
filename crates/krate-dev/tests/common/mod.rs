@@ -70,7 +70,7 @@ pub struct Dev {
     pub root: PathBuf,
     pub site: krate_dev::DevSite,
     stop: Option<oneshot::Sender<()>>,
-    task: Option<tokio::task::JoinHandle<Result<krate_dev::Exit, String>>>,
+    pub task: Option<tokio::task::JoinHandle<Result<krate_dev::Exit, String>>>,
 }
 
 impl Dev {

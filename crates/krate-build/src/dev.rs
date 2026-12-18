@@ -173,6 +173,8 @@ type Listed = Option<BTreeSet<String>>;
 pub struct DevSession {
     builder: Builder,
     base: AppConfig,
+    /// The server actions as discovered last (see [`DevSession::refresh_actions`]).
+    actions: RwLock<Option<Arc<krate_bundler::actions::ActionRegistry>>>,
     out: PathBuf,
     staging: PathBuf,
     routes: RwLock<Arc<Vec<RouteFile>>>,
@@ -213,6 +215,7 @@ impl DevSession {
         let session = DevSession {
             staging: out.join(".krate/dev-staging"),
             out,
+            actions: RwLock::new(base.actions.clone()),
             base,
             routes: RwLock::default(),
             scan_diagnostics: RwLock::default(),
@@ -603,6 +606,7 @@ impl DevSession {
             return l.clone();
         }
         let mut app = self.base.clone();
+        app.actions = self.actions();
         if let Ok(s) = self.shared() {
             app.module_source = Some(Arc::new(markdown::MarkdownModules(s.md_env.clone())));
             app.hosts = s
@@ -755,6 +759,7 @@ impl DevSession {
             plugins: None,
         });
         let mut app = self.base.clone();
+        app.actions = self.actions();
         app.out_dir = staging.clone();
         app.pages = Some(targets.iter().map(|t| t.page.page.clone()).collect());
         app.hooks = Some(hooks.clone());
@@ -988,6 +993,7 @@ impl DevSession {
     /// The API routes and middleware, bundled into the output.
     pub fn build_server_routes(&self) -> Result<ServerRoutes, Vec<Diagnostic>> {
         let mut app = self.base.clone();
+        app.actions = self.actions();
         let n = self.seq.fetch_add(1, Ordering::Relaxed);
         let staging = self.staging.join(format!("{}-api-{n}", std::process::id()));
         app.out_dir = staging.clone();
@@ -1032,7 +1038,55 @@ impl DevSession {
 
     /// Whether the project has server actions (bundled with the API routes).
     pub fn has_actions(&self) -> bool {
-        self.base.actions.is_some()
+        self.actions().is_some()
+    }
+
+    /// The server actions as discovered last.
+    pub fn actions(&self) -> Option<Arc<krate_bundler::actions::ActionRegistry>> {
+        self.actions.read().expect("actions").clone()
+    }
+
+    /// Whether a changed file may add, change or remove server actions:
+    /// it has a `"use server"` directive now, or held actions before.
+    pub fn touches_actions(&self, p: &Path) -> bool {
+        fn has_directive(p: &Path, depth: usize) -> bool {
+            if p.is_dir() {
+                // A new directory is reported without its files.
+                return depth < 8
+                    && std::fs::read_dir(p)
+                        .is_ok_and(|rd| rd.flatten().any(|e| has_directive(&e.path(), depth + 1)));
+            }
+            krate_bundler::actions::is_action_source(p)
+                && std::fs::read_to_string(p).is_ok_and(|t| t.contains("use server"))
+        }
+        let known = self.actions().is_some_and(|r| {
+            let s = p.to_string_lossy();
+            r.has(&s) || r.has_under(&s)
+        });
+        known || has_directive(p, 0)
+    }
+
+    /// Discovers the server actions again (a file gained or lost them, or
+    /// an action module changed). Returns whether the set of actions
+    /// changed; an inline action that cannot be hoisted is an error.
+    pub fn refresh_actions(&self) -> Result<bool, Vec<Diagnostic>> {
+        let found = krate_bundler::actions::discover(&self.builder.root, &self.out)
+            .map_err(|e| vec![Diagnostic::error(e)])?;
+        let reg = (!found.is_empty())
+            .then(|| krate_bundler::actions::ActionRegistry::new(&found, &self.base.base_path));
+        if let Some(r) = &reg
+            && !r.errors().is_empty()
+        {
+            return Err(r.errors().to_vec());
+        }
+        let ids = |r: &Option<Arc<krate_bundler::actions::ActionRegistry>>| {
+            r.as_ref().map(|r| r.ids()).unwrap_or_default()
+        };
+        let reg = reg.map(Arc::new);
+        let mut cur = self.actions.write().expect("actions");
+        let changed = ids(&cur) != ids(&reg);
+        *cur = reg;
+        Ok(changed)
     }
 
     /// Writes the site files a URL names (sitemap, robots.txt, feeds,

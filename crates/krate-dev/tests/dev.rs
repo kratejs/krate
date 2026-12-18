@@ -989,3 +989,94 @@ async fn the_sidecar_starts_from_the_page_analysis() {
     assert!(!*dev.site.inner().restart.borrow());
     dev.stop().await;
 }
+
+/// A `"use server"` file added while the dev server runs is served
+/// without a restart: its action answers, and the page that imports it
+/// renders the action's form.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn new_action_files_are_served_without_a_restart() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = project(&[
+        (
+            "src/pages/index.tsx",
+            "export default function Home() { return <main><h1>home</h1></main>; }\n",
+        ),
+        (
+            "src/api/hello.ts",
+            "export function GET() { return Response.json({ hello: 'v1' }); }\n",
+        ),
+    ]);
+    let dev = Dev::start(dir.path(), false).await;
+    assert_eq!(dev.get("/").await.status, 200);
+    write(
+        &dev.root,
+        "src/actions/notes.ts",
+        "\"use server\";\nexport async function addNote(input: { text: string }) { return { saved: input.text }; }\n",
+    );
+    write(
+        &dev.root,
+        "src/pages/notes.tsx",
+        "import { addNote } from '../actions/notes';\nexport default function Notes() { return <form action={addNote}><button>Add</button></form>; }\n",
+    );
+    let id = krate_bundler::actions::action_id("src/actions/notes.ts", "addNote");
+    let host = dev.addr.to_string();
+    let call = || async {
+        post(
+            dev.addr,
+            &format!("/__krate/action/{id}"),
+            &[
+                ("content-type", "application/json"),
+                ("x-krate-action", "fetch"),
+                ("accept", "application/json"),
+                ("host", host.as_str()),
+            ],
+            r#"{"args":[{"text":"hi"}]}"#,
+        )
+        .await
+    };
+    assert!(
+        eventually(WAIT, || async {
+            call().await.body.contains("\"saved\":\"hi\"")
+        })
+        .await,
+        "{}",
+        call().await.body
+    );
+    let page = dev.get("/notes/").await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body
+            .contains(&format!("action=\"/__krate/action/{id}\"")),
+        "{}",
+        page.body
+    );
+    assert!(matches!(dev.stop().await, krate_dev::Exit::Stopped));
+}
+
+/// Without a renderer running, the first server action restarts the dev
+/// server with one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_action_restarts_with_the_renderer() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = project(&[(
+        "src/pages/index.tsx",
+        "export default function Home() { return <main><h1>home</h1></main>; }\n",
+    )]);
+    let mut dev = Dev::start(dir.path(), false).await;
+    assert_eq!(dev.get("/").await.status, 200);
+    write(
+        &dev.root,
+        "src/actions/notes.ts",
+        "\"use server\";\nexport async function addNote() { return 1; }\n",
+    );
+    let exit = tokio::time::timeout(WAIT, dev.task.take().unwrap())
+        .await
+        .expect("the dev server restarts")
+        .unwrap()
+        .unwrap();
+    assert!(matches!(exit, krate_dev::Exit::Restart(_)), "{exit:?}");
+}

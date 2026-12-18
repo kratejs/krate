@@ -253,8 +253,8 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
                 server = ServerParts {
                     api,
                     middleware: routes.middleware.map(|m| out.join(m)),
-                    actions: Some(out.join(".krate/actions"))
-                        .filter(|d| d.join("manifest.json").is_file()),
+                    // Actions added while the server runs are served too.
+                    actions: Some(out.join(".krate/actions")),
                     max_duration: routes
                         .max_duration
                         .iter()

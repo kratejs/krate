@@ -36,6 +36,14 @@ pub fn action_id(rel: &str, export: &str) -> String {
 
 const SKIP_DIRS: &[&str] = &["node_modules", ".git", ".krate", "dist", "public", "vendor"];
 
+/// Whether a file is a source the action discovery reads.
+pub fn is_action_source(p: &Path) -> bool {
+    is_source_file(p)
+        && !p
+            .components()
+            .any(|c| SKIP_DIRS.contains(&c.as_os_str().to_string_lossy().as_ref()))
+}
+
 fn is_source_file(p: &Path) -> bool {
     matches!(
         p.extension()
@@ -484,6 +492,39 @@ impl ActionRegistry {
 
     pub fn is_empty(&self) -> bool {
         self.modules.is_empty() && self.inline.is_empty()
+    }
+
+    /// Whether `path` is a `"use server"` module or a file with inline
+    /// actions.
+    pub fn has(&self, path: &str) -> bool {
+        self.modules.contains_key(path) || self.inline.contains_key(path)
+    }
+
+    /// Whether an action file lies under directory `dir` (a removed
+    /// directory is reported without its files).
+    pub fn has_under(&self, dir: &str) -> bool {
+        let prefix = format!("{}/", dir.trim_end_matches('/'));
+        self.modules
+            .keys()
+            .chain(self.inline.keys())
+            .any(|k| k.starts_with(&prefix))
+    }
+
+    /// The action ids, sorted (what a dev server compares to see whether
+    /// the set changed).
+    pub fn ids(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .modules()
+            .into_iter()
+            .flat_map(|m| m.exports.iter().map(|(_, id)| id.clone()))
+            .chain(
+                self.inline_modules()
+                    .into_iter()
+                    .flat_map(|m| m.hoisted.actions.iter().map(|a| a.id.clone())),
+            )
+            .collect();
+        out.sort();
+        out
     }
 
     /// Inline actions that cannot be hoisted or sealed (KR7001).
