@@ -651,6 +651,7 @@ pub(crate) const NAMESPACE_APIS: &[&str] = &[
     "createCSSGroup",
     "createCSSFlags",
     "createCSSToggle",
+    "createCSSRange",
     "__krateCssScope",
     "createMemo",
     "createEffect",

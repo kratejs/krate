@@ -1346,7 +1346,7 @@ export function cssScope(scope, d, token, props, label) {
     initial = undefined;
   }
   const lbl = cssPrim(label);
-  const choice = k === 'choice' || k === 'group';
+  const choice = k === 'choice' || k === 'group' || k === 'range';
   const opt = (v) => (v === undefined || v === null ? 'on' : cssPrim(v));
   const radioId = (o) => tok + '-r-' + cssToken(o);
   const checkId = (o) => (k === 'toggle' ? tok + '-c' : tok + '-c-' + cssToken(o));
@@ -1433,6 +1433,7 @@ export function cssScope(scope, d, token, props, label) {
     if (k === 'toggle') return c + (v === false ? '-n-on' : '-p-on');
     return c + '-p-' + cssToken(opt(v) || '');
   };
+  scope.$live = (user) => ({ class: join(user, 'krc-live') });
   scope.$panel = (v) => {
     const a = {};
     if (!d.nr) return a;

@@ -287,3 +287,67 @@ export default function About() {
     assert_eq!(v["again"], "1", "{v}");
     assert_eq!(v["errors"], serde_json::json!([]), "{v}");
 }
+
+/// In Chromium: a `createCSSRange` in spread form works with JavaScript
+/// disabled, as in Go: its triggers are labels of radios, `current()` is
+/// live text and the fill follows the checked radio.
+#[test]
+fn css_range_works_without_javascript() {
+    if std::env::var("KRATE_BROWSER").ok().as_deref() != Some("chromium") {
+        eprintln!("skipped: set KRATE_BROWSER=chromium");
+        return;
+    }
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-build-css-range");
+    let _ = std::fs::remove_dir_all(&root);
+    let runtime = root.join("node_modules/@krate/runtime");
+    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(repo().join("packages/runtime"), &runtime).unwrap();
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { createCSSRange } from '@krate/runtime';
+export default function Page() {
+  const level = createCSSRange(1, { min: 0, max: 3, step: 1 });
+  return (
+    <section>
+      <div style="width: 300px"><div class="krc-fill" style="height: 4px; background: red"></div></div>
+      <p id="step">Level {level.current()} of 3</p>
+      <div id="chips">
+        <button type="button" {...level.trigger(0)}>0</button>
+        <button type="button" {...level.trigger(1)}>1</button>
+        <button type="button" {...level.trigger(2)}>2</button>
+        <button type="button" {...level.trigger(3)}>3</button>
+      </div>
+    </section>
+  );
+}
+"#,
+    );
+    let mut cfg = krate_config::Config::default_for(&root);
+    cfg.minify = true;
+    Builder::for_project(&root, cfg)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let out = std::process::Command::new("node")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/css_range.mjs"))
+        .arg(root.join("dist"))
+        .output()
+        .expect("node");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("result");
+    for mode in ["nojs", "js"] {
+        let m = &v[mode];
+        assert_eq!(m["before"]["live"], "\"1\"", "{v}");
+        assert_eq!(m["after"]["live"], "\"2\"", "{v}");
+        // 33.3% and 66.7% of the 300px bar.
+        let px = |k: &str| m[k]["fill"].as_f64().unwrap_or_default().round();
+        assert_eq!(px("before"), 100.0, "{v}");
+        assert_eq!(px("after"), 200.0, "{v}");
+        assert_eq!(m["errors"], serde_json::json!([]), "{v}");
+    }
+}

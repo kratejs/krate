@@ -21,8 +21,11 @@ pub struct CssScopeUse {
     pub as_: String,
     pub label: String,
     pub initial: String,
-    /// Options in first-use order ("" is a group's closed sentinel).
+    /// Options in first-use order ("" is a group's closed sentinel); a
+    /// range's whole grid, in order.
     pub options: Vec<String>,
+    /// `current()` is shown as live text (`.krc-live`).
+    pub live: bool,
 }
 
 #[derive(Default)]
@@ -38,6 +41,8 @@ struct Desc {
     sync_expanded: bool,
     modal: bool,
     needs_runtime: bool,
+    /// A range's options, min to max.
+    options: Vec<String>,
 }
 
 struct Instance<'a> {
@@ -100,6 +105,14 @@ enum Attr {
 
 impl Instance<'_> {
     fn record(&self, option: &str) {
+        self.with_use(|u| {
+            if !u.options.iter().any(|o| o == option) {
+                u.options.push(option.to_owned());
+            }
+        });
+    }
+
+    fn with_use(&self, f: impl FnOnce(&mut CssScopeUse)) {
         let mut st = self.state.borrow_mut();
         let uses = &mut st.css_scopes;
         let i = match uses.iter().position(|u| u.class == self.d.class) {
@@ -112,14 +125,12 @@ impl Instance<'_> {
                     label: self.label.clone().unwrap_or_default(),
                     initial: self.initial.clone().unwrap_or_default(),
                     options: Vec::new(),
+                    live: false,
                 });
                 uses.len() - 1
             }
         };
-        let u = &mut uses[i];
-        if !u.options.iter().any(|o| o == option) {
-            u.options.push(option.to_owned());
-        }
+        f(&mut uses[i]);
     }
 
     fn current(&self) -> Option<&str> {
@@ -152,7 +163,7 @@ impl Instance<'_> {
     }
 
     fn choice_like(&self) -> bool {
-        self.d.kind == "choice" || self.d.kind == "group"
+        matches!(self.d.kind.as_str(), "choice" | "group" | "range")
     }
 
     /// Whether the part (a panel or not) renders the input of option `o`:
@@ -351,6 +362,13 @@ impl<'a> HostFunction<'a> for Method<'a> {
                 inst.record(&o);
                 return Ok(Value::str(format!("{c}-p-{}", san(&o))));
             }
+            "$live" => {
+                inst.with_use(|u| u.live = true);
+                out.push((
+                    "class",
+                    Attr::S(join(primitive(&a0), "krc-live".to_owned())),
+                ));
+            }
             "$panel" => {
                 if inst.d.needs_runtime {
                     let o = option(&a0).unwrap_or_default();
@@ -426,6 +444,15 @@ pub(super) fn decorate<'a>(
     d.sync_expanded = matches!(cx.get(&desc, "se"), Ok(Value::Bool(true)));
     d.modal = matches!(cx.get(&desc, "m"), Ok(Value::Bool(true)));
     d.needs_runtime = matches!(cx.get(&desc, "nr"), Ok(Value::Bool(true)));
+    if let Value::Object(o) = cx.get(&desc, "o")? {
+        d.options = o
+            .array_elements()
+            .unwrap_or_default()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| primitive(&v))
+            .collect();
+    }
     let mut initial = Some(get_str(cx, &desc, "i"));
     let mut flags = Vec::new();
     if matches!(props, Value::Object(_)) {
@@ -458,6 +485,7 @@ pub(super) fn decorate<'a>(
     {
         flags.push(i);
     }
+    let range = d.options.clone();
     let inst = Rc::new(RefCell::new(Instance {
         d,
         token,
@@ -467,6 +495,10 @@ pub(super) fn decorate<'a>(
         owners: Vec::new(),
         state: state.clone(),
     }));
+    // A range's stylesheet places every option on its grid.
+    for o in &range {
+        inst.borrow().record(o);
+    }
     for name in [
         "$root",
         "$sentinel",
@@ -480,6 +512,7 @@ pub(super) fn decorate<'a>(
         "$closeCls",
         "$wrap",
         "$panel",
+        "$live",
     ] {
         let f = cx.host_function(Rc::new(Method {
             name,

@@ -110,7 +110,9 @@ impl Api {
             "cn" if krate => Api::ClassNames,
             "cva" if krate => Api::ClassVariants,
             "createSignal" if krate => Api::CreateSignal,
-            "createCSSChoice" | "createCSSGroup" | "createCSSToggle" if krate => {
+            "createCSSChoice" | "createCSSGroup" | "createCSSToggle" | "createCSSRange"
+                if krate =>
+            {
                 Api::CreateCssScope
             }
             "createScope" | "createScopeFlags" if krate => Api::CreateScope,
