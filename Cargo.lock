@@ -2181,6 +2181,7 @@ dependencies = [
  "krate-css",
  "krate-diag",
  "krate-frontend",
+ "krate-highlight",
  "krate-jseval",
  "krate-markdown",
  "oxc_allocator",
