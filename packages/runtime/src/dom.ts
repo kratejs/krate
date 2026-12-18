@@ -785,8 +785,23 @@ function createRegion(parent: Node, fn: () => unknown, before: Node | null): voi
 // effects to the existing nodes. A node that does not match is replaced by a
 // freshly built one, so a mismatch degrades to a local client render.
 
+// Markup a build plugin added to the server render sits between
+// <!--krate:plugin--> and <!--/krate:plugin-->: it is not part of the
+// rendered tree, so adoption passes over it and never removes it.
+const PLUGIN_START = 'krate:plugin';
+const PLUGIN_END = '/krate:plugin';
+
+/** The node after the plugin range that starts at `start`. */
+function afterPluginRange(start: Node, end: Node | null): Node | null {
+  let n = start.nextSibling;
+  while (n && n !== end && !(n.nodeType === 8 && n.nodeValue === PLUGIN_END)) n = n.nextSibling;
+  return n && n !== end ? n.nextSibling : n;
+}
+
 function skipComments(c: AdoptCursor): void {
-  while (c.next && c.next !== c.end && c.next.nodeType === 8) c.next = c.next.nextSibling;
+  while (c.next && c.next !== c.end && c.next.nodeType === 8) {
+    c.next = c.next.nodeValue === PLUGIN_START ? afterPluginRange(c.next, c.end ?? null) : c.next.nextSibling;
+  }
 }
 
 /** Insert a node at the cursor (before the next unclaimed node). */
@@ -813,6 +828,10 @@ function claimText(c: AdoptCursor, s: string): Text {
 export function removeRest(c: AdoptCursor, end: Node | null): void {
   let n = c.next;
   while (n && n !== end) {
+    if (n.nodeType === 8 && n.nodeValue === PLUGIN_START) {
+      n = afterPluginRange(n, end);
+      continue;
+    }
     const next = n.nextSibling;
     disposeNode(n);
     c.parent.removeChild(n);

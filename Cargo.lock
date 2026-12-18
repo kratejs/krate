@@ -231,6 +231,12 @@ checksum = "a17bd29f7c70f32e9387f4d4acfa5ea7b7749ef784fb78cf382df97069337b8c"
 
 [[package]]
 name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
+name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
@@ -1841,7 +1847,7 @@ dependencies = [
 name = "krate-build"
 version = "0.6.0"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "blake3",
  "brotli",
  "fast_image_resize",
@@ -1927,6 +1933,7 @@ dependencies = [
  "krate-native",
  "krate-serve",
  "krate-tools",
+ "serde_json",
  "tokio",
 ]
 
@@ -2136,7 +2143,7 @@ dependencies = [
 name = "krate-serve"
 version = "0.6.0"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "brotli",
  "bytes",
  "flate2",
@@ -2160,6 +2167,7 @@ dependencies = [
 name = "krate-tools"
 version = "0.6.0"
 dependencies = [
+ "base64 0.22.1",
  "krate-build",
  "krate-config",
  "krate-diag",
@@ -2173,8 +2181,10 @@ dependencies = [
  "oxc_span",
  "oxc_str",
  "oxc_syntax",
+ "regex",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 
@@ -3103,7 +3113,7 @@ version = "0.163.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "927029a13ce9ed8bebccf2ad667592a1077592e7b0f7cf08c784387ca86b6d77"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "compact_str",
  "hmac-sha1-compact",
  "indexmap 2.15.0",
@@ -3178,7 +3188,7 @@ checksum = "5d9345b46c57402962ba0f02e8513d69ef24e14e068073d4d06f5bfdd8c437d0"
 dependencies = [
  "anyhow",
  "async-compression",
- "base64",
+ "base64 0.23.1",
  "bit-set 0.11.1",
  "clap",
  "console",
@@ -5246,7 +5256,7 @@ version = "3.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "log",
  "percent-encoding",
  "rustls",
@@ -5262,7 +5272,7 @@ version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "http",
  "httparse",
  "log",

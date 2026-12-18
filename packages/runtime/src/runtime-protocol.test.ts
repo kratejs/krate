@@ -145,6 +145,16 @@ describe('bounded adoption', () => {
     expect(host.innerHTML).toBe('<!--s--><i>a</i><!--e--><i>c</i>');
   });
 
+  it('passes over and keeps markup a build plugin added', () => {
+    const host = document.createElement('div');
+    host.innerHTML = '<!--s--><!--krate:plugin--><div class="banner">hi</div><!--/krate:plugin--><main>a</main><!--krate:plugin--><i>x</i><!--/krate:plugin--><!--e-->';
+    const tree = withVNodes(() => h('main', null, 'a'));
+    const main = host.querySelector('main');
+    adoptRange(tree, host.childNodes[0], host.childNodes[host.childNodes.length - 1]);
+    expect(host.querySelector('main')).toBe(main);
+    expect(host.innerHTML).toBe('<!--s--><!--krate:plugin--><div class="banner">hi</div><!--/krate:plugin--><main>a</main><!--krate:plugin--><i>x</i><!--/krate:plugin--><!--e-->');
+  });
+
   it('stops text and element claims at the cursor end', () => {
     const host = document.createElement('div');
     host.innerHTML = '<!--e-->text<p></p>';

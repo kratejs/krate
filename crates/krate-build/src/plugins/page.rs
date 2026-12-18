@@ -8,6 +8,31 @@ use krate_diag::{Diagnostic, Severity};
 
 use super::{MarkdownCtx, PageCtx, PageResult, ParseCtx, PluginHost, RenderCtx};
 
+/// The plugin's page HTML with what it added around the page's own HTML
+/// between `<!--krate:plugin-->` markers, which hydration passes over
+/// (otherwise the added nodes would not match the page's tree and be
+/// replaced). HTML the plugin rewrote inside the page is kept as written.
+fn bracket_additions(before: &str, after: String) -> String {
+    if after == before || before.is_empty() {
+        return after;
+    }
+    let Some(at) = after.find(before) else {
+        return after;
+    };
+    let mark = |s: &str| {
+        if s.is_empty() {
+            String::new()
+        } else {
+            format!("<!--krate:plugin-->{s}<!--/krate:plugin-->")
+        }
+    };
+    format!(
+        "{}{before}{}",
+        mark(&after[..at]),
+        mark(&after[at + before.len()..])
+    )
+}
+
 /// The page hooks of one build and what they produced: failures, the
 /// stylesheets plugins injected and each page's result for AfterBuild.
 #[derive(Debug)]
@@ -109,7 +134,7 @@ impl PageRun {
             let before = ctx.html.clone();
             match self.host.after_render(&mut ctx) {
                 Ok(()) => {
-                    *html = ctx.html;
+                    *html = bracket_additions(&before, ctx.html);
                     head = ctx.head_html;
                     let css = ctx.raw_css.trim_start_matches('\n');
                     if !css.trim().is_empty() {
@@ -133,8 +158,9 @@ impl PageRun {
                 title: String::new(),
                 route: out_name.to_owned(),
             };
+            let before = html.clone();
             match self.host.after_markdown(&mut ctx) {
-                Ok(()) => *html = ctx.html,
+                Ok(()) => *html = bracket_additions(&before, ctx.html),
                 Err(e) => self.failed("AfterMarkdownParse", source, &e),
             }
         }
@@ -214,5 +240,23 @@ impl PageRun {
                 html
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bracket_additions;
+
+    #[test]
+    fn additions_around_the_page_are_bracketed() {
+        assert_eq!(
+            bracket_additions("<p>a</p>", "<div>b</div><p>a</p>".into()),
+            "<!--krate:plugin--><div>b</div><!--/krate:plugin--><p>a</p>"
+        );
+        assert_eq!(
+            bracket_additions("<p>a</p>", "<p>a</p><i></i>".into()),
+            "<p>a</p><!--krate:plugin--><i></i><!--/krate:plugin-->"
+        );
+        assert_eq!(bracket_additions("<p>a</p>", "<p>x</p>".into()), "<p>x</p>");
     }
 }
