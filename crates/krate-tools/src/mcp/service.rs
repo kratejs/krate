@@ -228,6 +228,8 @@ impl Service {
             "build" => self.build_tool(args),
             "explain" => self.explain(args),
             "impact" => self.impact(args),
+            "list_changes" | "get_history" => self.list_changes(args),
+            "git_diff" => self.git_diff(args),
             other => super::tools::error(format!(
                 "{other} is not implemented by krate-rs yet (ported tools: {})",
                 super::tools::PORTED.join(", ")

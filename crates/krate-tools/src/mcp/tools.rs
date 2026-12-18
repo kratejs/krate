@@ -40,6 +40,9 @@ pub const PORTED: &[&str] = &[
     "build",
     "explain",
     "impact",
+    "list_changes",
+    "get_history",
+    "git_diff",
 ];
 
 const LIST_IGNORE: &[&str] = &[
