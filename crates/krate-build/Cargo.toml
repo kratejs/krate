@@ -30,10 +30,12 @@ krate-eval.workspace = true
 krate-frontend.workspace = true
 krate-highlight.workspace = true
 krate-ir.workspace = true
+krate-jseval.workspace = true
 krate-markdown.workspace = true
 krate-renderer.workspace = true
 oxc_allocator.workspace = true
 oxc_parser.workspace = true
+oxc_resolver.workspace = true
 oxc_span.workspace = true
 pagefind = { version = "1.6", default-features = false, optional = true }
 png = "0.18"

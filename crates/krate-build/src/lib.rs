@@ -33,6 +33,7 @@ pub mod icons;
 pub mod images;
 pub mod markdown;
 pub mod pagefind;
+pub mod plugins;
 pub mod precompress;
 pub mod public;
 pub mod routes;
