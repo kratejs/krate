@@ -12,27 +12,105 @@ pub fn run(argv: &[String]) -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    if argv.iter().any(|a| a == "--http") {
-        eprintln!("krate-rs mcp: --http is not supported yet; use stdio");
-        return ExitCode::FAILURE;
+    let mut roots = Vec::new();
+    let mut allow_tasks = Vec::new();
+    let mut tools = String::new();
+    let (mut http, mut port, mut host, mut token) = (false, 0u16, String::new(), String::new());
+    let mut verbose = false;
+    let mut rest = vec![argv[0].clone()];
+    let mut it = argv.iter().skip(1);
+    while let Some(a) = it.next() {
+        let (flag, inline) = match a.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
+            _ => (a.as_str(), None),
+        };
+        let mut value = || {
+            inline
+                .clone()
+                .or_else(|| it.next().cloned())
+                .unwrap_or_default()
+        };
+        match flag {
+            "--root" => roots.push(value()),
+            "--allow-tasks" => allow_tasks.extend(
+                value()
+                    .split(',')
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty()),
+            ),
+            "--tools" => tools = value(),
+            "--http" => http = true,
+            "--port" => port = value().parse().unwrap_or(0),
+            "--host" => host = value(),
+            "--token" => token = value(),
+            "--verbose" | "-v" => verbose = true,
+            _ => {
+                rest.push(a.clone());
+                if inline.is_none() && a == "--config" {
+                    rest.extend(it.next().cloned());
+                }
+            }
+        }
     }
-    let dir = argv
-        .iter()
-        .skip(1)
-        .find(|a| !a.starts_with('-'))
-        .map_or(".", String::as_str);
-    let root = match std::path::absolute(dir) {
-        Ok(p) if p.is_dir() => p,
-        _ => {
-            eprintln!("krate-rs mcp: project directory {dir} does not exist");
+    let inv = krate_config::cli::Invocation::from_process(rest.clone());
+    let loaded = match krate_config::cli::load_command(&inv) {
+        Ok(l) => l,
+        Err(e) => {
+            eprint!("{e}");
             return ExitCode::FAILURE;
         }
     };
-    let mut server = krate_tools::mcp::Server::new(root);
+    let root = std::path::PathBuf::from(&loaded.root);
+    let mut environ = krate_config::environ::Environ::from_process();
+    let files = environ.load(&loaded.root, "production").unwrap_or_default();
+    let env = environ.merge(&files);
+    let extra_roots = roots
+        .iter()
+        .map(|spec| match spec.split_once('=') {
+            Some((n, p)) => (n.to_string(), std::path::PathBuf::from(p)),
+            None => (String::new(), std::path::PathBuf::from(spec)),
+        })
+        .collect();
+    let reload_inv = inv.clone();
+    let opts = krate_tools::mcp::Options {
+        root,
+        extra_roots,
+        config: Some(loaded.config),
+        env,
+        verbose,
+        allow_tasks,
+        tools,
+        reload: Some(std::sync::Arc::new(move || {
+            krate_config::cli::load_command(&reload_inv).map(|l| l.config)
+        })),
+    };
+    if http {
+        if port == 0 {
+            port = 7331;
+        }
+        if token.is_empty() {
+            token = std::env::var("KRATE_MCP_TOKEN").unwrap_or_default();
+        }
+        if host.is_empty() {
+            host = "127.0.0.1".into();
+        }
+        let addr = if host.contains(':') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        };
+        eprintln!("  MCP HTTP server -> http://{addr}/mcp (POST; GET for SSE)");
+        if let Err(e) = krate_tools::mcp::http::serve(opts, &addr, &token) {
+            eprintln!("{C_RED}MCP HTTP error:{C_RESET} {e}");
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
+    let mut server = krate_tools::mcp::Server::with_options(opts);
     match server.serve_stdio() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("krate-rs mcp: {e}");
+            eprintln!("{C_RED}MCP error:{C_RESET} {e}");
             ExitCode::FAILURE
         }
     }

@@ -31,7 +31,7 @@ fn initialize_negotiates_and_lists_the_catalog() {
         &mut s,
         json!({"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}),
     );
-    assert_eq!(r["result"]["protocolVersion"], "2025-11-25");
+    assert_eq!(r["result"]["protocolVersion"], "2024-11-05");
     assert!(
         s.handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
             .is_none()

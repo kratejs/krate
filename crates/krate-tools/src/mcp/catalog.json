@@ -1,170 +1,346 @@
 {
- "instructions": "Krate is a TSX web framework: pages in src/pages (root layout src/pages/_layout.tsx), components in src/components, API routes in src/api, content collections configured under content: in krate.config.ts. Start with get_project_metadata or list_routes. Before guessing any Krate API, call search_docs (it searches the framework docs, not the project); pass slug from a result to read a whole page. Write tools (edit_file, create_file, batch_edit, apply_patch, create_page, create_content, edit_content, move_file, delete_file) return a dry-run diff unless apply:true; undo reverts an applied edit, and git_diff shows what changed in the working tree. Verify with build, check or get_diagnostics (source \"build\" errors fail the build; source \"check\" findings are a11y/SEO/perf gates), and explain_page or why_hydrated for what a page ships. Krate API essentials: state is createSignal from '@krate/runtime' (const [n, setN] = createSignal(0); read n()); a page sets <title>/description with export const metadata = { title, description } or a <Head> element (no import); pages are static by default, export const config = { ssr: true } renders per request and { isr: true, revalidate: 300 } caches and regenerates; dynamic routes ([slug].tsx) export generateStaticParams(); getCollection('name') from 'krate/content' returns entries with slug, data and html; client:visible/client:idle only defer npm package islands, a Krate component with state hydrates with its page (KR8012); a module whose first statement is \"use server\" exports server actions used as <form action={fn}>; API routes are src/api/<name>.ts exporting GET/POST(request) that return a Response; middleware.ts exports middleware and config.matcher; site-wide SEO defaults (url, name, description, image) live under site: in krate.config.ts. Not enabled in this project (they run project code): browser_eval, dev_server, format_file, page_check, typecheck. If a task needs one, say so to the user, who can enable it with krate mcp --allow-tasks browser,dev,format,typecheck or allowTasks in .krate/mcp.json. Also available with krate mcp --tools all: apply_fix, explain, get_history, jsx_edit, jsx_inspect, list_changes, list_components, migrate_nextjs, upgrade.",
+ "baseInstructions": "Krate is a TSX web framework: pages in src/pages (root layout src/pages/_layout.tsx), components in src/components, API routes in src/api, content collections configured under content: in krate.config.ts. Start with get_project_metadata or list_routes. Before guessing any Krate API, call search_docs (it searches the framework docs, not the project); pass slug from a result to read a whole page. Write tools (edit_file, create_file, batch_edit, apply_patch, create_page, create_content, edit_content, move_file, delete_file) return a dry-run diff unless apply:true; undo reverts an applied edit, and git_diff shows what changed in the working tree. Verify with build, check or get_diagnostics (source \"build\" errors fail the build; source \"check\" findings are a11y/SEO/perf gates), and explain_page or why_hydrated for what a page ships. Krate API essentials: state is createSignal from '@krate/runtime' (const [n, setN] = createSignal(0); read n()); a page sets <title>/description with export const metadata = { title, description } or a <Head> element (no import); pages are static by default, export const config = { ssr: true } renders per request and { isr: true, revalidate: 300 } caches and regenerates; dynamic routes ([slug].tsx) export generateStaticParams(); getCollection('name') from 'krate/content' returns entries with slug, data and html; client:visible/client:idle only defer npm package islands, a Krate component with state hydrates with its page (KR8012); a module whose first statement is \"use server\" exports server actions used as <form action={fn}>; API routes are src/api/<name>.ts exporting GET/POST(request) that return a Response; middleware.ts exports middleware and config.matcher; site-wide SEO defaults (url, name, description, image) live under site: in krate.config.ts.",
+ "gatedTools": {
+  "browser_eval": "browser",
+  "dev_server": "dev",
+  "format_file": "format",
+  "page_check": "browser",
+  "typecheck": "typecheck"
+ },
+ "outsideCore": {
+  "apply_fix": "edit_file makes the same find/replace edit",
+  "explain": "explain_page and impact cover it",
+  "get_history": "alias of list_changes",
+  "jsx_edit": "visual editor tool: edit_file makes code edits",
+  "jsx_inspect": "visual editor tool: one element at a data-krate-src location",
+  "list_changes": "git_diff shows working-tree changes; undo reverts MCP edits",
+  "list_components": "visual editor tool: workspace_symbols finds components",
+  "migrate_nextjs": "one-time Next.js migration plan",
+  "upgrade": "one-time 0.4 to 0.5 upgrade"
+ },
  "prompts": [
   {
    "arguments": [
     {
+     "default": "",
      "description": "Route to create, e.g. /pricing or /blog/[slug]",
      "name": "route",
      "required": true
     },
     {
+     "default": "the page title",
      "description": "Page title for the heading and <title>",
-     "name": "title"
+     "name": "title",
+     "required": false
     },
     {
+     "default": "static",
      "description": "static, content-list, detail, or blank",
-     "name": "template"
+     "name": "template",
+     "required": false
     },
     {
+     "default": "the configured collection",
      "description": "Content collection backing a content-list/detail page",
-     "name": "collection"
+     "name": "collection",
+     "required": false
     },
     {
+     "default": "false",
      "description": "Create _layout.tsx if missing",
-     "name": "withLayout"
+     "name": "withLayout",
+     "required": false
     },
     {
+     "default": "false",
      "description": "Write the page now (default false: show a diff first)",
-     "name": "apply"
+     "name": "apply",
+     "required": false
     }
    ],
    "description": "Add a new page the Krate way: read an existing page for house style, then create_page with the chosen template and content.",
+   "messages": [
+    {
+     "role": "user",
+     "content": {
+      "type": "text",
+      "text": "Create a new Krate page at {{route}} using the {{template}} template, titled {{title}}, with collection {{collection}} and withLayout {{withLayout}}. First read_page an existing, similar page to match the project's conventions (components, Head/title usage, styling). Then call create_page with the prepared arguments. If {{apply}} is \"true\", write after reviewing the diff; otherwise present the returned diff for approval before writing. After the page exists, run build and check to confirm it compiles and passes the site's quality gates."
+     }
+    }
+   ],
    "name": "add-page"
   },
   {
    "arguments": [
     {
+     "default": "",
      "description": "Collection name as configured under content: in krate.config.ts or contributed by a plugin (e.g. docs)",
      "name": "collection",
      "required": true
     },
     {
+     "default": "",
      "description": "Entry slug, e.g. hello-world",
      "name": "slug",
      "required": true
     },
     {
+     "default": "the entry title",
      "description": "Entry title stored in frontmatter",
-     "name": "title"
+     "name": "title",
+     "required": false
     },
     {
+     "default": "{}",
      "description": "Additional frontmatter fields as a JSON object",
-     "name": "fields"
+     "name": "fields",
+     "required": false
     },
     {
+     "default": "false",
      "description": "Write the entry now (default false: show a diff first)",
-     "name": "apply"
+     "name": "apply",
+     "required": false
     }
    ],
    "description": "Author a new entry into a typed content collection (with frontmatter) and wire it into a page.",
+   "messages": [
+    {
+     "role": "user",
+     "content": {
+      "type": "text",
+      "text": "Create a new entry in the {{collection}} content collection with slug {{slug}} and title {{title}}. Use create_content so the frontmatter is validated against the collection schema (read_content or krate://content first to see the schema and house style; add any complex fields under {{fields}}). If {{apply}} is \"true\", write after reviewing the diff; otherwise present the diff before writing."
+     }
+    }
+   ],
    "name": "publish-content"
   },
   {
    "arguments": [
     {
+     "default": "the whole site",
      "description": "Scope attention to a single route",
-     "name": "route"
+     "name": "route",
+     "required": false
     }
    ],
    "description": "Run the quality gates, then fix the worst a11y/SEO/perf findings via apply_fix or apply_patch.",
+   "messages": [
+    {
+     "role": "user",
+     "content": {
+      "type": "text",
+      "text": "Run get_diagnostics with check enabled, scoped to {{route}}. Apply any matching codemods first with apply_safe_fixes (filter by codes and paths; review the dry-run diff). For remaining findings, read the source file, then apply the smallest safe repair with apply_fix (find/replace) or apply_patch. Keep the diff minimal and match the project style. Re-run get_diagnostics or run_task { task: \"check\" } afterward to confirm the fix."
+     }
+    }
+   ],
    "name": "fix-checks"
   },
   {
    "arguments": [
     {
+     "default": "the whole site",
      "description": "Optional route to focus on",
-     "name": "route"
+     "name": "route",
+     "required": false
     }
    ],
    "description": "Diagnose build and check failures, then apply minimal repairs and verify.",
+   "messages": [
+    {
+     "role": "user",
+     "content": {
+      "type": "text",
+      "text": "Run get_diagnostics with check enabled, scoped to {{route}}. Apply the safe codemods it reports first with apply_safe_fixes (dry-run, then apply after review). Read the remaining files involved, then repair the smallest set of issues with apply_fix or apply_patch in dry-run mode first. Apply only after reviewing the diff, then run get_diagnostics and run_task { task: \"build\" } or check again. Report anything that remains unfixable."
+     }
+    }
+   ],
    "name": "repair-diagnostics"
   },
   {
    "arguments": [
     {
+     "default": "",
      "description": "Symbol, component, or file to refactor",
      "name": "target",
      "required": true
     },
     {
+     "default": "the requested change",
      "description": "What should change",
-     "name": "goal"
+     "name": "goal",
+     "required": false
     }
    ],
    "description": "Plan and apply a safe multi-file refactor using references and impact analysis.",
+   "messages": [
+    {
+     "role": "user",
+     "content": {
+      "type": "text",
+      "text": "Refactor {{target}} so that {{goal}}. Start with search_project, find_references, and impact to map every affected file. Read the relevant files, then propose an apply_patch or batch_edit diff and show it before applying. After applying, run build and check and report the affected routes."
+     }
+    }
+   ],
    "name": "refactor"
   },
   {
    "arguments": [
     {
+     "default": "the whole project",
      "description": "Optional directory or package scope",
-     "name": "scope"
+     "name": "scope",
+     "required": false
     }
    ],
    "description": "Audit project dependencies and import usage without mutating files.",
+   "messages": [
+    {
+     "role": "user",
+     "content": {
+      "type": "text",
+      "text": "Audit dependencies in {{scope}}. Read package.json and the lockfile, use search_project and workspace_symbols to map imports to packages, and report unused packages, missing declarations, duplicate versions, and risky or outdated dependencies. Do not modify files; return a prioritized report with exact package names and evidence."
+     }
+    }
+   ],
    "name": "audit-dependencies"
   },
   {
    "arguments": [
     {
+     "default": "",
      "description": "Component name",
      "name": "name",
      "required": true
     },
     {
+     "default": "client",
      "description": "client, static, or server",
-     "name": "kind"
+     "name": "kind",
+     "required": false
     }
    ],
    "description": "Scaffold a component that matches the project's existing conventions.",
+   "messages": [
+    {
+     "role": "user",
+     "content": {
+      "type": "text",
+      "text": "Create the {{name}} component with kind {{kind}}. First read a nearby component and its CSS to learn the house style. Use create_component (dry-run first), then edit_file/apply_patch for any required props or styling. Run build and check afterward."
+     }
+    }
+   ],
    "name": "scaffold-component"
   },
   {
    "arguments": [
     {
+     "default": "no specific route",
      "description": "Drill into one route",
-     "name": "route"
+     "name": "route",
+     "required": false
     }
    ],
    "description": "Summarize the project: routes, content collections, config, and outstanding checks.",
+   "messages": [
+    {
+     "role": "user",
+     "content": {
+      "type": "text",
+      "text": "Explore the Krate project: call list_routes and read the krate://routes and krate://config resources to summarize the site structure, then run check to report quality status. For route context: {{route}}; if that names a real route, read_page it and summarize its structure and rendering mode."
+     }
+    }
+   ],
    "name": "explore"
   },
   {
    "arguments": [
     {
+     "default": "the whole app",
      "description": "Route to focus on",
-     "name": "route"
+     "name": "route",
+     "required": false
     }
    ],
    "description": "Find and fix what is broken in the running app: build errors, browser errors and server errors from the live dev server.",
+   "messages": [
+    {
+     "role": "user",
+     "content": {
+      "type": "text",
+      "text": "Debug the Krate app for {{route}}. Call dev_server_status; if no dev server is running, start one with dev_server (dry-run first, then apply). Call get_errors for build, browser and server errors; for each KR code run explain_diagnostic. Read get_logs around the failure, and use page_check when only a real browser can show the problem. Read the files the errors name, repair them with edit_file or apply_patch (dry-run diff first, apply after review), then call get_errors again to confirm the app is clean. Report anything that remains."
+     }
+    }
+   ],
    "name": "debug-running-app"
   },
   {
    "arguments": [
     {
+     "default": "",
      "description": "Route to diagnose, e.g. /pricing",
      "name": "route",
      "required": true
     },
     {
+     "default": "why it is slow or interactive",
      "description": "What to find out",
-     "name": "question"
+     "name": "question",
+     "required": false
     }
    ],
    "description": "Explain why a page renders, hydrates and weighs what it does, and propose the smallest changes.",
+   "messages": [
+    {
+     "role": "user",
+     "content": {
+      "type": "text",
+      "text": "Diagnose {{route}}: {{question}}. Run explain_page for its mode, tiers, islands and bundle cost, why_hydrated for the file:line reasons it ships JavaScript, why_in_bundle for any heavy module or package it pulls in, get_page_metadata for its head, and audit_page scoped to the route. Propose the smallest changes (move state into a small client component, client:visible, @server for static parts) as a dry-run diff, and apply only after review. Re-run explain_page afterwards and compare the byte totals."
+     }
+    }
+   ],
    "name": "diagnose-page"
   },
   {
+   "arguments": null,
    "description": "Upgrade the project from Krate 0.4 to 0.5 with the guided upgrade tool, safe codemods first.",
+   "messages": [
+    {
+     "role": "user",
+     "content": {
+      "type": "text",
+      "text": "Upgrade this project to Krate 0.5. Call upgrade (dry-run) and read every step. Review the safe codemods, then call upgrade with apply: true. For each manual step make the edit it describes (scripts, Dockerfiles, CI, Tailwind) with edit_file after reading the file; never change dependency versions without asking. Run build and then typecheck, use explain_diagnostic on every KR code that appears, and finish with get_errors or get_diagnostics. Summarize what changed and what is left."
+     }
+    }
+   ],
    "name": "upgrade-krate"
   },
   {
+   "arguments": null,
    "description": "Plan and verify a Next.js to Krate migration without surprises.",
+   "messages": [
+    {
+     "role": "user",
+     "content": {
+      "type": "text",
+      "text": "Plan the Next.js to Krate migration. Call migrate_nextjs and read the route inventory, conflicts, overwrites and manual items. Use compat_check for each npm package the app depends on and why_in_bundle for heavy ones. Present the plan and the manual decisions before anything is written; the plan itself changes no files. Applying is `krate migrate nextjs --apply` (it backs up overwritten files), which the user runs. Afterwards run build, get_diagnostics, explain_diagnostic for each code, and check, and fix what remains with edit_file or apply_patch."
+     }
+    }
+   ],
    "name": "migrate-from-nextjs"
   },
   {
+   "arguments": null,
    "description": "Review bundle size and hydration cost across the site and rank what to fix.",
+   "messages": [
+    {
+     "role": "user",
+     "content": {
+      "type": "text",
+      "text": "Review the site's performance. Run build, then bundle_report for the heaviest routes and any budget overruns, list_islands for the components and packages that hydrate most widely, and explain_page and why_hydrated for the top three routes. Use why_in_bundle on the largest dependencies. Report a ranked list of fixes with the bytes each would save and the files to change. Do not modify files; propose diffs only."
+     }
+    }
+   ],
    "name": "performance-review"
   }
  ],
@@ -364,6 +540,29 @@
     "type": "object"
    },
    "name": "run_task"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "Explain Route"
+   },
+   "description": "Explain a route from the compiled site graph: render mode, source, dependencies, dependents, and emitted output files. Builds the site to populate the graph.",
+   "inputSchema": {
+    "properties": {
+     "route": {
+      "description": "Route path, e.g. /about",
+      "type": "string"
+     }
+    },
+    "required": [
+     "route"
+    ],
+    "type": "object"
+   },
+   "name": "explain"
   },
   {
    "annotations": {
@@ -610,6 +809,54 @@
   {
    "annotations": {
     "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "List Changes"
+   },
+   "description": "List recent MCP transactions, including their IDs, files, timestamps, and undone state.",
+   "inputSchema": {
+    "properties": {
+     "cursor": {
+      "description": "Opaque cursor from a previous list_changes result",
+      "type": "string"
+     },
+     "limit": {
+      "description": "Maximum transactions (default 10)",
+      "type": "number"
+     }
+    },
+    "type": "object"
+   },
+   "name": "list_changes"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "Get History"
+   },
+   "description": "Alias for list_changes: recent transaction history for undo and audit.",
+   "inputSchema": {
+    "properties": {
+     "cursor": {
+      "description": "Opaque cursor from a previous get_history result",
+      "type": "string"
+     },
+     "limit": {
+      "description": "Maximum transactions (default 10)",
+      "type": "number"
+     }
+    },
+    "type": "object"
+   },
+   "name": "get_history"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
     "idempotentHint": false,
     "openWorldHint": false,
     "readOnlyHint": false,
@@ -808,6 +1055,49 @@
     "idempotentHint": false,
     "openWorldHint": false,
     "readOnlyHint": false,
+    "title": "Apply Fix"
+   },
+   "description": "Apply an explicit repair to a source file (find/replace) with expected-hash protection. Use the diagnostic data from get_diagnostics to choose the edit.",
+   "inputSchema": {
+    "properties": {
+     "apply": {
+      "description": "Apply the fix (default false: dry-run)",
+      "type": "boolean"
+     },
+     "expectedSha256": {
+      "description": "Optional expected source hash",
+      "type": "string"
+     },
+     "find": {
+      "description": "Exact text to replace",
+      "type": "string"
+     },
+     "path": {
+      "description": "Project-relative path",
+      "type": "string"
+     },
+     "replace": {
+      "description": "Replacement text",
+      "type": "string"
+     },
+     "route": {
+      "description": "Route path (alternative to path)",
+      "type": "string"
+     }
+    },
+    "required": [
+     "find"
+    ],
+    "type": "object"
+   },
+   "name": "apply_fix"
+  },
+  {
+   "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
     "title": "Apply Safe Fixes"
    },
    "description": "Apply the compiler's conservative codemods through a policy-checked transaction: lowercase events (KR5002), ignored form defaults (KR5005), and contentEditable onChange (KR5007). Dry-run by default; filter by codes and paths.",
@@ -835,6 +1125,38 @@
     "type": "object"
    },
    "name": "apply_safe_fixes"
+  },
+  {
+   "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Format File"
+   },
+   "description": "Format a TypeScript/JavaScript source file with the project's own prettier or biome. Needs \"format\" in allowTasks. Returns a diff unless apply=true.",
+   "inputSchema": {
+    "properties": {
+     "apply": {
+      "description": "Write the formatted file (default false: dry-run)",
+      "type": "boolean"
+     },
+     "expectedSha256": {
+      "description": "Optional expected source hash",
+      "type": "string"
+     },
+     "path": {
+      "description": "Project-relative path",
+      "type": "string"
+     },
+     "route": {
+      "description": "Route path (alternative to path)",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "format_file"
   },
   {
    "annotations": {
@@ -1254,6 +1576,38 @@
     "type": "object"
    },
    "name": "get_logs"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Manage Dev Server"
+   },
+   "description": "Start, stop or restart `krate dev` as a child of this MCP server so get_errors, get_logs and browser checks see a live app. Dry-run by default (apply: true runs it). Runs project code, so it needs \"dev\" in allowTasks and is disabled by readOnlyMode. Only stops a server that this tool started.",
+   "inputSchema": {
+    "properties": {
+     "action": {
+      "description": "What to do",
+      "enum": [
+       "start",
+       "stop",
+       "restart"
+      ],
+      "type": "string"
+     },
+     "apply": {
+      "description": "Actually run the action (default false: describe it)",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "action"
+    ],
+    "type": "object"
+   },
+   "name": "dev_server"
   },
   {
    "annotations": {
@@ -1799,6 +2153,431 @@
     "type": "object"
    },
    "name": "explain_diagnostic"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Typecheck"
+   },
+   "description": "Type-check the project with its own TypeScript compiler after generating route types, and return structured diagnostics (file, line, column, TS code, message) with tier-decorator noise filtered out. Needs \"typecheck\" in allowTasks and typescript installed. Prefer this over run_task typecheck when you need file:line results.",
+   "inputSchema": {
+    "properties": {
+     "cursor": {
+      "description": "Opaque cursor from a previous result",
+      "type": "string"
+     },
+     "file": {
+      "description": "Only diagnostics in this project-relative file",
+      "type": "string"
+     },
+     "limit": {
+      "description": "Diagnostics per page (default 50, max 500)",
+      "type": "number"
+     }
+    },
+    "type": "object"
+   },
+   "name": "typecheck"
+  },
+  {
+   "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Upgrade Project"
+   },
+   "description": "Guided 0.4 to 0.5 upgrade of this project: checks package versions, runs the krate fix codemods (tsconfig baseUrl and more), scans scripts, Dockerfiles and CI for the breaking changes (krate start, dev host binding, manifest path, bin/krate, Tailwind v4, config sandbox) and builds to surface errors 0.4 let through. Returns an ordered step list with status and evidence. Dry-run by default; apply: true runs the safe codemods as one undoable transaction. Dependency and script edits are listed, never made.",
+   "inputSchema": {
+    "properties": {
+     "apply": {
+      "description": "Run the safe codemods (default false: report only)",
+      "type": "boolean"
+     },
+     "build": {
+      "description": "Build to find new hard errors (default true)",
+      "type": "boolean"
+     }
+    },
+    "type": "object"
+   },
+   "name": "upgrade"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "Plan Next.js Migration"
+   },
+   "description": "Plan a Next.js to Krate migration for this project without writing anything: a preflight summary (route readiness, planned file counts, ranked blockers and advisories, as preflight and preflightText), detected app/pages routers, every file that would be copied or generated (with the rewrites each gets), the route inventory, conflicts and overwrites, and the manual decisions left to you (intercepting routes, unsupported APIs). Apply with `krate migrate nextjs --apply`.",
+   "inputSchema": {
+    "properties": {
+     "cursor": {
+      "description": "Opaque cursor from a previous result",
+      "type": "string"
+     },
+     "limit": {
+      "description": "Files per page (default 60, max 400)",
+      "type": "number"
+     },
+     "updatePackage": {
+      "description": "Plan the package.json update (Krate scripts, @krate/* dependencies, removal of unused next packages); default true, false leaves package.json alone",
+      "type": "boolean"
+     }
+    },
+    "type": "object"
+   },
+   "name": "migrate_nextjs"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Page Check"
+   },
+   "description": "Open a route in a real headless Chromium (via the project's own Playwright install) and report what only a browser can: console messages, uncaught page errors, failed requests and 4xx/5xx responses, load timing and JS bytes, the accessibility tree, and an optional screenshot. Uses the running dev server, else serves the build output. Traffic is limited to the app's own origin. Needs \"browser\" in allowTasks and Playwright installed; fails with install instructions otherwise.",
+   "inputSchema": {
+    "properties": {
+     "aria": {
+      "description": "Include the accessibility tree snapshot (default false)",
+      "type": "boolean"
+     },
+     "fullPage": {
+      "description": "Full-page screenshot (default false)",
+      "type": "boolean"
+     },
+     "height": {
+      "description": "Viewport height (default 800)",
+      "type": "number"
+     },
+     "route": {
+      "description": "Path to open, e.g. /about (default /)",
+      "type": "string"
+     },
+     "screenshot": {
+      "description": "Attach a PNG screenshot (default false)",
+      "type": "boolean"
+     },
+     "timeoutMs": {
+      "description": "Navigation timeout (default 20000, max 90000)",
+      "type": "number"
+     },
+     "waitFor": {
+      "description": "CSS selector to wait for before inspecting",
+      "type": "string"
+     },
+     "width": {
+      "description": "Viewport width (default 1280)",
+      "type": "number"
+     }
+    },
+    "type": "object"
+   },
+   "name": "page_check"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Browser Eval"
+   },
+   "description": "Open a route in headless Chromium and evaluate a JavaScript expression in the page, returning its JSON result alongside the console and error report of page_check. Use it to verify hydration, read the DOM state or click through behaviour (e.g. document.querySelector('button').click() then read text). The page can only reach its own origin. Needs \"browser\" in allowTasks and Playwright installed.",
+   "inputSchema": {
+    "properties": {
+     "aria": {
+      "description": "Include the accessibility tree snapshot (default false)",
+      "type": "boolean"
+     },
+     "expression": {
+      "description": "JavaScript expression or arrow function source evaluated in the page, e.g. document.title or () => document.querySelectorAll('button').length",
+      "type": "string"
+     },
+     "fullPage": {
+      "description": "Full-page screenshot (default false)",
+      "type": "boolean"
+     },
+     "height": {
+      "description": "Viewport height (default 800)",
+      "type": "number"
+     },
+     "route": {
+      "description": "Path to open, e.g. /about (default /)",
+      "type": "string"
+     },
+     "screenshot": {
+      "description": "Attach a PNG screenshot (default false)",
+      "type": "boolean"
+     },
+     "timeoutMs": {
+      "description": "Navigation timeout (default 20000, max 90000)",
+      "type": "number"
+     },
+     "waitFor": {
+      "description": "CSS selector to wait for before inspecting",
+      "type": "string"
+     },
+     "width": {
+      "description": "Viewport width (default 1280)",
+      "type": "number"
+     }
+    },
+    "required": [
+     "expression"
+    ],
+    "type": "object"
+   },
+   "name": "browser_eval"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "Inspect JSX Element"
+   },
+   "description": "Describe the JSX element whose opening tag starts at file:line:col (the location data-krate-src gives in `krate dev` with source locations): tag, attributes (kind string|expression|spread|boolean, text, range), className tokens, style object entries, children (element|text|expression with ranges and locations), whether it sits in a .map callback or a conditional, its parent and siblings, the enclosing component and the file's imports. Ranges carry line, col and byte offset.",
+   "inputSchema": {
+    "properties": {
+     "col": {
+      "description": "1-based column (UTF-16 units) of the opening tag's `<`",
+      "type": "number"
+     },
+     "file": {
+      "description": "Project-relative source file, e.g. src/pages/index.tsx",
+      "type": "string"
+     },
+     "line": {
+      "description": "1-based line of the opening tag's `<`",
+      "type": "number"
+     }
+    },
+    "required": [
+     "file",
+     "line",
+     "col"
+    ],
+    "type": "object"
+   },
+   "name": "jsx_inspect"
+  },
+  {
+   "annotations": {
+    "destructiveHint": true,
+    "idempotentHint": false,
+    "openWorldHint": false,
+    "readOnlyHint": false,
+    "title": "Edit JSX Element"
+   },
+   "description": "Edit the JSX element whose opening tag starts at file:line:col. ops run in order and all or nothing: setAttr, removeAttr, setClass (string-literal className/class), setStyle (literal style object, created when absent), setText (a static text child), move (before/after a sibling in the same parent; not inside .map), remove, insert (firstChild|lastChild|before|after, with imports merged) and extractComponent (a self-contained subtree into a new file). Locations in ops refer to the file before the edit. Only the changed spans are rewritten and the result is re-parsed. Returns a unified diff unless apply=true; undo reverts an applied edit.",
+   "inputSchema": {
+    "properties": {
+     "apply": {
+      "description": "Write the edit (default false: dry-run)",
+      "type": "boolean"
+     },
+     "col": {
+      "description": "1-based column (UTF-16 units) of the opening tag's `<`",
+      "type": "number"
+     },
+     "expectedSha256": {
+      "description": "Optional SHA-256 of the file as you read it; refuses the edit when it changed",
+      "type": "string"
+     },
+     "file": {
+      "description": "Project-relative source file, e.g. src/pages/index.tsx",
+      "type": "string"
+     },
+     "includeSources": {
+      "description": "Dry runs only: include the exact proposed source text keyed by project-relative path",
+      "type": "boolean"
+     },
+     "line": {
+      "description": "1-based line of the opening tag's `<`",
+      "type": "number"
+     },
+     "ops": {
+      "description": "Operations, applied in order",
+      "items": {
+       "properties": {
+        "add": {
+         "description": "setClass: class names to add",
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "after": {
+         "properties": {
+          "col": {
+           "description": "1-based column in UTF-16 units",
+           "type": "number"
+          },
+          "line": {
+           "description": "1-based line",
+           "type": "number"
+          }
+         },
+         "required": [
+          "line",
+          "col"
+         ],
+         "type": "object"
+        },
+        "before": {
+         "properties": {
+          "col": {
+           "description": "1-based column in UTF-16 units",
+           "type": "number"
+          },
+          "line": {
+           "description": "1-based line",
+           "type": "number"
+          }
+         },
+         "required": [
+          "line",
+          "col"
+         ],
+         "type": "object"
+        },
+        "imports": {
+         "description": "insert: imports to merge. Give only from for a side-effect import such as CSS. Conflicting local names are refused",
+         "items": {
+          "properties": {
+           "default": {
+            "description": "Default import name",
+            "type": "string"
+           },
+           "from": {
+            "description": "Module specifier",
+            "type": "string"
+           },
+           "names": {
+            "items": {
+             "type": "string"
+            },
+            "type": "array"
+           }
+          },
+          "required": [
+           "from"
+          ],
+          "type": "object"
+         },
+         "type": "array"
+        },
+        "index": {
+         "description": "setText: index of a text child (see jsx_inspect children)",
+         "type": "number"
+        },
+        "jsx": {
+         "description": "insert: JSX source to insert",
+         "type": "string"
+        },
+        "name": {
+         "description": "setAttr/removeAttr: attribute name; extractComponent: the new component's PascalCase name",
+         "type": "string"
+        },
+        "op": {
+         "description": "Operation",
+         "enum": [
+          "setAttr",
+          "removeAttr",
+          "setClass",
+          "setStyle",
+          "setText",
+          "move",
+          "remove",
+          "insert",
+          "extractComponent"
+         ],
+         "type": "string"
+        },
+        "path": {
+         "description": "extractComponent: project-relative .tsx/.jsx file for the new component",
+         "type": "string"
+        },
+        "position": {
+         "description": "insert: where the jsx goes",
+         "enum": [
+          "firstChild",
+          "lastChild",
+          "before",
+          "after"
+         ],
+         "type": "string"
+        },
+        "remove": {
+         "description": "setClass: class names to remove; setStyle: properties to remove",
+         "items": {
+          "type": "string"
+         },
+         "type": "array"
+        },
+        "set": {
+         "description": "setStyle: {\"camelCaseProperty\": \"value\"} (string values)",
+         "type": "object"
+        },
+        "text": {
+         "description": "setText: the new text (JSX special characters are escaped)",
+         "type": "string"
+        },
+        "value": {
+         "description": "setAttr: {\"string\": \"text\"} or {\"expression\": \"js source\"}",
+         "type": "object"
+        }
+       },
+       "required": [
+        "op"
+       ],
+       "type": "object"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "file",
+     "line",
+     "col",
+     "ops"
+    ],
+    "type": "object"
+   },
+   "name": "jsx_edit"
+  },
+  {
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true,
+    "title": "List Components"
+   },
+   "description": "List the components the project's source files export: file, export name, location, props read from a TypeScript type or interface of the file (name, type text, optional, and options for a union of string literals), and how many JSX usages the project has.",
+   "inputSchema": {
+    "properties": {
+     "pages": {
+      "description": "Include page and layout files under the pages directory (default false)",
+      "type": "boolean"
+     },
+     "query": {
+      "description": "Case-insensitive substring of the component name or file (optional)",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "list_components"
   }
  ]
 }

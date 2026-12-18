@@ -29,3 +29,11 @@ tempfile = "3"
 base64 = "0.22"
 regex = "1"
 sha2 = "0.10"
+# MCP over HTTP (`krate mcp --http`); the same versions krate-serve uses.
+bytes = "1"
+futures-core = "0.3"
+getrandom = "0.3"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }

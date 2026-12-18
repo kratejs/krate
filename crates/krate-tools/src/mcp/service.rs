@@ -7,14 +7,17 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use krate_config::Config;
+use serde_json::{Value, json};
+
+use super::tools::ToolResult;
 
 use super::policy::Policy;
 
 /// Reloads the project config (Go's Options.Reload).
-pub type Reload = Box<dyn Fn() -> Result<Config, String>>;
+pub type Reload = std::sync::Arc<dyn Fn() -> Result<Config, String> + Send + Sync>;
 
 /// How the service starts (Go's mcp.Options).
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Options {
     pub root: PathBuf,
     pub extra_roots: Vec<(String, PathBuf)>,
@@ -50,6 +53,12 @@ pub struct Service {
     pub(super) tools_option: String,
     cfg: RefCell<CfgState>,
     reload: Option<Reload>,
+    pub(super) redactor: super::audit::Redactor,
+    audit_path: String,
+    /// Notifications for the server to send: (method, params).
+    events: RefCell<Vec<(String, Value)>>,
+    /// The progress token of the running call (null without one).
+    progress: Value,
 }
 
 const CONFIG_INPUTS: &[&str] = &[
@@ -107,6 +116,8 @@ impl Service {
             roots.push(WorkspaceRoot { name, path });
         }
         let cfg = opts.config.unwrap_or_default();
+        let redactor = super::audit::Redactor::new(&opts.env, &policy.redact);
+        let audit_path = policy.audit_log_path();
         let stamp = config_stamp(&opts.root, &cfg);
         Service {
             policy,
@@ -121,6 +132,10 @@ impl Service {
                 err: None,
             }),
             reload: opts.reload,
+            redactor,
+            audit_path,
+            events: RefCell::new(Vec::new()),
+            progress: Value::Null,
             root: opts.root,
         }
     }
@@ -164,7 +179,8 @@ impl Service {
         }
     }
 
-    pub fn call(&mut self, name: &str, args: &serde_json::Value) -> super::tools::ToolResult {
+    /// The tool itself, without Go's reg wrapper.
+    fn dispatch(&mut self, name: &str, args: &serde_json::Value) -> super::tools::ToolResult {
         match name {
             "list_files" => self.list_files(args),
             "read_file" => self.read_file(args),
@@ -188,5 +204,233 @@ impl Service {
                 super::tools::PORTED.join(", ")
             )),
         }
+    }
+
+    /// A tool call, wrapped as Go's reg wraps it: the config is refreshed,
+    /// a reload failure is noted and the project root is scrubbed.
+    pub fn call(&mut self, name: &str, args: &Value, progress: &Value) -> ToolResult {
+        self.refresh_config();
+        self.progress = progress.clone();
+        let mut res = self.dispatch(name, args);
+        self.progress = Value::Null;
+        let warn = self.config_warning();
+        if !warn.is_empty()
+            && let Some(Value::String(t)) = res.content.first_mut().and_then(|c| c.get_mut("text"))
+        {
+            *t = format!("{warn}{t}");
+        }
+        for c in &mut res.content {
+            if let Some(Value::String(t)) = c.get_mut("text") {
+                *t = self.scrub_root(t);
+            }
+        }
+        if let Some(sv) = &res.structured {
+            let clean = self.scrub_root(&sv.to_string());
+            if let Ok(v) = serde_json::from_str(&clean) {
+                res.structured = Some(v);
+            }
+        }
+        res
+    }
+
+    /// Go's scrubRoot: the absolute root becomes ".".
+    pub(super) fn scrub_root(&self, text: &str) -> String {
+        let root = self.root.to_string_lossy();
+        if root.is_empty() || root == "/" {
+            return text.to_string();
+        }
+        let fwd = root.replace('\\', "/");
+        let escaped = root.replace('\\', "\\\\");
+        let mut t = text.replace(&format!("{escaped}\\\\"), "");
+        t = t.replace(&format!("{root}\\"), "");
+        t = t.replace(&format!("{root}/"), "");
+        t = t.replace(&format!("{fwd}/"), "");
+        t = t.replace(&escaped, ".");
+        t = t.replace(root.as_ref(), ".");
+        if fwd != root {
+            t = t.replace(&fwd, ".");
+        }
+        t
+    }
+
+    /// Go's reportProgress.
+    pub(super) fn report_progress(&self, progress: f64, total: f64, message: &str) {
+        if self.progress.is_null() {
+            return;
+        }
+        let mut p = json!({ "progressToken": self.progress, "progress": progress, "total": total });
+        if !message.is_empty() {
+            p["message"] = message.into();
+        }
+        self.events
+            .borrow_mut()
+            .push(("notifications/progress".into(), p));
+    }
+
+    /// Go's logMessage.
+    pub(super) fn log_message(&self, level: &str, message: &str) {
+        self.events.borrow_mut().push((
+            "notifications/message".into(),
+            json!({ "level": level, "logger": "krate", "data": { "message": message } }),
+        ));
+    }
+
+    pub(super) fn take_events(&self) -> Vec<(String, Value)> {
+        std::mem::take(&mut self.events.borrow_mut())
+    }
+
+    pub(super) fn redact(&self, text: &str) -> String {
+        self.redactor.redact(text)
+    }
+
+    /// Go's recordAudit for one tool call.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn audit_call(
+        &self,
+        tool: &str,
+        client: &str,
+        remote: bool,
+        read_only: bool,
+        args: &Value,
+        res: &ToolResult,
+        took: std::time::Duration,
+    ) {
+        let mut rec = super::audit::Record {
+            event: "tool_call".into(),
+            tool: tool.into(),
+            client: client.into(),
+            remote,
+            read_only,
+            apply: args["apply"] == true,
+            status: "ok".into(),
+            duration_ms: took.as_millis() as i64,
+            args: super::audit::audit_args(args),
+            paths: super::audit::audit_paths(args),
+            ..Default::default()
+        };
+        if res.is_error {
+            rec.status = "error".into();
+            rec.error = res
+                .content
+                .first()
+                .and_then(|c| c["text"].as_str())
+                .unwrap_or("")
+                .to_string();
+        }
+        self.record_audit(rec);
+    }
+
+    pub(super) fn record_audit(&self, rec: super::audit::Record) {
+        self.audit_sink().record(rec);
+    }
+
+    /// Where audit records go.
+    pub(super) fn audit_sink(&self) -> super::audit::Sink {
+        super::audit::Sink {
+            path: if self.audit_path.is_empty() {
+                None
+            } else {
+                Some(self.root.join(&self.audit_path))
+            },
+            redactor: self.redactor.clone(),
+        }
+    }
+
+    /// Go's toolProfile.
+    pub(super) fn tool_profile(&self) -> &'static str {
+        let mut p = self.tools_option.trim();
+        if p.is_empty() {
+            p = self.policy.tools.trim();
+        }
+        if p == "all" { "all" } else { "core" }
+    }
+
+    /// Go's allowedTasks.
+    pub(super) fn allowed_tasks(&self) -> std::collections::BTreeSet<String> {
+        let mut allowed = std::collections::BTreeSet::new();
+        if self.policy.read_only_mode {
+            return allowed;
+        }
+        let from_policy: Vec<&str> = self.policy.allow_tasks.iter().map(|t| t.trim()).collect();
+        if from_policy.is_empty() {
+            allowed.insert("build".to_string());
+            allowed.insert("check".to_string());
+        }
+        for t in from_policy
+            .into_iter()
+            .chain(self.extra_tasks.iter().map(|t| t.trim()))
+        {
+            if !t.is_empty() {
+                allowed.insert(t.to_string());
+            }
+        }
+        allowed
+    }
+
+    /// Go's hiddenTools: (profile, gated), each sorted.
+    pub(super) fn hidden_tools(&self, catalog: &Value) -> (Vec<String>, Vec<String>) {
+        let mut profile = Vec::new();
+        if self.tool_profile() == "core" {
+            let next = crate::migrate::is_next_project(&self.root.to_string_lossy());
+            for name in catalog["outsideCore"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, _)| k)
+            {
+                if name == "migrate_nextjs" && next {
+                    continue;
+                }
+                profile.push(name.clone());
+            }
+        }
+        let allowed = self.allowed_tasks();
+        let mut gated: Vec<String> = catalog["gatedTools"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, task)| !allowed.contains(task.as_str().unwrap_or("")))
+            .map(|(k, _)| k.clone())
+            .collect();
+        profile.sort();
+        gated.sort();
+        (profile, gated)
+    }
+
+    /// Go's instructions.
+    pub(super) fn instructions(
+        &self,
+        catalog: &Value,
+        profile: &[String],
+        gated: &[String],
+    ) -> String {
+        let mut b = catalog["baseInstructions"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        if self.tool_profile() == "core"
+            && crate::migrate::is_next_project(&self.root.to_string_lossy())
+        {
+            b.push_str(" This project has a Next.js setup: migrate_nextjs plans the move to Krate (preflight summary, route inventory, manual items) and writes nothing.");
+        }
+        if !gated.is_empty() {
+            let tasks: std::collections::BTreeSet<&str> = gated
+                .iter()
+                .filter_map(|n| catalog["gatedTools"][n].as_str())
+                .collect();
+            let list: Vec<&str> = tasks.into_iter().collect();
+            b.push_str(&format!(
+                " Not enabled in this project (they run project code): {}. If a task needs one, say so to the user, who can enable it with krate mcp --allow-tasks {} or allowTasks in .krate/mcp.json.",
+                gated.join(", "),
+                list.join(",")
+            ));
+        }
+        if !profile.is_empty() {
+            b.push_str(&format!(
+                " Also available with krate mcp --tools all: {}.",
+                profile.join(", ")
+            ));
+        }
+        b
     }
 }

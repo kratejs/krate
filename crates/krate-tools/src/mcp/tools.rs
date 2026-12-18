@@ -10,11 +10,7 @@ use serde_json::{Map, Value, json};
 
 use super::policy::glob_match;
 use super::service::Service;
-use super::{INVALID_PARAMS, RpcError};
 use crate::jsxedit;
-
-/// Tools callable though Go hides them from the default listing.
-pub const HIDDEN: &[&str] = &["jsx_inspect", "jsx_edit", "list_components"];
 
 /// The tools krate-rs answers; the rest return a tool error naming them.
 pub const PORTED: &[&str] = &[
@@ -93,9 +89,14 @@ pub(super) fn error(t: impl Into<String>) -> ToolResult {
     }
 }
 
+/// Go's marshalJSON: two-space indent, no HTML escaping.
+pub(super) fn go_pretty<T: Serialize + ?Sized>(v: &T) -> String {
+    serde_json::to_string_pretty(v).unwrap_or_default()
+}
+
 /// Pretty JSON text and the value as structured content.
 pub(super) fn json_result(v: Value) -> ToolResult {
-    let t = serde_json::to_string_pretty(&v).unwrap_or_default();
+    let t = go_pretty(&v);
     ToolResult {
         content: vec![json!({"type": "text", "text": t})],
         structured: Some(v),
@@ -240,14 +241,6 @@ pub fn unified_diff(path: &str, old: &str, new: &str) -> String {
 }
 
 impl Service {
-    pub fn read_resource(&self, params: &Value) -> Result<Value, RpcError> {
-        let uri = arg_str(params, "uri");
-        Err(RpcError::new(
-            INVALID_PARAMS,
-            format!("resource {uri} is not served by krate-rs yet"),
-        ))
-    }
-
     /// A project-relative path resolved inside the root.
     fn resolve(&self, p: &str) -> Result<(PathBuf, String), String> {
         let rel = crate::paths::clean_slash(p.trim_start_matches("./"));

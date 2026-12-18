@@ -2169,6 +2169,12 @@ name = "krate-tools"
 version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
+ "bytes",
+ "futures-core",
+ "getrandom 0.3.4",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "krate-build",
  "krate-config",
  "krate-diag",
@@ -2188,6 +2194,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]
