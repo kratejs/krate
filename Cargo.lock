@@ -1966,6 +1966,7 @@ version = "0.6.0"
 dependencies = [
  "blake3",
  "bytes",
+ "flate2",
  "http-body-util",
  "hyper",
  "krate-build",
@@ -1973,6 +1974,7 @@ dependencies = [
  "krate-diag",
  "krate-serve",
  "notify",
+ "rayon",
  "serde",
  "serde_json",
  "tempfile",
