@@ -2510,6 +2510,13 @@ fn write_page(
                 " data-id-prefix=\"{}\"",
                 crate::react_ssr::id_prefix(c, u)
             ));
+        } else if u.island.tier == Tier::Preact
+            && let Some(mask) = crate::ssr::preact_id_mask_attr(c, u)
+        {
+            identity.push_str(&format!(
+                " data-id-prefix=\"{}\"",
+                krate_diag::escape::html(&mask)
+            ));
         }
         let host = format!(
             "<krate-island data-island=\"{}\" style=\"display:contents\"{identity}{attrs}>{inner}</krate-island>",

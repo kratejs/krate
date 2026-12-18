@@ -323,6 +323,76 @@ export default function Page() {
     }
 }
 
+/// Preact numbers useId() from P0-0 in every root: each island root takes
+/// a mask of its own (the island and the use's ordinal) on the server and
+/// while hydrating, so two islands never repeat an id and the ids survive
+/// hydration.
+#[test]
+fn preact_islands_do_not_repeat_use_ids() {
+    if !ready() {
+        return;
+    }
+    let (root, cfg) = island_project("tier-preact-ids");
+    write(
+        &root,
+        "node_modules/id-lib/package.json",
+        r#"{"name":"id-lib","version":"1.0.0","main":"index.js"}"#,
+    );
+    write(
+        &root,
+        "node_modules/id-lib/index.js",
+        r#"import { jsx, jsxs } from 'react/jsx-runtime';
+import { useId } from 'react';
+export function Field({ label }) {
+  const id = useId();
+  return jsxs('p', { children: [jsx('label', { htmlFor: id, children: label }), jsx('input', { id })] });
+}
+export function Other() { const id = useId(); return jsx('output', { id, children: 'o' }); }
+"#,
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { Field, Other } from 'id-lib';
+export default function Page() {
+  return (
+    <main>
+      <Field label="a" />
+      <section><Other /></section>
+      <Field label="b" />
+    </main>
+  );
+}"#,
+    );
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let html = read(&cfg.out_dir, "index.html");
+    let ids: Vec<&str> = html
+        .split(" id=\"")
+        .skip(1)
+        .filter_map(|t| t.split('"').next())
+        .filter(|id| *id != "root")
+        .collect();
+    if which("node") {
+        assert_eq!(ids.len(), 3, "{html}");
+        let mut unique = ids.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), 3, "ids repeat: {ids:?}");
+    }
+    if let Some(b) = browser() {
+        let r = smoke(
+            &cfg,
+            &b,
+            serde_json::json!([{ "path": "/", "steps": [
+                { "eval": "[...document.querySelectorAll('input,output')].map((e) => e.id).join(' ')", "is": ids.join(" ") },
+                { "eval": "[...document.querySelectorAll('label')].every((l) => document.getElementById(l.htmlFor)?.tagName === 'INPUT')", "is": true },
+                { "count": "[data-krate-island-error]", "is": 0 }
+            ]}]),
+        );
+        assert_clean(&r);
+    }
+}
+
 #[test]
 fn reconciler_library_is_a_real_react_island() {
     if !ready() {
