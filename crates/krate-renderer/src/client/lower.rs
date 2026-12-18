@@ -8,7 +8,7 @@
 //! attribute is a binding, a function child a region. See `jsx.rs` for the
 //! markup and `hooks.rs` for the hooks.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use krate_diag::Diagnostic;
 use oxc_allocator::{CloneIn, TakeIn};
@@ -93,6 +93,8 @@ pub(crate) struct Lower<'a, 's> {
     pub client: BTreeSet<&'static str>,
     pub diagnostics: Vec<Diagnostic>,
     pub icon_names: BTreeSet<String>,
+    /// Static inner HTML loaded on demand (see `ClientModule::lazy_html`).
+    pub lazy_html: BTreeMap<String, String>,
     pub path: &'s str,
     pub source: &'s str,
     uid: u32,
@@ -167,6 +169,7 @@ impl<'a, 's> Lower<'a, 's> {
             client: BTreeSet::new(),
             diagnostics: Vec::new(),
             icon_names: BTreeSet::new(),
+            lazy_html: BTreeMap::new(),
             path,
             source,
             uid: 0,

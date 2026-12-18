@@ -643,6 +643,20 @@ export function innerHTML(get) {
   };
 }
 
+/**
+ * Static `dangerouslySetInnerHTML` that the page module leaves out: an
+ * element adopted from the server keeps its markup, and one the client
+ * creates loads the HTML (`load` imports its module).
+ */
+export function lazyHTML(load) {
+  return (el) => {
+    if (!el || el.firstChild != null) return;
+    load().then((m) => {
+      if (el.firstChild == null) el.innerHTML = m.default;
+    });
+  };
+}
+
 /** `autoFocus`: React focuses the element when it mounts. */
 export function autoFocus(get) {
   return (node) => {
@@ -1332,7 +1346,7 @@ export function cssScope(scope, d, token, props, label) {
     initial = undefined;
   }
   const lbl = cssPrim(label);
-  const choice = k === 'choice' || k === 'group';
+  const choice = k === 'choice' || k === 'group' || k === 'range';
   const opt = (v) => (v === undefined || v === null ? 'on' : cssPrim(v));
   const radioId = (o) => tok + '-r-' + cssToken(o);
   const checkId = (o) => (k === 'toggle' ? tok + '-c' : tok + '-c-' + cssToken(o));
@@ -1364,9 +1378,14 @@ export function cssScope(scope, d, token, props, label) {
     }
     return null;
   };
-  scope.$radio = (v) => {
+  // The first kind of part that asks for an option's input renders it: a
+  // trigger, or the panel of an option no trigger rendered before it.
+  const owners = new Map();
+  const input = (v, panel) => {
     const o = opt(v);
-    if (o === undefined || k === 'toggle') return null;
+    if (o === undefined || k === 'toggle' || (panel && o === '' && k === 'group')) return null;
+    if (!owners.has(o)) owners.set(o, panel);
+    if (owners.get(o) !== panel) return null;
     if (initial === undefined) initial = o;
     let a;
     if (choice) {
@@ -1378,6 +1397,8 @@ export function cssScope(scope, d, token, props, label) {
     }
     return a;
   };
+  scope.$radio = (v) => input(v, false);
+  scope.$own = (v) => input(v, true);
   const label_ = (v, alt) => {
     const o = opt(v);
     if (o === undefined) return null;
@@ -1412,6 +1433,7 @@ export function cssScope(scope, d, token, props, label) {
     if (k === 'toggle') return c + (v === false ? '-n-on' : '-p-on');
     return c + '-p-' + cssToken(opt(v) || '');
   };
+  scope.$live = (user) => ({ class: join(user, 'krc-live') });
   scope.$panel = (v) => {
     const a = {};
     if (!d.nr) return a;

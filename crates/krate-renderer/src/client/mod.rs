@@ -22,7 +22,7 @@ mod jsx;
 mod lower;
 mod scan;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use krate_diag::Diagnostic;
@@ -45,12 +45,23 @@ pub const CLIENT_SPECIFIER: &str = "krate:client";
 /// The client helpers module: prelude.js, then the useId helpers of
 /// ids.js.
 pub const PRELUDE: &str = concat!(include_str!("prelude.js"), include_str!("ids.js"));
+/// The id prefix of the virtual modules that hold static inner HTML.
+pub const LAZY_HTML_PREFIX: &str = "krate:html-";
+
+/// The source of a lazy HTML module ([`ClientModule::lazy_html`]).
+pub fn lazy_html_module(html: &str) -> String {
+    format!("export default {}", serde_json::Value::from(html))
+}
 
 /// A compiled client module.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClientModule {
     pub code: String,
     pub icon_names: BTreeSet<String>,
+    /// Static inner HTML moved out of the module: the virtual module id
+    /// the module imports lazily ([`LAZY_HTML_PREFIX`]) to the HTML.
+    #[serde(default)]
+    pub lazy_html: BTreeMap<String, String>,
     /// Runtime exports the module imports.
     pub runtime: BTreeSet<String>,
     /// Client helpers the module imports.
@@ -302,6 +313,7 @@ pub fn compile_module_in(
         head.push(lw.g.import(CLIENT_SPECIFIER, &refs));
     }
     let icon_names = std::mem::take(&mut lw.icon_names);
+    let lazy_html = std::mem::take(&mut lw.lazy_html);
     let diagnostics = std::mem::take(&mut lw.diagnostics);
     let mut body = lw.g.vec_from(head);
     body.extend(program.body.drain(..));
@@ -326,6 +338,7 @@ pub fn compile_module_in(
     }
     Ok(ClientModule {
         icon_names,
+        lazy_html,
         code,
         runtime,
         client,
@@ -395,6 +408,7 @@ pub fn hydration_entry_with_ids(page_specifier: &str, ids: Option<&[String]>) ->
     );
     ClientModule {
         icon_names: BTreeSet::new(),
+        lazy_html: BTreeMap::new(),
         code: Codegen::new().build(&program).code,
         runtime: BTreeSet::new(),
         client: helpers.iter().map(|(n, _)| (*n).to_owned()).collect(),

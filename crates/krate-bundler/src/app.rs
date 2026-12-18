@@ -571,6 +571,10 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         })?;
     let manifest =
         RuntimeManifest::parse(&manifest_text).map_err(|e| vec![Diagnostic::error(e)])?;
+    let manifest = match std::fs::read_to_string(cfg.runtime_dist.join("index.js")) {
+        Ok(index) => manifest.with_index(&index),
+        Err(_) => manifest,
+    };
 
     let tiers = Arc::new(
         TierAnalyzer::new(cfg.resolver.clone(), cfg.react_islands.clone())
@@ -804,6 +808,10 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         .insert(krate_renderer::client::CLIENT_SPECIFIER.into(), prelude);
     req.virtual_modules
         .insert("krate:islands".into(), ISLANDS_JS.into());
+    for (id, html) in compiled_modules.values().flat_map(|m| &m.client.lazy_html) {
+        req.virtual_modules
+            .insert(id.clone(), krate_renderer::client::lazy_html_module(html));
+    }
     req.self_resolve = runtime_self_resolve(&cfg.runtime_dist);
     if let Some(url) = &cfg.runtime_url {
         req.served = vec![(cfg.runtime_dist.clone(), url.clone())];
@@ -887,11 +895,14 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         }
     }
     if cfg.spa && !req.entries.is_empty() {
+        // The boot module mounts the page; it imports the router lazily.
+        req.virtual_modules
+            .insert("krate:boot".into(), include_str!("js/boot.js").into());
         req.virtual_modules
             .insert("krate:router".into(), include_str!("js/router.js").into());
         req.entries.push(EntryPoint {
-            name: "krate-router".into(),
-            module: "krate:router".into(),
+            name: "krate-boot".into(),
+            module: "krate:boot".into(),
         });
     }
     let client = if req.entries.is_empty() {
@@ -1226,16 +1237,23 @@ fn compile_page(
     };
     set.load_imports(&alloc, &ctx.tiers, &KrateLoader { tiers, compiler });
     // An async page is a server component: it renders on the server and
-    // ships no hydration code of its own.
-    let server_only = entry.is_some_and(|e| {
-        let m = set.get(e);
+    // ships no hydration code of its own. So does a page under an async
+    // layout (`await` in a layout), whose layout runs on the server only.
+    let is_async = |i: usize| {
+        let m = set.get(i);
         m.components
             .entry()
             .is_some_and(|id| match m.components.get(id).function {
                 krate_ir::analysis::FunctionRef::Function(f) => f.r#async,
                 krate_ir::analysis::FunctionRef::Arrow(a) => a.r#async,
             })
-    });
+    };
+    let async_layouts: Vec<usize> = layout_ids
+        .iter()
+        .copied()
+        .filter(|&i| is_async(i))
+        .collect();
+    let server_only = entry.is_some_and(|e| is_async(e) || !async_layouts.is_empty());
 
     let server_islands = match entry {
         Some(e) if server_only => Some(crate::server_islands::analyze(
@@ -1260,6 +1278,7 @@ fn compile_page(
             || m.path.ends_with(".json")
             || crate::client::is_asset(m.path)
             || (server_only && Some(i) == entry)
+            || async_layouts.contains(&i)
             || Some(i) == wrapper
             || Some(i) == loading_id
         {
@@ -1325,7 +1344,9 @@ fn compile_page(
                 imported.push(t);
             }
             let dynamic = r.kind == krate_frontend::graph::ImportKind::Dynamic;
+            // An import only types refer to is erased, never resolved.
             if !r.type_only
+                && !r.elided
                 && !r.template
                 && r.kind != krate_frontend::graph::ImportKind::Require
                 && !r.specifier.starts_with("krate:")
@@ -1836,9 +1857,10 @@ fn precompile_imports(start: &[String], tiers: &TierAnalyzer, compiler: &ClientC
 
 /// The island's props at build time, as JavaScript, when all are known:
 /// the root's attributes from the IR and the captured bindings. Event
-/// handlers (`onClick`, ...) become no-ops, as a server render never
-/// calls them; any other function (a render callback, a formatter) may
-/// decide the markup, so an island given one is not server-rendered.
+/// handlers (`onClick`, ...) and change callbacks (`onOpenChange`, ...)
+/// become no-ops, as a server render never calls them; any other function
+/// (a render callback, a formatter) may decide the markup, so an island
+/// given one is not server-rendered.
 pub(crate) fn server_props(island: &Island, x: &krate_ir::ir::External<'_>) -> Option<String> {
     use krate_ir::ir::PropValue;
     let mut root = Vec::new();
@@ -1857,18 +1879,23 @@ pub(crate) fn server_props(island: &Island, x: &krate_ir::ir::External<'_>) -> O
         let p = x.props.iter().rev().find(|p| p.name == name)?;
         let v = match p.value {
             PropValue::Static(js) => js.to_owned(),
-            PropValue::Function if is_event_handler(name) => "() => {}".to_owned(),
+            PropValue::Function if is_server_noop(name) => "() => {}".to_owned(),
             _ => return None,
         };
         root.push(format!("{}: {v}", serde_json::to_string(name).ok()?));
     }
     let mut fields = vec![format!("__props: {{{}}}", root.join(", "))];
     for name in &island.captures {
-        let v = x
+        let known = x
             .captures
             .iter()
             .find(|(n, _)| n == name)
-            .and_then(|(_, v)| *v)?;
+            .and_then(|(_, v)| *v);
+        let v = match known {
+            Some(v) => v,
+            None if island.handler_captures.contains(name) => "() => {}",
+            None => return None,
+        };
         fields.push(format!("{}: {v}", serde_json::to_string(name).ok()?));
     }
     Some(format!("{{{}}}", fields.join(", ")))
@@ -1977,6 +2004,20 @@ fn is_event_handler(name: &str) -> bool {
     };
     let rest = rest.strip_suffix("Capture").unwrap_or(rest);
     EVENTS.contains(&rest)
+}
+
+/// A prop a server render never calls, so it renders with a no-op.
+pub(crate) fn is_server_noop(name: &str) -> bool {
+    is_event_handler(name) || is_change_callback(name)
+}
+
+/// A change callback (`onOpenChange`, `onValueChange`): it reports a new
+/// value, usually into the parent's state, which React forbids during a
+/// render, so a server render never calls it (as Go assumes).
+fn is_change_callback(name: &str) -> bool {
+    name.strip_prefix("on")
+        .and_then(|r| r.strip_suffix("Change"))
+        .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()))
 }
 
 /// The page's hydration entry: hydrates #root with its layouts and page,
@@ -2359,8 +2400,8 @@ fn write_page(
                 .ok_or_else(|| vec![Diagnostic::error(format!("no entry for {}", c.page.route))])?,
         )
     };
-    let router = entry.and_then(|_| client.entry("krate-router"));
-    let mut scripts = router.map_or_else(Vec::new, |e| client.static_closure(&e.path));
+    let boot = entry.and_then(|_| client.entry("krate-boot"));
+    let mut scripts = boot.map_or_else(Vec::new, |e| client.static_closure(&e.path));
     if let Some(e) = entry {
         for file in client.static_closure(&e.path) {
             if !scripts.contains(&file) {
@@ -2512,6 +2553,13 @@ fn write_page(
                 " data-id-prefix=\"{}\"",
                 crate::react_ssr::id_prefix(c, u)
             ));
+        } else if u.island.tier == Tier::Preact
+            && let Some(mask) = crate::ssr::preact_id_mask_attr(c, u)
+        {
+            identity.push_str(&format!(
+                " data-id-prefix=\"{}\"",
+                krate_diag::escape::html(&mask)
+            ));
         }
         let host = format!(
             "<krate-island data-island=\"{}\" style=\"display:contents\"{identity}{attrs}>{inner}</krate-island>",
@@ -2533,10 +2581,10 @@ fn write_page(
         .collect();
     let script = entry.map_or_else(String::new, |e| {
         let src = |path: &str| krate_diag::escape::html_attr(&cfg.url(&format!("/{path}")));
-        if let Some(router) = router {
+        if let Some(boot) = boot {
             format!(
                 "<script type=\"module\" src=\"{}\" data-krate-page=\"{}\"></script>\n",
-                src(&router.path),
+                src(&boot.path),
                 src(&e.path)
             )
         } else {
@@ -2653,6 +2701,18 @@ mod tests {
             "onChange",
         ] {
             assert!(is_event_handler(yes), "{yes}");
+        }
+        for yes in ["onValueChange", "onOpenChange", "onCheckedChange"] {
+            assert!(is_change_callback(yes), "{yes}");
+        }
+        for no in [
+            "onChange",
+            "onRenderItem",
+            "onRenderChange2",
+            "change",
+            "on",
+        ] {
+            assert!(!is_change_callback(no), "{no}");
         }
         for no in [
             "onRenderItem",

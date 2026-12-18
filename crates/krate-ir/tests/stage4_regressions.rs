@@ -308,3 +308,43 @@ fn a_declined_body_does_not_render_stale_locals() {
     );
     assert!(!declined.contains("<p>0</p>"), "stale render: {declined}");
 }
+
+#[test]
+fn use_id_is_the_same_wherever_its_binding_is_read() {
+    // The CSS scope lowering's shape: the scope's token is a useId binding
+    // read by parts behind conditionals. Every radio of a choice shares one
+    // name, and each label's `for` is its radio's id.
+    let out = html(
+        r#"import { __krateCssScope as $scope, createCSSChoice, createCSSRange } from "@krate/runtime";
+import { useId as $id } from "react";
+function Demo() {
+  const t = $id();
+  const c = $scope(createCSSChoice("a", ["a", "b"]), {"k":"choice","c":"krcx","as":"","kz":"","tr":"","it":"","pr":"","hp":"","se":false,"m":false,"nr":false,"i":"a"}, t, undefined, undefined);
+  const level = createCSSRange(1, { min: 0, max: 3, step: 1 });
+  return <div {...c.$root()}><section>
+    <>{c.$radio("a") && <input {...c.$radio("a")} />}<label {...c.$label("a")}>A</label></>
+    <>{c.$radio("b") && <input {...c.$radio("b")} />}<label {...c.$label("b")}>B</label></>
+  </section><p>Level {level.current()}</p></div>;
+}
+export default function Page() { return <main><Demo /></main>; }"#,
+    );
+    let attr = |tag: &str, name: &str| -> Vec<String> {
+        out.split(&format!("<{tag} "))
+            .skip(1)
+            .filter_map(|t| {
+                let t = &t[..t.find('>')?];
+                let v = t
+                    .split(&format!(" {name}=\""))
+                    .nth(1)
+                    .or_else(|| t.strip_prefix(&format!("{name}=\"")))?;
+                Some(v[..v.find('"')?].to_owned())
+            })
+            .collect()
+    };
+    let ids = attr("input", "id");
+    let names = attr("input", "name");
+    let fors = attr("label", "for");
+    assert_eq!(ids.len(), 2, "{out}");
+    assert_eq!(fors, ids, "{out}");
+    assert!(names.iter().all(|n| *n == names[0]), "{out}");
+}

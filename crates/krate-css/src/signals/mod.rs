@@ -437,7 +437,8 @@ fn move_to_front(list: &[String], v: &str) -> Vec<String> {
     out
 }
 
-fn range_options(min: &str, max: &str, step: &str) -> Option<Vec<String>> {
+/// The options of a range: `min` to `max` by `step` (integer literals).
+pub fn range_options(min: &str, max: &str, step: &str) -> Option<Vec<String>> {
     let lo: i64 = min.parse().ok()?;
     let hi: i64 = max.parse().ok()?;
     let st: i64 = step.parse().ok()?;

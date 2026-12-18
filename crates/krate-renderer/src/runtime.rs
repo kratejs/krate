@@ -42,11 +42,50 @@ pub struct RuntimeManifest {
     /// ES module file (in dist/) to its exports.
     #[serde(default)]
     pub esm: BTreeMap<String, Vec<String>>,
+    /// Names the package index re-exports from a module of its own that
+    /// no piece lists (the built-in tags), to that module: see
+    /// [`RuntimeManifest::with_index`].
+    #[serde(skip)]
+    pub index: BTreeMap<String, String>,
 }
 
 impl RuntimeManifest {
     pub fn parse(json: &str) -> Result<Self, String> {
         serde_json::from_str(json).map_err(|e| format!("krate-features.json: {e}"))
+    }
+
+    /// Adds the re-exports of the package index (`dist/index.js`), so a
+    /// name only the index lists is bundled from the module that defines
+    /// it: importing the index runs every module it re-exports that has
+    /// side effects (form actions, storage listeners, ...).
+    pub fn with_index(mut self, index_js: &str) -> Self {
+        let alloc = Allocator::default();
+        let ret = Parser::new(&alloc, index_js, SourceType::mjs()).parse();
+        for s in &ret.program.body {
+            let Statement::ExportFromDeclaration(e) = s else {
+                continue;
+            };
+            let Some(module) = e
+                .source
+                .value
+                .as_str()
+                .and_then(|src| src.strip_prefix("./"))
+            else {
+                continue;
+            };
+            if e.export_kind.is_type() || module.contains('/') {
+                continue;
+            }
+            for sp in &e.specifiers {
+                if sp.export_kind.is_type() || sp.local.name() != sp.exported.name() {
+                    continue;
+                }
+                self.index
+                    .entry(sp.exported.name().to_string())
+                    .or_insert_with(|| module.to_owned());
+            }
+        }
+        self
     }
 
     /// The ES module that defines `name`. Core and feature modules win
@@ -69,7 +108,7 @@ impl RuntimeManifest {
                 return Some(m);
             }
         }
-        in_piece(self, &self.suspense, name)
+        in_piece(self, &self.suspense, name).or_else(|| self.index.get(name).map(String::as_str))
     }
 }
 

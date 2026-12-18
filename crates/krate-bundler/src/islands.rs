@@ -53,6 +53,10 @@ pub struct Island {
     pub props: Vec<String>,
     /// The caller's bindings the rest of it reads, in order.
     pub captures: Vec<String>,
+    /// The captures read only inside event handler and change callback
+    /// attributes: a server render never runs them.
+    #[serde(default)]
+    pub handler_captures: Vec<String>,
     /// `client:fallback` text.
     pub fallback: Option<String>,
     pub deferred: bool,
@@ -373,6 +377,8 @@ pub fn extract_with(
             skip: moved.clone(),
             refs: Vec::new(),
             tags: Vec::new(),
+            in_handler: 0,
+            read_elsewhere: Vec::new(),
         };
         refs.visit_jsx_element(el);
         let mut island_imports: Vec<String> = Vec::new();
@@ -443,6 +449,12 @@ pub fn extract_with(
             start: span.start,
             source: module_source,
             props: prop_names,
+            handler_captures: refs
+                .refs
+                .iter()
+                .filter(|(n, s)| captures.contains(n) && !refs.read_elsewhere.contains(s))
+                .map(|(n, _)| n.clone())
+                .collect(),
             captures,
             fallback,
             deferred: !schedule.is_empty(),
@@ -596,6 +608,10 @@ struct FreeRefs<'s> {
     refs: Vec<(String, SymbolId)>,
     /// Tags among them (components).
     tags: Vec<(String, SymbolId)>,
+    /// Depth of event handler and change callback attributes.
+    in_handler: usize,
+    /// Bindings read outside them.
+    read_elsewhere: Vec<SymbolId>,
 }
 
 impl FreeRefs<'_> {
@@ -620,7 +636,12 @@ impl<'a> Visit<'a> for FreeRefs<'_> {
         if self.skip.contains(&span) {
             return;
         }
+        let handler = matches!(item, JSXAttributeItem::Attribute(a)
+            if matches!(&a.name, JSXAttributeName::Identifier(n)
+                if crate::app::is_server_noop(n.name.as_str())));
+        self.in_handler += usize::from(handler);
         walk::walk_jsx_attribute_item(self, item);
+        self.in_handler -= usize::from(handler);
     }
 
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
@@ -635,6 +656,9 @@ impl<'a> Visit<'a> for FreeRefs<'_> {
                 .contains(SymbolFlags::TypeImport)
         {
             self.note(id.name.as_str(), sym);
+            if self.in_handler == 0 && !self.read_elsewhere.contains(&sym) {
+                self.read_elsewhere.push(sym);
+            }
         }
     }
 

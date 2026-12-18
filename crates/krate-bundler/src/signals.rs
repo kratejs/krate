@@ -87,8 +87,13 @@ impl Markup<'_> {
             let label = |opt: &str, class: String| {
                 let target = scope.control_id("", opt);
                 let token = self.token;
+                let class = if classes.is_empty() {
+                    class
+                } else {
+                    format!("{classes} {class}")
+                };
                 format!(
-                    r#"<label{attrs} class="{classes} {class}" htmlFor={{{token}+{target:?}}}>{body}</label>"#
+                    r#"<label{attrs} class="{class}" htmlFor={{{token}+{target:?}}}>{body}</label>"#
                 )
             };
             let replacement = match t.stack_action.as_str() {
@@ -241,14 +246,45 @@ pub fn lower(path: &str, source: &str) -> Option<(String, String)> {
             .iter()
             .map(|s| controllers(s, &token))
             .collect::<String>();
-        markup.edits.push((
-            Span::empty(root.span.start),
-            format!(r#"<div style={{{{display:"contents"}}}} class="{classes}">{inputs}"#),
-        ));
         markup.element(root, "");
-        markup
-            .edits
-            .push((Span::empty(root.span.end), "</div>".into()));
+        // The scope classes and controllers go on the root element itself,
+        // as in Go, when it is an intrinsic element the lowering leaves
+        // alone and has no class of its own; otherwise on a wrapper.
+        let open = &root.opening_element;
+        let own_root = root.closing_element.is_some()
+            && matches!(&open.name, JSXElementName::Identifier(n)
+                if n.name.starts_with(|c: char| c.is_ascii_lowercase()))
+            && !open.attributes.iter().any(|a| match a {
+                JSXAttributeItem::SpreadAttribute(_) => true,
+                JSXAttributeItem::Attribute(a) => a
+                    .name
+                    .as_identifier()
+                    .is_some_and(|id| matches!(id.name.as_str(), "class" | "className")),
+            })
+            && !markup
+                .edits
+                .iter()
+                .any(|(s, _)| s.start < open.span.end && s.end >= root.span.start);
+        if own_root {
+            markup.edits.push((
+                Span::empty(open.name.span().end),
+                format!(r#" class="{classes}""#),
+            ));
+            // Before an edit of the first child, at the same offset.
+            markup.edits.insert(0, (Span::empty(open.span.end), inputs));
+        } else {
+            // First: an edit replacing the root starts at the same offset.
+            markup.edits.insert(
+                0,
+                (
+                    Span::empty(root.span.start),
+                    format!(r#"<div style={{{{display:"contents"}}}} class="{classes}">{inputs}"#),
+                ),
+            );
+            markup
+                .edits
+                .push((Span::empty(root.span.end), "</div>".into()));
+        }
         let mut declarations = Vec::new();
         for stmt in &body.statements {
             if let Statement::VariableDeclaration(d) = stmt
@@ -308,6 +344,12 @@ function Toggle(){const [on,set]=createCSSToggle(false);return <div><button onCl
         let (text, css) = lower("page.tsx", page).unwrap();
         assert!(text.contains("<label") && text.contains("type=\"checkbox\""));
         assert!(!text.contains("showIf") && !text.contains("onClick"));
+        // The root element carries the scope class and the controllers.
+        assert!(
+            text.contains(r#"<div class="krc"#) && !text.contains("display:\"contents\""),
+            "{text}"
+        );
+        assert!(!text.contains(r#"class=" "#), "{text}");
         assert!(css.contains(":has("));
         assert!(lower("page.tsx", &page.replace("@krate/runtime", "custom")).is_none());
         assert!(

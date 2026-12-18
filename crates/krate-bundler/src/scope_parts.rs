@@ -28,6 +28,7 @@ const FACTORIES: &[&str] = &[
     "createCSSGroup",
     "createCSSFlags",
     "createCSSToggle",
+    "createCSSRange",
 ];
 const HELPER: &str = "$krateCssScope";
 const USE_ID: &str = "$krateCssId";
@@ -39,6 +40,7 @@ pub fn lower(path: &str, source: &str) -> Option<String> {
         || !(source.contains(".trigger(")
             || source.contains(".panel(")
             || source.contains(".close(")
+            || source.contains(".current(")
             || FACTORIES.iter().any(|f| source.contains(f)))
     {
         return None;
@@ -185,6 +187,7 @@ fn part_of<'s>(
             "trigger" => "trigger",
             "panel" => "panel",
             "close" => "close",
+            "current" => "current",
             _ => continue,
         };
         let Expression::Identifier(handle) = m.object.without_parentheses() else {
@@ -228,6 +231,26 @@ fn rewrite_parts(text: &str, st: SourceType) -> Option<String> {
         .semantic;
     let mut parts: Vec<(Span, String)> = Vec::new();
     for node in semantic.nodes().iter() {
+        // `{scope.current()}` as a child: live text the stylesheet fills in.
+        if let oxc_ast::AstKind::JSXExpressionContainer(c) = node.kind()
+            && matches!(
+                semantic.nodes().parent_kind(node.id()),
+                oxc_ast::AstKind::JSXElement(_) | oxc_ast::AstKind::JSXFragment(_)
+            )
+            && let Some(Expression::CallExpression(call)) = c
+                .expression
+                .as_expression()
+                .map(|e| e.without_parentheses())
+            && call.arguments.is_empty()
+            && let Expression::StaticMemberExpression(m) = call.callee.without_parentheses()
+            && m.property.name == "current"
+            && let Expression::Identifier(handle) = m.object.without_parentheses()
+            && is_handle(&semantic, handle, &factories)
+        {
+            let h = handle.span.source_text(text);
+            parts.push((c.span, format!("<span {{...{h}.$live()}}></span>")));
+            continue;
+        }
         let oxc_ast::AstKind::JSXElement(el) = node.kind() else {
             continue;
         };
@@ -260,7 +283,8 @@ fn is_event(name: &str) -> bool {
 fn markup(el: &JSXElement<'_>, part: &Part<'_>, text: &str) -> String {
     let h = part.handle;
     let arg = part.arg.unwrap_or("undefined");
-    let is_label = part.helper != "panel";
+    let is_label = matches!(part.helper, "trigger" | "close");
+    let takes_class = part.helper != "panel";
     let mut rest = String::new();
     let mut class = "undefined".to_owned();
     for (i, attr) in el.opening_element.attributes.iter().enumerate() {
@@ -274,7 +298,7 @@ fn markup(el: &JSXElement<'_>, part: &Part<'_>, text: &str) -> String {
             if is_label && (name == "type" || name == "href" || is_event(name)) {
                 continue;
             }
-            if is_label && (name == "class" || name == "className") {
+            if takes_class && (name == "class" || name == "className") {
                 class = match &a.value {
                     Some(JSXAttributeValue::StringLiteral(s)) => {
                         s.span.source_text(text).to_owned()
@@ -303,6 +327,12 @@ fn markup(el: &JSXElement<'_>, part: &Part<'_>, text: &str) -> String {
         "close" => format!(
             "<label {{...{h}.$close()}}{rest} class={{{h}.$closeCls({class})}}>{kids}</label>"
         ),
+        // Live text: the element's content is the scope's current option,
+        // from the stylesheet.
+        "current" => {
+            let tag = el.opening_element.name.span().source_text(text);
+            format!("<{tag}{rest} {{...{h}.$live({class})}}></{tag}>")
+        }
         _ => {
             let tag = el.opening_element.name.span().source_text(text);
             let inner = if el.closing_element.is_some() {
@@ -310,7 +340,10 @@ fn markup(el: &JSXElement<'_>, part: &Part<'_>, text: &str) -> String {
             } else {
                 format!("<{tag} {{...{h}.$panel({arg})}}{rest} />")
             };
-            format!("<div class={{{h}.$wrap({arg})}}>{inner}</div>")
+            // An option only a panel uses gets its input here.
+            format!(
+                "<>{{{h}.$own({arg}) && <input {{...{h}.$own({arg})}} />}}<div class={{{h}.$wrap({arg})}}>{inner}</div></>"
+            )
         }
     }
 }
@@ -320,6 +353,7 @@ fn markup(el: &JSXElement<'_>, part: &Part<'_>, text: &str) -> String {
 fn descriptor(path: &str, at: u32, factory: &str, call: &CallExpression<'_>) -> (String, String) {
     use krate_css::signals::{Kind, preset_role};
     let kind = match factory {
+        "createCSSRange" => Kind::Range,
         "createCSSGroup" => Kind::Group,
         "createCSSFlags" => Kind::Flags,
         "createCSSToggle" => Kind::Toggle,
@@ -327,6 +361,7 @@ fn descriptor(path: &str, at: u32, factory: &str, call: &CallExpression<'_>) -> 
     };
     let mut as_ = String::new();
     let mut label = "undefined".to_owned();
+    let (mut min, mut max, mut step) = ("0".to_owned(), "10".to_owned(), "1".to_owned());
     if let Some(Expression::ObjectExpression(o)) = call
         .arguments
         .get(1)
@@ -344,6 +379,17 @@ fn descriptor(path: &str, at: u32, factory: &str, call: &CallExpression<'_>) -> 
                         }
                     }
                     "label" => label = "__LABEL__".into(),
+                    k @ ("min" | "max" | "step") => {
+                        let v = match p.value.without_parentheses() {
+                            Expression::NumericLiteral(n) => n.value.to_string(),
+                            _ => String::new(),
+                        };
+                        *match k {
+                            "min" => &mut min,
+                            "max" => &mut max,
+                            _ => &mut step,
+                        } = v;
+                    }
                     _ => {}
                 }
             }
@@ -366,12 +412,19 @@ fn descriptor(path: &str, at: u32, factory: &str, call: &CallExpression<'_>) -> 
         &crate::app::content_hash(format!("{path}:{at}").as_bytes())[..8]
     );
     let kind_name = match kind {
+        Kind::Range => "range",
         Kind::Group => "group",
         Kind::Flags => "flags",
         Kind::Toggle => "toggle",
         _ => "choice",
     };
+    let options = if kind == Kind::Range {
+        krate_css::signals::range_options(&min, &max, &step).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let d = json!({
+        "o": options,
         "k": kind_name,
         "c": class,
         "as": as_,
@@ -539,14 +592,15 @@ pub fn stylesheet(uses: &[krate_ir::CssScopeUse]) -> (String, bool) {
         .iter()
         .map(|u| {
             let kind = match u.kind.as_str() {
+                "range" => Kind::Range,
                 "group" => Kind::Group,
                 "flags" => Kind::Flags,
                 "toggle" => Kind::Toggle,
                 _ => Kind::Choice,
             };
-            Rc::new(parts_scope(
-                kind, &u.class, &u.as_, &u.label, &u.initial, &u.options,
-            ))
+            let mut s = parts_scope(kind, &u.class, &u.as_, &u.label, &u.initial, &u.options);
+            s.live_text = u.live;
+            Rc::new(s)
         })
         .collect();
     let aria = scopes.iter().any(|s| s.role.needs_runtime());
@@ -599,6 +653,13 @@ export function Content(props: { value?: string; children?: any }) {
             ),
             "{out}"
         );
+        // A panel renders its option's radio when no trigger did.
+        assert!(
+            out.contains(
+                "{tab.$own(props.value) && <input {...tab.$own(props.value)} />}<div class={tab.$wrap"
+            ),
+            "{out}"
+        );
         assert!(
             !out.contains(".trigger(") && !out.contains(".panel("),
             "{out}"
@@ -625,6 +686,51 @@ export function A(props) {
         assert!(out.contains("{...other.trigger()}"), "{out}");
         let alloc = Allocator::default();
         assert!(parse(&alloc, &out, SourceType::tsx()).is_some(), "{out}");
+    }
+
+    #[test]
+    fn a_range_in_spread_form() {
+        let src = r#"import { createCSSRange } from '@krate/runtime';
+export default function Level() {
+  const level = createCSSRange(1, { min: 0, max: 3, step: 1 });
+  return <section><p>Level {level.current()} of 3</p><b class="x" {...level.current()}>?</b>
+    <button type="button" {...level.trigger(2)}>2</button></section>;
+}
+"#;
+        let out = lower("level.tsx", src).unwrap();
+        assert!(
+            out.contains(r#""o":["0","1","2","3"]"#) && out.contains(r#""k":"range""#),
+            "{out}"
+        );
+        assert!(
+            out.contains("Level <span {...level.$live()}></span> of 3"),
+            "{out}"
+        );
+        assert!(out.contains(r#"<b {...level.$live("x")}></b>"#), "{out}");
+        assert!(
+            out.contains("{level.$radio(2) && <input {...level.$radio(2)} />}<label"),
+            "{out}"
+        );
+        assert!(
+            !out.contains(".current(") && !out.contains(".trigger("),
+            "{out}"
+        );
+        let alloc = Allocator::default();
+        assert!(parse(&alloc, &out, SourceType::tsx()).is_some(), "{out}");
+        // The stylesheet fills the bar and shows the current option.
+        let (css, _) = stylesheet(&[krate_ir::CssScopeUse {
+            class: "krcr".into(),
+            kind: "range".into(),
+            initial: "1".into(),
+            options: ["0", "1", "2", "3"].map(String::from).to_vec(),
+            live: true,
+            ..Default::default()
+        }]);
+        assert!(
+            css.contains(".krcr:has(.krcr-r-2:checked) .krc-fill{width:66.7%}"),
+            "{css}"
+        );
+        assert!(css.contains(".krc-live::after"), "{css}");
     }
 
     #[test]

@@ -94,6 +94,19 @@ fn steps() -> BTreeMap<&'static str, serde_json::Value> {
                 { "eval": "document.querySelectorAll('.md-content .krate-code-block pre.chroma').length > 0", "is": true }
             ]),
         ),
+        // A Sheet with no trigger opens and closes through openOverlay and
+        // closeOverlay: its content's option has a radio. The page's
+        // default-open dialog is modal (a click outside it only closes
+        // it, as in Go), so it is closed first.
+        (
+            "/overlay-control/",
+            serde_json::json!([
+                { "eval": "document.querySelector('#imp [role=dialog]').checkVisibility()", "is": false },
+                { "eval": "(document.querySelector('#default-open [data-ka=c]').click(), document.querySelector('#default-open [role=dialog]').checkVisibility())", "is": false },
+                { "eval": "(document.querySelector('#imp-open').click(), document.querySelector('#imp [role=dialog]').checkVisibility())", "is": true },
+                { "eval": "(document.querySelector('#imp-close').click(), document.querySelector('#imp [role=dialog]').checkVisibility())", "is": false }
+            ]),
+        ),
         (
             "/markdown-demo/",
             serde_json::json!([
@@ -174,6 +187,18 @@ fn examples_build_and_hydrate_in_chromium() {
         "/docs/guides/advanced/",
     ] {
         assert!(built.contains(&p), "{p} not built: {built:?}");
+    }
+
+    // Islands given state and its setter (a controlled Switch, Checkbox
+    // and Tooltip) are server-rendered with the initial state, as in Go:
+    // their setters only run in event handlers and change callbacks.
+    let demo = std::fs::read_to_string(root.join("dist/react-demo/index.html")).unwrap();
+    for want in [
+        r#"role="switch" aria-checked="true""#,
+        r#"data-testid="live-checkbox""#,
+        ">Hover me</button>",
+    ] {
+        assert!(demo.contains(want), "{want} not in the server HTML");
     }
 
     let steps = steps();

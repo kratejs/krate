@@ -294,6 +294,11 @@ impl TierAnalyzer {
             if !ret.diagnostics.has_errors() {
                 let info = module_info(&ret.program, &source, path);
                 for r in &info.imports {
+                    // An import only types refer to is erased, never
+                    // resolved (TypeScript's import elision).
+                    if r.elided {
+                        continue;
+                    }
                     if !r.type_only {
                         out.specifiers.push(r.specifier.clone());
                         if !is_react_specifier(&r.specifier)
