@@ -1110,3 +1110,66 @@ export default function Env() {
     assert!(!js.contains("import.meta.env"), "no env read is left");
     assert!(!js.contains("hidden"), "non-public values stay out");
 }
+
+/// Node built-ins and the `server-only` marker in modules that only run on
+/// the server (a page rendered per request, an API route) build: the
+/// server bundles import them, and no client file contains that code.
+#[test]
+fn node_builtins_stay_on_the_server() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("node-builtins");
+    link_runtime(&root);
+    write(
+        &root,
+        "src/lib/hash.ts",
+        "import { createHash } from 'node:crypto';\nimport path from 'node:path';\nexport function hash(s: string) { return createHash('sha256').update(path.basename(s)).digest('hex'); }\n",
+    );
+    write(
+        &root,
+        "src/lib/sign.ts",
+        "import 'server-only';\nimport { createHmac } from 'crypto';\nexport function sign(s: string) { return createHmac('sha256', 'k').update(s).digest('hex'); }\n",
+    );
+    write(
+        &root,
+        "src/api/hello.ts",
+        "import { randomUUID } from 'node:crypto';\nexport function GET() { return new Response(randomUUID()); }\n",
+    );
+    write(
+        &root,
+        "src/pages/ssr.tsx",
+        "import { hash } from '../lib/hash';\nimport { sign } from '../lib/sign';\nexport const dynamic = 'force-dynamic';\nexport default async function S() { return <p>ssr {hash('a')} {sign('x')}</p>; }\n",
+    );
+    let report = builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    assert!(report.succeeded());
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("could not resolve")),
+        "{:#?}",
+        report.diagnostics
+    );
+    let bundle = read(&root, "dist/.krate/server-bundles/ssr.server.mjs");
+    assert!(
+        bundle.contains("node:crypto"),
+        "the server bundle imports the built-in"
+    );
+    fn client_js(dir: &Path, out: &mut String) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() && !p.ends_with(".krate") {
+                client_js(&p, out);
+            } else if p.extension().is_some_and(|x| x == "js") {
+                out.push_str(&std::fs::read_to_string(&p).unwrap());
+            }
+        }
+    }
+    let mut js = String::new();
+    client_js(&root.join("dist"), &mut js);
+    assert!(!js.contains("createHash") && !js.contains("createHmac"));
+}

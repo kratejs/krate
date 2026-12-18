@@ -1365,6 +1365,11 @@ fn compile_page(
                 && !krate_renderer::client::is_api_source(&r.specifier)
                 && krate_frontend::resolve::react_compat_specifier(&r.specifier).is_none()
                 && !r.specifier.starts_with("react/")
+                // Node built-ins and the server-only/client-only markers
+                // are not files; where they may be used is checked when
+                // the client bundle is built.
+                && !krate_frontend::resolve::is_node_builtin(&r.specifier)
+                && !matches!(r.specifier.as_str(), "server-only" | "client-only")
                 && tiers.resolve(m.path, &r.specifier).is_none()
             {
                 let hint = if r.specifier.starts_with('.') || r.specifier.starts_with('/') {
