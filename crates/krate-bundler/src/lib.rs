@@ -37,6 +37,7 @@ mod lints;
 mod metadata;
 pub mod params;
 pub mod publish;
+mod reach;
 pub mod react_ssr;
 pub mod rolldown_backend;
 mod scope_parts;

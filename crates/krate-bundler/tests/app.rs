@@ -602,3 +602,71 @@ fn client_pages_cannot_import_runtime_components() {
     let routes: Vec<&str> = out.pages.iter().map(|p| p.route.as_str()).collect();
     assert_eq!(routes, ["/server/"]);
 }
+
+/// The CSS of every stylesheet a built page links, concatenated.
+fn linked_css(out_dir: &std::path::Path, html: &str) -> String {
+    let mut css = String::new();
+    for part in html.split("<link").skip(1) {
+        let tag = &part[..part.find('>').unwrap_or(part.len())];
+        if !tag.contains("stylesheet") {
+            continue;
+        }
+        if let Some(at) = tag.find("href=\"") {
+            let href = &tag[at + 6..];
+            let href = &href[..href.find('"').unwrap()];
+            css.push_str(&read(out_dir, href.trim_start_matches('/')));
+        }
+    }
+    css
+}
+
+/// Importing components from a barrel keeps only the ones the page uses:
+/// a page that renders static components ships no script, and only their
+/// stylesheets (not those of the components it imports but never uses).
+#[test]
+fn barrel_imports_keep_only_used_components() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("barrel-used-components");
+    write(
+        &root,
+        "package.json",
+        r#"{"name":"barrel-fixture","private":true,"type":"module"}"#,
+    );
+    link_package(
+        &root,
+        "@krate/components",
+        &repo().join("packages/components"),
+    );
+    link_package(&root, "@krate/runtime", &repo().join("packages/runtime"));
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { Card, Badge, Dialog, Tabs, Toggle, Toast, Select, Slider } from "@krate/components";
+export default function Gallery() {
+  return <main><Card title="Static">Body</Card><Badge>New</Badge></main>;
+}"#,
+    );
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let html = read(&cfg.out_dir, "index.html");
+    assert!(
+        !html.contains("<script"),
+        "a static page ships no script: {html}"
+    );
+    assert!(!html.contains("modulepreload"), "{html}");
+    let css = linked_css(&cfg.out_dir, &html);
+    assert!(css.contains(".krate-card"), "the card's stylesheet ships");
+    assert!(css.contains(".krate-badge"), "the badge's stylesheet ships");
+    for unused in [
+        ".krate-dialog",
+        ".krate-tabs",
+        ".krate-toggle",
+        ".krate-slider",
+        "krc-h",
+    ] {
+        assert!(!css.contains(unused), "{unused} is imported but not used");
+    }
+}

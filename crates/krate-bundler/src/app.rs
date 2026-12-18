@@ -447,6 +447,11 @@ pub struct CompiledPage {
     /// sorted.
     #[serde(default)]
     pub inputs: Vec<String>,
+    /// The modules the page keeps (see [`crate::reach`]): their CSS
+    /// signal styles ship with the page. Empty in an older cache entry,
+    /// which then uses `modules`.
+    #[serde(default)]
+    pub reached: Vec<String>,
 }
 
 /// The built app.
@@ -1328,6 +1333,11 @@ fn compile_page(
     let mut islands: BTreeMap<(String, u32), Island> = BTreeMap::new();
     let mut modules = Vec::new();
     let mut client_work = false;
+    // Only modules the page keeps can run code in the browser: importing
+    // one component from a barrel does not bring in the effects of the
+    // others.
+    let roots: Vec<usize> = layout_ids.iter().copied().chain(entry).collect();
+    let reached = crate::reach::reach(&set, &roots, tiers);
     for (i, m) in set.modules().iter().enumerate() {
         if m.path.ends_with(".css")
             || m.path.ends_with(".json")
@@ -1340,12 +1350,12 @@ fn compile_page(
             continue;
         }
         let c = compiler.compile(m.path, &compiler.read(m.path).unwrap_or_default());
-        client_work |= c
-            .client
-            .runtime
-            .iter()
-            .chain(&c.client.client)
-            .any(|n| CLIENT_WORK.contains(&n.as_str()));
+        client_work |= reached.modules.contains(&i)
+            && c.client
+                .runtime
+                .iter()
+                .chain(&c.client.client)
+                .any(|n| CLIENT_WORK.contains(&n.as_str()));
         for i in &c.islands {
             islands.insert((i.module.clone(), i.start), i.clone());
         }
@@ -1726,6 +1736,11 @@ fn compile_page(
     inputs.dedup();
     CompiledPage {
         inputs,
+        reached: reached
+            .modules
+            .iter()
+            .map(|&i| set.get(i).path.to_owned())
+            .collect(),
         page: page.clone(),
         body,
         head,
@@ -1748,7 +1763,7 @@ fn compile_page(
         loading_html,
         plugin_styles,
         stylesheets: if client_static {
-            page_stylesheets(&set, &layout_ids, entry, tiers)
+            reached.stylesheets
         } else {
             Vec::new()
         },
@@ -1842,52 +1857,6 @@ fn loading_module(page: &Path, pages_dir: &Path) -> Option<PathBuf> {
         dir = d.parent();
     }
     None
-}
-
-/// The stylesheets a page's modules import, in the order the browser
-/// would run them: each module's imports in source order, depth first.
-fn page_stylesheets(
-    set: &ModuleSet<'_>,
-    layouts: &[usize],
-    entry: Option<usize>,
-    tiers: &TierAnalyzer,
-) -> Vec<String> {
-    fn visit(
-        i: usize,
-        set: &ModuleSet<'_>,
-        tiers: &TierAnalyzer,
-        seen: &mut BTreeSet<usize>,
-        out: &mut Vec<String>,
-    ) {
-        if !seen.insert(i) {
-            return;
-        }
-        let m = set.get(i);
-        let info = krate_frontend::graph::module_info(m.program, m.source, m.path);
-        for r in &info.imports {
-            if r.type_only || r.kind == krate_frontend::graph::ImportKind::Dynamic {
-                continue;
-            }
-            let Some(target) = tiers.resolve(m.path, &r.specifier) else {
-                continue;
-            };
-            if target.ends_with(".css") && !target.ends_with(".module.css") {
-                let target = std::fs::canonicalize(&target)
-                    .map_or(target, |p| p.to_string_lossy().into_owned());
-                if !out.contains(&target) {
-                    out.push(target);
-                }
-            } else if let Some(j) = set.index_of(&target) {
-                visit(j, set, tiers, seen, out);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    for &i in layouts.iter().chain(entry.as_ref()) {
-        visit(i, set, tiers, &mut seen, &mut out);
-    }
-    out
 }
 
 /// Compiles, transitively, the project and workspace source modules that
@@ -2610,7 +2579,12 @@ fn write_page(
     {
         let generated = compiler.signal_css.lock().expect("signal styles");
         let fallbacks = compiler.signal_nojs.lock().expect("signal styles");
-        for path in &c.modules {
+        let kept = if c.reached.is_empty() {
+            &c.modules
+        } else {
+            &c.reached
+        };
+        for path in kept {
             if let Some(sheet) = generated.get(path) {
                 css.push_str(sheet);
                 has_signals = true;
