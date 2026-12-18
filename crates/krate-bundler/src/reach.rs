@@ -234,9 +234,11 @@ struct SideEffects {
     patterns: Vec<Vec<String>>,
 }
 
+/// Parsed sideEffects fields by package.json path, with its mtime.
+type SideEffectsCache = HashMap<PathBuf, (std::time::SystemTime, Arc<SideEffects>)>;
+
 fn package_side_effects(pkg: &Path) -> Arc<SideEffects> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (std::time::SystemTime, Arc<SideEffects>)>>> =
-        OnceLock::new();
+    static CACHE: OnceLock<Mutex<SideEffectsCache>> = OnceLock::new();
     let mtime = std::fs::metadata(pkg)
         .and_then(|m| m.modified())
         .unwrap_or(std::time::UNIX_EPOCH);
