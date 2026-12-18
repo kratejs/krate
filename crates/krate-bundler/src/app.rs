@@ -1855,9 +1855,10 @@ fn precompile_imports(start: &[String], tiers: &TierAnalyzer, compiler: &ClientC
 
 /// The island's props at build time, as JavaScript, when all are known:
 /// the root's attributes from the IR and the captured bindings. Event
-/// handlers (`onClick`, ...) become no-ops, as a server render never
-/// calls them; any other function (a render callback, a formatter) may
-/// decide the markup, so an island given one is not server-rendered.
+/// handlers (`onClick`, ...) and change callbacks (`onOpenChange`, ...)
+/// become no-ops, as a server render never calls them; any other function
+/// (a render callback, a formatter) may decide the markup, so an island
+/// given one is not server-rendered.
 pub(crate) fn server_props(island: &Island, x: &krate_ir::ir::External<'_>) -> Option<String> {
     use krate_ir::ir::PropValue;
     let mut root = Vec::new();
@@ -1876,18 +1877,23 @@ pub(crate) fn server_props(island: &Island, x: &krate_ir::ir::External<'_>) -> O
         let p = x.props.iter().rev().find(|p| p.name == name)?;
         let v = match p.value {
             PropValue::Static(js) => js.to_owned(),
-            PropValue::Function if is_event_handler(name) => "() => {}".to_owned(),
+            PropValue::Function if is_server_noop(name) => "() => {}".to_owned(),
             _ => return None,
         };
         root.push(format!("{}: {v}", serde_json::to_string(name).ok()?));
     }
     let mut fields = vec![format!("__props: {{{}}}", root.join(", "))];
     for name in &island.captures {
-        let v = x
+        let known = x
             .captures
             .iter()
             .find(|(n, _)| n == name)
-            .and_then(|(_, v)| *v)?;
+            .and_then(|(_, v)| *v);
+        let v = match known {
+            Some(v) => v,
+            None if island.handler_captures.contains(name) => "() => {}",
+            None => return None,
+        };
         fields.push(format!("{}: {v}", serde_json::to_string(name).ok()?));
     }
     Some(format!("{{{}}}", fields.join(", ")))
@@ -1996,6 +2002,20 @@ fn is_event_handler(name: &str) -> bool {
     };
     let rest = rest.strip_suffix("Capture").unwrap_or(rest);
     EVENTS.contains(&rest)
+}
+
+/// A prop a server render never calls, so it renders with a no-op.
+pub(crate) fn is_server_noop(name: &str) -> bool {
+    is_event_handler(name) || is_change_callback(name)
+}
+
+/// A change callback (`onOpenChange`, `onValueChange`): it reports a new
+/// value, usually into the parent's state, which React forbids during a
+/// render, so a server render never calls it (as Go assumes).
+fn is_change_callback(name: &str) -> bool {
+    name.strip_prefix("on")
+        .and_then(|r| r.strip_suffix("Change"))
+        .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_uppercase()))
 }
 
 /// The page's hydration entry: hydrates #root with its layouts and page,
@@ -2678,6 +2698,18 @@ mod tests {
             "onChange",
         ] {
             assert!(is_event_handler(yes), "{yes}");
+        }
+        for yes in ["onValueChange", "onOpenChange", "onCheckedChange"] {
+            assert!(is_change_callback(yes), "{yes}");
+        }
+        for no in [
+            "onChange",
+            "onRenderItem",
+            "onRenderChange2",
+            "change",
+            "on",
+        ] {
+            assert!(!is_change_callback(no), "{no}");
         }
         for no in [
             "onRenderItem",
