@@ -113,6 +113,9 @@ pub struct BundleRequest {
     /// One file per entry: dynamic imports are inlined, no shared chunks
     /// (the serverless deploy bundles).
     pub single_file: bool,
+    /// What else the transform's output depends on, for the bundle cache
+    /// (the app's scope class numbering).
+    pub transform_key: String,
 }
 
 impl BundleRequest {
@@ -137,6 +140,7 @@ impl BundleRequest {
             chunk_names: "assets/[name]-[hash].js".into(),
             asset_names: "assets/[name]-[hash][extname]".into(),
             single_file: false,
+            transform_key: String::new(),
         }
     }
 }

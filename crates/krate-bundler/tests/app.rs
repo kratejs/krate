@@ -670,3 +670,102 @@ export default function Gallery() {
         assert!(!css.contains(unused), "{unused} is imported but not used");
     }
 }
+
+/// CSS signal scope classes are short and numbered across the app, as in
+/// Go (`krc0`, `krc1`, ...), not long names from module hashes: in the
+/// HTML, the stylesheets and the client code alike, and the same in every
+/// build.
+#[test]
+fn css_scope_classes_are_numbered_across_the_app() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("css-scope-names");
+    write(
+        &root,
+        "src/components/tabs.tsx",
+        r#"import { createScope, createCSSChoice } from '@krate/runtime';
+const Ctx = createScope<string>();
+export function Tabs(props: { children?: any }) {
+  const tab = createCSSChoice<string>('a', { as: 'tabs' });
+  return <Ctx.Provider value={tab}><div class="tabs">{props.children}</div></Ctx.Provider>;
+}
+export function Trigger(props: { value?: string; children?: any }) {
+  const tab = Ctx.use();
+  return <button type="button" {...tab.trigger(props.value)}>{props.children}</button>;
+}
+export function Panel(props: { value?: string; children?: any }) {
+  const tab = Ctx.use();
+  return <div {...tab.panel(props.value)}>{props.children}</div>;
+}
+"#,
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { createCSSToggle, createSignal } from '@krate/runtime';
+import { Tabs, Trigger, Panel } from '../components/tabs';
+function Count() {
+  const [n, setN] = createSignal(0);
+  return <button onClick={() => setN(n() + 1)}>{n()}</button>;
+}
+function More() {
+  const [on, setOn] = createCSSToggle(false);
+  return <div><button onClick={() => setOn(!on())}>more</button><p showIf={on()}>shown</p></div>;
+}
+export default function P() {
+  return <main><More /><Count /><Tabs><Trigger value="a">A</Trigger><Trigger value="b">B</Trigger><Panel value="a">PA</Panel><Panel value="b">PB</Panel></Tabs></main>;
+}"#,
+    );
+    write(
+        &root,
+        "src/pages/other.tsx",
+        r#"import { Tabs, Trigger, Panel } from '../components/tabs';
+export default function O() {
+  return <main><Tabs><Trigger value="a">A</Trigger><Panel value="a">PA</Panel></Tabs></main>;
+}"#,
+    );
+    let cfg = config(&root);
+    let dist = || {
+        let mut files = Vec::new();
+        let mut stack = vec![cfg.out_dir.clone()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p
+                    .extension()
+                    .is_some_and(|x| x == "html" || x == "js" || x == "css")
+                {
+                    files.push((p.clone(), std::fs::read_to_string(&p).unwrap()));
+                }
+            }
+        }
+        files.sort();
+        files
+    };
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let first = dist();
+    let long = |t: &str| {
+        t.match_indices("krc").any(|(i, _)| {
+            let h = &t.as_bytes()[i + 3..(i + 11).min(t.len())];
+            h.len() == 8 && h.iter().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+    };
+    for (p, text) in &first {
+        assert!(!long(text), "{}: {text}", p.display());
+    }
+    let index = read(&cfg.out_dir, "index.html");
+    let other = read(&cfg.out_dir, "other/index.html");
+    // The toggle and the tabs of the first page, then the second page's
+    // tabs (a scope per page that renders it).
+    assert!(index.contains("class=\"krc0\"") || index.contains("krc0 "), "{index}");
+    assert!(index.contains("krc1-r-a"), "{index}");
+    let css = linked_css(&cfg.out_dir, &index) + &linked_css(&cfg.out_dir, &other);
+    assert!(css.contains(".krc0") && css.contains(".krc1"), "{css}");
+    assert!(other.contains("krc1-r-a"), "{other}");
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert_eq!(dist(), first, "a second build writes the same files");
+}

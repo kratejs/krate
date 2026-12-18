@@ -824,6 +824,13 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         &["hydrateRoot", "el", "krateHydrateIds"],
         any_islands,
     );
+    // The dev server builds pages one at a time: numbers would repeat
+    // across them, so it keeps the long names.
+    let names = Arc::new(if cfg.runtime_url.is_some() {
+        crate::scope_names::ScopeNames::default()
+    } else {
+        scope_names(&compiled, &compiler)
+    });
     let (mut prelude, prelude_names) = krate_renderer::runtime::trimmed_prelude(&usage.names);
     if let Some(hooks) = &cfg.hooks {
         let icons: BTreeSet<_> = compiled_modules
@@ -891,7 +898,9 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     crate::actions::add_proxies(&mut req, cfg);
     req.transform = Some(Arc::new(KrateTransform {
         compiler: compiler.clone(),
+        names: names.clone(),
     }));
+    req.transform_key = names.key();
     req.virtual_modules
         .insert(krate_renderer::client::RUNTIME_SPECIFIER.into(), facade);
     req.virtual_modules
@@ -899,8 +908,10 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     req.virtual_modules
         .insert("krate:islands".into(), ISLANDS_JS.into());
     for (id, html) in compiled_modules.values().flat_map(|m| &m.client.lazy_html) {
-        req.virtual_modules
-            .insert(id.clone(), krate_renderer::client::lazy_html_module(html));
+        req.virtual_modules.insert(
+            id.clone(),
+            krate_renderer::client::lazy_html_module(&names.apply(html)),
+        );
     }
     req.self_resolve = runtime_self_resolve(&cfg.runtime_dist);
     if let Some(url) = &cfg.runtime_url {
@@ -980,8 +991,10 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     }
     for a in compiled.iter().filter_map(|c| c.server_islands.as_ref()) {
         for (id, code) in &a.krate_modules {
-            req.virtual_modules
-                .insert(crate::server_islands::krate_module_id(id), code.clone());
+            req.virtual_modules.insert(
+                crate::server_islands::krate_module_id(id),
+                names.apply(code).into_owned(),
+            );
         }
     }
     if cfg.spa && !req.entries.is_empty() {
@@ -1090,6 +1103,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         compiler: &compiler,
         written_css: &written_css,
         global_css: global_css.as_deref(),
+        names: &names,
     };
     let pages: Vec<Result<BuiltPage, Vec<Diagnostic>>> = compiled
         .par_iter()
@@ -1231,6 +1245,24 @@ fn bundle_cached(
         cache.store_bundle(name, &key, &out);
     }
     Ok(out)
+}
+
+/// The app's scope class numbering, in route order, from the stylesheets
+/// the build generated for each page (every scope has rules there, and
+/// nothing else is in them that could look like a scope class).
+fn scope_names(compiled: &[CompiledPage], compiler: &ClientCompiler) -> crate::scope_names::ScopeNames {
+    let signal_css = compiler.signal_css.lock().expect("signal styles");
+    let sheets = compiled.iter().flat_map(|c| {
+        let kept = if c.reached.is_empty() {
+            &c.modules
+        } else {
+            &c.reached
+        };
+        kept.iter()
+            .filter_map(|p| signal_css.get(p).map(String::as_str))
+            .chain(std::iter::once(c.scope_css.as_str()))
+    });
+    crate::scope_names::ScopeNames::collect(sheets)
 }
 
 /// Every identifier-like word of the client modules (names and the words
@@ -2558,6 +2590,7 @@ struct PageWriter<'a> {
     written_css: &'a WrittenStyles,
     /// The shared Tailwind sheet every page links first.
     global_css: Option<&'a str>,
+    names: &'a crate::scope_names::ScopeNames,
 }
 
 fn write_page(
@@ -2573,6 +2606,7 @@ fn write_page(
         compiler,
         written_css,
         global_css,
+        names,
     } = *w;
     let entry = if !ships_entry(c) {
         None
@@ -2671,6 +2705,7 @@ fn write_page(
     let ua_variants = cfg.ua_documents && has_signals && c.page.html_file.ends_with("index.html");
     let mut variant_sheets: Option<(Vec<String>, Vec<String>)> = None;
     css.push_str(&c.scope_css);
+    let mut css = names.apply(&css).into_owned();
     // Highlighted code is styled by the code theme.
     if let Some(code_css) = &cfg.code_css
         && c.body.contains("class=\"chroma")
@@ -2740,7 +2775,7 @@ fn write_page(
     } else {
         c.page.route.as_str()
     };
-    let mut body = crate::links::mark(&c.body, route, &cfg.base_path);
+    let mut body = crate::links::mark(&names.apply(&c.body), route, &cfg.base_path);
     for u in &c.islands {
         if u.key.is_empty() {
             continue;
@@ -2830,7 +2865,7 @@ fn write_page(
     } else {
         format!(
             "<template data-krate-loading>{}</template>\n{script}",
-            c.loading_html
+            names.apply(&c.loading_html)
         )
     };
     // Labels of scopes with a widget role get keyboard and ARIA support,

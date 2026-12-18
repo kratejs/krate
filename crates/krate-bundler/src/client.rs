@@ -1289,6 +1289,8 @@ pub fn stylesheet_module(sheet: &Stylesheet) -> String {
 /// The source transform of the Krate client bundle.
 pub struct KrateTransform {
     pub compiler: Arc<ClientCompiler>,
+    /// The app's short scope class names.
+    pub(crate) names: Arc<crate::scope_names::ScopeNames>,
 }
 
 impl SourceTransform for KrateTransform {
@@ -1344,7 +1346,7 @@ impl SourceTransform for KrateTransform {
                 .cloned()
                 .collect()));
         }
-        Some(Ok(m.client.code.clone()))
+        Some(Ok(self.names.apply(&m.client.code).into_owned()))
     }
 }
 

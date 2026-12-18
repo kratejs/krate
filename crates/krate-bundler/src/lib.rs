@@ -40,6 +40,7 @@ pub mod publish;
 mod reach;
 pub mod react_ssr;
 pub mod rolldown_backend;
+mod scope_names;
 mod scope_parts;
 pub mod server;
 pub mod server_islands;
