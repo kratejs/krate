@@ -181,11 +181,12 @@ async function navigate(url, push, key, opts = {}) {
   }
 }
 
-async function start() {
+// Called by the boot module once the first page is mounted: `initial`
+// disposes it, `trigger` is the interaction that loaded the router.
+export function start(initial, trigger) {
+  dispose = initial;
   history.scrollRestoration = 'manual';
   history.replaceState({ ...history.state, krateEntry: mounted }, '');
-  const entry = await import(script.dataset.kratePage);
-  dispose = entry.mount();
   document.addEventListener('click', (event) => {
     if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const link = event.target.closest?.('a[href]');
@@ -217,6 +218,7 @@ async function start() {
   document.addEventListener('pointerover', intent);
   document.addEventListener('focusin', intent);
   document.addEventListener('pointerout', () => clearTimeout(hoverTimer));
+  if (trigger?.target) intent(trigger);
   addEventListener('popstate', () => {
     pending?.abort();
     positions.set(mounted, [scrollX, scrollY]);
@@ -237,5 +239,3 @@ async function start() {
     }
   });
 }
-
-start();

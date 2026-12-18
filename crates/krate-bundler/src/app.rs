@@ -893,11 +893,14 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         }
     }
     if cfg.spa && !req.entries.is_empty() {
+        // The boot module mounts the page; it imports the router lazily.
+        req.virtual_modules
+            .insert("krate:boot".into(), include_str!("js/boot.js").into());
         req.virtual_modules
             .insert("krate:router".into(), include_str!("js/router.js").into());
         req.entries.push(EntryPoint {
-            name: "krate-router".into(),
-            module: "krate:router".into(),
+            name: "krate-boot".into(),
+            module: "krate:boot".into(),
         });
     }
     let client = if req.entries.is_empty() {
@@ -2375,8 +2378,8 @@ fn write_page(
                 .ok_or_else(|| vec![Diagnostic::error(format!("no entry for {}", c.page.route))])?,
         )
     };
-    let router = entry.and_then(|_| client.entry("krate-router"));
-    let mut scripts = router.map_or_else(Vec::new, |e| client.static_closure(&e.path));
+    let boot = entry.and_then(|_| client.entry("krate-boot"));
+    let mut scripts = boot.map_or_else(Vec::new, |e| client.static_closure(&e.path));
     if let Some(e) = entry {
         for file in client.static_closure(&e.path) {
             if !scripts.contains(&file) {
@@ -2556,10 +2559,10 @@ fn write_page(
         .collect();
     let script = entry.map_or_else(String::new, |e| {
         let src = |path: &str| krate_diag::escape::html_attr(&cfg.url(&format!("/{path}")));
-        if let Some(router) = router {
+        if let Some(boot) = boot {
             format!(
                 "<script type=\"module\" src=\"{}\" data-krate-page=\"{}\"></script>\n",
-                src(&router.path),
+                src(&boot.path),
                 src(&e.path)
             )
         } else {
