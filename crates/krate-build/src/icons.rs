@@ -469,7 +469,7 @@ impl Iconify {
 
 /// The OS certificate store when it can be read, else Mozilla's roots
 /// (webpki-roots).
-fn root_certs() -> ureq::tls::RootCerts {
+pub(crate) fn root_certs() -> ureq::tls::RootCerts {
     let loaded = rustls_native_certs::load_native_certs();
     let certs: Vec<ureq::tls::Certificate<'static>> = loaded
         .certs

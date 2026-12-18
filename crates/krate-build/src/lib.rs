@@ -34,6 +34,7 @@ pub mod document;
 pub mod icons;
 pub mod images;
 pub mod markdown;
+pub mod net;
 pub mod pagefind;
 pub mod plugins;
 pub mod precompress;

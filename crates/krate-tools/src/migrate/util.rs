@@ -47,6 +47,15 @@ pub(crate) fn go_pattern(pat: &str) -> String {
                 }
             }
             '[' if !in_class => {
+                // Go's `[\s\S]` is any character.
+                let ahead: String = chars.clone().take(5).collect();
+                if ahead == "\\s\\S]" {
+                    out.push_str("(?s:.)");
+                    for _ in 0..5 {
+                        chars.next();
+                    }
+                    continue;
+                }
                 in_class = true;
                 out.push('[');
                 if chars.peek() == Some(&'^') {
