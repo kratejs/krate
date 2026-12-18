@@ -10,7 +10,10 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 pub const LOW: u8 = 0;
-pub const HIGH: u8 = 1;
+/// Pages an edit made stale that no tab shows: rebuilt in the background,
+/// on every slot but one (a navigation always finds a free slot).
+pub const MID: u8 = 1;
+pub const HIGH: u8 = 2;
 
 type Run = Box<dyn FnOnce() + Send>;
 
@@ -25,7 +28,9 @@ struct Queue {
     jobs: Vec<Job>,
     seq: u64,
     running_low: usize,
+    running_mid: usize,
     running: usize,
+    slots: usize,
     stop: bool,
 }
 
@@ -39,6 +44,7 @@ pub struct Scheduler {
 impl Scheduler {
     pub fn new(slots: usize) -> Scheduler {
         let shared: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
+        shared.0.lock().expect("queue").slots = slots.max(2);
         let threads = (0..slots.max(2))
             .map(|i| {
                 let shared = shared.clone();
@@ -102,7 +108,11 @@ fn worker(shared: &(Mutex<Queue>, Condvar)) {
             .jobs
             .iter()
             .enumerate()
-            .filter(|(_, j)| j.priority.load(Ordering::Relaxed) > LOW || q.running_low == 0)
+            .filter(|(_, j)| match j.priority.load(Ordering::Relaxed) {
+                LOW => q.running_low == 0,
+                MID => q.running_mid + q.running_low < q.slots - 1,
+                _ => true,
+            })
             .max_by_key(|(_, j)| (j.priority.load(Ordering::Relaxed), std::cmp::Reverse(j.seq)))
             .map(|(i, _)| i);
         let Some(i) = pick else {
@@ -110,18 +120,22 @@ fn worker(shared: &(Mutex<Queue>, Condvar)) {
             continue;
         };
         let job = q.jobs.swap_remove(i);
-        let low = job.priority.load(Ordering::Relaxed) == LOW;
+        let prio = job.priority.load(Ordering::Relaxed);
         q.running += 1;
-        if low {
-            q.running_low += 1;
+        match prio {
+            LOW => q.running_low += 1,
+            MID => q.running_mid += 1,
+            _ => {}
         }
         drop(q);
         // A panicking build fails its page, not the slot.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job.run));
         q = lock.lock().expect("queue");
         q.running -= 1;
-        if low {
-            q.running_low -= 1;
+        match prio {
+            LOW => q.running_low -= 1,
+            MID => q.running_mid -= 1,
+            _ => {}
         }
         cv.notify_all();
     }

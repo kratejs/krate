@@ -27,7 +27,7 @@ use krate_serve::site::{
 use tokio::sync::watch;
 
 use crate::hub::{Hub, Kind};
-use crate::sched::{HIGH, LOW, Scheduler};
+use crate::sched::{HIGH, LOW, MID, Scheduler};
 use crate::text_patch;
 
 const C_RED: &str = "\x1b[31m";
@@ -123,6 +123,9 @@ pub struct Inner {
     pub stats: Stats,
     /// Site files written for the current state (sitemap, feeds).
     site_files: Mutex<bool>,
+    /// Bumped when site files go stale: a write that started before keeps
+    /// them stale.
+    site_seq: AtomicU64,
     pagefind: Mutex<bool>,
     pub verbose: bool,
     /// Unix milliseconds when the server started (`/__krate/dev/info`).
@@ -167,6 +170,7 @@ impl DevSite {
             changes: Mutex::default(),
             stats: Stats::default(),
             site_files: Mutex::new(false),
+            site_seq: AtomicU64::new(0),
             pagefind: Mutex::new(false),
             verbose: opts.verbose,
             last_request: Mutex::new(Instant::now()),
@@ -542,7 +546,7 @@ impl Inner {
         }
         let list: Vec<PathBuf> = paths.iter().cloned().collect();
         self.session.forget(&list);
-        *self.site_files.lock().expect("site files") = false;
+        self.site_files_stale();
         *self.pagefind.lock().expect("pagefind") = false;
 
         let pages_dir = self.session.pages_dir();
@@ -595,6 +599,10 @@ impl Inner {
             }
             self.session.rescan();
             self.resolved.lock().expect("resolved").clear();
+            // Site files written while the routes were scanned again list
+            // the old ones.
+            self.site_files_stale();
+            *self.pagefind.lock().expect("pagefind") = false;
             let keys: Vec<String> = self
                 .entries
                 .lock()
@@ -655,6 +663,8 @@ impl Inner {
             .await
             .ok()
             .flatten();
+        self.site_files_stale();
+        *self.pagefind.lock().expect("pagefind") = false;
         let stale: Vec<String> = self
             .entries
             .lock()
@@ -736,6 +746,7 @@ impl Inner {
     pub async fn invalidate_keys(self: &Arc<Self>, keys: Vec<String>, files: Vec<PathBuf>) {
         let open = self.open_keys();
         let mut rebuild = Vec::new();
+        let mut refresh = Vec::new();
         let mut patterns = BTreeSet::new();
         // The changed files the dropped pages read (an editor's temporary
         // file is not one).
@@ -761,15 +772,25 @@ impl Inner {
                 {
                     before.push((k.clone(), html));
                 }
+                let was_ready = matches!(entry.state, State::Ready(_));
                 e.map.remove(k);
                 if open.contains(k) {
                     rebuild.push(target);
+                } else if was_ready && refresh.len() < REFRESH_MAX {
+                    refresh.push(target);
                 }
             }
         }
         if patterns.is_empty() {
             return;
         }
+        // Built pages no tab shows build again in the background after the
+        // open ones, so their next request finds them ready (Go rebuilds
+        // them at edit time). Pages never requested stay unbuilt.
+        let _refresh = Refresh {
+            site: self.clone(),
+            targets: refresh,
+        };
         // Stylesheets alone changed: open tabs swap their sheets (Go's
         // `cssOnly`).
         let css_only = !read.is_empty()
@@ -1064,6 +1085,7 @@ impl Inner {
         if *self.site_files.lock().expect("site files") {
             return;
         }
+        let seq = self.site_seq.load(Ordering::SeqCst);
         let heads: BTreeMap<String, String> = self
             .entries
             .lock()
@@ -1089,7 +1111,15 @@ impl Inner {
             }
             Err(_) => {}
         }
-        *self.site_files.lock().expect("site files") = true;
+        let mut fresh = self.site_files.lock().expect("site files");
+        *fresh = self.site_seq.load(Ordering::SeqCst) == seq;
+    }
+
+    /// Site files (sitemap, feeds) are written again on their next request.
+    fn site_files_stale(&self) {
+        let mut fresh = self.site_files.lock().expect("site files");
+        self.site_seq.fetch_add(1, Ordering::SeqCst);
+        *fresh = false;
     }
 
     async fn dev_client(&self) -> Response {
@@ -1284,6 +1314,27 @@ fn reload_pattern(t: &Target) -> String {
     match t.route.kind {
         PageKind::Status(code) => format!("/{code}"),
         PageKind::Page => t.route.pattern.clone(),
+    }
+}
+
+/// Stale pages rebuilt in the background at most per edit.
+const REFRESH_MAX: usize = 256;
+
+/// Starts the background rebuilds when it goes out of scope, that is
+/// after the open pages built and the reload went out.
+struct Refresh {
+    site: Arc<Inner>,
+    targets: Vec<Arc<Target>>,
+}
+
+impl Drop for Refresh {
+    fn drop(&mut self) {
+        for t in std::mem::take(&mut self.targets) {
+            let me = self.site.clone();
+            self.site.rt.spawn(async move {
+                let _ = me.ensure((*t).clone(), MID).await;
+            });
+        }
     }
 }
 

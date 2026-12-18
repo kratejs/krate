@@ -93,8 +93,10 @@ async fn pages_build_on_demand_once_and_only_open_pages_rebuild() {
     assert!(pages.contains(&"/about".to_owned()), "{pages:?}");
     assert!(pages.contains(&"/".to_owned()), "{pages:?}");
     assert!(!pages.iter().any(|p| p.starts_with("/blog")), "{pages:?}");
-    // Only the open page was built again; the blog pages kept their build.
-    assert_eq!(dev.builds().await, 5);
+    // The open page was built again before the reload; the page that
+    // read the file but is not open builds in the background after it;
+    // the blog pages kept their build.
+    assert!(eventually(WAIT, || async { dev.builds().await == 6 }).await);
     let st = dev.state().await;
     let states: Vec<(String, String)> = st["pages"]
         .as_array()
@@ -115,13 +117,17 @@ async fn pages_build_on_demand_once_and_only_open_pages_rebuild() {
         states.contains(&("blog/a/index.html".into(), "ready".into())),
         "{states:?}"
     );
-    assert!(!states.iter().any(|(k, _)| k == "index.html"), "{states:?}");
+    assert!(
+        states.contains(&("index.html".into(), "ready".into())),
+        "{states:?}"
+    );
     // The reload event names the new revision, and the page is fresh.
     let again = dev.get("/about/").await;
     assert!(again.body.contains("shared-v2"));
     assert_eq!(Some(again.revision()), reload.id);
-    // The page that was not open builds on its next request.
+    // The page that was not open is fresh without another build.
     assert!(dev.get("/").await.body.contains("shared-v2"));
+    tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(dev.builds().await, 6);
 
     // An edit no page read changes nothing.
@@ -894,19 +900,36 @@ async fn collection_edits_drop_only_the_pages_that_read_them() {
         keys
     };
     assert_eq!(ready().await.len(), 4);
+    let settle = || async {
+        // Background rebuilds of stale pages finish.
+        let mut last = dev.builds().await;
+        loop {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let n = dev.builds().await;
+            let st = dev.state().await;
+            let idle = st["pages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|p| p["state"] == "ready");
+            if n == last && idle {
+                return n;
+            }
+            last = n;
+        }
+    };
+    let b0 = settle().await;
 
-    // One entry's body: only that post's page is dropped.
+    // One entry's body: only that post's page builds again.
     write(
         &dev.root,
         "src/content/posts/a.md",
         &post("Alpha", "alpha edited"),
     );
-    assert!(eventually(WAIT, || async { ready().await.len() == 3 }).await);
-    assert_eq!(
-        ready().await,
-        ["about/index.html", "index.html", "posts/b/index.html"]
-    );
+    assert!(eventually(WAIT, || async { dev.builds().await > b0 }).await);
+    assert_eq!(settle().await, b0 + 1);
     assert!(dev.get("/posts/a/").await.body.contains("alpha edited"));
+    assert_eq!(dev.builds().await, b0 + 1);
 
     // A title: the list reads it; the post pages read bodies only.
     write(
@@ -914,16 +937,9 @@ async fn collection_edits_drop_only_the_pages_that_read_them() {
         "src/content/posts/b.md",
         &post("Beta two", "beta body"),
     );
-    assert!(
-        eventually(WAIT, || async {
-            !ready().await.contains(&"index.html".to_owned())
-        })
-        .await
-    );
+    assert!(eventually(WAIT, || async { dev.builds().await > b0 + 1 }).await);
+    assert_eq!(settle().await, b0 + 2);
     assert!(dev.get("/").await.body.contains("Beta two"));
-    let r = ready().await;
-    assert!(r.contains(&"posts/b/index.html".to_owned()), "{r:?}");
-    assert!(r.contains(&"about/index.html".to_owned()), "{r:?}");
 
     // A new entry: the list and the params change; it renders.
     write(
