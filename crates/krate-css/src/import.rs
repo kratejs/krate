@@ -385,7 +385,9 @@ impl Importer<'_> {
         let Some(abs) = self.locate(&stmt.target, dir) else {
             return (Vec::new(), true);
         };
-        let Some(real) = self.allowed(&abs, chain.last().map(String::as_str)) else {
+        // The importing file, or for the top-level sheet the directory it
+        // is in: a package's own sheet may import its siblings.
+        let Some(real) = self.allowed(&abs, Some(chain.last().map_or(dir, String::as_str))) else {
             self.warn(format!(
                 "@import {tq} resolves to {abs}, outside the project root and the allowed import roots, and was not inlined (add its directory to cssImportRoots in krate.config, or import it through a package in node_modules)"
             ));
@@ -509,7 +511,13 @@ impl Importer<'_> {
             || self.opts.package_roots.iter().any(|root| {
                 fpath::eval_symlinks(root).is_ok_and(|base| {
                     within_path(&base, &real)
-                        && (self.via_package || importer.is_some_and(|p| within_path(&base, p)))
+                        && (self.via_package
+                            || importer.is_some_and(|p| {
+                                within_path(
+                                    &base,
+                                    &fpath::eval_symlinks(p).unwrap_or_else(|_| p.to_owned()),
+                                )
+                            }))
                 })
             })
             || (eq_fold(fpath::ext(&real).as_bytes(), b".css")

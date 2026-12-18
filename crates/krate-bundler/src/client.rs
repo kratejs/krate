@@ -323,6 +323,9 @@ pub struct ClientCompiler {
     /// fingerprint in cache keys.
     defines: crate::defines::Defines,
     defines_key: String,
+    /// The real directories of the project's linked packages, which
+    /// stylesheet `@import`s may reach (made on first use).
+    package_roots: std::sync::OnceLock<Vec<String>>,
     /// The project's Tailwind state; stylesheets go through its
     /// directive pass.
     tailwind: Option<Arc<krate_css::TailwindProject>>,
@@ -361,6 +364,7 @@ impl ClientCompiler {
             host_globals: Vec::new(),
             defines: Default::default(),
             defines_key: String::new(),
+            package_roots: Default::default(),
             tailwind: None,
             css_import_roots: Vec::new(),
             style_errors: Mutex::default(),
@@ -724,6 +728,10 @@ impl ClientCompiler {
                         root.clone()
                     },
                     allow_roots: self.css_import_roots.clone(),
+                    package_roots: self
+                        .package_roots
+                        .get_or_init(|| linked_package_roots(&self.root))
+                        .clone(),
                     resolve: Some(Box::new(move |spec: &str, from: &str| {
                         resolve_css_specifier(&tiers, spec, from)
                     })),
@@ -788,6 +796,37 @@ impl ClientCompiler {
             .insert(path.to_owned(), sheet.clone());
         Some(sheet)
     }
+}
+
+/// The real directories of the packages in the project's node_modules
+/// that are links (pnpm workspace packages, a store outside the project):
+/// a stylesheet of one may live outside the project, as Go allows any
+/// `@import` reached through node_modules.
+fn linked_package_roots(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut dirs = vec![root.join("node_modules")];
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            let path = e.path();
+            if name.starts_with('@') && dir.ends_with("node_modules") {
+                dirs.push(path);
+                continue;
+            }
+            if e.file_type().is_ok_and(|t| t.is_symlink())
+                && let Ok(real) = std::fs::canonicalize(&path)
+                && !real.starts_with(root)
+            {
+                out.push(real.to_string_lossy().into_owned());
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 /// A bare `@import` specifier (`pkg/dist/x.css`, `@scope/pkg`) as a file:

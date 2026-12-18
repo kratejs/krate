@@ -1216,3 +1216,71 @@ fn async_layouts_build() {
     );
     assert!(root.join("dist/a/b/page/index.html").is_file());
 }
+
+/// A stylesheet of a workspace package (linked into node_modules from
+/// outside the project, as pnpm does) has its relative `@import`s
+/// inlined, whether a page imports it or another stylesheet does.
+#[cfg(unix)]
+#[test]
+fn workspace_package_stylesheets_inline_their_imports() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("workspace-css");
+    link_runtime(&root);
+    let theme = root.with_file_name("workspace-css-theme");
+    let _ = std::fs::remove_dir_all(&theme);
+    write(
+        &theme,
+        "package.json",
+        r#"{"name":"fx-theme","version":"1.0.0","exports":{"./theme.css":"./css/theme.css","./css/*":"./css/*"}}"#,
+    );
+    write(
+        &theme,
+        "css/theme.css",
+        "@import \"./tokens.css\";\n@import url(\"./parts/buttons.css\") layer(components);\n.theme-root { color: var(--fx-fg); }\n",
+    );
+    write(
+        &theme,
+        "css/tokens.css",
+        ":root { --fx-fg: rgb(1, 2, 3); }\n",
+    );
+    write(
+        &theme,
+        "css/parts/buttons.css",
+        ".fx-btn { padding: 4px; }\n",
+    );
+    std::os::unix::fs::symlink(&theme, root.join("node_modules/fx-theme")).unwrap();
+    write(
+        &root,
+        "src/styles/global.css",
+        "@import \"fx-theme/theme.css\";\n",
+    );
+    write(
+        &root,
+        "src/pages/themed.tsx",
+        "import '../styles/global.css';\nexport default function T() { return <p class=\"theme-root fx-btn\">themed</p>; }\n",
+    );
+    write(
+        &root,
+        "src/pages/direct.tsx",
+        "import 'fx-theme/css/theme.css';\nexport default function D() { return <p class=\"theme-root\">direct</p>; }\n",
+    );
+    let report = builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    assert!(report.succeeded());
+    let mut css = String::new();
+    for e in std::fs::read_dir(root.join("dist/assets"))
+        .unwrap()
+        .flatten()
+    {
+        if e.path().extension().is_some_and(|x| x == "css") {
+            css.push_str(&std::fs::read_to_string(e.path()).unwrap());
+        }
+    }
+    assert!(!css.contains("@import"), "{css}");
+    assert!(css.contains("--fx-fg:"), "{css}");
+    assert!(css.contains("@layer components{.fx-btn"), "{css}");
+}
