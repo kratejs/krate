@@ -326,6 +326,9 @@ pub struct ClientCompiler {
     /// The real directories of the project's linked packages, which
     /// stylesheet `@import`s may reach (made on first use).
     package_roots: std::sync::OnceLock<Vec<String>>,
+    /// The module-level signal and memo getters each project module
+    /// exports (with its re-exports followed), by path.
+    reactive_exports: Mutex<BTreeMap<String, Arc<BTreeSet<String>>>>,
     /// The project's Tailwind state; stylesheets go through its
     /// directive pass.
     tailwind: Option<Arc<krate_css::TailwindProject>>,
@@ -365,6 +368,7 @@ impl ClientCompiler {
             defines: Default::default(),
             defines_key: String::new(),
             package_roots: Default::default(),
+            reactive_exports: Default::default(),
             tailwind: None,
             css_import_roots: Vec::new(),
             style_errors: Mutex::default(),
@@ -505,15 +509,99 @@ impl ClientCompiler {
         crate::scope_parts::lower(path, &source).unwrap_or(source)
     }
 
+    /// The local names `source` imports that are module-level signal or
+    /// memo getters of the project modules they come from.
+    fn reactive_imports(&self, path: &str, source: &str) -> BTreeSet<String> {
+        use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
+        let mut out = BTreeSet::new();
+        if !source.contains("import") {
+            return out;
+        }
+        let alloc = oxc_allocator::Allocator::default();
+        let st =
+            oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+        let ret = oxc_parser::Parser::new(&alloc, source, st).parse();
+        for stmt in &ret.program.body {
+            let Statement::ImportDeclaration(d) = stmt else {
+                continue;
+            };
+            let Some(spec) = d.source.value.as_str() else {
+                continue;
+            };
+            let Some(target) = self.tiers.resolve(path, spec) else {
+                continue;
+            };
+            if in_node_modules(&target) {
+                continue;
+            }
+            let exports = self.reactive_exports_of(&target, 0);
+            for s in d.specifiers.iter().flatten() {
+                if let ImportDeclarationSpecifier::ImportSpecifier(s) = s
+                    && exports.contains(s.imported.name().as_str())
+                {
+                    out.insert(s.local.name.to_string());
+                }
+            }
+        }
+        out
+    }
+
+    /// The module-level signal and memo getters the project module at
+    /// `path` exports, its re-exports followed (cached).
+    fn reactive_exports_of(&self, path: &str, depth: usize) -> Arc<BTreeSet<String>> {
+        if let Some(e) = self.reactive_exports.lock().expect("reactive").get(path) {
+            return e.clone();
+        }
+        let mut names = BTreeSet::new();
+        if depth < 8
+            && krate_ir::modules::is_source_path(path)
+            && let Ok(source) = self.read(path)
+        {
+            let found = krate_renderer::client::reactive_exports(path, &source);
+            names = found.names;
+            for (spec, list) in found.reexports {
+                let Some(target) = self.tiers.resolve(path, &spec) else {
+                    continue;
+                };
+                if in_node_modules(&target) {
+                    continue;
+                }
+                let inner = self.reactive_exports_of(&target, depth + 1);
+                match list {
+                    None => names.extend(inner.iter().cloned()),
+                    Some(pairs) => {
+                        for (imported, exported) in pairs {
+                            if inner.contains(&imported) {
+                                names.insert(exported);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let names = Arc::new(names);
+        self.reactive_exports
+            .lock()
+            .expect("reactive")
+            .insert(path.to_owned(), names.clone());
+        names
+    }
+
     /// The compiled form of a project module (cached).
     pub fn compile(&self, path: &str, source: &str) -> Arc<CompiledModule> {
         if let Some(m) = self.modules.lock().expect("modules").get(path) {
             return m.clone();
         }
         let cacheable = self.facade.get().is_none();
+        // Reads of signals other modules export render reactively.
+        let reactive = self.reactive_imports(path, source);
         // Island extraction reads the tiers of the modules it imports.
         let cache_key = || {
             let mut key = String::from(source);
+            for name in reactive.iter() {
+                key.push_str("\0reactive:");
+                key.push_str(name);
+            }
             if source.contains(".env") {
                 key.push('\0');
                 key.push_str(&self.defines_key);
@@ -562,7 +650,7 @@ impl ClientCompiler {
         } = extract(path, &blanked, &self.tiers);
         let code = code.unwrap_or(blanked);
         let code = with_builtin_imports(path, &code).unwrap_or(code);
-        let client = match client::compile_module_in(&self.root, path, &code) {
+        let client = match client::compile_module_with(&self.root, path, &code, &reactive) {
             Ok(mut m) => {
                 if let Some(manifest) = &self.manifest {
                     let sealed = self.facade.get();

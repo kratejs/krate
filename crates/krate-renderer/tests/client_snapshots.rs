@@ -144,3 +144,30 @@ fn components_keep_their_source_names() {
     assert!(m.code.contains("named(Page, \"Page\")"), "{}", m.code);
     assert!(!m.code.contains("\"helper\""), "{}", m.code);
 }
+
+/// Module-level signals and memos, declared in the module or imported
+/// from one that exports them, are reactive reads wherever they render;
+/// a plain helper imported from a module is not.
+#[test]
+fn module_level_signals_and_memos_render_reactively() {
+    let source = "import { createSignal, createMemo } from '@krate/runtime';\nimport { shared, helper } from './store';\nconst [items, setItems] = createSignal<string[]>([], { persist: { key: 'items' } });\nconst count = createMemo(() => items().length);\nfunction Badge() { return <span>{count()} {items().length} {shared()} {helper()}</span>; }\nexport default function Page() { return <main><Badge /><button onClick={() => setItems([...items(), 'x'])}>add</button></main>; }\n";
+    let reactive = ["shared".to_owned()].into_iter().collect();
+    let m =
+        krate_renderer::client::compile_module_with(Path::new(""), "page.tsx", source, &reactive)
+            .expect("compile");
+    assert!(m.code.contains("() => count()"), "{}", m.code);
+    assert!(m.code.contains("() => items().length"), "{}", m.code);
+    assert!(m.code.contains("() => shared()"), "{}", m.code);
+    assert!(!m.code.contains("() => helper()"), "{}", m.code);
+}
+
+#[test]
+fn reactive_exports_follow_declarations_and_lists() {
+    let src = "import { createSignal, createMemo } from '@krate/runtime';\nimport { other } from './other';\nexport const [items, setItems] = createSignal([]);\nconst total = createMemo(() => items().length);\nexport { total as size, other };\nexport { deep } from './deep';\nexport * from './all';\nexport function plain() { return 1; }\n";
+    let e = krate_renderer::client::reactive_exports("store.ts", src);
+    assert_eq!(
+        e.names.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["items", "size"]
+    );
+    assert_eq!(e.reexports.len(), 3, "{:?}", e.reexports);
+}

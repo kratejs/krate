@@ -37,6 +37,7 @@ use oxc_transformer::{TransformOptions, Transformer};
 use rustc_hash::FxHashSet;
 
 pub use api::{Api, is_api_source};
+pub use scan::{ReactiveExports, reactive_exports};
 
 /// The specifier compiled modules import the runtime from.
 pub const RUNTIME_SPECIFIER: &str = "krate:runtime";
@@ -121,6 +122,18 @@ pub fn compile_module_in(
     root: &Path,
     path: &str,
     source: &str,
+) -> Result<ClientModule, Vec<Diagnostic>> {
+    compile_module_with(root, path, source, &BTreeSet::new())
+}
+
+/// [`compile_module_in`] knowing which local names this module imports
+/// are module-level signal or memo getters of other modules (see
+/// [`reactive_exports`]), so reading one renders reactively.
+pub fn compile_module_with(
+    root: &Path,
+    path: &str,
+    source: &str,
+    reactive_imports: &BTreeSet<String>,
 ) -> Result<ClientModule, Vec<Diagnostic>> {
     let alloc = Allocator::default();
     let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
@@ -284,6 +297,19 @@ pub fn compile_module_in(
     lw.inherited = inherited;
     lw.row_functions = row_functions;
     lw.local_imports = local_imports;
+    lw.reactive = scan::reactive_module_bindings(&program);
+    for stmt in &program.body {
+        if let Statement::ImportDeclaration(d) = stmt {
+            for spec in d.specifiers.iter().flatten() {
+                if let ImportDeclarationSpecifier::ImportSpecifier(s) = spec
+                    && reactive_imports.contains(s.local.name.as_str())
+                    && let Some(sym) = s.local.symbol_id.get()
+                {
+                    lw.reactive.insert(sym);
+                }
+            }
+        }
+    }
     lw.package_imports = package_imports;
     lw.visit_program(&mut program);
 

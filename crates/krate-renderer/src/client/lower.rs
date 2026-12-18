@@ -110,6 +110,9 @@ pub(crate) struct Lower<'a, 's> {
     pub inherited: FxHashMap<u32, Vec<ClassElement<'a>>>,
     pub row_functions: FxHashMap<SymbolId, Expression<'a>>,
     pub local_imports: FxHashSet<SymbolId>,
+    /// Module-level signal and memo getters, declared here or imported:
+    /// a call to one is a reactive read.
+    pub reactive: FxHashSet<SymbolId>,
     /// Bindings imported from packages (not compiled here).
     pub package_imports: FxHashSet<SymbolId>,
     /// Local functions listed in a hook's dependency array.
@@ -179,6 +182,7 @@ impl<'a, 's> Lower<'a, 's> {
             inherited: FxHashMap::default(),
             row_functions: FxHashMap::default(),
             local_imports: FxHashSet::default(),
+            reactive: FxHashSet::default(),
             package_imports: FxHashSet::default(),
             dep_functions: FxHashSet::default(),
             ref_symbols: FxHashSet::default(),
@@ -1117,7 +1121,8 @@ impl<'a> Visit<'a> for Dynamic<'_, 'a, '_> {
     fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
         if let Expression::Identifier(id) = c.callee.without_parentheses()
             && let Some(sym) = self.lw.symbol_of(id)
-            && self.lw.scoping.symbol_scope_id(sym) != self.lw.scoping.root_scope_id()
+            && (self.lw.scoping.symbol_scope_id(sym) != self.lw.scoping.root_scope_id()
+                || self.lw.reactive.contains(&sym))
         {
             // A local function may read state.
             self.found = true;

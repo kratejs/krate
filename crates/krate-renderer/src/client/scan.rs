@@ -334,3 +334,167 @@ pub fn context_bindings(
     }
     out
 }
+
+/// The runtime functions whose module-level result is a getter that can
+/// change: `createSignal`'s first element (with or without `persist`) and
+/// `createMemo`/`krateDerived`.
+fn reactive_init(program: &Program<'_>, init: &Expression<'_>) -> Option<bool> {
+    let Expression::CallExpression(c) = init.without_parentheses() else {
+        return None;
+    };
+    let Expression::Identifier(callee) = c.callee.without_parentheses() else {
+        return None;
+    };
+    for stmt in &program.body {
+        let Statement::ImportDeclaration(d) = stmt else {
+            continue;
+        };
+        if !d
+            .source
+            .value
+            .as_str()
+            .is_some_and(|s| s.starts_with("@krate/runtime"))
+        {
+            continue;
+        }
+        for spec in d.specifiers.iter().flatten() {
+            if let oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(s) = spec
+                && s.local.name == callee.name
+            {
+                return match s.imported.name().as_str() {
+                    "createSignal" => Some(true),
+                    "createMemo" | "krateDerived" => Some(false),
+                    _ => None,
+                };
+            }
+        }
+    }
+    None
+}
+
+/// Module-level getters of signals and memos (see [`reactive_init`]): a
+/// call to one is a reactive read wherever it renders.
+pub fn reactive_module_bindings(program: &Program<'_>) -> FxHashSet<SymbolId> {
+    reactive_module_getters(program)
+        .into_iter()
+        .filter_map(|(_, sym)| sym)
+        .collect()
+}
+
+/// The module-level reactive getters: name and symbol.
+fn reactive_module_getters<'p>(program: &'p Program<'_>) -> Vec<(&'p str, Option<SymbolId>)> {
+    let mut out = Vec::new();
+    for stmt in &program.body {
+        let decl = match stmt {
+            Statement::VariableDeclaration(d) => d,
+            Statement::ExportDeclaration(e) => match &e.declaration {
+                Declaration::VariableDeclaration(d) => d,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        for d in &decl.declarations {
+            let Some(init) = &d.init else { continue };
+            let id = match (reactive_init(program, init), &d.id) {
+                (Some(true), BindingPattern::ArrayPattern(a)) => match a.elements.first() {
+                    Some(ArrayPatternElement::BindingIdentifier(id)) => id,
+                    _ => continue,
+                },
+                (Some(false), BindingPattern::BindingIdentifier(id)) => id,
+                _ => continue,
+            };
+            out.push((id.name.as_str(), id.symbol_id.get()));
+        }
+    }
+    out
+}
+
+/// The reactive getters a module exports, and the re-exports that may
+/// add more: `(specifier, Some([(imported, exported)]))` for a list,
+/// `(specifier, None)` for `export *`.
+#[derive(Debug, Default, Clone)]
+pub struct ReactiveExports {
+    pub names: std::collections::BTreeSet<String>,
+    pub reexports: Vec<Reexport>,
+}
+
+/// A re-export: the specifier, and the `(imported, exported)` names it
+/// lists (None for `export *`).
+pub type Reexport = (String, Option<Vec<(String, String)>>);
+
+/// [`ReactiveExports`] of a module's source; empty when it does not parse.
+pub fn reactive_exports(path: &str, source: &str) -> ReactiveExports {
+    let mut out = ReactiveExports::default();
+    if !source.contains("@krate/runtime") && !source.contains("export") {
+        return out;
+    }
+    let alloc = oxc_allocator::Allocator::default();
+    let st = oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+    let ret = oxc_parser::Parser::new(&alloc, source, st).parse();
+    if ret.diagnostics.has_errors() {
+        return out;
+    }
+    let program = &ret.program;
+    let getters = reactive_module_getters(program);
+    for stmt in &program.body {
+        match stmt {
+            Statement::ExportDeclaration(e) => {
+                if let Declaration::VariableDeclaration(d) = &e.declaration {
+                    for decl in &d.declarations {
+                        for id in decl.id.get_binding_identifiers() {
+                            if getters.iter().any(|(n, _)| *n == id.name.as_str()) {
+                                out.names.insert(id.name.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            Statement::ExportNamedDeclaration(e) => {
+                for s in &e.specifiers {
+                    let local = s.local.name();
+                    if getters.iter().any(|(n, _)| *n == local.as_str()) {
+                        out.names.insert(s.exported.name().to_string());
+                    } else if let Some((spec, imported)) = imported_as(program, local.as_str()) {
+                        out.reexports
+                            .push((spec, Some(vec![(imported, s.exported.name().to_string())])));
+                    }
+                }
+            }
+            Statement::ExportFromDeclaration(e) => {
+                let list = e
+                    .specifiers
+                    .iter()
+                    .map(|s| (s.local.name().to_string(), s.exported.name().to_string()))
+                    .collect();
+                out.reexports
+                    .push((e.source.value.as_str().unwrap_or("").to_owned(), Some(list)));
+            }
+            Statement::ExportAllDeclaration(e) if e.exported.is_none() => {
+                out.reexports
+                    .push((e.source.value.as_str().unwrap_or("").to_owned(), None));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The specifier and imported name of a local import binding.
+fn imported_as(program: &Program<'_>, local: &str) -> Option<(String, String)> {
+    for stmt in &program.body {
+        let Statement::ImportDeclaration(d) = stmt else {
+            continue;
+        };
+        for spec in d.specifiers.iter().flatten() {
+            if let oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(s) = spec
+                && s.local.name == local
+            {
+                return Some((
+                    d.source.value.as_str().unwrap_or("").to_owned(),
+                    s.imported.name().to_string(),
+                ));
+            }
+        }
+    }
+    None
+}
