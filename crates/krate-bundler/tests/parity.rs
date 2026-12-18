@@ -301,3 +301,77 @@ export default function Page() {
         assert_clean(&r);
     }
 }
+
+/// An import whose bindings only types refer to (without `import type`)
+/// is erased, as TypeScript erases it, and never resolved: here it names
+/// a declaration file through tsconfig `baseUrl` (a migrated Next.js app's
+/// `types` folder).
+#[test]
+fn imports_only_types_use_are_not_resolved() {
+    if !ready() {
+        return;
+    }
+    let root = project("parity-type-imports");
+    write(
+        &root,
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "baseUrl": ".", "paths": { "@/*": ["./src/*"] } } }"#,
+    );
+    write(
+        &root,
+        "types/index.d.ts",
+        "export interface User { name: string }\nexport type Role = \"admin\" | \"user\";\n",
+    );
+    write(
+        &root,
+        "src/lib/greet.ts",
+        "import { User } from \"types\";\nexport function greet(u: User): string { return \"Hello \" + u.name; }\n",
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { User, Role } from "types";
+import { greet } from "../lib/greet";
+const user: User = { name: "Ada" };
+const role: Role = "admin";
+export default function Page() { return <main><h1>{greet(user)}</h1><p>{role}</p></main>; }"#,
+    );
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let html = read(&cfg.out_dir, "index.html");
+    assert!(html.contains("<h1>Hello Ada</h1>"), "{html}");
+}
+
+/// A layout that awaits (an async server component) renders on the
+/// server: its page is server-only, and the client compiler does not get
+/// the layout's `await`.
+#[test]
+fn async_layouts_render_on_the_server() {
+    if !ready() {
+        return;
+    }
+    let root = project("parity-async-layout");
+    write(
+        &root,
+        "src/lib/user.ts",
+        "export async function currentUser(): Promise<{ name: string } | null> { return { name: \"Ada\" }; }\n",
+    );
+    write(
+        &root,
+        "src/pages/_layout.tsx",
+        r#"import { currentUser } from "../lib/user";
+export default async function Layout({ children }: { children?: any }) {
+  const user = await currentUser();
+  return <div><header>{user ? user.name : "guest"}</header>{children}</div>;
+}"#,
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "export default function Page() { return <main><h1>Home</h1></main>; }",
+    );
+    let cfg = config(&root);
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let p = out.pages.iter().find(|p| p.route == "/").unwrap();
+    assert!(p.scripts.is_empty(), "nothing to hydrate: {:?}", p.scripts);
+}

@@ -1232,16 +1232,23 @@ fn compile_page(
     };
     set.load_imports(&alloc, &ctx.tiers, &KrateLoader { tiers, compiler });
     // An async page is a server component: it renders on the server and
-    // ships no hydration code of its own.
-    let server_only = entry.is_some_and(|e| {
-        let m = set.get(e);
+    // ships no hydration code of its own. So does a page under an async
+    // layout (`await` in a layout), whose layout runs on the server only.
+    let is_async = |i: usize| {
+        let m = set.get(i);
         m.components
             .entry()
             .is_some_and(|id| match m.components.get(id).function {
                 krate_ir::analysis::FunctionRef::Function(f) => f.r#async,
                 krate_ir::analysis::FunctionRef::Arrow(a) => a.r#async,
             })
-    });
+    };
+    let async_layouts: Vec<usize> = layout_ids
+        .iter()
+        .copied()
+        .filter(|&i| is_async(i))
+        .collect();
+    let server_only = entry.is_some_and(|e| is_async(e) || !async_layouts.is_empty());
 
     let server_islands = match entry {
         Some(e) if server_only => Some(crate::server_islands::analyze(
@@ -1266,6 +1273,7 @@ fn compile_page(
             || m.path.ends_with(".json")
             || crate::client::is_asset(m.path)
             || (server_only && Some(i) == entry)
+            || async_layouts.contains(&i)
             || Some(i) == wrapper
             || Some(i) == loading_id
         {
