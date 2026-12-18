@@ -20,6 +20,9 @@ use krate_diag::Diagnostic;
 pub enum Platform {
     Browser,
     Node,
+    /// Cloudflare Workers: package conditions `workerd`, `worker`, then
+    /// the browser's; Node built-ins stay imports (`nodejs_compat`).
+    Worker,
 }
 
 /// An entry point: the output name and the module (a path or a virtual id).
@@ -102,6 +105,9 @@ pub struct BundleRequest {
     pub entry_names: String,
     pub chunk_names: String,
     pub asset_names: String,
+    /// One file per entry: dynamic imports are inlined, no shared chunks
+    /// (the serverless deploy bundles).
+    pub single_file: bool,
 }
 
 impl BundleRequest {
@@ -125,6 +131,7 @@ impl BundleRequest {
             entry_names: "assets/[name]-[hash].js".into(),
             chunk_names: "assets/[name]-[hash].js".into(),
             asset_names: "assets/[name]-[hash][extname]".into(),
+            single_file: false,
         }
     }
 }

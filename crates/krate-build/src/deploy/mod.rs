@@ -6,12 +6,16 @@
 //! - gh-pages: `.nojekyll` and a root `404.html`;
 //! - docker: a multi-stage `Dockerfile` (and `.dockerignore`) whose image
 //!   runs `krate start`;
-//! - node: the build output with the `krate start` server.
+//! - node: the portable Node server `.krate/server/server.mjs` (the
+//!   build also still runs with `krate start`);
+//! - vercel, netlify, cloudflare with server features: the portable
+//!   server as the platform's function (see [`server`]).
 //!
 //! Content-hashed assets get an immutable Cache-Control rule ahead of the
 //! user's header rules, which win for the files they cover.
 
 mod immutable;
+pub mod server;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -119,7 +123,15 @@ pub fn emit(
     }
     match target {
         "docker" => return emit_docker(cfg, root, out_dir),
-        "node" => return emit_node(cfg, root, out_dir),
+        "node" => {
+            let mut files = emit_node(cfg, root, out_dir)?;
+            let plan = server::build_server_bundle(root, cfg, out_dir, "node")?;
+            for w in &plan.warnings {
+                eprintln!("! warning: {w}");
+            }
+            files.insert(0, plan.bundle);
+            return Ok(files);
+        }
         _ => {}
     }
     let static_routes = load_static_routes(out_dir);
@@ -142,10 +154,12 @@ pub fn emit(
     }
     let features = server_features(out_dir);
     if wants_server(target, &features, static_only) {
-        return Err(format!(
-            "this project uses server features ({}) that krate-rs deploys only with `--target docker` or `--target node` (both run `krate start`); the serverless {target} function is not generated yet. Pass --static-only to publish only the static pages",
-            features.join(", ")
-        ));
+        let mut plan = server::build_server_bundle(root, &cfg, out_dir, target)?;
+        let files = server::emit_server(&cfg, root, out_dir, &mut plan, &auto)?;
+        for w in &plan.warnings {
+            eprintln!("! warning: {w}");
+        }
+        return Ok(files);
     }
     if !features.is_empty() && !static_only {
         return Err(format!(

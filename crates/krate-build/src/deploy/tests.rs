@@ -144,7 +144,9 @@ fn server_features_block_static_targets() {
     .unwrap();
     let cfg = Config::default_for(d.path());
     let out = d.path().join("dist");
-    let err = emit("netlify", &cfg, d.path(), &out, false).unwrap_err();
+    // A static host cannot run them (netlify, vercel and cloudflare build
+    // the portable server instead).
+    let err = emit("gh-pages", &cfg, d.path(), &out, false).unwrap_err();
     assert!(err.contains("API routes"), "{err}");
     assert!(out.join(".krate").exists(), "nothing is removed on refusal");
     std::fs::write(out.join(".krate/publish.json"), "{}").unwrap();

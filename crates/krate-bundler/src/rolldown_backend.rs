@@ -171,7 +171,11 @@ async fn generate(req: BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
         platform: Some(match req.platform {
             Platform::Browser => rolldown::Platform::Browser,
             Platform::Node => rolldown::Platform::Node,
+            Platform::Worker => rolldown::Platform::Neutral,
         }),
+        code_splitting: req
+            .single_file
+            .then_some(rolldown_common::CodeSplittingMode::Bool(false)),
         format: Some(OutputFormat::Esm),
         dir: Some("out".into()),
         entry_filenames: Some(ChunkFilenamesOutputOption::String(req.entry_names.clone())),
@@ -200,7 +204,16 @@ async fn generate(req: BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
             condition_names: Some(match req.platform {
                 Platform::Browser => vec!["browser".into(), "import".into(), "default".into()],
                 Platform::Node => vec!["node".into(), "import".into(), "default".into()],
+                Platform::Worker => vec![
+                    "workerd".into(),
+                    "worker".into(),
+                    "browser".into(),
+                    "import".into(),
+                    "default".into(),
+                ],
             }),
+            main_fields: matches!(req.platform, Platform::Worker)
+                .then(|| vec!["module".into(), "main".into()]),
             ..Default::default()
         }),
         define: (!define.is_empty()).then_some(define),

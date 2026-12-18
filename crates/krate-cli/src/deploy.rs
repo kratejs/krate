@@ -18,7 +18,7 @@ const C_RESET: &str = "\x1b[0m";
 pub fn run(argv: &[String]) -> ExitCode {
     if argv.iter().skip(1).any(|a| a == "--help" || a == "-h") {
         print!(
-            "Usage: krate deploy [dir] [--target netlify|vercel|cloudflare|gh-pages|docker|node] [--static-only]\n\nBuild the site and write host adapter files (_redirects/_headers, vercel.json, Dockerfile).\n"
+            "Usage: krate deploy [dir] [--target netlify|vercel|cloudflare|gh-pages|docker|node] [--static-only]\n\nBuild the site and write host adapter files (_redirects/_headers, vercel.json, Dockerfile),\nand, for sites with server features, the portable server (server.mjs, or the platform's function).\n"
         );
         return ExitCode::SUCCESS;
     }
@@ -113,7 +113,11 @@ pub fn run(argv: &[String]) -> ExitCode {
     }
     if target == "node" {
         println!(
-            "    run it with {C_CYAN}krate start{C_RESET} (the Rust server; no Node or Go toolchain needed at runtime)"
+            "    run it with {C_CYAN}node {}/.krate/server/server.mjs{C_RESET} (the portable Node server), or {C_CYAN}krate start{C_RESET} (the Rust server)",
+            out.strip_prefix(&root).map_or_else(
+                |_| out.display().to_string(),
+                |r| krate_build::check::site_rel(r)
+            )
         );
     }
     ExitCode::SUCCESS

@@ -10,12 +10,17 @@ function __krateHole() {
       return document.createComment('krate:h');
     },
     adopt(c) {
-      const n = c.next;
+      // The portable server keeps its region markers around the hole.
+      const region = (x) => x && x.nodeType === 8 && /^\/?(region|suspense):/.test(x.data);
+      let n = c.next;
+      while (region(n)) n = n.nextSibling;
       if (!n || n.nodeType !== 8 || !n.data.startsWith('krate:h:')) return;
       const end = '/' + n.data;
       let m = n.nextSibling;
       while (m && !(m.nodeType === 8 && m.data === end)) m = m.nextSibling;
-      c.next = m ? m.nextSibling : null;
+      m = m ? m.nextSibling : null;
+      while (region(m)) m = m.nextSibling;
+      c.next = m;
     },
   };
 }

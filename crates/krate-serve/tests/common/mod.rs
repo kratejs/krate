@@ -239,6 +239,20 @@ export const config = { matcher: ['/about/:path*', '/mw-block/:path*'] };
     write(root, "public/big.txt", &big);
 }
 
+/// Builds a fresh copy of the fixture in `<target tmp>/<name>` (for tests
+/// that change the output, such as a deploy).
+pub fn fixture_copy(name: &str) -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    write_project(&root);
+    link_runtime(&root);
+    let report = krate_build::Builder::for_project(&root, config(&root))
+        .build(&krate_build::BuildOptions::default())
+        .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
+    assert!(report.succeeded(), "{:?}", report.diagnostics);
+    root
+}
+
 /// Builds the fixture once per test binary.
 pub fn fixture() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
