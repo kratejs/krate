@@ -89,6 +89,17 @@ pub fn is_react_specifier(spec: &str) -> bool {
         || spec.starts_with("react-reconciler/")
 }
 
+/// Who reads a module with inline server actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlineReader {
+    /// Build-time evaluation: actions are their endpoint URLs.
+    Eval,
+    /// Client bundles: the runtime's action proxy.
+    Client,
+    /// Server bundles: the call that seals captured values.
+    Server,
+}
+
 /// Tier analysis with caches shared by all pages (`Send + Sync`).
 pub struct TierAnalyzer {
     resolver: Resolver,
@@ -145,6 +156,19 @@ impl TierAnalyzer {
     /// The server action registry, if the build has actions.
     pub fn actions(&self) -> Option<&Arc<crate::actions::ActionRegistry>> {
         self.actions.as_ref().map(|(a, _)| a)
+    }
+
+    /// `src` (the file at `path`) with its inline server actions replaced
+    /// for `reader` (see [`crate::inline_actions`]); None when it has none.
+    pub fn inline_actions(&self, path: &str, src: &str, reader: InlineReader) -> Option<String> {
+        let (reg, runtime) = self.actions.as_ref()?;
+        let base = reg.base_path().to_owned();
+        let mode = match reader {
+            InlineReader::Eval => crate::inline_actions::Mode::Url(&base),
+            InlineReader::Client => crate::inline_actions::Mode::Proxy(runtime),
+            InlineReader::Server => crate::inline_actions::Mode::Server,
+        };
+        reg.inline_text(path, src, mode)
     }
 
     /// The source of a module: the embedder's for the modules it compiles,

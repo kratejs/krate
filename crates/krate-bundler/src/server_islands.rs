@@ -133,6 +133,10 @@ pub(crate) fn analyze(
         let Ok(source) = std::fs::read_to_string(m.path) else {
             continue;
         };
+        // The server form seals what inline actions capture.
+        let source = tiers
+            .inline_actions(m.path, &source, crate::tiers::InlineReader::Server)
+            .unwrap_or(source);
         let x = crate::islands::extract_with(m.path, &source, tiers, &is_client);
         diagnostics.extend(x.diagnostics);
         if let Some(code) = x.code {

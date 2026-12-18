@@ -30,6 +30,7 @@ pub mod client;
 mod decorators;
 pub mod defines;
 mod html_min;
+pub mod inline_actions;
 pub mod islands;
 mod links;
 mod lints;

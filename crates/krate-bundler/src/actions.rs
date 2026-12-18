@@ -400,7 +400,22 @@ fn walk_dir(dir: &Path, out_abs: &Path, files: &mut Vec<std::path::PathBuf>) {
 #[derive(Clone, Debug, Default)]
 pub struct ActionRegistry {
     modules: BTreeMap<String, ActionModule>,
+    /// Files with inline actions, by path (as written and canonical).
+    inline: BTreeMap<String, std::sync::Arc<InlineModule>>,
     base_path: String,
+    /// Inline actions that cannot be hoisted or sealed (KR7001).
+    errors: Vec<krate_diag::Diagnostic>,
+}
+
+/// A file with inline actions and their hoisting.
+#[derive(Clone, Debug)]
+pub struct InlineModule {
+    pub rel: String,
+    /// The file as read when the build started (the edits apply to it).
+    pub source: String,
+    pub hoisted: crate::inline_actions::Hoisted,
+    /// The generated action module's id in the action bundle.
+    pub module_id: String,
 }
 
 impl ActionRegistry {
@@ -408,20 +423,102 @@ impl ActionRegistry {
     /// actions stay in their files).
     pub fn new(modules: &[ActionModule], base_path: &str) -> Self {
         let mut by_path = BTreeMap::new();
-        for m in modules.iter().filter(|m| !m.inline) {
-            by_path.insert(m.abs.to_string_lossy().into_owned(), m.clone());
-            if let Ok(real) = std::fs::canonicalize(&m.abs) {
-                by_path.insert(real.to_string_lossy().into_owned(), m.clone());
+        let mut inline = BTreeMap::new();
+        let mut errors = Vec::new();
+        for m in modules {
+            let abs = m.abs.to_string_lossy().into_owned();
+            let real = std::fs::canonicalize(&m.abs)
+                .ok()
+                .map(|r| r.to_string_lossy().into_owned());
+            if !m.inline {
+                by_path.insert(abs, m.clone());
+                if let Some(r) = real {
+                    by_path.insert(r, m.clone());
+                }
+                continue;
+            }
+            let Ok(source) = std::fs::read_to_string(&m.abs) else {
+                continue;
+            };
+            match crate::inline_actions::hoist(&abs, &m.rel, &source) {
+                Ok(Some(hoisted)) => {
+                    errors.extend(hoisted.eval_errors(&m.rel));
+                    let ext = if m.rel.ends_with(".ts") || m.rel.ends_with(".mts") {
+                        "ts"
+                    } else {
+                        "tsx"
+                    };
+                    let dir = m.abs.parent().unwrap_or(Path::new("/"));
+                    let stem = m
+                        .abs
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    // Beside its file, so imports resolve as written.
+                    let module_id = dir
+                        .join(format!("{stem}.__krate_inline_actions__.{ext}"))
+                        .to_string_lossy()
+                        .into_owned();
+                    let im = std::sync::Arc::new(InlineModule {
+                        rel: m.rel.clone(),
+                        source,
+                        hoisted,
+                        module_id,
+                    });
+                    inline.insert(abs, im.clone());
+                    if let Some(r) = real {
+                        inline.insert(r, im);
+                    }
+                }
+                Ok(None) => {}
+                Err(d) => errors.extend(d),
             }
         }
         ActionRegistry {
             modules: by_path,
+            inline,
             base_path: base_path.trim_end_matches('/').to_owned(),
+            errors,
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.modules.is_empty()
+        self.modules.is_empty() && self.inline.is_empty()
+    }
+
+    /// Inline actions that cannot be hoisted or sealed (KR7001).
+    pub fn errors(&self) -> &[krate_diag::Diagnostic] {
+        &self.errors
+    }
+
+    /// The files with inline actions, each once, sorted by path.
+    pub fn inline_modules(&self) -> Vec<&std::sync::Arc<InlineModule>> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out: Vec<_> = self
+            .inline
+            .values()
+            .filter(|m| seen.insert(&m.rel))
+            .collect();
+        out.sort_by(|a, b| a.rel.cmp(&b.rel));
+        out
+    }
+
+    /// `src` (the file at `path`) with its inline actions replaced for
+    /// `mode`; None when it has none, or `src` is not the file the build
+    /// hoisted (already rewritten).
+    pub fn inline_text(
+        &self,
+        path: &str,
+        src: &str,
+        mode: crate::inline_actions::Mode<'_>,
+    ) -> Option<String> {
+        let m = self.inline.get(path)?;
+        (m.source == src).then(|| m.hoisted.rewrite(src, mode, &self.base_path))
+    }
+
+    /// The site's base path.
+    pub fn base_path(&self) -> &str {
+        &self.base_path
     }
 
     /// The action module at `path`, if it is one.
@@ -529,6 +626,12 @@ pub struct ManifestEntry {
     /// The bundle, relative to the actions directory.
     pub file: String,
     pub source: String,
+    /// A hoisted inline action; `captures` names the sealed values it
+    /// receives first.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub inline: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub captures: Vec<String>,
 }
 
 /// Bundles every `"use server"` module for Node into `.krate/actions` and
@@ -580,6 +683,16 @@ pub fn build_action_bundles(
             module: m.abs.to_string_lossy().into_owned(),
         });
     }
+    let inline = reg.inline_modules();
+    let inline_names: Vec<String> = (0..inline.len()).map(|i| format!("inline{i}")).collect();
+    for (m, name) in inline.iter().zip(&inline_names) {
+        req.virtual_modules
+            .insert(m.module_id.clone(), m.hoisted.module.clone());
+        req.entries.push(crate::bundler::EntryPoint {
+            name: name.clone(),
+            module: m.module_id.clone(),
+        });
+    }
     let out = bundler.bundle(&req)?;
     for f in &out.files {
         crate::app::write_file(&dir.join(&f.path), &f.contents)?;
@@ -598,6 +711,26 @@ pub fn build_action_bundles(
                 export: export.clone(),
                 file: file.path.clone(),
                 source: m.rel.clone(),
+                inline: false,
+                captures: Vec::new(),
+            });
+        }
+    }
+    for (m, name) in inline.iter().zip(&inline_names) {
+        let file = out.entry(name).ok_or_else(|| {
+            vec![Diagnostic::error(format!(
+                "no server action bundle for the inline actions of {}",
+                m.rel
+            ))]
+        })?;
+        for a in &m.hoisted.actions {
+            entries.push(ManifestEntry {
+                id: a.id.clone(),
+                export: a.export.clone(),
+                file: file.path.clone(),
+                source: m.rel.clone(),
+                inline: true,
+                captures: a.captures.clone(),
             });
         }
     }

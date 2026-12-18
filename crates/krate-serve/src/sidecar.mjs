@@ -780,11 +780,29 @@ async function runAction(req, dir, urlPath, search) {
   } catch {
     return actionFail(400, 'Invalid server action request body');
   }
+  // A hoisted inline action: its closed-over values arrive sealed, as the
+  // first leading argument (or in the URL query for fetch calls).
+  if (entry.inline && Array.isArray(entry.captures) && entry.captures.length > 0) {
+    let token = typeof args[0] === 'string' && args[0].startsWith('k1.') ? args.shift() : null;
+    if (!token) {
+      const q = leadingArgs(query.get('__krate_args'));
+      if (q && typeof q[0] === 'string' && q[0].startsWith('k1.')) token = q[0];
+    }
+    try {
+      const values = openSealedToken(token, entry, dir);
+      if (values.length !== entry.captures.length) throw new Error('closure token does not match the action');
+      args.unshift(...values);
+    } catch (e) {
+      console.error(`[krate] rejected closure data for server action ${entry.source || id}: ${(e && e.message) || e}`);
+      return actionFail(400, 'Invalid server action request');
+    }
+  }
   // Arguments bound on the server arrive sealed in the URL, never in the
   // body, so a client cannot choose them.
   const bound = query.get('__krate_bound');
   if (bound !== null) {
     try {
+      if (entry.inline) throw new Error('an inline action has no bound arguments');
       args.unshift(...openSealedToken(bound, entry, dir));
     } catch (e) {
       console.error(`[krate] rejected bound arguments for server action ${entry.source || id}: ${(e && e.message) || e}`);

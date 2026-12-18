@@ -280,6 +280,16 @@ pub(crate) fn server_request(cfg: &AppConfig, compiler: &Arc<ClientCompiler>) ->
         .push(("@krate/runtime$".into(), RUNTIME_TAGS.into()));
     req.self_resolve = runtime_self_resolve(&cfg.runtime_dist);
     req.external_packages = Some(vec!["@krate/runtime".into()]);
+    if let Some(reg) = cfg
+        .actions
+        .as_ref()
+        .filter(|r| !r.inline_modules().is_empty())
+    {
+        req.virtual_modules.insert(
+            crate::inline_actions::HELPER_MODULE.into(),
+            crate::inline_actions::helper_source(reg.base_path()),
+        );
+    }
     req.transform = Some(Arc::new(crate::client::ServerTransform {
         compiler: compiler.clone(),
     }));

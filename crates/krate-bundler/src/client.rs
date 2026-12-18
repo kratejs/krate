@@ -498,6 +498,10 @@ impl ClientCompiler {
     }
 
     pub(crate) fn prepare(&self, path: &str, source: String) -> String {
+        let source = self
+            .tiers
+            .inline_actions(path, &source, crate::tiers::InlineReader::Eval)
+            .unwrap_or(source);
         let source = crate::defines::apply(path, &source, &self.defines).unwrap_or(source);
         let source = with_global_imports(path, &source, &self.host_globals).unwrap_or(source);
         let source = crate::decorators::lower(path, &source).unwrap_or(source);
@@ -637,6 +641,11 @@ impl ClientCompiler {
                 .or_insert(Arc::new(cached.module))
                 .clone();
         }
+        // Inline server actions are the runtime's proxies in the browser.
+        let proxied = self
+            .tiers
+            .inline_actions(path, source, crate::tiers::InlineReader::Client);
+        let source = proxied.as_deref().unwrap_or(source);
         // A runtime module renders on the server only: the browser gets
         // components that keep the server's markup.
         let stub = runtime_module_stub(path, source);
@@ -1314,12 +1323,22 @@ impl SourceTransform for StyleTransform {
             return Some(self.compiler.asset_module(path));
         }
         if !path.ends_with(".css") {
+            if !Self::is_source(path) {
+                return None;
+            }
+            // Inline server actions are the runtime's proxies in islands.
+            let proxied = self.compiler.tiers.inline_actions(
+                path,
+                source,
+                crate::tiers::InlineReader::Client,
+            );
+            let code = proxied.as_deref().unwrap_or(source);
             // Built-in tags used as globals (`<Link>` without an import),
             // as the client compile provides them.
-            if Self::is_source(path) {
-                return with_builtin_imports(path, source).map(Ok);
-            }
-            return None;
+            return match with_builtin_imports(path, code) {
+                Some(out) => Some(Ok(out)),
+                None => proxied.map(Ok),
+            };
         }
         let sheet = self.compiler.stylesheet(path)?;
         Some(Ok(stylesheet_module(&sheet)))
@@ -1341,6 +1360,13 @@ pub struct ServerTransform {
 
 impl SourceTransform for ServerTransform {
     fn transform(&self, path: &str, source: &str) -> Option<Result<String, Vec<Diagnostic>>> {
+        // Inline server actions seal what they capture (the island's
+        // client rewrite then no longer applies: the text changed).
+        let sealed =
+            self.compiler
+                .tiers
+                .inline_actions(path, source, crate::tiers::InlineReader::Server);
+        let source = sealed.as_deref().unwrap_or(source);
         if let Some(out) = (StyleTransform {
             compiler: self.compiler.clone(),
         })
@@ -1357,7 +1383,7 @@ impl SourceTransform for ServerTransform {
         let code = defined.as_deref().unwrap_or(source);
         match with_builtin_imports(path, code) {
             Some(out) => Some(Ok(out)),
-            None => defined.map(Ok),
+            None => defined.or(sealed).map(Ok),
         }
     }
 }

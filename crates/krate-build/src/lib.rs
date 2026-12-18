@@ -268,10 +268,11 @@ impl Builder {
         let actions = krate_bundler::actions::discover(&self.root, &cfg.out_dir)
             .map_err(|e| vec![Diagnostic::error(e)])?;
         if !actions.is_empty() {
-            cfg.actions = Some(Arc::new(krate_bundler::actions::ActionRegistry::new(
-                &actions,
-                &cfg.base_path,
-            )));
+            let reg = krate_bundler::actions::ActionRegistry::new(&actions, &cfg.base_path);
+            if !reg.errors().is_empty() {
+                return Err(reg.errors().to_vec());
+            }
+            cfg.actions = Some(Arc::new(reg));
         }
         let tw = &self.config.tailwind;
         // Importing Tailwind turns it on unless the config says otherwise.
