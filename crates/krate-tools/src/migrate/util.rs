@@ -28,11 +28,15 @@ pub(crate) fn go_pattern(pat: &str) -> String {
                     break;
                 };
                 match (in_class, n) {
-                    (false, 'w' | 'W' | 's' | 'S' | 'd' | 'D' | 'b') => {
-                        out.push_str("(?-u:\\");
-                        out.push(n);
-                        out.push(')');
-                    }
+                    (false, 'w') => out.push_str("[0-9A-Za-z_]"),
+                    (false, 's') => out.push_str("[\\t\\n\\x0C\\r ]"),
+                    (false, 'd') => out.push_str("[0-9]"),
+                    // The negations match any other character, non-ASCII
+                    // included, as in Go.
+                    (false, 'W') => out.push_str("[^0-9A-Za-z_]"),
+                    (false, 'S') => out.push_str("[^\\t\\n\\x0C\\r ]"),
+                    (false, 'D') => out.push_str("[^0-9]"),
+                    (false, 'b') => out.push_str("(?-u:\\b)"),
                     (true, 'w') => out.push_str("0-9A-Za-z_"),
                     (true, 's') => out.push_str("\\t\\n\\x0C\\r "),
                     (true, 'd') => out.push_str("0-9"),
@@ -179,4 +183,56 @@ pub(crate) fn jss(v: oxc_str::JSStr<'_>) -> String {
 /// Whether an oxc parse produced errors.
 pub(crate) fn parse_failed(ret: &oxc_parser::ParserReturn<'_>) -> bool {
     ret.diagnostics.has_errors()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every `re!` pattern of the migrators compiles.
+    #[test]
+    fn every_migrate_regex_compiles() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/migrate");
+        let head = Regex::new(r"re!\(\s*(?:pub\(crate\)\s+)?[A-Z_0-9]+,\s*").unwrap();
+        let mut n = 0;
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.extension().is_none_or(|x| x != "rs") {
+                continue;
+            }
+            let src = std::fs::read_to_string(path).unwrap();
+            for m in head.find_iter(&src) {
+                let lit = &src[m.end()..];
+                let pat = if let Some(body) = lit.strip_prefix("r#\"") {
+                    body.split("\"#").next().unwrap().to_string()
+                } else if let Some(body) = lit.strip_prefix("r\"") {
+                    body.split('"').next().unwrap().to_string()
+                } else if let Some(body) = lit.strip_prefix('"') {
+                    let mut out = String::new();
+                    let mut chars = body.chars();
+                    while let Some(c) = chars.next() {
+                        match c {
+                            '\\' => out.push(chars.next().unwrap()),
+                            '"' => break,
+                            c => out.push(c),
+                        }
+                    }
+                    out
+                } else {
+                    continue;
+                };
+                let _ = go_re(&pat);
+                n += 1;
+            }
+        }
+        assert!(n >= 100, "found {n} patterns");
+    }
+
+    #[test]
+    fn go_classes_are_ascii() {
+        let re = go_re(r"\w+\s\S\b");
+        assert!(re.is_match("ab x"));
+        assert!(!go_re(r"^\w$").is_match("\u{e9}"));
+        assert!(go_re(r"^\S$").is_match("\u{e9}"));
+    }
 }
