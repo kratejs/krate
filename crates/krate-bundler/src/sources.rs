@@ -40,4 +40,11 @@ pub trait HostProvider: Send + Sync + Debug {
     /// string the client modules contain (so it can leave out what no
     /// code reads), or None when no client code imports it.
     fn client_module(&self, specifier: &str, names: &BTreeSet<String>) -> Option<String>;
+
+    /// The module for a specifier in build-time JavaScript (a
+    /// generateStaticParams the static evaluator cannot run): every
+    /// export with all its data. None when the provider has none.
+    fn eval_module(&self, _specifier: &str) -> Option<String> {
+        None
+    }
 }

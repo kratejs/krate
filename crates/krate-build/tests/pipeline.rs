@@ -1000,3 +1000,113 @@ fn image_of_an_imported_file() {
         "{src}"
     );
 }
+
+/// generateStaticParams may be async (with or without `await`), as in Go:
+/// only its own dependency closure runs, so a page that also imports
+/// browser-only modules still lists its params.
+#[test]
+fn async_static_params_run_without_the_page_imports() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("async-params");
+    link_runtime(&root);
+    write(
+        &root,
+        "src/pages/x/[a].tsx",
+        "export async function generateStaticParams() { return [{ a: 'one' }]; }\nexport default function X(props: { params: { a: string } }) { return <p>param {props.params.a}</p>; }\n",
+    );
+    write(
+        &root,
+        "src/lib/slugs.ts",
+        "export async function slugs(): Promise<string[]> { await Promise.resolve(); return ['intro', 'guide']; }\n",
+    );
+    write(
+        &root,
+        "src/lib/browser.ts",
+        "export const title = document.title;\nexport const registry: string[] = [];\nregistry.push(title);\n",
+    );
+    write(
+        &root,
+        "src/pages/docs/[slug].tsx",
+        r#"import { slugs } from '../../lib/slugs';
+import { registry } from '../../lib/browser';
+import '../../lib/browser';
+export async function generateStaticParams() {
+  return (await slugs()).map((slug) => ({ slug }));
+}
+export default function Doc(props: { params: { slug: string } }) {
+  return <h1>{props.params.slug} {registry.length}</h1>;
+}
+"#,
+    );
+    let report = builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    assert!(report.succeeded());
+    assert!(read(&root, "dist/x/one/index.html").contains("param one"));
+    assert!(read(&root, "dist/docs/intro/index.html").contains("intro"));
+    assert!(read(&root, "dist/docs/guide/index.html").contains("guide"));
+}
+
+/// `import.meta.env.KRATE_PUBLIC_*` and `process.env.KRATE_PUBLIC_*` are
+/// inlined from the .env files (mode files win over `.env`, `.local`
+/// files over both) in the server render and the client bundles; other
+/// variables are not.
+#[test]
+fn public_env_is_inlined_from_env_files() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("public-env");
+    link_runtime(&root);
+    write(
+        &root,
+        ".env",
+        "KRATE_PUBLIC_BASE_PATH=/\nKRATE_PUBLIC_LABEL=base\nSECRET_TOKEN=hidden\n",
+    );
+    write(&root, ".env.production", "KRATE_PUBLIC_LABEL=prod\n");
+    write(&root, ".env.local", "KRATE_PUBLIC_TAG=local\n");
+    write(
+        &root,
+        "src/lib/env.ts",
+        "export const BASE = import.meta.env.KRATE_PUBLIC_BASE_PATH;\nexport const LABEL = process.env.KRATE_PUBLIC_LABEL;\nexport const MODE = import.meta.env.MODE;\n",
+    );
+    write(
+        &root,
+        "src/pages/env.tsx",
+        r#"import { createSignal } from '@krate/runtime';
+import { BASE, LABEL, MODE } from '../lib/env';
+export default function Env() {
+  const [tag, setTag] = createSignal('');
+  return (
+    <>
+      <a href={BASE}>home {LABEL} {MODE} {import.meta.env.KRATE_PUBLIC_TAG}</a>
+      <button onClick={() => setTag(import.meta.env.KRATE_PUBLIC_TAG + ':' + String(import.meta.env.PROD))}>{tag()}</button>
+    </>
+  );
+}
+"#,
+    );
+    let report = builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    assert!(report.succeeded());
+    let html = read(&root, "dist/env/index.html");
+    assert!(html.contains("href=\"/\""), "{html}");
+    assert!(html.contains("home prod production local"), "{html}");
+    let mut js = String::new();
+    for e in std::fs::read_dir(root.join("dist/assets"))
+        .unwrap()
+        .flatten()
+    {
+        if e.path().extension().is_some_and(|x| x == "js") {
+            js.push_str(&std::fs::read_to_string(e.path()).unwrap());
+        }
+    }
+    assert!(js.contains("local"), "client bundle inlines the tag");
+    assert!(!js.contains("import.meta.env"), "no env read is left");
+    assert!(!js.contains("hidden"), "non-public values stay out");
+}

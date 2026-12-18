@@ -103,6 +103,12 @@ pub struct AppConfig {
     /// The dev server builds pages one at a time: each bundles only its
     /// own code, and the browser fetches the runtime once.
     pub runtime_url: Option<String>,
+    /// Environment reads replaced at compile time (Go's
+    /// `publicEnvDefines`); see [`crate::defines::public_env`].
+    pub env_defines: crate::defines::Defines,
+    /// The `process.env` of build-time JavaScript (generateStaticParams):
+    /// the shell overlaid with the project's .env values, the shell winning.
+    pub script_env: BTreeMap<String, String>,
 }
 
 impl AppConfig {
@@ -137,6 +143,8 @@ impl AppConfig {
             island_ssr: true,
             resolver: Resolver::new(),
             pages: None,
+            env_defines: Default::default(),
+            script_env: Default::default(),
             hooks: None,
             publish: true,
             base_path: String::new(),
@@ -593,6 +601,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             .with_base_path(&cfg.base_path)
             .with_cache(cfg.cache.clone())
             .with_host_globals(cfg.hosts.as_ref().map_or(&[][..], |h| h.globals()))
+            .with_defines(cfg.env_defines.clone())
             .with_css(cfg.tailwind.clone(), &cfg.css_import_roots)
             .with_asset_index(cfg.asset_index.clone()),
     );
@@ -817,7 +826,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         req.served = vec![(cfg.runtime_dist.clone(), url.clone())];
     }
     req.alias = krate_compat_alias();
-    req.define = vec![("process.env.NODE_ENV".into(), "\"production\"".into())];
+    req.define = client_defines(cfg);
     // Host modules the client code imports: each importer gets one built
     // for what it and the modules it reaches read, so a page's chunks do
     // not change when content only other pages read changes. Equal
@@ -2138,7 +2147,7 @@ fn island_request(
 ) -> BundleRequest {
     let mut req = BundleRequest::new(Platform::Browser, &cfg.root);
     req.minify = cfg.minify;
-    req.define = vec![("process.env.NODE_ENV".into(), "\"production\"".into())];
+    req.define = client_defines(cfg);
     req.transform = Some(Arc::new(StyleTransform {
         compiler: compiler.clone(),
     }));
@@ -2643,6 +2652,14 @@ fn write_page(
         streaming: c.streaming,
         inputs: c.inputs.clone(),
     })
+}
+
+/// The defines of browser bundles: the public environment, an empty
+/// `process.env` for any other read, and the production NODE_ENV.
+fn client_defines(cfg: &AppConfig) -> Vec<(String, String)> {
+    let mut defs = crate::defines::client_env(&cfg.env_defines);
+    defs.insert("process.env.NODE_ENV".into(), "\"production\"".into());
+    defs.into_iter().collect()
 }
 
 /// The keyboard and ARIA enhancer of CSS scopes, lines joined.

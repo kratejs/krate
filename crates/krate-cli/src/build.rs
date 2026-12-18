@@ -42,7 +42,8 @@ pub fn run(argv: &[String]) -> ExitCode {
     };
     eprint!("{}", loaded.stderr);
     let start = Instant::now();
-    let builder = Builder::for_project(&loaded.root, loaded.config);
+    let mut builder = Builder::for_project(&loaded.root, loaded.config);
+    builder.env_mode = Some(loaded.flags.mode.clone());
     println!(
         "{C_BOLD}  Building {} -> {}{C_RESET}",
         loaded.root,

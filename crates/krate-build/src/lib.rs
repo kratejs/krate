@@ -148,6 +148,9 @@ pub struct Builder {
     /// The project root.
     pub root: PathBuf,
     pub dev_mode: bool,
+    /// The `--mode` the .env files are selected by (KRATE_ENV); the
+    /// environment's KRATE_ENV or NODE_ENV, or the build's mode, when None.
+    pub env_mode: Option<String>,
 }
 
 impl Builder {
@@ -161,6 +164,7 @@ impl Builder {
             config,
             root: root.into(),
             dev_mode: false,
+            env_mode: None,
         }
     }
 
@@ -260,6 +264,7 @@ impl Builder {
         cfg.base_path = site::base_url_path(&self.config);
         cfg.public_dir = Some(self.public_dir());
         cfg.server_routes = self.server_routes();
+        (cfg.env_defines, cfg.script_env) = self.env_defines(&cfg.base_path);
         let tw = &self.config.tailwind;
         // Importing Tailwind turns it on unless the config says otherwise.
         let enabled = tw.enabled
@@ -285,6 +290,43 @@ impl Builder {
             .map(|r| self.root.join(r))
             .collect();
         Ok(cfg)
+    }
+
+    /// Go's `publicEnvDefines`: the build constants and the public
+    /// variables of the project's .env files and the shell.
+    /// Also returns the `process.env` of build-time scripts (Go's
+    /// `scriptEnv`).
+    fn env_defines(
+        &self,
+        base_path: &str,
+    ) -> (
+        krate_bundler::defines::Defines,
+        std::collections::BTreeMap<String, String>,
+    ) {
+        let mut env = krate_config::Environ::from_process();
+        if let Some(mode) = self.env_mode.as_deref().filter(|m| !m.is_empty()) {
+            env.set_shell("KRATE_ENV", mode);
+        }
+        if !self.config.env_dir.is_empty() {
+            env.dir = Some(self.config.env_dir.clone());
+        }
+        let mode = env.mode(if self.dev_mode {
+            "development"
+        } else {
+            "production"
+        });
+        // A file that cannot be read was reported when the config loaded.
+        let files = env
+            .load(&self.root.to_string_lossy(), &mode)
+            .unwrap_or_default();
+        let defines = krate_bundler::defines::public_env(
+            self.dev_mode,
+            base_path,
+            &self.config.public_env_prefixes(),
+            &files,
+            &env.shell,
+        );
+        (defines, env.merge(&files))
     }
 
     /// API routes under `src/api` (files starting with `_` and `.d.ts`

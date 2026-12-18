@@ -949,6 +949,17 @@ impl krate_bundler::HostProvider for ContentProvider {
     fn client_module(&self, _specifier: &str, names: &BTreeSet<String>) -> Option<String> {
         Some(self.browser_module(names))
     }
+
+    fn eval_module(&self, _specifier: &str) -> Option<String> {
+        let mut names: BTreeSet<String> = ["body", "html"].map(String::from).into();
+        for (name, c) in &self.content.collections {
+            names.insert(name.clone());
+            for e in &c.entries {
+                names.extend(e.data.keys().cloned());
+            }
+        }
+        Some(self.browser_module(&names))
+    }
 }
 
 /// `krate/content` for one compilation.

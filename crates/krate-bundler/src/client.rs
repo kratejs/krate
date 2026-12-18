@@ -319,6 +319,10 @@ pub struct ClientCompiler {
     cache: Option<Arc<dyn crate::cache::BuildCache>>,
     /// Names modules may use without importing them: (name, specifier).
     host_globals: Vec<(&'static str, &'static str)>,
+    /// Environment defines replaced in every project module, and their
+    /// fingerprint in cache keys.
+    defines: crate::defines::Defines,
+    defines_key: String,
     /// The project's Tailwind state; stylesheets go through its
     /// directive pass.
     tailwind: Option<Arc<krate_css::TailwindProject>>,
@@ -355,6 +359,8 @@ impl ClientCompiler {
             base_path: String::new(),
             cache: None,
             host_globals: Vec::new(),
+            defines: Default::default(),
+            defines_key: String::new(),
             tailwind: None,
             css_import_roots: Vec::new(),
             style_errors: Mutex::default(),
@@ -427,6 +433,14 @@ impl ClientCompiler {
         self
     }
 
+    /// Replaces these environment reads in every project module
+    /// (`import.meta.env.X`, `process.env.X`).
+    pub fn with_defines(mut self, defines: crate::defines::Defines) -> Self {
+        self.defines_key = defines.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
+        self.defines = defines;
+        self
+    }
+
     /// Reuses modules compiled by earlier builds (before the runtime
     /// facade is sealed: their code does not depend on it then).
     pub fn with_cache(mut self, cache: Option<Arc<dyn crate::cache::BuildCache>>) -> Self {
@@ -471,6 +485,7 @@ impl ClientCompiler {
     }
 
     pub(crate) fn prepare(&self, path: &str, source: String) -> String {
+        let source = crate::defines::apply(path, &source, &self.defines).unwrap_or(source);
         let source = with_global_imports(path, &source, &self.host_globals).unwrap_or(source);
         let source = crate::decorators::lower(path, &source).unwrap_or(source);
         let source = if let Some((lowered, css)) = crate::signals::lower(path, &source) {
@@ -495,6 +510,10 @@ impl ClientCompiler {
         // Island extraction reads the tiers of the modules it imports.
         let cache_key = || {
             let mut key = String::from(source);
+            if source.contains(".env") {
+                key.push('\0');
+                key.push_str(&self.defines_key);
+            }
             for t in self.tiers.import_targets(path) {
                 key.push('\0');
                 key.push_str(&t);
