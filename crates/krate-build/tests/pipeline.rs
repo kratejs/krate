@@ -1173,3 +1173,46 @@ fn node_builtins_stay_on_the_server() {
     client_js(&root.join("dist"), &mut js);
     assert!(!js.contains("createHash") && !js.contains("createHmac"));
 }
+
+/// Async layouts build (KR5004 was reported for `await` in the generated
+/// layout modules): nested async layouts, an async page under them, and a
+/// layout that awaits a dynamic import.
+#[test]
+fn async_layouts_build() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("async-layouts");
+    link_runtime(&root);
+    write(
+        &root,
+        "src/lib/data.ts",
+        "export async function load(name: string) { await Promise.resolve(); return name.toUpperCase(); }\n",
+    );
+    write(
+        &root,
+        "src/pages/a/_layout.tsx",
+        "import { load } from '../../lib/data';\nexport default async function A({ children }) { const t = await load('a'); return <section class=\"a\"><h2>{t}</h2>{children}</section>; }\n",
+    );
+    write(
+        &root,
+        "src/pages/a/b/_layout.tsx",
+        "export default async function B({ children }) { const m = await import('../../../lib/data'); const [x, y] = await Promise.all([m.load('b1'), m.load('b2')]); return <article class=\"b\"><h3>{x}{y}</h3>{children}</article>; }\n",
+    );
+    write(
+        &root,
+        "src/pages/a/b/page.tsx",
+        "import { load } from '../../../lib/data';\nexport default async function P() { const t = await load('page'); return <p>{t}</p>; }\n",
+    );
+    let report = builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    assert!(report.succeeded());
+    assert!(
+        !report.diagnostics.iter().any(|d| d.code.0 == "KR5004"),
+        "{:#?}",
+        report.diagnostics
+    );
+    assert!(root.join("dist/a/b/page/index.html").is_file());
+}

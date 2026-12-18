@@ -416,21 +416,26 @@ fn to_diagnostic(d: &rolldown_error::BuildDiagnostic, cwd: &Path) -> Diagnostic 
 /// the bundler reads itself).
 fn load_file(path: &str) -> Option<HookLoadOutput> {
     let code = std::fs::read_to_string(path).ok()?;
+    Some(HookLoadOutput {
+        code: code.into(),
+        module_type: Some(source_type_of(path).unwrap_or(ModuleType::Json)),
+        ..Default::default()
+    })
+}
+
+/// The module type of a source file by its extension (a `.json` file is
+/// None: what a transform makes of it is JavaScript).
+fn source_type_of(path: &str) -> Option<ModuleType> {
     let ext = std::path::Path::new(path)
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("");
-    let module_type = match ext {
+    Some(match ext {
         "tsx" => ModuleType::Tsx,
         "ts" | "mts" | "cts" => ModuleType::Ts,
         "jsx" => ModuleType::Jsx,
-        "json" => ModuleType::Json,
+        "json" => return None,
         _ => ModuleType::Js,
-    };
-    Some(HookLoadOutput {
-        code: code.into(),
-        module_type: Some(module_type),
-        ..Default::default()
     })
 }
 
@@ -690,7 +695,9 @@ impl Plugin for KratePlugin {
             None => Ok(tagged.and_then(|_| load_file(path))),
             Some(Ok(code)) => Ok(Some(HookLoadOutput {
                 code: code.into(),
-                module_type: Some(ModuleType::Js),
+                // A transformed source file keeps its syntax (TypeScript,
+                // JSX); stylesheets and assets become JavaScript.
+                module_type: Some(source_type_of(path).unwrap_or(ModuleType::Js)),
                 // A stylesheet stays in the module graph (and so in the
                 // chunk's module list) even when nothing reads its exports.
                 side_effects: path

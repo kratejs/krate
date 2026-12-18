@@ -1189,6 +1189,36 @@ impl SourceTransform for StyleTransform {
     }
 }
 
+/// [`StyleTransform`] for server bundles: project modules also get the
+/// environment defines and an import of the built-in tags they use as
+/// globals (`<Head>` without an import), as the static render sees them.
+pub struct ServerTransform {
+    pub compiler: Arc<ClientCompiler>,
+}
+
+impl SourceTransform for ServerTransform {
+    fn transform(&self, path: &str, source: &str) -> Option<Result<String, Vec<Diagnostic>>> {
+        if let Some(out) = (StyleTransform {
+            compiler: self.compiler.clone(),
+        })
+        .transform(path, source)
+        {
+            return Some(out);
+        }
+        if path.split(['/', '\\']).any(|c| c == "node_modules")
+            || !krate_ir::modules::is_source_path(path)
+        {
+            return None;
+        }
+        let defined = crate::defines::apply(path, source, &self.compiler.defines);
+        let code = defined.as_deref().unwrap_or(source);
+        match with_builtin_imports(path, code) {
+            Some(out) => Some(Ok(out)),
+            None => defined.map(Ok),
+        }
+    }
+}
+
 /// The runtime names a set of compiled modules needs, with the helpers'.
 pub fn runtime_usage<'m>(
     modules: impl IntoIterator<Item = &'m ClientModule>,

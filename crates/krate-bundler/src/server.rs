@@ -23,7 +23,7 @@ use krate_diag::Diagnostic;
 
 use crate::app::{AppConfig, CompiledPage, runtime_self_resolve, write_file};
 use crate::bundler::{BundleRequest, Bundler, EntryPoint, Platform};
-use crate::client::{ClientCompiler, StyleTransform};
+use crate::client::ClientCompiler;
 
 /// A written server bundle.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -259,7 +259,7 @@ pub(crate) fn server_request(cfg: &AppConfig, compiler: &Arc<ClientCompiler>) ->
         .push(("@krate/runtime$".into(), RUNTIME_TAGS.into()));
     req.self_resolve = runtime_self_resolve(&cfg.runtime_dist);
     req.external_packages = Some(vec!["@krate/runtime".into()]);
-    req.transform = Some(Arc::new(StyleTransform {
+    req.transform = Some(Arc::new(crate::client::ServerTransform {
         compiler: compiler.clone(),
     }));
     req
