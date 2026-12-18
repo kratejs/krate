@@ -1269,6 +1269,7 @@ impl Inner {
             "evictions": self.stats.evictions.load(Ordering::Relaxed),
             "reloads": self.hub.reloads.load(Ordering::Relaxed),
             "subscribers": self.hub.subscribers(),
+            "sidecar": self.sidecar,
             "openPages": self.hub.open_pages(),
             "clientErrors": self.hub.client_errors(),
             "serverErrors": self.hub.server_errors(),

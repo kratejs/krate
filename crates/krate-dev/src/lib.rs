@@ -164,23 +164,6 @@ impl ConfigSnapshot {
     }
 }
 
-/// Whether any page may render per request, so the sidecar must run. A
-/// cheap textual check of the page sources (a false positive only starts
-/// the sidecar).
-fn may_render_per_request(session: &DevSession) -> bool {
-    const WORDS: &[&str] = &[
-        "revalidate",
-        "dynamic",
-        "ssr",
-        "isr",
-        "streaming",
-        "runtime",
-    ];
-    session.routes().iter().any(|r| {
-        std::fs::read_to_string(&r.source).is_ok_and(|s| WORDS.iter().any(|w| s.contains(w)))
-    })
-}
-
 /// Runs the dev server until `shutdown` resolves or a restart is needed.
 pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Result<Exit, String> {
     let t0 = Instant::now();
@@ -262,7 +245,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
         .chain(sources.middleware.iter().cloned())
         .collect();
     let sidecar =
-        !server.api.is_empty() || server.middleware.is_some() || may_render_per_request(&session);
+        !server.api.is_empty() || server.middleware.is_some() || session.any_request_time();
     let hub = Arc::new(hub::Hub::default());
     let slots = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 8));
     let site = DevSite::new(

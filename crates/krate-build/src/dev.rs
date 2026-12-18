@@ -290,6 +290,16 @@ impl DevSession {
         self.listed.lock().expect("listed").clear();
     }
 
+    /// Whether a route renders per request (`ssr`, `isr`, `streaming`
+    /// modes), by the page analysis the build uses: the dev server starts
+    /// the sidecar for it at once.
+    pub fn any_request_time(&self) -> bool {
+        use rayon::prelude::*;
+        self.routes()
+            .par_iter()
+            .any(|r| page_module_info(&r.source).mode != "ssg")
+    }
+
     /// The content collections as loaded now (loads them).
     pub fn content(&self) -> Option<Arc<content::Content>> {
         self.shared().ok()?.content.clone()

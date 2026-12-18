@@ -936,3 +936,40 @@ async fn collection_edits_drop_only_the_pages_that_read_them() {
     assert!(ready().await.contains(&"about/index.html".to_owned()));
     dev.stop().await;
 }
+
+/// The sidecar starts from the page analysis the build uses: a page that
+/// only mentions a render-mode word does not start it, a request-time
+/// page does, and needs no restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_sidecar_starts_from_the_page_analysis() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = project(&[(
+        "src/pages/index.tsx",
+        "export default function Home() { return <main><p>dynamic runtime streaming revalidate</p></main>; }\n",
+    )]);
+    let dev = Dev::start(dir.path(), false).await;
+    assert_eq!(dev.state().await["sidecar"], false);
+    assert!(dev.get("/").await.body.contains("dynamic runtime"));
+    dev.stop().await;
+
+    let dir = project(&[
+        (
+            "src/pages/index.tsx",
+            "export default function Home() { return <main><h1>home</h1></main>; }\n",
+        ),
+        (
+            "src/pages/now.tsx",
+            "export const config = { ssr: true };\nexport default function Now() { return <main><h1>per request</h1></main>; }\n",
+        ),
+    ]);
+    let dev = Dev::start(dir.path(), false).await;
+    assert_eq!(dev.state().await["sidecar"], true);
+    let r = dev.get("/now/").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("per request"));
+    // No restart was asked for.
+    assert!(!*dev.site.inner().restart.borrow());
+    dev.stop().await;
+}
