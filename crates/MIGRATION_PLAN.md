@@ -571,8 +571,10 @@ intact and serve as the live compatibility oracle throughout the migration.
     on render because their contents can change in place. The other three
     rows are the earlier comparison measurements. The benchmark test also checks the rendered
     list and drives the counter in Chromium.
-  - Examples in Chromium: all 37 built routes hydrate cleanly and
-    `examples_divergences.json` lists none. The branch and key demos
+  - Examples in Chromium: all 37 built routes hydrate without page
+    errors and `examples_divergences.json` lists none (the probe compares
+    issue signatures and the scripted demos; it does not drive every
+    interaction, see the Stage 10 fix round). The branch and key demos
     assert the exact log rows appended by mount effects. The gate compares
     all built and probed routes and ordered issue signatures. It checks
     generated ID references and allows missing /hero.png on / and
@@ -1031,8 +1033,13 @@ Method:
     - 42 more differ only in the table of contents. Go misses some
       headings; Rust's matches the Markdown.
     - The rest are renderer differences on demo pages.
-  - **`examples/`:** all 51 built routes hydrate cleanly in Chromium,
-    including the Markdown, docs and collection pages.
+  - **`examples/`:** all 51 built routes load in Chromium without page
+    errors or failed requests (the `react-class` demo throws on purpose),
+    including the Markdown, docs and collection pages. Correction
+    (2026-12-18): this was reported as "hydrate cleanly", but the probe
+    only loaded each page. It did not compare the DOM after hydration
+    with the served HTML or drive the interactions. The bug hunt that
+    did found 17 defects on these pages (see "Fix round" under Stage 10).
   - **1000 pages:** cold builds take 2.17-2.52 s (Go 1.72-1.85 s). Warm
     builds take 0.78-1.00 s (Go 0.81-0.89 s).
   - **Review:** the post-Stage 5 work (Stages 6-8, the hydration fixes and
@@ -1248,7 +1255,7 @@ Method:
   - Windows: process groups and signals are Unix-only; the sidecar still
     exits on stdin close there, untested.
 
-### Stage 10: Dev Server, Watcher & HMR / SSE Reload (Gate met on Linux)
+### Stage 10: Dev Server, Watcher & HMR / SSE Reload (Gate met on Linux; fix round done)
 - **Crates:** `krate-build` (`dev`: pages built on demand) and `krate-dev`
   (new: the server's `Site` over them, the watcher, the reload stream),
   plus hooks in `krate-serve`, a served-runtime mode in `krate-bundler` and
@@ -1404,10 +1411,12 @@ Method:
 - **Decisions:**
   - The serve-time fallback templates and `staticOnlyRoutes` of the build
     are not used in dev: any param renders (Next's `dynamicParams`).
-  - Tailwind: the Rust build does not generate Tailwind CSS yet (Stage 3
-    ported it, no pipeline stage calls it), so there is nothing to grow
-    per page. When it is wired into the build, the dev session should
-    generate for the pages built so far.
+  - Tailwind (fix round): the build generates Tailwind, and dev uses the
+    same project object. Like Go and the build, it scans the scan
+    directories (`src` by default), so a dev page's sheet covers the
+    whole source tree from the first page; source files outside them are
+    added as the pages that import them build. A stylesheet edit reads
+    the `@theme`/`@utility` directives again.
   - Fixed on the way: `runtime_facade` parsed the client prelude once per
     runtime name (15 ms per production build, 166 ms with a whole
     runtime); `krate-rs build` of the 1000-page fixture went from 2.0 s
@@ -1470,29 +1479,67 @@ Method:
   | Stale page not open, next request | 40 ms | 48 ms | 1.6 ms |
   | RSS (peak) | 52 MB (52) | 127 MB (127) | 117 MB (130) |
 
-  Rust is slower in two places. `--eager` starts 0.46 s later than Go: one
+  (Superseded by the fix round below: `--eager` and the stale page are
+  now at Go's time.) Rust was slower in two places. `--eager` starts 0.46 s later than Go: one
   bundler run for 1001 pages takes about 1.1 s (client bundling 0.6 s),
   then publishing 3000 staged files about 0.2 s. And a stale page that
   was not open costs one build on its next request (40 ms) where Go
   rebuilt it with everything else at edit time; that is the lazy design.
+- **Fix round (2026-12-18, branch `t3/fix-rust-go-parity-regressions`):**
+  - The bug hunt's 17 findings and the Stage 9 regressions are fixed
+    with regression tests (Tailwind and `@import`, the CSS scope API,
+    let/var refs, context reads, no JS on static pages, the router and
+    `<Link>`, Slot and `asChild`, `showIf`, evaluator factories, imported
+    `Image` src and image speed, list markers, HTML minify, diagnostics,
+    `llms-full.txt`, enums and namespaces, component names in errors,
+    `/.krate/*` 404s, client pages importing runtime components).
+  - D1 stylesheet edits: a rebuild whose read files are all stylesheets
+    is sent as `cssOnly`, and the dev client swaps the sheets with no
+    reload (Chromium 76 ms, Firefox 76 ms, WebKit 111 ms from save to
+    the new colour; before, every edit reloaded the tab).
+  - D2 overlay API: `/__krate/dev/{info,code,route,routes,activity,logs,
+    source,html,fix,action}` with Go's payloads, methods and errors; the
+    bootstrap names it. Not ported: Go's fix engine (the preview lists
+    no fixes, applying answers 409), island ids and budgets in the route
+    panel, sidecar output in the log panel.
+  - D3 text patches and QR: text-only edits of an open static page carry
+    Go's `textPatch` (a port of `devLabelPatch`) and apply without a
+    reload; Go's QR encoder is ported (checked against Go's symbols) and
+    the banner prints the network URL as Go does.
+  - D4 collection edits: each page keeps its collection reads and their
+    digest; an entry edit drops only the pages whose reads now differ
+    (and pages whose client code embeds collections).
+  - D5 one route order for the server and the dev server.
+  - D6 Tailwind in dev (see Decisions).
+  - D7 the sidecar starts from `page_module_info`, the analysis the build
+    uses, so a request-time page needs no restart.
+  - D8 speed: stale pages that no tab shows rebuild in the background
+    after an edit (middle priority, every slot but one), so their next
+    request is warm; `--eager` writes into the output directly and the
+    dev client tags go in through the document hook. On the 1000-page
+    fixture (release, medians of interleaved runs): `--eager` to the
+    first response 0.89 s (Go 0.90 s; before 1.11 s); the first request
+    to a stale page that was not open 1.1 ms (Go 1.0 ms; before about
+    40 ms); lazy first page 0.10 s.
+  - D9 sheet order: on all 51 `examples/` routes every standard computed
+    property is equal between dev and the build in Chromium. Only
+    custom-property text differs (`#fff` against `#ffffff`, as the build
+    minifies; Tailwind theme variables no element on those pages uses),
+    and the CSS signals demo's anchor-name hash (consistent within each
+    page).
 - **Remaining:**
   - macOS and Windows runs of the browser tests and the probe, including
     NTFS coarse mtimes (the rescan compares content digests, not mtimes).
-  - Tailwind (see Decisions), CSS sheet order between dev and build on
-    pages whose sheets come from shared chunks, `--eager` startup.
-  - Not ported: Go's `/__krate/dev/*` overlay API (route info, logs,
-    source frames, fixes, actions; the overlay hides what needs it), text
-    patches and CSS-only swaps (every change reloads), the dev snapshot
-    for anonymous probes, `.krate/dev.log`, Go components and Go API
-    sidecars (removed by design), native dev frames, and QR drawing.
-  - A page whose mode turns request-time while the sidecar is not running
-    restarts the server (the sidecar starts when a page source mentions a
-    render-mode word, or there are API routes or middleware).
-  - Collection edits drop every page rather than the pages that read the
-    entry (the content provider's per-page reads could narrow it).
-  - From Stage 9: `krate-serve` ranks `/` after `/[[...rest]]` in its own
-    route order (`RoutePattern::rank`); the dev session's order is fixed,
-    the production server's is not.
+  - Not ported: Go's fix engine for `/__krate/dev/fix`, island ids and
+    budgets in the route panel, sidecar output in the log panel,
+    `.krate/dev.log`, the dev snapshot for anonymous probes, Go
+    components and Go API sidecars (removed by design), native dev
+    frames.
+  - The network URL is the default route's address (Go lists every
+    interface, private ones first).
+  - A page that turns request-time through a later edit still restarts
+    the server; docs-plugin content edits and lost events drop every
+    page.
 
 ### Stage 11: Plugins (JS + WASM), Quality Checks, Deploy & Media
 - **Crates:** `krate-build`.
