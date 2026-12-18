@@ -131,6 +131,88 @@ pub struct Hub {
     next: AtomicU64,
     /// Reload events published (for `/__krate/state`).
     pub reloads: AtomicU64,
+    /// Build records for the overlay's activity panel, oldest first.
+    activity: Mutex<Activity>,
+    /// The dev server's console lines for the overlay's log panel.
+    logs: Mutex<Logs>,
+}
+
+#[derive(Default)]
+struct Activity {
+    builds: VecDeque<serde_json::Value>,
+    last_good_at: u64,
+}
+
+#[derive(Default)]
+struct Logs {
+    seq: u64,
+    lines: VecDeque<serde_json::Value>,
+}
+
+/// Records the activity panel keeps (Go keeps 100).
+const ACTIVITY_MAX: usize = 100;
+/// Log lines kept (Go's `devLogCap`), and a stored line's limit.
+const LOG_MAX: usize = 500;
+const LOG_LINE_MAX: usize = 4 << 10;
+
+/// Unix milliseconds now.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// A console line's level from its words (Go's `logErrorRe`, `logWarnRe`).
+fn log_level(text: &str) -> &'static str {
+    let words = || {
+        text.split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+    };
+    let error = words().any(|w| {
+        matches!(
+            w.to_ascii_lowercase().as_str(),
+            "error"
+                | "errors"
+                | "failed"
+                | "failure"
+                | "panic"
+                | "fatal"
+                | "exception"
+                | "uncaught"
+                | "unhandled"
+        ) || (w.len() > 5
+            && w.ends_with("Error")
+            && w.starts_with(|c: char| c.is_ascii_uppercase()))
+    });
+    if error {
+        return "error";
+    }
+    let warn = words().any(|w| {
+        let l = w.to_ascii_lowercase();
+        matches!(l.as_str(), "warn" | "warns" | "warning" | "warnings")
+            || w.ends_with("Warning")
+            || l.starts_with("deprecat")
+    });
+    if warn { "warn" } else { "info" }
+}
+
+/// `text` without terminal colour codes.
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn new_revision() -> String {
@@ -149,11 +231,100 @@ impl Default for Hub {
             next: AtomicU64::new(1),
             reloads: AtomicU64::new(0),
             closed: tokio::sync::watch::channel(false).0,
+            activity: Mutex::default(),
+            logs: Mutex::default(),
         }
     }
 }
 
 impl Hub {
+    /// Records a finished build (`/__krate/dev/activity`).
+    pub fn record_build(&self, record: serde_json::Value) {
+        let mut a = self.activity.lock().expect("activity");
+        if record["ok"] == true {
+            let end = record["start"].as_u64().unwrap_or(0)
+                + record["durationMs"].as_f64().unwrap_or(0.0) as u64;
+            a.last_good_at = a.last_good_at.max(end);
+        }
+        a.builds.push_back(record);
+        while a.builds.len() > ACTIVITY_MAX {
+            a.builds.pop_front();
+        }
+    }
+
+    /// The id the next build record takes.
+    pub fn next_build_id(&self) -> usize {
+        self.activity
+            .lock()
+            .expect("activity")
+            .builds
+            .back()
+            .and_then(|b| b["id"].as_u64())
+            .map_or(1, |i| i as usize + 1)
+    }
+
+    /// The activity panel's payload (Go's `BuildActivitySnapshot`).
+    pub fn activity(&self, building: bool) -> serde_json::Value {
+        let a = self.activity.lock().expect("activity");
+        let mut v = serde_json::json!({
+            "builds": a.builds.iter().collect::<Vec<_>>(),
+            "building": building,
+        });
+        if a.last_good_at > 0 {
+            v["lastGoodAt"] = a.last_good_at.into();
+        }
+        v
+    }
+
+    /// Prints a console line and keeps it for the overlay's log panel
+    /// (`src` is Go's log source: krate, browser, ...).
+    pub fn log(&self, src: &str, text: &str, stderr: bool) {
+        if stderr {
+            eprintln!("{text}");
+        } else {
+            println!("{text}");
+        }
+        let plain = strip_ansi(text);
+        let plain = plain.trim();
+        if plain.is_empty() {
+            return;
+        }
+        let mut line = plain.to_owned();
+        if line.len() > LOG_LINE_MAX {
+            let mut cut = LOG_LINE_MAX;
+            while !line.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            line.truncate(cut);
+            line.push_str("...");
+        }
+        let mut l = self.logs.lock().expect("logs");
+        l.seq += 1;
+        let entry = serde_json::json!({
+            "seq": l.seq,
+            "t": now_ms(),
+            "src": src,
+            "lvl": log_level(plain),
+            "text": line,
+        });
+        l.lines.push_back(entry);
+        while l.lines.len() > LOG_MAX {
+            l.lines.pop_front();
+        }
+    }
+
+    /// The log lines after `since`, and the last sequence number.
+    pub fn logs_since(&self, since: u64) -> (u64, Vec<serde_json::Value>) {
+        let l = self.logs.lock().expect("logs");
+        let lines = l
+            .lines
+            .iter()
+            .filter(|x| x["seq"].as_u64().unwrap_or(0) > since)
+            .cloned()
+            .collect();
+        (l.seq, lines)
+    }
+
     /// The revision now.
     pub fn revision(&self) -> String {
         self.state.lock().expect("hub").revision.clone()
@@ -352,5 +523,26 @@ mod tests {
             data: serde_json::json!({}),
         };
         assert_eq!(e.wire(), "id: r1\nevent: reload\ndata: {}\n\n");
+    }
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+
+    #[test]
+    fn log_lines_are_classified_and_kept() {
+        assert_eq!(log_level("  failed /about (3ms)"), "error");
+        assert_eq!(log_level("TypeError: x is undefined"), "error");
+        assert_eq!(log_level("warning KR1001 something"), "warn");
+        assert_eq!(log_level("built / (ssg, 4ms)"), "info");
+        let hub = Hub::default();
+        hub.log("krate", "  \x1b[32mbuilt\x1b[0m /", false);
+        hub.log("browser", "boom", true);
+        let (seq, lines) = hub.logs_since(1);
+        assert_eq!(seq, 2);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["src"], "browser");
+        assert_eq!(hub.logs_since(0).1[0]["text"], "built /");
     }
 }

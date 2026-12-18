@@ -29,6 +29,12 @@ pub(crate) async fn handle(inner: Arc<Inner>, req: Request<hyper::body::Incoming
     if !allowed(&inner, req.headers()) {
         return body::text(StatusCode::FORBIDDEN, "forbidden");
     }
+    if crate::devapi::is_endpoint(req.uri().path()) {
+        let mut r = crate::devapi::handle(inner, req).await;
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return r;
+    }
     let mut r = match (req.method(), req.uri().path()) {
         (&Method::GET, "/__krate/hotreload") => return hotreload(inner, req),
         (&Method::POST, "/__krate/client-error") => client_error(&inner, req).await,
@@ -182,7 +188,11 @@ async fn client_error(inner: &Inner, req: Request<hyper::body::Incoming>) -> Res
         if let Some(l) = v["line"].as_u64().filter(|l| *l > 0) {
             loc = format!("{loc}:{l}:{}", v["col"].as_u64().unwrap_or(0));
         }
-        eprintln!("{C_RED}[browser]{C_RESET} {msg} {loc}");
+        inner.hub.log(
+            "browser",
+            &format!("{C_RED}[browser]{C_RESET} {msg} {loc}"),
+            true,
+        );
     }
     inner.hub.client_error(v);
     body::status(StatusCode::NO_CONTENT)

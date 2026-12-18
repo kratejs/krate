@@ -16,6 +16,7 @@
 //! The request pipeline, rendering, ISR, the sidecar and revalidation are
 //! the production server's (`krate-serve`), unchanged.
 
+pub mod devapi;
 pub mod endpoints;
 pub mod hub;
 pub mod qr;

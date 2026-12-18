@@ -174,6 +174,7 @@ impl DevSession {
             "sse": "/__krate/hotreload",
             "errors": "/__krate/client-error",
             "open": "/__krate/open",
+            "api": "/__krate/dev",
             "version": env!("CARGO_PKG_VERSION"),
             "overlay": cfg.dev_server.overlay.unwrap_or(true),
             "toolbar": cfg.dev_server.toolbar.unwrap_or(true),

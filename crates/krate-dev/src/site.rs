@@ -125,6 +125,8 @@ pub struct Inner {
     site_files: Mutex<bool>,
     pagefind: Mutex<bool>,
     pub verbose: bool,
+    /// Unix milliseconds when the server started (`/__krate/dev/info`).
+    pub started_at: u64,
     pub last_request: Mutex<Instant>,
     /// The runtime the server runs on (build slots hand work back to it).
     rt: tokio::runtime::Handle,
@@ -168,6 +170,7 @@ impl DevSite {
             pagefind: Mutex::new(false),
             verbose: opts.verbose,
             last_request: Mutex::new(Instant::now()),
+            started_at: crate::hub::now_ms(),
             rt: tokio::runtime::Handle::current(),
             restart: tokio::sync::watch::channel(false).0,
             session,
@@ -392,23 +395,53 @@ impl Inner {
             PageKind::Page if t.template => t.pattern(),
             PageKind::Page => t.path.as_str(),
         };
+        let hub = &self.hub;
         match outcome {
             Ok(r) => {
-                println!(
-                    "  {C_GREEN}built{C_RESET} {path} {C_DIM}({}, {:.0?}){C_RESET}",
-                    r.built.mode, took
+                hub.log(
+                    "krate",
+                    &format!(
+                        "  {C_GREEN}built{C_RESET} {path} {C_DIM}({}, {:.0?}){C_RESET}",
+                        r.built.mode, took
+                    ),
+                    false,
                 );
                 for w in &r.built.warnings {
-                    println!("  {C_YELLOW}warning{C_RESET} {}", diag_line(w));
+                    hub.log(
+                        "krate",
+                        &format!("  {C_YELLOW}warning{C_RESET} {}", diag_line(w)),
+                        false,
+                    );
                 }
             }
             Err(f) => {
-                eprintln!("  {C_RED}failed{C_RESET} {path} {C_DIM}({took:.0?}){C_RESET}");
+                hub.log(
+                    "krate",
+                    &format!("  {C_RED}failed{C_RESET} {path} {C_DIM}({took:.0?}){C_RESET}"),
+                    true,
+                );
                 for d in &f.diagnostics {
-                    eprintln!("    {}", diag_line(d));
+                    hub.log("krate", &format!("    {}", diag_line(d)), true);
                 }
             }
         }
+        // The overlay's activity panel: one record per page build.
+        let ms = took.as_secs_f64() * 1000.0;
+        let (ok, diagnostics) = match outcome {
+            Ok(_) => (true, 0),
+            Err(f) => (false, f.diagnostics.len()),
+        };
+        hub.record_build(serde_json::json!({
+            "id": hub.next_build_id(),
+            "start": crate::hub::now_ms().saturating_sub(ms as u64),
+            "durationMs": ms,
+            "kind": "partial",
+            "files": [],
+            "routes": [reload_pattern(t)],
+            "pages": 1,
+            "ok": ok,
+            "diagnostics": diagnostics,
+        }));
     }
 
     /// Keeps the ready pages within the limits, dropping the least recently
@@ -443,6 +476,45 @@ impl Inner {
             e.map.remove(&k);
             self.stats.evictions.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// The page a URL path resolves to and its ready build, when it has
+    /// one (the overlay's route panel).
+    pub(crate) fn ready_for_path(&self, path: &str) -> Option<(Target, Arc<Ready>)> {
+        let krate_build::dev::Resolution::Page(t) = self.session.resolve(path) else {
+            return None;
+        };
+        let ready = self.ready(&t.key)?;
+        Some((*t, ready))
+    }
+
+    /// The ready builds (the overlay's route list).
+    pub(crate) fn ready_builds(&self) -> Vec<Arc<Ready>> {
+        self.entries
+            .lock()
+            .expect("entries")
+            .map
+            .values()
+            .filter_map(|e| match &e.state {
+                State::Ready(r) => Some(r.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether a page is building now.
+    pub(crate) fn building(&self) -> bool {
+        self.oldest_flight().is_some()
+    }
+
+    /// Whether the request-time sidecar runs.
+    pub(crate) fn sidecar_running(&self) -> bool {
+        self.sidecar
+    }
+
+    /// The output directory of the dev build.
+    pub(crate) fn out_dir(&self) -> &Path {
+        &self.out
     }
 
     /// The keys of the entries the open tabs show.
@@ -695,8 +767,8 @@ impl Inner {
         }
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         let record = serde_json::json!({
-            "id": self.hub.reloads.load(Ordering::Relaxed) + 1,
-            "start": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0).saturating_sub(ms as u64),
+            "id": self.hub.next_build_id(),
+            "start": crate::hub::now_ms().saturating_sub(ms as u64),
             "durationMs": ms,
             "kind": if css_only { "css-only" } else { "partial" },
             "files": rel,
@@ -705,6 +777,7 @@ impl Inner {
             "ok": failed.is_empty(),
             "diagnostics": failed.iter().map(|(_, f)| f.diagnostics.len()).sum::<usize>(),
         });
+        self.hub.record_build(record.clone());
         self.hub.send(
             Kind::BuildEnd,
             serde_json::json!({ "build": record }),
@@ -793,11 +866,19 @@ impl Inner {
         match res {
             Ok(Ok(routes)) => {
                 *self.server_inputs.lock().expect("server inputs") = routes.inputs;
-                println!("  {C_GREEN}rebuilt{C_RESET} API routes");
+                self.hub.log(
+                    "krate",
+                    &format!("  {C_GREEN}rebuilt{C_RESET} API routes"),
+                    false,
+                );
                 self.hub.clear_server_error("api");
             }
             Ok(Err(d)) => {
-                eprintln!("  {C_RED}failed{C_RESET} API routes");
+                self.hub.log(
+                    "krate",
+                    &format!("  {C_RED}failed{C_RESET} API routes"),
+                    true,
+                );
                 for x in &d {
                     eprintln!("    {}", diag_line(x));
                 }
@@ -1325,7 +1406,7 @@ impl Site for DevSite {
                 | "/__krate/status"
                 | "/__krate/state"
                 | "/__krate/open"
-        );
+        ) || crate::devapi::is_endpoint(path);
         if !endpoint {
             return Intercept::Pass(req);
         }

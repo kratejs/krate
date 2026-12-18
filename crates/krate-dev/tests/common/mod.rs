@@ -165,21 +165,42 @@ impl Resp {
 }
 
 async fn request(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> TcpStream {
+    send_raw(addr, "GET", path, headers, "").await
+}
+
+async fn send_raw(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> TcpStream {
     let mut s = TcpStream::connect(addr).await.unwrap();
     let mut req = format!(
-        "GET {path} HTTP/1.1\r\nhost: 127.0.0.1:{}\r\nconnection: close\r\n",
+        "{method} {path} HTTP/1.1\r\nhost: 127.0.0.1:{}\r\nconnection: close\r\n",
         addr.port()
     );
     for (k, v) in headers {
         req.push_str(&format!("{k}: {v}\r\n"));
     }
+    if method != "GET" {
+        req.push_str(&format!("content-length: {}\r\n", body.len()));
+    }
     req.push_str("\r\n");
+    req.push_str(body);
     s.write_all(req.as_bytes()).await.unwrap();
     s
 }
 
+pub async fn post(addr: SocketAddr, path: &str, headers: &[(&str, &str)], body: &str) -> Resp {
+    read_resp(send_raw(addr, "POST", path, headers, body).await).await
+}
+
 pub async fn get(addr: SocketAddr, path: &str, headers: &[(&str, &str)]) -> Resp {
-    let mut s = request(addr, path, headers).await;
+    read_resp(request(addr, path, headers).await).await
+}
+
+async fn read_resp(mut s: TcpStream) -> Resp {
     let mut raw = Vec::new();
     tokio::time::timeout(Duration::from_secs(120), s.read_to_end(&mut raw))
         .await

@@ -673,3 +673,166 @@ async fn css_and_text_edits_reach_open_tabs_without_a_reload() {
     assert!(reload.data.get("textPatch").is_none(), "{reload:?}");
     dev.stop().await;
 }
+
+/// The dev overlay's API (Go's `/__krate/dev/*`): routes, payloads and
+/// methods as Go has them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_overlay_api_answers_like_go() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = site();
+    write(
+        dir.path(),
+        "src/api/hello.ts",
+        "export function GET() { return new Response('hi'); }\n",
+    );
+    let dev = Dev::start(dir.path(), false).await;
+    let api = |path: &str| {
+        let addr = dev.addr;
+        let path = format!("/__krate/dev/{path}");
+        async move {
+            let r = get(addr, &path, &[]).await;
+            let v: serde_json::Value = serde_json::from_str(&r.body).unwrap_or_default();
+            (r.status, v, r)
+        }
+    };
+    // The document's bootstrap points the overlay at the API.
+    let doc = dev.get("/about/").await;
+    assert!(
+        doc.body.contains("\"api\":\"/__krate/dev\""),
+        "{}",
+        doc.body
+    );
+
+    let (s, info, r) = api("info").await;
+    assert_eq!(s, 200);
+    assert!(
+        info["version"].is_string() && info["startedAt"].is_u64(),
+        "{info}"
+    );
+    assert!(info["editor"]["available"].is_array(), "{info}");
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+
+    let (s, c, _) = api("code?code=kr7140").await;
+    assert_eq!(s, 200, "{c}");
+    assert_eq!(c["code"], "KR7140");
+    assert!(c["docsURL"].as_str().unwrap().ends_with("#kr7140"));
+    assert_eq!(api("code?code=nope").await.0, 404);
+
+    let (s, route, _) = api("route?path=/about/").await;
+    assert_eq!(s, 200, "{route}");
+    assert_eq!(route["pattern"], "/about");
+    assert_eq!(route["source"], "src/pages/about.tsx");
+    assert_eq!(route["mode"], "ssg");
+    assert_eq!(route["dynamic"], false);
+    assert!(route["sizes"]["html"].as_u64().unwrap() > 0, "{route}");
+    assert_eq!(api("route?path=/blog/a/").await.0, 404, "not built yet");
+    dev.get("/blog/a/").await;
+    let (_, blog, _) = api("route?path=/blog/a/").await;
+    assert_eq!(blog["params"]["slug"], "a", "{blog}");
+    assert_eq!(blog["staticPaths"], 1, "{blog}");
+
+    let (_, routes, _) = api("routes").await;
+    let list = routes.as_array().unwrap();
+    let find = |p: &str| list.iter().find(|r| r["pattern"] == p).cloned();
+    assert_eq!(find("/about").unwrap()["kind"], "page");
+    assert_eq!(
+        find("/blog/[slug]").unwrap()["paths"],
+        serde_json::json!(["/blog/a"])
+    );
+    assert_eq!(find("/api/hello").unwrap()["kind"], "api", "{routes}");
+
+    let (_, act, _) = api("activity").await;
+    assert!(act["builds"].as_array().unwrap().len() >= 2, "{act}");
+    assert!(act["lastGoodAt"].as_u64().is_some(), "{act}");
+    let (_, logs, _) = api("logs?since=0").await;
+    assert!(
+        logs["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["src"] == "krate" && l["text"].as_str().unwrap().contains("built /about")),
+        "{logs}"
+    );
+    let seq = logs["seq"].as_u64().unwrap();
+    assert_eq!(
+        api(&format!("logs?since={seq}")).await.1["lines"],
+        serde_json::json!([])
+    );
+
+    let (s, src, _) = api("source?file=src/pages/about.tsx&line=2&context=1").await;
+    assert_eq!(s, 200, "{src}");
+    assert_eq!(src["lang"], "tsx");
+    assert_eq!(src["start"], 1);
+    assert_eq!(src["lines"].as_array().unwrap().len(), 2);
+    assert_eq!(api("source?file=../etc/passwd").await.0, 404);
+
+    let (s, _, html) = api("html?path=/about/").await;
+    assert_eq!(s, 200);
+    assert!(
+        html.header("content-type")
+            .unwrap()
+            .starts_with("text/plain")
+    );
+    assert!(html.body.contains("<h1>about</h1>"));
+
+    let (s, fix, _) = api("fix?file=src/pages/about.tsx").await;
+    assert_eq!((s, fix["changes"].clone()), (200, serde_json::json!([])));
+
+    // Methods and bodies.
+    let r = get(dev.addr, "/__krate/dev/action", &[]).await;
+    assert_eq!((r.status, r.header("allow")), (405, Some("POST")));
+    let r = post(dev.addr, "/__krate/dev/routes", &[], "").await;
+    assert_eq!((r.status, r.header("allow")), (405, Some("GET, HEAD")));
+    let r = post(
+        dev.addr,
+        "/__krate/dev/action",
+        &[("content-type", "text/plain")],
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 415);
+    let json = [("content-type", "application/json")];
+    let r = post(dev.addr, "/__krate/dev/action", &json, "{").await;
+    assert_eq!(r.status, 400);
+    let r = post(
+        dev.addr,
+        "/__krate/dev/action",
+        &json,
+        r#"{"action":"nope"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 400);
+    let r = post(
+        dev.addr,
+        "/__krate/dev/action",
+        &json,
+        r#"{"action":"restart-sidecar","target":"go"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 409);
+
+    // rebuild-page builds the page again.
+    let before = dev.builds().await;
+    let r = post(
+        dev.addr,
+        "/__krate/dev/action",
+        &json,
+        r#"{"action":"rebuild-page","route":"/about/"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert!(dev.get("/about/").await.body.contains("<h1>about</h1>"));
+    assert_eq!(dev.builds().await, before + 1);
+
+    // A foreign origin is refused.
+    let r = get(
+        dev.addr,
+        "/__krate/dev/info",
+        &[("origin", "http://evil.example")],
+    )
+    .await;
+    assert_eq!(r.status, 403);
+    dev.stop().await;
+}
