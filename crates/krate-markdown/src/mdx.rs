@@ -1023,6 +1023,25 @@ impl Tokens {
                     if alone && !out.is_empty() && !out.ends_with("\n\n") && out.ends_with('\n') {
                         out.push('\n');
                     }
+                    // A component alone on its line whose closing tag comes
+                    // before a blank line is one HTML block, as in
+                    // CommonMark (and Go): its content is JSX children,
+                    // not Markdown (`<Code lang="ts">` code `</Code>`).
+                    if alone
+                        && tag.component
+                        && !tag.self_close
+                        && !tag.closing
+                        && let Some(end) = html_block_end(text, &tag)
+                    {
+                        if md_open.last() == Some(&tag.name) {
+                            md_open.pop();
+                        }
+                        let tok = self.add(b'F', &text[i..end]);
+                        out.push_str(&tok);
+                        i = end;
+                        last = i;
+                        continue;
+                    }
                     let kind = if flow { b'F' } else { b'T' };
                     let tok = self.add(kind, &text[i..tag.end]);
                     out.push_str(&tok);
@@ -1340,6 +1359,50 @@ struct ParsedTag {
     component: bool,
     fragment: bool,
     has_expr: bool,
+}
+
+/// The end of the element `open` starts when its closing tag comes before
+/// a blank line (the end of a CommonMark HTML block), else None.
+fn html_block_end(text: &str, open: &ParsedTag) -> Option<usize> {
+    let b = text.as_bytes();
+    let mut depth = 1usize;
+    let mut i = open.end;
+    let mut line_blank = false;
+    while i < b.len() {
+        match b[i] {
+            b'\n' => {
+                if line_blank {
+                    return None;
+                }
+                line_blank = true;
+                i += 1;
+            }
+            b' ' | b'\t' | b'\r' => i += 1,
+            b'<' => {
+                line_blank = false;
+                match parse_tag(text, i) {
+                    Some(t) if t.name == open.name && !t.self_close => {
+                        if t.closing {
+                            depth -= 1;
+                            if depth == 0 {
+                                return Some(t.end);
+                            }
+                        } else {
+                            depth += 1;
+                        }
+                        i = t.end;
+                    }
+                    Some(t) => i = t.end,
+                    None => i += 1,
+                }
+            }
+            _ => {
+                line_blank = false;
+                i += 1;
+            }
+        }
+    }
+    None
 }
 
 /// A JSX/HTML tag at `i`: `<Name attrs>`, `</Name>`, `<Name />`, `<>`.
