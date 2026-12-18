@@ -1934,6 +1934,7 @@ dependencies = [
  "krate-serve",
  "krate-tools",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 
@@ -2178,6 +2179,7 @@ dependencies = [
  "oxc_ast",
  "oxc_ast_visit",
  "oxc_parser",
+ "oxc_semantic",
  "oxc_span",
  "oxc_str",
  "oxc_syntax",

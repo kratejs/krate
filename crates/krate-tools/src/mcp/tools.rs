@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use super::policy::{Policy, glob_match};
+use super::policy::glob_match;
+use super::service::Service;
 use super::{INVALID_PARAMS, RpcError};
 use crate::jsxedit;
 
@@ -27,6 +28,13 @@ pub const PORTED: &[&str] = &[
     "jsx_inspect",
     "jsx_edit",
     "undo",
+    "create_file",
+    "delete_file",
+    "move_file",
+    "create_component",
+    "edit_file",
+    "apply_patch",
+    "batch_edit",
 ];
 
 const LIST_IGNORE: &[&str] = &[
@@ -41,7 +49,7 @@ const LIST_IGNORE: &[&str] = &[
     ".krate",
 ];
 const MAX_LIST_FILES: usize = 2000;
-const DEFAULT_SEARCH_LIMIT: i64 = 50;
+const DEFAULT_SEARCH_LIMIT: i64 = 100;
 const MAX_SEARCH_LIMIT: i64 = 500;
 const MAX_SEARCH_FILE_BYTES: u64 = 1 << 20;
 const MAX_READ_BYTES: usize = 512 * 1024;
@@ -70,7 +78,7 @@ impl ToolResult {
     }
 }
 
-fn text(t: impl Into<String>) -> ToolResult {
+pub(super) fn text(t: impl Into<String>) -> ToolResult {
     ToolResult {
         content: vec![json!({"type": "text", "text": t.into()})],
         structured: None,
@@ -78,7 +86,7 @@ fn text(t: impl Into<String>) -> ToolResult {
     }
 }
 
-fn error(t: impl Into<String>) -> ToolResult {
+pub(super) fn error(t: impl Into<String>) -> ToolResult {
     ToolResult {
         is_error: true,
         ..text(t)
@@ -86,7 +94,7 @@ fn error(t: impl Into<String>) -> ToolResult {
 }
 
 /// Pretty JSON text and the value as structured content.
-fn json_result(v: Value) -> ToolResult {
+pub(super) fn json_result(v: Value) -> ToolResult {
     let t = serde_json::to_string_pretty(&v).unwrap_or_default();
     ToolResult {
         content: vec![json!({"type": "text", "text": t})],
@@ -96,21 +104,21 @@ fn json_result(v: Value) -> ToolResult {
 }
 
 /// A map with its keys sorted, as Go encodes map[string]any.
-fn go_map(entries: Vec<(&str, Value)>) -> Value {
+pub(super) fn go_map(entries: Vec<(&str, Value)>) -> Value {
     let mut e = entries;
     e.sort_by(|a, b| a.0.cmp(b.0));
     Value::Object(e.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
-fn arg_str(a: &Value, k: &str) -> String {
+pub(super) fn arg_str(a: &Value, k: &str) -> String {
     a.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned()
 }
 
-fn arg_bool(a: &Value, k: &str, d: bool) -> bool {
+pub(super) fn arg_bool(a: &Value, k: &str, d: bool) -> bool {
     a.get(k).and_then(|v| v.as_bool()).unwrap_or(d)
 }
 
-fn arg_int(a: &Value, k: &str, d: i64) -> i64 {
+pub(super) fn arg_int(a: &Value, k: &str, d: i64) -> i64 {
     match a.get(k) {
         Some(Value::Number(n)) => n.as_f64().map_or(d, |f| f as i64),
         Some(Value::String(s)) => s.trim().parse().unwrap_or(d),
@@ -118,7 +126,7 @@ fn arg_int(a: &Value, k: &str, d: i64) -> i64 {
     }
 }
 
-fn arg_list(a: &Value, k: &str) -> Vec<String> {
+pub(super) fn arg_list(a: &Value, k: &str) -> Vec<String> {
     match a.get(k) {
         Some(Value::Array(v)) => v
             .iter()
@@ -150,7 +158,7 @@ fn decode_cursor(c: &str) -> Result<usize, String> {
         .ok_or_else(|| "invalid cursor".to_owned())
 }
 
-fn is_binary(data: &[u8]) -> bool {
+pub(super) fn is_binary(data: &[u8]) -> bool {
     if data.is_empty() {
         return false;
     }
@@ -158,7 +166,7 @@ fn is_binary(data: &[u8]) -> bool {
     probe.contains(&0) || std::str::from_utf8(probe).is_err()
 }
 
-fn language_for(p: &str) -> &'static str {
+pub(super) fn language_for(p: &str) -> &'static str {
     let ext = p.rsplit('.').next().unwrap_or("").to_lowercase();
     match ext.as_str() {
         "ts" => "typescript",
@@ -177,7 +185,7 @@ fn language_for(p: &str) -> &'static str {
     }
 }
 
-fn sha256_hex(s: &str) -> String {
+pub(super) fn sha256_hex(s: &str) -> String {
     use sha2::Digest as _;
     let d = sha2::Sha256::digest(s.as_bytes());
     d.iter().map(|b| format!("{b:02x}")).collect()
@@ -231,54 +239,7 @@ pub fn unified_diff(path: &str, old: &str, new: &str) -> String {
     b
 }
 
-/// Files staged for one write: their old and new text.
-struct Transaction {
-    files: Vec<(String, String, String, bool)>,
-}
-
-impl Transaction {
-    fn diff(&self) -> String {
-        self.files
-            .iter()
-            .map(|(rel, old, new, _)| unified_diff(rel, old, new))
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-}
-
-/// The tool service of one project.
-pub struct Service {
-    root: PathBuf,
-    policy: Policy,
-}
-
 impl Service {
-    pub fn new(root: PathBuf) -> Service {
-        Service {
-            policy: Policy::load(&root),
-            root,
-        }
-    }
-
-    pub fn call(&mut self, name: &str, args: &Value) -> ToolResult {
-        match name {
-            "list_files" => self.list_files(args),
-            "read_file" => self.read_file(args),
-            "read_files" => self.read_files(args),
-            "search_project" => self.search_project(args),
-            "explain_diagnostic" => explain_diagnostic(args),
-            "apply_safe_fixes" => self.apply_safe_fixes(args),
-            "check" => self.check(args),
-            "jsx_inspect" => self.jsx_inspect(args),
-            "jsx_edit" => self.jsx_edit(args),
-            "undo" => self.undo(),
-            other => error(format!(
-                "{other} is not implemented by krate-rs yet (ported tools: {})",
-                PORTED.join(", ")
-            )),
-        }
-    }
-
     pub fn read_resource(&self, params: &Value) -> Result<Value, RpcError> {
         let uri = arg_str(params, "uri");
         Err(RpcError::new(
@@ -323,7 +284,7 @@ impl Service {
         false
     }
 
-    fn list_files(&self, a: &Value) -> ToolResult {
+    pub(super) fn list_files(&self, a: &Value) -> ToolResult {
         let dir = arg_str(a, "dir");
         let glob = arg_str(a, "glob");
         let recursive = arg_bool(a, "recursive", true);
@@ -373,7 +334,7 @@ impl Service {
         ]))
     }
 
-    fn read_file(&self, a: &Value) -> ToolResult {
+    pub(super) fn read_file(&self, a: &Value) -> ToolResult {
         let target = arg_str(a, "path");
         if target.is_empty() {
             return error("provide path (project-relative)");
@@ -423,7 +384,7 @@ impl Service {
         ]))
     }
 
-    fn read_files(&self, a: &Value) -> ToolResult {
+    pub(super) fn read_files(&self, a: &Value) -> ToolResult {
         #[derive(Serialize)]
         struct FileView {
             path: String,
@@ -502,7 +463,7 @@ impl Service {
         ]))
     }
 
-    fn search_project(&self, a: &Value) -> ToolResult {
+    pub(super) fn search_project(&self, a: &Value) -> ToolResult {
         let query = arg_str(a, "query");
         if query.is_empty() {
             return error("provide query");
@@ -598,7 +559,7 @@ impl Service {
         ]))
     }
 
-    fn apply_safe_fixes(&self, a: &Value) -> ToolResult {
+    pub(super) fn apply_safe_fixes(&self, a: &Value) -> ToolResult {
         let codes = arg_list(a, "codes");
         let filters = arg_list(a, "paths");
         let plan = match crate::fix::plan_with_codes(&self.root, &codes) {
@@ -607,7 +568,7 @@ impl Service {
         };
         let apply = arg_bool(a, "apply", false);
         let mut skipped = plan.skipped.clone();
-        let mut tx = Transaction { files: Vec::new() };
+        let mut tx = super::tx::Transaction::new(&self.root, &self.policy);
         let selected: Vec<&String> = plan
             .files
             .keys()
@@ -626,16 +587,16 @@ impl Service {
                 });
                 continue;
             }
-            let current = std::fs::read_to_string(self.root.join(rel)).unwrap_or_default();
-            tx.files
-                .push(((*rel).clone(), current, plan.files[*rel].clone(), true));
+            if let Err(e) = tx.stage_write(&self.root.join(rel), rel, &plan.files[*rel], "") {
+                return error(e);
+            }
         }
         let changes: Vec<&crate::fix::Change> = plan
             .changes
             .iter()
             .filter(|c| selected.contains(&&c.file))
             .collect();
-        if tx.files.is_empty() {
+        if tx.count() == 0 {
             if changes.is_empty() {
                 return text("No safe fixes available.");
             }
@@ -671,100 +632,33 @@ impl Service {
         text(out)
     }
 
-    /// The dry-run text, or writes the files and returns the applied text.
-    fn finish(&self, tx: &Transaction, apply: bool, label: &str) -> Result<String, String> {
+    /// The dry-run text, or writes the files and returns the applied text
+    /// (Go's finishTransaction).
+    pub(super) fn finish(
+        &self,
+        tx: &super::tx::Transaction<'_>,
+        apply: bool,
+        label: &str,
+    ) -> Result<String, String> {
         let diff = tx.diff();
         if !apply {
             return Ok(format!("Dry run (apply: true to {label}).\n\n{diff}"));
         }
-        self.commit(tx)?;
+        tx.commit()?;
         Ok(format!(
             "Applied {label} ({} file(s)).\n\n{diff}",
-            tx.files.len()
+            tx.count()
         ))
     }
 
-    /// Writes a transaction, keeping a backup under
-    /// `.krate/mcp/transactions/<id>` for undo.
-    fn commit(&self, tx: &Transaction) -> Result<String, String> {
-        let id = format!(
-            "{:x}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        );
-        let dir = self.root.join(".krate/mcp/transactions").join(&id);
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("creating transaction directory: {e}"))?;
-        let mut meta = Vec::new();
-        for (rel, old, new, existed) in &tx.files {
-            let abs = self.root.join(rel);
-            let current = std::fs::read_to_string(&abs).unwrap_or_default();
-            if *existed && current != *old {
-                return Err(format!(
-                    "{rel} changed since it was read; refresh and retry"
-                ));
-            }
-            std::fs::write(dir.join(format!("backup-{}", sha256_hex(rel))), old)
-                .map_err(|e| format!("backing up {rel}: {e}"))?;
-            meta.push(json!({ "path": rel, "existed": *existed && abs.exists(), "sha256": sha256_hex(new) }));
+    pub(super) fn undo(&self, a: &Value) -> ToolResult {
+        match super::tx::undo(&self.root, &arg_str(a, "id"), arg_bool(a, "force", false)) {
+            Ok(id) => text(format!("Undid transaction {id}")),
+            Err(e) => error(e),
         }
-        for (rel, _, new, _) in &tx.files {
-            let abs = self.root.join(rel);
-            if let Some(d) = abs.parent() {
-                std::fs::create_dir_all(d).map_err(|e| format!("writing {rel}: {e}"))?;
-            }
-            crate::fix::write_keeping_mode(&abs, new).map_err(|e| format!("writing {rel}: {e}"))?;
-        }
-        std::fs::write(
-            dir.join("meta.json"),
-            serde_json::to_string_pretty(&json!({ "id": id, "files": meta })).unwrap_or_default(),
-        )
-        .map_err(|e| format!("writing the transaction record: {e}"))?;
-        Ok(id)
     }
 
-    fn undo(&self) -> ToolResult {
-        let base = self.root.join(".krate/mcp/transactions");
-        let Ok(rd) = std::fs::read_dir(&base) else {
-            return error("nothing to undo");
-        };
-        let mut ids: Vec<String> = rd
-            .flatten()
-            .filter(|e| e.path().join("meta.json").exists() && !e.path().join("undone").exists())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        ids.sort();
-        let Some(id) = ids.pop() else {
-            return error("nothing to undo");
-        };
-        let dir = base.join(&id);
-        let meta: Value = std::fs::read_to_string(dir.join("meta.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
-        for f in meta["files"].as_array().into_iter().flatten() {
-            let rel = f["path"].as_str().unwrap_or_default();
-            let abs = self.root.join(rel);
-            let now = std::fs::read_to_string(&abs).unwrap_or_default();
-            if sha256_hex(&now) != f["sha256"].as_str().unwrap_or_default() {
-                return error(format!("{rel} changed after the edit; undo refused"));
-            }
-            if f["existed"].as_bool() == Some(true) {
-                let old = std::fs::read_to_string(dir.join(format!("backup-{}", sha256_hex(rel))))
-                    .unwrap_or_default();
-                if let Err(e) = crate::fix::write_keeping_mode(&abs, &old) {
-                    return error(format!("restoring {rel}: {e}"));
-                }
-            } else {
-                let _ = std::fs::remove_file(&abs);
-            }
-        }
-        let _ = std::fs::write(dir.join("undone"), "");
-        text(format!("Undid transaction {id}"))
-    }
-
-    fn check(&self, _a: &Value) -> ToolResult {
+    pub(super) fn check(&self, _a: &Value) -> ToolResult {
         let loaded =
             match krate_config::cli::load_command(&krate_config::cli::Invocation::from_process(
                 vec!["check".into(), self.root.to_string_lossy().into_owned()],
@@ -822,7 +716,7 @@ impl Service {
         Ok((file, line as usize, col as usize))
     }
 
-    fn jsx_inspect(&self, a: &Value) -> ToolResult {
+    pub(super) fn jsx_inspect(&self, a: &Value) -> ToolResult {
         let (file, line, col) = match Self::jsx_location(a) {
             Ok(x) => x,
             Err(e) => return error(e),
@@ -860,7 +754,7 @@ impl Service {
         }
     }
 
-    fn jsx_edit(&self, a: &Value) -> ToolResult {
+    pub(super) fn jsx_edit(&self, a: &Value) -> ToolResult {
         let (file, line, col) = match Self::jsx_location(a) {
             Ok(x) => x,
             Err(e) => return error(e),
@@ -901,15 +795,12 @@ impl Service {
             Ok(r) => r,
             Err(e) => return error(e),
         };
-        let mut tx = Transaction { files: Vec::new() };
+        let mut tx = super::tx::Transaction::new(&self.root, &self.policy);
         for p in &res.order {
-            let old = if *p == rel {
-                src.clone()
-            } else {
-                std::fs::read_to_string(self.root.join(p)).unwrap_or_default()
-            };
-            tx.files
-                .push((p.clone(), old, res.files[p].clone(), *p == rel));
+            let exp = if *p == rel { expected.as_str() } else { "" };
+            if let Err(e) = tx.stage_write(&self.root.join(p), p, &res.files[p], exp) {
+                return error(e);
+            }
         }
         let diff = tx.diff();
         let mut out: Vec<(&str, Value)> = vec![
@@ -925,15 +816,15 @@ impl Service {
         }
         let mut t = format!("Dry run (apply: true to write).\n\n{diff}");
         if apply {
-            let id = match self.commit(&tx) {
-                Ok(id) => id,
-                Err(e) => return error(e),
-            };
+            if let Err(e) = tx.commit() {
+                return error(e);
+            }
+            let id = tx.id.clone();
             out[0].1 = json!(true);
             out.push(("transaction", json!(id)));
             t = format!(
                 "Applied the JSX edit ({} file(s)); undo reverts it.\n\n{diff}",
-                tx.files.len()
+                tx.count()
             );
         }
         if let Some(l) = res.loc {
@@ -950,7 +841,7 @@ impl Service {
     }
 }
 
-fn explain_diagnostic(a: &Value) -> ToolResult {
+pub(super) fn explain_diagnostic(a: &Value) -> ToolResult {
     let code = arg_str(a, "code").trim().to_uppercase();
     let query = arg_str(a, "query").trim().to_lowercase();
     if code.is_empty() && query.is_empty() {

@@ -9,14 +9,20 @@
 //! tools ported so far are answered with Go's result shapes; the others
 //! return a tool error that names them (see `tools::PORTED`).
 
+mod files;
 pub mod install;
+mod pages;
 mod policy;
+mod service;
 mod tools;
+mod tx;
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
+
+pub use service::Options;
 
 const CATALOG: &str = include_str!("catalog.json");
 
@@ -32,7 +38,7 @@ const INVALID_PARAMS: i64 = -32602;
 pub struct Server {
     pub root: PathBuf,
     catalog: Value,
-    service: tools::Service,
+    service: service::Service,
 }
 
 /// A JSON-RPC error.
@@ -60,11 +66,30 @@ fn negotiate(v: &str) -> &'static str {
 }
 
 impl Server {
+    /// A server for `root`, loading its config the way `krate mcp` does.
     pub fn new(root: PathBuf) -> Server {
+        let dir = root.to_string_lossy().into_owned();
+        let load = move || {
+            krate_config::cli::load_command(&krate_config::cli::Invocation::from_process(vec![
+                "mcp".into(),
+                dir.clone(),
+            ]))
+            .map(|l| l.config)
+        };
+        let config = load().ok();
+        Server::with_options(Options {
+            root,
+            config,
+            reload: Some(Box::new(load)),
+            ..Default::default()
+        })
+    }
+
+    pub fn with_options(opts: Options) -> Server {
         let catalog: Value = serde_json::from_str(CATALOG).unwrap_or_else(|_| json!({}));
         Server {
-            service: tools::Service::new(root.clone()),
-            root,
+            root: opts.root.clone(),
+            service: service::Service::new(opts),
             catalog,
         }
     }

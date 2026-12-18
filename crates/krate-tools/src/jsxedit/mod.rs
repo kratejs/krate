@@ -6,7 +6,7 @@
 
 mod edit;
 mod extract;
-mod index;
+pub(crate) mod index;
 mod inspect;
 
 use serde::Serialize;
