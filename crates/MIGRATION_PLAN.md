@@ -1541,31 +1541,171 @@ Method:
     the server; docs-plugin content edits and lost events drop every
     page.
 
-### Stage 11: Plugins (JS + WASM), Quality Checks, Deploy & Media
-- **Crates:** `krate-build`.
-- **Go reference:** `internal/plugin`, `internal/check`, `internal/deploy`,
-  `internal/ogimage`, `internal/scene3d`.
-- **Dependencies:** `rquickjs`, `wasmtime` (or `wasmi`).
-- **Scope:**
-  - JS plugin lifecycle hooks via `rquickjs` + optional WASM plugin host.
-  - `krate check` / `krate fix` (SEO, accessibility, duplicate title/description
-    warnings, broken links, budgets).
-  - Deploy adapters (Cloudflare, Vercel, Netlify, Node standalone, Docker),
-    `ogimage`, `scene3d`.
-- **Exit gate:** `krate-rs check` matches Go `krate check` diagnostics on
-  `examples/`, `packages/web`, and `standalone-control.mjs`.
+### Stage 11: Plugins (JS + WASM), Quality Checks, Deploy & Media (Partly met)
+- **Crates and layout:** `krate-build` (`plugins/`, `check/`, `deploy/`),
+  `krate-jseval` (`Session`), `krate-tools` (`fix/`), `krate-cli`
+  (`check`, `fix`, `deploy`). Plugins, checks and deploy sit in
+  `krate-build` because the build runs them (hooks during the build, the
+  `checks` gates before publication, deploy after it); `krate fix` is a
+  source codemod and lives with the other source tools in `krate-tools`.
+- **Go reference:** `internal/plugin`, `internal/pluginapi`,
+  `internal/check`, `internal/fix`, `internal/deploy`, `internal/ogimage`,
+  `internal/scene3d`.
+- **Design:**
+  - JS plugins (`plugins/`): each module (`plugins[].module`, and
+    `markdown.plugins`, which the config turns into
+    `markdown-transform-<n>` plugins) is loaded once per worker into a
+    `krate_jseval::Session`: a QuickJS runtime that keeps the module and
+    a driver loaded and calls `__krateInvoke(hook, options)` per hook. The
+    module graph is resolved and compiled by krate-jseval (oxc), not
+    bundled. Sessions are not `Send`, so a pool of worker threads (up to
+    8, started on the first call) owns them; page workers queue calls.
+    The `krate` object (root, outDir, pagesDir, dev, pages, version,
+    config, resolveFile/readFile/emitFile/writeFileToRoot/injectHead/
+    injectCSS/log/warn) and the result object match Go; capability
+    failures throw a catchable TypeError with Go's message; per-call
+    state never leaks between calls. Path rules (`plugins/api.rs`, Go's
+    pluginapi): lexical and symlink escape checks, node_modules
+    resolution through oxc_resolver.
+  - Hooks in the build: BeforeBuild and GenerateRoutes before planning
+    (generated TSX pages join the routes; plugin route pages are written
+    into the staged output); AfterParse before a page compiles;
+    AfterRender on the page's own HTML (the renderer reports the byte range
+    the page instance wrote inside its layouts, so the edit lands where
+    Go's does), then AfterMarkdownParse for .md/.mdx pages; AfterPage in
+    the document hook; AfterBuild before the manifest. Docs pages get the
+    `markdown.plugins` transforms per Markdown segment, as in Go.
+    Injected CSS becomes one shared `/_krate/plugin.<hash>.css` per
+    distinct text (Go appends it to every page's CSS). Markup a hook adds
+    around the page's HTML is bracketed by `<!--krate:plugin-->` comments
+    and the runtime's adoption cursor passes over them (the one
+    packages/runtime change of this stage), so hydration keeps it. The
+    page cache is off when a plugin has a per-page hook. Hook failures are
+    build errors naming the hook, page and plugin.
+  - WASM plugins: Go has no WASM plugin host (its compiled plugins were
+    Go subprocesses, removed by principle 5), so none is added and no
+    wasmtime/wasmi dependency is taken.
+  - Checks (`check/`): the 23 built-in rules over html5ever's parse
+    (scraper), parsed and checked per page on rayon, the site-wide
+    duplicate title/description rule, custom JS rules in sessions on
+    worker threads, Go's report format and fail-on. `krate-rs build` runs
+    the configured gates over the staged output before publishing (a
+    failing gate keeps the previous output); `krate-rs check` builds,
+    then checks the published output with the defaults when `checks` is
+    absent; `--no-build` checks the output as it is. Page weights come
+    from the build's own page records (all scripts the page loads, its
+    entry, its island chunks, its stylesheets).
+  - Fix (`krate-tools/fix`): the four safe rewrites (KR5002, KR5005,
+    KR5007, KR7125) on the oxc AST with Go's positions, report and
+    idempotence; `plan_with_codes`, `plan_file` and `apply_file` back MCP.
+  - Deploy (`deploy/`): netlify and cloudflare (`_redirects`,
+    `_headers`, the 100-rule Cloudflare cap), vercel (`vercel.json`),
+    gh-pages (`.nojekyll`, root 404) and docker (the same multi-stage
+    Dockerfile; the image runs `krate start`). Immutable Cache-Control
+    rules come from the output's hashed names (one shared matcher,
+    `krate_config::paths::is_hashed_asset`, also used by krate-serve), so
+    `/assets/*` is one rule where Go lists files. The node target serves
+    the output with `krate start` (the Rust server).
+- **Exit gate results (2026-12-18):**
+  - Plugins: met for every hook but AfterParse's AST. Go's JS plugin
+    tests pass (11 tests, including the pool leak, traversal and
+    catchable-error cases). examples builds `demo/hello`; the plugin
+    output matches Go's: the BeforeBuild notice (44 pages), AfterBuild
+    stats, banner inside `<main>`, generator meta, CSS, Markdown marker
+    on the same 10 pages; the output file set equals Go's minus the two
+    Go-component pages. The examples browser test hydrates with the
+    plugin running.
+  - Check: met for the rules. On examples, the Rust rules over Go's own
+    output report Go's 126 findings exactly; over the standalone control
+    fixture both report the same 20. On Rust output the findings that
+    differ come from page DOM or weight differences: React `useId` ids
+    repeated across components (react-demo `radix-P0-0` x3), CSS-signal
+    labels whose `for` differs from their radio's `id` (web
+    /demos/css-signals: the IR evaluates `const id = useId()` per use),
+    and larger JS on web docs pages (the page entry carries the Markdown
+    HTML: docs/guides/compatibility 216 KB entry against Go's 18.7 KB).
+    All three are Stage 4/6/8 defects found by these gates, not check
+    differences.
+  - Fix: met. A fixture with every rewrite: identical dry-run report and
+    identical files after --apply. On examples both find no fix; Go skips
+    3 files its parser rejects, oxc parses them.
+  - Deploy: met for netlify, cloudflare, vercel, gh-pages and docker
+    (the same `_redirects`, `vercel.json` routes and Dockerfile by
+    meaning; the Docker image built from the Rust Dockerfile booted,
+    `/healthz` 200). The node target boots (`krate-rs start`: pages, API
+    routes, redirects). Not met: the serverless function output of
+    vercel/netlify/cloudflare for sites with server features, and Go's
+    portable Node `server.mjs` (krate-rs refuses those targets with a
+    message naming the alternatives).
+  - Not ported: ogimage (the Rust build has no metadata routes yet,
+    which are its only callers) and scene3d (a build-time optimisation of
+    `@krate/3d` scenes; without it the runtime Canvas renders them).
+    AfterParse gets the page path but not Go's kind-tagged AST document,
+    and an `ast` result is an error.
+- **Dependencies added:** `scraper` (already a dev-dependency; now the
+  checks' HTML5 parser), `krate-jseval` and `oxc_resolver` in krate-build.
 
-### Stage 12: Developer Tooling (`migrate`, `jsxedit`, `mcp`, `inspect`, `doctor`)
-- **Crates:** `krate-tools`, `krate-cli`.
-- **Go reference:** `internal/migrate`, `internal/jsxedit`, `internal/mcp`.
-- **Scope:**
-  - `krate migrate` codemods rewritten on `oxc_parser` + `oxc_traverse`
-    (Next.js App/Pages Router, Vite, Google Font self-hosting, `next/*` shims).
-  - Structural `jsx_edit` (with `includeSources` dry-run preview, import
-    conflict guards, CRLF preservation).
-  - `krate mcp` server, `inspect`, `doctor`, `explain`, `info`, `clean`, `init`.
-- **Exit gate:** Re-run migration suite on all 5 OSS apps + `jsx_edit` and MCP
-  regression tests.
+### Stage 12: Developer Tooling (`migrate`, `jsxedit`, `mcp`, `inspect`, `doctor`) (Partly met)
+- **Crates and layout:** `krate-tools` (`jsxedit/`, `mcp/`, `fix/`),
+  `krate-cli` (`mcp`, `explain`, `clean`, `info`, `doctor`, `inspect`,
+  `init`).
+- **Design:**
+  - jsxedit: the oxc AST is turned into an owned JSX index (elements with
+    tag, attributes and their value kinds, children, parent, `.map` and
+    conditional context, dyn roots, enclosing component; imports; top
+    level names) so edits work on byte offsets after the arena is gone.
+    Ops splice the source, re-parse after every op and refuse a result
+    that does not parse; CRLF files stay CRLF; import merges guard
+    against names bound near the element (oxc visitor with Go's scope
+    rules) and type-only imports are treated as erased, as in Go;
+    extractComponent moves self-contained subtrees with their imports.
+  - MCP: JSON-RPC 2.0 over stdio with Go's protocol surface. The catalog
+    (50 tools, 5 resources, 2 templates, 13 prompts and the instructions)
+    is the one Go advertises, kept as data (`mcp/catalog.json`). Ported
+    tools: list_files, read_file, read_files, search_project,
+    explain_diagnostic, apply_safe_fixes, check, jsx_inspect, jsx_edit
+    (dry run, includeSources, apply) and undo, with Go's policy (default
+    deny list, `.krate/mcp.json`), result shapes and transactions
+    (backups under `.krate/mcp/transactions`).
+- **Exit gate results (2026-12-18):**
+  - jsx_edit: met. Go's 22 golden edits and 11 error cases pass
+    unchanged, plus the inspect test.
+  - MCP: met for the ported surface. The same 24 requests (initialize,
+    the lists, ping, unknown method and tool, the file, search,
+    diagnostic, fix and JSX tools) sent to both servers over stdio on
+    examples give identical responses (24/24). Not met: the other 40
+    tools return a tool error naming the ported ones; resources/read and
+    prompts/get are not served; `--http` is refused.
+  - CLI: explain matches Go byte for byte (code forms, unknown codes,
+    --json); clean removes the same directories with the same guards;
+    info and doctor report the Rust toolchain where Go reported Go (Go
+    components and API routes are gone); doctor --fix adds generated
+    directories to .gitignore; inspect lists the built routes with their
+    outputs (without Go's module dependency lists); init points at
+    create-krate-app as Go does. Not ported: `mcp install`.
+  - migrate: not met. Go's Next.js migrator (15.7k lines of heuristics:
+    App and Pages Router conversion, next-auth, contentlayer, Google font
+    self-hosting, Tailwind v3 advice, next.config translation) is not
+    ported; `krate-rs migrate` is not available. Go has no Vite migrator
+    (it refuses non-Next projects), so the Vite apps below are refused by
+    both. The five OSS apps are recorded with Go's results so the port
+    can be gated on them:
+
+| App | Repo @ SHA | Kind | Go migrate | Go build | Rust build |
+| --- | --- | --- | --- | --- | --- |
+| taxonomy | github.com/shadcn-ui/taxonomy @ 298a8857c7128a0d121e7f699dfd729f23b3966d | App Router (+pages) | plan 68 files, 24 blockers; applied | OSS_TAXONOMY_GO | OSS_TAXONOMY_RS |
+| site | github.com/leerob/site @ c9893c6bf4a53d21adf1df5bd4e0ca691a7eafc3 | App Router (Next 16) | plan 21 files, 5 blockers; applied | OSS_SITE_GO | OSS_SITE_RS |
+| hyper-site | github.com/vercel/hyper-site @ fa4fd463de191d17a1f2e72f86c5adc49ad46160 | Pages Router | plan 27 files, 11 blockers; applied | OSS_HYPER_GO | OSS_HYPER_RS |
+| racing-game | github.com/pmndrs/racing-game @ 7816a5d954b75e6ad853ae4e4f0cbbd628072643 | Vite | refused: not a Next.js project | - | - |
+| drawdb | github.com/drawdb-io/drawdb @ 0810a39b25759de124ad552b7fc6d94557323979 | Vite | refused: not a Next.js project | - | - |
+
+- **Dependencies added:** `regex`, `sha2`, `base64` (all already in the
+  workspace) for MCP search, hashes and cursors; `oxc_str` for oxc string
+  values.
+
+### Stages 11 and 12: speed (release builds, same input, median of 5)
+
+SPEED_TABLE
 
 ### Stage 13: Native Desktop Runtime (`krate-native`) & Cutover
 - **Crates:** `krate-native`, `krate-cli`, `packages/core`, `scripts/`.

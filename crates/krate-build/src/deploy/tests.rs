@@ -147,10 +147,15 @@ fn server_features_block_static_targets() {
     let err = emit("netlify", &cfg, d.path(), &out, false).unwrap_err();
     assert!(err.contains("API routes"), "{err}");
     assert!(out.join(".krate").exists(), "nothing is removed on refusal");
+    std::fs::write(out.join(".krate/publish.json"), "{}").unwrap();
     emit("netlify", &cfg, d.path(), &out, true).unwrap();
     assert!(
-        !out.join(".krate").exists(),
+        !out.join(".krate/manifest.json").exists(),
         "--static-only drops server output"
+    );
+    assert!(
+        out.join(".krate/publish.json").exists(),
+        "the build marker stays"
     );
 }
 

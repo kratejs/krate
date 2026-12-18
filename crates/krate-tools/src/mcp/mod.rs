@@ -9,6 +9,7 @@
 //! tools ported so far are answered with Go's result shapes; the others
 //! return a tool error that names them (see `tools::PORTED`).
 
+pub mod install;
 mod policy;
 mod tools;
 

@@ -153,11 +153,23 @@ pub fn emit(
             features.join(", ")
         ));
     }
-    // Server-only output never goes to a static host.
+    // Server-only output never goes to a static host. The file list of
+    // the build (`publish.json`, no server data) stays: the next build
+    // recognises its own output by it and replaces it.
     let internal = out_dir.join(".krate");
-    if internal.exists() {
-        std::fs::remove_dir_all(&internal)
-            .map_err(|e| format!("removing server-only artifacts {}: {e}", internal.display()))?;
+    if let Ok(rd) = std::fs::read_dir(&internal) {
+        for e in rd.flatten() {
+            if e.file_name() == "publish.json" {
+                continue;
+            }
+            let p = e.path();
+            let res = if e.file_type().is_ok_and(|t| t.is_dir()) {
+                std::fs::remove_dir_all(&p)
+            } else {
+                std::fs::remove_file(&p)
+            };
+            res.map_err(|err| format!("removing server-only artifacts {}: {err}", p.display()))?;
+        }
     }
     match target {
         "netlify" | "cloudflare" => {
