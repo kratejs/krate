@@ -569,6 +569,10 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         })?;
     let manifest =
         RuntimeManifest::parse(&manifest_text).map_err(|e| vec![Diagnostic::error(e)])?;
+    let manifest = match std::fs::read_to_string(cfg.runtime_dist.join("index.js")) {
+        Ok(index) => manifest.with_index(&index),
+        Err(_) => manifest,
+    };
 
     let tiers = Arc::new(
         TierAnalyzer::new(cfg.resolver.clone(), cfg.react_islands.clone())
