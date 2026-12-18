@@ -628,8 +628,24 @@ impl DevSession {
     /// Every page `krate build` would build (`krate dev --eager`, the
     /// idle warm-up, the sitemap and Pagefind).
     pub fn all_targets(&self) -> Vec<Target> {
+        use rayon::prelude::*;
+        // Each route parses its page module: in parallel, in route order.
+        let per_route: Vec<Vec<Target>> = self
+            .routes()
+            .par_iter()
+            .map(|r| self.route_targets(r))
+            .collect();
+        let mut out: Vec<Target> = per_route.into_iter().flatten().collect();
+        let mut seen = BTreeSet::new();
+        out.retain(|t| seen.insert(t.key.clone()));
+        out
+    }
+
+    /// The targets of one route (`all_targets`).
+    fn route_targets(&self, r: &RouteFile) -> Vec<Target> {
         let mut out = Vec::new();
-        for r in self.routes() {
+        {
+            let r = r.clone();
             match r.kind {
                 PageKind::Status(code) => {
                     if let Some(t) = self.status_target(code, &r.pattern)
@@ -650,7 +666,7 @@ impl DevSession {
                         if let Some(t) = self.target(&r, &r.pattern, params) {
                             out.push(t);
                         }
-                        continue;
+                        return out;
                     }
                     if let Some(paths) = self.listed(&r).as_ref() {
                         for p in paths {
@@ -663,8 +679,6 @@ impl DevSession {
                 }
             }
         }
-        let mut seen = BTreeSet::new();
-        out.retain(|t| seen.insert(t.key.clone()));
         out
     }
 
@@ -678,6 +692,13 @@ impl DevSession {
     /// Builds pages in one bundler run (`--eager`): their client code is
     /// split into chunks across pages, as `krate build` does.
     pub fn build_set(&self, targets: &[Target]) -> Vec<Result<Built, Failed>> {
+        self.build_set_in(targets, false)
+    }
+
+    /// `build_set`, writing straight into the output directory when
+    /// `direct` (`--eager` builds before the server listens, so no reader
+    /// can see a half-written file).
+    pub fn build_set_in(&self, targets: &[Target], direct: bool) -> Vec<Result<Built, Failed>> {
         let t0 = Instant::now();
         let fail_all = |diagnostics: Vec<Diagnostic>| -> Vec<Result<Built, Failed>> {
             targets
@@ -704,8 +725,14 @@ impl DevSession {
             return fail_all(load_errors);
         }
         let n = self.seq.fetch_add(1, Ordering::Relaxed);
-        let staging = self.staging.join(format!("{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&staging);
+        let staging = if direct {
+            self.out.clone()
+        } else {
+            self.staging.join(format!("{}-{n}", std::process::id()))
+        };
+        if !direct {
+            let _ = std::fs::remove_dir_all(&staging);
+        }
         let recorder = Arc::new(Recorder {
             inner: shared.cache.clone(),
             inputs: Mutex::default(),
@@ -721,6 +748,10 @@ impl DevSession {
             cache: shared.cache.clone(),
             highlighter: shared.highlighter.clone(),
             heads: Mutex::default(),
+            body_end: targets
+                .iter()
+                .map(|t| (t.key.clone(), self.client_tag(t)))
+                .collect(),
         });
         let mut app = self.base.clone();
         app.out_dir = staging.clone();
@@ -757,7 +788,9 @@ impl DevSession {
         let output = match output {
             Ok(o) => o,
             Err(d) => {
-                let _ = std::fs::remove_dir_all(&staging);
+                if !direct {
+                    let _ = std::fs::remove_dir_all(&staging);
+                }
                 return fail_all(d);
             }
         };
@@ -788,18 +821,14 @@ impl DevSession {
             .iter()
             .map(|p| (p.html_file.as_str(), p))
             .collect();
-        // Documents get the dev client; everything else moves as it is.
-        let mut docs: BTreeMap<String, String> = BTreeMap::new();
-        for t in targets {
-            if built.contains_key(t.key.as_str()) {
-                docs.insert(t.key.clone(), self.client_tag(t));
-            }
-        }
+        // Documents carry the dev client already (the document hook).
         let tp = Instant::now();
-        if let Err(e) = publish(&staging, &self.out, &docs) {
-            extra_errors.push(Diagnostic::error(format!("publishing the page: {e}")));
+        if !direct {
+            if let Err(e) = publish(&staging, &self.out, &BTreeMap::new()) {
+                extra_errors.push(Diagnostic::error(format!("publishing the page: {e}")));
+            }
+            let _ = std::fs::remove_dir_all(&staging);
         }
-        let _ = std::fs::remove_dir_all(&staging);
         if std::env::var_os("KRATE_DEV_TIMINGS").is_some() {
             eprintln!("  publish {:?}", tp.elapsed());
         }

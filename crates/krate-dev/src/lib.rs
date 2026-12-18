@@ -244,8 +244,16 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
         .map(|(_, f)| f.clone())
         .chain(sources.middleware.iter().cloned())
         .collect();
+    let tp = Instant::now();
     let sidecar =
         !server.api.is_empty() || server.middleware.is_some() || session.any_request_time();
+    if std::env::var_os("KRATE_DEV_TIMINGS").is_some() {
+        eprintln!(
+            "  startup {:?}, page analysis {:?}",
+            t0.elapsed(),
+            tp.elapsed()
+        );
+    }
     let hub = Arc::new(hub::Hub::default());
     let slots = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 8));
     let site = DevSite::new(

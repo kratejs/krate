@@ -1204,21 +1204,33 @@ impl Inner {
     pub async fn build_eagerly(self: &Arc<Self>) -> (usize, usize) {
         let session = self.session.clone();
         let (targets, results, digests) = tokio::task::spawn_blocking(move || {
+            let t0 = Instant::now();
             let targets = session.all_targets();
-            let results = session.build_set(&targets);
+            let t1 = Instant::now();
+            let results = session.build_set_in(&targets, true);
+            let t2 = Instant::now();
             // Pages share most inputs: read each file once.
             let files: BTreeSet<PathBuf> = results
                 .iter()
                 .filter_map(|r| r.as_ref().ok())
                 .flat_map(|b| b.inputs.iter().cloned())
                 .collect();
+            use rayon::prelude::*;
             let digests: HashMap<PathBuf, Option<blake3::Hash>> = files
-                .into_iter()
+                .into_par_iter()
                 .map(|p| {
                     let d = std::fs::read(&p).ok().map(|b| blake3::hash(&b));
                     (p, d)
                 })
                 .collect();
+            if std::env::var_os("KRATE_DEV_TIMINGS").is_some() {
+                eprintln!(
+                    "  eager: plan {:?}, build {:?}, digests {:?}",
+                    t1 - t0,
+                    t2 - t1,
+                    t2.elapsed()
+                );
+            }
             (targets, results, digests)
         })
         .await

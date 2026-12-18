@@ -18,6 +18,7 @@ krate-build.workspace = true
 krate-config.workspace = true
 krate-diag.workspace = true
 krate-serve.workspace = true
+rayon = "1"
 notify = { version = "9", default-features = false }
 serde.workspace = true
 serde_json.workspace = true

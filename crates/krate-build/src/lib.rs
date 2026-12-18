@@ -465,6 +465,7 @@ impl Builder {
             cache: build_cache.clone(),
             highlighter: highlighter.clone(),
             heads: Mutex::default(),
+            body_end: BTreeMap::new(),
         });
         app.out_dir = staging.clone();
         app.publish = false;
@@ -1391,6 +1392,8 @@ struct Hooks {
     /// Final heads by HTML file (for the sitemap's noindex check).
     heads: Mutex<BTreeMap<String, String>>,
     highlighter: Arc<krate_highlight::Registry>,
+    /// Markup added before `</body>` by HTML file (the dev client).
+    body_end: BTreeMap<String, String>,
 }
 
 impl PageHooks for Hooks {
@@ -1430,7 +1433,13 @@ impl PageHooks for Hooks {
             lang: planned.and_then(|p| p.lang.as_deref()),
         };
         let head = self.shell.head(doc.heads, &info);
-        let html = self.shell.document(&head, &info, doc);
+        let mut html = self.shell.document(&head, &info, doc);
+        if let Some(tags) = self.body_end.get(&page.html_file) {
+            match html.rfind("</body>") {
+                Some(i) => html.insert_str(i, tags),
+                None => html.push_str(tags),
+            }
+        }
         self.heads
             .lock()
             .expect("heads")
