@@ -1378,9 +1378,14 @@ export function cssScope(scope, d, token, props, label) {
     }
     return null;
   };
-  scope.$radio = (v) => {
+  // The first kind of part that asks for an option's input renders it: a
+  // trigger, or the panel of an option no trigger rendered before it.
+  const owners = new Map();
+  const input = (v, panel) => {
     const o = opt(v);
-    if (o === undefined || k === 'toggle') return null;
+    if (o === undefined || k === 'toggle' || (panel && o === '' && k === 'group')) return null;
+    if (!owners.has(o)) owners.set(o, panel);
+    if (owners.get(o) !== panel) return null;
     if (initial === undefined) initial = o;
     let a;
     if (choice) {
@@ -1392,6 +1397,8 @@ export function cssScope(scope, d, token, props, label) {
     }
     return a;
   };
+  scope.$radio = (v) => input(v, false);
+  scope.$own = (v) => input(v, true);
   const label_ = (v, alt) => {
     const o = opt(v);
     if (o === undefined) return null;

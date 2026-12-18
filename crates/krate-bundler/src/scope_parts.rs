@@ -310,7 +310,10 @@ fn markup(el: &JSXElement<'_>, part: &Part<'_>, text: &str) -> String {
             } else {
                 format!("<{tag} {{...{h}.$panel({arg})}}{rest} />")
             };
-            format!("<div class={{{h}.$wrap({arg})}}>{inner}</div>")
+            // An option only a panel uses gets its input here.
+            format!(
+                "<>{{{h}.$own({arg}) && <input {{...{h}.$own({arg})}} />}}<div class={{{h}.$wrap({arg})}}>{inner}</div></>"
+            )
         }
     }
 }
@@ -596,6 +599,13 @@ export function Content(props: { value?: string; children?: any }) {
         assert!(
             out.contains(
                 "<div class={tab.$wrap(props.value)}><div {...tab.$panel(props.value)} class=\"c\">"
+            ),
+            "{out}"
+        );
+        // A panel renders its option's radio when no trigger did.
+        assert!(
+            out.contains(
+                "{tab.$own(props.value) && <input {...tab.$own(props.value)} />}<div class={tab.$wrap"
             ),
             "{out}"
         );

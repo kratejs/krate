@@ -94,6 +94,19 @@ fn steps() -> BTreeMap<&'static str, serde_json::Value> {
                 { "eval": "document.querySelectorAll('.md-content .krate-code-block pre.chroma').length > 0", "is": true }
             ]),
         ),
+        // A Sheet with no trigger opens and closes through openOverlay and
+        // closeOverlay: its content's option has a radio. The page's
+        // default-open dialog is modal (a click outside it only closes
+        // it, as in Go), so it is closed first.
+        (
+            "/overlay-control/",
+            serde_json::json!([
+                { "eval": "document.querySelector('#imp [role=dialog]').checkVisibility()", "is": false },
+                { "eval": "(document.querySelector('#default-open [data-ka=c]').click(), document.querySelector('#default-open [role=dialog]').checkVisibility())", "is": false },
+                { "eval": "(document.querySelector('#imp-open').click(), document.querySelector('#imp [role=dialog]').checkVisibility())", "is": true },
+                { "eval": "(document.querySelector('#imp-close').click(), document.querySelector('#imp [role=dialog]').checkVisibility())", "is": false }
+            ]),
+        ),
         (
             "/markdown-demo/",
             serde_json::json!([

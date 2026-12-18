@@ -47,6 +47,9 @@ struct Instance<'a> {
     initial: Option<String>,
     flags: Vec<String>,
     label: Option<String>,
+    /// Which part renders each option's input: a trigger (false) or, for
+    /// an option no trigger rendered before it, its panel (true).
+    owners: Vec<(String, bool)>,
     state: Shared<'a>,
 }
 
@@ -151,6 +154,46 @@ impl Instance<'_> {
     fn choice_like(&self) -> bool {
         self.d.kind == "choice" || self.d.kind == "group"
     }
+
+    /// Whether the part (a panel or not) renders the input of option `o`:
+    /// the first kind of part that asks owns it, so an option only a panel
+    /// uses still gets the input that opens it.
+    fn owns(&mut self, o: &str, panel: bool) -> bool {
+        match self.owners.iter().find(|(x, _)| x == o) {
+            Some((_, p)) => *p == panel,
+            None => {
+                self.owners.push((o.to_owned(), panel));
+                true
+            }
+        }
+    }
+
+    /// The hidden input of option `o`: a radio of a choice or group, a
+    /// checkbox of flags.
+    fn input(&mut self, o: &str, out: &mut Vec<(&'static str, Attr)>) {
+        let c = self.d.class.clone();
+        self.record(o);
+        if self.initial.is_none() {
+            self.initial = Some(o.to_owned());
+        }
+        if self.choice_like() {
+            out.push(("type", Attr::S("radio".into())));
+            out.push(("class", Attr::S(format!("krc-h {c}-r-{}", san(o)))));
+            out.push(("name", Attr::S(format!("{}-r", self.token))));
+            out.push(("id", Attr::S(self.radio_id(o))));
+            out.push(("value", Attr::S(o.to_owned())));
+            self.hidden(out);
+            out.push(("checked", Attr::B(self.current() == Some(o))));
+        } else {
+            out.push(("type", Attr::S("checkbox".into())));
+            out.push(("class", Attr::S(format!("krc-h {c}-c-{}", san(o)))));
+            out.push(("name", Attr::S(self.check_id(o))));
+            out.push(("id", Attr::S(self.check_id(o))));
+            out.push(("value", Attr::S(o.to_owned())));
+            self.hidden(out);
+            out.push(("checked", Attr::B(self.flags.iter().any(|f| f == o))));
+        }
+    }
 }
 
 /// A method of the scope object.
@@ -214,34 +257,18 @@ impl<'a> HostFunction<'a> for Method<'a> {
                 }
                 _ => return Ok(Value::Null),
             },
-            "$radio" => {
+            "$radio" | "$own" => {
                 let Some(o) = option(&a0) else {
                     return Ok(Value::Null);
                 };
-                if inst.d.kind == "toggle" {
+                let panel = self.name == "$own";
+                if inst.d.kind == "toggle"
+                    || (panel && o.is_empty() && inst.d.kind == "group")
+                    || !inst.owns(&o, panel)
+                {
                     return Ok(Value::Null);
                 }
-                inst.record(&o);
-                if inst.initial.is_none() {
-                    inst.initial = Some(o.clone());
-                }
-                if inst.choice_like() {
-                    out.push(("type", s("radio")));
-                    out.push(("class", Attr::S(format!("krc-h {c}-r-{}", san(&o)))));
-                    out.push(("name", Attr::S(format!("{}-r", inst.token))));
-                    out.push(("id", Attr::S(inst.radio_id(&o))));
-                    out.push(("value", Attr::S(o.clone())));
-                    inst.hidden(&mut out);
-                    out.push(("checked", Attr::B(inst.current() == Some(o.as_str()))));
-                } else {
-                    out.push(("type", s("checkbox")));
-                    out.push(("class", Attr::S(format!("krc-h {c}-c-{}", san(&o)))));
-                    out.push(("name", Attr::S(inst.check_id(&o))));
-                    out.push(("id", Attr::S(inst.check_id(&o))));
-                    out.push(("value", Attr::S(o.clone())));
-                    inst.hidden(&mut out);
-                    out.push(("checked", Attr::B(inst.flags.contains(&o))));
-                }
+                inst.input(&o, &mut out);
             }
             "$label" | "$alt" => {
                 let Some(o) = option(&a0) else {
@@ -437,12 +464,14 @@ pub(super) fn decorate<'a>(
         initial,
         flags,
         label,
+        owners: Vec::new(),
         state: state.clone(),
     }));
     for name in [
         "$root",
         "$sentinel",
         "$radio",
+        "$own",
         "$label",
         "$alt",
         "$cls",
