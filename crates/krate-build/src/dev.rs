@@ -107,6 +107,35 @@ pub struct Built {
     /// Bytes of the files the page owns (its document and server bundle).
     pub bytes: usize,
     pub elapsed: Duration,
+    /// What the page read from the content collections (`None` without
+    /// collections).
+    pub content: Option<PageContent>,
+}
+
+/// A page's collection reads, for narrowing a collection edit to the
+/// pages it changes.
+#[derive(Clone, Debug)]
+pub struct PageContent {
+    /// The page's and its `generateStaticParams`' reads.
+    pub reads: content::Reads,
+    /// [`content::Content::digest`] of the reads when it was built.
+    pub digest: String,
+    /// Client code imports `krate/content`: the browser module carries
+    /// whole collections, so any collection edit changes the page.
+    pub wide: bool,
+}
+
+/// Whether a source file imports the content module.
+fn imports_content(p: &Path) -> bool {
+    let code = matches!(
+        p.extension().and_then(|e| e.to_str()),
+        Some("ts" | "tsx" | "js" | "jsx" | "mjs" | "mts" | "mdx")
+    );
+    code && std::fs::read_to_string(p).is_ok_and(|s| {
+        content::SPECIFIERS
+            .iter()
+            .any(|spec| s.contains(&format!("\"{spec}\"")) || s.contains(&format!("'{spec}'")))
+    })
 }
 
 /// A page that did not build.
@@ -259,6 +288,17 @@ impl DevSession {
     pub fn reload_shared(&self) {
         *self.shared.lock().expect("shared") = None;
         self.listed.lock().expect("listed").clear();
+    }
+
+    /// The content collections as loaded now (loads them).
+    pub fn content(&self) -> Option<Arc<content::Content>> {
+        self.shared().ok()?.content.clone()
+    }
+
+    /// The docs plugin's content directory, when the plugin is on.
+    pub fn docs_dir(&self) -> Option<PathBuf> {
+        docs::DocsOptions::from_config(&self.builder.config)
+            .map(|o| self.builder.root.join(&o.content_dir))
     }
 
     /// Whether the first build's state is loaded.
@@ -838,6 +878,16 @@ impl DevSession {
                             .with_span(t.route.source.to_string_lossy(), 0, 0),
                     );
                 }
+                let content = shared.provider.as_ref().map(|p| {
+                    let mut reads = p.reads(&t.key);
+                    reads.extend(&p.reads(&format!("params:{}", t.route.source.display())));
+                    PageContent {
+                        digest: p.content.digest(&reads),
+                        reads,
+                        wide: !b.scripts.is_empty()
+                            && page_inputs.iter().any(|f| imports_content(f)),
+                    }
+                });
                 Ok(Built {
                     key: t.key.clone(),
                     path: t.path.clone(),
@@ -858,6 +908,7 @@ impl DevSession {
                     head: heads.get(&t.key).cloned().unwrap_or_default(),
                     bytes: bytes + t.key.len(),
                     elapsed,
+                    content,
                 })
             })
             .collect()

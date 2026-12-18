@@ -836,3 +836,103 @@ async fn the_overlay_api_answers_like_go() {
     assert_eq!(r.status, 403);
     dev.stop().await;
 }
+
+/// A collection entry edit drops only the pages that read what changed
+/// (Stage 8's per-page reads), not every page.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn collection_edits_drop_only_the_pages_that_read_them() {
+    if !prerequisites() {
+        return;
+    }
+    let post = |title: &str, body: &str| format!("---\ntitle: {title}\n---\n\n{body}\n");
+    let dir = project(&[
+        (
+            "krate.config.ts",
+            r#"export default {content:{posts:{dir:"src/content/posts",schema:{title:{type:"string",required:true}}}}}"#,
+        ),
+        ("src/content/posts/a.md", &post("Alpha", "alpha body")),
+        ("src/content/posts/b.md", &post("Beta", "beta body")),
+        (
+            "src/pages/index.tsx",
+            "import { getCollection } from 'krate/content';\nexport default function Home() { return <ul>{getCollection('posts').map(p => <li>{p.data.title}</li>)}</ul>; }\n",
+        ),
+        (
+            "src/pages/posts/[slug].tsx",
+            "import { getCollection } from 'krate/content';\nexport function generateStaticParams() { return getCollection('posts').map(p => ({ slug: p.slug })); }\nexport default function Post({ params }: { params: { slug: string } }) { const p = getCollection('posts').find(x => x.slug === params.slug); return <article><p>{p ? p.body : 'none'}</p></article>; }\n",
+        ),
+        (
+            "src/pages/about.tsx",
+            "export default function About() { return <main>about</main>; }\n",
+        ),
+    ]);
+    let root = dir.path().canonicalize().unwrap();
+    let dev = Dev::start_with(&root, |o| {
+        let opts = krate_config::LoadOptions {
+            command: "dev".into(),
+            mode: "development".into(),
+            ..Default::default()
+        };
+        o.config = krate_config::load_with(&o.root.to_string_lossy(), &opts)
+            .0
+            .expect("config");
+    })
+    .await;
+    assert!(dev.get("/").await.body.contains("Alpha"));
+    assert!(dev.get("/posts/a/").await.body.contains("alpha body"));
+    assert!(dev.get("/posts/b/").await.body.contains("beta body"));
+    assert!(dev.get("/about/").await.body.contains("about"));
+    let ready = || async {
+        let st = dev.state().await;
+        let mut keys: Vec<String> = st["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["state"] == "ready")
+            .map(|p| p["key"].as_str().unwrap().to_owned())
+            .collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(ready().await.len(), 4);
+
+    // One entry's body: only that post's page is dropped.
+    write(
+        &dev.root,
+        "src/content/posts/a.md",
+        &post("Alpha", "alpha edited"),
+    );
+    assert!(eventually(WAIT, || async { ready().await.len() == 3 }).await);
+    assert_eq!(
+        ready().await,
+        ["about/index.html", "index.html", "posts/b/index.html"]
+    );
+    assert!(dev.get("/posts/a/").await.body.contains("alpha edited"));
+
+    // A title: the list reads it; the post pages read bodies only.
+    write(
+        &dev.root,
+        "src/content/posts/b.md",
+        &post("Beta two", "beta body"),
+    );
+    assert!(
+        eventually(WAIT, || async {
+            !ready().await.contains(&"index.html".to_owned())
+        })
+        .await
+    );
+    assert!(dev.get("/").await.body.contains("Beta two"));
+    let r = ready().await;
+    assert!(r.contains(&"posts/b/index.html".to_owned()), "{r:?}");
+    assert!(r.contains(&"about/index.html".to_owned()), "{r:?}");
+
+    // A new entry: the list and the params change; it renders.
+    write(
+        &dev.root,
+        "src/content/posts/c.md",
+        &post("Gamma", "gamma body"),
+    );
+    assert!(eventually(WAIT, || async { dev.get("/").await.body.contains("Gamma") }).await);
+    assert!(dev.get("/posts/c/").await.body.contains("gamma body"));
+    assert!(ready().await.contains(&"about/index.html".to_owned()));
+    dev.stop().await;
+}

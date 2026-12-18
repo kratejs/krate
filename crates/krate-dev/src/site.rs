@@ -572,6 +572,17 @@ impl Inner {
             structural |= before != after;
             content |= !content_dirs.is_empty();
         }
+        // A collection entry edit: the collections are loaded again and
+        // only the pages whose reads now give other values are dropped
+        // (the docs plugin's content still drops every page).
+        let docs_dir = self.session.docs_dir();
+        let docs = docs_dir
+            .as_ref()
+            .is_some_and(|d| paths.iter().any(|p| p.starts_with(d)));
+        if content && !structural && !rescan && !docs {
+            self.collections_changed(&paths, list).await;
+            return;
+        }
         if structural || content {
             // Running builds may have planned against the old routes.
             for entry in self.entries.lock().expect("entries").map.values_mut() {
@@ -624,6 +635,52 @@ impl Inner {
         }
         if stale.is_empty() {
             return;
+        }
+        self.invalidate_keys(stale, list).await;
+    }
+
+    /// Collection entries changed: the pages that read other values now,
+    /// that embed collections in their client code or that read a changed
+    /// file are stale.
+    async fn collections_changed(self: &Arc<Self>, paths: &BTreeSet<PathBuf>, list: Vec<PathBuf>) {
+        for entry in self.entries.lock().expect("entries").map.values_mut() {
+            if let State::Building(f) = &mut entry.state {
+                f.dirty = true;
+            }
+        }
+        self.session.reload_shared();
+        self.resolved.lock().expect("resolved").clear();
+        let session = self.session.clone();
+        let content = tokio::task::spawn_blocking(move || session.content())
+            .await
+            .ok()
+            .flatten();
+        let stale: Vec<String> = self
+            .entries
+            .lock()
+            .expect("entries")
+            .map
+            .iter()
+            .filter(|(_, entry)| match &entry.state {
+                State::Ready(r) => {
+                    r.built.inputs.iter().any(|i| paths.contains(i))
+                        || match (&r.built.content, &content) {
+                            (Some(pc), Some(c)) => pc.wide || c.digest(&pc.reads) != pc.digest,
+                            (None, _) => false,
+                            (Some(_), None) => true,
+                        }
+                }
+                State::Failed(_) => true,
+                State::Building(_) => false,
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        if self.verbose {
+            self.hub.log(
+                "krate",
+                &format!("  collection edit: {} page(s) stale", stale.len()),
+                false,
+            );
         }
         self.invalidate_keys(stale, list).await;
     }
