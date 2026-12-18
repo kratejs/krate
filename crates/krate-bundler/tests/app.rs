@@ -769,3 +769,47 @@ export default function O() {
     build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
     assert_eq!(dist(), first, "a second build writes the same files");
 }
+
+/// A page that attaches no ref, binds no form control and persists no
+/// signal ships the runtime without them (refs.js, the form half of
+/// events.js, storage.js); a page that uses them keeps them.
+#[test]
+fn a_counter_ships_the_runtime_without_refs_forms_or_persistence() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let counter = r#"import { createSignal } from '@krate/runtime';
+export default function P() {
+  const [n, setN] = createSignal(0);
+  return <main><p id="n">{n()}</p><button onClick={() => setN(n() + 1)}>+</button></main>;
+}"#;
+    let marks = [
+        ("refs", "function commitRefs("),
+        ("forms", "function radioGroup("),
+        ("persist", "createSignal persist requires a key"),
+    ];
+    let shipped = |name: &str, page: &str| {
+        let root = project(name);
+        write(&root, "src/pages/index.tsx", page);
+        let cfg = config(&root);
+        build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+        let js = all_js(&cfg.out_dir);
+        assert!(js.contains("function krateOn("), "the event system stays");
+        marks
+            .iter()
+            .filter(|(_, m)| js.contains(m))
+            .map(|(k, _)| *k)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shipped("lean-counter", counter), Vec::<&str>::new());
+    let with_ref = counter.replace("<p id=\"n\">", "<p id=\"n\" ref={(e) => console.log(e)}>");
+    assert_eq!(shipped("lean-ref", &with_ref), ["refs"]);
+    let with_field = counter.replace(
+        "<button",
+        "<input value={String(n())} onInput={(e) => setN(Number(e.currentTarget.value))} /><button",
+    );
+    assert_eq!(shipped("lean-field", &with_field), ["forms"]);
+    let with_persist = counter.replace("createSignal(0)", "createSignal(0, { persist: 'n' })");
+    assert_eq!(shipped("lean-persist", &with_persist), ["persist"]);
+}

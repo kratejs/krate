@@ -32,6 +32,7 @@ pub mod defines;
 mod html_min;
 pub mod inline_actions;
 pub mod islands;
+mod lean_runtime;
 mod links;
 mod lints;
 mod metadata;

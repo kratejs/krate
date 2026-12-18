@@ -1010,8 +1010,10 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     }
     let client = if req.entries.is_empty() {
         BundleOutput::default()
-    } else {
+    } else if cfg.runtime_url.is_some() {
         bundle_cached(cfg, "client", &req, bundler, &compiler)?
+    } else {
+        bundle_lean(cfg, &req, bundler, &compiler, &facade_usage)?
     };
     diagnostics.extend(client.warnings.iter().cloned());
     timings.push(("client", t2.elapsed()));
@@ -1245,6 +1247,69 @@ fn bundle_cached(
         cache.store_bundle(name, &key, &out);
     }
     Ok(out)
+}
+
+/// The client bundle with the runtime features no client code uses left
+/// out (see [`crate::lean_runtime`]). Code the build only sees in the
+/// bundle (packages) is checked afterwards; when it uses a feature that
+/// was left out, the bundle is made again with it.
+fn bundle_lean(
+    cfg: &AppConfig,
+    req: &BundleRequest,
+    bundler: &dyn Bundler,
+    compiler: &ClientCompiler,
+    usage: &krate_renderer::runtime::RuntimeUsage,
+) -> Result<BundleOutput, Vec<Diagnostic>> {
+    use crate::lean_runtime as lean;
+    let mut used = lean::used_by_names(&usage.names);
+    for m in compiler.compiled().values() {
+        used.extend(lean::used_by(&m.client.code));
+        used.extend(m.client.client.iter().filter_map(|h| lean::used_by_helper(h)));
+    }
+    for (id, code) in &req.virtual_modules {
+        // The facade and the helpers are covered by the names above.
+        if id != krate_renderer::client::RUNTIME_SPECIFIER
+            && id != krate_renderer::client::CLIENT_SPECIFIER
+        {
+            used.extend(lean::used_by(code));
+        }
+    }
+    let dist = cfg.runtime_dist.canonicalize().unwrap_or(cfg.runtime_dist.clone());
+    for _ in 0..lean::ALL.len() {
+        let left: BTreeSet<lean::Feature> =
+            lean::ALL.into_iter().filter(|f| !used.contains(f)).collect();
+        let Some(stand_ins) = (!left.is_empty())
+            .then(|| lean::virtual_modules(&cfg.runtime_dist, &left))
+            .flatten()
+        else {
+            break;
+        };
+        let mut lean_req = req.clone();
+        lean_req.virtual_modules.extend(stand_ins);
+        let out = bundle_cached(cfg, "client", &lean_req, bundler, compiler)?;
+        let compiled = compiler.compiled();
+        let mut found = BTreeSet::new();
+        for m in out.files.iter().flat_map(|f| &f.modules) {
+            let path = Path::new(m);
+            if !path.is_absolute() {
+                continue;
+            }
+            if let Ok(rel) = path.strip_prefix(&dist).or_else(|_| path.strip_prefix(&cfg.runtime_dist)) {
+                if let Ok(text) = std::fs::read_to_string(path) {
+                    found.extend(lean::used_by_runtime_module(&rel.to_string_lossy(), &text));
+                }
+            } else if let Some(c) = compiled.get(m) {
+                found.extend(lean::used_by(&c.client.code));
+            } else if let Ok(text) = std::fs::read_to_string(path) {
+                found.extend(lean::used_by(&text));
+            }
+        }
+        if found.is_disjoint(&left) {
+            return Ok(out);
+        }
+        used.extend(found);
+    }
+    bundle_cached(cfg, "client", req, bundler, compiler)
 }
 
 /// The app's scope class numbering, in route order, from the stylesheets
