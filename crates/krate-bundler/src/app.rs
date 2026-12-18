@@ -1331,7 +1331,9 @@ fn compile_page(
                 imported.push(t);
             }
             let dynamic = r.kind == krate_frontend::graph::ImportKind::Dynamic;
+            // An import only types refer to is erased, never resolved.
             if !r.type_only
+                && !r.elided
                 && !r.template
                 && r.kind != krate_frontend::graph::ImportKind::Require
                 && !r.specifier.starts_with("krate:")
