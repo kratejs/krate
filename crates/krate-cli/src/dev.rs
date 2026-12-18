@@ -26,7 +26,7 @@ Start the dev server with file watching and live reload. Pages build on
 their first request.
   --open        Open the browser once the server is up
   --host 0.0.0.0  Listen on the network; the LAN URL is printed for phone testing
-  --qr          Print the network URL for phone testing (with --host)
+  --qr          Print a QR code for the network URL (with --host)
   --repl        Terminal shortcuts: r + enter restarts, o opens the browser, c clears, h helps
   --port <n>    Listen port. Without it a busy port moves to the next free one; with it a busy port is an error
   --eager       Build every page before serving (as Go's krate dev does)
@@ -184,17 +184,15 @@ pub fn run(argv: &[String]) -> ExitCode {
             );
         }
         let open_now = open && first;
+        let first_ready = first;
         let url = url_slot.clone();
-        let lan = qr && (host == "0.0.0.0" || host == "::");
+        let bind_host = host.clone();
+        let show_qr = qr || loaded.config.dev_server.qr;
         opts.on_ready = Some(Box::new(move |addr, _site| {
             let u = format!("http://localhost:{}/", addr.port());
             *url.lock().expect("url") = u.clone();
-            if lan {
-                println!(
-                    "  Network: http://{}:{}/ (QR codes are not drawn by krate-rs yet)",
-                    local_ip(),
-                    addr.port()
-                );
+            if first_ready {
+                print_network(&bind_host, addr.port(), show_qr);
             }
             if open_now {
                 open_browser(&u);
@@ -230,12 +228,99 @@ pub fn run(argv: &[String]) -> ExitCode {
 }
 
 /// The machine's address on the local network (best effort).
-fn local_ip() -> String {
-    std::net::UdpSocket::bind("0.0.0.0:0")
-        .and_then(|s| {
-            s.connect("192.0.2.1:9")?;
-            s.local_addr()
-        })
-        .map(|a| a.ip().to_string())
-        .unwrap_or_else(|_| "localhost".into())
+/// This machine's address on the network the default route uses (no
+/// packet is sent).
+fn lan_address() -> Option<std::net::IpAddr> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.0.2.1:9").ok()?;
+    let ip = s.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
+/// The URLs other devices reach the dev server at (Go's
+/// `devNetworkURLs`): the LAN address when it listens on every interface,
+/// the bound address when it is one non-loopback address, none for
+/// loopback.
+fn network_urls(bind_host: &str, port: u16, lan: Option<std::net::IpAddr>) -> Vec<String> {
+    let host = bind_host.trim().trim_matches(['[', ']']);
+    let join = |h: &str| {
+        if h.contains(':') {
+            format!("http://[{h}]:{port}")
+        } else {
+            format!("http://{h}:{port}")
+        }
+    };
+    match host {
+        "" | "0.0.0.0" | "::" => lan.map(|ip| join(&ip.to_string())).into_iter().collect(),
+        "localhost" => Vec::new(),
+        h if h
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback()) =>
+        {
+            Vec::new()
+        }
+        h => vec![join(h)],
+    }
+}
+
+/// The network URL, with a QR code for a phone (`--qr`) on a terminal, or
+/// a hint when the server is not reachable from the network (Go's
+/// `printDevNetwork`).
+fn print_network(bind_host: &str, port: u16, show_qr: bool) {
+    use std::io::IsTerminal as _;
+    const C_GREEN: &str = "\x1b[32m";
+    const C_GRAY: &str = "\x1b[90m";
+    let urls = network_urls(bind_host, port, lan_address());
+    let Some(first) = urls.first() else {
+        if !matches!(
+            bind_host.trim().trim_matches(['[', ']']),
+            "" | "0.0.0.0" | "::"
+        ) {
+            println!(
+                "  {C_GRAY}network{C_RESET}    {C_GRAY}not exposed; set devServer.host to \"0.0.0.0\" (or run with --host 0.0.0.0) to test on a phone{C_RESET}"
+            );
+        }
+        return;
+    };
+    for u in &urls {
+        println!("  {C_GREEN}network{C_RESET}    -> {C_CYAN}{u}{C_RESET}");
+    }
+    if !show_qr {
+        println!("  {C_GRAY}add --qr to show a QR code for your phone{C_RESET}");
+        return;
+    }
+    if !std::io::stdout().is_terminal() {
+        return;
+    }
+    let Some(m) = krate_dev::qr::encode(first) else {
+        return;
+    };
+    println!();
+    for line in krate_dev::qr::ansi_lines(&m) {
+        println!("    {line}");
+    }
+    println!();
+}
+
+#[cfg(test)]
+mod network_tests {
+    use super::network_urls;
+
+    #[test]
+    fn network_urls_follow_the_bound_host() {
+        let lan = Some("192.168.1.20".parse().unwrap());
+        assert_eq!(
+            network_urls("0.0.0.0", 3000, lan),
+            ["http://192.168.1.20:3000"]
+        );
+        assert_eq!(
+            network_urls("[::]", 3000, lan),
+            ["http://192.168.1.20:3000"]
+        );
+        assert!(network_urls("0.0.0.0", 3000, None).is_empty());
+        assert!(network_urls("127.0.0.1", 3000, lan).is_empty());
+        assert!(network_urls("localhost", 3000, lan).is_empty());
+        assert_eq!(network_urls("10.0.0.5", 80, lan), ["http://10.0.0.5:80"]);
+        assert_eq!(network_urls("fd00::1", 80, lan), ["http://[fd00::1]:80"]);
+    }
 }

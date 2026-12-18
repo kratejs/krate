@@ -18,6 +18,7 @@
 
 pub mod endpoints;
 pub mod hub;
+pub mod qr;
 pub mod sched;
 pub mod site;
 pub mod text_patch;
