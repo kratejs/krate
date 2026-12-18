@@ -1692,14 +1692,16 @@ Method:
     self-hosting, Tailwind v3 advice, next.config translation) is not
     ported; `krate-rs migrate` is not available. Go has no Vite migrator
     (it refuses non-Next projects), so the Vite apps below are refused by
-    both. The five OSS apps are recorded with Go's results so the port
-    can be gated on them:
+    both. The five OSS apps (cloned at the SHAs below) are recorded with
+    Go's results, and the Go-migrated Next apps (dependencies installed
+    with scripts off, as the migration's own advice leaves them) were built
+    with both compilers so the port can be gated on them:
 
 | App | Repo @ SHA | Kind | Go migrate | Go build | Rust build |
 | --- | --- | --- | --- | --- | --- |
-| taxonomy | github.com/shadcn-ui/taxonomy @ 298a8857c7128a0d121e7f699dfd729f23b3966d | App Router (+pages) | plan 68 files, 24 blockers; applied | OSS_TAXONOMY_GO | OSS_TAXONOMY_RS |
-| site | github.com/leerob/site @ c9893c6bf4a53d21adf1df5bd4e0ca691a7eafc3 | App Router (Next 16) | plan 21 files, 5 blockers; applied | OSS_SITE_GO | OSS_SITE_RS |
-| hyper-site | github.com/vercel/hyper-site @ fa4fd463de191d17a1f2e72f86c5adc49ad46160 | Pages Router | plan 27 files, 11 blockers; applied | OSS_HYPER_GO | OSS_HYPER_RS |
+| taxonomy | github.com/shadcn-ui/taxonomy @ 298a8857c7128a0d121e7f699dfd729f23b3966d | App Router (+pages) | plan 68 files, 24 blockers; applied | exit 1: 10 page errors (contentlayer/generated and other blockers); 9 pages written in place | exit 1: the same contentlayer pages, plus `types` imports (type-only, resolved through baseUrl to a .d.ts) not elided before resolution and an `await` in a generated layout module (bundler findings); nothing published |
+| site | github.com/leerob/site @ c9893c6bf4a53d21adf1df5bd4e0ca691a7eafc3 | App Router (Next 16) | plan 21 files, 5 blockers; applied | exit 1: app/n/sitemap.ts reads app/n, which the migration moved | exit 0, 5 pages: metadata routes (sitemap.ts) are not built by Rust yet, so the failing one is skipped |
+| hyper-site | github.com/vercel/hyper-site @ fa4fd463de191d17a1f2e72f86c5adc49ad46160 | Pages Router | plan 27 files, 11 blockers; applied | exit 1: 10 pages fail to bundle (the getStaticProps pages and MDX the migration lists as blockers) | exit 1: the same 10 pages; nothing published |
 | racing-game | github.com/pmndrs/racing-game @ 7816a5d954b75e6ad853ae4e4f0cbbd628072643 | Vite | refused: not a Next.js project | - | - |
 | drawdb | github.com/drawdb-io/drawdb @ 0810a39b25759de124ad552b7fc6d94557323979 | Vite | refused: not a Next.js project | - | - |
 
