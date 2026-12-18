@@ -9,6 +9,7 @@
 //! follows the tool profile and the enabled tasks, as in Go.
 
 mod audit;
+mod content;
 mod docs;
 mod files;
 mod graph;

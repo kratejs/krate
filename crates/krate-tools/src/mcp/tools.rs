@@ -43,6 +43,10 @@ pub const PORTED: &[&str] = &[
     "list_changes",
     "get_history",
     "git_diff",
+    "create_page",
+    "read_content",
+    "create_content",
+    "edit_content",
 ];
 
 const LIST_IGNORE: &[&str] = &[

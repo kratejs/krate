@@ -16,6 +16,7 @@ krate-diag.workspace = true
 krate-frontend.workspace = true
 krate-jseval.workspace = true
 krate-markdown.workspace = true
+krate-highlight.workspace = true
 oxc_allocator.workspace = true
 oxc_ast.workspace = true
 oxc_ast_visit.workspace = true

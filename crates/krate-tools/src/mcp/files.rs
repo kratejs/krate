@@ -65,7 +65,7 @@ pub(super) fn parse_gate(rel: &str, content: &str) -> String {
 }
 
 /// Go's validateGoSource: the parse gate after an edit.
-fn validate_source(rel: &str, content: &str) -> Result<(), String> {
+pub(super) fn validate_source(rel: &str, content: &str) -> Result<(), String> {
     if !is_editable_source_ext(rel) {
         return Ok(());
     }
@@ -453,7 +453,7 @@ impl Service {
         out
     }
 
-    fn rel_to_root(&self, abs: &Path) -> String {
+    pub(super) fn rel_to_root(&self, abs: &Path) -> String {
         match abs.strip_prefix(&self.root) {
             Ok(r) => {
                 let s = r.to_string_lossy().replace('\\', "/");
