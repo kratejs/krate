@@ -65,7 +65,9 @@
     "effects": true
   },
   "/persist-demo/": {},
-  "/react-actions/": {},
+  "/react-actions/": {
+    "effects": true
+  },
   "/react-branches/": {},
   "/react-class/": {},
   "/react-dashboard/": {},
