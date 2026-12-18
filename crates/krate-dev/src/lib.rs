@@ -222,7 +222,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
                     .iter()
                     .map(|(r, f)| (RoutePattern::parse(r), r.clone(), out.join(f)))
                     .collect();
-                api.sort_by_key(|(p, _, _)| p.rank());
+                api.sort_by_cached_key(|(p, _, _)| p.key());
                 server = ServerParts {
                     api,
                     middleware: routes.middleware.map(|m| out.join(m)),

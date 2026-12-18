@@ -1305,6 +1305,14 @@ Method:
   streaming.rs` (classification, chunk order, concurrent streams, and
   hydration in Chromium, Firefox and WebKit: no fallback comes back, the
   page is live, no errors) and `packages/runtime/src/server-stream.test.ts`.
+- **Route order (2026-12-18):** serve and dev sort routes by one key: the
+  segment ranks (static, dynamic, catch-all, optional catch-all, the end
+  of the pattern first), then the pattern text, as Go breaks ties. Route
+  groups are removed from patterns and parallel-route slots are not routes,
+  in both. Go's comparator orders some patterns that cannot match the same
+  URL differently (it puts a longer pattern first); a test ports
+  `compareRouteSpecificity` and checks that serve picks Go's route for every
+  probe URL (`site::tests::route_order_picks_what_go_picks`).
   - Windows: process groups and signals are Unix-only; the sidecar still
     exits on stdin close there, untested.
 

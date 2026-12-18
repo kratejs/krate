@@ -68,6 +68,8 @@ enum Seg {
 #[derive(Debug, Clone)]
 pub struct RoutePattern {
     segs: Vec<Seg>,
+    /// The pattern as written, the tie-break between equal ranks.
+    text: String,
 }
 
 impl RoutePattern {
@@ -87,7 +89,10 @@ impl RoutePattern {
                 }
             })
             .collect();
-        RoutePattern { segs }
+        RoutePattern {
+            segs,
+            text: route.to_owned(),
+        }
     }
 
     pub fn is_dynamic(&self) -> bool {
@@ -126,6 +131,13 @@ impl RoutePattern {
 
     /// Sort key: more specific routes first, as the dev server orders them
     /// (see [`krate_config::route_order`]).
+    /// The matching order key, shared with the dev server: the rank, then
+    /// the pattern text, so patterns of the same shape (route groups) are
+    /// tried in Go's order.
+    pub fn key(&self) -> (Vec<u8>, String) {
+        (self.rank(), self.text.clone())
+    }
+
     pub fn rank(&self) -> Vec<u8> {
         use krate_config::route_order::{RouteSegment, rank};
         rank(self.segs.iter().map(|s| match s {
@@ -340,8 +352,8 @@ impl BuiltSite {
                 _ => {}
             }
         }
-        pages.sort_by_key(|p| p.pattern.rank());
-        templates.sort_by_key(|(p, _)| p.rank());
+        pages.sort_by_cached_key(|p| p.pattern.key());
+        templates.sort_by_cached_key(|(p, _)| p.key());
         let mut api: Vec<(RoutePattern, String, PathBuf)> = manifest
             .api_routes
             .iter()
@@ -353,7 +365,7 @@ impl BuiltSite {
                 )
             })
             .collect();
-        api.sort_by_key(|(p, _, _)| p.rank());
+        api.sort_by_cached_key(|(p, _, _)| p.key());
         let mut status: Vec<(u16, String, PathBuf)> = manifest
             .status_pages
             .iter()
@@ -466,6 +478,101 @@ impl Site for BuiltSite {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Go's compareRouteSpecificity (routematch.go), the oracle.
+    fn go_compare(a: &str, b: &str) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        let kind = |s: &Seg| match s {
+            Seg::Static(_) => 0,
+            Seg::Param(_) => 1,
+            Seg::CatchAll(_) => 2,
+            Seg::OptionalCatchAll(_) => 3,
+        };
+        let (sa, sb) = (RoutePattern::parse(a).segs, RoutePattern::parse(b).segs);
+        for (x, y) in sa.iter().zip(&sb) {
+            if kind(x) != kind(y) {
+                return kind(x).cmp(&kind(y));
+            }
+            if let (Seg::Static(p), Seg::Static(q)) = (x, y)
+                && p != q
+            {
+                return p.cmp(q);
+            }
+        }
+        if sa.len() != sb.len() {
+            if sa.len() > sb.len() && matches!(sa[sb.len()], Seg::OptionalCatchAll(_)) {
+                return Ordering::Greater;
+            }
+            if sb.len() > sa.len() && matches!(sb[sa.len()], Seg::OptionalCatchAll(_)) {
+                return Ordering::Less;
+            }
+            return sb.len().cmp(&sa.len());
+        }
+        a.cmp(b)
+    }
+
+    /// Serve (and dev, which sorts by the same key) pick the route Go
+    /// picks for every URL: static, dynamic, catch-all and optional
+    /// catch-all patterns, and same-shaped patterns from route groups.
+    #[test]
+    fn route_order_picks_what_go_picks() {
+        let patterns = [
+            "/",
+            "/[[...all]]",
+            "/about",
+            "/[slug]",
+            "/[id]",
+            "/blog",
+            "/blog/[slug]",
+            "/blog/[...rest]",
+            "/blog/[[...opt]]",
+            "/blog/new",
+            "/blog/[slug]/edit",
+            "/docs/[[...rest]]",
+            "/docs",
+            "/docs/[...all]",
+            "/shop/[cat]/[item]",
+            "/shop/[cat]/new",
+            "/shop/[...path]",
+            "/[lang]/about",
+            "/[lang]/[page]",
+        ];
+        let urls = [
+            "/",
+            "/about",
+            "/x",
+            "/blog",
+            "/blog/new",
+            "/blog/a",
+            "/blog/a/edit",
+            "/blog/a/b",
+            "/docs",
+            "/docs/a",
+            "/docs/a/b",
+            "/shop/c/new",
+            "/shop/c/i",
+            "/shop/c",
+            "/shop/a/b/c",
+            "/en/about",
+            "/en/x",
+            "/a/b/c/d",
+        ];
+        let mut ours: Vec<RoutePattern> = patterns.iter().map(|p| RoutePattern::parse(p)).collect();
+        ours.sort_by_cached_key(RoutePattern::key);
+        let mut go: Vec<&str> = patterns.to_vec();
+        go.sort_by(|a, b| go_compare(a, b));
+        for url in urls {
+            let a = ours
+                .iter()
+                .find(|p| p.matches(url).is_some())
+                .map(|p| p.text.as_str());
+            let b = go
+                .iter()
+                .find(|p| RoutePattern::parse(p).matches(url).is_some())
+                .copied();
+            assert_eq!(a, b, "{url}");
+        }
+    }
 
     #[test]
     fn index_ranks_before_an_optional_catch_all() {
