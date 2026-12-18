@@ -4,6 +4,7 @@ mod build;
 mod check;
 mod configcmd;
 mod dev;
+mod fix;
 mod serve;
 
 use std::env;
@@ -57,6 +58,7 @@ fn main() -> ExitCode {
         }
         "build" => build::run(&args),
         "check" => check::run(&args),
+        "fix" => fix::run(&args),
         "dev" => dev::run(&args),
         "config" => configcmd::run(&args),
         "serve" | "preview" | "start" => serve::run(&args),

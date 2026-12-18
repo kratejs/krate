@@ -1,5 +1,9 @@
-//! Developer tooling: Next.js/React migration codemods (`migrate`),
-//! structural JSX editor (`jsxedit`), and MCP server (`mcp`).
+//! Developer tooling: `krate fix`, Next.js/React migration codemods
+//! (`migrate`), the structural JSX editor (`jsxedit`) and the MCP server
+//! (`mcp`).
+
+pub mod fix;
+pub mod paths;
 
 pub mod jsxedit {}
 pub mod mcp {}
