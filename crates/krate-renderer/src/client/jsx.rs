@@ -500,6 +500,31 @@ impl<'a> Lower<'a, '_> {
                     refs.push(self.g.call(f, vec![self.g.str("value"), self.thunk(x)]));
                     continue;
                 }
+                "value" | "checked"
+                    if form_control
+                        && !dynamic
+                        && !literal
+                        && !matches!(
+                            x.without_parentheses(),
+                            Expression::StringLiteral(_)
+                                | Expression::NumericLiteral(_)
+                                | Expression::BooleanLiteral(_)
+                        ) =>
+                {
+                    // A value that reads nothing that can change (computed
+                    // once, as in a loop over the initial digits) is the
+                    // field's initial value: the field owns its edits.
+                    let x = self.lowered(x);
+                    if tag == "textarea" {
+                        text_child = Some(self.clone_expr(&x));
+                    }
+                    if tag == "select" {
+                        let f = self.cl("selectValue");
+                        refs.push(self.g.call(f, vec![self.thunk(self.clone_expr(&x))]));
+                    }
+                    props.push(self.g.prop(&name, x));
+                    continue;
+                }
                 "value" | "checked" if form_control => {
                     // Controlled: the runtime restores the DOM after each
                     // change, also for a constant value.

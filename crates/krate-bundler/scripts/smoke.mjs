@@ -10,6 +10,7 @@
 //
 //   { "click": selector }
 //   { "fill": selector, "value": text }
+//   { "type": selector, "keys": text }      focus, then type key by key
 //   { "text": selector, "is": text }        textContent must equal
 //   { "contains": selector, "has": text }   textContent must contain
 //   { "count": selector, "is": n }
@@ -166,6 +167,10 @@ for (const pg of plan.pages) {
           } else rec.failures.push("missing caught error in " + s.boundary);
         }
         else if (s.fill) await page.fill(s.fill, s.value, { timeout: 3000 });
+        else if (s.type) {
+          await page.click(s.type, { timeout: 3000 });
+          await page.keyboard.type(s.keys, { delay: 20 });
+        }
         else if (s.wait) await page.waitForSelector(s.wait, { timeout: 5000 });
         else if (s.text !== undefined) {
           await page.waitForFunction(([sel, want]) => { const e = document.querySelector(sel); return e && e.textContent === want; }, [s.text, s.is], { timeout: 3000 }).catch(() => {});

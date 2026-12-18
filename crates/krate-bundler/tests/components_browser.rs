@@ -1,0 +1,69 @@
+//! Components of @krate/components in a browser (KRATE_BROWSER, or
+//! Chromium under KRATE_REQUIRE_E2E=1): what they do after hydration.
+
+mod common;
+#[path = "common/react.rs"]
+mod react;
+
+use common::*;
+use react::{assert_clean, browser, smoke};
+
+/// A project that links the component library and the runtime.
+fn components_project(name: &str) -> std::path::PathBuf {
+    let root = project(name);
+    write(
+        &root,
+        "package.json",
+        r#"{"name":"components-fixture","private":true,"type":"module"}"#,
+    );
+    link_package(
+        &root,
+        "@krate/components",
+        &repo().join("packages/components"),
+    );
+    link_package(&root, "@krate/runtime", &repo().join("packages/runtime"));
+    root
+}
+
+/// The digit boxes of an OTP field own what is typed into them: their
+/// `value` is computed once from the initial code, so it is the field's
+/// initial value and not a controlled one the runtime restores.
+#[test]
+fn otp_field_keeps_typed_digits() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let Some(browser) = browser() else {
+        eprintln!("skipped: KRATE_BROWSER is not set");
+        return;
+    };
+    let root = components_project("otp-field");
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { OTPField } from "@krate/components";
+import { createSignal } from "@krate/runtime";
+export default function Page() {
+  const [done, setDone] = createSignal("none");
+  return <main><OTPField length={4} onComplete={(v) => setDone(v)} /><p id="done">{done()}</p></main>;
+}"#,
+    );
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let digits =
+        "Array.from(document.querySelectorAll('.krate-otp-field-input'), (e) => e.value).join(',')";
+    let r = smoke(
+        &cfg,
+        &browser,
+        serde_json::json!([{ "path": "/", "steps": [
+            { "type": ".krate-otp-field-input", "keys": "1234" },
+            { "eval": digits, "is": "1,2,3,4" },
+            { "text": "#done", "is": "1234" },
+            { "reload": true },
+            { "fill": ".krate-otp-field-input >> nth=0", "value": "ab" },
+            { "eval": digits, "is": "a,b,," },
+        ]}]),
+    );
+    assert_clean(&r);
+}
