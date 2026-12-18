@@ -1282,6 +1282,20 @@ Method:
     to its ISR cache; after a lost connection it drops everything.
     Tested with two servers on a local Redis container
     (`KRATE_TEST_REDIS_URL`).
+- **Load (2026-12-18, release builds, Node sidecar, one keep-alive client,
+  10 s after 2 s warm-up, `~/wt/rust-w1c-scratch/load.mjs`):**
+
+  | Page | Server | 1 connection | 32 connections | Host RSS | Bytes |
+  |------|--------|--------------|----------------|----------|-------|
+  | krate-ssr-tsx `/` | Rust | 1,209 req/s, p50 0.73 ms | 3,306 req/s, p50 8.3 ms, p99 24.7 ms | 29 MB | 1,287 |
+  | krate-ssr-tsx `/` | Go | 847 req/s, p50 1.04 ms | 2,950 req/s, p50 9.4 ms, p99 26.4 ms | 68 MB | 3,195 |
+  | streaming `/stream/` (50 ms slow runtime component) | Rust | 19 req/s, p50 52.4 ms | 614 req/s, p99 56.7 ms | 18 MB | 1,385 |
+  | streaming `/stream/` | Go | 19 req/s, p50 52.9 ms | 608 req/s, p99 59.0 ms | 61 MB | 982 |
+
+  The streamed page is larger in Rust because it streams (swap script and
+  template); Go sends that page in one piece. A `<Suspense>` page whose
+  boundaries wait on per-request promises (the streaming test fixture)
+  is not comparable: Go serves its build-time file and renders nothing.
   - Not needed: Go's `krate start` does not proxy external rewrite
     destinations (it applies them as a path), so there is nothing to
     match; `@server` pages already load no JS (krate-ssr-tsx: 0 B, as Go).
