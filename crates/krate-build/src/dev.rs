@@ -428,7 +428,7 @@ impl DevSession {
         let (docs, docs_routes) = match docs::DocsOptions::from_config(&b.config) {
             Some(opts) => {
                 let (site, generated) = b
-                    .docs_site(opts, content.as_deref(), &md_env, &mut diagnostics)
+                    .docs_site(opts, content.as_deref(), &md_env, &mut diagnostics, None)
                     .map_err(|f| f.diagnostics)?;
                 (Some(site), generated)
             }
@@ -752,6 +752,7 @@ impl DevSession {
                 .iter()
                 .map(|t| (t.key.clone(), self.client_tag(t)))
                 .collect(),
+            plugins: None,
         });
         let mut app = self.base.clone();
         app.out_dir = staging.clone();

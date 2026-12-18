@@ -10,6 +10,7 @@
 //! output, inside the output directory only.
 
 pub mod api;
+mod page;
 mod pool;
 
 use std::path::{Path, PathBuf};
@@ -18,6 +19,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+pub use page::PageRun;
 pub use pool::{LogKind, Logger};
 
 /// The hooks a community plugin can implement, in build order.
@@ -432,6 +434,13 @@ impl PluginHost {
     /// Whether any plugin runs per page (the page cache cannot replay it).
     pub fn has_page_hooks(&self) -> bool {
         PAGE_HOOKS.iter().any(|h| self.has(h))
+    }
+
+    /// Whether a `markdown.plugins` module transforms Markdown HTML.
+    pub fn has_markdown_transforms(&self) -> bool {
+        self.pool.modules().iter().zip(&self.hooks).any(|(m, h)| {
+            m.name.starts_with("markdown-transform-") && h.iter().any(|n| n == "AfterMarkdownParse")
+        })
     }
 
     /// The names of the plugins, in config order.

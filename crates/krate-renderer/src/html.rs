@@ -134,6 +134,9 @@ pub struct HeadParts {
     pub parts: Vec<String>,
     /// Runtime components written as holes ([`HtmlOptions::runtime_holes`]).
     pub holes: Vec<RuntimeHole>,
+    /// The bytes of the output the page's own instance wrote (inside its
+    /// layouts), when it rendered once.
+    pub page_range: Option<std::ops::Range<usize>>,
 }
 
 /// [`render_document`] with the head content split by owner. `page` is the
@@ -155,11 +158,24 @@ pub fn render_document_parts(
         layouts,
         depth: 0,
         owner: layouts,
+        page_range: None,
+        page_renders: 0,
     });
     w.nodes(nodes, Raw::No);
-    let parts = w.owners.take().map(|o| o.parts).unwrap_or_default();
+    let (parts, page_range) = w
+        .owners
+        .take()
+        .map(|o| (o.parts, o.page_range.filter(|_| o.page_renders == 1)))
+        .unwrap_or_default();
     let holes = std::mem::take(&mut w.holes);
-    (w.out, HeadParts { parts, holes })
+    (
+        w.out,
+        HeadParts {
+            parts,
+            holes,
+            page_range,
+        },
+    )
 }
 
 fn write_nodes(
@@ -242,6 +258,9 @@ struct Owners {
     depth: usize,
     /// The current part.
     owner: usize,
+    /// Where the page instance's output is, and how often it rendered.
+    page_range: Option<std::ops::Range<usize>>,
+    page_renders: usize,
 }
 
 impl<'f, 'h> Writer<'f, 'h> {
@@ -266,15 +285,22 @@ impl<'f, 'h> Writer<'f, 'h> {
             return f(self);
         };
         let saved = (o.depth, o.owner);
-        if o.page == Some(i.id) {
+        let is_page = o.page == Some(i.id);
+        if is_page {
             o.owner = 0;
         } else if i.layout && o.owner != 0 {
             o.depth += 1;
             o.owner = o.layouts.saturating_sub(o.depth - 1).max(1).min(o.layouts);
         }
+        let start = self.out.len();
         f(self);
+        let end = self.out.len();
         if let Some(o) = self.owners.as_mut() {
             (o.depth, o.owner) = saved;
+            if is_page {
+                o.page_range = Some(start..end);
+                o.page_renders += 1;
+            }
         }
     }
 

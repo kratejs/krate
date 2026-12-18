@@ -1451,8 +1451,17 @@ impl DocsSite {
             .segments
             .iter()
             .map(|seg| match seg {
-                Segment::Html(h) if cx.heading_anchors => inject_heading_anchors(h),
-                Segment::Html(h) => h.clone(),
+                Segment::Html(h) => {
+                    let h = match cx.transform {
+                        Some(t) if !h.is_empty() => t(page, h.clone()),
+                        _ => h.clone(),
+                    };
+                    if cx.heading_anchors {
+                        inject_heading_anchors(&h)
+                    } else {
+                        h
+                    }
+                }
                 _ => String::new(),
             })
             .collect();
@@ -1715,8 +1724,10 @@ impl DocsSite {
     }
 }
 
+/// Rewrites a docs page's rendered Markdown (the `markdown.plugins`).
+pub type HtmlTransform<'c> = &'c (dyn Fn(&DocPage, String) -> String + Sync);
+
 /// What page modules are generated with.
-#[derive(Debug)]
 pub struct GenContext<'c> {
     pub root: &'c Path,
     pub heading_anchors: bool,
@@ -1729,6 +1740,18 @@ pub struct GenContext<'c> {
     pub feeds: Vec<(String, String, String)>,
     pub math: bool,
     pub mermaid: bool,
+    /// Applied to each Markdown segment before heading anchors.
+    pub transform: Option<HtmlTransform<'c>>,
+}
+
+impl std::fmt::Debug for GenContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GenContext")
+            .field("root", &self.root)
+            .field("base_path", &self.base_path)
+            .field("transform", &self.transform.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 fn head_extras(page: &DocPage, opts: &DocsOptions, cx: &GenContext<'_>) -> String {

@@ -330,6 +330,16 @@ impl Builder {
         let pages_dir = app.pages_dir.clone();
         let scan = routes::scan(&pages_dir);
         diagnostics.extend(scan.diagnostics.iter().cloned());
+        let plugin_host = match self.plugin_host() {
+            Ok(h) => h.map(Arc::new),
+            Err(e) => {
+                diagnostics.push(Diagnostic::error(e));
+                None
+            }
+        };
+        let plugin_run = plugin_host
+            .clone()
+            .map(|h| Arc::new(plugins::PageRun::new(h)));
 
         // Markdown, code highlighting and content collections.
         let images = Arc::new(images::Images::new(
@@ -379,7 +389,9 @@ impl Builder {
             .markdown
             .code_highlight
             .then(|| md_env.theme_css());
-        let build_cache = (!cache::disabled()).then(|| {
+        // The page cache cannot replay what per-page plugin hooks do.
+        let page_hooks = plugin_host.as_ref().is_some_and(|h| h.has_page_hooks());
+        let build_cache = (!cache::disabled() && !page_hooks).then(|| {
             Arc::new(cache::DiskCache::open(
                 &self.root,
                 cache::identity(&self.root, &app.runtime_dist, &self.config),
@@ -395,13 +407,29 @@ impl Builder {
         let mut route_files = scan.routes.clone();
         let docs_site = match docs::DocsOptions::from_config(&self.config) {
             Some(opts) => {
-                let (site, generated) =
-                    self.docs_site(opts, content.as_deref(), &md_env, &mut diagnostics)?;
+                let run = plugin_run
+                    .as_ref()
+                    .filter(|r| r.host.has_markdown_transforms());
+                let transform = |p: &docs::DocPage, html: String| match run {
+                    Some(r) => r.docs_markdown(&p.source, &p.title, &p.url, html),
+                    None => html,
+                };
+                let (site, generated) = self.docs_site(
+                    opts,
+                    content.as_deref(),
+                    &md_env,
+                    &mut diagnostics,
+                    run.is_some()
+                        .then_some(&transform as docs::HtmlTransform<'_>),
+                )?;
                 route_files.extend(generated);
                 Some(site)
             }
             None => None,
         };
+        if let Some(h) = &plugin_host {
+            self.run_build_hooks(h, &scan.routes, &mut route_files, &mut diagnostics);
+        }
         timings.push(("content", t.elapsed()));
         let t = Instant::now();
         diagnostics.extend(unsupported_config(&self.config, &self.root));
@@ -452,6 +480,9 @@ impl Builder {
                 .with_severity(Severity::Warning),
             );
         }
+        if let Some(h) = &plugin_host {
+            write_plugin_files(&staging, h.take_files())?;
+        }
         timings.push(("public", t.elapsed()));
 
         let icons = Arc::new(icons::Icons::new(&self.root));
@@ -467,6 +498,7 @@ impl Builder {
             highlighter: highlighter.clone(),
             heads: Mutex::default(),
             body_end: BTreeMap::new(),
+            plugins: plugin_run.clone(),
         });
         app.out_dir = staging.clone();
         app.publish = false;
@@ -482,6 +514,16 @@ impl Builder {
         timings.push(("pages", t.elapsed()));
         timings.extend(output.timings.iter().map(|(n, d)| (*n, *d)));
         diagnostics.extend(output.diagnostics.iter().cloned());
+        if let (Some(h), Some(run)) = (&plugin_host, &plugin_run) {
+            diagnostics.extend(run.take_diagnostics());
+            let mut files = h.take_files();
+            files.extend(
+                run.stylesheets()
+                    .into_iter()
+                    .map(|(p, c)| (p, c.into_bytes())),
+            );
+            write_plugin_files(&staging, files)?;
+        }
         let built: BTreeMap<&str, &krate_bundler::BuiltPage> = output
             .pages
             .iter()
@@ -600,6 +642,21 @@ impl Builder {
             })
             .map(|r| r.pattern.clone())
             .collect();
+        if let (Some(h), Some(run)) = (&plugin_host, &plugin_run)
+            && h.has("AfterBuild")
+        {
+            let mut ctx = plugins::BuildResultCtx {
+                root: self.root.to_string_lossy().into_owned(),
+                out_dir: self.out_dir().to_string_lossy().into_owned(),
+                pages: run.results(),
+                css: site_css(&staging),
+                dev_mode: false,
+            };
+            if let Err(e) = h.after_build(&mut ctx) {
+                diagnostics.push(Diagnostic::error(format!("AfterBuild: {e}")));
+            }
+            write_plugin_files(&staging, h.take_files())?;
+        }
         write_manifest(&self.root, &staging, &routes, &output, &static_only)?;
         timings.push(("site files", t.elapsed()));
         // Any error fails the build and keeps the previous output, unless
@@ -676,6 +733,84 @@ impl Builder {
         })
     }
 
+    /// The community plugins of the config, loaded.
+    fn plugin_host(&self) -> Result<Option<plugins::PluginHost>, String> {
+        let mut env: Vec<(String, String)> = std::env::vars().collect();
+        if !env.iter().any(|(k, v)| k == "NODE_ENV" && !v.is_empty()) {
+            env.push(("NODE_ENV".into(), "production".into()));
+        }
+        let verbose = std::env::var("KRATE_VERBOSE").is_ok_and(|v| !v.is_empty() && v != "0");
+        plugins::PluginHost::new(
+            &self.config.plugins,
+            plugins::HostOptions {
+                root: self.root.clone(),
+                out_dir: self.out_dir(),
+                pages_dir: self.pages_dir(),
+                dev: false,
+                verbose,
+                config_json: krate_config::json::marshal(&krate_config::gotype::GoType::encode(
+                    &self.config,
+                )),
+                env,
+            },
+            plugins::stderr_logger(verbose),
+        )
+    }
+
+    /// BeforeBuild and GenerateRoutes: plugin files are kept for the
+    /// output, generated pages join the routes.
+    fn run_build_hooks(
+        &self,
+        host: &plugins::PluginHost,
+        sources: &[RouteFile],
+        route_files: &mut Vec<RouteFile>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        let mut ctx = plugins::BuildCtx {
+            root: self.root.to_string_lossy().into_owned(),
+            out_dir: self.out_dir().to_string_lossy().into_owned(),
+            pages: sources
+                .iter()
+                .map(|r| r.source.to_string_lossy().into_owned())
+                .collect(),
+            generated_pages: Vec::new(),
+            dev_mode: false,
+        };
+        if let Err(e) = host.before_build(&mut ctx) {
+            diagnostics.push(Diagnostic::error(format!("BeforeBuild: {e}")));
+        }
+        let pages_dir = self.pages_dir();
+        let add = |generated: &[plugins::GeneratedPage], route_files: &mut Vec<RouteFile>| {
+            for g in generated {
+                let route = g.route.trim_matches('/');
+                if route_files.iter().any(|r| r.source == Path::new(&g.path)) {
+                    continue;
+                }
+                route_files.push(RouteFile {
+                    source: PathBuf::from(&g.path),
+                    rel: format!("krate-plugin/{route}"),
+                    kind: PageKind::Page,
+                    pattern: format!("/{route}"),
+                    layouts: if g.root_layout {
+                        routes::root_layouts(&pages_dir)
+                    } else {
+                        Vec::new()
+                    },
+                });
+            }
+        };
+        add(&ctx.generated_pages, route_files);
+        ctx.pages = route_files
+            .iter()
+            .map(|r| r.source.to_string_lossy().into_owned())
+            .collect();
+        let before = ctx.generated_pages.len();
+        if let Err(e) = host.generate_routes(&mut ctx) {
+            diagnostics.push(Diagnostic::error(format!("GenerateRoutes: {e}")));
+        }
+        add(&ctx.generated_pages[before..], route_files);
+    }
+
     /// The docs plugin's site, and its pages as route files (their modules
     /// written under `.krate/gen/docs`).
     #[allow(clippy::type_complexity)]
@@ -685,6 +820,7 @@ impl Builder {
         content: Option<&content::Content>,
         env: &markdown::MarkdownEnv,
         diagnostics: &mut Vec<Diagnostic>,
+        transform: Option<docs::HtmlTransform<'_>>,
     ) -> Result<((docs::DocsSite, Option<(String, String)>), Vec<RouteFile>), BuildFailure> {
         let dir = self.root.join(&opts.content_dir);
         let entries = match content.and_then(|c| c.entries_in(&dir)) {
@@ -713,6 +849,7 @@ impl Builder {
             feeds: self.feed_links(),
             math: self.config.markdown.math,
             mermaid: self.config.markdown.mermaid,
+            transform,
         };
         let generated = site
             .generate(&cx)
@@ -1395,9 +1532,30 @@ struct Hooks {
     highlighter: Arc<krate_highlight::Registry>,
     /// Markup added before `</body>` by HTML file (the dev client).
     body_end: BTreeMap<String, String>,
+    /// Community plugins' page hooks.
+    plugins: Option<Arc<plugins::PageRun>>,
 }
 
 impl PageHooks for Hooks {
+    fn parsed(&self, page: &Page) {
+        self.parsed_hook(page);
+    }
+
+    fn rendered(
+        &self,
+        page: &Page,
+        html: &mut String,
+        has_js: bool,
+    ) -> krate_bundler::RenderedEdit {
+        let Some(run) = &self.plugins else {
+            return krate_bundler::RenderedEdit::default();
+        };
+        let planned = self.pages.get(&page.html_file);
+        let (head, stylesheets) =
+            run.rendered(&page.source, &out_name(planned, page), html, has_js);
+        krate_bundler::RenderedEdit { head, stylesheets }
+    }
+
     fn client_icon(&self, name: &str) -> Option<serde_json::Value> {
         let icon = self.icons.resolve(name).ok()?;
         let attrs: BTreeMap<_, _> = icon.base_attrs().into_iter().collect();
@@ -1433,8 +1591,27 @@ impl PageHooks for Hooks {
             error_page: planned.is_some_and(|p| matches!(p.kind, PageKind::Status(_))),
             lang: planned.and_then(|p| p.lang.as_deref()),
         };
-        let head = self.shell.head(doc.heads, &info);
-        let mut html = self.shell.document(&head, &info, doc);
+        let mut head = self.shell.head(doc.heads, &info);
+        let mut html = match &self.plugins {
+            Some(run) => {
+                let mut body = doc.body.to_owned();
+                run.finished(
+                    &page.source,
+                    &page.html_file,
+                    &out_name(planned, page),
+                    info.error_page,
+                    !doc.scripts.is_empty(),
+                    &mut body,
+                    &mut head,
+                );
+                let doc = Document {
+                    body: &body,
+                    ..doc.clone()
+                };
+                self.shell.document(&head, &info, &doc)
+            }
+            None => self.shell.document(&head, &info, doc),
+        };
         if let Some(tags) = self.body_end.get(&page.html_file) {
             match html.rfind("</body>") {
                 Some(i) => html.insert_str(i, tags),
@@ -1447,6 +1624,67 @@ impl PageHooks for Hooks {
             .insert(page.html_file.clone(), head);
         html
     }
+}
+
+impl Hooks {
+    fn parsed_hook(&self, page: &Page) {
+        if let Some(run) = &self.plugins {
+            run.parsed(&page.source);
+        }
+    }
+}
+
+/// A page's name in plugin contexts, as Go's pageToOutput gives it: the
+/// URL path without slashes ("." for the root, "__404" for a status page).
+fn out_name(planned: Option<&PlannedPage>, page: &Page) -> String {
+    let path = planned.map_or(page.route.as_str(), |p| p.path.as_str());
+    let dir = path.trim_matches('/');
+    match planned.map(|p| p.kind) {
+        Some(PageKind::Status(code)) if dir.is_empty() => format!("__{code}"),
+        Some(PageKind::Status(code)) => format!("{dir}/__{code}"),
+        _ if dir.is_empty() => ".".into(),
+        _ => dir.to_owned(),
+    }
+}
+
+/// Writes plugin files and route pages into the staged output.
+fn write_plugin_files(staging: &Path, files: Vec<(String, Vec<u8>)>) -> Result<(), BuildFailure> {
+    for (rel, bytes) in files {
+        precompress::write_atomic(&staging.join(&rel), &bytes).map_err(|e| {
+            vec![Diagnostic::error(format!(
+                "writing the plugin file {rel}: {e}"
+            ))]
+        })?;
+    }
+    Ok(())
+}
+
+/// The site's stylesheets concatenated in path order (AfterBuild's
+/// `ctx.css`).
+fn site_css(staging: &Path) -> String {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if e.file_name() != ".krate" {
+                    walk(&p, out);
+                }
+            } else if p.extension().is_some_and(|x| x == "css") {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(staging, &mut files);
+    files.sort();
+    files
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 impl Hooks {
@@ -1831,14 +2069,6 @@ mod tests {
 /// Config keys the Go build reads that krate-rs accepts but does not act
 /// on yet: each one set gets a warning instead of being dropped silently.
 const UNSUPPORTED_CONFIG: &[(&str, &str)] = &[
-    (
-        "plugins",
-        "build plugins run in a later stage of the Rust build",
-    ),
-    (
-        "markdown.plugins",
-        "Markdown plugins run in a later stage of the Rust build",
-    ),
     ("i18n", "localised routes are not built yet"),
     ("compat", "the legacy-browser build is not made yet"),
     (
@@ -1871,32 +2101,10 @@ fn unsupported_config(config: &Config, root: &Path) -> Vec<Diagnostic> {
         serde_json::Value::Bool(b) => *b,
         serde_json::Value::Number(_) => true,
     };
-    // The built-in plugins are built; others are not run yet.
     let mut out = Vec::new();
-    let foreign: Vec<String> = json
-        .get("plugins")
-        .and_then(|p| p.as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|p| p.get("name").and_then(|n| n.as_str()))
-        .filter(|n| !matches!(*n, "sitemap" | "robots" | "feed" | "llms" | "docs"))
-        .map(str::to_owned)
-        .collect();
-    if !foreign.is_empty() {
-        out.push(
-            Diagnostic::error(format!(
-                "krate.config.ts uses plugins krate-rs does not run yet ({}); they were ignored",
-                foreign.join(", ")
-            ))
-            .with_severity(Severity::Warning)
-            .with_span("krate.config.ts", 0, 0)
-            .with_hint("build plugins run in a later stage of the Rust build; the built-in sitemap, robots, feed, llms and docs plugins are built"),
-        );
-    }
     out.extend(
         UNSUPPORTED_CONFIG
             .iter()
-            .filter(|(key, _)| *key != "plugins")
             .filter(|(key, _)| {
                 let at = |root| {
                     key.split('.')

@@ -205,6 +205,25 @@ pub trait PageHooks: Send + Sync + std::fmt::Debug {
 
     /// The HTML document of a page.
     fn document(&self, page: &Page, doc: &Document<'_>) -> String;
+
+    /// Called before a page's module compiles (plugins' AfterParse).
+    fn parsed(&self, _page: &Page) {}
+
+    /// The page's own HTML, before its layouts wrap it (plugins'
+    /// AfterRender, and AfterMarkdownParse for Markdown pages): it may
+    /// replace `html`, and returns head markup and stylesheets to add.
+    fn rendered(&self, _page: &Page, _html: &mut String, _has_js: bool) -> RenderedEdit {
+        RenderedEdit::default()
+    }
+}
+
+/// What [`PageHooks::rendered`] adds to a page.
+#[derive(Clone, Debug, Default)]
+pub struct RenderedEdit {
+    /// Markup added to the page's head content.
+    pub head: String,
+    /// Stylesheet paths relative to the output (no leading `/`).
+    pub stylesheets: Vec<String>,
 }
 
 /// The parts of a page's document.
@@ -399,6 +418,9 @@ pub struct CompiledPage {
     /// a page that ships no entry, whose bundle would tell).
     #[serde(default)]
     pub stylesheets: Vec<String>,
+    /// Stylesheets plugins added to the page ([`PageHooks::rendered`]).
+    #[serde(default)]
+    pub plugin_styles: Vec<String>,
     /// Nothing on the page runs in the browser (no events, refs, effects,
     /// state-dependent content or islands): it ships no hydration code.
     #[serde(default)]
@@ -1401,7 +1423,11 @@ fn compile_page(
     let mut scope_aria = false;
     let mut client_static = false;
     let mut loading_html = String::new();
+    let mut plugin_styles = Vec::new();
     if let Some(entry) = entry {
+        if let Some(h) = hooks {
+            h.parsed(page);
+        }
         let m = set.get(entry);
         let route = krate_frontend::graph::route_exports(m.program, m.source, m.path);
         per_request = route.render_mode.0 != krate_frontend::graph::RenderMode::Ssg;
@@ -1520,6 +1546,20 @@ fn compile_page(
                     );
                 }
                 client_static = !client_work && !ir.needs_client();
+                if let (Some(h), Some(range)) = (hooks, parts.page_range.clone())
+                    && let Some(own) = body.get(range.clone())
+                {
+                    let mut own = own.to_owned();
+                    let edit = h.rendered(page, &mut own, !client_static);
+                    body.replace_range(range, &own);
+                    if !edit.head.is_empty() {
+                        if let Some(p) = heads.first_mut() {
+                            p.push_str(&edit.head);
+                        }
+                        head = heads.concat();
+                    }
+                    plugin_styles = edit.stylesheets;
+                }
             }
             // A default export that is not a component the build can run
             // (a function that only throws, say) renders in the browser,
@@ -1596,6 +1636,7 @@ fn compile_page(
         scope_aria,
         client_static,
         loading_html,
+        plugin_styles,
         stylesheets: if client_static {
             page_stylesheets(&set, &layout_ids, entry, tiers)
         } else {
@@ -2479,6 +2520,7 @@ fn write_page(
 
     let style_urls: Vec<String> = stylesheets
         .iter()
+        .chain(&c.plugin_styles)
         .map(|s| cfg.url(&format!("/{s}")))
         .collect();
     let preloads: Vec<String> = scripts
