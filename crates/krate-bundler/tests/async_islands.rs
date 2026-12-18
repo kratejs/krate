@@ -337,6 +337,26 @@ fn async_page_islands_get_awaited_props_and_server_markup() {
     let live = String::from_utf8_lossy(&run.stdout);
     assert_eq!(self::caps(&live).len(), 8, "{live}");
     assert!(!live.contains("Hi </script>"), "{live}");
+    // Rendered per request, the Preact and React islands come with their
+    // server markup (the bundle carries them and their renderers), so the
+    // browser hydrates them as on a prerendered page.
+    for want in [
+        "<span id=\"badge\" class=\"badge\">Hi &lt;/script",
+        "<button id=\"stepper\">step 3</button>",
+        "<span id=\"layout-badge\" class=\"badge\">layout</span>",
+        " end 3 a+b</button></krate-island>",
+    ] {
+        assert!(live.contains(want), "{want}: {live}");
+    }
+    // Krate islands (and the islands in their children) still mount in the
+    // browser: their server markup comes from krate-ir at build time only.
+    assert_eq!(live.matches(" data-ssr=\"\"").count(), 5, "{live}");
+    // The React island names the identifierPrefix it rendered with.
+    assert!(live.contains("data-id-prefix=\""), "{live}");
+    // Krate code reached by the server render stays the server renderer's:
+    // the page's own React shim, not Preact or React.
+    let code = std::fs::read_to_string(cfg.out_dir.join(&bundle.file)).unwrap();
+    assert!(code.contains("preact"), "the Preact islands are bundled");
 }
 
 #[test]

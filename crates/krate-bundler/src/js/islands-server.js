@@ -58,6 +58,33 @@ function attrJSON(v) {
     .replace(/"/g, '&quot;');
 }
 
+// Request-time renders fill the host with the island's server markup
+// (see setIslandRenderers); a build-time prerender leaves it empty and the
+// build fills it.
+let renderers = null;
+const ordinals = new WeakMap();
+const noScope = {};
+
+/**
+ * The server renderers of the bundle's Preact and React islands, by
+ * island id: (props, ordinal) => { html, prefix } (or a promise of it),
+ * null when the island stays client-only.
+ */
+export function setIslandRenderers(r) {
+  renderers = r;
+}
+
+/** The ordinal of this use of island id in the current render. */
+function ordinal(id) {
+  const rt = globalThis[Symbol.for('krate.cache.runtime')];
+  const scope = (rt && rt.renderStore && rt.renderStore.getStore()) || noScope;
+  let m = ordinals.get(scope);
+  if (!m) ordinals.set(scope, (m = new Map()));
+  const n = m.get(id) || 0;
+  m.set(id, n + 1);
+  return n;
+}
+
 /** An island rendered by a server component. */
 export function island(id, tier, props, schedule) {
   const cap = props();
@@ -65,9 +92,24 @@ export function island(id, tier, props, schedule) {
   for (const k of Object.keys(cap)) check(cap[k], k === '__props' ? '' : k);
   const head = { t: tier, c: cap };
   if (schedule) head.s = schedule;
-  return {
-    __raw:
-      `<krate-island data-island="${String(id).replace(/[^0-9a-f]/g, '')}" style="display:contents"` +
-      ` data-krate-cap="${attrJSON(head)}"></krate-island>`,
+  const safe = String(id).replace(/[^0-9a-f]/g, '');
+  const open = `<krate-island data-island="${safe}" style="display:contents" data-krate-cap="${attrJSON(head)}"`;
+  const render = renderers && renderers[id];
+  if (!render) return { __raw: open + '></krate-island>' };
+  const n = ordinal(id);
+  const host = (r) => {
+    if (!r || typeof r.html !== 'string') return { __raw: open + '></krate-island>' };
+    const prefix = r.prefix ? ` data-id-prefix="${String(r.prefix).replace(/[^0-9a-zA-Z_-]/g, '')}"` : '';
+    return { __raw: `${open} data-ssr=""${prefix}>${r.html}</krate-island>` };
   };
+  const fail = (e) => {
+    console.warn(`[krate] island ${safe} is rendered in the browser only: ${(e && e.message) || e}`);
+    return host(null);
+  };
+  try {
+    const r = render(cap, n);
+    return r && typeof r.then === 'function' ? r.then(host, fail) : host(r);
+  } catch (e) {
+    return fail(e);
+  }
 }

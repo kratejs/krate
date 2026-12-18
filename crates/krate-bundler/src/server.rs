@@ -69,7 +69,7 @@ pub fn build_server_bundles(
         req.resolve_hook = Some(Arc::new(crate::app::AliasHook::new(tiers.clone())));
         crate::actions::add_proxies(&mut req, cfg);
         if group[0].server_islands.is_some() {
-            crate::server_islands::server_request(&mut req, &group);
+            crate::server_islands::server_request(&mut req, &group, Some((cfg, tiers)));
         }
         for p in &group {
             let id = format!("krate:server/{}", p.page.slug);

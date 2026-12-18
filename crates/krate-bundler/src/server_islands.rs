@@ -157,17 +157,194 @@ pub(crate) fn analyze(
 }
 
 /// Server bundles of async pages: their modules in server form, and
-/// `krate:islands` writing hosts.
-pub(crate) fn server_request(req: &mut BundleRequest, pages: &[&CompiledPage]) {
+/// `krate:islands` writing hosts. With `render` (pages rendered per
+/// request) the hosts of Preact and React islands are filled with their
+/// server markup: the bundle carries the island modules and their
+/// renderers, in import contexts of their own (see [`ServerIslandContexts`]).
+pub(crate) fn server_request(
+    req: &mut BundleRequest,
+    pages: &[&CompiledPage],
+    render: Option<(&AppConfig, &std::sync::Arc<TierAnalyzer>)>,
+) {
+    let mut islands: BTreeMap<String, &Island> = BTreeMap::new();
     for p in pages {
         if let Some(a) = &p.server_islands {
             for (path, code) in &a.sources {
                 req.virtual_modules.insert(path.clone(), code.clone());
             }
+            for i in &a.islands {
+                if matches!(i.tier, Tier::Preact | Tier::React) {
+                    islands.entry(i.id.clone()).or_insert(i);
+                }
+            }
         }
     }
-    req.virtual_modules
-        .insert("krate:islands".into(), ISLANDS_SERVER_JS.into());
+    let stub = format!(
+        "import {{ renderers as __krateRenderers }} from \"krate:island-renderers\";\n{}",
+        ISLANDS_SERVER_JS.replace("let renderers = null;", "let renderers = __krateRenderers;")
+    );
+    req.virtual_modules.insert("krate:islands".into(), stub);
+    let Some((cfg, tiers)) = render.filter(|_| !islands.is_empty()) else {
+        req.virtual_modules.insert(
+            "krate:island-renderers".into(),
+            "export const renderers = null;\n".into(),
+        );
+        return;
+    };
+    let mut preact = String::from(
+        "import { h } from \"preact\";\nimport render from \"preact-render-to-string\";\nexport const renderers = {\n",
+    );
+    let mut react = format!(
+        "import {{ renderToString }} from \"react-dom/server\";\nimport {{ islandTree }} from {:?};\nexport const renderers = {{\n",
+        crate::react_ssr::TREE_SPECIFIER
+    );
+    let mut imports_p = String::new();
+    let mut imports_r = String::new();
+    let mut ids = ServerIslandContexts {
+        default_alias: req.alias.clone(),
+        tiers: tiers.clone(),
+        preact: BTreeSet::new(),
+        react: BTreeSet::new(),
+    };
+    for (n, (id, island)) in islands.iter().enumerate() {
+        let module = format!("krate:island/{id}.tsx");
+        req.virtual_modules
+            .insert(module.clone(), island.source.clone());
+        if island.tier == Tier::Preact {
+            imports_p.push_str(&format!("import I{n} from {module:?};\n"));
+            // Preact's useId mask: the island id and the use's ordinal, as
+            // the client derives it (data-id-prefix past the first use).
+            preact.push_str(&format!(
+                "  {id:?}: (props, n) => {{ const root = h(I{n}, props); const mask = {id:?} + '-' + n; root.__m = [mask, 0]; return {{ html: render(root), prefix: n ? mask : '' }}; }},\n"
+            ));
+            ids.preact.insert(module);
+        } else {
+            // A react-reconciler island draws in the browser only.
+            if crate::react_ssr::reconciler_of(island, tiers).is_some() {
+                continue;
+            }
+            imports_r.push_str(&format!("import I{n} from {module:?};\n"));
+            // A Suspense boundary that did not finish would make the
+            // browser switch to a client render: such a render is dropped.
+            react.push_str(&format!(
+                "  {id:?}: (props, n) => {{ const prefix = {id:?} + '-' + n + '-'; const html = renderToString(islandTree(I{n}, props, null), {{ identifierPrefix: prefix }}); return html.includes('<!--$!-->') || html.includes('<!--$?-->') ? null : {{ html, prefix }}; }},\n"
+            ));
+            ids.react.insert(module);
+        }
+    }
+    preact.push_str("};\n");
+    react.push_str("};\n");
+    req.virtual_modules.insert(
+        "krate:island-renderers".into(),
+        "import { renderers as P } from \"krate:island-renderers-preact\";\nimport { renderers as R } from \"krate:island-renderers-react\";\nexport const renderers = { ...P, ...R };\n".into(),
+    );
+    req.virtual_modules.insert(
+        "krate:island-renderers-preact".into(),
+        if ids.preact.is_empty() {
+            "export const renderers = {};\n".into()
+        } else {
+            format!("{imports_p}{preact}")
+        },
+    );
+    req.virtual_modules.insert(
+        "krate:island-renderers-react".into(),
+        if ids.react.is_empty() {
+            "export const renderers = {};\n".into()
+        } else {
+            format!("{imports_r}{react}")
+        },
+    );
+    if !ids.preact.is_empty() {
+        req.virtual_modules.insert(
+            "preact-render-to-string".into(),
+            crate::ssr::RENDER_TO_STRING.into(),
+        );
+        req.virtual_modules
+            .extend(crate::app::preact_compat_modules(&cfg.runtime_dist));
+    }
+    if !ids.react.is_empty() {
+        req.virtual_modules.insert(
+            crate::react_ssr::TREE_SPECIFIER.into(),
+            crate::react_ssr::TREE_JS.into(),
+        );
+    }
+    req.contexts = Some(std::sync::Arc::new(ids));
+}
+
+/// The import contexts of a request-time server bundle with islands: page
+/// code in the default context (React is the runtime's server shim, JSX
+/// the server renderer's), Preact islands in `preact` (React is Preact's
+/// compat layer, JSX Preact's, and the packages they reach are bundled so
+/// those aliases apply), real React islands in `react`.
+struct ServerIslandContexts {
+    /// The server request's own aliases (the default context's).
+    default_alias: Vec<(String, String)>,
+    tiers: std::sync::Arc<TierAnalyzer>,
+    /// The island modules of each context.
+    preact: BTreeSet<String>,
+    react: BTreeSet<String>,
+}
+
+const SERVER_JSX: &str = "@krate/runtime/server/jsx-runtime";
+
+fn alias_in(list: &[(String, String)], spec: &str) -> Option<String> {
+    let mut best: Option<(&str, String)> = None;
+    for (from, to) in list {
+        let hit = if let Some(exact) = from.strip_suffix('$') {
+            (spec == exact).then(|| to.clone())
+        } else if spec == from {
+            Some(to.clone())
+        } else {
+            spec.strip_prefix(from.as_str())
+                .and_then(|r| r.strip_prefix('/'))
+                .map(|r| format!("{to}/{r}"))
+        };
+        if let Some(t) = hit
+            && best.as_ref().is_none_or(|(f, _)| from.len() > f.len())
+        {
+            best = Some((from, t));
+        }
+    }
+    best.map(|(_, t)| t)
+}
+
+impl crate::bundler::ImportContexts for ServerIslandContexts {
+    fn context_of_virtual(&self, id: &str) -> Option<String> {
+        if self.preact.contains(id) || id == "krate:island-renderers-preact" {
+            Some("preact".into())
+        } else if self.react.contains(id)
+            || id == "krate:island-renderers-react"
+            || id == crate::react_ssr::TREE_SPECIFIER
+        {
+            Some("react".into())
+        } else {
+            None
+        }
+    }
+
+    fn alias(&self, ctx: Option<&str>, spec: &str) -> Option<String> {
+        match ctx {
+            None => alias_in(&self.default_alias, spec),
+            Some("preact") if spec == SERVER_JSX => Some("preact/jsx-runtime".into()),
+            Some("preact") => alias_in(&crate::app::preact_alias(), spec),
+            Some(_) if spec == SERVER_JSX => Some("react/jsx-runtime".into()),
+            Some(_) => None,
+        }
+    }
+
+    fn separate(&self, _ctx: &str, path: &str) -> bool {
+        // The project's modules compile their JSX per context.
+        !krate_frontend::resolve::in_node_modules(path) || self.tiers.reaches_react(path)
+    }
+
+    fn external(&self, ctx: &str, spec: &str) -> Option<bool> {
+        if ctx != "preact" || krate_frontend::resolve::is_node_builtin(spec) {
+            return None;
+        }
+        // Preact itself stays one copy from node_modules; what the islands
+        // reach is bundled, so its React imports become Preact's.
+        Some(spec == "preact" || spec.starts_with("preact/"))
+    }
 }
 
 /// The client entry of an async page with islands: it mounts each
@@ -282,7 +459,7 @@ pub(crate) fn prerender(
     req.resolve_hook = Some(std::sync::Arc::new(crate::app::AliasHook::new(
         tiers.clone(),
     )));
-    server_request(&mut req, &group);
+    server_request(&mut req, &group, None);
     for p in &group {
         let id = format!("krate:server/{}", p.page.slug);
         req.virtual_modules

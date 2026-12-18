@@ -38,7 +38,7 @@ use crate::tiers::Tier;
 
 /// preact-render-to-string 6.8.2 (MIT), the same copy the Go compiler
 /// vendors; see assets/preact-render-to-string.LICENSE.
-const RENDER_TO_STRING: &str = include_str!("../assets/preact-render-to-string.js");
+pub(crate) const RENDER_TO_STRING: &str = include_str!("../assets/preact-render-to-string.js");
 
 pub(crate) fn warning(msg: impl Into<String>) -> Diagnostic {
     Diagnostic::error(msg)

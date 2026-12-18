@@ -224,7 +224,7 @@ fn suspended(html: &str) -> bool {
 }
 
 /// The reconciler renderer an island module reaches through its imports.
-fn reconciler_of(island: &Island, tiers: &TierAnalyzer) -> Option<String> {
+pub(crate) fn reconciler_of(island: &Island, tiers: &TierAnalyzer) -> Option<String> {
     let alloc = Allocator::default();
     let st = oxc_span::SourceType::tsx();
     let ret = oxc_parser::Parser::new(&alloc, &island.source, st).parse();

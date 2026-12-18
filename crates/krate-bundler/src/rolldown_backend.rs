@@ -623,13 +623,23 @@ impl Plugin for KratePlugin {
                 return Ok(Some(HookResolveIdOutput::from_resolved_id(r)));
             }
         }
-        if let Some(keep) = &self.external_packages
-            && is_bare(spec)
-            && !keep
-                .iter()
-                .any(|k| spec == k || spec.starts_with(&format!("{k}/")))
-        {
-            return Ok(Some(external(spec)));
+        let in_context = match (&context, &self.contexts) {
+            (Some(c), Some(cx)) if is_bare(spec) => cx.external(c, spec),
+            _ => None,
+        };
+        match in_context {
+            Some(true) => return Ok(Some(external(spec))),
+            Some(false) => {}
+            None => {
+                if let Some(keep) = &self.external_packages
+                    && is_bare(spec)
+                    && !keep
+                        .iter()
+                        .any(|k| spec == k || spec.starts_with(&format!("{k}/")))
+                {
+                    return Ok(Some(external(spec)));
+                }
+            }
         }
         if self.is_external(spec) {
             return Ok(Some(external(spec)));

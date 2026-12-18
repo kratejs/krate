@@ -59,6 +59,11 @@ pub trait ImportContexts: Send + Sync {
     /// Whether file `path`, imported in context `ctx`, needs its own copy
     /// there.
     fn separate(&self, ctx: &str, path: &str) -> bool;
+    /// In context `ctx`, whether the package specifier `spec` stays an
+    /// import (Some) instead of following `external_packages` (None).
+    fn external(&self, _ctx: &str, _spec: &str) -> Option<bool> {
+        None
+    }
 }
 
 /// One bundling job.
