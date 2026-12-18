@@ -1276,6 +1276,35 @@ Method:
   (function-level) `"use server"` actions, which list in the MCP tools but
   are not hoisted yet. Dependencies: `ring` (krate-serve) and `getrandom`
   (krate-bundler), both already in the lockfile.
+- **Suspense streaming (2026-12-18):** a page that uses `<Suspense>` and
+  states no mode streams, as in Go (`usesSuspense`); one whose boundaries
+  hold runtime components keeps streaming through its runtime holes.
+  Without runtime holes the page renders per request with
+  `renderToStreamAsync` (`@krate/runtime/server`): a top-level boundary
+  whose content is still pending once the current work settles renders its
+  fallback between `<!--krate:h:ksN-->` markers and its content goes to the
+  sink; the sidecar writes the page frame (with `defer: [ids]`) and then one
+  frame per boundary in completion order; the host sends the document with
+  the fallbacks at once and each boundary as a `<template>` swap, scripts
+  last. The swap renames a boundary's markers to `k:ksN` (and a boundary
+  that resolved at once is written with them), which the client adopts as
+  server content; when the client's own render of that content suspends
+  (data it loads again), the server markup stays until it is ready, as in
+  React, instead of the fallback. The server React shim gains
+  `useState`, `useReducer`, `useRef`, `useMemo`, `useCallback`,
+  `useDeferredValue` and `useSyncExternalStore` with React's server
+  semantics, and `use(promise)` suspends (the renderer renders the
+  component again once it settles). Server bundles import the built-in
+  tags a module uses as globals (`<Link>`, `<Head>`), as the client compile
+  does. Examples `/react-suspense`: Go answers 200 in 42 ms with the
+  build's file (fallbacks baked, the content left to the client; the 503
+  expected from Go did not reproduce on this build); Rust sends every
+  fallback at about 100 ms and the boundaries at 0.78, 0.98 and 1.29 s
+  (promises of 0.7, 0.9 and 1.2 s; a second request renders the settled
+  module-level promises inline). Tests: `crates/krate-serve/tests/
+  streaming.rs` (classification, chunk order, concurrent streams, and
+  hydration in Chromium, Firefox and WebKit: no fallback comes back, the
+  page is live, no errors) and `packages/runtime/src/server-stream.test.ts`.
   - Windows: process groups and signals are Unix-only; the sidecar still
     exits on stdin close there, untested.
 

@@ -1309,15 +1309,26 @@ pub struct StyleTransform {
 }
 
 impl SourceTransform for StyleTransform {
-    fn transform(&self, path: &str, _source: &str) -> Option<Result<String, Vec<Diagnostic>>> {
+    fn transform(&self, path: &str, source: &str) -> Option<Result<String, Vec<Diagnostic>>> {
         if is_asset(path) {
             return Some(self.compiler.asset_module(path));
         }
         if !path.ends_with(".css") {
+            // Built-in tags used as globals (`<Link>` without an import),
+            // as the client compile provides them.
+            if Self::is_source(path) {
+                return with_builtin_imports(path, source).map(Ok);
+            }
             return None;
         }
         let sheet = self.compiler.stylesheet(path)?;
         Some(Ok(stylesheet_module(&sheet)))
+    }
+}
+
+impl StyleTransform {
+    fn is_source(path: &str) -> bool {
+        krate_ir::modules::is_source_path(path) && !krate_frontend::resolve::in_node_modules(path)
     }
 }
 

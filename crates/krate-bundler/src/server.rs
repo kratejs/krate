@@ -270,7 +270,7 @@ pub(crate) fn server_request(cfg: &AppConfig, compiler: &Arc<ClientCompiler>) ->
 pub(crate) fn server_entry(p: &CompiledPage) -> String {
     let page = p.page.source.to_string_lossy();
     let mut out = format!(
-        "import Page from {page:?};\nimport {{ jsx, renderToStringAsync }} from \"@krate/runtime/server\";\nexport * from {page:?};\nexport {{ Page as default }};\n"
+        "import Page from {page:?};\nimport {{ jsx, renderToStringAsync, renderToStreamAsync }} from \"@krate/runtime/server\";\nexport * from {page:?};\nexport {{ Page as default }};\n"
     );
     let mut tree = "jsx(Page, props)".to_owned();
     for (i, l) in p.page.layouts.iter().enumerate().rev() {
@@ -281,7 +281,7 @@ pub(crate) fn server_entry(p: &CompiledPage) -> String {
         );
     }
     out.push_str(&format!(
-        "/** Renders the page (in its layouts) to HTML. */\nexport function render(props = {{}}) {{\n  return renderToStringAsync({tree});\n}}\n"
+        "/** Renders the page (in its layouts) to HTML. */\nexport function render(props = {{}}) {{\n  return renderToStringAsync({tree});\n}}\n/** render() that hands slow <Suspense> boundaries to `sink` (streaming). */\nexport function renderStream(props = {{}}, sink) {{\n  return renderToStreamAsync({tree}, sink);\n}}\n"
     ));
     if !p.holes.is_empty() {
         // The runtime components of the shell, by hole id, with the props

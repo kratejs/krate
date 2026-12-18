@@ -535,6 +535,47 @@ export async function renderToStringAsync(node: unknown): Promise<string> {
   return renderNode(resolved);
 }
 
+/** Where renderToStreamAsync hands the boundaries it defers. */
+export interface StreamSink {
+  /** A boundary rendered as its fallback; html settles with its content. */
+  defer(id: string, html: Promise<string>): void;
+}
+
+// The sink travels in the context values of the render (one per request),
+// under a key no Provider uses.
+const STREAM_KEY = { __krateStream: true } as unknown as ForeignContext;
+
+/**
+ * renderToStreamAsync is renderToStringAsync with streamed boundaries: a
+ * top-level <Suspense> whose content is still pending once the current
+ * work settles renders its fallback between <!--krate:h:sN--> markers and
+ * hands its content to `sink`, so the document can be sent before it.
+ * Boundaries nested in a deferred one resolve with it.
+ */
+export async function renderToStreamAsync(node: unknown, sink: StreamSink): Promise<string> {
+  const vals: ContextValues = new Map([[STREAM_KEY, { sink, next: 0 }]]);
+  return renderNode(await resolveTree(node, vals));
+}
+
+async function streamBoundary(props: Record<string, any>, children: unknown, vals: ContextValues): Promise<unknown> {
+  const state = vals.get(STREAM_KEY) as { sink: StreamSink; next: number };
+  // "ks" ids, in document order: the client adopts <!--k:ksN--> as a
+  // boundary's server content; the host renames a deferred boundary's
+  // markers to that form once its content is in.
+  const id = "ks" + state.next++;
+  const inner = new Map(vals);
+  inner.delete(STREAM_KEY);
+  const work = resolveTree(children, inner).then(renderNode);
+  const done = await Promise.race([
+    work.then(() => true, () => true),
+    new Promise<boolean>((ok) => setTimeout(ok, 0, false)),
+  ]);
+  if (done) return raw(`<!--k:${id}-->${await work}<!--/k:${id}-->`);
+  const fallback = renderNode(await resolveTree(props.fallback, inner));
+  state.sink.defer(id, work);
+  return raw(`<!--krate:h:${id}-->${fallback}<!--/krate:h:${id}-->`);
+}
+
 function isElement(v: unknown): v is JSXElement {
   return v != null && typeof v === "object" && "type" in (v as any) && "props" in (v as any) && Array.isArray((v as any).children);
 }
@@ -577,7 +618,10 @@ async function expandComponent(node: JSXElement, vals?: ContextValues): Promise<
       await e;
     }
   }
-  if (fn.__krateSuspense) return { out: children, vals };
+  if (fn.__krateSuspense) {
+    if (vals?.has(STREAM_KEY)) return { out: await streamBoundary(props, children, vals), vals };
+    return { out: children, vals };
+  }
   let callProps: Record<string, any> = { ...props, children };
   if (fn.__krateEagerChildren) {
     const entries = await Promise.all(
@@ -598,7 +642,18 @@ async function expandComponent(node: JSXElement, vals?: ContextValues): Promise<
     return { out: consumerChild(callProps)(vals?.has(ctx) ? vals.get(ctx) : ctx._currentValue), vals };
   }
   // A client boundary also gets the context values in scope (slotValues).
-  let out: unknown = fn.__krateClient ? fn(callProps, vals, RENDER_CALL, node.key) : fn(callProps);
+  // A component that suspends (throws a promise, as use() does) renders
+  // again once the promise settles.
+  let out: unknown;
+  for (;;) {
+    try {
+      out = fn.__krateClient ? fn(callProps, vals, RENDER_CALL, node.key) : fn(callProps);
+      break;
+    } catch (e) {
+      if (!isThenable(e)) throw e;
+      await Promise.resolve(e).then(undefined, () => {});
+    }
+  }
   if (isThenable(out)) out = await out;
   if (fn.__krateForeignProvider) {
     return { out, vals: new Map(vals).set(fn.__krateForeignProvider as ForeignContext, props.value) };

@@ -479,6 +479,26 @@ pub struct BuiltPage {
     pub inputs: Vec<String>,
 }
 
+/// Whether a module renders a `<Suspense>` element.
+fn uses_suspense(program: &oxc_ast::ast::Program<'_>) -> bool {
+    use oxc_ast_visit::Visit;
+    struct Find(bool);
+    impl<'a> Visit<'a> for Find {
+        fn visit_jsx_opening_element(&mut self, el: &oxc_ast::ast::JSXOpeningElement<'a>) {
+            if matches!(
+                el.name.to_string().as_str(),
+                "Suspense" | "suspense" | "React.Suspense"
+            ) {
+                self.0 = true;
+            }
+            oxc_ast_visit::walk::walk_jsx_opening_element(self, el);
+        }
+    }
+    let mut f = Find(false);
+    f.visit_program(program);
+    f.0
+}
+
 /// The runtime module server action proxies import `__krateAction` from.
 pub(crate) fn action_runtime(cfg: &AppConfig) -> String {
     cfg.runtime_dist
@@ -1486,6 +1506,9 @@ fn compile_page(
         let m = set.get(entry);
         let route = krate_frontend::graph::route_exports(m.program, m.source, m.path);
         per_request = route.render_mode.0 != krate_frontend::graph::RenderMode::Ssg;
+        // A page that uses <Suspense> and states no mode streams (Go's
+        // usesSuspense), decided once its runtime holes are known.
+        let suspense = !route.render_mode.2 && uses_suspense(m.program);
         request_time = per_request || server_only;
         match krate_ir::compile_page_with(
             ctx,
@@ -1571,6 +1594,12 @@ fn compile_page(
                     {
                         holes = parts.holes.clone();
                     }
+                } else if suspense && !per_request && !server_only {
+                    // Without runtime holes the page renders per request:
+                    // fallbacks go out first, boundaries as they finish.
+                    per_request = true;
+                    request_time = true;
+                    streaming = true;
                 }
                 heads = parts.parts;
                 head = heads.concat();

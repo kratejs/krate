@@ -951,13 +951,24 @@ export function suspense(fallback, content) {
     };
     krateTrackNode(s, () => { if (fallbackOwner) krateUnmount(fallbackOwner); });
     const body = document.createDocumentFragment();
+    // A copy of the server content, shown if the client's render of it
+    // suspends (see below).
+    const serverCopy = [];
+    if (server === 'content') for (let n = s.nextSibling; n && n !== e; n = n.nextSibling) serverCopy.push(n.cloneNode(true));
     withOwner(inner, () => {
       if (server === 'content') adoptRange(withVNodes(content), s, e);
       else withDOM(() => appendChild(body, content()));
     });
     let shown = null;
-    if (early.length) {
-      if (server === 'content') while (s.nextSibling !== e) body.appendChild(s.nextSibling);
+    if (early.length && server === 'content') {
+      // Server content whose client render suspends (data the client loads
+      // again): as in React, the server markup stays until the content is
+      // ready, instead of the fallback.
+      while (s.nextSibling !== e) body.appendChild(s.nextSibling);
+      for (const n of serverCopy) e.parentNode.insertBefore(n, e);
+      shown = serverCopy;
+      setVisible(false);
+    } else if (early.length) {
       setVisible(false);
       shown = showFallback(server === 'fallback');
       noteFallbackShown();
@@ -998,7 +1009,7 @@ export function suspense(fallback, content) {
           parent.removeChild(n);
           n = next;
         }
-        krateUnmount(fallbackOwner);
+        if (fallbackOwner) krateUnmount(fallbackOwner);
         fallbackOwner = shown = null;
         parent.insertBefore(body, e);
         setVisible(true);

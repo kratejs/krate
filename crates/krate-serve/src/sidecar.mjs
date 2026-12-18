@@ -135,7 +135,7 @@ function requestContext(body) {
   };
 }
 
-async function renderOne(mod, id, body) {
+async function renderOne(mod, id, body, deferred) {
   const scope = { route: body.route || '', tags: new Set(), revalidate: 0, noStore: false };
   const ctx = requestContext(body);
   const props = { params: thenable(ctx.params), searchParams: thenable(ctx.searchParams) };
@@ -143,6 +143,11 @@ async function renderOne(mod, id, body) {
     let html = await requestStore.run(ctx, () =>
       renderStore.run(scope, () =>
         Promise.resolve().then(() => {
+          // The page streams its slow <Suspense> boundaries: they come
+          // after the page frame, each in a frame of its own.
+          if (id === 'page' && deferred && typeof mod.renderStream === 'function') {
+            return mod.renderStream(props, { defer: (bid, work) => deferred.push({ id: bid, work }) });
+          }
           if (id === 'page') return mod.render(props);
           if (typeof mod.renderHole !== 'function') throw new Error('the server bundle has no hole ' + id);
           return mod.renderHole(id, props);
@@ -151,13 +156,15 @@ async function renderOne(mod, id, body) {
     );
     html = String(html ?? '');
     if (scope.hints && scope.hints.size) html = '<!--krate-head-->' + [...scope.hints].join('') + '<!--/krate-head-->' + html;
-    return {
+    const frame = {
       id,
       html,
       tags: [...scope.tags],
       revalidate: scope.revalidate || 0,
       noStore: !!(scope.noStore || scope.errorCaught),
     };
+    if (deferred && deferred.length) frame.defer = deferred.map((d) => d.id);
+    return frame;
   } catch (e) {
     const c = classify(e);
     if (c.status === 500) console.error(`[krate] render error in ${body.route || '?'} (${id}):`, e);
@@ -165,21 +172,47 @@ async function renderOne(mod, id, body) {
   }
 }
 
+// A streamed boundary's frame once its content settled.
+async function boundaryFrame(d, route) {
+  try {
+    return { id: d.id, html: String((await d.work) ?? '') };
+  } catch (e) {
+    const c = classify(e);
+    if (c.status === 500) console.error(`[krate] render error in ${route || '?'} (${d.id}):`, e);
+    return { id: d.id, ...c, noStore: true };
+  }
+}
+
 async function handleRender(req, res) {
   const body = await readJSON(req);
   const mod = await load(body.bundle);
   const holes = body.holes || [];
+  const deferred = [];
   if (holes.length === 1) {
-    // One hole: one write with its length.
-    const line = Buffer.from(JSON.stringify(await renderOne(mod, holes[0], body)) + '\n');
-    res.writeHead(200, { 'content-type': 'application/x-ndjson', 'content-length': String(line.length) });
-    return res.end(line);
+    const frame = await renderOne(mod, holes[0], body, deferred);
+    if (!deferred.length) {
+      // One hole: one write with its length.
+      const line = Buffer.from(JSON.stringify(frame) + '\n');
+      res.writeHead(200, { 'content-type': 'application/x-ndjson', 'content-length': String(line.length) });
+      return res.end(line);
+    }
+    res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+    if (res.socket && res.socket.setNoDelay) res.socket.setNoDelay(true);
+    res.write(JSON.stringify(frame) + '\n');
+  } else {
+    res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+    if (res.socket && res.socket.setNoDelay) res.socket.setNoDelay(true);
+    await Promise.all(
+      holes.map(async (id) => {
+        const frame = await renderOne(mod, id, body, id === 'page' ? deferred : null);
+        if (!res.destroyed) res.write(JSON.stringify(frame) + '\n');
+      }),
+    );
   }
-  res.writeHead(200, { 'content-type': 'application/x-ndjson' });
-  if (res.socket && res.socket.setNoDelay) res.socket.setNoDelay(true);
+  // The page's streamed boundaries, in completion order.
   await Promise.all(
-    holes.map(async (id) => {
-      const frame = await renderOne(mod, id, body);
+    deferred.map(async (d) => {
+      const frame = await boundaryFrame(d, body.route);
       if (!res.destroyed) res.write(JSON.stringify(frame) + '\n');
     }),
   );
@@ -477,11 +510,11 @@ function actionFail(status, message, digest, cookies) {
 function safeActionRedirect(value) {
   if (typeof value !== 'string') return '';
   const to = value.trim();
-  if (!to || to[0] !== '/' || to[1] === '/' || to.includes('\\') || /[\u0000-\u001f\u007f]/.test(to)) return '';
+  if (!to || to[0] !== '/' || to[1] === '/' || to.includes('\\') || /[\u0000-\u001F\u007F]/.test(to)) return '';
   return to;
 }
 function safeExternalRedirect(value) {
-  if (typeof value !== 'string' || /[\u0000-\u001f\u007f\\]/.test(value)) return '';
+  if (typeof value !== 'string' || /[\u0000-\u001F\u007F\\]/.test(value)) return '';
   try {
     const u = new URL(value.trim());
     return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : '';
@@ -584,8 +617,8 @@ function openSealedToken(token, entry, dir) {
   if (buf.length < 12 + 16) throw new Error('truncated token');
   const d = createDecipheriv('aes-256-gcm', tokenKey, buf.subarray(0, 12));
   d.setAAD(Buffer.from(entry.id));
-  d.setAuthTag(buf.subarray(buf.length - 16));
-  const values = JSON.parse(Buffer.concat([d.update(buf.subarray(12, buf.length - 16)), d.final()]).toString('utf8'));
+  d.setAuthTag(buf.subarray(-16));
+  const values = JSON.parse(Buffer.concat([d.update(buf.subarray(12, -16)), d.final()]).toString('utf8'));
   if (!Array.isArray(values)) throw new Error('token does not match the action');
   return values.map(decodeSealedValue);
 }

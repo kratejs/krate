@@ -44,6 +44,11 @@ pub struct Frame {
     pub tags: Vec<String>,
     #[serde(default)]
     pub revalidate: u64,
+    /// The page's streamed `<Suspense>` boundaries: their fallbacks are in
+    /// `html` between `krate:h` markers and their content comes in frames
+    /// of their own.
+    #[serde(default)]
+    pub defer: Vec<String>,
 }
 
 impl Frame {
@@ -288,7 +293,7 @@ impl Meta {
     }
 }
 
-const SWAP: &str = "<script>function $kh(i){var t=document.querySelector('template[data-krate-hole=\"'+i+'\"]'),w=document.createTreeWalker(document.body,128),s,e,n;while(n=w.nextNode()){if(n.data==='krate:h:'+i)s=n;else if(n.data==='/krate:h:'+i){e=n;break}}if(!t||!s||!e)return;while(s.nextSibling&&s.nextSibling!==e)s.parentNode.removeChild(s.nextSibling);e.parentNode.insertBefore(t.content,e);t.remove()}</script>";
+const SWAP: &str = "<script>function $kh(i){var t=document.querySelector('template[data-krate-hole=\"'+i+'\"]'),w=document.createTreeWalker(document.body,128),s,e,n;while(n=w.nextNode()){if(n.data==='krate:h:'+i)s=n;else if(n.data==='/krate:h:'+i){e=n;break}}if(!t||!s||!e)return;while(s.nextSibling&&s.nextSibling!==e)s.parentNode.removeChild(s.nextSibling);e.parentNode.insertBefore(t.content,e);t.remove();if(i.indexOf('ks')===0){s.data='k:'+i;e.data='/k:'+i}}</script>";
 
 /// Writes the document: the shell with every hole filled. `page` is the
 /// page hole's frame when it was awaited before the response started.
@@ -313,13 +318,13 @@ async fn assemble(
             skip_to = h;
         }
     }
-    let has_deferred = shell.holes().any(|(_, d)| d);
+    let mut deferred: Vec<String> = page.map(|f| f.defer.clone()).unwrap_or_default();
+    let has_deferred = !deferred.is_empty() || shell.holes().any(|(_, d)| d);
     let scripts_at = if has_deferred {
         shell.scripts_at()
     } else {
         text.len()
     };
-    let mut deferred = Vec::new();
     for part in &shell.parts {
         let ok = match part {
             Part::Text(r) => {
@@ -604,6 +609,9 @@ pub async fn serve_page(
     let head_only = req.method == Method::HEAD;
     match page.mode {
         Mode::Isr => serve_isr(app, page, params, req, shell).await,
+        Mode::Ssr | Mode::Streaming if !head_only && shell.holes().any(|(id, _)| id == "page") => {
+            serve_page_hole(app, &page, &params, &req, shell).await
+        }
         Mode::Ssr | Mode::Streaming if head_only || shell.holes().any(|(id, _)| id == "page") => {
             match render_buffered(app, &page, &params, &req, &shell).await {
                 Err(e) => unavailable(&e, &page.route),
@@ -675,6 +683,56 @@ pub async fn serve_page(
             html_response(StatusCode::OK, "no-store", body)
         }
     }
+}
+
+/// A page rendered per request: the page frame decides the status; then the
+/// document goes out in one write, or, when the page streams `<Suspense>`
+/// boundaries, at once with their fallbacks and each boundary as it
+/// finishes (scripts last, so hydration sees the final markup).
+async fn serve_page_hole(
+    app: &Arc<App>,
+    page: &Page,
+    params: &Params,
+    req: &PageRequest,
+    shell: Arc<Shell>,
+) -> Response {
+    let holes: Vec<String> = shell.holes().map(|(id, _)| id.to_owned()).collect();
+    let mut pending = match start(app, page, params, req, &holes).await {
+        Ok(p) => p,
+        Err(e) => return unavailable(&e, &page.route),
+    };
+    let Some(f) = pending.wait_for("page").await else {
+        let e = SidecarError::Unavailable("the render ended without the page".into());
+        return unavailable(&e, &page.route);
+    };
+    if !f.ok() {
+        let mut meta = Meta::default();
+        meta.add(&f);
+        let r = Rendered {
+            status: f.status.unwrap_or(500),
+            location: f.location.clone(),
+            body: Bytes::new(),
+            meta,
+        };
+        return status_response(app, &r, req, &page.route).await;
+    }
+    if f.defer.is_empty() {
+        let mut buf = Buffer(Vec::with_capacity(shell.text().len() + 4096));
+        let meta = assemble(&shell, &mut pending, Some(&f), &mut buf).await;
+        for e in &meta.errors {
+            eprintln!("  [krate] render error ({}): {e}", page.route);
+        }
+        return html_response(StatusCode::OK, "no-store", Body::full(buf.0));
+    }
+    let (tx, body) = Body::channel();
+    let route = page.route.clone();
+    tokio::spawn(async move {
+        let meta = assemble(&shell, &mut pending, Some(&f), &mut Stream(tx)).await;
+        for e in &meta.errors {
+            eprintln!("  [krate] render error ({route}): {e}");
+        }
+    });
+    html_response(StatusCode::OK, "no-store", body)
 }
 
 fn cached_frame(id: &str, e: &Entry) -> Frame {
