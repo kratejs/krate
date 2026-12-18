@@ -53,7 +53,8 @@ const ASSET_EXTS: &[&str] = &[
 
 /// State shared by the loader and the host functions of one evaluation.
 struct State {
-    deadline: Instant,
+    /// Shared with the interrupt handler; a session moves it per call.
+    deadline: Rc<Cell<Instant>>,
     entry: PathBuf,
     cwd: PathBuf,
     virtual_files: HashMap<PathBuf, String>,
@@ -142,7 +143,7 @@ impl State {
 
     fn resolve_name(&self, base: &str, spec: &str, kind: ImportKind) -> Result<String, String> {
         let importer = self.importer(base);
-        let (resolved, native) = timed_io(self.deadline, || {
+        let (resolved, native) = timed_io(self.deadline.get(), || {
             Ok(self.resolver.resolve(
                 importer,
                 spec,
@@ -177,7 +178,8 @@ impl State {
         if self.jsx.import_source.is_some() || self.virtual_files.contains_key(path) {
             return Ok(ClassOptions::default());
         }
-        let Ok(settings) = timed_io(self.deadline, || Ok(self.tsconfig.for_file(path))) else {
+        let Ok(settings) = timed_io(self.deadline.get(), || Ok(self.tsconfig.for_file(path)))
+        else {
             return Err(Vec::new());
         };
         let errors = self.tsconfig.take_errors();
@@ -199,7 +201,7 @@ impl State {
         if let Some(src) = self.virtual_files.get(path) {
             return Ok(src.clone());
         }
-        timed_io(self.deadline, || host::read_text(path))
+        timed_io(self.deadline.get(), || host::read_text(path))
             .map_err(|e| format!("Could not read file: {e}"))
     }
 }
@@ -747,7 +749,7 @@ fn install<'js>(ctx: &Ctx<'js>, state: &Rc<State>, opts: &Options) -> rquickjs::
         "__krateClock",
         Function::new(ctx.clone(), move || origin.elapsed().as_secs_f64() * 1000.0)?,
     )?;
-    let deadline = state.deadline;
+    let deadline = state.deadline.clone();
     for (name, src) in PRELUDE {
         run_script(ctx, &format!("krate:webapi/{name}.js"), src)?;
     }
@@ -767,10 +769,11 @@ fn install<'js>(ctx: &Ctx<'js>, state: &Rc<State>, opts: &Options) -> rquickjs::
         let info = serde_json::json!({ "argv": argv, "platform": host::node_platform() });
         g.set("__krateNodeInfo", ctx.json_parse(info.to_string())?)?;
         let cwd = state.cwd.clone();
+        let dl = deadline.clone();
         g.set(
             "__krateFsRead",
             Function::new(ctx.clone(), move |ctx: Ctx<'js>, p: String| match timed_io(
-                deadline,
+                dl.get(),
                 || host::read_text(host::fs_path(&cwd, &p)),
             ) {
                 Ok(s) => Ok(Some(s)),
@@ -779,28 +782,31 @@ fn install<'js>(ctx: &Ctx<'js>, state: &Rc<State>, opts: &Options) -> rquickjs::
             })?,
         )?;
         let cwd = state.cwd.clone();
+        let dl = deadline.clone();
         g.set(
             "__krateFsExists",
             Function::new(ctx.clone(), move |p: String| {
                 i32::from(
-                    timed_io(deadline, || host::fs_path(&cwd, &p).try_exists()).unwrap_or(false),
+                    timed_io(dl.get(), || host::fs_path(&cwd, &p).try_exists()).unwrap_or(false),
                 )
             })?,
         )?;
         let cwd = state.cwd.clone();
+        let dl = deadline.clone();
         g.set(
             "__krateFsStat",
             Function::new(ctx.clone(), move |p: String| {
-                timed_io(deadline, || std::fs::metadata(host::fs_path(&cwd, &p)))
+                timed_io(dl.get(), || std::fs::metadata(host::fs_path(&cwd, &p)))
                     .ok()
                     .map(|m| if m.is_dir() { "d" } else { "f" })
             })?,
         )?;
         let cwd = state.cwd.clone();
+        let dl = deadline.clone();
         g.set(
             "__krateFsReaddir",
             Function::new(ctx.clone(), move |p: String| {
-                timed_io(deadline, || {
+                timed_io(dl.get(), || {
                     std::fs::read_dir(host::fs_path(&cwd, &p)).map(|rd| {
                         let mut names: Vec<String> = rd
                             .filter_map(|e| e.ok())
@@ -843,154 +849,352 @@ fn until_expr() -> String {
     )
 }
 
-/// Evaluates the options' entry and returns the result JSON.
-pub(crate) fn run(opts: &Options) -> Result<String, EvalError> {
-    let engine = |e: Error| EvalError::Engine {
-        message: format!("creating JS runtime: {e}"),
-    };
-    let cwd = std::path::absolute(&opts.resolve_dir).unwrap_or_else(|_| opts.resolve_dir.clone());
-    let sourcefile = opts.sourcefile.as_deref().unwrap_or("__krate_entry.ts");
-    let entry = resolve::clean(&cwd.join(sourcefile));
-    let mut virtual_files: HashMap<PathBuf, String> = opts
-        .virtual_files
-        .iter()
-        .map(|(p, s)| (resolve::clean(p), s.clone()))
-        .collect();
-    virtual_files.insert(entry.clone(), opts.source.clone());
+/// A QuickJS runtime set up for one set of options: the loader, the
+/// limits and the evaluation state.
+pub(crate) struct Engine {
+    // Dropped in this order: the context before its runtime.
+    pub(crate) context: Context,
+    pub(crate) rt: Runtime,
+    state: Rc<State>,
+    limit: Duration,
+    mem_limit: usize,
+}
 
-    let limit = crate::timeout(opts)?;
-    let deadline = Instant::now()
-        .checked_add(limit)
-        .ok_or_else(|| EvalError::Engine {
-            message: "evaluation timeout is out of range".into(),
-        })?;
-    let state = Rc::new(State {
-        deadline,
-        entry: entry.clone(),
-        cwd,
-        virtual_files,
-        hook: opts.resolve_import.clone(),
-        node_shims: opts.node_shims,
-        jsx: JsxSettings {
-            import_source: opts.jsx_import_source.clone(),
-        },
-        resolver: ModuleResolver::new(),
-        errors: RefCell::default(),
-        cjs_code: RefCell::default(),
-        loading: Cell::new(0),
-        esm_refused: Cell::new(false),
-        edges: RefCell::default(),
-        native: RefCell::default(),
-        tsconfig: TsconfigCache::default(),
-        compile_error: RefCell::default(),
-    });
+impl Engine {
+    pub(crate) fn new(opts: &Options) -> Result<Engine, EvalError> {
+        let engine = |e: Error| EvalError::Engine {
+            message: format!("creating JS runtime: {e}"),
+        };
+        let cwd =
+            std::path::absolute(&opts.resolve_dir).unwrap_or_else(|_| opts.resolve_dir.clone());
+        let sourcefile = opts.sourcefile.as_deref().unwrap_or("__krate_entry.ts");
+        let entry = resolve::clean(&cwd.join(sourcefile));
+        let mut virtual_files: HashMap<PathBuf, String> = opts
+            .virtual_files
+            .iter()
+            .map(|(p, s)| (resolve::clean(p), s.clone()))
+            .collect();
+        virtual_files.insert(entry.clone(), opts.source.clone());
 
-    let rt = Runtime::new().map_err(engine)?;
-    let mem_limit = crate::memory_limit(opts);
-    rt.set_memory_limit(mem_limit);
-    rt.set_max_stack_size(STACK_LIMIT);
-    rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
-    rt.set_loader(ModLoader(state.clone()), ModLoader(state.clone()));
-    let context = Context::full(&rt).map_err(engine)?;
+        let limit = crate::timeout(opts)?;
+        let deadline = Rc::new(Cell::new(deadline_after(limit)?));
+        let state = Rc::new(State {
+            deadline: deadline.clone(),
+            entry,
+            cwd,
+            virtual_files,
+            hook: opts.resolve_import.clone(),
+            node_shims: opts.node_shims,
+            jsx: JsxSettings {
+                import_source: opts.jsx_import_source.clone(),
+            },
+            resolver: ModuleResolver::new(),
+            errors: RefCell::default(),
+            cjs_code: RefCell::default(),
+            loading: Cell::new(0),
+            esm_refused: Cell::new(false),
+            edges: RefCell::default(),
+            native: RefCell::default(),
+            tsconfig: TsconfigCache::default(),
+            compile_error: RefCell::default(),
+        });
 
-    let timeout_err = || EvalError::Timeout {
-        message: format!(
-            "the evaluation ran longer than {} (KRATE_JS_TIMEOUT raises the limit)",
-            format_duration(limit)
-        ),
-    };
+        let rt = Runtime::new().map_err(engine)?;
+        let mem_limit = crate::memory_limit(opts);
+        rt.set_memory_limit(mem_limit);
+        rt.set_max_stack_size(STACK_LIMIT);
+        rt.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline.get())));
+        rt.set_loader(ModLoader(state.clone()), ModLoader(state.clone()));
+        let context = Context::full(&rt).map_err(engine)?;
+        Ok(Engine {
+            context,
+            rt,
+            state,
+            limit,
+            mem_limit,
+        })
+    }
 
-    let res = context.with(|ctx| {
-        if let Err(e) = install(&ctx, &state, opts) {
-            let msg = caught(&ctx, e);
-            return Err(classify(msg, deadline, &timeout_err, |m| {
-                EvalError::Engine {
-                    message: format!("installing the JS runtime globals: {m}"),
-                }
-            }));
+    pub(crate) fn deadline(&self) -> Instant {
+        self.state.deadline.get()
+    }
+
+    /// Gives the next piece of work the full time limit again.
+    pub(crate) fn reset_deadline(&self) -> Result<(), EvalError> {
+        self.state.deadline.set(deadline_after(self.limit)?);
+        Ok(())
+    }
+
+    pub(crate) fn timeout_err(&self) -> EvalError {
+        EvalError::Timeout {
+            message: format!(
+                "the evaluation ran longer than {} (KRATE_JS_TIMEOUT raises the limit)",
+                format_duration(self.limit)
+            ),
         }
+    }
 
-        let entry_name = entry.to_string_lossy().into_owned();
-        let mut rejected: Option<String> = None;
-        match Module::import(&ctx, entry_name) {
-            Ok(promise) => {
-                let job_failure = drive(&ctx, &promise, opts.await_jobs, deadline);
-                match promise.state() {
-                    PromiseState::Rejected => {
-                        let reason = match promise.result::<Value>() {
-                            Some(Err(e)) => caught(&ctx, e),
-                            _ => "module evaluation failed".into(),
-                        };
-                        rejected = Some(reason);
+    /// Installs the globals (and `extra`), evaluates the entry and returns
+    /// the result JSON.
+    pub(crate) fn evaluate(
+        &self,
+        opts: &Options,
+        extra: impl for<'js> FnOnce(&Ctx<'js>) -> rquickjs::Result<()>,
+    ) -> Result<String, EvalError> {
+        let state = &self.state;
+        let deadline = self.deadline();
+        let timeout_err = || self.timeout_err();
+        let res = self.context.with(|ctx| {
+            if let Err(e) = install(&ctx, state, opts).and_then(|()| extra(&ctx)) {
+                let msg = caught(&ctx, e);
+                return Err(classify(msg, deadline, &timeout_err, |m| {
+                    EvalError::Engine {
+                        message: format!("installing the JS runtime globals: {m}"),
                     }
-                    // Timer hooks can fail after the entry settles.
-                    _ if job_failure.is_some() => rejected = job_failure,
-                    _ => {}
-                }
+                }));
             }
-            Err(e) => rejected = Some(caught(&ctx, e)),
-        }
 
+            let entry_name = state.entry.to_string_lossy().into_owned();
+            let mut rejected: Option<String> = None;
+            match Module::import(&ctx, entry_name) {
+                Ok(promise) => {
+                    let job_failure = drive(&ctx, &promise, opts.await_jobs, deadline);
+                    match promise.state() {
+                        PromiseState::Rejected => {
+                            let reason = match promise.result::<Value>() {
+                                Some(Err(e)) => caught(&ctx, e),
+                                _ => "module evaluation failed".into(),
+                            };
+                            rejected = Some(reason);
+                        }
+                        // Timer hooks can fail after the entry settles.
+                        _ if job_failure.is_some() => rejected = job_failure,
+                        _ => {}
+                    }
+                }
+                Err(e) => rejected = Some(caught(&ctx, e)),
+            }
+
+            if Instant::now() >= deadline {
+                return Err(timeout_err());
+            }
+            let thrown = match ctx.eval::<String, _>(error_expr()) {
+                Ok(s) if !s.is_empty() => Some(s),
+                Ok(_) => None,
+                Err(e) => Some(caught(&ctx, e)),
+            };
+            let result = if rejected.is_none() && thrown.is_none() {
+                match ctx.eval::<Option<String>, _>(result_expr()) {
+                    Ok(s) => s.filter(|s| s != "null"),
+                    Err(e) => {
+                        rejected = Some(caught(&ctx, e));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+
+            let module_errors = state.sorted_errors();
+            if !module_errors.is_empty() && result.is_none() {
+                return Err(EvalError::Module(module_errors));
+            }
+            if let Some(msg) = state.compile_error.borrow_mut().take()
+                && result.is_none()
+            {
+                return Err(EvalError::Runtime { message: msg });
+            }
+            if let Some(text) = thrown {
+                return Err(EvalError::Thrown(ThrownError {
+                    text: explain_missing_builtin(text),
+                }));
+            }
+            if let Some(msg) = rejected {
+                return Err(classify(msg, deadline, &timeout_err, |m| {
+                    EvalError::Runtime {
+                        message: explain_missing_builtin(m),
+                    }
+                }));
+            }
+            result.ok_or(EvalError::NoResult)
+        });
         if Instant::now() >= deadline {
             return Err(timeout_err());
         }
-        let thrown = match ctx.eval::<String, _>(error_expr()) {
-            Ok(s) if !s.is_empty() => Some(s),
-            Ok(_) => None,
-            Err(e) => Some(caught(&ctx, e)),
-        };
-        let result = if rejected.is_none() && thrown.is_none() {
-            match ctx.eval::<Option<String>, _>(result_expr()) {
-                Ok(s) => s.filter(|s| s != "null"),
-                Err(e) => {
-                    rejected = Some(caught(&ctx, e));
-                    None
-                }
-            }
-        } else {
-            None
-        };
-
-        let module_errors = state.sorted_errors();
-        if !module_errors.is_empty() && result.is_none() {
-            return Err(EvalError::Module(module_errors));
-        }
-        if let Some(msg) = state.compile_error.borrow_mut().take()
-            && result.is_none()
-        {
-            return Err(EvalError::Runtime { message: msg });
-        }
-        if let Some(text) = thrown {
-            return Err(EvalError::Thrown(ThrownError {
-                text: explain_missing_builtin(text),
-            }));
-        }
-        if let Some(msg) = rejected {
-            return Err(classify(msg, deadline, &timeout_err, |m| {
-                EvalError::Runtime {
-                    message: explain_missing_builtin(m),
-                }
-            }));
-        }
-        result.ok_or(EvalError::NoResult)
-    });
-    if Instant::now() >= deadline {
-        return Err(timeout_err());
+        self.out_of_memory_check(res)
     }
-    // Out of memory with the heap still full (the data stays reachable from
-    // the module scope) leaves the engine unable to allocate the error or
-    // the rejection: the exception is null, or dropped so that the entry
-    // promise never settles and no result is set. Tell those apart from a
-    // plain missing result by how close the heap is to the limit.
-    match res {
-        Err(EvalError::NoResult) if heap_exhausted(&rt, mem_limit) => Err(out_of_memory(None)),
-        Err(EvalError::Runtime { message })
-            if (message == "null" || message == "unknown error")
-                && heap_exhausted(&rt, mem_limit) =>
-        {
-            Err(out_of_memory(None))
+
+    /// Out of memory with the heap still full (the data stays reachable
+    /// from the module scope) leaves the engine unable to allocate the
+    /// error or the rejection: the exception is null, or dropped so that
+    /// the entry promise never settles and no result is set. Tell those
+    /// apart from a plain missing result by how close the heap is to the
+    /// limit.
+    pub(crate) fn out_of_memory_check(
+        &self,
+        res: Result<String, EvalError>,
+    ) -> Result<String, EvalError> {
+        match res {
+            Err(EvalError::NoResult) if heap_exhausted(&self.rt, self.mem_limit) => {
+                Err(out_of_memory(None))
+            }
+            Err(EvalError::Runtime { message })
+                if (message == "null" || message == "unknown error")
+                    && heap_exhausted(&self.rt, self.mem_limit) =>
+            {
+                Err(out_of_memory(None))
+            }
+            other => other,
         }
-        other => other,
+    }
+
+    /// Calls the global function `func` with string arguments. It returns
+    /// a string, or a Promise of one, which is awaited (jobs and timers
+    /// run until it settles or the time limit passes).
+    pub(crate) fn call(&self, func: &str, args: &[String]) -> Result<String, EvalError> {
+        self.reset_deadline()?;
+        let deadline = self.deadline();
+        let timeout_err = || self.timeout_err();
+        let res = self.context.with(|ctx| {
+            let f: Function = ctx.globals().get(func).map_err(|e| EvalError::Engine {
+                message: format!("{func} is not a function: {e}"),
+            })?;
+            let args: Vec<Value> = args
+                .iter()
+                .map(|a| rquickjs::String::from_str(ctx.clone(), a).map(|s| s.into_value()))
+                .collect::<rquickjs::Result<_>>()
+                .map_err(|e| EvalError::Engine {
+                    message: e.to_string(),
+                })?;
+            let mut list = rquickjs::function::Args::new(ctx.clone(), args.len());
+            for a in args {
+                list.push_arg(a).map_err(|e| EvalError::Engine {
+                    message: e.to_string(),
+                })?;
+            }
+            let out: Value = match f.call_arg(list) {
+                Ok(v) => v,
+                Err(e) => {
+                    let msg = caught(&ctx, e);
+                    return Err(classify(msg, deadline, &timeout_err, |m| {
+                        EvalError::Runtime { message: m }
+                    }));
+                }
+            };
+            let value = match out.as_promise() {
+                Some(p) => {
+                    let p = p.clone();
+                    let failure = settle(&ctx, &p, deadline);
+                    match p.state() {
+                        PromiseState::Resolved => p.result::<Value>().and_then(|r| r.ok()),
+                        PromiseState::Rejected => {
+                            let reason = match p.result::<Value>() {
+                                Some(Err(e)) => caught(&ctx, e),
+                                _ => "the call was rejected".into(),
+                            };
+                            return Err(classify(reason, deadline, &timeout_err, |m| {
+                                EvalError::Runtime { message: m }
+                            }));
+                        }
+                        PromiseState::Pending => {
+                            if Instant::now() >= deadline {
+                                return Err(timeout_err());
+                            }
+                            return Err(EvalError::Runtime {
+                                message: failure
+                                    .unwrap_or_else(|| "the returned Promise never settled".into()),
+                            });
+                        }
+                    }
+                }
+                None => {
+                    // Work the call queued (an unawaited promise) still runs.
+                    let _ = ctx.drain_jobs();
+                    Some(out)
+                }
+            };
+            match value.and_then(|v| v.as_string().map(|s| s.to_string())) {
+                Some(Ok(s)) => Ok(s),
+                Some(Err(e)) => Err(EvalError::Engine {
+                    message: e.to_string(),
+                }),
+                None => Err(EvalError::NoResult),
+            }
+        });
+        if Instant::now() >= deadline {
+            return Err(timeout_err());
+        }
+        self.out_of_memory_check(res)
+    }
+}
+
+impl Engine {
+    pub(crate) fn exec(&self, src: &str) -> Result<(), EvalError> {
+        self.reset_deadline()?;
+        self.context.with(|ctx| {
+            run_script(&ctx, "krate:session.js", src).map_err(|e| EvalError::Runtime {
+                message: caught(&ctx, e),
+            })
+        })
+    }
+}
+
+fn deadline_after(limit: Duration) -> Result<Instant, EvalError> {
+    Instant::now()
+        .checked_add(limit)
+        .ok_or_else(|| EvalError::Engine {
+            message: "evaluation timeout is out of range".into(),
+        })
+}
+
+/// Evaluates the options' entry and returns the result JSON.
+pub(crate) fn run(opts: &Options) -> Result<String, EvalError> {
+    Engine::new(opts)?.evaluate(opts, |_| Ok(()))
+}
+
+/// Runs jobs and timers until `promise` settles or the deadline passes;
+/// the text of the first job that failed outright.
+fn settle(ctx: &Ctx<'_>, promise: &Promise<'_>, deadline: Instant) -> Option<String> {
+    let mut failed: Option<String> = None;
+    let globals = ctx.globals();
+    loop {
+        while let Err(e) = ctx.drain_jobs() {
+            let text = match e.into_value(ctx) {
+                Ok(v) => describe(v),
+                Err(err) => caught(ctx, err),
+            };
+            failed.get_or_insert(text);
+            if Instant::now() >= deadline {
+                return failed;
+            }
+        }
+        if Instant::now() >= deadline || promise.state() != PromiseState::Pending {
+            return failed;
+        }
+        let next: f64 = match globals
+            .get::<_, Function>("__krate_timers_next")
+            .and_then(|f| f.call(()))
+        {
+            Ok(next) => next,
+            Err(e) => return Some(caught(ctx, e)),
+        };
+        if next == -1.0 {
+            return failed;
+        }
+        let Ok(wait) = Duration::try_from_secs_f64(next / 1000.0) else {
+            return Some("invalid JavaScript timer delay".into());
+        };
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        std::thread::sleep(wait.min(remaining));
+        if Instant::now() >= deadline {
+            return failed;
+        }
+        if let Err(e) = globals
+            .get::<_, Function>("__krate_timers_run")
+            .and_then(|f| f.call::<_, Value>(()))
+        {
+            return Some(caught(ctx, e));
+        }
     }
 }
 

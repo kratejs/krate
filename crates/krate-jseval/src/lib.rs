@@ -30,6 +30,7 @@ mod tsconfig;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -126,6 +127,62 @@ pub fn eval(opts: &Options) -> Result<serde_json::Value, EvalError> {
 /// Like `eval`, returning the JSON text unparsed.
 pub fn eval_raw(opts: &Options) -> Result<String, EvalError> {
     runtime::run(opts)
+}
+
+/// A host function a [`Session`] exposes as a global: it takes the string
+/// arguments of the call and returns a string, nothing (undefined), or a
+/// message the caller sees thrown as a TypeError.
+pub type HostFn = Rc<dyn Fn(&[String]) -> Result<Option<String>, String>>;
+
+/// A QuickJS runtime that stays loaded: the entry module is evaluated once
+/// and global functions are then called many times (plugin hooks). It is
+/// not `Send`; keep it on the thread that opened it. Every call gets the
+/// full time limit.
+pub struct Session {
+    engine: runtime::Engine,
+}
+
+impl Session {
+    /// Evaluates the entry with the host functions installed. Returns the
+    /// session and the entry's result JSON.
+    pub fn open(
+        opts: &Options,
+        hosts: Vec<(String, HostFn)>,
+    ) -> Result<(Session, String), EvalError> {
+        let engine = runtime::Engine::new(opts)?;
+        let result = engine.evaluate(opts, |ctx| {
+            for (name, f) in hosts {
+                ctx.globals().set(
+                    name.as_str(),
+                    rquickjs::Function::new(
+                        ctx.clone(),
+                        move |ctx: rquickjs::Ctx<'_>, args: rquickjs::function::Rest<String>| {
+                            f(&args.0).map_err(|m| rquickjs::Exception::throw_type(&ctx, &m))
+                        },
+                    )?,
+                )?;
+            }
+            Ok(())
+        })?;
+        Ok((Session { engine }, result))
+    }
+
+    /// Calls the global function `func` with string arguments and returns
+    /// its string result, awaiting a returned Promise.
+    pub fn call(&self, func: &str, args: &[String]) -> Result<String, EvalError> {
+        self.engine.call(func, args)
+    }
+
+    /// Runs `src` as a script in the session's global scope.
+    pub fn exec(&self, src: &str) -> Result<(), EvalError> {
+        self.engine.exec(src)
+    }
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session").finish_non_exhaustive()
+    }
 }
 
 /// The heap limit an evaluation uses: the option, else `KRATE_JS_MEMORY_MB`,
