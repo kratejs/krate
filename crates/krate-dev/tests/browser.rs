@@ -2,7 +2,7 @@
 //! `webkit`, or a comma-separated list): a tab whose dev client loads only
 //! after the page was edited catches up with one reload; with a tab open,
 //! the last of many saves shows; a broken save shows the overlay in place
-//! and the fix reloads.
+//! and the fix reloads; stylesheet and text edits show without a reload.
 
 mod common;
 
@@ -68,6 +68,12 @@ async fn reload_in_browsers() {
             "a broken save does not reload: {v}"
         );
         assert_eq!(v["recovered"], true, "{v}");
+        assert_eq!(v["cssColor"], "rgb(0, 0, 255)", "{v}");
+        assert_eq!(
+            v["cssKeptPage"], true,
+            "a stylesheet edit does not reload: {v}"
+        );
+        assert_eq!(v["textKeptPage"], true, "a text edit does not reload: {v}");
         assert_eq!(v["errors"], serde_json::json!([]), "{v}");
         dev.stop().await;
     }

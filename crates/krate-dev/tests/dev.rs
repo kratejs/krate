@@ -608,3 +608,68 @@ async fn tailwind_in_dev_matches_the_build_and_follows_edits() {
     );
     dev.stop().await;
 }
+
+/// A stylesheet edit reloads open tabs as `cssOnly` (the dev client swaps
+/// the sheets), and a text-only edit to a static page carries the text
+/// edits (`textPatch`) the dev client applies in place, as Go does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn css_and_text_edits_reach_open_tabs_without_a_reload() {
+    if !prerequisites() {
+        return;
+    }
+    let page = "import './page.css';\nexport default function About() { return <main><h1>Title one</h1><p><strong>text</strong></p></main>; }\n";
+    let dir = project(&[
+        ("src/pages/page.css", "h1 { color: red; }\n"),
+        ("src/pages/about.tsx", page),
+    ]);
+    let dev = Dev::start(dir.path(), false).await;
+    let doc = dev.get("/about/").await;
+    assert_eq!(doc.status, 200, "{}", doc.body);
+    let mut tab = Stream::open(dev.addr, "/about/", &doc.revision()).await;
+    tab.until("connected", WAIT).await.unwrap();
+    assert!(eventually(WAIT, || async { dev.state().await["subscribers"] == 1 }).await);
+
+    write(&dev.root, "src/pages/page.css", "h1 { color: blue; }\n");
+    let (reload, before) = tab.until("reload", WAIT).await.expect("a reload");
+    assert_eq!(reload.data["cssOnly"], true, "{reload:?} {before:?}");
+    let end = before
+        .iter()
+        .find(|e| e.name == "build-end")
+        .expect("build-end");
+    assert_eq!(end.data["build"]["kind"], "css-only", "{end:?}");
+    assert!(
+        sheets(&dev, &dev.get("/about/").await.body)
+            .await
+            .contains("color:blue")
+    );
+
+    write(
+        &dev.root,
+        "src/pages/about.tsx",
+        &page
+            .replace("Title one", "Title & two")
+            .replace("<strong>text</strong>", "words"),
+    );
+    let (reload, _) = tab.until("reload", WAIT).await.expect("a reload");
+    assert_eq!(reload.data["cssOnly"], false, "{reload:?}");
+    let edits = reload.data["textPatch"]["/about"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{reload:?}"))
+        .clone();
+    assert_eq!(edits.len(), 2, "{edits:?}");
+    assert_eq!(edits[0]["tag"], "h1");
+    assert_eq!(edits[0]["before"], "Title one");
+    assert_eq!(edits[0]["after"], "Title & two");
+    assert_eq!(edits[1]["oldWrap"], "strong");
+    assert_eq!(edits[1]["after"], "words");
+
+    // A structural edit reloads without patches.
+    write(
+        &dev.root,
+        "src/pages/about.tsx",
+        &page.replace("<h1>", "<h1 class=\"x\">"),
+    );
+    let (reload, _) = tab.until("reload", WAIT).await.expect("a reload");
+    assert!(reload.data.get("textPatch").is_none(), "{reload:?}");
+    dev.stop().await;
+}

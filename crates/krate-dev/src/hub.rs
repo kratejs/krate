@@ -210,12 +210,26 @@ impl Hub {
     /// A rebuild finished: a new revision, and a reload for the tabs that
     /// show one of `routes` (route patterns; None reloads every tab).
     pub fn reload(&self, routes: Option<Vec<String>>, css_only: bool) {
+        self.reload_with(routes, css_only, None);
+    }
+
+    /// A reload that may carry text edits by route pattern (`textPatch`):
+    /// a tab on one of those routes applies them in place.
+    pub fn reload_with(
+        &self,
+        routes: Option<Vec<String>>,
+        css_only: bool,
+        text_patch: Option<serde_json::Value>,
+    ) {
         let mut st = self.state.lock().expect("hub");
         st.revision = new_revision();
         self.reloads.fetch_add(1, Ordering::Relaxed);
         let mut data = serde_json::json!({ "cssOnly": css_only });
         if let Some(r) = routes {
             data["pages"] = r.into();
+        }
+        if let Some(p) = text_patch {
+            data["textPatch"] = p;
         }
         let ev = Event {
             kind: Kind::Reload,

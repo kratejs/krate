@@ -28,6 +28,7 @@ use tokio::sync::watch;
 
 use crate::hub::{Hub, Kind};
 use crate::sched::{HIGH, LOW, Scheduler};
+use crate::text_patch;
 
 const C_RED: &str = "\x1b[31m";
 const C_GREEN: &str = "\x1b[32m";
@@ -607,6 +608,12 @@ impl Inner {
         let open = self.open_keys();
         let mut rebuild = Vec::new();
         let mut patterns = BTreeSet::new();
+        // The changed files the dropped pages read (an editor's temporary
+        // file is not one).
+        let mut read: BTreeSet<&PathBuf> = BTreeSet::new();
+        // The documents of the open static pages before the edit, for text
+        // patches (Go: at most 8 pages, one per route).
+        let mut before: Vec<(String, String)> = Vec::new();
         {
             let mut e = self.entries.lock().expect("entries");
             for k in &keys {
@@ -616,6 +623,15 @@ impl Inner {
                 }
                 patterns.insert(reload_pattern(&entry.target));
                 let target = entry.target.clone();
+                if let State::Ready(r) = &entry.state {
+                    read.extend(files.iter().filter(|f| r.built.inputs.contains(*f)));
+                }
+                if open.contains(k)
+                    && let State::Ready(r) = &entry.state
+                    && let Some(html) = self.label_source(&r.built)
+                {
+                    before.push((k.clone(), html));
+                }
                 e.map.remove(k);
                 if open.contains(k) {
                     rebuild.push(target);
@@ -625,11 +641,28 @@ impl Inner {
         if patterns.is_empty() {
             return;
         }
-        let rel: Vec<String> = files.iter().map(|f| self.session.rel(f)).collect();
+        // Stylesheets alone changed: open tabs swap their sheets (Go's
+        // `cssOnly`).
+        let css_only = !read.is_empty()
+            && read
+                .iter()
+                .all(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("css")));
+        let shown: Vec<&PathBuf> = if read.is_empty() {
+            files.iter().collect()
+        } else {
+            read.into_iter().collect()
+        };
+        let rel: Vec<String> = shown.iter().map(|f| self.session.rel(f)).collect();
         if rebuild.is_empty() {
-            self.hub.reload(Some(patterns.into_iter().collect()), false);
+            self.hub
+                .reload(Some(patterns.into_iter().collect()), css_only);
             return;
         }
+        let patchable = !css_only
+            && rebuild.len() <= 8
+            && rebuild.len() == patterns.len()
+            && before.len() == rebuild.len()
+            && self.static_edits_allowed();
         self.hub.send(
             Kind::BuildStart,
             serde_json::json!({ "files": rel }),
@@ -642,9 +675,22 @@ impl Inner {
         });
         let results = join_all(builds).await;
         let mut failed: Vec<(Target, Arc<Failed>)> = Vec::new();
+        let mut patch = serde_json::Map::new();
         for (t, r) in results {
-            if let Err(f) = r {
-                failed.push((t, f));
+            match r {
+                Err(f) => failed.push((t, f)),
+                Ok(ready) if patchable => {
+                    let old = before.iter().find(|(k, _)| *k == t.key).map(|(_, h)| h);
+                    if let (Some(old), Some(new)) = (old, self.label_source(&ready.built))
+                        && let Some(edits) = text_patch::label_patch(old, &new)
+                    {
+                        patch.insert(
+                            reload_pattern(&t),
+                            serde_json::to_value(edits).unwrap_or_default(),
+                        );
+                    }
+                }
+                Ok(_) => {}
             }
         }
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -652,7 +698,7 @@ impl Inner {
             "id": self.hub.reloads.load(Ordering::Relaxed) + 1,
             "start": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0).saturating_sub(ms as u64),
             "durationMs": ms,
-            "kind": "partial",
+            "kind": if css_only { "css-only" } else { "partial" },
             "files": rel,
             "routes": patterns.iter().collect::<Vec<_>>(),
             "pages": patterns.len(),
@@ -687,7 +733,42 @@ impl Inner {
             }
             return;
         }
-        self.hub.reload(Some(patterns.into_iter().collect()), false);
+        self.hub.reload_with(
+            Some(patterns.into_iter().collect()),
+            css_only,
+            (!patch.is_empty()).then(|| serde_json::Value::Object(patch)),
+        );
+    }
+
+    /// A static page's document, when a text edit may patch it in place
+    /// (Go's `devLabelSource`: not a dynamic or status route, at most
+    /// 512 KiB).
+    fn label_source(&self, b: &Built) -> Option<String> {
+        if b.mode != "ssg"
+            || b.template
+            || b.server_bundle.is_some()
+            || b.kind != PageKind::Page
+            || b.pattern.contains('[')
+        {
+            return None;
+        }
+        let path = self.out.join(&b.html_file);
+        if std::fs::metadata(&path).ok()?.len() > 512 << 10 {
+            return None;
+        }
+        std::fs::read_to_string(path).ok()
+    }
+
+    /// Text patches are off when a request may not get the built file
+    /// (Go: middleware, rewrites, a proxy, user-agent variants, module
+    /// plugins).
+    fn static_edits_allowed(&self) -> bool {
+        let cfg = self.session.config();
+        self.server.middleware.is_none()
+            && cfg.rewrites.is_empty()
+            && cfg.dev_server.proxy.is_empty()
+            && !(cfg.compat.user_agent && cfg.compat.mode_or_default() == "hybrid")
+            && cfg.plugins.iter().all(|p| p.module.is_empty())
     }
 
     /// Drops every entry (a lockfile or the runtime changed).

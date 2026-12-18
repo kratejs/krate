@@ -20,6 +20,7 @@ pub mod endpoints;
 pub mod hub;
 pub mod sched;
 pub mod site;
+pub mod text_patch;
 pub mod watch;
 
 use std::collections::{BTreeMap, BTreeSet};

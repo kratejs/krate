@@ -10,6 +10,8 @@
 //    the last save until the tab shows it.
 // 3. A save that breaks the page shows the overlay without a reload, and
 //    the fix reloads into the fixed page.
+// 4. In place: with a page open, a stylesheet edit swaps the sheet and a
+//    text edit patches the heading, both without a reload (as Go does).
 import { createRequire } from 'node:module';
 import { writeFile, rename } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -113,6 +115,41 @@ try {
     await save(pageFile, page('fixed'));
     await tab.getByRole('heading', { name: 'fixed' }).waitFor({ timeout: 30000 });
     out.recovered = true;
+    await tab.close();
+  }
+
+  // 4. Stylesheet and text edits without a reload.
+  {
+    phase = 'in-place';
+    const styled = (name) =>
+      `import './styled.css';\nexport default function Styled() { return <main><h1>${name}</h1></main>; }\n`;
+    const cssFile = path.join(root, 'src/pages/styled.css');
+    const tsxFile = path.join(root, 'src/pages/styled.tsx');
+    await save(cssFile, 'h1 { color: rgb(255, 0, 0); }\n');
+    await save(tsxFile, styled('styled-one'));
+    const tab = await browser.newPage();
+    tab.on('pageerror', onError);
+    for (let i = 0; i < 100; i++) {
+      if ((await fetch(base + '/styled/')).status === 200) break;
+      await sleep(100);
+    }
+    await tab.goto(base + '/styled/');
+    await tab.getByRole('heading', { name: 'styled-one' }).waitFor({ timeout: 30000 });
+    await tab.waitForFunction(() => window.__krate_dev_overlay && window.__krate_dev_overlay.conn === 'open', null, { timeout: 30000 });
+    await tab.evaluate(() => { window.__mark = 'kept'; });
+    const color = () => tab.evaluate(() => getComputedStyle(document.querySelector('h1')).color);
+    let t = Date.now();
+    await save(cssFile, 'h1 { color: rgb(0, 0, 255); }\n');
+    await tab.waitForFunction(() => getComputedStyle(document.querySelector('h1')).color === 'rgb(0, 0, 255)', null, { timeout: 30000 });
+    out.cssMs = Date.now() - t;
+    out.cssColor = await color();
+    out.cssKeptPage = (await tab.evaluate(() => window.__mark)) === 'kept';
+    await sleep(200);
+    t = Date.now();
+    await save(tsxFile, styled('styled-two'));
+    await tab.getByRole('heading', { name: 'styled-two' }).waitFor({ timeout: 30000 });
+    out.textMs = Date.now() - t;
+    out.textKeptPage = (await tab.evaluate(() => window.__mark)) === 'kept';
     await tab.close();
   }
 } catch (e) {
