@@ -2,7 +2,7 @@ import { createEffect, onCleanup, krateGetOwner, krateSetOwner } from './signal.
 import { krateWithOwner, krateUnmount } from './effects.js';
 import { krateSanitizeAttr } from './slots.js';
 import { krateOn, krateControl, krateSetControl } from './events.js';
-import { krateAttachRef, krateRefsLeave, type KrateRef } from './refs.js';
+import { krateAttachRef, krateRefsBatch, krateRefsLeave, type KrateRef } from './refs.js';
 import { withBase } from './base-path.js';
 
 export {
@@ -953,7 +953,9 @@ export function mount(fn: () => Node, container: string | HTMLElement): void {
   createEffect(() => {
     if (!mounted) {
       mounted = true;
-      el.appendChild(fn());
+      // A compiled component element (an adoptable) mounts like a child;
+      // its refs attach once it is in the document, before onMount runs.
+      krateRefsBatch(() => appendChild(el, fn()));
     }
   });
 }

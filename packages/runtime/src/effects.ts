@@ -439,6 +439,22 @@ export function krateCondActivity(id: string, branch: string): void {
   scheduleCommit();
 }
 
+/**
+ * Marks an owner's content hidden or shown, for content a boundary keeps out
+ * of the document (a Suspense boundary's first content while it shows its
+ * fallback). Hidden, its effects and onMount callbacks wait; shown, they run
+ * in the next commit.
+ */
+export function krateSetOwnerShown(owner: unknown, shown: boolean): void {
+  const o = owner as Owner;
+  if (!o || o.shown === shown) return;
+  o.shown = shown;
+  if (shown && isActive(o)) {
+    showTree(o);
+    scheduleCommit();
+  }
+}
+
 function hideTree(owner: Owner, passive: Array<() => void>): void {
   for (const hook of owner.hooks) {
     dirty.delete(hook);

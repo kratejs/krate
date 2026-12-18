@@ -843,8 +843,25 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     if cfg.spa {
         usage.names.insert("disposeNode".into());
     }
+    // Runtime exports a package reads from the global object (an engine
+    // bundled like an npm dependency uses the page's runtime that way).
+    let globals: BTreeSet<String> = compiled_modules
+        .values()
+        .flat_map(|m| &m.client.globals)
+        .filter(|n| manifest.module_of(n).is_some())
+        .cloned()
+        .collect();
+    usage.names.extend(globals.iter().cloned());
     compiler.seal_facade(usage.names.clone());
-    let facade = runtime_facade(&usage, &manifest, &cfg.runtime_dist).map_err(|missing| {
+    // A package that swaps `globalThis.h` (a renderer evaluating its scene
+    // children) gets the elements compiled code creates meanwhile: the
+    // facade's `h` defers to it (see global_runtime).
+    let swaps_h = globals.contains("h");
+    let mut facade_usage = usage.clone();
+    if swaps_h {
+        facade_usage.names.remove("h");
+    }
+    let facade = runtime_facade(&facade_usage, &manifest, &cfg.runtime_dist).map_err(|missing| {
         vec![
             Diagnostic::error(format!(
                 "the runtime at {} is older than this compiler: it does not export {}",
@@ -856,6 +873,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             ),
         ]
     })?;
+    let facade = facade + &global_runtime(&globals, &manifest, &cfg.runtime_dist);
     let mut req = BundleRequest::new(Platform::Browser, &cfg.root);
     req.minify = cfg.minify;
     crate::actions::add_proxies(&mut req, cfg);
@@ -1134,6 +1152,49 @@ pub fn build_server_routes(
 /// A bundle from the cache when its request and the files it read are
 /// unchanged, else bundled (and kept). The assets a cached bundle's
 /// modules import are registered again, so they are published.
+/// Statements of the runtime facade that put `names` on the global
+/// object, where packages that read `globalThis.createSignal` find them.
+fn global_runtime(
+    names: &BTreeSet<String>,
+    manifest: &krate_renderer::runtime::RuntimeManifest,
+    dist: &Path,
+) -> String {
+    let mut by_module: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for n in names {
+        if let Some(m) = manifest.module_of(n) {
+            by_module.entry(m).or_default().push(n);
+        }
+    }
+    let mut out = String::new();
+    let mut assign = Vec::new();
+    for (module, names) in by_module {
+        let specs: Vec<String> = names
+            .iter()
+            .map(|n| {
+                assign.push(format!("{n}: __kg_{n}"));
+                format!("{n} as __kg_{n}")
+            })
+            .collect();
+        out.push_str(&format!(
+            "import {{ {} }} from {:?};\n",
+            specs.join(", "),
+            format!("{}/{module}", dist.to_string_lossy())
+        ));
+    }
+    if !assign.is_empty() {
+        out.push_str(&format!(
+            "Object.assign(globalThis, {{ {} }});\n",
+            assign.join(", ")
+        ));
+    }
+    if names.contains("h") {
+        out.push_str(
+            "export function h(...args) {\n  const g = globalThis.h;\n  return g !== __kg_h && typeof g === 'function' ? g(...args) : __kg_h(...args);\n}\n",
+        );
+    }
+    out
+}
+
 fn bundle_cached(
     cfg: &AppConfig,
     name: &str,

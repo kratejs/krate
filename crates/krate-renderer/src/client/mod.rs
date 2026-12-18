@@ -69,6 +69,39 @@ pub struct ClientModule {
     pub client: BTreeSet<String>,
     /// Warnings (and errors for unsupported patterns).
     pub diagnostics: Vec<Diagnostic>,
+    /// Names the module reads as `globalThis.<name>`: a package that uses
+    /// the page's runtime through the global object (as Go's runtime
+    /// script provides it) finds the runtime exports among them there.
+    #[serde(default)]
+    pub globals: BTreeSet<String>,
+}
+
+/// The names read as members of the global `globalThis` (not shadowed).
+fn global_reads(program: &Program<'_>, semantic: &oxc_semantic::Semantic<'_>) -> BTreeSet<String> {
+    struct V<'s> {
+        scoping: &'s oxc_semantic::Scoping,
+        out: BTreeSet<String>,
+    }
+    impl<'a> oxc_ast_visit::Visit<'a> for V<'_> {
+        fn visit_static_member_expression(&mut self, m: &StaticMemberExpression<'a>) {
+            if let Expression::Identifier(id) = m.object.without_parentheses()
+                && id.name == "globalThis"
+                && id
+                    .reference_id
+                    .get()
+                    .is_none_or(|r| self.scoping.get_reference(r).symbol_id().is_none())
+            {
+                self.out.insert(m.property.name.to_string());
+            }
+            oxc_ast_visit::walk::walk_static_member_expression(self, m);
+        }
+    }
+    let mut v = V {
+        scoping: semantic.scoping(),
+        out: BTreeSet::new(),
+    };
+    oxc_ast_visit::Visit::visit_program(&mut v, program);
+    v.out
 }
 
 impl ClientModule {
@@ -172,6 +205,7 @@ pub fn compile_module_with(
         .with_build_nodes(true)
         .build(&program)
         .semantic;
+    let globals = global_reads(&program, &semantic);
     let imports = api::ApiImports::collect(&program);
     let mut fns = scan::scan(&program, &semantic, &imports);
     fns.id_sites = krate_ir::ir::id_sites(root, path, &semantic, |e| {
@@ -369,6 +403,7 @@ pub fn compile_module_with(
         runtime,
         client,
         diagnostics,
+        globals,
     })
 }
 
@@ -439,6 +474,7 @@ pub fn hydration_entry_with_ids(page_specifier: &str, ids: Option<&[String]>) ->
         runtime: BTreeSet::new(),
         client: helpers.iter().map(|(n, _)| (*n).to_owned()).collect(),
         diagnostics: Vec::new(),
+        globals: BTreeSet::new(),
     }
 }
 

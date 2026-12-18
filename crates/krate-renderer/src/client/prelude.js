@@ -38,6 +38,7 @@ import {
   krateRefsBatch,
   krateRefsCommit,
   krateSetOwner,
+  krateSetOwnerShown,
   krateSetRef,
   krateTrackNode,
   krateUnmount,
@@ -960,6 +961,9 @@ export function suspense(fallback, content) {
       else withDOM(() => appendChild(body, content()));
     });
     let shown = null;
+    // The content is out of the document until it is revealed: its onMount
+    // callbacks and effects wait for that.
+    if (early.length) krateSetOwnerShown(inner, false);
     if (early.length && server === 'content') {
       // Server content whose client render suspends (data the client loads
       // again): as in React, the server markup stays until the content is
@@ -1014,6 +1018,7 @@ export function suspense(fallback, content) {
         parent.insertBefore(body, e);
         setVisible(true);
         krateRefsCommit();
+        krateSetOwnerShown(inner, true);
         return;
       }
       if (!show) {
