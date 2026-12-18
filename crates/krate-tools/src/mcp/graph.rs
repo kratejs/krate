@@ -557,7 +557,10 @@ impl Service {
     }
 
     pub(super) fn explain(&self, a: &Value) -> ToolResult {
-        let target = arg_str(a, "route");
+        let target = match super::tools::require_str(a, "route") {
+            Ok(t) => t,
+            Err(r) => return r,
+        };
         let g = match self.assemble_graph() {
             Ok(g) => g,
             Err(e) => return error(e),

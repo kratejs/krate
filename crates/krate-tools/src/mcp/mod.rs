@@ -8,6 +8,7 @@
 //! (`catalog.json`, dumped from Go's registration); which tools are listed
 //! follows the tool profile and the enabled tasks, as in Go.
 
+mod actions;
 mod audit;
 mod content;
 mod diag;

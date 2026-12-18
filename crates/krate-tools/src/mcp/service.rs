@@ -238,6 +238,8 @@ impl Service {
             "apply_fix" => self.apply_fix(args),
             "format_file" => self.format_file(args),
             "run_task" => self.run_task(args),
+            "list_actions" => self.list_actions_tool(args),
+            "get_server_action_by_id" => self.get_action_by_id(args),
             other => super::tools::error(format!(
                 "{other} is not implemented by krate-rs yet (ported tools: {})",
                 super::tools::PORTED.join(", ")

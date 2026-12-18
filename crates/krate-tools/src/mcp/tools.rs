@@ -51,6 +51,8 @@ pub const PORTED: &[&str] = &[
     "apply_fix",
     "format_file",
     "run_task",
+    "list_actions",
+    "get_server_action_by_id",
 ];
 
 const LIST_IGNORE: &[&str] = &[
@@ -146,6 +148,17 @@ pub(super) fn go_map(entries: Vec<(&str, Value)>) -> Value {
 
 pub(super) fn arg_str(a: &Value, k: &str) -> String {
     a.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned()
+}
+
+/// Go's requireString: a non-empty string argument, else invalid params.
+pub(super) fn require_str(a: &Value, k: &str) -> Result<String, ToolResult> {
+    match a.get(k) {
+        Some(Value::String(s)) if !s.is_empty() => Ok(s.clone()),
+        _ => Err(rpc_invalid(format!(
+            "missing required argument {}",
+            super::policy::quote(k)
+        ))),
+    }
 }
 
 pub(super) fn arg_bool(a: &Value, k: &str, d: bool) -> bool {
@@ -490,10 +503,10 @@ impl Service {
     }
 
     pub(super) fn search_project(&self, a: &Value) -> ToolResult {
-        let query = arg_str(a, "query");
-        if query.is_empty() {
-            return error("provide query");
-        }
+        let query = match require_str(a, "query") {
+            Ok(q) => q,
+            Err(r) => return r,
+        };
         let offset = match decode_cursor(&arg_str(a, "cursor")) {
             Ok(o) => o,
             Err(e) => return error(e),

@@ -643,7 +643,10 @@ impl Service {
     }
 
     pub(super) fn create_page(&self, a: &Value) -> ToolResult {
-        let route_arg = arg_str(a, "route");
+        let route_arg = match super::tools::require_str(a, "route") {
+            Ok(r) => r,
+            Err(r) => return r,
+        };
         let apply = arg_bool(a, "apply", false);
         let route = super::pages::normalize_route(&route_arg);
         if route == "/" || route.is_empty() {
