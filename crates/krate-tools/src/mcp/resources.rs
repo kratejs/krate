@@ -344,9 +344,4 @@ impl Service {
             _ => return None,
         })
     }
-
-    /// Go's assembleSiteGraph (the compiled site graph).
-    pub(super) fn site_graph(&self) -> Result<Value, String> {
-        Err("the site graph is not served by krate-rs yet".into())
-    }
 }

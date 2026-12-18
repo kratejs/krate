@@ -35,6 +35,11 @@ pub const PORTED: &[&str] = &[
     "list_api_routes",
     "list_collections",
     "list_middleware",
+    "list_routes",
+    "read_page",
+    "build",
+    "explain",
+    "impact",
 ];
 
 const LIST_IGNORE: &[&str] = &[

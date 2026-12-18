@@ -90,7 +90,50 @@ pub fn read_manifest(out_dir: &str) -> Result<Manifest, String> {
     let Ok(data) = std::fs::read(&path) else {
         return Ok(Manifest::default());
     };
-    serde_json::from_slice(&data).map_err(|e| e.to_string())
+    let mut m: Manifest = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+    // krate-rs writes "path" (with a trailing slash) and keeps dynamic
+    // fallback templates apart; Go lists both under "route", sorted.
+    let rs: RsManifest = serde_json::from_slice(&data).unwrap_or_default();
+    if rs
+        .pages
+        .iter()
+        .chain(&rs.templates)
+        .any(|p| !p.path.is_empty())
+    {
+        m.pages = rs
+            .pages
+            .into_iter()
+            .chain(rs.templates)
+            .map(|p| ManifestPage {
+                route: match p.path.trim_end_matches('/') {
+                    "" => "/".to_string(),
+                    r => r.to_string(),
+                },
+                source: p.source,
+                mode: p.mode,
+            })
+            .collect();
+        m.pages.sort_by(|a, b| a.route.cmp(&b.route));
+    }
+    Ok(m)
+}
+
+#[derive(Deserialize, Default)]
+struct RsPage {
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    mode: Value,
+}
+
+#[derive(Deserialize, Default)]
+struct RsManifest {
+    #[serde(default)]
+    pages: Vec<RsPage>,
+    #[serde(default)]
+    templates: Vec<RsPage>,
 }
 
 /// Go's routetypes.Params: the dynamic param names of a pattern.

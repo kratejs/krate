@@ -11,6 +11,7 @@
 mod audit;
 mod docs;
 mod files;
+mod graph;
 pub mod http;
 pub mod install;
 mod middleware;

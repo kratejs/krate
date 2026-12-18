@@ -464,6 +464,8 @@ pub struct BuiltPage {
     pub islands: BTreeMap<Tier, usize>,
     /// The page streams because it renders runtime components.
     pub streaming: bool,
+    /// Every file the page's compilation read, sorted (its dependencies).
+    pub inputs: Vec<String>,
 }
 
 /// Loads the project modules that run on the Krate runtime; packages and
@@ -2591,6 +2593,7 @@ fn write_page(
         stylesheets,
         islands: counts,
         streaming: c.streaming,
+        inputs: c.inputs.clone(),
     })
 }
 
