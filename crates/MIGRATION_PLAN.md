@@ -1240,14 +1240,12 @@ Method:
     bytes on the wire against Go's 432 and the 404 page 382 against 344;
     `krate-ssr-tsx` loads 13.5 kB of JS where Go loads none (`@server`
     pages are not yet server-only in the client build).
-  - From Stage 6: islands of request-time async pages are still mounted
-    from their hosts without server markup (the build-time fill uses
-    krate-ir and Node per page, which does not fit a request path; it needs
-    the island modules and their renderers in the server bundle), and
-    Preact/React props unknown after IR evaluation are not rendered per
-    request yet.
-  - Not ported: Go API routes and `go:` regions (removed by design),
-    plugin serve hooks.
+  - From Stage 6: Krate islands of request-time async pages still mount
+    in the browser without server markup (krate-ir renders them at build
+    time only); Preact and React islands are server-rendered per request
+    since 2026-12-18 (see below). Preact/React props unknown after IR
+    evaluation are not rendered per request yet.
+  - Not ported: Go API routes and `go:` regions (removed by design).
 - **Server options (2026-12-18), `crates/krate-serve/tests/options.rs`:**
   - `cors` (Go's corsMiddleware): the same headers, `Vary` and 204
     preflights; Go comparison on one project matched header for header.
@@ -1270,7 +1268,7 @@ Method:
   - User-agent documents (`compat.userAgent`, hybrid mode): Go's
     classification, `Vary: User-Agent, Sec-CH-UA`, `Accept-CH`, and the
     `index.modern.html`/`index.legacy.html` sibling when one exists (the
-    Rust build does not write siblings yet).
+    Rust build writes them since 2026-12-18, see below).
   - Clustering: one sidecar runs `max(1, rendererWorkers, apiWorkers,
     nodeWorkers)` Node workers on one port (round-robin), and cache
     invalidations reach every worker through the primary.
@@ -1320,7 +1318,8 @@ Method:
   (5 HTTP tests and Go's two React 19 server fixtures plus a no-JS post in
   Chromium, Firefox and WebKit). Go comparison on the examples app
   (`/react-actions`): same ids and form attributes, same direct-call JSON,
-  303 targets, flash cookie and notice, 405 and 403. Not ported: inline
+  303 targets, flash cookie and notice, 405 and 403. Inline actions
+  were added later the same day (see below). Not ported then: inline
   (function-level) `"use server"` actions, which list in the MCP tools but
   are not hoisted yet. Dependencies: `ring` (krate-serve) and `getrandom`
   (krate-bundler), both already in the lockfile.
@@ -1353,6 +1352,67 @@ Method:
   streaming.rs` (classification, chunk order, concurrent streams, and
   hydration in Chromium, Firefox and WebKit: no fallback comes back, the
   page is live, no errors) and `packages/runtime/src/server-stream.test.ts`.
+- **Wave 1C session 2 (2026-12-18), branch t3/rust-server-feature-parity
+  rebased on feat/rust f4818760.** Checked per item with the narrowest
+  test (the orchestrator runs the gates after merging):
+  - Portable server (`krate-rs deploy --target node|vercel|netlify|
+    cloudflare`, `crates/krate-build/src/deploy/server.rs`): the runtime's
+    createKrateHandler runs unchanged (Go is unaffected); the deploy
+    writes Go's KrateServerData from the Rust manifest: hole shells become
+    `suspense:page` / `region` / `suspense` regions that keep the
+    `<!--krate:h:ID-->` markers (the client hole stub now steps over the
+    region comments), page bundles are wrapped so `default` renders the
+    page in its layouts and each runtime hole is a server export (run in
+    the request's scope), and the Rust API, middleware and action bundles
+    are imported as they are. One file per target (rolldown
+    `code_splitting: false`, `Platform::Worker` for Cloudflare). The node
+    target writes `.krate/server/server.mjs`; vercel, netlify and
+    cloudflare write Go's function layout, routes and settings. Tests:
+    `crates/krate-serve/tests/deploy.rs` (node server.mjs over HTTP plus
+    one Chromium hydration of the streamed page; the vercel function via
+    handleRequest), deploy unit tests. Limits: a failing runtime hole is a
+    500 there (krate-rs keeps the fallback); a Suspense page without
+    runtime holes renders whole (no renderStream in the handler); every
+    package is bundled (no node_modules trace for native addons);
+    outputFileTracingIncludes and instrumentation.ts are not applied.
+  - Island SSR on request-time async pages: the server bundle carries
+    the Preact and React island modules with their renderers, in import
+    contexts of their own (page code keeps the server shim and JSX;
+    Preact islands get Preact's compat and JSX and bundle the packages
+    they reach, via a new `ImportContexts::external`; React islands real
+    React). `krate:islands` fills each host (`data-ssr`, Preact's useId
+    mask, React's identifierPrefix per use). Tests: bundler
+    `async_islands` (request-time render), `crates/krate-serve/tests/
+    islands.rs` (force-dynamic page through the server; Chromium keeps
+    the server elements through hydration).
+  - Inline `"use server"` actions (`crates/krate-bundler/src/
+    inline_actions.rs`, Go's inlineaction): hoisted into action bundles
+    with Go's names and ids, captured values as leading parameters,
+    module-level declarations copied; replaced by the endpoint URL for
+    build-time evaluation, the runtime proxy in client and island
+    bundles, and in server bundles a call that seals captures into a k1.
+    token (AES-256-GCM, action id as AAD) the sidecar opens for that
+    action only. KR7001 for captures in a prerendered component, in a
+    "use client" module, class methods and `this`. Tests: unit tests and
+    `crates/krate-serve/tests/inline_actions.rs` (Go's E2E scenario).
+    Not done: Preact island action forms (Go's preactActionFormsJS); a
+    capturing inline action inside a React-package island module is not
+    KR7001 yet (Go's hoistIslandInlineActions).
+  - Plugin serve hooks: ServeRequest and ServeResponse with Go's wire
+    JSON and merge rules, complete responses only (streamed renders pass
+    through), on krate-rs serve, start and dev (`krate_serve::ServeHooks`,
+    bridged by `krate_dev::plugin_serve_hooks`). Test:
+    `crates/krate-serve/tests/serve_hooks.rs`. Go-runtime (binary)
+    plugins are not run by the Rust plugin host at all.
+  - compat modes and UA siblings: `compat.mode` reaches the build (CSS
+    signals styled modern, legacy or hybrid; Go's class shim and no-JS
+    reveal); with `compat.userAgent` in hybrid mode pages with CSS signals
+    also get `index.modern.html` and `index.legacy.html`. Test:
+    `crates/krate-serve/tests/ua_documents.rs`.
+  - Dev: a new or changed `"use server"` file is discovered while the
+    server runs (action bundles rebuilt, pages dropped when the set of
+    actions changed; a first action without the renderer restarts with
+    one). Tests: two cases in `crates/krate-dev/tests/dev.rs`.
 - **Route order (2026-12-18):** serve and dev sort routes by one key: the
   segment ranks (static, dynamic, catch-all, optional catch-all, the end
   of the pattern first), then the pattern text, as Go breaks ties. Route
@@ -1744,7 +1804,8 @@ Method:
     (the same `_redirects`, `vercel.json` routes and Dockerfile by
     meaning; the Docker image built from the Rust Dockerfile booted,
     `/healthz` 200). The node target boots (`krate-rs start`: pages, API
-    routes, redirects). Not met: the serverless function output of
+    routes, redirects). Met since 2026-12-18 (Stage 9, portable server):
+    the serverless function output of
     vercel/netlify/cloudflare for sites with server features, and Go's
     portable Node `server.mjs` (krate-rs refuses those targets with a
     message naming the alternatives).
@@ -1929,12 +1990,14 @@ Method:
      needs a printer from the document back to source (Go's astprint).
   3. Metadata routes (sitemap, robots, manifest, icon, opengraph-image,
      twitter-image) and internal/ogimage.
-  4. Serverless deploy output with Go's portable Node `server.mjs`.
+  4. Done (2026-12-18, Stage 9 portable server): serverless deploy
+     output and Go's portable Node `server.mjs`.
   5. scene3d.
   6. Plugins in dev builds, inspect's dependency lists and the
      info/doctor/inspect/init differences; the CLI's types, typecheck and
      upgrade commands (the MCP tools exist).
-  7. krate-rs does not serve server actions yet (a Stage 9 gap; the MCP
+  7. Done (2026-12-18): krate-rs serves server actions, inline ones
+     included (was: a Stage 9 gap; the MCP
      action tools list them).
   8. Earlier-stage bugs found by these comparisons (for the other agent):
      React useId on react-demo, css-signals label ids, docs pages
