@@ -1642,12 +1642,13 @@ Method:
   - Not ported: ogimage (the Rust build has no metadata routes yet,
     which are its only callers) and scene3d (a build-time optimisation of
     `@krate/3d` scenes; without it the runtime Canvas renders them).
-    AfterParse gets the page path but not Go's kind-tagged AST document,
-    and an `ast` result is an error.
+    AfterParse gets the page path but not Go's kind-tagged AST document
+    (the encoder now exists, see Stage 12), and an `ast` result is an
+    error.
 - **Dependencies added:** `scraper` (already a dev-dependency; now the
   checks' HTML5 parser), `krate-jseval` and `oxc_resolver` in krate-build.
 
-### Stage 12: Developer Tooling (`migrate`, `jsxedit`, `mcp`, `inspect`, `doctor`) (Partly met)
+### Stage 12: Developer Tooling (`migrate`, `jsxedit`, `mcp`, `inspect`, `doctor`) (Partly met: MCP 60 of 64)
 - **Crates and layout:** `krate-tools` (`jsxedit/`, `mcp/`, `fix/`),
   `krate-cli` (`mcp`, `explain`, `clean`, `info`, `doctor`, `inspect`,
   `init`).
@@ -1679,21 +1680,47 @@ Method:
     The service normalises its config as Go's build.New does (markdown
     root, Tailwind on when imported). The framework docs are embedded at
     build time (`krate-tools/build.rs`, from the synced kratedocs copy).
-    Ported tools (21 of 64): list_files, read_file, read_files,
-    search_project, explain_diagnostic, apply_safe_fixes, check,
-    jsx_inspect, jsx_edit, undo, create_file, delete_file, move_file
-    (import rewrites), create_component, edit_file, apply_patch,
-    batch_edit, get_config, list_api_routes, list_collections and
-    list_middleware (Go's matcher compiler on fancy-regex); since then
-    (39 of 64): list_routes, read_page, build, explain, impact and the
-    krate://graph resource (built pages now carry the files their
-    compilation read), list_changes, get_history, git_diff,
-    create_page, read_content, create_content, edit_content,
-    get_diagnostics, apply_fix, format_file, run_task (check now has
-    Go's result shape), list_actions and get_server_action_by_id (Go's
-    action discovery and IDs; krate-rs does not serve actions yet).
+    Ported tools: 60 of 64. File, search and diagnostics tools
+    (list_files, read_file, read_files, search_project,
+    explain_diagnostic, apply_safe_fixes, check, get_diagnostics,
+    apply_fix, format_file, run_task), JSX tools (jsx_inspect, jsx_edit,
+    list_components: Go's jsxedit.Components on the oxc AST, props from
+    interfaces, aliases and string unions), edits with one transaction
+    and undo (undo, create_file, delete_file, move_file,
+    create_component, edit_file, apply_patch, batch_edit, create_page,
+    create_content, edit_content), project tools (get_config,
+    list_api_routes, list_collections, list_middleware, list_actions,
+    get_server_action_by_id, get_project_metadata, env_check,
+    bundle_report, compat_check), build and graph tools (list_routes,
+    read_page with its `ast`, build, explain, impact, krate://graph),
+    history (list_changes, get_history, git_diff), read_content, page
+    insight (explain_page, why_hydrated, list_islands, why_in_bundle,
+    get_page_metadata, get_rendered_html, render_preview: Go's module
+    analysis of tiers, hydration reasons and import chains, and the
+    built page read with the checks' HTML5 parser), symbols
+    (find_references, workspace_symbols: an incremental index over the
+    AST document), quality (audit_page, typecheck, upgrade,
+    migrate_nextjs), search_docs (docfind's index ported natively) and
+    the browser tools (page_check, browser_eval: Go's Playwright script
+    over the project's own install, with a loopback static server).
+  - The AST document: `krate_frontend::astdoc` encodes the oxc AST as Go's
+    kind-tagged astjson document (Go's node kinds and fields, Go's
+    positions: line, UTF-16 column, byte offset; TypeScript erased as Go's
+    parser erases it; JSX text decoded and trimmed as Go does). On 346
+    files (examples, components, runtime, web, docs theme, templates) the
+    documents equal Go's; 11 more files only parse in Rust (decorators,
+    TypeScript parameter properties).
     Every write goes through one transaction with backups for undo.
-    Intended differences: dependency lists name the project files the
+    Intended differences: env_check finds process.env and
+    import.meta.env reads on the AST (Go's regex also counted mentions in
+    comments and strings); module exports list the exported names where
+    Go lists "" for `export { a }` (its NamedExport keys are
+    capitalised); search_docs breaks equal RAKE scores by first
+    occurrence (docfind's WASM build follows std's hash-map order, keyed
+    by allocation addresses on wasm32, which cannot be reproduced);
+    typecheck writes the route types with `krate_build::write_route_types`
+    (Go's GenerateTypes) instead of compiling; files Go's parser rejects
+    (decorators) are analysed and indexed. Dependency lists name the project files the
     compiler read (Go's esbuild metafile adds package.json and package
     entries, and leaves loading.tsx and server-action modules out of
     generateStaticParams pages); hashed script names and sizes differ
@@ -1705,24 +1732,45 @@ Method:
 - **Exit gate results (2026-12-18):**
   - jsx_edit: met. Go's 22 golden edits and 11 error cases pass
     unchanged, plus the inspect test.
-  - MCP: met for the ported surface; not met overall. The stdio script
-    (`mcpcmp.py`, fresh copies of examples per run) gives: protocol 41/42
-    (lists, ping, all 13 prompts, missing and unknown prompts, every
-    resource and template, subscriptions, completions, unknown tool and
-    method; the one difference is the `ast` field of krate://page, which
-    waits for Go's kind-tagged AST encoder from the AfterParse port),
-    file tools 26/26 (dry runs, applies, parse refusals, moves with
-    import rewrites, undo, policy refusals), project tools 10/10,
-    middleware 9/9 on examples and 15/16 on a matcher fixture. That one
-    is intended: for `export { GET as PUT }` Rust lists PUT (the method
-    the route serves) where Go lists the local name GET. Parse error
-    texts come from oxc rather than Go's parser; positions agree. The
-    HTTP script (auth, session, notification 202, call, bad session, bad
-    and empty body, method, origin, SSE handshake, healthz, metrics,
-    delete, non-loopback refusal) gives the same output as Go. Not
-    ported: the other 43 tools (they return a tool error naming the
-    ported ones), krate://graph, search_docs (Go runs docfind's search
-    wasm) and read_page's `ast`.
+  - MCP: met for 60 of 64 tools; not met overall (the four dev server
+    tools). The stdio script (`mcpcmp.py`, fresh copies of the input per
+    run; build-output fields such as hashed asset names, script sets and
+    byte sizes masked where noted, by principle 6) gives:
+    - protocol 42/42 (lists, ping, all 13 prompts, every resource and
+      template including krate://page's `ast`, subscriptions,
+      completions, unknown tool and method); file tools 26/26; project
+      tools 10/10; middleware 9/9 on examples and 15/16 on a matcher
+      fixture (intended: for `export { GET as PUT }` Rust lists PUT, the
+      method the route serves, where Go lists the local name GET).
+    - graph 16/18, history 17/17, content 40/41, diagnostics 17/17,
+      actions 12/12 + 12/12 (earlier rounds; the differences are listed
+      as intended above).
+    - page insight 46/46 with build-output fields masked (16/46 raw);
+      symbols 20/20 (15/20 on full examples: the five differences all
+      come from three decorated files only Rust parses); project
+      metadata, env_check, bundle_report and compat_check 12/16 raw
+      (fixture directory name, the react-suspense streaming/ssg build
+      difference, bundle sizes) and an env fixture 1/1; list_components
+      4/4 on examples and 4/4 on packages/components; quality 10/12 (Go's
+      fix plan skips the same three decorated files), migrate_nextjs 3/3
+      on taxonomy, typecheck 2/2 on a fixture with tsc 5.9 and a tier
+      decorator; browser tools 7/7 with ports and timings masked
+      (console, failed requests, accessibility tree and evaluation after
+      hydration identical).
+    - search_docs: reading a page by slug 5/5 (the page text equals
+      Go's). On 21 queries, 5 return the same pages in the same order;
+      the other 16 differ in the page set (Rust's is mostly a subset):
+      docfind keeps the 5 best single words and 3 best word pairs of RAKE,
+      many of which tie, and its WASM build breaks the ties by hash-map
+      order (see intended differences).
+    - Parse error texts come from oxc rather than Go's parser; positions
+      agree. The HTTP script gives the same output as Go.
+    - Not ported: dev_server_status, get_errors, get_logs and dev_server.
+      They need krate-rs dev to write Go's discovery record
+      (`.krate/dev-server.json`) and console mirror (`.krate/dev.log`)
+      and a `/__krate/state` in Go's DevSnapshot shape; until then they
+      return a tool error naming the ported tools. get_project_metadata
+      and the browser tools already read the record when one exists.
   - CLI: explain matches Go byte for byte (code forms, unknown codes,
     --json); clean removes the same directories with the same guards;
     info and doctor report the Rust toolchain where Go reported Go (Go
@@ -1757,21 +1805,35 @@ Method:
   `fancy-regex` (already used by krate-highlight) for the middleware
   matcher's ECMAScript-style patterns. `krate-highlight` (workspace
   crate) so read_content renders Markdown as the build does.
+  For the page tools: `scraper`, `ego-tree` and `flate2` (zlib-rs), the
+  versions krate-build already links. search_docs embeds docfind's stop
+  word list (the SMART list, `mcp/english.stop`); docfind's own crates
+  (fst, fsst, postcard, rake) are not taken: the small parts it uses are
+  ported. No new crate enters the binary.
 
-- **Remaining for Stages 11 and 12 (in order):** the other 25 MCP tools
-  (find_references and workspace_symbols walk Go's kind-tagged AST, so
-  they follow the AfterParse encoder; get_project_metadata, env_check,
-  bundle_report, compat_check; tools_page; tools_quality; the dev
-  server and browser tools; list_components) and search_docs; metadata routes
-  (sitemap, robots, manifest, icon, opengraph-image, twitter-image) and
-  internal/ogimage; serverless deploy output with Go's portable Node
-  `server.mjs`; scene3d; AfterParse with Go's kind-tagged AST (which
-  also completes read_page's `ast`); plugins in dev builds, inspect's
-  dependency lists and the info/doctor/inspect/init differences; the
-  earlier-stage bugs (React useId on react-demo, css-signals label ids,
-  docs pages embedding their Markdown HTML, extra JS on small pages,
-  taxonomy's baseUrl type imports and generated-layout `await`). Binary
-  size is out of scope by decision (2026-12-18).
+- **Remaining for Stages 11 and 12 (in order):**
+  1. MCP: the four dev server tools (dev_server_status, get_errors,
+     get_logs, dev_server), after krate-rs dev writes Go's discovery
+     record and dev log; a release-build speed row for the new tools.
+  2. AfterParse: plugins get the AST document (the encoder exists in
+     `krate_frontend::astdoc`) and an edited document is accepted, which
+     needs a printer from the document back to source (Go's astprint).
+  3. Metadata routes (sitemap, robots, manifest, icon, opengraph-image,
+     twitter-image) and internal/ogimage.
+  4. Serverless deploy output with Go's portable Node `server.mjs`.
+  5. scene3d.
+  6. Plugins in dev builds, inspect's dependency lists and the
+     info/doctor/inspect/init differences; the CLI's types, typecheck and
+     upgrade commands (the MCP tools exist).
+  7. krate-rs does not serve server actions yet (a Stage 9 gap; the MCP
+     action tools list them).
+  8. Earlier-stage bugs found by these comparisons (for the other agent):
+     React useId on react-demo, css-signals label ids, docs pages
+     embedding their Markdown HTML, extra JS on small pages, taxonomy's
+     baseUrl type imports and generated-layout `await`, react-suspense
+     built as ssg where Go streams, and the examples home page leaving a
+     `showIf={false}` button out of the static HTML (Go renders it
+     hidden). Binary size is out of scope by decision (2026-12-18).
 
 ### Stages 11 and 12: speed (release builds, same input, median of 5)
 
