@@ -110,6 +110,10 @@ pub(crate) struct HostState<'a> {
     pub local_ids: u32,
     /// Every id `useId` returned, in call order.
     pub ids: Vec<String>,
+    /// The id each `useId` call of an instance returned: the evaluator can
+    /// run a binding's initializer again where a value is read, and a
+    /// hook returns the same id on every run, as React's does.
+    id_keys: FxHashMap<(Option<InstanceId>, usize, u32), String>,
     pub id_sites: Vec<FxHashMap<u32, String>>,
     pub lazies: Vec<LazyDef<'a>>,
     pub mounting: Option<Mounting<'a>>,
@@ -459,6 +463,10 @@ impl<'a> ApiFn<'a> {
             }
             Api::UseId => {
                 let mut st = self.state.borrow_mut();
+                let key = (st.current, self.module, cx.span().start);
+                if let Some(id) = st.id_keys.get(&key) {
+                    return Ok(Value::str(id.clone()));
+                }
                 let local = st.local_ids;
                 st.local_ids += 1;
                 let id = server_id(&st.tree, local);
@@ -466,6 +474,7 @@ impl<'a> ApiFn<'a> {
                     let entry = format!("{site}:{id}");
                     st.ids.push(entry);
                 }
+                st.id_keys.insert(key, id.clone());
                 Ok(Value::str(id))
             }
             Api::Lazy => {
