@@ -1605,7 +1605,9 @@ Method:
     rules come from the output's hashed names (one shared matcher,
     `krate_config::paths::is_hashed_asset`, also used by krate-serve), so
     `/assets/*` is one rule where Go lists files. The node target serves
-    the output with `krate start` (the Rust server).
+    the output with `krate start` (the Rust server). A static deploy
+    removes the server-only `.krate` output but keeps its `publish.json`
+    (a file list): the next build recognises its own output by it.
 - **Exit gate results (2026-12-18):**
   - Plugins: met for every hook but AfterParse's AST. Go's JS plugin
     tests pass (11 tests, including the pool leak, traversal and
@@ -1682,7 +1684,9 @@ Method:
     components and API routes are gone); doctor --fix adds generated
     directories to .gitignore; inspect lists the built routes with their
     outputs (without Go's module dependency lists); init points at
-    create-krate-app as Go does. Not ported: `mcp install`.
+    create-krate-app as Go does. mcp install writes, merges and guards the
+    same client files (claude, cursor, vscode, gemini, opencode, codex
+    TOML, windsurf) with Go's statuses and output.
   - migrate: not met. Go's Next.js migrator (15.7k lines of heuristics:
     App and Pages Router conversion, next-auth, contentlayer, Google font
     self-hosting, Tailwind v3 advice, next.config translation) is not
@@ -1705,7 +1709,26 @@ Method:
 
 ### Stages 11 and 12: speed (release builds, same input, median of 5)
 
-SPEED_TABLE
+| Command (input) | Go (ms) | Rust (ms) | Rust / Go |
+| --- | ---: | ---: | ---: |
+| check (build + gates), examples | 5262.0 | 1362.5 | 0.26 |
+| check, standalone fixture | 100.9 | 39.4 | 0.39 |
+| fix (dry run), examples | 420.1 | 12.1 | 0.03 |
+| fix (dry run), fixture | 60.0 | 5.5 | 0.09 |
+| deploy netlify --static-only, fixture | 90.3 | 42.3 | 0.47 |
+| deploy docker, fixture | 89.3 | 32.7 | 0.37 |
+| explain KR5002 | 49.6 | 4.7 | 0.09 |
+| info, examples | 269.7 | 176.3 | 0.65 |
+| doctor, examples | 128.1 | 63.6 | 0.50 |
+| mcp, 24 requests, examples | 582.2 | 42.3 | 0.07 |
+
+Go is `go build` of packages/compiler with go1.26.1; Rust is `cargo build
+--release -p krate-cli` (thin LTO). Each case runs once to warm caches,
+then five times; the median wall time is shown. examples is the copy
+without the two Go-component pages; the fixture is the standalone
+control's quality-check stage; the MCP case sends the 24 requests of the
+parity script in one session. `check` includes the build (plugins and
+docs included). Every command is faster in Rust.
 
 ### Stage 13: Native Desktop Runtime (`krate-native`) & Cutover
 - **Crates:** `krate-native`, `krate-cli`, `packages/core`, `scripts/`.

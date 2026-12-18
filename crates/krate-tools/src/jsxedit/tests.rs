@@ -5,7 +5,7 @@ use super::*;
 
 fn testdata(name: &str) -> String {
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/jsxedit")
+        .join("tests/fixtures/jsxedit")
         .join(name);
     let src = std::fs::read_to_string(p).unwrap().replace("\r\n", "\n");
     if name.starts_with("crlf") {
