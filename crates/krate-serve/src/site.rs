@@ -195,6 +195,7 @@ pub trait Site: Send + Sync + 'static {
         !self.pages().is_empty()
             || !self.server().api.is_empty()
             || self.server().middleware.is_some()
+            || self.server().actions.is_some()
     }
 
     /// Sees every request first (after the health checks), before the base
@@ -229,6 +230,8 @@ pub struct ServerParts {
     pub api: Vec<(RoutePattern, String, PathBuf)>,
     /// The middleware bundle and its matcher sources.
     pub middleware: Option<PathBuf>,
+    /// The server action bundles (`.krate/actions`, with its manifest).
+    pub actions: Option<PathBuf>,
 }
 
 impl ServerParts {
@@ -362,6 +365,8 @@ impl BuiltSite {
             server: ServerParts {
                 api,
                 middleware: manifest.middleware.map(|m| out.join(m)),
+                actions: Some(out.join(".krate/actions"))
+                    .filter(|d| d.join("manifest.json").is_file()),
             },
             closed: manifest
                 .static_only_routes

@@ -1029,6 +1029,11 @@ impl DevSession {
         self.base.server_routes.clone()
     }
 
+    /// Whether the project has server actions (bundled with the API routes).
+    pub fn has_actions(&self) -> bool {
+        self.base.actions.is_some()
+    }
+
     /// Writes the site files a URL names (sitemap, robots.txt, feeds,
     /// llms.txt, the docs data and search) into the output. `built` are
     /// the heads of the pages built so far (their noindex); the others

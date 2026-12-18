@@ -72,6 +72,8 @@ pub struct App {
     log: bool,
     seq: AtomicU64,
     pub internal_secret: String,
+    /// The key flash cookies are sealed with.
+    flash_secret: String,
 }
 
 fn security_headers(cfg: &Config) -> Vec<(HeaderName, HeaderValue)> {
@@ -262,6 +264,7 @@ impl Server {
             dev: opts.dev,
             log: opts.log_requests,
             seq: AtomicU64::new(0),
+            flash_secret: crate::actions::flash_secret(&internal_secret),
             internal_secret,
             site,
         });
@@ -397,6 +400,21 @@ impl App {
         r.headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         r
+    }
+
+    /// The request body limit (`server.maxBodySize`).
+    pub fn max_body(&self) -> u64 {
+        self.max_body
+    }
+
+    /// The deployment base path ("" or "/docs").
+    pub fn base_path(&self) -> &str {
+        &self.base_path
+    }
+
+    /// The scheme the client used, as the sidecar is told it.
+    pub(crate) fn request_scheme(&self, _headers: &hyper::HeaderMap) -> &'static str {
+        "http"
     }
 
     fn cache_control(&self, url_path: &str) -> &'static str {
@@ -690,6 +708,32 @@ async fn route_pipeline(
 }
 
 async fn dispatch(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Response {
+    if let Some(dir) = &app.site.server().actions
+        && ctx.path.starts_with(crate::actions::PREFIX)
+    {
+        let req = crate::actions::ActionRequest {
+            method: &ctx.method,
+            path: &ctx.path,
+            query: &ctx.query,
+            headers: &ctx.headers,
+        };
+        return crate::actions::handle(app, req, dir, incoming).await;
+    }
+    // A page request after a native action form post: the page carries the
+    // action's returned state.
+    if ctx.method == Method::GET
+        && !ctx.path.starts_with("/__krate")
+        && (!crate::url::is_file_like(&ctx.path) || ctx.path.ends_with(".html"))
+        && let Some(f) = crate::actions::request_flash(&ctx.headers, &app.flash_secret)
+    {
+        crate::actions::strip_for_flash(&mut ctx.headers);
+        let r = Box::pin(dispatch_page(app, ctx, incoming)).await;
+        return crate::actions::with_flash(r, &f).await;
+    }
+    dispatch_page(app, ctx, incoming).await
+}
+
+async fn dispatch_page(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Response {
     let path = ctx.path.clone();
     let prepared = app
         .site
@@ -804,7 +848,7 @@ pub fn fill_template(html: &str, params: &crate::site::Params) -> String {
 }
 
 /// Request headers never passed to the sidecar from the client.
-fn forwardable(name: &HeaderName) -> bool {
+pub(crate) fn forwardable(name: &HeaderName) -> bool {
     let n = name.as_str();
     !(n.starts_with("x-krate-")
         || n == "x-middleware-subrequest"

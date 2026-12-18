@@ -81,6 +81,8 @@ pub struct AppConfig {
     pub public_dir: Option<PathBuf>,
     /// Modules that are not read as they are (Markdown pages).
     pub module_source: Option<Arc<dyn crate::sources::ModuleSource>>,
+    /// The build's server action modules (see [`crate::actions`]).
+    pub actions: Option<Arc<crate::actions::ActionRegistry>>,
     /// Host modules (`krate/content`).
     pub hosts: Option<Arc<dyn crate::sources::HostProvider>>,
     /// CSS every page that renders highlighted code (`class="chroma"`)
@@ -150,6 +152,7 @@ impl AppConfig {
             base_path: String::new(),
             public_dir: None,
             module_source: None,
+            actions: None,
             hosts: None,
             code_css: None,
             tailwind: None,
@@ -476,6 +479,14 @@ pub struct BuiltPage {
     pub inputs: Vec<String>,
 }
 
+/// The runtime module server action proxies import `__krateAction` from.
+pub(crate) fn action_runtime(cfg: &AppConfig) -> String {
+    cfg.runtime_dist
+        .join("actions.js")
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// Loads the project modules that run on the Krate runtime; packages and
 /// island modules stay out (their components are left to the islands).
 /// CSS modules load as their class maps, so `styles.card` folds.
@@ -516,6 +527,11 @@ impl SourceLoader for KrateLoader<'_> {
     }
 
     fn load(&self, path: &str) -> Option<String> {
+        if let Some(reg) = self.tiers.actions()
+            && let Some(m) = reg.get(path)
+        {
+            return Some(reg.url_module(m));
+        }
         if crate::client::is_asset(path) {
             // A refused asset is reported by the build (asset_errors).
             return self.compiler.asset_module(path).ok();
@@ -586,7 +602,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
 
     let tiers = Arc::new(
         TierAnalyzer::new(cfg.resolver.clone(), cfg.react_islands.clone())
-            .with_sources(cfg.module_source.clone()),
+            .with_sources(cfg.module_source.clone())
+            .with_actions(cfg.actions.clone(), action_runtime(cfg)),
     );
     // Pages and layouts run on the Krate runtime whatever they import.
     let entries: BTreeSet<String> = pages
@@ -808,6 +825,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     })?;
     let mut req = BundleRequest::new(Platform::Browser, &cfg.root);
     req.minify = cfg.minify;
+    crate::actions::add_proxies(&mut req, cfg);
     req.transform = Some(Arc::new(KrateTransform {
         compiler: compiler.clone(),
     }));
@@ -2170,6 +2188,7 @@ fn island_request(
 ) -> BundleRequest {
     let mut req = BundleRequest::new(Platform::Browser, &cfg.root);
     req.minify = cfg.minify;
+    crate::actions::add_proxies(&mut req, cfg);
     req.define = client_defines(cfg);
     req.transform = Some(Arc::new(StyleTransform {
         compiler: compiler.clone(),

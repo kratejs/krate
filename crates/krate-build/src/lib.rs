@@ -265,6 +265,14 @@ impl Builder {
         cfg.public_dir = Some(self.public_dir());
         cfg.server_routes = self.server_routes();
         (cfg.env_defines, cfg.script_env) = self.env_defines(&cfg.base_path);
+        let actions = krate_bundler::actions::discover(&self.root, &cfg.out_dir)
+            .map_err(|e| vec![Diagnostic::error(e)])?;
+        if !actions.is_empty() {
+            cfg.actions = Some(Arc::new(krate_bundler::actions::ActionRegistry::new(
+                &actions,
+                &cfg.base_path,
+            )));
+        }
         let tw = &self.config.tailwind;
         // Importing Tailwind turns it on unless the config says otherwise.
         let enabled = tw.enabled

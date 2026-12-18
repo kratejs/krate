@@ -1246,12 +1246,36 @@ Method:
     the island modules and their renderers in the server bundle), and
     Preact/React props unknown after IR evaluation are not rendered per
     request yet.
-  - Not ported: server actions (`/__krate/action/`), Go API routes and
-    `go:` regions (removed by design), API `maxDuration` budgets and
-    clustering (`ssr.apiWorkers`, `ssr.rendererWorkers`), the shared Redis
-    cache, flash cookies, user-agent documents, early hints, plugin serve
-    hooks, request-time `generateMetadata`, external rewrites (proxying),
-    CORS config, `server.trustProxy`.
+  - Not ported: Go API routes and `go:` regions (removed by design), API
+    `maxDuration` budgets and clustering (`ssr.apiWorkers`,
+    `ssr.rendererWorkers`), the shared Redis cache, user-agent documents,
+    early hints, plugin serve hooks, request-time `generateMetadata`,
+    external rewrites (proxying), CORS config, `server.trustProxy`.
+- **Server actions (2026-12-18):** `krate_bundler::actions` discovers
+  `"use server"` modules (the MCP tools use the same code) and gives each
+  export Go's id. At build time an action import folds to its endpoint URL,
+  so `<form action={save}>` renders `action="/__krate/action/<id>"
+  data-krate-action method="post"` (`formaction`/`formmethod` on buttons)
+  and a `useActionState` form gets Go's `__krate_args`/`__krate_return`
+  query. Page, island and server page bundles get the runtime's proxy
+  (`__krateAction(id)`) in place of the module (a virtual module), so action
+  code is only in `.krate/actions/<name>-<hash>.mjs`, listed with the
+  bound-argument key in `.krate/actions/manifest.json`. The host guards
+  `POST /__krate/action/<id>` (Go's action_handler.go: POST, same origin,
+  `server.maxBodySize`, `no-store`, a sanitized return path), the sidecar
+  runs it in Go's wire format (fetch envelope, digests, cookies(),
+  redirects, notFound/forbidden/unauthorized, revalidation before the
+  answer, sealed bound arguments), and a native post that called
+  notFound() gets the site's status page. The sealed `krate_flash` cookie
+  is opened by the host (AES-256-GCM, `ring`) and its state rendered into
+  the next page as Go does. Tests: `crates/krate-serve/tests/actions.rs`
+  (5 HTTP tests and Go's two React 19 server fixtures plus a no-JS post in
+  Chromium, Firefox and WebKit). Go comparison on the examples app
+  (`/react-actions`): same ids and form attributes, same direct-call JSON,
+  303 targets, flash cookie and notice, 405 and 403. Not ported: inline
+  (function-level) `"use server"` actions, which list in the MCP tools but
+  are not hoisted yet. Dependencies: `ring` (krate-serve) and `getrandom`
+  (krate-bundler), both already in the lockfile.
   - Windows: process groups and signals are Unix-only; the sidecar still
     exits on stdin close there, untested.
 

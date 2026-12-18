@@ -213,7 +213,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     let sources = session.server_sources();
     let mut server = ServerParts::default();
     let mut server_inputs = BTreeSet::new();
-    if !sources.api.is_empty() || sources.middleware.is_some() {
+    if !sources.api.is_empty() || sources.middleware.is_some() || session.has_actions() {
         let s = session.clone();
         match tokio::task::spawn_blocking(move || s.build_server_routes()).await {
             Ok(Ok(routes)) => {
@@ -226,6 +226,8 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
                 server = ServerParts {
                     api,
                     middleware: routes.middleware.map(|m| out.join(m)),
+                    actions: Some(out.join(".krate/actions"))
+                        .filter(|d| d.join("manifest.json").is_file()),
                 };
                 server_inputs = routes.inputs;
             }

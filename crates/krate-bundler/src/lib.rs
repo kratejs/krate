@@ -22,6 +22,7 @@
 //! Nothing outside this crate depends on the bundler in use: the pipeline
 //! talks to [`Bundler`], and [`RolldownBundler`] is one implementation.
 
+pub mod actions;
 pub mod app;
 pub mod bundler;
 pub mod cache;

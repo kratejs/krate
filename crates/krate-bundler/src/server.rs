@@ -67,6 +67,7 @@ pub fn build_server_bundles(
         }
         let mut req = server_request(cfg, compiler);
         req.resolve_hook = Some(Arc::new(crate::app::AliasHook::new(tiers.clone())));
+        crate::actions::add_proxies(&mut req, cfg);
         if group[0].server_islands.is_some() {
             crate::server_islands::server_request(&mut req, &group);
         }
@@ -175,6 +176,7 @@ pub fn build_server_routes(
     bundler: &dyn Bundler,
     tiers: &Arc<crate::tiers::TierAnalyzer>,
 ) -> Result<BuiltServerRoutes, Vec<Diagnostic>> {
+    crate::actions::build_action_bundles(cfg, compiler, bundler, tiers)?;
     let routes = &cfg.server_routes;
     let dir = cfg.out_dir.join(SERVER_ROUTES_DIR);
     let _ = std::fs::remove_dir_all(&dir);

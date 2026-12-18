@@ -281,7 +281,31 @@ impl<'a> ApiFn<'a> {
             Api::UseActionState => {
                 let v = arg(args, 1);
                 self.cell(cx, CellKind::State, &v);
-                let dispatch = self.setter(cx);
+                // A server action (its import folds to the endpoint URL):
+                // the dispatch renders as the no-JS POST target, the
+                // initial state as the leading argument and a literal
+                // permalink as the return path (Go's actionStateURL).
+                let dispatch = match arg(args, 0) {
+                    Value::String(url) if url.to_string().contains("/__krate/action/") => {
+                        let initial = cx
+                            .evaluator()
+                            .to_json(&v, 0)
+                            .ok()
+                            .flatten()
+                            .unwrap_or_else(|| "null".into());
+                        let mut q =
+                            format!("__krate_args={}", query_escape(&format!("[{initial}]")));
+                        if let Value::String(p) = arg(args, 2) {
+                            let p = p.to_string();
+                            if p.starts_with('/') && !p.starts_with("//") {
+                                q.push_str("&__krate_return=");
+                                q.push_str(&query_escape(&p));
+                            }
+                        }
+                        Value::str(format!("{url}?{q}"))
+                    }
+                    _ => self.setter(cx),
+                };
                 cx.array(vec![v, dispatch, Value::Bool(false)])
             }
             Api::UseSyncExternalStore => {
@@ -788,4 +812,19 @@ pub(super) fn children_api<'a>(ev: &mut Evaluator<'a, '_>) -> Value<'a> {
         })
         .collect();
     ev.object(entries)
+}
+
+/// Go's url.QueryEscape.
+fn query_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }

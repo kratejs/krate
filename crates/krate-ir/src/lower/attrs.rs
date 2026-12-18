@@ -213,6 +213,36 @@ impl<'a> Lowerer<'a, '_> {
             needs_slot |= self.push_attr(m, &mut attrs, &html_name, name, rule, e);
         }
 
+        // A form posting to a server action works without JavaScript and
+        // is marked for the runtime's submit handling (Go's RenderActionAttr).
+        let (action_attr, method_attr) = if tag == "form" {
+            ("action", "method")
+        } else {
+            ("formaction", "formmethod")
+        };
+        if matches!(tag, "form" | "button" | "input")
+            && attrs.iter().any(|a| {
+                a.name.eq_ignore_ascii_case(action_attr)
+                    && matches!(a.value, AttrValue::Static(v) if v.contains("/__krate/action/"))
+            })
+        {
+            let name = self.str("data-krate-action");
+            attrs.push(Attr {
+                name,
+                value: AttrValue::Static(self.str("")),
+            });
+            if !attrs
+                .iter()
+                .any(|a| a.name.eq_ignore_ascii_case(method_attr))
+            {
+                let name = self.str(method_attr);
+                attrs.push(Attr {
+                    name,
+                    value: AttrValue::Static(self.str("post")),
+                });
+            }
+        }
+
         // Form controls.
         match tag {
             "input" => {

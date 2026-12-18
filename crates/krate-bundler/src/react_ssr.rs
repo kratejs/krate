@@ -261,6 +261,7 @@ fn run(
     compiler: &Arc<ClientCompiler>,
 ) -> Result<BTreeMap<String, IslandResult>, (String, Vec<Diagnostic>)> {
     let mut req = BundleRequest::new(Platform::Node, &cfg.root);
+    crate::actions::add_proxies(&mut req, cfg);
     req.resolve_hook = Some(Arc::new(AliasHook::new(tiers.clone())));
     req.transform = Some(Arc::new(StyleTransform {
         compiler: compiler.clone(),

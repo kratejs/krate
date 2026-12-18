@@ -101,12 +101,15 @@ pub struct TierAnalyzer {
     package_reaches: Mutex<BTreeMap<String, bool>>,
     /// Modules that are not read as they are (Markdown).
     sources: Option<Arc<dyn crate::sources::ModuleSource>>,
+    /// Server action modules and the runtime module their proxies import.
+    actions: Option<(Arc<crate::actions::ActionRegistry>, String)>,
 }
 
 impl TierAnalyzer {
     pub fn new(resolver: Resolver, react_islands: Vec<String>) -> Self {
         TierAnalyzer {
             sources: None,
+            actions: None,
             resolver,
             react_islands,
             packages: Mutex::default(),
@@ -127,9 +130,31 @@ impl TierAnalyzer {
         self
     }
 
+    /// Reads `"use server"` modules as their client proxies, which import
+    /// `__krateAction` from `runtime`: action code never enters a page or
+    /// island bundle.
+    pub fn with_actions(
+        mut self,
+        actions: Option<Arc<crate::actions::ActionRegistry>>,
+        runtime: String,
+    ) -> Self {
+        self.actions = actions.filter(|a| !a.is_empty()).map(|a| (a, runtime));
+        self
+    }
+
+    /// The server action registry, if the build has actions.
+    pub fn actions(&self) -> Option<&Arc<crate::actions::ActionRegistry>> {
+        self.actions.as_ref().map(|(a, _)| a)
+    }
+
     /// The source of a module: the embedder's for the modules it compiles,
     /// else the file. Errors are the module's diagnostics.
     pub fn read_module(&self, path: &str) -> Result<String, Vec<krate_diag::Diagnostic>> {
+        if let Some((reg, runtime)) = &self.actions
+            && let Some(m) = reg.get(path)
+        {
+            return Ok(reg.proxy_module(m, runtime));
+        }
         if let Some(r) = self.sources.as_ref().and_then(|s| s.load(path)) {
             return r;
         }

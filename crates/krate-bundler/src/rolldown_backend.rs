@@ -662,7 +662,11 @@ impl Plugin for KratePlugin {
     }
 
     async fn load(&self, _ctx: SharedLoadPluginContext, args: &HookLoadArgs<'_>) -> HookLoadReturn {
-        if let Some(code) = self.virtual_modules.get(args.id) {
+        if let Some(code) = self
+            .virtual_modules
+            .get(args.id)
+            .or_else(|| self.virtual_modules.get(split_ctx(args.id).0))
+        {
             let module_type = if args.id.ends_with(".tsx") {
                 ModuleType::Tsx
             } else if args.id.ends_with(".ts") {

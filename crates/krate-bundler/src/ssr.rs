@@ -81,6 +81,7 @@ pub fn render_islands(
         return Ok(IslandHtml::default());
     }
     let mut req = BundleRequest::new(Platform::Node, &cfg.root);
+    crate::actions::add_proxies(&mut req, cfg);
     req.resolve_hook = Some(std::sync::Arc::new(crate::app::AliasHook::new(
         tiers.clone(),
     )));

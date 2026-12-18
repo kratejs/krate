@@ -7,6 +7,7 @@
 //! pipeline ([`server`]), rendering and ISR ([`render`], [`isr`]), the
 //! sidecar ([`sidecar`]) and revalidation ([`revalidate`]).
 
+pub mod actions;
 pub mod body;
 pub mod compress;
 pub mod files;

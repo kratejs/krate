@@ -9,7 +9,8 @@ import process from 'node:process';
 import { Readable } from 'node:stream';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { pathToFileURL } from 'node:url';
-import { timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual, createHash, createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import path from 'node:path';
 import fs from 'node:fs';
 
 const SECRET = Buffer.from(process.env.KRATE_SIDECAR_SECRET || '', 'utf8');
@@ -185,18 +186,31 @@ async function handleRender(req, res) {
   res.end();
 }
 
-async function flushRevalidate(scope) {
-  if (!scope.paths.length && !scope.tags.length) return;
+// Applies a request's queued revalidations on the host and resolves with
+// {paths, tags} (null when nothing was queued). Strict (actions): fails
+// when the host cannot be reached or refuses.
+async function flushRevalidate(scope, strict = false) {
+  if (!scope.paths.length && !scope.tags.length) return null;
+  const payload = { paths: scope.paths.slice(), tags: [...new Set(scope.tags)] };
+  scope.paths.length = 0;
+  scope.tags.length = 0;
   const host = process.env.KRATE_HOST_URL;
   const secret = process.env.KRATE_INTERNAL_SECRET;
-  if (!host || !secret) return;
+  if (!host || !secret) {
+    if (strict) throw new Error('revalidatePath()/revalidateTag() need the Krate server: KRATE_HOST_URL is not set');
+    return null;
+  }
   const r = await fetch(host.replace(/\/$/, '') + '/__krate/internal/revalidate', {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-krate-internal': secret },
-    body: JSON.stringify({ paths: scope.paths, tags: scope.tags }),
+    body: JSON.stringify(payload),
   });
-  const out = await r.json().catch(() => null);
+  const text = await r.text();
+  if (!r.ok && strict) throw new Error('revalidation failed: host answered ' + r.status + ' ' + text);
+  let out = null;
+  try { out = JSON.parse(text); } catch {}
   for (const s of (out && out.skipped) || []) console.warn(`[krate] revalidation skipped for ${s.target}: ${s.reason}`);
+  return payload;
 }
 
 const METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
@@ -407,21 +421,361 @@ async function handleInvalidate(req, res) {
   sendJSON(res, 200, { dataEntries });
 }
 
+// Server actions (Go's action_sidecar.go). The host guards the endpoint
+// (method, same origin, body limit, return path) and names the actions
+// directory; this runs the action and answers in the wire format of
+// guides/server-actions.md:
+//   request   application/json {"args":[...]}, or form fields with the
+//             leading arguments as JSON in "__krate_args" (field or query)
+//             and the FormData last
+//   response  fetch mode (x-krate-action: fetch): 200 {"ok":true,"result",
+//             "redirect"?,"revalidated"?} or {"ok":false,"error":{message,
+//             digest?}}; a native form post: 303 to the redirect, the
+//             X-Krate-Return path or "/", with returned state in a sealed
+//             krate_flash cookie.
+const ACTION_STORE = new AsyncLocalStorage();
+globalThis[Symbol.for('krate.action.store')] = ACTION_STORE;
+const FLASH_KEY = process.env.KRATE_FLASH_SECRET || process.env.KRATE_INTERNAL_SECRET || '';
+const actionManifests = new Map();
+const actionsChecked = new Set();
+let tokenKey = null;
+
+function actionManifest(dir) {
+  const file = path.join(dir, 'manifest.json');
+  let st;
+  try { st = fs.statSync(file); } catch { return { actions: [] }; }
+  const hit = actionManifests.get(dir);
+  if (hit && hit.mtime === st.mtimeMs) return hit.manifest;
+  let manifest = { actions: [] };
+  try { manifest = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
+  actionManifests.set(dir, { mtime: st.mtimeMs, manifest });
+  tokenKey = null;
+  return manifest;
+}
+
+function httpFallback(e) {
+  if (!e || typeof e !== 'object') return 0;
+  const d = e.digest;
+  if (d === 'NEXT_NOT_FOUND' || d === 'NEXT_HTTP_ERROR_FALLBACK;404' || e.__krateNotFound === true) return 404;
+  if (d === 'NEXT_HTTP_ERROR_FALLBACK;403' || e.__krateHTTPStatus === 403) return 403;
+  if (d === 'NEXT_HTTP_ERROR_FALLBACK;401' || e.__krateHTTPStatus === 401) return 401;
+  return 0;
+}
+const FALLBACK_LABEL = { 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found' };
+
+function actionHeaders(type, cookies) {
+  const h = new Headers({ 'content-type': type, 'cache-control': 'no-store' });
+  for (const c of cookies || []) h.append('set-cookie', c);
+  return h;
+}
+function actionFail(status, message, digest, cookies) {
+  const error = { message };
+  if (digest) error.digest = digest;
+  return new Response(JSON.stringify({ ok: false, error }), { status, headers: actionHeaders('application/json', cookies) });
+}
+
+function safeActionRedirect(value) {
+  if (typeof value !== 'string') return '';
+  const to = value.trim();
+  if (!to || to[0] !== '/' || to[1] === '/' || to.includes('\\') || /[\u0000-\u001f\u007f]/.test(to)) return '';
+  return to;
+}
+function safeExternalRedirect(value) {
+  if (typeof value !== 'string' || /[\u0000-\u001f\u007f\\]/.test(value)) return '';
+  try {
+    const u = new URL(value.trim());
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : '';
+  } catch { return ''; }
+}
+// A path or an absolute URL, as Next's redirect() takes. A URL on the
+// request's host becomes its path; another origin is followed only when
+// redirect() named it (thrown), never from a returned value.
+function actionRedirectTarget(value, host, thrown) {
+  if (typeof value !== 'string') return { to: '', external: false };
+  const v = value.trim();
+  if (!/^https?:\/\//i.test(v)) return { to: safeActionRedirect(v), external: false };
+  let u;
+  try { u = new URL(v); } catch { return { to: '', external: false }; }
+  const own = String(host || '').split(',')[0].trim().toLowerCase();
+  if (own && u.host.toLowerCase() === own) return { to: safeActionRedirect(u.pathname + u.search + u.hash), external: false };
+  return thrown ? { to: safeExternalRedirect(v), external: true } : { to: '', external: false };
+}
+
+const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+function serializeCookie(name, value, opts) {
+  const o = opts || {};
+  if (!COOKIE_NAME.test(name)) throw new TypeError('invalid cookie name: ' + name);
+  let s = name + '=' + encodeURIComponent(String(value));
+  const p = o.path === undefined ? '/' : String(o.path);
+  if (p && !/[;\r\n]/.test(p)) s += '; Path=' + p;
+  if (o.domain && !/[;\r\n]/.test(String(o.domain))) s += '; Domain=' + o.domain;
+  if (typeof o.maxAge === 'number' && isFinite(o.maxAge)) s += '; Max-Age=' + Math.floor(o.maxAge);
+  if (o.expires instanceof Date) s += '; Expires=' + o.expires.toUTCString();
+  if (o.httpOnly !== false) s += '; HttpOnly';
+  const same = o.sameSite === undefined ? 'Lax' : o.sameSite;
+  const sameText = same ? (same === true ? 'Strict' : String(same).replace(/[^A-Za-z]/g, '')) : '';
+  if (o.secure || sameText.toLowerCase() === 'none') s += '; Secure';
+  if (sameText) s += '; SameSite=' + sameText;
+  return s;
+}
+
+function isHTTPS(headers) {
+  return String(headers.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase() === 'https';
+}
+
+// "f1." + base64url(iv + ciphertext + tag), AES-256-GCM under
+// SHA-256("krate-flash-seal\0" + key), "krate-flash" as associated data:
+// the host opens it with the same key.
+function sealFlash(json) {
+  if (!FLASH_KEY) return Buffer.from(json).toString('base64url');
+  const key = createHash('sha256').update('krate-flash-seal\0' + FLASH_KEY).digest();
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(Buffer.from('krate-flash'));
+  const body = Buffer.concat([cipher.update(json, 'utf8'), cipher.final()]);
+  return 'f1.' + Buffer.concat([iv, body, cipher.getAuthTag()]).toString('base64url');
+}
+
+function actionContext(req, id, urlPath) {
+  const jar = parseCookies(req.headers.get('cookie'));
+  const setCookies = [];
+  const https = isHTTPS(req.headers);
+  const withSecure = (o) => Object.assign({}, o, { secure: o && o.secure !== undefined ? o.secure : https });
+  const cookies = {
+    get(name) { return jar.get(name); },
+    getAll() { return Array.from(jar, ([name, value]) => ({ name, value })); },
+    has(name) { return jar.has(name); },
+    set(name, value, o) { setCookies.push(serializeCookie(name, value, withSecure(o))); jar.set(name, String(value)); },
+    delete(name, o) { setCookies.push(serializeCookie(name, '', withSecure(Object.assign({}, o, { maxAge: 0 })))); jar.delete(name); },
+  };
+  return { actionId: id, url: urlPath, method: 'POST', headers: req.headers, cookies, setCookies };
+}
+
+function decodeSealedValue(v) {
+  if (Array.isArray(v)) return v.map(decodeSealedValue);
+  if (v && typeof v === 'object') {
+    if (typeof v.$ === 'string') {
+      if (v.$ === 'u') return undefined;
+      if (v.$ === 'n') return BigInt(v.v);
+      if (v.$ === 'd') return new Date(v.v);
+      if (v.$ === 'o') {
+        const out = {};
+        for (const k of Object.keys(v.v)) out[k] = decodeSealedValue(v.v[k]);
+        return out;
+      }
+    }
+    const out = {};
+    for (const k of Object.keys(v)) out[k] = decodeSealedValue(v[k]);
+    return out;
+  }
+  return v;
+}
+
+// A "k1." token: arguments an action was bound to on the server, sealed
+// with the action key and authenticated against the action id.
+function openSealedToken(token, entry, dir) {
+  if (typeof token !== 'string' || !token.startsWith('k1.')) throw new Error('missing token');
+  if (!tokenKey) {
+    const secret = process.env.KRATE_ACTION_SECRET || actionManifest(dir).key || '';
+    if (!secret) throw new Error('no action encryption key');
+    tokenKey = createHash('sha256').update('krate-inline-action\0' + secret).digest();
+  }
+  const buf = Buffer.from(token.slice(3), 'base64url');
+  if (buf.length < 12 + 16) throw new Error('truncated token');
+  const d = createDecipheriv('aes-256-gcm', tokenKey, buf.subarray(0, 12));
+  d.setAAD(Buffer.from(entry.id));
+  d.setAuthTag(buf.subarray(buf.length - 16));
+  const values = JSON.parse(Buffer.concat([d.update(buf.subarray(12, buf.length - 16)), d.final()]).toString('utf8'));
+  if (!Array.isArray(values)) throw new Error('token does not match the action');
+  return values.map(decodeSealedValue);
+}
+
+function describeValue(v) {
+  if (v === null) return 'null';
+  if (Array.isArray(v)) return 'an array';
+  return v === undefined ? 'undefined' : 'a ' + typeof v;
+}
+
+function leadingArgs(raw) {
+  if (raw == null || raw === '') return [];
+  try {
+    const v = JSON.parse(String(raw));
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return null;
+  }
+}
+
+async function runAction(req, dir, urlPath, search) {
+  let id = '';
+  try { id = decodeURIComponent(urlPath.slice('/__krate/action/'.length)); } catch {}
+  const manifest = actionManifest(dir);
+  const entry = (manifest.actions || []).find((a) => a.id === id);
+  if (!entry) return actionFail(404, 'Server action not found');
+  const file = path.join(dir, entry.file || '');
+  if (!file.startsWith(dir + path.sep)) return actionFail(404, 'Server action not found');
+  const mod = await load(file);
+  if (!actionsChecked.has(file)) {
+    // An export built by a wrapper can only be judged once loaded.
+    actionsChecked.add(file);
+    for (const a of manifest.actions || []) {
+      if (a.file !== entry.file) continue;
+      const v = a.export === 'default' ? mod.default : mod[a.export];
+      if (typeof v !== 'function') console.error(`[krate] ${a.source || a.file}: export "${a.export}" is not a function (got ${describeValue(v)}). Every export of a "use server" module must be a function; a wrapper such as createAction(...) must return one.`);
+    }
+  }
+  const fn = entry.export === 'default' ? mod.default : mod[entry.export];
+  if (typeof fn !== 'function') {
+    const what = `Server action export "${entry.export}" of ${entry.source || entry.file} is not a function (got ${describeValue(mod[entry.export])})`;
+    console.error('[krate] ' + what + '. Every export of a "use server" module must be a function.');
+    return actionFail(500, HOT ? what : 'Server action failed');
+  }
+  const fetchMode = String(req.headers.get('x-krate-action') || '') === 'fetch';
+  const query = new URLSearchParams(search || '');
+  let args;
+  try {
+    if (String(req.headers.get('content-type') || '').includes('application/json')) {
+      const payload = await req.json();
+      args = payload && Array.isArray(payload.args) ? payload.args : [];
+    } else {
+      const fd = await req.formData();
+      let raw = fd.get('__krate_args');
+      fd.delete('__krate_args');
+      if (raw == null) raw = query.get('__krate_args');
+      args = leadingArgs(raw);
+      if (args === null) throw new Error('bad __krate_args');
+      args.push(fd);
+    }
+  } catch {
+    return actionFail(400, 'Invalid server action request body');
+  }
+  // Arguments bound on the server arrive sealed in the URL, never in the
+  // body, so a client cannot choose them.
+  const bound = query.get('__krate_bound');
+  if (bound !== null) {
+    try {
+      args.unshift(...openSealedToken(bound, entry, dir));
+    } catch (e) {
+      console.error(`[krate] rejected bound arguments for server action ${entry.source || id}: ${(e && e.message) || e}`);
+      return actionFail(400, 'Invalid server action request');
+    }
+  }
+  const ctx = actionContext(req, id, urlPath);
+  const scope = { kind: 'action', paths: [], tags: [], after: [] };
+  const rctx = {
+    url: req.url,
+    method: 'POST',
+    headers: req.headers,
+    cookies: parseCookies(req.headers.get('cookie')),
+    params: {},
+    searchParams: Object.fromEntries(query),
+  };
+  let result;
+  let redirect = '';
+  let external = false;
+  let thrown = false;
+  let failure = null;
+  let fallback = 0;
+  try {
+    result = await revalidateStore.run(scope, () => requestStore.run(rctx, () => ACTION_STORE.run(ctx, () => fn(...args))));
+  } catch (e) {
+    if (e && typeof e.__krateRedirect === 'string') { redirect = e.__krateRedirect; external = e.__krateRedirectExternal === true; thrown = true; }
+    else if (e && typeof e.digest === 'string' && e.digest.startsWith('NEXT_REDIRECT;')) { redirect = e.digest.split(';')[2] || ''; thrown = true; }
+    else if ((fallback = httpFallback(e))) failure = null;
+    else failure = e === undefined ? new Error('undefined') : e;
+  }
+  // Revalidations apply before the response, also when the action failed
+  // after queueing them: the next render reads the new data.
+  let revalidation = null;
+  try {
+    revalidation = await flushRevalidate(scope, true);
+  } catch (e) {
+    if (!failure) failure = e;
+  }
+  if (!redirect && result && typeof result === 'object' && typeof result.redirect === 'string') redirect = result.redirect;
+  const host = req.headers.get('x-forwarded-host') || req.headers.get('host');
+  if (external) redirect = safeExternalRedirect(redirect);
+  else ({ to: redirect, external } = actionRedirectTarget(redirect, host, thrown));
+  if (fallback && !failure) {
+    const label = FALLBACK_LABEL[fallback];
+    if (fetchMode) return actionFail(fallback, label, undefined, ctx.setCookies);
+    const h = actionHeaders('text/plain; charset=utf-8', ctx.setCookies);
+    h.set('x-krate-fallback', String(fallback));
+    return new Response(fallback + ' ' + label + '\n', { status: fallback, headers: h });
+  }
+  let body = '';
+  if (!failure && fetchMode) {
+    const envelope = { ok: true, result: result === undefined ? null : result };
+    if (redirect) envelope.redirect = redirect;
+    if (redirect && external) envelope.external = true;
+    if (revalidation) {
+      envelope.revalidated = true;
+      envelope.revalidation = revalidation;
+    }
+    try { body = JSON.stringify(envelope); } catch (e) { failure = e; }
+  }
+  if (failure) {
+    const digest = randomBytes(6).toString('hex');
+    console.error(`[krate] server action ${entry.export} (${entry.source || id}) failed, digest ${digest}:`, failure);
+    const message = HOT ? String((failure && failure.message) || failure) : 'Server action failed';
+    if (fetchMode) return actionFail(500, message, digest, ctx.setCookies);
+    return new Response('Server action failed (digest ' + digest + ')\n', { status: 500, headers: actionHeaders('text/plain; charset=utf-8', ctx.setCookies) });
+  }
+  if (fetchMode) return new Response(body, { status: 200, headers: actionHeaders('application/json', ctx.setCookies) });
+  const headers = actionHeaders('text/plain; charset=utf-8', ctx.setCookies);
+  headers.set('location', redirect || req.headers.get('x-krate-return') || '/');
+  // Returned state would be lost across the 303: a short-lived sealed
+  // cookie carries it to the next page, which renders it for the form.
+  if (!redirect && result !== undefined) {
+    try {
+      const json = JSON.stringify({ a: id, r: result });
+      if ((Buffer.byteLength(json) * 4) / 3 <= 3000) headers.append('set-cookie', 'krate_flash=' + sealFlash(json) + '; Path=/; Max-Age=60; HttpOnly; SameSite=Lax' + (isHTTPS(req.headers) ? '; Secure' : ''));
+      else console.warn(`[krate] action ${entry.export} returned state too large to carry across the redirect; it is not shown after a no-JS submit`);
+    } catch {}
+  }
+  return new Response(null, { status: 303, headers });
+}
+
+async function handleAction(req, res) {
+  const dir = path.resolve(String(req.headers['x-krate-action-dir'] || ''));
+  const urlPath = String(req.headers['x-krate-action-path'] || '');
+  const url = new URL(String(req.headers['x-krate-url'] || urlPath), 'http://localhost');
+  const chunks = [];
+  for await (const c of req) chunks.push(c);
+  const headers = new Headers();
+  for (const [k, v] of Object.entries(req.headers)) {
+    if (v === undefined || k === 'x-krate-sidecar' || k === 'x-krate-action-dir' || k === 'x-krate-action-path' || k === 'x-krate-url') continue;
+    headers.set(k, Array.isArray(v) ? v.join(k === 'cookie' ? '; ' : ', ') : v);
+  }
+  const host = headers.get('host') || 'localhost';
+  const request = new Request('http://' + host + url.pathname + url.search, { method: 'POST', headers, body: Buffer.concat(chunks) });
+  const response = await runAction(request, dir, urlPath, url.search);
+  const out = {};
+  response.headers.forEach((v, k) => { if (k !== 'set-cookie') out[k] = v; });
+  const cookies = response.headers.getSetCookie();
+  if (cookies.length) out['set-cookie'] = cookies;
+  const body = Buffer.from(await response.arrayBuffer());
+  out['content-length'] = String(body.length);
+  res.writeHead(response.status, out);
+  res.end(body);
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     if (!authorized(req)) {
       res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
       return res.end('forbidden');
     }
-    const path = req.url.split('?')[0];
-    if (path === '/render' && req.method === 'POST') return await handleRender(req, res);
-    if (path === '/api') return await handleAPI(req, res);
-    if (path === '/middleware' && req.method === 'POST') return await handleMiddleware(req, res);
-    if (path === '/middleware-info' && req.method === 'POST') {
+    const route = req.url.split('?')[0];
+    if (route === '/render' && req.method === 'POST') return await handleRender(req, res);
+    if (route === '/api') return await handleAPI(req, res);
+    if (route === '/action' && req.method === 'POST') return await handleAction(req, res);
+    if (route === '/middleware' && req.method === 'POST') return await handleMiddleware(req, res);
+    if (route === '/middleware-info' && req.method === 'POST') {
       const body = await readJSON(req);
       return sendJSON(res, 200, await middlewareInfo(body.bundle));
     }
-    if (path === '/invalidate' && req.method === 'POST') return await handleInvalidate(req, res);
+    if (route === '/invalidate' && req.method === 'POST') return await handleInvalidate(req, res);
     sendJSON(res, 404, { error: 'not found' });
   } catch (e) {
     console.error('[krate] sidecar error:', e);
