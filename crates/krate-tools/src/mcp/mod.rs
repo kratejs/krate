@@ -15,6 +15,7 @@ pub mod http;
 pub mod install;
 mod pages;
 mod policy;
+mod project;
 mod resources;
 mod service;
 mod tools;
@@ -443,7 +444,7 @@ impl Server {
         };
         let progress = params["_meta"]["progressToken"].clone();
         let started = std::time::Instant::now();
-        let result = self.service.call(name, &args, &progress);
+        let mut result = self.service.call(name, &args, &progress);
         let read_only = tool["annotations"]["readOnlyHint"] == true;
         self.service.audit_call(
             name,
@@ -454,7 +455,11 @@ impl Server {
             &result,
             started.elapsed(),
         );
-        for (method, params) in self.service.take_events() {
+        let events = self.service.take_events();
+        if let Some(e) = result.rpc.take() {
+            return Err(e);
+        }
+        for (method, params) in events {
             if method == "notifications/resources/updated" {
                 let uri = params["uri"].as_str().unwrap_or("");
                 if !self.subscriptions.contains(uri) {

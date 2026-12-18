@@ -70,6 +70,19 @@ const CONFIG_INPUTS: &[&str] = &[
     "tsconfig.json",
 ];
 
+/// What Go's build.New does to the config it is given, which the MCP
+/// service shares: the markdown root is the project and an imported
+/// Tailwind turns Tailwind on.
+fn normalize_config(root: &Path, cfg: &mut Config) {
+    cfg.markdown.root = root.to_string_lossy().into_owned();
+    if !cfg.tailwind.enabled
+        && !cfg.tailwind.enabled_set
+        && krate_css::project_uses_tailwind(root, Path::new(&cfg.out_dir))
+    {
+        cfg.tailwind.enabled = true;
+    }
+}
+
 /// Go's configStamp: the size and mtime of each config input.
 fn config_stamp(root: &Path, cfg: &Config) -> String {
     let mut names: Vec<String> = CONFIG_INPUTS.iter().map(|s| s.to_string()).collect();
@@ -115,7 +128,8 @@ impl Service {
             }
             roots.push(WorkspaceRoot { name, path });
         }
-        let cfg = opts.config.unwrap_or_default();
+        let mut cfg = opts.config.unwrap_or_default();
+        normalize_config(&opts.root, &mut cfg);
         let redactor = super::audit::Redactor::new(&opts.env, &policy.redact);
         let audit_path = policy.audit_log_path();
         let stamp = config_stamp(&opts.root, &cfg);
@@ -156,7 +170,8 @@ impl Service {
         let mut st = self.cfg.borrow_mut();
         st.stamp = stamp;
         match reload() {
-            Ok(c) => {
+            Ok(mut c) => {
+                normalize_config(&self.root, &mut c);
                 st.err = None;
                 st.cfg = Rc::new(c);
             }
@@ -199,6 +214,9 @@ impl Service {
             "edit_file" => self.edit_file(args),
             "apply_patch" => self.apply_patch(args),
             "batch_edit" => self.batch_edit(args),
+            "get_config" => self.get_config(args),
+            "list_api_routes" => self.list_api_routes(args),
+            "list_collections" => self.list_collections(args),
             other => super::tools::error(format!(
                 "{other} is not implemented by krate-rs yet (ported tools: {})",
                 super::tools::PORTED.join(", ")
@@ -308,7 +326,10 @@ impl Service {
             paths: super::audit::audit_paths(args),
             ..Default::default()
         };
-        if res.is_error {
+        if let Some(e) = &res.rpc {
+            rec.status = "error".into();
+            rec.error = e.message.clone();
+        } else if res.is_error {
             rec.status = "error".into();
             rec.error = res
                 .content

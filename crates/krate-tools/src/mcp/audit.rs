@@ -207,7 +207,7 @@ impl Redactor {
     }
 }
 
-fn sensitive_arg_key(key: &str) -> bool {
+pub(super) fn sensitive_arg_key(key: &str) -> bool {
     let k = key.to_lowercase();
     [
         "token",

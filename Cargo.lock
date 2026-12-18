@@ -2177,6 +2177,7 @@ dependencies = [
  "hyper-util",
  "krate-build",
  "krate-config",
+ "krate-css",
  "krate-diag",
  "krate-frontend",
  "krate-jseval",

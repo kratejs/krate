@@ -31,6 +31,9 @@ pub const PORTED: &[&str] = &[
     "edit_file",
     "apply_patch",
     "batch_edit",
+    "get_config",
+    "list_api_routes",
+    "list_collections",
 ];
 
 const LIST_IGNORE: &[&str] = &[
@@ -50,11 +53,22 @@ const MAX_SEARCH_LIMIT: i64 = 500;
 const MAX_SEARCH_FILE_BYTES: u64 = 1 << 20;
 const MAX_READ_BYTES: usize = 512 * 1024;
 
-/// A tool's result.
+/// A tool's result. `rpc` makes the call fail with a JSON-RPC error
+/// instead, as Go's handlers do by returning an rpcError.
+#[derive(Default)]
 pub struct ToolResult {
     pub content: Vec<Value>,
     pub structured: Option<Value>,
     pub is_error: bool,
+    pub rpc: Option<super::RpcError>,
+}
+
+/// A JSON-RPC invalid-params error from a tool.
+pub(super) fn rpc_invalid(msg: impl Into<String>) -> ToolResult {
+    ToolResult {
+        rpc: Some(super::RpcError::new(super::INVALID_PARAMS, msg)),
+        ..Default::default()
+    }
 }
 
 impl ToolResult {
@@ -79,6 +93,7 @@ pub(super) fn text(t: impl Into<String>) -> ToolResult {
         content: vec![json!({"type": "text", "text": t.into()})],
         structured: None,
         is_error: false,
+        rpc: None,
     }
 }
 
@@ -101,6 +116,7 @@ pub(super) fn json_result(v: Value) -> ToolResult {
         content: vec![json!({"type": "text", "text": t})],
         structured: Some(v),
         is_error: false,
+        rpc: None,
     }
 }
 
@@ -138,7 +154,7 @@ pub(super) fn arg_list(a: &Value, k: &str) -> Vec<String> {
     }
 }
 
-fn encode_cursor(offset: usize) -> String {
+pub(super) fn encode_cursor(offset: usize) -> String {
     if offset == 0 {
         return String::new();
     }
@@ -146,7 +162,7 @@ fn encode_cursor(offset: usize) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(offset.to_string())
 }
 
-fn decode_cursor(c: &str) -> Result<usize, String> {
+pub(super) fn decode_cursor(c: &str) -> Result<usize, String> {
     if c.is_empty() {
         return Ok(0);
     }
@@ -830,6 +846,7 @@ impl Service {
             content: vec![json!({"type": "text", "text": t})],
             structured: Some(go_map(out)),
             is_error: false,
+            rpc: None,
         }
     }
 }
