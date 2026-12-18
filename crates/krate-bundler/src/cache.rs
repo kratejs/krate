@@ -16,6 +16,9 @@ pub struct CachedModule {
     pub module: CompiledModule,
     /// CSS of the module's CSS signals, if it has any.
     pub signal_css: Option<String>,
+    /// Their no-JS reveal CSS (legacy and hybrid compat modes).
+    #[serde(default)]
+    pub signal_nojs: Option<String>,
 }
 
 /// Earlier results (`Send + Sync`; called from the page workers).

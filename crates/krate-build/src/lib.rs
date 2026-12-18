@@ -260,6 +260,9 @@ impl Builder {
         cfg.minify = self.config.minify;
         cfg.spa = self.config.spa.unwrap_or(true);
         cfg.react_islands = self.config.react.islands.clone();
+        cfg.compat = krate_css::signals::StyleMode::parse(&self.config.compat.mode_or_default());
+        cfg.ua_documents =
+            self.config.compat.user_agent && cfg.compat == krate_css::signals::StyleMode::Hybrid;
         cfg.resolver = krate_frontend::Resolver::from_config(&self.config);
         cfg.base_path = site::base_url_path(&self.config);
         cfg.public_dir = Some(self.public_dir());
@@ -2211,7 +2214,6 @@ mod tests {
 /// on yet: each one set gets a warning instead of being dropped silently.
 const UNSUPPORTED_CONFIG: &[(&str, &str)] = &[
     ("i18n", "localised routes are not built yet"),
-    ("compat", "the legacy-browser build is not made yet"),
     ("auth", "the auth routes are not built yet"),
     (
         "prefetch",

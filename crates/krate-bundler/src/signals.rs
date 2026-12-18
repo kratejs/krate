@@ -1,6 +1,6 @@
 //! Lower CSS signal components before the IR and client passes share their source.
 
-use krate_css::signals::{self, Analyzer, Body, Kind, Scope};
+use krate_css::signals::{self, Analyzer, Body, Kind, Scope, StyleMode};
 use oxc_allocator::Allocator;
 use oxc_ast::{AstKind, ast::*};
 use oxc_parser::Parser;
@@ -146,7 +146,16 @@ impl Markup<'_> {
     }
 }
 
+#[cfg(test)]
 pub fn lower(path: &str, source: &str) -> Option<(String, String)> {
+    lower_mode(path, source, StyleMode::Modern).map(|(s, css, _)| (s, css))
+}
+
+/// [`lower`] for a compat mode: the source, the stylesheet in that mode,
+/// and the CSS a page without JavaScript (and without `:has()`) reveals
+/// its panels with (Go's NoJSFallbackCSS; empty in modern mode, whose
+/// stylesheet carries it).
+pub fn lower_mode(path: &str, source: &str, mode: StyleMode) -> Option<(String, String, String)> {
     if !source.contains("createCSS") {
         return None;
     }
@@ -201,6 +210,7 @@ pub fn lower(path: &str, source: &str) -> Option<(String, String)> {
     }
     let mut edits = Vec::new();
     let mut css = String::new();
+    let mut nojs = String::new();
     let mut index = 0;
     for node in semantic.nodes().iter() {
         let AstKind::Function(f) = node.kind() else {
@@ -321,7 +331,13 @@ pub fn lower(path: &str, source: &str) -> Option<(String, String)> {
             format!("const {token} = {token}Id();\n"),
         ));
         edits.extend(markup.edits);
-        css.push_str(&signals::stylesheet(a.scopes(), &a.conditions()));
+        let conditions = a.conditions();
+        css.push_str(&signals::stylesheet_mode(a.scopes(), &conditions, mode));
+        match mode {
+            StyleMode::Legacy => nojs.push_str(&signals::reveal_css(a.scopes(), &conditions)),
+            StyleMode::Hybrid => nojs.push_str(&signals::no_has_fallback(a.scopes(), &conditions)),
+            StyleMode::Modern => {}
+        }
     }
     if edits.is_empty() {
         return None;
@@ -330,6 +346,7 @@ pub fn lower(path: &str, source: &str) -> Option<(String, String)> {
     Some((
         format!("import {{useId as {token}Id}} from 'react';\n{body}"),
         css,
+        nojs,
     ))
 }
 

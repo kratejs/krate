@@ -88,6 +88,11 @@ pub struct AppConfig {
     /// CSS every page that renders highlighted code (`class="chroma"`)
     /// links, before its own.
     pub code_css: Option<String>,
+    /// `compat.mode`: how CSS signals style browsers without `:has()`.
+    pub compat: krate_css::signals::StyleMode,
+    /// `compat.userAgent` in hybrid mode: pages with CSS signals also get
+    /// `index.modern.html` and `index.legacy.html` (Go's UA siblings).
+    pub ua_documents: bool,
     /// The project's Tailwind state (also when Tailwind is off: the
     /// directive pass strips `@tailwind`).
     pub tailwind: Option<Arc<krate_css::TailwindProject>>,
@@ -155,6 +160,8 @@ impl AppConfig {
             actions: None,
             hosts: None,
             code_css: None,
+            compat: Default::default(),
+            ua_documents: false,
             tailwind: None,
             css_import_roots: Vec::new(),
             asset_index: None,
@@ -639,6 +646,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             .with_cache(cfg.cache.clone())
             .with_host_globals(cfg.hosts.as_ref().map_or(&[][..], |h| h.globals()))
             .with_defines(cfg.env_defines.clone())
+            .with_compat(cfg.compat)
             .with_css(cfg.tailwind.clone(), &cfg.css_import_roots)
             .with_asset_index(cfg.asset_index.clone()),
     );
@@ -2596,14 +2604,25 @@ fn write_page(
     }
     let mut stylesheets: Vec<String> = global_css.iter().map(|s| s.to_string()).collect();
     let mut css = String::new();
+    // The no-JS reveal rules of the page's CSS signals (legacy, hybrid).
+    let mut nojs = String::new();
+    let mut has_signals = false;
     {
         let generated = compiler.signal_css.lock().expect("signal styles");
+        let fallbacks = compiler.signal_nojs.lock().expect("signal styles");
         for path in &c.modules {
             if let Some(sheet) = generated.get(path) {
                 css.push_str(sheet);
+                has_signals = true;
+            }
+            if let Some(n) = fallbacks.get(path) {
+                nojs.push_str(n);
             }
         }
     }
+    // Go's UA siblings: a modern-only and a legacy-only document.
+    let ua_variants = cfg.ua_documents && has_signals && c.page.html_file.ends_with("index.html");
+    let mut variant_sheets: Option<(Vec<String>, Vec<String>)> = None;
     css.push_str(&c.scope_css);
     // Highlighted code is styled by the code theme.
     if let Some(code_css) = &cfg.code_css
@@ -2622,14 +2641,14 @@ fn write_page(
         }
         // Pages with the same styles share one file, named by its content;
         // the first page with them writes it.
-        let slot = written_css
-            .lock()
-            .expect("stylesheets")
-            .entry(full_hash(css.as_bytes()))
-            .or_default()
-            .clone();
-        let name = slot
-            .get_or_init(|| {
+        let write_css = |css: String| -> Result<Option<String>, Vec<Diagnostic>> {
+            let slot = written_css
+                .lock()
+                .expect("stylesheets")
+                .entry(full_hash(css.as_bytes()))
+                .or_default()
+                .clone();
+            slot.get_or_init(|| {
                 let css = if cfg.minify {
                     krate_css::minify(&css)
                 } else {
@@ -2643,8 +2662,28 @@ fn write_page(
                 write_file(&cfg.out_dir.join(&name), css.as_bytes())?;
                 Ok(Some(name))
             })
-            .clone()?;
-        stylesheets.extend(name);
+            .clone()
+        };
+        if ua_variants {
+            // Go's splitVariantCSS: each sibling keeps its half of the
+            // hybrid blocks.
+            use krate_css::compat::{remove_at_rule_block, unwrap_at_rule_block};
+            use krate_css::signals::{COMPAT_LEGACY_PREFIX, COMPAT_MODERN_PREFIX};
+            let modern = unwrap_at_rule_block(
+                &remove_at_rule_block(&css, COMPAT_LEGACY_PREFIX),
+                COMPAT_MODERN_PREFIX,
+            );
+            let legacy = unwrap_at_rule_block(
+                &remove_at_rule_block(&css, COMPAT_MODERN_PREFIX),
+                COMPAT_LEGACY_PREFIX,
+            );
+            let mut m = stylesheets.clone();
+            m.extend(write_css(modern)?);
+            let mut l = stylesheets.clone();
+            l.extend(write_css(legacy)?);
+            variant_sheets = Some((m, l));
+        }
+        stylesheets.extend(write_css(css)?);
     }
 
     // Island hosts.
@@ -2701,11 +2740,14 @@ fn write_page(
         body = body.replacen(&placeholder, &host, 1);
     }
 
-    let style_urls: Vec<String> = stylesheets
-        .iter()
-        .chain(&c.plugin_styles)
-        .map(|s| cfg.url(&format!("/{s}")))
-        .collect();
+    let urls_of = |sheets: &[String]| -> Vec<String> {
+        sheets
+            .iter()
+            .chain(&c.plugin_styles)
+            .map(|s| cfg.url(&format!("/{s}")))
+            .collect()
+    };
+    let style_urls = urls_of(&stylesheets);
     let preloads: Vec<String> = scripts
         .iter()
         .skip(1)
@@ -2748,24 +2790,85 @@ fn write_page(
     } else {
         script
     };
-    let doc = Document {
-        head: &c.head,
-        heads: &c.heads,
-        body: &body,
-        stylesheets: &style_urls,
-        preloads: &preloads,
-        scripts: &script,
+    // CSS signals without `:has()`: the class shim (Go's compatShimHTML)
+    // and, without JavaScript, the reveal-all rules.
+    use krate_css::signals::StyleMode;
+    let shim = |mode: StyleMode| -> String {
+        match mode {
+            StyleMode::Legacy => format!("<script data-krate-boot>{LEGACY_HAS_JS}</script>\n"),
+            StyleMode::Hybrid => format!(
+                "<script data-krate-boot>if(!(window.CSS&&CSS.supports&&CSS.supports('selector(:has(*))'))){{{LEGACY_HAS_JS}}}</script>\n"
+            ),
+            StyleMode::Modern => String::new(),
+        }
     };
-    let html = match &cfg.hooks {
-        Some(h) => h.document(&c.page, &doc),
-        None => default_document(&doc),
-    };
-    let html = if cfg.minify {
-        crate::html_min::minify(&html)
+    // The fallback goes with the page's own head content (`heads[0]`),
+    // which a document hook reads instead of `head`.
+    let fallback = if has_signals && !nojs.is_empty() {
+        format!("<noscript><style>{nojs}</style></noscript>")
     } else {
-        html
+        String::new()
     };
+    let head = if fallback.is_empty() {
+        c.head.clone()
+    } else {
+        format!("{}\n{fallback}", c.head)
+    };
+    let heads: Vec<String> = if fallback.is_empty() {
+        c.heads.clone()
+    } else {
+        let mut h = c.heads.clone();
+        match h.first_mut() {
+            Some(first) => {
+                first.push('\n');
+                first.push_str(&fallback);
+            }
+            None => h.push(fallback.clone()),
+        }
+        h
+    };
+    let render = |sheets: &[String], shim: String| -> String {
+        let scripts = format!("{shim}{script}");
+        let doc = Document {
+            head: &head,
+            heads: &heads,
+            body: &body,
+            stylesheets: sheets,
+            preloads: &preloads,
+            scripts: &scripts,
+        };
+        let html = match &cfg.hooks {
+            Some(h) => h.document(&c.page, &doc),
+            None => default_document(&doc),
+        };
+        if cfg.minify {
+            crate::html_min::minify(&html)
+        } else {
+            html
+        }
+    };
+    let html = render(
+        &style_urls,
+        if has_signals {
+            shim(cfg.compat)
+        } else {
+            String::new()
+        },
+    );
     write_file(&cfg.out_dir.join(&c.page.html_file), html.as_bytes())?;
+    if let Some((modern, legacy)) = &variant_sheets {
+        let dir = c.page.html_file.trim_end_matches("index.html");
+        let modern_html = render(&urls_of(modern), String::new());
+        write_file(
+            &cfg.out_dir.join(format!("{dir}index.modern.html")),
+            modern_html.as_bytes(),
+        )?;
+        let legacy_html = render(&urls_of(legacy), shim(StyleMode::Legacy));
+        write_file(
+            &cfg.out_dir.join(format!("{dir}index.legacy.html")),
+            legacy_html.as_bytes(),
+        )?;
+    }
     Ok(BuiltPage {
         route: c.page.route.clone(),
         html_file: c.page.html_file.clone(),
@@ -2785,6 +2888,10 @@ fn client_defines(cfg: &AppConfig) -> Vec<(String, String)> {
     defs.insert("process.env.NODE_ENV".into(), "\"production\"".into());
     defs.into_iter().collect()
 }
+
+/// Go's LegacyHasJS: mirrors CSS-signal inputs onto class names for
+/// browsers without `:has()`.
+const LEGACY_HAS_JS: &str = include_str!("js/legacy-has.js");
 
 /// The keyboard and ARIA enhancer of CSS scopes, lines joined.
 fn cssaria_js() -> &'static str {

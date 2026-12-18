@@ -323,6 +323,11 @@ pub struct ClientCompiler {
     /// fingerprint in cache keys.
     defines: crate::defines::Defines,
     defines_key: String,
+    /// The CSS-signal stylesheet mode (`compat.mode`).
+    compat: krate_css::signals::StyleMode,
+    /// Per module, the no-JS reveal CSS of its CSS signals (legacy and
+    /// hybrid modes).
+    pub(crate) signal_nojs: Mutex<BTreeMap<String, String>>,
     /// The real directories of the project's linked packages, which
     /// stylesheet `@import`s may reach (made on first use).
     package_roots: std::sync::OnceLock<Vec<String>>,
@@ -371,6 +376,8 @@ impl ClientCompiler {
             host_globals: Vec::new(),
             defines: Default::default(),
             defines_key: String::new(),
+            compat: Default::default(),
+            signal_nojs: Mutex::default(),
             package_roots: Default::default(),
             reactive_exports: Default::default(),
             metadata: Default::default(),
@@ -446,6 +453,12 @@ impl ClientCompiler {
         self
     }
 
+    /// The CSS-signal stylesheet mode (`compat.mode`).
+    pub fn with_compat(mut self, mode: krate_css::signals::StyleMode) -> Self {
+        self.compat = mode;
+        self
+    }
+
     /// Replaces these environment reads in every project module
     /// (`import.meta.env.X`, `process.env.X`).
     pub fn with_defines(mut self, defines: crate::defines::Defines) -> Self {
@@ -505,11 +518,19 @@ impl ClientCompiler {
         let source = crate::defines::apply(path, &source, &self.defines).unwrap_or(source);
         let source = with_global_imports(path, &source, &self.host_globals).unwrap_or(source);
         let source = crate::decorators::lower(path, &source).unwrap_or(source);
-        let source = if let Some((lowered, css)) = crate::signals::lower(path, &source) {
+        let source = if let Some((lowered, css, nojs)) =
+            crate::signals::lower_mode(path, &source, self.compat)
+        {
             self.signal_css
                 .lock()
                 .expect("signal styles")
                 .insert(path.to_owned(), css);
+            if !nojs.is_empty() {
+                self.signal_nojs
+                    .lock()
+                    .expect("signal styles")
+                    .insert(path.to_owned(), nojs);
+            }
             lowered
         } else {
             source
@@ -615,6 +636,10 @@ impl ClientCompiler {
                 key.push('\0');
                 key.push_str(&self.defines_key);
             }
+            if source.contains("createCSS") {
+                key.push_str("\0compat:");
+                key.push_str(self.compat.as_str());
+            }
             for t in self.tiers.import_targets(path) {
                 key.push('\0');
                 key.push_str(&t);
@@ -629,6 +654,12 @@ impl ClientCompiler {
         {
             if let Some(css) = cached.signal_css {
                 self.signal_css
+                    .lock()
+                    .expect("signal styles")
+                    .insert(path.to_owned(), css);
+            }
+            if let Some(css) = cached.signal_nojs {
+                self.signal_nojs
                     .lock()
                     .expect("signal styles")
                     .insert(path.to_owned(), css);
@@ -718,6 +749,12 @@ impl ClientCompiler {
                 &crate::cache::CachedModule {
                     module: (*m).clone(),
                     signal_css,
+                    signal_nojs: self
+                        .signal_nojs
+                        .lock()
+                        .expect("signal styles")
+                        .get(path)
+                        .cloned(),
                 },
             );
         }
