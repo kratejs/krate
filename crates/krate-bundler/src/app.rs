@@ -806,6 +806,10 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         .insert(krate_renderer::client::CLIENT_SPECIFIER.into(), prelude);
     req.virtual_modules
         .insert("krate:islands".into(), ISLANDS_JS.into());
+    for (id, html) in compiled_modules.values().flat_map(|m| &m.client.lazy_html) {
+        req.virtual_modules
+            .insert(id.clone(), krate_renderer::client::lazy_html_module(html));
+    }
     req.self_resolve = runtime_self_resolve(&cfg.runtime_dist);
     if let Some(url) = &cfg.runtime_url {
         req.served = vec![(cfg.runtime_dist.clone(), url.clone())];

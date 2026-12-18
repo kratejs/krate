@@ -17,6 +17,7 @@ use krate_ir::jsx_text::{clean_jsx_text, decode_entities};
 
 use oxc_allocator::CloneIn;
 
+use super::LAZY_HTML_PREFIX;
 use super::api::{Api, is_component_name};
 use super::lower::{Bind, Lower, PathSeg};
 
@@ -444,6 +445,30 @@ impl<'a> Lower<'a, '_> {
                     let x = self.lowered(x);
                     let f = self.cl("formAction");
                     refs.push(self.g.call(f, vec![self.thunk(x)]));
+                    continue;
+                }
+                "dangerouslySetInnerHTML"
+                    if !dynamic && constant_html(&x).is_some_and(|h| h.len() >= LAZY_HTML_MIN) =>
+                {
+                    // Hydration adopts the server's markup, so the page
+                    // module needs the HTML only for an element it
+                    // creates itself; that one loads it.
+                    let html = constant_html(&x).unwrap_or_default().to_owned();
+                    let id = format!("{LAZY_HTML_PREFIX}{:016x}.js", fnv1a(html.as_bytes()));
+                    self.lazy_html.insert(id.clone(), html);
+                    let load = Expression::new_import_expression(
+                        SPAN,
+                        self.g.str(&id),
+                        None,
+                        None,
+                        &self.g,
+                    );
+                    let f = self.cl("lazyHTML");
+                    refs.push(self.g.call(f, vec![self.g.arrow(&[], load)]));
+                    props.push(
+                        self.g
+                            .prop("dangerouslySetInnerHTML", self.g.object(vec![])),
+                    );
                     continue;
                 }
                 "dangerouslySetInnerHTML" if dynamic => {
@@ -1569,4 +1594,36 @@ fn is_string(e: &Expression<'_>) -> bool {
         e.without_parentheses(),
         Expression::StringLiteral(_) | Expression::TemplateLiteral(_)
     )
+}
+
+/// Static inner HTML at least this long (UTF-8 bytes) is left out of the
+/// page module (see `lazyHTML` in prelude.js).
+const LAZY_HTML_MIN: usize = 1024;
+
+/// The HTML of a constant `{ __html: "..." }`: a string, or a template
+/// literal without expressions.
+fn constant_html<'x>(x: &'x Expression<'_>) -> Option<&'x str> {
+    let Expression::ObjectExpression(o) = x.without_parentheses() else {
+        return None;
+    };
+    let [ObjectPropertyKind::ObjectProperty(p)] = o.properties.as_slice() else {
+        return None;
+    };
+    if p.key.static_name()?.as_str()? != "__html" {
+        return None;
+    }
+    match p.value.without_parentheses() {
+        Expression::StringLiteral(s) => s.value.as_str(),
+        Expression::TemplateLiteral(t) if t.expressions.is_empty() => {
+            t.quasis.first()?.value.cooked.as_ref()?.as_str()
+        }
+        _ => None,
+    }
+}
+
+/// 64-bit FNV-1a: a content id that is the same on every platform.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }

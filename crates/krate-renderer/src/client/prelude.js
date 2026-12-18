@@ -643,6 +643,20 @@ export function innerHTML(get) {
   };
 }
 
+/**
+ * Static `dangerouslySetInnerHTML` that the page module leaves out: an
+ * element adopted from the server keeps its markup, and one the client
+ * creates loads the HTML (`load` imports its module).
+ */
+export function lazyHTML(load) {
+  return (el) => {
+    if (!el || el.firstChild != null) return;
+    load().then((m) => {
+      if (el.firstChild == null) el.innerHTML = m.default;
+    });
+  };
+}
+
 /** `autoFocus`: React focuses the element when it mounts. */
 export function autoFocus(get) {
   return (node) => {
