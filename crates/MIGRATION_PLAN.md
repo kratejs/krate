@@ -604,10 +604,44 @@ intact and serve as the live compatibility oracle throughout the migration.
     component aliases and public instance field and method decorators
     are exercised in examples. Decorator coverage is limited to the
     example forms. Server evaluation of decorated initializers is incomplete.
+- **Wave 1B session 3 (2026-12-18), branch t3/rust-runtime-router-codegen
+  (rebased on 40b81959; narrow checks only, gates after merge):**
+  - `createCSSStack` in spread form (`stack.trigger/panel/close/current`)
+    renders zero-JS radios and labels, with `pop()` resolved from the
+    enclosing panel. Go builds this form into labels without radios. Test:
+    `hydration.rs css_stack_spread_form_works_without_javascript`
+    (Chromium, JS off and on).
+  - CSS signal scope classes are numbered app-wide after the parallel
+    compile (`krc0`, `krc1`, as in Go) and renamed in the client code, HTML
+    and stylesheets (`scope_names.rs`). Dev keeps the module-hash names.
+  - Lean runtime (`lean_runtime.rs`, Rust only, runtime package unchanged).
+    A bundle whose code uses no refs, form controls or signal persistence
+    replaces `refs.js`, the form half of `events.js` and `storage.js` with
+    throwing stand-ins. The bundle is rebuilt if a module seen only in the
+    output uses one. Counter page: 23.7 to 19.8 kB gzipped.
+  - In Preact islands, `@krate/runtime` gets value router hooks
+    (`navigation-react.js`) and Preact `Link`, `Head` and `Image` (Go's
+    boundary shim), in the browser and in the island SSR. The SSR also sets
+    `__KRATE_PRERENDER__`.
+  - Go island browser tests are ported in `tests/island_browser.rs`:
+    markers (fragment and text roots), a cycle and a dynamic import shared
+    across both island kinds, pathname, and Link.
 - **Remaining for Stage 6:**
-  - Finish the Go island browser counterparts for in-place updates, keyed
-    swaps, pathname, globals, markers, cycles, dynamic imports and context.
-    The Rust tests currently exercise a shared layout swap and history.
+  - Island browser counterparts not yet ported: in-place mount (a layout
+    provider with LCP font checks), keyed islands across `router.refresh()`
+    (needs server actions and cookies), slot swaps, island swaps, the image
+    constructor, and layout provider context with Radix.
+  - A nested island in another island's server children is remounted (its
+    state reset) when the outer island hides and shows them. This is the
+    ignored test `island_browser.rs
+    a_nested_island_keeps_its_state_across_a_hide_and_show`. An async
+    server component, or one declared in the page module, inside an
+    island's children fails to build (Go accepts both).
+  - The lean runtime's detection is a word scan. A package that reaches
+    refs or controlled fields only through computed prop names would hit a
+    stand-in, so run the examples and web browser suites at the gates.
+  - The bundle cache key (`cache::request_key`) does not include
+    `BundleRequest.single_file` (added in 1C).
   - Async pages (server components): done (`server_islands.rs`,
     `tests/async_islands.rs`). Their modules and layouts are bundled for
     Node in server form; an island (a Preact or React tier tag, or a
