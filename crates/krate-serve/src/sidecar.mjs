@@ -62,7 +62,7 @@ if (CLUSTERED && cluster.isPrimary) {
   });
   const stop = () => {
     stopping = true;
-    for (const w of Object.values(cluster.workers || {})) w && w.kill('SIGTERM');
+    for (const w of Object.values(cluster.workers || {})) if (w) w.kill('SIGTERM');
     setTimeout(() => process.exit(0), 2000).unref();
     cluster.on('exit', () => { if (!Object.keys(cluster.workers || {}).length) process.exit(0); });
   };
