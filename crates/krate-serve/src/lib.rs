@@ -10,6 +10,7 @@
 pub mod actions;
 pub mod body;
 pub mod compress;
+pub mod cors;
 pub mod files;
 pub mod isr;
 pub mod render;
@@ -19,6 +20,7 @@ pub mod server;
 pub mod shell;
 pub mod sidecar;
 pub mod site;
+pub mod ua;
 pub mod url;
 
 pub use server::{ServeOptions, Server, shutdown_signal};

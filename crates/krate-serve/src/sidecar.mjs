@@ -12,11 +12,64 @@ import { pathToFileURL } from 'node:url';
 import { timingSafeEqual, createHash, createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
+import cluster from 'node:cluster';
 
 const SECRET = Buffer.from(process.env.KRATE_SIDECAR_SECRET || '', 'utf8');
 delete process.env.KRATE_SIDECAR_SECRET;
 const HOT = process.env.KRATE_SIDECAR_HOT === '1';
 const READY = 'KRATE_SIDECAR_READY ';
+const WORKERS = Math.max(1, parseInt(process.env.KRATE_SIDECAR_WORKERS || '1', 10) || 1);
+const CLUSTERED = WORKERS > 1;
+
+// Clustered (ssr.rendererWorkers, ssr.apiWorkers): the primary forks the
+// workers, which share one port handed out round-robin, reports that port
+// once, fans cache invalidations out to every worker and restarts a worker
+// that dies. It runs nothing else.
+if (CLUSTERED && cluster.isPrimary) {
+  cluster.schedulingPolicy = cluster.SCHED_RR;
+  let reported = false;
+  const fork = () => cluster.fork({ KRATE_SIDECAR_SECRET: SECRET.toString('utf8') });
+  for (let i = 0; i < WORKERS; i++) fork();
+  const broadcasts = new Map();
+  const finish = (id) => {
+    const b = broadcasts.get(id);
+    if (!b || b.remaining.size > 0) return;
+    broadcasts.delete(id);
+    if (b.origin.isConnected()) b.origin.send({ type: 'krate:bcast-done', id, results: b.results });
+  };
+  cluster.on('message', (worker, msg) => {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'krate:port' && !reported) {
+      reported = true;
+      process.stdout.write(READY + JSON.stringify({ port: msg.port }) + '\n');
+    } else if (msg.type === 'krate:bcast') {
+      const live = Object.values(cluster.workers || {}).filter((w) => w && w.isConnected());
+      broadcasts.set(msg.id, { origin: worker, remaining: new Set(live.map((w) => w.id)), results: [] });
+      for (const w of live) w.send({ type: 'krate:apply', id: msg.id, payload: msg.payload });
+      finish(msg.id);
+    } else if (msg.type === 'krate:applied') {
+      const b = broadcasts.get(msg.id);
+      if (!b) return;
+      b.results.push(msg.result);
+      b.remaining.delete(worker.id);
+      finish(msg.id);
+    }
+  });
+  let stopping = false;
+  cluster.on('exit', (worker) => {
+    for (const [id, b] of broadcasts) if (b.remaining.delete(worker.id)) finish(id);
+    if (!stopping) fork();
+  });
+  const stop = () => {
+    stopping = true;
+    for (const w of Object.values(cluster.workers || {})) w && w.kill('SIGTERM');
+    setTimeout(() => process.exit(0), 2000).unref();
+    cluster.on('exit', () => { if (!Object.keys(cluster.workers || {}).length) process.exit(0); });
+  };
+  process.stdin.on('end', stop);
+  process.on('SIGTERM', stop);
+  await new Promise(() => {});
+}
 
 process.stdin.on('end', () => process.exit(0));
 process.stdin.on('error', () => process.exit(0));
@@ -135,6 +188,20 @@ function requestContext(body) {
   };
 }
 
+// The page's metadata and generateMetadata (with its layouts'), resolved
+// for this request: tags the host merges into the document head.
+async function pageMetadata(mod, ctx, body) {
+  const segs = Array.isArray(mod.__krateMetadata) ? mod.__krateMetadata : [];
+  if (!segs.some((m) => m && (m.metadata || typeof m.generateMetadata === 'function'))) return '';
+  if (typeof mod.__krateResolveMetadata !== 'function') return '';
+  const r = await mod.__krateResolveMetadata(
+    segs.map((m) => ({ mod: m, file: body.route || '' })),
+    { params: ctx.params, searchParams: ctx.searchParams },
+  );
+  for (const e of r.errors || []) console.error(`[krate] generateMetadata failed in ${e.file}:`, e.error);
+  return mod.__krateRenderMetadataTags(r.metadata, r.templates, new URL(body.url).pathname);
+}
+
 async function renderOne(mod, id, body, deferred) {
   const scope = { route: body.route || '', tags: new Set(), revalidate: 0, noStore: false };
   const ctx = requestContext(body);
@@ -155,7 +222,9 @@ async function renderOne(mod, id, body, deferred) {
       ),
     );
     html = String(html ?? '');
-    if (scope.hints && scope.hints.size) html = '<!--krate-head-->' + [...scope.hints].join('') + '<!--/krate-head-->' + html;
+    let head = scope.hints && scope.hints.size ? [...scope.hints].join('') : '';
+    if (id === 'page') head = (await requestStore.run(ctx, () => renderStore.run(scope, () => pageMetadata(mod, ctx, body)))) + head;
+    if (head) html = '<!--krate-head-->' + head + '<!--/krate-head-->' + html;
     const frame = {
       id,
       html,
@@ -443,15 +512,44 @@ async function handleMiddleware(req, res) {
   return sendJSON(res, 200, { action: 'respond', status: result.status, headers, body: text });
 }
 
-async function handleInvalidate(req, res) {
-  const body = await readJSON(req);
+// Drops this process's cached data and, in development, modules.
+function invalidateLocal(body) {
   const state = globalThis[Symbol.for('krate.cache.runtime')];
   let dataEntries = 0;
   if (state && typeof state.invalidate === 'function') {
     dataEntries = state.invalidate({ tags: body.tags || [] }).dataEntries || 0;
   }
   if (HOT && Array.isArray(body.bundles)) for (const b of body.bundles) modules.delete(b);
-  sendJSON(res, 200, { dataEntries });
+  return { dataEntries };
+}
+
+// Clustered, an invalidation reaches every worker through the primary.
+let bcastSeq = 0;
+const bcastWaiters = new Map();
+if (CLUSTERED && cluster.isWorker) {
+  process.on('message', (msg) => {
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'krate:apply') {
+      let result;
+      try { result = invalidateLocal(msg.payload || {}); } catch (e) { result = { error: String((e && e.message) || e) }; }
+      process.send({ type: 'krate:applied', id: msg.id, result });
+    } else if (msg.type === 'krate:bcast-done') {
+      const done = bcastWaiters.get(msg.id);
+      if (done) { bcastWaiters.delete(msg.id); done(msg.results || []); }
+    }
+  });
+}
+
+async function handleInvalidate(req, res) {
+  const body = await readJSON(req);
+  if (!(CLUSTERED && cluster.isWorker)) return sendJSON(res, 200, invalidateLocal(body));
+  const id = process.pid + '-' + ++bcastSeq;
+  const results = await new Promise((ok) => {
+    bcastWaiters.set(id, ok);
+    process.send({ type: 'krate:bcast', id, payload: body });
+  });
+  const dataEntries = results.reduce((n, r) => n + ((r && r.dataEntries) || 0), 0);
+  sendJSON(res, 200, { dataEntries, workers: results.length });
 }
 
 // Server actions (Go's action_sidecar.go). The host guards the endpoint
@@ -818,7 +916,9 @@ const server = http.createServer(async (req, res) => {
 });
 server.keepAliveTimeout = 60_000;
 server.listen(0, '127.0.0.1', () => {
-  process.stdout.write(READY + JSON.stringify({ port: server.address().port }) + '\n');
+  const port = server.address().port;
+  if (CLUSTERED) process.send({ type: 'krate:port', port });
+  else process.stdout.write(READY + JSON.stringify({ port }) + '\n');
 });
 process.on('SIGTERM', () => {
   server.close(() => process.exit(0));

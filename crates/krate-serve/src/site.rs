@@ -197,6 +197,11 @@ pub trait Site: Send + Sync + 'static {
     fn closed_route(&self, path: &str) -> bool;
     /// The status page (404, 500) closest to a path.
     fn status_page(&self, code: u16, path: &str) -> Option<PathBuf>;
+
+    /// Where prerendered documents and their user-agent siblings are.
+    fn doc_root(&self) -> Option<&Path> {
+        None
+    }
     /// Every request-time page (for revalidation by pattern or layout).
     fn pages(&self) -> Vec<Arc<Page>>;
     /// API routes, middleware and actions the sidecar serves.
@@ -244,6 +249,8 @@ pub struct ServerParts {
     pub middleware: Option<PathBuf>,
     /// The server action bundles (`.krate/actions`, with its manifest).
     pub actions: Option<PathBuf>,
+    /// API routes' `maxDuration` budgets in seconds, by route.
+    pub max_duration: std::collections::HashMap<String, u64>,
 }
 
 impl ServerParts {
@@ -294,6 +301,9 @@ struct ManifestStatus {
 struct ManifestBundle {
     route: String,
     file: String,
+    /// API routes: `export const maxDuration` in seconds.
+    #[serde(default, rename = "maxDuration")]
+    max_duration: u64,
 }
 
 /// A finished build in an output directory.
@@ -379,6 +389,12 @@ impl BuiltSite {
                 middleware: manifest.middleware.map(|m| out.join(m)),
                 actions: Some(out.join(".krate/actions"))
                     .filter(|d| d.join("manifest.json").is_file()),
+                max_duration: manifest
+                    .api_routes
+                    .iter()
+                    .filter(|b| b.max_duration > 0)
+                    .map(|b| (b.route.clone(), b.max_duration))
+                    .collect(),
             },
             closed: manifest
                 .static_only_routes
@@ -472,6 +488,10 @@ impl Site for BuiltSite {
 
     fn server(&self) -> &ServerParts {
         &self.server
+    }
+
+    fn doc_root(&self) -> Option<&Path> {
+        Some(&self.out)
     }
 }
 

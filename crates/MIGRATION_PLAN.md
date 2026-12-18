@@ -1246,11 +1246,37 @@ Method:
     the island modules and their renderers in the server bundle), and
     Preact/React props unknown after IR evaluation are not rendered per
     request yet.
-  - Not ported: Go API routes and `go:` regions (removed by design), API
-    `maxDuration` budgets and clustering (`ssr.apiWorkers`,
-    `ssr.rendererWorkers`), the shared Redis cache, user-agent documents,
-    early hints, plugin serve hooks, request-time `generateMetadata`,
-    external rewrites (proxying), CORS config, `server.trustProxy`.
+  - Not ported: Go API routes and `go:` regions (removed by design), the
+    shared Redis cache, plugin serve hooks.
+- **Server options (2026-12-18), `crates/krate-serve/tests/options.rs`:**
+  - `cors` (Go's corsMiddleware): the same headers, `Vary` and 204
+    preflights; Go comparison on one project matched header for header.
+  - `server.trustProxy` (Go's forwardedHeadersMiddleware): without it
+    X-Forwarded-For/Host/Proto are what the server observed and
+    `Forwarded`/`X-Real-Ip` are dropped; behind a trusted proxy the peer
+    is appended. Actions read the scheme from it (Secure cookies).
+  - API `maxDuration` (and `KRATE_API_TIMEOUT_MS`, 30 s): the build puts
+    each route's budget in the manifest; a handler still running at its
+    deadline is answered 504 `{"error":"Gateway Timeout"}` and its
+    request signal aborts. Go answered the same route (budget 1 s) with
+    504 after 3 ms, a Go defect; Rust answers at 1.0 s.
+  - Early hints: hyper cannot send a 103, so on HTTP/2 document requests
+    to request-time pages (Go's condition) the shell's stylesheet and
+    module preloads go on the response as `Link` headers, which leave
+    before a streamed body.
+  - Request-time `generateMetadata`/`metadata` of the page and its layouts
+    resolve in the sidecar with the runtime's `resolveMetadata` and merge
+    into the head (Go: the same title, description and `og:title`).
+  - User-agent documents (`compat.userAgent`, hybrid mode): Go's
+    classification, `Vary: User-Agent, Sec-CH-UA`, `Accept-CH`, and the
+    `index.modern.html`/`index.legacy.html` sibling when one exists (the
+    Rust build does not write siblings yet).
+  - Clustering: one sidecar runs `max(1, rendererWorkers, apiWorkers,
+    nodeWorkers)` Node workers on one port (round-robin), and cache
+    invalidations reach every worker through the primary.
+  - Not needed: Go's `krate start` does not proxy external rewrite
+    destinations (it applies them as a path), so there is nothing to
+    match; `@server` pages already load no JS (krate-ssr-tsx: 0 B, as Go).
 - **Server actions (2026-12-18):** `krate_bundler::actions` discovers
   `"use server"` modules (the MCP tools use the same code) and gives each
   export Go's id. At build time an action import folds to its endpoint URL,

@@ -1008,6 +1008,7 @@ impl DevSession {
                 .map_err(|e| vec![Diagnostic::error(format!("publishing the API routes: {e}"))])?;
             Ok(ServerRoutes {
                 api: b.api,
+                max_duration: b.max_duration,
                 middleware: b.middleware,
                 inputs: b
                     .watch_files
@@ -1134,6 +1135,8 @@ impl DevSession {
 pub struct ServerRoutes {
     /// `(route, bundle relative to the output)`.
     pub api: Vec<(String, String)>,
+    /// API routes' `maxDuration` in seconds.
+    pub max_duration: std::collections::BTreeMap<String, i64>,
     pub middleware: Option<String>,
     pub inputs: BTreeSet<PathBuf>,
 }

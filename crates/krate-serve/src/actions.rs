@@ -186,8 +186,7 @@ pub(crate) async fn handle(
     };
     let mut b = Request::builder().method(Method::POST);
     for (k, v) in h {
-        let n = k.as_str();
-        if crate::server::forwardable(k) && n != "x-forwarded-proto" && n != "x-forwarded-host" {
+        if crate::server::forwardable(k) {
             b = b.header(k, v);
         }
     }
@@ -198,7 +197,6 @@ pub(crate) async fn handle(
         b = b.header("x-krate-return", ret.as_str());
     }
     b = b
-        .header("x-forwarded-proto", app.request_scheme(h))
         .header("x-krate-url", url)
         .header("x-krate-action-dir", dir.to_string_lossy().as_ref())
         .header("x-krate-action-path", req.path);

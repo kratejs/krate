@@ -228,6 +228,11 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
                     middleware: routes.middleware.map(|m| out.join(m)),
                     actions: Some(out.join(".krate/actions"))
                         .filter(|d| d.join("manifest.json").is_file()),
+                    max_duration: routes
+                        .max_duration
+                        .iter()
+                        .map(|(r, s)| (r.clone(), *s as u64))
+                        .collect(),
                 };
                 server_inputs = routes.inputs;
             }

@@ -129,6 +129,46 @@ impl Shell {
     }
 }
 
+/// Link preload values for a shell's stylesheets and module scripts, at
+/// most six (Go's extractEarlyHints, with Rust's asset names).
+pub fn early_hints(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let head = &text[..find_ci(text, "</head").unwrap_or(text.len())];
+    let mut rest = head;
+    while let Some(i) = rest.find("<link") {
+        let tag_end = rest[i..].find('>').map_or(rest.len(), |e| i + e);
+        let tag = &rest[i..tag_end];
+        rest = &rest[tag_end..];
+        let attr = |name: &str| {
+            let at = tag.find(&format!("{name}="))? + name.len() + 1;
+            let v = tag[at..].trim_start_matches(['"', '\'']);
+            Some(
+                v.split(['"', '\'', ' ', '>'])
+                    .next()
+                    .unwrap_or("")
+                    .to_owned(),
+            )
+        };
+        let as_ = match attr("rel").as_deref() {
+            Some("stylesheet") => "style",
+            Some("modulepreload") => "script",
+            _ => continue,
+        };
+        let Some(href) = attr("href") else { continue };
+        if !href.starts_with('/')
+            || href.starts_with("//")
+            || out.iter().any(|h| h.contains(&format!("<{href}>")))
+        {
+            continue;
+        }
+        out.push(format!("<{href}>; rel=preload; as={as_}"));
+        if out.len() >= 6 {
+            break;
+        }
+    }
+    out
+}
+
 pub fn find_ci(hay: &str, needle: &str) -> Option<usize> {
     let h = hay.as_bytes();
     let n = needle.as_bytes();

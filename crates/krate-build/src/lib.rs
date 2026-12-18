@@ -1911,7 +1911,13 @@ fn write_manifest(
         manifest["apiRoutes"] = routes
             .api
             .iter()
-            .map(|(route, file)| serde_json::json!({ "route": route, "file": file }))
+            .map(|(route, file)| {
+                let mut e = serde_json::json!({ "route": route, "file": file });
+                if let Some(s) = routes.max_duration.get(route) {
+                    e["maxDuration"] = (*s).into();
+                }
+                e
+            })
             .collect();
     }
     if let Some(m) = &routes.middleware {

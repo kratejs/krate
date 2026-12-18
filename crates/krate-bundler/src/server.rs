@@ -162,6 +162,8 @@ pub struct BuiltServerRoutes {
     pub middleware: Option<String>,
     /// The source files the bundles were built from.
     pub watch_files: Vec<String>,
+    /// `export const maxDuration` of API routes that set one, in seconds.
+    pub max_duration: BTreeMap<String, i64>,
 }
 
 /// The directory of API route and middleware bundles, relative to the
@@ -231,6 +233,23 @@ pub fn build_server_routes(
         built.middleware = Some(file_of("middleware")?);
     }
     built.watch_files = out.watch_files.clone();
+    for (route, file) in &routes.api {
+        let Ok(src) = std::fs::read_to_string(file) else {
+            continue;
+        };
+        let path = file.to_string_lossy();
+        let alloc = oxc_allocator::Allocator::default();
+        let st = oxc_span::SourceType::from_path(file).unwrap_or_default();
+        let ret = oxc_parser::Parser::new(&alloc, &src, st).parse();
+        let (secs, warnings) =
+            krate_frontend::graph::route::api_max_duration(&ret.program, &src, &path);
+        for w in warnings {
+            eprintln!("  {path}: {w}");
+        }
+        if secs > 0 {
+            built.max_duration.insert(route.clone(), secs);
+        }
+    }
     Ok(built)
 }
 
@@ -272,6 +291,22 @@ pub(crate) fn server_entry(p: &CompiledPage) -> String {
     let mut out = format!(
         "import Page from {page:?};\nimport {{ jsx, renderToStringAsync, renderToStreamAsync }} from \"@krate/runtime/server\";\nexport * from {page:?};\nexport {{ Page as default }};\n"
     );
+    // The metadata of the layouts and the page (outermost first), resolved
+    // per request with the runtime's rules.
+    let mut segments: Vec<String> = Vec::new();
+    for (i, l) in p.page.layouts.iter().enumerate() {
+        out.push_str(&format!(
+            "import * as LM{i} from {:?};\n",
+            l.to_string_lossy()
+        ));
+        segments.push(format!("LM{i}"));
+    }
+    out.push_str(&format!("import * as PM from {page:?};\n"));
+    segments.push("PM".into());
+    out.push_str(&format!(
+        "export {{ resolveMetadata as __krateResolveMetadata, renderMetadataTags as __krateRenderMetadataTags }} from \"@krate/runtime/server\";\nexport const __krateMetadata = [{}];\n",
+        segments.join(", ")
+    ));
     let mut tree = "jsx(Page, props)".to_owned();
     for (i, l) in p.page.layouts.iter().enumerate().rev() {
         out.push_str(&format!("import L{i} from {:?};\n", l.to_string_lossy()));

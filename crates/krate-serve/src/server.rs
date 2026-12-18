@@ -74,6 +74,12 @@ pub struct App {
     pub internal_secret: String,
     /// The key flash cookies are sealed with.
     flash_secret: String,
+    /// `cors`, when enabled.
+    cors: Option<crate::cors::Cors>,
+    /// `server.trustProxy`: X-Forwarded-* from the client are kept.
+    trust_proxy: bool,
+    /// `compat.userAgent` in hybrid mode: documents vary on the user agent.
+    ua_docs: bool,
 }
 
 fn security_headers(cfg: &Config) -> Vec<(HeaderName, HeaderValue)> {
@@ -180,6 +186,21 @@ impl Server {
                     "KRATE_PARENT_PID".to_owned(),
                     std::process::id().to_string(),
                 ),
+                // ssr.rendererWorkers / apiWorkers / nodeWorkers: one
+                // sidecar renders pages and runs API routes, clustered.
+                (
+                    "KRATE_SIDECAR_WORKERS".to_owned(),
+                    [
+                        cfg.ssr.renderer_workers,
+                        cfg.ssr.api_workers,
+                        cfg.ssr.node_workers,
+                        1,
+                    ]
+                    .into_iter()
+                    .max()
+                    .unwrap_or(1)
+                    .to_string(),
+                ),
                 (
                     "NODE_ENV".to_owned(),
                     if opts.dev {
@@ -265,6 +286,9 @@ impl Server {
             log: opts.log_requests,
             seq: AtomicU64::new(0),
             flash_secret: crate::actions::flash_secret(&internal_secret),
+            cors: crate::cors::Cors::new(&cfg.cors),
+            trust_proxy: cfg.server.trust_proxy,
+            ua_docs: cfg.compat.user_agent && cfg.compat.mode_or_default() == "hybrid",
             internal_secret,
             site,
         });
@@ -296,12 +320,12 @@ impl Server {
         loop {
             tokio::select! {
                 conn = self.listener.accept() => {
-                    let Ok((stream, _)) = conn else { continue };
+                    let Ok((stream, peer)) = conn else { continue };
                     let _ = stream.set_nodelay(true);
                     let app = self.app.clone();
                     let svc = service_fn(move |req| {
                         let app = app.clone();
-                        async move { Ok::<_, Infallible>(handle(app, req).await) }
+                        async move { Ok::<_, Infallible>(handle(app, req, Some(peer)).await) }
                     });
                     let conn = builder.serve_connection_with_upgrades(TokioIo::new(stream), svc);
                     let conn = graceful.watch(conn.into_owned());
@@ -374,6 +398,8 @@ async fn read_json(b: Incoming) -> Option<serde_json::Value> {
 /// The request as the pipeline sees it after rewrites.
 struct Ctx {
     method: Method,
+    /// HTTP/2 or later (early hints).
+    h2: bool,
     /// Decoded path below the base path.
     path: String,
     query: String,
@@ -412,11 +438,6 @@ impl App {
         &self.base_path
     }
 
-    /// The scheme the client used, as the sidecar is told it.
-    pub(crate) fn request_scheme(&self, _headers: &hyper::HeaderMap) -> &'static str {
-        "http"
-    }
-
     fn cache_control(&self, url_path: &str) -> &'static str {
         if crate::files::is_hashed_asset(url_path)
             && !self
@@ -433,8 +454,13 @@ impl App {
     }
 }
 
-async fn handle(app: Arc<App>, req: Request<Incoming>) -> Response {
+async fn handle(app: Arc<App>, mut req: Request<Incoming>, peer: Option<SocketAddr>) -> Response {
     let start = Instant::now();
+    crate::cors::forwarded_headers(req.headers_mut(), peer, app.trust_proxy);
+    let (cors, preflight) = match &app.cors {
+        Some(c) => c.apply(req.method(), req.headers()),
+        None => (Vec::new(), None),
+    };
     let method = req.method().clone();
     let raw_path = req.uri().path().to_owned();
     let accept = req.headers().get(header::ACCEPT_ENCODING).cloned();
@@ -455,8 +481,12 @@ async fn handle(app: Arc<App>, req: Request<Incoming>) -> Response {
         app.rules.headers(&path, &view)
     };
     let stamp = app.site.stamp(req.method(), req.headers());
-    let (res, _original, mut extra) = route(&app, req).await;
+    let (res, _original, mut extra) = match preflight {
+        Some(r) => (r, raw_path.clone(), Vec::new()),
+        None => route(&app, req).await,
+    };
     extra.extend(stamp);
+    extra.extend(cors);
     let mut res = finish(
         &app,
         res,
@@ -496,7 +526,7 @@ fn finish(
         h.insert(k.clone(), v.clone());
     }
     for (k, v) in extra {
-        if k == header::SET_COOKIE {
+        if k == header::SET_COOKIE || k == header::VARY {
             h.append(k, v);
         } else {
             h.insert(k, v);
@@ -662,6 +692,7 @@ async fn route_pipeline(
     }
 
     let mut ctx = Ctx {
+        h2: parts.version >= hyper::Version::HTTP_2,
         method: parts.method.clone(),
         path,
         query,
@@ -735,6 +766,42 @@ async fn dispatch(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Response
 
 async fn dispatch_page(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Response {
     let path = ctx.path.clone();
+    if app.ua_docs && crate::ua::is_html_doc(&path) {
+        // The document varies on the user agent (not hashed assets).
+        ctx.extra
+            .push((header::VARY, HeaderValue::from_static("User-Agent")));
+        ctx.extra
+            .push((header::VARY, HeaderValue::from_static("Sec-CH-UA")));
+        ctx.extra.push((
+            HeaderName::from_static("accept-ch"),
+            HeaderValue::from_static("Sec-CH-UA"),
+        ));
+        let get = |n: header::HeaderName| {
+            ctx.headers
+                .get(n)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_owned()
+        };
+        let kind = if crate::ua::prefers_legacy(
+            &get(header::USER_AGENT),
+            &get(HeaderName::from_static("sec-ch-ua")),
+        ) {
+            "legacy"
+        } else {
+            "modern"
+        };
+        if matches!(ctx.method, Method::GET | Method::HEAD)
+            && let Some(root) = app.site.doc_root()
+            && let Some(f) = crate::ua::sibling(root, &path, kind)
+            && let Some(b) = crate::files::read_small(&f).await
+        {
+            let mut r = body::html(StatusCode::OK, b);
+            r.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            return r;
+        }
+    }
     let prepared = app
         .site
         .prepare(&crate::site::Prepare {
@@ -747,8 +814,14 @@ async fn dispatch_page(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Res
         return r;
     }
     if path.starts_with("/api/") || path == "/api" {
-        if let Some((_, bundle, params)) = app.site.server().api_route(&path) {
-            return proxy_api(app, ctx, bundle.to_path_buf(), params, incoming).await;
+        if let Some((route, bundle, params)) = app.site.server().api_route(&path) {
+            let budget = app
+                .site
+                .server()
+                .max_duration
+                .get(route)
+                .map_or_else(api_timeout, |s| Duration::from_secs(*s));
+            return proxy_api(app, ctx, bundle.to_path_buf(), params, incoming, budget).await;
         }
         if app.site.resolve(&path).is_none() {
             let mut r = body::json(
@@ -769,7 +842,26 @@ async fn dispatch_page(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Res
             return slash_redirect(&path, &ctx.query);
         }
         let req = PageRequest::new(&ctx.method, &path, &ctx.query, &ctx.headers);
-        return render::serve_page(app, page, params, req).await;
+        // Early hints: hyper cannot send a 103, so on HTTP/2 document
+        // requests the page's preloads go on the response, whose headers
+        // leave before a streamed body.
+        let hints = (ctx.h2
+            && ctx.method == Method::GET
+            && ctx
+                .headers
+                .get(header::ACCEPT)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|a| a.contains("text/html")))
+        .then(|| app.site.shell(&page).ok())
+        .flatten()
+        .map(|s| crate::shell::early_hints(s.text()));
+        let mut res = render::serve_page(app, page, params, req).await;
+        for link in hints.unwrap_or_default() {
+            if let Ok(v) = HeaderValue::from_str(&link) {
+                res.headers_mut().append(header::LINK, v);
+            }
+        }
+        return res;
     }
     match app.site.resolve(&path) {
         Some(Resolved::File(f)) => {
@@ -860,12 +952,23 @@ pub(crate) fn forwardable(name: &HeaderName) -> bool {
         || n == "te")
 }
 
+/// The request budget of API routes without `maxDuration`
+/// (`KRATE_API_TIMEOUT_MS`, 30 s by default, as Go's sidecar).
+fn api_timeout() -> Duration {
+    std::env::var("KRATE_API_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+        .map_or(Duration::from_secs(30), Duration::from_millis)
+}
+
 async fn proxy_api(
     app: &Arc<App>,
     ctx: &Ctx,
     bundle: PathBuf,
     params: crate::site::Params,
     incoming: Incoming,
+    budget: Duration,
 ) -> Response {
     let Some(sc) = &app.sidecar else {
         return body::status(StatusCode::SERVICE_UNAVAILABLE);
@@ -911,7 +1014,24 @@ async fn proxy_api(
         Ok(r) => r,
         Err(_) => return body::status(StatusCode::BAD_REQUEST),
     };
-    match sc.send("/api", req).await {
+    // A handler still running at its budget is answered 504; dropping the
+    // call closes the sidecar connection, which aborts the handler's signal.
+    let Ok(sent) = tokio::time::timeout(budget, sc.send("/api", req)).await else {
+        eprintln!(
+            "  [krate] API route exceeded its request budget of {}s (maxDuration or KRATE_API_TIMEOUT_MS): {} {}",
+            budget.as_secs_f64(),
+            ctx.method,
+            ctx.path
+        );
+        let mut r = body::json(
+            StatusCode::GATEWAY_TIMEOUT,
+            &serde_json::json!({ "error": "Gateway Timeout" }),
+        );
+        r.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        return r;
+    };
+    match sent {
         Ok(res) => {
             let (parts, b) = res.into_parts();
             hyper::Response::from_parts(parts, Body::incoming(b))
