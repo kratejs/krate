@@ -13,6 +13,7 @@ mod docs;
 mod files;
 pub mod http;
 pub mod install;
+mod middleware;
 mod pages;
 mod policy;
 mod project;

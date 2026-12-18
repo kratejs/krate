@@ -35,7 +35,7 @@ mod staticroute;
 mod stranded;
 mod tsconfig;
 mod types;
-mod util;
+pub(crate) mod util;
 pub mod verify;
 
 #[cfg(test)]

@@ -29,6 +29,7 @@ serde_json.workspace = true
 tempfile = "3"
 base64 = "0.22"
 regex = "1"
+fancy-regex = { version = "0.21", default-features = false, features = ["std", "unicode", "perf"] }
 sha2 = "0.10"
 # MCP over HTTP (`krate mcp --http`); the same versions krate-serve uses.
 bytes = "1"

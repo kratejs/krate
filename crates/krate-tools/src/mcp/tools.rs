@@ -34,6 +34,7 @@ pub const PORTED: &[&str] = &[
     "get_config",
     "list_api_routes",
     "list_collections",
+    "list_middleware",
 ];
 
 const LIST_IGNORE: &[&str] = &[

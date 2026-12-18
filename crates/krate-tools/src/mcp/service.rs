@@ -217,6 +217,7 @@ impl Service {
             "get_config" => self.get_config(args),
             "list_api_routes" => self.list_api_routes(args),
             "list_collections" => self.list_collections(args),
+            "list_middleware" => self.list_middleware(args),
             other => super::tools::error(format!(
                 "{other} is not implemented by krate-rs yet (ported tools: {})",
                 super::tools::PORTED.join(", ")
