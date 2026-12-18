@@ -329,6 +329,10 @@ pub struct ClientCompiler {
     /// The module-level signal and memo getters each project module
     /// exports (with its re-exports followed), by path.
     reactive_exports: Mutex<BTreeMap<String, Arc<BTreeSet<String>>>>,
+    /// The evaluated `export const metadata` of each module (None when it
+    /// has none or it could not be evaluated).
+    pub(crate) metadata:
+        Mutex<BTreeMap<String, Option<serde_json::Map<String, serde_json::Value>>>>,
     /// The project's Tailwind state; stylesheets go through its
     /// directive pass.
     tailwind: Option<Arc<krate_css::TailwindProject>>,
@@ -369,6 +373,7 @@ impl ClientCompiler {
             defines_key: String::new(),
             package_roots: Default::default(),
             reactive_exports: Default::default(),
+            metadata: Default::default(),
             tailwind: None,
             css_import_roots: Vec::new(),
             style_errors: Mutex::default(),

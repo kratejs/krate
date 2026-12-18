@@ -1641,6 +1641,24 @@ fn compile_page(
         }
     }
     let _ = island_id;
+    // The metadata of the layouts and the page: below the page's own
+    // <Head>, above its layouts'.
+    let chain: Vec<&Path> = page
+        .layouts
+        .iter()
+        .map(PathBuf::as_path)
+        .chain(std::iter::once(page.source.as_path()))
+        .collect();
+    let params = page
+        .props
+        .as_deref()
+        .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
+        .and_then(|p| p.get("params").cloned())
+        .unwrap_or_else(|| serde_json::json!({}));
+    if let Some(meta) = crate::metadata::head_part(&chain, &params, tiers, compiler, hosts) {
+        heads.insert(heads.len().min(1), meta);
+        head = heads.concat();
+    }
     let mut inputs: Vec<String> = set
         .modules()
         .iter()

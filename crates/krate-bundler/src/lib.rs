@@ -32,6 +32,7 @@ mod html_min;
 pub mod islands;
 mod links;
 mod lints;
+mod metadata;
 pub mod params;
 pub mod publish;
 pub mod react_ssr;

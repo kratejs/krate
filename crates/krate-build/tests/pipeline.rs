@@ -1284,3 +1284,56 @@ fn workspace_package_stylesheets_inline_their_imports() {
     assert!(css.contains("--fx-fg:"), "{css}");
     assert!(css.contains("@layer components{.fx-btn"), "{css}");
 }
+
+/// `export const metadata` and `generateMetadata` of the page and its
+/// layouts set the title (the nearest layout's template), description and
+/// Open Graph tags; the page's own <Head> wins.
+#[test]
+fn page_metadata_merges_with_layouts() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("metadata");
+    link_runtime(&root);
+    write(
+        &root,
+        "src/pages/_layout.tsx",
+        "export const metadata = { title: { default: 'Home', template: '%s - Example' }, description: 'Layout description' };\nexport default function L({ children }) { return <div>{children}</div>; }\n",
+    );
+    write(
+        &root,
+        "src/pages/about.tsx",
+        "const NAME = 'About';\nexport const metadata = { title: NAME + ' us', description: `The ${NAME} page`, openGraph: { title: 'OG about' } };\nexport default function A() { return <p>about</p>; }\n",
+    );
+    write(
+        &root,
+        "src/pages/own.tsx",
+        "export const metadata = { title: 'Meta title', description: 'meta desc' };\nexport default function O() { return <><Head><title>Head title</title></Head><p>own</p></>; }\n",
+    );
+    write(
+        &root,
+        "src/pages/blog/[slug].tsx",
+        "export function generateStaticParams() { return [{ slug: 'one' }]; }\nexport async function generateMetadata({ params }) { return { title: 'Post ' + params.slug }; }\nexport default function P(props) { return <p>{props.params.slug}</p>; }\n",
+    );
+    let report = builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    assert!(report.succeeded());
+    let about = read(&root, "dist/about/index.html");
+    assert!(
+        about.contains("<title>About us - Example</title>"),
+        "{about}"
+    );
+    assert!(about.contains("content=\"The About page\""), "{about}");
+    assert!(
+        about.contains("<meta property=\"og:title\" content=\"OG about\">"),
+        "{about}"
+    );
+    let own = read(&root, "dist/own/index.html");
+    assert!(own.contains("<title>Head title | Example</title>"), "{own}");
+    assert!(own.contains("content=\"meta desc\""), "{own}");
+    let post = read(&root, "dist/blog/one/index.html");
+    assert!(post.contains("<title>Post one - Example</title>"), "{post}");
+    assert!(post.contains("content=\"Layout description\""), "{post}");
+}

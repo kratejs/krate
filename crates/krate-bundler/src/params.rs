@@ -97,39 +97,100 @@ pub fn static_params(
     script: &ScriptEnv,
 ) -> Result<Vec<serde_json::Map<String, serde_json::Value>>, Box<Diagnostic>> {
     let at = |msg: String| Diagnostic::error(msg).with_span(page.to_string_lossy(), 0, 0);
-    let page_str = page.to_string_lossy();
-    let source = compiler
-        .read(&page_str)
-        .map(|s| compiler.prepare(&page_str, s))
-        .map_err(|_| Box::new(at("cannot evaluate generateStaticParams".into())))?;
-    let slice = crate::slice::slice_module(page, &source, &["generateStaticParams"]);
-    let mut js_error = None;
-    if let Some(slice) = &slice {
-        if let Ok(value) = static_eval(page, Some(&slice.source), tiers, compiler, hosts)
-            && let Ok(list) = param_list(page, &value)
-        {
-            return Ok(list);
-        }
-        match script_eval(page, Some(slice), hosts, script) {
-            Ok(value) => return param_list(page, &value),
-            Err(e) => js_error = Some(e),
-        }
-    } else if let Ok(value) = static_eval(page, None, tiers, compiler, hosts)
-        && let Ok(list) = param_list(page, &value)
-    {
-        return Ok(list);
-    }
-    match script_eval(page, None, hosts, script) {
+    let ev = Evaluation {
+        page,
+        tiers,
+        compiler,
+        hosts,
+        script,
+    };
+    match ev.export("generateStaticParams", Some("{ params: {} }"), &|v| {
+        param_list(page, v).is_ok()
+    }) {
         Ok(value) => param_list(page, &value),
-        Err(e) => {
-            let e = js_error.unwrap_or(e);
-            Err(Box::new(
-                at(format!("generateStaticParams could not be evaluated at build time: {e}"))
-                    .with_hint(
-                        "return an array of params objects computed from literals, imports of the project and other build-time values",
-                    ),
+        Err(e) => Err(Box::new(
+            at(format!(
+                "generateStaticParams could not be evaluated at build time: {e}"
             ))
+            .with_hint(
+                "return an array of params objects computed from literals, imports of the project and other build-time values",
+            ),
+        )),
+    }
+}
+
+/// A build-time evaluation of exports of one module (a page or layout).
+pub(crate) struct Evaluation<'e> {
+    pub page: &'e Path,
+    pub tiers: &'e TierAnalyzer,
+    pub compiler: &'e ClientCompiler,
+    pub hosts: Option<&'e dyn crate::sources::HostProvider>,
+    pub script: &'e ScriptEnv,
+}
+
+impl Evaluation<'_> {
+    /// The value of export `name` (called with `args`, a JavaScript
+    /// expression, when given; a Promise is awaited). As in Go, only the
+    /// export and what it depends on run: the module is sliced to that
+    /// closure and evaluated statically; when that cannot decide (an
+    /// async function, an API the static evaluator lacks) or `accept`
+    /// rejects its result, the slice runs on the embedded JavaScript
+    /// engine, and when the module cannot be sliced, the whole module.
+    pub(crate) fn export(
+        &self,
+        name: &str,
+        args: Option<&str>,
+        accept: &dyn Fn(&serde_json::Value) -> bool,
+    ) -> Result<serde_json::Value, String> {
+        let page = self.page;
+        let page_str = page.to_string_lossy();
+        let source = self
+            .compiler
+            .read(&page_str)
+            .map(|s| self.compiler.prepare(&page_str, s))
+            .map_err(|_| format!("cannot read {}", page.display()))?;
+        let slice = crate::slice::slice_module(page, &source, &[name]);
+        let call = |base: &str| match args {
+            Some(a) => format!("{base}({a})"),
+            None => base.to_owned(),
+        };
+        let statically = |slice: Option<&str>| {
+            static_eval(
+                page,
+                slice,
+                name,
+                &call(name),
+                self.tiers,
+                self.compiler,
+                self.hosts,
+            )
+            .ok()
+            .filter(|v| accept(v))
+        };
+        let js = format!(
+            "(mod[{q}] !== undefined ? mod[{q}] : mod.default && mod.default[{q}])",
+            q = serde_json::to_string(name).unwrap_or_default()
+        );
+        let js = match args {
+            Some(a) => format!(
+                "(() => {{ const f = {js}; if (typeof f !== \"function\") throw new Error({}); return f({a}); }})()",
+                serde_json::to_string(&format!("{name} is not a function")).unwrap_or_default()
+            ),
+            None => js,
+        };
+        let mut js_error = None;
+        if let Some(slice) = &slice {
+            if let Some(v) = statically(Some(&slice.source)) {
+                return Ok(v);
+            }
+            match script_eval(page, Some(slice), &js, self.hosts, self.script) {
+                Ok(v) => return Ok(v),
+                Err(e) => js_error = Some(e),
+            }
+        } else if let Some(v) = statically(None) {
+            return Ok(v);
         }
+        script_eval(page, None, &js, self.hosts, self.script).map_err(|e| js_error.unwrap_or(e))
     }
 }
 
@@ -147,6 +208,8 @@ pub struct ScriptEnv {
 fn static_eval(
     page: &Path,
     slice: Option<&str>,
+    name: &str,
+    expr: &str,
     tiers: &TierAnalyzer,
     compiler: &ClientCompiler,
     hosts: Option<&dyn crate::sources::HostProvider>,
@@ -157,12 +220,12 @@ fn static_eval(
     let module = match slice {
         Some(s) => s.to_owned(),
         None => format!(
-            "import {{ generateStaticParams }} from {};\n",
+            "import {{ {name} }} from {};\n",
             import_of(page).map_err(|e| e.message)?
         ),
     };
     let src = format!(
-        "{module}\nconst __krateStaticParams = generateStaticParams({{ params: {{}} }});\nexport default function KrateStaticParams() {{ return <template data-json={{JSON.stringify(__krateStaticParams)}} />; }}\n"
+        "{module}\nconst __krateStaticParams = {expr};\nexport default function KrateStaticParams() {{ return <template data-json={{JSON.stringify(__krateStaticParams)}} />; }}\n"
     );
     let path = wrapper_path(page, "params");
     let id = set
@@ -185,6 +248,7 @@ fn static_eval(
 fn script_eval(
     page: &Path,
     slice: Option<&crate::slice::ModuleSlice>,
+    expr: &str,
     hosts: Option<&dyn crate::sources::HostProvider>,
     script: &ScriptEnv,
 ) -> Result<serde_json::Value, String> {
@@ -196,7 +260,7 @@ fn script_eval(
         .unwrap_or_default();
     let spec = serde_json::to_string(&format!("./{name}")).map_err(|e| e.to_string())?;
     let source = format!(
-        "import * as mod from {spec};\nconst fn = mod.generateStaticParams || (mod.default && mod.default.generateStaticParams);\nif (typeof fn !== \"function\") throw new Error(\"generateStaticParams is not a function\");\nPromise.resolve(fn({{ params: {{}} }})).then((r) => {{ globalThis.{result} = r === undefined ? null : r; }}, (e) => {{ globalThis.{error} = String((e && e.message) || e); }});\n",
+        "import * as mod from {spec};\nPromise.resolve().then(() => {expr}).then((r) => {{ globalThis.{result} = r === undefined ? null : r; }}, (e) => {{ globalThis.{error} = String((e && e.message) || e); }});\n",
         result = krate_jseval::RESULT_GLOBAL,
         error = krate_jseval::ERROR_GLOBAL,
     );
