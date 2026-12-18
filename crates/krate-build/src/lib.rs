@@ -27,6 +27,7 @@ pub mod cache;
 pub mod changes;
 pub mod check;
 pub mod content;
+pub mod deploy;
 pub mod dev;
 pub mod docs;
 pub mod document;
@@ -2135,10 +2136,6 @@ mod tests {
 const UNSUPPORTED_CONFIG: &[(&str, &str)] = &[
     ("i18n", "localised routes are not built yet"),
     ("compat", "the legacy-browser build is not made yet"),
-    (
-        "deploy",
-        "deploy adapters come in a later stage of the Rust build",
-    ),
     ("auth", "the auth routes are not built yet"),
     (
         "prefetch",

@@ -8,6 +8,8 @@ mod custom;
 pub mod rules;
 pub mod site;
 
+pub use site::site_rel;
+
 use std::fmt::Write as _;
 
 use krate_config::checks::{CheckConfig, Severity};

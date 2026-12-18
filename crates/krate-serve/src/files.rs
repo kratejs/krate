@@ -327,17 +327,10 @@ fn if_range_ok(headers: &HeaderMap, tag: &str, modified: Option<SystemTime>) -> 
     }
 }
 
-/// Whether a URL path names a content-hashed build asset (cached forever).
+/// Whether a URL path names a content-hashed build asset (cached forever);
+/// the deploy adapters share the definition.
 pub fn is_hashed_asset(url_path: &str) -> bool {
-    use std::sync::OnceLock;
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        regex::Regex::new(
-            r"^/(?:assets/(?:.*/)?[^/]+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+|_krate/images/[0-9a-f]{8,}_q\d+_\d+\.[a-z0-9]+)$",
-        )
-        .expect("valid regex")
-    });
-    re.is_match(url_path)
+    krate_build::deploy::is_hashed_asset(url_path)
 }
 
 /// Builds a `HeaderValue`, dropping values that are not valid header text.

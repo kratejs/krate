@@ -3,6 +3,7 @@
 mod build;
 mod check;
 mod configcmd;
+mod deploy;
 mod dev;
 mod fix;
 mod serve;
@@ -59,6 +60,7 @@ fn main() -> ExitCode {
         "build" => build::run(&args),
         "check" => check::run(&args),
         "fix" => fix::run(&args),
+        "deploy" => deploy::run(&args),
         "dev" => dev::run(&args),
         "config" => configcmd::run(&args),
         "serve" | "preview" | "start" => serve::run(&args),
