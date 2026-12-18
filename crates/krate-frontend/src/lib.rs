@@ -5,6 +5,7 @@
 //! internal/resolver, and the import/directive/route-export discovery in
 //! internal/bundler and internal/build.
 
+pub mod astdoc;
 pub mod graph;
 pub mod parse;
 pub mod print;
