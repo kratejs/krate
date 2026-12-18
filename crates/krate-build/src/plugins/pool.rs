@@ -266,7 +266,10 @@ fn worker(
                         "__krateInvoke",
                         &[hook.to_owned(), module.options_json.clone()],
                     ),
-                    Func::HookNames => s.call("__krateHookNames", &[module.options_json.clone()]),
+                    Func::HookNames => s.call(
+                        "__krateHookNames",
+                        std::slice::from_ref(&module.options_json),
+                    ),
                 };
                 let effects = std::mem::take(&mut state.borrow_mut().effects);
                 match (res, &job.func) {

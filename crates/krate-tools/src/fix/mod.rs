@@ -263,7 +263,7 @@ pub fn fix_source(
     if edits.is_empty() {
         return Ok((src.to_owned(), Vec::new()));
     }
-    edits.sort_by(|a, b| b.start.cmp(&a.start));
+    edits.sort_by_key(|e| std::cmp::Reverse(e.start));
     let mut out = src.to_owned();
     let mut last = src.len() + 1;
     let mut changes = Vec::new();

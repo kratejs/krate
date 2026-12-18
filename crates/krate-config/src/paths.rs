@@ -192,26 +192,6 @@ fn same_file(_a: &str, _b: &str) -> bool {
     false
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn go_filepath() {
-        assert_eq!(clean("a/../../b/./c/"), "../b/c");
-        assert_eq!(clean("/../a"), "/a");
-        assert_eq!(join(&["/x", "", "../y"]), "/y");
-        assert_eq!(dir("/a/b/c.ts"), "/a/b");
-        assert_eq!(dir("c.ts"), ".");
-        assert_eq!(base("/a/b/"), "b");
-        assert_eq!(ext("a/b.c/d"), "");
-        assert_eq!(ext("x.config.ts"), ".ts");
-        assert_eq!(rel("/a/b", "/a/b/c/d").unwrap(), "c/d");
-        assert_eq!(rel("/a/b", "/a/x").unwrap(), "../x");
-        assert_eq!(rel("/a/b", "/a/b").unwrap(), ".");
-    }
-}
-
 /// Whether a URL path names a content-hashed build asset (cached
 /// forever): `/assets/[dir/]<name>-<hash>.<ext>` with a hash of at least
 /// eight `[A-Za-z0-9_-]` characters (Rolldown's base64url hashes contain
@@ -249,6 +229,26 @@ pub fn is_hashed_asset(url: &str) -> bool {
     let hash_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
     // A '-' after a non-empty name, then eight or more hash characters.
     stem.char_indices().any(|(i, c)| {
-        c == '-' && i > 0 && stem.len() - i - 1 >= 8 && stem[i + 1..].bytes().all(hash_char)
+        c == '-' && i > 0 && stem.len() - i > 8 && stem[i + 1..].bytes().all(hash_char)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn go_filepath() {
+        assert_eq!(clean("a/../../b/./c/"), "../b/c");
+        assert_eq!(clean("/../a"), "/a");
+        assert_eq!(join(&["/x", "", "../y"]), "/y");
+        assert_eq!(dir("/a/b/c.ts"), "/a/b");
+        assert_eq!(dir("c.ts"), ".");
+        assert_eq!(base("/a/b/"), "b");
+        assert_eq!(ext("a/b.c/d"), "");
+        assert_eq!(ext("x.config.ts"), ".ts");
+        assert_eq!(rel("/a/b", "/a/b/c/d").unwrap(), "c/d");
+        assert_eq!(rel("/a/b", "/a/x").unwrap(), "../x");
+        assert_eq!(rel("/a/b", "/a/b").unwrap(), ".");
+    }
 }

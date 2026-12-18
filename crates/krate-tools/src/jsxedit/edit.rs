@@ -88,10 +88,13 @@ pub struct EditResult {
     pub loc: Option<Point>,
 }
 
+/// Whether a project-relative path exists.
+pub type ExistsFn = std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// What an edit needs beyond the file.
 #[derive(Clone, Default)]
 pub struct Env {
-    pub exists: Option<std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>>,
+    pub exists: Option<ExistsFn>,
 }
 
 impl std::fmt::Debug for Env {
@@ -138,7 +141,7 @@ impl Editor {
     }
 
     pub(crate) fn apply(&mut self, mut list: Vec<Splice>) {
-        list.sort_by(|a, b| b.start.cmp(&a.start));
+        list.sort_by_key(|s| std::cmp::Reverse(s.start));
         for s in &list {
             self.src.replace_range(s.start..s.end, &s.text);
         }

@@ -678,21 +678,6 @@ pub fn init(cmd: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn codes_normalize_like_go() {
-        assert_eq!(normalize_code("kr7110").as_deref(), Some("KR7110"));
-        assert_eq!(normalize_code("KR-7110").as_deref(), Some("KR7110"));
-        assert_eq!(normalize_code("7110").as_deref(), Some("KR7110"));
-        assert_eq!(normalize_code("KR71"), None);
-        assert_eq!(format_bytes(1234), "1.2 kB");
-        assert_eq!(format_bytes(999), "999 B");
-    }
-}
-
 /// `krate inspect [dir] [--json]`: builds the site and prints its model:
 /// each route with its source, mode, output files and HTML size.
 pub fn inspect(argv: &[String]) -> ExitCode {
@@ -765,4 +750,19 @@ pub fn inspect(argv: &[String]) -> ExitCode {
         );
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_normalize_like_go() {
+        assert_eq!(normalize_code("kr7110").as_deref(), Some("KR7110"));
+        assert_eq!(normalize_code("KR-7110").as_deref(), Some("KR7110"));
+        assert_eq!(normalize_code("7110").as_deref(), Some("KR7110"));
+        assert_eq!(normalize_code("KR71"), None);
+        assert_eq!(format_bytes(1234), "1.2 kB");
+        assert_eq!(format_bytes(999), "999 B");
+    }
 }

@@ -140,7 +140,7 @@ impl Editor {
         {
             return Err(format!("{p} already exists"));
         }
-        if f.idx.top_names.iter().any(|n| *n == op.name) {
+        if f.idx.top_names.contains(&op.name) {
             return Err(format!("{} is already a name in {}", op.name, f.path));
         }
         let el = f.el(i);

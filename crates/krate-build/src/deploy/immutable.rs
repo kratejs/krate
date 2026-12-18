@@ -231,7 +231,7 @@ impl AutoHeaders {
                 (size, r)
             })
             .collect();
-        sized.sort_by(|a, b| b.0.cmp(&a.0));
+        sized.sort_by_key(|s| std::cmp::Reverse(s.0));
         let keep = room.saturating_sub(dirs.len());
         dirs.truncate(room);
         let mut rules = dirs;
