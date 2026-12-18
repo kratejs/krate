@@ -25,6 +25,10 @@ oxc_parser.workspace = true
 oxc_span.workspace = true
 oxc_syntax = "0.163"
 oxc_str = "0.163"
+# Built-page structure for the page tools; both already linked by krate-build.
+scraper = "0.29"
+ego-tree = "0.11"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "3"

@@ -9,6 +9,7 @@
 //! follows the tool profile and the enabled tasks, as in Go.
 
 mod actions;
+mod analysis;
 mod audit;
 mod content;
 mod diag;
@@ -16,10 +17,12 @@ mod docs;
 mod files;
 mod graph;
 mod history;
+mod htmlinfo;
 pub mod http;
 pub mod install;
 mod middleware;
 mod pages;
+mod pagetools;
 mod policy;
 mod project;
 mod resources;

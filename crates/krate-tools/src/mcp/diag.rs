@@ -140,7 +140,6 @@ pub(super) fn match_route_pattern(pattern: &str, p: &str) -> bool {
 
 /// Go's pageRef.
 #[derive(Clone, Debug, Default)]
-#[allow(dead_code, reason = "read by the page tools still to port")]
 pub(super) struct PageRef {
     pub route: String,
     pub source: String,

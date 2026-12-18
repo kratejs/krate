@@ -64,6 +64,8 @@ pub struct Service {
     events: RefCell<Vec<(String, Value)>>,
     /// The progress token of the running call (null without one).
     progress: Value,
+    /// Analysed source modules (Go's insightState).
+    pub(super) modules: RefCell<super::analysis::ModuleCache>,
 }
 
 const CONFIG_INPUTS: &[&str] = &[
@@ -155,6 +157,7 @@ impl Service {
             audit_path,
             events: RefCell::new(Vec::new()),
             progress: Value::Null,
+            modules: RefCell::default(),
             root: opts.root,
         }
     }
@@ -240,6 +243,13 @@ impl Service {
             "run_task" => self.run_task(args),
             "list_actions" => self.list_actions_tool(args),
             "get_server_action_by_id" => self.get_action_by_id(args),
+            "explain_page" => self.explain_page(args),
+            "why_hydrated" => self.why_hydrated(args),
+            "list_islands" => self.list_islands(args),
+            "why_in_bundle" => self.why_in_bundle(args),
+            "get_page_metadata" => self.get_page_metadata(args),
+            "get_rendered_html" => self.get_rendered_html(args),
+            "render_preview" => self.render_preview(args),
             other => super::tools::error(format!(
                 "{other} is not implemented by krate-rs yet (ported tools: {})",
                 super::tools::PORTED.join(", ")

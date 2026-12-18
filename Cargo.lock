@@ -2170,7 +2170,9 @@ version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "ego-tree",
  "fancy-regex",
+ "flate2",
  "futures-core",
  "getrandom 0.3.4",
  "http-body-util",
@@ -2193,6 +2195,7 @@ dependencies = [
  "oxc_str",
  "oxc_syntax",
  "regex",
+ "scraper",
  "serde",
  "serde_json",
  "sha2",

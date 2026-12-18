@@ -468,7 +468,7 @@ impl Service {
     pub(super) fn resolve_import(&self, from_rel: &str, spec: &str) -> (String, String) {
         let spec = spec.split('?').next().unwrap_or(spec);
         let ext = krate_config::paths::ext(spec).to_ascii_lowercase();
-        let mut kind = if matches!(ext.as_str(), ".css" | ".scss" | ".sass" | ".less") {
+        let mut kind = if matches!(ext.as_str(), ".css" | ".scss" | ".sass" | ".less" | ".styl") {
             "style"
         } else if matches!(
             ext.as_str(),

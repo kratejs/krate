@@ -91,6 +91,22 @@ pub fn encode_program(program: &Program<'_>, source: &str) -> Value {
     )
 }
 
+/// Whether the program has TypeScript-only syntax, which the document
+/// erases (Go's `dropped > 0`, read_page's lossyTypes).
+pub fn drops_types(program: &Program<'_>) -> bool {
+    struct Finder(bool);
+    impl<'a> oxc_ast_visit::Visit<'a> for Finder {
+        fn enter_node(&mut self, kind: oxc_ast::AstKind<'a>) {
+            if !self.0 && format!("{:?}", kind.ty()).starts_with("TS") {
+                self.0 = true;
+            }
+        }
+    }
+    let mut f = Finder(false);
+    oxc_ast_visit::Visit::visit_program(&mut f, program);
+    f.0
+}
+
 struct Encoder<'s> {
     lines: LineIndex<'s>,
     src: &'s str,

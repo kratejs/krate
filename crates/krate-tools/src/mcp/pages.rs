@@ -354,9 +354,12 @@ pub fn page_detail(
             d.content = data.clone();
         }
         if want_ast {
-            // Go's kind-tagged AST document comes with the AfterParse port.
-            d.ast = None;
-            d.lossy_types = false;
+            let alloc = oxc_allocator::Allocator::default();
+            let ret = oxc_parser::Parser::new(&alloc, &data, oxc_span::SourceType::tsx()).parse();
+            if ret.diagnostics.is_empty() {
+                d.ast = Some(krate_frontend::astdoc::encode_program(&ret.program, &data));
+            }
+            d.lossy_types = krate_frontend::astdoc::drops_types(&ret.program);
         }
     }
     if let Ok(m) = read_manifest(&cfg.out_dir)

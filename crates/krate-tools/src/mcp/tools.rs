@@ -53,6 +53,13 @@ pub const PORTED: &[&str] = &[
     "run_task",
     "list_actions",
     "get_server_action_by_id",
+    "explain_page",
+    "why_hydrated",
+    "list_islands",
+    "why_in_bundle",
+    "get_page_metadata",
+    "get_rendered_html",
+    "render_preview",
 ];
 
 const LIST_IGNORE: &[&str] = &[
