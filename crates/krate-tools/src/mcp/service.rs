@@ -66,6 +66,8 @@ pub struct Service {
     progress: Value,
     /// Analysed source modules (Go's insightState).
     pub(super) modules: RefCell<super::analysis::ModuleCache>,
+    /// The workspace symbol index (Go's workspaceIndex).
+    pub(super) symbols: RefCell<super::symbols::SymbolIndex>,
 }
 
 const CONFIG_INPUTS: &[&str] = &[
@@ -158,6 +160,7 @@ impl Service {
             events: RefCell::new(Vec::new()),
             progress: Value::Null,
             modules: RefCell::default(),
+            symbols: RefCell::default(),
             root: opts.root,
         }
     }
@@ -250,6 +253,8 @@ impl Service {
             "get_page_metadata" => self.get_page_metadata(args),
             "get_rendered_html" => self.get_rendered_html(args),
             "render_preview" => self.render_preview(args),
+            "find_references" => self.find_references(args),
+            "workspace_symbols" => self.workspace_symbols(args),
             other => super::tools::error(format!(
                 "{other} is not implemented by krate-rs yet (ported tools: {})",
                 super::tools::PORTED.join(", ")

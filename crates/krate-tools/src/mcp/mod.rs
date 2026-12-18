@@ -27,6 +27,7 @@ mod policy;
 mod project;
 mod resources;
 mod service;
+mod symbols;
 mod tools;
 mod tx;
 

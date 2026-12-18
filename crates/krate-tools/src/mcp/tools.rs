@@ -60,6 +60,8 @@ pub const PORTED: &[&str] = &[
     "get_page_metadata",
     "get_rendered_html",
     "render_preview",
+    "find_references",
+    "workspace_symbols",
 ];
 
 const LIST_IGNORE: &[&str] = &[
