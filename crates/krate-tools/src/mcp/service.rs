@@ -37,12 +37,17 @@ struct CfgState {
 
 /// One workspace root: "" names the project itself.
 #[derive(Clone)]
+#[allow(dead_code, reason = "read by the workspace tools still to port")]
 pub struct WorkspaceRoot {
     pub name: String,
     pub path: PathBuf,
 }
 
 /// The tool service of one project.
+#[allow(
+    dead_code,
+    reason = "env, verbose and roots serve the tools still to port"
+)]
 pub struct Service {
     pub(super) root: PathBuf,
     pub(super) policy: Policy,
@@ -273,6 +278,7 @@ impl Service {
     }
 
     /// Go's reportProgress.
+    #[allow(dead_code, reason = "build, check and search tools still to port")]
     pub(super) fn report_progress(&self, progress: f64, total: f64, message: &str) {
         if self.progress.is_null() {
             return;
@@ -287,6 +293,7 @@ impl Service {
     }
 
     /// Go's logMessage.
+    #[allow(dead_code, reason = "build, check and dev tools still to port")]
     pub(super) fn log_message(&self, level: &str, message: &str) {
         self.events.borrow_mut().push((
             "notifications/message".into(),

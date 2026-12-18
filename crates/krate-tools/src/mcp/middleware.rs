@@ -269,11 +269,6 @@ impl Service {
         None
     }
 
-    /// The middleware file a project has (for get_project_metadata).
-    pub(super) fn middleware_file(&self) -> Option<String> {
-        self.scan_middleware().map(|m| m.file)
-    }
-
     pub(super) fn list_middleware(&self, a: &Value) -> ToolResult {
         let cfg = match self.config() {
             Ok(c) => c,

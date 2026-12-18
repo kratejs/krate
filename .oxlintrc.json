@@ -35,6 +35,7 @@
     "packages/native/hostchild/hostchild.mjs",
     "**/testdata/**",
     "crates/krate-bundler/assets/preact-render-to-string.js",
+    "crates/krate-tools/src/migrate/assets/**",
     "packages/benchmark/fixtures/**",
     "crates/*/tests/fixtures/**",
     "crates/krate-highlight/tests/corpus/**",

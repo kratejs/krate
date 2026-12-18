@@ -210,10 +210,10 @@ fn parse_unified_patch(text: &str) -> Result<Vec<PatchFile>, String> {
         if let (Some(h), Some(c)) = (hunk.take(), current.as_mut()) {
             c.hunks.push(h);
         }
-        if let Some(c) = current.take() {
-            if !(c.old_path.is_empty() && c.new_path.is_empty()) {
-                files.push(c);
-            }
+        if let Some(c) = current.take()
+            && !(c.old_path.is_empty() && c.new_path.is_empty())
+        {
+            files.push(c);
         }
     }
     let num = |s: Option<regex::Match<'_>>, d: usize| {
@@ -378,10 +378,9 @@ impl Service {
         };
         // A symlink must not lead out of the project.
         if let (Ok(real_root), Some(real)) = (std::fs::canonicalize(&self.root), deepest_real(&abs))
+            && !real.starts_with(&real_root)
         {
-            if !real.starts_with(&real_root) {
-                return Err(format!("invalid path (outside the project): {target}"));
-            }
+            return Err(format!("invalid path (outside the project): {target}"));
         }
         let rel = if clean == "." { ".".to_string() } else { clean };
         Ok((abs, rel))
@@ -503,10 +502,10 @@ impl Service {
         let try_base = |base: &str| -> String {
             for e in SOURCE_EXTS {
                 let cand = format!("{base}{e}");
-                if let Ok((abs, rel)) = self.resolve_project_path(&cand) {
-                    if abs.is_file() {
-                        return rel;
-                    }
+                if let Ok((abs, rel)) = self.resolve_project_path(&cand)
+                    && abs.is_file()
+                {
+                    return rel;
                 }
             }
             String::new()
@@ -1163,12 +1162,12 @@ impl Service {
                     return tx.stage_delete(&from_abs, &from_rel, &hash_string(&data));
                 }
                 let (abs, rel) = self.resolve_edit_target(&target)?;
-                if op != "create" {
-                    if let Some(prev) = tx.staged(&rel).map(str::to_string) {
-                        let out = batch_edit_content(m, &prev, &rel, i)?;
-                        validate_source(&rel, &out)?;
-                        return tx.restage(&rel, &out);
-                    }
+                if op != "create"
+                    && let Some(prev) = tx.staged(&rel).map(str::to_string)
+                {
+                    let out = batch_edit_content(m, &prev, &rel, i)?;
+                    validate_source(&rel, &out)?;
+                    return tx.restage(&rel, &out);
                 }
                 let original = match std::fs::read(&abs) {
                     Ok(d) => {

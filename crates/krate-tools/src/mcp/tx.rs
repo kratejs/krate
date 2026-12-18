@@ -369,19 +369,19 @@ impl<'p> Transaction<'p> {
             let f = &self.files[rel];
             let abs = self.root.join(rel);
             if f.delete {
-                if let Err(e) = std::fs::remove_file(&abs) {
-                    if e.kind() != std::io::ErrorKind::NotFound {
-                        rollback(i + 1);
-                        return Err(format!("deleting {rel}: {e}"));
-                    }
+                if let Err(e) = std::fs::remove_file(&abs)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    rollback(i + 1);
+                    return Err(format!("deleting {rel}: {e}"));
                 }
                 continue;
             }
-            if let Some(d) = abs.parent() {
-                if let Err(e) = std::fs::create_dir_all(d) {
-                    rollback(i + 1);
-                    return Err(format!("creating the directory for {rel}: {e}"));
-                }
+            if let Some(d) = abs.parent()
+                && let Err(e) = std::fs::create_dir_all(d)
+            {
+                rollback(i + 1);
+                return Err(format!("creating the directory for {rel}: {e}"));
             }
             let stage = tx_dir.join("stage").join(hash_string(rel));
             let _ = std::fs::remove_file(&abs);
