@@ -281,7 +281,7 @@ pub fn list_actions(root: &Path, out_dir: &Path) -> Result<Vec<ActionInfo>, Stri
         root.join(out_dir)
     };
     let mut files = Vec::new();
-    walk_dir(root, root, &out_abs, &mut files);
+    walk_dir(root, &out_abs, &mut files);
     files.sort();
     let mut out = Vec::new();
     let mut misplaced = Vec::new();
@@ -335,7 +335,7 @@ pub fn list_actions(root: &Path, out_dir: &Path) -> Result<Vec<ActionInfo>, Stri
     Ok(out)
 }
 
-fn walk_dir(root: &Path, dir: &Path, out_abs: &Path, files: &mut Vec<std::path::PathBuf>) {
+fn walk_dir(dir: &Path, out_abs: &Path, files: &mut Vec<std::path::PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
@@ -349,7 +349,7 @@ fn walk_dir(root: &Path, dir: &Path, out_abs: &Path, files: &mut Vec<std::path::
             if SKIP_DIRS.contains(&name.to_string_lossy().as_ref()) || p == out_abs {
                 continue;
             }
-            walk_dir(root, &p, out_abs, files);
+            walk_dir(&p, out_abs, files);
         } else if is_source_file(&p) {
             files.push(p);
         }

@@ -151,6 +151,10 @@ pub(super) fn arg_str(a: &Value, k: &str) -> String {
 }
 
 /// Go's requireString: a non-empty string argument, else invalid params.
+#[allow(
+    clippy::result_large_err,
+    reason = "the error is the tool result returned as is"
+)]
 pub(super) fn require_str(a: &Value, k: &str) -> Result<String, ToolResult> {
     match a.get(k) {
         Some(Value::String(s)) if !s.is_empty() => Ok(s.clone()),

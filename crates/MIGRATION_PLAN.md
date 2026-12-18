@@ -1684,8 +1684,24 @@ Method:
     jsx_inspect, jsx_edit, undo, create_file, delete_file, move_file
     (import rewrites), create_component, edit_file, apply_patch,
     batch_edit, get_config, list_api_routes, list_collections and
-    list_middleware (Go's matcher compiler on fancy-regex). Every write
-    goes through one transaction with backups for undo.
+    list_middleware (Go's matcher compiler on fancy-regex); since then
+    (39 of 64): list_routes, read_page, build, explain, impact and the
+    krate://graph resource (built pages now carry the files their
+    compilation read), list_changes, get_history, git_diff,
+    create_page, read_content, create_content, edit_content,
+    get_diagnostics, apply_fix, format_file, run_task (check now has
+    Go's result shape), list_actions and get_server_action_by_id (Go's
+    action discovery and IDs; krate-rs does not serve actions yet).
+    Every write goes through one transaction with backups for undo.
+    Intended differences: dependency lists name the project files the
+    compiler read (Go's esbuild metafile adds package.json and package
+    entries, and leaves loading.tsx and server-action modules out of
+    generateStaticParams pages); hashed script names and sizes differ
+    by principle 6; create_page validates content as Go's
+    GenerateTypes does but leaves .krate/types to the next build; parse
+    refusals list oxc's first error only. Check findings differ where
+    the built HTML differs (react-demo useId ids; unlabelled controls
+    Go reports on native-context, overlay-control and react-demo).
 - **Exit gate results (2026-12-18):**
   - jsx_edit: met. Go's 22 golden edits and 11 error cases pass
     unchanged, plus the inspect test.
@@ -1739,12 +1755,14 @@ Method:
   `bytes`, `tokio`, `getrandom` and `futures-core`, the versions
   krate-serve already links, so the binary gains no new crate.
   `fancy-regex` (already used by krate-highlight) for the middleware
-  matcher's ECMAScript-style patterns.
+  matcher's ECMAScript-style patterns. `krate-highlight` (workspace
+  crate) so read_content renders Markdown as the build does.
 
-- **Remaining for Stages 11 and 12 (in order):** the other 43 MCP tools
-  (Go's service.go read tools, tools_context, tools_page, tools_project,
-  tools_quality, tools_task, the dev server and browser tools, the
-  content tools), krate://graph and search_docs; metadata routes
+- **Remaining for Stages 11 and 12 (in order):** the other 25 MCP tools
+  (find_references and workspace_symbols walk Go's kind-tagged AST, so
+  they follow the AfterParse encoder; get_project_metadata, env_check,
+  bundle_report, compat_check; tools_page; tools_quality; the dev
+  server and browser tools; list_components) and search_docs; metadata routes
   (sitemap, robots, manifest, icon, opengraph-image, twitter-image) and
   internal/ogimage; serverless deploy output with Go's portable Node
   `server.mjs`; scene3d; AfterParse with Go's kind-tagged AST (which
