@@ -105,6 +105,34 @@ function syncLoading(doc) {
   if (next) document.getElementById('root').after(document.importNode(next, true));
 }
 
+// The next page's stylesheets are loaded before it is swapped in, so it is
+// laid out (and its scroll position restored) with its styles; those both
+// pages use stay. Returns `drop`, which removes the ones only the old page
+// uses, and `undo`, which removes the added ones (a cancelled navigation).
+async function syncStyles(doc) {
+  const have = [...document.head.querySelectorAll('link[data-krate-style]')];
+  const keep = new Set();
+  const added = [];
+  const loads = [];
+  for (const n of doc.head.querySelectorAll('link[data-krate-style]')) {
+    const old = have.find((h) => !keep.has(h) && h.getAttribute('href') === n.getAttribute('href'));
+    if (old) {
+      keep.add(old);
+      continue;
+    }
+    const l = document.importNode(n, true);
+    loads.push(new Promise((resolve) => { l.onload = l.onerror = resolve; }));
+    document.head.append(l);
+    keep.add(l);
+    added.push(l);
+  }
+  await Promise.all(loads);
+  return {
+    drop: () => { for (const h of have) if (!keep.has(h)) h.remove(); },
+    undo: () => { for (const l of added) l.remove(); },
+  };
+}
+
 // The next page's inline boot scripts (the keyboard and ARIA enhancer of
 // its CSS scopes) run as they would on a full load; each guards against
 // running twice.
@@ -174,14 +202,18 @@ async function navigate(url, push, key, opts = {}) {
     // A page with nothing to hydrate has no entry: it is swapped in as it is.
     const entry = page ? await import(page) : null;
     if (controller.signal.aborted || location.href !== (push ? origin : url.href)) return;
+    const styles = await syncStyles(doc);
+    if (controller.signal.aborted || location.href !== (push ? origin : url.href)) {
+      styles.undo();
+      return;
+    }
     mounted = push ? pushEntry(url, opts.replace) : key;
-    for (const link of document.head.querySelectorAll('link[data-krate-style]')) link.remove();
-    document.head.append(...doc.head.querySelectorAll('link[data-krate-style]'));
     document.title = doc.title;
     syncHead(doc);
     syncLoading(doc);
     endLoading();
     const active = swap(next, current.pathname !== url.pathname);
+    styles.drop();
     runBoot(doc);
     current = url;
     dispose = entry ? entry.mount() : () => {};

@@ -73,6 +73,8 @@ const about = await page.evaluate(() => ({
 await page.goBack();
 await page.waitForSelector('#b');
 await page.waitForFunction(() => scrollY > 0, null, { timeout: 2000 }).catch(() => {});
+// Late styles would shift the page under the restored position.
+await page.waitForTimeout(400);
 const back = await page.evaluate(() => ({
   path: location.pathname,
   client: window.__kept === true,

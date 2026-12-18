@@ -227,6 +227,7 @@ fn router_loads_after_the_page_and_navigates() {
         &root,
         "src/pages/index.tsx",
         r#"import { createSignal } from '@krate/runtime';
+import './home.css';
 export default function Page() {
   const [n, setN] = createSignal(0);
   return (
@@ -239,6 +240,13 @@ export default function Page() {
   );
 }
 "#,
+    );
+    // Only the home page's stylesheet: navigating back must not lay the
+    // page out (and restore its scroll) before the sheet applies.
+    write(
+        &root,
+        "src/pages/home.css",
+        "#b { display: block; height: 300px; }\n",
     );
     write(
         &root,
