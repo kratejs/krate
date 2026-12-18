@@ -478,14 +478,15 @@ impl Service {
             }
         }
 
-        let reason = |kind: &str, name: &str, line: usize, col: usize, detail: String| HydrationReason {
-            kind: kind.into(),
-            name: name.into(),
-            file: rel.to_string(),
-            line,
-            col,
-            detail,
-        };
+        let reason =
+            |kind: &str, name: &str, line: usize, col: usize, detail: String| HydrationReason {
+                kind: kind.into(),
+                name: name.into(),
+                file: rel.to_string(),
+                line,
+                col,
+                detail,
+            };
         let mut reasons = Vec::new();
         let mut jsx = Vec::new();
         walk(&doc, &mut |n| {
@@ -516,9 +517,25 @@ impl Service {
                         let b = name.as_bytes();
                         if name.starts_with("client:") {
                             directive = name.to_string();
-                            reasons.push(reason("island-directive", name, al, ac, format!("on <{tag}>")));
-                        } else if lower && b.len() > 2 && name.starts_with("on") && b[2].is_ascii_uppercase() {
-                            reasons.push(reason("event-handler", name, al, ac, format!("on <{tag}>")));
+                            reasons.push(reason(
+                                "island-directive",
+                                name,
+                                al,
+                                ac,
+                                format!("on <{tag}>"),
+                            ));
+                        } else if lower
+                            && b.len() > 2
+                            && name.starts_with("on")
+                            && b[2].is_ascii_uppercase()
+                        {
+                            reasons.push(reason(
+                                "event-handler",
+                                name,
+                                al,
+                                ac,
+                                format!("on <{tag}>"),
+                            ));
                         }
                     }
                     if first.is_some_and(|b| b.is_ascii_uppercase()) || tag.contains('.') {
@@ -547,7 +564,9 @@ impl Service {
 
     /// The _layout files that wrap a page source, outermost first.
     pub(super) fn layout_chain(&self, page_rel: &str) -> Vec<String> {
-        let Ok(cfg) = self.config() else { return Vec::new() };
+        let Ok(cfg) = self.config() else {
+            return Vec::new();
+        };
         let pages_rel = self.rel_to_root(Path::new(&cfg.pages_dir));
         if pages_rel.is_empty() || !page_rel.starts_with(&format!("{pages_rel}/")) {
             return Vec::new();
@@ -589,7 +608,9 @@ impl Service {
             if g.modules.contains_key(e) {
                 continue;
             }
-            let Ok(mi) = self.analyze_module(e) else { continue };
+            let Ok(mi) = self.analyze_module(e) else {
+                continue;
+            };
             g.modules.insert(e.clone(), mi);
             g.order.push(e.clone());
             g.parent.insert(e.clone(), String::new());
@@ -612,7 +633,9 @@ impl Service {
                             g.truncated = true;
                             continue;
                         }
-                        let Ok(mi) = self.analyze_module(&imp.resolved) else { continue };
+                        let Ok(mi) = self.analyze_module(&imp.resolved) else {
+                            continue;
+                        };
                         g.modules.insert(imp.resolved.clone(), mi);
                         g.parent.insert(imp.resolved.clone(), cur.clone());
                         g.order.push(imp.resolved.clone());

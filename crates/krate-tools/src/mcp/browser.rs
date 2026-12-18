@@ -60,15 +60,23 @@ fn serve_one(root: &Path, mut stream: TcpStream) {
     }
     let target = line.split_whitespace().nth(1).unwrap_or("/");
     let path = target.split(['?', '#']).next().unwrap_or("/");
-    let rel = krate_config::paths::clean(&percent_decode(path).trim_start_matches('/').to_string());
-    let mut file = if rel == "." { root.to_path_buf() } else { root.join(&rel) };
+    let rel = krate_config::paths::clean(percent_decode(path).trim_start_matches('/'));
+    let mut file = if rel == "." {
+        root.to_path_buf()
+    } else {
+        root.join(&rel)
+    };
     let escapes = rel == ".." || rel.starts_with("../");
     if file.is_dir() {
         file = file.join("index.html");
     }
     let (status, body, ctype) = match std::fs::read(&file) {
         Ok(b) if !escapes => ("200 OK", b, content_type(&file)),
-        _ => ("404 Not Found", b"404 page not found\n".to_vec(), "text/plain; charset=utf-8"),
+        _ => (
+            "404 Not Found",
+            b"404 page not found\n".to_vec(),
+            "text/plain; charset=utf-8",
+        ),
     };
     let _ = write!(
         stream,
@@ -156,7 +164,9 @@ impl Service {
         let timeout = clamp_int(a, "timeoutMs", 20000, 90000);
         self.report_progress(0.0, 1.0, "driving the browser");
         if which("node").is_none() {
-            return error("node is not installed; the browser tools need Node.js and a Playwright install in the project (npm i -D playwright && npx playwright install chromium)");
+            return error(
+                "node is not installed; the browser tools need Node.js and a Playwright install in the project (npm i -D playwright && npx playwright install chromium)",
+            );
         }
         let mut _server = None;
         let (base, source) = if let Some(rec) = self.find_dev_server() {
@@ -178,7 +188,9 @@ impl Service {
                 Err(e) => return error(e.to_string()),
             }
         } else {
-            return error("nothing to open: no dev server is running and there is no build output; use dev_server (start) or build");
+            return error(
+                "nothing to open: no dev server is running and there is no build output; use dev_server (start) or build",
+            );
         };
         let mut route = arg_str(a, "route");
         if route.is_empty() {
@@ -213,7 +225,9 @@ impl Service {
             Err((why, t)) => (t, false, why),
         };
         let Some(idx) = text.rfind("KRATE_RESULT ") else {
-            let msg = super::pagetools::truncate_text(text.trim(), 2000).0.to_string();
+            let msg = super::pagetools::truncate_text(text.trim(), 2000)
+                .0
+                .to_string();
             if !ok {
                 return error(format!("browser script failed: {err}\n{msg}"));
             }
@@ -226,7 +240,9 @@ impl Service {
             };
         self.report_progress(1.0, 1.0, "browser done");
         if res.get("missing").and_then(Value::as_str) == Some("playwright") {
-            return error("Playwright is not installed in this project. Install it once with `npm i -D playwright && npx playwright install chromium`, then retry. The browser tools use the project's own install; Krate bundles no browser.");
+            return error(
+                "Playwright is not installed in this project. Install it once with `npm i -D playwright && npx playwright install chromium`, then retry. The browser tools use the project's own install; Krate bundles no browser.",
+            );
         }
         if let Some(le) = res.get("launchError").and_then(Value::as_str) {
             return error(format!(

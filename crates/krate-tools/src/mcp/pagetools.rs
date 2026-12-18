@@ -154,10 +154,7 @@ impl Service {
     }
 
     pub(super) fn out_dir_abs(&self) -> PathBuf {
-        let out = self
-            .config()
-            .map(|c| c.out_dir.clone())
-            .unwrap_or_default();
+        let out = self.config().map(|c| c.out_dir.clone()).unwrap_or_default();
         let p = Path::new(&out);
         let abs = if p.is_absolute() {
             p.to_path_buf()
@@ -206,10 +203,7 @@ impl Service {
             .split('#')
             .next()
             .unwrap_or("");
-        let bp = self
-            .config()
-            .map(|c| c.base_url_path())
-            .unwrap_or_default();
+        let bp = self.config().map(|c| c.base_url_path()).unwrap_or_default();
         if !bp.is_empty() {
             u = u.strip_prefix(bp.as_str()).unwrap_or(u);
         }
@@ -365,10 +359,7 @@ impl Service {
             return error(format!("cannot read {}", p.source));
         };
         let islands = self.islands_of(&g);
-        let hydrating = islands
-            .iter()
-            .filter(|i| i.typ != "package-island")
-            .count();
+        let hydrating = islands.iter().filter(|i| i.typ != "package-island").count();
         let mut tiers: BTreeMap<String, i64> = BTreeMap::new();
         for m in g.modules.values() {
             *tiers.entry(m.tier.clone()).or_default() += 1;
@@ -424,7 +415,11 @@ impl Service {
                     ("tierSource", json!(page.tier_source)),
                     (
                         "exports",
-                        if page.parsed { json!(page.exports) } else { Value::Null },
+                        if page.parsed {
+                            json!(page.exports)
+                        } else {
+                            Value::Null
+                        },
                     ),
                     ("parseError", json!(page.parse_error)),
                 ]),
@@ -885,10 +880,8 @@ impl Service {
             .map(|i| json!({"src": i.src, "alt": i.alt, "hasAlt": i.has_alt}))
             .collect();
         let heads: Vec<_> = info.headings.iter().take(limit).cloned().collect();
-        let (text, cut) = truncate_text(
-            &info.text,
-            clamp_int(a, "textChars", 1500, 20000) as usize,
-        );
+        let (text, cut) =
+            truncate_text(&info.text, clamp_int(a, "textChars", 1500, 20000) as usize);
         let landmarks = if info.landmarks.is_empty() {
             Value::Null
         } else {

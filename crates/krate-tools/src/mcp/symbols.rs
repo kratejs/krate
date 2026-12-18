@@ -94,7 +94,9 @@ fn split_search_lines(s: &str) -> Vec<String> {
 }
 
 fn walk_files(dir: &Path, root: &Path, out: &mut Vec<(String, std::path::PathBuf)>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut entries: Vec<_> = rd.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
@@ -106,7 +108,9 @@ fn walk_files(dir: &Path, root: &Path, out: &mut Vec<(String, std::path::PathBuf
             }
             continue;
         }
-        let Ok(rel) = p.strip_prefix(root) else { continue };
+        let Ok(rel) = p.strip_prefix(root) else {
+            continue;
+        };
         let rel = rel.to_string_lossy().replace('\\', "/");
         if symbol_file_kind(&rel) {
             out.push((rel, p));
@@ -145,7 +149,14 @@ fn s(v: &Value) -> &str {
 }
 
 impl Collector<'_> {
-    fn push(&mut self, name: &str, kind: &str, symbol_kind: &str, (line, col): (usize, usize), source: &str) {
+    fn push(
+        &mut self,
+        name: &str,
+        kind: &str,
+        symbol_kind: &str,
+        (line, col): (usize, usize),
+        source: &str,
+    ) {
         self.occ.push(Occurrence {
             name: name.to_string(),
             kind: kind.into(),
@@ -221,7 +232,9 @@ impl Collector<'_> {
                             let name = s(&d["name"]);
                             if !name.is_empty() && name != "{...}" {
                                 let kind = match s(&d["init"]["kind"]) {
-                                    "ArrowFn" if d["init"]["function"].as_bool() == Some(true) => "function",
+                                    "ArrowFn" if d["init"]["function"].as_bool() == Some(true) => {
+                                        "function"
+                                    }
                                     "ClassExpr" => "class",
                                     _ => "variable",
                                 };
@@ -275,7 +288,9 @@ impl SymbolIndex {
             let mut files = Vec::new();
             walk_files(path, path, &mut files);
             for (rel, abs) in files {
-                let Ok(meta) = std::fs::metadata(&abs) else { continue };
+                let Ok(meta) = std::fs::metadata(&abs) else {
+                    continue;
+                };
                 let key = (name.clone(), rel.clone());
                 seen.insert(key.clone());
                 let mtime = meta.modified().ok();
@@ -286,7 +301,9 @@ impl SymbolIndex {
                     stats.reused += 1;
                     continue;
                 }
-                let Ok(data) = std::fs::read(&abs) else { continue };
+                let Ok(data) = std::fs::read(&abs) else {
+                    continue;
+                };
                 let occ = match parse_symbol_file(name, &rel, &String::from_utf8_lossy(&data)) {
                     Ok(o) => {
                         stats.parsed += 1;
@@ -392,7 +409,9 @@ impl Service {
             context: Vec::new(),
         };
         let abs = self.workspace_path(&occ.root).join(&occ.path);
-        let Ok(data) = std::fs::read(&abs) else { return m };
+        let Ok(data) = std::fs::read(&abs) else {
+            return m;
+        };
         let lines = split_search_lines(&String::from_utf8_lossy(&data));
         if occ.line > 0 && occ.line <= lines.len() {
             m.text = lines[occ.line - 1].clone();
@@ -531,7 +550,14 @@ impl Service {
             ("symbols", json!(page)),
             ("total", json!(total)),
             ("truncated", json!(end < total)),
-            ("nextCursor", json!(if end < total { encode_cursor(end) } else { String::new() })),
+            (
+                "nextCursor",
+                json!(if end < total {
+                    encode_cursor(end)
+                } else {
+                    String::new()
+                }),
+            ),
             ("roots", json!(roots)),
             ("index", json!(stats)),
         ]))

@@ -1495,9 +1495,8 @@ pub fn write_route_types(
         if std::fs::read_to_string(path).is_ok_and(|old| old == text) {
             return Ok(());
         }
-        precompress::write_atomic(path, text.as_bytes()).map_err(|e| {
-            std::io::Error::new(e.kind(), format!("writing {}: {e}", path.display()))
-        })
+        precompress::write_atomic(path, text.as_bytes())
+            .map_err(|e| std::io::Error::new(e.kind(), format!("writing {}: {e}", path.display())))
     };
     let types_dir = root.join(".krate/types");
     let routes_dts = types_dir.join("routes.d.ts");

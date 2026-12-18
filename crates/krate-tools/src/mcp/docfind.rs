@@ -50,7 +50,8 @@ fn stop_words() -> &'static HashSet<String> {
 }
 
 fn trim_word(w: &str) -> String {
-    w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()
+    w.trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase()
 }
 
 /// RAKE over one fragment (the rake crate's run_fragments): phrases split
@@ -110,7 +111,11 @@ fn rake(text: &str, sw: &HashSet<String>) -> Vec<(String, f64)> {
 fn within_one_edit(a: &str, b: &str) -> bool {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
-    let (s, l) = if a.len() <= b.len() { (&a, &b) } else { (&b, &a) };
+    let (s, l) = if a.len() <= b.len() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
     if l.len() - s.len() > 1 {
         return false;
     }
@@ -171,7 +176,11 @@ impl Index {
                 ds.into_iter().map(|(d, s)| (d, s as u8)).collect()
             })
             .collect();
-        Index { docs, keywords, postings }
+        Index {
+            docs,
+            keywords,
+            postings,
+        }
     }
 
     /// The best pages for a query, best first.
@@ -207,11 +216,20 @@ fn strip_leading_title(body: &str, title: &str) -> String {
         return body.to_string();
     }
     let mut lines = body.split('\n');
-    let first = lines.next().unwrap_or("").trim().trim_start_matches('#').trim();
+    let first = lines
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('#')
+        .trim();
     if !first.eq_ignore_ascii_case(title) && first.to_lowercase() != title.to_lowercase() {
         return body.to_string();
     }
-    lines.collect::<Vec<_>>().join("\n").trim_start_matches('\n').to_string()
+    lines
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim_start_matches('\n')
+        .to_string()
 }
 
 fn list(m: &krate_markdown::Map, key: &str) -> Vec<String> {
@@ -234,7 +252,8 @@ pub(super) fn index() -> &'static Index {
                     .filter(|t| !t.is_empty())
                     .unwrap_or_else(|| super::projtools::path_to_title(&d.slug));
                 let html = doc.html(&cfg, &krate_markdown::NoHost);
-                let plain = krate_markdown::escape::unescape_html(&krate_build::docs::strip_html(&html));
+                let plain =
+                    krate_markdown::escape::unescape_html(&krate_build::docs::strip_html(&html));
                 let tags = list(&fm, "tags");
                 let categories = list(&fm, "categories");
                 let mut extra: Vec<String> = Vec::new();
@@ -254,7 +273,10 @@ pub(super) fn index() -> &'static Index {
                 let body = if extra.is_empty() {
                     plain.clone()
                 } else {
-                    std::iter::once(plain.clone()).chain(extra).collect::<Vec<_>>().join(" ")
+                    std::iter::once(plain.clone())
+                        .chain(extra)
+                        .collect::<Vec<_>>()
+                        .join(" ")
                 };
                 SearchDoc {
                     href: krate_build::docs::page_url(&d.slug),
@@ -303,7 +325,10 @@ impl Service {
                 ("title", json!(d.title)),
                 ("offset", json!(offset)),
                 ("totalChars", json!(body.len())),
-                ("content", json!(body[offset..end].iter().collect::<String>())),
+                (
+                    "content",
+                    json!(body[offset..end].iter().collect::<String>()),
+                ),
             ];
             if end < body.len() {
                 out.push(("nextOffset", json!(end)));
@@ -312,9 +337,16 @@ impl Service {
         }
         let query = arg_str(a, "query").trim().to_string();
         if query.is_empty() {
-            return error("provide query (words to search for) or slug (a page from an earlier result)");
+            return error(
+                "provide query (words to search for) or slug (a page from an earlier result)",
+            );
         }
-        let limit = a.get("limit").and_then(Value::as_f64).filter(|v| *v > 0.0).map_or(8, |v| v as usize).min(50);
+        let limit = a
+            .get("limit")
+            .and_then(Value::as_f64)
+            .filter(|v| *v > 0.0)
+            .map_or(8, |v| v as usize)
+            .min(50);
         let max_chars = a
             .get("maxChars")
             .and_then(Value::as_f64)
@@ -332,7 +364,10 @@ impl Service {
             h.insert("slug".into(), json!(d.slug));
             h.insert("path".into(), json!(d.href));
             h.insert("resource".into(), json!(format!("krate://docs/{}", d.slug)));
-            h.insert("excerpt".into(), json!(super::projtools::excerpt(&d.text, &query, max_chars)));
+            h.insert(
+                "excerpt".into(),
+                json!(super::projtools::excerpt(&d.text, &query, max_chars)),
+            );
             if full && budget > 0 {
                 let (c, cut) = clip_chars(&d.text, DOCS_FULL_PER_HIT.min(budget as usize));
                 budget -= c.chars().count() as i64;
@@ -355,7 +390,10 @@ impl Service {
         }
         let mut out = vec![("query", json!(query)), ("results", json!(hits))];
         if truncated {
-            out.push(("hint", json!("Long pages are cut; read one whole page with search_docs {slug, offset}.")));
+            out.push((
+                "hint",
+                json!("Long pages are cut; read one whole page with search_docs {slug, offset}."),
+            ));
         }
         json_result(go_map(out))
     }

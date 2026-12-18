@@ -315,6 +315,8 @@ pub(super) fn split_html(doc: &str) -> (String, String) {
     {
         head = doc[hs..he + "</head>".len()].to_string();
     }
-    let body = low.find("<body").map_or(String::new(), |bs| doc[bs..].to_string());
+    let body = low
+        .find("<body")
+        .map_or(String::new(), |bs| doc[bs..].to_string());
     (head, body)
 }

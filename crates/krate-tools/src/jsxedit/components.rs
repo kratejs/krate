@@ -37,9 +37,13 @@ pub struct ComponentInfo {
     pub usages: usize,
 }
 
+/// An import of a file: (specifier, default, named (local, remote),
+/// namespace).
+type ImportOf = (String, String, Vec<(String, String)>, String);
+
 struct Parsed {
     comps: Vec<ComponentInfo>,
-    imports: Vec<(String, String, Vec<(String, String)>, String)>,
+    imports: Vec<ImportOf>,
     tags: Vec<String>,
 }
 
@@ -54,7 +58,9 @@ pub fn components(
     let mut out: Vec<ComponentInfo> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     for (path, src) in files {
-        let Some(p) = parse_file(path, src) else { continue };
+        let Some(p) = parse_file(path, src) else {
+            continue;
+        };
         for c in &p.comps {
             index.insert(format!("{path}#{}", c.export), out.len());
             out.push(c.clone());
@@ -82,8 +88,14 @@ pub fn components(
                 }
             }
             if !namespace.is_empty() {
-                for c in out.iter().filter(|c| c.file == target && c.export != "default") {
-                    bind.insert(format!("{namespace}.{}", c.export), index[&format!("{target}#{}", c.export)]);
+                for c in out
+                    .iter()
+                    .filter(|c| c.file == target && c.export != "default")
+                {
+                    bind.insert(
+                        format!("{namespace}.{}", c.export),
+                        index[&format!("{target}#{}", c.export)],
+                    );
                 }
             }
         }
@@ -98,7 +110,11 @@ pub fn components(
 
 fn point(src: &str, off: usize) -> Point {
     let (line, col) = line_col_utf16(src, off);
-    Point { line, col, offset: off }
+    Point {
+        line,
+        col,
+        offset: off,
+    }
 }
 
 struct Decl<'a, 'b> {
@@ -123,7 +139,12 @@ fn fn_of<'a, 'b>(e: Option<&'b Expression<'a>>) -> Option<FnRef<'a, 'b>> {
     }
 }
 
-fn add<'a, 'b>(decls: &mut Vec<Decl<'a, 'b>>, exports: &mut HashMap<String, String>, d: Decl<'a, 'b>, export: &str) {
+fn add<'a, 'b>(
+    decls: &mut Vec<Decl<'a, 'b>>,
+    exports: &mut HashMap<String, String>,
+    d: Decl<'a, 'b>,
+    export: &str,
+) {
     if !d.name.starts_with(|c: char| c.is_ascii_uppercase()) {
         return;
     }
@@ -133,15 +154,21 @@ fn add<'a, 'b>(decls: &mut Vec<Decl<'a, 'b>>, exports: &mut HashMap<String, Stri
     decls.push(d);
 }
 
-type VarDecl<'a, 'b> = (String, Option<&'b Expression<'a>>, Option<&'b TSTypeAnnotation<'a>>);
+type VarDecl<'a, 'b> = (
+    String,
+    Option<&'b Expression<'a>>,
+    Option<&'b TSTypeAnnotation<'a>>,
+);
 
 fn var_decls<'a, 'b>(v: &'b VariableDeclaration<'a>) -> Vec<VarDecl<'a, 'b>> {
     v.declarations
         .iter()
         .filter_map(|d| match &d.id {
-            BindingPattern::BindingIdentifier(id) => {
-                Some((id.name.to_string(), d.init.as_ref(), d.type_annotation.as_deref()))
-            }
+            BindingPattern::BindingIdentifier(id) => Some((
+                id.name.to_string(),
+                d.init.as_ref(),
+                d.type_annotation.as_deref(),
+            )),
             _ => None,
         })
         .collect()
@@ -161,13 +188,33 @@ fn parse_file(path: &str, src: &str) -> Option<Parsed> {
         match st {
             Statement::FunctionDeclaration(f) => {
                 if let Some(id) = &f.id {
-                    add(&mut decls, &mut exports, Decl { name: id.name.to_string(), offset: f.span.start, func: FnRef::Function(f), annotation: None }, "");
+                    add(
+                        &mut decls,
+                        &mut exports,
+                        Decl {
+                            name: id.name.to_string(),
+                            offset: f.span.start,
+                            func: FnRef::Function(f),
+                            annotation: None,
+                        },
+                        "",
+                    );
                 }
             }
             Statement::VariableDeclaration(v) => {
                 for (name, init, ann) in var_decls(v) {
                     if let Some(func) = fn_of(init) {
-                        add(&mut decls, &mut exports, Decl { name, offset: v.span.start, func, annotation: ann }, "");
+                        add(
+                            &mut decls,
+                            &mut exports,
+                            Decl {
+                                name,
+                                offset: v.span.start,
+                                func,
+                                annotation: ann,
+                            },
+                            "",
+                        );
                     }
                 }
             }
@@ -175,14 +222,34 @@ fn parse_file(path: &str, src: &str) -> Option<Parsed> {
                 Declaration::FunctionDeclaration(f) => {
                     if let Some(id) = &f.id {
                         let n = id.name.to_string();
-                        add(&mut decls, &mut exports, Decl { name: n.clone(), offset: e.span.start, func: FnRef::Function(f), annotation: None }, &n);
+                        add(
+                            &mut decls,
+                            &mut exports,
+                            Decl {
+                                name: n.clone(),
+                                offset: e.span.start,
+                                func: FnRef::Function(f),
+                                annotation: None,
+                            },
+                            &n,
+                        );
                     }
                 }
                 Declaration::VariableDeclaration(v) => {
                     for (name, init, ann) in var_decls(v) {
                         if let Some(func) = fn_of(init) {
                             let n = name.clone();
-                            add(&mut decls, &mut exports, Decl { name, offset: e.span.start, func, annotation: ann }, &n);
+                            add(
+                                &mut decls,
+                                &mut exports,
+                                Decl {
+                                    name,
+                                    offset: e.span.start,
+                                    func,
+                                    annotation: ann,
+                                },
+                                &n,
+                            );
                         }
                     }
                 }
@@ -191,11 +258,23 @@ fn parse_file(path: &str, src: &str) -> Option<Parsed> {
             Statement::ExportDefaultDeclaration(e) => match &e.declaration {
                 ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
                     if let Some(id) = &f.id {
-                        add(&mut decls, &mut exports, Decl { name: id.name.to_string(), offset: e.span.start, func: FnRef::Function(f), annotation: None }, "default");
+                        add(
+                            &mut decls,
+                            &mut exports,
+                            Decl {
+                                name: id.name.to_string(),
+                                offset: e.span.start,
+                                func: FnRef::Function(f),
+                                annotation: None,
+                            },
+                            "default",
+                        );
                     }
                 }
                 other => {
-                    if let Some(Expression::Identifier(id)) = other.as_expression().map(Expression::without_parentheses) {
+                    if let Some(Expression::Identifier(id)) =
+                        other.as_expression().map(Expression::without_parentheses)
+                    {
                         exports.insert(id.name.to_string(), "default".into());
                     }
                 }
@@ -214,11 +293,18 @@ fn parse_file(path: &str, src: &str) -> Option<Parsed> {
                 let mut named = Vec::new();
                 for s in i.specifiers.iter().flatten() {
                     match s {
-                        ImportDeclarationSpecifier::ImportDefaultSpecifier(d) => default = d.local.name.to_string(),
-                        ImportDeclarationSpecifier::ImportNamespaceSpecifier(n) => ns = n.local.name.to_string(),
+                        ImportDeclarationSpecifier::ImportDefaultSpecifier(d) => {
+                            default = d.local.name.to_string()
+                        }
+                        ImportDeclarationSpecifier::ImportNamespaceSpecifier(n) => {
+                            ns = n.local.name.to_string()
+                        }
                         ImportDeclarationSpecifier::ImportSpecifier(s) => {
                             if !s.import_kind.is_type() {
-                                named.push((s.local.name.to_string(), s.imported.name().to_string()));
+                                named.push((
+                                    s.local.name.to_string(),
+                                    s.imported.name().to_string(),
+                                ));
                             }
                         }
                     }
@@ -232,7 +318,9 @@ fn parse_file(path: &str, src: &str) -> Option<Parsed> {
     let types = TypeDecls::of(prog);
     let mut comps = Vec::new();
     for d in &decls {
-        let Some(export) = exports.get(&d.name) else { continue };
+        let Some(export) = exports.get(&d.name) else {
+            continue;
+        };
         if !renders_jsx(d.func) {
             continue;
         }
@@ -263,7 +351,11 @@ fn parse_file(path: &str, src: &str) -> Option<Parsed> {
     }
     let mut tags = Tags(Vec::new(), src);
     tags.visit_program(prog);
-    Some(Parsed { comps, imports, tags: tags.0 })
+    Some(Parsed {
+        comps,
+        imports,
+        tags: tags.0,
+    })
 }
 
 fn text(src: &str, span: oxc_span::Span) -> &str {
@@ -317,7 +409,10 @@ struct TypeDecls<'a, 'b> {
 
 impl<'a, 'b> TypeDecls<'a, 'b> {
     fn of(prog: &'b Program<'a>) -> Self {
-        let mut t = TypeDecls { interfaces: HashMap::new(), aliases: HashMap::new() };
+        let mut t = TypeDecls {
+            interfaces: HashMap::new(),
+            aliases: HashMap::new(),
+        };
         for st in &prog.body {
             let decl = match st {
                 Statement::ExportDeclaration(e) => Some(&e.declaration),
@@ -353,7 +448,12 @@ impl<'a, 'b> TypeDecls<'a, 'b> {
         Some(self.members_of(src, &a.type_annotation, depth + 1))
     }
 
-    fn heritage(&self, src: &str, h: &TSInterfaceHeritage<'_>, depth: usize) -> (Vec<Prop>, Vec<String>) {
+    fn heritage(
+        &self,
+        src: &str,
+        h: &TSInterfaceHeritage<'_>,
+        depth: usize,
+    ) -> (Vec<Prop>, Vec<String>) {
         if depth > 4 {
             return (Vec::new(), Vec::new());
         }
@@ -388,7 +488,9 @@ impl<'a, 'b> TypeDecls<'a, 'b> {
                     unresolved.extend(u);
                 }
             }
-            TSType::TSParenthesizedType(p) => return self.members_of(src, &p.type_annotation, depth),
+            TSType::TSParenthesizedType(p) => {
+                return self.members_of(src, &p.type_annotation, depth);
+            }
             TSType::TSTypeReference(r) => {
                 let full = text(src, r.span).trim().to_string();
                 let simple = match &r.type_name {
@@ -421,7 +523,9 @@ fn object_members(src: &str, members: &[TSSignature<'_>]) -> Vec<Prop> {
             TSSignature::TSPropertySignature(p) => {
                 let name = match &p.key {
                     PropertyKey::StaticIdentifier(id) => id.name.to_string(),
-                    PropertyKey::StaticStringLiteral(s) => s.value.as_str().unwrap_or("").to_string(),
+                    PropertyKey::StaticStringLiteral(s) => {
+                        s.value.as_str().unwrap_or("").to_string()
+                    }
                     other => text(src, other.span()).to_string(),
                 };
                 let (typ, options) = match &p.type_annotation {
@@ -432,7 +536,12 @@ fn object_members(src: &str, members: &[TSSignature<'_>]) -> Vec<Prop> {
                     None => (String::new(), Vec::new()),
                 };
                 if !name.is_empty() {
-                    out.push(Prop { name, typ, optional: p.optional, options });
+                    out.push(Prop {
+                        name,
+                        typ,
+                        optional: p.optional,
+                        options,
+                    });
                 }
             }
             TSSignature::TSMethodSignature(ms) => {
@@ -441,8 +550,17 @@ fn object_members(src: &str, members: &[TSSignature<'_>]) -> Vec<Prop> {
                     other => text(src, other.span()).to_string(),
                 };
                 let start = ms.params.span.start as usize;
-                let typ = src[start..ms.span.end as usize].trim().trim_end_matches([';', ',']).trim().to_string();
-                out.push(Prop { name, typ, optional: ms.optional, options: Vec::new() });
+                let typ = src[start..ms.span.end as usize]
+                    .trim()
+                    .trim_end_matches([';', ','])
+                    .trim()
+                    .to_string();
+                out.push(Prop {
+                    name,
+                    typ,
+                    optional: ms.optional,
+                    options: Vec::new(),
+                });
             }
             _ => {}
         }
@@ -460,7 +578,12 @@ fn string_union(ty: &TSType<'_>) -> Vec<String> {
         _ => None,
     };
     match ty {
-        TSType::TSUnionType(u) => u.types.iter().map(lit).collect::<Option<Vec<_>>>().unwrap_or_default(),
+        TSType::TSUnionType(u) => u
+            .types
+            .iter()
+            .map(lit)
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default(),
         other => lit(other).into_iter().collect(),
     }
 }

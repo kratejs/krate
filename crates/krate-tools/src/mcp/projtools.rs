@@ -16,8 +16,21 @@ use super::service::Service;
 use super::tools::{ToolResult, error, go_map, json_result, require_str};
 
 const BUILTIN_ENV: &[&str] = &[
-    "NODE_ENV", "MODE", "DEV", "PROD", "BASE_URL", "SSR", "KRATE_ENV", "PORT", "HOME", "PATH",
-    "PWD", "CI", "TZ", "LANG", "HOSTNAME",
+    "NODE_ENV",
+    "MODE",
+    "DEV",
+    "PROD",
+    "BASE_URL",
+    "SSR",
+    "KRATE_ENV",
+    "PORT",
+    "HOME",
+    "PATH",
+    "PWD",
+    "CI",
+    "TZ",
+    "LANG",
+    "HOSTNAME",
 ];
 
 fn is_script_file(p: &str) -> bool {
@@ -84,7 +97,11 @@ fn env_reads(rel: &str, src: &str) -> Vec<(String, u32)> {
     let st = oxc_span::SourceType::from_path(rel)
         .unwrap_or_default()
         .with_module(true);
-    let st = if st.is_typescript() && rel.ends_with(".ts") { st } else { st.with_jsx(true) };
+    let st = if st.is_typescript() && rel.ends_with(".ts") {
+        st
+    } else {
+        st.with_jsx(true)
+    };
     let ret = oxc_parser::Parser::new(&alloc, src, st).parse();
     let mut v = V(Vec::new());
     v.visit_program(&ret.program);
@@ -115,7 +132,10 @@ struct Use {
     declared: bool,
     #[serde(rename = "setInShell")]
     set_in_shell: bool,
-    #[serde(rename = "inClientTierCode", skip_serializing_if = "std::ops::Not::not")]
+    #[serde(
+        rename = "inClientTierCode",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
     client_tier: bool,
     public: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -201,7 +221,11 @@ fn is_pkg_char(c: u8) -> bool {
 impl Service {
     fn public_env_name(&self, name: &str) -> bool {
         self.config()
-            .map(|c| c.public_env_prefixes().iter().any(|p| name.starts_with(p.as_str())))
+            .map(|c| {
+                c.public_env_prefixes()
+                    .iter()
+                    .any(|p| name.starts_with(p.as_str()))
+            })
             .unwrap_or(false)
     }
 
@@ -240,7 +264,9 @@ impl Service {
             if e.path().is_dir() || !(n == ".env" || n.starts_with(".env.")) {
                 continue;
             }
-            let Ok(data) = std::fs::read(e.path()) else { continue };
+            let Ok(data) = std::fs::read(e.path()) else {
+                continue;
+            };
             if data.len() > 1 << 20 {
                 continue;
             }
@@ -272,7 +298,9 @@ impl Service {
         .to_vec();
         let mut seen: BTreeSet<String> = BTreeSet::new();
         for r in ["src", "api", "server", "lib", "app", "pages", "src/api"] {
-            let Ok((abs, _)) = self.resolve_project_path(r) else { continue };
+            let Ok((abs, _)) = self.resolve_project_path(r) else {
+                continue;
+            };
             let mut found = Vec::new();
             collect_scripts(&abs, &mut found);
             for p in found {
@@ -288,12 +316,18 @@ impl Service {
             if self.policy.denied(rel) {
                 continue;
             }
-            let Ok((abs, _)) = self.resolve_project_path(rel) else { continue };
-            let Ok(meta) = std::fs::metadata(&abs) else { continue };
+            let Ok((abs, _)) = self.resolve_project_path(rel) else {
+                continue;
+            };
+            let Ok(meta) = std::fs::metadata(&abs) else {
+                continue;
+            };
             if meta.len() > 1 << 20 {
                 continue;
             }
-            let Ok(data) = std::fs::read(&abs) else { continue };
+            let Ok(data) = std::fs::read(&abs) else {
+                continue;
+            };
             let text = String::from_utf8_lossy(&data);
             let reads = env_reads(rel, &text);
             if reads.is_empty() {
@@ -318,7 +352,10 @@ impl Service {
                 });
                 if u.locations.len() < 10 {
                     let line = text[..off as usize].matches('\n').count() + 1;
-                    u.locations.push(Loc { file: rel.clone(), line });
+                    u.locations.push(Loc {
+                        file: rel.clone(),
+                        line,
+                    });
                 }
                 if client_tier {
                     u.client_tier = true;
@@ -368,7 +405,9 @@ impl Service {
             ("clientTierReads", nil_vec(&client_read)),
             (
                 "note",
-                json!("only variable names are reported; values are never read into the result. Vars set in the shell count as provided."),
+                json!(
+                    "only variable names are reported; values are never read into the result. Vars set in the shell count as provided."
+                ),
             ),
         ]))
     }
@@ -382,10 +421,15 @@ impl Service {
         let mut totals: BTreeMap<String, u64> = BTreeMap::new();
         let mut stack = vec![out.clone()];
         while let Some(dir) = stack.pop() {
-            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
             for e in rd.flatten() {
                 let p = e.path();
-                let rel = p.strip_prefix(&out).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+                let rel = p
+                    .strip_prefix(&out)
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
                 if p.is_dir() {
                     if rel != ".krate" {
                         stack.push(p);
@@ -400,7 +444,13 @@ impl Service {
                 };
                 let Ok(meta) = e.metadata() else { continue };
                 *totals.entry(format!("{typ}Bytes")).or_default() += meta.len();
-                assets.push(Asset { file: rel, typ: typ.into(), bytes: meta.len(), gzip: 0, routes: 0 });
+                assets.push(Asset {
+                    file: rel,
+                    typ: typ.into(),
+                    bytes: meta.len(),
+                    gzip: 0,
+                    routes: 0,
+                });
             }
         }
         let cfg = self.config().ok();
@@ -415,7 +465,9 @@ impl Service {
         let mut usage: BTreeMap<String, usize> = BTreeMap::new();
         let mut costs: Vec<RouteCost> = Vec::new();
         for r in &routes {
-            let Ok((data, _)) = self.read_built(&r.route, 4 << 20) else { continue };
+            let Ok((data, _)) = self.read_built(&r.route, 4 << 20) else {
+                continue;
+            };
             let info = parse_html_info(&String::from_utf8_lossy(&data));
             let (as_, t) = self.page_assets(&info, data.len());
             let g = |k: &str| t.get(k).copied().unwrap_or(0);
@@ -437,7 +489,8 @@ impl Service {
             }
             let rb = chk.route_budget_bytes;
             if rb > 0 && rc.total as i64 > rb {
-                rc.over.push(format!("route total {} > budget {rb}", rc.total));
+                rc.over
+                    .push(format!("route total {} > budget {rb}", rc.total));
             }
             for x in as_ {
                 *usage.entry(x.path).or_default() += 1;
@@ -469,7 +522,11 @@ impl Service {
             Ok(p) => p,
             Err(e) => return super::tools::rpc_invalid(e),
         };
-        let over_all: Vec<&String> = costs.iter().filter(|c| !c.over.is_empty()).map(|c| &c.route).collect();
+        let over_all: Vec<&String> = costs
+            .iter()
+            .filter(|c| !c.over.is_empty())
+            .map(|c| &c.route)
+            .collect();
         json_result(go_map(vec![
             ("totals", json!(totals)),
             ("largestAssets", nil_vec(&top)),
@@ -488,7 +545,9 @@ impl Service {
             ("routesOverBudget", json!(over_all)),
             (
                 "note",
-                json!("routes are sorted by gzip JS size; budgets come from checks.budget in the config (0 = off). Hydration and island budgets are enforced by the check tool."),
+                json!(
+                    "routes are sorted by gzip JS size; budgets come from checks.budget in the config (0 = off). Hydration and island budgets are enforced by the check tool."
+                ),
             ),
         ]))
     }
@@ -521,7 +580,9 @@ impl Service {
                 }
                 out.push(("package_json", go_map(info)));
                 let peer_react = peers.is_some_and(|p| p.contains_key("react"));
-                let dep_react = pj["dependencies"].as_object().is_some_and(|p| p.contains_key("react"));
+                let dep_react = pj["dependencies"]
+                    .as_object()
+                    .is_some_and(|p| p.contains_key("react"));
                 let native = pj["gypfile"].as_bool() == Some(true)
                     || pj["os"].as_array().is_some_and(|o| !o.is_empty());
                 if native {
@@ -539,7 +600,10 @@ impl Service {
                     }
                 } else {
                     (verdict, confidence) = ("plain-package", "medium");
-                    evidence.push("no React dependency: bundles as ordinary JavaScript where it is imported".into());
+                    evidence.push(
+                        "no React dependency: bundles as ordinary JavaScript where it is imported"
+                            .into(),
+                    );
                 }
                 if typ != "module" && module.is_empty() && !has_exports {
                     evidence.push("CommonJS-only entry: usable, but not tree-shakeable".into());
@@ -547,7 +611,8 @@ impl Service {
             }
             None => {
                 out.push(("installed", Value::Null));
-                evidence.push("not found in node_modules; install it to inspect its metadata".into());
+                evidence
+                    .push("not found in node_modules; install it to inspect its metadata".into());
             }
         }
         let needle = pkg.to_lowercase();
@@ -574,7 +639,9 @@ impl Service {
                 .0
                 .and_then(|m| m.get("title").and_then(|t| t.as_str().map(str::to_string)))
                 .unwrap_or_else(|| path_to_title(&d.slug));
-            mentions.push(json!({"slug": d.slug, "title": title, "excerpt": excerpt(d.markdown, &pkg, 220)}));
+            mentions.push(
+                json!({"slug": d.slug, "title": title, "excerpt": excerpt(d.markdown, &pkg, 220)}),
+            );
             if mentions.len() >= 6 {
                 break;
             }
@@ -610,7 +677,12 @@ impl Service {
             ("root", json!(".")),
             (
                 "rootName",
-                json!(self.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                json!(
+                    self.root
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                ),
             ),
             ("krateCompiler", json!(env!("CARGO_PKG_VERSION"))),
             ("configFile", json!(self.config_file_name())),
@@ -646,11 +718,17 @@ impl Service {
             let mut fw = serde_json::Map::new();
             for (name, range) in &all {
                 if name.starts_with("@krate/")
-                    || matches!(name.as_str(), "krate" | "react" | "preact" | "tailwindcss" | "typescript" | "react-dom")
+                    || matches!(
+                        name.as_str(),
+                        "krate" | "react" | "preact" | "tailwindcss" | "typescript" | "react-dom"
+                    )
                 {
                     fw.insert(
                         name.clone(),
-                        go_map(vec![("installed", json!(self.installed_version(name))), ("range", json!(range))]),
+                        go_map(vec![
+                            ("installed", json!(self.installed_version(name))),
+                            ("range", json!(range)),
+                        ]),
                     );
                 }
             }
@@ -664,7 +742,10 @@ impl Service {
             go_map(vec![
                 ("out", json!(self.rel_to_root(&self.out_dir_abs()))),
                 ("pages", json!(self.rel_to_root(Path::new(&cfg.pages_dir)))),
-                ("public", json!(self.rel_to_root(Path::new(&cfg.public_dir)))),
+                (
+                    "public",
+                    json!(self.rel_to_root(Path::new(&cfg.public_dir))),
+                ),
             ]),
         ));
         out.push(("output", json!(cfg.output)));
@@ -674,7 +755,13 @@ impl Service {
             for r in &routes {
                 *modes.entry(r.mode.clone()).or_default() += 1;
             }
-            out.push(("routes", go_map(vec![("byMode", json!(modes)), ("count", json!(routes.len()))])));
+            out.push((
+                "routes",
+                go_map(vec![
+                    ("byMode", json!(modes)),
+                    ("count", json!(routes.len())),
+                ]),
+            ));
         }
         out.push(("apiRoutes", json!(self.scan_api_routes().len())));
         if let Ok(acts) = super::actions::list_actions(&self.root, &self.out_dir_abs()) {
@@ -683,7 +770,7 @@ impl Service {
         if let Some(mw) = self.scan_middleware() {
             out.push(("middleware", json!(mw.file)));
         }
-        let cols: Vec<String> = self.content_collections().into_iter().map(|(n, _)| n).collect();
+        let cols: Vec<String> = self.content_collections().into_keys().collect();
         out.push(("collections", json!(cols)));
         let plugins: Vec<&String> = cfg.plugins.iter().map(|p| &p.name).collect();
         out.push(("plugins", json!(plugins)));
@@ -725,7 +812,10 @@ impl Service {
         if !ip.is_loopback() {
             return None;
         }
-        let status = http_get(std::net::SocketAddr::new(ip, port as u16), "/__krate/status")?;
+        let status = http_get(
+            std::net::SocketAddr::new(ip, port as u16),
+            "/__krate/status",
+        )?;
         (status.0 == 200).then_some(rec)
     }
 }
@@ -735,15 +825,27 @@ impl Service {
         let query = super::tools::arg_str(a, "query").to_lowercase();
         let with_pages = super::tools::arg_bool(a, "pages", false);
         let cfg = self.config().ok();
-        let rel_of = |p: &str| if p.is_empty() { String::new() } else { self.rel_to_root(Path::new(p)) };
-        let pages_rel = cfg.as_ref().map(|c| rel_of(&c.pages_dir)).unwrap_or_default();
+        let rel_of = |p: &str| {
+            if p.is_empty() {
+                String::new()
+            } else {
+                self.rel_to_root(Path::new(p))
+            }
+        };
+        let pages_rel = cfg
+            .as_ref()
+            .map(|c| rel_of(&c.pages_dir))
+            .unwrap_or_default();
         let out_rel = cfg.as_ref().map(|c| rel_of(&c.out_dir)).unwrap_or_default();
         let mut files: BTreeMap<String, String> = BTreeMap::new();
         for rel in self.module_files() {
             if !matches!(krate_config::paths::ext(&rel), ".tsx" | ".jsx") {
                 continue;
             }
-            if !out_rel.is_empty() && out_rel != "." && (rel == out_rel || rel.starts_with(&format!("{out_rel}/"))) {
+            if !out_rel.is_empty()
+                && out_rel != "."
+                && (rel == out_rel || rel.starts_with(&format!("{out_rel}/")))
+            {
                 continue;
             }
             match std::fs::read(self.root.join(&rel)) {
@@ -755,17 +857,26 @@ impl Service {
         }
         let resolve = |from: &str, spec: &str| {
             let (_, r) = self.resolve_import(from, spec);
-            if files.contains_key(&r) { r } else { String::new() }
+            if files.contains_key(&r) {
+                r
+            } else {
+                String::new()
+            }
         };
         let all = crate::jsxedit::components(&files, &resolve);
         let mut list: Vec<Value> = Vec::new();
         let mut rows: Vec<(String, usize, Value)> = Vec::new();
         for c in all {
-            let page = !pages_rel.is_empty() && pages_rel != "." && c.file.starts_with(&format!("{pages_rel}/"));
+            let page = !pages_rel.is_empty()
+                && pages_rel != "."
+                && c.file.starts_with(&format!("{pages_rel}/"));
             if page && !with_pages {
                 continue;
             }
-            if !query.is_empty() && !c.name.to_lowercase().contains(&query) && !c.file.to_lowercase().contains(&query) {
+            if !query.is_empty()
+                && !c.name.to_lowercase().contains(&query)
+                && !c.file.to_lowercase().contains(&query)
+            {
                 continue;
             }
             let mut v = serde_json::to_value(&c).unwrap_or(Value::Null);
@@ -776,7 +887,10 @@ impl Service {
         }
         rows.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
         list.extend(rows.into_iter().map(|r| r.2));
-        json_result(go_map(vec![("components", json!(list)), ("count", json!(list.len()))]))
+        json_result(go_map(vec![
+            ("components", json!(list)),
+            ("count", json!(list.len())),
+        ]))
     }
 }
 
@@ -789,7 +903,11 @@ pub(super) fn http_get(addr: std::net::SocketAddr, path: &str) -> Option<(u16, S
     let mut s = std::net::TcpStream::connect_timeout(&addr, timeout).ok()?;
     s.set_read_timeout(Some(timeout)).ok()?;
     s.set_write_timeout(Some(timeout)).ok()?;
-    write!(s, "GET {path} HTTP/1.0\r\nHost: {addr}\r\nConnection: close\r\n\r\n").ok()?;
+    write!(
+        s,
+        "GET {path} HTTP/1.0\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+    )
+    .ok()?;
     let mut buf = Vec::new();
     s.take(4 << 20).read_to_end(&mut buf).ok()?;
     let text = String::from_utf8_lossy(&buf);
@@ -825,7 +943,11 @@ fn rfc3339_utc(t: std::time::SystemTime) -> String {
 /// A doc title from its path when the frontmatter has none (Go's
 /// PathToTitle).
 pub(super) fn path_to_title(path: &str) -> String {
-    let base = path.rsplit('/').next().unwrap_or(path).replace(['-', '_'], " ");
+    let base = path
+        .rsplit('/')
+        .next()
+        .unwrap_or(path)
+        .replace(['-', '_'], " ");
     let mut c = base.chars();
     match c.next() {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
@@ -842,13 +964,18 @@ fn tool_version(name: &str, arg: &str) -> Option<String> {
 }
 
 fn collect_scripts(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut entries: Vec<_> = rd.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
         let p = e.path();
         if p.is_dir() {
-            if !matches!(e.file_name().to_string_lossy().as_ref(), "node_modules" | ".git" | ".krate" | "dist") {
+            if !matches!(
+                e.file_name().to_string_lossy().as_ref(),
+                "node_modules" | ".git" | ".krate" | "dist"
+            ) {
                 collect_scripts(&p, out);
             }
         } else if is_script_file(&p.to_string_lossy()) {

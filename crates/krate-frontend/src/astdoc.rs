@@ -212,7 +212,10 @@ impl Encoder<'_> {
         let v = match s {
             Statement::ExpressionStatement(e) => {
                 let expr = self.expr(&e.expression);
-                node("ExprStmt", json!({"position": pos_of(&expr), "expression": expr}))
+                node(
+                    "ExprStmt",
+                    json!({"position": pos_of(&expr), "expression": expr}),
+                )
             }
             Statement::VariableDeclaration(v) => {
                 if v.declare {
@@ -268,7 +271,9 @@ impl Encoder<'_> {
                     }),
                 )
             }
-            Statement::ForInStatement(f) => self.for_in(f.span.start, false, &f.left, &f.right, &f.body, false),
+            Statement::ForInStatement(f) => {
+                self.for_in(f.span.start, false, &f.left, &f.right, &f.body, false)
+            }
             Statement::ForOfStatement(f) => {
                 self.for_in(f.span.start, f.r#await, &f.left, &f.right, &f.body, true)
             }
@@ -305,7 +310,9 @@ impl Encoder<'_> {
                     let (param, target) = match &h.param {
                         None => (String::new(), Value::Null),
                         Some(cp) => match &cp.pattern {
-                            BindingPattern::BindingIdentifier(id) => (id.name.to_string(), Value::Null),
+                            BindingPattern::BindingIdentifier(id) => {
+                                (id.name.to_string(), Value::Null)
+                            }
                             pat => (self.pattern_text(pat), self.binding(pat)),
                         },
                     };
@@ -350,7 +357,9 @@ impl Encoder<'_> {
                 "WithStmt",
                 json!({"position": p(w.span.start), "object": self.expr(&w.object), "body": self.body_of(&w.body)}),
             ),
-            Statement::DebuggerStatement(d) => node("DebuggerStmt", json!({"position": p(d.span.start)})),
+            Statement::DebuggerStatement(d) => {
+                node("DebuggerStmt", json!({"position": p(d.span.start)}))
+            }
             Statement::ImportDeclaration(i) => match self.import_stmt(i) {
                 Some(v) => v,
                 None => return,
@@ -377,7 +386,11 @@ impl Encoder<'_> {
                 }
                 let mut m = self.export_base(e.span.start);
                 m["starReexport"] = json!(e.exported.is_none());
-                m["namespace"] = json!(e.exported.as_ref().map_or(String::new(), |n| n.name().to_string()));
+                m["namespace"] = json!(
+                    e.exported
+                        .as_ref()
+                        .map_or(String::new(), |n| n.name().to_string())
+                );
                 m["reexportSource"] = json!(self.text(e.source.span));
                 m["attributes"] = self.attributes(e.with_clause.as_deref());
                 node("ExportStmt", m)
@@ -401,12 +414,17 @@ impl Encoder<'_> {
             ForStatementLeft::VariableDeclaration(v) => {
                 let target = match v.declarations.first().map(|d| &d.id) {
                     None => Value::Null,
-                    Some(BindingPattern::BindingIdentifier(id)) => self.ident(id.name.as_str(), v.span.start),
+                    Some(BindingPattern::BindingIdentifier(id)) => {
+                        self.ident(id.name.as_str(), v.span.start)
+                    }
                     Some(pat) => self.binding(pat),
                 };
                 (target, var_keyword(v.kind).to_string())
             }
-            other => (self.assign_target(other.to_assignment_target()), String::new()),
+            other => (
+                self.assign_target(other.to_assignment_target()),
+                String::new(),
+            ),
         };
         node(
             "ForInStmt",
@@ -467,14 +485,7 @@ impl Encoder<'_> {
         let mut out: Vec<Value> = params
             .items
             .iter()
-            .map(|fp| {
-                self.param(
-                    fp.span.start,
-                    &fp.pattern,
-                    fp.initializer.as_deref(),
-                    false,
-                )
-            })
+            .map(|fp| self.param(fp.span.start, &fp.pattern, fp.initializer.as_deref(), false))
             .collect();
         if let Some(r) = &params.rest {
             out.push(self.param(r.span.start, &r.rest.argument, None, true));
@@ -494,9 +505,19 @@ impl Encoder<'_> {
             (p, d) => (p, d),
         };
         let (name, target, pattern) = match pat {
-            BindingPattern::BindingIdentifier(id) => (id.name.to_string(), Value::Null, String::new()),
-            BindingPattern::ObjectPattern(_) => ("{...}".to_string(), self.binding(pat), self.pattern_text(pat)),
-            _ => ("[...]".to_string(), self.binding(pat), self.pattern_text(pat)),
+            BindingPattern::BindingIdentifier(id) => {
+                (id.name.to_string(), Value::Null, String::new())
+            }
+            BindingPattern::ObjectPattern(_) => (
+                "{...}".to_string(),
+                self.binding(pat),
+                self.pattern_text(pat),
+            ),
+            _ => (
+                "[...]".to_string(),
+                self.binding(pat),
+                self.pattern_text(pat),
+            ),
         };
         node(
             "Param",
@@ -577,9 +598,7 @@ impl Encoder<'_> {
         };
         match el {
             ClassElement::MethodDefinition(md) => {
-                if md.value.body.is_none() {
-                    return None;
-                }
+                md.value.body.as_ref()?;
                 m["kindValue"] = json!(match md.kind {
                     MethodDefinitionKind::Constructor => 2,
                     MethodDefinitionKind::Method => 0,
@@ -627,8 +646,12 @@ impl Encoder<'_> {
         let mut named = Vec::new();
         for s in i.specifiers.iter().flatten() {
             match s {
-                ImportDeclarationSpecifier::ImportDefaultSpecifier(d) => default = d.local.name.to_string(),
-                ImportDeclarationSpecifier::ImportNamespaceSpecifier(n) => namespace = n.local.name.to_string(),
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(d) => {
+                    default = d.local.name.to_string()
+                }
+                ImportDeclarationSpecifier::ImportNamespaceSpecifier(n) => {
+                    namespace = n.local.name.to_string()
+                }
                 ImportDeclarationSpecifier::ImportSpecifier(s) => {
                     if s.import_kind.is_type() {
                         continue;
@@ -723,12 +746,12 @@ impl Encoder<'_> {
         m["default"] = json!(true);
         match &e.declaration {
             ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
-                if f.body.is_none() {
-                    return None;
-                }
+                f.body.as_ref()?;
                 m["declaration"] = self.fn_decl(f, true);
             }
-            ExportDefaultDeclarationKind::ClassDeclaration(c) => m["declaration"] = self.class_decl(c),
+            ExportDefaultDeclarationKind::ClassDeclaration(c) => {
+                m["declaration"] = self.class_decl(c)
+            }
             ExportDefaultDeclarationKind::TSInterfaceDeclaration(_) => return None,
             other => {
                 let expr = other.to_expression();
@@ -856,7 +879,10 @@ impl Encoder<'_> {
                 let mut els: Vec<Value> = a
                     .elements
                     .iter()
-                    .map(|e| e.as_binding_pattern().map_or(Value::Null, |e| self.binding(e)))
+                    .map(|e| {
+                        e.as_binding_pattern()
+                            .map_or(Value::Null, |e| self.binding(e))
+                    })
                     .collect();
                 if let Some(r) = &a.rest {
                     els.push(node(
@@ -912,7 +938,9 @@ impl Encoder<'_> {
 
     fn assign_target(&self, t: &AssignmentTarget<'_>) -> Value {
         match t {
-            AssignmentTarget::AssignmentTargetIdentifier(id) => self.ident(id.name.as_str(), id.span.start),
+            AssignmentTarget::AssignmentTargetIdentifier(id) => {
+                self.ident(id.name.as_str(), id.span.start)
+            }
             AssignmentTarget::ArrayAssignmentTarget(a) => {
                 let mut els: Vec<Value> = a
                     .elements
@@ -960,7 +988,16 @@ impl Encoder<'_> {
                     .collect();
                 if let Some(r) = &o.rest {
                     let arg = self.assign_target(&r.target);
-                    props.push(self.object_prop(PropKey::default(), arg, false, true, false, false, false, false));
+                    props.push(self.object_prop(
+                        PropKey::default(),
+                        arg,
+                        false,
+                        true,
+                        false,
+                        false,
+                        false,
+                        false,
+                    ));
                 }
                 node(
                     "ObjectExpr",
@@ -979,7 +1016,9 @@ impl Encoder<'_> {
             SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
                 self.ident(id.name.as_str(), id.span.start)
             }
-            SimpleAssignmentTarget::TSAsExpression(e) => self.ts_as(&e.expression, &e.type_annotation),
+            SimpleAssignmentTarget::TSAsExpression(e) => {
+                self.ts_as(&e.expression, &e.type_annotation)
+            }
             SimpleAssignmentTarget::TSSatisfiesExpression(e) => self.expr(&e.expression),
             SimpleAssignmentTarget::TSNonNullExpression(e) => {
                 let inner = self.expr(&e.expression);
@@ -1095,7 +1134,10 @@ impl Encoder<'_> {
         let body = if concise {
             let e = a.get_expression().map(|e| self.expr(e));
             match e {
-                Some(e) => vec![node("ReturnStmt", json!({"position": pos_of(&e), "value": e}))],
+                Some(e) => vec![node(
+                    "ReturnStmt",
+                    json!({"position": pos_of(&e), "value": e}),
+                )],
                 None => Vec::new(),
             }
         } else {
@@ -1237,9 +1279,11 @@ impl Encoder<'_> {
             Expression::StringLiteral(s) => lit(STRING_LIT, &str_value(s), p(s.span.start)),
             Expression::NumericLiteral(n) => lit(NUMBER_LIT, self.text(n.span), p(n.span.start)),
             Expression::BigIntLiteral(n) => lit(NUMBER_LIT, self.text(n.span), p(n.span.start)),
-            Expression::BooleanLiteral(b) => {
-                lit(BOOL_LIT, if b.value { "true" } else { "false" }, p(b.span.start))
-            }
+            Expression::BooleanLiteral(b) => lit(
+                BOOL_LIT,
+                if b.value { "true" } else { "false" },
+                p(b.span.start),
+            ),
             Expression::NullLiteral(n) => lit(NULL_LIT, "null", p(n.span.start)),
             Expression::RegExpLiteral(r) => lit(REGEXP_LIT, self.text(r.span), p(r.span.start)),
             Expression::TemplateLiteral(t) => self.template(t),
@@ -1274,13 +1318,31 @@ impl Encoder<'_> {
                     .map(|pk| match pk {
                         ObjectPropertyKind::SpreadProperty(s) => {
                             let arg = self.expr(&s.argument);
-                            self.object_prop(PropKey::default(), arg, false, true, false, false, false, false)
+                            self.object_prop(
+                                PropKey::default(),
+                                arg,
+                                false,
+                                true,
+                                false,
+                                false,
+                                false,
+                                false,
+                            )
                         }
                         ObjectPropertyKind::ObjectProperty(op) => {
                             let computed = op.key.is_computed();
                             let k = self.prop_key(&op.key, computed);
                             let value = self.expr(&op.value);
-                            self.object_prop(k, value, op.shorthand, false, false, computed, false, false)
+                            self.object_prop(
+                                k,
+                                value,
+                                op.shorthand,
+                                false,
+                                false,
+                                computed,
+                                false,
+                                false,
+                            )
                         }
                         ObjectPropertyKind::MethodProperty(mp) => {
                             let computed = mp.key.is_computed();
@@ -1354,7 +1416,11 @@ impl Encoder<'_> {
             ),
             Expression::UpdateExpression(u) => {
                 let arg = self.simple_target(&u.argument);
-                let position = if u.prefix { p(u.span.start) } else { pos_of(&arg) };
+                let position = if u.prefix {
+                    p(u.span.start)
+                } else {
+                    pos_of(&arg)
+                };
                 node(
                     "UnaryExpr",
                     json!({"position": position, "op": u.operator.as_str(), "arg": arg, "postfix": !u.prefix}),
@@ -1393,7 +1459,9 @@ impl Encoder<'_> {
                     "options": i.options.as_ref().map(|o| self.expr(o)),
                 }),
             ),
-            Expression::ImportMeta(m) => node("ImportMetaExpr", json!({"position": p(m.span.start)})),
+            Expression::ImportMeta(m) => {
+                node("ImportMetaExpr", json!({"position": p(m.span.start)}))
+            }
             Expression::NewTarget(m) => node(
                 "MetaProperty",
                 json!({"position": p(m.span.start), "meta": "new", "property": "target"}),
@@ -1485,10 +1553,16 @@ impl Encoder<'_> {
                     ));
                 }
                 JSXChild::Element(el) => {
-                    out.push(node("JSXElementChild", json!({"element": self.jsx_element(el)})));
+                    out.push(node(
+                        "JSXElementChild",
+                        json!({"element": self.jsx_element(el)}),
+                    ));
                 }
                 JSXChild::Fragment(f) => {
-                    out.push(node("JSXFragmentChild", json!({"fragment": self.jsx_fragment(f)})));
+                    out.push(node(
+                        "JSXFragmentChild",
+                        json!({"fragment": self.jsx_fragment(f)}),
+                    ));
                 }
                 JSXChild::ExpressionContainer(ec) => {
                     let Some(e) = ec.expression.as_expression() else {
@@ -1539,10 +1613,12 @@ impl Encoder<'_> {
                     Some(JSXAttributeValue::StringLiteral(s)) => {
                         lit(STRING_LIT, &str_value(s), self.pos(s.span.start))
                     }
-                    Some(JSXAttributeValue::ExpressionContainer(ec)) => match ec.expression.as_expression() {
-                        Some(e) => self.expr(e),
-                        None => lit(NULL_LIT, "undefined", zero_pos()),
-                    },
+                    Some(JSXAttributeValue::ExpressionContainer(ec)) => {
+                        match ec.expression.as_expression() {
+                            Some(e) => self.expr(e),
+                            None => lit(NULL_LIT, "undefined", zero_pos()),
+                        }
+                    }
                     Some(JSXAttributeValue::Element(el)) => self.jsx_element(el),
                     Some(JSXAttributeValue::Fragment(f)) => self.jsx_fragment(f),
                 };
@@ -1644,63 +1720,6 @@ fn collect_rest(arg: &BindingPattern<'_>, names: &mut Vec<String>, rest: &mut St
             names.push(id.name.to_string());
         }
         other => collect_names(other, names, rest, false),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use oxc_allocator::Allocator;
-    use oxc_parser::Parser;
-    use oxc_span::SourceType;
-
-    fn doc(src: &str) -> Value {
-        let alloc = Allocator::default();
-        let ret = Parser::new(&alloc, src, SourceType::tsx()).parse();
-        encode_program(&ret.program, src)
-    }
-
-    #[test]
-    fn positions_are_go_lines_and_utf16_columns() {
-        let idx = LineIndex::new("a\r\nb\u{1F600}c\rd");
-        assert_eq!(idx.line_col(0), (1, 1));
-        assert_eq!(idx.line_col(3), (2, 1));
-        assert_eq!(idx.line_col(8), (2, 4));
-        assert_eq!(idx.line_col(10), (3, 1));
-    }
-
-    #[test]
-    fn encodes_imports_calls_and_jsx() {
-        let d = doc("import { type T, a } from \"m\";\nexport default function P() { return <div onClick={a}>x</div>; }\n");
-        let body = d["body"].as_array().unwrap();
-        assert_eq!(body[0]["kind"], "ImportStmt");
-        assert_eq!(body[0]["named"].as_array().unwrap().len(), 1);
-        assert_eq!(body[0]["source"], "\"m\"");
-        assert_eq!(body[1]["declaration"]["kind"], "FnDecl");
-        let ret = &body[1]["declaration"]["body"][0]["value"];
-        assert_eq!(ret["kind"], "JSXElement");
-        assert_eq!(ret["opening"]["attributes"][0]["name"], "onClick");
-        assert_eq!(ret["position"]["line"], 2);
-    }
-
-    /// KRATE_AST_DUMP=list:outdir writes the documents for a list of files,
-    /// in the shape of the Go dumper, for comparison scripts.
-    #[test]
-    fn dump_for_comparison() {
-        let Ok(spec) = std::env::var("KRATE_AST_DUMP") else { return };
-        let (list, out) = spec.split_once(':').unwrap();
-        std::fs::create_dir_all(out).unwrap();
-        for p in std::fs::read_to_string(list).unwrap().lines() {
-            let Ok(src) = std::fs::read_to_string(p) else { continue };
-            let alloc = Allocator::default();
-            let st = SourceType::from_path(p).unwrap_or_default();
-            let st = if st.is_typescript() { SourceType::tsx() } else { st.with_jsx(true) };
-            let ret = Parser::new(&alloc, &src, st).parse();
-            let errors: Vec<String> = ret.diagnostics.iter().map(|e| e.to_string()).collect();
-            let rec = json!({"path": p, "errors": errors, "doc": encode_program(&ret.program, &src)});
-            let name = p.trim_start_matches('/').replace('/', "__") + ".json";
-            std::fs::write(std::path::Path::new(out).join(name), rec.to_string()).unwrap();
-        }
     }
 }
 
@@ -1810,4 +1829,72 @@ fn export_locals(specs: &[ExportSpecifier<'_>]) -> Value {
         .map(|s| s.local.name().to_string())
         .collect();
     Value::String(locals.join(","))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxc_allocator::Allocator;
+    use oxc_parser::Parser;
+    use oxc_span::SourceType;
+
+    fn doc(src: &str) -> Value {
+        let alloc = Allocator::default();
+        let ret = Parser::new(&alloc, src, SourceType::tsx()).parse();
+        encode_program(&ret.program, src)
+    }
+
+    #[test]
+    fn positions_are_go_lines_and_utf16_columns() {
+        let idx = LineIndex::new("a\r\nb\u{1F600}c\rd");
+        assert_eq!(idx.line_col(0), (1, 1));
+        assert_eq!(idx.line_col(3), (2, 1));
+        assert_eq!(idx.line_col(8), (2, 4));
+        assert_eq!(idx.line_col(10), (3, 1));
+    }
+
+    #[test]
+    fn encodes_imports_calls_and_jsx() {
+        let d = doc(
+            "import { type T, a } from \"m\";\nexport default function P() { return <div onClick={a}>x</div>; }\n",
+        );
+        let body = d["body"].as_array().unwrap();
+        assert_eq!(body[0]["kind"], "ImportStmt");
+        assert_eq!(body[0]["named"].as_array().unwrap().len(), 1);
+        assert_eq!(body[0]["source"], "\"m\"");
+        assert_eq!(body[1]["declaration"]["kind"], "FnDecl");
+        let ret = &body[1]["declaration"]["body"][0]["value"];
+        assert_eq!(ret["kind"], "JSXElement");
+        assert_eq!(ret["opening"]["attributes"][0]["name"], "onClick");
+        assert_eq!(ret["position"]["line"], 2);
+    }
+
+    /// KRATE_AST_DUMP=list:outdir writes the documents for a list of files,
+    /// in the shape of the Go dumper, for comparison scripts.
+    #[test]
+    fn dump_for_comparison() {
+        let Ok(spec) = std::env::var("KRATE_AST_DUMP") else {
+            return;
+        };
+        let (list, out) = spec.split_once(':').unwrap();
+        std::fs::create_dir_all(out).unwrap();
+        for p in std::fs::read_to_string(list).unwrap().lines() {
+            let Ok(src) = std::fs::read_to_string(p) else {
+                continue;
+            };
+            let alloc = Allocator::default();
+            let st = SourceType::from_path(p).unwrap_or_default();
+            let st = if st.is_typescript() {
+                SourceType::tsx()
+            } else {
+                st.with_jsx(true)
+            };
+            let ret = Parser::new(&alloc, &src, st).parse();
+            let errors: Vec<String> = ret.diagnostics.iter().map(|e| e.to_string()).collect();
+            let rec =
+                json!({"path": p, "errors": errors, "doc": encode_program(&ret.program, &src)});
+            let name = p.trim_start_matches('/').replace('/', "__") + ".json";
+            std::fs::write(std::path::Path::new(out).join(name), rec.to_string()).unwrap();
+        }
+    }
 }
