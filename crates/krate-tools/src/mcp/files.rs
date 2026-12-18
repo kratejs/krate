@@ -348,7 +348,7 @@ fn apply_file_patch(original: &str, p: &PatchFile) -> Result<String, String> {
     Ok(result)
 }
 
-fn go_read_err(e: &std::io::Error, abs: &Path) -> String {
+pub(super) fn go_read_err(e: &std::io::Error, abs: &Path) -> String {
     match e.kind() {
         std::io::ErrorKind::NotFound => {
             format!("open {}: no such file or directory", abs.display())

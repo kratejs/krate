@@ -10,6 +10,7 @@
 
 mod audit;
 mod content;
+mod diag;
 mod docs;
 mod files;
 mod graph;

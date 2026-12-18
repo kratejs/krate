@@ -280,6 +280,14 @@ fn route_outputs(out_dir: &Path, route: &str) -> (Vec<String>, u64) {
     (outs, total)
 }
 
+/// A failed build: a summary, the formatted diagnostics and the
+/// diagnostics themselves.
+pub(super) struct BuildFail {
+    pub msg: String,
+    pub out: String,
+    pub diags: Vec<krate_diag::Diagnostic>,
+}
+
 /// A finished build: the report and its log.
 pub(super) struct BuildRun {
     pub report: krate_build::BuildReport,
@@ -300,8 +308,12 @@ impl Service {
 
     /// Go's runBuild: builds the site (quality gates excluded) and returns
     /// the report with a log of what was written.
-    pub(super) fn run_build(&self) -> Result<BuildRun, (String, String)> {
-        let cfg = self.config().map_err(|e| (e, String::new()))?;
+    pub(super) fn run_build(&self) -> Result<BuildRun, BuildFail> {
+        let cfg = self.config().map_err(|e| BuildFail {
+            msg: e,
+            out: String::new(),
+            diags: Vec::new(),
+        })?;
         let builder = krate_build::Builder::for_project(&self.root, (*cfg).clone());
         let report = match builder.build(&krate_build::BuildOptions {
             skip_checks: true,
@@ -315,7 +327,11 @@ impl Service {
                     .iter()
                     .filter(|d| d.severity == krate_diag::Severity::Error)
                     .count();
-                return Err((format!("{n} error(s)"), out));
+                return Err(BuildFail {
+                    msg: format!("{n} error(s)"),
+                    out,
+                    diags: f.diagnostics,
+                });
             }
         };
         let mut log = String::new();
@@ -421,7 +437,7 @@ impl Service {
     fn assemble_graph(&self) -> Result<SiteGraph, String> {
         let run = self
             .run_build()
-            .map_err(|(e, out)| format!("build failed: {e}\n\n{out}"))?;
+            .map_err(|f| format!("build failed: {}\n\n{}", f.msg, f.out))?;
         self.graph_of(&run)
             .map_err(|e| format!("assembling site graph: {e}\n\n{}", run.log))
     }
@@ -526,7 +542,7 @@ impl Service {
         self.log_message("info", "building site");
         let run = match self.run_build() {
             Ok(r) => r,
-            Err((e, out)) => return error(format!("build failed: {e}\n\n{out}")),
+            Err(f) => return error(format!("build failed: {}\n\n{}", f.msg, f.out)),
         };
         let routes = self
             .config()

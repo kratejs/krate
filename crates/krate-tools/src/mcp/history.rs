@@ -91,6 +91,80 @@ pub(super) fn output_with_timeout(
     Ok((stdout, stderr))
 }
 
+/// Runs a command with a deadline and returns its combined output (Go's
+/// CombinedOutput); the error names the exit ("not found" when the
+/// program is missing) and carries the output so far.
+pub(super) fn output_with_timeout_combined(
+    cmd: &mut Command,
+    timeout: Duration,
+) -> Result<String, (String, String)> {
+    let mut child = match cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(("not found".into(), String::new()));
+        }
+        Err(e) => return Err((e.to_string(), String::new())),
+    };
+    let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut readers = Vec::new();
+    let pipes: Vec<Box<dyn Read + Send>> = [
+        child
+            .stdout
+            .take()
+            .map(|o| Box::new(o) as Box<dyn Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|e| Box::new(e) as Box<dyn Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    for mut p in pipes {
+        let buf = buf.clone();
+        readers.push(std::thread::spawn(move || {
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = p.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                buf.lock().expect("output").extend_from_slice(&chunk[..n]);
+            }
+        }));
+    }
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => break None,
+        }
+    };
+    for r in readers {
+        let _ = r.join();
+    }
+    let out = String::from_utf8_lossy(&buf.lock().expect("output")).into_owned();
+    match status {
+        Some(st) if st.success() => Ok(out),
+        Some(st) => Err((
+            st.code()
+                .map_or("signal: killed".into(), |c| format!("exit status {c}")),
+            out,
+        )),
+        None => Err(("signal: killed".into(), out)),
+    }
+}
+
 /// Go's gitStatusWord.
 fn git_status_word(xy: &str) -> &'static str {
     if xy == "??" {

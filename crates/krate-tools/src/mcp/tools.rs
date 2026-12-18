@@ -47,6 +47,10 @@ pub const PORTED: &[&str] = &[
     "read_content",
     "create_content",
     "edit_content",
+    "get_diagnostics",
+    "apply_fix",
+    "format_file",
+    "run_task",
 ];
 
 const LIST_IGNORE: &[&str] = &[
@@ -678,52 +682,6 @@ impl Service {
             Ok(id) => text(format!("Undid transaction {id}")),
             Err(e) => error(e),
         }
-    }
-
-    pub(super) fn check(&self, _a: &Value) -> ToolResult {
-        let loaded =
-            match krate_config::cli::load_command(&krate_config::cli::Invocation::from_process(
-                vec!["check".into(), self.root.to_string_lossy().into_owned()],
-            )) {
-                Ok(l) => l,
-                Err(e) => return error(format!("loading the config: {e}")),
-            };
-        let builder = krate_build::Builder::for_project(&self.root, loaded.config.clone());
-        let report = match builder.build(&krate_build::BuildOptions {
-            skip_checks: true,
-            ..Default::default()
-        }) {
-            Ok(r) => r,
-            Err(f) => {
-                return error(format!(
-                    "build failed:\n{}",
-                    krate_diag::format_diagnostics(&f.diagnostics)
-                ));
-            }
-        };
-        let mut cfg = match krate_build::check::site::config(&loaded.config, &self.root, true) {
-            Ok(c) => c,
-            Err(e) => return error(e),
-        };
-        let mut pages = krate_build::check::site::pages(&builder.out_dir(), Some(&report));
-        cfg.routes = krate_build::check::route_set(&pages);
-        let findings = match krate_build::check::run(&cfg, &mut pages) {
-            Ok(f) => f,
-            Err(e) => return error(e),
-        };
-        let (errors, warnings) = krate_build::check::counts(&findings);
-        json_result(go_map(vec![
-            (
-                "findings",
-                serde_json::to_value(&findings).unwrap_or_default(),
-            ),
-            ("errors", json!(errors)),
-            ("warnings", json!(warnings)),
-            (
-                "failing",
-                json!(krate_build::check::failing(&findings, cfg.fail_on)),
-            ),
-        ]))
     }
 
     fn jsx_location(a: &Value) -> Result<(String, usize, usize), String> {
