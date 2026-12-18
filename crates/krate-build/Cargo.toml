@@ -41,6 +41,7 @@ pagefind = { version = "1.6", default-features = false, optional = true }
 png = "0.18"
 rayon = "1"
 roxmltree = "0.21"
+scraper = "0.29"
 rustls-native-certs = "0.8"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde.workspace = true
@@ -57,4 +58,3 @@ test = true
 
 [dev-dependencies]
 krate-config.workspace = true
-scraper = "0.29"

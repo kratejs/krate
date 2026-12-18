@@ -80,6 +80,10 @@ pub fn run(argv: &[String]) -> ExitCode {
                     println!("  changes: {a} added, {c} changed, {r} removed");
                 }
             }
+            print_checks(
+                &report,
+                std::env::var("KRATE_VERBOSE").is_ok_and(|v| !v.is_empty()),
+            );
             if !no_summary {
                 print!(
                     "{}",
@@ -114,4 +118,35 @@ pub fn run(argv: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The in-build quality gates: error findings (warnings too when
+/// verbose), then a one-line tally.
+pub fn print_checks(report: &krate_build::BuildReport, verbose: bool) {
+    use krate_build::check;
+    let Some(run) = &report.checks else { return };
+    let color = check::color_enabled();
+    if run.findings.is_empty() {
+        if verbose {
+            println!(
+                "  {C_GREEN}+{C_RESET} Quality checks passed ({} pages)",
+                run.pages
+            );
+        }
+        return;
+    }
+    let shown: Vec<check::Finding> = run
+        .findings
+        .iter()
+        .filter(|f| verbose || f.severity == krate_config::checks::Severity::Error)
+        .cloned()
+        .collect();
+    if !shown.is_empty() {
+        print!("{}", check::format(&shown, color));
+    }
+    let (e, w) = check::counts(&run.findings);
+    println!(
+        "  \x1b[36m*{C_RESET} Checks: {}",
+        check::summary(e, w, color)
+    );
 }

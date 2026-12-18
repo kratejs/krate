@@ -1,6 +1,7 @@
 //! Krate Rust CLI (`krate-rs` during parallel parity development on `feat/rust`).
 
 mod build;
+mod check;
 mod configcmd;
 mod dev;
 mod serve;
@@ -55,6 +56,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         "build" => build::run(&args),
+        "check" => check::run(&args),
         "dev" => dev::run(&args),
         "config" => configcmd::run(&args),
         "serve" | "preview" | "start" => serve::run(&args),

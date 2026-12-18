@@ -25,6 +25,7 @@
 
 pub mod cache;
 pub mod changes;
+pub mod check;
 pub mod content;
 pub mod dev;
 pub mod docs;
@@ -64,6 +65,17 @@ pub struct BuildOptions {
     /// Threads of the bundler's pool; None for `KRATE_BUNDLER_THREADS` or
     /// the available parallelism.
     pub bundler_threads: Option<usize>,
+    /// Leave out the quality gates of `checks` (`krate check` runs them
+    /// itself over the published output).
+    pub skip_checks: bool,
+}
+
+/// The quality gates a build ran (`checks` in the config).
+#[derive(Clone, Debug, Default)]
+pub struct ChecksRun {
+    pub findings: Vec<check::Finding>,
+    pub pages: usize,
+    pub failing: bool,
 }
 
 /// A built page.
@@ -84,6 +96,8 @@ pub struct BuiltRoute {
 /// What a build did.
 #[derive(Debug, Default)]
 pub struct BuildReport {
+    /// The quality gates, when `checks` is configured.
+    pub checks: Option<ChecksRun>,
     pub routes: Vec<BuiltRoute>,
     pub app: AppOutput,
     pub diagnostics: Vec<Diagnostic>,
@@ -659,6 +673,13 @@ impl Builder {
         }
         write_manifest(&self.root, &staging, &routes, &output, &static_only)?;
         timings.push(("site files", t.elapsed()));
+        let t = Instant::now();
+        let checks_run = if opts.skip_checks {
+            None
+        } else {
+            self.run_checks(&staging, &output, &routes, &mut diagnostics)
+        };
+        timings.push(("checks", t.elapsed()));
         // Any error fails the build and keeps the previous output, unless
         // the caller asked to publish what built.
         let errors = error_count(&diagnostics);
@@ -715,6 +736,7 @@ impl Builder {
             .sort_by(|a, b| (&a.file, a.line, &a.message).cmp(&(&b.file, b.line, &b.message)));
         diagnostics.dedup();
         Ok(BuildReport {
+            checks: checks_run,
             routes,
             app: output,
             diagnostics,
@@ -730,6 +752,48 @@ impl Builder {
                 s
             }),
             changes: change_counts,
+        })
+    }
+
+    /// The quality gates of `checks` over the staged output. Findings at or
+    /// above `failOn` fail the build.
+    fn run_checks(
+        &self,
+        staging: &Path,
+        output: &AppOutput,
+        routes: &[BuiltRoute],
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Option<ChecksRun> {
+        let mut cfg = match check::site::config(&self.config, &self.root, false) {
+            Ok(c) => c,
+            Err(e) => {
+                diagnostics.push(Diagnostic::error(e));
+                return None;
+            }
+        };
+        if !cfg.active {
+            return None;
+        }
+        let mut pages = check::site::pages_of(staging, &output.pages, routes);
+        cfg.routes = check::route_set(&pages);
+        let findings = match check::run(&cfg, &mut pages) {
+            Ok(f) => f,
+            Err(e) => {
+                diagnostics.push(Diagnostic::error(format!("running checks: {e}")));
+                return None;
+            }
+        };
+        let failing = check::failing(&findings, cfg.fail_on);
+        if failing {
+            let (errors, _) = check::counts(&findings);
+            diagnostics.push(Diagnostic::error(format!(
+                "quality checks failed ({errors} error(s))"
+            )));
+        }
+        Some(ChecksRun {
+            findings,
+            pages: pages.len(),
+            failing,
         })
     }
 
@@ -2076,10 +2140,6 @@ const UNSUPPORTED_CONFIG: &[(&str, &str)] = &[
         "deploy adapters come in a later stage of the Rust build",
     ),
     ("auth", "the auth routes are not built yet"),
-    (
-        "checks",
-        "quality checks come in a later stage of the Rust build",
-    ),
     (
         "prefetch",
         "links prefetch on hover and focus; other prefetch modes are not supported yet",
