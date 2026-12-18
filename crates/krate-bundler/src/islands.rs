@@ -406,6 +406,9 @@ pub fn extract_with(
                         "<{name}> is a component of this module rendered inside an island; it cannot cross into the island's runtime"
                     ))
                     .with_code("KR8007")
+                    // As in Go: the page builds and the island renders in
+                    // the browser only.
+                    .with_severity(krate_diag::Severity::Warning)
                     .with_span(path, line, col)
                     .with_hint(format!("move {name} into its own module, or render it outside the island")),
                 );

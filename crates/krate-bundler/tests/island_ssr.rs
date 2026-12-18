@@ -137,3 +137,40 @@ export function Counter({ start }) {
     assert!(html.contains("<output>count 3</output>"), "{html}");
     assert!(html.contains(">Save</button>"), "{html}");
 }
+
+/// A component of the page module rendered inside a package island cannot
+/// run in the island's Preact tree: as in Go, that is a KR8007 warning and
+/// the page still builds (the island renders in the browser only).
+#[test]
+fn same_file_component_inside_an_island_warns() {
+    if !runtime_built() || !has_node() {
+        eprintln!("skipped: needs the built runtime and node");
+        return;
+    }
+    let root = project("island-local-child");
+    link_package(&root, "preact", &preact());
+    write(
+        &root,
+        "node_modules/frame-lib/package.json",
+        r#"{"name":"frame-lib","version":"1.0.0","main":"index.js"}"#,
+    );
+    write(
+        &root,
+        "node_modules/frame-lib/index.js",
+        "import { createElement as h, useState } from 'react';\nexport function Frame({ children }) { useState(0); return h('div', { className: 'frame' }, children); }\n",
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "import { Frame } from 'frame-lib';\nfunction Label(props: { text: string }) { return <em>{props.text}</em>; }\nexport default function Page() { return <main><Frame><Label text=\"inside\" /></Frame><p>after</p></main>; }\n",
+    );
+    let out = build(&config(&root)).expect("the page builds");
+    assert!(
+        out.diagnostics
+            .iter()
+            .any(|d| d.code.0 == "KR8007" && d.is_warning()),
+        "{:?}",
+        out.diagnostics
+    );
+    assert!(read(&root, "dist/index.html").contains("<p>after</p>"));
+}
