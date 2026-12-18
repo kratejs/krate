@@ -36,6 +36,7 @@
     "**/testdata/**",
     "crates/krate-bundler/assets/preact-render-to-string.js",
     "crates/krate-tools/src/migrate/assets/**",
+    "crates/krate-tools/src/mcp/assets/**",
     "packages/benchmark/fixtures/**",
     "crates/*/tests/fixtures/**",
     "crates/krate-highlight/tests/corpus/**",

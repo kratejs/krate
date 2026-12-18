@@ -11,6 +11,7 @@
 mod actions;
 mod analysis;
 mod audit;
+mod browser;
 mod content;
 mod diag;
 mod docfind;
