@@ -1246,8 +1246,8 @@ Method:
     the island modules and their renderers in the server bundle), and
     Preact/React props unknown after IR evaluation are not rendered per
     request yet.
-  - Not ported: Go API routes and `go:` regions (removed by design), the
-    shared Redis cache, plugin serve hooks.
+  - Not ported: Go API routes and `go:` regions (removed by design),
+    plugin serve hooks.
 - **Server options (2026-12-18), `crates/krate-serve/tests/options.rs`:**
   - `cors` (Go's corsMiddleware): the same headers, `Vary` and 204
     preflights; Go comparison on one project matched header for header.
@@ -1274,6 +1274,14 @@ Method:
   - Clustering: one sidecar runs `max(1, rendererWorkers, apiWorkers,
     nodeWorkers)` Node workers on one port (round-robin), and cache
     invalidations reach every worker through the primary.
+  - Shared cache (`cache: { adapter: "redis", url | urlEnv }`, Go's
+    SetCache): the sidecar gets the spec in `KRATE_CACHE`; the host joins
+    `<prefix>c:invalidate` with a small RESP client (`rediscache.rs`, no
+    TLS), publishes every revalidation it applies (Go's message format,
+    so Go and Rust instances interoperate) and applies other instances'
+    to its ISR cache; after a lost connection it drops everything.
+    Tested with two servers on a local Redis container
+    (`KRATE_TEST_REDIS_URL`).
   - Not needed: Go's `krate start` does not proxy external rewrite
     destinations (it applies them as a path), so there is nothing to
     match; `@server` pages already load no JS (krate-ssr-tsx: 0 B, as Go).

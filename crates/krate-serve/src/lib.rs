@@ -13,6 +13,7 @@ pub mod compress;
 pub mod cors;
 pub mod files;
 pub mod isr;
+pub mod rediscache;
 pub mod render;
 pub mod revalidate;
 pub mod rules;

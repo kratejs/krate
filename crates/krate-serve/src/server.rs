@@ -80,6 +80,8 @@ pub struct App {
     trust_proxy: bool,
     /// `compat.userAgent` in hybrid mode: documents vary on the user agent.
     ua_docs: bool,
+    /// The shared cache's invalidation channel (`cache.adapter: "redis"`).
+    pub bus: Option<Arc<crate::rediscache::Bus>>,
 }
 
 fn security_headers(cfg: &Config) -> Vec<(HeaderName, HeaderValue)> {
@@ -146,6 +148,8 @@ pub struct Server {
     internal: TcpListener,
     app: Arc<App>,
     grace: Duration,
+    /// The shared cache's invalidation channel, while it runs.
+    bus_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Server {
@@ -173,10 +177,20 @@ impl Server {
         let internal_addr = internal.local_addr().map_err(|e| e.to_string())?;
         let internal_secret = crate::sidecar::random_secret();
 
+        let bus = if cfg.cache.adapter == "redis" {
+            let mut o = crate::rediscache::parse_url(&crate::rediscache::cache_url(&cfg.cache))
+                .map_err(|e| format!("cache.url: {e}"))?;
+            if cfg.cache.timeout_ms > 0 {
+                o.timeout = Duration::from_millis(cfg.cache.timeout_ms as u64);
+            }
+            Some(Arc::new(crate::rediscache::Bus::new(o, &cfg.cache.prefix)))
+        } else {
+            None
+        };
         let needs_sidecar = site.needs_sidecar();
         let sidecar = if needs_sidecar {
             let runtime = Runtime::parse(&cfg.ssr.ssr_runtime)?;
-            let env = vec![
+            let mut env = vec![
                 (
                     "KRATE_HOST_URL".to_owned(),
                     format!("http://{internal_addr}"),
@@ -211,6 +225,9 @@ impl Server {
                     .to_owned(),
                 ),
             ];
+            if let Some(spec) = crate::rediscache::cache_env(&cfg.cache) {
+                env.push(("KRATE_CACHE".to_owned(), spec));
+            }
             Some(
                 Sidecar::start(SidecarConfig {
                     runtime,
@@ -289,14 +306,30 @@ impl Server {
             cors: crate::cors::Cors::new(&cfg.cors),
             trust_proxy: cfg.server.trust_proxy,
             ua_docs: cfg.compat.user_agent && cfg.compat.mode_or_default() == "hybrid",
+            bus,
             internal_secret,
             site,
+        });
+        // Other instances' revalidations reach this one through the shared
+        // cache's channel.
+        let bus_task = app.bus.clone().map(|bus| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let weak = Arc::downgrade(&app);
+            // Applies the messages; it ends when the subscription does.
+            tokio::spawn(async move {
+                while let Some(msg) = rx.recv().await {
+                    let Some(app) = weak.upgrade() else { break };
+                    crate::revalidate::on_cluster_message(&app, &msg).await;
+                }
+            });
+            tokio::spawn(async move { bus.subscribe(tx).await })
         });
         Ok(Server {
             listener,
             internal,
             app,
             grace,
+            bus_task,
         })
     }
 
@@ -347,6 +380,9 @@ impl Server {
             );
         }
         internal_task.abort();
+        if let Some(t) = &self.bus_task {
+            t.abort();
+        }
         if let Some(sc) = &self.app.sidecar {
             sc.stop(Duration::from_secs(3)).await;
         }

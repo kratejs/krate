@@ -61,6 +61,16 @@ export function POST() {
             "import \"./dyn.css\";\nexport const dynamic = \"force-dynamic\";\nexport default function Dyn() {\n  return <p class=\"d\">dynamic</p>;\n}\n",
         );
         write(&root, "src/pages/dyn.css", ".d { color: red; }\n");
+        write(
+            &root,
+            "src/pages/isr.tsx",
+            "export const revalidate = 60;\nexport default function Isr() {\n  return <p id=\"t\">{String(Date.now())}</p>;\n}\n",
+        );
+        write(
+            &root,
+            "src/api/reval.ts",
+            "import { revalidatePath } from \"@krate/runtime/cache\";\nexport function POST() {\n  revalidatePath(\"/isr\");\n  return Response.json({ ok: true });\n}\n",
+        );
         write(&root, "src/api/pid.ts", "export async function GET() {\n  await new Promise((r) => setTimeout(r, 200));\n  return Response.json({ pid: process.pid });\n}\n");
         write(
             &root,
@@ -239,4 +249,57 @@ async fn the_sidecar_clusters_for_its_worker_settings() {
     // Pages render too.
     assert_eq!(get(&srv.url("/m/x/"), &[]).await.status, StatusCode::OK);
     std::sync::Arc::into_inner(srv).unwrap().stop().await;
+}
+
+/// Two instances share a Redis cache: a revalidation on one reaches the
+/// other through the invalidation channel. Needs a Redis at
+/// KRATE_TEST_REDIS_URL (e.g. a local container).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revalidations_reach_other_instances_through_redis() {
+    let Ok(url) = std::env::var("KRATE_TEST_REDIS_URL") else {
+        eprintln!("skipped: set KRATE_TEST_REDIS_URL=redis://127.0.0.1:<port>");
+        return;
+    };
+    if !prerequisites() {
+        return;
+    }
+    let shared = |c: &mut krate_config::Config| {
+        c.cache.adapter = "redis".into();
+        c.cache.url = url.clone();
+        c.cache.prefix = format!("krate-test-{}:", std::process::id());
+    };
+    let a = Running::start_with(fixture(), shared).await;
+    let b = Running::start_with(fixture(), shared).await;
+    // Subscriptions start with the servers.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for s in [&a, &b] {
+        assert_eq!(
+            get(&s.url("/isr/"), &[]).await.header("x-krate-cache"),
+            "MISS"
+        );
+        assert_eq!(
+            get(&s.url("/isr/"), &[]).await.header("x-krate-cache"),
+            "HIT"
+        );
+    }
+    let r = request(Method::POST, &a.url("/api/reval"), &[], "").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(
+        get(&a.url("/isr/"), &[]).await.header("x-krate-cache"),
+        "MISS"
+    );
+    let mut seen = String::new();
+    for _ in 0..20 {
+        seen = get(&b.url("/isr/"), &[])
+            .await
+            .header("x-krate-cache")
+            .to_owned();
+        if seen == "MISS" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(seen, "MISS", "the other instance kept its cached page");
+    a.stop().await;
+    b.stop().await;
 }

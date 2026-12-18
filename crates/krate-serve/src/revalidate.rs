@@ -8,7 +8,7 @@
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
 use hyper::{Method, Request, StatusCode};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::body::{self, Response};
@@ -16,7 +16,7 @@ use crate::render::normalize;
 use crate::server::App;
 use crate::site::Mode;
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Serialize, Default)]
 struct Payload {
     #[serde(default)]
     paths: Vec<PathReq>,
@@ -24,10 +24,10 @@ struct Payload {
     tags: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct PathReq {
     path: String,
-    #[serde(default, rename = "type")]
+    #[serde(default, rename = "type", skip_serializing_if = "String::is_empty")]
     kind: String,
 }
 
@@ -68,7 +68,47 @@ pub async fn handle(app: &App, req: Request<Incoming>) -> Response {
         Ok(p) => p,
         Err(e) => return body::json(StatusCode::BAD_REQUEST, &json!({ "error": e.to_string() })),
     };
-    body::json(StatusCode::OK, &apply(app, &payload).await)
+    let out = apply(app, &payload).await;
+    // Tell the other instances (best effort: the shared stores are purged
+    // already; this clears what they keep in memory).
+    if let Some(bus) = &app.bus
+        && out["revalidated"].as_array().is_some_and(|r| !r.is_empty())
+    {
+        let msg = json!({ "origin": bus.instance, "paths": payload.paths, "tags": payload.tags });
+        if let Err(e) = bus.publish(&msg.to_string()).await {
+            eprintln!("  [krate] cluster revalidation not sent: {e}");
+        }
+    }
+    body::json(StatusCode::OK, &out)
+}
+
+/// Applies another instance's revalidation; "*" (messages were lost)
+/// drops everything this instance keeps in memory.
+pub(crate) async fn on_cluster_message(app: &App, msg: &str) {
+    #[derive(Deserialize)]
+    struct Message {
+        origin: String,
+        #[serde(flatten)]
+        payload: Payload,
+    }
+    let payload = if msg == "*" {
+        Payload {
+            paths: vec![PathReq {
+                path: "/".into(),
+                kind: "layout".into(),
+            }],
+            tags: Vec::new(),
+        }
+    } else {
+        let Ok(m) = serde_json::from_str::<Message>(msg) else {
+            return;
+        };
+        if app.bus.as_ref().is_some_and(|b| b.instance == m.origin) {
+            return;
+        }
+        m.payload
+    };
+    apply(app, &payload).await;
 }
 
 async fn apply(app: &App, p: &Payload) -> serde_json::Value {
