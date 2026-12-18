@@ -168,8 +168,17 @@ impl PlannedFile {
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.content).into_owned()
     }
+    /// Replaces the content with text. Binary content (not UTF-8) whose
+    /// lossy text view is unchanged keeps its bytes, as Go's string round
+    /// trip does.
     pub fn set_text(&mut self, s: impl Into<String>) {
-        self.content = s.into().into_bytes();
+        let s = s.into();
+        if std::str::from_utf8(&self.content).is_err()
+            && String::from_utf8_lossy(&self.content) == s
+        {
+            return;
+        }
+        self.content = s.into_bytes();
     }
 }
 
@@ -304,4 +313,21 @@ pub(crate) fn go_escape_json(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_text_keeps_binary_bytes_when_unchanged() {
+        let bytes = vec![0x77, 0x4f, 0x46, 0x32, 0xff, 0xfe, 0x00, 0x80];
+        let mut f =
+            PlannedFile::new(FileKind::Asset, "", "public/a.woff2").with_content(bytes.clone());
+        let t = f.text();
+        f.set_text(t);
+        assert_eq!(f.content, bytes);
+        f.set_text("text");
+        assert_eq!(f.content, b"text");
+    }
 }
