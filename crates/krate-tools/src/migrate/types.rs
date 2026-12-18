@@ -228,6 +228,9 @@ pub struct Report {
     /// Why the middleware needs ssr.middlewareRuntime "node".
     #[serde(skip)]
     pub(crate) middleware_node: Vec<String>,
+    /// Google font files are not downloaded.
+    #[serde(skip)]
+    pub(crate) offline: bool,
 }
 
 impl Report {
@@ -291,6 +294,9 @@ pub struct ScanOptions {
     pub krate_version: String,
     /// The Krate checkout a development build links to.
     pub krate_root: String,
+    /// Never download Google font files (KRATE_OFFLINE_FONTS has the same
+    /// effect); Go's tests replace the HTTP client to the same end.
+    pub offline: bool,
 }
 
 /// Go's json.MarshalIndent(v, "", "  ") of a serde value, with Go's

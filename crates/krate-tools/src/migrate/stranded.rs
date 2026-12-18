@@ -277,10 +277,10 @@ pub(crate) fn workspace_root(dir: &str) -> String {
         if file_exists(join(&d, "pnpm-workspace.yaml")) {
             return d;
         }
-        if let Ok(data) = std::fs::read_to_string(join(&d, "package.json")) {
-            if data.contains("\"workspaces\"") {
-                return d;
-            }
+        if let Ok(data) = std::fs::read_to_string(join(&d, "package.json"))
+            && data.contains("\"workspaces\"")
+        {
+            return d;
         }
         d = fp::dir(&d);
     }

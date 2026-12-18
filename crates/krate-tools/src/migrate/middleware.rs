@@ -210,12 +210,13 @@ pub(crate) fn rewrite_next_middleware(src: &str) -> (String, Vec<String>, Vec<St
             }
             None => manual.push("middleware matcher could not be wrapped automatically".into()),
         }
-    } else if CONFIG_EXPORT.is_match(&src) && src.contains("matcher") {
-        if let Some(r) = wrap_middleware_matchers_dynamic(&src) {
-            src = r;
-            rewrites.push("wrapped middleware with runtime config.matcher checks".into());
-            manual.push("config.matcher is evaluated at runtime; if it is not an array the middleware runs for every request".into());
-        }
+    } else if CONFIG_EXPORT.is_match(&src)
+        && src.contains("matcher")
+        && let Some(r) = wrap_middleware_matchers_dynamic(&src)
+    {
+        src = r;
+        rewrites.push("wrapped middleware with runtime config.matcher checks".into());
+        manual.push("config.matcher is evaluated at runtime; if it is not an array the middleware runs for every request".into());
     }
     if !parses(&src) {
         manual.push("rewritten middleware does not parse; review it manually".into());
@@ -365,7 +366,7 @@ fn wrap_middleware_matchers(src: &str, matchers: &[String]) -> Option<String> {
     let mut end = object_end(src, loc.end() - 1)?;
     let b = src.as_bytes();
     end += 1;
-    for c in [b';', b'\r', b'\n'] {
+    for c in *b";\r\n" {
         if end < b.len() && b[end] == c {
             end += 1;
         }

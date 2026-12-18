@@ -63,12 +63,12 @@ pub(crate) fn classify_next_route_handler(src: &str) -> RouteHandlerInfo {
             },
             Statement::ExportNamedDeclaration(exp) => {
                 for spec in &exp.specifiers {
-                    record(&spec.exported.name().to_string());
+                    record(spec.exported.name().as_ref());
                 }
             }
             Statement::ExportFromDeclaration(exp) => {
                 for spec in &exp.specifiers {
-                    record(&spec.exported.name().to_string());
+                    record(spec.exported.name().as_ref());
                 }
             }
             _ => {}

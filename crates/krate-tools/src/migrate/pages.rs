@@ -181,10 +181,10 @@ pub(crate) fn has_use_server_directive(src: &str) -> bool {
 
 /// Puts the directive first, below a #! line.
 pub(crate) fn insert_use_client(src: &str) -> String {
-    if src.starts_with("#!") {
-        if let Some(i) = src.find('\n') {
-            return format!("{}\"use client\";\n{}", &src[..=i], &src[i + 1..]);
-        }
+    if src.starts_with("#!")
+        && let Some(i) = src.find('\n')
+    {
+        return format!("{}\"use client\";\n{}", &src[..=i], &src[i + 1..]);
     }
     format!("\"use client\";\n{src}")
 }

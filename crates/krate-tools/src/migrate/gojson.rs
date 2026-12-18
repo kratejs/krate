@@ -62,10 +62,6 @@ pub(crate) fn remove(v: &mut Json, key: &str) {
     }
 }
 
-pub(crate) fn str_val(v: &Json) -> Option<&str> {
-    v.as_str()
-}
-
 pub(crate) fn string(s: impl Into<String>) -> Json {
     Json::String(s.into())
 }

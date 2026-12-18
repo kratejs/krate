@@ -363,7 +363,7 @@ impl GoogleFonts {
                 left.insert(local.clone(), exp.clone());
             }
         }
-        edits.sort_by(|a, b| b.0.cmp(&a.0));
+        edits.sort_by_key(|e| std::cmp::Reverse(e.0));
         let mut out = src.to_string();
         for (s, e, text) in edits {
             out = format!("{}{}{}", &out[..s], text, &out[e..]);
@@ -383,8 +383,9 @@ re!(CSS_URL, r"url\(([^)]+)\)");
 pub(crate) fn self_host_google_font(
     css_url: &str,
     id: &str,
+    offline: bool,
 ) -> Option<(String, Vec<PlannedFile>, Vec<String>)> {
-    if std::env::var("KRATE_OFFLINE_FONTS").is_ok_and(|v| !v.is_empty()) {
+    if offline || std::env::var("KRATE_OFFLINE_FONTS").is_ok_and(|v| !v.is_empty()) {
         return None;
     }
     let timeout = Duration::from_secs(10);

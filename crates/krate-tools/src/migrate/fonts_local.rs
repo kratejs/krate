@@ -132,10 +132,7 @@ impl LocalFonts {
                 changed = true;
             }
         }
-        loop {
-            let Some(c) = GEIST_IMPORT.captures(&src) else {
-                break;
-            };
+        while let Some(c) = GEIST_IMPORT.captures(&src) {
             let whole = c.get(0).map(|m| (m.start(), m.end())).unwrap_or((0, 0));
             let (specs, kind) = (c[1].to_string(), c[2].to_string());
             match self.geist_import_replacement(f, &specs, &kind) {
@@ -198,17 +195,15 @@ impl LocalFonts {
             return None;
         }
         let n = edits.len();
-        edits.sort_by(|a, b| b.0.cmp(&a.0));
+        edits.sort_by_key(|e| std::cmp::Reverse(e.0));
         let mut out = src.to_string();
         for (s, e, text) in edits {
             out = format!("{}{}{}", &out[..s], text, &out[e..]);
         }
-        if !failed {
-            if let Some(m) = FONT_LOCAL_IMPORT.find(&out) {
-                let rest = format!("{}{}", &out[..m.start()], &out[m.end()..]);
-                if !go_re(&format!(r"\b{}\b", quote_meta(binding))).is_match(&rest) {
-                    out = rest;
-                }
+        if !failed && let Some(m) = FONT_LOCAL_IMPORT.find(&out) {
+            let rest = format!("{}{}", &out[..m.start()], &out[m.end()..]);
+            if !go_re(&format!(r"\b{}\b", quote_meta(binding))).is_match(&rest) {
+                out = rest;
             }
         }
         f.rewrites.push(format!(

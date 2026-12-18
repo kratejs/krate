@@ -124,30 +124,6 @@ pub(crate) fn code_only(src: &str) -> String {
     String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
-/// For the code bracket at each index of src, the index of its partner, and
-/// None for every other byte (and an unbalanced bracket).
-pub(crate) fn pairs(src: &str, mask: &[bool]) -> Vec<Option<usize>> {
-    let b = src.as_bytes();
-    let mut out = vec![None; b.len()];
-    let mut stack: Vec<usize> = Vec::new();
-    for i in 0..b.len() {
-        if !mask[i] {
-            continue;
-        }
-        match b[i] {
-            b'(' | b'[' | b'{' => stack.push(i),
-            b')' | b']' | b'}' => {
-                if let Some(open) = stack.pop() {
-                    out[i] = Some(open);
-                    out[open] = Some(i);
-                }
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
 re!(JS_IDENT, r"[A-Za-z_$][\w$]*");
 
 /// The identifier-like words in the code of src (property names included).
@@ -236,37 +212,6 @@ pub(crate) fn indent_lines(s: &str, indent: &str) -> String {
         }
     }
     lines.join("\n")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn code_only_blanks_comments_strings_and_templates() {
-        let src = "a = 'x' // c\nb = `t ${y} u` /* d */ / 2\nr = /ab+/g";
-        let got = code_only(src);
-        assert!(got.contains("a ="));
-        assert!(!got.contains('x'));
-        assert!(got.contains('y'));
-        assert!(!got.contains("ab+"));
-        assert_eq!(got.len(), src.len());
-    }
-
-    #[test]
-    fn pairs_match_brackets_in_code() {
-        let src = "f(a, [b], '(')";
-        let m = mask(src);
-        let p = pairs(src, &m);
-        assert_eq!(p[1], Some(13));
-        assert_eq!(p[5], Some(7));
-    }
-
-    #[test]
-    fn split_top_splits_at_top_level_commas() {
-        let src = "[a, f(b, c), {d: 1},]";
-        assert_eq!(split_top(src, 0).unwrap(), vec!["a", "f(b, c)", "{d: 1}"]);
-    }
 }
 
 /// The index of the ")" closing the "(" at open (strings and comments
@@ -392,4 +337,26 @@ pub(crate) fn font_slug(name: &str) -> String {
         }
     }
     b.trim_matches('-').to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_only_blanks_comments_strings_and_templates() {
+        let src = "a = 'x' // c\nb = `t ${y} u` /* d */ / 2\nr = /ab+/g";
+        let got = code_only(src);
+        assert!(got.contains("a ="));
+        assert!(!got.contains('x'));
+        assert!(got.contains('y'));
+        assert!(!got.contains("ab+"));
+        assert_eq!(got.len(), src.len());
+    }
+
+    #[test]
+    fn split_top_splits_at_top_level_commas() {
+        let src = "[a, f(b, c), {d: 1},]";
+        assert_eq!(split_top(src, 0).unwrap(), vec!["a", "f(b, c)", "{d: 1}"]);
+    }
 }

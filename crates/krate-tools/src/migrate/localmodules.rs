@@ -311,10 +311,10 @@ fn workspace_next_imports(dir: &str) -> Vec<String> {
         if !is_module_source(rel) {
             return WalkStep::Continue;
         }
-        if let Ok(data) = std::fs::read(join(dir, rel)) {
-            if NEXT_IMPORT_SPECIFIER.is_match(&String::from_utf8_lossy(&data)) {
-                found.push(rel.to_string());
-            }
+        if let Ok(data) = std::fs::read(join(dir, rel))
+            && NEXT_IMPORT_SPECIFIER.is_match(&String::from_utf8_lossy(&data))
+        {
+            found.push(rel.to_string());
         }
         WalkStep::Continue
     });
@@ -496,11 +496,11 @@ impl TsAliases {
                 }
             }
         }
-        if let Some((key, star, _)) = best {
-            if let Some((_, targets)) = self.paths.iter().find(|(k, _)| k == key) {
-                for t in targets {
-                    add(fp::join(&[&self.paths_at, &t.replacen('*', &star, 1)]));
-                }
+        if let Some((key, star, _)) = best
+            && let Some((_, targets)) = self.paths.iter().find(|(k, _)| k == key)
+        {
+            for t in targets {
+                add(fp::join(&[&self.paths_at, &t.replacen('*', &star, 1)]));
             }
         }
         if !self.base_url.is_empty() {

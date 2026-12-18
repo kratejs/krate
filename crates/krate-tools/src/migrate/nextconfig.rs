@@ -280,10 +280,10 @@ pub(crate) fn read_next_config(path: &str) -> (NextConfigData, NextConfigNotes, 
     if let Some(on) = prop(obj, "compress").and_then(bool_value) {
         out.no_compress = !on;
     }
-    if let Some(Expression::ObjectExpression(exp)) = prop(obj, "experimental").map(unparen) {
-        if prop(exp, "viewTransition").and_then(bool_value) == Some(true) {
-            out.view_transition = true;
-        }
+    if let Some(Expression::ObjectExpression(exp)) = prop(obj, "experimental").map(unparen)
+        && prop(exp, "viewTransition").and_then(bool_value) == Some(true)
+    {
+        out.view_transition = true;
     }
     if let Some(v) = prop_val(obj, "redirects") {
         let (rules, items, reason) = rc.redirects(v);
@@ -354,17 +354,6 @@ pub(crate) fn read_next_config(path: &str) -> (NextConfigData, NextConfigNotes, 
 pub(crate) fn unparen<'b, 'a>(e: &'b Expression<'a>) -> &'b Expression<'a> {
     match e {
         Expression::ParenthesizedExpression(p) => unparen(&p.expression),
-        _ => e,
-    }
-}
-
-fn strip_ts<'b, 'a>(e: &'b Expression<'a>) -> &'b Expression<'a> {
-    match e {
-        Expression::ParenthesizedExpression(p) => strip_ts(&p.expression),
-        Expression::TSAsExpression(t) => strip_ts(&t.expression),
-        Expression::TSSatisfiesExpression(t) => strip_ts(&t.expression),
-        Expression::TSTypeAssertion(t) => strip_ts(&t.expression),
-        Expression::TSNonNullExpression(t) => strip_ts(&t.expression),
         _ => e,
     }
 }
@@ -479,10 +468,10 @@ fn default_export_object<'b, 'a>(prog: &'b Program<'a>) -> Option<&'b ObjectExpr
                 ExportDefaultDeclarationKind::ClassDeclaration(_)
                 | ExportDefaultDeclarationKind::TSInterfaceDeclaration(_) => {}
                 other => {
-                    if let Some(e) = other.as_expression() {
-                        if let Some(obj) = resolve_config_object(e, prog, &mut Vec::new()) {
-                            return Some(obj);
-                        }
+                    if let Some(e) = other.as_expression()
+                        && let Some(obj) = resolve_config_object(e, prog, &mut Vec::new())
+                    {
+                        return Some(obj);
                     }
                 }
             },
@@ -556,15 +545,14 @@ fn resolve_config_object<'b, 'a>(
             }
         }
         Expression::CallExpression(c) => {
-            if let Some(m) = c.callee.as_member_expression() {
-                if c.arguments.len() == 2
-                    && m.static_property_name()
-                        .is_some_and(|n| n.as_str() == Some("reduce"))
-                {
-                    return c.arguments[1]
-                        .as_expression()
-                        .and_then(|a| resolve_config_object(a, prog, seen));
-                }
+            if let Some(m) = c.callee.as_member_expression()
+                && c.arguments.len() == 2
+                && m.static_property_name()
+                    .is_some_and(|n| n.as_str() == Some("reduce"))
+            {
+                return c.arguments[1]
+                    .as_expression()
+                    .and_then(|a| resolve_config_object(a, prog, seen));
             }
             c.arguments
                 .first()?
@@ -1139,10 +1127,10 @@ impl<'s, 'a> RuleCtx<'s, 'a> {
                 }
             }
             if dropped > 0 && carry(&mut rules, i) {
-                if !rule.headers.is_empty() {
-                    if let Some(code) = rules.last_mut().and_then(|r| r.code.as_mut()) {
-                        code.fallback = Some(Box::new(rule));
-                    }
+                if !rule.headers.is_empty()
+                    && let Some(code) = rules.last_mut().and_then(|r| r.code.as_mut())
+                {
+                    code.fallback = Some(Box::new(rule));
                 }
                 continue;
             }
@@ -1220,15 +1208,7 @@ impl<'s, 'a> RuleCtx<'s, 'a> {
 
     /// The images object: static keys translated, computed remotePatterns
     /// entries carried as code.
-    fn images(
-        &self,
-        e: &Expression<'a>,
-    ) -> (
-        BTreeMap<String, Json>,
-        Vec<BTreeMap<String, String>>,
-        Vec<String>,
-        Vec<CodePiece>,
-    ) {
+    fn images(&self, e: &Expression<'a>) -> ImagesOut {
         let Some(obj) = as_object(e) else {
             return (
                 BTreeMap::new(),
@@ -1239,13 +1219,13 @@ impl<'s, 'a> RuleCtx<'s, 'a> {
         };
         let mut out = BTreeMap::new();
         let mut warnings = Vec::new();
-        if let Some(arr) = prop(obj, "deviceSizes").and_then(int_array) {
-            if !arr.is_empty() {
-                out.insert(
-                    "breakpoints".into(),
-                    Json::Array(arr.into_iter().map(Json::int).collect()),
-                );
-            }
+        if let Some(arr) = prop(obj, "deviceSizes").and_then(int_array)
+            && !arr.is_empty()
+        {
+            out.insert(
+                "breakpoints".into(),
+                Json::Array(arr.into_iter().map(Json::int).collect()),
+            );
         }
         if let Some(vals) = prop(obj, "formats").and_then(string_array) {
             let mut formats = Vec::new();
@@ -1332,10 +1312,10 @@ impl<'s, 'a> RuleCtx<'s, 'a> {
             Expression::ArrayExpression(a) => return self.pattern_array(a),
             Expression::Identifier(id) => {
                 let pre = self.pre.as_ref();
-                if let Some(arr) = resolve_array_in(self.prog, v) {
-                    if !pre.is_some_and(|p| p.mutated_elsewhere(id.name.as_str())) {
-                        return self.pattern_array(arr);
-                    }
+                if let Some(arr) = resolve_array_in(self.prog, v)
+                    && !pre.is_some_and(|p| p.mutated_elsewhere(id.name.as_str()))
+                {
+                    return self.pattern_array(arr);
                 }
                 if pre.is_some_and(|p| p.declares(id.name.as_str())) {
                     return (
@@ -1349,17 +1329,17 @@ impl<'s, 'a> RuleCtx<'s, 'a> {
                 }
             }
             _ => {
-                if let Some(text) = self.prop_text(obj, "remotePatterns") {
-                    if self.pre.is_some() {
-                        return (
-                            vec![],
-                            vec![CodePiece::new(
-                                "images.remotePatterns".into(),
-                                format!("...({text})"),
-                            )],
-                            vec![],
-                        );
-                    }
+                if let Some(text) = self.prop_text(obj, "remotePatterns")
+                    && self.pre.is_some()
+                {
+                    return (
+                        vec![],
+                        vec![CodePiece::new(
+                            "images.remotePatterns".into(),
+                            format!("...({text})"),
+                        )],
+                        vec![],
+                    );
                 }
             }
         }
@@ -1398,6 +1378,14 @@ impl<'s, 'a> RuleCtx<'s, 'a> {
         (patterns, pieces, warnings)
     }
 }
+
+/// The images object, its static remotePatterns, warnings and code pieces.
+type ImagesOut = (
+    BTreeMap<String, Json>,
+    Vec<BTreeMap<String, String>>,
+    Vec<String>,
+    Vec<CodePiece>,
+);
 
 pub(crate) fn patterns_json(patterns: &[BTreeMap<String, String>]) -> Json {
     Json::Array(
@@ -1793,19 +1781,19 @@ fn output_keys(
     notes: &mut NextConfigNotes,
     done: &mut Vec<String>,
 ) {
-    if let Some(v) = prop(obj, "outputFileTracingRoot") {
-        if let Some(rel) = static_path_value(rc, v) {
-            if rel == "." {
-                done.push("outputFileTracingRoot".into());
-                notes.info.push("outputFileTracingRoot is the project itself, which is Krate's default; nothing to set".into());
-            } else if let Some(depth) = only_parents(&rel) {
-                out.output_file_tracing_root = rel.clone();
-                out.tracing_depth = depth;
-                if let Ok(r) = fp::rel(&fp::join(&[&rc.dir, &rel]), &rc.dir) {
-                    out.tracing_rel = r;
-                }
-                done.push("outputFileTracingRoot".into());
+    if let Some(v) = prop(obj, "outputFileTracingRoot")
+        && let Some(rel) = static_path_value(rc, v)
+    {
+        if rel == "." {
+            done.push("outputFileTracingRoot".into());
+            notes.info.push("outputFileTracingRoot is the project itself, which is Krate's default; nothing to set".into());
+        } else if let Some(depth) = only_parents(&rel) {
+            out.output_file_tracing_root = rel.clone();
+            out.tracing_depth = depth;
+            if let Ok(r) = fp::rel(&fp::join(&[&rc.dir, &rel]), &rc.dir) {
+                out.tracing_rel = r;
             }
+            done.push("outputFileTracingRoot".into());
         }
     }
     let Some(v) = prop(obj, "output") else { return };

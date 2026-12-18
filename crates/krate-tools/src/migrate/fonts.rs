@@ -116,7 +116,7 @@ pub(crate) fn migrate_next_fonts(rep: &mut Report, root: &str) {
         if !imports.insert(o.url.clone()) {
             continue;
         }
-        match self_host_google_font(&o.url, &o.id) {
+        match self_host_google_font(&o.url, &o.id, rep.offline) {
             Some((local_css, files, preloads)) => {
                 self_hosted_css.push_str(&local_css);
                 if !local_css.ends_with('\n') {
@@ -149,10 +149,10 @@ pub(crate) fn migrate_next_fonts(rep: &mut Report, root: &str) {
     }
     let mut faces = BTreeSet::new();
     for o in &gf.order {
-        if let Some(face) = &o.face {
-            if faces.insert(face.name.clone()) {
-                css.push_str(&face.css());
-            }
+        if let Some(face) = &o.face
+            && faces.insert(face.name.clone())
+        {
+            css.push_str(&face.css());
         }
     }
     for o in &gf.order {

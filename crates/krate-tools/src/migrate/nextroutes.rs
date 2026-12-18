@@ -64,16 +64,15 @@ pub(crate) fn rewrite_next_module_imports(rep: &mut Report) {
             .kind
             .is(&[FileKind::Api, FileKind::StaticRoute, FileKind::Middleware])
             && src.contains("next/server")
+            && let Some(rewritten) = rewrite_next_server_after(&src)
         {
-            if let Some(rewritten) = rewrite_next_server_after(&src) {
-                src = rewritten;
-                f.rewrites.push("mapped next/server after() to @krate/runtime/server: it runs after the response is sent".into());
-                if !src.contains("next/server") {
-                    drops.push((
-                        f.source.clone(),
-                        "next/server request/response helpers need a Request/Response migration",
-                    ));
-                }
+            src = rewritten;
+            f.rewrites.push("mapped next/server after() to @krate/runtime/server: it runs after the response is sent".into());
+            if !src.contains("next/server") {
+                drops.push((
+                    f.source.clone(),
+                    "next/server request/response helpers need a Request/Response migration",
+                ));
             }
         }
         if src.contains("next/cache") {
@@ -531,13 +530,13 @@ fn lazy_loader(loader: &str) -> String {
             );
         }
     }
-    if let Some(pick) = THEN_PICK_EXPORT.captures(body) {
-        if pick[2] == pick[3] {
-            return format!(
-                "() => {}.then(({}) => ({{ default: {}.{} }}))",
-                &pick[1], &pick[2], &pick[2], &pick[4]
-            );
-        }
+    if let Some(pick) = THEN_PICK_EXPORT.captures(body)
+        && pick[2] == pick[3]
+    {
+        return format!(
+            "() => {}.then(({}) => ({{ default: {}.{} }}))",
+            &pick[1], &pick[2], &pick[2], &pick[4]
+        );
     }
     format!("() => {body}.then({LAZY_MODULE_HELPER})")
 }

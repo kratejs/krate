@@ -326,10 +326,10 @@ fn find_next_auth_files(root: &str, rep: &Report, handled: &BTreeSet<String>) ->
         if !is_module_source(rel) && !rel.ends_with(".d.ts") {
             return WalkStep::Continue;
         }
-        if let Ok(data) = std::fs::read(join(root, rel)) {
-            if NEXT_AUTH_SPECIFIER.is_match(&String::from_utf8_lossy(&data)) {
-                out.push(rel.to_string());
-            }
+        if let Ok(data) = std::fs::read(join(root, rel))
+            && NEXT_AUTH_SPECIFIER.is_match(&String::from_utf8_lossy(&data))
+        {
+            out.push(rel.to_string());
         }
         WalkStep::Continue
     });
@@ -437,12 +437,11 @@ fn port_next_auth_source(src: &str, label: &str) -> (String, NextAuthResult) {
                         }
                         continue;
                     }
-                    if let Some(k) = auth_type_export(&n.imported) {
-                        if type_only || n.typ {
+                    if let Some(k) = auth_type_export(&n.imported)
+                        && (type_only || n.typ) {
                             type_names.push(if k == n.local { k.to_string() } else { format!("{k} as {}", n.local) });
                             continue;
                         }
-                    }
                     keep.push(n.text.clone());
                     if type_only || n.typ {
                         res.warnings.push(format!("{label}: type {} is still imported from next-auth; the import is erased at build, but typecheck needs next-auth installed", n.imported));
@@ -766,12 +765,12 @@ fn auth_cookie_prefix_edit(
 
 fn auth_prefix_insert(src: &str, open: usize, text: &str) -> String {
     let rest = &src[open + 1..];
-    if let Some(nl) = rest.find('\n') {
-        if rest[..nl].trim().is_empty() {
-            let line = &rest[nl + 1..];
-            let indent = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
-            return format!("\n{indent}{text}");
-        }
+    if let Some(nl) = rest.find('\n')
+        && rest[..nl].trim().is_empty()
+    {
+        let line = &rest[nl + 1..];
+        let indent = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+        return format!("\n{indent}{text}");
     }
     format!(" {text}")
 }
@@ -1048,10 +1047,11 @@ fn exported_object(src: &str, name: &str) -> Option<usize> {
             r"(?m)(?:^|[;\s])export\s+(?:const|let|var)\s+{}\s*(?::[^=;]*)?=\s*",
             quote_meta(name)
         ));
-        if let Some(m) = re.find(src) {
-            if m.end() < b.len() && b[m.end()] == b'{' {
-                return Some(m.end());
-            }
+        if let Some(m) = re.find(src)
+            && m.end() < b.len()
+            && b[m.end()] == b'{'
+        {
+            return Some(m.end());
         }
         if go_re(&format!(
             r"export\s*\{{[^}}]*\b{}\b[^}}]*\}}",

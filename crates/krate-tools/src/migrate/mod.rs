@@ -136,6 +136,7 @@ pub fn scan_next_with_options(root: &str, opts: &ScanOptions) -> Result<Report, 
     let mut rep = Report {
         root: abs.clone(),
         framework: NEXT_FRAMEWORK.into(),
+        offline: opts.offline,
         ..Default::default()
     };
     let mut next_cfg = NextConfigData {
@@ -1374,10 +1375,10 @@ fn link_relative_imports(rep: &mut Report) {
             ));
         }
     }
-    rep.manual.extend(g.manual.drain(..));
+    rep.manual.append(&mut g.manual);
     rep.manual.extend(manual);
     let modules = g.drain();
-    rep.manual.extend(g.manual.drain(..));
+    rep.manual.append(&mut g.manual);
     rep.files.extend(modules);
 }
 
@@ -1411,12 +1412,12 @@ pub(crate) fn rewrite_relative_imports_with(
             let whole = c[0].to_string();
             let (prefix, quote, spec, suffix) = (&c[1], &c[2], &c[3], &c[4]);
             let mut asset = resolve_asset(&source_dir, spec, assets);
-            if asset.is_none() {
-                if let Some(l) = local.as_mut() {
-                    asset = l(&source_dir, spec);
-                    if asset.is_some() && source_dir == target_dir {
-                        return whole;
-                    }
+            if asset.is_none()
+                && let Some(l) = local.as_mut()
+            {
+                asset = l(&source_dir, spec);
+                if asset.is_some() && source_dir == target_dir {
+                    return whole;
                 }
             }
             let Some(asset) = asset else {
@@ -2166,14 +2167,14 @@ pub fn rollback(backup_dir: &str) -> Result<(), String> {
     let files = man.files.unwrap_or_default();
     for f in files.iter().filter(|f| f.kind == FileKind::Stub.as_str()) {
         let target = target_path(&root, &f.target)?;
-        if let Err(e) = std::fs::remove_file(&target) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                return Err(format!(
-                    "remove {}: {}",
-                    f.target,
-                    go_io_error("remove", &target, &e)
-                ));
-            }
+        if let Err(e) = std::fs::remove_file(&target)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!(
+                "remove {}: {}",
+                f.target,
+                go_io_error("remove", &target, &e)
+            ));
         }
         let mut d = fp::dir(&target);
         while d != root && d.starts_with(&root) {
@@ -2199,14 +2200,14 @@ pub fn rollback(backup_dir: &str) -> Result<(), String> {
     for f in files.iter().filter(|f| f.kind != FileKind::Stub.as_str()) {
         let target = target_path(&root, &f.target)?;
         if !f.existed {
-            if let Err(e) = std::fs::remove_file(&target) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    return Err(format!(
-                        "remove {}: {}",
-                        f.target,
-                        go_io_error("remove", &target, &e)
-                    ));
-                }
+            if let Err(e) = std::fs::remove_file(&target)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(format!(
+                    "remove {}: {}",
+                    f.target,
+                    go_io_error("remove", &target, &e)
+                ));
             }
             continue;
         }

@@ -219,11 +219,9 @@ impl PreambleSource {
                 }
                 Statement::ExportDefaultDeclaration(_) => {}
                 Statement::ExportDeclaration(n) => {
-                    if !holds_config {
-                        if let Some(names) = decl_names(&n.declaration) {
-                            st.kind = StmtKind::Decl;
-                            st.names = names;
-                        }
+                    if !holds_config && let Some(names) = decl_names(&n.declaration) {
+                        st.kind = StmtKind::Decl;
+                        st.names = names;
                     }
                 }
                 Statement::ExportNamedDeclaration(_)
@@ -232,11 +230,9 @@ impl PreambleSource {
                 Statement::VariableDeclaration(_)
                 | Statement::FunctionDeclaration(_)
                 | Statement::ClassDeclaration(_) => {
-                    if !holds_config {
-                        if let Some(names) = s.as_declaration().and_then(decl_names) {
-                            st.kind = StmtKind::Decl;
-                            st.names = names;
-                        }
+                    if !holds_config && let Some(names) = s.as_declaration().and_then(decl_names) {
+                        st.kind = StmtKind::Decl;
+                        st.names = names;
                     }
                 }
                 _ => {

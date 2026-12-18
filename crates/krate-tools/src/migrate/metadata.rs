@@ -86,10 +86,9 @@ fn static_generate_metadata<'b, 'a>(prog: &'b Program<'a>) -> Option<&'b ObjectE
                     .body
                     .as_ref()
                     .and_then(|b| function_return_object(&b.statements))
+                    && static_metadata_object(obj)
                 {
-                    if static_metadata_object(obj) {
-                        return Some(obj);
-                    }
+                    return Some(obj);
                 }
             }
             Declaration::VariableDeclaration(vs) => {
@@ -110,10 +109,10 @@ fn static_generate_metadata<'b, 'a>(prog: &'b Program<'a>) -> Option<&'b ObjectE
                         }
                         _ => None,
                     };
-                    if let Some(obj) = body.and_then(|b| function_return_object(b)) {
-                        if static_metadata_object(obj) {
-                            return Some(obj);
-                        }
+                    if let Some(obj) = body.and_then(|b| function_return_object(b))
+                        && static_metadata_object(obj)
+                    {
+                        return Some(obj);
                     }
                 }
             }

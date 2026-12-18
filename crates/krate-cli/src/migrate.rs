@@ -31,7 +31,7 @@ fn parse(argv: &[String]) -> Flags {
             Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
             _ => (a.as_str(), None),
         };
-        let mut value = |i: &mut usize| -> String {
+        let value = |i: &mut usize| -> String {
             if let Some(v) = &inline {
                 return v.clone();
             }

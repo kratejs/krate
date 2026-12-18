@@ -27,7 +27,7 @@ pub(crate) fn flag_tailwind_plugins(abs: &str, rep: &mut Report) {
                 WalkStep::Continue
             };
         }
-        if fp::ext(rel).to_ascii_lowercase() != ".css" {
+        if !fp::ext(rel).eq_ignore_ascii_case(".css") {
             return WalkStep::Continue;
         }
         let Ok(data) = std::fs::read(join(abs, rel)) else {
@@ -138,16 +138,13 @@ fn tailwind_version(abs: &str) -> String {
         "node_modules",
         "tailwindcss",
         "package.json",
-    ])) {
-        if let Ok(inst) = krate_config::json::parse(&data) {
-            if let Some(v) = inst
-                .get("version")
-                .and_then(|v| v.as_str())
-                .filter(|v| !v.is_empty())
-            {
-                return v.to_string();
-            }
-        }
+    ])) && let Ok(inst) = krate_config::json::parse(&data)
+        && let Some(v) = inst
+            .get("version")
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.is_empty())
+    {
+        return v.to_string();
     }
     declared
 }

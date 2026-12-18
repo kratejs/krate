@@ -116,16 +116,6 @@ pub(crate) fn exists(p: impl AsRef<Path>) -> bool {
     std::fs::metadata(p).is_ok()
 }
 
-pub(crate) fn read_string(p: impl AsRef<Path>) -> Option<String> {
-    std::fs::read(p).ok().map(bytes_to_string)
-}
-
-/// Bytes as a string the way Go's string(data) keeps them; invalid UTF-8 is
-/// replaced (Go would keep the bytes, which no migrator inspects).
-pub(crate) fn bytes_to_string(b: Vec<u8>) -> String {
-    String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
-}
-
 /// Joins root with a slash-separated relative path.
 pub(crate) fn join(root: &str, rel: &str) -> String {
     fp::join(&[root, rel])
@@ -153,32 +143,8 @@ pub(crate) fn unique_strings(input: &[String]) -> Vec<String> {
     out
 }
 
-/// Byte index of `needle` in `s` from `from`, as an absolute offset.
-pub(crate) fn index_from(s: &str, from: usize, needle: &str) -> Option<usize> {
-    s.get(from..)?.find(needle).map(|i| i + from)
-}
-
 pub(crate) fn is_ident_byte(c: u8) -> bool {
     c == b'_' || c == b'$' || c.is_ascii_alphanumeric()
-}
-
-/// strings.TrimLeft(s, " \t").
-pub(crate) fn trim_left_space_tab(s: &str) -> &str {
-    s.trim_start_matches([' ', '\t'])
-}
-
-/// Go's strings.TrimSpace (ASCII and Unicode white space).
-pub(crate) fn trim(s: &str) -> &str {
-    s.trim()
-}
-
-/// Slices s at byte offsets that may fall inside a UTF-8 sequence (Go slices
-/// strings by byte); the offsets used by the scanners always fall on ASCII
-/// delimiters, so this only guards against a panic.
-pub(crate) fn slice(s: &str, from: usize, to: usize) -> &str {
-    let to = to.min(s.len());
-    let from = from.min(to);
-    s.get(from..to).unwrap_or("")
 }
 
 /// A JS string value as Rust text (lone surrogates become U+FFFD).

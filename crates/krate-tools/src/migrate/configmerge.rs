@@ -202,12 +202,11 @@ fn config_object<'b, 'a>(prog: &'b Program<'a>) -> Option<&'b ObjectExpression<'
             Some(Argument::ObjectExpression(o)) => return Some(o),
             Some(Argument::ArrowFunctionExpression(a)) => match &a.body {
                 ArrowFunctionBody::FunctionBody(b) => {
-                    if b.statements.len() == 1 {
-                        if let Statement::ReturnStatement(r) = &b.statements[0] {
-                            if let Some(Expression::ObjectExpression(o)) = &r.argument {
-                                return Some(o);
-                            }
-                        }
+                    if b.statements.len() == 1
+                        && let Statement::ReturnStatement(r) = &b.statements[0]
+                        && let Some(Expression::ObjectExpression(o)) = &r.argument
+                    {
+                        return Some(o);
                     }
                 }
                 ArrowFunctionBody::ObjectExpression(o) => return Some(o),
@@ -219,14 +218,12 @@ fn config_object<'b, 'a>(prog: &'b Program<'a>) -> Option<&'b ObjectExpression<'
                 _ => {}
             },
             Some(Argument::FunctionExpression(f)) => {
-                if let Some(b) = &f.body {
-                    if b.statements.len() == 1 {
-                        if let Statement::ReturnStatement(r) = &b.statements[0] {
-                            if let Some(Expression::ObjectExpression(o)) = &r.argument {
-                                return Some(o);
-                            }
-                        }
-                    }
+                if let Some(b) = &f.body
+                    && b.statements.len() == 1
+                    && let Statement::ReturnStatement(r) = &b.statements[0]
+                    && let Some(Expression::ObjectExpression(o)) = &r.argument
+                {
+                    return Some(o);
                 }
             }
             _ => {}

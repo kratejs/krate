@@ -36,8 +36,42 @@ static KRATE_RELEASES: LazyLock<Vec<KrateRelease>> = LazyLock::new(|| {
         .collect()
 });
 
-pub(crate) fn krate_release_for(name: &str) -> Option<&'static KrateRelease> {
-    KRATE_RELEASES.iter().find(|r| r.name == name)
+pub(crate) fn krate_release_for(name: &str) -> Option<KrateRelease> {
+    #[cfg(test)]
+    if let Some(r) = test_releases::lookup(name) {
+        return Some(r);
+    }
+    KRATE_RELEASES.iter().find(|r| r.name == name).cloned()
+}
+
+/// Release rows a unit test puts in place of the generated table (Go's
+/// tests reassign the package variable).
+#[cfg(test)]
+pub(crate) mod test_releases {
+    use std::cell::RefCell;
+
+    use super::KrateRelease;
+
+    thread_local! {
+        static ROWS: RefCell<Vec<KrateRelease>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn set(rows: Vec<(&str, &str, &str)>) {
+        ROWS.with(|r| {
+            *r.borrow_mut() = rows
+                .into_iter()
+                .map(|(name, dir, version)| KrateRelease {
+                    name: name.into(),
+                    dir: dir.into(),
+                    version: version.into(),
+                })
+                .collect()
+        });
+    }
+
+    pub(crate) fn lookup(name: &str) -> Option<KrateRelease> {
+        ROWS.with(|r| r.borrow().iter().find(|x| x.name == name).cloned())
+    }
 }
 
 /// Picks the dependency range written for each @krate package.
@@ -80,10 +114,11 @@ impl KrateSpecs {
         }
         if let Some(r) = rel {
             let dir = fp::join(&[&self.checkout, "packages", &r.dir]);
-            if !self.checkout.is_empty() && file_exists(join(&dir, "package.json")) {
-                if let Ok(rel) = fp::rel(&self.root, &dir) {
-                    return format!("link:{rel}");
-                }
+            if !self.checkout.is_empty()
+                && file_exists(join(&dir, "package.json"))
+                && let Ok(rel) = fp::rel(&self.root, &dir)
+            {
+                return format!("link:{rel}");
             }
         }
         self.fallback.set(true);
@@ -112,10 +147,10 @@ fn eval_symlinks(p: &str) -> Option<String> {
 /// executable, or the @krate/core the project resolves.
 fn find_krate_checkout(root: &str) -> String {
     let mut starts = Vec::new();
-    if let Ok(p) = std::env::var("KRATE_BINARY") {
-        if !p.is_empty() {
-            starts.push(p);
-        }
+    if let Ok(p) = std::env::var("KRATE_BINARY")
+        && !p.is_empty()
+    {
+        starts.push(p);
     }
     if let Ok(p) = std::env::current_exe() {
         starts.push(p.to_string_lossy().into_owned());
@@ -341,13 +376,13 @@ fn rewrite_next_scripts(
             ));
             continue;
         }
-        if name == "start" {
-            if let Some(cmd) = static_serve_to_krate(&old) {
-                set(scripts, &name, string(&cmd));
-                rewrites.push(format!("scripts.{name}: {} -> {} (it served Next's static export directory; the original is in the backup)", gojson::go_quote(&old), gojson::go_quote(&cmd)));
-                rep.note(format!("package.json scripts.{name} served the static export (out/); it now runs `{cmd}`, which serves Krate's dist/"));
-                continue;
-            }
+        if name == "start"
+            && let Some(cmd) = static_serve_to_krate(&old)
+        {
+            set(scripts, &name, string(&cmd));
+            rewrites.push(format!("scripts.{name}: {} -> {} (it served Next's static export directory; the original is in the backup)", gojson::go_quote(&old), gojson::go_quote(&cmd)));
+            rep.note(format!("package.json scripts.{name} served the static export (out/); it now runs `{cmd}`, which serves Krate's dist/"));
+            continue;
         }
         if !NEXT_BIN.is_match(&old) {
             if old.contains(".next/") {
@@ -554,19 +589,19 @@ pub(crate) fn workspace_includes(dir: &str, member: &str) -> bool {
             }
         }
     }
-    if let Ok(data) = std::fs::read(join(dir, "package.json")) {
-        if let Ok(pkg) = krate_config::json::parse(&data) {
-            match pkg.get("workspaces") {
-                Some(Json::Array(list)) if list.iter().all(|v| v.as_str().is_some()) => {
+    if let Ok(data) = std::fs::read(join(dir, "package.json"))
+        && let Ok(pkg) = krate_config::json::parse(&data)
+    {
+        match pkg.get("workspaces") {
+            Some(Json::Array(list)) if list.iter().all(|v| v.as_str().is_some()) => {
+                globs.extend(list.iter().filter_map(|v| v.as_str()).map(str::to_string));
+            }
+            Some(obj @ Json::Object(_)) => {
+                if let Some(Json::Array(list)) = obj.get("packages") {
                     globs.extend(list.iter().filter_map(|v| v.as_str()).map(str::to_string));
                 }
-                Some(obj @ Json::Object(_)) => {
-                    if let Some(Json::Array(list)) = obj.get("packages") {
-                        globs.extend(list.iter().filter_map(|v| v.as_str()).map(str::to_string));
-                    }
-                }
-                _ => {}
             }
+            _ => {}
         }
     }
     let mut included = false;
