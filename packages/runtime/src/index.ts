@@ -14,7 +14,7 @@ export {
 } from './boundary.js';
 export type { Owner, OwnerState, BoundaryHandler, ErrorInfo } from './boundary.js';
 export type { ClassSpec, ClassInstance } from './class-component.js';
-export type { CSSARIAOptions, CSSVars, CSSPrimitiveOptions, CSSStackActions, CSSScope, CSSFlagsScope, SignalOptions } from './signal.js';
+export type { CSSARIAOptions, CSSVars, CSSPrimitiveOptions, CSSStackActions, CSSStackHandle, CSSScope, CSSFlagsScope, SignalOptions } from './signal.js';
 export { createEffectDeps, createMemoDeps, createCallbackDeps, flushPassive } from './effects.js';
 export type { EffectPhase } from './effects.js';
 export { untrack, sameValue, krateFlushSync, krateDerived, krateHook, isDerivedGetter } from './signal.js';

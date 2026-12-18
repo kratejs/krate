@@ -685,7 +685,7 @@ fn analyze_body(
                 }
                 let methods = &d.names[1..];
                 let mut options = d.options.clone();
-                for n in infer_stack_nodes(cx, stmts, methods) {
+                for n in infer_stack_nodes(cx, stmts, methods, &d.name) {
                     if !contains(&options, &n) {
                         options.push(n);
                     }
@@ -890,14 +890,17 @@ fn infer_options(
     out
 }
 
-/// Literal first arguments of `push('x')` calls, in source order.
-fn infer_stack_nodes(cx: Cx, body: Stmts<'_, '_>, methods: &[String]) -> Vec<String> {
-    if !methods.iter().any(|m| m == "push") {
-        return Vec::new();
-    }
+/// Literal first arguments of `push('x')` calls and of the handle's
+/// `stack.trigger('x')` / `stack.panel('x')` spreads, in source order.
+fn infer_stack_nodes(cx: Cx, body: Stmts<'_, '_>, methods: &[String], var: &str) -> Vec<String> {
+    let push = methods.iter().any(|m| m == "push");
     let mut out: Vec<String> = Vec::new();
     walk_stmts(cx, body, &mut |call| {
-        if !matches!(cx.view(call.callee), Ex::Ident("push")) || call.args.len() != 1 {
+        let named = match cx.view(call.callee) {
+            Ex::Ident("push") => push,
+            _ => matches!(stack_helper(cx, call.callee, var), Some("trigger" | "panel")),
+        };
+        if !named || call.args.len() != 1 {
             return;
         }
         if let Some(v) = literal_value(cx, N::Arg(&call.args[0]))
@@ -907,6 +910,23 @@ fn infer_stack_nodes(cx: Cx, body: Stmts<'_, '_>, methods: &[String]) -> Vec<Str
         }
     });
     out
+}
+
+/// The helper name of a `var.<helper>` callee on a stack handle
+/// (`trigger`, `panel`, `close` or `current`).
+fn stack_helper<'b>(cx: Cx, callee: N<'b, '_>, var: &str) -> Option<&'b str> {
+    let Ex::Member {
+        object,
+        prop,
+        computed: false,
+    } = cx.view(callee)
+    else {
+        return None;
+    };
+    let (Ex::Ident(obj), Ex::Ident(p)) = (cx.view(object), cx.view(prop)) else {
+        return None;
+    };
+    (obj == var && matches!(p, "trigger" | "panel" | "close" | "current")).then_some(p)
 }
 
 impl Analyzer {
@@ -1017,6 +1037,30 @@ impl Analyzer {
 
     fn match_trigger_idx(&self, el: &JSXElement<'_>) -> Option<ITrigger> {
         for a in attrs(el) {
+            if a.spread {
+                if let Some((s, helper, arg)) = self.stack_spread(a.value) {
+                    let sc = &self.scopes[s];
+                    match helper {
+                        "trigger" => {
+                            let v = literal_value(self.cx, N::Arg(arg?))?;
+                            return contains(&sc.options, &v).then_some(ITrigger {
+                                scope: s,
+                                option: v,
+                                action: "push",
+                            });
+                        }
+                        "close" => {
+                            return Some(ITrigger {
+                                scope: s,
+                                option: sc.options[0].clone(),
+                                action: "clear",
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+                continue;
+            }
             if a.name != "onClick" {
                 continue;
             }
@@ -1025,6 +1069,36 @@ impl Analyzer {
             }
         }
         None
+    }
+
+    /// A `{...stack.<helper>(arg?)}` spread on a stack handle: the scope,
+    /// the helper and its first argument.
+    fn stack_spread<'b, 'a>(
+        &self,
+        n: N<'b, 'a>,
+    ) -> Option<(usize, &'b str, Option<&'b oxc_ast::ast::Argument<'a>>)> {
+        let Ex::Call { callee, args } = self.cx.view(n) else {
+            return None;
+        };
+        let Ex::Member { object, .. } = self.cx.view(callee) else {
+            return None;
+        };
+        let Ex::Ident(var) = self.cx.view(object) else {
+            return None;
+        };
+        let &s = self.by_var.get(var)?;
+        if self.scopes[s].kind != Kind::Stack || args.len() > 1 {
+            return None;
+        }
+        let helper = stack_helper(self.cx, callee, var)?;
+        Some((s, helper, args.first()))
+    }
+
+    /// Whether an expression is a spread helper call on a stack handle
+    /// (`stack.trigger('x')`, `stack.panel('x')`, `stack.close()`), which
+    /// the lowering consumes.
+    pub fn is_stack_spread(&self, e: &Expression<'_>) -> bool {
+        self.stack_spread(N::E(e)).is_some()
     }
 
     fn match_handler(&self, handler: N<'_, '_>) -> Option<ITrigger> {
@@ -1227,6 +1301,14 @@ impl Analyzer {
                 }
             });
         }
+        // `{...stack.trigger('x')}` pushes `x` from the enclosing node.
+        if let Some(t) = self.match_trigger_idx(el)
+            && t.scope == s
+            && t.action == "push"
+            && !tree.contains_key(&t.option)
+        {
+            tree.insert(t.option, parent.to_string());
+        }
     }
 
     /// Matches a bare getter read rendered as JSX text.
@@ -1242,6 +1324,9 @@ impl Analyzer {
         };
         if !args.is_empty() {
             return None;
+        }
+        if let Some((i, "current", None)) = self.stack_spread(n) {
+            return Some(i);
         }
         let name = getter_name(cx, callee)?;
         let &i = self.by_var.get(name)?;
@@ -1291,6 +1376,21 @@ impl Analyzer {
 
     fn parse_panel_idx(&self, el: &JSXElement<'_>) -> Option<(Terms, Vec<usize>)> {
         for a in attrs(el) {
+            if a.spread {
+                // `{...stack.panel('x')}` shows while `x` is the top node.
+                if let Some((s, "panel", Some(arg))) = self.stack_spread(a.value)
+                    && let Some(v) = literal_value(self.cx, N::Arg(arg))
+                    && contains(&self.scopes[s].options, &v)
+                {
+                    let atom = IAtom {
+                        scope: s,
+                        option: v,
+                        negated: false,
+                    };
+                    return Some((vec![vec![atom]], vec![s]));
+                }
+                continue;
+            }
             if a.name != "showIf" && a.name != "visibleIf" {
                 continue;
             }
@@ -1340,7 +1440,14 @@ impl Analyzer {
             }
         };
         match self.cx.view(n) {
-            Ex::Jsx(el) => walk_children(&el.children, out),
+            Ex::Jsx(el) => {
+                for a in attrs(el).filter(|a| a.spread) {
+                    if let Some((i, "current", None)) = self.stack_spread(a.value) {
+                        out.push(i);
+                    }
+                }
+                walk_children(&el.children, out)
+            }
             Ex::Frag(f) => walk_children(&f.children, out),
             _ => {}
         }

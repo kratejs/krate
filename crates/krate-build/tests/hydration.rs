@@ -359,3 +359,77 @@ export default function Page() {
         assert_eq!(m["errors"], serde_json::json!([]), "{v}");
     }
 }
+
+/// In Chromium: a `createCSSStack` in spread form works with JavaScript
+/// disabled, as its push form does in Go: `trigger(node)` pushes from the
+/// enclosing panel, `pop()` returns to that panel's parent, `close()` to the
+/// root, and `current()` is live text.
+#[test]
+fn css_stack_spread_form_works_without_javascript() {
+    if std::env::var("KRATE_BROWSER").ok().as_deref() != Some("chromium") {
+        eprintln!("skipped: set KRATE_BROWSER=chromium");
+        return;
+    }
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-build-css-stack");
+    let _ = std::fs::remove_dir_all(&root);
+    let runtime = root.join("node_modules/@krate/runtime");
+    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(repo().join("packages/runtime"), &runtime).unwrap();
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { createCSSStack } from '@krate/runtime';
+export default function Page() {
+  const [stack, { pop }] = createCSSStack(['home'], { label: 'Menu' });
+  return (
+    <main>
+      <p id="now">At {stack.current()}</p>
+      <button id="to-settings" {...stack.trigger('settings')}>Settings</button>
+      <section id="p-settings" {...stack.panel('settings')}>
+        <button id="to-sound" {...stack.trigger('sound')}>Sound</button>
+        <button id="back1" onClick={() => pop()}>Back</button>
+      </section>
+      <section id="p-sound" {...stack.panel('sound')}>
+        <button id="back2" onClick={() => pop()}>Back</button>
+        <button id="home" {...stack.close()}>Home</button>
+      </section>
+    </main>
+  );
+}
+"#,
+    );
+    let mut cfg = krate_config::Config::default_for(&root);
+    cfg.minify = true;
+    Builder::for_project(&root, cfg)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let html = std::fs::read_to_string(root.join("dist/index.html")).unwrap();
+    assert!(
+        !html.contains("data-krate-scope") && html.contains("krc-live"),
+        "{html}"
+    );
+    let out = std::process::Command::new("node")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/css_stack.mjs"))
+        .arg(root.join("dist"))
+        .output()
+        .expect("node");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("result");
+    let want = serde_json::json!([
+        "home - -",
+        "settings settings -",
+        "sound - sound",
+        "settings settings -",
+        "sound - sound",
+        "home - -"
+    ]);
+    for mode in ["nojs", "js"] {
+        assert_eq!(v[mode]["steps"], want, "{v}");
+        assert_eq!(v[mode]["errors"], serde_json::json!([]), "{v}");
+    }
+}

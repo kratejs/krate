@@ -39,14 +39,66 @@ struct Markup<'s> {
 impl Markup<'_> {
     fn element(&mut self, el: &JSXElement<'_>, stack: &str) {
         let panel = self.analysis.match_panel(el);
+        // `{...stack.current()}`: the element's content is live text.
+        for attr in &el.opening_element.attributes {
+            if let JSXAttributeItem::SpreadAttribute(sp) = attr
+                && self.analysis.is_stack_spread(&sp.argument)
+                && self.analysis.match_text(&sp.argument).is_some()
+                && let Some(close) = &el.closing_element
+            {
+                let class = el.opening_element.attributes.iter().find_map(|a| match a {
+                    JSXAttributeItem::Attribute(a)
+                        if a.name.as_identifier().is_some_and(|id| {
+                            matches!(id.name.as_str(), "class" | "className")
+                        }) =>
+                    {
+                        Some(a)
+                    }
+                    _ => None,
+                });
+                match class.and_then(|a| a.value.as_ref()) {
+                    None => self.edits.push((sp.span, r#"class="krc-live""#.into())),
+                    Some(JSXAttributeValue::StringLiteral(v)) => {
+                        let v = v.value.as_str().unwrap_or_default();
+                        self.edits.push((sp.span, String::new()));
+                        self.edits.push((
+                            class.unwrap().span,
+                            format!("class={:?}", format!("{v} krc-live")),
+                        ));
+                    }
+                    Some(JSXAttributeValue::ExpressionContainer(c)) => {
+                        let e = c.span.source_text(self.source);
+                        self.edits.push((sp.span, String::new()));
+                        self.edits.push((
+                            class.unwrap().span,
+                            format!(r#"class={{[{}, "krc-live"].join(" ")}}"#, &e[1..e.len() - 1]),
+                        ));
+                    }
+                    Some(_) => return,
+                }
+                self.edits.push((
+                    Span::new(el.opening_element.span.end, close.span.start),
+                    String::new(),
+                ));
+                return;
+            }
+        }
         let stack = if let Some(p) = &panel {
             for attr in &el.opening_element.attributes {
-                if let JSXAttributeItem::Attribute(a) = attr
-                    && a.name
-                        .as_identifier()
-                        .is_some_and(|id| matches!(id.name.as_str(), "showIf" | "visibleIf"))
-                {
-                    self.edits.push((a.span, String::new()));
+                match attr {
+                    JSXAttributeItem::Attribute(a)
+                        if a.name.as_identifier().is_some_and(|id| {
+                            matches!(id.name.as_str(), "showIf" | "visibleIf")
+                        }) =>
+                    {
+                        self.edits.push((a.span, String::new()));
+                    }
+                    JSXAttributeItem::SpreadAttribute(sp)
+                        if self.analysis.is_stack_spread(&sp.argument) =>
+                    {
+                        self.edits.push((sp.span, String::new()));
+                    }
+                    _ => {}
                 }
             }
             self.edits.push((
@@ -66,6 +118,11 @@ impl Markup<'_> {
             let mut attrs = String::new();
             let mut classes = String::new();
             for attr in &el.opening_element.attributes {
+                if let JSXAttributeItem::SpreadAttribute(sp) = attr
+                    && self.analysis.is_stack_spread(&sp.argument)
+                {
+                    continue;
+                }
                 if let JSXAttributeItem::Attribute(a) = attr
                     && let Some(id) = a.name.as_identifier()
                 {
@@ -379,5 +436,39 @@ function Toggle(){const [on,set]=createCSSToggle(false);return <div><button onCl
         let provider = r#"import { createCSSChoice } from '@krate/runtime';
 function Root(){ const tab = createCSSChoice(''); return <Ctx.Provider value={tab}><div/></Ctx.Provider>; }"#;
         assert!(lower("page.tsx", provider).is_none());
+    }
+    #[test]
+    fn a_stack_in_spread_form() {
+        let page = r#"import { createCSSStack } from '@krate/runtime';
+function Menu() {
+  const [stack, { pop }] = createCSSStack(['home']);
+  return (
+    <nav>
+      <p>At {stack.current()}</p>
+      <b class="n" {...stack.current()}>?</b>
+      <button type="button" {...stack.trigger('a')}>A</button>
+      <div {...stack.panel('a')}>
+        <button {...stack.trigger('b')}>B</button>
+        <button onClick={() => pop()}>Back</button>
+      </div>
+      <div {...stack.panel('b')}>
+        <button onClick={() => pop()}>Back</button>
+        <button {...stack.close()}>Home</button>
+      </div>
+    </nav>
+  );
+}"#;
+        let (text, css) = lower("menu.tsx", page).expect("lowered");
+        assert!(!text.contains("stack."), "{text}");
+        assert!(text.contains(r#"<p>At <span class="krc-live"/></p>"#), "{text}");
+        assert!(text.contains(r#"<b class="n krc-live" ></b>"#), "{text}");
+        for node in ["home", "a", "b"] {
+            assert!(text.contains(&format!(r#"-r-{node}" type="radio""#)), "{text}");
+        }
+        // pop() in panel b returns to a, its parent; close() to the root.
+        let back_in_b = text.rfind("-t-a\"").unwrap();
+        let home = text.rfind("-t-home\"").unwrap();
+        assert!(back_in_b > text.find("-p-b\"").unwrap() && home > back_in_b, "{text}");
+        assert!(css.contains("-r-b:checked) ."), "{css}");
     }
 }

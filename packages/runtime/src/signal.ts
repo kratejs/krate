@@ -852,12 +852,34 @@ export interface CSSStackActions<K extends string> {
 export function createCSSStack<K extends string>(
   _nodes: readonly K[],
   _options?: CSSARIAOptions,
-): [{ top: () => K; peek: () => K }, CSSStackActions<K>] {
+): [CSSStackHandle<K>, CSSStackActions<K>] {
   const top = (): K => _nodes[0];
   return [
-    { top, peek: top },
+    {
+      top,
+      peek: top,
+      trigger: (node: K) => ({ 'data-krate-scope': 'trigger', value: node }),
+      panel: (node: K) => ({ 'data-krate-scope': 'panel', value: node }),
+      close: () => ({ 'data-krate-scope': 'close' }),
+      current: top,
+    },
     { push: (_node: K): void => {}, pop: (): void => {}, clear: (): void => {} },
   ];
+}
+
+/**
+ * The node reader of a `createCSSStack`, with spread helpers the compiler
+ * expands like a scope handle's: `trigger(node)` pushes `node`, `panel(node)`
+ * shows while `node` is on top, `close()` returns to the root and
+ * `current()` is the top node as live text.
+ */
+export interface CSSStackHandle<K extends string> {
+  top: () => K;
+  peek: () => K;
+  trigger: (node: K) => Record<string, unknown>;
+  panel: (node: K) => Record<string, unknown>;
+  close: () => Record<string, unknown>;
+  current: () => K;
 }
 
 export function createSignal<T>(
