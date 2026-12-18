@@ -90,3 +90,50 @@ export default function Page() {
         out.diagnostics
     );
 }
+
+/// React 19's useActionState (react) and useFormStatus (react-dom), which
+/// preact/compat lacks, work in Preact islands on the server and in the
+/// browser bundle, with a plain function as the action.
+#[test]
+fn react_19_form_hooks_in_preact_islands() {
+    if !runtime_built() || !has_node() {
+        eprintln!("skipped: needs the built runtime and node");
+        return;
+    }
+    let root = project("island-form-hooks");
+    link_package(&root, "preact", &preact());
+    write(
+        &root,
+        "node_modules/form-lib/package.json",
+        r#"{"name":"form-lib","version":"1.0.0","main":"index.js"}"#,
+    );
+    write(
+        &root,
+        "node_modules/form-lib/index.js",
+        r#"import { createElement as h, useActionState } from 'react';
+import { useFormStatus } from 'react-dom';
+function Submit() { const { pending } = useFormStatus(); return h('button', { type: 'submit', disabled: pending }, pending ? 'Saving' : 'Save'); }
+async function add(prev, data) { return prev + Number(data.get('n') || 1); }
+export function Counter({ start }) {
+  const [count, action, pending] = useActionState(add, start);
+  return h('form', { action }, h('output', null, 'count ' + count), pending ? h('i', null, 'busy') : null, h(Submit));
+}
+"#,
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "import { Counter } from 'form-lib';\nexport default function Page() { return <main><Counter start={3} /></main>; }\n",
+    );
+    let out = build(&config(&root)).expect("build");
+    assert!(
+        !out.diagnostics
+            .iter()
+            .any(|d| d.message.contains("not exported")),
+        "{:?}",
+        out.diagnostics
+    );
+    let html = read(&root, "dist/index.html");
+    assert!(html.contains("<output>count 3</output>"), "{html}");
+    assert!(html.contains(">Save</button>"), "{html}");
+}

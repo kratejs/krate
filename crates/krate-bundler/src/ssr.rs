@@ -86,6 +86,8 @@ pub fn render_islands(
     )));
     req.minify = false;
     req.alias = preact_alias();
+    req.virtual_modules
+        .extend(crate::app::preact_compat_modules(&cfg.runtime_dist));
     req.jsx_import_source = Some("preact".into());
     req.define = vec![("process.env.NODE_ENV".into(), "\"production\"".into())];
     req.virtual_modules

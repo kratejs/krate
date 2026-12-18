@@ -2202,6 +2202,8 @@ fn island_request(
         if any {
             req.virtual_modules
                 .insert(runtime.0.into(), runtime.1.into());
+            req.virtual_modules
+                .extend(preact_compat_modules(&cfg.runtime_dist));
             if tier == Tier::React {
                 req.virtual_modules.insert(
                     crate::react_ssr::TREE_SPECIFIER.into(),
@@ -2278,11 +2280,62 @@ pub fn krate_compat_alias() -> Vec<(String, String)> {
     .collect()
 }
 
+/// `react` of Preact islands: preact/compat with the React 19 APIs it
+/// lacks (or whose compat versions cannot join an async action) from
+/// @krate/runtime/react-compat, as Go's reactCompatPlugin gives them. The
+/// additions are functions that build the shared extras on first use, so
+/// an island that calls none of them ships none of it.
+pub const PREACT_REACT: &str = "krate:preact-react";
+/// `react-dom` of Preact islands: preact/compat with useFormStatus,
+/// useFormState and requestFormReset (Go's reactDOMHintsPlugin extras).
+pub const PREACT_REACT_DOM: &str = "krate:preact-react-dom";
+
+/// The virtual modules [`preact_alias`] names, by id, with the additions
+/// from the runtime at `runtime_dist` (a self-contained module).
+pub fn preact_compat_modules(runtime_dist: &Path) -> [(String, String); 2] {
+    let extras = serde_json::to_string(
+        &runtime_dist
+            .join("react-compat.js")
+            .to_string_lossy()
+            .replace('\\', "/"),
+    )
+    .unwrap_or_default();
+    let module = |names: &[&str]| {
+        let mut s = format!(
+            "export * from \"preact/compat\";\nexport {{ default }} from \"preact/compat\";\nimport * as __cns from \"preact/compat\";\nimport {{ options as __opts }} from \"preact\";\nimport {{ createReactCompatExtras as __mk }} from {extras};\n",
+        );
+        for n in names {
+            s.push_str(&format!(
+                "export function {n}(...a) {{ return __mk(__cns, __opts).{n}(...a); }}\n"
+            ));
+        }
+        s
+    };
+    [
+        (
+            PREACT_REACT.to_owned(),
+            module(&[
+                "useOptimistic",
+                "useActionState",
+                "use",
+                "cache",
+                "useEffectEvent",
+                "startTransition",
+                "useTransition",
+            ]),
+        ),
+        (
+            PREACT_REACT_DOM.to_owned(),
+            module(&["useFormStatus", "useFormState", "requestFormReset"]),
+        ),
+    ]
+}
+
 /// React resolves to Preact's compat layer in Preact islands.
 pub fn preact_alias() -> Vec<(String, String)> {
     [
-        ("react", "preact/compat"),
-        ("react-dom", "preact/compat"),
+        ("react", PREACT_REACT),
+        ("react-dom", PREACT_REACT_DOM),
         ("react-dom/client", "preact/compat/client"),
         ("react-dom/server", "preact-render-to-string"),
         ("react/jsx-runtime", "preact/jsx-runtime"),
