@@ -66,6 +66,7 @@ pub const PORTED: &[&str] = &[
     "env_check",
     "bundle_report",
     "compat_check",
+    "list_components",
 ];
 
 const LIST_IGNORE: &[&str] = &[

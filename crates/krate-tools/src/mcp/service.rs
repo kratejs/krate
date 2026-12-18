@@ -258,6 +258,7 @@ impl Service {
             "env_check" => self.env_check(args),
             "bundle_report" => self.bundle_report(args),
             "compat_check" => self.compat_check(args),
+            "list_components" => self.list_components(args),
             "workspace_symbols" => self.workspace_symbols(args),
             other => super::tools::error(format!(
                 "{other} is not implemented by krate-rs yet (ported tools: {})",

@@ -730,6 +730,58 @@ impl Service {
     }
 }
 
+impl Service {
+    pub(super) fn list_components(&self, a: &Value) -> ToolResult {
+        let query = super::tools::arg_str(a, "query").to_lowercase();
+        let with_pages = super::tools::arg_bool(a, "pages", false);
+        let cfg = self.config().ok();
+        let rel_of = |p: &str| if p.is_empty() { String::new() } else { self.rel_to_root(Path::new(p)) };
+        let pages_rel = cfg.as_ref().map(|c| rel_of(&c.pages_dir)).unwrap_or_default();
+        let out_rel = cfg.as_ref().map(|c| rel_of(&c.out_dir)).unwrap_or_default();
+        let mut files: BTreeMap<String, String> = BTreeMap::new();
+        for rel in self.module_files() {
+            if !matches!(krate_config::paths::ext(&rel), ".tsx" | ".jsx") {
+                continue;
+            }
+            if !out_rel.is_empty() && out_rel != "." && (rel == out_rel || rel.starts_with(&format!("{out_rel}/"))) {
+                continue;
+            }
+            match std::fs::read(self.root.join(&rel)) {
+                Ok(d) if d.len() <= MAX_COMPONENT_FILE => {
+                    files.insert(rel, String::from_utf8_lossy(&d).into_owned());
+                }
+                _ => {}
+            }
+        }
+        let resolve = |from: &str, spec: &str| {
+            let (_, r) = self.resolve_import(from, spec);
+            if files.contains_key(&r) { r } else { String::new() }
+        };
+        let all = crate::jsxedit::components(&files, &resolve);
+        let mut list: Vec<Value> = Vec::new();
+        let mut rows: Vec<(String, usize, Value)> = Vec::new();
+        for c in all {
+            let page = !pages_rel.is_empty() && pages_rel != "." && c.file.starts_with(&format!("{pages_rel}/"));
+            if page && !with_pages {
+                continue;
+            }
+            if !query.is_empty() && !c.name.to_lowercase().contains(&query) && !c.file.to_lowercase().contains(&query) {
+                continue;
+            }
+            let mut v = serde_json::to_value(&c).unwrap_or(Value::Null);
+            if page && let Some(m) = v.as_object_mut() {
+                m.insert("page".into(), json!(true));
+            }
+            rows.push((c.file.clone(), c.loc.offset, v));
+        }
+        rows.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+        list.extend(rows.into_iter().map(|r| r.2));
+        json_result(go_map(vec![("components", json!(list)), ("count", json!(list.len()))]))
+    }
+}
+
+const MAX_COMPONENT_FILE: usize = 2 << 20;
+
 /// A plain HTTP/1.0 GET on a loopback address: (status, body).
 pub(super) fn http_get(addr: std::net::SocketAddr, path: &str) -> Option<(u16, String)> {
     use std::io::{Read, Write};

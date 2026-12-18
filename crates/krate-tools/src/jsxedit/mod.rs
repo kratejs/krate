@@ -4,6 +4,7 @@
 //! outside the changed spans stays byte-identical (CRLF files keep their
 //! line ends), and the result must parse before it is returned.
 
+mod components;
 mod edit;
 mod extract;
 pub(crate) mod index;
@@ -11,6 +12,7 @@ mod inspect;
 
 use serde::Serialize;
 
+pub use components::{ComponentInfo, Prop, components};
 pub use edit::{AttrValue, EditResult, Env, ImportSpec, Loc, Op, decode_ops, edit};
 pub use index::{ChildNode, El, Owner, Value};
 pub use inspect::{
