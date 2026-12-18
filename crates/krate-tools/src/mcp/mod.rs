@@ -25,6 +25,7 @@ mod pages;
 mod pagetools;
 mod policy;
 mod project;
+mod projtools;
 mod resources;
 mod service;
 mod symbols;

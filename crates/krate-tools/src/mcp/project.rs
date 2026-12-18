@@ -42,7 +42,7 @@ pub(super) fn paginate<T: Clone>(
 }
 
 #[derive(Serialize, Clone)]
-struct ApiRoute {
+pub(super) struct ApiRoute {
     route: String,
     file: String,
     language: &'static str,
@@ -143,7 +143,7 @@ fn go_http_methods(src: &str) -> Vec<String> {
 
 impl Service {
     /// Go's scanAPIRoutes.
-    fn scan_api_routes(&self) -> Vec<ApiRoute> {
+    pub(super) fn scan_api_routes(&self) -> Vec<ApiRoute> {
         let Ok(cfg) = self.config() else {
             return Vec::new();
         };

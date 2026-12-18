@@ -62,6 +62,10 @@ pub const PORTED: &[&str] = &[
     "render_preview",
     "find_references",
     "workspace_symbols",
+    "get_project_metadata",
+    "env_check",
+    "bundle_report",
+    "compat_check",
 ];
 
 const LIST_IGNORE: &[&str] = &[

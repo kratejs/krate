@@ -577,7 +577,7 @@ impl Service {
         }
     }
 
-    fn package_manager(&self) -> &'static str {
+    pub(super) fn package_manager(&self) -> &'static str {
         let has = |f: &str| self.root.join(f).exists();
         if has("pnpm-lock.yaml") {
             "pnpm"

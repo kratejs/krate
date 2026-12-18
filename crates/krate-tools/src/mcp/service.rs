@@ -254,6 +254,10 @@ impl Service {
             "get_rendered_html" => self.get_rendered_html(args),
             "render_preview" => self.render_preview(args),
             "find_references" => self.find_references(args),
+            "get_project_metadata" => self.get_project_metadata(args),
+            "env_check" => self.env_check(args),
+            "bundle_report" => self.bundle_report(args),
+            "compat_check" => self.compat_check(args),
             "workspace_symbols" => self.workspace_symbols(args),
             other => super::tools::error(format!(
                 "{other} is not implemented by krate-rs yet (ported tools: {})",

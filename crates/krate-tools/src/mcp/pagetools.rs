@@ -97,7 +97,7 @@ fn short_reasons(rs: &[HydrationReason], max: usize) -> Vec<HydrationReason> {
     out
 }
 
-fn gzip_size(data: &[u8]) -> u64 {
+pub(super) fn gzip_size(data: &[u8]) -> u64 {
     let mut zw = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
     let _ = zw.write_all(data);
     zw.finish().map_or(0, |b| b.len() as u64)

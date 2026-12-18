@@ -12,8 +12,8 @@ use super::service::Service;
 use super::tools::{ToolResult, arg_str, error, json_result};
 
 #[derive(Serialize)]
-struct MiddlewareInfo {
-    file: String,
+pub(super) struct MiddlewareInfo {
+    pub(super) file: String,
     handler: String,
     matchers: Vec<String>,
     #[serde(rename = "hasMatcher")]
@@ -182,7 +182,7 @@ fn matcher_matches(sources: &[String], p: &str) -> Result<bool, String> {
 
 impl Service {
     /// Go's scanMiddleware.
-    fn scan_middleware(&self) -> Option<MiddlewareInfo> {
+    pub(super) fn scan_middleware(&self) -> Option<MiddlewareInfo> {
         for rel in [
             "middleware.ts",
             "src/middleware.ts",

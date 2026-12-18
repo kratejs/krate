@@ -226,7 +226,7 @@ pub(super) fn sensitive_arg_key(key: &str) -> bool {
     .any(|f| k.contains(f))
 }
 
-fn secret_env_key(key: &str) -> bool {
+pub(super) fn secret_env_key(key: &str) -> bool {
     let k = key.to_uppercase();
     [
         "SECRET",

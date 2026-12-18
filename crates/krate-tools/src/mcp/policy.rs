@@ -143,6 +143,11 @@ impl Policy {
         }
     }
 
+    /// Whether the policy file failed to parse.
+    pub fn is_invalid(&self) -> bool {
+        self.invalid
+    }
+
     /// The audit log path, or "" when audit logging is off.
     pub fn audit_log_path(&self) -> String {
         if self.invalid {
