@@ -7,6 +7,7 @@ mod deploy;
 mod dev;
 mod fix;
 mod mcp;
+mod misc;
 mod serve;
 
 use std::env;
@@ -63,6 +64,12 @@ fn main() -> ExitCode {
         "fix" => fix::run(&args),
         "deploy" => deploy::run(&args),
         "mcp" => mcp::run(&args),
+        "explain" => misc::explain(&args),
+        "clean" => misc::clean(&args),
+        "info" => misc::info(&args),
+        "doctor" => misc::doctor(&args),
+        "inspect" => misc::inspect(&args),
+        "init" | "create" => misc::init(cmd),
         "dev" => dev::run(&args),
         "config" => configcmd::run(&args),
         "serve" | "preview" | "start" => serve::run(&args),
