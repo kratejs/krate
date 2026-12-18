@@ -39,6 +39,33 @@ use krate_serve::{ServeOptions, Server};
 
 pub use site::{DevSite, Limits};
 
+/// The community plugins' ServeRequest/ServeResponse hooks for a server
+/// of the project, or None when no plugin implements them.
+pub fn plugin_serve_hooks(
+    root: &Path,
+    config: &krate_config::Config,
+) -> Result<Option<Arc<dyn krate_serve::ServeHooks>>, String> {
+    if !config.plugins.iter().any(|p| !p.module.is_empty()) {
+        return Ok(None);
+    }
+    let host = krate_build::Builder::for_project(root, config.clone()).plugin_host()?;
+    Ok(host
+        .filter(|h| h.has_serve_hooks())
+        .map(|h| Arc::new(PluginServeHooks(h)) as Arc<dyn krate_serve::ServeHooks>))
+}
+
+struct PluginServeHooks(krate_build::plugins::PluginHost);
+
+impl krate_serve::ServeHooks for PluginServeHooks {
+    fn serve_request(&self, ctx: &serde_json::Value) -> Result<Option<serde_json::Value>, String> {
+        self.0.serve_request(ctx)
+    }
+
+    fn serve_response(&self, ctx: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.0.serve_response(ctx)
+    }
+}
+
 const C_BOLD: &str = "\x1b[1m";
 const C_CYAN: &str = "\x1b[36m";
 const C_GREEN: &str = "\x1b[32m";
@@ -297,6 +324,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
         opts.host.clone()
     };
     let mut port = opts.port;
+    let hooks = plugin_serve_hooks(&root, &opts.config)?;
     let srv = loop {
         let o = ServeOptions {
             root: root.clone(),
@@ -305,6 +333,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             port,
             log_requests: opts.verbose,
             dev: true,
+            hooks: hooks.clone(),
         };
         match Server::bind(o, Arc::new(site.clone())).await {
             Ok(s) => break s,

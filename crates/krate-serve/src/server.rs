@@ -32,6 +32,18 @@ use crate::rules::{Pattern, RequestView, Rules};
 use crate::sidecar::{Runtime, Sidecar, SidecarConfig};
 use crate::site::{Resolved, Site};
 
+/// The community plugins' ServeRequest and ServeResponse hooks (Go's
+/// wirePluginServeHandlers). The contexts and results are Go's wire JSON
+/// (`url`, `method`, `path`, `headers`, and `status`/`body` for a
+/// response; a request result's `action` is `continue`, `rewrite` with
+/// `newURL`, or `respond`).
+pub trait ServeHooks: Send + Sync {
+    /// The first result that is not `continue`, if any.
+    fn serve_request(&self, ctx: &serde_json::Value) -> Result<Option<serde_json::Value>, String>;
+    /// The response after every plugin's ServeResponse.
+    fn serve_response(&self, ctx: serde_json::Value) -> Result<serde_json::Value, String>;
+}
+
 /// How a server is set up.
 pub struct ServeOptions {
     /// The project root (the sidecar's working directory).
@@ -44,6 +56,8 @@ pub struct ServeOptions {
     pub log_requests: bool,
     /// Development mode (no caching of HTML, modules re-imported on change).
     pub dev: bool,
+    /// Plugin serve hooks; they run on the blocking pool.
+    pub hooks: Option<Arc<dyn ServeHooks>>,
 }
 
 /// `trailingSlash`.
@@ -71,6 +85,7 @@ pub struct App {
     dev: bool,
     log: bool,
     seq: AtomicU64,
+    hooks: Option<Arc<dyn ServeHooks>>,
     pub internal_secret: String,
     /// The key flash cookies are sealed with.
     flash_secret: String,
@@ -302,6 +317,7 @@ impl Server {
             dev: opts.dev,
             log: opts.log_requests,
             seq: AtomicU64::new(0),
+            hooks: opts.hooks.clone(),
             flash_secret: crate::actions::flash_secret(&internal_secret),
             cors: crate::cors::Cors::new(&cfg.cors),
             trust_proxy: cfg.server.trust_proxy,
@@ -517,12 +533,38 @@ async fn handle(app: Arc<App>, mut req: Request<Incoming>, peer: Option<SocketAd
         app.rules.headers(&path, &view)
     };
     let stamp = app.site.stamp(req.method(), req.headers());
+    // ServeRequest: a plugin may answer or rewrite the path first.
+    let hook_url = app.hooks.as_ref().map(|_| hook_url(&req));
+    if let (Some(hooks), Some(url)) = (&app.hooks, &hook_url) {
+        match serve_request_hook(hooks, &req, url).await {
+            Ok(HookRequest::Respond(r)) => return r,
+            Ok(HookRequest::Rewrite(p)) => {
+                let q = req
+                    .uri()
+                    .query()
+                    .map(|q| format!("?{q}"))
+                    .unwrap_or_default();
+                if let Ok(uri) = format!("{p}{q}").parse() {
+                    *req.uri_mut() = uri;
+                }
+            }
+            Ok(HookRequest::Continue) => {}
+            Err(e) => eprintln!("  \x1b[33mServeRequest plugin error:\x1b[0m {e}"),
+        }
+    }
     let (res, _original, mut extra) = match preflight {
         Some(r) => (r, raw_path.clone(), Vec::new()),
         None => route(&app, req).await,
     };
     extra.extend(stamp);
     extra.extend(cors);
+    // ServeResponse: complete bodies only (Go buffers what did not flush).
+    let res = match (&app.hooks, &hook_url) {
+        (Some(hooks), Some(url)) if !res.body().is_streamed() => {
+            serve_response_hook(hooks, res, url, &method, &raw_path).await
+        }
+        _ => res,
+    };
     let mut res = finish(
         &app,
         res,
@@ -545,6 +587,159 @@ async fn handle(app: Arc<App>, mut req: Request<Incoming>, peer: Option<SocketAd
         );
     }
     res
+}
+
+/// What a ServeRequest hook decided.
+enum HookRequest {
+    Continue,
+    Rewrite(String),
+    Respond(Response),
+}
+
+/// The request URL the hooks see (Go's "http://" + Host + RequestURI).
+fn hook_url<B>(req: &Request<B>) -> String {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("localhost");
+    let uri = req.uri().path_and_query().map_or("/", |p| p.as_str());
+    format!("http://{host}{uri}")
+}
+
+/// Go's headerMap: one value per name, the first.
+fn header_map(h: &hyper::HeaderMap) -> serde_json::Value {
+    let mut m = serde_json::Map::new();
+    for (k, v) in h {
+        if m.contains_key(k.as_str()) {
+            continue;
+        }
+        if let Ok(v) = v.to_str() {
+            m.insert(canonical_header(k.as_str()), v.into());
+        }
+    }
+    serde_json::Value::Object(m)
+}
+
+/// Go's canonical MIME header key ("x-test" is "X-Test").
+fn canonical_header(k: &str) -> String {
+    k.split('-')
+        .map(|p| {
+            let mut c = p.chars();
+            match c.next() {
+                Some(f) => f.to_ascii_uppercase().to_string() + &c.as_str().to_ascii_lowercase(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+fn hook_headers(r: &mut Response, v: Option<&serde_json::Value>) {
+    for (k, v) in v.and_then(|h| h.as_object()).into_iter().flatten() {
+        if let (Ok(k), Some(Ok(v))) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            v.as_str().map(HeaderValue::from_str),
+        ) {
+            r.headers_mut().insert(k, v);
+        }
+    }
+}
+
+async fn serve_request_hook<B>(
+    hooks: &Arc<dyn ServeHooks>,
+    req: &Request<B>,
+    url: &str,
+) -> Result<HookRequest, String> {
+    let ctx = serde_json::json!({
+        "url": url,
+        "method": req.method().as_str(),
+        "path": req.uri().path(),
+        "headers": header_map(req.headers()),
+    });
+    let hooks = hooks.clone();
+    let res = tokio::task::spawn_blocking(move || hooks.serve_request(&ctx))
+        .await
+        .map_err(|e| e.to_string())??;
+    let Some(res) = res else {
+        return Ok(HookRequest::Continue);
+    };
+    let s = |k: &str| res.get(k).and_then(|v| v.as_str()).unwrap_or("");
+    match s("action") {
+        "respond" => {
+            let status = res.get("status").and_then(|v| v.as_u64()).unwrap_or(0);
+            let Ok(code) = StatusCode::from_u16(status as u16) else {
+                return Ok(HookRequest::Continue);
+            };
+            if status == 0 {
+                return Ok(HookRequest::Continue);
+            }
+            let mut r = hyper::Response::new(Body::full(s("body").to_owned()));
+            *r.status_mut() = code;
+            hook_headers(&mut r, res.get("headers"));
+            Ok(HookRequest::Respond(r))
+        }
+        "rewrite" if !s("newURL").is_empty() => Ok(HookRequest::Rewrite(s("newURL").to_owned())),
+        _ => Ok(HookRequest::Continue),
+    }
+}
+
+async fn serve_response_hook(
+    hooks: &Arc<dyn ServeHooks>,
+    res: Response,
+    url: &str,
+    method: &Method,
+    path: &str,
+) -> Response {
+    use http_body::Body as _;
+    use http_body_util::BodyExt;
+    let (mut parts, b) = res.into_parts();
+    let bytes = match b.collect().await {
+        Ok(c) => c.to_bytes(),
+        Err(_) => bytes::Bytes::new(),
+    };
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let ctx = serde_json::json!({
+        "url": url,
+        "method": method.as_str(),
+        "path": path,
+        "status": parts.status.as_u16(),
+        "headers": header_map(&parts.headers),
+        "body": text,
+    });
+    let hooks = hooks.clone();
+    let out = tokio::task::spawn_blocking(move || hooks.serve_response(ctx)).await;
+    let out = match out {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
+            eprintln!("  \x1b[33mServeResponse plugin error:\x1b[0m {e}");
+            return hyper::Response::from_parts(parts, Body::full(bytes));
+        }
+        Err(e) => {
+            eprintln!("  \x1b[33mServeResponse plugin error:\x1b[0m {e}");
+            return hyper::Response::from_parts(parts, Body::full(bytes));
+        }
+    };
+    if let Some(st) = out.get("status").and_then(|v| v.as_u64())
+        && let Ok(code) = StatusCode::from_u16(st as u16)
+    {
+        parts.status = code;
+    }
+    let body = out.get("body").and_then(|v| v.as_str()).unwrap_or("");
+    let body = if body == text {
+        bytes
+    } else {
+        bytes::Bytes::from(body.to_owned())
+    };
+    parts.headers.remove(header::CONTENT_LENGTH);
+    let mut r = hyper::Response::from_parts(parts, Body::full(body));
+    hook_headers(&mut r, out.get("headers"));
+    // The headers map holds the original Content-Length.
+    let len = r.body().size_hint().exact().unwrap_or(0);
+    if let Ok(v) = HeaderValue::from_str(&len.to_string()) {
+        r.headers_mut().insert(header::CONTENT_LENGTH, v);
+    }
+    r
 }
 
 /// Adds security and rule headers and compresses the body when it helps.

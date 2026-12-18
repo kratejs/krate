@@ -172,6 +172,7 @@ pub fn run(argv: &[String]) -> ExitCode {
     let config = loaded.config;
     let result: Result<(), String> = rt.block_on(async move {
         let site = Arc::new(BuiltSite::open(&out)?);
+        let hooks = krate_dev::plugin_serve_hooks(&root, &config)?;
         let server = Server::bind(
             ServeOptions {
                 root,
@@ -180,6 +181,7 @@ pub fn run(argv: &[String]) -> ExitCode {
                 port,
                 log_requests: verbose,
                 dev: false,
+                hooks,
             },
             site,
         )

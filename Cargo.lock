@@ -2158,6 +2158,7 @@ dependencies = [
  "krate-build",
  "krate-bundler",
  "krate-config",
+ "krate-dev",
  "regex",
  "ring",
  "rustix",

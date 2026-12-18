@@ -23,7 +23,8 @@ pub struct Body(Inner);
 enum Inner {
     Empty,
     Full(Option<Bytes>),
-    Chan(mpsc::Receiver<std::io::Result<Bytes>>),
+    /// A channel, and whether it streams a render (files do not).
+    Chan(mpsc::Receiver<std::io::Result<Bytes>>, bool),
     Incoming(hyper::body::Incoming),
     Limited(http_body_util::Limited<hyper::body::Incoming>),
 }
@@ -44,7 +45,17 @@ impl Body {
     /// A body fed by the returned sender; dropping the sender ends it.
     pub fn channel() -> (BodySender, Self) {
         let (tx, rx) = mpsc::channel(CHANNEL_DEPTH);
-        (BodySender(tx), Body(Inner::Chan(rx)))
+        (BodySender(tx), Body(Inner::Chan(rx, true)))
+    }
+
+    /// Whether the body is produced as it is sent (a streamed render, a
+    /// proxied sidecar body): not complete before the response starts.
+    pub fn is_streamed(&self) -> bool {
+        match &self.0 {
+            Inner::Chan(_, streamed) => *streamed,
+            Inner::Incoming(_) | Inner::Limited(_) => true,
+            Inner::Empty | Inner::Full(_) => false,
+        }
     }
 
     pub fn incoming(b: hyper::body::Incoming) -> Self {
@@ -66,7 +77,10 @@ impl Body {
         if start > 0 {
             f.seek(std::io::SeekFrom::Start(start)).await?;
         }
-        let (tx, body) = Body::channel();
+        let (tx, mut body) = Body::channel();
+        if let Inner::Chan(_, streamed) = &mut body.0 {
+            *streamed = false;
+        }
         tokio::spawn(async move {
             let mut left = count;
             while left > 0 {
@@ -131,7 +145,7 @@ impl HttpBody for Body {
         match &mut self.0 {
             Inner::Empty => Poll::Ready(None),
             Inner::Full(b) => Poll::Ready(b.take().map(|b| Ok(Frame::data(b)))),
-            Inner::Chan(rx) => rx.poll_recv(cx).map(|o| o.map(|r| r.map(Frame::data))),
+            Inner::Chan(rx, _) => rx.poll_recv(cx).map(|o| o.map(|r| r.map(Frame::data))),
             Inner::Incoming(b) => Pin::new(b)
                 .poll_frame(cx)
                 .map(|o| o.map(|r| r.map_err(std::io::Error::other))),
@@ -145,7 +159,7 @@ impl HttpBody for Body {
         match &self.0 {
             Inner::Empty => true,
             Inner::Full(b) => b.is_none(),
-            Inner::Chan(_) => false,
+            Inner::Chan(..) => false,
             Inner::Incoming(b) => b.is_end_stream(),
             Inner::Limited(b) => b.is_end_stream(),
         }
@@ -155,7 +169,7 @@ impl HttpBody for Body {
         match &self.0 {
             Inner::Empty => SizeHint::with_exact(0),
             Inner::Full(b) => SizeHint::with_exact(b.as_ref().map_or(0, |b| b.len() as u64)),
-            Inner::Chan(_) => SizeHint::default(),
+            Inner::Chan(..) => SizeHint::default(),
             Inner::Incoming(b) => b.size_hint(),
             Inner::Limited(b) => b.size_hint(),
         }

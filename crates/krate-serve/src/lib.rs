@@ -24,5 +24,5 @@ pub mod site;
 pub mod ua;
 pub mod url;
 
-pub use server::{ServeOptions, Server, shutdown_signal};
+pub use server::{ServeHooks, ServeOptions, Server, shutdown_signal};
 pub use site::{BoxFuture, BuiltSite, Intercept, Prepare, Site};

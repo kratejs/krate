@@ -851,7 +851,7 @@ impl Builder {
     }
 
     /// The community plugins of the config, loaded.
-    fn plugin_host(&self) -> Result<Option<plugins::PluginHost>, String> {
+    pub fn plugin_host(&self) -> Result<Option<plugins::PluginHost>, String> {
         let mut env: Vec<(String, String)> = std::env::vars().collect();
         if !env.iter().any(|(k, v)| k == "NODE_ENV" && !v.is_empty()) {
             env.push(("NODE_ENV".into(), "production".into()));

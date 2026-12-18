@@ -294,6 +294,7 @@ impl Running {
                 port: 0,
                 log_requests: false,
                 dev: false,
+                hooks: None,
             },
             site,
         )

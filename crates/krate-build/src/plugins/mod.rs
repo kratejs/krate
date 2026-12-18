@@ -533,6 +533,85 @@ impl PluginHost {
         self.run("AfterBuild", ctx, None)
     }
 
+    /// Calls one serve hook of plugin `i` with Go's wire context; None
+    /// when the plugin returns nothing.
+    fn serve_call(
+        &self,
+        i: usize,
+        hook: &'static str,
+        ctx: &serde_json::Value,
+    ) -> Result<Option<serde_json::Value>, String> {
+        let input = format!(
+            "{{\"ctx\":{ctx},\"krate\":{{{},\"pages\":[]}}}}",
+            self.krate_fields
+        );
+        let called = self.pool.call(i, hook, input).map_err(|e| {
+            format!(
+                "community plugin {:?}: {hook}: {e}",
+                self.pool.modules()[i].name
+            )
+        })?;
+        Ok(match called.result.as_deref() {
+            None | Some("null") => None,
+            Some(json) => Some(
+                serde_json::from_str(json).map_err(|e| format!("decoding {hook} result: {e}"))?,
+            ),
+        })
+    }
+
+    /// Whether a plugin implements ServeRequest or ServeResponse.
+    pub fn has_serve_hooks(&self) -> bool {
+        self.has("ServeRequest") || self.has("ServeResponse")
+    }
+
+    /// Go's RunServeRequest: the plugins in config order; the first one
+    /// that answers other than `continue` (`respond`, `rewrite`) wins.
+    pub fn serve_request(
+        &self,
+        ctx: &serde_json::Value,
+    ) -> Result<Option<serde_json::Value>, String> {
+        for i in 0..self.hooks.len() {
+            if !self.hooks[i].iter().any(|h| h == "ServeRequest") {
+                continue;
+            }
+            if let Some(res) = self.serve_call(i, "ServeRequest", ctx)? {
+                let action = res.get("action").and_then(|a| a.as_str()).unwrap_or("");
+                if !action.is_empty() && action != "continue" {
+                    return Ok(Some(res));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Go's RunServeResponse: each plugin sees the previous one's result;
+    /// a result overrides only the status, headers and body it returns.
+    pub fn serve_response(&self, ctx: serde_json::Value) -> Result<serde_json::Value, String> {
+        let mut out = ctx;
+        for i in 0..self.hooks.len() {
+            if !self.hooks[i].iter().any(|h| h == "ServeResponse") {
+                continue;
+            }
+            let Some(res) = self.serve_call(i, "ServeResponse", &out)? else {
+                continue;
+            };
+            if let Some(st) = res.get("status").and_then(|v| v.as_i64())
+                && st > 0
+            {
+                out["status"] = st.into();
+            }
+            if let Some(h) = res.get("headers").filter(|h| h.is_object()) {
+                out["headers"] = h.clone();
+            }
+            if let Some(b) = res.get("body").and_then(|v| v.as_str())
+                && !b.is_empty()
+            {
+                out["body"] = b.into();
+            }
+        }
+        Ok(out)
+    }
+
     /// The files and route pages plugins wrote since the last call, by
     /// path relative to the output directory.
     pub fn take_files(&self) -> Vec<(String, Vec<u8>)> {
