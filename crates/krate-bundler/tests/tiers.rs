@@ -803,12 +803,16 @@ fn history_cancels_stale_fetch_and_restores_scroll_and_focus() {
     write(
         &root,
         "src/pages/index.tsx",
-        r#"export default function Page(){return <main><a id="next" style="position:fixed;top:0" href="/other/">next</a><div style="height:3000px">a</div></main>}"#,
+        // A counter on each page: the router ships with a page entry (a
+        // page without client work loads no JS, as in Go).
+        r#"import { createSignal } from '@krate/runtime';
+export default function Page(){const [n,setN]=createSignal(0);return <main><a id="next" style="position:fixed;top:0" href="/other/">next</a><button type="button" onClick={()=>setN(n()+1)}>{n()}</button><div style="height:3000px">a</div></main>}"#,
     );
     write(
         &root,
         "src/pages/other.tsx",
-        r#"export default function Page(){return <main><h1 id="other">other</h1><a href="/other/#end" id="jump">jump</a><div style="height:3000px">b</div><p id="end">end</p></main>}"#,
+        r#"import { createSignal } from '@krate/runtime';
+export default function Page(){const [n,setN]=createSignal(0);return <main><h1 id="other">other</h1><a href="/other/#end" id="jump">jump</a><button type="button" onClick={()=>setN(n()+1)}>{n()}</button><div style="height:3000px">b</div><p id="end">end</p></main>}"#,
     );
     build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
     let result = smoke(
