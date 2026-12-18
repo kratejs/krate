@@ -71,6 +71,7 @@ pub const PORTED: &[&str] = &[
     "typecheck",
     "upgrade",
     "migrate_nextjs",
+    "search_docs",
 ];
 
 const LIST_IGNORE: &[&str] = &[

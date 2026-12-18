@@ -824,7 +824,7 @@ fn rfc3339_utc(t: std::time::SystemTime) -> String {
 
 /// A doc title from its path when the frontmatter has none (Go's
 /// PathToTitle).
-fn path_to_title(path: &str) -> String {
+pub(super) fn path_to_title(path: &str) -> String {
     let base = path.rsplit('/').next().unwrap_or(path).replace(['-', '_'], " ");
     let mut c = base.chars();
     match c.next() {

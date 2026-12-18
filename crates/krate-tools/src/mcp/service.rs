@@ -263,6 +263,7 @@ impl Service {
             "typecheck" => self.typecheck(args),
             "upgrade" => self.upgrade(args),
             "migrate_nextjs" => self.migrate_nextjs(args),
+            "search_docs" => self.search_docs(args),
             "workspace_symbols" => self.workspace_symbols(args),
             other => super::tools::error(format!(
                 "{other} is not implemented by krate-rs yet (ported tools: {})",
