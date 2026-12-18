@@ -220,7 +220,7 @@ impl Service {
         None
     }
 
-    fn installed_version(&self, pkg: &str) -> String {
+    pub(super) fn installed_version(&self, pkg: &str) -> String {
         self.installed_package(pkg)
             .and_then(|p| p["version"].as_str().map(str::to_string))
             .unwrap_or_default()

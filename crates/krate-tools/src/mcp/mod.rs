@@ -26,6 +26,7 @@ mod pagetools;
 mod policy;
 mod project;
 mod projtools;
+mod quality;
 mod resources;
 mod service;
 mod symbols;

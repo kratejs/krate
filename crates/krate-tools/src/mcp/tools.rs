@@ -67,6 +67,10 @@ pub const PORTED: &[&str] = &[
     "bundle_report",
     "compat_check",
     "list_components",
+    "audit_page",
+    "typecheck",
+    "upgrade",
+    "migrate_nextjs",
 ];
 
 const LIST_IGNORE: &[&str] = &[

@@ -1478,24 +1478,43 @@ impl Builder {
                 mode: r.mode.clone(),
             })
             .collect();
-        let types_dir = self.root.join(".krate/types");
-        let routes_dts = types_dir.join("routes.d.ts");
-        write_if_changed(&routes_dts, &(site::route_types(&typed) + "\n"))?;
-        let src = self.root.join("src");
-        let bridge = if src.is_dir() {
-            src.join("krate-env.d.ts")
-        } else {
-            self.root.join("krate-env.d.ts")
-        };
-        let content_dts = types_dir.join("content.d.ts");
-        let content_spec = content.map(|_| site::rel_import_spec(&bridge, &content_dts));
-        let text = site::env_bridge(
-            &site::rel_import_spec(&bridge, &routes_dts),
-            content_spec.as_deref(),
-        );
-        write_if_changed(&bridge, &text)?;
-        Ok(())
+        write_route_types(&self.root, &typed, content.is_some())
+            .map_err(|e| vec![Diagnostic::error(e.to_string())].into())
     }
+}
+
+/// Writes `.krate/types/routes.d.ts` and the `krate-env.d.ts` bridge for
+/// routes (Go's GenerateTypes); `content` adds the content collection
+/// types to the bridge. Unchanged files are left alone.
+pub fn write_route_types(
+    root: &Path,
+    typed: &[site::TypedRoute],
+    content: bool,
+) -> std::io::Result<()> {
+    let put = |path: &Path, text: &str| -> std::io::Result<()> {
+        if std::fs::read_to_string(path).is_ok_and(|old| old == text) {
+            return Ok(());
+        }
+        precompress::write_atomic(path, text.as_bytes()).map_err(|e| {
+            std::io::Error::new(e.kind(), format!("writing {}: {e}", path.display()))
+        })
+    };
+    let types_dir = root.join(".krate/types");
+    let routes_dts = types_dir.join("routes.d.ts");
+    put(&routes_dts, &(site::route_types(typed) + "\n"))?;
+    let src = root.join("src");
+    let bridge = if src.is_dir() {
+        src.join("krate-env.d.ts")
+    } else {
+        root.join("krate-env.d.ts")
+    };
+    let content_dts = types_dir.join("content.d.ts");
+    let content_spec = content.then(|| site::rel_import_spec(&bridge, &content_dts));
+    let text = site::env_bridge(
+        &site::rel_import_spec(&bridge, &routes_dts),
+        content_spec.as_deref(),
+    );
+    put(&bridge, &text)
 }
 
 /// A page to build, with what the build knows about it.

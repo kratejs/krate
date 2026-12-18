@@ -92,13 +92,13 @@ fn finding_tag(rule: &str) -> Option<&'static str> {
 }
 
 /// Go's findingLocator: the nth tag of a rule in a file.
-struct Locator<'s> {
-    root: &'s Path,
-    seen: HashMap<String, usize>,
+pub(super) struct Locator<'s> {
+    pub(super) root: &'s Path,
+    pub(super) seen: HashMap<String, usize>,
 }
 
 impl Locator<'_> {
-    fn next(&mut self, rule: &str, file: &str) -> Option<(i64, i64)> {
+    pub(super) fn next(&mut self, rule: &str, file: &str) -> Option<(i64, i64)> {
         let re = regex::Regex::new(finding_tag(rule)?).ok()?;
         if file.is_empty() {
             return None;
@@ -209,7 +209,7 @@ impl Service {
     }
 
     /// Go's CheckSite after a build: the findings and the fail-on level.
-    fn check_site(
+    pub(super) fn check_site(
         &self,
         report: Option<&krate_build::BuildReport>,
         out_dir: &Path,
