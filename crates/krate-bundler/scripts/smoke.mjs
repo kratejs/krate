@@ -45,6 +45,15 @@ const probe = `<script>(() => {
       if (inIsland(m.target) || (m.target.localName === "krate-island")) continue;
       if (m.type === "attributes") {
         if (/^data-k/.test(m.attributeName)) continue;
+        // The CSS ARIA enhancer (a data-krate-boot script, as in Go) keeps
+        // these in sync by design: selection, expansion, roving tabindex
+        // and inert in CSS scopes, and dialog labelling.
+        const t = m.target, n = m.attributeName;
+        if (/^(aria-selected|aria-expanded|tabindex|inert)$/.test(n) && t.closest && t.closest("[data-kz]")) continue;
+        // An open modal makes the rest of the page inert (marked data-kinert).
+        if (n === "inert" && t.hasAttribute && t.hasAttribute("data-kinert")) continue;
+        if (/^aria-(labelledby|describedby)$/.test(n) && /^(alert)?dialog$/.test(t.getAttribute("role") || "")) continue;
+        if (n === "id" && t.hasAttribute && t.hasAttribute("data-ka")) continue;
         let a = first.get(m.target);
         if (!a) first.set(m.target, (a = new Map()));
         if (!a.has(m.attributeName)) a.set(m.attributeName, m.oldValue);

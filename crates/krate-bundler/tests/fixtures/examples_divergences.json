@@ -4,7 +4,7 @@
   "/about/": {},
   "/blog/": {},
   "/component-keyboard/": {},
-  "/components-demo/": {},
+  "/components-demo/": {"issues": ["attrs: <code> data-code: null -> function App() {\n  return <h1>Hello World</h1>;\n}"], "reason": "The Code component stores its text in data-code on mount (onMount in packages/components/src/code/code.tsx), by design."},
   "/csssignals/": {},
   "/decorators/": {},
   "/edge-cases/": {},
