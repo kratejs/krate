@@ -65,46 +65,7 @@ pub fn hashed_assets(out_dir: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Whether a URL path names a content-hashed build asset (cached
-/// forever): `/assets/[dir/]<name>-<hash>.<ext>` with a hash of at least
-/// eight `[A-Za-z0-9_-]` characters (Rolldown's base64url hashes contain
-/// `-`), or an image variant `/_krate/images/<hex>_q<n>_<n>.<ext>`.
-pub fn is_hashed_asset(url: &str) -> bool {
-    if let Some(rest) = url.strip_prefix("/_krate/images/") {
-        let Some((stem, ext)) = rest.rsplit_once('.') else {
-            return false;
-        };
-        let parts: Vec<&str> = stem.split('_').collect();
-        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-        return !rest.contains('/')
-            && !ext.is_empty()
-            && ext
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            && parts.len() == 3
-            && parts[0].len() >= 8
-            && parts[0]
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            && parts[1].strip_prefix('q').is_some_and(digits)
-            && digits(parts[2]);
-    }
-    let Some(rest) = url.strip_prefix("/assets/") else {
-        return false;
-    };
-    let name = rest.rsplit('/').next().unwrap_or(rest);
-    let Some((stem, ext)) = name.rsplit_once('.') else {
-        return false;
-    };
-    if ext.is_empty() || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return false;
-    }
-    let hash_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
-    // A '-' after a non-empty name, then eight or more hash characters.
-    stem.char_indices().any(|(i, c)| {
-        c == '-' && i > 0 && stem.len() - i - 1 >= 8 && stem[i + 1..].bytes().all(hash_char)
-    })
-}
+pub use krate_config::paths::is_hashed_asset;
 
 fn is_hashed(url: &str) -> bool {
     is_hashed_asset(url)

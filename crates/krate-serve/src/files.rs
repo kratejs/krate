@@ -330,7 +330,7 @@ fn if_range_ok(headers: &HeaderMap, tag: &str, modified: Option<SystemTime>) -> 
 /// Whether a URL path names a content-hashed build asset (cached forever);
 /// the deploy adapters share the definition.
 pub fn is_hashed_asset(url_path: &str) -> bool {
-    krate_build::deploy::is_hashed_asset(url_path)
+    krate_config::paths::is_hashed_asset(url_path)
 }
 
 /// Builds a `HeaderValue`, dropping values that are not valid header text.

@@ -129,7 +129,7 @@ pub struct Inspection {
     pub in_map: bool,
     #[serde(rename = "inConditional")]
     pub in_cond: bool,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(rename = "dyn", skip_serializing_if = "Vec::is_empty")]
     pub dyn_: Vec<&'static str>,
     pub movable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

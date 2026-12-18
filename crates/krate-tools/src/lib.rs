@@ -6,5 +6,5 @@ pub mod fix;
 pub mod paths;
 
 pub mod jsxedit;
-pub mod mcp {}
+pub mod mcp;
 pub mod migrate {}
