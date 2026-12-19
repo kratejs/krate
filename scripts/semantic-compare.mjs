@@ -58,7 +58,7 @@ function structure(html) {
 
 /** Head metadata: title, named and property metas, canonical/icon/manifest links. */
 function headMeta(html) {
-  const head = (html.match(/<head\b[^>]*>([\s\S]*?)<\/head>/i) || [, ''])[1];
+  const head = (html.match(/<head\b[^>]*>([\s\S]*?)<\/head>/i) || [])[1] || '';
   const out = [];
   const title = head.match(/<title>([\s\S]*?)<\/title>/i);
   if (title) out.push('title=' + title[1].trim());
