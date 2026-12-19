@@ -349,3 +349,84 @@ export function GET() {
     assert_eq!(v["data"], "traced file", "{v}");
     assert_eq!(v["inst"], "registered", "{v}");
 }
+
+/// A page that uses `<Suspense>` with no runtime component streams through
+/// the portable server as through krate start: the document with the
+/// fallbacks first, each slow boundary as it finishes, the scripts last.
+#[tokio::test(flavor = "multi_thread")]
+async fn node_target_streams_suspense_pages() {
+    if !prerequisites() {
+        return;
+    }
+    let root =
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-serve-deploy-suspense");
+    let _ = std::fs::remove_dir_all(&root);
+    write(
+        &root,
+        "package.json",
+        r#"{"name":"susp","private":true,"type":"module"}"#,
+    );
+    write(
+        &root,
+        "src/pages/s.tsx",
+        r#"import { Suspense, use, useState } from "react";
+function later(v: string, ms: number) { return new Promise<string>((r) => setTimeout(() => r(v), ms)); }
+function Slow(props: { source: Promise<string>; id: string }) { const t = use(props.source); return <p id={props.id}>{t}</p>; }
+export default function Page() {
+  const [slow] = useState(() => later("slow done", 600));
+  return <main><h1 id="h">stream</h1><Suspense fallback={<p id="fb-slow">loading slow</p>}><Slow source={slow} id="slow" /></Suspense><footer id="f">end</footer></main>;
+}
+"#,
+    );
+    let runtime = root.join("node_modules/@krate/runtime");
+    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(repo().join("packages/runtime"), &runtime).unwrap();
+    let cfg = config(&root);
+    let report = krate_build::Builder::for_project(&root, cfg.clone())
+        .build(&krate_build::BuildOptions::default())
+        .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
+    assert!(report.succeeded(), "{:?}", report.diagnostics);
+    let out = root.join("dist");
+    krate_build::deploy::emit("node", &cfg, &root, &out, false).unwrap();
+    let port = free_port();
+    let _child = Child(
+        std::process::Command::new("node")
+            .arg(out.join(".krate/server/server.mjs"))
+            .env("PORT", port.to_string())
+            .env("HOST", "127.0.0.1")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("node"),
+    );
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
+            break;
+        }
+    }
+    let (res, chunks) = chunks(&format!("http://127.0.0.1:{port}/s/")).await;
+    assert_eq!(res.status, StatusCode::OK);
+    let at = |needle: &str| {
+        let mut seen = String::new();
+        for (t, c) in &chunks {
+            seen.push_str(&String::from_utf8_lossy(c));
+            if seen.contains(needle) {
+                return Some(*t);
+            }
+        }
+        None
+    };
+    let body = res.text();
+    let doc = at("id=\"f\"").unwrap_or_else(|| panic!("{body}"));
+    let slow = at("id=\"slow\"").unwrap_or_else(|| panic!("{body}"));
+    assert!(at("id=\"fb-slow\"").is_some_and(|t| t <= doc), "{body}");
+    assert!(doc + Duration::from_millis(300) <= slow, "{doc:?} {slow:?}");
+    // The page's scripts come after the boundary.
+    let tpl = body.rfind("data-krate-hole").unwrap();
+    let module = body.find("type=\"module\"").unwrap();
+    assert!(module > tpl, "{body}");
+}

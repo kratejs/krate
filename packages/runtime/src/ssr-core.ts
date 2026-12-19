@@ -409,6 +409,8 @@ export interface SSRCore {
   renderPage(req: RenderRequest): Promise<RenderResponse>;
   renderRegion(page: ManifestPage, region: RegionMeta, req: RenderRequest): Promise<Record<string, any>>;
   renderPageRegion(page: ManifestPage, id: string, req: RenderRequest): Promise<Record<string, any>>;
+  /** renderPageRegion for a page module that streams its Suspense boundaries (__krateStream). */
+  renderPageStream(page: ManifestPage, id: string, req: RenderRequest, stream: (chunk: Promise<string>) => void): Promise<Record<string, any>>;
   applyInternalOp(op: CoreInternalOp, payload: any): Promise<Record<string, any>>;
   /** Drops every cached variant of a route and all region caches (dev reload). */
   devInvalidate(route: string): void;
@@ -682,13 +684,20 @@ export function createSSRCore(opts: SSRCoreOptions): SSRCore {
 
   // renderFresh renders a page component and - for ISR pages - stores the result.
   // Extracted so background revalidation shares exactly the same render path.
-  async function renderFresh(page: ManifestPage, req: RenderRequest): Promise<RenderResponse> {
+  // stream: the page streams its slow <Suspense> boundaries through its
+  // module's __krateStream export (each boundary's chunk is handed to stream);
+  // without it the page renders whole.
+  async function renderFresh(page: ManifestPage, req: RenderRequest, stream?: (chunk: Promise<string>) => void): Promise<RenderResponse> {
     try {
       const mod = await opts.loadPageModule(page);
       const Component = mod.default;
       if (!Component) {
         return { html: "", status: 500 };
       }
+      const renderBody = (props: Record<string, any>): Promise<string> =>
+        stream && typeof mod.__krateStream === "function"
+          ? Promise.resolve(mod.__krateStream(props, stream)).then((h: unknown) => String(h ?? ""))
+          : renderToStringAsync(jsx(Component, props));
 
       // The render runs in a cache scope that records the tags / revalidate
       // windows its data reads declared (fetch next options, unstable_cache).
@@ -703,13 +712,13 @@ export function createSSRCore(opts: SSRCoreOptions): SSRCore {
             req,
             async () => {
               const props = buildProps(req, tracker);
-              if (!segments) return renderToStringAsync(jsx(Component, props));
+              if (!segments) return renderBody(props);
               // generateMetadata runs next to the render, in the same request
               // and cache scope: its fetches share the data cache with the
               // page's, and the tags it declares are recorded on the entry.
               const [head, body] = await Promise.all([
                 metadataHeadTags(segments, { params: props.params ?? thenableRecord({}), searchParams: props.searchParams, pathname: requestPathname(req) }),
-                renderToStringAsync(jsx(Component, props)),
+                renderBody(props),
               ]);
               return head ? HEAD_OPEN + head + HEAD_CLOSE + body : body;
             },
@@ -732,7 +741,7 @@ export function createSSRCore(opts: SSRCoreOptions): SSRCore {
 
       // An uncacheable read (no-store) keeps the render out of the ISR cache, and
       // a revalidation that landed mid-render means the HTML may be stale.
-      if (!req.prerender && page.mode === "isr" && !scope.noStore && !invalidated) {
+      if (!stream && !req.prerender && page.mode === "isr" && !scope.noStore && !invalidated) {
         recordQueryReads(req, tracker);
         await isrStore.set(pageKey(req) as string, {
           html,
@@ -1149,7 +1158,17 @@ export function createSSRCore(opts: SSRCoreOptions): SSRCore {
   // Returns an NDJSON region frame; the Go server splices html into the shell at
   // the "page" marker and keeps the baked body when the render fails.
   async function renderPageRegion(page: ManifestPage, id: string, req: RenderRequest): Promise<Record<string, any>> {
-    const result = await renderPage(req);
+    return pageFrame(page, id, await renderPage(req));
+  }
+
+  // renderPageStream is renderPageRegion for a page whose module streams
+  // its slow <Suspense> boundaries (__krateStream): the frame holds the page
+  // with their fallbacks, and stream gets each boundary's chunk.
+  async function renderPageStream(page: ManifestPage, id: string, req: RenderRequest, stream: (chunk: Promise<string>) => void): Promise<Record<string, any>> {
+    return pageFrame(page, id, await renderFresh(page, req, stream));
+  }
+
+  function pageFrame(page: ManifestPage, id: string, result: RenderResponse): Record<string, any> {
     const frame: Record<string, any> = {
       type: "region",
       id,
@@ -1239,6 +1258,7 @@ export function createSSRCore(opts: SSRCoreOptions): SSRCore {
     renderPage,
     renderRegion,
     renderPageRegion,
+    renderPageStream,
     applyInternalOp,
     devInvalidate(route: string) {
       void isrStore.deleteRoute(route);

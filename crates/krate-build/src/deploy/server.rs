@@ -505,6 +505,10 @@ fn entry_name(target: &str) -> &'static str {
 }
 
 /// Wraps a page server bundle for the handler (see the module docs).
+/// The swap of a streamed boundary (krate-serve's SWAP), defined once.
+const STREAM_SWAP: &str = r#"const __KRATE_SWAP = "<script>window.$kh=window.$kh||function(i){var t=document.querySelector('template[data-krate-hole=\"'+i+'\"]'),w=document.createTreeWalker(document.body,128),s,e,n;while(n=w.nextNode()){if(n.data==='krate:h:'+i)s=n;else if(n.data==='/krate:h:'+i){e=n;break}}if(!t||!s||!e)return;while(s.nextSibling&&s.nextSibling!==e)s.parentNode.removeChild(s.nextSibling);e.parentNode.insertBefore(t.content,e);t.remove();if(i.indexOf('ks')===0){s.data='k:'+i;e.data='/k:'+i}}</script>";
+"#;
+
 const PAGE_ADAPTER: &str = r#"function __kratePage(mod, holes) {
   const out = Object.assign({}, mod);
   out.default = async (props) => ({ __raw: String((await mod.render(props)) ?? '') });
@@ -512,6 +516,20 @@ const PAGE_ADAPTER: &str = r#"function __kratePage(mod, holes) {
   out.__krateMetadata = segs.slice(0, -1).map((m) => ({ mod: m, file: 'layout' }));
   for (const id of holes) {
     out['__krateHole_' + id] = async () => ({ __raw: '<!--krate:h:' + id + '-->' + String((await mod.renderHole(id)) ?? '') + '<!--/krate:h:' + id + '-->' });
+  }
+  // A page with slow <Suspense> boundaries streams them (the handler's
+  // streamPage): each boundary's chunk swaps its fallback for its content,
+  // as krate start's do.
+  if (typeof mod.renderStream === 'function' && !holes.length) {
+    out.__krateStream = (props, stream) => mod.renderStream(props, {
+      defer(id, work) {
+        const safe = String(id).replace(/[^A-Za-z0-9_.-]/g, '');
+        stream(Promise.resolve(work).then(
+          (html) => __KRATE_SWAP + '<template data-krate-hole="' + safe + '">' + String(html ?? '') + '</template><script>$kh("' + safe + '")</script>',
+          () => '',
+        ));
+      },
+    });
   }
   return out;
 }
@@ -836,7 +854,7 @@ pub fn build_server_bundle(
 
     let worker = worker_module(root, cfg, target, &mut plan)?;
     let body = format!(
-        "{PAGE_ADAPTER}const modules = {{\n pages: {{\n{pages_js} }},\n runtime: {{}},\n api: {{\n{api_js} }},\n actions: {{\n{actions_js} }},\n middleware: {mw_expr},\n}};\nconst data = {data};\nconst __cache = {cache_expr};\nconst __instrumentation = {inst_expr};\n"
+        "{STREAM_SWAP}{PAGE_ADAPTER}const modules = {{\n pages: {{\n{pages_js} }},\n runtime: {{}},\n api: {{\n{api_js} }},\n actions: {{\n{actions_js} }},\n middleware: {mw_expr},\n}};\nconst data = {data};\nconst __cache = {cache_expr};\nconst __instrumentation = {inst_expr};\n"
     );
     let entry = server_entry(
         target,

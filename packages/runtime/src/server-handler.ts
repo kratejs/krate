@@ -1114,6 +1114,10 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
 
     const shell = loadShell(route);
     if (shell && shell.ok) {
+      if (outOfOrder && !isISR) {
+        const streamed = await streamPage(rs, shell, page, route, params, query, headers);
+        if (streamed) return streamed;
+      }
       const result = await servePageRegions(rs, shell, page, route, params, query, headers, isISR, reval, outOfOrder);
       if (result) return result;
     }
@@ -1195,12 +1199,13 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
     revalidate: number,
     outOfOrder: boolean,
     segmentStatus = 0,
+    rendered?: Array<Promise<Frame>>,
   ): Promise<Response | null> {
     const shell = shellInfo.shell;
     // A segment page renders for the URL that missed, not for its own route.
     const renderReq: RenderRequest = { route, url: segmentStatus ? rs.path : route, method: "GET", headers, params, query };
     const skipIds = !isISR && !segmentStatus ? keptLayoutSkipSet(shellInfo, headers["x-krate-keep-layouts"] || "") : undefined;
-    const pending = startRegionRenders(page, route, shellInfo, renderReq, skipIds);
+    const pending = rendered ?? startRegionRenders(page, route, shellInfo, renderReq, skipIds);
 
     if (outOfOrder && !isISR && canStreamOutOfOrder(shellInfo.all) && (!page.serverComponents || allSuspense(shellInfo.all))) {
       return streamSiblingRegions(rs, route, shell, shellInfo, pending);
@@ -1360,6 +1365,61 @@ export function createKrateHandler(options: HandlerOptions): KrateHandler {
       `[krate] <Head> inside the streamed region ${id} of ${route} reaches the document only through the region's script: ` +
         "crawlers that do not run scripts will not see it. Move it into the page component outside <Suspense>.",
     );
+  }
+
+  /**
+   * A page that is one page region and whose module streams its slow
+   * <Suspense> boundaries (__krateStream, which the Rust compiler's deploy
+   * adapter adds): the page goes out with their fallbacks, then each
+   * boundary's chunk as it finishes, then the page's scripts. Null when the
+   * page does not stream that way. A render that fails or answers
+   * otherwise (not found, redirect) is assembled as usual.
+   */
+  async function streamPage(
+    rs: ReqState,
+    shellInfo: RegionShell,
+    page: HandlerPage,
+    route: string,
+    params: Record<string, string>,
+    query: Record<string, string>,
+    headers: Record<string, string>,
+  ): Promise<Response | null> {
+    const mod = modules.pages && modules.pages[page.bundlePath || ""];
+    if (!mod || typeof mod.__krateStream !== "function") return null;
+    if (shellInfo.all.length !== 1 || shellInfo.all[0].id !== "page") return null;
+    const renderReq: RenderRequest = { route, url: route, method: "GET", headers, params, query };
+    const chunks: Array<Promise<string>> = [];
+    let frame: Frame;
+    try {
+      frame = (await core.renderPageStream(page as ManifestPage, "page", renderReq, (c) => chunks.push(c))) as Frame;
+    } catch (err: any) {
+      const message = (err && err.message) || String(err);
+      frame = { type: "error", id: "page", status: 500, error: message };
+    }
+    const failed = frame.type !== "region" || (frame.status || 200) !== 200 || frame.error || frame.notFound || frame.denied || frame.redirect || frame.errorCaught;
+    if (failed || chunks.length === 0) {
+      return servePageRegions(rs, shellInfo, page, route, params, query, headers, false, 0, false, 0, [Promise.resolve(frame)]);
+    }
+    let html = "";
+    spliceShell(shellInfo.shell, shellInfo.roots, new Map([["page", frame.html || ""]]), (c) => (html += c));
+    if (frame.title || frame.head) html = mergeHead(html, frame.title || "", frame.head || "");
+    const [prefix, tail] = splitBodyScripts(html);
+    const enc = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        controller.enqueue(enc.encode(prefix));
+        await Promise.all(
+          chunks.map(async (p) => {
+            const c = await p.catch(() => "");
+            if (c) controller.enqueue(enc.encode(c));
+          }),
+        );
+        controller.enqueue(enc.encode(tail));
+        controller.close();
+      },
+    });
+    if (rs.method === "HEAD") return new Response(null, { status: 200, headers: rs.res });
+    return new Response(body, { status: 200, headers: rs.res });
   }
 
   /** Sibling Suspense regions stream in completion order after the shell. */

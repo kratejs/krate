@@ -792,3 +792,58 @@ describe("route precedence", () => {
     expect(await body("/team/staff/")).toContain("dynamic-staff");
   });
 });
+
+describe("streamed Suspense pages (__krateStream)", () => {
+  it("sends the page with its fallbacks, then each boundary chunk, then the scripts", async () => {
+    let release: (v: string) => void = () => {};
+    const late = new Promise<string>((r) => (release = r));
+    const pageMod = {
+      default: () => jsx("main", { children: "whole" }),
+      __krateStream: (_props: unknown, stream: (c: Promise<string>) => void) => {
+        stream(late.then((html) => "<template>" + html + "</template>"));
+        return "<main>fallback</main>";
+      },
+    };
+    const h = createKrateHandler({
+      target: "node",
+      data: data({
+        pages: [{ route: "/s", mode: "streaming", bundlePath: "s" }],
+        allPages: [{ route: "/s", mode: "streaming" }],
+        shells: { "/s": '<html><head><title>t</title></head><body><!--suspense:page-->baked<!--/suspense:page--><script type="module" src="/a.js"></script></body></html>' },
+        hasMiddleware: false,
+      }),
+      modules: { pages: { s: pageMod } },
+    });
+    const res = await h(new Request("http://x/s/"));
+    expect(res.status).toBe(200);
+    const reader = res.body!.getReader();
+    const dec = new TextDecoder();
+    const first = dec.decode((await reader.read()).value);
+    expect(first).toContain("<main>fallback</main>");
+    expect(first).not.toContain("<script");
+    release("done");
+    let rest = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      rest += dec.decode(value);
+    }
+    expect(rest.indexOf("<template>done</template>")).toBeGreaterThanOrEqual(0);
+    expect(rest.indexOf("<template>done</template>")).toBeLessThan(rest.indexOf('<script type="module"'));
+  });
+
+  it("renders whole when the page module does not stream", async () => {
+    const h = createKrateHandler({
+      target: "node",
+      data: data({
+        pages: [{ route: "/s", mode: "streaming", bundlePath: "s" }],
+        allPages: [{ route: "/s", mode: "streaming" }],
+        shells: { "/s": "<html><body><!--suspense:page-->baked<!--/suspense:page--></body></html>" },
+        hasMiddleware: false,
+      }),
+      modules: { pages: { s: { default: () => jsx("main", { children: "whole" }) } } },
+    });
+    const res = await h(new Request("http://x/s/"));
+    expect(await res.text()).toContain("<main>whole</main>");
+  });
+});
