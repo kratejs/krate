@@ -1778,13 +1778,14 @@ fn compile_page(
         // usesSuspense), decided once its runtime holes are known.
         let suspense = !route.render_mode.2 && uses_suspense(m.program);
         request_time = per_request || server_only;
-        match krate_ir::compile_page_with(
+        match krate_ir::compile_page_routed(
             ctx,
             &alloc,
             &set,
             wrapper.unwrap_or(entry),
             &layout_ids,
             host_modules.as_deref(),
+            page_route(page),
         ) {
             Ok(ir) => {
                 let uses_cell = std::cell::RefCell::new(Vec::new());
@@ -2647,6 +2648,39 @@ pub(crate) fn island_runtime_modules(cfg: &AppConfig) -> Vec<(String, String)> {
         (ISLAND_RUNTIME_REACT.into(), react),
         (ISLAND_TAGS.into(), include_str!("js/island-tags.js").into()),
     ]
+}
+
+/// The route the router hooks read while the page is built: None for a
+/// dynamic route's template (its params come from the URL) and for a
+/// status page (it answers any URL).
+fn page_route(page: &Page) -> Option<krate_ir::PageRoute> {
+    if (page.pattern.is_some() && page.props.is_none()) || page.is_status_page() {
+        return None;
+    }
+    let props = page
+        .props
+        .as_deref()
+        .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok());
+    let mut params = Vec::new();
+    if let Some(serde_json::Value::Object(map)) = props.as_ref().and_then(|p| p.get("params")) {
+        for (k, v) in map {
+            let v = match v {
+                serde_json::Value::String(s) => krate_ir::RouteParam::One(s.clone()),
+                serde_json::Value::Array(items) => krate_ir::RouteParam::Many(
+                    items
+                        .iter()
+                        .map(|i| i.as_str().map_or_else(|| i.to_string(), str::to_owned))
+                        .collect(),
+                ),
+                other => krate_ir::RouteParam::One(other.to_string()),
+            };
+            params.push((k.clone(), v));
+        }
+    }
+    Some(krate_ir::PageRoute {
+        pathname: page.route.clone(),
+        params,
+    })
 }
 
 /// The page a build-time island render is for, as the runtime reads it

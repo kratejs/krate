@@ -35,7 +35,7 @@ use crate::ir::*;
 use crate::module::Module;
 use crate::modules::{Link, ModuleSet};
 
-pub use host::CssScopeUse;
+pub use host::{CssScopeUse, PageRoute, RouteParam};
 use host::{ApiFn, NAMESPACE_APIS, Shared};
 pub(crate) use host::{HostState, Special};
 
@@ -203,6 +203,20 @@ pub fn compile_page_with<'a, 'm>(
     layouts: &[usize],
     hosts: Option<&'m dyn HostModules>,
 ) -> Result<PageIr<'a>, CompileError> {
+    compile_page_routed(ctx, alloc, set, page, layouts, hosts, None)
+}
+
+/// [`compile_page_with`] for a page whose route the build knows: the
+/// router hooks (`usePathname()`, `useParams()`, ...) return its values.
+pub fn compile_page_routed<'a, 'm>(
+    ctx: &'m IrContext,
+    alloc: &'a Allocator,
+    set: &'m ModuleSet<'a>,
+    page: usize,
+    layouts: &[usize],
+    hosts: Option<&'m dyn HostModules>,
+    route: Option<PageRoute>,
+) -> Result<PageIr<'a>, CompileError> {
     let mut chain: Vec<(usize, Entry<'a>)> = Vec::new();
     for &l in layouts {
         chain.push((l, entry_of(set.get(l))?));
@@ -225,6 +239,7 @@ pub fn compile_page_with<'a, 'm>(
         }
     }
     let mut lw = Lowerer::new(ctx, alloc, &modules, &links, hosts)?;
+    lw.host.borrow_mut().route = route;
     lw.pending_pages = chain.into_iter().rev().collect();
     let root = lw.next_page().unwrap_or(&[]);
     Ok(lw.finish(root))
@@ -413,6 +428,10 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                             | Api::CreateSignal
                             | Api::CreateMemo
                             | Api::Lazy
+                            | Api::CreateResource
+                            | Api::CreateReducer
+                            | Api::CreateExternalStore
+                            | Api::CreateDeferredValue
                     )
                 ) {
                     continue;

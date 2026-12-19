@@ -16,7 +16,7 @@ use oxc_span::Span;
 use rustc_hash::FxHashMap;
 
 use super::tree::{TreeContext, server_id};
-use crate::analysis::Api;
+use crate::analysis::{Api, RouteHook};
 use crate::ir::{BuiltinKind, Cell, CellId, CellKind, InstanceId};
 
 /// A value with a role in lowering, recognized by object identity.
@@ -125,6 +125,9 @@ pub(crate) struct HostState<'a> {
     pub sources: Vec<(&'a str, &'a str)>,
     /// Diagnostics the render reports.
     pub diagnostics: Vec<krate_diag::Diagnostic>,
+    /// The page's route, for the router hooks (None: unknown, a dynamic
+    /// route's template or a status page).
+    pub route: Option<crate::lower::PageRoute>,
 }
 
 impl<'a> HostState<'a> {
@@ -235,7 +238,15 @@ impl<'a> HostFunction<'a> for ApiFn<'a> {
         let key = (self.module, cx.span().start);
         let once = matches!(
             self.api,
-            Api::CreateContext | Api::CreateScope | Api::CreateSignal | Api::CreateMemo | Api::Lazy
+            Api::CreateContext
+                | Api::CreateScope
+                | Api::CreateSignal
+                | Api::CreateMemo
+                | Api::Lazy
+                | Api::CreateResource
+                | Api::CreateReducer
+                | Api::CreateExternalStore
+                | Api::CreateDeferredValue
         ) && self.state.borrow().is_module_level(self.module, cx.span());
         if once {
             if let Some(v) = self.state.borrow().module_values.get(&key) {
@@ -324,6 +335,82 @@ impl<'a> ApiFn<'a> {
             }
             Api::CloneElement | Api::JsxFactory => elements::element(self, cx, args),
             Api::ClassHelper(h) => class_helpers::Helper(h).call(cx, args),
+            Api::Route(hook) => {
+                let route = self.state.borrow().route.clone();
+                let v = route::value(hook, route.as_ref(), cx, args)?;
+                if hook != RouteHook::Router {
+                    self.cell(cx, CellKind::Store, &v);
+                }
+                Ok(v)
+            }
+            Api::CreateResource => {
+                // Nothing is fetched at build time: the resource is loading
+                // with no data, as the runtime's signals start.
+                self.cell(cx, CellKind::Store, &Value::Undefined);
+                // Its data is unknown (the browser loads it), not empty.
+                let read = cx.host_function(Rc::new(Getter {
+                    value: Value::Unknown,
+                }));
+                cx.set(&read, "loading", Value::Bool(true))?;
+                cx.set(&read, "error", Value::Undefined)?;
+                cx.set(&read, "state", Value::str("unresolved"))?;
+                let mutate = cx.host_function(Rc::new(Inert { name: "mutate" }));
+                let refetch = cx.host_function(Rc::new(Inert { name: "refetch" }));
+                let actions = cx.object(vec![
+                    ("mutate".into(), mutate),
+                    ("refetch".into(), refetch),
+                ]);
+                cx.array(vec![read, actions])
+            }
+            Api::CreateReducer => {
+                // An options object may take the init function's place.
+                let init = arg(args, 2);
+                let v = if cx.is_callable(&init) {
+                    cx.call(&init, Value::Undefined, &[arg(args, 1)])?
+                } else {
+                    arg(args, 1)
+                };
+                self.cell(cx, CellKind::Reducer, &v);
+                let get = cx.host_function(Rc::new(Getter { value: v }));
+                let dispatch = self.setter(cx);
+                cx.array(vec![get, dispatch])
+            }
+            Api::CreateExternalStore => {
+                // The server snapshot when there is one (as React's server
+                // render reads), else the snapshot. One that cannot run at
+                // build time (it reads the browser) leaves the value to it.
+                let get = [2, 1]
+                    .into_iter()
+                    .map(|i| arg(args, i))
+                    .find(|f| cx.is_callable(f))
+                    .ok_or_else(|| cx.decline("external store without a snapshot"))?;
+                let v = match cx.call(&get, Value::Undefined, &[]) {
+                    Err(Abort::Throw(_)) => {
+                        return Err(cx.decline("store snapshot throws at build time"));
+                    }
+                    r => r?,
+                };
+                self.cell(cx, CellKind::Store, &v);
+                Ok(cx.host_function(Rc::new(Getter { value: v })))
+            }
+            Api::CreateDeferredValue => {
+                let v = if args.len() > 1 {
+                    arg(args, 1)
+                } else {
+                    Self::init(cx, arg(args, 0))?
+                };
+                self.cell(cx, CellKind::State, &v);
+                Ok(cx.host_function(Rc::new(Getter { value: v })))
+            }
+            Api::CreateEffectEvent => Ok(arg(args, 0)),
+            Api::CreateMemoDeps => {
+                let v = cx.call(&arg(args, 0), Value::Undefined, &[])?;
+                Ok(cx.host_function(Rc::new(Getter { value: v })))
+            }
+            Api::CreateCallbackDeps => Ok(cx.host_function(Rc::new(Getter {
+                value: arg(args, 0),
+            }))),
+            Api::Untrack => cx.call(&arg(args, 0), Value::Undefined, &[]),
             Api::KrateCssScope => css_scope::decorate(&self.state, cx, args),
             // Rendered as a tag (see `lower_slot`); called directly it is not known.
             Api::Slot => Ok(Value::Unknown),
@@ -564,8 +651,10 @@ impl<'a> HostFunction<'a> for ContextRead<'a> {
 
 mod class_helpers;
 mod class_merge;
+mod route;
 mod css_scope;
 pub use css_scope::CssScopeUse;
+pub use route::{PageRoute, RouteParam};
 mod elements;
 
 struct ScopeMethod<'a> {
@@ -683,6 +772,22 @@ pub(crate) const NAMESPACE_APIS: &[&str] = &[
     "onCleanup",
     "Show",
     "For",
+    "createEffectDeps",
+    "usePathname",
+    "useParams",
+    "useSearchParams",
+    "useRouter",
+    "krateCurrentRoute",
+    "useSelectedLayoutSegments",
+    "useSelectedLayoutSegment",
+    "createResource",
+    "createReducer",
+    "createExternalStore",
+    "createDeferredValue",
+    "createEffectEvent",
+    "createMemoDeps",
+    "createCallbackDeps",
+    "untrack",
 ];
 
 impl<'a> HostState<'a> {

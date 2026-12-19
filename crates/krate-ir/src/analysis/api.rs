@@ -69,6 +69,37 @@ pub enum Api {
     Show,
     For,
     Builtin(BuiltinKind),
+    /// A router hook, read from the page's own route.
+    Route(RouteHook),
+    /// `createResource(source, fetcher)`: not loaded at build time.
+    CreateResource,
+    /// `createReducer(reducer, initial, init?)`.
+    CreateReducer,
+    /// `createExternalStore(subscribe, getSnapshot, getServerSnapshot?)`.
+    CreateExternalStore,
+    /// `createDeferredValue(get, initial?)`.
+    CreateDeferredValue,
+    /// `createEffectEvent(fn)`: `fn` itself during render.
+    CreateEffectEvent,
+    /// `createMemoDeps(fn, deps)`: a getter of `fn()`.
+    CreateMemoDeps,
+    /// `createCallbackDeps(fn, deps)`: a getter of `fn`.
+    CreateCallbackDeps,
+    /// `untrack(fn)`: `fn()`.
+    Untrack,
+}
+
+/// The router hooks of @krate/runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RouteHook {
+    Pathname,
+    Params,
+    SearchParams,
+    Router,
+    /// `krateCurrentRoute()`, the Pages Router helper's read.
+    CurrentRoute,
+    LayoutSegments,
+    LayoutSegment,
 }
 
 impl Api {
@@ -119,9 +150,27 @@ impl Api {
             }
             "createScope" | "createScopeFlags" if krate => Api::CreateScope,
             "createMemo" | "krateDerived" if krate => Api::CreateMemo,
-            "createEffect" | "createRenderEffect" | "onMount" | "onCleanup" if krate => {
+            "createEffect" | "createEffectDeps" | "createRenderEffect" | "onMount"
+            | "onCleanup"
+                if krate =>
+            {
                 Api::CreateEffect
             }
+            "usePathname" if krate => Api::Route(RouteHook::Pathname),
+            "useParams" if krate => Api::Route(RouteHook::Params),
+            "useSearchParams" if krate => Api::Route(RouteHook::SearchParams),
+            "useRouter" if krate => Api::Route(RouteHook::Router),
+            "krateCurrentRoute" if krate => Api::Route(RouteHook::CurrentRoute),
+            "useSelectedLayoutSegments" if krate => Api::Route(RouteHook::LayoutSegments),
+            "useSelectedLayoutSegment" if krate => Api::Route(RouteHook::LayoutSegment),
+            "createResource" if krate => Api::CreateResource,
+            "createReducer" if krate => Api::CreateReducer,
+            "createExternalStore" if krate => Api::CreateExternalStore,
+            "createDeferredValue" if krate => Api::CreateDeferredValue,
+            "createEffectEvent" if krate => Api::CreateEffectEvent,
+            "createMemoDeps" if krate => Api::CreateMemoDeps,
+            "createCallbackDeps" if krate => Api::CreateCallbackDeps,
+            "untrack" if krate => Api::Untrack,
             "Show" if krate => Api::Show,
             "For" if krate => Api::For,
             _ if krate => Api::Builtin(BuiltinKind::from_name(name)?),
@@ -129,7 +178,8 @@ impl Api {
         })
     }
 
-    /// Hooks whose value is a reactive cell.
+    /// Hooks whose value is a reactive cell. The route hooks follow the
+    /// URL after client navigation, so what reads them stays bound.
     pub fn is_state(self) -> bool {
         matches!(
             self,
@@ -139,7 +189,11 @@ impl Api {
                 | Api::UseSyncExternalStore
                 | Api::UseOptimistic
                 | Api::UseActionState
-        )
+                | Api::CreateResource
+                | Api::CreateReducer
+                | Api::CreateExternalStore
+                | Api::CreateDeferredValue
+        ) || matches!(self, Api::Route(r) if r != RouteHook::Router)
     }
 
     /// Hooks that make a component interactive by themselves.
