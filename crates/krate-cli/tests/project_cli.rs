@@ -26,7 +26,25 @@ fn krate(dir: &Path, args: &[&str]) -> (i32, String) {
         .unwrap();
     let text =
         String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
-    (out.status.code().unwrap_or(-1), text)
+    (out.status.code().unwrap_or(-1), strip_ansi(&text))
+}
+
+/// The text without terminal colour sequences.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c == '\u{1b}' && it.peek() == Some(&'[') {
+            for d in it.by_ref() {
+                if d.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 #[test]
@@ -150,4 +168,43 @@ fn inspect_prints_the_site_graph() {
             "{doctor}"
         );
     }
+}
+
+/// doctor reports the Go toolchain for Go API routes (src/api/*.go), their
+/// count and the module's Go version, as Go does; Go components are not
+/// part of krate-rs.
+#[test]
+fn doctor_reports_go_api_routes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "src/pages/index.tsx",
+        "export default function H() { return <h1>x</h1>; }\n",
+    );
+    write(root, "src/api/hello.go", "package api\n");
+    write(root, "src/api/_skip.go", "package api\n");
+    write(root, "go.mod", "module example.com/site\n\ngo 1.26.1\n");
+    let (_, out) = krate(root, &["doctor"]);
+    assert!(
+        out.contains("go api       1 file(s) under src/api"),
+        "{out}"
+    );
+    assert!(out.contains("go.mod       go 1.26.1"), "{out}");
+    let has_go = Command::new("go")
+        .arg("version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if has_go {
+        assert!(
+            out.contains("+ go         available (Go API routes)"),
+            "{out}"
+        );
+    } else {
+        assert!(
+            out.contains("- go         not found (optional; only for src/api/*.go)"),
+            "{out}"
+        );
+    }
+    assert!(!out.contains("components"), "{out}");
 }

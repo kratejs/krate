@@ -572,6 +572,31 @@ pub fn doctor(argv: &[String]) -> ExitCode {
         println!(
             "  {C_GREEN}+ node{C_RESET}       available (API/SSR sidecar + generateStaticParams)"
         );
+    }
+    // Go builds the Go API routes (src/api/*.go); Go components are not
+    // part of krate-rs.
+    let go = tool_version("go", "version");
+    if go.is_empty() {
+        println!("  {C_GRAY}- go{C_RESET}         not found (optional; only for src/api/*.go)");
+    } else {
+        println!("  {C_GREEN}+ go{C_RESET}         available (Go API routes)");
+        println!("             {go}");
+    }
+    let api_go = count_go_files(&root.join("src/api"));
+    if api_go > 0 {
+        println!("  go api       {api_go} file(s) under src/api");
+        if let Some(v) = module_go_version(&root) {
+            println!("  go.mod       go {v}");
+        }
+        if root.join(".krate/goext/go.mod").is_file() {
+            println!("  {C_GREEN}+ goext{C_RESET}      vendored (.krate/goext)");
+        } else {
+            println!(
+                "  {C_GRAY}- goext{C_RESET}      not vendored yet (the next build writes .krate/goext)"
+            );
+        }
+    }
+    if !node.is_empty() {
         let major: u32 = node
             .trim_start_matches('v')
             .split('.')
@@ -670,6 +695,34 @@ pub fn doctor(argv: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+/// The `.go` files under `dir` whose names do not start with `_` (Go's
+/// countGoFiles).
+fn count_go_files(dir: &Path) -> usize {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.flatten()
+        .map(|e| {
+            let p = e.path();
+            if p.is_dir() {
+                count_go_files(&p)
+            } else {
+                let name = e.file_name().to_string_lossy().into_owned();
+                usize::from(name.ends_with(".go") && !name.starts_with('_'))
+            }
+        })
+        .sum()
+}
+
+/// The `go` directive of the project's go.mod.
+fn module_go_version(root: &Path) -> Option<String> {
+    std::fs::read_to_string(root.join("go.mod"))
+        .ok()?
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("go ").map(|v| v.trim().to_owned()))
+        .filter(|v| !v.is_empty())
 }
 
 /// Go's `--help` text of the project commands.
