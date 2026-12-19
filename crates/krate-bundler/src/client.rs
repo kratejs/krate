@@ -20,6 +20,8 @@ pub const ISLANDS_JS: &str = include_str!("js/islands.js");
 /// What islands.js imports from the runtime.
 pub const ISLANDS_RUNTIME: &[&str] = &[
     "createEffect",
+    "createSignal",
+    "disposeNode",
     "insertAt",
     "krateGetOwner",
     "krateSetOwner",

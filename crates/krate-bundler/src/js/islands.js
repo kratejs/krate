@@ -6,13 +6,19 @@
 // into it when loaded. Props are a getter: it runs in an effect, so the
 // island re-renders with new props when the signals it reads change.
 
-import { createEffect, disposeNode, insertAt, krateGetOwner, krateSetOwner, krateTrackNode, untrack } from 'krate:runtime';
+import { createEffect, createSignal, disposeNode, insertAt, krateGetOwner, krateSetOwner, krateTrackNode, untrack } from 'krate:runtime';
 
 let entries = {};
+// Islands a router swap brought in before the new page's entry set its
+// loaders: they start with them.
+let waiting = [];
 
 /** The loaders of the page's island entries, by tier. */
 export function setIslandEntries(e) {
   entries = e;
+  const now = waiting;
+  waiting = [];
+  for (const run of now) run();
 }
 
 function host(id) {
@@ -116,8 +122,9 @@ export function startHost(id, tier, props, node, schedule) {
  * server component wrote), or null: what the island places where its
  * children go. It is one node, moved and never rebuilt, so what is in it
  * (server markup and islands) keeps its state when the island hides and
- * shows it. Bindings do not dispose inside it; the islands in it start
- * here and end with the host.
+ * shows it. Bindings do not dispose inside it; the islands in it end
+ * with the host. A router swap that keeps the host gives it the new
+ * server children (host.__krateSlot.swap).
  */
 export function slot(host) {
   let el = null;
@@ -128,24 +135,79 @@ export function slot(host) {
     }
   }
   if (!el) return null;
-  Object.defineProperty(el, 'childNodes', { configurable: true, get: () => [] });
-  krateTrackNode(host, () => {
+  // Without the island's server markup (or when that markup leaves the
+  // children out) nothing claims it in place: it is placed when the
+  // island renders its children.
+  if (!host.hasAttribute('data-ssr') || el.hasAttribute('hidden')) el.remove();
+  const hide = () => Object.defineProperty(el, 'childNodes', { configurable: true, get: () => [] });
+  const nodes = () => {
     delete el.childNodes;
-    disposeNode(el);
-  });
-  const prev = krateSetOwner(null);
-  try {
-    for (const h of el.querySelectorAll('krate-island[data-krate-cap]')) {
-      if (h.parentElement.closest('krate-island, krate-children') !== el) continue;
-      const d = JSON.parse(h.getAttribute('data-krate-cap'));
-      start(h.getAttribute('data-island'), d.t, () => (d.t === 'krate' ? d : d.c), h, d.s);
+    const list = [...el.childNodes];
+    hide();
+    return list;
+  };
+  hide();
+  const teardown = () => {
+    // A host the router keeps keeps its server children.
+    if (host.__krateKeep) {
+      queueMicrotask(() => krateTrackNode(host, teardown));
+      return;
     }
-  } finally {
-    krateSetOwner(prev);
-  }
+    for (const n of nodes()) disposeNode(n);
+  };
+  krateTrackNode(host, teardown);
+  // The islands in it start where the island first places it, under the
+  // component placing it: a context its tree provides reaches them.
+  const mine = new WeakSet();
+  let owner;
+  const startIn = () => {
+    const prev = krateSetOwner(owner);
+    try {
+      for (const h of el.querySelectorAll('krate-island[data-krate-cap]')) {
+        if (h.parentElement.closest('krate-island, krate-children') !== el) continue;
+        const text = h.getAttribute('data-krate-cap');
+        const d = JSON.parse(text);
+        const props = d.t === 'krate' ? d : d.c;
+        if (!mine.has(h)) {
+          mine.add(h);
+          h.__krateCap = text;
+          start(h.getAttribute('data-island'), d.t, () => props, h, d.s);
+        } else if (h.__krateCap !== text) {
+          h.__krateCap = text;
+          h.__krateHandle?.update(props);
+        }
+      }
+    } finally {
+      krateSetOwner(prev);
+    }
+  };
+  let started = false;
   const place = () => {
     el.removeAttribute('hidden');
+    if (!started) {
+      started = true;
+      owner = krateGetOwner();
+      startIn();
+    }
     return el;
+  };
+  host.__krateSlot = {
+    swap(incoming) {
+      let next = null;
+      for (const c of incoming.querySelectorAll('krate-children')) {
+        if (c.parentElement && c.parentElement.closest('krate-island') === incoming) {
+          next = c;
+          break;
+        }
+      }
+      if (!next) return;
+      const old = nodes();
+      delete el.childNodes;
+      el.replaceChildren(...next.childNodes);
+      hide();
+      for (const n of old) disposeNode(n);
+      if (started) waiting.push(startIn);
+    },
   };
   return {
     __ka: 1,
@@ -161,4 +223,17 @@ export function slot(host) {
       insertAt(c, place());
     },
   };
+}
+
+/**
+ * The props of a Krate island of a server component: its server props,
+ * live (a router swap that keeps the island updates them), and its slot.
+ */
+export function krateProps(host, cap) {
+  const [get, set] = createSignal(cap.c || {});
+  const props = { __slot: slot(host) };
+  for (const k of Object.keys(cap.c || {})) {
+    Object.defineProperty(props, k, { enumerable: true, get: () => get()[k] });
+  }
+  return { props, update: (next) => set(next.c || {}) };
 }

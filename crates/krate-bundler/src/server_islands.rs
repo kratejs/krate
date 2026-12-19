@@ -385,7 +385,7 @@ pub(crate) fn client_entry(
     spa: bool,
 ) -> String {
     let mut out = String::from(
-        "import { hydrateRoot, krateHydrateIds } from \"krate:client\";\nimport { setIslandEntries, slot, startHost } from \"krate:islands\";\n",
+        "import { hydrateRoot, krateHydrateIds } from \"krate:client\";\nimport { krateProps, setIslandEntries, startHost } from \"krate:islands\";\n",
     );
     let mut table = Vec::new();
     if let Some(a) = &c.server_islands {
@@ -395,7 +395,7 @@ pub(crate) fn client_entry(
         }
     }
     out.push_str(&format!(
-        "const krate = {{ {} }};\nconst krateTier = {{ mount(id, host, cap) {{\n  const props = {{ ...cap.c, __slot: slot(host) }};\n  const run = () => hydrateRoot(krate[id], props, host);\n  if (cap.i) krateHydrateIds(cap.i, run); else run();\n  return {{ update() {{}}, unmount() {{}} }};\n}} }};\n",
+        "const krate = {{ {} }};\nconst krateTier = {{ mount(id, host, cap) {{\n  const live = krateProps(host, cap);\n  const run = () => hydrateRoot(krate[id], live.props, host);\n  if (cap.i) krateHydrateIds(cap.i, run); else run();\n  return {{ update: live.update, unmount() {{}} }};\n}} }};\n",
         table.join(", ")
     ));
     let mut loaders: Vec<String> = island_entries

@@ -258,3 +258,256 @@ export default function Home() {
     }
     s.stop().await;
 }
+
+/// Copies a fixture directory of tests/fixtures into `to`.
+fn copy_fixture(name: &str, to: &Path) {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    let mut stack = vec![from.clone()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                let rel = p
+                    .strip_prefix(&from)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                write(to, &rel, &std::fs::read_to_string(&p).unwrap());
+            }
+        }
+    }
+}
+
+/// Go's TestBrowserKeptProviderSlotChangesShape: a layout's Krate client
+/// components (a frame with state, a context provider with request props)
+/// stay mounted while the server children in their slots change shape
+/// across navigations, back and forward, router.refresh() and the refresh
+/// after an action; the islands in the slots mount and unmount with their
+/// pages, see the provider's context, and leave no portal behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn kept_providers_take_new_server_children() {
+    if !prerequisites() {
+        return;
+    }
+    let Ok(engines) = std::env::var("KRATE_BROWSER") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-serve-slotswap");
+    let _ = std::fs::remove_dir_all(&root);
+    copy_fixture("slotswap", &root);
+    #[cfg(unix)]
+    {
+        let link = root.join("node_modules/@krate/runtime");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(
+            repo().join("packages/runtime").canonicalize().unwrap(),
+            link,
+        )
+        .unwrap();
+    }
+    let report = krate_build::Builder::for_project(&root, config(&root))
+        .build(&krate_build::BuildOptions::default())
+        .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
+    assert!(report.succeeded(), "{:?}", report.diagnostics);
+
+    let s = Running::start(&root).await;
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/slotswap.mjs");
+    // Per step: text in <main>, text not in it, islands mounted, islands
+    // unmounted, portals, and whether the provider is mounted.
+    type Want = (
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+        u64,
+        bool,
+    );
+    let wants: &[(&str, Want)] = &[
+        (
+            "a",
+            (
+                &["Modules page", "ws-test@0"],
+                &["Brand page"],
+                &["x", "bwp"],
+                &[],
+                1,
+                true,
+            ),
+        ),
+        (
+            "b",
+            (
+                &["Brand page", "ws-test@0"],
+                &["Modules page"],
+                &["y", "bwp"],
+                &["x"],
+                0,
+                true,
+            ),
+        ),
+        (
+            "back",
+            (
+                &["Modules page"],
+                &["Brand page"],
+                &["x", "bwp"],
+                &["y"],
+                1,
+                true,
+            ),
+        ),
+        (
+            "forward",
+            (
+                &["Brand page"],
+                &["Modules page"],
+                &["y", "bwp"],
+                &["x"],
+                0,
+                true,
+            ),
+        ),
+        // router.refresh(): the provider's props change and its slot changes shape.
+        (
+            "refresh",
+            (
+                &["Brand page", "ws-test@1", "save"],
+                &["Modules page"],
+                &["y", "z", "bwp"],
+                &["x"],
+                0,
+                true,
+            ),
+        ),
+        // The refresh after a server action.
+        (
+            "action",
+            (
+                &["Brand page saved", "ws-test@2"],
+                &["Modules page", "modules"],
+                &["z", "bwp"],
+                &["x", "y"],
+                0,
+                true,
+            ),
+        ),
+        (
+            "list",
+            (
+                &["Module list", "ws-test@2"],
+                &["Brand page", "Module detail"],
+                &["w", "bwp"],
+                &["x", "y", "z"],
+                0,
+                true,
+            ),
+        ),
+        (
+            "detail",
+            (
+                &["Module detail", "base ws-test@2"],
+                &["Module list"],
+                &["v", "bwp"],
+                &["w"],
+                0,
+                true,
+            ),
+        ),
+        (
+            "list2",
+            (
+                &["Module list"],
+                &["Module detail"],
+                &["w", "bwp"],
+                &["v"],
+                0,
+                true,
+            ),
+        ),
+        (
+            "detail2",
+            (
+                &["Module detail"],
+                &["Module list"],
+                &["v", "bwp"],
+                &["w"],
+                0,
+                true,
+            ),
+        ),
+        // Leaving the bot section: the provider goes, ShellFrame stays.
+        (
+            "c",
+            (
+                &["Settings page"],
+                &["Module detail"],
+                &[],
+                &["v", "w", "bwp"],
+                0,
+                false,
+            ),
+        ),
+    ];
+    for engine in engines.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let o = tokio::process::Command::new("node")
+            .arg(&script)
+            .arg(format!("http://{}", s.addr))
+            .arg(engine)
+            .output()
+            .await
+            .expect("node");
+        assert!(
+            o.status.success(),
+            "{engine}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(v["errors"], serde_json::json!([]), "{v}");
+        assert_eq!(
+            v["order"].as_array().map(Vec::len),
+            Some(wants.len()),
+            "{v}"
+        );
+        for (name, (has, not, mounted, unmounted, portals, bwp)) in wants {
+            let st = &v["steps"][name];
+            let main = st["main"].as_str().unwrap_or_default();
+            for t in *has {
+                assert!(
+                    main.contains(t),
+                    "{engine} {name}: {t:?} missing from {main:?}"
+                );
+            }
+            for t in *not {
+                assert!(
+                    !main.contains(t),
+                    "{engine} {name}: {t:?} must be gone from {main:?}"
+                );
+            }
+            for k in *mounted {
+                assert_eq!(st["status"][k], "mounted", "{engine} {name}: {k}: {st}");
+            }
+            for k in *unmounted {
+                assert!(st["status"][k] != "mounted", "{engine} {name}: {k}: {st}");
+            }
+            assert_eq!(
+                st["status"]["bwp"] == "mounted",
+                *bwp,
+                "{engine} {name}: {st}"
+            );
+            assert_eq!(st["portals"], *portals, "{engine} {name}: {st}");
+            assert_eq!(
+                st["bump"], "bump 2",
+                "{engine} {name}: ShellFrame keeps its state: {st}"
+            );
+            assert_eq!(
+                st["sameBump"], true,
+                "{engine} {name}: ShellFrame keeps its node: {st}"
+            );
+        }
+    }
+    s.stop().await;
+}

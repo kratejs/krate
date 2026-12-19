@@ -149,6 +149,12 @@ function identity(host) {
   return JSON.stringify([host.dataset.island, host.dataset.key]);
 }
 
+// The server props of a host: a server component's props (on prerendered
+// and per-request pages alike), else their hash.
+function serverProps(host) {
+  return host.getAttribute('data-krate-cap') ?? host.dataset.props;
+}
+
 function swap(next, changedPath) {
   const active = document.activeElement;
   const live = new Map();
@@ -161,14 +167,26 @@ function swap(next, changedPath) {
   const pairs = [];
   for (const incoming of next.querySelectorAll('krate-island[data-island]')) {
     const host = live.get(identity(incoming))?.shift();
-    if (host && (!changedPath || (host.dataset.props && host.dataset.props === incoming.dataset.props))) {
+    if (host && (!changedPath || (serverProps(host) && serverProps(host) === serverProps(incoming)))) {
       host.__krateKeep = true;
       pairs.push([host, incoming]);
     }
   }
-  dispose();
-  for (const [host, incoming] of pairs) {
+  // The page's disposal reaches a kept host but not what is in it: its
+  // island keeps its components.
+  for (const [host] of pairs) Object.defineProperty(host, 'childNodes', { configurable: true, get: () => [] });
+  try {
+    dispose();
+  } finally {
+    for (const [host] of pairs) delete host.childNodes;
+  }
+  // Innermost first: a kept island's new server children take the kept
+  // islands in them along.
+  for (const [host, incoming] of pairs.reverse()) {
     host.__krateKeep = false;
+    const cap = incoming.getAttribute('data-krate-cap');
+    if (cap != null) host.setAttribute('data-krate-cap', cap);
+    host.__krateSlot?.swap(incoming);
     incoming.replaceWith(host);
   }
   root.replaceChildren(...next.childNodes);
