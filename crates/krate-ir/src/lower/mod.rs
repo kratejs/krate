@@ -129,6 +129,8 @@ pub(crate) struct Lowerer<'a, 'm> {
     ns: Vec<Namespace>,
     /// Creation-time values of the JSX trees being lowered (innermost last).
     pub(crate) jsx_values: Vec<std::rc::Rc<krate_eval::JsxValues<'a>>>,
+    /// The modules of the JSX trees being lowered (innermost last).
+    pub(crate) jsx_modules: Vec<usize>,
     /// Flattening work the page may still do (see `charge`).
     pub(crate) work_left: std::cell::Cell<u64>,
     /// Enclosing `<Suspense>` boundaries, innermost last: true once
@@ -302,6 +304,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             select: Vec::new(),
             ns: vec![Namespace::Html],
             jsx_values: Vec::new(),
+            jsx_modules: Vec::new(),
             work_left: std::cell::Cell::new(PAGE_WORK_BUDGET),
             suspense: Vec::new(),
             suspense_runtime: Vec::new(),
@@ -679,7 +682,10 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             layout: has_inner,
             class,
         };
+        // The entry's span is in its own module, not the layout's JSX.
+        self.jsx_modules.push(m);
         let node = self.lower_instance(call);
+        self.jsx_modules.pop();
         if !has_inner && let Node::Component(i) = node {
             self.page_instance = Some(i.id);
         }
@@ -706,11 +712,29 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         s
     }
 
+    /// The path of the module whose JSX is being lowered (`fallback`
+    /// outside any).
+    fn jsx_module(&self, fallback: usize) -> String {
+        let m = self.jsx_modules.last().copied().unwrap_or(fallback);
+        self.mods.get(m).map_or_else(String::new, |m| m.path.to_owned())
+    }
+
     pub(crate) fn unsupported(&mut self, span: Span, reason: impl Into<String>) {
+        let hydrates = self.frames.last().is_some_and(|f| {
+            f.component
+                .is_some_and(|c| self.module(f.module).components.get(c).hydrates())
+        });
         self.unsupported.push(Unsupported {
+            module: self.jsx_module(0),
             span,
             reason: reason.into(),
+            client: hydrates || self.rerendered(),
         });
+    }
+
+    /// Inside an island or a runtime component: rendered again later.
+    fn rerendered(&self) -> bool {
+        self.island_depth > 0 || self.runtime_depth > 0
     }
 
     pub(crate) fn region(
@@ -878,9 +902,11 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             if let Some(d) = fell_back {
                 partial = true;
                 self.declined.push(Declined {
+                    module: self.jsx_module(m),
                     span: call.span,
                     component: call.name.to_owned(),
                     reason: d.reason,
+                    client: comp.is_none_or(|c| c.hydrates()) || self.rerendered(),
                 });
             }
             outcome
@@ -942,9 +968,11 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             krate_eval::Outcome::Declined(d) => {
                 partial = true;
                 self.declined.push(Declined {
+                    module: self.jsx_module(m),
                     span: call.span,
                     component: call.name.to_owned(),
                     reason: d.reason,
+                    client: comp.is_none_or(|c| c.hydrates()) || self.rerendered(),
                 });
                 match comp {
                     // A state update during render invalidates what ran so

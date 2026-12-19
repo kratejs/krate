@@ -229,10 +229,12 @@ impl<'a> Lowerer<'a, '_> {
         // JSX is lowered in the module that wrote it.
         let m = j.module().index();
         self.jsx_values.push(j.values.clone());
+        self.jsx_modules.push(m);
         match j.node {
             JsxNode::Element(el) => self.lower_element(m, el, &j.scope, out),
             JsxNode::Fragment(f) => self.lower_children(m, &f.children, &j.scope, out),
         }
+        self.jsx_modules.pop();
         self.jsx_values.pop();
     }
 

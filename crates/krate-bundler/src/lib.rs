@@ -31,6 +31,7 @@ mod decorators;
 pub mod defines;
 pub mod events;
 mod html_min;
+mod ir_notes;
 pub mod inline_actions;
 pub mod islands;
 mod lean_runtime;

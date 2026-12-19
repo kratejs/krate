@@ -952,3 +952,60 @@ export default function O() { return <main><Tabs><Trigger value="a">A</Trigger><
     let routes: Vec<_> = out.pages.iter().map(|p| p.route.as_str()).collect();
     assert_eq!(routes, ["/ok/"]);
 }
+
+/// What the build could not render on a static page is reported with
+/// Go's codes (KR8352, KR8320, KR8321); a component that hydrates is
+/// rendered again in the browser, so its gaps are not.
+#[test]
+fn unrendered_content_is_reported() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("ir-notes");
+    write(
+        &root,
+        "src/components/card.tsx",
+        r#"export function Card() {
+  const v = (globalThis as any).nope();
+  return <p>card {v}</p>;
+}"#,
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { createSignal } from '@krate/runtime';
+import { Card } from '../components/card';
+const Dyn = (props: { as: any }) => { const T = props.as; return <T>dyn</T>; };
+const ns: any = {};
+function Live() {
+  const [n, setN] = createSignal(0);
+  const T = (globalThis as any).tag;
+  return <button onClick={() => setN(n() + 1)}><T />{n()}</button>;
+}
+export default function P() {
+  return <main><Card /><Dyn as={(globalThis as any).tag} /><ns.Missing /><Live /></main>;
+}"#,
+    );
+    let out = build(&config(&root)).expect("builds");
+    let got: Vec<String> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.as_str().starts_with("KR83"))
+        .map(|d| {
+            let file = std::path::Path::new(&d.file).file_name().unwrap().to_string_lossy().into_owned();
+            format!("{} {file}:{}:{} {}", d.code, d.line, d.col, d.message)
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            "KR8320 index.tsx:3:66 <T> is an element type held in a variable the build cannot resolve to one tag",
+            "KR8352 index.tsx:11:16 cannot evaluate <Card> at build time: property of unknown value (in its render); the page has only the part the build could render",
+            "KR8321 index.tsx:11:60 <ns.Missing> does not resolve to a component",
+        ],
+        "{:#?}",
+        out.diagnostics
+    );
+    assert!(out.diagnostics.iter().all(|d| d.is_warning()));
+}

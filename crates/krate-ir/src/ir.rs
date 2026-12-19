@@ -546,8 +546,13 @@ pub struct External<'a> {
 /// Something the lowering could not represent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unsupported {
+    /// The path of the module the span is in.
+    pub module: String,
     pub span: Span,
     pub reason: String,
+    /// Whether the browser or the server renders the region again (see
+    /// [`Declined::client`]).
+    pub client: bool,
 }
 
 /// The IR of one page.
@@ -615,9 +620,15 @@ pub struct LazyImport<'a> {
 /// A component the evaluator could not run at build time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Declined {
+    /// The path of the module the span is in.
+    pub module: String,
     pub span: Span,
     pub component: String,
     pub reason: &'static str,
+    /// Whether the browser or the server renders it again (it hydrates,
+    /// or is inside an island or a runtime component); otherwise the page
+    /// has only the HTML the build gave it.
+    pub client: bool,
 }
 
 /// Per-instance facts for consumers that do not walk the tree.

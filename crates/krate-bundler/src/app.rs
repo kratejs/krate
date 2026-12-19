@@ -1875,6 +1875,11 @@ fn compile_page(
                 uses = uses_cell.into_inner();
                 ids = ir.ids().map(<[String]>::to_vec);
                 (scope_css, scope_aria) = crate::scope_parts::stylesheet(&ir.css_scopes);
+                // What the build left out (a page rendered per request
+                // renders it then).
+                if !per_request {
+                    diagnostics.extend(crate::ir_notes::page(&ir, &set));
+                }
                 // A page rendered per request computes its head then.
                 for h in ir.deferred_heads().into_iter().filter(|_| !per_request) {
                     diagnostics.push(
