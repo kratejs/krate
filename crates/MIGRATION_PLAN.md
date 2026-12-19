@@ -709,6 +709,56 @@ intact and serve as the live compatibility oracle throughout the migration.
     keeps everything. examples and packages/web build byte-identical JS to
     the word scan; a Chromium crawl of all 196 pages hits no stand-in.
   - The bundle cache key includes `single_file`.
+- **Wave 3B (2026-12-19, branch t3/rust-real-site-parity-sweep; narrow
+  checks only, gates after merge):** HTML structure, portals, `@renderer`,
+  dev markers and a hydration review, from the Go vs Rust IR comparison.
+  - `@renderer` children (Go `irtree/renderer_children.go`): the call-site
+    children of a renderer component (decorator or `"use renderer"`,
+    declared here or imported, packages included) compile to
+    `children: sceneChildren(() => [...])` and never render to HTML. Scene
+    elements thunk their function props (events stay functions), a plain
+    variable ref becomes a callback, and while a renderer's `h` is
+    installed the prelude's regions, lists, component elements, providers
+    and Suspense return the renderer's forms (a function, `krateList`,
+    `h(Comp)`, the provider element, `krate-suspense`). Providers around
+    the call site ride on the thunk as `__kctx`. A Suspense inside renderer
+    children no longer makes the page stream. Test: `renderer.rs` on Go's
+    renderer_vendor fixture (linked and installed), the scene evaluated in
+    happy-dom. Difference: Go compiles a renderer copy of each component a
+    scene reaches; Rust compiles a component once, so its function props
+    stay functions and its reactive props are getters (konva reads getters;
+    three reads thunks, so a reactive prop passed through a user component
+    inside a three scene is read once).
+  - Portals (Go `irtree/portal.go`): `createPortal` in a child position is
+    a `Node::Portal`, written as `<template data-krate-portal=ID
+    data-krate-portal-target=SEL>content</template>` (Go's selector rules);
+    the client's `portal()` adopts the template and moves its nodes into
+    the container. `<Portal>` and containers other than literals still
+    mount through the client (no `kratePortalTarget` registration).
+  - Markup errors (Go `htmlemit.go` CheckElementMarkup and SSREval): an
+    invalid element or attribute name, children of a void element and a
+    plain object rendered as a child are build errors with Go's wording in
+    `PageIr.diagnostics` (Go uses no KR code for them), instead of silent
+    drops. Test: `krate-ir/tests/markup_errors.rs`.
+  - Dev inspector (Go `renderer/devmarks.go`, `build/devcomponents.go`):
+    dev builds (`AppConfig::dev_inspect`, set by the dev session only)
+    write `data-kd` markers, `kd:` comments for runtime components and the
+    `__krate_dev_components` table; dev page-cache records are salted.
+    Production writes none. Test: `krate-dev/tests/browser.rs
+    component_inspector_in_chromium` (Alt+I draws outlines). Not done: the
+    island and "use client" boundary rows, and the per-scope signal and
+    hydration-time registrations Go's hydration JS adds.
+  - Hydration review: the client compiler did not know the global
+    `<Show>` and `<For>` (ReferenceError on hydration); they now compile to
+    the conditional and list krate-ir renders. `hydration_drift.rs` builds
+    fixtures for conditional siblings, keyed reorder/insert/remove, nested
+    lists, text splitting, fragments and fragment rows, Show/For,
+    null/undefined/boolean children, components and portals, hydrates them
+    in happy-dom and fails if hydration replaces a server element, changes
+    the text or errors, or if updates do not keep the nodes React keeps.
+  - Seen, not from 3B: `app.rs
+    a_counter_ships_the_runtime_without_refs_forms_or_persistence` fails
+    (a counter ships the forms piece) with or without these changes.
 - **Remaining for Stage 6:**
   - In-place mount and layout provider context (above).
   - Async pages (server components): done (`server_islands.rs`,
