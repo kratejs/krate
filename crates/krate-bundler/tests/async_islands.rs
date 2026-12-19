@@ -642,7 +642,10 @@ export default async function Page() {
         assert!(
             out.server_bundles.iter().any(|b| b.route == route),
             "{route} renders per request: {:?}",
-            out.server_bundles.iter().map(|b| &b.route).collect::<Vec<_>>()
+            out.server_bundles
+                .iter()
+                .map(|b| &b.route)
+                .collect::<Vec<_>>()
         );
     }
 }
