@@ -2,7 +2,8 @@
 //! (same codes and wording): a JSX attribute written twice (KR8359), a
 //! list row without a key (KR6001), an effect without a dependency array
 //! (KR2002), a plain `<a href>` or `<img src>` that misses the base path
-//! (KR7144) and a component tag that names nothing.
+//! (KR7144), event and form-control props React warns about (KR5001,
+//! KR5002, KR5004 to KR5007) and a component tag that names nothing.
 
 use krate_diag::{Diagnostic, Severity};
 use oxc_allocator::Allocator;
@@ -83,6 +84,7 @@ pub fn module(path: &str, source: &str, base_path: &str) -> Vec<Diagnostic> {
     for node in semantic.nodes().iter() {
         match node.kind() {
             AstKind::JSXOpeningElement(o) => {
+                events_and_forms(&mut cx, o);
                 duplicate_attrs(&mut cx, o);
                 base_path_url(&mut cx, o, base_path);
                 unresolved_tag(&mut cx, o, &semantic);
@@ -139,6 +141,190 @@ fn intl(
         ),
         "format with toISOString(), the getUTC* methods or toLocaleDateString(\"en-US\", { timeZone: \"UTC\" }), which the build evaluates, or pass the formatted text as a prop",
     );
+}
+
+/// An expression as Go's parser keeps it: without parentheses and
+/// TypeScript wrappers.
+fn bare<'a, 'b>(e: &'b Expression<'a>) -> &'b Expression<'a> {
+    match e.without_parentheses() {
+        Expression::TSAsExpression(x) => bare(&x.expression),
+        Expression::TSSatisfiesExpression(x) => bare(&x.expression),
+        Expression::TSNonNullExpression(x) => bare(&x.expression),
+        Expression::TSTypeAssertion(x) => bare(&x.expression),
+        e => e,
+    }
+}
+
+/// An attribute's value as an expression (None for a bare attribute or
+/// an element value).
+fn attr_expr<'b, 'a>(v: Option<&'b JSXAttributeValue<'a>>) -> Option<&'b Expression<'a>> {
+    match v? {
+        JSXAttributeValue::ExpressionContainer(c) => c.expression.as_expression().map(bare),
+        _ => None,
+    }
+}
+
+/// A string-literal attribute value (`"x"` or `{"x"}`).
+fn attr_str<'b>(v: Option<&'b JSXAttributeValue<'_>>) -> Option<&'b str> {
+    match v? {
+        JSXAttributeValue::StringLiteral(s) => s.value.as_str(),
+        v => match attr_expr(Some(v))? {
+            Expression::StringLiteral(s) => s.value.as_str(),
+            _ => None,
+        },
+    }
+}
+
+/// `undefined`, `null` or `void x`.
+fn is_undefined(e: &Expression<'_>) -> bool {
+    match bare(e) {
+        Expression::Identifier(i) => i.name == "undefined",
+        Expression::NullLiteral(_) => true,
+        Expression::UnaryExpression(u) => u.operator == UnaryOperator::Void,
+        _ => false,
+    }
+}
+
+/// React's development warnings about event and form-control props on a
+/// built-in element, reported at build time as Go reports them.
+fn events_and_forms(cx: &mut Cx<'_>, o: &JSXOpeningElement<'_>) {
+    use crate::events::{react_event, split_event_prop};
+    let JSXElementName::Identifier(tag) = &o.name else {
+        return;
+    };
+    let tag = tag.name.as_str();
+    // Components and custom elements accept arbitrary props and events.
+    if !tag.starts_with(|c: char| c.is_ascii_lowercase()) || tag.contains(['-', '.', ':']) {
+        return;
+    }
+    let mut attrs: Vec<(&str, &JSXAttribute<'_>)> = Vec::new();
+    let mut spread = false;
+    for a in &o.attributes {
+        match a {
+            JSXAttributeItem::SpreadAttribute(_) => spread = true,
+            JSXAttributeItem::Attribute(a) => {
+                if let JSXAttributeName::Identifier(n) = &a.name {
+                    attrs.push((n.name.as_str(), a));
+                }
+            }
+        }
+    }
+    let get = |name: &str| attrs.iter().rev().find(|(n, _)| *n == name).map(|(_, a)| *a);
+    // CSS signal controllers are compiler-owned inputs.
+    if attr_str(get("class").and_then(|a| a.value.as_ref()))
+        .is_some_and(|c| c.split_whitespace().any(|c| c == "krc-h"))
+    {
+        return;
+    }
+    for &(name, a) in &attrs {
+        if name.len() <= 2 || !name.starts_with("on") {
+            continue;
+        }
+        if name.as_bytes()[2].is_ascii_uppercase() {
+            let (event, _) = split_event_prop(name);
+            let known = react_event(event);
+            if known == Some(event) {
+                continue;
+            }
+            let hint = match known {
+                Some(want) => format!("did you mean on{want}?"),
+                None => match event
+                    .to_ascii_lowercase()
+                    .strip_suffix("capture")
+                    .and_then(react_event)
+                {
+                    Some(want) => format!("did you mean on{want}Capture?"),
+                    None => "check the spelling against React's event list; to listen for a custom DOM event, call ref.current.addEventListener in an effect".into(),
+                },
+            };
+            cx.warn(
+                a.span,
+                "KR5001",
+                format!("unknown event handler `{name}` on <{tag}>: React ignores it"),
+                &hint,
+            );
+            continue;
+        }
+        // onclick="..." is an inline HTML handler string, not a React prop.
+        if a.value.is_none() || attr_str(a.value.as_ref()).is_some() {
+            continue;
+        }
+        let rest = &name[2..];
+        if let Some(want) = react_event(rest).filter(|w| w.to_ascii_lowercase() == rest) {
+            cx.warn(
+                a.span,
+                "KR5002",
+                format!("invalid event handler `{name}` on <{tag}>: React event props are camelCase"),
+                &format!("rename it to on{want}"),
+            );
+        }
+    }
+    let form = matches!(tag, "input" | "textarea" | "select");
+    if let (Some(change), Some(_)) = (get("onChange"), get("contentEditable"))
+        && !form
+    {
+        cx.warn(
+            change.span,
+            "KR5007",
+            format!("onChange never fires on a contentEditable <{tag}>"),
+            "listen with onInput instead",
+        );
+    }
+    if !form {
+        return;
+    }
+    let input_type = attr_str(get("type").and_then(|a| a.value.as_ref()))
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let handled = ["onChange", "onInput", "readOnly", "disabled"]
+        .iter()
+        .any(|n| get(n).is_some());
+    for (ctl_name, def_name) in [("value", "defaultValue"), ("checked", "defaultChecked")] {
+        let Some(ctl) = get(ctl_name) else { continue };
+        let value = attr_expr(ctl.value.as_ref());
+        if value.is_some_and(is_undefined) {
+            continue;
+        }
+        if let Some(def) = get(def_name) {
+            cx.warn(
+                def.span,
+                "KR5005",
+                format!("<{tag}> has both {ctl_name} and {def_name}; {def_name} is ignored"),
+                &format!(
+                    "keep {ctl_name} for a controlled field or {def_name} for an uncontrolled one, not both"
+                ),
+            );
+        }
+        if let Some(Expression::ConditionalExpression(c)) = value
+            && is_undefined(&c.consequent) != is_undefined(&c.alternate)
+        {
+            let empty = if ctl_name == "checked" { "false" } else { "''" };
+            cx.warn(
+                ctl.span,
+                "KR5006",
+                format!(
+                    "<{tag}> {ctl_name} can switch between undefined (uncontrolled) and a value (controlled)"
+                ),
+                &format!("use {empty} instead of undefined so the field stays controlled"),
+            );
+        }
+        let read_only_type = ctl_name == "value"
+            && tag == "input"
+            && matches!(
+                input_type.as_str(),
+                "button" | "checkbox" | "image" | "hidden" | "radio" | "reset" | "submit"
+            );
+        if !handled && !spread && !read_only_type {
+            cx.warn(
+                ctl.span,
+                "KR5004",
+                format!("<{tag}> has {ctl_name} but no onChange handler, so it renders a read-only field"),
+                &format!(
+                    "add onChange to update the state, use {def_name} for an uncontrolled field, or set readOnly"
+                ),
+            );
+        }
+    }
 }
 
 fn duplicate_attrs(cx: &mut Cx<'_>, o: &JSXOpeningElement<'_>) {
@@ -399,5 +585,44 @@ export default function P(props) {
             "{got:?}"
         );
         assert!(codes(src, "").iter().all(|c| !c.starts_with("KR7144")));
+    }
+
+    // Go's checkEventsAndForms (irtree/events_diag.go): React's warnings
+    // about event and form props, with the same text and hints.
+    #[test]
+    fn events_and_forms() {
+        let src = r#"export default function P(props) {
+  return <form>
+    <div onClik={() => 1} onclick={() => 2} onmouseover="x()" onClickCapture={() => 3} onGotPointerCapture={() => 4} onFocusCapure={() => 5} onMouseover={() => 6}>a</div>
+    <input value={props.v} />
+    <input value={props.v} defaultValue="y" onChange={() => 1} />
+    <input type="checkbox" checked={props.on ? true : undefined} onChange={() => 1} />
+    <input type="hidden" value="x" />
+    <input value={props.v} {...props.rest} />
+    <input value={undefined} />
+    <p contentEditable onChange={() => 1}>e</p>
+    <my-el onClik={() => 1} />
+    <input class="krc-h krc0-c" type="checkbox" checked />
+  </form>;
+}"#;
+        let got = codes(src, "");
+        let warn = |p: &str| got.iter().filter(|c| c.starts_with(p)).count();
+        assert_eq!(warn("KR5001"), 3, "{got:#?}");
+        assert!(got.contains(&"KR5001:3:10 unknown event handler `onClik` on <div>: React ignores it".to_owned()), "{got:#?}");
+        let d = module("p.tsx", src, "");
+        let hint = |m: &str| d.iter().find(|x| x.message.contains(m)).map(|x| x.hint.clone()).unwrap();
+        assert_eq!(hint("`onMouseover`"), "did you mean onMouseOver?");
+        assert_eq!(hint("`onFocusCapure`"), "check the spelling against React's event list; to listen for a custom DOM event, call ref.current.addEventListener in an effect");
+        assert_eq!(warn("KR5002"), 1, "{got:#?}");
+        assert!(got.iter().any(|c| c.starts_with("KR5002:3:27 invalid event handler `onclick` on <div>: React event props are camelCase")), "{got:#?}");
+        assert_eq!(hint("`onclick`"), "rename it to onClick");
+        assert_eq!(warn("KR5004"), 1, "{got:#?}");
+        assert!(got.contains(&"KR5004:4:12 <input> has value but no onChange handler, so it renders a read-only field".to_owned()), "{got:#?}");
+        assert_eq!(warn("KR5005"), 1, "{got:#?}");
+        assert!(got.contains(&"KR5005:5:28 <input> has both value and defaultValue; defaultValue is ignored".to_owned()), "{got:#?}");
+        assert_eq!(warn("KR5006"), 1, "{got:#?}");
+        assert_eq!(hint("can switch"), "use false instead of undefined so the field stays controlled");
+        assert_eq!(warn("KR5007"), 1, "{got:#?}");
+        assert!(got.contains(&"KR5007:10:24 onChange never fires on a contentEditable <p>".to_owned()), "{got:#?}");
     }
 }

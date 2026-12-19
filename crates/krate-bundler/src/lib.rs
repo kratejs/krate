@@ -29,6 +29,7 @@ pub mod cache;
 pub mod client;
 mod decorators;
 pub mod defines;
+pub mod events;
 mod html_min;
 pub mod inline_actions;
 pub mod islands;

@@ -1206,7 +1206,9 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     };
     let server_routes = crate::server::build_server_routes(cfg, &compiler, bundler, &tiers)?;
     timings.push(("server", t4.elapsed()));
-    diagnostics.sort_by(|a, b| (&a.file, a.line, &a.message).cmp(&(&b.file, b.line, &b.message)));
+    diagnostics.sort_by(|a, b| {
+        (&a.file, a.line, a.col, &a.message).cmp(&(&b.file, b.line, b.col, &b.message))
+    });
     diagnostics.dedup();
     Ok(AppOutput {
         pages: built,
