@@ -75,7 +75,12 @@ pub struct App {
     security: Vec<(HeaderName, HeaderValue)>,
     pub slash: Slash,
     base_path: String,
-    pub sidecar: Option<Sidecar>,
+    /// The sidecar, once started (at bind when the site needs it, or later
+    /// through [`App::ensure_sidecar`]).
+    pub sidecar: std::sync::OnceLock<Sidecar>,
+    /// How to start it (an error when `ssr.ssrRuntime` is invalid).
+    sidecar_config: Result<SidecarConfig, String>,
+    sidecar_start: std::sync::Mutex<()>,
     pub isr: IsrCache,
     /// `ppr`: how long rendered runtime holes are cached.
     pub ppr: Option<Duration>,
@@ -97,6 +102,23 @@ pub struct App {
     ua_docs: bool,
     /// The shared cache's invalidation channel (`cache.adapter: "redis"`).
     pub bus: Option<Arc<crate::rediscache::Bus>>,
+}
+
+impl App {
+    /// The sidecar, started now if it was not (a dev page that turned
+    /// request-time). Needs a tokio runtime.
+    pub fn ensure_sidecar(&self) -> Result<&Sidecar, String> {
+        if let Some(sc) = self.sidecar.get() {
+            return Ok(sc);
+        }
+        let _g = self.sidecar_start.lock().expect("sidecar start");
+        if let Some(sc) = self.sidecar.get() {
+            return Ok(sc);
+        }
+        let cfg = self.sidecar_config.clone()?;
+        let sc = Sidecar::start(cfg).map_err(|e| format!("starting the sidecar: {e}"))?;
+        Ok(self.sidecar.get_or_init(|| sc))
+    }
 }
 
 fn security_headers(cfg: &Config) -> Vec<(HeaderName, HeaderValue)> {
@@ -203,7 +225,7 @@ impl Server {
             None
         };
         let needs_sidecar = site.needs_sidecar();
-        let sidecar = if needs_sidecar {
+        let sidecar_config = (|| -> Result<SidecarConfig, String> {
             let runtime = Runtime::parse(&cfg.ssr.ssr_runtime)?;
             let mut env = vec![
                 (
@@ -243,26 +265,27 @@ impl Server {
             if let Some(spec) = crate::rediscache::cache_env(&cfg.cache) {
                 env.push(("KRATE_CACHE".to_owned(), spec));
             }
-            Some(
-                Sidecar::start(SidecarConfig {
-                    runtime,
-                    cwd: opts.root.clone(),
-                    env,
-                    hot: opts.dev,
-                    log: site.sidecar_log(),
-                    ready_timeout: Duration::from_secs(if cfg.ssr.timeout > 0 {
-                        (cfg.ssr.timeout as u64 / 1000).max(5)
-                    } else {
-                        15
-                    }),
-                })
-                .map_err(|e| format!("starting the sidecar: {e}"))?,
-            )
-        } else {
-            None
-        };
+            Ok(SidecarConfig {
+                runtime,
+                cwd: opts.root.clone(),
+                env,
+                hot: opts.dev,
+                log: site.sidecar_log(),
+                ready_timeout: Duration::from_secs(if cfg.ssr.timeout > 0 {
+                    (cfg.ssr.timeout as u64 / 1000).max(5)
+                } else {
+                    15
+                }),
+            })
+        })();
+        let sidecar = std::sync::OnceLock::new();
+        if needs_sidecar {
+            let sc = Sidecar::start(sidecar_config.clone()?)
+                .map_err(|e| format!("starting the sidecar: {e}"))?;
+            let _ = sidecar.set(sc);
+        }
 
-        let middleware = match (&site.server().middleware, &sidecar) {
+        let middleware = match (&site.server().middleware, sidecar.get()) {
             (Some(m), Some(sc)) => {
                 let matcher = middleware_matcher(sc, m).await;
                 Some((m.clone(), matcher))
@@ -296,6 +319,8 @@ impl Server {
             slash,
             base_path: base,
             sidecar,
+            sidecar_config,
+            sidecar_start: std::sync::Mutex::new(()),
             isr: IsrCache::new(max_entries, max_bytes),
             ppr: cfg.ppr.then(|| {
                 Duration::from_secs(if cfg.ppr_revalidate > 0 {
@@ -400,7 +425,7 @@ impl Server {
         if let Some(t) = &self.bus_task {
             t.abort();
         }
-        if let Some(sc) = &self.app.sidecar {
+        if let Some(sc) = self.app.sidecar.get() {
             sc.stop(Duration::from_secs(3)).await;
         }
         Ok(())
@@ -843,7 +868,7 @@ async fn route_pipeline(
     match raw_path.as_str() {
         "/healthz" => return (body::text(StatusCode::OK, "ok"), raw_path, Vec::new()),
         "/readyz" => {
-            let ready = match &app.sidecar {
+            let ready = match app.sidecar.get() {
                 Some(sc) => tokio::time::timeout(Duration::from_millis(200), sc.port())
                     .await
                     .is_ok_and(|r| r.is_ok()),
@@ -1202,7 +1227,7 @@ async fn proxy_api(
     incoming: Incoming,
     budget: Duration,
 ) -> Response {
-    let Some(sc) = &app.sidecar else {
+    let Some(sc) = app.sidecar.get() else {
         return body::status(StatusCode::SERVICE_UNAVAILABLE);
     };
     if let Some(len) = ctx
@@ -1287,7 +1312,7 @@ async fn run_middleware(
     bundle: &std::path::Path,
     ctx: &mut Ctx,
 ) -> Option<Response> {
-    let sc = app.sidecar.as_ref()?;
+    let sc = app.sidecar.get()?;
     let host = ctx
         .headers
         .get(header::HOST)

@@ -513,6 +513,26 @@ impl Inner {
     }
 
     /// Whether the request-time sidecar runs.
+    /// Starts the sidecar if it is not running (a page turned request-time
+    /// or actions were added), without restarting the server.
+    fn start_sidecar(&self, why: &str) {
+        let Some(app) = self.app.get().and_then(std::sync::Weak::upgrade) else {
+            return;
+        };
+        if app.sidecar.get().is_some() {
+            return;
+        }
+        self.hub.log(
+            "krate",
+            &format!("  {C_YELLOW}{why}; starting the renderer{C_RESET}"),
+            false,
+        );
+        if let Err(e) = app.ensure_sidecar() {
+            self.hub
+                .log("krate", &format!("  {C_RED}{e}{C_RESET}"), true);
+        }
+    }
+
     /// Restarts the sidecar (the overlay's restart-sidecar); false when
     /// none runs.
     pub(crate) fn restart_sidecar(&self) -> bool {
@@ -520,7 +540,7 @@ impl Inner {
             .app
             .get()
             .and_then(std::sync::Weak::upgrade)
-            .and_then(|a| a.sidecar.clone())
+            .and_then(|a| a.sidecar.get().cloned())
         else {
             return false;
         };
@@ -569,12 +589,8 @@ impl Inner {
         if paths.iter().any(|p| self.session.touches_actions(p)) {
             match self.session.refresh_actions() {
                 Ok(set_changed) => {
-                    if set_changed && !self.sidecar && self.session.has_actions() {
-                        println!(
-                            "  {C_YELLOW}server actions added; restarting with the renderer{C_RESET}"
-                        );
-                        let _ = self.restart.send(true);
-                        return;
+                    if set_changed && self.session.has_actions() {
+                        self.start_sidecar("server actions were added");
                     }
                     self.rebuild_server_routes().await;
                     actions_changed = set_changed;
@@ -1082,12 +1098,12 @@ impl Inner {
         let request_time = target.mode != "ssg";
         match self.ensure(target.clone(), priority).await {
             Ok(_) => {
-                if request_time && !self.sidecar {
-                    println!(
-                        "  {C_YELLOW}{} renders per request; restarting with the renderer{C_RESET}",
+                if request_time {
+                    let why = format!(
+                        "{} renders per request",
                         self.session.rel(&target.route.source)
                     );
-                    let _ = self.restart.send(true);
+                    self.start_sidecar(&why);
                 }
                 if request_time {
                     let me = self.clone();
@@ -1382,7 +1398,12 @@ impl Inner {
             "evictions": self.stats.evictions.load(Ordering::Relaxed),
             "reloads": self.hub.reloads.load(Ordering::Relaxed),
             "subscribers": self.hub.subscribers(),
-            "sidecar": self.sidecar,
+            "sidecar": self.sidecar
+                || self
+                    .app
+                    .get()
+                    .and_then(std::sync::Weak::upgrade)
+                    .is_some_and(|a| a.sidecar.get().is_some()),
             "openPages": self.hub.open_pages(),
             "clientErrors": self.hub.client_errors(),
             "serverErrors": self.hub.server_errors(),

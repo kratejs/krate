@@ -387,7 +387,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
         tokio::spawn(async move {
             while need.changed().await.is_ok() {
                 if *need.borrow() {
-                    let _ = tx.send("a page that renders per request".into());
+                    let _ = tx.send("the dev overlay's restart".into());
                     return;
                 }
             }

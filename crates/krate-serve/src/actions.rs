@@ -176,7 +176,7 @@ pub(crate) async fn handle(
     if ret.is_empty() && !fetch_mode {
         ret = sanitize_return(header(h, header::REFERER), h);
     }
-    let Some(sc) = &app.sidecar else {
+    let Some(sc) = app.sidecar.get() else {
         return fail(StatusCode::SERVICE_UNAVAILABLE, "renderer unavailable");
     };
     let url = if req.query.is_empty() {

@@ -178,7 +178,7 @@ async fn apply(app: &App, p: &Payload) -> serde_json::Value {
         revalidated.push(json!({ "target": tag, "kind": "tag", "routes": routes }));
     }
     if !data_tags.is_empty()
-        && let Some(sc) = &app.sidecar
+        && let Some(sc) = app.sidecar.get()
         && let Err(e) = sc
             .post_json("/invalidate", &json!({ "tags": data_tags }))
             .await

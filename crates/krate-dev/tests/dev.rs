@@ -1291,3 +1291,32 @@ async fn community_plugins_run_in_dev() {
     assert!(dev.get("/").await.body.contains("<h1>home v2</h1>"));
     dev.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_turning_request_time_needs_no_restart() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = project(&[(
+        "src/pages/index.tsx",
+        "export default function Home() { return <main><h1>static</h1></main>; }\n",
+    )]);
+    let dev = Dev::start(dir.path(), false).await;
+    assert_eq!(dev.state().await["sidecar"], false);
+    assert!(dev.get("/").await.body.contains("<h1>static</h1>"));
+    write(
+        &dev.root,
+        "src/pages/index.tsx",
+        "export const config = { ssr: true };\nexport default function Home() { return <main><h1>per request</h1></main>; }\n",
+    );
+    assert!(
+        eventually(WAIT, || async {
+            dev.get("/").await.body.contains("<h1>per request</h1>")
+        })
+        .await
+    );
+    assert_eq!(dev.state().await["sidecar"], true);
+    // The server kept running: no restart was asked for.
+    assert!(!dev.task.as_ref().unwrap().is_finished());
+    dev.stop().await;
+}

@@ -215,7 +215,7 @@ async fn start(
 ) -> Result<Pending, SidecarError> {
     let sidecar = app
         .sidecar
-        .as_ref()
+        .get()
         .ok_or_else(|| SidecarError::Unavailable("no sidecar runs".into()))?;
     let search: serde_json::Map<String, serde_json::Value> = crate::url::query_pairs(&req.query)
         .into_iter()

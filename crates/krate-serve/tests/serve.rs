@@ -386,7 +386,7 @@ async fn sidecar_requires_its_secret_and_stops_with_the_server() {
     let s = Running::start(fixture()).await;
     // Warm the sidecar.
     assert_eq!(get(&s.url("/ssr/"), &[]).await.status, StatusCode::OK);
-    let port = s.app.sidecar.as_ref().unwrap().port().await.unwrap();
+    let port = s.app.sidecar.get().unwrap().port().await.unwrap();
     let direct = request(
         Method::POST,
         &format!("http://127.0.0.1:{port}/render"),
