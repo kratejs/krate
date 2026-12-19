@@ -68,6 +68,8 @@ pub enum Api {
     StrictMode,
     Show,
     For,
+    /// `createPortal(children, container)` from react-dom.
+    CreatePortal,
     Builtin(BuiltinKind),
     /// A router hook, read from the page's own route.
     Route(RouteHook),
@@ -134,6 +136,7 @@ impl Api {
             "lazy" => Api::Lazy,
             "Fragment" => Api::Fragment,
             "StrictMode" => Api::StrictMode,
+            "createPortal" => Api::CreatePortal,
             "Suspense" => Api::Builtin(BuiltinKind::Suspense),
             "createCSSFlags" if krate => Api::CreateCssFlags,
             "__krateCssScope" if krate => Api::KrateCssScope,

@@ -809,11 +809,51 @@ export function portal(build, target) {
     });
     return anchor;
   };
+  // The server wrote the content into an inert anchor in this place
+  // (`<template data-krate-portal>`): it moves into the container and is
+  // adopted there, keeping the server's nodes.
+  const adoptServer = (t) => {
+    const anchor = document.createComment('');
+    anchor[MARK] = 1;
+    t.parentNode.replaceChild(anchor, t);
+    const container = target();
+    if (!container || !container.nodeType) return anchor;
+    const [s, e] = markers();
+    const f = document.createDocumentFragment();
+    f.appendChild(s);
+    f.appendChild(t.content);
+    f.appendChild(e);
+    for (let n = s.nextSibling; n !== e; n = n.nextSibling) n.__kpp = anchor;
+    container.appendChild(f);
+    const rootEl = document.getElementById('root');
+    if (container.nodeType === 1 && !(rootEl && rootEl.contains(container))) krateEventRoot(container);
+    const cursor = { parent: container, next: s.nextSibling, end: e };
+    krateRefsBatch(() => {
+      adoptValue(withVNodes(b), cursor);
+      removeRest(cursor, e);
+    });
+    for (let n = s.nextSibling; n !== e; n = n.nextSibling) n.__kpp = anchor;
+    krateTrackNode(anchor, () => {
+      for (let n = s; n; ) {
+        const next = n === e ? null : n.nextSibling;
+        disposeNode(n);
+        if (n.parentNode) n.parentNode.removeChild(n);
+        n = next;
+      }
+    });
+    return anchor;
+  };
   return {
     __ka: 1,
     mount: () => krateRefsBatch(mount),
     adopt(c) {
       dropStale(c);
+      const t = c.next;
+      if (t && t !== c.end && t.nodeType === 1 && t.localName === 'template' && t.hasAttribute('data-krate-portal')) {
+        c.next = t.nextSibling;
+        adoptServer(t);
+        return;
+      }
       insertAt(c, krateRefsBatch(mount));
     },
   };

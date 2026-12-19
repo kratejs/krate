@@ -137,6 +137,21 @@ pub enum Node<'a> {
     /// A component imported from another module. Lowering across modules
     /// is the bundler's job (Stage 6); the call site is kept.
     External(&'a External<'a>),
+    /// `createPortal(children, container)`: the content renders in an inert
+    /// anchor in its place and the client moves it into the container.
+    Portal(&'a Portal<'a>),
+}
+
+/// A portal (Go irtree/portal.go): written as
+/// `<template data-krate-portal=ID data-krate-portal-target=SEL>content</template>`.
+#[derive(Clone, Copy, Debug)]
+pub struct Portal<'a> {
+    pub slot: SlotId,
+    /// The container as a CSS selector when it is a literal one
+    /// (`document.body` is "body", `getElementById("x")` is "#x"); None when
+    /// the client resolves the expression.
+    pub target: Option<&'a str>,
+    pub children: Nodes<'a>,
 }
 
 /// The XML namespace of an element.
@@ -818,7 +833,7 @@ fn needs_client(nodes: Nodes<'_>) -> bool {
                 || (!matches!(b.kind, BuiltinKind::Head | BuiltinKind::Link)
                     && needs_client(b.render))
         }
-        Node::External(_) => true,
+        Node::External(_) | Node::Portal(_) => true,
     })
 }
 
@@ -860,6 +875,7 @@ pub fn walk<'a>(nodes: Nodes<'a>, f: &mut dyn FnMut(&Node<'a>)) {
                 }
             }
             Node::External(x) => walk(x.children, f),
+            Node::Portal(p) => walk(p.children, f),
         }
     }
 }

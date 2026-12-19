@@ -494,6 +494,11 @@ impl<'f, 'h> Writer<'f, 'h> {
                     self.out.push_str(&html);
                 }
             }
+            Node::Portal(p) => {
+                self.out.push_str(&krate_ir::html::portal_open(p));
+                self.nodes(p.children, raw);
+                self.out.push_str("</template>");
+            }
         }
     }
 

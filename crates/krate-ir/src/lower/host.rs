@@ -609,6 +609,9 @@ impl<'a> ApiFn<'a> {
             | Api::Show
             | Api::For
             | Api::Builtin(_) => Err(cx.decline("component called as a function")),
+            // A portal is lowered where it is a child (see lower_portal);
+            // anywhere else its content is left to the client.
+            Api::CreatePortal => Err(cx.decline("createPortal outside a child position")),
         }
     }
 }

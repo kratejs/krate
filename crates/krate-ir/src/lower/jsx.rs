@@ -1134,6 +1134,9 @@ impl<'a> Lowerer<'a, '_> {
         scope: &Env<'a>,
         out: &mut Vec<Node<'a>>,
     ) {
+        if self.lower_portal(m, e, scope, out) {
+            return;
+        }
         let deps = self.expr_deps(m, e);
         if let Some(name) = self.slot_name(m, e)
             && let Some(v) = self.eval(m, scope, e)
@@ -1217,6 +1220,43 @@ impl<'a> Lowerer<'a, '_> {
             return;
         }
         self.lower_dynamic(m, scope, e, &deps, out);
+    }
+
+    /// `createPortal(children, container)` in a child position: the content
+    /// is lowered in place inside a portal anchor (Go irtree/portal.go).
+    /// The container is not evaluated: it is a browser node.
+    fn lower_portal(
+        &mut self,
+        m: usize,
+        e: &'a Expression<'a>,
+        scope: &Env<'a>,
+        out: &mut Vec<Node<'a>>,
+    ) -> bool {
+        let Expression::CallExpression(call) = inner(e) else {
+            return false;
+        };
+        let module = self.module(m);
+        if module.imports.api_of(module.semantic.scoping(), &call.callee) != Some(Api::CreatePortal)
+        {
+            return false;
+        }
+        let Some(content) = call.arguments.first().and_then(|a| a.as_expression()) else {
+            return false;
+        };
+        let container = call.arguments.get(1).and_then(|a| a.as_expression());
+        let target = match container {
+            None => Some("body".to_owned()),
+            Some(c) => portal_selector(c),
+        };
+        let slot = self.slot();
+        let mut children = Vec::new();
+        self.lower_expr_child(m, content, scope, &mut children);
+        out.push(Node::Portal(self.alloc.alloc(Portal {
+            slot,
+            target: target.map(|t| self.str(&t)),
+            children: self.nodes(children),
+        })));
+        true
     }
 
     /// A dynamic expression child: text, or markup.
@@ -1443,4 +1483,59 @@ fn jsx_member_name(m: &JSXMemberExpression<'_>) -> String {
         JSXMemberExpressionObject::ThisExpression(_) => "this".into(),
     };
     format!("{obj}.{}", m.property.name)
+}
+
+/// The CSS selector of a literal portal container (Go portalSelector):
+/// `document.body` is "body", `document.getElementById("x")` is "#x",
+/// `document.querySelector("sel")` is "sel". None for anything else.
+fn portal_selector(container: &Expression<'_>) -> Option<String> {
+    match inner(container) {
+        Expression::StaticMemberExpression(m) => {
+            matches!(inner(&m.object), Expression::Identifier(o) if o.name == "document")
+                .then_some(())
+                .filter(|_| m.property.name == "body")
+                .map(|_| "body".to_owned())
+        }
+        Expression::CallExpression(c) => {
+            let Expression::StaticMemberExpression(m) = inner(&c.callee) else {
+                return None;
+            };
+            if !matches!(inner(&m.object), Expression::Identifier(o) if o.name == "document") {
+                return None;
+            }
+            let [arg] = c.arguments.as_slice() else {
+                return None;
+            };
+            let s = match arg.as_expression().map(inner) {
+                Some(Expression::StringLiteral(s)) => s.value.as_str()?.to_owned(),
+                Some(Expression::TemplateLiteral(t)) if t.expressions.is_empty() => {
+                    t.quasis.first()?.value.cooked.as_ref()?.as_str()?.to_owned()
+                }
+                _ => return None,
+            };
+            if s.is_empty() {
+                return None;
+            }
+            match m.property.name.as_str() {
+                "getElementById" => Some(format!("#{}", css_ident(&s))),
+                "querySelector" => Some(s),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// An element id escaped for an `#id` selector (Go cssIdent).
+fn css_ident(s: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in s.bytes().enumerate() {
+        let plain = c.is_ascii_alphanumeric() || c == b'-' || c == b'_' || c >= 0x80;
+        if plain && !(i == 0 && c.is_ascii_digit()) {
+            out.push(c as char);
+        } else {
+            out.push_str(&format!("\\{c:x} "));
+        }
+    }
+    out
 }

@@ -137,6 +137,11 @@ impl Writer {
                 self.open(x.slot);
                 self.close(x.slot);
             }
+            Node::Portal(p) => {
+                self.out.push_str(&portal_open(p));
+                self.nodes(p.children, raw);
+                self.out.push_str("</template>");
+            }
         }
     }
 
@@ -214,4 +219,16 @@ fn starts_with_newline(children: Nodes<'_>) -> bool {
         [Node::DynText(d)] => matches!(d.initial, Initial::Known(t) if t.starts_with('\n')),
         _ => false,
     }
+}
+
+/// The opening tag of a portal's anchor (Go irtree/portal.go buildPortal).
+pub fn portal_open(p: &Portal<'_>) -> String {
+    let mut s = format!("<template data-krate-portal=\"{}\"", p.slot);
+    if let Some(t) = p.target.filter(|t| *t != "body") {
+        s.push_str(" data-krate-portal-target=\"");
+        s.push_str(&escape(t));
+        s.push('"');
+    }
+    s.push('>');
+    s
 }

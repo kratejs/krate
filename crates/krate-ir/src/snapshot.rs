@@ -247,6 +247,10 @@ impl Snapshot<'_> {
                     _ => self.nodes(b.render, depth + 1),
                 }
             }
+            Node::Portal(p) => {
+                self.line(depth, &format!("portal {} target {:?}", p.slot, p.target));
+                self.nodes(p.children, depth + 1);
+            }
             Node::External(x) => {
                 self.line(
                     depth,
