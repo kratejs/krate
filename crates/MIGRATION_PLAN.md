@@ -626,22 +626,50 @@ intact and serve as the live compatibility oracle throughout the migration.
   - Go island browser tests are ported in `tests/island_browser.rs`:
     markers (fragment and text roots), a cycle and a dynamic import shared
     across both island kinds, pathname, and Link.
+- **Wave 2C (2026-12-19), branch t3/rust-runtime-router-codegen (narrow
+  checks per item, Chromium; gates after merge):**
+  - A Krate island's server children stay server code: they render into
+    a `<krate-children>` slot in its host (build time, and per request
+    through the server runtime) and the island places that one node where
+    its children go (`islands.js` `slot`). Hide and show move it, so
+    islands in it keep their state; async components and components of
+    the page module in the children build, as in Go. Krate islands on
+    request-time pages are server-rendered per request. Tests:
+    `island_browser.rs` (the nested-island test, un-ignored, with Go's
+    fixture), `async_islands.rs`, `krate-serve/tests/islands.rs`.
+  - Go island browser tests ported: image constructor (`<Image>` aliased
+    beside `new Image()`, Go's tagImports), keyed islands across
+    `router.refresh()`, kept provider slots that change shape, island swaps
+    (`krate-serve/tests/islands.rs`, fixtures under `tests/fixtures`). They
+    exposed and fixed: the SPA router registers as the runtime's live
+    router (refresh, push, replace, state; `boot.js` stands in until it
+    loads; an action that revalidated refreshes), server-component hosts
+    carry their key (`data-key`), a swap morphs the page so kept islands,
+    their focus and their slots stay (their new server children and props
+    arrive), same-origin redirects are followed, router hooks are read
+    through getters in Krate code (Go's routerHooks) and real-React
+    islands get the value hooks, async components in client-reached
+    modules compile, and an async page that reads cookies(), headers() or
+    searchParams while prerendering renders per request (`ssr` in the
+    manifest), as Go's prerender does.
+  - Not ported: in-place mount and layout provider context. Both need
+    Preact and real-React islands that take server children (Go's
+    preactSlotJS, clientboundary.go and islandcontext.go: the provider's
+    children arrive as HTML slots, nested islands mount under the
+    provider's context). The Rust build refuses those fixtures with KR8018
+    (a JSX child is a function crossing into a client island).
+  - Inline actions: Preact island action forms (Go's preactActionFormsJS,
+    `js/preact-action-forms.js`, browser and SSR) and KR7001 for a
+    capturing inline action in a module an island bundles.
+  - Lean runtime: decided from the parsed module (oxc): property keys, JSX
+    attribute and member names, identifiers and imports, never comments or
+    strings; element and signal calls whose props or options are not a
+    literal keep refs, controls or persistence; code that does not parse
+    keeps everything. examples and packages/web build byte-identical JS to
+    the word scan; a Chromium crawl of all 196 pages hits no stand-in.
+  - The bundle cache key includes `single_file`.
 - **Remaining for Stage 6:**
-  - Island browser counterparts not yet ported: in-place mount (a layout
-    provider with LCP font checks), keyed islands across `router.refresh()`
-    (needs server actions and cookies), slot swaps, island swaps, the image
-    constructor, and layout provider context with Radix.
-  - A nested island in another island's server children is remounted (its
-    state reset) when the outer island hides and shows them. This is the
-    ignored test `island_browser.rs
-    a_nested_island_keeps_its_state_across_a_hide_and_show`. An async
-    server component, or one declared in the page module, inside an
-    island's children fails to build (Go accepts both).
-  - The lean runtime's detection is a word scan. A package that reaches
-    refs or controlled fields only through computed prop names would hit a
-    stand-in, so run the examples and web browser suites at the gates.
-  - The bundle cache key (`cache::request_key`) does not include
-    `BundleRequest.single_file` (added in 1C).
+  - In-place mount and layout provider context (above).
   - Async pages (server components): done (`server_islands.rs`,
     `tests/async_islands.rs`). Their modules and layouts are bundled for
     Node in server form; an island (a Preact or React tier tag, or a
@@ -1404,11 +1432,9 @@ Method:
     cloudflare write Go's function layout, routes and settings. Tests:
     `crates/krate-serve/tests/deploy.rs` (node server.mjs over HTTP plus
     one Chromium hydration of the streamed page; the vercel function via
-    handleRequest), deploy unit tests. Limits: a failing runtime hole is a
-    500 there (krate-rs keeps the fallback); a Suspense page without
-    runtime holes renders whole (no renderStream in the handler); every
-    package is bundled (no node_modules trace for native addons);
-    outputFileTracingIncludes and instrumentation.ts are not applied.
+    handleRequest), deploy unit tests. The limits noted here (failing
+    holes, Suspense-only pages, native addons, outputFileTracingIncludes
+    and instrumentation.ts) are closed in Wave 2C (below).
   - Island SSR on request-time async pages: the server bundle carries
     the Preact and React island modules with their renderers, in import
     contexts of their own (page code keeps the server shim and JSX;
@@ -1429,9 +1455,8 @@ Method:
     action only. KR7001 for captures in a prerendered component, in a
     "use client" module, class methods and `this`. Tests: unit tests and
     `crates/krate-serve/tests/inline_actions.rs` (Go's E2E scenario).
-    Not done: Preact island action forms (Go's preactActionFormsJS); a
-    capturing inline action inside a React-package island module is not
-    KR7001 yet (Go's hoistIslandInlineActions).
+    Preact island action forms and KR7001 for a capturing inline action
+    in a React-package island module: done in Wave 2C.
   - Plugin serve hooks: ServeRequest and ServeResponse with Go's wire
     JSON and merge rules, complete responses only (streamed renders pass
     through), on krate-rs serve, start and dev (`krate_serve::ServeHooks`,
@@ -1447,6 +1472,24 @@ Method:
     server runs (action bundles rebuilt, pages dropped when the set of
     actions changed; a first action without the renderer restarts with
     one). Tests: two cases in `crates/krate-dev/tests/dev.rs`.
+- **Wave 2C (2026-12-19):** portable server and serve:
+  - A failing runtime component keeps its build-time markup (checked
+    against Go's binary: 200 with the baked markup). server.mjs already
+    did; `krate start` answered 500 on an ISR page and now sends the
+    build-time page uncached. Tests: `serve.rs`, `deploy.rs` (/flaky,
+    /flaky-isr).
+  - Suspense-only pages stream through server.mjs: a page module with
+    `__krateStream` (added by the Rust deploy adapter; Go never emits it)
+    goes out with its fallbacks, then each boundary, then the scripts
+    (`server-handler.ts` streamPage, `ssr-core.ts` renderPageStream).
+    Tests: `deploy.rs`, `server-handler.test.ts`.
+  - Node target: packages in serverExternalPackages and those whose native
+    addon a bundle attempt fails on stay imports and are copied with their
+    dependencies into a node_modules beside server.mjs; the
+    outputFileTracingIncludes files are copied there; instrumentation.ts
+    register() runs before the server listens. The one-file targets name
+    the native package and warn about the node-only parts
+    (`deploy/trace.rs`, test `deploy.rs`).
 - **Route order (2026-12-18):** serve and dev sort routes by one key: the
   segment ranks (static, dynamic, catch-all, optional catch-all, the end
   of the pattern first), then the pattern text, as Go breaks ties. Route
