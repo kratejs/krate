@@ -235,7 +235,10 @@ fn scan(text: &str) -> Option<Scan> {
 }
 
 /// The features code uses: the names of its parsed code that name them,
-/// and props or options the build cannot read (see [`dynamic_uses`]).
+/// and element or signal calls whose props or options the build cannot
+/// read: props from a variable, a spread or a computed key may hold a ref
+/// or a controlled field's value, and a signal's options may ask for
+/// persistence.
 /// Code that does not parse is taken to use every feature.
 pub fn used_by(text: &str) -> BTreeSet<Feature> {
     let Some(s) = scan(text) else {
@@ -247,18 +250,6 @@ pub fn used_by(text: &str) -> BTreeSet<Feature> {
         .collect();
     out.extend(s.dynamic);
     out
-}
-
-/// Element and signal calls whose props or options are not a literal the
-/// build can read: an element's props from a variable, a spread or a
-/// computed key may hold a ref or a controlled field's value, and a
-/// signal's options may ask for persistence. Code that does not parse as
-/// JavaScript is taken to use every feature.
-pub fn dynamic_uses(text: &str) -> BTreeSet<Feature> {
-    match scan(text) {
-        Some(s) => s.dynamic,
-        None => ALL.into_iter().collect(),
-    }
 }
 
 /// The features runtime names use.
