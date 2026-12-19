@@ -93,8 +93,59 @@ impl<'a> Lowerer<'a, '_> {
         scope: &Env<'a>,
         out: &mut Vec<Node<'a>>,
     ) {
+        if !self.check_markup(m, tag, el) {
+            return;
+        }
         let props = self.props(m, el, scope);
         self.intrinsic_with_props(m, tag, el, scope, props, out);
+    }
+
+    /// Go's CheckElementMarkup: an invalid element or attribute name, or
+    /// children of a void element, is a build error (React rejects them).
+    /// False when the element cannot be lowered at all.
+    fn check_markup(&mut self, m: usize, tag: &str, el: &'a JSXElement<'a>) -> bool {
+        let valid_tag = dom::is_valid_tag(tag);
+        if !valid_tag {
+            self.error_at(
+                m,
+                el.span,
+                format!("invalid element name {tag:?}"),
+                "element names must start with a letter and contain only letters, digits, '-', '_', '.' or ':'",
+            );
+        }
+        for item in &el.opening_element.attributes {
+            let oxc_ast::ast::JSXAttributeItem::Attribute(a) = item else {
+                continue;
+            };
+            let name = match &a.name {
+                oxc_ast::ast::JSXAttributeName::Identifier(id) => id.name.to_string(),
+                oxc_ast::ast::JSXAttributeName::NamespacedName(n) => {
+                    format!("{}:{}", n.namespace.name, n.name.name)
+                }
+            };
+            let b = name.as_bytes();
+            let event = b.len() > 2 && b[0] == b'o' && b[1] == b'n' && b[2].is_ascii_uppercase();
+            if event || dom::is_reserved_prop(&name) {
+                continue;
+            }
+            if !dom::is_attribute_name_safe(dom::aliased_attr_name(&name)) {
+                self.error_at(
+                    m,
+                    a.span,
+                    format!("invalid attribute name {name:?} on <{tag}>"),
+                    "attribute names may contain letters, digits, '-', '_', '.' and ':' and must not start with a digit, '-' or '.'",
+                );
+            }
+        }
+        if dom::is_void(tag) && has_meaningful_children(&el.children) {
+            self.error_at(
+                m,
+                el.span,
+                format!("<{tag}> is a void element and cannot have children"),
+                &format!("write it self-closing as <{tag} />; move the content next to it"),
+            );
+        }
+        valid_tag
     }
 
     /// Lowers an intrinsic element with props already evaluated (built-in
@@ -109,9 +160,11 @@ impl<'a> Lowerer<'a, '_> {
         out: &mut Vec<Node<'a>>,
     ) {
         if !dom::is_valid_tag(tag) {
-            self.unsupported(
-                el.opening_element.name.span(),
-                format!("invalid tag <{tag}>"),
+            self.error_at(
+                m,
+                el.span,
+                format!("invalid element name {tag:?}"),
+                "element names must start with a letter and contain only letters, digits, '-', '_', '.' or ':'",
             );
             return;
         }
@@ -667,4 +720,16 @@ fn hoistable_metadata(tag: &str, props: &Props<'_>) -> bool {
                 && absent("onLoad")
                 && absent("onError")
                 && (string("rel") != Some("stylesheet") || string("precedence").is_some())))
+}
+
+/// Whether JSX children hold anything but insignificant whitespace (Go's
+/// HasMeaningfulChildren).
+fn has_meaningful_children(children: &[oxc_ast::ast::JSXChild<'_>]) -> bool {
+    children.iter().any(|c| match c {
+        oxc_ast::ast::JSXChild::Text(t) => {
+            let v = t.value.as_str();
+            !(v.trim().is_empty() && (v.is_empty() || v.contains(['\n', '\r'])))
+        }
+        _ => true,
+    })
 }

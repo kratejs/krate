@@ -583,6 +583,12 @@ pub fn is_valid_tag(tag: &str) -> bool {
         && it.all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '.' | '-'))
 }
 
+/// The HTML attribute name of a JSX prop through React's aliases
+/// (`htmlFor` is `for`), or the prop itself.
+pub fn aliased_attr_name(prop: &str) -> &str {
+    alias(prop).unwrap_or(prop)
+}
+
 /// React's attribute aliases (camelCase SVG presentation attributes and a
 /// few HTML ones).
 fn alias(prop: &str) -> Option<&'static str> {

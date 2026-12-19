@@ -588,7 +588,9 @@ pub struct PageIr<'a> {
     /// inside threw while the page was built.
     pub boundary_fallbacks: Vec<BoundaryFallback>,
     /// Diagnostics the render reported (with module paths and 1-based
-    /// positions), for the build to show.
+    /// positions), including invalid markup errors that React would reject
+    /// (invalid element or attribute name, children of a void element, an
+    /// object rendered as a child), for the build to show.
     pub diagnostics: Vec<krate_diag::Diagnostic>,
 }
 

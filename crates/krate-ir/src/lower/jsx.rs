@@ -178,6 +178,56 @@ impl<'a> Lowerer<'a, '_> {
         Some(())
     }
 
+    /// Reports a plain object rendered as a child, which React rejects
+    /// ("Objects are not valid as a React child"), as Go's SSREval does.
+    /// Functions, promises and iterables are left to the client.
+    fn object_child_error(&mut self, m: usize, e: &'a Expression<'a>, v: &Value<'a>) {
+        // The plain objects among the value (arrays are searched).
+        fn objects<'a>(lw: &Lowerer<'a, '_>, v: &Value<'a>, depth: u32, out: &mut Vec<Value<'a>>) {
+            let Value::Object(o) = v else { return };
+            if depth > 16 || lw.host.borrow().special(v).is_some() || o.jsx().is_some() {
+                return;
+            }
+            if let Some(items) = o.array_elements() {
+                for x in items.iter().flatten() {
+                    objects(lw, x, depth + 1, out);
+                }
+            } else if matches!(
+                o.class(),
+                krate_eval::ObjectClass::Object
+                    | krate_eval::ObjectClass::Date
+                    | krate_eval::ObjectClass::RegExp
+                    | krate_eval::ObjectClass::Error
+            ) {
+                out.push(v.clone());
+            }
+        }
+        let mut found = Vec::new();
+        objects(self, v, 0, &mut found);
+        // A thenable is a promise the client awaits, not an error.
+        let plain = found.iter().any(|o| {
+            matches!(
+                self.ev(m).get_property(o, "then"),
+                krate_eval::Outcome::Value(Value::Undefined)
+            )
+        });
+        if !plain {
+            return;
+        }
+        let span = e.span();
+        let source = self.module(m).source;
+        let src = source
+            .get(span.start as usize..span.end as usize)
+            .unwrap_or("")
+            .to_owned();
+        self.error_at(
+            m,
+            span,
+            format!("objects are not valid as a JSX child (found `{src}`)"),
+            "render a property of the object, or map it to elements",
+        );
+    }
+
     /// Charges `n` units of flattening work (visited children and text
     /// bytes) against the page's budget. False once it is spent: the value
     /// is then not rendered at build time.
@@ -1147,6 +1197,7 @@ impl<'a> Lowerer<'a, '_> {
             match self.eval(m, scope, e) {
                 Some(v) if !v.contains_unknown() => {
                     if !self.lower_value(m, &v, out) {
+                        self.object_child_error(m, e, &v);
                         self.unsupported(e.span(), "value cannot be rendered as a child");
                         self.opaque_child(Some(e), e.span(), out);
                     }
@@ -1208,6 +1259,7 @@ impl<'a> Lowerer<'a, '_> {
                 Initial::Known(self.str(&s))
             }
             None => {
+                self.object_child_error(m, e, &v);
                 self.unsupported(e.span(), "value cannot be rendered as a child");
                 self.unresolved += 1;
                 self.unknown_regions.push((m, e.span()));

@@ -144,6 +144,8 @@ pub(crate) struct Lowerer<'a, 'm> {
     /// The last component that threw (for a boundary that recovers).
     last_throw: Option<BoundaryFallback>,
     boundary_fallbacks: Vec<BoundaryFallback>,
+    /// Build errors in the page's markup (see [`PageIr::diagnostics`]).
+    diagnostics: Vec<krate_diag::Diagnostic>,
 }
 
 /// Children visited plus text bytes flattened for one page.
@@ -327,6 +329,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             lazy_imports: Vec::new(),
             last_throw: None,
             boundary_fallbacks: Vec::new(),
+            diagnostics: Vec::new(),
         };
         for i in 0..modules.len() {
             lw.bind_imports(i);
@@ -616,13 +619,14 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         let cells = self.alloc.alloc_slice_copy(&cells);
         let mut server_ids = std::mem::take(&mut self.host.borrow_mut().ids);
         self.discard_ambiguous_ids(&mut server_ids);
-        let (css_scopes, diagnostics) = {
+        let (css_scopes, mut diagnostics) = {
             let mut host = self.host.borrow_mut();
             (
                 std::mem::take(&mut host.css_scopes),
                 std::mem::take(&mut host.diagnostics),
             )
         };
+        diagnostics.extend(self.diagnostics);
         PageIr {
             root,
             cells,
@@ -736,6 +740,35 @@ impl<'a, 'm> Lowerer<'a, 'm> {
     fn jsx_module(&self, fallback: usize) -> String {
         let m = self.jsx_modules.last().copied().unwrap_or(fallback);
         self.mods.get(m).map_or_else(String::new, |m| m.path.to_owned())
+    }
+
+    /// Records a build error at `span` of module `m`, once per place and
+    /// message (a component rendered several times reports it once).
+    pub(crate) fn error_at(&mut self, m: usize, span: Span, message: String, hint: &str) {
+        let module = self.mods[m];
+        let at = span.start;
+        let line = module.line_of(at) as i64;
+        let col = module.col_of(at) as i64;
+        let start = (at as usize).min(module.source.len());
+        let line_start = module.source[..start].rfind('\n').map_or(0, |i| i + 1);
+        let line_end = module.source[start..]
+            .find('\n')
+            .map_or(module.source.len(), |i| start + i);
+        let d = krate_diag::Diagnostic::new(
+            module.path,
+            line,
+            col,
+            message,
+            hint,
+            &module.source[line_start..line_end],
+        );
+        if !self
+            .diagnostics
+            .iter()
+            .any(|x| x.file == d.file && x.line == d.line && x.col == d.col && x.message == d.message)
+        {
+            self.diagnostics.push(d);
+        }
     }
 
     pub(crate) fn unsupported(&mut self, span: Span, reason: impl Into<String>) {
