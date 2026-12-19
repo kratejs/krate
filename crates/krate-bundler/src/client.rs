@@ -1173,26 +1173,47 @@ const BUILTIN_TAGS: &[&str] = &[
     "SyntaxHighlight",
 ];
 
+/// The alias of a built-in tag in a module that also reads its name as a
+/// global value (Go's islandTagAlias).
+const TAG_ALIAS: &str = "__krateTag_";
+
 /// The module with an import of the built-in tags it uses as globals
 /// (`<Link>` without an import), from @krate/runtime, prepended on its
-/// first line (line numbers are kept). None when it uses none.
+/// first line (line numbers are kept). None when it uses none. A module
+/// that also reads the name as a value (`new Image()` is the DOM
+/// constructor) gets the tag under an alias, its tags renamed to it.
 fn with_builtin_imports(path: &str, source: &str) -> Option<String> {
-    use oxc_ast::ast::JSXElementName;
+    use oxc_ast::ast::{IdentifierReference, JSXElementName};
     use oxc_ast_visit::Visit;
     struct Globals<'s> {
         scoping: &'s oxc_semantic::Scoping,
         found: BTreeSet<&'static str>,
+        /// Where each tag's names start.
+        at: Vec<(&'static str, u32)>,
+        /// Tags whose name is also read as a global value.
+        read: BTreeSet<&'static str>,
+    }
+    impl Globals<'_> {
+        fn global(&self, id: &IdentifierReference<'_>) -> Option<&'static str> {
+            let tag = BUILTIN_TAGS.iter().find(|t| **t == id.name.as_str())?;
+            id.reference_id
+                .get()
+                .is_some_and(|r| self.scoping.get_reference(r).symbol_id().is_none())
+                .then_some(*tag)
+        }
     }
     impl<'a> Visit<'a> for Globals<'_> {
         fn visit_jsx_element_name(&mut self, name: &JSXElementName<'a>) {
             if let JSXElementName::IdentifierReference(id) = name
-                && let Some(tag) = BUILTIN_TAGS.iter().find(|t| **t == id.name.as_str())
-                && id
-                    .reference_id
-                    .get()
-                    .is_some_and(|r| self.scoping.get_reference(r).symbol_id().is_none())
+                && let Some(tag) = self.global(id)
             {
                 self.found.insert(tag);
+                self.at.push((tag, id.span.start));
+            }
+        }
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            if let Some(tag) = self.global(id) {
+                self.read.insert(tag);
             }
         }
     }
@@ -1214,14 +1235,34 @@ fn with_builtin_imports(path: &str, source: &str) -> Option<String> {
     let mut g = Globals {
         scoping: semantic.scoping(),
         found: BTreeSet::new(),
+        at: Vec::new(),
+        read: BTreeSet::new(),
     };
     g.visit_program(&ret.program);
     if g.found.is_empty() {
         return None;
     }
-    let names: Vec<&str> = g.found.into_iter().collect();
+    let mut code = source.to_owned();
+    let mut at = g.at;
+    at.sort_by_key(|(_, a)| std::cmp::Reverse(*a));
+    for (tag, a) in at {
+        if g.read.contains(tag) {
+            code.insert_str(a as usize, TAG_ALIAS);
+        }
+    }
+    let names: Vec<String> = g
+        .found
+        .iter()
+        .map(|t| {
+            if g.read.contains(t) {
+                format!("{t} as {TAG_ALIAS}{t}")
+            } else {
+                (*t).to_owned()
+            }
+        })
+        .collect();
     Some(format!(
-        "import {{ {} }} from \"@krate/runtime\";{source}",
+        "import {{ {} }} from \"@krate/runtime\";{code}",
         names.join(", ")
     ))
 }
@@ -1475,6 +1516,21 @@ pub fn runtime_facade(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Go's tagImports: `new Image()` stays the DOM constructor in a module
+    /// that also renders the built-in <Image>.
+    #[test]
+    fn a_tag_read_as_a_value_is_imported_under_an_alias() {
+        let src = "export function P() { const i = new Image(); return <p><Image src=\"a\" /><Link href=\"/\">x</Link></p>; }";
+        let out = with_builtin_imports("p.tsx", src).unwrap();
+        assert!(
+            out.starts_with("import { Image as __krateTag_Image, Link } from \"@krate/runtime\";"),
+            "{out}"
+        );
+        assert!(out.contains("new Image()"), "{out}");
+        assert!(out.contains("<__krateTag_Image src"), "{out}");
+        assert!(out.contains("<Link href"), "{out}");
+    }
 
     fn write(p: &Path) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();

@@ -472,3 +472,46 @@ export default function Go() { return <p><HomeIcon /><Link id="go" href="/two/">
     );
     assert_ok(&r);
 }
+
+/// Go's TestIslandDOMImageConstructorBrowser: a Preact island that renders
+/// `<Image>` and calls `new Image()` reaches the DOM constructor.
+#[test]
+fn a_preact_island_reaches_the_image_constructor() {
+    let mut files = ICONS.to_vec();
+    files.extend([
+        (
+            "src/ui/Probe.tsx",
+            r#"'use client';
+import { useEffect, useState } from 'react';
+import { HomeIcon } from 'fake-icons';
+export default function Probe() {
+  const [made, setMade] = useState('waiting');
+  useEffect(() => {
+    const img = new Image();
+    setMade(img instanceof HTMLImageElement ? 'constructor ok' : 'constructor wrong');
+  }, []);
+  return <p><HomeIcon /><span id="msg">{made}</span><Image src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="pic" width={10} height={10} /></p>;
+}
+"#,
+        ),
+        (
+            "src/pages/index.tsx",
+            "import Probe from '../ui/Probe';\nexport default function Home() { return <main><Probe /></main>; }\n",
+        ),
+    ]);
+    let Some((cfg, browser)) = site("island-image-ctor", &files) else {
+        return;
+    };
+    let r = react::smoke(
+        &cfg,
+        &browser,
+        serde_json::json!([{ "path": "/", "steps": [
+            { "wait": "#msg" },
+            { "until": MOUNTED },
+            { "until": "document.querySelector('#msg').textContent !== 'waiting'" },
+            { "text": "#msg", "is": "constructor ok" },
+            { "count": "img", "is": 1 },
+        ]}]),
+    );
+    assert_ok(&r);
+}
