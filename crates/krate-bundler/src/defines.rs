@@ -121,6 +121,167 @@ impl<'a> Visit<'a> for Finder<'_> {
     }
 }
 
+/// Go's KR8310: the `process.env` and `import.meta.env` reads left in a
+/// client or statically rendered module after the defines replaced the
+/// public ones. They read as undefined in the browser and in the static
+/// HTML. Reads inside `generateStaticParams` and `generateMetadata` (they
+/// run at build time with the real environment), in modules with server
+/// actions and in modules exporting an async function (server
+/// components) are legitimate.
+///
+/// `source` is the module as written; reads of a key in `defines` are
+/// inlined at build time and not reported.
+pub fn unexposed_env_reads(
+    path: &str,
+    source: &str,
+    defines: &Defines,
+) -> Vec<krate_diag::Diagnostic> {
+    if !(source.contains("import.meta.env") || source.contains("process.env"))
+        || source.contains("use server")
+    {
+        return Vec::new();
+    }
+    let alloc = Allocator::default();
+    let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+    let ret = oxc_parser::Parser::new(&alloc, source, st).parse();
+    if ret.diagnostics.has_errors() || exports_async_function(&ret.program) {
+        return Vec::new();
+    }
+    let semantic = SemanticBuilder::new().build(&ret.program).semantic;
+    let mut finder = EnvReads {
+        scoping: semantic.scoping(),
+        reads: Vec::new(),
+    };
+    for stmt in &ret.program.body {
+        if !is_build_time_export(stmt) {
+            finder.visit_statement(stmt);
+        }
+    }
+    let lines = krate_frontend::astdoc::LineIndex::new(source);
+    finder
+        .reads
+        .into_iter()
+        .filter(|(_, root, name)| name.is_empty() || !defines.contains_key(&format!("{root}.{name}")))
+        .map(|(off, root, name)| {
+            let (line, col) = lines.line_col(off as usize);
+            let what = if name.is_empty() {
+                root.to_owned()
+            } else {
+                format!("{root}.{name}")
+            };
+            let src_line = source.lines().nth(line - 1).unwrap_or("").trim_end_matches('\r');
+            krate_diag::Diagnostic::new(
+                path,
+                line as i64,
+                col as i64,
+                format!("{what} is not exposed to the browser or to statically rendered output; it reads as undefined"),
+                "name the variable with the KRATE_PUBLIC_ prefix (for example KRATE_PUBLIC_API_URL) to inline it at build time, or read it in a server component, API route or server action",
+                src_line,
+            )
+            .with_severity(krate_diag::Severity::Warning)
+            .with_code("KR8310")
+            .with_env(root, &name)
+        })
+        .collect()
+}
+
+/// `export function generateStaticParams` / `generateMetadata` (or a
+/// const of that name): code the build runs with the real environment.
+fn is_build_time_export(stmt: &oxc_ast::ast::Statement<'_>) -> bool {
+    use oxc_ast::ast::{Declaration, Statement};
+    let Statement::ExportDeclaration(e) = stmt else {
+        return false;
+    };
+    let is_name = |n: &str| matches!(n, "generateStaticParams" | "generateMetadata");
+    match &e.declaration {
+        Declaration::FunctionDeclaration(f) => f.id.as_ref().is_some_and(|i| is_name(&i.name)),
+        Declaration::VariableDeclaration(v) => {
+            !v.declarations.is_empty()
+                && v.declarations.iter().all(|d| {
+                    d.id.get_binding_identifier()
+                        .is_some_and(|i| is_name(&i.name))
+                })
+        }
+        _ => false,
+    }
+}
+
+/// Go's exportsAsyncFunction: an exported async function (declaration or
+/// arrow), which makes the module a server component.
+fn exports_async_function(program: &oxc_ast::ast::Program<'_>) -> bool {
+    use oxc_ast::ast::{Declaration, Statement};
+    program.body.iter().any(|stmt| match stmt {
+        Statement::ExportDeclaration(e) => match &e.declaration {
+            Declaration::FunctionDeclaration(f) => f.r#async,
+            Declaration::VariableDeclaration(v) => v.declarations.iter().any(
+                |d| matches!(&d.init, Some(Expression::ArrowFunctionExpression(a)) if a.r#async),
+            ),
+            _ => false,
+        },
+        Statement::ExportDefaultDeclaration(e) => match &e.declaration {
+            oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(f) => f.r#async,
+            oxc_ast::ast::ExportDefaultDeclarationKind::ArrowFunctionExpression(a) => a.r#async,
+            _ => false,
+        },
+        _ => false,
+    })
+}
+
+struct EnvReads<'s> {
+    scoping: &'s Scoping,
+    /// Offset, root (`process.env` or `import.meta.env`) and variable name
+    /// ("" for a dynamic read or the whole object).
+    reads: Vec<(u32, &'static str, String)>,
+}
+
+impl EnvReads<'_> {
+    /// `process.env` (with `process` a global) or `import.meta.env`.
+    fn env_root(&self, e: &Expression<'_>) -> Option<&'static str> {
+        let Expression::StaticMemberExpression(m) = e else {
+            return None;
+        };
+        if m.property.name != "env" {
+            return None;
+        }
+        match &m.object {
+            Expression::ImportMeta(_) => Some("import.meta.env"),
+            Expression::Identifier(id) if id.name == "process" => id
+                .reference_id
+                .get()
+                .is_none_or(|r| self.scoping.get_reference(r).symbol_id().is_none())
+                .then_some("process.env"),
+            _ => None,
+        }
+    }
+}
+
+impl<'a> Visit<'a> for EnvReads<'_> {
+    fn visit_member_expression(&mut self, it: &MemberExpression<'a>) {
+        if let Some(root) = self.env_root(it.object()) {
+            let name = match it {
+                MemberExpression::StaticMemberExpression(m) => m.property.name.to_string(),
+                MemberExpression::ComputedMemberExpression(m) => match &m.expression {
+                    Expression::StringLiteral(s) => s.value.as_str().unwrap_or("").to_owned(),
+                    _ => String::new(),
+                },
+                MemberExpression::PrivateFieldExpression(_) => String::new(),
+            };
+            self.reads.push((it.span().start, root, name));
+            return;
+        }
+        oxc_ast_visit::walk::walk_member_expression(self, it);
+    }
+
+    fn visit_expression(&mut self, it: &Expression<'a>) {
+        // A bare `process.env` (passed whole, spread) is a read of the object.
+        if let Some(root) = self.env_root(it) {
+            self.reads.push((it.span().start, root, String::new()));
+            return;
+        }
+        oxc_ast_visit::walk::walk_expression(self, it);
+    }
+}
+
 /// Go's `publicEnvDefines`: the build constants, then every variable with
 /// a public prefix from `files` (the project's .env values) and `shell`
 /// (the shell winning), each as `import.meta.env.X` and `process.env.X`.
@@ -179,6 +340,47 @@ mod tests {
             .into_iter()
             .collect();
         public_env(false, "/", &["KRATE_PUBLIC_".into()], &files, &shell)
+    }
+
+    #[test]
+    fn unexposed_env_reads_are_reported_where_they_reach_the_browser() {
+        let src = "export const generateMetadata = () => ({ title: process.env.TITLE });\nexport default function P() {\n  const env = process.env;\n  return <p>{import.meta.env.API_URL}{process.env['TOKEN']}</p>;\n}\n";
+        let d = unexposed_env_reads("p.tsx", src, &defs());
+        let got: Vec<(i64, i64, &str, &str)> = d
+            .iter()
+            .map(|d| (d.line, d.col, d.env_root.as_str(), d.env_name.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (3, 15, "process.env", ""),
+                (4, 14, "import.meta.env", "API_URL"),
+                (4, 39, "process.env", "TOKEN")
+            ]
+        );
+        assert_eq!(d[0].code.as_str(), "KR8310");
+        assert!(
+            d[1].message
+                .starts_with("import.meta.env.API_URL is not exposed")
+        );
+        assert_eq!(
+            d[1].source,
+            "  return <p>{import.meta.env.API_URL}{process.env['TOKEN']}</p>;"
+        );
+        // Server components, action modules and shadowed names are fine.
+        let none = |src: &str| unexposed_env_reads("a.tsx", src, &defs()).is_empty();
+        assert!(none("export async function P() { return process.env.X; }"));
+        assert!(none(
+            "export default async function P() { return process.env.X; }"
+        ));
+        assert!(none(
+            "'use server';\nexport function f() { return process.env.X; }"
+        ));
+        assert!(none("export function f(process) { return process.env.X; }"));
+        // Defined (public and build) names are inlined.
+        assert!(none(
+            "export const a = import.meta.env.MODE + process.env.KRATE_PUBLIC_BASE_PATH;"
+        ));
     }
 
     #[test]

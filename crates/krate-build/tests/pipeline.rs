@@ -1652,3 +1652,62 @@ fn after_build_reads_the_staged_output() {
         "{out}"
     );
 }
+
+/// KR8310: environment reads the defines leave in client or static code
+/// read as undefined, so the build warns, with Go's hint for a twin name
+/// that is set. Build-time exports and server components are quiet.
+#[test]
+fn unexposed_env_reads_warn() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("env-warn");
+    link_runtime(&root);
+    write(
+        &root,
+        ".env",
+        "NEXT_PUBLIC_API=https://api.example\nKRATE_PUBLIC_SITE=Site\n",
+    );
+    write(
+        &root,
+        "src/pages/env.tsx",
+        "export function generateStaticParams() { return process.env.X ? [] : []; }\nexport default function E() {\n  return <p>{process.env.KRATE_PUBLIC_SITE}{process.env.KRATE_PUBLIC_API}{import.meta.env.SECRET}</p>;\n}\n",
+    );
+    write(
+        &root,
+        "src/pages/account.tsx",
+        "export default async function S() { return <p>{process.env.SECRET}</p>; }\n",
+    );
+    let report = builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let mut env: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.as_str() == "KR8310")
+        .collect();
+    env.sort_by_key(|d| (d.line, d.col));
+    let messages: Vec<String> = env
+        .iter()
+        .map(|d| format!("{}:{} {}", d.line, d.col, d.message))
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "3:45 process.env.KRATE_PUBLIC_API is not exposed to the browser or to statically rendered output; it reads as undefined",
+            "3:75 import.meta.env.SECRET is not exposed to the browser or to statically rendered output; it reads as undefined",
+        ],
+        "{env:#?}"
+    );
+    assert_eq!(
+        env[0].hint,
+        "NEXT_PUBLIC_API is set but the code reads KRATE_PUBLIC_API. Rename one of them, or add \"NEXT_PUBLIC_\" to envPrefix in krate.config.ts"
+    );
+    assert!(
+        env[1]
+            .hint
+            .starts_with("name the variable with the KRATE_PUBLIC_ prefix")
+    );
+    assert!(read(&root, "dist/env/index.html").contains("<p>Site</p>"));
+}

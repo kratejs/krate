@@ -344,6 +344,106 @@ impl Builder {
         (defines, env.merge(&files))
     }
 
+    /// Go's envNotExposedHint: the KR8310 hint for the variable a client
+    /// read names, given the public prefixes and what is set (`env`, the
+    /// shell over the project's .env files).
+    fn env_not_exposed_hint(
+        &self,
+        d: &Diagnostic,
+        env: &std::collections::BTreeMap<String, String>,
+    ) -> String {
+        let name = d.env_name.as_str();
+        if name.is_empty() {
+            return d.hint.clone();
+        }
+        let prefixes = self.config.public_env_prefixes();
+        let is_set = |n: &str| env.contains_key(n) || std::env::var_os(n).is_some();
+        let cmd = if self.dev_mode {
+            "krate dev"
+        } else {
+            "krate build"
+        };
+        let mut known = prefixes.clone();
+        for p in ["KRATE_PUBLIC_", "NEXT_PUBLIC_"] {
+            if !known.iter().any(|k| k == p) {
+                known.push(p.to_owned());
+            }
+        }
+        for p in &prefixes {
+            let Some(rest) = name.strip_prefix(p.as_str()) else {
+                continue;
+            };
+            for q in known.iter().filter(|q| *q != p) {
+                let twin = format!("{q}{rest}");
+                if !is_set(&twin) {
+                    continue;
+                }
+                if prefixes.contains(q) {
+                    return format!(
+                        "{twin} is set but the code reads {name}. Read {twin} instead, or define {name}"
+                    );
+                }
+                return format!(
+                    "{twin} is set but the code reads {name}. Rename one of them, or add \"{q}\" to envPrefix in krate.config.ts"
+                );
+            }
+            return format!(
+                "{name} is not set when {cmd} runs. {}",
+                self.env_files_hint()
+            );
+        }
+        if let Some(q) = known
+            .iter()
+            .find(|q| name.starts_with(q.as_str()) && !prefixes.contains(q))
+        {
+            return format!(
+                "{q} is not a public prefix in this project; add \"{q}\" to envPrefix in krate.config.ts, or rename the variable to KRATE_PUBLIC_{}",
+                &name[q.len()..]
+            );
+        }
+        let mut hint = d.hint.clone();
+        if let Some(twin) = prefixes
+            .iter()
+            .map(|q| format!("{q}{name}"))
+            .find(|t| is_set(t))
+        {
+            hint.push_str(&format!(" ({twin} is set: use that name)"));
+        }
+        hint
+    }
+
+    /// Where the .env values are read from (Go's envFilesHint).
+    fn env_files_hint(&self) -> String {
+        let shown = if self.config.env_dir.is_empty() {
+            ".".to_owned()
+        } else {
+            let dir = Path::new(&self.config.env_dir);
+            let abs = if dir.is_absolute() {
+                dir.to_path_buf()
+            } else {
+                self.root.join(dir)
+            };
+            abs.strip_prefix(&self.root)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .ok()
+                .filter(|r| !r.is_empty())
+                .unwrap_or_else(|| ".".into())
+        };
+        let mode = if self.dev_mode {
+            "development"
+        } else {
+            "production"
+        };
+        let prefix = if shown == "." {
+            String::new()
+        } else {
+            format!("{shown}/")
+        };
+        format!(
+            "Define it in {prefix}.env (Krate loads .env, .env.{mode}, .env.local, .env.{mode}.local from {shown}) or export it in the build environment"
+        )
+    }
+
     /// API routes under `src/api` (files starting with `_` and `.d.ts`
     /// files are not routes) and `middleware.ts` at the root or in `src`.
     pub fn server_routes(&self) -> krate_bundler::server::ServerRoutes {
@@ -615,7 +715,13 @@ impl Builder {
         let (report_hits, report_misses) = (output.cache_hits, output.cache_misses);
         timings.push(("pages", t.elapsed()));
         timings.extend(output.timings.iter().map(|(n, d)| (*n, *d)));
-        diagnostics.extend(output.diagnostics.iter().cloned());
+        diagnostics.extend(output.diagnostics.iter().map(|d| {
+            let mut d = d.clone();
+            if d.code.as_str() == "KR8310" {
+                d.hint = self.env_not_exposed_hint(&d, &app.script_env);
+            }
+            d
+        }));
         if let (Some(h), Some(run)) = (&plugin_host, &plugin_run) {
             diagnostics.extend(run.take_diagnostics());
             let mut files = h.take_files();

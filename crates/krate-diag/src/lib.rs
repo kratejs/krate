@@ -169,6 +169,13 @@ impl Diagnostic {
         self
     }
 
+    /// Sets the object and variable of a KR8310 diagnostic.
+    pub fn with_env(mut self, root: &str, name: &str) -> Self {
+        self.env_root = root.to_owned();
+        self.env_name = name.to_owned();
+        self
+    }
+
     pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = hint.into();
         self

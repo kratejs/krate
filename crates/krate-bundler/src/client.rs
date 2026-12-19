@@ -461,6 +461,11 @@ impl ClientCompiler {
 
     /// Replaces these environment reads in every project module
     /// (`import.meta.env.X`, `process.env.X`).
+    /// The compile-time environment defines.
+    pub fn env_defines(&self) -> &crate::defines::Defines {
+        &self.defines
+    }
+
     pub fn with_defines(mut self, defines: crate::defines::Defines) -> Self {
         self.defines_key = defines.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
         self.defines = defines;

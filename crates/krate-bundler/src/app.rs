@@ -1892,6 +1892,25 @@ fn compile_page(
         }
     }
     let _ = island_id;
+    // Environment reads the defines left (KR8310), in the client and
+    // static modules that reach the browser or the static HTML. On a page
+    // rendered per request only the modules its client code reaches do.
+    for (i, m) in set.modules().iter().enumerate() {
+        if m.path.contains("/node_modules/")
+            || !matches!(component_class(m.path, m.source), "client" | "static")
+            || ((server_only || request_time) && !reached.modules.contains(&i))
+        {
+            continue;
+        }
+        let Ok(written) = compiler.read(m.path) else {
+            continue;
+        };
+        diagnostics.extend(crate::defines::unexposed_env_reads(
+            m.path,
+            &written,
+            compiler.env_defines(),
+        ));
+    }
     // The metadata of the layouts and the page: below the page's own
     // <Head>, above its layouts'.
     let params = page
