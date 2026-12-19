@@ -249,6 +249,7 @@ impl Server {
                     cwd: opts.root.clone(),
                     env,
                     hot: opts.dev,
+                    log: site.sidecar_log(),
                     ready_timeout: Duration::from_secs(if cfg.ssr.timeout > 0 {
                         (cfg.ssr.timeout as u64 / 1000).max(5)
                     } else {

@@ -207,6 +207,11 @@ pub trait Site: Send + Sync + 'static {
     /// API routes, middleware and actions the sidecar serves.
     fn server(&self) -> &ServerParts;
 
+    /// Where the sidecar's console lines go (None: this process's console).
+    fn sidecar_log(&self) -> Option<crate::sidecar::LogSink> {
+        None
+    }
+
     /// Whether the server starts the JavaScript sidecar.
     fn needs_sidecar(&self) -> bool {
         !self.pages().is_empty()

@@ -289,6 +289,17 @@ async fn request_time_pages_and_api_routes_run_in_dev() {
     let api = get(dev.addr, "/api/hello", &[]).await;
     assert_eq!(api.status, 200);
     assert!(api.body.contains("\"v1\""), "{}", api.body);
+    // The overlay restarts the sidecar in place; requests then reach the new one.
+    let json = [("content-type", "application/json")];
+    let r = post(
+        dev.addr,
+        "/__krate/dev/action",
+        &json,
+        r#"{"action":"restart-sidecar","target":"ssr"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert!(dev.get("/now/7/").await.body.contains("ssr 7 v1"));
 
     // The server bundle and the API bundle are rebuilt on edit and the
     // sidecar loads the new code.
@@ -305,7 +316,7 @@ async fn request_time_pages_and_api_routes_run_in_dev() {
     write(
         &dev.root,
         "src/api/hello.ts",
-        "export function GET() { return Response.json({ hello: 'v2' }); }\n",
+        "export function GET() { console.log('sidecar says hi'); return Response.json({ hello: 'v2' }); }\n",
     );
     assert!(
         eventually(WAIT, || async {
@@ -313,6 +324,19 @@ async fn request_time_pages_and_api_routes_run_in_dev() {
                 .await
                 .body
                 .contains("\"v2\"")
+        })
+        .await
+    );
+    // The sidecar's console reaches the log panel as `ssr` (Go's source).
+    assert!(
+        eventually(WAIT, || async {
+            let r = get(dev.addr, "/__krate/dev/logs", &[]).await;
+            let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+            v["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l["src"] == "ssr" && l["text"] == "sidecar says hi")
         })
         .await
     );

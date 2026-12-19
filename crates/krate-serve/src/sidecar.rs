@@ -86,7 +86,7 @@ enum State {
 }
 
 /// Settings of a sidecar.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct SidecarConfig {
     pub runtime: Runtime,
     /// Working directory (the project root, so packages resolve).
@@ -97,6 +97,24 @@ pub struct SidecarConfig {
     pub hot: bool,
     /// How long a request waits for a starting sidecar.
     pub ready_timeout: Duration,
+    /// Receives each console line of the sidecar (`stderr` set for its
+    /// standard error). Without one the lines go to this process's console.
+    pub log: Option<LogSink>,
+}
+
+/// A sidecar console line: (text, stderr).
+pub type LogSink = Arc<dyn Fn(&str, bool) + Send + Sync>;
+
+impl std::fmt::Debug for SidecarConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SidecarConfig")
+            .field("runtime", &self.runtime)
+            .field("cwd", &self.cwd)
+            .field("hot", &self.hot)
+            .field("ready_timeout", &self.ready_timeout)
+            .field("log", &self.log.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 struct Inner {
@@ -106,6 +124,8 @@ struct Inner {
     stopping: AtomicBool,
     /// Set to the grace period when the sidecar must stop.
     stop: watch::Sender<Option<Duration>>,
+    /// Bumped to stop the running process; the supervisor starts it again.
+    restart: watch::Sender<u64>,
     client: Client<HttpConnector, Body>,
     _dir: tempfile::TempDir,
     script: PathBuf,
@@ -152,12 +172,14 @@ impl Sidecar {
             .build(http);
         let (state, _) = watch::channel(State::Starting);
         let (stop, _) = watch::channel(None);
+        let (restart, _) = watch::channel(0);
         let sc = Sidecar(Arc::new(Inner {
             cfg,
             secret: random_secret(),
             state,
             stopping: AtomicBool::new(false),
             stop,
+            restart,
             client,
             _dir: dir,
             script,
@@ -169,12 +191,14 @@ impl Sidecar {
 
     async fn supervise(self) {
         let mut stop_rx = self.0.stop.subscribe();
+        let mut restart_rx = self.0.restart.subscribe();
         let mut delay = Duration::from_millis(100);
         loop {
             if self.0.stopping.load(Ordering::SeqCst) {
                 break;
             }
             let started = std::time::Instant::now();
+            restart_rx.mark_unchanged();
             match self.spawn_once().await {
                 Ok(mut child) => {
                     // `wait` closes the child's stdin, which tells the
@@ -189,6 +213,18 @@ impl Sidecar {
                     };
                     let status = tokio::select! {
                         s = child.wait() => s,
+                        _ = restart_rx.changed() => {
+                            // Asked to restart: stop it and start again at once.
+                            terminate(&child);
+                            if tokio::time::timeout(Duration::from_secs(3), child.wait()).await.is_err() {
+                                kill_group(&child);
+                                let _ = child.kill().await;
+                            }
+                            let _ = child.wait().await;
+                            self.0.state.send_replace(State::Starting);
+                            delay = Duration::from_millis(100);
+                            continue;
+                        }
                         grace = stop_requested => {
                             terminate(&child);
                             if tokio::time::timeout(grace, child.wait()).await.is_err() {
@@ -206,11 +242,11 @@ impl Sidecar {
                         Ok(s) => format!("the sidecar exited ({s})"),
                         Err(e) => format!("the sidecar failed: {e}"),
                     };
-                    eprintln!("  [krate] {why}; restarting");
+                    self.line(&format!("  [krate] {why}; restarting"), true);
                     self.0.state.send_replace(State::Failed(why));
                 }
                 Err(e) => {
-                    eprintln!("  [krate] {e}");
+                    self.line(&format!("  [krate] {e}"), true);
                     self.0.state.send_replace(State::Failed(e));
                 }
             }
@@ -237,7 +273,11 @@ impl Sidecar {
             .env("KRATE_SIDECAR_HOT", if cfg.hot { "1" } else { "0" })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(if cfg.log.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::inherit()
+            })
             .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
@@ -245,6 +285,15 @@ impl Sidecar {
             .spawn()
             .map_err(|e| format!("starting the {:?} sidecar: {e}", cfg.runtime))?;
         let stdout = child.stdout.take().expect("piped stdout");
+        if let Some(err) = child.stderr.take() {
+            let me = self.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(err).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    me.line(&line, true);
+                }
+            });
+        }
         let mut lines = BufReader::new(stdout).lines();
         let ready = tokio::time::timeout(Duration::from_secs(30), async {
             while let Ok(Some(line)) = lines.next_line().await {
@@ -252,7 +301,7 @@ impl Sidecar {
                     let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
                     return v["port"].as_u64().and_then(|p| u16::try_from(p).ok());
                 }
-                println!("{line}");
+                self.line(&line, false);
             }
             None
         })
@@ -269,13 +318,31 @@ impl Sidecar {
             }
         };
         // Forward the rest of its output.
+        let me = self.clone();
         tokio::spawn(async move {
             while let Ok(Some(line)) = lines.next_line().await {
-                println!("{line}");
+                me.line(&line, false);
             }
         });
         self.0.state.send_replace(State::Ready(port));
         Ok(child)
+    }
+
+    /// A console line of the sidecar: to the log sink, else the console.
+    fn line(&self, text: &str, stderr: bool) {
+        match &self.0.cfg.log {
+            Some(f) => f(text, stderr),
+            None if stderr => eprintln!("{text}"),
+            None => println!("{text}"),
+        }
+    }
+
+    /// Stops the running process; the supervisor starts it again at once
+    /// (the dev overlay's restart-sidecar).
+    pub fn restart(&self) {
+        // Requests from now on wait for the new process.
+        self.0.state.send_replace(State::Starting);
+        self.0.restart.send_modify(|n| *n += 1);
     }
 
     /// Waits until the sidecar is ready; its port.

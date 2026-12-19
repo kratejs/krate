@@ -513,8 +513,24 @@ impl Inner {
     }
 
     /// Whether the request-time sidecar runs.
-    pub(crate) fn sidecar_running(&self) -> bool {
-        self.sidecar
+    /// Restarts the sidecar (the overlay's restart-sidecar); false when
+    /// none runs.
+    pub(crate) fn restart_sidecar(&self) -> bool {
+        let Some(sc) = self
+            .app
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .and_then(|a| a.sidecar.clone())
+        else {
+            return false;
+        };
+        self.hub.log(
+            "krate",
+            "  \x1b[33mrestarting the sidecar (requested by the dev overlay)...\x1b[0m",
+            false,
+        );
+        sc.restart();
+        true
     }
 
     /// The output directory of the dev build.
@@ -1568,6 +1584,19 @@ impl Site for DevSite {
 
     fn needs_sidecar(&self) -> bool {
         self.0.sidecar
+    }
+
+    /// The sidecar's lines reach the overlay's log panel as `ssr` (Go's
+    /// attachSidecarOutput); the terminal and dev log get them as before.
+    fn sidecar_log(&self) -> Option<krate_serve::sidecar::LogSink> {
+        let hub = Arc::downgrade(&self.0.hub);
+        Some(Arc::new(move |text: &str, stderr: bool| {
+            match hub.upgrade() {
+                Some(h) => h.log("ssr", text, stderr),
+                None if stderr => eprintln!("{text}"),
+                None => println!("{text}"),
+            }
+        }))
     }
 
     fn intercept(&self, req: Request<hyper::body::Incoming>) -> Intercept {

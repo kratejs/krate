@@ -828,12 +828,8 @@ async fn action(inner: &Arc<Inner>, req: &serde_json::Value) -> Response {
             accepted()
         }
         "restart-sidecar" => match req["target"].as_str().unwrap_or("") {
-            "ssr" | "api" if inner.sidecar_running() => {
-                // The sidecar runs every request-time page and API route:
-                // restarting the server starts it again.
-                let _ = inner.restart.send(true);
-                accepted()
-            }
+            // One sidecar runs every request-time page and API route.
+            "ssr" | "api" if inner.restart_sidecar() => accepted(),
             "ssr" | "api" | "go" => error(StatusCode::CONFLICT, "that sidecar is not running"),
             _ => error(StatusCode::BAD_REQUEST, "target must be ssr, api or go"),
         },
