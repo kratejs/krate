@@ -353,6 +353,11 @@ pub struct ClientCompiler {
     style_warnings: Mutex<Vec<Diagnostic>>,
     /// Where imported files' URLs are recorded.
     asset_index: Option<AssetIndex>,
+    /// Compiles `@krate/3d` custom shaders; the scene passes run only
+    /// when it is set (the build's own compiler).
+    shaders: Option<Arc<dyn crate::scene3d::ShaderCompiler>>,
+    /// The scene passes' diagnostics, by module (the last preparation).
+    scene_diags: Mutex<BTreeMap<String, Vec<Diagnostic>>>,
 }
 
 impl ClientCompiler {
@@ -388,7 +393,65 @@ impl ClientCompiler {
             style_errors: Mutex::default(),
             style_warnings: Mutex::default(),
             asset_index: None,
+            shaders: None,
+            scene_diags: Mutex::default(),
         }
+    }
+
+    /// Compiles the project's 3D scenes ahead of time (see
+    /// [`crate::scene3d`]), with this compiler for custom shaders.
+    pub fn with_scenes(mut self, shaders: Option<Arc<dyn crate::scene3d::ShaderCompiler>>) -> Self {
+        self.shaders = shaders;
+        self
+    }
+
+    /// The scene passes' warnings and errors.
+    pub fn scene_diagnostics(&self) -> Vec<Diagnostic> {
+        self.scene_diags
+            .lock()
+            .expect("scene diagnostics")
+            .values()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    /// Runs the scene passes over a project module.
+    fn scenes(&self, path: &str, source: &str) -> Option<String> {
+        if self.shaders.is_none() || !crate::scene3d::mentions(source) || in_node_modules(path) {
+            return None;
+        }
+        let (code, diags) = crate::scene3d::rewrite(path, source, self);
+        self.scene_diags
+            .lock()
+            .expect("scene diagnostics")
+            .insert(path.to_owned(), diags);
+        code
+    }
+
+    /// Publishes a file at a fixed URL (without the base path).
+    fn publish_at(&self, file: &Path, url: String) -> Result<(), String> {
+        let key = file.to_string_lossy().into_owned();
+        if self.assets.lock().expect("assets").contains_key(&key) {
+            return Ok(());
+        }
+        let bytes =
+            std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        self.assets
+            .lock()
+            .expect("assets")
+            .entry(key)
+            .or_insert(Asset {
+                url,
+                bytes: bytes.into(),
+            });
+        Ok(())
+    }
+
+    /// The URL of the directory of every .filamat. The Filament version is
+    /// in the path: a .filamat is only valid for the engine that compiled it.
+    fn materials_url() -> String {
+        format!("/assets/3d/materials-{}", crate::scene3d::FILAMENT_VERSION)
     }
 
     /// Records each imported file's URL in `index`.
@@ -524,6 +587,7 @@ impl ClientCompiler {
             .unwrap_or(source);
         let source = crate::defines::apply(path, &source, &self.defines).unwrap_or(source);
         let source = with_global_imports(path, &source, &self.host_globals).unwrap_or(source);
+        let source = self.scenes(path, &source).unwrap_or(source);
         let source = crate::decorators::lower(path, &source).unwrap_or(source);
         let source = if let Some((lowered, css, nojs)) =
             crate::signals::lower_mode(path, &source, self.compat)
@@ -629,7 +693,9 @@ impl ClientCompiler {
         if let Some(m) = self.modules.lock().expect("modules").get(path) {
             return m.clone();
         }
-        let cacheable = self.facade.get().is_none();
+        // A scene module registers engine files and reports warnings as
+        // it is prepared, so it is always compiled.
+        let cacheable = self.facade.get().is_none() && !crate::scene3d::mentions(source);
         // Reads of signals other modules export render reactively.
         let reactive = self.reactive_imports(path, source);
         // Island extraction reads the tiers of the modules it imports.
@@ -1578,5 +1644,92 @@ mod tests {
         let roots = AssetRoots::for_project(&solo);
         assert!(roots.check(&outside.to_string_lossy()).is_err());
         assert!(roots.check(&in_ws.to_string_lossy()).is_err());
+    }
+}
+
+/// The directory of an installed package, found from `root` up.
+fn installed_package(root: &Path, name: &str) -> Option<std::path::PathBuf> {
+    root.ancestors()
+        .map(|d| d.join("node_modules").join(name))
+        .find(|d| d.join("package.json").is_file())
+}
+
+impl crate::scene3d::Env for ClientCompiler {
+    /// filament.js and filament.wasm from the app's own filament package
+    /// (no bundler resolves the engine) and the packaged .filamat
+    /// uber-materials of @krate/3d, published under /assets/3d.
+    fn assets(&self) -> Result<crate::scene3d::Assets, String> {
+        use crate::scene3d::FILAMENT_VERSION;
+        let missing = "the `filament` package is not installed: @krate/3d needs filament.js and filament.wasm from it";
+        let pkg = installed_package(&self.root, "filament").ok_or(missing)?;
+        let (js, wasm) = (pkg.join("filament.js"), pkg.join("filament.wasm"));
+        for f in [&js, &wasm] {
+            if !f.is_file() {
+                return Err(format!(
+                    "the installed `filament` package has no {}",
+                    f.file_name().unwrap_or_default().to_string_lossy()
+                ));
+            }
+        }
+        let version = std::fs::read_to_string(pkg.join("package.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("version")?.as_str().map(str::to_owned));
+        if let Some(v) = &version
+            && v != FILAMENT_VERSION
+        {
+            return Err(format!(
+                "the installed `filament` package is {v} but the packaged materials are built for {FILAMENT_VERSION}"
+            ));
+        }
+        let dir = format!("/assets/3d/filament-{FILAMENT_VERSION}");
+        self.publish_at(&js, format!("{dir}/filament.js"))?;
+        self.publish_at(&wasm, format!("{dir}/filament.wasm"))?;
+        let mut out = crate::scene3d::Assets {
+            filament_url: format!("{}{dir}/filament.js", self.base_path),
+            material_base: String::new(),
+        };
+        if let Some(k3d) = installed_package(&self.root, "@krate/3d") {
+            let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(k3d.join("materials"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "filamat"))
+                .collect();
+            files.sort();
+            for f in &files {
+                let name = f.file_name().unwrap_or_default().to_string_lossy();
+                self.publish_at(f, format!("{}/{name}", Self::materials_url()))?;
+            }
+            if !files.is_empty() {
+                out.material_base = format!("{}{}", self.base_path, Self::materials_url());
+            }
+        }
+        Ok(out)
+    }
+
+    /// Compiles a material into the project's build cache (per Filament
+    /// version) and publishes the .filamat beside the packaged ones.
+    fn shader(&self, mat: &[u8]) -> Result<String, Diagnostic> {
+        let shaders = self.shaders.as_ref().ok_or_else(|| {
+            Diagnostic::error("the shaderMaterial cannot be compiled: no material compiler is configured")
+                .with_hint("build with `krate build` so matc can be located, or set KRATE_FILAMENT_MATC to a matc binary")
+        })?;
+        let dir = self
+            .root
+            .join(".krate/cache/3d")
+            .join(crate::scene3d::FILAMENT_VERSION);
+        let file = shaders.compile(mat, &dir)?;
+        let name = file
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let url = format!("{}/{name}", Self::materials_url());
+        self.publish_at(&file, url.clone()).map_err(|e| {
+            Diagnostic::error(e).with_hint("check that the build cache is readable")
+        })?;
+        Ok(format!("{}{url}", self.base_path))
     }
 }

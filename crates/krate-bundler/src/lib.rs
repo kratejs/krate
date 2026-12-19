@@ -43,6 +43,7 @@ mod reach;
 pub mod react_ssr;
 pub mod rolldown_backend;
 mod runtime_compat;
+pub mod scene3d;
 mod scope_names;
 mod scope_parts;
 pub mod server;

@@ -119,6 +119,9 @@ pub struct AppConfig {
     /// What metadata route files (opengraph-image, twitter-image)
     /// contribute to the metadata of the pages below them.
     pub meta_files: Option<Arc<crate::metadata::MetaFiles>>,
+    /// Compiles `@krate/3d` custom shaders. With None the 3D scene passes
+    /// do not run (the runtime Canvas renders every scene).
+    pub scenes: Option<Arc<dyn crate::scene3d::ShaderCompiler>>,
 }
 
 impl AppConfig {
@@ -156,6 +159,7 @@ impl AppConfig {
             env_defines: Default::default(),
             script_env: Default::default(),
             meta_files: None,
+            scenes: Some(Arc::new(crate::scene3d::matc::Matc::from_env())),
             hooks: None,
             publish: true,
             base_path: String::new(),
@@ -686,7 +690,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             .with_defines(cfg.env_defines.clone())
             .with_compat(cfg.compat)
             .with_css(cfg.tailwind.clone(), &cfg.css_import_roots)
-            .with_asset_index(cfg.asset_index.clone()),
+            .with_asset_index(cfg.asset_index.clone())
+            .with_scenes(cfg.scenes.clone()),
     );
     let ctx = IrContext {
         root: cfg.root.clone(),
@@ -1087,6 +1092,20 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         return Err(style_errors);
     }
     for w in compiler.style_warnings() {
+        if !diagnostics.contains(&w) {
+            diagnostics.push(w);
+        }
+    }
+    // A custom shader that does not compile fails the build; the scene
+    // fallbacks are warnings.
+    let scene = compiler.scene_diagnostics();
+    if scene.iter().any(|d| d.severity == Severity::Error) {
+        return Err(scene
+            .into_iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect());
+    }
+    for w in scene {
         if !diagnostics.contains(&w) {
             diagnostics.push(w);
         }
