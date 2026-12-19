@@ -746,6 +746,56 @@ intact and serve as the live compatibility oracle throughout the migration.
     comment markers.
   - Complete server evaluation of decorated values and verify initial text
     as well as interactions. General package code remains unevaluated.
+- **Wave 3A (2026-12-19, branch `t3/rust-compiler-output-parity`):**
+  build-time evaluation gaps found by comparing Go's irtree with krate-ir
+  (debug builds, narrow checks only; gates after merge).
+  - Class helpers: `clsx`, `twMerge`, `cn` and `cva` are native Rust
+    ports of the runtime's rules (Go's classmerge.go and cva.go,
+    `krate-ir/src/lower/host/class_merge.rs` and `class_helpers.rs`),
+    replacing the QuickJS run of class-helpers.ts. They bind to imports
+    from @krate/runtime, from the npm packages (clsx, tailwind-merge,
+    class-variance-authority, never loaded) and to a project's own
+    `cn`/`clsx`/`twMerge` imports (shadcn/ui's `lib/utils`), so a
+    shadcn-style page has its classes in the static HTML (it had none).
+    class-variance-authority's `cva` joins without merging, as the package
+    does; the runtime's merges. A value the build does not know still
+    leaves the attribute to the browser. Tests: `tests/class_helpers.rs`
+    (all 191 shared vectors of `class-merge-vectors.json`, an npm and
+    `lib/utils` project, both cva flavours). A shadcn fixture builds the
+    same HTML as Go's binary.
+  - Router hooks: `usePathname`, `useParams`, `useSearchParams`,
+    `useSelectedLayoutSegment(s)`, `krateCurrentRoute` and `useRouter`
+    read the page's route (`compile_page_routed`; the bundler passes the
+    URL and a dynamic page's params), as Go's routehooks.go. A dynamic
+    route's template and status pages have none, so what reads them is
+    left to the browser. Test: `tests/runtime_apis.rs`.
+  - Runtime APIs: `createResource` (loading, `unresolved`, data unknown),
+    `createReducer`, `createExternalStore` (server snapshot, else the
+    snapshot), `createDeferredValue`, `createMemoDeps`,
+    `createCallbackDeps`, `createEffectEvent`, `createEffectDeps` and
+    `untrack`. Test: `tests/runtime_apis.rs`.
+  - A CSS-signal trigger keeps a class written as an expression (the
+    Toggle component's label lost `krate-toggle`); test in
+    `krate-bundler/src/signals.rs`.
+  - Measured (same examples copy, Go reference rebuilt from it, 53 pages
+    both build): `#root` DOM-equivalent 25 before, 27 after (30 and 32
+    ignoring React's `value=""`/`class=""`); no element loses a class Go
+    renders. IR smoke: 279 full, 80 partial before; 282 full, 77 partial
+    after (Stage 4 was 223/132). The remaining partial components are
+    compiled alone by the smoke test: 35 read imported module data, 33 a
+    CSS scope passed as a prop, 8 a prop. The remaining page differences
+    are accepted (more content than Go, React's form attributes, useId
+    ids, the redacted boundary message, Go's duplicated class tokens) or
+    are HTML structure of CSS-signal scopes and Radix wrappers (Wave 3B).
+- **Remaining after Wave 3A:**
+  - The class helpers follow the runtime's rules, not tailwind-merge's
+    full config: a project's `extendTailwindMerge` or a class the rules
+    group differently can give different static HTML than the browser
+    computes (the runtime sets the attribute when the page hydrates; a
+    page that ships no script keeps the build's value). Go has the same
+    limit.
+  - A page rendered per request has no build-time route; its hooks are
+    left to the server render.
 
 ### Stage 7: Static Build Pipeline, Images & Precompression (Complete)
 - **Crates:** `krate-build` (and `krate-rs build` in `krate-cli`; hooks in
