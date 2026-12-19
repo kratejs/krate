@@ -720,7 +720,7 @@ impl Builder {
                 out_dir: self.out_dir().to_string_lossy().into_owned(),
                 pages: run.results(),
                 css: site_css(&staging),
-                dev_mode: false,
+                dev_mode: self.dev_mode,
             };
             if let Err(e) = h.after_build(&mut ctx) {
                 diagnostics.push(Diagnostic::error(format!("AfterBuild: {e}")));
@@ -866,7 +866,7 @@ impl Builder {
                 root: self.root.clone(),
                 out_dir: self.out_dir(),
                 pages_dir: self.pages_dir(),
-                dev: false,
+                dev: self.dev_mode,
                 verbose,
                 config_json: krate_config::json::marshal(&krate_config::gotype::GoType::encode(
                     &self.config,
@@ -879,7 +879,7 @@ impl Builder {
 
     /// BeforeBuild and GenerateRoutes: plugin files are kept for the
     /// output, generated pages join the routes.
-    fn run_build_hooks(
+    pub(crate) fn run_build_hooks(
         &self,
         host: &plugins::PluginHost,
         sources: &[RouteFile],
@@ -894,7 +894,7 @@ impl Builder {
                 .map(|r| r.source.to_string_lossy().into_owned())
                 .collect(),
             generated_pages: Vec::new(),
-            dev_mode: false,
+            dev_mode: self.dev_mode,
         };
         if let Err(e) = host.before_build(&mut ctx) {
             diagnostics.push(Diagnostic::error(format!("BeforeBuild: {e}")));
@@ -1786,7 +1786,10 @@ fn out_name(planned: Option<&PlannedPage>, page: &Page) -> String {
 }
 
 /// Writes plugin files and route pages into the staged output.
-fn write_plugin_files(staging: &Path, files: Vec<(String, Vec<u8>)>) -> Result<(), BuildFailure> {
+pub(crate) fn write_plugin_files(
+    staging: &Path,
+    files: Vec<(String, Vec<u8>)>,
+) -> Result<(), BuildFailure> {
     for (rel, bytes) in files {
         precompress::write_atomic(&staging.join(&rel), &bytes).map_err(|e| {
             vec![Diagnostic::error(format!(
@@ -1799,7 +1802,7 @@ fn write_plugin_files(staging: &Path, files: Vec<(String, Vec<u8>)>) -> Result<(
 
 /// The site's stylesheets concatenated in path order (AfterBuild's
 /// `ctx.css`).
-fn site_css(staging: &Path) -> String {
+pub(crate) fn site_css(staging: &Path) -> String {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(rd) = std::fs::read_dir(dir) else {
             return;

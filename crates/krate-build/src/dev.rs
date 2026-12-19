@@ -168,6 +168,10 @@ struct Shared {
     cache: Option<Arc<crate::cache::DiskCache>>,
     docs: Option<(docs::DocsSite, Option<(String, String)>)>,
     docs_routes: Vec<RouteFile>,
+    /// The community plugins (Go runs their hooks in dev too) and the
+    /// pages their GenerateRoutes added.
+    plugins: Option<Arc<crate::plugins::PluginHost>>,
+    plugin_routes: Vec<RouteFile>,
     /// Problems found while loading (shown with every failed page).
     diagnostics: Vec<Diagnostic>,
     shell: Shell,
@@ -338,6 +342,28 @@ impl DevSession {
         out
     }
 
+    /// The community plugins' module files and directories (an edit there
+    /// loads the plugins again).
+    pub fn plugin_paths(&self) -> Vec<PathBuf> {
+        self.builder
+            .config
+            .plugins
+            .iter()
+            .filter(|p| !p.module.is_empty())
+            .filter_map(|p| crate::plugins::resolve_module(&p.module, &self.builder.root).ok())
+            .map(|f| match f.parent() {
+                // A package's directory, or the plugin file itself.
+                Some(d)
+                    if d != self.builder.root
+                        && f.file_stem().is_some_and(|s| s == "index" || s == "plugin") =>
+                {
+                    d.to_path_buf()
+                }
+                _ => f,
+            })
+            .collect()
+    }
+
     /// The directories of the content collections and the docs plugin
     /// (any file added there reloads them).
     pub fn content_dirs(&self) -> Vec<PathBuf> {
@@ -426,7 +452,16 @@ impl DevSession {
         let provider = content
             .clone()
             .map(|c| Arc::new(content::ContentProvider::new(c)));
-        let cache = (!crate::cache::disabled()).then(|| {
+        let plugins = match b.plugin_host() {
+            Ok(h) => h.map(Arc::new),
+            Err(e) => {
+                diagnostics.push(Diagnostic::error(e));
+                None
+            }
+        };
+        // The page cache cannot replay what per-page plugin hooks do.
+        let page_hooks = plugins.as_ref().is_some_and(|h| h.has_page_hooks());
+        let cache = (!crate::cache::disabled() && !page_hooks).then(|| {
             Arc::new(crate::cache::DiskCache::open(
                 &b.root,
                 crate::cache::identity(&b.root, &self.base.runtime_dist, &b.config),
@@ -437,13 +472,45 @@ impl DevSession {
         });
         let (docs, docs_routes) = match docs::DocsOptions::from_config(&b.config) {
             Some(opts) => {
+                let run = plugins
+                    .as_ref()
+                    .filter(|h| h.has_markdown_transforms())
+                    .map(|h| crate::plugins::PageRun::new(h.clone()));
+                let transform = |p: &docs::DocPage, html: String| match &run {
+                    Some(r) => r.docs_markdown(&p.source, &p.title, &p.url, html),
+                    None => html,
+                };
                 let (site, generated) = b
-                    .docs_site(opts, content.as_deref(), &md_env, &mut diagnostics, None)
+                    .docs_site(
+                        opts,
+                        content.as_deref(),
+                        &md_env,
+                        &mut diagnostics,
+                        run.is_some()
+                            .then_some(&transform as docs::HtmlTransform<'_>),
+                    )
                     .map_err(|f| f.diagnostics)?;
+                if let Some(r) = &run {
+                    diagnostics.extend(r.take_diagnostics());
+                }
                 (Some(site), generated)
             }
             None => (None, Vec::new()),
         };
+        // BeforeBuild and GenerateRoutes run when the session loads (and
+        // again when it reloads); their files go to the dev output.
+        let mut plugin_routes = Vec::new();
+        if let Some(h) = &plugins {
+            let scanned: Vec<RouteFile> = self.routes.read().expect("routes").as_ref().clone();
+            let mut all = scanned.clone();
+            all.extend(docs_routes.iter().cloned());
+            let known = all.len();
+            b.run_build_hooks(h, &scanned, &mut all, &mut diagnostics);
+            plugin_routes = all.split_off(known);
+            if let Err(f) = crate::write_plugin_files(&self.out, h.take_files()) {
+                diagnostics.extend(f.diagnostics);
+            }
+        }
         let shared = Arc::new(Shared {
             shell: Shell::from_config(&b.config).with_public_dir(b.public_dir()),
             icons: Arc::new(crate::icons::Icons::new(&b.root)),
@@ -456,20 +523,29 @@ impl DevSession {
             cache,
             docs,
             docs_routes,
+            plugins,
+            plugin_routes,
             diagnostics,
         });
         *slot = Some(shared.clone());
         Ok(shared)
     }
 
-    /// Every route: the pages directory's, then the docs plugin's (which
-    /// loads the docs content on first use).
+    /// Every route: the pages directory's, then the docs plugin's and the
+    /// community plugins' (which load the session on first use).
     pub fn routes(&self) -> Vec<RouteFile> {
         let mut out: Vec<RouteFile> = self.routes.read().expect("routes").as_ref().clone();
-        if docs::DocsOptions::from_config(&self.builder.config).is_some()
+        let plugins = self
+            .builder
+            .config
+            .plugins
+            .iter()
+            .any(|p| !p.module.is_empty());
+        if (plugins || docs::DocsOptions::from_config(&self.builder.config).is_some())
             && let Ok(s) = self.shared()
         {
             out.extend(s.docs_routes.iter().cloned());
+            out.extend(s.plugin_routes.iter().cloned());
             sort_routes(&mut out);
         }
         out
@@ -748,6 +824,10 @@ impl DevSession {
             inner: shared.cache.clone(),
             inputs: Mutex::default(),
         });
+        let plugin_run = shared
+            .plugins
+            .clone()
+            .map(|h| Arc::new(crate::plugins::PageRun::new(h)));
         let hooks = Arc::new(Hooks {
             shell: shared.shell.clone(),
             pages: targets
@@ -763,7 +843,7 @@ impl DevSession {
                 .iter()
                 .map(|t| (t.key.clone(), self.client_tag(t)))
                 .collect(),
-            plugins: None,
+            plugins: plugin_run.clone(),
         });
         let mut app = self.base.clone();
         app.actions = self.actions();
@@ -808,6 +888,33 @@ impl DevSession {
             }
         };
         let mut extra_errors = Vec::new();
+        // The plugins' page hook failures, injected stylesheets and files,
+        // then AfterBuild over the pages of this build.
+        if let (Some(h), Some(run)) = (&shared.plugins, &plugin_run) {
+            extra_errors.extend(run.take_diagnostics());
+            let mut files = h.take_files();
+            files.extend(
+                run.stylesheets()
+                    .into_iter()
+                    .map(|(p, c)| (p, c.into_bytes())),
+            );
+            if h.has("AfterBuild") {
+                let mut ctx = crate::plugins::BuildResultCtx {
+                    root: self.builder.root.to_string_lossy().into_owned(),
+                    out_dir: self.out.to_string_lossy().into_owned(),
+                    pages: run.results(),
+                    css: crate::site_css(&staging),
+                    dev_mode: true,
+                };
+                if let Err(e) = h.after_build(&mut ctx) {
+                    extra_errors.push(Diagnostic::error(format!("AfterBuild: {e}")));
+                }
+                files.extend(h.take_files());
+            }
+            if let Err(f) = crate::write_plugin_files(&staging, files) {
+                extra_errors.extend(f.diagnostics);
+            }
+        }
         if let Err(e) = shared.images.write_new_variants(&staging) {
             extra_errors.push(Diagnostic::error(format!("writing image variants: {e}")));
         }

@@ -1242,3 +1242,52 @@ async fn the_route_panel_lists_islands_and_budgets() {
     assert!(v["budgetUsage"].get("islandJS").is_none(), "{v}");
     dev.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn community_plugins_run_in_dev() {
+    if !prerequisites() {
+        return;
+    }
+    let plugin = |tag: &str| {
+        format!(
+            r#"export default {{ hooks: {{
+  BeforeBuild(ctx, o, krate) {{ return {{ files: [{{ path: "plugin-note.txt", content: "dev=" + ctx.devMode + " " + krate.dev }}] }}; }},
+  GenerateRoutes() {{ return {{ routes: [{{ path: "generated/hello", title: "Gen", content: "<h1>generated</h1>" }}] }}; }},
+  AfterRender(ctx) {{ return {{ html: ctx.html.replace("<h1>home</h1>", "<h1>home {tag}</h1>") }}; }},
+}} }};
+"#
+        )
+    };
+    let dir = project(&[
+        ("plugins/demo/index.js", &plugin("v1")),
+        (
+            "src/pages/index.tsx",
+            "export default function Home() { return <main><h1>home</h1></main>; }\n",
+        ),
+    ]);
+    let dev = Dev::start_with(dir.path(), |o| {
+        o.config.plugins = vec![krate_config::PluginConfig {
+            name: "demo".into(),
+            module: "plugins/demo".into(),
+            ..Default::default()
+        }];
+    })
+    .await;
+    // AfterRender changes the page, BeforeBuild's file is served, and
+    // GenerateRoutes' page exists, all with devMode set.
+    let r = dev.get("/").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("<h1>home v1</h1>"), "{}", r.body);
+    let note = get(dev.addr, "/plugin-note.txt", &[]).await;
+    assert_eq!(note.body, "dev=true true");
+    let g = dev.get("/generated/hello/").await;
+    assert_eq!(g.status, 200, "{}", g.body);
+    assert!(g.body.contains("<h1>generated</h1>"));
+    // An edit to the plugin loads it again and the open page rebuilds.
+    let mut tab = Stream::open(dev.addr, "/", &r.revision()).await;
+    tab.until("connected", WAIT).await.unwrap();
+    write(&dev.root, "plugins/demo/index.js", &plugin("v2"));
+    tab.until("reload", WAIT).await.expect("a reload");
+    assert!(dev.get("/").await.body.contains("<h1>home v2</h1>"));
+    dev.stop().await;
+}

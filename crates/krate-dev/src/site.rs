@@ -608,6 +608,13 @@ impl Inner {
         let mut content = paths
             .iter()
             .any(|p| content_dirs.iter().any(|d| p.starts_with(d)));
+        // A plugin's code: the plugins load again and every page rebuilds
+        // with them.
+        let plugin_paths = self.session.plugin_paths();
+        let plugin = paths
+            .iter()
+            .any(|p| plugin_paths.iter().any(|d| p.starts_with(d)));
+        content |= plugin;
         if rescan {
             // Lost events may hide added or removed pages, and collection
             // entries (their files are not recorded per page).
@@ -634,7 +641,7 @@ impl Inner {
         let docs = docs_dir
             .as_ref()
             .is_some_and(|d| paths.iter().any(|p| p.starts_with(d)));
-        if content && !structural && !rescan && !docs {
+        if content && !structural && !rescan && !docs && !plugin {
             self.collections_changed(&paths, list).await;
             return;
         }
