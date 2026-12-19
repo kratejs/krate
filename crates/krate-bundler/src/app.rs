@@ -122,6 +122,10 @@ pub struct AppConfig {
     /// Compiles `@krate/3d` custom shaders. With None the 3D scene passes
     /// do not run (the runtime Canvas renders every scene).
     pub scenes: Option<Arc<dyn crate::scene3d::ShaderCompiler>>,
+    /// Dev builds only: mark component instances for the dev overlay's
+    /// component inspector (`data-kd` and the component table, see
+    /// krate_renderer::devmarks). Never set for a production build.
+    pub dev_inspect: bool,
 }
 
 impl AppConfig {
@@ -160,6 +164,7 @@ impl AppConfig {
             script_env: Default::default(),
             meta_files: None,
             scenes: Some(Arc::new(crate::scene3d::matc::Matc::from_env())),
+            dev_inspect: false,
             hooks: None,
             publish: true,
             base_path: String::new(),
@@ -1847,6 +1852,7 @@ fn compile_page(
                     ir.root,
                     HtmlOptions {
                         runtime_holes: true,
+                        dev_inspect: cfg.dev_inspect,
                         ..HtmlOptions::default()
                     },
                     render_hooks_of,
@@ -3304,6 +3310,11 @@ fn write_page(
         let html = match &cfg.hooks {
             Some(h) => h.document(&c.page, &doc),
             None => default_document(&doc),
+        };
+        let html = if cfg.dev_inspect {
+            krate_renderer::devmarks::finish_document(&html, &cfg.root)
+        } else {
+            html
         };
         if cfg.minify {
             crate::html_min::minify(&html)

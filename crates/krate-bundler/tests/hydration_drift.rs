@@ -244,3 +244,64 @@ fn client_adopts_the_server_html_as_it_is() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
+
+/// The component inspector's markers are dev only: a build without
+/// `dev_inspect` writes no data-kd and no component table; with it, every
+/// page still hydrates without replacing server elements.
+#[test]
+fn inspector_markers_are_dev_only_and_keep_hydration() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("hydration-drift-dev");
+    for (path, src) in PAGES {
+        write(&root, path, src);
+    }
+    link_package(&root, "@krate/runtime", &repo().join("packages/runtime"));
+    let mut cfg = config(&root);
+    cfg.minify = false;
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let prod = all_html(&cfg.out_dir);
+    assert!(!prod.contains("data-kd") && !prod.contains("__krate_dev_components"));
+    cfg.dev_inspect = true;
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let html = read(&cfg.out_dir, "components/index.html");
+    assert!(html.contains("<div id=\"out\" data-kd=\"0\">"), "{html}");
+    assert!(html.contains("id=\"__krate_dev_components\""), "{html}");
+    let pages: Vec<String> = PAGES
+        .iter()
+        .map(|(p, _)| {
+            let name = std::path::Path::new(p).file_stem().unwrap().to_string_lossy().into_owned();
+            format!("{name}/index.html")
+        })
+        .collect();
+    let run = std::process::Command::new("node")
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/hydrate_check.mjs"))
+        .arg(&cfg.out_dir)
+        .args(&pages)
+        .output()
+        .expect("node");
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+    let v: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    for page in &pages {
+        let r = &v[page];
+        assert!(
+            r["errors"] == serde_json::json!([]) && r["added"] == serde_json::json!([]) && r["removed"] == serde_json::json!([]),
+            "{page}: {r:#}"
+        );
+    }
+}
+
+fn all_html(dir: &std::path::Path) -> String {
+    let mut s = String::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            s.push_str(&all_html(&p));
+        } else if p.extension().is_some_and(|x| x == "html") {
+            s.push_str(&std::fs::read_to_string(&p).unwrap());
+        }
+    }
+    s
+}

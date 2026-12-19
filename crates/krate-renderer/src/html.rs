@@ -31,6 +31,9 @@ pub struct HtmlOptions {
     /// `<!--/krate:hole:rSLOT-->`, or with `:defer` and the `<Suspense>`
     /// fallback inside a Suspense boundary.
     pub runtime_holes: bool,
+    /// Dev builds only: marks component instances for the component
+    /// inspector (see [`crate::devmarks`]).
+    pub dev_inspect: bool,
 }
 
 /// A runtime component written as a hole.
@@ -247,6 +250,9 @@ struct Writer<'f, 'h> {
     /// Rendered fallbacks of the `<Suspense>` boundaries entered.
     suspense: Vec<String>,
     holes: Vec<RuntimeHole>,
+    /// Dev inspector: the keys of the instances being written, outermost
+    /// first.
+    dev_stack: Vec<String>,
 }
 
 /// Which part of the head the content being rendered belongs to.
@@ -276,11 +282,27 @@ impl<'f, 'h> Writer<'f, 'h> {
             hooks,
             suspense: Vec::new(),
             holes: Vec::new(),
+            dev_stack: Vec::new(),
         }
     }
 
-    /// Renders an instance's body with the head owner it sets.
+    /// Renders an instance's body with the head owner it sets, and with
+    /// the dev inspector's marks on its output.
     fn owned(&mut self, i: &krate_ir::ir::Instance<'_>, f: impl FnOnce(&mut Self)) {
+        if !self.opts.dev_inspect || self.text_only > 0 {
+            return self.owned_head(i, f);
+        }
+        let c = crate::devmarks::DevComponent::of(i, self.dev_stack.last().map(String::as_str));
+        self.dev_stack.push(c.key.clone());
+        let start = self.out.len();
+        self.owned_head(i, f);
+        self.dev_stack.pop();
+        let marked = crate::devmarks::mark_roots(&self.out[start..], &c.encode());
+        self.out.truncate(start);
+        self.out.push_str(&marked);
+    }
+
+    fn owned_head(&mut self, i: &krate_ir::ir::Instance<'_>, f: impl FnOnce(&mut Self)) {
         let Some(o) = self.owners.as_mut() else {
             return f(self);
         };
@@ -426,7 +448,17 @@ impl<'f, 'h> Writer<'f, 'h> {
                         }
                         None => {
                             self.out.push_str(&format!("<!--krate:hole:{id}-->"));
-                            self.owned(i, |w| w.nodes(i.body, raw));
+                            if self.opts.dev_inspect {
+                                // A runtime component has no element at
+                                // build time: it renders per request.
+                                let mut c = crate::devmarks::DevComponent::of(
+                                    i,
+                                    self.dev_stack.last().map(String::as_str),
+                                );
+                                c.region = id.clone();
+                                self.out.push_str(&c.comment());
+                            }
+                            self.owned_head(i, |w| w.nodes(i.body, raw));
                         }
                     }
                     self.out.push_str(&format!("<!--/krate:hole:{id}-->"));

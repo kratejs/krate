@@ -14,6 +14,7 @@
 //! back in input order and do not depend on the number of threads.
 
 pub mod client;
+pub mod devmarks;
 pub mod html;
 pub mod runtime;
 

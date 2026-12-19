@@ -893,6 +893,13 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             partial: false,
         });
         let tier = comp.map_or(Tier::Client, |c| c.tier);
+        let source = match comp {
+            Some(c) => (
+                module.path,
+                module.line_of(oxc_span::GetSpan::span(&c.function).start) as u32,
+            ),
+            None => ("", 0),
+        };
         let boundary_kind = match comp {
             Some(c) if c.tier == Tier::Runtime && self.runtime_depth == 0 => {
                 Some(BoundaryKind::Runtime)
@@ -1086,6 +1093,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             body: self.nodes(body),
             partial,
             layout: call.layout,
+            source,
         };
         Node::Component(self.alloc.alloc(inst))
     }

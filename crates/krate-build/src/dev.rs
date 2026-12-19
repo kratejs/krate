@@ -211,6 +211,8 @@ impl DevSession {
         base.minify = std::env::var("KRATE_DEV_MINIFY").is_ok_and(|v| v == "1");
         let runtime_path = format!("/_krate/runtime-{}", runtime_version(&base.runtime_dist));
         base.runtime_url = Some(format!("{}{runtime_path}", base.base_path));
+        // Component inspector markers (dev only; see krate_renderer::devmarks).
+        base.dev_inspect = true;
         let cfg = &builder.config;
         let bootstrap = serde_json::json!({
             "sse": "/__krate/hotreload",
@@ -462,13 +464,17 @@ impl DevSession {
         // The page cache cannot replay what per-page plugin hooks do.
         let page_hooks = plugins.as_ref().is_some_and(|h| h.has_page_hooks());
         let cache = (!crate::cache::disabled() && !page_hooks).then(|| {
-            Arc::new(crate::cache::DiskCache::open(
+            let c = crate::cache::DiskCache::open(
                 &b.root,
                 crate::cache::identity(&b.root, &self.base.runtime_dist, &b.config),
                 provider.clone(),
                 images.clone(),
                 md_env.clone(),
-            ))
+            );
+            // Dev pages carry the inspector's markers: their records are
+            // never a production build's.
+            c.set_page_salt("dev-inspect".into());
+            Arc::new(c)
         });
         let (docs, docs_routes) = match docs::DocsOptions::from_config(&b.config) {
             Some(opts) => {

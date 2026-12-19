@@ -373,6 +373,9 @@ pub struct Instance<'a> {
     pub partial: bool,
     /// A layout wrapping the page (the page arrives as its `children`).
     pub layout: bool,
+    /// The module that defines the component and the 1-based line of its
+    /// function ("" and 0 when unknown), for the dev component inspector.
+    pub source: (&'a str, u32),
 }
 
 /// One prop at a component call site, as the snapshot and the island
