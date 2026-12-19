@@ -1985,6 +1985,7 @@ dependencies = [
  "krate-config",
  "krate-diag",
  "krate-serve",
+ "krate-tools",
  "notify",
  "rayon",
  "rustix",

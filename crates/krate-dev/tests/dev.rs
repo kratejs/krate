@@ -812,6 +812,46 @@ async fn the_overlay_api_answers_like_go() {
 
     let (s, fix, _) = api("fix?file=src/pages/about.tsx").await;
     assert_eq!((s, fix["changes"].clone()), (200, serde_json::json!([])));
+    assert_eq!(api("fix?file=../outside.tsx").await.0, 404);
+    // Go's fix engine: a preview lists the safe rewrites, a POST applies them.
+    write(
+        &dev.root,
+        "src/components/Btn.tsx",
+        "export function Btn(p: { go: () => void }) {\n  return <button onclick={p.go}>go</button>;\n}\n",
+    );
+    let (s, fix, _) = api("fix?file=src/components/Btn.tsx").await;
+    assert_eq!(s, 200, "{fix}");
+    assert_eq!(
+        fix["changes"],
+        serde_json::json!([{ "file": "src/components/Btn.tsx", "line": 2, "col": 18,
+            "code": "KR5002", "from": "onclick", "to": "onClick" }])
+    );
+    let (_, none, _) = api("fix?file=src/components/Btn.tsx&code=KR5005").await;
+    assert_eq!(none["changes"], serde_json::json!([]));
+    let jsonh = [("content-type", "application/json")];
+    let r = post(
+        dev.addr,
+        "/__krate/dev/fix",
+        &jsonh,
+        r#"{"file":"src/components/Btn.tsx"}"#,
+    )
+    .await;
+    let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+    assert_eq!(
+        (r.status, v["applied"].clone()),
+        (200, serde_json::json!(true))
+    );
+    assert!(
+        std::fs::read_to_string(dev.root.join("src/components/Btn.tsx"))
+            .unwrap()
+            .contains("onClick={p.go}")
+    );
+    let r = post(dev.addr, "/__krate/dev/fix", &jsonh, r#"{"all":true}"#).await;
+    let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+    assert_eq!(
+        (r.status, v["applied"].clone(), v["changes"].clone()),
+        (200, serde_json::json!(true), serde_json::json!([]))
+    );
 
     // Methods and bodies.
     let r = get(dev.addr, "/__krate/dev/action", &[]).await;

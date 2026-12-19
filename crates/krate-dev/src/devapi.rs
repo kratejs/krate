@@ -88,24 +88,26 @@ pub(crate) async fn handle(inner: Arc<Inner>, req: Request<hyper::body::Incoming
     };
     let get = matches!(*req.method(), Method::GET | Method::HEAD);
     match name.as_str() {
-        "fix" if *req.method() == Method::POST => {
-            if let Err(r) = read_body(req).await {
-                return r;
+        "fix" if *req.method() == Method::POST => match read_body(req).await {
+            Ok(v) => apply_fix(&inner, &v),
+            Err(r) => r,
+        },
+        "fix" if get => {
+            let root = inner.session.root();
+            let Some(rel) = fix_file(root, q("file")) else {
+                return error(StatusCode::NOT_FOUND, "no such project file");
+            };
+            match krate_tools::fix::plan_file(root, &rel, &fix_codes(q("code"))) {
+                Ok((_, changes)) => json(
+                    StatusCode::OK,
+                    &serde_json::json!({ "changes": fix_changes(&changes) }),
+                ),
+                Err(e) => json(
+                    StatusCode::OK,
+                    &serde_json::json!({ "changes": [], "skipped": e }),
+                ),
             }
-            // Go plans and applies fixes with `internal/fix`; krate-rs has
-            // no fix engine yet.
-            error(
-                StatusCode::CONFLICT,
-                "automatic fixes are not available in krate-rs yet",
-            )
         }
-        "fix" if get => json(
-            StatusCode::OK,
-            &serde_json::json!({
-                "changes": [],
-                "skipped": "automatic fixes are not available in krate-rs yet",
-            }),
-        ),
         "fix" => method_not_allowed("GET, HEAD, POST"),
         "action" if *req.method() == Method::POST => match read_body(req).await {
             Ok(v) => action(&inner, &v).await,
@@ -546,6 +548,63 @@ fn source(inner: &Inner, file: &str, line: &str, context: &str) -> Response {
     match read_source_frame(root, &abs, line, ctx) {
         Some(v) => json(StatusCode::OK, &v),
         None => error(StatusCode::NOT_FOUND, "not a readable text file"),
+    }
+}
+
+/// The project-relative path of the file a fix request names.
+fn fix_file(root: &Path, file: &str) -> Option<String> {
+    let abs = safe_project_path(root, file)?;
+    let rel = abs.strip_prefix(root).ok()?;
+    Some(rel.to_string_lossy().replace('\\', "/"))
+}
+
+fn fix_codes(code: &str) -> Vec<String> {
+    let code = code.trim();
+    if code.is_empty() {
+        return Vec::new();
+    }
+    code.split(',').map(str::to_owned).collect()
+}
+
+/// Go's DevFixChange list.
+fn fix_changes(changes: &[krate_tools::fix::Change]) -> Vec<serde_json::Value> {
+    changes
+        .iter()
+        .map(|c| {
+            serde_json::json!({
+                "file": c.file.replace('\\', "/"),
+                "line": c.line,
+                "col": c.col,
+                "code": c.code,
+                "from": c.from,
+                "to": c.to,
+            })
+        })
+        .collect()
+}
+
+/// POST /__krate/dev/fix: `{file, code}` applies one file's safe fixes,
+/// `{all: true}` every file's (Go's applyFix).
+fn apply_fix(inner: &Inner, v: &serde_json::Value) -> Response {
+    let root = inner.session.root();
+    if v["all"] == true {
+        return match krate_tools::fix::run(root, true) {
+            Ok(r) => json(
+                StatusCode::OK,
+                &serde_json::json!({ "applied": true, "changes": fix_changes(&r.changes) }),
+            ),
+            Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, &e),
+        };
+    }
+    let Some(rel) = fix_file(root, v["file"].as_str().unwrap_or("")) else {
+        return error(StatusCode::NOT_FOUND, "no such project file");
+    };
+    match krate_tools::fix::apply_file(root, &rel, &fix_codes(v["code"].as_str().unwrap_or(""))) {
+        Ok(changes) => json(
+            StatusCode::OK,
+            &serde_json::json!({ "applied": !changes.is_empty(), "changes": fix_changes(&changes) }),
+        ),
+        Err(e) => error(StatusCode::CONFLICT, &e),
     }
 }
 
