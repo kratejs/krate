@@ -379,7 +379,8 @@ pub fn check_target(target: &Path, opts: &PublishOptions) -> Result<(), Vec<Diag
                 target.display(),
                 what.display()
             ))
-            .with_code("KR8021")
+            // Go's code for an outDir that holds the project's sources.
+            .with_code("KR8350")
             .with_hint("set outDir (or --out-dir) to a directory of its own, such as dist"),
         ]
     };
@@ -792,6 +793,8 @@ mod tests {
                 e[0].message.contains("publishing would delete it"),
                 "{bad:?}: {e:#?}"
             );
+            // Go's code for an outDir holding the sources.
+            assert_eq!(e[0].code.as_str(), "KR8350");
         }
         assert_eq!(
             std::fs::read_to_string(root.join("src/pages/index.tsx")).unwrap(),
