@@ -74,6 +74,10 @@ pub const PORTED: &[&str] = &[
     "search_docs",
     "page_check",
     "browser_eval",
+    "dev_server_status",
+    "get_errors",
+    "get_logs",
+    "dev_server",
 ];
 
 const LIST_IGNORE: &[&str] = &[

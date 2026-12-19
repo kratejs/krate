@@ -68,6 +68,10 @@ pub struct Service {
     pub(super) modules: RefCell<super::analysis::ModuleCache>,
     /// The workspace symbol index (Go's workspaceIndex).
     pub(super) symbols: RefCell<super::symbols::SymbolIndex>,
+    /// The `krate dev` child started by the dev_server tool.
+    pub(super) dev: RefCell<Option<super::devtools::Managed>>,
+    /// The dev_server command, replaced by tests.
+    pub(super) dev_command_override: RefCell<Option<(PathBuf, Vec<String>)>>,
 }
 
 const CONFIG_INPUTS: &[&str] = &[
@@ -161,6 +165,8 @@ impl Service {
             progress: Value::Null,
             modules: RefCell::default(),
             symbols: RefCell::default(),
+            dev: RefCell::default(),
+            dev_command_override: RefCell::default(),
             root: opts.root,
         }
     }
@@ -267,6 +273,10 @@ impl Service {
             "page_check" => self.browser_tool(args, false),
             "browser_eval" => self.browser_tool(args, true),
             "workspace_symbols" => self.workspace_symbols(args),
+            "dev_server_status" => self.dev_server_status(args),
+            "get_errors" => self.get_errors(args),
+            "get_logs" => self.get_logs(args),
+            "dev_server" => self.dev_server(args),
             other => super::tools::error(format!(
                 "{other} is not implemented by krate-rs yet (ported tools: {})",
                 super::tools::PORTED.join(", ")
@@ -337,7 +347,6 @@ impl Service {
     }
 
     /// Go's logMessage.
-    #[allow(dead_code, reason = "build, check and dev tools still to port")]
     pub(super) fn log_message(&self, level: &str, message: &str) {
         self.events.borrow_mut().push((
             "notifications/message".into(),

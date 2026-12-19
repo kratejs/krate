@@ -13,6 +13,7 @@ mod analysis;
 mod audit;
 mod browser;
 mod content;
+mod devtools;
 mod diag;
 mod docfind;
 mod docs;
