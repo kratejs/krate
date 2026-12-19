@@ -804,22 +804,47 @@ pub fn build_server_bundle(
             plan.warnings.push("cache.url is not written into the bundle; set KRATE_CACHE_URL (or name another variable with cache.urlEnv) in the deployment's environment".into());
         }
     }
-    if !cfg
+    let includes = cfg
         .output_file_tracing_includes
         .0
-        .as_ref()
-        .is_none_or(|m| m.is_empty())
-    {
-        plan.warnings.push(
-            "outputFileTracingIncludes is not applied by krate-rs: copy those files next to the deployed server yourself".into(),
-        );
+        .clone()
+        .unwrap_or_default();
+    if !includes.is_empty() && target != "node" {
+        plan.warnings.push(format!(
+            "outputFileTracingIncludes is applied on the node target only: the {target} function bundles its code into one file"
+        ));
+    }
+    // instrumentation.ts: the node target runs register() once, before the
+    // server listens; its module is imported first so its top-level code
+    // runs before the app's. The other targets have no long-lived server.
+    let mut inst_import = String::new();
+    let mut inst_expr = "undefined";
+    if let Some(inst) = super::trace::instrumentation_source(root) {
+        if target == "node" {
+            inst_import = format!(
+                "import \"krate:instrumentation-guard/begin\";\nimport * as instrumentation_mod from {};\nimport \"krate:instrumentation-guard/end\";\n",
+                js(&inst.to_string_lossy())
+            );
+            inst_expr = "instrumentation_mod";
+        } else {
+            plan.warnings.push(format!(
+                "{} is not run on the {target} target: register() runs once per server start, which only the node target has",
+                inst.strip_prefix(root).unwrap_or(&inst).display()
+            ));
+        }
     }
 
     let worker = worker_module(root, cfg, target, &mut plan)?;
     let body = format!(
-        "{PAGE_ADAPTER}const modules = {{\n pages: {{\n{pages_js} }},\n runtime: {{}},\n api: {{\n{api_js} }},\n actions: {{\n{actions_js} }},\n middleware: {mw_expr},\n}};\nconst data = {data};\nconst __cache = {cache_expr};\n"
+        "{PAGE_ADAPTER}const modules = {{\n pages: {{\n{pages_js} }},\n runtime: {{}},\n api: {{\n{api_js} }},\n actions: {{\n{actions_js} }},\n middleware: {mw_expr},\n}};\nconst data = {data};\nconst __cache = {cache_expr};\nconst __instrumentation = {inst_expr};\n"
     );
-    let entry = server_entry(target, &imports, &body, worker.as_deref(), cfg);
+    let entry = server_entry(
+        target,
+        &format!("{inst_import}{imports}"),
+        &body,
+        worker.as_deref(),
+        cfg,
+    );
 
     let runtime = crate::runtime_dist(root).ok_or_else(|| {
         "@krate/runtime is not installed: the server bundle needs it (run your package manager's install)".to_owned()
@@ -840,6 +865,17 @@ pub fn build_server_bundle(
     if target == "cloudflare" {
         req.external = vec!["node:*".into(), "cloudflare:*".into()];
     }
+    req.virtual_modules.insert(
+        "krate:instrumentation-guard/begin".into(),
+        format!(
+            "globalThis.__krateInstGuard = (e) => {{ console.error({} + ((e && e.stack) || e)); process.exit(1); }};\nprocess.on('uncaughtException', globalThis.__krateInstGuard);\n",
+            js(&format!("[krate] {}", super::trace::INSTRUMENTATION_FAILURE))
+        ),
+    );
+    req.virtual_modules.insert(
+        "krate:instrumentation-guard/end".into(),
+        "process.off('uncaughtException', globalThis.__krateInstGuard);\ndelete globalThis.__krateInstGuard;\n".into(),
+    );
     let id = "krate:deploy-entry".to_owned();
     req.virtual_modules.insert(id.clone(), entry);
     let name = entry_name(target);
@@ -847,12 +883,51 @@ pub fn build_server_bundle(
         name: name.into(),
         module: id,
     });
-    let out = krate_bundler::RolldownBundler.bundle(&req).map_err(|ds| {
-        format!(
-            "server bundle for {target} failed:\n{}",
-            krate_diag::format_diagnostics(&ds)
-        )
-    })?;
+    // Packages with native addons stay imports (Go's
+    // buildExternalizingNativeSources): serverExternalPackages, and those
+    // a bundle attempt fails on. The node target copies them beside the
+    // server; the one-file targets cannot run them.
+    let mut externals: Vec<String> = cfg.server_external_packages.clone();
+    let out = loop {
+        let mut attempt = req.clone();
+        if target == "node" {
+            attempt.external.extend(externals.iter().cloned());
+        }
+        match krate_bundler::RolldownBundler.bundle(&attempt) {
+            Ok(out) => break out,
+            Err(ds) => {
+                let addons = super::trace::native_addons(&ds);
+                let fresh: Vec<String> = addons
+                    .keys()
+                    .filter(|p| !p.is_empty() && !externals.contains(p))
+                    .cloned()
+                    .collect();
+                if target == "node" && !fresh.is_empty() && externals.len() < 64 {
+                    externals.extend(fresh);
+                    continue;
+                }
+                if let Some((pkg, file)) = addons.into_iter().next() {
+                    return Err(if pkg.is_empty() {
+                        format!(
+                            "{file} is a native addon in your own sources and cannot be bundled; load it with createRequire(import.meta.url) from a package listed in serverExternalPackages"
+                        )
+                    } else if target == "node" {
+                        format!(
+                            "package {pkg:?} contains a native addon ({file}) and cannot be bundled; add it to serverExternalPackages in krate.config"
+                        )
+                    } else {
+                        format!(
+                            "package {pkg:?} contains a native addon ({file}), which the {target} target cannot run: it bundles all code into one file. Deploy with --target node or docker (they keep native packages in node_modules)"
+                        )
+                    });
+                }
+                return Err(format!(
+                    "server bundle for {target} failed:\n{}",
+                    krate_diag::format_diagnostics(&ds)
+                ));
+            }
+        }
+    };
     let file = out
         .entry(name)
         .ok_or_else(|| format!("server bundle for {target}: no output"))?;
@@ -866,6 +941,25 @@ pub fn build_server_bundle(
                 "the server bundle also produced {}, which the deployed function does not include",
                 f.path
             ));
+        }
+    }
+    if target == "node" {
+        // The server directory is self-contained: the external packages
+        // with their dependencies, and the outputFileTracingIncludes files.
+        let nm = dir.join("node_modules");
+        let _ = std::fs::remove_dir_all(&nm);
+        if !externals.is_empty() {
+            let mut t = super::trace::Trace::new(nm);
+            t.add_packages(root, &externals);
+            plan.warnings.append(&mut t.warnings);
+        }
+        if !includes.is_empty() {
+            for g in super::trace::copy_trace_includes(root, &includes, &dir)? {
+                plan.warnings.push(format!(
+                    "outputFileTracingIncludes {g:?} matched no files under {}",
+                    root.display()
+                ));
+            }
         }
     }
     plan.bundle = bundle;
@@ -887,7 +981,8 @@ fn server_entry(
             b.push_str("import { createKrateHandler } from '@krate/runtime/server-handler';\nimport { startNodeServer, createNodeStaticLayer, defaultDistDir } from '@krate/runtime/node-server';\n");
             b.push_str(body);
             b.push_str(&format!(
-                "const distDir = defaultDistDir(import.meta.url);\nexport const handler = createKrateHandler({{ target: 'node', data, modules, cache: __cache, static: createNodeStaticLayer(distDir) }});\nawait startNodeServer({{ handler, distDir, trustProxy: data.config.trustProxy === true, shutdownTimeout: {}, port: {} }});\n",
+                "const distDir = defaultDistDir(import.meta.url);\nif (__instrumentation) {{\n  try {{\n    const register = typeof __instrumentation.register === 'function' ? __instrumentation.register : (__instrumentation.default && typeof __instrumentation.default.register === 'function' ? __instrumentation.default.register : null);\n    if (register) await register();\n  }} catch (e) {{\n    console.error({} + ((e && e.stack) || e));\n    process.exit(1);\n  }}\n}}\nexport const handler = createKrateHandler({{ target: 'node', data, modules, cache: __cache, static: createNodeStaticLayer(distDir) }});\nawait startNodeServer({{ handler, distDir, trustProxy: data.config.trustProxy === true, shutdownTimeout: {}, port: {} }});\n",
+                js(&format!("[krate] {}", super::trace::INSTRUMENTATION_FAILURE)),
                 cfg.server.shutdown_timeout,
                 cfg.server_port()
             ));

@@ -16,6 +16,7 @@
 
 mod immutable;
 pub mod server;
+pub mod trace;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

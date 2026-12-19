@@ -227,3 +227,125 @@ async fn vercel_function_answers_request_time_pages() {
 fn url_of(p: &std::path::Path) -> String {
     format!("file://{}", p.display())
 }
+
+/// Go's serverdeploy for the node target: a package with a native addon
+/// stays an import and is copied with its dependencies into the server's
+/// node_modules, the outputFileTracingIncludes files are copied beside the
+/// server, and instrumentation.ts register() runs before it listens.
+#[tokio::test(flavor = "multi_thread")]
+async fn node_target_keeps_native_addons_and_traced_files() {
+    if !prerequisites() {
+        return;
+    }
+    let root =
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-serve-deploy-native");
+    let _ = std::fs::remove_dir_all(&root);
+    write(
+        &root,
+        "package.json",
+        r#"{"name":"native","private":true,"type":"module"}"#,
+    );
+    write(
+        &root,
+        "node_modules/native-pkg/package.json",
+        r#"{"name":"native-pkg","version":"1.0.0","main":"index.js","dependencies":{"dep-a":"1.0.0"}}"#,
+    );
+    write(
+        &root,
+        "node_modules/native-pkg/index.js",
+        "const dep = require('dep-a');\nmodule.exports = { load() { return require('./build/addon.node'); }, dep };\n",
+    );
+    // Not a real addon: Node fails to open it, which shows it was loaded
+    // from node_modules instead of bundled.
+    write(
+        &root,
+        "node_modules/native-pkg/build/addon.node",
+        "not an addon",
+    );
+    write(
+        &root,
+        "node_modules/dep-a/package.json",
+        r#"{"name":"dep-a","version":"1.0.0","main":"index.js"}"#,
+    );
+    write(
+        &root,
+        "node_modules/dep-a/index.js",
+        "module.exports = 'dep-a here';\n",
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "export default function Home() { return <main><h1>Home</h1></main>; }\n",
+    );
+    write(
+        &root,
+        "src/api/native.ts",
+        r#"import { readFileSync } from 'node:fs';
+import native from 'native-pkg';
+export function GET() {
+  let loaded = '';
+  try { native.load(); loaded = 'loaded'; } catch (e) { loaded = String((e && e.code) || e); }
+  let data = '';
+  try { data = readFileSync('data/info.txt', 'utf8').trim(); } catch { data = 'missing'; }
+  return Response.json({ dep: native.dep, loaded, data, inst: (globalThis as any).__inst || '' });
+}
+"#,
+    );
+    write(&root, "data/info.txt", "traced file\n");
+    write(
+        &root,
+        "instrumentation.ts",
+        "export async function register() { (globalThis as any).__inst = 'registered'; }\n",
+    );
+    let runtime = root.join("node_modules/@krate/runtime");
+    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(repo().join("packages/runtime"), &runtime).unwrap();
+    let mut cfg = config(&root);
+    cfg.output_file_tracing_includes = krate_config::gotype::GoMap(Some(
+        [("/api/native".to_owned(), vec!["./data/**/*".to_owned()])].into(),
+    ));
+    let report = krate_build::Builder::for_project(&root, cfg.clone())
+        .build(&krate_build::BuildOptions::default())
+        .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
+    assert!(report.succeeded(), "{:?}", report.diagnostics);
+    let out = root.join("dist");
+    krate_build::deploy::emit("node", &cfg, &root, &out, false).unwrap();
+    let server_dir = out.join(".krate/server");
+    assert!(
+        server_dir
+            .join("node_modules/native-pkg/build/addon.node")
+            .is_file()
+    );
+    assert!(server_dir.join("node_modules/dep-a/index.js").is_file());
+    assert!(server_dir.join("data/info.txt").is_file());
+
+    let port = free_port();
+    let _child = Child(
+        std::process::Command::new("node")
+            .arg(server_dir.join("server.mjs"))
+            .current_dir(&server_dir)
+            .env("PORT", port.to_string())
+            .env("HOST", "127.0.0.1")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("node"),
+    );
+    let base = format!("http://127.0.0.1:{port}");
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
+            break;
+        }
+    }
+    let r = get(&format!("{base}/api/native"), &[]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let v: serde_json::Value = serde_json::from_str(&r.text()).unwrap();
+    assert_eq!(v["dep"], "dep-a here", "{v}");
+    assert_eq!(v["loaded"], "ERR_DLOPEN_FAILED", "{v}");
+    assert_eq!(v["data"], "traced file", "{v}");
+    assert_eq!(v["inst"], "registered", "{v}");
+}
