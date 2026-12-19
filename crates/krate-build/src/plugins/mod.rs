@@ -428,6 +428,13 @@ impl PluginHost {
         }))
     }
 
+    /// Maps the output directory to the staged output while a build is
+    /// staged (None after), so file reads see what the build is writing.
+    pub fn set_staging(&self, staging: Option<PathBuf>) {
+        self.pool
+            .set_staging(staging.map(|s| (self.out_dir.clone(), s)));
+    }
+
     /// Whether any plugin implements `hook`.
     pub fn has(&self, hook: &str) -> bool {
         self.hooks.iter().any(|h| h.iter().any(|n| n == hook))

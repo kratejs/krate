@@ -122,9 +122,14 @@ pub enum LogKind {
 /// Receives what a plugin prints, with the plugin's name.
 pub type Logger = Arc<dyn Fn(&str, LogKind, &str) + Send + Sync>;
 
+/// The output directory and where the build stages it: while a build is
+/// staged, reads under the output directory see the staged files.
+pub type Staging = Arc<Mutex<Option<(PathBuf, PathBuf)>>>;
+
 pub struct Pool {
     modules: Arc<Vec<Module>>,
     root: PathBuf,
+    staging: Staging,
     env: Arc<Vec<(String, String)>>,
     logger: Logger,
     size: usize,
@@ -154,6 +159,7 @@ impl Pool {
         Pool {
             modules: Arc::new(modules),
             root: root.to_path_buf(),
+            staging: Staging::default(),
             env: Arc::new(env),
             logger,
             size,
@@ -164,6 +170,12 @@ impl Pool {
 
     pub fn modules(&self) -> &[Module] {
         &self.modules
+    }
+
+    /// Maps the output directory to the staged output (None when the
+    /// build is published or stopped).
+    pub fn set_staging(&self, map: Option<(PathBuf, PathBuf)>) {
+        *self.staging.lock().expect("plugin staging") = map;
     }
 
     /// Calls `hook` of module `module` with the hook input JSON
@@ -204,12 +216,13 @@ impl Pool {
             let rx = rx.clone();
             let modules = self.modules.clone();
             let root = self.root.clone();
+            let staging = self.staging.clone();
             let env = self.env.clone();
             let logger = self.logger.clone();
             let spawned = std::thread::Builder::new()
                 .name(format!("krate-plugin-{i}"))
                 .stack_size(8 << 20)
-                .spawn(move || worker(&rx, &modules, &root, &env, &logger));
+                .spawn(move || worker(&rx, &modules, &root, &staging, &env, &logger));
             if let Ok(h) = spawned {
                 workers.push(h);
             }
@@ -235,6 +248,7 @@ fn worker(
     rx: &Mutex<mpsc::Receiver<Job>>,
     modules: &[Module],
     root: &Path,
+    staging: &Staging,
     env: &[(String, String)],
     logger: &Logger,
 ) {
@@ -254,7 +268,7 @@ fn worker(
         };
         let session = sessions
             .entry(job.module)
-            .or_insert_with(|| open(module, root, env, &state, logger));
+            .or_insert_with(|| open(module, root, staging, env, &state, logger));
         let out = match session {
             Ok(s) => {
                 *state.borrow_mut() = CallState {
@@ -315,6 +329,7 @@ fn envelope(json: &str) -> Result<Option<String>, String> {
 fn open(
     module: &Module,
     root: &Path,
+    staging: &Staging,
     env: &[(String, String)],
     state: &Rc<RefCell<CallState>>,
     logger: &Logger,
@@ -341,7 +356,7 @@ fn open(
         })),
         ..Default::default()
     };
-    let (session, _) = Session::open(&opts, hosts(module, root, state, logger))
+    let (session, _) = Session::open(&opts, hosts(module, root, staging, state, logger))
         .map_err(|e| format!("loading plugin bundle: {e}"))?;
     Ok(session)
 }
@@ -355,6 +370,7 @@ fn arg(args: &[String], i: usize, f: &str) -> Result<String, String> {
 fn hosts(
     module: &Module,
     root: &Path,
+    staging: &Staging,
     state: &Rc<RefCell<CallState>>,
     logger: &Logger,
 ) -> Vec<(String, HostFn)> {
@@ -364,18 +380,24 @@ fn hosts(
         "_krate_hookInput".into(),
         Rc::new(move |_| Ok(Some(st.borrow().input.clone()))),
     ));
-    let r = root.to_path_buf();
+    let (r, stg) = (root.to_path_buf(), staging.clone());
     out.push((
         "_krate_resolveFile".into(),
         Rc::new(move |a| {
-            api::resolve(&r, &arg(a, 0, "resolveFile")?)
+            let map = stg.lock().expect("plugin staging").clone();
+            api::resolve_staged(&r, &arg(a, 0, "resolveFile")?, map.as_ref())
                 .map(|p| Some(p.to_string_lossy().into_owned()))
         }),
     ));
-    let r = root.to_path_buf();
+    let (r, stg) = (root.to_path_buf(), staging.clone());
     out.push((
         "_krate_readFile".into(),
-        Rc::new(move |a| api::read_file(&r, &arg(a, 0, "readFile")?).map(Some)),
+        Rc::new(move |a| {
+            let map = stg.lock().expect("plugin staging").clone();
+            let spec = arg(a, 0, "readFile")?;
+            let p = api::resolve_staged(&r, &spec, map.as_ref())?;
+            api::read_path(&p, &spec).map(Some)
+        }),
     ));
     let st = state.clone();
     out.push((

@@ -1613,3 +1613,42 @@ fn icon_files_and_route_env() {
         "{sitemap}"
     );
 }
+
+/// An AfterBuild plugin reads the output the build is staging through
+/// `krate.readFile`, as Go's plugins read the output directory.
+#[test]
+fn after_build_reads_the_staged_output() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("after-build-read");
+    link_runtime(&root);
+    write(
+        &root,
+        "plugins/reader/index.js",
+        r#"export default { hooks: { AfterBuild(ctx, options, krate) {
+  const html = krate.readFile("dist/index.html");
+  const abs = krate.resolveFile(krate.outDir + "/404.html");
+  return { files: [{ path: "home-size.txt", content: String(html.includes("<button>1</button>")) + ":" + krate.readFile(abs).length }] };
+} } };
+"#,
+    );
+    let mut cfg = config(&root);
+    cfg.plugins.push(krate_config::PluginConfig {
+        name: "reader".into(),
+        module: "plugins/reader".into(),
+        ..Default::default()
+    });
+    Builder::for_project(&root, cfg)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let out = read(&root, "dist/home-size.txt");
+    let (found, size) = out.split_once(':').unwrap();
+    assert_eq!(found, "true", "{out}");
+    assert_eq!(
+        size.parse::<usize>().unwrap(),
+        read(&root, "dist/404.html").len(),
+        "{out}"
+    );
+}

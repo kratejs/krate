@@ -754,7 +754,10 @@ impl Builder {
                 css: site_css(&staging),
                 dev_mode: self.dev_mode,
             };
-            if let Err(e) = h.after_build(&mut ctx) {
+            h.set_staging(Some(staging.clone()));
+            let res = h.after_build(&mut ctx);
+            h.set_staging(None);
+            if let Err(e) = res {
                 diagnostics.push(Diagnostic::error(format!("AfterBuild: {e}")));
             }
             write_plugin_files(&staging, h.take_files())?;

@@ -143,10 +143,42 @@ fn split_package(spec: &str) -> Option<(&str, Option<&str>)> {
 
 /// Resolves `spec` ([`resolve`]) and reads it as text.
 pub fn read_file(root: &Path, spec: &str) -> Result<String, String> {
-    let p = resolve(root, spec)?;
-    std::fs::read(&p)
+    read_path(&resolve(root, spec)?, spec)
+}
+
+/// Reads a resolved path as text; errors name `spec`.
+pub fn read_path(p: &Path, spec: &str) -> Result<String, String> {
+    std::fs::read(p)
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .map_err(|e| format!("reading {spec}: {e}"))
+}
+
+/// [`resolve`] while a build is staged: `staging` maps the output
+/// directory to the staged output, so a path under the output directory
+/// (`dist/index.html`) is the file the build is about to publish, as in
+/// Go, which writes into the output directory as it builds. Other paths
+/// resolve as usual.
+pub fn resolve_staged(
+    root: &Path,
+    spec: &str,
+    staging: Option<&(PathBuf, PathBuf)>,
+) -> Result<PathBuf, String> {
+    if let Some((out, stage)) = staging {
+        let s = spec.trim();
+        let candidate = if Path::new(s).is_absolute() {
+            clean(Path::new(s))
+        } else {
+            clean(&root.join(s))
+        };
+        if let Ok(rel) = candidate.strip_prefix(clean(out)) {
+            let staged = clean(&stage.join(rel));
+            if within_root(stage, &staged) && staged.exists() {
+                return Ok(staged);
+            }
+            return Err(format!("file not found: {s}"));
+        }
+    }
+    resolve(root, spec)
 }
 
 /// Writes `content` to `rel` under the project root, creating its
@@ -243,6 +275,30 @@ mod tests {
         assert_eq!(
             write_file_to_root(&root, "../outside.txt", b"x").unwrap_err(),
             "path \"../outside.txt\" escapes the project root"
+        );
+    }
+
+    /// While a build is staged, paths under the output directory read the
+    /// staged files; others resolve as usual.
+    #[test]
+    fn staged_output_is_readable() {
+        let (_d, root) = project();
+        let stage = root.join(".krate/stage-1");
+        std::fs::create_dir_all(stage.join("blog")).unwrap();
+        std::fs::write(stage.join("blog/index.html"), "<p>staged</p>").unwrap();
+        let map = (root.join("dist"), stage.clone());
+        let p = resolve_staged(&root, "dist/blog/index.html", Some(&map)).unwrap();
+        assert_eq!(read_path(&p, "x").unwrap(), "<p>staged</p>");
+        let abs = root.join("dist/blog/index.html");
+        assert_eq!(
+            resolve_staged(&root, abs.to_str().unwrap(), Some(&map)).unwrap(),
+            stage.join("blog/index.html")
+        );
+        assert!(resolve_staged(&root, "./dist/missing.html", Some(&map)).is_err());
+        assert!(resolve_staged(&root, "dist/../../x", Some(&map)).is_err());
+        assert_eq!(
+            resolve_staged(&root, "src/foo.txt", Some(&map)).unwrap(),
+            root.join("src/foo.txt")
         );
     }
 
