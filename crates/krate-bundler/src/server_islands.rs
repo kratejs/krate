@@ -165,14 +165,16 @@ pub(crate) fn analyze(
 
 /// Server bundles of async pages: their modules in server form, and
 /// `krate:islands` writing hosts. With `render` (pages rendered per
-/// request) the hosts of Preact and React islands are filled with their
-/// server markup: the bundle carries the island modules and their
-/// renderers, in import contexts of their own (see [`ServerIslandContexts`]).
+/// request) the hosts of the islands are filled with their server markup:
+/// the bundle carries the island modules and their renderers, in import
+/// contexts of their own (see [`ServerIslandContexts`]); Krate islands
+/// only with `render`'s flag.
 pub(crate) fn server_request(
     req: &mut BundleRequest,
     pages: &[&CompiledPage],
-    render: Option<(&AppConfig, &std::sync::Arc<TierAnalyzer>)>,
+    render: Option<(&AppConfig, &std::sync::Arc<TierAnalyzer>, bool)>,
 ) {
+    let with_krate = render.is_some_and(|(_, _, k)| k);
     let mut islands: BTreeMap<String, &Island> = BTreeMap::new();
     for p in pages {
         if let Some(a) = &p.server_islands {
@@ -180,7 +182,9 @@ pub(crate) fn server_request(
                 req.virtual_modules.insert(path.clone(), code.clone());
             }
             for i in &a.islands {
-                islands.entry(i.id.clone()).or_insert(i);
+                if with_krate || i.tier != Tier::Krate {
+                    islands.entry(i.id.clone()).or_insert(i);
+                }
             }
         }
     }
@@ -189,7 +193,7 @@ pub(crate) fn server_request(
         ISLANDS_SERVER_JS.replace("let renderers = null;", "let renderers = __krateRenderers;")
     );
     req.virtual_modules.insert("krate:islands".into(), stub);
-    let Some((cfg, tiers)) = render.filter(|_| !islands.is_empty()) else {
+    let Some((cfg, tiers, _)) = render.filter(|_| !islands.is_empty()) else {
         req.virtual_modules.insert(
             "krate:island-renderers".into(),
             "export const renderers = null;\n".into(),
@@ -420,7 +424,57 @@ pub(crate) fn client_entry(
 struct Rendered {
     html: Option<String>,
     error: Option<String>,
+    /// The request-time API the render read (Go's dynamicUsage): the page
+    /// renders per request instead.
+    dynamic: Option<String>,
 }
+
+/// The prerender driver after its `pages` list, as Go's prerender: each
+/// page renders in a request scope marked `prerender`, where headers(),
+/// cookies() and searchParams throw a dynamic-usage error.
+const PRERENDER_DRIVER: &str = r#"const { AsyncLocalStorage } = await import("node:async_hooks");
+const KEY = Symbol.for("krate.request.store");
+if (!globalThis[KEY]) globalThis[KEY] = new AsyncLocalStorage();
+const dynamicErr = (api) => {
+  const e = new Error("Dynamic server usage: " + api + " cannot be used while prerendering a static page");
+  e.__krateDynamicUsage = api;
+  e.digest = "DYNAMIC_SERVER_USAGE";
+  return e;
+};
+const dynamicReason = (e) => {
+  if (!e || typeof e !== "object") return "";
+  if (typeof e.__krateDynamicUsage === "string" && e.__krateDynamicUsage) return e.__krateDynamicUsage;
+  return e.digest === "DYNAMIC_SERVER_USAGE" ? String(e.message || "dynamic server usage") : "";
+};
+const guarded = (p) => typeof p === "string" && p !== "then" && p !== "toJSON" && p !== "constructor";
+const searchParams = () => {
+  const make = () => new Proxy({}, {
+    get(o, p, r) { if (guarded(p)) throw dynamicErr("searchParams"); return Reflect.get(o, p, r); },
+    has(_o, p) { if (guarded(p)) throw dynamicErr("searchParams"); return false; },
+    ownKeys() { throw dynamicErr("searchParams"); },
+    getOwnPropertyDescriptor(o, p) { if (guarded(p)) throw dynamicErr("searchParams"); return Reflect.getOwnPropertyDescriptor(o, p); },
+  });
+  const v = make();
+  Object.defineProperty(v, "then", { value: (ok, no) => Promise.resolve(make()).then(ok, no) });
+  return v;
+};
+const out = {};
+for (const [slug, file, props] of pages) {
+  const params = props.params || {};
+  const scope = { prerender: true, url: "http://localhost/", method: "GET", headers: new Headers(), cookies: new Map(), params, searchParams: {} };
+  try {
+    const m = await import(file);
+    const html = await globalThis[KEY].run(scope, () => m.render({ ...props, searchParams: searchParams() }));
+    out[slug] = { html };
+  } catch (e) {
+    const why = dynamicReason(e);
+    out[slug] = why ? { dynamic: why } : { error: String((e && e.message) || e) };
+  }
+}
+const { writeFileSync } = await import("node:fs");
+writeFileSync(process.argv[2], JSON.stringify(out));
+process.exit(0);
+"#;
 
 fn prerender_deadline() -> Duration {
     let secs = std::env::var("KRATE_PRERENDER_TIMEOUT")
@@ -539,9 +593,8 @@ pub(crate) fn prerender(
             ));
         }
     }
-    driver.push_str(
-        "];\nconst out = {};\nfor (const [slug, file, props] of pages) {\n  try { const m = await import(file); out[slug] = { html: await m.render(props) }; }\n  catch (e) { out[slug] = { error: String((e && e.message) || e) }; }\n}\nconst { writeFileSync } = await import(\"node:fs\");\nwriteFileSync(process.argv[2], JSON.stringify(out));\nprocess.exit(0);\n",
-    );
+    driver.push_str("];\n");
+    driver.push_str(PRERENDER_DRIVER);
     let script = work.path().join("prerender.mjs");
     let result_file = work.path().join("result.json");
     let ran = std::fs::write(&script, driver)
@@ -570,11 +623,14 @@ pub(crate) fn prerender(
     // Pages place their islands in parallel (each renders its Krate
     // islands in its own arenas); results apply in route order.
     let view: &[CompiledPage] = compiled;
-    let outcomes: Vec<Result<Placed, Box<Diagnostic>>> = pages
+    let outcomes: Vec<Result<Option<Placed>, Box<Diagnostic>>> = pages
         .par_iter()
         .map(|&i| {
             let c = &view[i];
             let rendered = results.get(&c.page.slug);
+            if rendered.is_some_and(|r| r.dynamic.is_some()) {
+                return Ok(None);
+            }
             let Some(html) = rendered.and_then(|r| r.html.as_deref()) else {
                 let msg = rendered
                     .and_then(|r| r.error.clone())
@@ -605,18 +661,27 @@ pub(crate) fn prerender(
                 diagnostics: Vec::new(),
             };
             let body = p.place(&strip_head_markers(html));
-            Ok(Placed {
+            Ok(Some(Placed {
                 body,
                 uses: p.uses,
                 html: p.html,
                 diagnostics: p.diagnostics,
-            })
+            }))
         })
         .collect();
     for (&i, outcome) in pages.iter().zip(outcomes) {
         let c = &mut compiled[i];
         match outcome {
-            Ok(placed) => {
+            // It read a request-time API: it renders per request (Go's
+            // "uses X during prerender -> ssr").
+            Ok(None) => {
+                c.per_request = true;
+                c.request_time = true;
+                if let Some(a) = &mut c.server_islands {
+                    a.prerender = false;
+                }
+            }
+            Ok(Some(placed)) => {
                 c.diagnostics.extend(placed.diagnostics);
                 c.body = placed.body;
                 html_of.extend(placed.html);

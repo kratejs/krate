@@ -171,3 +171,24 @@ fn reactive_exports_follow_declarations_and_lists() {
     );
     assert_eq!(e.reexports.len(), 3, "{:?}", e.reexports);
 }
+
+/// An async (server) component in a module the client bundle reaches
+/// stays a plain async function (it renders on the server only).
+#[test]
+fn an_async_component_compiles_with_its_awaits() {
+    let src = r#"import { ShellFrame } from "./shell-frame";
+export async function Frame({ children }: { children: any }) {
+  await Promise.resolve();
+  return <ShellFrame>{children}</ShellFrame>;
+}
+export const Late = async ({ n }: { n: number }) => { const v = await Promise.resolve(n); return <p>{v}</p>; };
+"#;
+    let m = krate_renderer::client::compile_module("frame.tsx", src)
+        .unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(
+        m.code.contains("export async function Frame("),
+        "{}",
+        m.code
+    );
+    assert!(!m.code.contains("named(Frame"), "{}", m.code);
+}

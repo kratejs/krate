@@ -577,3 +577,72 @@ export default async function Page() {
         .collect();
     assert_eq!(tiers, ["krate", "preact"], "{body}");
 }
+
+/// Go's prerender: an async page that reads a request-time API (cookies,
+/// headers, searchParams) while it renders at build time renders per
+/// request instead of failing the build. A Krate client component that
+/// provides a React context in its server children builds (its context
+/// has no server form: it renders in the browser), and an async component
+/// of a module the browser also loads compiles.
+#[test]
+fn an_async_page_that_reads_cookies_renders_per_request() {
+    if !ready() {
+        return;
+    }
+    let (root, cfg) = site("async-islands-dynamic");
+    std::fs::remove_file(root.join("src/pages/_layout.tsx")).unwrap();
+    write(
+        &root,
+        "src/components/ws.tsx",
+        r#""use client";
+import { createContext, useContext } from "react";
+export const Ws = createContext("none");
+export function WsProvider({ value, children }: { value: string; children: any }) { return <Ws.Provider value={value}>{children}</Ws.Provider>; }
+export function WsName() { const ws = useContext(Ws); return <b id="ws">{ws}</b>; }
+"#,
+    );
+    write(
+        &root,
+        "src/components/frame.tsx",
+        r#"import { WsProvider } from "./ws";
+export async function Frame({ v, children }: { v: string; children: any }) {
+  await Promise.resolve();
+  return <WsProvider value={"ws@" + v}>{children}</WsProvider>;
+}
+"#,
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { cookies } from "@krate/runtime/server";
+import { Frame } from "../components/frame";
+import { WsName } from "../components/ws";
+export default async function Page() {
+  const v = (await cookies()).get("v")?.value ?? "0";
+  return <main><Frame v={v}><p id="v">v {v}</p><WsName /></Frame></main>;
+}
+"#,
+    );
+    write(
+        &root,
+        "src/pages/search.tsx",
+        r#"export default async function Search({ searchParams }: any) {
+  const { q } = await searchParams;
+  return <main><p id="q">{q ?? ""}</p></main>;
+}
+"#,
+    );
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(
+        !out.diagnostics.iter().any(|d| !d.is_warning()),
+        "{:#?}",
+        out.diagnostics
+    );
+    for route in ["/", "/search/"] {
+        assert!(
+            out.server_bundles.iter().any(|b| b.route == route),
+            "{route} renders per request: {:?}",
+            out.server_bundles.iter().map(|b| &b.route).collect::<Vec<_>>()
+        );
+    }
+}

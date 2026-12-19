@@ -65,21 +65,32 @@ pub fn build_server_bundles(
         if group.is_empty() {
             continue;
         }
-        let mut req = server_request(cfg, compiler);
-        req.resolve_hook = Some(Arc::new(crate::app::AliasHook::new(tiers.clone())));
-        crate::actions::add_proxies(&mut req, cfg);
-        if group[0].server_islands.is_some() {
-            crate::server_islands::server_request(&mut req, &group, Some((cfg, tiers)));
-        }
-        for p in &group {
-            let id = format!("krate:server/{}", p.page.slug);
-            req.virtual_modules.insert(id.clone(), server_entry(p));
-            req.entries.push(EntryPoint {
-                name: p.page.slug.clone(),
-                module: id,
-            });
-        }
-        outs.push((bundler.bundle(&req)?, group));
+        let request = |krate: bool| {
+            let mut req = server_request(cfg, compiler);
+            req.resolve_hook = Some(Arc::new(crate::app::AliasHook::new(tiers.clone())));
+            crate::actions::add_proxies(&mut req, cfg);
+            if group[0].server_islands.is_some() {
+                crate::server_islands::server_request(&mut req, &group, Some((cfg, tiers, krate)));
+            }
+            for p in &group {
+                let id = format!("krate:server/{}", p.page.slug);
+                req.virtual_modules.insert(id.clone(), server_entry(p));
+                req.entries.push(EntryPoint {
+                    name: p.page.slug.clone(),
+                    module: id,
+                });
+            }
+            req
+        };
+        // Krate islands whose modules the server runtime cannot bundle
+        // (React's createContext has no server form there) render in the
+        // browser only.
+        let out = match bundler.bundle(&request(true)) {
+            Ok(o) => o,
+            Err(_) if group[0].server_islands.is_some() => bundler.bundle(&request(false))?,
+            Err(e) => return Err(e),
+        };
+        outs.push((out, group));
     }
     let _ = std::fs::remove_dir_all(&dir);
     for (out, _) in &outs {

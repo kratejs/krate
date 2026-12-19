@@ -529,7 +529,7 @@ fn prune_imports(source: &str, st: SourceType, imports: &[ImportBinding<'_>]) ->
     let scopes = semantic.scoping();
     let dead: rustc_hash::FxHashSet<_> = imports
         .iter()
-        .filter(|i| i.tier != Tier::Krate)
+        .filter(|i| i.island_tier().is_some())
         .filter_map(|i| scopes.get_root_binding(i.local.into()))
         .filter(|&sym| scopes.get_resolved_references(sym).next().is_none())
         .collect();

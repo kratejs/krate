@@ -59,6 +59,11 @@ struct Scan<'s> {
 impl<'a> Scan<'_> {
     fn mark_function(&mut self, f: &Function<'a>, name: Option<&str>, default_export: bool) {
         let Some(body) = &f.body else { return };
+        // An async (server) component renders on the server only; in a
+        // module the browser loads it stays a plain function.
+        if f.r#async {
+            return;
+        }
         if let Some(kind) = self.kind_of(name, default_export, &f.params, |v| {
             v.visit_function_body(body)
         }) {
@@ -107,7 +112,7 @@ impl<'a> Scan<'_> {
                     self.mark_wrapped(arg, name, forward || api == Some(Api::ForwardRef));
                 }
             }
-            Expression::ArrowFunctionExpression(a) => {
+            Expression::ArrowFunctionExpression(a) if !a.r#async => {
                 let kind = if forward {
                     Some(RenderKind::ForwardRef)
                 } else {
@@ -172,7 +177,7 @@ impl<'a> Visit<'a> for Scan<'_> {
                     self.mark_function(f, None, true);
                 }
             }
-            ExportDefaultDeclarationKind::ArrowFunctionExpression(a) => {
+            ExportDefaultDeclarationKind::ArrowFunctionExpression(a) if !a.r#async => {
                 if let Some(k) = self.kind_of(None, true, &a.params, |v| {
                     v.visit_arrow_function_body(&a.body)
                 }) {
@@ -206,7 +211,7 @@ impl<'a> Visit<'a> for Scan<'_> {
         if let (BindingPattern::BindingIdentifier(id), Some(init)) = (&d.id, &d.init) {
             let name = id.name.as_str();
             match init.without_parentheses() {
-                Expression::ArrowFunctionExpression(a) => {
+                Expression::ArrowFunctionExpression(a) if !a.r#async => {
                     if let Some(k) = self.kind_of(Some(name), false, &a.params, |v| {
                         v.visit_arrow_function_body(&a.body)
                     }) {
