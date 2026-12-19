@@ -157,11 +157,16 @@ function main() {
     fail(`${platformDir} has no binary; run KRATE_ONLY_PLATFORM=${target.pkg} node scripts/build-platform-packages.mjs first`);
   }
 
+  const skipIfPublished = process.argv.includes('--skip-if-published') || process.env.GITHUB_REF_TYPE === 'tag';
   const version = JSON.parse(readFileSync(join(platformDir, 'package.json'), 'utf8')).version;
   const other = platforms.find((t) => t.pkg !== target.pkg);
   const lookup = spawnPlan('npm', ['view', `@krate/${other.pkg}@${version}`, 'version']);
   const published = spawnSync(lookup.command, lookup.args, { encoding: 'utf8', shell: lookup.shell });
   if (published.status === 0 && published.stdout.trim() !== '') {
+    if (skipIfPublished) {
+      console.log(`smoke-install: @krate/${other.pkg}@${version} is already on npm (resumed release); skipping tarball install smoke test`);
+      return;
+    }
     fail(`@krate/${other.pkg}@${version} is already on npm, so it would be installed instead of this build; run scripts/set-version.mjs with an unpublished version`);
   }
   if (published.status !== 0 && !/E404|404/.test(`${published.stderr}${published.stdout}`)) {
