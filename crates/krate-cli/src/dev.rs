@@ -168,9 +168,15 @@ pub fn run(argv: &[String]) -> ExitCode {
             },
             None => u16::try_from(loaded.config.dev_port()).unwrap_or(3000),
         };
-        let host = host_flag
-            .clone()
-            .unwrap_or_else(|| loaded.config.dev_server.host.trim().to_owned());
+        // Go's devBindHost: devServer.host, then server.host, then loopback.
+        let host = host_flag.clone().unwrap_or_else(|| {
+            [&loaded.config.dev_server.host, &loaded.config.server.host]
+                .into_iter()
+                .map(|h| h.trim())
+                .find(|h| !h.is_empty())
+                .unwrap_or("127.0.0.1")
+                .to_owned()
+        });
         if first {
             println!("{C_BOLD}{C_CYAN}  Starting dev server...{C_RESET}");
         } else {
@@ -233,21 +239,64 @@ pub fn run(argv: &[String]) -> ExitCode {
     }
 }
 
-/// The machine's address on the local network (best effort).
-/// This machine's address on the network the default route uses (no
-/// packet is sent).
-fn lan_address() -> Option<std::net::IpAddr> {
-    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("192.0.2.1:9").ok()?;
-    let ip = s.local_addr().ok()?.ip();
-    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+/// Whether an IPv4 address is private (Go's `net.IP.IsPrivate`).
+fn is_private(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 10 || (o[0] == 172 && (16..32).contains(&o[1])) || (o[0] == 192 && o[1] == 168)
+}
+
+/// The machine's IPv4 addresses other devices may reach, private ones
+/// first (Go's `lanAddresses`; loopback and link-local left out).
+fn lan_addresses() -> Vec<String> {
+    let mut ips = local_ipv4s();
+    ips.retain(|ip| !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified());
+    ips.sort();
+    ips.dedup();
+    ips.sort_by_key(|ip| !is_private(*ip));
+    ips.into_iter().map(|ip| ip.to_string()).collect()
+}
+
+/// Every local IPv4 address. Linux lists them in `/proc/net/fib_trie`
+/// (its `/32 host LOCAL` entries); elsewhere the address of the default
+/// route is used (no packet is sent).
+fn local_ipv4s() -> Vec<std::net::Ipv4Addr> {
+    if let Ok(t) = std::fs::read_to_string("/proc/net/fib_trie") {
+        return fib_trie_locals(&t);
+    }
+    let route = || -> Option<std::net::Ipv4Addr> {
+        let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        s.connect("192.0.2.1:9").ok()?;
+        match s.local_addr().ok()?.ip() {
+            std::net::IpAddr::V4(ip) => Some(ip),
+            std::net::IpAddr::V6(_) => None,
+        }
+    };
+    route().into_iter().collect()
+}
+
+/// The local addresses of a `/proc/net/fib_trie` dump.
+fn fib_trie_locals(text: &str) -> Vec<std::net::Ipv4Addr> {
+    let mut out = Vec::new();
+    let mut last: Option<std::net::Ipv4Addr> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(a) = t.strip_prefix("|-- ") {
+            last = a.parse().ok();
+        } else if t.starts_with("/32 host LOCAL")
+            && let Some(ip) = last
+            && !out.contains(&ip)
+        {
+            out.push(ip);
+        }
+    }
+    out
 }
 
 /// The URLs other devices reach the dev server at (Go's
-/// `devNetworkURLs`): the LAN address when it listens on every interface,
-/// the bound address when it is one non-loopback address, none for
-/// loopback.
-fn network_urls(bind_host: &str, port: u16, lan: Option<std::net::IpAddr>) -> Vec<String> {
+/// `devNetworkURLs`): one per LAN address when it listens on every
+/// interface, the bound address when it is one non-loopback address,
+/// none for loopback.
+fn network_urls(bind_host: &str, port: u16, lan: &[String]) -> Vec<String> {
     let host = bind_host.trim().trim_matches(['[', ']']);
     let join = |h: &str| {
         if h.contains(':') {
@@ -256,12 +305,13 @@ fn network_urls(bind_host: &str, port: u16, lan: Option<std::net::IpAddr>) -> Ve
             format!("http://{h}:{port}")
         }
     };
+    let lower = host.to_ascii_lowercase();
     match host {
-        "" | "0.0.0.0" | "::" => lan.map(|ip| join(&ip.to_string())).into_iter().collect(),
-        "localhost" => Vec::new(),
-        h if h
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback()) =>
+        "" | "0.0.0.0" | "::" => lan.iter().map(|ip| join(ip)).collect(),
+        _ if lower == "localhost"
+            || lower.ends_with(".localhost")
+            || lower == "::1"
+            || lower.starts_with("127.") =>
         {
             Vec::new()
         }
@@ -276,7 +326,7 @@ fn print_network(bind_host: &str, port: u16, show_qr: bool) {
     use std::io::IsTerminal as _;
     const C_GREEN: &str = "\x1b[32m";
     const C_GRAY: &str = "\x1b[90m";
-    let urls = network_urls(bind_host, port, lan_address());
+    let urls = network_urls(bind_host, port, &lan_addresses());
     let Some(first) = urls.first() else {
         if !matches!(
             bind_host.trim().trim_matches(['[', ']']),
@@ -314,19 +364,31 @@ mod network_tests {
 
     #[test]
     fn network_urls_follow_the_bound_host() {
-        let lan = Some("192.168.1.20".parse().unwrap());
+        let lan = ["192.168.1.20".to_owned(), "10.0.0.7".to_owned()];
         assert_eq!(
-            network_urls("0.0.0.0", 3000, lan),
-            ["http://192.168.1.20:3000"]
+            network_urls("0.0.0.0", 3000, &lan),
+            ["http://192.168.1.20:3000", "http://10.0.0.7:3000"]
         );
-        assert_eq!(
-            network_urls("[::]", 3000, lan),
-            ["http://192.168.1.20:3000"]
-        );
-        assert!(network_urls("0.0.0.0", 3000, None).is_empty());
-        assert!(network_urls("127.0.0.1", 3000, lan).is_empty());
-        assert!(network_urls("localhost", 3000, lan).is_empty());
-        assert_eq!(network_urls("10.0.0.5", 80, lan), ["http://10.0.0.5:80"]);
-        assert_eq!(network_urls("fd00::1", 80, lan), ["http://[fd00::1]:80"]);
+        assert_eq!(network_urls("[::]", 3000, &lan).len(), 2);
+        assert!(network_urls("0.0.0.0", 3000, &[]).is_empty());
+        assert!(network_urls("127.0.0.1", 3000, &lan).is_empty());
+        assert!(network_urls("127.0.1.1", 3000, &lan).is_empty());
+        assert!(network_urls("localhost", 3000, &lan).is_empty());
+        assert!(network_urls("app.localhost", 3000, &lan).is_empty());
+        assert_eq!(network_urls("10.0.0.5", 80, &lan), ["http://10.0.0.5:80"]);
+        assert_eq!(network_urls("fd00::1", 80, &lan), ["http://[fd00::1]:80"]);
+    }
+
+    #[test]
+    fn every_local_address_is_listed_private_first() {
+        let trie = "Main:\n  +-- 0.0.0.0/0 3 0 5\n     |-- 0.0.0.0\n        /0 universe UNICAST\n     |-- 203.0.113.9\n        /32 host LOCAL\n     |-- 172.17.0.1\n        /32 host LOCAL\n     |-- 172.17.255.255\n        /32 link BROADCAST\n     |-- 127.0.0.1\n        /32 host LOCAL\nLocal:\n     |-- 192.168.1.4\n        /32 host LOCAL\n     |-- 203.0.113.9\n        /32 host LOCAL\n";
+        let ips = super::fib_trie_locals(trie);
+        assert_eq!(ips.len(), 4);
+        let mut v = ips.clone();
+        v.retain(|ip| !ip.is_loopback());
+        v.sort();
+        v.sort_by_key(|ip| !super::is_private(*ip));
+        let s: Vec<String> = v.iter().map(ToString::to_string).collect();
+        assert_eq!(s, ["172.17.0.1", "192.168.1.4", "203.0.113.9"]);
     }
 }
