@@ -192,3 +192,25 @@ export const Late = async ({ n }: { n: number }) => { const v = await Promise.re
     );
     assert!(!m.code.contains("named(Frame"), "{}", m.code);
 }
+
+/// Go's routerHooks: a runtime router hook's result is read through a
+/// getter, so `params.get("q")` reads the current URL's query.
+#[test]
+fn router_hook_results_are_read_through_getters() {
+    let src = r#"import { usePathname, useSearchParams, useSelectedLayoutSegment } from "@krate/runtime";
+export function Filters() {
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const seg = useSelectedLayoutSegment("modal");
+  return <p data-path={pathname}>{params.get("q") ?? ""}{seg}</p>;
+}
+"#;
+    let m = krate_renderer::client::compile_module("filters.tsx", src)
+        .unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(m.code.contains("params().get(\"q\")"), "{}", m.code);
+    assert!(
+        m.code.contains("useSelectedLayoutSegment(\"modal\")"),
+        "{}",
+        m.code
+    );
+}

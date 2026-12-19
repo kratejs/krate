@@ -2560,6 +2560,9 @@ fn island_request(
 /// re-renders when the URL changes) and the tags are Preact components, as
 /// in Go's island builds.
 pub(crate) const ISLAND_RUNTIME: &str = "krate:island-runtime";
+/// [`ISLAND_RUNTIME`] of real-React islands: its hooks use real React's
+/// store; the tags stay the runtime's.
+const ISLAND_RUNTIME_REACT: &str = "krate:island-runtime-react";
 const ISLAND_TAGS: &str = "krate:island-tags";
 
 /// The virtual modules behind ISLAND_RUNTIME; empty for a runtime without
@@ -2588,11 +2591,13 @@ pub(crate) fn island_runtime_modules(cfg: &AppConfig) -> Vec<(String, String)> {
     ] {
         src.push_str(&format!("export const {n} = __h.{n};\n"));
     }
+    let react = src.clone();
     src.push_str(&format!(
         "export {{ Head, Image, Link }} from {ISLAND_TAGS:?};\n"
     ));
     vec![
         (ISLAND_RUNTIME.into(), src),
+        (ISLAND_RUNTIME_REACT.into(), react),
         (ISLAND_TAGS.into(), include_str!("js/island-tags.js").into()),
     ]
 }
@@ -2625,17 +2630,27 @@ impl crate::bundler::ImportContexts for IslandContexts {
     fn context_of_virtual(&self, id: &str) -> Option<String> {
         (id.starts_with("krate:islands-entry/react/")
             || id == "krate:island-react"
+            || id == ISLAND_RUNTIME_REACT
             || id == crate::react_ssr::TREE_SPECIFIER
             || self.react_islands.contains(id))
         .then(|| "react".to_owned())
     }
 
     fn alias(&self, ctx: Option<&str>, spec: &str) -> Option<String> {
+        // Both kinds of island read the router hooks as values (Go's
+        // routerHooksPlugin), each through its own React.
+        if self.runtime_shim && spec == "@krate/runtime" {
+            return Some(
+                if ctx.is_some() {
+                    ISLAND_RUNTIME_REACT
+                } else {
+                    ISLAND_RUNTIME
+                }
+                .into(),
+            );
+        }
         if ctx.is_some() {
             return None;
-        }
-        if self.runtime_shim && spec == "@krate/runtime" {
-            return Some(ISLAND_RUNTIME.into());
         }
         let mut best: Option<&(String, String)> = None;
         for a in &self.preact {

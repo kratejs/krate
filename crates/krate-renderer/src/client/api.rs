@@ -172,7 +172,19 @@ pub struct ApiImports {
     by_symbol: FxHashMap<SymbolId, ImportKind>,
     /// Krate lifecycle functions imported from the runtime (`onMount`).
     lifecycle: rustc_hash::FxHashSet<SymbolId>,
+    /// Router hooks imported from the runtime (Go's routerHooks): their
+    /// results are getters, read like a custom hook's.
+    router_hooks: rustc_hash::FxHashSet<SymbolId>,
 }
+
+/// The runtime hooks whose results follow the URL (Go's routerHooks).
+const ROUTER_HOOKS: &[&str] = &[
+    "usePathname",
+    "useSearchParams",
+    "useParams",
+    "useSelectedLayoutSegment",
+    "useSelectedLayoutSegments",
+];
 
 /// Runtime functions that set up their own lifecycle when a component
 /// mounts: a component body calls them once, not on every render.
@@ -232,10 +244,21 @@ impl ApiImports {
                     {
                         out.lifecycle.insert(sym);
                     }
+                    if src == "@krate/runtime"
+                        && let ImportDeclarationSpecifier::ImportSpecifier(s) = spec
+                        && ROUTER_HOOKS.contains(&s.imported.name().as_str())
+                    {
+                        out.router_hooks.insert(sym);
+                    }
                 }
             }
         }
         out
+    }
+
+    /// Whether `sym` is a runtime router hook ([`ROUTER_HOOKS`]).
+    pub fn is_router_hook(&self, sym: SymbolId) -> bool {
+        self.router_hooks.contains(&sym)
     }
 
     pub fn kind(&self, sym: SymbolId) -> Option<ImportKind> {

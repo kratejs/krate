@@ -192,7 +192,9 @@ export function slot(host) {
     return el;
   };
   host.__krateSlot = {
-    swap(incoming) {
+    // `morph(live, next)` puts next's children into live, keeping the
+    // kept islands in place, and returns the live nodes it dropped.
+    swap(incoming, morph) {
       let next = null;
       for (const c of incoming.querySelectorAll('krate-children')) {
         if (c.parentElement && c.parentElement.closest('krate-island') === incoming) {
@@ -201,11 +203,14 @@ export function slot(host) {
         }
       }
       if (!next) return;
-      const old = nodes();
       delete el.childNodes;
-      el.replaceChildren(...next.childNodes);
-      hide();
-      for (const n of old) disposeNode(n);
+      let dropped;
+      try {
+        dropped = morph(el, next);
+      } finally {
+        hide();
+      }
+      for (const n of dropped) disposeNode(n);
       if (started) waiting.push(startIn);
     },
   };

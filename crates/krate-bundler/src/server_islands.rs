@@ -454,8 +454,9 @@ const searchParams = () => {
     ownKeys() { throw dynamicErr("searchParams"); },
     getOwnPropertyDescriptor(o, p) { if (guarded(p)) throw dynamicErr("searchParams"); return Reflect.getOwnPropertyDescriptor(o, p); },
   });
+  // Awaiting searchParams is a request-time read, as in Next.js 15.
   const v = make();
-  Object.defineProperty(v, "then", { value: (ok, no) => Promise.resolve(make()).then(ok, no) });
+  Object.defineProperty(v, "then", { value: (_ok, no) => Promise.reject(dynamicErr("searchParams")).then(undefined, no) });
   return v;
 };
 const out = {};

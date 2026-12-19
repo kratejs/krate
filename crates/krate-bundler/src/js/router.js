@@ -35,29 +35,31 @@ function pushEntry(url, replace) {
   return sequence;
 }
 
+// A same-origin HTML response, followed through same-origin redirects (a
+// trailing slash, say): its text and final URL.
+function readDocument(response) {
+  const at = new URL(response.url || location.href);
+  if (!response.ok || at.origin !== location.origin || !response.headers.get('content-type')?.includes('text/html')) throw new Error('Expected same-origin HTML');
+  return response.text().then((text) => ({ text, url: response.redirected ? at : null }));
+}
+
 function fetchDocument(url, signal) {
   const key = url.href.split('#')[0];
   const hit = prefetched.get(key);
   prefetched.delete(key);
-  if (hit && Date.now() - hit.at < 30000) return hit.text;
-  return fetch(url, { signal }).then((response) => {
-    if (!response.ok || response.redirected || !response.headers.get('content-type')?.includes('text/html')) throw new Error('Expected same-origin HTML');
-    return response.text();
-  });
+  if (hit && Date.now() - hit.at < 30000) return hit.doc;
+  return fetch(url, { signal }).then(readDocument);
 }
 
 function prefetch(link) {
   const url = new URL(link.href, location.href);
   const key = url.href.split('#')[0];
   if (url.origin !== location.origin || prefetched.has(key) || key === location.href.split('#')[0]) return;
-  const text = fetch(url, { headers: { 'X-Krate-Prefetch': '1' } }).then((response) => {
-    if (!response.ok || response.redirected || !response.headers.get('content-type')?.includes('text/html')) throw new Error('Expected same-origin HTML');
-    return response.text();
-  });
-  text.catch(() => prefetched.delete(key));
-  prefetched.set(key, { at: Date.now(), text });
+  const doc = fetch(url, { headers: { 'X-Krate-Prefetch': '1' } }).then(readDocument);
+  doc.catch(() => prefetched.delete(key));
+  prefetched.set(key, { at: Date.now(), doc });
   // Its entry module loads too, so the navigation only swaps.
-  text.then((html) => {
+  doc.then(({ text: html }) => {
     const page = /data-krate-page="([^"]+)"/.exec(html)?.[1];
     if (page && page.startsWith(assets) && !document.querySelector(`link[rel=modulepreload][href="${page}"]`)) {
       const l = document.createElement('link');
@@ -155,6 +157,54 @@ function serverProps(host) {
   return host.getAttribute('data-krate-cap') ?? host.dataset.props;
 }
 
+// Puts `next`'s children into `live` and returns the live nodes it drops.
+// A kept island host (`kept`: incoming host to live host) takes the place
+// of its incoming copy, and the live elements on the path to one stay in
+// place when the new markup has an element of the same tag there (their
+// attributes follow the new markup): a kept island is never detached, so
+// focus and selection in it survive.
+function morph(live, next, kept, livePath, nextPath) {
+  const pool = [...live.childNodes].filter((n) => livePath.has(n));
+  const out = [];
+  for (const n of [...next.childNodes]) {
+    const host = kept.get(n);
+    if (host) {
+      keepHost(host, n, kept, livePath, nextPath);
+      out.push(host);
+      continue;
+    }
+    if (n.nodeType === 1 && nextPath.has(n)) {
+      const i = pool.findIndex((l) => l.localName === n.localName && !kept.has(l));
+      if (i >= 0) {
+        const l = pool.splice(i, 1)[0];
+        for (const a of [...l.attributes]) if (!n.hasAttribute(a.name)) l.removeAttribute(a.name);
+        for (const { name, nodeValue: text } of [...n.attributes]) if (l.getAttribute(name) !== text) l.setAttribute(name, text);
+        morph(l, n, kept, livePath, nextPath);
+        out.push(l);
+        continue;
+      }
+    }
+    out.push(n);
+  }
+  const keep = new Set(out);
+  const dropped = [...live.childNodes].filter((n) => !keep.has(n));
+  let at = live.firstChild;
+  for (const n of out) {
+    while (at && !keep.has(at)) at = at.nextSibling;
+    if (n === at) at = at.nextSibling;
+    else live.insertBefore(n, at);
+  }
+  for (const n of dropped) n.remove();
+  return dropped;
+}
+
+function keepHost(host, incoming, kept, livePath, nextPath) {
+  host.__krateKeep = false;
+  const cap = incoming.getAttribute('data-krate-cap');
+  if (cap != null) host.setAttribute('data-krate-cap', cap);
+  host.__krateSlot?.swap(incoming, (a, b) => morph(a, b, kept, livePath, nextPath));
+}
+
 function swap(next, changedPath) {
   const active = document.activeElement;
   const live = new Map();
@@ -164,32 +214,36 @@ function swap(next, changedPath) {
     if (!live.has(key)) live.set(key, []);
     live.get(key).push(host);
   }
-  const pairs = [];
+  const kept = new Map();
   for (const incoming of next.querySelectorAll('krate-island[data-island]')) {
     const host = live.get(identity(incoming))?.shift();
     if (host && (!changedPath || (serverProps(host) && serverProps(host) === serverProps(incoming)))) {
       host.__krateKeep = true;
-      pairs.push([host, incoming]);
+      kept.set(incoming, host);
     }
   }
   // The page's disposal reaches a kept host but not what is in it: its
   // island keeps its components.
-  for (const [host] of pairs) Object.defineProperty(host, 'childNodes', { configurable: true, get: () => [] });
+  for (const host of kept.values()) Object.defineProperty(host, 'childNodes', { configurable: true, get: () => [] });
   try {
     dispose();
   } finally {
-    for (const [host] of pairs) delete host.childNodes;
+    for (const host of kept.values()) delete host.childNodes;
   }
-  // Innermost first: a kept island's new server children take the kept
-  // islands in them along.
-  for (const [host, incoming] of pairs.reverse()) {
-    host.__krateKeep = false;
-    const cap = incoming.getAttribute('data-krate-cap');
-    if (cap != null) host.setAttribute('data-krate-cap', cap);
-    host.__krateSlot?.swap(incoming);
-    incoming.replaceWith(host);
+  const path = (n, stop, set) => {
+    for (let p = n.parentNode; p && p !== stop; p = p.parentNode) set.add(p);
+  };
+  const livePath = new Set();
+  const nextPath = new Set();
+  for (const [incoming, host] of kept) {
+    path(host, root, livePath);
+    path(incoming, next, nextPath);
   }
-  root.replaceChildren(...next.childNodes);
+  // Nodes directly under the root on a path are its children too.
+  for (const n of root.childNodes) if (n.nodeType === 1 && [...kept.values()].some((h) => n === h || n.contains(h))) livePath.add(n);
+  for (const n of next.childNodes) if (n.nodeType === 1 && [...kept.keys()].some((h) => n === h || n.contains(h))) nextPath.add(n);
+  morph(root, next, kept, livePath, nextPath);
+  for (const host of kept.values()) host.__krateKeep = false;
   return active;
 }
 
@@ -230,22 +284,29 @@ async function navigate(url, push, key, opts = {}) {
   pending = controller;
   beginLoading();
   setStatus('loading');
+  const asked = url.href;
   try {
-    const text = await fetchDocument(url, controller.signal);
-    const doc = new DOMParser().parseFromString(text, 'text/html');
+    const fetched = await fetchDocument(url, controller.signal);
+    // A redirect lands on its target: that is the URL the page is at.
+    if (fetched.url) {
+      fetched.url.hash = url.hash;
+      url = fetched.url;
+    }
+    const doc = new DOMParser().parseFromString(fetched.text, 'text/html');
     if (controller.signal.aborted) return;
     const page = doc.querySelector(selector)?.dataset.kratePage;
     const next = doc.getElementById('root');
     if (!next || (page && !page.startsWith(assets))) throw new Error('Missing page root');
     // A page with nothing to hydrate has no entry: it is swapped in as it is.
     const entry = page ? await import(page) : null;
-    if (controller.signal.aborted || location.href !== (push ? origin : url.href)) return;
+    if (controller.signal.aborted || location.href !== (push ? origin : asked)) return;
     const styles = await syncStyles(doc);
-    if (controller.signal.aborted || location.href !== (push ? origin : url.href)) {
+    if (controller.signal.aborted || location.href !== (push ? origin : asked)) {
       styles.undo();
       return;
     }
     mounted = push ? pushEntry(url, opts.replace) : key;
+    if (!push && url.href !== asked) history.replaceState(history.state, '', url);
     document.title = doc.title;
     syncHead(doc);
     syncLoading(doc);
@@ -261,7 +322,7 @@ async function navigate(url, push, key, opts = {}) {
     dispatchEvent(new CustomEvent('krate:navigate-end', { detail: { url: location.href, status: 200 } }));
   } catch {
     endLoading();
-    if (!controller.signal.aborted && (location.href === origin || location.href === url.href)) location.assign(url.href);
+    if (!controller.signal.aborted && (location.href === origin || location.href === asked)) location.assign(url.href);
   } finally {
     if (pending === controller) {
       pending = undefined;
@@ -351,7 +412,6 @@ export function start(initial, trigger) {
   document.addEventListener('focusin', intent);
   document.addEventListener('pointerout', () => clearTimeout(hoverTimer));
   if (trigger?.target) intent(trigger);
-  addEventListener('krate:revalidate', () => void api.refresh());
   addEventListener('popstate', () => {
     pending?.abort();
     positions.set(mounted, [scrollX, scrollY]);

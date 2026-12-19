@@ -1564,6 +1564,8 @@ impl<'a> Lower<'a, '_> {
             return false;
         }
         match self.symbol_of(id) {
+            // A runtime router hook returns a getter (Go's routerHooks).
+            Some(sym) if self.imports.is_router_hook(sym) => true,
             // A binding of this module, or imported from a local module.
             Some(sym) => !self.package_imports.contains(&sym) && self.imports.kind(sym).is_none(),
             None => false,
@@ -1572,6 +1574,20 @@ impl<'a> Lower<'a, '_> {
 
     /// Wraps a custom hook call's arguments in getters.
     pub fn hook_call_args(&mut self, c: &mut CallExpression<'a>) {
+        // A router hook takes its arguments as values.
+        if let Expression::Identifier(id) = c.callee.without_parentheses()
+            && self
+                .symbol_of(id)
+                .is_some_and(|s| self.imports.is_router_hook(s))
+        {
+            for a in c.arguments.iter_mut() {
+                if let Some(x) = a.as_expression_mut() {
+                    let v = x.take_in(&self.g);
+                    *x = self.lowered(v);
+                }
+            }
+            return;
+        }
         for a in c.arguments.iter_mut() {
             if let Some(x) = a.as_expression_mut() {
                 let v = x.take_in(&self.g);

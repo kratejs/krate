@@ -47,6 +47,9 @@ globalThis[LIVE] ||= {
     return { url: u.href, pathname, search: u.search, hash: u.hash, status: 'idle' };
   },
 };
+// An action that revalidated server data refreshes the page (the runtime
+// leaves it to the router registered here).
+addEventListener('krate:revalidate', () => void globalThis[LIVE].refresh());
 for (const type of events) addEventListener(type, load, { capture: true, passive: true });
 const idle = () => (self.requestIdleCallback ? requestIdleCallback(() => load(), { timeout: 2000 }) : setTimeout(load, 200));
 if (document.readyState === 'complete') idle();

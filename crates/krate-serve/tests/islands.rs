@@ -511,3 +511,177 @@ async fn kept_providers_take_new_server_children() {
     }
     s.stop().await;
 }
+
+/// fake-canvas, a renderer built on react-reconciler (the same package as
+/// krate-bundler's tests): a component that uses it runs on real React.
+pub const FAKE_CANVAS: &str = r#"
+import React from 'react';
+import Reconciler from 'react-reconciler';
+import { DefaultEventPriority } from 'react-reconciler/constants.js';
+let priority = DefaultEventPriority;
+const host = {
+  supportsMutation: true, supportsPersistence: false, supportsHydration: false,
+  isPrimaryRenderer: true, noTimeout: -1, scheduleTimeout: setTimeout, cancelTimeout: clearTimeout,
+  supportsMicrotasks: true, scheduleMicrotask: queueMicrotask,
+  createInstance(type, props) { return { type, props, children: [] }; },
+  createTextInstance(text) { return { type: 'text', props: { text }, children: [] }; },
+  appendInitialChild(p, c) { p.children.push(c); }, appendChild(p, c) { p.children.push(c); },
+  appendChildToContainer(p, c) { p.children.push(c); },
+  insertBefore(p, c, b) { p.children.splice(p.children.indexOf(b), 0, c); },
+  insertInContainerBefore(p, c, b) { p.children.splice(p.children.indexOf(b), 0, c); },
+  removeChild(p, c) { p.children.splice(p.children.indexOf(c), 1); },
+  removeChildFromContainer(p, c) { p.children.splice(p.children.indexOf(c), 1); },
+  clearContainer(p) { p.children = []; }, finalizeInitialChildren() { return false; },
+  commitUpdate(i, t, o, n) { i.props = n; }, commitTextUpdate(i, o, n) { i.props = { text: n }; },
+  shouldSetTextContent() { return false; }, getRootHostContext() { return {}; }, getChildHostContext(c) { return c; },
+  getPublicInstance(i) { return i; }, prepareForCommit() { return null; }, resetAfterCommit(c) { c.draw(); },
+  preparePortalMount() {}, detachDeletedInstance() {}, getInstanceFromNode() { return null; },
+  beforeActiveInstanceBlur() {}, afterActiveInstanceBlur() {}, prepareScopeUpdate() {}, getInstanceFromScope() { return null; },
+  setCurrentUpdatePriority(p) { priority = p; }, getCurrentUpdatePriority() { return priority; },
+  resolveUpdatePriority() { return priority || DefaultEventPriority; },
+  trackSchedulerEvent() {}, resolveEventType() { return null; }, resolveEventTimeStamp() { return -1.1; },
+  shouldAttemptEagerTransition() { return false; }, requestPostPaintCallback() {},
+  maySuspendCommit() { return false; }, maySuspendCommitOnUpdate() { return false; }, maySuspendCommitInSyncRender() { return false; },
+  preloadInstance() { return true; }, startSuspendingCommit() {}, suspendInstance() {}, waitForCommitToBeReady() { return null; },
+  NotPendingTransition: null, HostTransitionContext: React.createContext(null), resetFormInstance() {},
+  bindToConsole(method, args) { return Function.prototype.bind.apply(console[method], [console].concat(args)); },
+};
+const reconciler = Reconciler(host);
+export const Rect = 'rect';
+export function Canvas({ id, width, height, children }) {
+  const ref = React.useRef(null);
+  const root = React.useRef(null);
+  React.useEffect(() => {
+    const ctx = ref.current.getContext('2d');
+    const container = { children: [], draw() {
+      ctx.clearRect(0, 0, width, height);
+      for (const c of this.children) if (c.type === 'rect') { ctx.fillStyle = c.props.fill; ctx.fillRect(c.props.x, c.props.y, c.props.w, c.props.h); }
+    } };
+    root.current = reconciler.createContainer(container, 0, null, false, null, '', console.error, console.error, console.error, null);
+    return () => reconciler.updateContainer(null, root.current, null, null);
+  }, []);
+  React.useEffect(() => { reconciler.updateContainer(children, root.current, null, null); });
+  return React.createElement('canvas', { id, ref, width, height });
+}
+"#;
+
+/// Go's TestBrowserIslandSwapKeepsIslands: router swaps over mounted
+/// Preact and real-React islands. The refresh after an action that
+/// revalidates keeps the island and its open dialog (one copy); one that
+/// closes it through the island's own state; leaving the page unmounts it
+/// and its portal. router.replace to the same page with new search params
+/// keeps a focused input (no blur, one mount) and shows the new params, in
+/// both island kinds and inside the server children of a layout island.
+#[tokio::test(flavor = "multi_thread")]
+async fn router_swaps_keep_mounted_islands() {
+    if !prerequisites() {
+        return;
+    }
+    let Ok(engines) = std::env::var("KRATE_BROWSER") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-serve-swap");
+    let _ = std::fs::remove_dir_all(&root);
+    copy_fixture("swap", &root);
+    write(
+        &root,
+        "node_modules/fake-canvas/package.json",
+        r#"{"name":"fake-canvas","version":"1.0.0","main":"index.js","dependencies":{"react-reconciler":"^0.33.0"},"peerDependencies":{"react":"^19.0.0"}}"#,
+    );
+    write(&root, "node_modules/fake-canvas/index.js", FAKE_CANVAS);
+    #[cfg(unix)]
+    {
+        let oracle = repo().join("packages/react-oracle/node_modules");
+        for (name, target) in [
+            ("@krate/runtime", repo().join("packages/runtime")),
+            ("preact", repo().join("examples/node_modules/preact")),
+            ("radix-ui", repo().join("examples/node_modules/radix-ui")),
+            ("react", oracle.join("react")),
+            ("react-dom", oracle.join("react-dom")),
+            ("react-reconciler", oracle.join("react-reconciler")),
+        ] {
+            let link = root.join("node_modules").join(name);
+            std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(target.canonicalize().unwrap(), link).unwrap();
+        }
+    }
+    let report = krate_build::Builder::for_project(&root, config(&root))
+        .build(&krate_build::BuildOptions::default())
+        .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
+    assert!(report.succeeded(), "{:?}", report.diagnostics);
+
+    let s = Running::start(&root).await;
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/swap.mjs");
+    for engine in engines.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let o = tokio::process::Command::new("node")
+            .arg(&script)
+            .arg(format!("http://{}", s.addr))
+            .arg(engine)
+            .output()
+            .await
+            .expect("node");
+        assert!(
+            o.status.success(),
+            "{engine}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(v["errors"], serde_json::json!([]), "{v}");
+        for kind in ["preact", "real"] {
+            let r = &v[kind];
+            let c = &r["create"];
+            assert!(
+                c["refreshed"] == true
+                    && c["same"] == true
+                    && c["dialogs"] == 1
+                    && c["buttons"] == 1
+                    && c["url"] == "/s/1",
+                "{engine} {kind}: the action's refresh keeps the island and its open dialog: {c}"
+            );
+            let rv = &r["revoke"];
+            assert!(
+                rv["refreshed"] == true
+                    && rv["same"] == true
+                    && rv["dialogs"] == 0
+                    && rv["buttons"] == 1
+                    && rv["note"] == "Link revoked",
+                "{engine} {kind}: revoke closes the dialog through the island's state: {rv}"
+            );
+            let t = &r["touch"];
+            assert!(
+                t["refreshed"] == true
+                    && t["same"] == true
+                    && t["dialogs"] == 0
+                    && t["note"] == "Touched",
+                "{engine} {kind}: an action that revalidates the page keeps the island: {t}"
+            );
+            assert_eq!(
+                r["leave"],
+                serde_json::json!({ "dialogs": 0, "guards": 0 }),
+                "{engine} {kind}"
+            );
+        }
+        assert_eq!(
+            v["providers"], 1,
+            "{engine}: the layout island mounts once: {v}"
+        );
+        for kind in ["preactSearch", "realSearch", "nestedSearch"] {
+            let r = &v[kind];
+            assert!(
+                r["same"] == true
+                    && r["focused"] == true
+                    && r["seen"] == "cvx"
+                    && r["server"] == "cvx"
+                    && r["value"] == "cvx"
+                    && r["mounts"] == 1
+                    && r["blurs"] == 0,
+                "{engine} {kind}: router.replace keeps the focused input and shows the new params: {r}"
+            );
+            assert!(
+                r["cleared"] == true && r["clearSeen"] == "",
+                "{engine} {kind}: {r}"
+            );
+        }
+    }
+    s.stop().await;
+}
