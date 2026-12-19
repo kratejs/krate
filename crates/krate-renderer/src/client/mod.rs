@@ -388,13 +388,7 @@ pub fn compile_module_with(
             .diagnostics;
     }
     if diagnostics_out.has_errors() {
-        return Err(diagnostics_out
-            .errors()
-            .map(|e| {
-                Diagnostic::error(format!("{path}: invalid generated module: {}", e.message))
-                    .with_code("KR5004")
-            })
-            .collect());
+        return Err(diagnostics_out.errors().map(invalid_output(path)).collect());
     }
     Ok(ClientModule {
         icon_names,
@@ -505,4 +499,28 @@ fn import_bindings(
         }
     }
     (local, package)
+}
+
+/// The error for client code the compiler generated but cannot parse: an
+/// internal limitation, uncoded with Go's hint as Go's code generator
+/// reports it (KR5004 is the controlled-field lint).
+fn invalid_output(path: &str) -> impl Fn(&oxc_diagnostics::OxcDiagnostic) -> Diagnostic + '_ {
+    move |e| {
+        Diagnostic::error(format!("{path}: invalid generated module: {}", e.message)).with_hint(
+            "this is an internal compiler limitation; please report it with the snippet, and rewrite the construct with plain expressions meanwhile",
+        )
+    }
+}
+
+#[cfg(test)]
+mod invalid_output_tests {
+    // KR5004 is "controlled form field without onChange"; generated code
+    // that does not parse is an internal error with Go's hint instead.
+    #[test]
+    fn invalid_generated_code_is_not_kr5004() {
+        let d = super::invalid_output("a.tsx")(&oxc_diagnostics::OxcDiagnostic::error("bad"));
+        assert!(d.code.is_empty());
+        assert_eq!(d.message, "a.tsx: invalid generated module: bad");
+        assert!(d.hint.starts_with("this is an internal compiler limitation"));
+    }
 }
