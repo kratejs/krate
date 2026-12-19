@@ -808,6 +808,23 @@ async fn serve_isr(
     }
     match isr_render(app, &page, &params, &req, &shell, &key).await {
         Err(e) => unavailable(&e, &page.route),
+        // A render that failed keeps the build-time page, uncached (Go and
+        // the portable server keep the baked body).
+        Ok((r, _)) if r.status >= 500 => {
+            for e in &r.meta.errors {
+                eprintln!("  [krate] render error ({}): {e}", page.route);
+            }
+            let html = shell.baked_page();
+            let body = if req.method == Method::HEAD {
+                Body::empty()
+            } else {
+                Body::full(html)
+            };
+            let mut res = html_response(StatusCode::OK, "private, no-store", body);
+            res.headers_mut()
+                .insert("x-krate-error", HeaderValue::from_static("render"));
+            res
+        }
         Ok((r, _)) if r.status != 200 => status_response(app, &r, &req, &page.route).await,
         Ok((r, window)) => {
             let cache = match window {

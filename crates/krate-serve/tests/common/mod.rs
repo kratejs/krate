@@ -165,6 +165,23 @@ export default function Stream() {
 }
 "#,
     );
+    // A runtime component that fails per request: the page keeps the
+    // component's build-time markup (krate start and the portable server).
+    write(
+        root,
+        "src/components/Flaky.runtime.tsx",
+        "import { getRequestContext } from '@krate/runtime/server';\nexport default function Flaky({ id }: { id: string }) {\n  const ctx = getRequestContext();\n  if (ctx && ctx.headers.get('x-fail')) throw new Error('flaky failed');\n  return <p id={id}>flaky ok</p>;\n}\n",
+    );
+    write(
+        root,
+        "src/pages/flaky.tsx",
+        "// @server\nimport { Suspense } from '@krate/runtime';\nimport Flaky from '../components/Flaky.runtime';\nexport default function Page() { return <main><h1>Flaky</h1><Flaky id=\"flaky\" /><Suspense fallback={<p id=\"wait\">wait</p>}><Flaky id=\"late\" /></Suspense></main>; }\n",
+    );
+    write(
+        root,
+        "src/pages/flaky-isr.tsx",
+        "// @server\nimport Flaky from '../components/Flaky.runtime';\nexport const revalidate = 60;\nexport default function Page() { return <main><h1>Flaky ISR</h1><Flaky id=\"flaky\" /></main>; }\n",
+    );
     // A server page imports runtime components; its interactive part is a
     // client component (Go's composition rule).
     write(

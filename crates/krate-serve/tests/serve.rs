@@ -449,3 +449,37 @@ async fn ppr_caches_runtime_holes() {
     assert!(second.contains("<p id=\"slow\">slow done</p>"));
     s.stop().await;
 }
+
+/// A runtime component that fails keeps its build-time markup: the page
+/// answers 200 with it (the portable server matches, see deploy.rs).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failing_runtime_component_keeps_its_build_time_markup() {
+    if !prerequisites() {
+        return;
+    }
+    let s = Running::start(fixture()).await;
+    let r = get(&s.url("/flaky/"), &[("x-fail", "1")]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let t = r.text();
+    assert!(
+        t.contains("<h1>Flaky</h1>") && t.contains("<p id=\"flaky\">flaky ok</p>"),
+        "{t}"
+    );
+    // An ISR page renders whole: a failure keeps the build-time page,
+    // uncached (as Go and the portable server do).
+    let r = get(&s.url("/flaky-isr/"), &[("x-fail", "1")]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert!(
+        r.text().contains("<p id=\"flaky\">flaky ok</p>"),
+        "{}",
+        r.text()
+    );
+    assert!(r.header("cache-control").contains("no-store"));
+    let again = get(&s.url("/flaky-isr/"), &[]).await;
+    assert_eq!(
+        again.header("x-krate-cache"),
+        "MISS",
+        "the failure was not cached"
+    );
+    s.stop().await;
+}

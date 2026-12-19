@@ -107,6 +107,38 @@ async fn node_target_serves_the_build_with_the_portable_handler() {
     let script = t.rfind("<script type=\"module\"").expect("page script");
     assert!(swap < script, "{t}");
 
+    // A runtime component that fails keeps its build-time markup, as krate
+    // start does, instead of failing the page.
+    let ok = get(&format!("{base}/flaky/"), &[]).await;
+    assert_eq!(ok.status, StatusCode::OK);
+    assert!(
+        ok.text().contains("<p id=\"flaky\">flaky ok</p>"),
+        "{}",
+        ok.text()
+    );
+    let failed = get(&format!("{base}/flaky/"), &[("x-fail", "1")]).await;
+    assert_eq!(failed.status, StatusCode::OK, "{}", failed.text());
+    let t = failed.text();
+    assert!(
+        t.contains("<h1>Flaky</h1>") && t.contains("<p id=\"flaky\">flaky ok</p>"),
+        "{t}"
+    );
+
+    // The same on a page assembled in order (ISR): the failed render is
+    // not cached.
+    let isr = get(&format!("{base}/flaky-isr/"), &[("x-fail", "1")]).await;
+    assert_eq!(isr.status, StatusCode::OK, "{}", isr.text());
+    assert!(
+        isr.text().contains("<p id=\"flaky\">flaky ok</p>"),
+        "{}",
+        isr.text()
+    );
+    assert!(
+        isr.header("cache-control").contains("no-store"),
+        "{:?}",
+        isr.header("cache-control")
+    );
+
     let api = get(&format!("{base}/api/hello?name=node"), &[]).await;
     assert_eq!(api.status, StatusCode::OK);
     assert_eq!(api.text(), r#"{"hello":"node"}"#);

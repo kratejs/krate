@@ -96,6 +96,27 @@ impl Shell {
         })
     }
 
+    /// The build-time document: each hole's build-time content, a runtime
+    /// hole's inside the delimiters the client keeps its markup by.
+    pub fn baked_page(&self) -> String {
+        let mut out = String::with_capacity(self.text.len());
+        for p in &self.parts {
+            match p {
+                Part::Text(r) => out.push_str(&self.text[r.clone()]),
+                Part::Hole { id, fallback, .. } if id == "page" => {
+                    out.push_str(&self.text[fallback.clone()]);
+                }
+                Part::Hole { id, fallback, .. } => {
+                    out.push_str(&format!(
+                        "<!--krate:h:{id}-->{}<!--/krate:h:{id}-->",
+                        &self.text[fallback.clone()]
+                    ));
+                }
+            }
+        }
+        out
+    }
+
     pub fn has_holes(&self) -> bool {
         self.holes().next().is_some()
     }
