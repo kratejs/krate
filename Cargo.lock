@@ -1946,6 +1946,7 @@ name = "krate-cli"
 version = "0.6.0"
 dependencies = [
  "krate-build",
+ "krate-bundler",
  "krate-config",
  "krate-dev",
  "krate-diag",

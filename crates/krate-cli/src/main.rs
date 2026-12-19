@@ -51,6 +51,12 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     };
 
+    if args.iter().skip(1).any(|a| a == "--help" || a == "-h")
+        && let Some(text) = misc::help(cmd)
+    {
+        print!("{text}");
+        return ExitCode::SUCCESS;
+    }
     match cmd {
         "version" | "--version" | "-v" => {
             println!("krate {VERSION} (rust)");

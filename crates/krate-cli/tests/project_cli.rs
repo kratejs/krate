@@ -1,0 +1,153 @@
+//! `krate inspect`, `doctor` and the help of the project commands, as Go
+//! prints them.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn write(root: &Path, rel: &str, body: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, body).unwrap();
+}
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+}
+
+fn krate(dir: &Path, args: &[&str]) -> (i32, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_krate-rs"))
+        .args(args)
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    (out.status.code().unwrap_or(-1), text)
+}
+
+#[test]
+fn help_of_the_project_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    for (cmd, first) in [
+        ("inspect", "Usage: krate inspect [dir] [--json]"),
+        ("doctor", "Usage: krate doctor [dir] [--fix]"),
+        (
+            "clean",
+            "Usage: krate clean [dir] [--dist | --cache | --all]",
+        ),
+        ("info", "Usage: krate info [dir] [--config <path>] [--json]"),
+    ] {
+        let (code, out) = krate(dir.path(), &[cmd, "--help"]);
+        assert_eq!(code, 0, "{cmd}: {out}");
+        assert!(out.starts_with(first), "{cmd}: {out}");
+    }
+}
+
+/// The site graph: dependencies and dependents of each route, its
+/// params, the nearest status pages, the dynamic routes with no page and
+/// the file index.
+#[test]
+fn inspect_prints_the_site_graph() {
+    if !repo()
+        .join("packages/runtime/dist/krate-features.json")
+        .is_file()
+    {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        "src/pages/_layout.tsx",
+        "export default function L({ children }) { return <main>{children}</main>; }\n",
+    );
+    write(
+        root,
+        "src/pages/index.tsx",
+        "import { title } from '../lib/title';\nexport default function H() { return <h1>{title}</h1>; }\n",
+    );
+    write(root, "src/lib/title.ts", "export const title = 'Home';\n");
+    write(
+        root,
+        "src/pages/404.tsx",
+        "export default function N() { return <p>missing</p>; }\n",
+    );
+    // Its params come from a collection with no entries: no page is built.
+    write(
+        root,
+        "src/pages/blog/[slug].tsx",
+        "export function generateStaticParams() { return []; }\nexport const dynamicParams = false;\nexport default function P(props) { return <p>{props.params.slug}</p>; }\n",
+    );
+    write(
+        root,
+        "src/pages/video/[id].tsx",
+        "export function generateStaticParams() { return [{ id: 'a' }]; }\nexport const dynamicParams = true;\nexport default function V(props) { return <p>{props.params.id}</p>; }\n",
+    );
+    let link = root.join("node_modules/@krate/runtime");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(repo().join("packages/runtime"), &link).unwrap();
+    let (code, out) = krate(root, &["inspect", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    let doc: serde_json::Value = serde_json::from_str(&out[out.find('{').unwrap()..]).unwrap();
+    let routes = doc["routes"].as_array().unwrap();
+    let by = |r: &str| {
+        routes
+            .iter()
+            .find(|x| x["route"] == r)
+            .unwrap_or_else(|| panic!("{r}: {out}"))
+    };
+    let home = by("/");
+    assert_eq!(home["notFound"], "src/pages/404.tsx");
+    let deps: Vec<&str> = home["dependencies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|d| d.as_str())
+        .collect();
+    for d in [
+        "src/pages/index.tsx",
+        "src/pages/_layout.tsx",
+        "src/lib/title.ts",
+    ] {
+        assert!(deps.contains(&d), "{deps:?}");
+    }
+    assert_eq!(
+        home["dependents"],
+        serde_json::json!(["src/pages/index.tsx"])
+    );
+    assert_eq!(by("/video/[id]")["params"], serde_json::json!(["id"]));
+    let blog = by("/blog/[slug]");
+    assert_eq!(blog["built"], false);
+    assert_eq!(blog["params"], serde_json::json!(["slug"]));
+    assert_eq!(
+        routes.last().unwrap()["route"],
+        "/blog/[slug]",
+        "unbuilt routes come last"
+    );
+    assert_eq!(
+        doc["segments"],
+        serde_json::json!([{"dir": "/", "notFound": "src/pages/404.tsx"}])
+    );
+    assert_eq!(
+        doc["files"]["src/lib/title.ts"],
+        serde_json::json!(["src/pages/index.tsx"])
+    );
+    let (_, text) = krate(root, &["inspect"]);
+    assert!(
+        text.contains("/blog/[slug]") && text.contains("(unbuilt)"),
+        "{text}"
+    );
+    assert!(text.contains("1 segment page dir(s)"), "{text}");
+    let (_, doctor) = krate(root, &["doctor"]);
+    if doctor.contains("+ node       v") {
+        assert!(
+            doctor.contains("+ node       available (API/SSR sidecar + generateStaticParams)"),
+            "{doctor}"
+        );
+    }
+}

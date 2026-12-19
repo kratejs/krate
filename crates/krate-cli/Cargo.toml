@@ -21,6 +21,7 @@ pagefind = ["krate-build/pagefind"]
 
 [dependencies]
 krate-build.workspace = true
+krate-bundler.workspace = true
 krate-config.workspace = true
 krate-dev.workspace = true
 krate-diag.workspace = true

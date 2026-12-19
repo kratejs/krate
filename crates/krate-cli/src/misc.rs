@@ -1,5 +1,6 @@
 //! The small commands: `explain`, `clean`, `info`, `doctor` and `init`.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -568,6 +569,9 @@ pub fn doctor(argv: &[String]) -> ExitCode {
             "  {C_GRAY}- node{C_RESET}       not found (API/SSR sidecar + generateStaticParams)"
         );
     } else {
+        println!(
+            "  {C_GREEN}+ node{C_RESET}       available (API/SSR sidecar + generateStaticParams)"
+        );
         let major: u32 = node
             .trim_start_matches('v')
             .split('.')
@@ -668,6 +672,28 @@ pub fn doctor(argv: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Go's `--help` text of the project commands.
+pub fn help(cmd: &str) -> Option<&'static str> {
+    Some(match cmd {
+        "info" => {
+            "Usage: krate info [dir] [--config <path>] [--json]\n\nPrint a paste-ready environment report (OS, Go, Node, package manager, @krate versions, config summary) for bug reports.\n"
+        }
+        "doctor" => {
+            "Usage: krate doctor [dir] [--fix]\n\nPrint a diagnostic summary of the project and toolchain.\n  --fix   Repair what it can: an older @krate/core than this binary, a missing .gitignore entry, a stale .krate cache\n"
+        }
+        "inspect" => {
+            "Usage: krate inspect [dir] [--json]\n\nBuild the site and print its model (routes, sources, modes, deps, outputs).\n"
+        }
+        "clean" => {
+            "Usage: krate clean [dir] [--dist | --cache | --all]\n\nRemove build output (dist) and the compiler cache (.krate/cache), and print the space freed.\n  --dist    Remove only the build output directory\n  --cache   Remove only the compiler cache (.krate/cache)\n  --all     Remove the build output and the whole .krate directory (types, logs, cache)\n"
+        }
+        "explain" => {
+            "Usage: krate explain <code> [--json]\n\nPrint the cause, the fix and a docs link for a diagnostic code, e.g. krate explain KR7110.\n"
+        }
+        _ => return None,
+    })
+}
+
 /// `krate init`: provided by the @krate/core npm wrapper (create-krate-app).
 pub fn init(cmd: &str) -> ExitCode {
     eprintln!("{C_YELLOW}`krate {cmd}` is provided by the @krate/core npm wrapper.{C_RESET}");
@@ -701,6 +727,78 @@ pub fn inspect(argv: &[String]) -> ExitCode {
         }
     };
     let out = builder.out_dir();
+    let pages_dir = builder.pages_dir();
+    let rel = |p: &str| -> String {
+        let path = Path::new(p);
+        let abs = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            root.join(path)
+        };
+        match abs.strip_prefix(&root) {
+            Ok(r) if !r.starts_with("..") => r.to_string_lossy().replace('\\', "/"),
+            _ => p.replace('\\', "/"),
+        }
+    };
+    // Status pages (not-found, error, forbidden, unauthorized) by their
+    // URL directory, and each file's dependent pages (Go's site graph).
+    let mut segments: BTreeMap<String, BTreeMap<&'static str, String>> = BTreeMap::new();
+    for r in &report.routes {
+        if let krate_build::routes::PageKind::Status(code) = r.kind {
+            let key = match code {
+                404 => "notFound",
+                500 => "error",
+                403 => "forbidden",
+                401 => "unauthorized",
+                _ => continue,
+            };
+            let dir = format!("/{}", r.path.trim_matches('/'));
+            segments.entry(dir).or_default().insert(key, rel(&r.source));
+        }
+    }
+    let status_for = |source: &str| -> BTreeMap<&'static str, String> {
+        let abs = root.join(source);
+        let dir = abs.parent().unwrap_or(&abs);
+        let url = krate_bundler::metadata::url_dir(&pages_dir, dir);
+        let mut found = BTreeMap::new();
+        let mut cur = format!("/{url}");
+        loop {
+            if let Some(s) = segments.get(&cur) {
+                for (k, v) in s {
+                    found.entry(*k).or_insert_with(|| v.clone());
+                }
+            }
+            if cur == "/" {
+                break;
+            }
+            cur = match cur.rsplit_once('/') {
+                Some(("", _)) | None => "/".into(),
+                Some((head, _)) => head.to_owned(),
+            };
+        }
+        found
+    };
+    let mut files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for p in &report.app.pages {
+        let Some(r) = report.routes.iter().find(|r| r.html_file == p.html_file) else {
+            continue;
+        };
+        for i in &p.inputs {
+            files.entry(rel(i)).or_default().insert(r.source.clone());
+        }
+    }
+    let params_of = |pattern: &str| -> Vec<String> {
+        pattern
+            .split('/')
+            .filter_map(|s| s.strip_prefix('[')?.strip_suffix(']'))
+            .map(|s| {
+                s.trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .trim_start_matches("...")
+                    .to_owned()
+            })
+            .collect()
+    };
     let mut routes = Vec::new();
     for r in report
         .routes
@@ -719,35 +817,116 @@ pub fn inspect(argv: &[String]) -> ExitCode {
             outputs.extend(b.scripts.iter().cloned());
             outputs.extend(b.stylesheets.iter().cloned());
         }
-        let bytes = std::fs::metadata(out.join(&r.html_file)).map_or(0, |m| m.len());
+        let bytes: u64 = outputs
+            .iter()
+            .filter_map(|o| std::fs::metadata(out.join(o)).ok())
+            .map(|m| m.len())
+            .sum();
         let route = r.path.trim_end_matches('/');
+        let route = if route.is_empty() { "/" } else { route };
         let mut v = serde_json::Map::new();
-        v.insert(
-            "route".into(),
-            (if route.is_empty() { "/" } else { route }).into(),
-        );
+        v.insert("route".into(), route.into());
         v.insert("source".into(), r.source.clone().into());
         v.insert("mode".into(), r.mode.clone().into());
+        if r.template {
+            v.insert("params".into(), params_of(route).into());
+        }
         v.insert("built".into(), true.into());
+        for (k, src) in status_for(&r.source) {
+            v.insert(k.into(), src.into());
+        }
+        if let Some(b) = built {
+            let deps: Vec<String> = b.inputs.iter().map(|i| rel(i)).collect();
+            v.insert("dependencies".into(), deps.into());
+        }
+        if let Some(d) = files.get(&r.source) {
+            v.insert(
+                "dependents".into(),
+                d.iter().cloned().collect::<Vec<_>>().into(),
+            );
+        }
         v.insert("outputs".into(), outputs.into());
         v.insert("bytes".into(), bytes.into());
         routes.push(serde_json::Value::Object(v));
     }
-    routes.sort_by(|a, b| a["route"].as_str().cmp(&b["route"].as_str()));
+    // Dynamic routes with no page built (no listed params and no fallback).
+    let scan = krate_build::routes::scan(&pages_dir);
+    for f in scan.routes.iter().filter(|f| f.is_dynamic()) {
+        let source = rel(&f.source.to_string_lossy());
+        if routes
+            .iter()
+            .any(|r| r["source"] == source.as_str() && r.get("params").is_some())
+        {
+            continue;
+        }
+        let mut v = serde_json::Map::new();
+        v.insert("route".into(), f.pattern.clone().into());
+        v.insert("source".into(), source.clone().into());
+        v.insert("mode".into(), "ssg".into());
+        v.insert("params".into(), params_of(&f.pattern).into());
+        v.insert("built".into(), false.into());
+        for (k, src) in status_for(&source) {
+            v.insert(k.into(), src.into());
+        }
+        if let Some(d) = files.get(&source) {
+            v.insert(
+                "dependents".into(),
+                d.iter().cloned().collect::<Vec<_>>().into(),
+            );
+        }
+        routes.push(serde_json::Value::Object(v));
+    }
+    routes.sort_by(|a, b| {
+        (a["built"] == false, a["route"].as_str()).cmp(&(b["built"] == false, b["route"].as_str()))
+    });
+    let segs: Vec<serde_json::Value> = segments
+        .iter()
+        .map(|(dir, pages)| {
+            let mut m = serde_json::Map::new();
+            m.insert("dir".into(), dir.clone().into());
+            for (k, v) in pages {
+                m.insert((*k).into(), v.clone().into());
+            }
+            serde_json::Value::Object(m)
+        })
+        .collect();
     if json_out {
-        let doc = serde_json::json!({ "root": ".", "routes": routes });
+        let mut doc = serde_json::json!({ "root": ".", "routes": routes });
+        if !segs.is_empty() {
+            doc["segments"] = segs.into();
+        }
+        if !files.is_empty() {
+            doc["files"] = serde_json::to_value(&files).unwrap_or_default();
+        }
         println!("{}", serde_json::to_string_pretty(&doc).unwrap_or_default());
         return ExitCode::SUCCESS;
     }
     println!("{C_BOLD}{C_CYAN}  {}{C_RESET}", root.display());
     println!("  {} route(s)\n", routes.len());
     for r in &routes {
+        let unbuilt = if r["built"] == false {
+            " (unbuilt)"
+        } else {
+            ""
+        };
         println!(
-            "  {:<7} {:<44} {}",
+            "  {:<7} {:<44} {}{unbuilt}",
             r["mode"].as_str().unwrap_or(""),
             r["route"].as_str().unwrap_or(""),
             r["source"].as_str().unwrap_or("")
         );
+    }
+    if !segs.is_empty() {
+        println!("\n  {} segment page dir(s)\n", segs.len());
+        for (dir, pages) in &segments {
+            for (k, src) in pages {
+                let label = match *k {
+                    "notFound" => "not-found",
+                    other => other,
+                };
+                println!("  {label} {dir:<36} {src}");
+            }
+        }
     }
     ExitCode::SUCCESS
 }
