@@ -3,7 +3,9 @@
 //! list row without a key (KR6001), an effect without a dependency array
 //! (KR2002), a plain `<a href>` or `<img src>` that misses the base path
 //! (KR7144), event and form-control props React warns about (KR5001,
-//! KR5002, KR5004 to KR5007) and a component tag that names nothing.
+//! KR5002, KR5004 to KR5007), hook dependency problems (KR2001 to
+//! KR2006), content props with children (KR8032), empty boolean
+//! attributes (KR8361) and a component tag that names nothing.
 
 use krate_diag::{Diagnostic, Severity};
 use oxc_allocator::Allocator;
@@ -36,6 +38,10 @@ struct Cx<'s> {
 
 impl Cx<'_> {
     fn warn(&mut self, at: Span, code: &str, msg: String, hint: &str) {
+        self.report(at, code, msg, hint, Severity::Warning);
+    }
+
+    fn report(&mut self, at: Span, code: &str, msg: String, hint: &str, severity: Severity) {
         let offset = (at.start as usize).min(self.source.len());
         let line_start = self.source[..offset].rfind('\n').map_or(0, |i| i + 1);
         let line_end = self.source[offset..]
@@ -51,7 +57,7 @@ impl Cx<'_> {
             hint,
             &self.source[line_start..line_end],
         )
-        .with_severity(Severity::Warning);
+        .with_severity(severity);
         if !code.is_empty() {
             d = d.with_code(code);
         }
@@ -61,7 +67,7 @@ impl Cx<'_> {
 
 /// The warnings of one module. `base_path` is the site's ("" for none).
 pub fn module(path: &str, source: &str, base_path: &str) -> Vec<Diagnostic> {
-    if !source.contains('<') && !source.contains("Effect") {
+    if !source.contains('<') && !source.contains("use") {
         return Vec::new();
     }
     let Ok(st) = SourceType::from_path(path) else {
@@ -83,8 +89,10 @@ pub fn module(path: &str, source: &str, base_path: &str) -> Vec<Diagnostic> {
     };
     for node in semantic.nodes().iter() {
         match node.kind() {
+            AstKind::JSXElement(el) => content_props(&mut cx, el),
             AstKind::JSXOpeningElement(o) => {
                 events_and_forms(&mut cx, o);
+                empty_boolean_attrs(&mut cx, o);
                 duplicate_attrs(&mut cx, o);
                 base_path_url(&mut cx, o, base_path);
                 unresolved_tag(&mut cx, o, &semantic);
@@ -449,23 +457,220 @@ fn react_api<'a>(callee: &'a Expression<'a>, semantic: &Semantic<'_>) -> Option<
     from_react.then_some(name)
 }
 
+/// A dependency argument React treats as omitted (undefined or null).
+fn no_deps(e: Option<&Expression<'_>>) -> bool {
+    match e.map(bare) {
+        None => true,
+        Some(Expression::Identifier(i)) => i.name == "undefined" || i.name == "null",
+        Some(Expression::NullLiteral(_)) => true,
+        _ => false,
+    }
+}
+
+/// A dependency argument that can never be an array.
+fn non_array(e: &Expression<'_>) -> bool {
+    !no_deps(Some(e))
+        && matches!(
+            bare(e),
+            Expression::StringLiteral(_)
+                | Expression::NumericLiteral(_)
+                | Expression::BooleanLiteral(_)
+                | Expression::BigIntLiteral(_)
+                | Expression::RegExpLiteral(_)
+                | Expression::ObjectExpression(_)
+                | Expression::ArrowFunctionExpression(_)
+                | Expression::TemplateLiteral(_)
+        )
+}
+
+/// Go's React hook warnings: effects, memos and callbacks without a
+/// usable dependency array (KR2002, KR2004, KR2005), a dependency
+/// argument that is not an array (KR2006) or a binding that is not an
+/// array literal (KR2001), and an async effect callback (KR2003).
 fn effect_deps(cx: &mut Cx<'_>, c: &CallExpression<'_>, semantic: &Semantic<'_>) {
     let Some(api) = react_api(&c.callee, semantic) else {
         return;
     };
-    if !matches!(api, "useEffect" | "useLayoutEffect" | "useInsertionEffect")
-        || c.arguments.len() != 1
-    {
+    let effect = matches!(api, "useEffect" | "useLayoutEffect" | "useInsertionEffect");
+    if !effect && !matches!(api, "useMemo" | "useCallback") || c.arguments.is_empty() {
         return;
     }
-    cx.warn(
-        c.span,
-        "KR2002",
-        format!(
-            "{api} has no dependency array; it re-runs after commits that change this component's state or props"
+    let arg = |i: usize| c.arguments.get(i).and_then(Argument::as_expression);
+    if effect
+        && let Some(Expression::ArrowFunctionExpression(f)) = arg(0).map(bare)
+        && f.r#async
+    {
+        cx.warn(
+            f.span,
+            "KR2003",
+            format!("{api} callback is async; the Promise it returns is not a cleanup function"),
+            &format!(
+                "call an async function inside the effect instead: {api}(() => {{ load(); return cleanup; }}, deps)"
+            ),
+        );
+    }
+    let deps = arg(1);
+    let usable = match deps {
+        Some(d) if non_array(d) => {
+            cx.warn(
+                d.span(),
+                "KR2006",
+                format!("{api} dependency argument is not an array; it is ignored"),
+                "pass an array such as [a, b], or omit the argument",
+            );
+            false
+        }
+        d => !no_deps(d),
+    };
+    if usable {
+        if let Some(Expression::Identifier(id)) = deps.map(bare)
+            && !fixed_array(deps.unwrap(), semantic)
+        {
+            let name = id.name.as_str();
+            cx.warn(
+                id.span,
+                "KR2001",
+                format!(
+                    "{api} dependency array `{name}` is not an array literal in this component; it is compared at run time but a captured array never changes"
+                ),
+                &format!(
+                    "write the dependencies inline, e.g. {api}(fn, [a, b]), or declare `const {name} = [a, b]` in the component body"
+                ),
+            );
+        }
+        return;
+    }
+    match api {
+        "useMemo" if c.arguments.len() == 1 => cx.warn(
+            c.span,
+            "KR2005",
+            "useMemo has no dependency array; it recomputes when a signal it reads changes".into(),
+            "pass the dependencies explicitly, e.g. useMemo(fn, [a, b])",
         ),
-        &format!("pass the dependencies explicitly, e.g. {api}(fn, [a, b]), or [] to run once after mount"),
-    );
+        "useMemo" => {}
+        "useCallback" => cx.warn(
+            c.span,
+            "KR2004",
+            "useCallback has no dependency array; the callback keeps one identity for the component's lifetime".into(),
+            "pass the dependencies the callback reads, e.g. useCallback(fn, [a, b])",
+        ),
+        _ => cx.warn(
+            c.span,
+            "KR2002",
+            format!(
+                "{api} has no dependency array; it re-runs after commits that change this component's state or props"
+            ),
+            &format!(
+                "pass the dependencies explicitly, e.g. {api}(fn, [a, b]), or [] to run once after mount"
+            ),
+        ),
+    }
+}
+
+/// KR8032: `innerHTML` or `textContent` replaces an element's content, so
+/// an element with both one of them and children is an error.
+fn content_props(cx: &mut Cx<'_>, el: &JSXElement<'_>) {
+    let JSXElementName::Identifier(tag) = &el.opening_element.name else {
+        return;
+    };
+    if !tag.name.starts_with(|c: char| c.is_ascii_lowercase()) {
+        return;
+    }
+    let meaningful = el.children.iter().any(|c| match c {
+        JSXChild::Text(t) => {
+            let v = t.value.as_str();
+            !(v.trim().is_empty() && (v.is_empty() || v.contains(['\n', '\r'])))
+        }
+        _ => true,
+    });
+    if !meaningful {
+        return;
+    }
+    for a in &el.opening_element.attributes {
+        let JSXAttributeItem::Attribute(a) = a else {
+            continue;
+        };
+        let Some(n) = a.name.as_identifier() else {
+            continue;
+        };
+        let name = n.name.as_str();
+        if a.value.is_some() && matches!(name, "innerHTML" | "textContent") {
+            cx.report(
+                a.span,
+                "KR8032",
+                format!("<{}> has both {name} and children", tag.name),
+                &format!(
+                    "keep one: {name} replaces the element's content, so remove the children or the prop"
+                ),
+                Severity::Error,
+            );
+            return;
+        }
+    }
+}
+
+/// KR8361: a boolean attribute set to the empty string, which React
+/// treats as false.
+fn empty_boolean_attrs(cx: &mut Cx<'_>, o: &JSXOpeningElement<'_>) {
+    let JSXElementName::Identifier(tag) = &o.name else {
+        return;
+    };
+    let tag = tag.name.as_str();
+    if !tag.starts_with(|c: char| c.is_ascii_lowercase()) || tag.contains('-') {
+        return;
+    }
+    let boolean = |name: &str| {
+        matches!(
+            krate_ir::dom::attr_spec(tag, name),
+            Some((_, krate_ir::dom::AttrRule::Boolean))
+        )
+    };
+    let empty = |e: &Expression<'_>| matches!(bare(e), Expression::StringLiteral(s) if s.value.is_empty());
+    for a in &o.attributes {
+        let mut found: Vec<(String, Span)> = Vec::new();
+        match a {
+            JSXAttributeItem::Attribute(at) => {
+                let Some(n) = at.name.as_identifier() else {
+                    continue;
+                };
+                let is_empty = match &at.value {
+                    Some(JSXAttributeValue::StringLiteral(s)) => s.value.is_empty(),
+                    v => attr_expr(v.as_ref()).is_some_and(empty),
+                };
+                if is_empty && boolean(n.name.as_str()) {
+                    found.push((n.name.to_string(), at.span));
+                }
+            }
+            JSXAttributeItem::SpreadAttribute(sp) => {
+                let Expression::ObjectExpression(obj) = bare(&sp.argument) else {
+                    continue;
+                };
+                for p in &obj.properties {
+                    // Plain keys only: Go skips computed keys and methods
+                    // (methods are their own variant here).
+                    if let ObjectPropertyKind::ObjectProperty(p) = p
+                        && let PropertyKey::StaticIdentifier(key) = &p.key
+                        && empty(&p.value)
+                        && boolean(key.name.as_str())
+                    {
+                        found.push((key.name.to_string(), sp.span));
+                    }
+                }
+            }
+        }
+        for (name, at) in found {
+            cx.warn(
+                at,
+                "KR8361",
+                format!(
+                    "`{name}` on <{tag}> is an empty string, which a boolean attribute treats as false, so it is left out"
+                ),
+                &format!(
+                    "write `{name}` or `{name}={{true}}` to set it, or `{name}={{false}}` to leave it out without this warning"
+                ),
+            );
+        }
+    }
 }
 
 /// Whether an array expression is fixed at build time: a literal array,
@@ -624,5 +829,70 @@ export default function P(props) {
         assert_eq!(hint("can switch"), "use false instead of undefined so the field stays controlled");
         assert_eq!(warn("KR5007"), 1, "{got:#?}");
         assert!(got.contains(&"KR5007:10:24 onChange never fires on a contentEditable <p>".to_owned()), "{got:#?}");
+    }
+
+    // Go's react_effects.go hook warnings.
+    #[test]
+    fn hook_dependencies() {
+        let src = r#"import { useEffect, useMemo, useCallback } from 'react';
+const shared = [1];
+export function C(props) {
+  const local = [props.a];
+  useEffect(async () => {}, []);
+  useEffect(() => {}, 'x');
+  useMemo(() => 1);
+  useCallback(() => 1);
+  useCallback(() => 1, undefined);
+  useEffect(() => {}, props.deps);
+  useEffect(() => {}, local);
+  useEffect(() => {}, shared);
+  useMemo(() => 2, [props.a]);
+  return null;
+}"#;
+        let got = codes(src, "");
+        let n = |p: &str| got.iter().filter(|c| c.starts_with(p)).count();
+        assert!(got.contains(&"KR2003:5:13 useEffect callback is async; the Promise it returns is not a cleanup function".to_owned()), "{got:#?}");
+        assert!(got.contains(&"KR2006:6:23 useEffect dependency argument is not an array; it is ignored".to_owned()), "{got:#?}");
+        assert_eq!(n("KR2002"), 1, "{got:#?}");
+        assert!(got.contains(&"KR2005:7:3 useMemo has no dependency array; it recomputes when a signal it reads changes".to_owned()), "{got:#?}");
+        assert_eq!(n("KR2004"), 2, "{got:#?}");
+        // A binding Go cannot inline as an array literal; local and module
+        // constants holding one are fine, member reads run each time.
+        assert_eq!(n("KR2001"), 0, "{got:#?}");
+        let src2 = "import { useEffect } from 'react';\nexport function C(props) {\n  const d = props.deps;\n  useEffect(() => {}, d);\n  return null;\n}";
+        assert_eq!(
+            codes(src2, ""),
+            ["KR2001:4:23 useEffect dependency array `d` is not an array literal in this component; it is compared at run time but a captured array never changes"]
+        );
+    }
+
+    // Go's inner_html_prop.go (error) and jsxdupattrs.go empty booleans.
+    #[test]
+    fn content_props_and_empty_booleans() {
+        let src = r#"export const A = (p) => <main>
+  <div innerHTML={p.h}>x</div>
+  <div innerHTML={p.h}>
+  </div>
+  <p textContent={p.t}>{p.t}</p>
+  <Comp textContent={p.t}>x</Comp>
+  <div inert="" hidden={""} title="" {...{ open: "" }} />
+</main>;"#;
+        let d = module("p.tsx", src, "");
+        let errs: Vec<_> = d
+            .iter()
+            .filter(|d| !d.is_warning())
+            .map(|d| format!("{}:{}:{} {}", d.code, d.line, d.col, d.message))
+            .collect();
+        assert_eq!(
+            errs,
+            [
+                "KR8032:2:8 <div> has both innerHTML and children",
+                "KR8032:5:6 <p> has both textContent and children"
+            ]
+        );
+        let got = codes(src, "");
+        let empty: Vec<_> = got.iter().filter(|c| c.starts_with("KR8361")).collect();
+        assert_eq!(empty.len(), 3, "{got:#?}");
+        assert!(got.contains(&"KR8361:7:8 `inert` on <div> is an empty string, which a boolean attribute treats as false, so it is left out".to_owned()), "{got:#?}");
     }
 }
