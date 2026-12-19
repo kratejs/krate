@@ -121,10 +121,12 @@ pub(crate) fn head_part(
     compiler: &ClientCompiler,
     hosts: Option<&dyn crate::sources::HostProvider>,
     env: &BTreeMap<String, String>,
+    node: Option<(PathBuf, PathBuf)>,
 ) -> Option<String> {
     let script = ScriptEnv {
         resolver: Some(std::sync::Arc::new(tiers.resolver().clone())),
         env: env.clone().into_iter().collect(),
+        node,
     };
     let mut acc = Merged::default();
     let mut any = false;

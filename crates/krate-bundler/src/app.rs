@@ -1927,6 +1927,7 @@ fn compile_page(
         compiler,
         hosts,
         &cfg.script_env,
+        Some((cfg.root.clone(), cfg.runtime_dist.clone())),
     ) {
         heads.insert(heads.len().min(1), meta);
         head = heads.concat();

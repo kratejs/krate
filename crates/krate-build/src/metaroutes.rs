@@ -289,7 +289,7 @@ fn evaluate(cx: &Context<'_>, f: &RouteFile, body: &str) -> Result<Value, String
         Err(e) => e.to_string(),
     };
     // What only Node provides: fetch and the Node built-ins QuickJS lacks.
-    if !needs_node(&err) {
+    if !krate_bundler::node_eval::needs_node(&err) {
         return Err(err);
     }
     let node = krate_bundler::node_eval::NodeEval {
@@ -305,15 +305,6 @@ fn evaluate(cx: &Context<'_>, f: &RouteFile, body: &str) -> Result<Value, String
     );
     node.run(&dir, &src)
         .map_err(|e| format!("{e} (after the embedded engine failed: {err})"))
-}
-
-/// Whether an embedded engine failure is one Node would not have.
-pub fn needs_node(err: &str) -> bool {
-    err.contains("fetch is not defined")
-        || err.contains("'fetch' is not defined")
-        || err.contains("is not supported by the embedded")
-        || err.contains("node:")
-        || err.contains("Node built-in")
 }
 
 /// The ImageResponse the build reads (the tree, not a rendered body), the

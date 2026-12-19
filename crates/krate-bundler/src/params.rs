@@ -190,7 +190,54 @@ impl Evaluation<'_> {
         } else if let Some(v) = statically(None) {
             return Ok(v);
         }
-        script_eval(page, None, &js, self.hosts, self.script).map_err(|e| js_error.unwrap_or(e))
+        let err = match script_eval(page, None, &js, self.hosts, self.script) {
+            Ok(v) => return Ok(v),
+            Err(e) => js_error.unwrap_or(e),
+        };
+        match &self.script.node {
+            Some((root, runtime_dist)) if crate::node_eval::needs_node(&err) => self
+                .node_eval(root, runtime_dist, slice.as_ref(), &js)
+                .map_err(|e| format!("{e} (on Node, after the embedded engine failed: {err})")),
+            _ => Err(err),
+        }
+    }
+
+    /// The export evaluated on Node (of the slice when there is one).
+    fn node_eval(
+        &self,
+        root: &Path,
+        runtime_dist: &Path,
+        slice: Option<&crate::slice::ModuleSlice>,
+        js: &str,
+    ) -> Result<serde_json::Value, String> {
+        let target = slice.map_or(self.page, |s| s.path.as_path());
+        let dir = target.parent().unwrap_or(root);
+        let mut source = format!(
+            "import * as mod from {:?};\nexport default async function run() {{ return await {js}; }}\n",
+            target.to_string_lossy()
+        );
+        if let Some(s) = slice {
+            // The slice is a module of its own, beside the page.
+            source = format!(
+                "import * as mod from \"./{}\";\nexport default async function run() {{ return await {js}; }}\n",
+                s.path.file_name().unwrap_or_default().to_string_lossy()
+            );
+            std::fs::write(&s.path, &s.source).map_err(|e| e.to_string())?;
+        }
+        let env: std::collections::BTreeMap<String, String> =
+            self.script.env.clone().into_iter().collect();
+        let out = crate::node_eval::NodeEval {
+            root,
+            runtime_dist,
+            tiers: None,
+            env: &env,
+            bundler: &crate::RolldownBundler,
+        }
+        .run(dir, &source);
+        if let Some(s) = slice {
+            let _ = std::fs::remove_file(&s.path);
+        }
+        out
     }
 }
 
@@ -200,6 +247,10 @@ impl Evaluation<'_> {
 pub struct ScriptEnv {
     pub env: std::collections::HashMap<String, String>,
     pub resolver: Option<std::sync::Arc<krate_frontend::Resolver>>,
+    /// The project root and runtime, for a module the embedded engine
+    /// cannot run (it fetches or needs a Node built-in): it then runs on
+    /// Node, as in Go. None leaves such a module unevaluated.
+    pub node: Option<(std::path::PathBuf, std::path::PathBuf)>,
 }
 
 /// Evaluates `generateStaticParams` with the static evaluator: of the
@@ -376,6 +427,7 @@ pub fn static_params_for(
     let script = ScriptEnv {
         env: cfg.script_env.clone().into_iter().collect(),
         resolver: Some(std::sync::Arc::new(cfg.resolver.clone())),
+        node: Some((cfg.root.clone(), cfg.runtime_dist.clone())),
     };
     static_params(page, &tiers, &compiler, cfg.hosts.as_deref(), &script)
 }

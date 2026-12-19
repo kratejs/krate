@@ -1711,3 +1711,47 @@ fn unexposed_env_reads_warn() {
     );
     assert!(read(&root, "dist/env/index.html").contains("<p>Site</p>"));
 }
+
+/// generateStaticParams and generateMetadata that the embedded engine
+/// cannot run (they call fetch) run on Node, as Go falls back to Node.
+#[test]
+fn build_time_exports_that_fetch_run_on_node() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    if !krate_bundler::node_eval::available() {
+        require_e2e();
+        return;
+    }
+    let root = project("fetch-params");
+    link_runtime(&root);
+    write(
+        &root,
+        "src/pages/items/[id].tsx",
+        r#"const LIST = "data:application/json,%5B%7B%22id%22%3A%22one%22%7D%2C%7B%22id%22%3A%22two%22%7D%5D";
+export async function generateStaticParams() {
+  const res = await fetch(LIST);
+  return await res.json();
+}
+export async function generateMetadata({ params }) {
+  const res = await fetch("data:text/plain,Item%20" + params.id);
+  return { title: await res.text() };
+}
+export default function Item(props: { params: { id: string } }) { return <h1>{props.params.id}</h1>; }
+"#,
+    );
+    builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let one = read(&root, "dist/items/one/index.html");
+    assert!(one.contains("<h1>one</h1>"), "{one}");
+    assert!(one.contains("<title>Item one | Example</title>"), "{one}");
+    assert!(root.join("dist/items/two/index.html").is_file());
+    assert!(!root.join("src/pages/items").read_dir().unwrap().any(|e| {
+        e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("__krate")
+    }));
+}

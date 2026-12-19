@@ -28,6 +28,16 @@ pub fn available() -> bool {
     })
 }
 
+/// Whether an embedded engine failure is one Node would not have: the
+/// module calls `fetch` or loads a Node built-in QuickJS does not provide.
+pub fn needs_node(err: &str) -> bool {
+    err.contains("fetch is not defined")
+        || err.contains("'fetch' is not defined")
+        || err.contains("which the embedded config runtime does not provide")
+        || err.contains("node:")
+        || err.contains("Node built-in")
+}
+
 /// What a Node evaluation needs.
 pub struct NodeEval<'a> {
     pub root: &'a Path,
