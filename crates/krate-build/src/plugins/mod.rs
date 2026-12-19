@@ -220,11 +220,13 @@ impl HookCtx for ParseCtx {
     fn pages(&self) -> Vec<String> {
         vec![self.page.clone()]
     }
+    /// An `ast` result replaces the program the next plugin sees.
     fn apply(&mut self, out: &HookOutput) -> Result<(), String> {
-        if out.ast.is_some() {
-            return Err(
-                "returning an edited AST from AfterParse is not supported by krate-rs".into(),
-            );
+        if let Some(ast) = &out.ast {
+            if ast.get("kind").and_then(|k| k.as_str()) != Some("Program") {
+                return Err("decoding edited AST: astjson: document is not a Program".into());
+            }
+            self.program = Some(ast.clone());
         }
         Ok(())
     }

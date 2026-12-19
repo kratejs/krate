@@ -44,7 +44,7 @@ pub mod routes;
 pub mod site;
 pub mod summary;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -583,6 +583,11 @@ impl Builder {
             body_end: BTreeMap::new(),
             plugins: plugin_run.clone(),
         });
+        if let Some(run) = plugin_run.as_ref().filter(|r| r.host.has("AfterParse")) {
+            let t = Instant::now();
+            after_parse(run, &planned, &mut app);
+            timings.push(("after-parse", t.elapsed()));
+        }
         app.out_dir = staging.clone();
         app.publish = false;
         app.pages = Some(planned.iter().map(|p| p.page.clone()).collect());
@@ -1688,10 +1693,6 @@ struct Hooks {
 }
 
 impl PageHooks for Hooks {
-    fn parsed(&self, page: &Page) {
-        self.parsed_hook(page);
-    }
-
     fn rendered(
         &self,
         page: &Page,
@@ -1777,11 +1778,44 @@ impl PageHooks for Hooks {
     }
 }
 
-impl Hooks {
-    fn parsed_hook(&self, page: &Page) {
-        if let Some(run) = &self.plugins {
-            run.parsed(&page.source);
+/// Runs AfterParse once per page module and puts the sources printed from
+/// edited AST documents in front of the build's other module sources, so
+/// every reader of the page (planning, tiers, the client compiler) sees
+/// the edit.
+fn after_parse(run: &plugins::PageRun, planned: &[PlannedPage], app: &mut AppConfig) {
+    use rayon::prelude::*;
+    let inner = app.module_source.clone();
+    let sources: BTreeSet<&Path> = planned.iter().map(|p| p.page.source.as_path()).collect();
+    let edits: BTreeMap<String, String> = sources
+        .into_par_iter()
+        .filter_map(|src| {
+            let key = src.to_string_lossy().into_owned();
+            let text = match inner.as_ref().and_then(|m| m.load(&key)) {
+                Some(Ok(t)) => t,
+                Some(Err(_)) => return None,
+                None => std::fs::read_to_string(src).ok()?,
+            };
+            run.parsed(src, &text).map(|s| (key, s))
+        })
+        .collect();
+    if !edits.is_empty() {
+        app.module_source = Some(Arc::new(EditedSources { edits, inner }));
+    }
+}
+
+/// Page sources AfterParse edited, over the build's other module sources.
+#[derive(Debug)]
+struct EditedSources {
+    edits: BTreeMap<String, String>,
+    inner: Option<Arc<dyn krate_bundler::ModuleSource>>,
+}
+
+impl krate_bundler::ModuleSource for EditedSources {
+    fn load(&self, path: &str) -> Option<Result<String, Vec<Diagnostic>>> {
+        if let Some(s) = self.edits.get(path) {
+            return Some(Ok(s.clone()));
         }
+        self.inner.as_ref()?.load(path)
     }
 }
 

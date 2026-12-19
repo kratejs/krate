@@ -1341,3 +1341,63 @@ fn page_metadata_merges_with_layouts() {
     assert!(post.contains("<title>Post one - Example</title>"), "{post}");
     assert!(post.contains("content=\"Layout description\""), "{post}");
 }
+
+/// An AfterParse plugin gets the page's AST document and an edited one
+/// replaces the page: the static HTML and the hydrated page both carry
+/// the edit. A document that is not a program fails the build.
+#[test]
+fn after_parse_edits_the_page_through_its_ast_document() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("after-parse");
+    link_runtime(&root);
+    write(
+        &root,
+        "plugins/rename/index.js",
+        r#"function walk(n) {
+  if (Array.isArray(n)) { n.forEach(walk); return; }
+  if (!n || typeof n !== "object") return;
+  if (n.kind === "JSXText" && n.value === "Not found") n.value = "Nothing here";
+  for (const k in n) walk(n[k]);
+}
+export default { hooks: { AfterParse(ctx) {
+  if (!ctx.program || ctx.program.kind !== "Program") throw new Error("no program");
+  if (ctx.page.endsWith("index.tsx")) return {};
+  walk(ctx.program);
+  return { ast: ctx.program };
+} } };
+"#,
+    );
+    let mut cfg = config(&root);
+    cfg.plugins.push(krate_config::PluginConfig {
+        name: "rename".into(),
+        module: "plugins/rename".into(),
+        ..Default::default()
+    });
+    Builder::for_project(&root, cfg.clone())
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let missing = read(&root, "dist/404.html");
+    assert!(missing.contains("Nothing here"), "{missing}");
+    assert!(!missing.contains("Not found"), "{missing}");
+    let home = read(&root, "dist/index.html");
+    assert!(home.contains("<button>1</button>"), "{home}");
+
+    write(
+        &root,
+        "plugins/rename/index.js",
+        "export default { hooks: { AfterParse() { return { ast: { kind: \"Identifier\" } }; } } };\n",
+    );
+    let err = Builder::for_project(&root, cfg)
+        .build(&BuildOptions::default())
+        .expect_err("a document that is not a program fails the build");
+    assert!(
+        err.diagnostics
+            .iter()
+            .any(|d| d.message.contains("document is not a Program")),
+        "{:#?}",
+        err.diagnostics
+    );
+}

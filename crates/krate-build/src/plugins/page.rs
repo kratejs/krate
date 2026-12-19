@@ -97,17 +97,43 @@ impl PageRun {
             .collect()
     }
 
-    /// AfterParse, before the page's module compiles.
-    pub fn parsed(&self, source: &Path) {
+    /// AfterParse over a page module's source (Go hands the plugins the
+    /// parsed program as its AST document). Returns the source printed
+    /// from the document when a plugin returned an edited one; None keeps
+    /// the page as it is. A source that does not parse gets no hook: the
+    /// build reports its syntax errors.
+    pub fn parsed(&self, source: &Path, text: &str) -> Option<String> {
         if !self.host.has("AfterParse") {
-            return;
+            return None;
         }
+        let alloc = oxc_allocator::Allocator::default();
+        let st = oxc_span::SourceType::from_path(source)
+            .unwrap_or_else(|_| oxc_span::SourceType::tsx())
+            .with_jsx(true);
+        let ret = oxc_parser::Parser::new(&alloc, text, st).parse();
+        if ret
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == oxc_diagnostics::Severity::Error)
+        {
+            return None;
+        }
+        let doc = krate_frontend::astdoc::encode_program(&ret.program, text);
         let mut ctx = ParseCtx {
             page: source.to_string_lossy().into_owned(),
-            program: None,
+            program: Some(doc.clone()),
         };
         if let Err(e) = self.host.after_parse(&mut ctx) {
             self.failed("AfterParse", source, &e);
+            return None;
+        }
+        let edited = ctx.program.filter(|p| *p != doc)?;
+        match edited_source(&edited, st) {
+            Ok(src) => Some(src),
+            Err(e) => {
+                self.failed("AfterParse", source, &format!("decoding edited AST: {e}"));
+                None
+            }
         }
     }
 
@@ -241,6 +267,21 @@ impl PageRun {
             }
         }
     }
+}
+
+/// The source of an edited AST document, checked to parse.
+fn edited_source(doc: &serde_json::Value, st: oxc_span::SourceType) -> Result<String, String> {
+    let src = krate_frontend::astprint::print_program(doc)?;
+    let alloc = oxc_allocator::Allocator::default();
+    let ret = oxc_parser::Parser::new(&alloc, &src, st).parse();
+    if let Some(e) = ret
+        .diagnostics
+        .iter()
+        .find(|d| d.severity == oxc_diagnostics::Severity::Error)
+    {
+        return Err(format!("the edited program does not parse: {e}"));
+    }
+    Ok(src)
 }
 
 #[cfg(test)]

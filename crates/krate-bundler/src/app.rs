@@ -236,9 +236,6 @@ pub trait PageHooks: Send + Sync + std::fmt::Debug {
     /// The HTML document of a page.
     fn document(&self, page: &Page, doc: &Document<'_>) -> String;
 
-    /// Called before a page's module compiles (plugins' AfterParse).
-    fn parsed(&self, _page: &Page) {}
-
     /// The page's own HTML, before its layouts wrap it (plugins'
     /// AfterRender, and AfterMarkdownParse for Markdown pages): it may
     /// replace `html`, and returns head markup and stylesheets to add.
@@ -1706,9 +1703,6 @@ fn compile_page(
     let mut loading_html = String::new();
     let mut plugin_styles = Vec::new();
     if let Some(entry) = entry {
-        if let Some(h) = hooks {
-            h.parsed(page);
-        }
         let m = set.get(entry);
         let route = krate_frontend::graph::route_exports(m.program, m.source, m.path);
         per_request = route.render_mode.0 != krate_frontend::graph::RenderMode::Ssg;

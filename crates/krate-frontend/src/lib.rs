@@ -6,6 +6,7 @@
 //! internal/bundler and internal/build.
 
 pub mod astdoc;
+pub mod astprint;
 pub mod graph;
 pub mod parse;
 pub mod print;

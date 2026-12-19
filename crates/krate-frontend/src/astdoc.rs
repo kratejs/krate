@@ -385,7 +385,8 @@ impl Encoder<'_> {
                     return;
                 }
                 let mut m = self.export_base(e.span.start);
-                m["starReexport"] = json!(e.exported.is_none());
+                // Go marks `export * as ns` a star re-export too.
+                m["starReexport"] = json!(true);
                 m["namespace"] = json!(
                     e.exported
                         .as_ref()

@@ -1865,6 +1865,7 @@ dependencies = [
  "krate-markdown",
  "krate-renderer",
  "oxc_allocator",
+ "oxc_diagnostics",
  "oxc_parser",
  "oxc_resolver",
  "oxc_span",
