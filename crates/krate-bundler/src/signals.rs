@@ -121,6 +121,8 @@ impl Markup<'_> {
                 &self.source[el.opening_element.span.end as usize..close.span.start as usize];
             let mut attrs = String::new();
             let mut classes = String::new();
+            // A class written as an expression, kept beside the trigger's.
+            let mut class_expr: Option<&str> = None;
             for attr in &el.opening_element.attributes {
                 if let JSXAttributeItem::SpreadAttribute(sp) = attr
                     && self.analysis.is_stack_spread(&sp.argument)
@@ -133,9 +135,18 @@ impl Markup<'_> {
                     match id.name.as_str() {
                         "onClick" | "type" => continue,
                         "class" | "className" => {
-                            if let Some(JSXAttributeValue::StringLiteral(s)) = &a.value {
-                                classes =
-                                    krate_diag::escape::html(s.value.as_str().unwrap_or_default());
+                            match &a.value {
+                                Some(JSXAttributeValue::StringLiteral(s)) => {
+                                    classes = krate_diag::escape::html(
+                                        s.value.as_str().unwrap_or_default(),
+                                    );
+                                }
+                                Some(JSXAttributeValue::ExpressionContainer(c)) => {
+                                    if let Some(e) = c.expression.as_expression() {
+                                        class_expr = Some(e.span().source_text(self.source));
+                                    }
+                                }
+                                _ => {}
                             }
                             continue;
                         }
@@ -153,9 +164,11 @@ impl Markup<'_> {
                 } else {
                     format!("{classes} {class}")
                 };
-                format!(
-                    r#"<label{attrs} class="{class}" htmlFor={{{token}+{target:?}}}>{body}</label>"#
-                )
+                let class = match class_expr {
+                    Some(e) => format!("class={{[({e}), {class:?}].filter(Boolean).join(\" \")}}"),
+                    None => format!("class=\"{class}\""),
+                };
+                format!(r#"<label{attrs} {class} htmlFor={{{token}+{target:?}}}>{body}</label>"#)
             };
             let replacement = match t.stack_action.as_str() {
                 dir @ ("inc" | "dec") => {
@@ -901,6 +914,25 @@ function Toggle(){const [on,set]=createCSSToggle(false);return <div><button onCl
         let provider = r#"import { createCSSChoice } from '@krate/runtime';
 function Root(){ const tab = createCSSChoice(''); return <Ctx.Provider value={tab}><div/></Ctx.Provider>; }"#;
         assert!(lower("page.tsx", provider).is_none());
+    }
+    #[test]
+    fn a_trigger_keeps_a_class_written_as_an_expression() {
+        // The Toggle component's button: its own class must survive
+        // becoming the scope's label.
+        let page = r#"import {createCSSToggle} from '@krate/runtime';
+function Toggle(props){const [on,set]=createCSSToggle(false);return <button class={"krate-toggle" + (props.class ? " " + props.class : "")} data-size="md" onClick={()=>set(!on())}>{props.children}</button>}"#;
+        let (text, _) = lower("page.tsx", page).unwrap();
+        assert!(
+            text.contains(r#"class={[("krate-toggle" + (props.class ? " " + props.class : "")), "#),
+            "{text}"
+        );
+        assert!(text.contains(r#".filter(Boolean).join(" ")}"#), "{text}");
+        let literal = page.replace(
+            r#"class={"krate-toggle" + (props.class ? " " + props.class : "")}"#,
+            r#"class="krate-toggle""#,
+        );
+        let (text, _) = lower("page.tsx", &literal).unwrap();
+        assert!(text.contains(r#"class="krate-toggle krc"#), "{text}");
     }
     #[test]
     fn a_stack_in_spread_form() {

@@ -30,6 +30,32 @@ fn tsx_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// The spans of regions whose initial value the build did not know.
+fn unknown_spans(nodes: krate_ir::ir::Nodes<'_>) -> Vec<oxc_span::Span> {
+    use krate_ir::ir::{AttrValue, Initial};
+    let mut out = Vec::new();
+    walk(nodes, &mut |n| match n {
+        Node::Element(e) => {
+            for a in e.attrs {
+                if let AttrValue::Dynamic(d) = a.value
+                    && d.initial == Initial::Unknown
+                {
+                    out.push(d.region.span);
+                }
+            }
+            for s in e.spreads {
+                out.push(s.region.span);
+            }
+        }
+        Node::DynText(t) if t.initial == Initial::Unknown => out.push(t.region.span),
+        Node::DynChild(d) if matches!(d.initial, Initial::Unknown) => out.push(d.region.span),
+        Node::Cond(c) if c.taken == Initial::Unknown => out.push(c.region.span),
+        Node::List(l) if matches!(l.items, Initial::Unknown) => out.push(l.region.span),
+        _ => {}
+    });
+    out
+}
+
 #[derive(Default)]
 struct Counts {
     files: usize,
@@ -112,6 +138,23 @@ fn smoke_real_sources() {
                 }
             } else if page.unresolved > 0 || page.instances.iter().any(|i| i.partial) {
                 c.partial += 1;
+                if std::env::var_os("SMOKE_VERBOSE").is_some() {
+                    // What the build left to the browser, by source text.
+                    for span in unknown_spans(page.root) {
+                        let text: String = src
+                            .get(span.start as usize..span.end as usize)
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        println!(
+                            "{rel}:{}: <{}> unknown: {}",
+                            module.line_of(span.start),
+                            module.components.get(comp.id).name,
+                            text.chars().take(100).collect::<String>()
+                        );
+                    }
+                }
             } else {
                 c.full += 1;
             }
