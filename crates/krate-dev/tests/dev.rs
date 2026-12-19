@@ -1385,3 +1385,96 @@ async fn a_docs_edit_drops_only_the_pages_it_changes() {
     assert_eq!(dev.builds().await, builds + 1);
     dev.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn go_api_routes_run_in_a_go_host() {
+    if !prerequisites() {
+        return;
+    }
+    if std::process::Command::new("go")
+        .arg("version")
+        .output()
+        .is_err()
+    {
+        if std::env::var("KRATE_REQUIRE_E2E").is_ok_and(|v| v == "1") {
+            panic!("KRATE_REQUIRE_E2E=1: go is missing");
+        }
+        eprintln!("skipped: go is not installed");
+        return;
+    }
+    let route = |msg: &str| {
+        format!(
+            "package api\n\nimport (\n\t\"net/http\"\n\n\t\"github.com/kratejs/krate/packages/compiler/goext/runtime\"\n)\n\nfunc GET(w http.ResponseWriter, r *http.Request) {{\n\truntime.WriteJSON(w, 200, map[string]string{{\"msg\": \"{msg}\"}})\n}}\n"
+        )
+    };
+    let dir = project(&[
+        (
+            "src/pages/index.tsx",
+            "export default function Home() { return <main><h1>home</h1></main>; }\n",
+        ),
+        ("src/api/hello.go", &route("v1")),
+        (
+            "src/api/users/[id].go",
+            "package api\n\nimport \"net/http\"\n\nfunc Handler(w http.ResponseWriter, r *http.Request) {\n\tw.Write([]byte(r.Method + \" \" + r.PathValue(\"id\")))\n}\n",
+        ),
+    ]);
+    let dev = Dev::start(dir.path(), false).await;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dev.root.join(".krate/goapi-routes.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        manifest["routes"],
+        serde_json::json!([
+            { "method": "GET", "path": "/api/hello" },
+            { "method": "", "path": "/api/users/{id}" },
+        ])
+    );
+    let r = get(dev.addr, "/api/hello", &[]).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.body.trim(), r#"{"msg":"v1"}"#);
+    let r = post(dev.addr, "/api/users/42", &[], "").await;
+    assert_eq!(r.body, "POST 42");
+    // A method the Go route does not define: 405 with Allow, as Go.
+    let r = post(dev.addr, "/api/hello", &[], "").await;
+    assert_eq!(r.status, 405);
+    assert_eq!(r.header("allow"), Some("GET, HEAD, OPTIONS"));
+    // An edit compiles the host again and restarts it in place.
+    write(&dev.root, "src/api/hello.go", &route("v2"));
+    assert!(
+        eventually(Duration::from_secs(120), || async {
+            get(dev.addr, "/api/hello", &[]).await.body.contains("v2")
+        })
+        .await
+    );
+    // A compile error is reported, and the last good host keeps serving.
+    write(
+        &dev.root,
+        "src/api/hello.go",
+        "package api\n\nfunc GET( {\n",
+    );
+    assert!(
+        eventually(Duration::from_secs(120), || async {
+            dev.state().await["serverErrors"]
+                .as_array()
+                .is_some_and(|e| !e.is_empty())
+        })
+        .await
+    );
+    assert!(get(dev.addr, "/api/hello", &[]).await.body.contains("v2"));
+    // The overlay restarts the Go host.
+    let r = post(
+        dev.addr,
+        "/__krate/dev/action",
+        &[("content-type", "application/json")],
+        r#"{"action":"restart-sidecar","target":"go"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert!(
+        eventually(WAIT, || async {
+            get(dev.addr, "/api/users/7", &[]).await.body == "GET 7"
+        })
+        .await
+    );
+    dev.stop().await;
+}

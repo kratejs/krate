@@ -600,6 +600,35 @@ fn routes(inner: &Inner) -> serde_json::Value {
             serde_json::json!({ "pattern": pattern, "source": source, "kind": "api", "paths": paths })
         })
         .collect();
+    // Go API routes, from the Go host's manifest (Go's goRoutes).
+    let mut go: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for r in krate_build::goapi::load_manifest(root).unwrap_or_default() {
+        let methods = go.entry(r.path.clone()).or_default();
+        if !r.method.is_empty() {
+            methods.push(r.method);
+        }
+    }
+    for (pattern, mut methods) in go {
+        methods.sort();
+        // Go routes take precedence over a JS route of the same path.
+        if let Some(e) = api.iter_mut().find(|e| e["pattern"] == pattern.as_str()) {
+            e["methods"] = methods.into();
+            if let Some(m) = e.as_object_mut() {
+                m.remove("source");
+            }
+            continue;
+        }
+        let paths: Vec<String> = if pattern.contains('{') || is_dynamic(&pattern) {
+            Vec::new()
+        } else {
+            vec![pattern.clone()]
+        };
+        let mut e = serde_json::json!({ "pattern": pattern, "kind": "api", "paths": paths });
+        if !methods.is_empty() {
+            e["methods"] = methods.into();
+        }
+        api.push(e);
+    }
     api.sort_by(|a, b| a["pattern"].as_str().cmp(&b["pattern"].as_str()));
     pages.extend(api);
     serde_json::Value::Array(pages)
@@ -830,6 +859,7 @@ async fn action(inner: &Arc<Inner>, req: &serde_json::Value) -> Response {
         "restart-sidecar" => match req["target"].as_str().unwrap_or("") {
             // One sidecar runs every request-time page and API route.
             "ssr" | "api" if inner.restart_sidecar() => accepted(),
+            "go" if inner.restart_go().await => accepted(),
             "ssr" | "api" | "go" => error(StatusCode::CONFLICT, "that sidecar is not running"),
             _ => error(StatusCode::BAD_REQUEST, "target must be ssr, api or go"),
         },

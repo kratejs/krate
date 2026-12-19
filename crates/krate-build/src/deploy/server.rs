@@ -56,6 +56,11 @@ pub struct ServerPlan {
     pub warnings: Vec<String>,
 }
 
+/// Go's refusal of Go API routes on a portable server target.
+fn go_api_problem(target: &str) -> String {
+    format!("Go API routes (src/api/*.go) need the Go runtime and cannot run on {target}")
+}
+
 /// What a project uses that the portable handler cannot run.
 pub fn problems(cfg: &Config, target: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -527,7 +532,10 @@ pub fn build_server_bundle(
             SERVER_TARGETS.join(", ")
         ));
     }
-    let probs = problems(cfg, target);
+    let mut probs = problems(cfg, target);
+    if crate::goapi::manifest_path(root).is_file() {
+        probs.insert(0, go_api_problem(target));
+    }
     if !probs.is_empty() {
         return Err(format!(
             "this project cannot be deployed to {target}:\n  - {}\n  Deploy with `krate deploy --target docker` (or run `krate start` on a host with the krate binary), or pass --static-only to publish only the static pages",
@@ -1507,6 +1515,25 @@ fn emit_cloudflare(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn go_api_routes_are_refused_like_go() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(t.path().join(".krate")).unwrap();
+        std::fs::write(
+            crate::goapi::manifest_path(t.path()),
+            r#"{"routes":[{"method":"GET","path":"/api/test"}]}"#,
+        )
+        .unwrap();
+        let cfg = Config::default_for(t.path());
+        let err = build_server_bundle(t.path(), &cfg, t.path(), "node")
+            .err()
+            .expect("refused");
+        assert!(
+            err.contains("Go API routes (src/api/*.go) need the Go runtime and cannot run on node"),
+            "{err}"
+        );
+    }
 
     #[test]
     fn shells_become_regions() {

@@ -212,6 +212,11 @@ pub trait Site: Send + Sync + 'static {
         None
     }
 
+    /// The log sink of another server process, by its log source (`go`).
+    fn sidecar_log_for(&self, _src: &str) -> Option<crate::sidecar::LogSink> {
+        None
+    }
+
     /// Whether the server starts the JavaScript sidecar.
     fn needs_sidecar(&self) -> bool {
         !self.pages().is_empty()

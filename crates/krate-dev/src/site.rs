@@ -1095,6 +1095,88 @@ impl Inner {
         self.hub.reload(None, false);
     }
 
+    /// Go compile errors: shown in every tab until a build succeeds.
+    pub(crate) fn set_go_errors(&self, d: Vec<Diagnostic>) {
+        let err = serde_json::json!({
+            "kind": "server",
+            "source": "Go API",
+            "message": d.first().map_or_else(String::new, |x| x.message.clone()),
+            "detail": d.iter().map(diag_line).collect::<Vec<_>>().join("\n"),
+        });
+        self.hub.server_error("go", err);
+        self.hub.send(
+            Kind::BuildError,
+            serde_json::json!({ "diagnostics": diag_json(&d, &self.session) }),
+            |_| true,
+        );
+    }
+
+    /// A `.go` file changed: the Go host is compiled again (Go's
+    /// BuildAllGoAPI) and, when it built, restarted with the new routes.
+    pub(crate) async fn go_changed(self: &Arc<Self>) {
+        self.hub
+            .log("krate", "  Compiling changed Go API routes...", false);
+        let root = self.session.root().to_path_buf();
+        let cfg = self.session.config().clone();
+        let res = tokio::task::spawn_blocking(move || krate_build::goapi::build(&root, &cfg)).await;
+        match res {
+            Ok(Ok(built)) => {
+                self.hub.clear_server_error("go");
+                let Some(app) = self.app.get().and_then(std::sync::Weak::upgrade) else {
+                    return;
+                };
+                match (&app.go, built) {
+                    (Some(g), Some(_)) => match g.restart().await {
+                        Ok(n) => self.hub.log(
+                            "krate",
+                            &format!("  * Go API sidecar restarted ({n} routes)"),
+                            false,
+                        ),
+                        Err(e) => self.hub.log("go", &format!("  ! Go API: {e}"), true),
+                    },
+                    (None, Some(_)) => {
+                        // The first Go route: the server starts its host.
+                        let _ = self.restart.send(true);
+                    }
+                    (Some(g), None) => g.stop().await,
+                    (None, None) => {}
+                }
+                self.hub.reload(None, false);
+            }
+            Ok(Err(d)) => {
+                self.hub.log(
+                    "krate",
+                    &format!("  {C_RED}Go API Compilation Error{C_RESET}"),
+                    true,
+                );
+                for x in &d {
+                    self.hub
+                        .log("krate", &format!("    {}", diag_line(x)), true);
+                }
+                self.set_go_errors(d);
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// Restarts the Go API host (restart-sidecar `go`); false when there
+    /// is none.
+    pub(crate) async fn restart_go(&self) -> bool {
+        let Some(app) = self.app.get().and_then(std::sync::Weak::upgrade) else {
+            return false;
+        };
+        let Some(g) = app.go.clone() else {
+            return false;
+        };
+        let hub = self.hub.clone();
+        tokio::spawn(async move {
+            if let Err(e) = g.restart().await {
+                hub.log("go", &format!("  ! Go API: {e}"), true);
+            }
+        });
+        true
+    }
+
     async fn rebuild_server_routes(self: &Arc<Self>) {
         let session = self.session.clone();
         let res = tokio::task::spawn_blocking(move || session.build_server_routes()).await;
@@ -1700,10 +1782,15 @@ impl Site for DevSite {
     /// The sidecar's lines reach the overlay's log panel as `ssr` (Go's
     /// attachSidecarOutput); the terminal and dev log get them as before.
     fn sidecar_log(&self) -> Option<krate_serve::sidecar::LogSink> {
+        self.sidecar_log_for("ssr")
+    }
+
+    fn sidecar_log_for(&self, src: &str) -> Option<krate_serve::sidecar::LogSink> {
         let hub = Arc::downgrade(&self.0.hub);
+        let src = src.to_owned();
         Some(Arc::new(move |text: &str, stderr: bool| {
             match hub.upgrade() {
-                Some(h) => h.log("ssr", text, stderr),
+                Some(h) => h.log(&src, text, stderr),
                 None if stderr => eprintln!("{text}"),
                 None => println!("{text}"),
             }

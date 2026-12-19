@@ -31,6 +31,7 @@ pub mod deploy;
 pub mod dev;
 pub mod docs;
 pub mod document;
+pub mod goapi;
 pub mod icons;
 pub mod images;
 pub mod markdown;
@@ -501,6 +502,18 @@ impl Builder {
             self.run_build_hooks(h, &scan.routes, &mut route_files, &mut diagnostics);
         }
         timings.push(("content", t.elapsed()));
+        // Go API routes: the Go host is compiled before the pages, as in Go.
+        let t = Instant::now();
+        match goapi::build(&self.root, &self.config) {
+            Ok(Some(b)) => eprintln!(
+                "  > Go host {} route(s) -> {}",
+                b.routes,
+                self.rel(&b.binary)
+            ),
+            Ok(None) => {}
+            Err(d) => return Err(d.into()),
+        }
+        timings.push(("go host", t.elapsed()));
         let t = Instant::now();
         diagnostics.extend(unsupported_config(&self.config, &self.root));
         if self.config.sourcemap {

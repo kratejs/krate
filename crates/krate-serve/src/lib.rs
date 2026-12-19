@@ -12,6 +12,7 @@ pub mod body;
 pub mod compress;
 pub mod cors;
 pub mod files;
+pub mod goapi;
 pub mod isr;
 pub mod rediscache;
 pub mod render;

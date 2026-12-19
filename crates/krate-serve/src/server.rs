@@ -81,6 +81,8 @@ pub struct App {
     /// How to start it (an error when `ssr.ssrRuntime` is invalid).
     sidecar_config: Result<SidecarConfig, String>,
     sidecar_start: std::sync::Mutex<()>,
+    /// The Go API host (`src/api/*.go`), when the project has one.
+    pub go: Option<crate::goapi::GoHost>,
     pub isr: IsrCache,
     /// `ppr`: how long rendered runtime holes are cached.
     pub ppr: Option<Duration>,
@@ -278,6 +280,13 @@ impl Server {
                 }),
             })
         })();
+        // The Go API host gets the sidecar's variables (revalidation host
+        // and secret) as Go gives it the server env.
+        let go_env = sidecar_config
+            .as_ref()
+            .map(|c| c.env.clone())
+            .unwrap_or_default();
+        let go = crate::goapi::GoHost::start(&opts.root, go_env, site.sidecar_log_for("go")).await;
         let sidecar = std::sync::OnceLock::new();
         if needs_sidecar {
             let sc = Sidecar::start(sidecar_config.clone()?)
@@ -321,6 +330,7 @@ impl Server {
             sidecar,
             sidecar_config,
             sidecar_start: std::sync::Mutex::new(()),
+            go,
             isr: IsrCache::new(max_entries, max_bytes),
             ppr: cfg.ppr.then(|| {
                 Duration::from_secs(if cfg.ppr_revalidate > 0 {
@@ -424,6 +434,9 @@ impl Server {
         internal_task.abort();
         if let Some(t) = &self.bus_task {
             t.abort();
+        }
+        if let Some(g) = &self.app.go {
+            g.stop().await;
         }
         if let Some(sc) = self.app.sidecar.get() {
             sc.stop(Duration::from_secs(3)).await;
@@ -1071,6 +1084,31 @@ async fn dispatch_page(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Res
         return r;
     }
     if path.starts_with("/api/") || path == "/api" {
+        // Go API routes come first (Go's precedence), then a Go-only path
+        // answers the methods it does not define with 405 and Allow.
+        if let Some(g) = &app.go {
+            if g.matches(ctx.method.as_str(), &path) {
+                let pq = if ctx.query.is_empty() {
+                    ctx.path.clone()
+                } else {
+                    format!("{}?{}", ctx.path, ctx.query)
+                };
+                return g
+                    .proxy(
+                        &ctx.method,
+                        &pq,
+                        &ctx.headers,
+                        Body::limited(incoming, app.max_body),
+                    )
+                    .await;
+            }
+            if app.site.server().api_route(&path).is_none()
+                && let Some(allowed) = g.allowed(&path)
+                && let Some(r) = crate::goapi::method_response(&ctx.method, &allowed)
+            {
+                return r;
+            }
+        }
         if let Some((route, bundle, params)) = app.site.server().api_route(&path) {
             let budget = app
                 .site

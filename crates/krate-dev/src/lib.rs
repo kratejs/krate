@@ -289,6 +289,24 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             tp.elapsed()
         );
     }
+    // Go API routes: the Go host is compiled before the server starts it,
+    // as `krate dev` in Go does; a failure is shown and fixed by an edit.
+    let go_errors = if krate_build::goapi::has_sources(&root, &opts.config) {
+        let (r, c) = (root.clone(), opts.config.clone());
+        match tokio::task::spawn_blocking(move || krate_build::goapi::build(&r, &c)).await {
+            Ok(Ok(_)) => Vec::new(),
+            Ok(Err(d)) => {
+                eprintln!("  {C_RED}Go API Compilation Error{C_RESET}");
+                for x in &d {
+                    eprintln!("    {}", site::diag_line(x));
+                }
+                d
+            }
+            Err(e) => return Err(format!("building the Go API routes: {e}")),
+        }
+    } else {
+        Vec::new()
+    };
     let hub = Arc::new(hub::Hub::default());
     let slots = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 8));
     let site = DevSite::new(
@@ -350,6 +368,9 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
         }
     };
     site.attach(srv.app());
+    if !go_errors.is_empty() {
+        site.inner().set_go_errors(go_errors);
+    }
     let addr = srv.local_addr();
     let shown = if host == "0.0.0.0" || host == "127.0.0.1" {
         "localhost".to_owned()
@@ -401,6 +422,14 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             if inner.verbose {
                 println!("  changed: {:?}", batch.paths);
             }
+            // A Go API source: the host is compiled again and restarted.
+            if batch
+                .paths
+                .iter()
+                .any(|p| p.extension().is_some_and(|e| e == "go"))
+            {
+                inner.go_changed().await;
+            }
             if let Some(name) = batch.paths.iter().find_map(|p| restart_trigger(&root, p)) {
                 let _ = restart_tx.send(name);
                 continue;
@@ -408,7 +437,10 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             // A new or removed API route or middleware changes the routes
             // the server was started with.
             if batch.paths.iter().any(|p| {
-                (p.starts_with(&api_dir) && (p.exists() != api_files.contains(p)))
+                // Go sources are the Go host's (handled above), not routes
+                // of the JS sidecar.
+                let js = !p.extension().is_some_and(|e| e == "go");
+                (js && p.starts_with(&api_dir) && (p.exists() != api_files.contains(p)))
                     || (api_files.contains(p) && !p.exists())
                     || (is_middleware(&root, p) && p.exists() != api_files.contains(p))
             }) {
