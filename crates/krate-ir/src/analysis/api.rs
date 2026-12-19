@@ -45,11 +45,11 @@ pub enum Api {
     /// `__krateCssScope`: the markup helpers of a scope whose parts are in
     /// other components (added by the bundler's rewrite).
     KrateCssScope,
-    ClassNames,
+    /// `clsx`, `twMerge`, `cn` and `cva`, folded natively.
+    ClassHelper(ClassHelper),
     Children,
     CloneElement,
     JsxFactory,
-    ClassVariants,
     /// `createMemo`, `krateDerived`.
     CreateMemo,
     /// `createEffect`, `onMount`, `onCleanup`, `createRenderEffect`.
@@ -107,8 +107,10 @@ impl Api {
             "createCSSFlags" if krate => Api::CreateCssFlags,
             "__krateCssScope" if krate => Api::KrateCssScope,
             "Slot" if krate => Api::Slot,
-            "cn" if krate => Api::ClassNames,
-            "cva" if krate => Api::ClassVariants,
+            "cn" if krate => Api::ClassHelper(ClassHelper::Cn),
+            "cva" if krate => Api::ClassHelper(ClassHelper::Cva),
+            "clsx" if krate => Api::ClassHelper(ClassHelper::Clsx),
+            "twMerge" if krate => Api::ClassHelper(ClassHelper::TwMerge),
             "createSignal" if krate => Api::CreateSignal,
             "createCSSChoice" | "createCSSGroup" | "createCSSToggle" | "createCSSRange"
                 if krate =>
@@ -151,6 +153,49 @@ impl Api {
                     | Api::UseTransition
                     | Api::UseImperativeHandle
             )
+    }
+}
+
+/// A class-name helper the build folds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ClassHelper {
+    /// clsx's join of class values.
+    Clsx,
+    /// twMerge of the joined values.
+    TwMerge,
+    /// `twMerge(clsx(..))`.
+    Cn,
+    /// The Krate runtime's `cva` (the result is merged).
+    Cva,
+    /// class-variance-authority's `cva` (the result is joined).
+    NpmCva,
+}
+
+impl ClassHelper {
+    /// The helper an import from a package or project module binds.
+    /// The packages' own exports are recognized by name; a project's
+    /// `cn` (shadcn/ui's `twMerge(clsx(..))` in `lib/utils`), `clsx` and
+    /// `twMerge` by the name they are imported as, as the Go compiler
+    /// folds them.
+    pub fn of_import(source: &str, imported: Imported<'_>) -> Option<ClassHelper> {
+        let name = match imported {
+            Imported::Named(n) => n,
+            Imported::Default if matches!(source, "clsx" | "clsx/lite") => "clsx",
+            _ => return None,
+        };
+        Some(match (source, name) {
+            ("clsx" | "clsx/lite", "clsx") => ClassHelper::Clsx,
+            ("tailwind-merge", "twMerge") => ClassHelper::TwMerge,
+            ("class-variance-authority", "cva") => ClassHelper::NpmCva,
+            ("class-variance-authority", "cx") => ClassHelper::Clsx,
+            ("clsx" | "clsx/lite" | "tailwind-merge" | "class-variance-authority", _) => {
+                return None;
+            }
+            (_, "cn") => ClassHelper::Cn,
+            (_, "clsx") => ClassHelper::Clsx,
+            (_, "twMerge") => ClassHelper::TwMerge,
+            _ => return None,
+        })
     }
 }
 
@@ -208,7 +253,9 @@ impl Import<'_> {
             return Some(Api::JsxFactory);
         }
         match (self.library, self.imported) {
-            (Library::Other, _) => None,
+            (Library::Other, imported) => {
+                ClassHelper::of_import(self.source, imported).map(Api::ClassHelper)
+            }
             (lib, Imported::Named(n)) => Api::by_name(n, lib == Library::Krate),
             _ => None,
         }

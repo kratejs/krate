@@ -85,7 +85,6 @@ pub(crate) struct Provided<'a> {
 /// State shared by the host functions and the lowering of one page.
 #[derive(Default)]
 pub(crate) struct HostState<'a> {
-    classes: class_helpers::Cache,
     /// The instance whose body or JSX is being lowered.
     pub current: Option<InstanceId>,
     pub cells: Vec<Cell<'a>>,
@@ -324,13 +323,7 @@ impl<'a> ApiFn<'a> {
                 Ok(v)
             }
             Api::CloneElement | Api::JsxFactory => elements::element(self, cx, args),
-            Api::ClassNames => {
-                class_helpers::evaluate(&self.state.borrow().classes, cx, "cn", args)
-            }
-            Api::ClassVariants => Ok(cx.host_function(Rc::new(class_helpers::Variants(
-                args.to_vec(),
-                self.state.borrow().classes.clone(),
-            )))),
+            Api::ClassHelper(h) => class_helpers::Helper(h).call(cx, args),
             Api::KrateCssScope => css_scope::decorate(&self.state, cx, args),
             // Rendered as a tag (see `lower_slot`); called directly it is not known.
             Api::Slot => Ok(Value::Unknown),
@@ -570,6 +563,7 @@ impl<'a> HostFunction<'a> for ContextRead<'a> {
 }
 
 mod class_helpers;
+mod class_merge;
 mod css_scope;
 pub use css_scope::CssScopeUse;
 mod elements;
@@ -674,6 +668,8 @@ pub(crate) const NAMESPACE_APIS: &[&str] = &[
     "Suspense",
     "cn",
     "cva",
+    "clsx",
+    "twMerge",
     "createSignal",
     "createCSSChoice",
     "createCSSGroup",

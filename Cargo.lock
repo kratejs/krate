@@ -2097,6 +2097,7 @@ dependencies = [
  "oxc_span",
  "oxc_syntax",
  "rayon",
+ "regex",
  "rustc-hash",
  "scraper",
  "serde_json",
