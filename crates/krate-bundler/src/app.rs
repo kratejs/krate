@@ -506,6 +506,17 @@ pub struct BuiltPage {
     pub inputs: Vec<String>,
 }
 
+#[cfg(test)]
+#[test]
+fn hydration_markers_are_stripped_and_other_comments_kept() {
+    assert_eq!(
+        strip_hydration_markers(
+            "<main><!--k:s0;1--><h1>a</h1><!--/k:s0;1--><!--krate:plugin--><!--k:3:row-1-->b<!--/k:3:row-1--><!-- note --></main>"
+        ),
+        "<main><h1>a</h1><!--krate:plugin-->b<!-- note --></main>"
+    );
+}
+
 /// Whether a module renders a `<Suspense>` element.
 fn uses_suspense(program: &oxc_ast::ast::Program<'_>) -> bool {
     use oxc_ast_visit::Visit;
@@ -1972,6 +1983,11 @@ fn compile_page(
     inputs.extend(tiers.local_inputs(imported));
     inputs.sort();
     inputs.dedup();
+    // A page that loads no script has no reader for hydration markers:
+    // Go writes none there, and the bytes would only weigh on the page.
+    if client_static && uses.is_empty() && holes.is_empty() && !request_time {
+        body = strip_hydration_markers(&body);
+    }
     CompiledPage {
         inputs,
         reached: reached
@@ -2006,6 +2022,32 @@ fn compile_page(
             Vec::new()
         },
     }
+}
+
+/// `html` without the region and list markers of hydration
+/// (`<!--k:s0;1-->`, `<!--/k:3:key-->`).
+fn strip_hydration_markers(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find("<!--") {
+        let after = &rest[at + 4..];
+        let marker = after.strip_prefix('/').unwrap_or(after);
+        if let Some(body) = marker.strip_prefix("k:")
+            && let Some(end) = body.find("-->")
+            && body[..end]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_;:-.".contains(&b))
+        {
+            out.push_str(&rest[..at]);
+            let consumed = at + 4 + (after.len() - marker.len()) + 2 + end + 3;
+            rest = &rest[consumed..];
+            continue;
+        }
+        out.push_str(&rest[..at + 4]);
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The component class of a module, as Go classifies it: a `@server`,

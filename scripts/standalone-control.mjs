@@ -1,5 +1,9 @@
 // Compare two local CLI binaries without a desktop app or external services.
-// node scripts/standalone-control.mjs <reference> <candidate> [report.json]
+// node scripts/standalone-control.mjs <reference> <candidate> [report.json] [--semantic]
+//
+// By default the emitted files must be byte-identical. With --semantic the
+// candidate may emit other bytes and hashed names (a different compiler)
+// but must keep the meaning and must not grow; see semantic-compare.mjs.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -7,8 +11,11 @@ import { cpSync, existsSync, mkdtempSync, realpathSync, mkdirSync, readFileSync,
 import { stripVTControlCharacters } from 'node:util';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
+import { compareStage, readTree } from './semantic-compare.mjs';
 
-const [before, after, report] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const semantic = argv.includes('--semantic');
+const [before, after, report] = argv.filter(a => a !== '--semantic');
 if (!before || !after) throw new Error('Supply a reference binary and a candidate binary.');
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'krate-control-')));
 const results = [];
@@ -73,7 +80,8 @@ function execute(cli, dir, stage, command, invalid) {
   for (const file of ['src/krate-content.d.ts', 'src/krate-env.d.ts']) {
     if (existsSync(join(dir,file))) files[file] = sha(readFileSync(join(dir,file)));
   }
-  return {stage,ms,status:r.status,inputs,files,messages};
+  const blobs = semantic ? readTree(dir, ['dist', 'src/krate-content.d.ts', 'src/krate-env.d.ts']) : undefined;
+  return {stage,ms,status:r.status,inputs,files,messages,blobs};
 }
 // The original CLI printed this warning at the end of "/" with severity
 // off. The corrected default counts it and sorts it before seo/og. Only
@@ -111,7 +119,10 @@ function run(cli, checkClean) {
         // exactly between binaries with matching histories below.
         const history = 'dist/.krate/changes.json';
         const emitted = ({[history]: _journal, ...files}) => files;
-        assert.deepEqual(emitted(fresh.files),emitted(call.files),stage+' clean artifacts');
+        // A compiler that stages its output publishes nothing when a build
+        // fails, so a failed build of a fresh copy has no output while the
+        // incremental project keeps its previous output (checked below).
+        if (!(semantic && invalid)) assert.deepEqual(emitted(fresh.files),emitted(call.files),stage+' clean artifacts');
         call.cleanMs = fresh.ms;
       } finally {
         rmSync(clean,{recursive:true,force:true});
@@ -171,13 +182,20 @@ try {
     assert.equal(c.stage,b.stage);
     assert.deepEqual(c.inputs,b.inputs,b.stage+' changed inputs');
     assert.equal(c.status,b.status,b.stage);
+    if (semantic) {
+      const verdict = compareStage(b, c, candidate[i-1]);
+      results.push({...summary,...verdict.sizes,problems:verdict.problems.length,notes:verdict.notes});
+      if (verdict.problems.length) throw new Error(b.stage+' differs in meaning:\n  - '+verdict.problems.join('\n  - '));
+      continue;
+    }
     assert.deepEqual(c.messages,expectedDiagnostics(b),b.stage+' changed diagnostics');
     assert.deepEqual(c.files,b.files,b.stage+' changed emitted files');
     results.push({...summary,inputs:digest(b.inputs),artifacts:digest(b.files),referenceDiagnostics:digest(b.messages),candidateDiagnostics:digest(c.messages)});
   }
   record.passed=true;
-  console.table(results,['stage','referenceMs','candidateMs','cleanMs','files','exit']);
+  console.table(results,semantic ? ['stage','exit','referenceBytes','candidateBytes','problems'] : ['stage','referenceMs','candidateMs','cleanMs','files','exit']);
 } finally {
   rmSync(root,{recursive:true,force:true});
+  record.mode = semantic ? 'semantic' : 'bytes';
   if (report) writeFileSync(report,JSON.stringify(record,null,2)+'\n',{flag:'wx'});
 }
