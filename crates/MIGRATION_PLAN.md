@@ -1780,7 +1780,7 @@ Method:
   - Lost events still drop every page; a new Go API route (none before)
     restarts the dev server to start the host.
 
-### Stage 11: Plugins (JS + WASM), Quality Checks, Deploy & Media (Partly met)
+### Stage 11: Plugins (JS + WASM), Quality Checks, Deploy & Media (Met but scene3d)
 - **Crates and layout:** `krate-build` (`plugins/`, `check/`, `deploy/`),
   `krate-jseval` (`Session`), `krate-tools` (`fix/`), `krate-cli`
   (`check`, `fix`, `deploy`). Plugins, checks and deploy sit in
@@ -1808,12 +1808,19 @@ Method:
     resolution through oxc_resolver.
   - Hooks in the build: BeforeBuild and GenerateRoutes before planning
     (generated TSX pages join the routes; plugin route pages are written
-    into the staged output); AfterParse before a page compiles;
-    AfterRender on the page's own HTML (the renderer reports the byte range
+    into the staged output); AfterParse once per page module before the
+    pages compile: the hook gets the page's AST document
+    (`krate_frontend::astdoc`), and an edited document is printed back to
+    source by `krate_frontend::astprint` (Go's astprint, on the document),
+    reparsed, and served to every reader of the page through a module
+    source overlay; AfterRender on the page's own HTML (the renderer reports the byte range
     the page instance wrote inside its layouts, so the edit lands where
     Go's does), then AfterMarkdownParse for .md/.mdx pages; AfterPage in
-    the document hook; AfterBuild before the manifest. Docs pages get the
-    `markdown.plugins` transforms per Markdown segment, as in Go.
+    the document hook; AfterBuild before the manifest, its
+    `krate.readFile`/`resolveFile` reading paths under the output
+    directory from the staged output (Go writes the output directory as it
+    builds). Docs pages get the `markdown.plugins` transforms per Markdown
+    segment, as in Go.
     Injected CSS becomes one shared `/_krate/plugin.<hash>.css` per
     distinct text (Go appends it to every page's CSS). Markup a hook adds
     around the page's HTML is bracketed by `<!--krate:plugin-->` comments
@@ -1847,8 +1854,38 @@ Method:
     the output with `krate start` (the Rust server). A static deploy
     removes the server-only `.krate` output but keeps its `publish.json`
     (a file list): the next build recognises its own output by it.
-- **Exit gate results (2026-12-18):**
-  - Plugins: met for every hook but AfterParse's AST. Go's JS plugin
+  - Metadata routes (`metaroutes.rs`, Go's metadataroutes.go):
+    sitemap.ts, robots.ts and manifest.ts render with the runtime's
+    renderers; opengraph-image and twitter-image files (ImageResponse JSX
+    or a ready-made image) build once per param set (the planned pages'
+    params, else the route's own generateStaticParams) and feed the pages
+    of their URL directory and below. icon and apple-icon files follow
+    Next.js (Go has none) and become icon links. A root sitemap.ts or
+    robots.ts wins over the plugin and config (KR7133). Route modules run
+    on the embedded engine with an ImageResponse and JSX shim and the
+    project's env; a module that needs fetch or a Node built-in runs on
+    Node.
+  - ImageResponse (`ogimage/`, Go's internal/ogimage): flexbox layout,
+    the Go fonts (vendored, BSD) rasterized with ab_glyph, colours,
+    gradients, borders, shadows, opacity, overflow and images;
+    unsupported features are listed (KR7131). It writes opaque RGB PNGs
+    with the best compression.
+  - Page metadata follows the runtime's metadata.ts (krate-bundler
+    `metadata.rs`): every key it renders, generateMetadata's parent
+    argument, `viewport` exports, the convention images by URL directory
+    and the twitter fallback. Build-time exports that call fetch or a
+    Node built-in run on Node (`node_eval.rs`), as Go falls back to Node.
+  - An installed runtime older than the compiler (0.5.0-rc.21, which
+    packages/web pins) gets the client helpers it lacks from
+    `runtime_compat.js`, built on what the release exports; Go builds such
+    a project too.
+- **Exit gate results (2026-12-19):**
+  - Plugins: met for every hook. AfterParse: an edited document (a
+    plugin rewriting JSX text) reaches the static HTML and the hydrated
+    page; a document that is not a program fails the build. The printer
+    reprints every page and component of examples and
+    packages/components to the same document. An AfterBuild hook reads
+    this build's `dist/index.html`, as with Go. Go's JS plugin
     tests pass (11 tests, including the pool leak, traversal and
     catchable-error cases). examples builds `demo/hello`; the plugin
     output matches Go's: the BeforeBuild notice (44 pages), AfterBuild
@@ -1879,14 +1916,35 @@ Method:
     vercel/netlify/cloudflare for sites with server features, and Go's
     portable Node `server.mjs` (krate-rs refuses those targets with a
     message naming the alternatives).
-  - Not ported: ogimage (the Rust build has no metadata routes yet,
-    which are its only callers) and scene3d (a build-time optimisation of
-    `@krate/3d` scenes; without it the runtime Canvas renders them).
-    AfterParse gets the page path but not Go's kind-tagged AST document
-    (the encoder now exists, see Stage 12), and an `ast` result is an
-    error.
+  - Metadata routes: met. Go's two metadata route tests pass on
+    krate-rs (ported with their fixtures). On the fixture app
+    sitemap.xml, robots.txt and manifest.webmanifest are byte-identical
+    to Go's and the og/twitter head tags are equal; the images are the
+    same picture (at most 35 of 2.2M channels differ by more than 8) and
+    each is smaller than Go's (11.6 KB against 12.8 KB for the home
+    card). A page setting every Metadata key gets Go's head (Go adds its
+    build-id meta).
+  - packages/web as installed (runtime 0.5.0-rc.21): builds, 145 pages as
+    Go; every page loads in Chromium without errors and the context demo
+    reacts as in Go's build. Limits of the compatibility helpers:
+    adoptRange adopts without a bound at the range end, and
+    krateSetOwnerShown records the state without holding back effects.
+  - Standalone control, semantic mode (`--semantic`, meaning instead of
+    bytes; see scripts/semantic-compare.mjs): Go against krate-rs passes
+    12/12 with Rust smaller on every stage. It found that pages loading
+    no script kept hydration markers (now dropped).
+  - Not ported: scene3d (Go's internal/scene3d with its matc material
+    compiler, about 3,400 lines without tests: a build-time optimisation
+    of `@krate/3d` scenes; without it the runtime Canvas renders them).
+    Approach: run the analysis on the AST document (encode, rewrite each
+    `<Canvas>`, astprint) where the client compiler prepares a module
+    that mentions `@krate/3d`.
 - **Dependencies added:** `scraper` (already a dev-dependency; now the
   checks' HTML5 parser), `krate-jseval` and `oxc_resolver` in krate-build.
+  `ab_glyph` (with `ab_glyph_rasterizer`, `owned_ttf_parser` and
+  `ttf-parser`) for ImageResponse text, the four Go fonts (`ogimage/fonts`,
+  620 KB) and `oxc_diagnostics` in krate-build; `krate-bundler` in
+  krate-cli (inspect).
 
 ### Stage 12: Developer Tooling (`migrate`, `jsxedit`, `mcp`, `inspect`, `doctor`) (Partly met: MCP 60 of 64)
 - **Crates and layout:** `krate-tools` (`jsxedit/`, `mcp/`, `fix/`),
@@ -2014,10 +2072,19 @@ Method:
   - CLI: explain matches Go byte for byte (code forms, unknown codes,
     --json); clean removes the same directories with the same guards;
     info and doctor report the Rust toolchain where Go reported Go (Go
-    components and API routes are gone); doctor --fix adds generated
-    directories to .gitignore; inspect lists the built routes with their
-    outputs (without Go's module dependency lists); init points at
-    create-krate-app as Go does. mcp install writes, merges and guards the
+    components are gone; doctor keeps Go's toolchain, src/api/*.go count,
+    go.mod version and goext lines for Go API routes, and Go's node
+    line); doctor --fix adds generated directories to .gitignore; info,
+    doctor, inspect and clean answer --help with Go's text. inspect prints
+    Go's site graph: per route its dependencies (the files its build
+    read), dependents, params, nearest not-found/error/forbidden/
+    unauthorized pages and outputs, the dynamic routes with no page as
+    unbuilt, the segment pages and the file index; the text output on
+    examples is byte-identical to Go's. The JSON differs where the
+    dependency lists do (see the intended differences: Go's esbuild
+    metafile adds generated content modules and package files, so Go's
+    file index has 883 entries to Rust's 184). init points at
+    create-krate-app as Go does (identical output). mcp install writes, merges and guards the
     same client files (claude, cursor, vscode, gemini, opencode, codex
     TOML, windsurf) with Go's statuses and output.
   - migrate: met. `krate-rs migrate` is the Go Next.js migrator ported
@@ -2055,17 +2122,17 @@ Method:
   1. MCP: the four dev server tools (dev_server_status, get_errors,
      get_logs, dev_server), after krate-rs dev writes Go's discovery
      record and dev log; a release-build speed row for the new tools.
-  2. AfterParse: plugins get the AST document (the encoder exists in
-     `krate_frontend::astdoc`) and an edited document is accepted, which
-     needs a printer from the document back to source (Go's astprint).
-  3. Metadata routes (sitemap, robots, manifest, icon, opengraph-image,
-     twitter-image) and internal/ogimage.
+  2. Done (2026-12-19): AfterParse gets the AST document and an edited
+     one is printed back (`krate_frontend::astprint`).
+  3. Done (2026-12-19): metadata routes (sitemap, robots, manifest,
+     opengraph-image, twitter-image, and icon/apple-icon as Next.js) and
+     internal/ogimage (Stage 11).
   4. Done (2026-12-18, Stage 9 portable server): serverless deploy
      output and Go's portable Node `server.mjs`.
-  5. scene3d.
-  6. Plugins in dev builds, inspect's dependency lists and the
-     info/doctor/inspect/init differences; the CLI's types, typecheck and
-     upgrade commands (the MCP tools exist).
+  5. scene3d (Stage 11, not ported; approach recorded there).
+  6. Plugins in dev builds; the CLI's types, typecheck and upgrade
+     commands (the MCP tools exist). Done (2026-12-19): inspect's
+     dependency lists and the info/doctor/inspect/init differences.
   7. Done (2026-12-18): krate-rs serves server actions, inline ones
      included (was: a Stage 9 gap; the MCP
      action tools list them).
