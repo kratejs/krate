@@ -882,18 +882,44 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     if swaps_h {
         facade_usage.names.remove("h");
     }
-    let facade = runtime_facade(&facade_usage, &manifest, &cfg.runtime_dist).map_err(|missing| {
-        vec![
-            Diagnostic::error(format!(
-                "the runtime at {} is older than this compiler: it does not export {}",
-                cfg.runtime_dist.display(),
-                missing.join(", ")
-            ))
-            .with_hint(
-                "install the @krate/runtime release that matches this compiler, or set KRATE_RUNTIME_DIST to a matching runtime's dist directory",
-            ),
-        ]
-    })?;
+    // An older runtime release lacks helpers this compiler's client code
+    // calls: those come from the compatibility module (built on what the
+    // release exports); anything else missing fails the build.
+    let compat_module = crate::runtime_compat::module(&manifest, &cfg.runtime_dist);
+    let facade = match runtime_facade(&facade_usage, &manifest, &cfg.runtime_dist) {
+        Ok(f) => f,
+        Err(missing) => {
+            let (shimmed, rest): (Vec<String>, Vec<String>) = missing
+                .into_iter()
+                .partition(|n| crate::runtime_compat::provides(n) && compat_module.is_some());
+            if !rest.is_empty() {
+                return Err(vec![
+                    Diagnostic::error(format!(
+                        "the runtime at {} is older than this compiler: it does not export {}",
+                        cfg.runtime_dist.display(),
+                        rest.join(", ")
+                    ))
+                    .with_hint(
+                        "install the @krate/runtime release that matches this compiler, or set KRATE_RUNTIME_DIST to a matching runtime's dist directory",
+                    ),
+                ]);
+            }
+            let mut usage = facade_usage.clone();
+            usage.names.retain(|n| !shimmed.contains(n));
+            let mut f = runtime_facade(&usage, &manifest, &cfg.runtime_dist).map_err(|m| {
+                vec![Diagnostic::error(format!(
+                    "runtime exports missing: {}",
+                    m.join(", ")
+                ))]
+            })?;
+            f.push_str(&format!(
+                "export {{ {} }} from {:?};\n",
+                shimmed.join(", "),
+                crate::runtime_compat::SPECIFIER
+            ));
+            f
+        }
+    };
     let facade = facade + &global_runtime(&globals, &manifest, &cfg.runtime_dist);
     let mut req = BundleRequest::new(Platform::Browser, &cfg.root);
     req.minify = cfg.minify;
@@ -907,6 +933,10 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         .insert(krate_renderer::client::RUNTIME_SPECIFIER.into(), facade);
     req.virtual_modules
         .insert(krate_renderer::client::CLIENT_SPECIFIER.into(), prelude);
+    if let Some(compat) = &compat_module {
+        req.virtual_modules
+            .insert(crate::runtime_compat::SPECIFIER.into(), compat.clone());
+    }
     req.virtual_modules
         .insert("krate:islands".into(), ISLANDS_JS.into());
     for (id, html) in compiled_modules.values().flat_map(|m| &m.client.lazy_html) {

@@ -1808,3 +1808,51 @@ export default function K() { return <p>keys</p>; }
         assert!(html.contains(want), "{want}\n{html}");
     }
 }
+
+/// A project whose installed runtime is an older release (0.5.0-rc.21, as
+/// packages/web pins) builds: the helpers the release lacks come from the
+/// compatibility module, and the page bundles take them from there.
+#[test]
+fn an_older_runtime_release_builds() {
+    let old =
+        repo().join("node_modules/.pnpm/@krate+runtime@0.5.0-rc.21/node_modules/@krate/runtime");
+    if !old.join("dist/krate-features.json").is_file() {
+        require_e2e();
+        return;
+    }
+    // Outside the repository, so the workspace runtime is not found first.
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    for f in ["src/pages/_layout.tsx", "src/pages/index.tsx"] {
+        let src = project("old-runtime-src").join(f);
+        write(&root, f, &std::fs::read_to_string(src).unwrap());
+    }
+    let dst = root.join("node_modules/@krate/runtime");
+    std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&old, &dst).unwrap();
+    write(
+        &root,
+        "src/pages/ctx.tsx",
+        "import { createContext, useContext, createSignal } from '@krate/runtime';\nconst Theme = createContext('light');\nfunction Label() { const t = useContext(Theme); return <span>{t}</span>; }\nexport default function C() {\n  const [t, setT] = createSignal('dark');\n  return <Theme.Provider value={t()}><button onClick={() => setT('light')}>x</button><Label /></Theme.Provider>;\n}\n",
+    );
+    assert_eq!(
+        krate_build::runtime_dist(&root).unwrap(),
+        old.join("dist").canonicalize().unwrap()
+    );
+    builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let html = read(&root, "dist/ctx/index.html");
+    assert!(html.contains("<span>dark</span>"), "{html}");
+    let assets: String = std::fs::read_dir(root.join("dist/assets"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "js"))
+        .map(|e| std::fs::read_to_string(e.path()).unwrap())
+        .collect();
+    assert!(
+        assets.contains("useContextLive"),
+        "the compat helpers are bundled"
+    );
+}
