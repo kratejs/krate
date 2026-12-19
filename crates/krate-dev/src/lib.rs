@@ -17,6 +17,7 @@
 //! the production server's (`krate-serve`), unchanged.
 
 pub mod devapi;
+pub mod devlog;
 pub mod endpoints;
 pub mod hub;
 pub mod qr;
@@ -368,6 +369,8 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             addr.port()
         );
     }
+    // Tools (the MCP server) find the server through this record.
+    let _record = devlog::write_record(&root, &host, addr.port());
     if let Some(f) = opts.on_ready.take() {
         f(addr, &site);
     }

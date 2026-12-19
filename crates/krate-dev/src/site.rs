@@ -400,6 +400,7 @@ impl Inner {
             PageKind::Page => t.path.as_str(),
         };
         let hub = &self.hub;
+        hub.note_build();
         match outcome {
             Ok(r) => {
                 hub.log(
@@ -1327,19 +1328,32 @@ impl Inner {
             })
             .collect();
         pages.sort_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));
-        let failures: Vec<serde_json::Value> = e
-            .map
-            .values()
-            .filter_map(|x| match &x.state {
-                State::Failed(f) => Some(diag_json(&f.diagnostics, &self.session)),
-                _ => None,
-            })
-            .collect();
-        serde_json::json!({
+        // Go's DevSnapshot: every failed page's diagnostics, one flat list
+        // of Go's Diagnostic shape.
+        let mut failed = false;
+        let mut diagnostics: Vec<serde_json::Value> = Vec::new();
+        for x in e.map.values() {
+            if let State::Failed(f) = &x.state {
+                failed = true;
+                for d in f.diagnostics.iter() {
+                    let mut d = d.clone();
+                    if !d.file.is_empty() {
+                        d.file = self.session.rel(Path::new(&d.file));
+                    }
+                    diagnostics.push(serde_json::to_value(&d).unwrap_or_default());
+                }
+            }
+        }
+        drop(e);
+        let (rebuilds, last_event_at) = self.hub.build_events();
+        let mut v = serde_json::json!({
+            "pid": std::process::id(),
             "revision": self.hub.revision(),
-            "buildOk": failures.is_empty(),
+            "buildOk": !failed,
+            "built": true,
+            "rebuilds": rebuilds,
             "pages": pages,
-            "diagnostics": failures,
+            "diagnostics": diagnostics,
             "builds": self.stats.builds.load(Ordering::Relaxed),
             "failures": self.stats.failures.load(Ordering::Relaxed),
             "evictions": self.stats.evictions.load(Ordering::Relaxed),
@@ -1349,7 +1363,11 @@ impl Inner {
             "openPages": self.hub.open_pages(),
             "clientErrors": self.hub.client_errors(),
             "serverErrors": self.hub.server_errors(),
-        })
+        });
+        if last_event_at > 0 {
+            v["lastEventAt"] = crate::devlog::rfc3339_ms(last_event_at).into();
+        }
+        v
     }
 }
 

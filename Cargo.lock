@@ -1987,6 +1987,7 @@ dependencies = [
  "krate-serve",
  "notify",
  "rayon",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

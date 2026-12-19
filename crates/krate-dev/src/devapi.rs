@@ -229,7 +229,7 @@ fn info(inner: &Inner) -> Response {
         &serde_json::json!({
             "version": env!("CARGO_PKG_VERSION"),
             "startedAt": inner.started_at,
-            "logFile": "",
+            "logFile": if crate::devlog::log_path(inner.session.root()).is_file() { ".krate/dev.log" } else { "" },
             "docsURL": DOCS_URL,
             "editor": {
                 "configured": cfg.dev_server.editor.trim(),

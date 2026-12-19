@@ -140,6 +140,7 @@ pub fn run(argv: &[String]) -> ExitCode {
     }
     let stopping = Arc::new(AtomicBool::new(false));
     let mut first = true;
+    let mut log_tee: Option<krate_dev::devlog::Tee> = None;
     loop {
         let snapshot = ConfigSnapshot::capture(&project_arg(argv));
         let loaded = match load_command(&Invocation::from_process(args.clone())) {
@@ -149,6 +150,11 @@ pub fn run(argv: &[String]) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
+        // Mirror the console into .krate/dev.log for agents (MCP get_logs),
+        // across restarts.
+        if log_tee.is_none() {
+            log_tee = krate_dev::devlog::tee(std::path::Path::new(&loaded.root));
+        }
         eprint!("{}", loaded.stderr);
         let port = match &port_flag {
             Some(v) => match v.trim().parse::<u16>() {

@@ -209,6 +209,26 @@ async fn a_failed_page_shows_its_errors_and_recovers() {
             .unwrap()
             .contains("about.tsx")
     );
+    // The state carries Go's DevSnapshot fields (the MCP tools read them).
+    let st = dev.state().await;
+    assert_eq!(st["pid"], std::process::id());
+    assert_eq!(st["buildOk"], false);
+    assert_eq!(st["built"], true);
+    let d = &st["diagnostics"][0];
+    assert!(d["file"].as_str().unwrap().ends_with("about.tsx"), "{st}");
+    assert!(d["message"].as_str().is_some_and(|m| !m.is_empty()), "{st}");
+    assert!(st["clientErrors"].is_array());
+    // Both page builds so far count, as Go's rebuilds do.
+    assert!(st["rebuilds"].as_u64().unwrap() >= 2, "{st}");
+    assert!(st["lastEventAt"].as_str().unwrap().ends_with('Z'), "{st}");
+    // And the discovery record names this process and the address.
+    let rec: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dev.root.join(".krate/dev-server.json")).unwrap())
+            .unwrap();
+    assert_eq!(rec["pid"], std::process::id());
+    assert_eq!(rec["host"], "localhost");
+    assert_eq!(rec["port"], dev.addr.port());
+    assert_eq!(rec["url"], format!("http://localhost:{}", dev.addr.port()));
     // A second request does not build again.
     let builds = dev.builds().await;
     assert_eq!(dev.get("/about/").await.status, 500);
@@ -230,7 +250,14 @@ async fn a_failed_page_shows_its_errors_and_recovers() {
     let fixed = dev.get("/about/").await;
     assert_eq!(fixed.status, 200);
     assert!(fixed.body.contains("about fixed"));
+    let st = dev.state().await;
+    assert_eq!(st["buildOk"], true);
+    assert_eq!(st["diagnostics"], serde_json::json!([]));
+    assert!(st["rebuilds"].as_u64().unwrap() >= 1, "{st}");
+    assert!(st["lastEventAt"].as_str().unwrap().ends_with('Z'), "{st}");
+    let root = dev.root.clone();
     dev.stop().await;
+    assert!(!root.join(".krate/dev-server.json").exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

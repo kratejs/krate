@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
 
+use crate::devlog::strip_ansi;
+
 /// The SSE event names the dev client listens to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -121,6 +123,10 @@ struct State {
     /// Failed sidecars and middleware that have not recovered, by source.
     server_errors: BTreeMap<String, serde_json::Value>,
     client_errors: VecDeque<serde_json::Value>,
+    /// Page builds finished (Go's `rebuilds`) and when the last one did
+    /// (Unix ms, 0 before the first).
+    rebuilds: u64,
+    last_event_at: u64,
 }
 
 /// Every open tab's stream. `Send + Sync`.
@@ -196,25 +202,6 @@ fn log_level(text: &str) -> &'static str {
     if warn { "warn" } else { "info" }
 }
 
-/// `text` without terminal colour codes.
-fn strip_ansi(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' && chars.peek() == Some(&'[') {
-            chars.next();
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-            continue;
-        }
-        out.push(c);
-    }
-    out
-}
-
 fn new_revision() -> String {
     krate_serve::sidecar::random_secret()[..16].to_owned()
 }
@@ -227,6 +214,8 @@ impl Default for Hub {
                 subs: HashMap::new(),
                 server_errors: BTreeMap::new(),
                 client_errors: VecDeque::new(),
+                rebuilds: 0,
+                last_event_at: 0,
             }),
             next: AtomicU64::new(1),
             reloads: AtomicU64::new(0),
@@ -284,6 +273,7 @@ impl Hub {
         } else {
             println!("{text}");
         }
+        crate::devlog::mirror(text);
         let plain = strip_ansi(text);
         let plain = plain.trim();
         if plain.is_empty() {
@@ -430,8 +420,13 @@ impl Hub {
     pub fn client_error(&self, err: serde_json::Value) {
         {
             let mut st = self.state.lock().expect("hub");
-            st.client_errors.push_back(err.clone());
-            while st.client_errors.len() > 50 {
+            let mut kept = err.clone();
+            if let Some(m) = kept.as_object_mut() {
+                m.insert("time".into(), crate::devlog::rfc3339_ms(now_ms()).into());
+            }
+            st.client_errors.push_back(kept);
+            // Go's maxClientErrors.
+            while st.client_errors.len() > 100 {
                 st.client_errors.pop_front();
             }
         }
@@ -468,6 +463,20 @@ impl Hub {
             .values()
             .cloned()
             .collect()
+    }
+
+    /// A page build finished (Go counts every published build result).
+    pub fn note_build(&self) {
+        let mut st = self.state.lock().expect("hub");
+        st.rebuilds += 1;
+        st.last_event_at = now_ms();
+    }
+
+    /// Build events published so far and the time of the last one (Unix
+    /// ms, 0 before the first).
+    pub fn build_events(&self) -> (u64, u64) {
+        let st = self.state.lock().expect("hub");
+        (st.rebuilds, st.last_event_at)
     }
 
     pub fn client_errors(&self) -> Vec<serde_json::Value> {
