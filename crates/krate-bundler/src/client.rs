@@ -624,6 +624,7 @@ impl ClientCompiler {
             source
         };
         let source = crate::show_if::lower(path, &source).unwrap_or(source);
+        let source = crate::hook_calls::lower(path, &source).unwrap_or(source);
         crate::scope_parts::lower(path, &source).unwrap_or(source)
     }
 
@@ -1722,6 +1723,34 @@ pub struct StyleTransform {
 
 impl SourceTransform for StyleTransform {
     fn transform(&self, path: &str, source: &str) -> Option<Result<String, Vec<Diagnostic>>> {
+        let out = self.unkeyed(path, source);
+        self.keyed(path, source, out)
+    }
+}
+
+impl StyleTransform {
+    /// `out` (or the source) with its createContext call sites keyed, for
+    /// context across islands (see [`crate::context_keys`]).
+    fn keyed(
+        &self,
+        path: &str,
+        source: &str,
+        out: Option<Result<String, Vec<Diagnostic>>>,
+    ) -> Option<Result<String, Vec<Diagnostic>>> {
+        if path.ends_with(".css") || is_asset(path) {
+            return out;
+        }
+        let root = &self.compiler.root;
+        match out {
+            Some(Ok(code)) => Some(Ok(
+                crate::context_keys::key_module(root, path, &code).unwrap_or(code)
+            )),
+            None => crate::context_keys::key_module(root, path, source).map(Ok),
+            err => err,
+        }
+    }
+
+    fn unkeyed(&self, path: &str, source: &str) -> Option<Result<String, Vec<Diagnostic>>> {
         if is_asset(path) {
             return Some(self.compiler.asset_module(path));
         }
@@ -1776,25 +1805,26 @@ impl SourceTransform for ServerTransform {
             self.compiler
                 .tiers
                 .inline_actions(path, source, crate::tiers::InlineReader::Server);
+        let original = source;
         let source = sealed.as_deref().unwrap_or(source);
-        if let Some(out) = (StyleTransform {
+        let style = StyleTransform {
             compiler: self.compiler.clone(),
-        })
-        .transform(path, source)
-        {
-            return Some(out);
+        };
+        if let Some(out) = style.unkeyed(path, source) {
+            return style.keyed(path, source, Some(out));
         }
         if path.split(['/', '\\']).any(|c| c == "node_modules")
             || !krate_ir::modules::is_source_path(path)
         {
-            return None;
+            return style.keyed(path, source, None);
         }
         let defined = crate::defines::apply(path, source, &self.compiler.defines);
         let code = defined.as_deref().unwrap_or(source);
-        match with_builtin_imports(path, code) {
+        let out = match with_builtin_imports(path, code) {
             Some(out) => Some(Ok(out)),
-            None => defined.or(sealed).map(Ok),
-        }
+            None => defined.or_else(|| sealed.clone()).map(Ok),
+        };
+        style.keyed(path, sealed.as_deref().unwrap_or(original), out)
     }
 }
 

@@ -140,7 +140,7 @@ pub fn render_react_islands(
         for u in page
             .islands
             .iter()
-            .filter(|u| u.island.tier == Tier::React && !u.key.is_empty())
+            .filter(|u| u.island.tier == Tier::React && !u.key.is_empty() && u.id_prefix.is_none())
         {
             let reconciler = reconcilers
                 .entry(u.island.id.as_str())

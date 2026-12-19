@@ -685,3 +685,147 @@ async fn router_swaps_keep_mounted_islands() {
     }
     s.stop().await;
 }
+
+/// Links the packages a fixture's islands use from the workspace.
+#[cfg(unix)]
+fn link_packages(root: &Path, links: &[(&str, std::path::PathBuf)]) {
+    for (name, target) in links {
+        let link = root.join("node_modules").join(name);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target.canonicalize().unwrap(), link).unwrap();
+    }
+}
+
+/// Runs a browser script (tests/browser/<script>) against the running
+/// server in each engine of KRATE_BROWSER.
+async fn run_script(s: &Running, script: &str, engines: &str, env: &[(&str, &str)]) {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/browser")
+        .join(script);
+    for engine in engines.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let o = tokio::process::Command::new("node")
+            .arg(&script)
+            .arg(engine)
+            .arg(format!("http://{}", s.addr))
+            .envs(env.iter().copied())
+            .output()
+            .await
+            .expect("node");
+        assert!(
+            o.status.success(),
+            "{engine}: {}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+}
+
+/// Go's TestBrowserIslandMountInPlace: the server children of a client
+/// component (a package's provider in the layout, an element of the
+/// component with its own nodes around them, a component that renders
+/// them or not) stay in the document while the islands mount: the server
+/// nodes are adopted in place, Chromium reports one largest contentful
+/// paint, and the nested islands work and see the provider's context. The
+/// route where a component suspends while it hydrates (/late/) is not
+/// ported yet: a Krate component that throws a promise does not suspend.
+#[tokio::test(flavor = "multi_thread")]
+async fn islands_mount_their_server_children_in_place() {
+    if !prerequisites() {
+        return;
+    }
+    let Ok(engines) = std::env::var("KRATE_BROWSER") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-serve-inplace");
+    let _ = std::fs::remove_dir_all(&root);
+    copy_fixture("inplace", &root);
+    // The provider's package (a real directory: a link would make it a
+    // project module).
+    for f in ["index.js", "package.json"] {
+        let text = std::fs::read_to_string(root.join("kit").join(f)).unwrap();
+        write(&root, &format!("node_modules/mode-kit/{f}"), &text);
+    }
+    // The paragraph's web font, let through after the first paint.
+    let font = repo().join("packages/base-docs-theme/src/fonts/jetbrains-mono.woff2");
+    std::fs::create_dir_all(root.join("public/fonts")).unwrap();
+    std::fs::copy(font, root.join("public/fonts/fx.woff2")).unwrap();
+    #[cfg(unix)]
+    link_packages(
+        &root,
+        &[
+            ("@krate/runtime", repo().join("packages/runtime")),
+            ("preact", repo().join("examples/node_modules/preact")),
+        ],
+    );
+    let report = krate_build::Builder::for_project(&root, config(&root))
+        .build(&krate_build::BuildOptions::default())
+        .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
+    assert!(report.succeeded(), "{:?}", report.diagnostics);
+    let s = Running::start(&root).await;
+    // The nested island is rendered on the server inside the provider.
+    let r = get(&format!("http://{}/", s.addr), &[]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let html = String::from_utf8_lossy(&r.body);
+    assert!(
+        html.contains(r#"<button id="badge">day:0</button>"#),
+        "the nested island renders in the provider's context:\n{html}"
+    );
+    run_script(&s, "inplace.mjs", &engines, &[("SKIP_LATE", "1")]).await;
+}
+
+/// Go's TestBrowserIslandContextFromLayoutProvider: an async layout wraps
+/// the page in a client provider (Radix's TooltipProvider and a counter
+/// context it owns). A client component in the page's server children and
+/// a real React island both open a Radix Tooltip under it and follow the
+/// counter.
+#[tokio::test(flavor = "multi_thread")]
+async fn islands_see_the_context_of_a_layout_provider() {
+    if !prerequisites() {
+        return;
+    }
+    let Ok(engines) = std::env::var("KRATE_BROWSER") else {
+        return;
+    };
+    let root =
+        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-serve-island-context");
+    let _ = std::fs::remove_dir_all(&root);
+    copy_fixture("island-context", &root);
+    write(
+        &root,
+        "node_modules/fake-canvas/package.json",
+        r#"{"name":"fake-canvas","version":"1.0.0","main":"index.js","dependencies":{"react-reconciler":"^0.33.0"},"peerDependencies":{"react":"^19.0.0"}}"#,
+    );
+    write(&root, "node_modules/fake-canvas/index.js", FAKE_CANVAS);
+    #[cfg(unix)]
+    {
+        let oracle = repo().join("packages/react-oracle/node_modules");
+        link_packages(
+            &root,
+            &[
+                ("@krate/runtime", repo().join("packages/runtime")),
+                ("preact", repo().join("examples/node_modules/preact")),
+                ("radix-ui", repo().join("examples/node_modules/radix-ui")),
+                ("react", oracle.join("react")),
+                ("react-dom", oracle.join("react-dom")),
+                ("react-reconciler", oracle.join("react-reconciler")),
+            ],
+        );
+    }
+    let report = krate_build::Builder::for_project(&root, config(&root))
+        .build(&krate_build::BuildOptions::default())
+        .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
+    assert!(report.succeeded(), "{:?}", report.diagnostics);
+    let s = Running::start(&root).await;
+    let r = get(&format!("http://{}/", s.addr), &[]).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let html = String::from_utf8_lossy(&r.body);
+    // The provider renders on the server with the page in its slot. (Go
+    // also renders the nested component there, with the provider's value:
+    // here it is a Krate island, whose build-time render cannot read a
+    // Preact provider's context yet, so it renders in the browser.)
+    assert!(
+        html.contains(r#"<button id="bump">bump 0</button><!--krate-slot:"#),
+        "the provider renders on the server, its server children in place:\n{html}"
+    );
+    run_script(&s, "island_context.mjs", &engines, &[]).await;
+}

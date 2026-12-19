@@ -174,6 +174,18 @@ pub(crate) fn server_request(
     pages: &[&CompiledPage],
     render: Option<(&AppConfig, &std::sync::Arc<TierAnalyzer>, bool)>,
 ) {
+    server_request_in(req, pages, render, false);
+}
+
+/// [`server_request`]; with `slots_only` (a build-time prerender) only the
+/// Preact and React islands with server parts, and those in them, render:
+/// the build renders the others from their props.
+fn server_request_in(
+    req: &mut BundleRequest,
+    pages: &[&CompiledPage],
+    render: Option<(&AppConfig, &std::sync::Arc<TierAnalyzer>, bool)>,
+    slots_only: bool,
+) {
     let with_krate = render.is_some_and(|(_, _, k)| k);
     let mut islands: BTreeMap<String, &Island> = BTreeMap::new();
     for p in pages {
@@ -200,18 +212,14 @@ pub(crate) fn server_request(
         );
         return;
     };
-    let mut preact = format!(
-        "import {{ h }} from \"preact\";\nimport render from \"preact-render-to-string\";\nimport {:?};\nexport const renderers = {{\n",
-        crate::app::PREACT_ACTION_FORMS
-    );
-    let mut react = format!(
-        "import {{ renderToString }} from \"react-dom/server\";\nimport {{ islandTree }} from {:?};\nexport const renderers = {{\n",
-        crate::react_ssr::TREE_SPECIFIER
-    );
+    let mut preact =
+        format!("import {{ renderPreact }} from {PREACT_SSR:?};\nexport const renderers = {{\n");
+    let mut react =
+        format!("import {{ renderReact }} from {REACT_SSR:?};\nexport const renderers = {{\n");
     // Krate islands render with the server runtime, in the page's context;
     // their server children come first, into the slot.
     let mut krate = String::from(
-        "import { jsx, renderToStringAsync } from \"@krate/runtime/server\";\nconst SLOT = '<krate-children style=\"display:contents\">';\nasync function render(K, props, children) {\n  const slot = children ? SLOT + (await renderToStringAsync(children())) + '</krate-children>' : null;\n  let html = await renderToStringAsync(jsx(K, { ...props, __slot: slot && { __raw: slot } }));\n  if (slot && !html.includes(slot)) html += slot.replace('<krate-children ', '<krate-children hidden ');\n  return { html };\n}\nexport const renderers = {\n",
+        "import { jsx, renderToStringAsync } from \"@krate/runtime/server\";\nconst SLOT = '<krate-children style=\"display:contents\">';\nconst PART = (k) => '<krate-children style=\"display:contents\" data-krate-part=\"' + k + '\">';\nasync function render(K, props, children, parts) {\n  const slot = children ? SLOT + (await renderToStringAsync(children())) + '</krate-children>' : null;\n  const own = {};\n  for (const k of Object.keys(parts || {})) own[k] = PART(k) + (await renderToStringAsync(parts[k])) + '</krate-children>';\n  const extra = {};\n  for (const k of Object.keys(own)) extra[k] = { __raw: own[k] };\n  let html = await renderToStringAsync(jsx(K, { ...props, ...extra, __slot: slot && { __raw: slot } }));\n  if (slot && !html.includes(slot)) html += slot.replace('<krate-children ', '<krate-children hidden ');\n  for (const k of Object.keys(own)) if (!html.includes(own[k])) html += own[k].replace('<krate-children ', '<krate-children hidden ');\n  return { html };\n}\nexport const renderers = {\n",
     );
     let mut imports_k = String::new();
     let mut imports_p = String::new();
@@ -229,14 +237,14 @@ pub(crate) fn server_request(
         if island.tier == Tier::Krate {
             imports_k.push_str(&format!("import I{n} from {module:?};\n"));
             krate.push_str(&format!(
-                "  {id:?}: (props, n, children) => render(I{n}, props, children),\n"
+                "  {id:?}: (props, n, children, parts) => render(I{n}, props, children, parts),\n"
             ));
         } else if island.tier == Tier::Preact {
             imports_p.push_str(&format!("import I{n} from {module:?};\n"));
             // Preact's useId mask: the island id and the use's ordinal, as
             // the client derives it (data-id-prefix past the first use).
             preact.push_str(&format!(
-                "  {id:?}: (props, n) => {{ const root = h(I{n}, props); const mask = {id:?} + '-' + n; root.__m = [mask, 0]; return {{ html: render(root), prefix: n ? mask : '' }}; }},\n"
+                "  {id:?}: (props, n, outer) => renderPreact(I{n}, {id:?}, props, n, outer),\n"
             ));
             ids.preact.insert(module);
         } else {
@@ -245,10 +253,8 @@ pub(crate) fn server_request(
                 continue;
             }
             imports_r.push_str(&format!("import I{n} from {module:?};\n"));
-            // A Suspense boundary that did not finish would make the
-            // browser switch to a client render: such a render is dropped.
             react.push_str(&format!(
-                "  {id:?}: (props, n) => {{ const prefix = {id:?} + '-' + n + '-'; const html = renderToString(islandTree(I{n}, props, null), {{ identifierPrefix: prefix }}); return html.includes('<!--$!-->') || html.includes('<!--$?-->') ? null : {{ html, prefix }}; }},\n"
+                "  {id:?}: (props, n, outer) => renderReact(I{n}, {id:?}, props, n, outer),\n"
             ));
             ids.react.insert(module);
         }
@@ -258,7 +264,10 @@ pub(crate) fn server_request(
     react.push_str("};\n");
     req.virtual_modules.insert(
         "krate:island-renderers".into(),
-        "import { renderers as K } from \"krate:island-renderers-krate\";\nimport { renderers as P } from \"krate:island-renderers-preact\";\nimport { renderers as R } from \"krate:island-renderers-react\";\nexport const renderers = { ...K, ...P, ...R };\n".into(),
+        format!(
+            "import {{ renderers as K }} from \"krate:island-renderers-krate\";\nimport {{ renderers as P }} from \"krate:island-renderers-preact\";\nimport {{ renderers as R }} from \"krate:island-renderers-react\";\nexport const renderers = {{ ...K, ...P, ...R }};\n{}",
+            if slots_only { "renderers.__slotsOnly = true;\n" } else { "" }
+        ),
     );
     req.virtual_modules.insert(
         "krate:island-renderers-krate".into(),
@@ -284,7 +293,15 @@ pub(crate) fn server_request(
             format!("{imports_r}{react}")
         },
     );
+    req.virtual_modules.insert(
+        crate::context_keys::SPECIFIER.into(),
+        crate::context_keys::SOURCE.into(),
+    );
     if !ids.preact.is_empty() {
+        req.virtual_modules.insert(
+            PREACT_SSR.into(),
+            include_str!("js/island-ssr-preact.js").into(),
+        );
         req.virtual_modules.insert(
             "preact-render-to-string".into(),
             crate::ssr::RENDER_TO_STRING.into(),
@@ -297,6 +314,10 @@ pub(crate) fn server_request(
             .extend(crate::app::preact_compat_modules(&cfg.runtime_dist));
     }
     if !ids.react.is_empty() {
+        req.virtual_modules.insert(
+            REACT_SSR.into(),
+            include_str!("js/island-ssr-react.js").into(),
+        );
         req.virtual_modules.insert(
             crate::react_ssr::TREE_SPECIFIER.into(),
             crate::react_ssr::TREE_JS.into(),
@@ -320,6 +341,9 @@ struct ServerIslandContexts {
 }
 
 const SERVER_JSX: &str = "@krate/runtime/server/jsx-runtime";
+/// The server renders of Preact and React islands (`js/island-ssr-*.js`).
+const PREACT_SSR: &str = "krate:island-ssr-preact";
+const REACT_SSR: &str = "krate:island-ssr-react";
 
 fn alias_in(list: &[(String, String)], spec: &str) -> Option<String> {
     let mut best: Option<(&str, String)> = None;
@@ -346,11 +370,13 @@ impl crate::bundler::ImportContexts for ServerIslandContexts {
     fn context_of_virtual(&self, id: &str) -> Option<String> {
         if self.preact.contains(id)
             || id == "krate:island-renderers-preact"
+            || id == PREACT_SSR
             || id == crate::app::PREACT_ACTION_FORMS
         {
             Some("preact".into())
         } else if self.react.contains(id)
             || id == "krate:island-renderers-react"
+            || id == REACT_SSR
             || id == crate::react_ssr::TREE_SPECIFIER
         {
             Some("react".into())
@@ -369,9 +395,14 @@ impl crate::bundler::ImportContexts for ServerIslandContexts {
         }
     }
 
-    fn separate(&self, _ctx: &str, path: &str) -> bool {
-        // The project's modules compile their JSX per context.
-        !krate_frontend::resolve::in_node_modules(path) || self.tiers.reaches_react(path)
+    fn separate(&self, ctx: &str, path: &str) -> bool {
+        // The project's modules compile their JSX per context. Everything
+        // Preact islands reach is bundled in theirs (see external), with
+        // the packages it imports: the default context would leave those
+        // to Node, which cannot find a dependency of a bundled package.
+        ctx == "preact"
+            || !krate_frontend::resolve::in_node_modules(path)
+            || self.tiers.reaches_react(path)
     }
 
     fn external(&self, ctx: &str, spec: &str) -> Option<bool> {
@@ -393,7 +424,12 @@ pub(crate) fn client_entry(
     spa: bool,
 ) -> String {
     let mut out = String::from(
-        "import { hydrateRoot, krateHydrateIds } from \"krate:client\";\nimport { krateProps, setIslandEntries, startHost } from \"krate:islands\";\n",
+        "import { createSignal, el, hydrateRoot, krateHydrateIds, provide } from \"krate:client\";\nimport { krateProps, setIslandEntries, startHost } from \"krate:islands\";\nimport { krateContext, scopeOf } from \"krate:context-keys\";\n",
+    );
+    // A Krate island in a slot of a Preact island gets the context the
+    // Preact tree provides there, as its own keyed contexts, following it.
+    out.push_str(
+        "function inScope(K, s) {\n  const [vals, set] = createSignal(s.vals);\n  s.subs.push(() => set(s.vals));\n  const own = s.vals.map((e) => [e.k, krateContext(e.k)]).filter((e) => e[1]);\n  if (!own.length) return K;\n  return (p) => own.reduce((build, [k, c]) => () => provide(c, () => (vals().find((e) => e.k === k) || {}).v, build), () => el(K, p))();\n}\n",
     );
     let mut table = Vec::new();
     if let Some(a) = &c.server_islands {
@@ -403,7 +439,7 @@ pub(crate) fn client_entry(
         }
     }
     out.push_str(&format!(
-        "const krate = {{ {} }};\nconst krateTier = {{ mount(id, host, cap) {{\n  const live = krateProps(host, cap);\n  const run = () => hydrateRoot(krate[id], live.props, host);\n  if (cap.i) krateHydrateIds(cap.i, run); else run();\n  return {{ update: live.update, unmount() {{}} }};\n}} }};\n",
+        "const krate = {{ {} }};\nconst krateTier = {{ mount(id, host, cap) {{\n  const live = krateProps(host, cap);\n  const scope = scopeOf(host);\n  const K = scope ? inScope(krate[id], scope) : krate[id];\n  const run = () => hydrateRoot(K, live.props, host);\n  if (cap.i) krateHydrateIds(cap.i, run); else run();\n  return {{ update: live.update, unmount() {{}} }};\n}} }};\n",
         table.join(", ")
     ));
     let mut loaders: Vec<String> = island_entries
@@ -435,6 +471,9 @@ struct Rendered {
     /// The request-time API the render read (Go's dynamicUsage): the page
     /// renders per request instead.
     dynamic: Option<String>,
+    /// Islands the render left to the browser, and why.
+    #[serde(default)]
+    warnings: Vec<String>,
 }
 
 /// The prerender driver after its `pages` list, as Go's prerender: each
@@ -468,13 +507,21 @@ const searchParams = () => {
   return v;
 };
 const out = {};
+// An island the render leaves to the browser says why (islands-server.js).
+let warned = [];
+const warn = console.warn;
+console.warn = (...a) => {
+  if (typeof a[0] === "string" && a[0].startsWith("[krate] island ")) warned.push(a[0].slice(8));
+  else warn(...a);
+};
 for (const [slug, file, props] of pages) {
   const params = props.params || {};
   const scope = { prerender: true, url: "http://localhost/", method: "GET", headers: new Headers(), cookies: new Map(), params, searchParams: {} };
+  warned = [];
   try {
     const m = await import(file);
     const html = await globalThis[KEY].run(scope, () => m.render({ ...props, searchParams: searchParams() }));
-    out[slug] = { html };
+    out[slug] = { html, warnings: warned };
   } catch (e) {
     const why = dynamicReason(e);
     out[slug] = why ? { dynamic: why } : { error: String((e && e.message) || e) };
@@ -547,17 +594,42 @@ pub(crate) fn prerender(
     req.resolve_hook = Some(std::sync::Arc::new(crate::app::AliasHook::new(
         tiers.clone(),
     )));
-    server_request(&mut req, &group, None);
-    for p in &group {
-        let id = format!("krate:server/{}", p.page.slug);
-        req.virtual_modules
-            .insert(id.clone(), crate::server::server_entry(p));
-        req.entries.push(EntryPoint {
-            name: p.page.slug.clone(),
-            module: id,
-        });
-    }
-    let out = match bundler.bundle(&req) {
+    // Islands with server parts (or bindings that may hold JSX, such as a
+    // layout's children) render in the prerender, with their slots and the
+    // islands in them, in the context they provide there.
+    let slotted = group.iter().any(|p| {
+        p.server_islands.as_ref().is_some_and(|a| {
+            a.islands
+                .iter()
+                .any(|i| i.tier != Tier::Krate && (i.parts > 0 || !i.captures.is_empty()))
+        })
+    });
+    let base = req.clone();
+    let request = |renderers: bool| {
+        let mut req = base.clone();
+        if renderers {
+            server_request_in(&mut req, &group, Some((cfg, tiers, false)), true);
+        } else {
+            server_request(&mut req, &group, None);
+        }
+        for p in &group {
+            let id = format!("krate:server/{}", p.page.slug);
+            req.virtual_modules
+                .insert(id.clone(), crate::server::server_entry(p));
+            req.entries.push(EntryPoint {
+                name: p.page.slug.clone(),
+                module: id,
+            });
+        }
+        req
+    };
+    // Island modules the server cannot bundle render in the browser only:
+    // their slots wait in their hosts.
+    let bundled = match bundler.bundle(&request(slotted)) {
+        Err(_) if slotted => bundler.bundle(&request(false)),
+        r => r,
+    };
+    let out = match bundled {
         Ok(o) => o,
         Err(errs) => {
             for &i in &pages {
@@ -669,6 +741,14 @@ pub(crate) fn prerender(
                 html: BTreeMap::new(),
                 diagnostics: Vec::new(),
             };
+            for w in rendered.map(|r| r.warnings.as_slice()).unwrap_or_default() {
+                p.diagnostics.push(
+                    Diagnostic::error(w.clone())
+                        .with_code("KR8008")
+                        .with_severity(Severity::Warning)
+                        .with_span(c.page.source.to_string_lossy(), 0, 0),
+                );
+            }
             let body = p.place(&strip_head_markers(html));
             Ok(Some(Placed {
                 body,
@@ -706,6 +786,8 @@ pub(crate) fn prerender(
                             key: String::new(),
                             props: None,
                             cap: None,
+                            id_prefix: None,
+                            waiting: None,
                         });
                     }
                 }
@@ -854,22 +936,22 @@ impl PagePrerender<'_> {
     /// The body with each host the server stub wrote replaced by the
     /// placeholder of the island's use.
     fn place(&mut self, html: &str) -> String {
-        self.place_until(html, false).0
+        self.place_until(html, None).0
     }
 
-    /// [`Self::place`] up to the end of the slot it is in (`in_slot`): the
-    /// markup and the length it took, past the slot's end.
-    fn place_until(&mut self, html: &str, in_slot: bool) -> (String, usize) {
+    /// [`Self::place`] up to `end` (the end of the slot or host it is in):
+    /// the markup and the length it took, past `end`.
+    fn place_until(&mut self, html: &str, end: Option<&str>) -> (String, usize) {
         let mut out = String::with_capacity(html.len());
         let mut at = 0;
         loop {
             let rest = &html[at..];
             let host = rest.find(HOST_OPEN);
-            let end = if in_slot { rest.find(SLOT_CLOSE) } else { None };
-            match (host, end) {
-                (_, Some(e)) if host.is_none_or(|h| e < h) => {
+            let close = end.and_then(|c| rest.find(c).map(|e| (e, c.len())));
+            match (host, close) {
+                (_, Some((e, len))) if host.is_none_or(|h| e < h) => {
                     out.push_str(&rest[..e]);
-                    return (out, at + e + SLOT_CLOSE.len());
+                    return (out, at + e + len);
                 }
                 (Some(i), _) => {
                     out.push_str(&rest[..i]);
@@ -915,12 +997,37 @@ impl PagePrerender<'_> {
             );
             rest = &r[k..];
         }
-        let (slotted, after) = if let Some(r) = rest.strip_prefix(HOST_SLOT) {
-            (true, r)
-        } else {
-            (false, rest.strip_prefix(HOST_CLOSE)?)
-        };
+        // The host's content: a Krate island's server children, or the
+        // markup of a Preact or React island with server parts (rendered,
+        // or the slots it waits with).
+        enum Content<'h> {
+            None,
+            Slot,
+            Parts,
+            Rendered(Option<&'h str>),
+            Waiting,
+        }
         let island = self.islands.iter().find(|i| i.id == id)?.clone();
+        let (content, after) = if let Some(r) = rest.strip_prefix("\">").filter(|r| {
+            island.tier == Tier::Krate && island.parts > 0 && r.starts_with("<krate-children ")
+        }) {
+            (Content::Parts, r)
+        } else if let Some(r) = rest.strip_prefix(HOST_SLOT) {
+            (Content::Slot, r)
+        } else if let Some(r) = rest.strip_prefix(HOST_CLOSE) {
+            (Content::None, r)
+        } else if let Some(r) = rest.strip_prefix("\" data-ssr=\"\"") {
+            let (prefix, r) = match r.strip_prefix(" data-id-prefix=\"") {
+                Some(p) => {
+                    let q = p.find('"')?;
+                    (Some(&p[..q]), &p[q + 1..])
+                }
+                None => (None, r),
+            };
+            (Content::Rendered(prefix), r.strip_prefix('>')?)
+        } else {
+            (Content::Waiting, rest.strip_prefix("\">")?)
+        };
         if head.get("t").and_then(Value::as_str) != Some(island.tier.as_str()) {
             return None;
         }
@@ -934,15 +1041,76 @@ impl PagePrerender<'_> {
             key: key.clone(),
             props: None,
             cap: None,
+            id_prefix: None,
+            waiting: None,
         });
-        let children = if slotted {
-            let (html, used) = self.place_until(after, true);
-            len += used;
-            Some(html)
-        } else {
-            None
+        let mut inner = None;
+        let mut parts: Vec<(String, String)> = Vec::new();
+        let children = match content {
+            Content::None => None,
+            Content::Parts => {
+                // The server children, then each part, then the host's end.
+                let mut main = None;
+                let mut r = after;
+                loop {
+                    if let Some(x) = r.strip_prefix("</krate-island>") {
+                        len += r.len() - x.len();
+                        break;
+                    }
+                    let (name, x) = if let Some(x) =
+                        r.strip_prefix("<krate-children style=\"display:contents\">")
+                    {
+                        (None, x)
+                    } else {
+                        let x = r.strip_prefix(
+                            "<krate-children style=\"display:contents\" data-krate-part=\"",
+                        )?;
+                        let q = x.find('"')?;
+                        (Some(x[..q].to_owned()), x[q..].strip_prefix("\">")?)
+                    };
+                    len += r.len() - x.len();
+                    let (html, used) = self.place_until(x, Some("</krate-children>"));
+                    len += used;
+                    r = &x[used..];
+                    match name {
+                        None => main = Some(html),
+                        Some(n) => parts.push((n, html)),
+                    }
+                }
+                main
+            }
+            Content::Slot => {
+                let (html, used) = self.place_until(after, Some(SLOT_CLOSE));
+                len += used;
+                Some(html)
+            }
+            Content::Rendered(prefix) => {
+                let (html, used) = self.place_until(after, Some("</krate-island>"));
+                len += used;
+                inner = Some((Some(prefix.unwrap_or("").to_owned()), html));
+                None
+            }
+            Content::Waiting => {
+                let (html, used) = self.place_until(after, Some("</krate-island>"));
+                len += used;
+                inner = Some((None, html));
+                None
+            }
         };
-        Some((len, self.place_island(island, &head, key, at, children)))
+        if let Some((prefix, html)) = inner {
+            // Rendered here: the build does not render it again.
+            match prefix {
+                Some(p) => {
+                    self.html.insert(key.clone(), html);
+                    self.uses[at].id_prefix = Some(p);
+                }
+                None => self.uses[at].waiting = Some(html),
+            }
+        }
+        Some((
+            len,
+            self.place_island(island, &head, key, at, children, parts),
+        ))
     }
 
     /// Records the island use `at` (`key`) with its props, and renders a
@@ -954,6 +1122,7 @@ impl PagePrerender<'_> {
         key: String,
         at: usize,
         children: Option<String>,
+        parts: Vec<(String, String)>,
     ) -> String {
         let tier = island.tier.as_str();
         let cap = head.get("c").cloned().unwrap_or(Value::Null);
@@ -965,23 +1134,43 @@ impl PagePrerender<'_> {
         {
             out.insert("s".into(), Value::String(s.to_owned()));
         }
-        self.uses[at].props = Some(js_literal(&cap));
+        if self.uses[at].id_prefix.is_none() && self.uses[at].waiting.is_none() {
+            self.uses[at].props = Some(js_literal(&cap));
+        }
         let slot = children.map(|html| {
             format!("<krate-children style=\"display:contents\">{html}</krate-children>")
         });
+        let parts: Vec<(String, String)> = parts
+            .into_iter()
+            .map(|(n, html)| {
+                let el = format!(
+                    "<krate-children style=\"display:contents\" data-krate-part=\"{n}\">{html}</krate-children>"
+                );
+                (n, el)
+            })
+            .collect();
         if island.tier == Tier::Krate {
-            match self.render_krate(&island, &cap, &key, slot.as_deref()) {
+            match self.render_krate(&island, &cap, &key, slot.as_deref(), &parts) {
                 Ok((mut html, ids)) => {
                     // Server children the island does not show yet wait,
                     // hidden, in its host.
                     if let Some(slot) = &slot
-                        && !html.contains("<krate-children ")
+                        && !html.contains("<krate-children style=\"display:contents\">")
                     {
                         html.push_str(&slot.replacen(
                             "<krate-children ",
                             "<krate-children hidden ",
                             1,
                         ));
+                    }
+                    for (n, el) in &parts {
+                        if !html.contains(&format!("data-krate-part=\"{n}\"")) {
+                            html.push_str(&el.replacen(
+                                "<krate-children ",
+                                "<krate-children hidden ",
+                                1,
+                            ));
+                        }
                     }
                     if let Some(ids) = ids {
                         out.insert(
@@ -994,11 +1183,16 @@ impl PagePrerender<'_> {
                 Err(msg) => {
                     // The browser renders it instead; its server children
                     // wait in the host for it.
-                    if let Some(slot) = &slot {
-                        self.html.insert(
-                            key.clone(),
-                            slot.replacen("<krate-children ", "<krate-children hidden ", 1),
-                        );
+                    let mut waiting = String::new();
+                    for el in slot.iter().chain(parts.iter().map(|(_, el)| el)) {
+                        waiting.push_str(&el.replacen(
+                            "<krate-children ",
+                            "<krate-children hidden ",
+                            1,
+                        ));
+                    }
+                    if !waiting.is_empty() {
+                        self.html.insert(key.clone(), waiting);
                     }
                     self.diagnostics.push(
                         Diagnostic::error(format!(
@@ -1025,6 +1219,7 @@ impl PagePrerender<'_> {
         cap: &Value,
         key: &str,
         slot: Option<&str>,
+        parts: &[(String, String)],
     ) -> Result<(String, Option<Vec<String>>), String> {
         let path = island_module_path(island);
         let map = cap.as_object().ok_or("its props are not an object")?;
@@ -1060,6 +1255,18 @@ impl PagePrerender<'_> {
                 .unwrap_or(html);
             attrs.push_str(&format!(
                 " __slot={{<krate-children style=\"display:contents\" dangerouslySetInnerHTML={{{{ __html: {} }}}} />}}",
+                script_json(&Value::String(inner.to_owned()))
+            ));
+        }
+        for (n, el) in parts {
+            let inner = el
+                .split_once('>')
+                .map(|(_, r)| r)
+                .and_then(|h| h.strip_suffix("</krate-children>"))
+                .unwrap_or(el);
+            attrs.push_str(&format!(
+                " {n}={{<krate-children style=\"display:contents\" data-krate-part={} dangerouslySetInnerHTML={{{{ __html: {} }}}} />}}",
+                script_json(&Value::String(n.clone())),
                 script_json(&Value::String(inner.to_owned()))
             ));
         }
@@ -1111,6 +1318,8 @@ impl PagePrerender<'_> {
                 key: k.clone(),
                 props: crate::app::server_props(inner, x),
                 cap: None,
+                id_prefix: None,
+                waiting: None,
             });
             Some(format!("<!--krate:island:{k}-->"))
         };
@@ -1132,7 +1341,24 @@ impl PagePrerender<'_> {
             },
         );
         self.diagnostics.extend(failed.into_inner());
-        self.uses.extend(nested.into_inner());
+        let mut nested = nested.into_inner();
+        // Islands the render did not reach (a branch it did not take, a
+        // part that threw) still load with the page: the island renders
+        // them in the browser.
+        for inner in islands.values() {
+            if !nested.iter().any(|u| u.island.id == inner.id) {
+                nested.push(IslandUse {
+                    island: inner.clone(),
+                    react_key: None,
+                    key: String::new(),
+                    props: None,
+                    cap: None,
+                    id_prefix: None,
+                    waiting: None,
+                });
+            }
+        }
+        self.uses.extend(nested);
         Ok((html, ir.ids().map(<[String]>::to_vec)))
     }
 }

@@ -147,6 +147,23 @@ fn syntax_error(path: &str, source: &str, e: &oxc_diagnostics::OxcDiagnostic) ->
 }
 
 /// Compiles one module (`.tsx`, `.ts`, `.jsx`, `.js`) for the browser.
+/// The createContext call-site prefix of a module: a number derived from
+/// its root-relative path (FNV-1a), so no build-machine path reaches the
+/// browser. Island builds key their copies of a module the same way.
+pub fn context_site(root: &Path, path: &str) -> String {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let p = Path::new(path);
+    let p = p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let rel = p.strip_prefix(&root).unwrap_or(&p);
+    let rel = rel.to_string_lossy().replace('\\', "/");
+    let mut h: u32 = 0x811c_9dc5;
+    for b in rel.bytes() {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h.to_string()
+}
+
 pub fn compile_module(path: &str, source: &str) -> Result<ClientModule, Vec<Diagnostic>> {
     compile_module_in(Path::new(""), path, source)
 }
@@ -360,6 +377,9 @@ pub fn compile_module_full(
     }
     lw.package_imports = package_imports;
     lw.renderers = renderers.clone();
+    if !root.as_os_str().is_empty() {
+        lw.context_site = Some(context_site(root, path));
+    }
     lw.visit_program(&mut program);
 
     let runtime: BTreeSet<String> = lw.runtime.iter().map(|s| (*s).to_owned()).collect();

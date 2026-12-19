@@ -65,6 +65,11 @@ pub struct Island {
     /// module receives as `__slot` (see `js/islands.js` slot).
     #[serde(default)]
     pub slot: bool,
+    /// The server parts of a Preact or React island of a server
+    /// component (`__s0`, ...): JSX the page renders, which reaches the
+    /// island as a slot (see `js/islands-server.js`).
+    #[serde(default)]
+    pub parts: usize,
 }
 
 /// A module after extraction.
@@ -225,7 +230,23 @@ fn extract_in(
     // Outermost elements, and those in the server children of a Krate
     // island; an inner tag raises the outer island's tier.
     let mut outer: Vec<(Span, Tier)> = Vec::new();
-    let mut slots: Vec<Option<Span>> = Vec::new();
+    let mut parts: Vec<Vec<Span>> = Vec::new();
+    // A Krate island's server children (one slot) come first; the other
+    // server parts are JSX elements a server component renders in it.
+    let server_parts = |span: Span, tier: Tier| -> Vec<Span> {
+        let children = (tier == Tier::Krate)
+            .then(|| server_children(&semantic, span))
+            .flatten();
+        let mut out: Vec<Span> = children.into_iter().collect();
+        if server {
+            out.extend(
+                client_server_parts(&semantic, scoping, &imports, span)
+                    .into_iter()
+                    .filter(|p| children.is_none_or(|c| !(c.start <= p.start && p.end <= c.end))),
+            );
+        }
+        out
+    };
     for (span, tier) in found {
         let within = outer
             .iter()
@@ -234,18 +255,28 @@ fn extract_in(
             .max_by_key(|(_, (o, _))| o.start)
             .map(|(i, _)| i);
         match within {
-            // In a Krate island's server children: an island of its own.
-            Some(i) if slots[i].is_some_and(|s| s.start <= span.start && span.end <= s.end) => {
+            // In the server children of an island: an island of its own.
+            Some(i)
+                if parts[i]
+                    .iter()
+                    .any(|s| s.start <= span.start && span.end <= s.end) =>
+            {
                 outer.push((span, tier));
-                slots.push(server_children(&semantic, span, tier));
+                parts.push(server_parts(span, tier));
             }
             // A Krate island keeps its tier: its island module is Krate
             // code, whose own islands the client compiler extracts.
             Some(i) if outer[i].1 == Tier::Krate => {}
-            Some(i) => outer[i].1 = outer[i].1.max(tier),
+            Some(i) => {
+                // A tag of a higher tier raises the island's: its server
+                // parts are found again for that tier.
+                if tier > outer[i].1 {
+                    outer[i].1 = tier;
+                }
+            }
             None => {
                 outer.push((span, tier));
-                slots.push(server_children(&semantic, span, tier));
+                parts.push(server_parts(span, tier));
             }
         }
     }
@@ -302,16 +333,23 @@ fn extract_in(
     let mut edits: Vec<(Span, String)> = Vec::new();
     // Inner islands first: the server children an outer island keeps
     // carry their getters.
-    let mut order: Vec<(Span, Tier, Option<Span>)> = outer
+    let mut order: Vec<(Span, Tier, Vec<Span>)> = outer
         .into_iter()
-        .zip(slots)
-        .map(|((span, tier), slot)| (span, tier, slot))
+        .zip(parts)
+        .map(|((span, tier), parts)| (span, tier, parts))
         .collect();
     order.sort_by_key(|(s, _, _)| std::cmp::Reverse(s.start));
-    for (span, tier, slot) in order {
+    for (span, tier, parts) in order {
         let Some(el) = element_at(&semantic, span) else {
             continue;
         };
+        // A Krate island's server children are one slot (`__slot`); the
+        // server parts of a Preact or React island are captures of their
+        // own (`__s0`, ...), JSX the page renders and the island places.
+        let slot = (tier == Tier::Krate)
+            .then(|| server_children(&semantic, span))
+            .flatten();
+        let pieces: Vec<Span> = parts.iter().copied().filter(|p| Some(*p) != slot).collect();
         let id = island_id(path, span.start);
         // The root's attributes without JSX in them are evaluated by the
         // page, in a getter: the island gets their live values (signal
@@ -431,10 +469,12 @@ fn extract_in(
             }
         }
         // The bindings the rest of the subtree reads from outside it.
+        let mut skip = moved.clone();
+        skip.extend(pieces.iter().copied());
         let mut refs = FreeRefs {
             scoping,
             span,
-            skip: moved.clone(),
+            skip,
             slot,
             refs: Vec::new(),
             tags: Vec::new(),
@@ -490,11 +530,36 @@ fn extract_in(
                 .collect();
             format!(", () => (<>{}</>)", apply_edits(source, s, &inner))
         });
+        // Server parts: evaluated by the page with the islands in them
+        // already replaced, placed in the island where they were.
+        let mut piece_props: Vec<String> = Vec::new();
+        for (n, p) in pieces.iter().enumerate() {
+            let name = format!("__s{n}");
+            let in_jsx = matches!(
+                semantic.nodes().parent_kind(el_node_id(&semantic, *p)),
+                AstKind::JSXElement(_) | AstKind::JSXFragment(_)
+            );
+            text_edits.push((
+                *p,
+                if in_jsx {
+                    format!("{{{name}}}")
+                } else {
+                    name.clone()
+                },
+            ));
+            let inner: Vec<(Span, String)> = edits
+                .iter()
+                .filter(|(e, _)| p.start <= e.start && e.end <= p.end)
+                .cloned()
+                .collect();
+            piece_props.push(format!("{name}: ({})", apply_edits(source, *p, &inner)));
+        }
         let subtree = apply_edits(source, span, &text_edits);
         let mut names = vec!["__props".to_owned()];
         if slot.is_some() {
             names.push("__slot".to_owned());
         }
+        names.extend((0..pieces.len()).map(|n| format!("__s{n}")));
         names.extend(captures.iter().cloned());
         let module_source = format!(
             "{}\nexport default function KrateIsland(__cap: any) {{\n  const {{ {} }} = __cap;\n  return (\n{subtree}\n  );\n}}\n",
@@ -510,12 +575,38 @@ fn extract_in(
             .filter(|_| server)
             .map(|k| format!(", __key: {k}"))
             .unwrap_or_default();
+        // A Krate island's parts are server code it places (as its
+        // children); a Preact or React island's are props the server stub
+        // makes slots of.
+        let mut bindings = Vec::new();
+        let mut krate_parts = String::new();
+        if tier == Tier::Krate {
+            if !piece_props.is_empty() {
+                krate_parts = format!(
+                    "{}, () => ({{ {} }})",
+                    if children.is_some() {
+                        ""
+                    } else {
+                        ", undefined"
+                    },
+                    piece_props.join(", ")
+                );
+            }
+        } else {
+            bindings = piece_props;
+        }
+        bindings.extend(captures.iter().cloned());
+        let schedule = if !krate_parts.is_empty() && schedule.is_empty() {
+            ", undefined"
+        } else {
+            schedule
+        };
         let getter = format!(
-            "__krateIsland({id:?}, {:?}, () => ({{ __props: {{ {} }}{}{}{key_part} }}){schedule}{})",
+            "__krateIsland({id:?}, {:?}, () => ({{ __props: {{ {} }}{}{}{key_part} }}){schedule}{}{krate_parts})",
             tier.as_str(),
             props.join(", "),
-            if captures.is_empty() { "" } else { ", " },
-            captures.join(", "),
+            if bindings.is_empty() { "" } else { ", " },
+            bindings.join(", "),
             children.as_deref().unwrap_or("")
         );
         let in_jsx = matches!(
@@ -547,6 +638,7 @@ fn extract_in(
             fallback,
             deferred: !schedule.is_empty() && schedule != ", undefined",
             slot: slot.is_some(),
+            parts: pieces.len(),
         });
     }
     out.islands.sort_by_key(|i| i.start);
@@ -745,10 +837,7 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
 /// The children of a Krate island element that stay server code (see
 /// [`Island::slot`]): from the first child to the last, when one is more
 /// than whitespace.
-fn server_children(semantic: &oxc_semantic::Semantic<'_>, span: Span, tier: Tier) -> Option<Span> {
-    if tier != Tier::Krate {
-        return None;
-    }
+fn server_children(semantic: &oxc_semantic::Semantic<'_>, span: Span) -> Option<Span> {
     let el = element_at(semantic, span)?;
     let blank = |c: &JSXChild<'_>| matches!(c, JSXChild::Text(t) if t.value.trim().is_empty());
     if el.children.iter().all(blank) {
@@ -757,6 +846,76 @@ fn server_children(semantic: &oxc_semantic::Semantic<'_>, span: Span, tier: Tier
     let first = el.children.first()?.span();
     let last = el.children.last()?.span();
     Some(Span::new(first.start, last.end))
+}
+
+/// The server parts of a Preact or React island of a server component:
+/// the outermost elements in it (below its root) whose tag is a component
+/// that is neither an island tag nor a hydrating Krate component, such as
+/// a server component of the module or of another one. They stay server
+/// code, as children a server component hands a client component do.
+fn client_server_parts(
+    semantic: &oxc_semantic::Semantic<'_>,
+    scoping: &Scoping,
+    imports: &[ImportBinding<'_>],
+    span: Span,
+) -> Vec<Span> {
+    struct Parts<'s, 'a> {
+        scoping: &'s Scoping,
+        imports: &'s [ImportBinding<'a>],
+        root: Span,
+        out: Vec<Span>,
+    }
+    impl<'a> Visit<'a> for Parts<'_, 'a> {
+        fn visit_jsx_element(&mut self, el: &JSXElement<'a>) {
+            if el.span != self.root
+                && is_server_tag(self.scoping, self.imports, &el.opening_element.name)
+            {
+                self.out.push(el.span);
+                return;
+            }
+            walk::walk_jsx_element(self, el);
+        }
+    }
+    let Some(el) = element_at(semantic, span) else {
+        return Vec::new();
+    };
+    let mut p = Parts {
+        scoping,
+        imports,
+        root: span,
+        out: Vec::new(),
+    };
+    p.visit_jsx_element(el);
+    p.out
+}
+
+/// Whether a tag names a component that renders on the server only: a
+/// function of the module, or a Krate component of another module that
+/// does not hydrate.
+fn is_server_tag(
+    scoping: &Scoping,
+    imports: &[ImportBinding<'_>],
+    name: &JSXElementName<'_>,
+) -> bool {
+    let JSXElementName::IdentifierReference(r) = name else {
+        return false;
+    };
+    let Some(sym) = tag_symbol(scoping, name) else {
+        return false;
+    };
+    if !r.name.starts_with(|c: char| c.is_ascii_uppercase()) {
+        return false;
+    }
+    match imports.iter().find(|i| i.symbol == sym) {
+        Some(imp) => imp.tier == Tier::Krate && !imp.client,
+        None => {
+            let flags = scoping.symbol_flags(sym);
+            flags.contains(SymbolFlags::Function)
+                || (flags.intersects(
+                    SymbolFlags::BlockScopedVariable | SymbolFlags::FunctionScopedVariable,
+                ) && scoping.symbol_scope_id(sym) == scoping.root_scope_id())
+        }
+    }
 }
 
 /// The identifiers a subtree reads that are declared outside it.
@@ -798,6 +957,13 @@ impl<'a> Visit<'a> for FreeRefs<'_> {
             return;
         }
         walk::walk_jsx_child(self, child);
+    }
+
+    fn visit_jsx_element(&mut self, el: &JSXElement<'a>) {
+        if self.skip.contains(&el.span) {
+            return;
+        }
+        walk::walk_jsx_element(self, el);
     }
 
     fn visit_jsx_attribute_item(&mut self, item: &JSXAttributeItem<'a>) {

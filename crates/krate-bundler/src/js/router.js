@@ -202,7 +202,7 @@ function keepHost(host, incoming, kept, livePath, nextPath) {
   host.__krateKeep = false;
   const cap = incoming.getAttribute('data-krate-cap');
   if (cap != null) host.setAttribute('data-krate-cap', cap);
-  host.__krateSlot?.swap(incoming, (a, b) => morph(a, b, kept, livePath, nextPath));
+  for (const s of Object.values(host.__krateSlots || {})) s.swap(incoming, (a, b) => morph(a, b, kept, livePath, nextPath));
 }
 
 function swap(next, changedPath) {

@@ -54,6 +54,7 @@ function start(id, tier, props, node, schedule) {
         untrack(() => {
           if (handle) handle.update(next);
           else node.__krateHandle = handle = m.mount(id, node, next);
+          if (tier !== 'krate') Promise.resolve(handle && handle.ready).then(() => nested(node));
         });
       });
     } finally {
@@ -83,6 +84,21 @@ function start(id, tier, props, node, schedule) {
     for (const target of targets) observer.observe(target);
     cancel = () => observer.disconnect();
   } else mount();
+}
+
+/**
+ * Starts the islands in the slots of a Preact or React island host (the
+ * server parts of a server component's client island), once it mounted:
+ * they find their nodes placed and the context of the slot around them.
+ */
+function nested(node) {
+  if (!node.isConnected) return;
+  for (const h of node.querySelectorAll('krate-island[data-krate-cap]')) {
+    if (h.__krateStarted || h.parentElement.closest('krate-island') !== node) continue;
+    h.__krateStarted = true;
+    const d = JSON.parse(h.getAttribute('data-krate-cap'));
+    start(h.getAttribute('data-island'), d.t, () => (d.t === 'krate' ? d : d.c), h, d.s);
+  }
 }
 
 /** An island of the page: adopts its server host or creates one. */
@@ -124,12 +140,12 @@ export function startHost(id, tier, props, node, schedule) {
  * (server markup and islands) keeps its state when the island hides and
  * shows it. Bindings do not dispose inside it; the islands in it end
  * with the host. A router swap that keeps the host gives it the new
- * server children (host.__krateSlot.swap).
+ * server children (host.__krateSlots[part or ""].swap).
  */
-export function slot(host) {
+export function slot(host, part) {
   let el = null;
   for (const c of host.querySelectorAll('krate-children')) {
-    if (c.parentElement && c.parentElement.closest('krate-island') === host) {
+    if (c.parentElement && c.parentElement.closest('krate-island') === host && c.getAttribute('data-krate-part') === (part ?? null)) {
       el = c;
       break;
     }
@@ -191,13 +207,14 @@ export function slot(host) {
     }
     return el;
   };
-  host.__krateSlot = {
+  const swaps = (host.__krateSlots ||= {});
+  swaps[part ?? ''] = {
     // `morph(live, next)` puts next's children into live, keeping the
     // kept islands in place, and returns the live nodes it dropped.
     swap(incoming, morph) {
       let next = null;
       for (const c of incoming.querySelectorAll('krate-children')) {
-        if (c.parentElement && c.parentElement.closest('krate-island') === incoming) {
+        if (c.parentElement && c.parentElement.closest('krate-island') === incoming && c.getAttribute('data-krate-part') === (part ?? null)) {
           next = c;
           break;
         }
@@ -237,6 +254,13 @@ export function slot(host) {
 export function krateProps(host, cap) {
   const [get, set] = createSignal(cap.c || {});
   const props = { __slot: slot(host) };
+  // The server parts in its attributes (`__s0`, ...).
+  for (const c of host.querySelectorAll('krate-children[data-krate-part]')) {
+    if (c.parentElement && c.parentElement.closest('krate-island') === host) {
+      const name = c.getAttribute('data-krate-part');
+      props[name] = slot(host, name);
+    }
+  }
   for (const k of Object.keys(cap.c || {})) {
     Object.defineProperty(props, k, { enumerable: true, get: () => get()[k] });
   }

@@ -405,6 +405,14 @@ pub struct IslandUse {
     /// browser (`data-krate-cap`): JSON with `\u` escapes for `<`, `>`,
     /// `&` and `'` (see [`crate::server_islands`]).
     pub cap: Option<String>,
+    /// The id prefix of an island its server component's prerender
+    /// rendered (with its slots), as that render wrote it ("" for none).
+    #[serde(default)]
+    pub id_prefix: Option<String>,
+    /// The content of an unrendered host of such an island: the slots it
+    /// waits with, as templates.
+    #[serde(default)]
+    pub waiting: Option<String>,
 }
 
 /// A page after compilation, before bundling.
@@ -859,9 +867,22 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     let t2 = Instant::now();
     let any_islands = compiled.iter().any(|c| !c.islands.is_empty());
     let compiled_modules = compiler.compiled();
+    // The island entry of an async page also gives a Krate island in a
+    // Preact island's slot that island's context (provide, createSignal).
+    let server_islands = compiled.iter().any(|c| c.server_islands.is_some());
     let usage = runtime_usage(
         compiled_modules.values().map(|m| &m.client),
-        &["hydrateRoot", "el", "krateHydrateIds"],
+        if server_islands {
+            &[
+                "hydrateRoot",
+                "el",
+                "krateHydrateIds",
+                "provide",
+                "createSignal",
+            ]
+        } else {
+            &["hydrateRoot", "el", "krateHydrateIds"]
+        },
         any_islands,
     );
     // The dev server builds pages one at a time: numbers would repeat
@@ -977,6 +998,14 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     req.transform_key = names.key();
     req.virtual_modules
         .insert(krate_renderer::client::RUNTIME_SPECIFIER.into(), facade);
+    // Only the island entries of async pages read the context registry
+    // (its Provider `value` prop would otherwise keep the form runtime).
+    if server_islands {
+        req.virtual_modules.insert(
+            crate::context_keys::SPECIFIER.into(),
+            crate::context_keys::SOURCE.into(),
+        );
+    }
     req.virtual_modules
         .insert(krate_renderer::client::CLIENT_SPECIFIER.into(), prelude);
     if let Some(compat) = &compat_module {
@@ -1829,6 +1858,8 @@ fn compile_page(
                         key: key.clone(),
                         props,
                         cap: None,
+                        id_prefix: None,
+                        waiting: None,
                     });
                     Some(format!("<!--krate:island:{key}-->"))
                 };
@@ -1995,6 +2026,8 @@ fn compile_page(
                 key: String::new(),
                 props: None,
                 cap: None,
+                id_prefix: None,
+                waiting: None,
             })
             .collect();
         islands.clear();
@@ -2008,6 +2041,8 @@ fn compile_page(
                 key: String::new(),
                 props: None,
                 cap: None,
+                id_prefix: None,
+                waiting: None,
             });
         }
     }
@@ -2606,6 +2641,10 @@ fn island_request(
             req.virtual_modules
                 .insert(runtime.0.into(), runtime.1.into());
             req.virtual_modules.insert(
+                crate::context_keys::SPECIFIER.into(),
+                crate::context_keys::SOURCE.into(),
+            );
+            req.virtual_modules.insert(
                 PREACT_ACTION_FORMS.into(),
                 include_str!("js/preact-action-forms.js").into(),
             );
@@ -3167,11 +3206,13 @@ fn write_page(
             Some(html) => (" data-ssr=\"\"", html.clone()),
             None => (
                 "",
-                u.island
-                    .fallback
-                    .as_deref()
-                    .map(krate_diag::escape::html)
-                    .unwrap_or_default(),
+                u.waiting.clone().unwrap_or_else(|| {
+                    u.island
+                        .fallback
+                        .as_deref()
+                        .map(krate_diag::escape::html)
+                        .unwrap_or_default()
+                }),
             ),
         };
         let mut identity = String::new();
@@ -3190,7 +3231,14 @@ fn write_page(
                 Sha256::digest(props.as_bytes())
             ));
         }
-        if u.island.tier == Tier::React {
+        if let Some(prefix) = &u.id_prefix {
+            if !prefix.is_empty() {
+                identity.push_str(&format!(
+                    " data-id-prefix=\"{}\"",
+                    krate_diag::escape::html(prefix)
+                ));
+            }
+        } else if u.island.tier == Tier::React {
             identity.push_str(&format!(
                 " data-id-prefix=\"{}\"",
                 crate::react_ssr::id_prefix(c, u)

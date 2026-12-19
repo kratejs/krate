@@ -760,7 +760,32 @@ intact and serve as the live compatibility oracle throughout the migration.
     a_counter_ships_the_runtime_without_refs_forms_or_persistence` fails
     (a counter ships the forms piece) with or without these changes.
 - **Remaining for Stage 6:**
-  - In-place mount and layout provider context (above).
+  - In-place mount and layout provider context: done (Wave 2C-2). The
+    server parts of a Preact or React island of a server component (JSX
+    a server component hands it: children, JSX props, server components
+    inside it) are slots: the island renders a placeholder, the page's
+    renderer puts the slot's markup there (Preact: between
+    `<!--krate-slot:ID-->` markers, adopted in place by
+    `js/island-preact.js` as Go's preactSlotJS; React: a
+    `<krate-children data-krate-slot>` the island renders with that
+    markup). A slot carries the provider context in scope there (Go's
+    islandcontext.go): createContext call sites are keyed by module and
+    index in island and server bundles (`context_keys.rs`) and in Krate
+    code (`context(default, site)`), so nested Preact islands mount under
+    the slot's providers, React and Krate islands re-provide their own
+    copy, and the server renders nested islands with the provider's
+    value. Krate islands take server parts in attributes too. Ported:
+    `krate-serve/tests/islands.rs` `islands_mount_their_server_children_in_place`
+    (Go's in-place scenario without `/late/`) and
+    `islands_see_the_context_of_a_layout_provider` (Chromium).
+    Remaining: (a) `/late/` of the in-place scenario: a Krate component
+    that throws a promise while it hydrates does not suspend (its hydration
+    leaves an empty placeholder; Go's Preact island waits and keeps the
+    server nodes); (b) a Krate island in a Preact provider's slot is
+    rendered at build time by krate-ir without the provider's value (it
+    renders in the browser instead); (c) Go's other server-part shapes
+    (asChild trees, `__krateTree` client components in children) are not
+    compared beyond these fixtures.
   - Async pages (server components): done (`server_islands.rs`,
     `tests/async_islands.rs`). Their modules and layouts are bundled for
     Node in server form; an island (a Preact or React tier tag, or a

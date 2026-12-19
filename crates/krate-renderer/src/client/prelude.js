@@ -739,14 +739,24 @@ export function imperativeHandle(ref, create, deps) {
 
 // Context, through the instance tree (the runtime's owner-based context).
 
-/** createContext */
-export function context(defaultValue) {
+/**
+ * createContext. `site` keys it as the island builds key their copies of the
+ * module (globalThis.__krateContexts), so a Krate island in the server
+ * children of a Preact provider can be given its value.
+ */
+export function context(defaultValue, site) {
   const ctx = krateCreateContext(defaultValue);
   ctx.use = () => krateContextGetter(ctx)();
   ctx.useContext = ctx.use;
   ctx.Provider = (props) => provide(ctx, () => props.value, () => props.children);
   // Lets a renderer map a provider element back to its context.
   ctx.Provider.__kctxOf = ctx;
+  if (site) {
+    ctx.__krateSite = site;
+    ctx.__krateWorld = 'krate';
+    const all = globalThis.__krateContexts || (globalThis.__krateContexts = []);
+    if (all.length < 8192) all.push(ctx);
+  }
   return ctx;
 }
 

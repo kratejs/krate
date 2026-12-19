@@ -133,6 +133,10 @@ pub(crate) struct Lower<'a, 's> {
     /// Inside the children of a renderer component: `<Suspense>` is the
     /// renderer's own boundary.
     pub renderer_depth: u32,
+    /// The createContext call-site key prefix of the module (see
+    /// [`super::context_site`]), and the calls keyed so far.
+    pub context_site: Option<String>,
+    pub context_calls: u32,
     /// The function a lowered class becomes.
     pub class_fn: Option<(
         Span,
@@ -199,6 +203,8 @@ impl<'a, 's> Lower<'a, 's> {
             class_fn: None,
             renderers: BTreeSet::new(),
             renderer_depth: 0,
+            context_site: None,
+            context_calls: 0,
         }
     }
 
@@ -1387,12 +1393,33 @@ impl<'a> Lower<'a, '_> {
         let api = self.imports.api_of(self.scoping, &c.callee);
         match api {
             Some(Api::CreateContext) => {
+                // createContext (not createScope) calls are keyed as the
+                // island builds key them, so a context crosses from a
+                // Preact provider into a Krate island in its server children.
+                let scope = matches!(
+                    c.callee.without_parentheses(),
+                    Expression::Identifier(id) if id.name.starts_with("createScope")
+                );
+                let site = (!scope)
+                    .then(|| self.context_site.clone())
+                    .flatten()
+                    .map(|s| {
+                        let k = format!("{s}:{}", self.context_calls);
+                        self.context_calls += 1;
+                        k
+                    });
                 let f = self.cl("context");
                 c.callee = f;
                 for a in c.arguments.iter_mut() {
                     if let Some(x) = a.as_expression_mut() {
                         self.visit_expression(x);
                     }
+                }
+                if let Some(k) = site {
+                    if c.arguments.is_empty() {
+                        c.arguments.push(Argument::from(self.g.id("undefined")));
+                    }
+                    c.arguments.push(Argument::from(self.g.str(&k)));
                 }
                 true
             }
