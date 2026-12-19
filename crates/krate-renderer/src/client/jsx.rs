@@ -29,6 +29,11 @@ enum Tag<'a> {
     Suspense,
     Provider(Expression<'a>),
     Consumer(Expression<'a>),
+    /// The global `<Show when fallback>` (krate-ir lowers it as a
+    /// conditional).
+    Show,
+    /// The global `<For each>{(item, i) => ...}</For>` (a list).
+    For,
 }
 
 impl<'a> Lower<'a, '_> {
@@ -63,6 +68,13 @@ impl<'a> Lower<'a, '_> {
                     Some(Api::Fragment | Api::StrictMode | Api::Profiler) => return Tag::Fragment,
                     Some(Api::Suspense) => return Tag::Suspense,
                     _ => {}
+                }
+                if self.symbol_of(r).is_none() {
+                    match r.name.as_str() {
+                        "Show" => return Tag::Show,
+                        "For" => return Tag::For,
+                        _ => {}
+                    }
                 }
                 if let Some(sym) = self.symbol_of(r)
                     && self.contexts.contains(&sym)
@@ -267,6 +279,8 @@ impl<'a> Lower<'a, '_> {
                 let f = self.cl("consumer");
                 self.g.call(f, vec![ctx, render])
             }
+            Tag::Show => self.show(attrs, children),
+            Tag::For => self.for_each(attrs, children),
         };
         match key {
             Some(k) if self.is_dynamic(&k) && !row_root => {
@@ -610,6 +624,137 @@ impl<'a> Lower<'a, '_> {
         }
         let f = self.cl("spread");
         (self.g.call(f, parts), key, text_child)
+    }
+
+    /// The value of a named attribute, taken out of `attrs`.
+    fn take_attr(
+        &mut self,
+        attrs: &mut oxc_allocator::ArenaVec<'a, JSXAttributeItem<'a>>,
+        name: &str,
+    ) -> Option<JSXAttributeValue<'a>> {
+        attrs.iter_mut().find_map(|a| match a {
+            JSXAttributeItem::Attribute(at) if Self::attr_name(&at.name) == name => {
+                Some(at.value.take().unwrap_or_else(|| {
+                    JSXAttributeValue::ExpressionContainer(oxc_allocator::Box::new_in(
+                        JSXExpressionContainer::new(
+                            SPAN,
+                            JSXExpression::from(self.g.bool(true)),
+                            &self.g,
+                        ),
+                        &self.g,
+                    ))
+                }))
+            }
+            _ => None,
+        })
+    }
+
+    /// The only function child (`{(x) => ...}`), taken out.
+    fn function_child(
+        &self,
+        children: &mut oxc_allocator::ArenaVec<'a, JSXChild<'a>>,
+    ) -> Option<Expression<'a>> {
+        let real: Vec<usize> = children
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| match c {
+                JSXChild::Text(t) => clean_jsx_text(t.value.as_str()).is_some(),
+                JSXChild::ExpressionContainer(ec) => ec.expression.as_expression().is_some(),
+                _ => true,
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let [i] = real[..] else { return None };
+        let JSXChild::ExpressionContainer(ec) = &mut children[i] else {
+            return None;
+        };
+        let x = ec.expression.as_expression_mut()?;
+        matches!(
+            x.without_parentheses(),
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+        )
+        .then(|| x.take_in(&self.g))
+    }
+
+    /// `<Show when fallback>{children or (value) => ...}</Show>`: the
+    /// conditional krate-ir renders (the children when `when` is truthy,
+    /// else the fallback).
+    fn show(
+        &mut self,
+        mut attrs: oxc_allocator::ArenaVec<'a, JSXAttributeItem<'a>>,
+        mut children: oxc_allocator::ArenaVec<'a, JSXChild<'a>>,
+    ) -> Expression<'a> {
+        let when = match self.take_attr(&mut attrs, "when") {
+            Some(JSXAttributeValue::ExpressionContainer(mut c)) => c
+                .expression
+                .as_expression_mut()
+                .map(|x| x.take_in(&self.g))
+                .unwrap_or_else(|| self.g.undefined()),
+            Some(JSXAttributeValue::StringLiteral(sl)) => {
+                self.g.str(&decode_entities(sl.value.as_str().unwrap_or("")))
+            }
+            Some(other) => self.attr_value_child(other),
+            None => self.g.undefined(),
+        };
+        let fallback = match self.take_attr(&mut attrs, "fallback") {
+            Some(v) => self.attr_value_child(v),
+            None => self.g.null(),
+        };
+        let content = match self.function_child(&mut children) {
+            Some(f) => {
+                let f = self.lowered(f);
+                let w = self.clone_expr(&when);
+                let w = self.lowered(w);
+                self.g.call(f, vec![w])
+            }
+            None => {
+                let kids = self.children(children);
+                self.g.array(kids)
+            }
+        };
+        let test = self.lowered(when);
+        let f = self.cl("cond");
+        let (t, a, b) = (self.thunk(test), self.thunk(content), self.thunk(fallback));
+        self.g.call(f, vec![t, a, b])
+    }
+
+    /// `<For each>{(item, i) => ...}</For>`: `(each ?? []).map(fn)`, lowered
+    /// as a `.map` child is (a list when `each` can change).
+    fn for_each(
+        &mut self,
+        mut attrs: oxc_allocator::ArenaVec<'a, JSXAttributeItem<'a>>,
+        mut children: oxc_allocator::ArenaVec<'a, JSXChild<'a>>,
+    ) -> Expression<'a> {
+        let each = match self.take_attr(&mut attrs, "each") {
+            Some(JSXAttributeValue::ExpressionContainer(mut c)) => c
+                .expression
+                .as_expression_mut()
+                .map(|x| x.take_in(&self.g)),
+            _ => None,
+        };
+        let (Some(each), Some(render)) = (each, self.function_child(&mut children)) else {
+            return self.g.null();
+        };
+        let dynamic = self.is_dynamic(&each);
+        let items = Expression::new_logical_expression(
+            SPAN,
+            each,
+            LogicalOperator::Coalesce,
+            self.g.array(vec![]),
+            &self.g,
+        );
+        let call = self
+            .g
+            .call(self.g.member(items, "map"), vec![render]);
+        let Expression::CallExpression(c) = call else {
+            unreachable!()
+        };
+        if dynamic {
+            self.list(c.unbox())
+        } else {
+            // krate-ir renders constant rows in place, without list markers.
+            self.lowered(Expression::CallExpression(c))
+        }
     }
 
     /// `($node) => typeof x === "function" ? x($node) : x = $node`: a ref
