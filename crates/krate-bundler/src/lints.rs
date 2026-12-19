@@ -5,7 +5,8 @@
 //! (KR7144), event and form-control props React warns about (KR5001,
 //! KR5002, KR5004 to KR5007), hook dependency problems (KR2001 to
 //! KR2006), content props with children (KR8032), empty boolean
-//! attributes (KR8361) and a component tag that names nothing.
+//! attributes (KR8361), Sass, Less and Stylus imports (KR7123) and a
+//! component tag that names nothing.
 
 use krate_diag::{Diagnostic, Severity};
 use oxc_allocator::Allocator;
@@ -67,7 +68,7 @@ impl Cx<'_> {
 
 /// The warnings of one module. `base_path` is the site's ("" for none).
 pub fn module(path: &str, source: &str, base_path: &str) -> Vec<Diagnostic> {
-    if !source.contains('<') && !source.contains("use") {
+    if !source.contains('<') && !source.contains("use") && !source.contains("import") {
         return Vec::new();
     }
     let Ok(st) = SourceType::from_path(path) else {
@@ -87,6 +88,11 @@ pub fn module(path: &str, source: &str, base_path: &str) -> Vec<Diagnostic> {
         source,
         out: Vec::new(),
     };
+    for stmt in &ret.program.body {
+        if let Statement::ImportDeclaration(d) = stmt {
+            stylesheet_import(&mut cx, d);
+        }
+    }
     for node in semantic.nodes().iter() {
         match node.kind() {
             AstKind::JSXElement(el) => content_props(&mut cx, el),
@@ -567,6 +573,34 @@ fn effect_deps(cx: &mut Cx<'_>, c: &CallExpression<'_>, semantic: &Semantic<'_>)
     }
 }
 
+/// KR7123: a Sass, Less or Stylus import would add no styles (Krate has
+/// no compiler for them).
+fn stylesheet_import(cx: &mut Cx<'_>, d: &ImportDeclaration<'_>) {
+    let Some(spec) = d.source.value.as_str() else {
+        return;
+    };
+    let base = match spec.rfind('?') {
+        Some(i) if i > 0 && i < spec.len() - 1 => &spec[..i],
+        _ => spec,
+    };
+    let ext = base.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    let lang = match ext.as_deref() {
+        Some("scss" | "sass") => "Sass",
+        Some("less") => "Less",
+        Some("styl" | "stylus") => "Stylus",
+        _ => return,
+    };
+    cx.report(
+        d.span,
+        "KR7123",
+        format!("{lang} files are not supported: {spec:?} would add no styles"),
+        &format!(
+            "Krate has no {lang} compiler. Compile it to CSS first (for example `sass src/styles.scss src/styles.css` in a prebuild script) and import the .css file, or port the styles to CSS or Tailwind"
+        ),
+        Severity::Error,
+    );
+}
+
 /// KR8032: `innerHTML` or `textContent` replaces an element's content, so
 /// an element with both one of them and children is an error.
 fn content_props(cx: &mut Cx<'_>, el: &JSXElement<'_>) {
@@ -894,5 +928,23 @@ export function C(props) {
         let empty: Vec<_> = got.iter().filter(|c| c.starts_with("KR8361")).collect();
         assert_eq!(empty.len(), 3, "{got:#?}");
         assert!(got.contains(&"KR8361:7:8 `inert` on <div> is an empty string, which a boolean attribute treats as false, so it is left out".to_owned()), "{got:#?}");
+    }
+
+    // Go's checkUnsupportedStylesheet: the import would add no styles.
+    #[test]
+    fn unsupported_stylesheets() {
+        let src = "import './a.css';\nimport './b.scss';\nimport s from './c.less?inline';\nexport default 1;";
+        let d = module("p.tsx", src, "");
+        let got: Vec<_> = d
+            .iter()
+            .map(|d| format!("{} {}:{} {} {}", d.code, d.line, d.col, d.message, d.is_warning()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "KR7123 2:1 Sass files are not supported: \"./b.scss\" would add no styles false",
+                "KR7123 3:1 Less files are not supported: \"./c.less?inline\" would add no styles false"
+            ]
+        );
     }
 }
