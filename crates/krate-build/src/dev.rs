@@ -1022,6 +1022,8 @@ impl DevSession {
                     });
                 let mode = if t.mode == "ssg" && b.streaming {
                     "streaming".to_owned()
+                } else if t.mode == "ssg" && b.dynamic {
+                    "ssr".to_owned()
                 } else {
                     t.mode.clone()
                 };

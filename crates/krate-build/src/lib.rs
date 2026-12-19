@@ -773,14 +773,11 @@ impl Builder {
                 path: p.path.clone(),
                 html_file: p.page.html_file.clone(),
                 source: self.rel(&p.page.source),
-                mode: if p.mode == "ssg"
-                    && built
-                        .get(p.page.html_file.as_str())
-                        .is_some_and(|b| b.streaming)
-                {
-                    "streaming".into()
-                } else {
-                    p.mode.clone()
+                mode: match built.get(p.page.html_file.as_str()) {
+                    Some(b) if p.mode == "ssg" && b.streaming => "streaming".into(),
+                    // Its build-time render read a request API.
+                    Some(b) if p.mode == "ssg" && b.dynamic => "ssr".into(),
+                    _ => p.mode.clone(),
                 },
                 kind: p.kind,
                 template: p.rank == 2,

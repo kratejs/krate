@@ -136,3 +136,125 @@ async fn request_time_islands_render_on_the_server_and_hydrate() {
     }
     s.stop().await;
 }
+
+/// Go's TestBrowserKeyedIslandsKeepStateAcrossRefresh: a server page
+/// renders one keyed client card per row; a card hides itself, then calls
+/// an action that deletes its row (a cookie) and router.refresh(). The
+/// refresh pairs the cards by key, so a card never takes the state of the
+/// row before it. The page reads cookies(), so it renders per request.
+#[tokio::test(flavor = "multi_thread")]
+async fn keyed_islands_keep_their_state_across_a_refresh() {
+    if !prerequisites() {
+        return;
+    }
+    let Ok(engines) = std::env::var("KRATE_BROWSER") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-serve-keyed");
+    let _ = std::fs::remove_dir_all(&root);
+    write(
+        &root,
+        "package.json",
+        r#"{"name":"keyed","private":true,"type":"module"}"#,
+    );
+    write(
+        &root,
+        "src/actions/rows.ts",
+        r#""use server";
+import { cookies } from "@krate/runtime/server";
+export async function deleteRow(id: string) {
+  const jar = await cookies();
+  const gone = (jar.get("gone")?.value ?? "").split(".").filter(Boolean);
+  jar.set("gone", [...gone, id].join("."));
+  return true;
+}
+"#,
+    );
+    write(
+        &root,
+        "src/components/row-card.tsx",
+        r#""use client";
+import { useState } from "react";
+import { useRouter } from "@krate/runtime";
+import { deleteRow } from "../actions/rows";
+export function RowCard({ id }: { id: string }) {
+  const router = useRouter();
+  const [hidden, setHidden] = useState(false);
+  if (hidden) return null;
+  return (
+    <article class="card" data-id={id}>
+      {id}
+      <button class="del" onClick={async () => { setHidden(true); if (await deleteRow(id)) router.refresh(); else setHidden(false); }}>delete</button>
+      <button class="hide" onClick={() => setHidden(true)}>hide me</button>
+    </article>
+  );
+}
+"#,
+    );
+    write(
+        &root,
+        "src/pages/rows.tsx",
+        r#"import { cookies } from "@krate/runtime/server";
+import { RowCard } from "../components/row-card";
+export default async function Rows() {
+  const gone = ((await cookies()).get("gone")?.value ?? "").split(".");
+  const rows = ["a", "b", "c"].filter((r) => !gone.includes(r));
+  return <main><p id="count">{rows.length}</p><section id="list">{rows.map((r) => <RowCard key={r} id={r} />)}</section></main>;
+}"#,
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { useState } from "react";
+export default function Home() {
+  const [n, setN] = useState(0);
+  return <button id="count" onClick={() => setN(n + 1)}>{n}</button>;
+}"#,
+    );
+    #[cfg(unix)]
+    {
+        let link = root.join("node_modules/@krate/runtime");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(
+            repo().join("packages/runtime").canonicalize().unwrap(),
+            link,
+        )
+        .unwrap();
+    }
+    let report = krate_build::Builder::for_project(&root, config(&root))
+        .build(&krate_build::BuildOptions::default())
+        .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
+    assert!(report.succeeded(), "{:?}", report.diagnostics);
+
+    let s = Running::start(&root).await;
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/keyed.mjs");
+    for engine in engines.split(',').map(str::trim).filter(|e| !e.is_empty()) {
+        let o = tokio::process::Command::new("node")
+            .arg(&script)
+            .arg(format!("http://{}", s.addr))
+            .arg(engine)
+            .output()
+            .await
+            .expect("node");
+        assert!(
+            o.status.success(),
+            "{engine}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(v["errors"], serde_json::json!([]), "{v}");
+        let want = serde_json::json!({
+            "load": { "count": "3", "shown": ["a", "b", "c"] },
+            // c hides itself: only its own state changes.
+            "hide-c": { "count": "3", "shown": ["a", "b"] },
+            // Deleting the first row: b keeps its state, c stays hidden.
+            "delete-a": { "count": "2", "shown": ["b"] },
+            "delete-b": { "count": "1", "shown": [] },
+            // A reload shows c again (the server still has it).
+            "reload": { "count": "1", "shown": ["c"] },
+            "delete-c": { "count": "0", "shown": [] },
+        });
+        assert_eq!(v["steps"], want, "{engine}: {v}");
+    }
+    s.stop().await;
+}

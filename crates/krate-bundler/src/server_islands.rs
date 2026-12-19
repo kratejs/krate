@@ -57,7 +57,7 @@ const ISLANDS_SERVER_JS: &str = include_str!("js/islands-server.js");
 const HOST_OPEN: &str = "<krate-island data-island=\"";
 const HOST_CAP: &str = "\" style=\"display:contents\" data-krate-cap=\"";
 const HOST_CLOSE: &str = "\"></krate-island>";
-/// A host with server children: the props attribute ends here instead.
+/// A host with server children: its start tag ends here instead.
 const HOST_SLOT: &str = "\"><krate-children style=\"display:contents\">";
 const SLOT_CLOSE: &str = "</krate-children></krate-island>";
 
@@ -677,6 +677,7 @@ pub(crate) fn prerender(
             Ok(None) => {
                 c.per_request = true;
                 c.request_time = true;
+                c.dynamic = true;
                 if let Some(a) = &mut c.server_islands {
                     a.prerender = false;
                 }
@@ -889,38 +890,47 @@ impl PagePrerender<'_> {
         let q = s.find('"')?;
         let id = &s[..q];
         let cap_at = s[q..].strip_prefix(HOST_CAP)?;
-        let close = cap_at.find(HOST_CLOSE);
-        let slot = cap_at.find(HOST_SLOT);
-        let (end, slotted) = match (close, slot) {
-            (Some(c), Some(o)) if o < c => (o, true),
-            (Some(c), _) => (c, false),
-            (None, Some(o)) => (o, true),
-            (None, None) => return None,
-        };
-        // The stub escapes '"' and nothing else in the attribute.
+        // The props attribute ends at the first '"' (the stub escapes them).
+        let end = cap_at.find('"')?;
         let head: Value = serde_json::from_str(&cap_at[..end].replace("&quot;", "\"")).ok()?;
+        let mut rest = &cap_at[end..];
+        // The root's key, when it has one.
+        let mut react_key = None;
+        if let Some(r) = rest.strip_prefix("\" data-key=\"") {
+            let k = r.find('"')?;
+            react_key = Some(
+                r[..k]
+                    .replace("&quot;", "\"")
+                    .replace("&lt;", "<")
+                    .replace("&amp;", "&"),
+            );
+            rest = &r[k..];
+        }
+        let (slotted, after) = if let Some(r) = rest.strip_prefix(HOST_SLOT) {
+            (true, r)
+        } else {
+            (false, rest.strip_prefix(HOST_CLOSE)?)
+        };
         let island = self.islands.iter().find(|i| i.id == id)?.clone();
         if head.get("t").and_then(Value::as_str) != Some(island.tier.as_str()) {
             return None;
         }
-        let mut len = q + HOST_CAP.len() + end;
+        let mut len = s.len() - after.len();
         let key = format!("{}-s{}", self.index, self.uses.len());
         let at = self.uses.len();
         // The use comes before the islands in its server children.
         self.uses.push(IslandUse {
             island: island.clone(),
-            react_key: None,
+            react_key,
             key: key.clone(),
             props: None,
             cap: None,
         });
         let children = if slotted {
-            let body = &cap_at[end + HOST_SLOT.len()..];
-            let (html, used) = self.place_until(body, true);
-            len += HOST_SLOT.len() + used;
+            let (html, used) = self.place_until(after, true);
+            len += used;
             Some(html)
         } else {
-            len += HOST_CLOSE.len();
             None
         };
         Some((len, self.place_island(island, &head, key, at, children)))

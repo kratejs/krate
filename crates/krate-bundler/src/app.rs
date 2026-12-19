@@ -430,6 +430,9 @@ pub struct CompiledPage {
     pub streaming: bool,
     /// An async page (server component): no hydration entry of its own.
     pub server_only: bool,
+    /// See [`BuiltPage::dynamic`].
+    #[serde(default)]
+    pub dynamic: bool,
     /// For an async page, its islands (see [`crate::server_islands`]).
     pub server_islands: Option<crate::server_islands::AsyncIslands>,
     /// For each layout: it takes its children as its parameter
@@ -502,6 +505,10 @@ pub struct BuiltPage {
     pub islands: BTreeMap<Tier, usize>,
     /// The page streams because it renders runtime components.
     pub streaming: bool,
+    /// A page whose source states no request-time mode but whose build-time
+    /// render read a request API: it renders per request (Go's "uses X
+    /// during prerender -> ssr").
+    pub dynamic: bool,
     /// Every file the page's compilation read, sorted (its dependencies).
     pub inputs: Vec<String>,
 }
@@ -2008,6 +2015,7 @@ fn compile_page(
         holes,
         streaming,
         server_only,
+        dynamic: false,
         server_islands,
         layout_children,
         diagnostics,
@@ -3214,6 +3222,7 @@ fn write_page(
         stylesheets,
         islands: counts,
         streaming: c.streaming,
+        dynamic: c.dynamic,
         inputs: c.inputs.clone(),
     })
 }

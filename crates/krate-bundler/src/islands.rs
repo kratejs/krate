@@ -128,7 +128,7 @@ impl ImportBinding<'_> {
 
 /// Extracts the islands of a module (see the module docs).
 pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
-    extract_with(path, source, tiers, &|_, _| false)
+    extract_in(path, source, tiers, &|_, _| false, false)
 }
 
 /// [`extract`] for a server component module (see
@@ -141,6 +141,18 @@ pub fn extract_with(
     source: &str,
     tiers: &TierAnalyzer,
     client: &dyn Fn(&str, &str) -> bool,
+) -> Extracted {
+    extract_in(path, source, tiers, client, true)
+}
+
+/// The extraction; `server` for a server component module, whose getters
+/// run in the server stub: it writes the root's key on the host.
+fn extract_in(
+    path: &str,
+    source: &str,
+    tiers: &TierAnalyzer,
+    client: &dyn Fn(&str, &str) -> bool,
+    server: bool,
 ) -> Extracted {
     let alloc = Allocator::default();
     let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
@@ -311,6 +323,9 @@ pub fn extract_with(
         let mut moved: Vec<Span> = Vec::new();
         let mut fallback = None;
         let mut schedule = "";
+        // The root's key: hosts of a server component carry it, so a
+        // router swap pairs them by it.
+        let mut key_expr: Option<String> = None;
         let mut text_edits: Vec<(Span, String)> = Vec::new();
         // Keep the entire sequence together when any expression needs
         // the island runtime. Splitting it reorders spreads and calls.
@@ -354,6 +369,25 @@ pub fn extract_with(
                             format!("{}:{}", n.namespace.name, n.name.name)
                         }
                     };
+                    if name == "key" {
+                        key_expr = match &a.value {
+                            Some(JSXAttributeValue::StringLiteral(l)) => Some(
+                                serde_json::to_string(l.value.as_str().unwrap_or(""))
+                                    .unwrap_or_default(),
+                            ),
+                            Some(JSXAttributeValue::ExpressionContainer(c)) => c
+                                .expression
+                                .as_expression()
+                                .filter(|e| !has_jsx(e))
+                                .map(|e| {
+                                    format!(
+                                        "({})",
+                                        &source[e.span().start as usize..e.span().end as usize]
+                                    )
+                                }),
+                            _ => None,
+                        };
+                    }
                     if keep_attributes {
                         continue;
                     }
@@ -471,8 +505,13 @@ pub fn extract_with(
             (Some(_), "") => ", undefined",
             _ => schedule,
         };
+        let key_part = key_expr
+            .as_deref()
+            .filter(|_| server)
+            .map(|k| format!(", __key: {k}"))
+            .unwrap_or_default();
         let getter = format!(
-            "__krateIsland({id:?}, {:?}, () => ({{ __props: {{ {} }}{}{} }}){schedule}{})",
+            "__krateIsland({id:?}, {:?}, () => ({{ __props: {{ {} }}{}{}{key_part} }}){schedule}{})",
             tier.as_str(),
             props.join(", "),
             if captures.is_empty() { "" } else { ", " },

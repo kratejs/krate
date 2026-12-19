@@ -186,12 +186,32 @@ function restoreFocus(active) {
   }
 }
 
+// The router state the runtime's navigation hooks read (Go's
+// NavigationState), and its subscribers.
+const base = assets.slice(0, -'/assets/'.length);
+const listeners = new Set();
+let status = 'idle';
+function state() {
+  const u = new URL(location.href);
+  let pathname = u.pathname;
+  if (base && (pathname === base || pathname.startsWith(base + '/'))) pathname = pathname.slice(base.length) || '/';
+  return { url: u.href, pathname, search: u.search, hash: u.hash, status };
+}
+function setStatus(next) {
+  status = next;
+  const s = state();
+  for (const fn of [...listeners]) {
+    try { fn(s); } catch (e) { console.error(e); }
+  }
+}
+
 async function navigate(url, push, key, opts = {}) {
   const origin = location.href;
   pending?.abort();
   const controller = new AbortController();
   pending = controller;
   beginLoading();
+  setStatus('loading');
   try {
     const text = await fetchDocument(url, controller.signal);
     const doc = new DOMParser().parseFromString(text, 'text/html');
@@ -220,16 +240,65 @@ async function navigate(url, push, key, opts = {}) {
     restoreFocus(active);
     if (opts.scroll === false && !url.hash) positions.delete(mounted);
     else restore(url, mounted);
+    dispatchEvent(new CustomEvent('krate:navigate-end', { detail: { url: location.href, status: 200 } }));
   } catch {
     endLoading();
     if (!controller.signal.aborted && (location.href === origin || location.href === url.href)) location.assign(url.href);
+  } finally {
+    if (pending === controller) {
+      pending = undefined;
+      setStatus('idle');
+    }
   }
 }
+
+function withBase(u) {
+  return base && u.charCodeAt(0) === 47 && u.charCodeAt(1) !== 47 ? base + u : u;
+}
+
+function go(u, replace, opts = {}) {
+  const url = new URL(withBase(String(u)), location.href);
+  if (url.origin !== location.origin) {
+    location[replace ? 'replace' : 'assign'](url.href);
+    return Promise.resolve();
+  }
+  return navigate(url, true, undefined, { replace, scroll: opts.scroll !== false });
+}
+
+// The router the runtime's useRouter() and navigation hooks use (Go's
+// live router, Symbol.for('krate.router')). refresh() fetches the page
+// again and swaps it in place: islands are kept, paired by id and key.
+const api = {
+  push: (u, o) => go(u, false, o),
+  replace: (u, o) => go(u, true, o),
+  refresh() {
+    const url = new URL(location.href);
+    prefetched.delete(url.href.split('#')[0]);
+    return navigate(url, false, mounted, { scroll: false });
+  },
+  prefetch(u) {
+    prefetch({ href: new URL(withBase(String(u)), location.href).href });
+    return Promise.resolve();
+  },
+  back: () => history.back(),
+  forward: () => history.forward(),
+  subscribe(fn) {
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+  },
+  getState: state,
+  invalidate(u) {
+    if (u) prefetched.delete(new URL(withBase(String(u)), location.href).href.split('#')[0]);
+    else prefetched.clear();
+  },
+};
 
 // Called by the boot module once the first page is mounted: `initial`
 // disposes it, `trigger` is the interaction that loaded the router.
 export function start(initial, trigger) {
   dispose = initial;
+  globalThis[Symbol.for('krate.router')] = api;
+  dispatchEvent(new Event('krate:router-ready'));
   history.scrollRestoration = 'manual';
   history.replaceState({ ...history.state, krateEntry: mounted }, '');
   document.addEventListener('click', (event) => {
@@ -264,6 +333,7 @@ export function start(initial, trigger) {
   document.addEventListener('focusin', intent);
   document.addEventListener('pointerout', () => clearTimeout(hoverTimer));
   if (trigger?.target) intent(trigger);
+  addEventListener('krate:revalidate', () => void api.refresh());
   addEventListener('popstate', () => {
     pending?.abort();
     positions.set(mounted, [scrollX, scrollY]);
@@ -283,4 +353,5 @@ export function start(initial, trigger) {
       restore(next, key);
     }
   });
+  return api;
 }

@@ -93,12 +93,16 @@ const SLOT_CLOSE = '</krate-children></krate-island>';
 /** An island rendered by a server component, with its server children. */
 export function island(id, tier, props, schedule, children) {
   const cap = props();
+  // The root's key names the host, for the router to pair it by.
+  const key = cap.__key;
+  delete cap.__key;
   // The root's props by their names, the bindings the island reads by theirs.
   for (const k of Object.keys(cap)) check(cap[k], k === '__props' ? '' : k);
   const head = { t: tier, c: cap };
   if (schedule) head.s = schedule;
   const safe = String(id).replace(/[^0-9a-f]/g, '');
-  const open = `<krate-island data-island="${safe}" style="display:contents" data-krate-cap="${attrJSON(head)}"`;
+  const keyAttr = key == null ? '' : ` data-key="${String(key).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}"`;
+  const open = `<krate-island data-island="${safe}" style="display:contents" data-krate-cap="${attrJSON(head)}"${keyAttr}`;
   // Without server markup the children still go in the host, for the
   // island to place in the browser.
   const bare = () => (children ? [{ __raw: open + SLOT_OPEN }, children(), { __raw: SLOT_CLOSE }] : { __raw: open + '></krate-island>' });
