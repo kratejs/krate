@@ -66,6 +66,53 @@ import {
   onCleanup,
 } from 'krate:runtime';
 
+// Renderer scenes. A renderer boundary component (`@renderer`, such as a
+// three.js Canvas) evaluates its children itself, with its own `h` on
+// globalThis while it does: elements become its descriptors, a function
+// child is a region it re-evaluates, a `.map()` is a krateList. The helpers
+// below return those forms while a scene is being evaluated, so a component
+// compiled for the DOM renders in a scene too.
+// The page's runtime puts its own `h` on globalThis marked `__kdom` (see
+// the bundler's global runtime); any other function there is a renderer's.
+
+/** Whether a renderer's `h` is installed (a scene is being evaluated). */
+function inScene() {
+  const g = globalThis.h;
+  return typeof g === 'function' && g !== h && g.__kdom !== 1;
+}
+
+/** `h()` of the scene being evaluated, else the DOM's. */
+export function sceneH(...args) {
+  return inScene() ? globalThis.h(...args) : h(...args);
+}
+
+// A component element in a scene. A string type (react-konva's `Rect`
+// constant) is an element: its children are `h()` arguments, as a renderer
+// mounts them; getter props stay getters.
+function sceneElement(type, props) {
+  if (typeof type !== 'string') return globalThis.h(type, props);
+  const own = {};
+  for (const k of Object.keys(props)) {
+    if (k !== 'children') Object.defineProperty(own, k, Object.getOwnPropertyDescriptor(props, k));
+  }
+  const c = props.children;
+  return c === undefined ? globalThis.h(type, own) : globalThis.h(type, own, ...(Array.isArray(c) ? c : [c]));
+}
+
+const PROVIDED = Symbol('krate.client.provided');
+
+/**
+ * The children of a renderer component: `build` returns the scene
+ * description. The providers around the call site are listed on it
+ * (`__kctx`), so the components the renderer runs later read them.
+ */
+export function sceneChildren(build) {
+  const entries = krateLookup(PROVIDED);
+  const children = () => build();
+  if (entries && entries.length) children.__kctx = entries.slice();
+  return children;
+}
+
 // Module initializers run outside the hydration root.
 export function moduleElement(...args) {
   return withVNodes(() => h(...args));
@@ -258,6 +305,7 @@ function region(read, build) {
 
 /** A region that renders what fn returns. */
 export function dyn(fn) {
+  if (inScene()) return fn;
   const r = region(fn, (v) => v);
   // What it reads, for <Slot>, which renders the element itself.
   r.__read = fn;
@@ -273,11 +321,13 @@ function select(pick, build) {
 
 /** `test ? a : b` */
 export function cond(test, a, b) {
+  if (inScene()) return () => (test() ? a() : b ? b() : null);
   return select(() => !!test(), (s) => (s ? a() : b ? b() : null));
 }
 
 /** `test && a`: a falsy test renders its own value. */
 export function and(test, a) {
+  if (inScene()) return () => test() && a();
   return select(
     () => {
       const v = test();
@@ -289,6 +339,7 @@ export function and(test, a) {
 
 /** `test || b`: a truthy test renders its own value. */
 export function or(test, b) {
+  if (inScene()) return () => test() || b();
   return select(
     () => {
       const v = test();
@@ -302,6 +353,7 @@ const NULLISH = {};
 
 /** `test ?? b` */
 export function nullish(test, b) {
+  if (inScene()) return () => test() ?? b();
   return select(
     () => {
       const v = test();
@@ -313,11 +365,14 @@ export function nullish(test, b) {
 
 /** Content with a key: a new key mounts a fresh instance. */
 export function keyed(key, build) {
+  if (inScene()) return () => (key(), build());
   return select(key, () => build());
 }
 
 /** A `.map()` list; mode 1 passes the item and index as getters. */
 export function list(items, key, render, mode) {
+  // A renderer reconciles the rows itself (and passes getters in mode 1).
+  if (inScene()) return krateList(items, key, render, mode);
   const owner = krateGetOwner();
   let last = [];
   const [retry, setRetry] = createSignal(0);
@@ -345,6 +400,7 @@ export function list(items, key, render, mode) {
  * runtime unmounts the instance with its nodes (krateOwn, applied by h()).
  */
 export function root(value) {
+  if (inScene()) return value;
   return owned(value);
 }
 
@@ -355,6 +411,7 @@ const ELEMENT = Symbol.for('krate.client.element');
 
 /** A component element: an instance of `type` where it is placed. */
 export function el(type, props) {
+  if (inScene()) return sceneElement(type, props || {});
   const node = {
     __ka: 1,
     [ELEMENT]: 1,
@@ -688,13 +745,18 @@ export function context(defaultValue) {
   ctx.use = () => krateContextGetter(ctx)();
   ctx.useContext = ctx.use;
   ctx.Provider = (props) => provide(ctx, () => props.value, () => props.children);
+  // Lets a renderer map a provider element back to its context.
+  ctx.Provider.__kctxOf = ctx;
   return ctx;
 }
 
 /** Renders `build()` in an instance that provides `ctx` as `get()`. */
 export function provide(ctx, get, build) {
+  if (inScene()) return globalThis.h(ctx, { get value() { return get(); } }, build());
+  const outer = krateLookup(PROVIDED);
   const { value, owner } = krateWithOwner(() => {
     krateProvideContext(ctx, get);
+    krateProvide(PROVIDED, outer ? [...outer, [ctx, get]] : [[ctx, get]]);
     return withVNodes(build);
   });
   return krateOwn(owned(value), owner);
@@ -762,6 +824,7 @@ export function portal(build, target) {
  * hoists them into the document head.
  */
 export function hoist(build) {
+  if (inScene()) return build();
   const owner = krateGetOwner();
   const inline = (parent, v) => {
     if (parent?.closest?.('svg,math,noscript')) return true;
@@ -892,6 +955,8 @@ export function lazy(loader) {
  * anything in it waits for a promise, the fallback shows instead.
  */
 export function suspense(fallback, content) {
+  // A renderer handles suspension itself.
+  if (inScene()) return globalThis.h('krate-suspense', { fallback: fallback() }, content());
   const owner = krateGetOwner();
   return {
     __ka: 1,

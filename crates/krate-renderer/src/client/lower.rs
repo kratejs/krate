@@ -127,6 +127,12 @@ pub(crate) struct Lower<'a, 's> {
     pub class_this: Option<super::class::ClassThis<'a>>,
     /// Methods and arrow fields of that class.
     pub class_members: FxHashSet<String>,
+    /// Local names of renderer boundary components (see
+    /// `compile_module_full`).
+    pub renderers: BTreeSet<String>,
+    /// Inside the children of a renderer component: `<Suspense>` is the
+    /// renderer's own boundary.
+    pub renderer_depth: u32,
     /// The function a lowered class becomes.
     pub class_fn: Option<(
         Span,
@@ -191,6 +197,8 @@ impl<'a, 's> Lower<'a, 's> {
             class_this: None,
             class_members: FxHashSet::default(),
             class_fn: None,
+            renderers: BTreeSet::new(),
+            renderer_depth: 0,
         }
     }
 

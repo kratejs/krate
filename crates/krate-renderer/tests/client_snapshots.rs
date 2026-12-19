@@ -214,3 +214,44 @@ export function Filters() {
         m.code
     );
 }
+
+/// Go's TestRendererDirectiveForms and TestRendererNoChildren: the
+/// children of a renderer component are one scene thunk, its function
+/// props are thunks (events stay functions), and without call-site children
+/// there is no children prop.
+#[test]
+fn renderer_children_are_a_scene_thunk() {
+    let src = r#"import { createSignal, Suspense } from "@krate/runtime";
+export default function Scene() {
+  const [n, setN] = createSignal(1);
+  return <main>
+    <Canvas mode="x" />
+    <Canvas><mesh scale={n()} attach={(p) => p} onClick={() => setN(2)} /><Suspense fallback={null}><group /></Suspense>{n() > 1 && <ring />}</Canvas>
+    <button onClick={() => setN(2)}>x</button>
+  </main>;
+}"#;
+    let renderers = std::collections::BTreeSet::from(["Canvas".to_owned()]);
+    let m = krate_renderer::client::compile_module_full(
+        Path::new(""),
+        "page.tsx",
+        src,
+        &Default::default(),
+        &renderers,
+    )
+    .expect("compile");
+    let code = m.code.replace(['\n', '\t'], "");
+    for want in [
+        "$$el(Canvas, { mode: \"x\" })",
+        "children: $$sceneChildren(() => [$$sceneH(\"mesh\", {",
+        "scale: () => n()",
+        "attach: () => (p) => p",
+        "$$suspense(",
+        "$$and(",
+    ] {
+        assert!(code.contains(want), "missing {want:?} in {code}");
+    }
+    assert!(!code.contains("onClick: () =>"), "an event is not a thunk: {code}");
+    // Outside renderer children nothing changes.
+    let plain = krate_renderer::client::compile_module("page.tsx", src).unwrap();
+    assert!(!plain.code.contains("sceneChildren"), "{}", plain.code);
+}

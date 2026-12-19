@@ -151,7 +151,11 @@ impl<'a> Lower<'a, '_> {
                 let mut args = vec![self.g.str(&name), props];
                 args.extend(self.children(children));
                 args.extend(text);
-                let h = if self.fns.module_elements.contains(&el.span.start) {
+                let h = if self.renderer_depth > 0 {
+                    // A scene element: the renderer's `h` while it
+                    // evaluates the children.
+                    self.cl("sceneH")
+                } else if self.fns.module_elements.contains(&el.span.start) {
                     self.cl("moduleElement")
                 } else if control {
                     self.cl("field")
@@ -184,7 +188,14 @@ impl<'a> Lower<'a, '_> {
                     }
                 }
                 let code = matches!(api, Some(super::api::ImportKind::Api(Api::SyntaxHighlight)));
-                let (props, k) = self.component_props(attrs, children, code);
+                let renderer = match &el.opening_element.name {
+                    JSXElementName::IdentifierReference(id) => {
+                        self.renderers.contains(id.name.as_str())
+                    }
+                    JSXElementName::Identifier(id) => self.renderers.contains(id.name.as_str()),
+                    _ => false,
+                };
+                let (props, k) = self.component_props(attrs, children, code, renderer);
                 key = k;
                 let f = self.cl("el");
                 self.g.call(f, vec![c, props])
@@ -404,37 +415,7 @@ impl<'a> Lower<'a, '_> {
                         // `let el; <div ref={el}>`: the element is assigned
                         // to the binding (a function in it is called).
                         let name = id.name.as_str().to_owned();
-                        let n = self.fresh("node");
-                        let target = AssignmentTarget::new_assignment_target_identifier(
-                            SPAN,
-                            self.g.ident(&name),
-                            &self.g,
-                        );
-                        let assign = Expression::new_assignment_expression(
-                            SPAN,
-                            AssignmentOperator::Assign,
-                            target,
-                            self.g.id(n.as_str()),
-                            &self.g,
-                        );
-                        let kind = Expression::new_unary_expression(
-                            SPAN,
-                            UnaryOperator::Typeof,
-                            self.g.id(&name),
-                            &self.g,
-                        );
-                        let is_fn = Expression::new_binary_expression(
-                            SPAN,
-                            kind,
-                            BinaryOperator::StrictEquality,
-                            self.g.str("function"),
-                            &self.g,
-                        );
-                        let call = self.g.call(self.g.id(&name), vec![self.g.id(n.as_str())]);
-                        let body = Expression::new_conditional_expression(
-                            SPAN, is_fn, call, assign, &self.g,
-                        );
-                        refs.push(self.g.arrow(&[n.as_str()], body));
+                        refs.push(self.assign_ref(&name));
                     } else {
                         let x = self.lowered(x);
                         refs.push(x);
@@ -578,7 +559,12 @@ impl<'a> Lower<'a, '_> {
                     None => name.clone(),
                 }
             };
-            let value = if event && is_fn {
+            let value = if is_fn && !event && self.renderer_depth > 0 {
+                // In a scene every function prop is a thunk, so a renderer
+                // tells a reactive value from a function value.
+                let x = self.lowered(x);
+                self.thunk(x)
+            } else if event && is_fn {
                 let build = self.capture_render_values(x);
                 let dispatch = self.cl("dispatch");
                 self.g.call(dispatch, vec![build])
@@ -624,6 +610,33 @@ impl<'a> Lower<'a, '_> {
         }
         let f = self.cl("spread");
         (self.g.call(f, parts), key, text_child)
+    }
+
+    /// `($node) => typeof x === "function" ? x($node) : x = $node`: a ref
+    /// callback for a ref written as a plain `let` binding.
+    fn assign_ref(&mut self, name: &str) -> Expression<'a> {
+        let n = self.fresh("node");
+        let target =
+            AssignmentTarget::new_assignment_target_identifier(SPAN, self.g.ident(name), &self.g);
+        let assign = Expression::new_assignment_expression(
+            SPAN,
+            AssignmentOperator::Assign,
+            target,
+            self.g.id(n.as_str()),
+            &self.g,
+        );
+        let kind =
+            Expression::new_unary_expression(SPAN, UnaryOperator::Typeof, self.g.id(name), &self.g);
+        let is_fn = Expression::new_binary_expression(
+            SPAN,
+            kind,
+            BinaryOperator::StrictEquality,
+            self.g.str("function"),
+            &self.g,
+        );
+        let call = self.g.call(self.g.id(name), vec![self.g.id(n.as_str())]);
+        let body = Expression::new_conditional_expression(SPAN, is_fn, call, assign, &self.g);
+        self.g.arrow(&[n.as_str()], body)
     }
 
     /// `() => { const $c = state(); return (x) => ...$c... }`: a function
@@ -718,6 +731,7 @@ impl<'a> Lower<'a, '_> {
         attrs: oxc_allocator::ArenaVec<'a, JSXAttributeItem<'a>>,
         children: oxc_allocator::ArenaVec<'a, JSXChild<'a>>,
         code: bool,
+        renderer: bool,
     ) -> (Expression<'a>, Option<Expression<'a>>) {
         let mut parts: Vec<Expression<'a>> = Vec::new();
         let mut props: Vec<ObjectPropertyKind<'a>> = Vec::new();
@@ -744,6 +758,22 @@ impl<'a> Lower<'a, '_> {
                     let value = a.value.take();
                     if name == "key" {
                         key = self.attr_expr(value.as_ref());
+                        continue;
+                    }
+                    // A renderer only knows callback and {current} refs: a
+                    // plain variable is assigned through a callback, as on
+                    // a DOM element (Go's adaptiveRef).
+                    if name == "ref"
+                        && (renderer || self.renderer_depth > 0)
+                        && let Some(JSXAttributeValue::ExpressionContainer(c)) = &value
+                        && let Some(Expression::Identifier(id)) =
+                            c.expression.as_expression().map(Expression::without_parentheses)
+                        && self
+                            .symbol_of(id)
+                            .is_some_and(|s| self.fns.mutable_locals.contains(&s))
+                    {
+                        let cb = self.assign_ref(id.name.as_str());
+                        props.push(self.g.prop("ref", cb));
                         continue;
                     }
                     match value {
@@ -805,6 +835,14 @@ impl<'a> Lower<'a, '_> {
             } else {
                 self.g.prop("children", text)
             });
+        } else if renderer && has_children {
+            // The scene the renderer evaluates itself: never DOM children.
+            self.renderer_depth += 1;
+            let kids = self.children(children);
+            self.renderer_depth -= 1;
+            let build = self.thunk(self.g.array(kids));
+            let f = self.cl("sceneChildren");
+            props.push(self.g.prop("children", self.g.call(f, vec![build])));
         } else if has_children {
             let single_fn = {
                 let real: Vec<&JSXChild<'a>> = children

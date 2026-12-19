@@ -529,10 +529,20 @@ fn hydration_markers_are_stripped_and_other_comments_kept() {
 }
 
 /// Whether a module renders a `<Suspense>` element.
-fn uses_suspense(program: &oxc_ast::ast::Program<'_>) -> bool {
+/// Whether a page renders `<Suspense>` (Go's usesSuspense). One inside the
+/// children of a renderer component (`renderers`) is the renderer's own
+/// boundary and does not count.
+fn uses_suspense(program: &oxc_ast::ast::Program<'_>, renderers: &BTreeSet<String>) -> bool {
     use oxc_ast_visit::Visit;
-    struct Find(bool);
-    impl<'a> Visit<'a> for Find {
+    struct Find<'r>(bool, &'r BTreeSet<String>);
+    impl<'a> Visit<'a> for Find<'_> {
+        fn visit_jsx_element(&mut self, el: &oxc_ast::ast::JSXElement<'a>) {
+            if self.1.contains(&el.opening_element.name.to_string()) {
+                self.visit_jsx_opening_element(&el.opening_element);
+                return;
+            }
+            oxc_ast_visit::walk::walk_jsx_element(self, el);
+        }
         fn visit_jsx_opening_element(&mut self, el: &oxc_ast::ast::JSXOpeningElement<'a>) {
             if matches!(
                 el.name.to_string().as_str(),
@@ -543,7 +553,7 @@ fn uses_suspense(program: &oxc_ast::ast::Program<'_>) -> bool {
             oxc_ast_visit::walk::walk_jsx_opening_element(self, el);
         }
     }
-    let mut f = Find(false);
+    let mut f = Find(false, renderers);
     f.visit_program(program);
     f.0
 }
@@ -889,12 +899,20 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     }
     // Runtime exports a package reads from the global object (an engine
     // bundled like an npm dependency uses the page's runtime that way).
-    let globals: BTreeSet<String> = compiled_modules
+    let mut globals: BTreeSet<String> = compiled_modules
         .values()
         .flat_map(|m| &m.client.globals)
         .filter(|n| manifest.module_of(n).is_some())
         .cloned()
         .collect();
+    // Renderer children (`sceneChildren`) render the page's components
+    // with the renderer's `h`: the facade's `h` defers to it.
+    if compiled_modules
+        .values()
+        .any(|m| m.client.client.contains("sceneChildren"))
+    {
+        globals.insert("h".into());
+    }
     usage.names.extend(globals.iter().cloned());
     compiler.seal_facade(usage.names.clone());
     // A package that swaps `globalThis.h` (a renderer evaluating its scene
@@ -1287,8 +1305,9 @@ fn global_runtime(
         ));
     }
     if names.contains("h") {
+        // `__kdom` tells the page's own `h` from a renderer's (prelude.js).
         out.push_str(
-            "export function h(...args) {\n  const g = globalThis.h;\n  return g !== __kg_h && typeof g === 'function' ? g(...args) : __kg_h(...args);\n}\n",
+            "__kg_h.__kdom = 1;\nexport function h(...args) {\n  const g = globalThis.h;\n  return g !== __kg_h && typeof g === 'function' ? g(...args) : __kg_h(...args);\n}\n",
         );
     }
     out
@@ -1776,7 +1795,12 @@ fn compile_page(
         per_request = route.render_mode.0 != krate_frontend::graph::RenderMode::Ssg;
         // A page that uses <Suspense> and states no mode streams (Go's
         // usesSuspense), decided once its runtime holes are known.
-        let suspense = !route.render_mode.2 && uses_suspense(m.program);
+        let suspense = !route.render_mode.2
+            && uses_suspense(m.program, &{
+                // The source as written: decorators are blanked in m.source.
+                let original = compiler.read(m.path).unwrap_or_else(|_| m.source.to_owned());
+                compiler.renderer_imports(m.path, &original)
+            });
         request_time = per_request || server_only;
         match krate_ir::compile_page_routed(
             ctx,

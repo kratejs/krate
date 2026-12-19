@@ -168,6 +168,20 @@ pub fn compile_module_with(
     source: &str,
     reactive_imports: &BTreeSet<String>,
 ) -> Result<ClientModule, Vec<Diagnostic>> {
+    compile_module_full(root, path, source, reactive_imports, &BTreeSet::new())
+}
+
+/// [`compile_module_with`] also knowing which local names are renderer
+/// boundary components (`@renderer`, `"use renderer"`, declared here or
+/// imported): their call-site children are a scene description the
+/// renderer evaluates, passed as `children: sceneChildren(() => [...])`.
+pub fn compile_module_full(
+    root: &Path,
+    path: &str,
+    source: &str,
+    reactive_imports: &BTreeSet<String>,
+    renderers: &BTreeSet<String>,
+) -> Result<ClientModule, Vec<Diagnostic>> {
     let alloc = Allocator::default();
     let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
     let ret = Parser::new(&alloc, source, source_type).parse();
@@ -345,6 +359,7 @@ pub fn compile_module_with(
         }
     }
     lw.package_imports = package_imports;
+    lw.renderers = renderers.clone();
     lw.visit_program(&mut program);
 
     let runtime: BTreeSet<String> = lw.runtime.iter().map(|s| (*s).to_owned()).collect();

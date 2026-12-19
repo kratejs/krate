@@ -339,6 +339,8 @@ pub struct ClientCompiler {
     /// The module-level signal and memo getters each project module
     /// exports (with its re-exports followed), by path.
     reactive_exports: Mutex<BTreeMap<String, Arc<BTreeSet<String>>>>,
+    /// Exported renderer components of a module (see `renderer_exports_of`).
+    renderer_exports: Mutex<BTreeMap<String, Arc<BTreeSet<String>>>>,
     /// The evaluated `export const metadata` of each module (None when it
     /// has none or it could not be evaluated).
     pub(crate) metadata:
@@ -391,6 +393,7 @@ impl ClientCompiler {
             signal_errors: Mutex::default(),
             package_roots: Default::default(),
             reactive_exports: Default::default(),
+            renderer_exports: Default::default(),
             metadata: Default::default(),
             tailwind: None,
             css_import_roots: Vec::new(),
@@ -624,6 +627,99 @@ impl ClientCompiler {
         crate::scope_parts::lower(path, &source).unwrap_or(source)
     }
 
+    /// The renderer boundary components `source` declares or imports
+    /// (`@renderer`, `"use renderer"`), by local name. Packages count too:
+    /// a renderer such as a three.js Canvas usually comes from one.
+    pub(crate) fn renderer_imports(&self, path: &str, source: &str) -> BTreeSet<String> {
+        use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
+        let mut out: BTreeSet<String> = renderer_exports(path, source)
+            .into_iter()
+            .map(|(local, _)| local)
+            .collect();
+        if !source.contains("import") {
+            return out;
+        }
+        let alloc = oxc_allocator::Allocator::default();
+        let st =
+            oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+        let ret = oxc_parser::Parser::new(&alloc, source, st).parse();
+        for stmt in &ret.program.body {
+            let Statement::ImportDeclaration(d) = stmt else {
+                continue;
+            };
+            let Some(spec) = d.source.value.as_str() else {
+                continue;
+            };
+            let names = d.specifiers.iter().flatten().filter_map(|s| match s {
+                ImportDeclarationSpecifier::ImportSpecifier(s) => {
+                    Some((s.imported.name().to_string(), s.local.name.to_string()))
+                }
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(s) => {
+                    Some(("default".to_owned(), s.local.name.to_string()))
+                }
+                _ => None,
+            });
+            let names: Vec<(String, String)> = names.collect();
+            if names.is_empty() {
+                continue;
+            }
+            let Some(target) = self.tiers.resolve(path, spec) else {
+                continue;
+            };
+            let exported = self.renderer_exports_of(&target, 0);
+            for (imported, local) in names {
+                if exported.contains(&imported) {
+                    out.insert(local);
+                }
+            }
+        }
+        out
+    }
+
+    /// The exported names of a module that are renderer components, its
+    /// re-exports followed (cached).
+    fn renderer_exports_of(&self, path: &str, depth: usize) -> Arc<BTreeSet<String>> {
+        if let Some(e) = self.renderer_exports.lock().expect("renderers").get(path) {
+            return e.clone();
+        }
+        let mut names = BTreeSet::new();
+        if depth < 8
+            && krate_ir::modules::is_source_path(path)
+            && let Ok(source) = self.read(path)
+            && (source.contains("renderer") || source.contains("export"))
+        {
+            for (local, exported) in renderer_exports(path, &source) {
+                if let Some(e) = exported {
+                    names.insert(e);
+                } else {
+                    names.insert(local);
+                }
+            }
+            for (spec, list) in reexports(path, &source) {
+                let Some(target) = self.tiers.resolve(path, &spec) else {
+                    continue;
+                };
+                let inner = self.renderer_exports_of(&target, depth + 1);
+                match list {
+                    None => names.extend(inner.iter().filter(|n| *n != "default").cloned()),
+                    Some(pairs) => {
+                        for (imported, exported) in pairs {
+                            if inner.contains(&imported) {
+                                names.insert(exported);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let names = Arc::new(names);
+        self.renderer_exports
+            .lock()
+            .expect("renderers")
+            .insert(path.to_owned(), names.clone());
+        names
+    }
+
     /// The local names `source` imports that are module-level signal or
     /// memo getters of the project modules they come from.
     fn reactive_imports(&self, path: &str, source: &str) -> BTreeSet<String> {
@@ -782,7 +878,9 @@ impl ClientCompiler {
         } = extract(path, &blanked, &self.tiers);
         let code = code.unwrap_or(blanked);
         let code = with_builtin_imports(path, &code).unwrap_or(code);
-        let client = match client::compile_module_with(&self.root, path, &code, &reactive) {
+        let renderers = self.renderer_imports(path, source);
+        let client = match client::compile_module_full(&self.root, path, &code, &reactive, &renderers)
+        {
             Ok(mut m) => {
                 if let Some(manifest) = &self.manifest {
                     let sealed = self.facade.get();
@@ -1028,6 +1126,144 @@ impl ClientCompiler {
 /// that are links (pnpm workspace packages, a store outside the project):
 /// a stylesheet of one may live outside the project, as Go allows any
 /// `@import` reached through node_modules.
+/// The renderer boundary components a module declares: a `@renderer`
+/// decorator or a `"use renderer"` / `"@renderer"` directive (Go's
+/// IsRendererFn and IsRendererDecl). Each is its local name and the name
+/// it is exported as ("default" for a default export), if it is.
+fn renderer_exports(path: &str, source: &str) -> Vec<(String, Option<String>)> {
+    use oxc_ast::ast::{ExportDefaultDeclarationKind, Statement};
+    if !source.contains("renderer") {
+        return Vec::new();
+    }
+    let mut locals: Vec<(String, bool)> = Vec::new();
+    let mut text = std::borrow::Cow::Borrowed(source);
+    if let Some(scan) = krate_jseval::tiers::scan_tiers(Path::new(path), source) {
+        for m in scan.marks.iter().filter(|m| m.tier == "renderer") {
+            locals.push((m.name.clone(), m.is_default));
+        }
+        text = std::borrow::Cow::Owned(scan.source);
+    }
+    let alloc = oxc_allocator::Allocator::default();
+    let st = oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+    let ret = oxc_parser::Parser::new(&alloc, &text, st).parse();
+    if ret.diagnostics.has_errors() {
+        return Vec::new();
+    }
+    for name in krate_frontend::graph::directives::renderer_functions(&ret.program) {
+        locals.push((name, false));
+    }
+    let mut out = Vec::new();
+    for (local, is_default) in locals {
+        let mut exported = is_default.then(|| "default".to_owned());
+        for stmt in &ret.program.body {
+            match stmt {
+                Statement::ExportDeclaration(e) => {
+                    let declares = match &e.declaration {
+                        oxc_ast::ast::Declaration::FunctionDeclaration(f) => {
+                            f.id.as_ref().is_some_and(|i| i.name == local.as_str())
+                        }
+                        oxc_ast::ast::Declaration::VariableDeclaration(v) => {
+                            v.declarations.iter().any(|x| {
+                                x.id.get_identifier_name().is_some_and(|n| n == local.as_str())
+                            })
+                        }
+                        _ => false,
+                    };
+                    if declares {
+                        exported = Some(local.clone());
+                    }
+                }
+                Statement::ExportNamedDeclaration(e) => {
+                    for s in &e.specifiers {
+                        if s.local.name() == local.as_str() {
+                            exported = Some(s.exported.name().to_string());
+                        }
+                    }
+                }
+                Statement::ExportDefaultDeclaration(e) => {
+                    let hit = match &e.declaration {
+                        ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
+                            f.id.as_ref().is_some_and(|i| i.name == local.as_str())
+                        }
+                        ExportDefaultDeclarationKind::Identifier(i) => i.name == local.as_str(),
+                        _ => false,
+                    };
+                    if hit {
+                        exported = Some("default".to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !local.is_empty() || exported.is_some() {
+            out.push((local, exported));
+        }
+    }
+    out
+}
+
+/// The re-exports of a module: the specifier and the `(imported,
+/// exported)` names (None for `export *`).
+fn reexports(path: &str, source: &str) -> Vec<(String, Option<Vec<(String, String)>>)> {
+    use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
+    if !source.contains("export") {
+        return Vec::new();
+    }
+    let text = krate_jseval::tiers::blank_tier_decorators(Path::new(path), source);
+    let alloc = oxc_allocator::Allocator::default();
+    let st = oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+    let ret = oxc_parser::Parser::new(&alloc, &text, st).parse();
+    let spec = |v: &oxc_ast::ast::StringLiteral<'_>| v.value.as_str().unwrap_or("").to_owned();
+    let mut out = Vec::new();
+    for stmt in &ret.program.body {
+        match stmt {
+            Statement::ExportFromDeclaration(e) => {
+                let list = e
+                    .specifiers
+                    .iter()
+                    .map(|s| (s.local.name().to_string(), s.exported.name().to_string()))
+                    .collect();
+                out.push((spec(&e.source), Some(list)));
+            }
+            // `import { A } from "./a"; export { A }`.
+            Statement::ExportNamedDeclaration(e) => {
+                for s in &e.specifiers {
+                    let local = s.local.name();
+                    for st in &ret.program.body {
+                        let Statement::ImportDeclaration(d) = st else {
+                            continue;
+                        };
+                        for i in d.specifiers.iter().flatten() {
+                            let imported = match i {
+                                ImportDeclarationSpecifier::ImportSpecifier(i)
+                                    if i.local.name == local.as_str() =>
+                                {
+                                    i.imported.name().to_string()
+                                }
+                                ImportDeclarationSpecifier::ImportDefaultSpecifier(i)
+                                    if i.local.name == local.as_str() =>
+                                {
+                                    "default".to_owned()
+                                }
+                                _ => continue,
+                            };
+                            out.push((
+                                spec(&d.source),
+                                Some(vec![(imported, s.exported.name().to_string())]),
+                            ));
+                        }
+                    }
+                }
+            }
+            Statement::ExportAllDeclaration(e) if e.exported.is_none() => {
+                out.push((spec(&e.source), None));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 fn linked_package_roots(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut dirs = vec![root.join("node_modules")];
