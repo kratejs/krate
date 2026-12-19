@@ -532,9 +532,26 @@ pub fn check(path: &str, source: &str) -> Vec<SignalError> {
             out.push(e);
         }
     };
+    // A scope held as a handle (`const tab = createCSSChoice(..)`) takes
+    // its options from the parts that use it (Go analyzes it with them;
+    // here scope_parts lowers it), so only destructured scopes are
+    // analyzed alone.
+    let destructured = |stmts: &[Statement<'_>]| {
+        stmts.iter().any(|s| {
+            let Statement::VariableDeclaration(d) = s else {
+                return false;
+            };
+            d.declarations.iter().any(|d| {
+                !matches!(d.id, BindingPattern::BindingIdentifier(_))
+                    && matches!(d.init.as_ref().map(|e| e.without_parentheses()),
+                        Some(Expression::CallExpression(c)) if matches!(c.callee.without_parentheses(),
+                            Expression::Identifier(f) if factories.iter().any(|(l, _)| l == f.name.as_str())))
+            })
+        })
+    };
     let mut analyses = Vec::with_capacity(comps.len());
     for c in &comps {
-        let a = (has_factory && !factories.is_empty())
+        let a = (has_factory && !factories.is_empty() && destructured(c.stmts))
             .then(|| render(c.stmts))
             .flatten()
             .map(|r| {
@@ -940,7 +957,7 @@ function Menu() {
     // with each reason, named by component and return line.
     #[test]
     fn analysis_failures_are_errors_with_gos_text() {
-        let src = r#"import { createCSSToggle } from "@krate/runtime";
+        let src = r#"import { createCSSToggle, createCSSFlags } from "@krate/runtime";
 
 function Bad() {
   const [on, set] = createCSSToggle(false);
@@ -957,6 +974,10 @@ export default () => {
   return on() ? <b /> : <i />;
 };
 export function useHook() { const [on] = createCSSToggle(false); return on; }
+export function Multi(props: { children?: any }) {
+  const open = createCSSFlags<string>([], { as: 'accordion' });
+  return <Ctx.Provider value={open}><div>{props.children}</div></Ctx.Provider>;
+}
 "#;
         let got = messages("src/pages/index.tsx", src);
         assert_eq!(got.len(), 3, "{got:#?}");
