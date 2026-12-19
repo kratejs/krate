@@ -272,6 +272,47 @@ intact and serve as the live compatibility oracle throughout the migration.
   syntax-highlight processing; form actions. (Class components,
   `React.lazy` and `useId` were added in Stage 5.)
 
+- **Wave 3C (2026-12-19, branch `t3/rust-server-feature-parity`):**
+  diagnostics and CSS-signal errors, compared with Go's binary on small
+  fixtures and on examples/ and packages/web (debug builds, no gates).
+  - CSS signals: a rendered component whose `createCSS*` state cannot
+    compile fails the build with Go's text (`createCSS* in Name:line:
+    reason. Replace it with createSignal ...`), as do a handler on a CSS
+    trigger (it would be dropped) and a scope part with no scope above it
+    (createScope's default reports it). Errors are reported for rendered
+    instances only, as in Go. The lowering now covers what Go's annotator
+    registers: arrows bound to variables (through memo/forwardRef),
+    default exports, fragment roots and early returns. Generated imports
+    go at the end of the module and rewrites keep line breaks, so
+    positions match the source.
+  - krate-ir gains `PageIr.diagnostics` (render-time diagnostics the
+    build reports), `InstanceSummary.module`, and a module and a
+    `client` flag on `Unsupported` and `Declined`.
+  - Build lints with Go's text, hints and positions: KR5001, KR5002,
+    KR5004 to KR5007 (event and form props), KR2001 and KR2003 to KR2006
+    (hook dependencies), KR8032 (content prop with children, error),
+    KR8361 (empty boolean attribute), KR7123 (Sass, Less, Stylus import,
+    error).
+  - `PageIr.unsupported` and `PageIr.declined` are reported as warnings
+    when nothing renders the region again (KR8320, KR8321, KR4007,
+    KR8011, KR8352); examples/ and packages/web report nothing new.
+  - Codes: invalid generated client code is no longer KR5004 (uncoded,
+    Go's code generator hint); the outDir guard uses Go's KR8350 instead
+    of the unregistered KR8021.
+  - Coverage: of 160 codes Go emits outside native code, 116 had no
+    emitter in krate-rs; 102 remain, of which 20 are native or scriptc
+    build paths and 10 are class/HOC lowering codes that do not apply to
+    krate-eval. The list with status is in the wave's scratch
+    `cov/COVERAGE.md`.
+- **Remaining (Wave 3C):** rendered-component lints (KR4008, KR6002,
+  KR6003, KR7003, KR7105, KR8302, KR8322, KR8323, KR8330, KR8331,
+  KR8351, KR8354, KR8356, KR8357, KR8820, KR3010), React source lints
+  (KR4001 to KR4006, KR7002, KR7006, KR7126, KR7127, KR8031, KR8301,
+  KR8362), and build-stage codes for actions, server components,
+  routes, metadata and output. KR8018 to KR8020 are Rust-only codes
+  missing from the registry. Go's handle-as-prop scope parts
+  (`props.scope.trigger()`) are not lowered by scope_parts.
+
 ### Stage 5: HTML & Hydration Codegen (Complete)
 - **Crates:** `krate-renderer` (and fixes in `krate-ir`, `krate-eval`).
 - **Go reference (behaviour only):** `internal/renderer`, the client-JS parts
