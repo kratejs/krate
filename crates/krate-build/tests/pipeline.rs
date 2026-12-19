@@ -1755,3 +1755,56 @@ export default function Item(props: { params: { id: string } }) { return <h1>{pr
             .starts_with("__krate")
     }));
 }
+
+/// Every Metadata key the runtime renders (authors, icons, verification,
+/// viewport, appleWebApp and the rest) reaches the static head, and
+/// metadata reads the project's environment.
+#[test]
+fn metadata_keys_and_env() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("metadata-keys");
+    link_runtime(&root);
+    write(&root, ".env", "SITE_OWNER=Ann\n");
+    write(
+        &root,
+        "src/pages/keys.tsx",
+        r##"export const metadata = {
+  title: "Keys",
+  authors: [{ name: process.env.SITE_OWNER, url: "https://example.com/ann" }],
+  generator: "Krate",
+  icons: { icon: "/icon.png", apple: [{ url: "/apple.png", sizes: "180x180" }] },
+  verification: { google: "g-token", other: { me: ["a@example.com"] } },
+  appleWebApp: { title: "Keys app", statusBarStyle: "black" },
+  formatDetection: { telephone: false },
+  alternates: { languages: { de: "/de/keys/" } },
+  other: { "custom-tag": "x" },
+};
+export const viewport = { themeColor: "#123456", maximumScale: 1 };
+export default function K() { return <p>keys</p>; }
+"##,
+    );
+    builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let html = read(&root, "dist/keys/index.html");
+    for want in [
+        "<meta name=\"author\" content=\"Ann\">",
+        "<link rel=\"author\" href=\"https://example.com/ann\">",
+        "<meta name=\"generator\" content=\"Krate\">",
+        "<link rel=\"icon\" href=\"/icon.png\">",
+        "<link rel=\"apple-touch-icon\" href=\"/apple.png\" sizes=\"180x180\">",
+        "<meta name=\"google-site-verification\" content=\"g-token\">",
+        "<meta name=\"me\" content=\"a@example.com\">",
+        "<meta name=\"apple-mobile-web-app-title\" content=\"Keys app\">",
+        "<meta name=\"format-detection\" content=\"telephone=no\">",
+        "<link rel=\"alternate\" hreflang=\"de\" href=\"/de/keys/\">",
+        "<meta name=\"custom-tag\" content=\"x\">",
+        "<meta name=\"theme-color\" content=\"#123456\">",
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, maximum-scale=1\">",
+    ] {
+        assert!(html.contains(want), "{want}\n{html}");
+    }
+}
