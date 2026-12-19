@@ -557,6 +557,30 @@ impl ActionRegistry {
         (m.source == src).then(|| m.hoisted.rewrite(src, mode, &self.base_path))
     }
 
+    /// KR7001 for the inline actions of a module an island bundles for the
+    /// browser (Go's hoistIslandInlineActions): an action that captures
+    /// component values has no server render to seal them in.
+    pub fn island_errors(&self, path: &str, src: &str) -> Vec<krate_diag::Diagnostic> {
+        let Some(m) = self.inline.get(path).filter(|m| m.source == src) else {
+            return Vec::new();
+        };
+        m.hoisted
+            .actions
+            .iter()
+            .filter(|a| !a.captures.is_empty())
+            .take(1)
+            .map(|a| {
+                krate_diag::Diagnostic::error(format!(
+                    "this inline server action uses {} from the component, but the component runs in a client island (it renders a React package component), so the value cannot be sealed on the server",
+                    a.captures.join(", ")
+                ))
+                .with_code("KR7001")
+                .with_span(m.rel.as_str(), a.line as i64, a.col as i64)
+                .with_hint("move the action into a module whose first statement is \"use server\" and pass the values as form fields, or keep the React package component in its own \"use client\" module")
+            })
+            .collect()
+    }
+
     /// The site's base path.
     pub fn base_path(&self) -> &str {
         &self.base_path

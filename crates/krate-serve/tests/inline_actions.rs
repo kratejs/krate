@@ -266,3 +266,66 @@ fn captures_in_a_prerendered_component_are_kr7001() {
         "{diags:?}"
     );
 }
+
+/// Go's hoistIslandInlineActions: a capturing inline action in a module a
+/// Preact island bundles (it renders a React package component) is KR7001
+/// at build time; it would post without its captures.
+#[test]
+fn captures_in_a_react_package_island_module_are_kr7001() {
+    if !prerequisites() {
+        return;
+    }
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-serve-inline-island-kr7001");
+    let _ = std::fs::remove_dir_all(&root);
+    write(
+        &root,
+        "package.json",
+        r#"{"name":"x","private":true,"type":"module"}"#,
+    );
+    write(
+        &root,
+        "node_modules/react-ui/package.json",
+        r#"{"name":"react-ui","version":"1.0.0","main":"index.js","peerDependencies":{"react":"^19.0.0"}}"#,
+    );
+    write(
+        &root,
+        "node_modules/react-ui/index.js",
+        "import * as React from 'react';\nexport function Note(p) { return React.createElement('small', null, p.children); }\n",
+    );
+    write(
+        &root,
+        "src/components/Card.tsx",
+        r#"import { Note } from 'react-ui';
+export async function Card({ id }: { id: string }) {
+  return <form action={async () => { 'use server'; return id; }}><Note>{id}</Note><button>go</button></form>;
+}
+"#,
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "import { Card } from '../components/Card';\nexport default async function P() { return <main><Card id=\"a\" /></main>; }\n",
+    );
+    link_runtime(&root);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        repo()
+            .join("examples/node_modules/preact")
+            .canonicalize()
+            .unwrap(),
+        root.join("node_modules/preact"),
+    )
+    .unwrap();
+    let diags = match krate_build::Builder::for_project(&root, config(&root))
+        .build(&krate_build::BuildOptions::default())
+    {
+        Ok(r) => r.diagnostics,
+        Err(f) => f.diagnostics,
+    };
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code.as_str() == "KR7001" && d.message.contains("client island")),
+        "{diags:?}"
+    );
+}

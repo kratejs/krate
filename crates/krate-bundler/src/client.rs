@@ -1413,7 +1413,14 @@ impl SourceTransform for StyleTransform {
             if !Self::is_source(path) {
                 return None;
             }
-            // Inline server actions are the runtime's proxies in islands.
+            // Inline server actions are the runtime's proxies in islands;
+            // one that captures component values cannot be sealed there.
+            if let Some(reg) = self.compiler.tiers.actions() {
+                let errors = reg.island_errors(path, source);
+                if !errors.is_empty() {
+                    return Some(Err(errors));
+                }
+            }
             let proxied = self.compiler.tiers.inline_actions(
                 path,
                 source,
