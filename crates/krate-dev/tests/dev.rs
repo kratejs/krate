@@ -1147,3 +1147,74 @@ async fn a_first_action_restarts_with_the_renderer() {
         .unwrap();
     assert!(matches!(exit, krate_dev::Exit::Restart(_)), "{exit:?}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_route_panel_lists_islands_and_budgets() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = project(&[
+        (
+            "node_modules/fake-lib/package.json",
+            r#"{"name":"fake-lib","version":"1.0.0","main":"index.js"}"#,
+        ),
+        (
+            "node_modules/fake-lib/index.js",
+            "import { jsx } from 'react/jsx-runtime';\nimport { useState } from 'react';\nexport function Counter() { const [n] = useState(7); return jsx('b', { className: 'counter', children: n }); }\n",
+        ),
+        (
+            "src/pages/index.tsx",
+            "import { Counter } from 'fake-lib';\nexport default function Home() { return <main><h1>home</h1><Counter /></main>; }\n",
+        ),
+        (
+            "src/pages/plain.tsx",
+            "export default function Plain() { return <main><h1>plain</h1></main>; }\n",
+        ),
+    ]);
+    let preact = repo()
+        .join("examples/node_modules/preact")
+        .canonicalize()
+        .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&preact, dir.path().join("node_modules/preact")).unwrap();
+    // The harness config is built in code; give it the budget.
+    let n = krate_config::gotype::Any::Number;
+    let budget: std::collections::BTreeMap<String, krate_config::gotype::Any> = [
+        ("js".to_owned(), n(50000.0)),
+        ("islandJS".to_owned(), n(10.0)),
+        ("route".to_owned(), n(900000.0)),
+    ]
+    .into();
+    let checks = krate_config::gotype::GoMap(Some(
+        [(
+            "budget".to_owned(),
+            krate_config::gotype::Any::Object(budget),
+        )]
+        .into(),
+    ));
+    let dev = Dev::start_with(dir.path(), |o| o.config.checks = checks).await;
+    let r = dev.get("/").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let info = get(dev.addr, "/__krate/dev/route?path=/", &[]).await;
+    let v: serde_json::Value = serde_json::from_str(&info.body).unwrap();
+    let islands = v["islands"].as_array().unwrap();
+    assert_eq!(islands.len(), 1, "{v}");
+    assert!(islands[0]["id"].as_str().is_some_and(|id| !id.is_empty()));
+    assert!(islands[0]["chunk"].as_str().unwrap().ends_with(".js"));
+    assert!(islands[0]["gzip"].as_u64().unwrap() > 0);
+    // Bare numbers are KB, as in Go.
+    assert_eq!(
+        v["budget"],
+        serde_json::json!({ "js": 50000 * 1024, "islandJS": 10 * 1024, "route": 900000 * 1024 })
+    );
+    let u = &v["budgetUsage"];
+    assert!(u["islandJS"].as_i64().unwrap() > 0, "{v}");
+    assert!(u["route"].as_i64().unwrap() > u["js"].as_i64().unwrap_or(0));
+    // A page without islands has none, and the same budget.
+    dev.get("/plain/").await;
+    let info = get(dev.addr, "/__krate/dev/route?path=/plain/", &[]).await;
+    let v: serde_json::Value = serde_json::from_str(&info.body).unwrap();
+    assert_eq!(v["islands"], serde_json::json!([]));
+    assert!(v["budgetUsage"].get("islandJS").is_none(), "{v}");
+    dev.stop().await;
+}

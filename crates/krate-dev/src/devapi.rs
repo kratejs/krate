@@ -381,10 +381,77 @@ fn route(inner: &Inner, p: &str) -> Response {
     {
         info["builtAt"] = (d.as_millis() as u64).into();
     }
-    if let Ok(html) = std::fs::read_to_string(&doc) {
-        info["sizes"] = sizes(inner, &html);
+    let html = std::fs::read_to_string(&doc).ok();
+    if let Some(html) = &html {
+        info["sizes"] = sizes(inner, html);
+    }
+    info["islands"] = islands(inner, b).into();
+    // checks.budget, and what the page ships as the checks measure it.
+    let cfg = inner.session.config();
+    let root_s = root.to_string_lossy();
+    if let Ok(chk) = krate_config::checks::from_map(cfg.checks.0.as_ref(), &root_s, None) {
+        let budget = budget_json(
+            chk.js_budget_bytes,
+            chk.hydration_budget_bytes,
+            chk.island_budget_bytes,
+            chk.route_budget_bytes,
+        );
+        if budget.as_object().is_some_and(|m| !m.is_empty()) {
+            info["budget"] = budget;
+            if let Some(html) = &html {
+                let out = inner.out_dir();
+                let size = |f: &String| file_len(&out.join(f));
+                let js: i64 = b.scripts.iter().map(size).sum();
+                let hydration = b.scripts.first().map_or(0, size);
+                let island: i64 = b.island_scripts.iter().map(size).sum();
+                let css: i64 = b.stylesheets.iter().map(size).sum();
+                let route = html.len() as i64 + css + js + island;
+                info["budgetUsage"] = budget_json(js, hydration, island, route);
+            }
+        }
     }
     json(StatusCode::OK, &info)
+}
+
+fn file_len(p: &Path) -> i64 {
+    std::fs::metadata(p).map_or(0, |m| m.len() as i64)
+}
+
+/// Go's DevRouteBudget: zero fields are left out.
+fn budget_json(js: i64, hydration: i64, island: i64, route: i64) -> serde_json::Value {
+    let mut m = serde_json::Map::new();
+    for (k, v) in [
+        ("js", js),
+        ("hydration", hydration),
+        ("islandJS", island),
+        ("route", route),
+    ] {
+        if v != 0 {
+            m.insert(k.into(), v.into());
+        }
+    }
+    serde_json::Value::Object(m)
+}
+
+/// Go's DevRouteIsland list: each island entry the page loads, one row per
+/// island id it mounts, with the entry's gzipped size.
+fn islands(inner: &Inner, b: &krate_build::dev::Built) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    for (chunk, ids) in &b.island_ids {
+        let Ok(data) = std::fs::read(inner.out_dir().join(chunk)) else {
+            continue;
+        };
+        let gz = gzip_len(&data);
+        let fallback = [Path::new(chunk)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()];
+        let ids: &[String] = if ids.is_empty() { &fallback } else { ids };
+        for id in ids {
+            out.push(serde_json::json!({ "id": id, "chunk": chunk, "gzip": gz }));
+        }
+    }
+    out
 }
 
 /// The document's own bytes and the scripts and stylesheets it loads,

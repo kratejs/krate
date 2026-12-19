@@ -494,6 +494,8 @@ pub struct BuiltPage {
     pub scripts: Vec<String>,
     /// Island entries it loads when its islands mount.
     pub island_scripts: Vec<String>,
+    /// The island ids each island entry mounts (the dev route panel).
+    pub island_ids: BTreeMap<String, Vec<String>>,
     pub stylesheets: Vec<String>,
     /// Islands by tier.
     pub islands: BTreeMap<Tier, usize>,
@@ -2773,11 +2775,19 @@ fn write_page(
         }
     }
     let mut island_scripts = Vec::new();
+    let mut island_ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut eager = Vec::new();
     let mut counts = BTreeMap::new();
     for tier in [Tier::Preact, Tier::React] {
         let Some(out) = islands else { break };
         if let Some(f) = out.entry(&format!("islands-{}-{}", tier.as_str(), c.page.slug)) {
+            let mut ids: Vec<String> = Vec::new();
+            for u in c.islands.iter().filter(|u| u.island.tier == tier) {
+                if !ids.contains(&u.island.id) {
+                    ids.push(u.island.id.clone());
+                }
+            }
+            island_ids.insert(f.path.clone(), ids);
             let preload = c
                 .islands
                 .iter()
@@ -3108,6 +3118,7 @@ fn write_page(
         html_file: c.page.html_file.clone(),
         scripts,
         island_scripts,
+        island_ids,
         stylesheets,
         islands: counts,
         streaming: c.streaming,

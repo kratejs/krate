@@ -110,6 +110,13 @@ pub struct Built {
     /// What the page read from the content collections (`None` without
     /// collections).
     pub content: Option<PageContent>,
+    /// The scripts the page loads up front (its entry first), its island
+    /// entries with the island ids each mounts, and its stylesheets, as
+    /// output paths (the route panel's islands and budgets).
+    pub scripts: Vec<String>,
+    pub island_scripts: Vec<String>,
+    pub island_ids: BTreeMap<String, Vec<String>>,
+    pub stylesheets: Vec<String>,
 }
 
 /// A page's collection reads, for narrowing a collection edit to the
@@ -954,6 +961,10 @@ impl DevSession {
                     bytes: bytes + t.key.len(),
                     elapsed,
                     content,
+                    scripts: b.scripts.clone(),
+                    island_scripts: b.island_scripts.clone(),
+                    island_ids: b.island_ids.clone(),
+                    stylesheets: b.stylesheets.clone(),
                 })
             })
             .collect()
