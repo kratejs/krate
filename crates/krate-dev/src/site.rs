@@ -661,6 +661,9 @@ impl Inner {
             self.collections_changed(&paths, list).await;
             return;
         }
+        if docs && !structural && !rescan && !plugin && self.docs_changed(&paths, &list).await {
+            return;
+        }
         if structural || content {
             // Running builds may have planned against the old routes.
             for entry in self.entries.lock().expect("entries").map.values_mut() {
@@ -767,6 +770,86 @@ impl Inner {
             );
         }
         self.invalidate_keys(stale, list).await;
+    }
+
+    /// A docs content edit: the docs pages are generated again (only
+    /// changed modules are rewritten) and the pages whose inputs now differ
+    /// are dropped, as a collection edit does. False when the docs routes
+    /// changed: the caller drops every page.
+    async fn docs_changed(self: &Arc<Self>, paths: &BTreeSet<PathBuf>, list: &[PathBuf]) -> bool {
+        let before: Vec<String> = self
+            .session
+            .routes()
+            .into_iter()
+            .map(|r| r.pattern)
+            .collect();
+        for entry in self.entries.lock().expect("entries").map.values_mut() {
+            if let State::Building(f) = &mut entry.state {
+                f.dirty = true;
+            }
+        }
+        self.session.reload_shared();
+        let session = self.session.clone();
+        let (after, content) = tokio::task::spawn_blocking(move || {
+            let after: Vec<String> = session.routes().into_iter().map(|r| r.pattern).collect();
+            (after, session.content())
+        })
+        .await
+        .unwrap_or_default();
+        if before != after {
+            return false;
+        }
+        self.resolved.lock().expect("resolved").clear();
+        self.site_files_stale();
+        *self.pagefind.lock().expect("pagefind") = false;
+        let ready: Vec<(String, Arc<Ready>)> = self
+            .entries
+            .lock()
+            .expect("entries")
+            .map
+            .iter()
+            .filter_map(|(k, e)| match &e.state {
+                State::Ready(r) => Some((k.clone(), r.clone())),
+                _ => None,
+            })
+            .collect();
+        let mut memo: HashMap<PathBuf, Option<blake3::Hash>> = HashMap::new();
+        let mut stale: Vec<String> = ready
+            .into_iter()
+            .filter(|(_, r)| {
+                r.built.inputs.iter().any(|i| paths.contains(i))
+                    || r.digests.iter().any(|(p, d)| {
+                        let now = memo
+                            .entry(p.clone())
+                            .or_insert_with(|| std::fs::read(p).ok().map(|b| blake3::hash(&b)));
+                        now != d
+                    })
+                    || match (&r.built.content, &content) {
+                        (Some(pc), Some(c)) => pc.wide || c.digest(&pc.reads) != pc.digest,
+                        (None, _) => false,
+                        (Some(_), None) => true,
+                    }
+            })
+            .map(|(k, _)| k)
+            .collect();
+        stale.extend(
+            self.entries
+                .lock()
+                .expect("entries")
+                .map
+                .iter()
+                .filter(|(_, e)| matches!(e.state, State::Failed(_)))
+                .map(|(k, _)| k.clone()),
+        );
+        if self.verbose {
+            self.hub.log(
+                "krate",
+                &format!("  docs edit: {} page(s) stale", stale.len()),
+                false,
+            );
+        }
+        self.invalidate_keys(stale, list.to_vec()).await;
+        true
     }
 
     fn known_source(&self, p: &Path) -> bool {

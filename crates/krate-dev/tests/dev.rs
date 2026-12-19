@@ -1320,3 +1320,68 @@ async fn a_page_turning_request_time_needs_no_restart() {
     assert!(!dev.task.as_ref().unwrap().is_finished());
     dev.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_docs_edit_drops_only_the_pages_it_changes() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = project(&[
+        (
+            "src/pages/index.tsx",
+            "export default function Home() { return <main><h1>home</h1></main>; }\n",
+        ),
+        (
+            "src/content/docs/a.md",
+            "---\ntitle: Alpha\n---\n\nalpha body v1\n",
+        ),
+        (
+            "src/content/docs/b.md",
+            "---\ntitle: Beta\n---\n\nbeta body\n",
+        ),
+    ]);
+    let dev = Dev::start_with(dir.path(), |o| {
+        o.config.plugins = vec![krate_config::PluginConfig {
+            name: "docs".into(),
+            ..Default::default()
+        }];
+    })
+    .await;
+    for p in ["/", "/docs/a/", "/docs/b/"] {
+        let r = dev.get(p).await;
+        assert_eq!(r.status, 200, "{p}: {}", r.body);
+    }
+    assert!(dev.get("/docs/a/").await.body.contains("alpha body v1"));
+    let ready = |st: serde_json::Value| -> Vec<String> {
+        st["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["state"] == "ready")
+            .map(|p| p["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(ready(dev.state().await).len(), 3);
+    let builds = dev.builds().await;
+    // A body edit changes one docs page: the others stay built.
+    write(
+        &dev.root,
+        "src/content/docs/a.md",
+        "---\ntitle: Alpha\n---\n\nalpha body v2\n",
+    );
+    assert!(
+        eventually(WAIT, || async {
+            !ready(dev.state().await)
+                .iter()
+                .any(|k| k.starts_with("docs/a"))
+        })
+        .await,
+        "the edited page is dropped"
+    );
+    let keys = ready(dev.state().await);
+    assert!(keys.iter().any(|k| k.starts_with("docs/b")), "{keys:?}");
+    assert!(keys.iter().any(|k| k == "index.html"), "{keys:?}");
+    assert!(dev.get("/docs/a/").await.body.contains("alpha body v2"));
+    assert_eq!(dev.builds().await, builds + 1);
+    dev.stop().await;
+}
