@@ -1702,9 +1702,8 @@ Method:
     the new colour; before, every edit reloaded the tab).
   - D2 overlay API: `/__krate/dev/{info,code,route,routes,activity,logs,
     source,html,fix,action}` with Go's payloads, methods and errors; the
-    bootstrap names it. Not ported: Go's fix engine (the preview lists
-    no fixes, applying answers 409), island ids and budgets in the route
-    panel, sidecar output in the log panel.
+    bootstrap names it. (The fix engine, island ids and budgets and
+    sidecar output followed in Wave 2A.)
   - D3 text patches and QR: text-only edits of an open static page carry
     Go's `textPatch` (a port of `devLabelPatch`) and apply without a
     reload; Go's QR encoder is ported (checked against Go's symbols) and
@@ -1730,19 +1729,56 @@ Method:
     minifies; Tailwind theme variables no element on those pages uses),
     and the CSS signals demo's anchor-name hash (consistent within each
     page).
+- **Wave 2A (2026-12-19, branch `t3/rust-server-feature-parity`):** the
+  dev server's remaining Go features, each with a regression test and,
+  where behaviour matters, compared with Go's binary on the same fixture
+  (debug builds; no gates run here).
+  - Discovery and log: `.krate/dev-server.json` (`{pid, host, port, url,
+    startedAt, logFile}`, removed on exit if it names this process) and
+    `.krate/dev.log` (Go's UTC prefix, no colour codes, truncated past
+    4 MiB; on Unix stdout and stderr are teed at the descriptor level, so
+    sidecar output is logged too). `/__krate/state` carries Go's
+    DevSnapshot fields (pid, buildOk, built, a flat diagnostics list,
+    clientErrors with their time, rebuilds, lastEventAt); every finished
+    page build counts as a rebuild.
+  - MCP: `dev_server_status`, `get_errors`, `get_logs` and `dev_server`
+    (krate-tools `mcp/devtools.rs`), as Go's `mcp/devserver.go`.
+  - `/__krate/dev/fix` runs `krate fix`'s engine (krate-tools) with Go's
+    payloads; the route panel lists island ids (the bundler records the
+    ids each island entry mounts) and `checks.budget` with its usage.
+  - Sidecar output reaches the log panel as `ssr` (Go host output as
+    `go`); restart-sidecar restarts the sidecar or the Go host in place.
+  - Community plugins run in dev: BeforeBuild and GenerateRoutes when the
+    session loads, the page hooks and AfterBuild per build, docs Markdown
+    transforms; hooks see `devMode`. A plugin code edit reloads them (Go
+    keeps the old code until a restart).
+  - A page that turns request-time, or added actions, starts the sidecar
+    in place (`App::ensure_sidecar`) instead of restarting the server. A
+    docs content edit drops only the pages whose inputs or collection
+    reads changed, unless the docs routes changed.
+  - Network URLs: one per local IPv4 address, private first (Linux reads
+    `/proc/net/fib_trie`); the bind host falls back like Go's
+    `devBindHost`, so a loopback server says "not exposed" (it printed an
+    unreachable URL before).
+  - Go API routes (`src/api/*.go`): scanned, scaffolded into
+    `.krate/goapi` and compiled into `.krate/goapi-server` like Go's
+    gohost, with `.krate/goapi-routes.json`; `krate-rs build` compiles the
+    host, `start` and `dev` run it on a private Unix socket (TCP
+    elsewhere) and route matching requests to it first, with Go's 405 and
+    OPTIONS answers; dev rebuilds and restarts it on a `.go` edit.
+    Portable deploy targets refuse it, as Go does. Same statuses, bodies,
+    Allow headers and manifest as Go's binary on the examples' routes.
+    Go components still refuse (KR8010).
 - **Remaining:**
   - macOS and Windows runs of the browser tests and the probe, including
     NTFS coarse mtimes (the rescan compares content digests, not mtimes).
-  - Not ported: Go's fix engine for `/__krate/dev/fix`, island ids and
-    budgets in the route panel, sidecar output in the log panel,
-    `.krate/dev.log`, the dev snapshot for anonymous probes, Go
-    components and Go API sidecars (removed by design), native dev
-    frames.
-  - The network URL is the default route's address (Go lists every
-    interface, private ones first).
-  - A page that turns request-time through a later edit still restarts
-    the server; docs-plugin content edits and lost events drop every
-    page.
+    The dev log tee is Unix-only (elsewhere only the dev server's own
+    lines are logged); the network URLs outside Linux are the default
+    route's address; the Go host on Windows uses loopback TCP (untested).
+  - Not ported: the dev snapshot for anonymous probes, Go components
+    (removed by design), native dev frames.
+  - Lost events still drop every page; a new Go API route (none before)
+    restarts the dev server to start the host.
 
 ### Stage 11: Plugins (JS + WASM), Quality Checks, Deploy & Media (Partly met)
 - **Crates and layout:** `krate-build` (`plugins/`, `check/`, `deploy/`),
