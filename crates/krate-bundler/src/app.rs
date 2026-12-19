@@ -1264,7 +1264,12 @@ fn bundle_lean(
     let mut used = lean::used_by_names(&usage.names);
     for m in compiler.compiled().values() {
         used.extend(lean::used_by(&m.client.code));
-        used.extend(m.client.client.iter().filter_map(|h| lean::used_by_helper(h)));
+        used.extend(
+            m.client
+                .client
+                .iter()
+                .filter_map(|h| lean::used_by_helper(h)),
+        );
     }
     for (id, code) in &req.virtual_modules {
         // The facade and the helpers are covered by the names above.
@@ -1274,10 +1279,15 @@ fn bundle_lean(
             used.extend(lean::used_by(code));
         }
     }
-    let dist = cfg.runtime_dist.canonicalize().unwrap_or(cfg.runtime_dist.clone());
+    let dist = cfg
+        .runtime_dist
+        .canonicalize()
+        .unwrap_or(cfg.runtime_dist.clone());
     for _ in 0..lean::ALL.len() {
-        let left: BTreeSet<lean::Feature> =
-            lean::ALL.into_iter().filter(|f| !used.contains(f)).collect();
+        let left: BTreeSet<lean::Feature> = lean::ALL
+            .into_iter()
+            .filter(|f| !used.contains(f))
+            .collect();
         let Some(stand_ins) = (!left.is_empty())
             .then(|| lean::virtual_modules(&cfg.runtime_dist, &left))
             .flatten()
@@ -1294,7 +1304,10 @@ fn bundle_lean(
             if !path.is_absolute() {
                 continue;
             }
-            if let Ok(rel) = path.strip_prefix(&dist).or_else(|_| path.strip_prefix(&cfg.runtime_dist)) {
+            if let Ok(rel) = path
+                .strip_prefix(&dist)
+                .or_else(|_| path.strip_prefix(&cfg.runtime_dist))
+            {
                 if let Ok(text) = std::fs::read_to_string(path) {
                     found.extend(lean::used_by_runtime_module(&rel.to_string_lossy(), &text));
                 }
@@ -1315,7 +1328,10 @@ fn bundle_lean(
 /// The app's scope class numbering, in route order, from the stylesheets
 /// the build generated for each page (every scope has rules there, and
 /// nothing else is in them that could look like a scope class).
-fn scope_names(compiled: &[CompiledPage], compiler: &ClientCompiler) -> crate::scope_names::ScopeNames {
+fn scope_names(
+    compiled: &[CompiledPage],
+    compiler: &ClientCompiler,
+) -> crate::scope_names::ScopeNames {
     let signal_css = compiler.signal_css.lock().expect("signal styles");
     let sheets = compiled.iter().flat_map(|c| {
         let kept = if c.reached.is_empty() {
@@ -2447,7 +2463,10 @@ const ISLAND_TAGS: &str = "krate:island-tags";
 /// The virtual modules behind ISLAND_RUNTIME; empty for a runtime without
 /// its React-model navigation hooks.
 pub(crate) fn island_runtime_modules(cfg: &AppConfig) -> Vec<(String, String)> {
-    let dist = cfg.runtime_dist.canonicalize().unwrap_or(cfg.runtime_dist.clone());
+    let dist = cfg
+        .runtime_dist
+        .canonicalize()
+        .unwrap_or(cfg.runtime_dist.clone());
     let nav = dist.join("navigation-react.js");
     if !nav.is_file() {
         return Vec::new();
@@ -2467,7 +2486,9 @@ pub(crate) fn island_runtime_modules(cfg: &AppConfig) -> Vec<(String, String)> {
     ] {
         src.push_str(&format!("export const {n} = __h.{n};\n"));
     }
-    src.push_str(&format!("export {{ Head, Image, Link }} from {ISLAND_TAGS:?};\n"));
+    src.push_str(&format!(
+        "export {{ Head, Image, Link }} from {ISLAND_TAGS:?};\n"
+    ));
     vec![
         (ISLAND_RUNTIME.into(), src),
         (ISLAND_TAGS.into(), include_str!("js/island-tags.js").into()),

@@ -81,9 +81,15 @@ impl Feature {
                     || text.contains("imperativeHandle")
             }
             Feature::Controls => {
-                ["value", "checked", "selected", "defaultValue", "defaultChecked"]
-                    .iter()
-                    .any(|w| has_word(text, w))
+                [
+                    "value",
+                    "checked",
+                    "selected",
+                    "defaultValue",
+                    "defaultChecked",
+                ]
+                .iter()
+                .any(|w| has_word(text, w))
                     || text.contains("Change")
                     || text.contains("BeforeInput")
                     || text.contains("krateControl")
@@ -156,7 +162,9 @@ pub fn used_by_runtime_module(file: &str, text: &str) -> BTreeSet<Feature> {
 
 fn stand_in(f: Feature, original: &str) -> Option<String> {
     let fail = |what: &str| {
-        format!("throw new Error(\"[krate] {what} was left out of this build: the build found no code that uses it\");")
+        format!(
+            "throw new Error(\"[krate] {what} was left out of this build: the build found no code that uses it\");"
+        )
     };
     match f {
         Feature::Persist => Some(format!(
@@ -164,7 +172,10 @@ fn stand_in(f: Feature, original: &str) -> Option<String> {
             fail("signal persistence")
         )),
         Feature::Refs => {
-            let attach = format!("if (ref != null || assign) {{ {} }} return () => {{}};", fail("ref support"));
+            let attach = format!(
+                "if (ref != null || assign) {{ {} }} return () => {{}};",
+                fail("ref support")
+            );
             Some(format!(
                 "// Refs, left out (see the build's lean runtime).\nexport function krateRefsBatch(fn) {{ return fn(); }}\nexport function krateRefsCommit() {{}}\nexport function krateRefsHold() {{}}\nexport function krateRefsFlush() {{}}\nexport function krateRefsLeave() {{}}\nexport function krateRefsEnter() {{}}\nexport function krateSetRef(ref) {{ const assign = false; {attach} }}\nexport function krateAttachRef(el, ref, assign) {{ {attach} }}\n"
             ))
@@ -207,7 +218,10 @@ pub fn virtual_modules(dist: &Path, features: &BTreeSet<Feature>) -> Option<Vec<
         let original = std::fs::read_to_string(dist.join(f.file())).ok()?;
         let code = stand_in(f, &original)?;
         for d in &dirs {
-            out.push((d.join(f.file()).to_string_lossy().into_owned(), code.clone()));
+            out.push((
+                d.join(f.file()).to_string_lossy().into_owned(),
+                code.clone(),
+            ));
         }
     }
     Some(out)
@@ -219,20 +233,30 @@ mod tests {
 
     #[test]
     fn code_that_names_a_feature_uses_it() {
-        let counter = r#"h("button", { class: "btn", onClick: () => setCount((c) => c + 1) }, "+")"#;
+        let counter =
+            r#"h("button", { class: "btn", onClick: () => setCount((c) => c + 1) }, "+")"#;
         assert!(used_by(counter).is_empty());
         assert_eq!(
             used_by("createSignal(0, { persist: 'k' })"),
             BTreeSet::from([Feature::Persist])
         );
-        assert_eq!(used_by(r#"h("div", { ref: el })"#), BTreeSet::from([Feature::Refs]));
-        assert_eq!(used_by("const r = useRef(null)"), BTreeSet::from([Feature::Refs]));
+        assert_eq!(
+            used_by(r#"h("div", { ref: el })"#),
+            BTreeSet::from([Feature::Refs])
+        );
+        assert_eq!(
+            used_by("const r = useRef(null)"),
+            BTreeSet::from([Feature::Refs])
+        );
         assert!(used_by(r#"h("a", { href: "/" })"#).is_empty());
         assert_eq!(
             used_by(r#"h("input", { value: () => v() })"#),
             BTreeSet::from([Feature::Controls])
         );
-        assert_eq!(used_by("{ onChange: f }"), BTreeSet::from([Feature::Controls]));
+        assert_eq!(
+            used_by("{ onChange: f }"),
+            BTreeSet::from([Feature::Controls])
+        );
         assert!(used_by("const values = 1").is_empty());
         assert!(used_by("new AbortController()").is_empty());
     }
@@ -254,7 +278,10 @@ mod tests {
             for line in original.lines() {
                 if let Some(rest) = line.strip_prefix("export function ") {
                     let name = &rest[..rest.find('(').unwrap()];
-                    assert!(lean.contains(&format!("export function {name}(")), "{name} in {f:?}");
+                    assert!(
+                        lean.contains(&format!("export function {name}(")),
+                        "{name} in {f:?}"
+                    );
                 }
             }
         }

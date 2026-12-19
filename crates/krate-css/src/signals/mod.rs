@@ -898,7 +898,10 @@ fn infer_stack_nodes(cx: Cx, body: Stmts<'_, '_>, methods: &[String], var: &str)
     walk_stmts(cx, body, &mut |call| {
         let named = match cx.view(call.callee) {
             Ex::Ident("push") => push,
-            _ => matches!(stack_helper(cx, call.callee, var), Some("trigger" | "panel")),
+            _ => matches!(
+                stack_helper(cx, call.callee, var),
+                Some("trigger" | "panel")
+            ),
         };
         if !named || call.args.len() != 1 {
             return;

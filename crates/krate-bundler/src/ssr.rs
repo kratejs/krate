@@ -76,9 +76,14 @@ pub fn render_islands(
         .flat_map(|page| page.islands.iter().map(move |u| (page, u)))
         .filter(|(_, u)| u.island.tier == Tier::Preact && !u.key.is_empty())
         .filter_map(|(page, u)| {
-            u.props
-                .as_ref()
-                .map(|p| (u, p, preact_id_mask(page, u), crate::app::prerender_nav(&page.page)))
+            u.props.as_ref().map(|p| {
+                (
+                    u,
+                    p,
+                    preact_id_mask(page, u),
+                    crate::app::prerender_nav(&page.page),
+                )
+            })
         })
         .collect();
     if jobs.is_empty() {
@@ -95,10 +100,8 @@ pub fn render_islands(
         .extend(crate::app::preact_compat_modules(&cfg.runtime_dist));
     let shim = crate::app::island_runtime_modules(cfg);
     if !shim.is_empty() {
-        req.alias.push((
-            "@krate/runtime$".into(),
-            crate::app::ISLAND_RUNTIME.into(),
-        ));
+        req.alias
+            .push(("@krate/runtime$".into(), crate::app::ISLAND_RUNTIME.into()));
         req.virtual_modules.extend(shim);
     }
     req.jsx_import_source = Some("preact".into());

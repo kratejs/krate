@@ -2,11 +2,12 @@
 // boundaryLinkShim): the runtime's own tags build DOM nodes, not Preact
 // elements. Link renders the anchor the router picks up.
 import { h, Fragment } from "preact";
+
 function basePath() {
   var c = globalThis.__KRATE_CFG__;
   if (!c && typeof document !== "undefined") {
     var el = document.getElementById("__krate_cfg__");
-    if (el) { try { c = globalThis.__KRATE_CFG__ = JSON.parse(el.textContent || "{}"); } catch (e) {} }
+    if (el) { try { c = globalThis.__KRATE_CFG__ = JSON.parse(el.textContent || "{}"); } catch {} }
   }
   var bp = (c && c.basePath) || "";
   if (!bp || bp === "/") return "";

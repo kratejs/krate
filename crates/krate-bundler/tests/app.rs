@@ -751,7 +751,9 @@ export default function O() {
     let long = |t: &str| {
         t.match_indices("krc").any(|(i, _)| {
             let h = &t.as_bytes()[i + 3..(i + 11).min(t.len())];
-            h.len() == 8 && h.iter().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            h.len() == 8
+                && h.iter()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         })
     };
     for (p, text) in &first {
@@ -761,7 +763,10 @@ export default function O() {
     let other = read(&cfg.out_dir, "other/index.html");
     // The toggle and the tabs of the first page, then the second page's
     // tabs (a scope per page that renders it).
-    assert!(index.contains("class=\"krc0\"") || index.contains("krc0 "), "{index}");
+    assert!(
+        index.contains("class=\"krc0\"") || index.contains("krc0 "),
+        "{index}"
+    );
     assert!(index.contains("krc1-r-a"), "{index}");
     let css = linked_css(&cfg.out_dir, &index) + &linked_css(&cfg.out_dir, &other);
     assert!(css.contains(".krc0") && css.contains(".krc1"), "{css}");

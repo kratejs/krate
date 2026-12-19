@@ -114,10 +114,8 @@ pub fn run(argv: &[String]) -> ExitCode {
     if target == "node" {
         println!(
             "    run it with {C_CYAN}node {}/.krate/server/server.mjs{C_RESET} (the portable Node server), or {C_CYAN}krate start{C_RESET} (the Rust server)",
-            out.strip_prefix(&root).map_or_else(
-                |_| out.display().to_string(),
-                |r| krate_build::check::site_rel(r)
-            )
+            out.strip_prefix(&root)
+                .map_or_else(|_| out.display().to_string(), krate_build::check::site_rel)
         );
     }
     ExitCode::SUCCESS

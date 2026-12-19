@@ -71,7 +71,10 @@ impl Markup<'_> {
                         self.edits.push((sp.span, String::new()));
                         self.edits.push((
                             class.unwrap().span,
-                            format!(r#"class={{[{}, "krc-live"].join(" ")}}"#, &e[1..e.len() - 1]),
+                            format!(
+                                r#"class={{[{}, "krc-live"].join(" ")}}"#,
+                                &e[1..e.len() - 1]
+                            ),
                         ));
                     }
                     Some(_) => return,
@@ -460,15 +463,24 @@ function Menu() {
 }"#;
         let (text, css) = lower("menu.tsx", page).expect("lowered");
         assert!(!text.contains("stack."), "{text}");
-        assert!(text.contains(r#"<p>At <span class="krc-live"/></p>"#), "{text}");
+        assert!(
+            text.contains(r#"<p>At <span class="krc-live"/></p>"#),
+            "{text}"
+        );
         assert!(text.contains(r#"<b class="n krc-live" ></b>"#), "{text}");
         for node in ["home", "a", "b"] {
-            assert!(text.contains(&format!(r#"-r-{node}" type="radio""#)), "{text}");
+            assert!(
+                text.contains(&format!(r#"-r-{node}" type="radio""#)),
+                "{text}"
+            );
         }
         // pop() in panel b returns to a, its parent; close() to the root.
         let back_in_b = text.rfind("-t-a\"").unwrap();
         let home = text.rfind("-t-home\"").unwrap();
-        assert!(back_in_b > text.find("-p-b\"").unwrap() && home > back_in_b, "{text}");
+        assert!(
+            back_in_b > text.find("-p-b\"").unwrap() && home > back_in_b,
+            "{text}"
+        );
         assert!(css.contains("-r-b:checked) ."), "{css}");
     }
 }
