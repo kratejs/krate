@@ -817,4 +817,44 @@ export default function P() {
     assert_eq!(shipped("lean-field", &with_field), ["forms"]);
     let with_persist = counter.replace("createSignal(0)", "createSignal(0, { persist: 'n' })");
     assert_eq!(shipped("lean-persist", &with_persist), ["persist"]);
+
+    // A package that reaches refs or a controlled field only through
+    // props it builds at run time (a computed key, a spread, props from a
+    // variable), or signal options from a variable, gets the full module
+    // instead of a stand-in that throws.
+    let kit = |name: &str, body: &str| {
+        let root = project(name);
+        write(
+            &root,
+            "node_modules/kit/package.json",
+            r#"{"name":"kit","version":"1.0.0","type":"module","main":"index.js"}"#,
+        );
+        write(&root, "node_modules/kit/index.js", body);
+        link_package(&root, "@krate/runtime", &repo().join("packages/runtime"));
+        write(
+            &root,
+            "src/pages/index.tsx",
+            r#"import { createSignal } from '@krate/runtime';
+import { Field } from 'kit';
+export default function P() {
+  const [n, setN] = createSignal(0);
+  return <main><button onClick={() => setN(n() + 1)}>{n()}</button><Field v="x" /></main>;
+}"#,
+        );
+        let cfg = config(&root);
+        build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+        let js = all_js(&cfg.out_dir);
+        marks
+            .iter()
+            .filter(|(_, m)| js.contains(m))
+            .map(|(k, _)| *k)
+            .collect::<Vec<_>>()
+    };
+    let computed = "import { h } from '@krate/runtime';\nconst k = 'val' + 'ue';\nexport function Field(p) { return h('input', { [k]: p.v, id: 'f' }); }\n";
+    assert!(kit("lean-kit-computed", computed).contains(&"forms"));
+    let spread = "import { h } from '@krate/runtime';\nexport function Field(p) { const attrs = Object.assign({}, p); return h('input', attrs); }\n";
+    let got = kit("lean-kit-spread", spread);
+    assert!(got.contains(&"forms") && got.contains(&"refs"), "{got:?}");
+    let opts = "import { h, createSignal } from '@krate/runtime';\nconst o = JSON.parse('{\"pers\" : 1}');\nexport function Field(p) { const [v] = createSignal(p.v, o); return h('b', null, v()); }\n";
+    assert!(kit("lean-kit-options", opts).contains(&"persist"));
 }

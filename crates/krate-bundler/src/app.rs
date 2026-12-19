@@ -1314,12 +1314,7 @@ fn bundle_lean(
     let mut used = lean::used_by_names(&usage.names);
     for m in compiler.compiled().values() {
         used.extend(lean::used_by(&m.client.code));
-        used.extend(
-            m.client
-                .client
-                .iter()
-                .filter_map(|h| lean::used_by_helper(h)),
-        );
+        used.extend(m.client.client.iter().flat_map(|h| lean::used_by_helper(h)));
     }
     for (id, code) in &req.virtual_modules {
         // The facade and the helpers are covered by the names above.
