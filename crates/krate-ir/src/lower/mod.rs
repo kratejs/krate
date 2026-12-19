@@ -251,6 +251,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         hosts: Option<&'m dyn HostModules>,
     ) -> Result<Self, CompileError> {
         let host: Shared<'a> = Rc::new(RefCell::new(HostState::default()));
+        host.borrow_mut().sources = modules.iter().map(|m| (m.path, m.source)).collect();
         host.borrow_mut().id_sites = modules
             .iter()
             .map(|m| {
@@ -593,6 +594,13 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         let cells = self.alloc.alloc_slice_copy(&cells);
         let mut server_ids = std::mem::take(&mut self.host.borrow_mut().ids);
         self.discard_ambiguous_ids(&mut server_ids);
+        let (css_scopes, diagnostics) = {
+            let mut host = self.host.borrow_mut();
+            (
+                std::mem::take(&mut host.css_scopes),
+                std::mem::take(&mut host.diagnostics),
+            )
+        };
         PageIr {
             root,
             cells,
@@ -604,8 +612,9 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             server_ids,
             lazy_imports: self.lazy_imports,
             page: self.page_instance,
-            css_scopes: std::mem::take(&mut self.host.borrow_mut().css_scopes),
+            css_scopes,
             boundary_fallbacks: self.boundary_fallbacks,
+            diagnostics,
         }
     }
 
@@ -802,6 +811,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         let comp = call.component.map(|c| *module.components.get(c));
         self.instances.push(InstanceSummary {
             id,
+            module: self.mods[m].path,
             component: call.component,
             name: call.name,
             partial: false,

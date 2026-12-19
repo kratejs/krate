@@ -627,6 +627,59 @@ pub(crate) fn apply_edits(source: &str, within: Span, edits: &[(Span, String)]) 
     out
 }
 
+/// `new` with the line breaks `old` had and `new` lacks, placed at the
+/// end of its first opening tag (where JSX ignores whitespace, after the
+/// attributes, so they stay on the element's first line) or at the end,
+/// so a rewrite keeps the lines below it where they were.
+pub(crate) fn keep_lines(old: &str, mut new: String) -> String {
+    let missing = old
+        .matches('\n')
+        .count()
+        .saturating_sub(new.matches('\n').count());
+    if missing == 0 {
+        return new;
+    }
+    let pad = "\n".repeat(missing);
+    match first_tag_end(&new) {
+        Some(j) => new.insert_str(j, &pad),
+        None => new.push_str(&pad),
+    }
+    new
+}
+
+/// The offset of the `>` or `/>` that closes the first opening tag.
+fn first_tag_end(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let start = (0..b.len())
+        .find(|&i| b[i] == b'<' && b.get(i + 1).is_some_and(u8::is_ascii_alphabetic))?;
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut i = start + 1;
+    while i < b.len() {
+        let c = b[i];
+        if let Some(q) = quote {
+            if c == b'\\' && depth > 0 {
+                i += 1;
+            } else if c == q {
+                quote = None;
+            }
+        } else {
+            match c {
+                b'"' | b'\'' => quote = Some(c),
+                b'`' if depth > 0 => quote = Some(c),
+                b'{' => depth += 1,
+                b'}' => depth = depth.saturating_sub(1),
+                b'>' if depth == 0 => {
+                    return Some(if b[i - 1] == b'/' { i - 1 } else { i });
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 fn line_col(source: &str, offset: u32) -> (i64, i64) {
     let before = &source[..(offset as usize).min(source.len())];
     let line = before.matches('\n').count() as i64 + 1;

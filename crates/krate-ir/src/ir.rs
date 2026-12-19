@@ -582,6 +582,9 @@ pub struct PageIr<'a> {
     /// Error boundaries that render their fallback because a component
     /// inside threw while the page was built.
     pub boundary_fallbacks: Vec<BoundaryFallback>,
+    /// Diagnostics the render reported (with module paths and 1-based
+    /// positions), for the build to show.
+    pub diagnostics: Vec<krate_diag::Diagnostic>,
 }
 
 /// A component that threw at build time inside an error boundary.
@@ -621,6 +624,8 @@ pub struct Declined {
 #[derive(Clone, Copy, Debug)]
 pub struct InstanceSummary<'a> {
     pub id: InstanceId,
+    /// The path of the component's module.
+    pub module: &'a str,
     pub component: Option<ComponentId>,
     pub name: &'a str,
     pub partial: bool,

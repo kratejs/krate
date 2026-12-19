@@ -522,3 +522,71 @@ pub(super) fn decorate<'a>(
     }
     Ok(scope)
 }
+
+/// The default of a `createScope` context: a scope part rendered with no
+/// provider above it (or a handle that is not passed down) reads it.
+/// Its markup helpers report Go's error, so the part does not silently
+/// render as a plain element.
+pub(super) fn unbound<'a>(
+    state: &Shared<'a>,
+    cx: &mut HostCall<'a, '_, '_>,
+) -> Result<Value<'a>, Abort<'a>> {
+    let scope = cx.object(Vec::new());
+    for name in [
+        "$radio",
+        "$own",
+        "$label",
+        "$alt",
+        "$cls",
+        "$altCls",
+        "$close",
+        "$closeCls",
+        "$wrap",
+        "$panel",
+        "$live",
+    ] {
+        let f = cx.host_function(Rc::new(Unbound {
+            name,
+            state: state.clone(),
+        }));
+        cx.set(&scope, name, f)?;
+    }
+    Ok(scope)
+}
+
+struct Unbound<'a> {
+    name: &'static str,
+    state: Shared<'a>,
+}
+
+impl<'a> HostFunction<'a> for Unbound<'a> {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn call(&self, cx: &mut HostCall<'a, '_, '_>, _: &[Value<'a>]) -> Result<Value<'a>, Abort<'a>> {
+        // The first helper each part's markup calls (krate-bundler's
+        // scope_parts) reports, once per element.
+        if !matches!(self.name, "$radio" | "$own" | "$close" | "$live") {
+            return Ok(Value::Null);
+        }
+        let span = cx.span();
+        let module = cx.evaluator().module().index();
+        let mut st = self.state.borrow_mut();
+        if let Some(&(path, source)) = st.sources.get(module)
+            && !span.is_empty()
+        {
+            let before = &source[..(span.start as usize).min(source.len())];
+            let line = before.matches('\n').count() + 1;
+            let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+            let d = krate_diag::Diagnostic::error(format!(
+                "CSS scope helper spread at line {line} is not bound to a scope handle: is there a `<Ctx.Provider value={{scope}}>` above it, or is the handle passed as a prop?"
+            ))
+            .with_span(path, line as i64, col as i64);
+            if !st.diagnostics.contains(&d) {
+                st.diagnostics.push(d);
+            }
+        }
+        Ok(Value::Null)
+    }
+}

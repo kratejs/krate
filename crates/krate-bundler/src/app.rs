@@ -1883,6 +1883,26 @@ fn compile_page(
                             .with_hint("compute it from plain values the build can run (strings, templates, URL, calls to project functions), or pass it as a prop"),
                     );
                 }
+                diagnostics.extend(ir.diagnostics.iter().cloned());
+                // CSS signal errors of the components the page renders.
+                {
+                    let errors = compiler.signal_errors.lock().expect("signal errors");
+                    for inst in &ir.instances {
+                        let (Some(errs), Some(cid)) = (errors.get(inst.module), inst.component)
+                        else {
+                            continue;
+                        };
+                        let Some(m) = set.index_of(inst.module) else {
+                            continue;
+                        };
+                        let name = set.get(m).components.get(cid).name;
+                        for e in errs.iter().filter(|e| e.component == name) {
+                            if !diagnostics.contains(&e.diagnostic) {
+                                diagnostics.push(e.diagnostic.clone());
+                            }
+                        }
+                    }
+                }
                 for f in &ir.boundary_fallbacks {
                     diagnostics.push(
                         Diagnostic::error(format!(

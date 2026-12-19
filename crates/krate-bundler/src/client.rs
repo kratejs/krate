@@ -330,6 +330,9 @@ pub struct ClientCompiler {
     /// Per module, the no-JS reveal CSS of its CSS signals (legacy and
     /// hybrid modes).
     pub(crate) signal_nojs: Mutex<BTreeMap<String, String>>,
+    /// Per module, its CSS signal errors (reported for the components a
+    /// page renders).
+    pub(crate) signal_errors: Mutex<BTreeMap<String, Vec<crate::signals::SignalError>>>,
     /// The real directories of the project's linked packages, which
     /// stylesheet `@import`s may reach (made on first use).
     package_roots: std::sync::OnceLock<Vec<String>>,
@@ -385,6 +388,7 @@ impl ClientCompiler {
             defines_key: String::new(),
             compat: Default::default(),
             signal_nojs: Mutex::default(),
+            signal_errors: Mutex::default(),
             package_roots: Default::default(),
             reactive_exports: Default::default(),
             metadata: Default::default(),
@@ -581,6 +585,16 @@ impl ClientCompiler {
     }
 
     pub(crate) fn prepare(&self, path: &str, source: String) -> String {
+        // Checked on the source as written, for its positions.
+        if !in_node_modules(path) {
+            let errors = crate::signals::check(path, &source);
+            let mut all = self.signal_errors.lock().expect("signal errors");
+            if errors.is_empty() {
+                all.remove(path);
+            } else {
+                all.insert(path.to_owned(), errors);
+            }
+        }
         let source = self
             .tiers
             .inline_actions(path, &source, crate::tiers::InlineReader::Eval)

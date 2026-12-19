@@ -21,7 +21,7 @@ use oxc_semantic::{Semantic, SemanticBuilder};
 use oxc_span::{GetSpan, SourceType, Span};
 use serde_json::json;
 
-use crate::islands::apply_edits;
+use crate::islands::{apply_edits, keep_lines};
 
 const FACTORIES: &[&str] = &[
     "createCSSChoice",
@@ -63,9 +63,11 @@ pub fn lower(path: &str, source: &str) -> Option<String> {
         text = next;
         changed = true;
     }
+    // Imports are hoisted: at the end, every line keeps its number for
+    // diagnostics.
     changed.then(|| {
         format!(
-            "import {{ __krateCssScope as {HELPER} }} from \"@krate/runtime\";\nimport {{ useId as {USE_ID} }} from \"react\";\n{text}"
+            "{text}\nimport {{ __krateCssScope as {HELPER} }} from \"@krate/runtime\";\nimport {{ useId as {USE_ID} }} from \"react\";\n"
         )
     })
 }
@@ -77,7 +79,7 @@ fn parse<'a>(alloc: &'a Allocator, text: &'a str, st: SourceType) -> Option<Prog
 
 /// The local names bound to the scope factories imported from
 /// @krate/runtime, with the factory each names.
-fn factory_imports(program: &Program<'_>) -> Vec<(String, &'static str)> {
+pub(crate) fn factory_imports(program: &Program<'_>) -> Vec<(String, &'static str)> {
     let mut out = Vec::new();
     for s in &program.body {
         let Statement::ImportDeclaration(d) = s else {
@@ -134,7 +136,7 @@ fn simple_arg(e: &Expression<'_>) -> bool {
 
 /// Whether a binding holds a scope handle: it is initialized by a scope
 /// factory, a context read (`Ctx.use()`, `useContext(Ctx)`, `use(Ctx)`).
-fn is_handle(
+pub(crate) fn is_handle(
     semantic: &Semantic<'_>,
     id: &IdentifierReference<'_>,
     factories: &[(String, &str)],
@@ -248,7 +250,13 @@ fn rewrite_parts(text: &str, st: SourceType) -> Option<String> {
             && is_handle(&semantic, handle, &factories)
         {
             let h = handle.span.source_text(text);
-            parts.push((c.span, format!("<span {{...{h}.$live()}}></span>")));
+            parts.push((
+                c.span,
+                keep_lines(
+                    c.span.source_text(text),
+                    format!("<span {{...{h}.$live()}}></span>"),
+                ),
+            ));
             continue;
         }
         let oxc_ast::AstKind::JSXElement(el) = node.kind() else {
@@ -257,7 +265,10 @@ fn rewrite_parts(text: &str, st: SourceType) -> Option<String> {
         let Some(part) = part_of(el, text, &semantic, &factories) else {
             continue;
         };
-        parts.push((el.span, markup(el, &part, text)));
+        parts.push((
+            el.span,
+            keep_lines(el.span.source_text(text), markup(el, &part, text)),
+        ));
     }
     if parts.is_empty() {
         return None;
@@ -524,7 +535,7 @@ fn rewrite_roots(path: &str, text: &str, st: SourceType) -> Option<String> {
                 let token = format!("{USE_ID}{}", call.span.start);
                 edits.push((
                     Span::empty(stmt.span().start),
-                    format!("const {token} = {USE_ID}();\n"),
+                    format!("const {token} = {USE_ID}(); "),
                 ));
                 edits.push((Span::empty(call.span.start), format!("{HELPER}(")));
                 edits.push((

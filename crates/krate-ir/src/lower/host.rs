@@ -122,6 +122,10 @@ pub(crate) struct HostState<'a> {
     /// CSS scopes whose parts are in other components, as the render
     /// used them.
     pub css_scopes: Vec<CssScopeUse>,
+    /// Paths of the page's modules with their sources (for positions).
+    pub sources: Vec<(&'a str, &'a str)>,
+    /// Diagnostics the render reports.
+    pub diagnostics: Vec<krate_diag::Diagnostic>,
 }
 
 impl<'a> HostState<'a> {
@@ -453,7 +457,7 @@ impl<'a> ApiFn<'a> {
             }
             Api::CreateContext | Api::CreateScope => {
                 let default = if self.api == Api::CreateScope {
-                    cx.object(Vec::new())
+                    css_scope::unbound(&self.state, cx)?
                 } else {
                     arg(args, 0)
                 };

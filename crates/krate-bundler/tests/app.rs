@@ -864,3 +864,91 @@ export default function P() {
     let opts = "import { h, createSignal } from '@krate/runtime';\nconst o = JSON.parse('{\"pers\" : 1}');\nexport function Field(p) { const [v] = createSignal(p.v, o); return h('b', null, v()); }\n";
     assert!(kit("lean-kit-options", opts).contains(&"persist"));
 }
+
+/// Go's CSS signal errors fail the build for the components a page
+/// renders (an unrendered broken component builds), and a scope part
+/// rendered with no scope above it is an error instead of a plain element.
+#[test]
+fn css_signal_errors_fail_rendered_components() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("css-signal-errors");
+    write(
+        &root,
+        "src/components/bad.tsx",
+        r#"import { createCSSToggle } from '@krate/runtime';
+export const Bad = () => {
+  const [on, set] = createCSSToggle(false);
+  const x = on();
+  return <div><button onClick={() => set(!on())}>t</button><p showIf={on()}>{x}</p></div>;
+};
+export function Unused() {
+  const [on, set] = createCSSToggle(false);
+  const x = on();
+  return <div><button onClick={() => set(!on())}>t</button><p showIf={on()}>{x}</p></div>;
+}"#,
+    );
+    write(
+        &root,
+        "src/components/tabs.tsx",
+        r#"import { createScope, createCSSChoice } from '@krate/runtime';
+const Ctx = createScope<string>();
+export function Tabs(props: { children?: any }) {
+  const tab = createCSSChoice<string>('a', { as: 'tabs' });
+  return <Ctx.Provider value={tab}><div>{props.children}</div></Ctx.Provider>;
+}
+export function Trigger(props: { value?: string; children?: any }) {
+  const tab = Ctx.use();
+  return (
+    <button
+      type="button"
+      {...tab.trigger(props.value)}
+    >
+      {props.children}
+    </button>
+  );
+}"#,
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { Bad } from '../components/bad';
+export default function P() { return <main><Bad /></main>; }"#,
+    );
+    write(
+        &root,
+        "src/pages/unbound.tsx",
+        r#"import { Trigger } from '../components/tabs';
+export default function U() { return <main><Trigger value="a">A</Trigger></main>; }"#,
+    );
+    write(
+        &root,
+        "src/pages/ok.tsx",
+        r#"import { Unused } from '../components/bad';
+import { Tabs, Trigger } from '../components/tabs';
+export default function O() { return <main><Tabs><Trigger value="a">A</Trigger></Tabs></main>; }"#,
+    );
+    // Pages with errors are left out; the CLI fails on the errors.
+    let out = build(&config(&root)).expect("the other pages build");
+    let errs: Vec<_> = out.diagnostics.iter().filter(|d| !d.is_warning()).collect();
+    assert_eq!(errs.len(), 2, "{errs:#?}");
+    let bad = errs.iter().find(|d| d.file.ends_with("bad.tsx")).expect("bad");
+    assert_eq!((bad.line, bad.col), (5, 3));
+    assert!(
+        bad.message.starts_with("createCSS* in Bad:5: the state is assigned to a variable")
+            && bad.message.ends_with("Replace it with createSignal to use client JS, or restructure so the state is only read in showIf panels and written by onClick triggers."),
+        "{}",
+        bad.message
+    );
+    let unbound = errs.iter().find(|d| d.file.ends_with("tabs.tsx")).expect("unbound");
+    assert_eq!(unbound.line, 10, "{unbound:#?}");
+    assert_eq!(
+        unbound.message,
+        "CSS scope helper spread at line 10 is not bound to a scope handle: is there a `<Ctx.Provider value={scope}>` above it, or is the handle passed as a prop?"
+    );
+    // The page whose rendered components compile builds.
+    let routes: Vec<_> = out.pages.iter().map(|p| p.route.as_str()).collect();
+    assert_eq!(routes, ["/ok/"]);
+}
