@@ -416,8 +416,9 @@ fn reconciler_library_is_a_real_react_island() {
         html.contains("<krate-island") && html.contains("Loading scene"),
         "{html}"
     );
-    // Real React and the reconciler are bundled; no Preact in a React
-    // island's scripts.
+    // Real React and the reconciler are bundled; no Preact library code in a
+    // React island's scripts (context-keys.js mentions the `'preact'` world
+    // label for cross-island context lookup, so check for Preact's runtime).
     let react_js = files_text(&cfg, &index.island_scripts);
     for want in [
         "__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE",
@@ -425,10 +426,17 @@ fn reconciler_library_is_a_real_react_island() {
     ] {
         assert!(react_js.contains(want), "missing {want}");
     }
-    assert!(
-        !react_js.contains("preact"),
-        "a real-React island loads no Preact"
-    );
+    for forbid in [
+        "preact/compat",
+        "preact/hooks",
+        "toChildArray",
+        "mountPreact",
+    ] {
+        assert!(
+            !react_js.contains(forbid),
+            "a real-React island loads no Preact ({forbid} found)"
+        );
+    }
     // Pages with React islands share the React chunk.
     let second = page(&out, "/second/");
     let direct = page(&out, "/direct/");

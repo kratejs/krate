@@ -297,9 +297,22 @@ impl<'f, 'h> Writer<'f, 'h> {
         let start = self.out.len();
         self.owned_head(i, f);
         self.dev_stack.pop();
+        let old_len = self.out.len();
         let marked = crate::devmarks::mark_roots(&self.out[start..], &c.encode());
+        let delta = marked.len() as isize - (old_len - start) as isize;
         self.out.truncate(start);
         self.out.push_str(&marked);
+        if let Some(o) = self.owners.as_mut() {
+            if o.page == Some(i.id) {
+                o.page_range = Some(start..self.out.len());
+            } else if delta != 0
+                && let Some(r) = &mut o.page_range
+                && r.start >= start
+            {
+                r.start = (r.start as isize + delta) as usize;
+                r.end = (r.end as isize + delta) as usize;
+            }
+        }
     }
 
     fn owned_head(&mut self, i: &krate_ir::ir::Instance<'_>, f: impl FnOnce(&mut Self)) {

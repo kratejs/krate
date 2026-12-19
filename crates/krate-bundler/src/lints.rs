@@ -66,8 +66,19 @@ impl Cx<'_> {
     }
 }
 
-/// The warnings of one module. `base_path` is the site's ("" for none).
+#[cfg(test)]
 pub fn module(path: &str, source: &str, base_path: &str) -> Vec<Diagnostic> {
+    module_with_renderers(path, source, base_path, &std::collections::BTreeSet::new())
+}
+
+/// Like [`module`], skipping HTML/React DOM element lints inside children of
+/// `@renderer` boundary components (such as `<Canvas><mesh ... /></Canvas>`).
+pub fn module_with_renderers(
+    path: &str,
+    source: &str,
+    base_path: &str,
+    renderers: &std::collections::BTreeSet<String>,
+) -> Vec<Diagnostic> {
     if !source.contains('<') && !source.contains("use") && !source.contains("import") {
         return Vec::new();
     }
@@ -93,15 +104,29 @@ pub fn module(path: &str, source: &str, base_path: &str) -> Vec<Diagnostic> {
             stylesheet_import(&mut cx, d);
         }
     }
+    let in_renderer = |id: oxc_syntax::node::NodeId| {
+        if renderers.is_empty() {
+            return false;
+        }
+        semantic.nodes().ancestor_kinds(id).any(|k| {
+            matches!(k, AstKind::JSXElement(el) if renderers.contains(&tag_name(&el.opening_element, source)))
+        })
+    };
     for node in semantic.nodes().iter() {
         match node.kind() {
-            AstKind::JSXElement(el) => content_props(&mut cx, el),
+            AstKind::JSXElement(el) => {
+                if !in_renderer(node.id()) {
+                    content_props(&mut cx, el);
+                }
+            }
             AstKind::JSXOpeningElement(o) => {
-                events_and_forms(&mut cx, o);
-                empty_boolean_attrs(&mut cx, o);
-                duplicate_attrs(&mut cx, o);
-                base_path_url(&mut cx, o, base_path);
-                unresolved_tag(&mut cx, o, &semantic);
+                if !in_renderer(node.id()) {
+                    events_and_forms(&mut cx, o);
+                    empty_boolean_attrs(&mut cx, o);
+                    duplicate_attrs(&mut cx, o);
+                    base_path_url(&mut cx, o, base_path);
+                    unresolved_tag(&mut cx, o, &semantic);
+                }
             }
             AstKind::CallExpression(c) => {
                 effect_deps(&mut cx, c, &semantic);
@@ -114,11 +139,11 @@ pub fn module(path: &str, source: &str, base_path: &str) -> Vec<Diagnostic> {
     cx.out
 }
 
-fn tag_name(o: &JSXOpeningElement<'_>) -> String {
+fn tag_name(o: &JSXOpeningElement<'_>, source: &str) -> String {
     match &o.name {
         JSXElementName::Identifier(i) => i.name.to_string(),
         JSXElementName::IdentifierReference(i) => i.name.to_string(),
-        n => n.span().source_text("").to_owned(),
+        n => n.span().source_text(source).to_owned(),
     }
 }
 
@@ -223,7 +248,13 @@ fn events_and_forms(cx: &mut Cx<'_>, o: &JSXOpeningElement<'_>) {
             }
         }
     }
-    let get = |name: &str| attrs.iter().rev().find(|(n, _)| *n == name).map(|(_, a)| *a);
+    let get = |name: &str| {
+        attrs
+            .iter()
+            .rev()
+            .find(|(n, _)| *n == name)
+            .map(|(_, a)| *a)
+    };
     // CSS signal controllers are compiler-owned inputs.
     if attr_str(get("class").and_then(|a| a.value.as_ref()))
         .is_some_and(|c| c.split_whitespace().any(|c| c == "krc-h"))
@@ -268,7 +299,9 @@ fn events_and_forms(cx: &mut Cx<'_>, o: &JSXOpeningElement<'_>) {
             cx.warn(
                 a.span,
                 "KR5002",
-                format!("invalid event handler `{name}` on <{tag}>: React event props are camelCase"),
+                format!(
+                    "invalid event handler `{name}` on <{tag}>: React event props are camelCase"
+                ),
                 &format!("rename it to on{want}"),
             );
         }
@@ -352,7 +385,7 @@ fn duplicate_attrs(cx: &mut Cx<'_>, o: &JSXOpeningElement<'_>) {
             JSXAttributeName::NamespacedName(n) => format!("{}:{}", n.namespace.name, n.name.name),
         };
         if seen.contains(&name) {
-            let tag = tag_name(o);
+            let tag = tag_name(o, cx.source);
             cx.warn(
                 a.span,
                 "KR8359",
@@ -659,7 +692,8 @@ fn empty_boolean_attrs(cx: &mut Cx<'_>, o: &JSXOpeningElement<'_>) {
             Some((_, krate_ir::dom::AttrRule::Boolean))
         )
     };
-    let empty = |e: &Expression<'_>| matches!(bare(e), Expression::StringLiteral(s) if s.value.is_empty());
+    let empty =
+        |e: &Expression<'_>| matches!(bare(e), Expression::StringLiteral(s) if s.value.is_empty());
     for a in &o.attributes {
         let mut found: Vec<(String, Span)> = Vec::new();
         match a {
@@ -847,22 +881,47 @@ export default function P(props) {
         let got = codes(src, "");
         let warn = |p: &str| got.iter().filter(|c| c.starts_with(p)).count();
         assert_eq!(warn("KR5001"), 3, "{got:#?}");
-        assert!(got.contains(&"KR5001:3:10 unknown event handler `onClik` on <div>: React ignores it".to_owned()), "{got:#?}");
+        assert!(
+            got.contains(
+                &"KR5001:3:10 unknown event handler `onClik` on <div>: React ignores it".to_owned()
+            ),
+            "{got:#?}"
+        );
         let d = module("p.tsx", src, "");
-        let hint = |m: &str| d.iter().find(|x| x.message.contains(m)).map(|x| x.hint.clone()).unwrap();
+        let hint = |m: &str| {
+            d.iter()
+                .find(|x| x.message.contains(m))
+                .map(|x| x.hint.clone())
+                .unwrap()
+        };
         assert_eq!(hint("`onMouseover`"), "did you mean onMouseOver?");
-        assert_eq!(hint("`onFocusCapure`"), "check the spelling against React's event list; to listen for a custom DOM event, call ref.current.addEventListener in an effect");
+        assert_eq!(
+            hint("`onFocusCapure`"),
+            "check the spelling against React's event list; to listen for a custom DOM event, call ref.current.addEventListener in an effect"
+        );
         assert_eq!(warn("KR5002"), 1, "{got:#?}");
         assert!(got.iter().any(|c| c.starts_with("KR5002:3:27 invalid event handler `onclick` on <div>: React event props are camelCase")), "{got:#?}");
         assert_eq!(hint("`onclick`"), "rename it to onClick");
         assert_eq!(warn("KR5004"), 1, "{got:#?}");
         assert!(got.contains(&"KR5004:4:12 <input> has value but no onChange handler, so it renders a read-only field".to_owned()), "{got:#?}");
         assert_eq!(warn("KR5005"), 1, "{got:#?}");
-        assert!(got.contains(&"KR5005:5:28 <input> has both value and defaultValue; defaultValue is ignored".to_owned()), "{got:#?}");
+        assert!(
+            got.contains(
+                &"KR5005:5:28 <input> has both value and defaultValue; defaultValue is ignored"
+                    .to_owned()
+            ),
+            "{got:#?}"
+        );
         assert_eq!(warn("KR5006"), 1, "{got:#?}");
-        assert_eq!(hint("can switch"), "use false instead of undefined so the field stays controlled");
+        assert_eq!(
+            hint("can switch"),
+            "use false instead of undefined so the field stays controlled"
+        );
         assert_eq!(warn("KR5007"), 1, "{got:#?}");
-        assert!(got.contains(&"KR5007:10:24 onChange never fires on a contentEditable <p>".to_owned()), "{got:#?}");
+        assert!(
+            got.contains(&"KR5007:10:24 onChange never fires on a contentEditable <p>".to_owned()),
+            "{got:#?}"
+        );
     }
 
     // Go's react_effects.go hook warnings.
@@ -886,7 +945,13 @@ export function C(props) {
         let got = codes(src, "");
         let n = |p: &str| got.iter().filter(|c| c.starts_with(p)).count();
         assert!(got.contains(&"KR2003:5:13 useEffect callback is async; the Promise it returns is not a cleanup function".to_owned()), "{got:#?}");
-        assert!(got.contains(&"KR2006:6:23 useEffect dependency argument is not an array; it is ignored".to_owned()), "{got:#?}");
+        assert!(
+            got.contains(
+                &"KR2006:6:23 useEffect dependency argument is not an array; it is ignored"
+                    .to_owned()
+            ),
+            "{got:#?}"
+        );
         assert_eq!(n("KR2002"), 1, "{got:#?}");
         assert!(got.contains(&"KR2005:7:3 useMemo has no dependency array; it recomputes when a signal it reads changes".to_owned()), "{got:#?}");
         assert_eq!(n("KR2004"), 2, "{got:#?}");
@@ -896,7 +961,9 @@ export function C(props) {
         let src2 = "import { useEffect } from 'react';\nexport function C(props) {\n  const d = props.deps;\n  useEffect(() => {}, d);\n  return null;\n}";
         assert_eq!(
             codes(src2, ""),
-            ["KR2001:4:23 useEffect dependency array `d` is not an array literal in this component; it is compared at run time but a captured array never changes"]
+            [
+                "KR2001:4:23 useEffect dependency array `d` is not an array literal in this component; it is compared at run time but a captured array never changes"
+            ]
         );
     }
 
@@ -937,7 +1004,16 @@ export function C(props) {
         let d = module("p.tsx", src, "");
         let got: Vec<_> = d
             .iter()
-            .map(|d| format!("{} {}:{} {} {}", d.code, d.line, d.col, d.message, d.is_warning()))
+            .map(|d| {
+                format!(
+                    "{} {}:{} {} {}",
+                    d.code,
+                    d.line,
+                    d.col,
+                    d.message,
+                    d.is_warning()
+                )
+            })
             .collect();
         assert_eq!(
             got,

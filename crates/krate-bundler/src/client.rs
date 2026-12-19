@@ -880,29 +880,29 @@ impl ClientCompiler {
         let code = code.unwrap_or(blanked);
         let code = with_builtin_imports(path, &code).unwrap_or(code);
         let renderers = self.renderer_imports(path, source);
-        let client = match client::compile_module_full(&self.root, path, &code, &reactive, &renderers)
-        {
-            Ok(mut m) => {
-                if let Some(manifest) = &self.manifest {
-                    let sealed = self.facade.get();
-                    through_facade(&mut m, |n| match sealed {
-                        Some(names) => names.contains(n),
-                        None => manifest.module_of(n).is_some(),
-                    });
-                }
-                m
-            }
-            Err(errs) => {
-                diagnostics.extend(errs.into_iter().map(|d| {
-                    if d.file.is_empty() {
-                        d.with_span(path, 0, 0)
-                    } else {
-                        d
+        let client =
+            match client::compile_module_full(&self.root, path, &code, &reactive, &renderers) {
+                Ok(mut m) => {
+                    if let Some(manifest) = &self.manifest {
+                        let sealed = self.facade.get();
+                        through_facade(&mut m, |n| match sealed {
+                            Some(names) => names.contains(n),
+                            None => manifest.module_of(n).is_some(),
+                        });
                     }
-                }));
-                ClientModule::default()
-            }
-        };
+                    m
+                }
+                Err(errs) => {
+                    diagnostics.extend(errs.into_iter().map(|d| {
+                        if d.file.is_empty() {
+                            d.with_span(path, 0, 0)
+                        } else {
+                            d
+                        }
+                    }));
+                    ClientModule::default()
+                }
+            };
         diagnostics.extend(client.diagnostics.iter().cloned().map(|d| {
             if d.file.is_empty() {
                 d.with_span(path, 0, 0)
@@ -912,7 +912,12 @@ impl ClientCompiler {
         }));
         // The project's own modules get Go's source warnings.
         if !in_node_modules(path) && Path::new(path).starts_with(&self.root) {
-            diagnostics.extend(crate::lints::module(path, source, &self.base_path));
+            diagnostics.extend(crate::lints::module_with_renderers(
+                path,
+                source,
+                &self.base_path,
+                &renderers,
+            ));
         }
         let m = Arc::new(CompiledModule {
             client,
@@ -1165,7 +1170,8 @@ fn renderer_exports(path: &str, source: &str) -> Vec<(String, Option<String>)> {
                         }
                         oxc_ast::ast::Declaration::VariableDeclaration(v) => {
                             v.declarations.iter().any(|x| {
-                                x.id.get_identifier_name().is_some_and(|n| n == local.as_str())
+                                x.id.get_identifier_name()
+                                    .is_some_and(|n| n == local.as_str())
                             })
                         }
                         _ => false,

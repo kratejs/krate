@@ -1146,10 +1146,10 @@ async fn new_action_files_are_served_without_a_restart() {
     assert!(matches!(dev.stop().await, krate_dev::Exit::Stopped));
 }
 
-/// Without a renderer running, the first server action restarts the dev
-/// server with one.
+/// Without a renderer running, the first server action starts the sidecar
+/// in place without restarting the dev server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_first_action_restarts_with_the_renderer() {
+async fn a_first_action_starts_the_renderer_without_restarting() {
     if !prerequisites() {
         return;
     }
@@ -1157,19 +1157,17 @@ async fn a_first_action_restarts_with_the_renderer() {
         "src/pages/index.tsx",
         "export default function Home() { return <main><h1>home</h1></main>; }\n",
     )]);
-    let mut dev = Dev::start(dir.path(), false).await;
+    let dev = Dev::start(dir.path(), false).await;
+    assert_eq!(dev.state().await["sidecar"], false);
     assert_eq!(dev.get("/").await.status, 200);
     write(
         &dev.root,
         "src/actions/notes.ts",
         "\"use server\";\nexport async function addNote() { return 1; }\n",
     );
-    let exit = tokio::time::timeout(WAIT, dev.task.take().unwrap())
-        .await
-        .expect("the dev server restarts")
-        .unwrap()
-        .unwrap();
-    assert!(matches!(exit, krate_dev::Exit::Restart(_)), "{exit:?}");
+    assert!(eventually(WAIT, || async { dev.state().await["sidecar"] == true }).await);
+    assert!(!dev.task.as_ref().unwrap().is_finished());
+    dev.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
