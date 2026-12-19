@@ -2533,6 +2533,10 @@ fn island_request(
         if any {
             req.virtual_modules
                 .insert(runtime.0.into(), runtime.1.into());
+            req.virtual_modules.insert(
+                PREACT_ACTION_FORMS.into(),
+                include_str!("js/preact-action-forms.js").into(),
+            );
             req.virtual_modules
                 .extend(preact_compat_modules(&cfg.runtime_dist));
             if tier == Tier::React {
@@ -2560,6 +2564,8 @@ fn island_request(
 /// re-renders when the URL changes) and the tags are Preact components, as
 /// in Go's island builds.
 pub(crate) const ISLAND_RUNTIME: &str = "krate:island-runtime";
+/// Server action forms of Preact islands (`js/preact-action-forms.js`).
+pub(crate) const PREACT_ACTION_FORMS: &str = "krate:preact-action-forms";
 /// [`ISLAND_RUNTIME`] of real-React islands: its hooks use real React's
 /// store; the tags stay the runtime's.
 const ISLAND_RUNTIME_REACT: &str = "krate:island-runtime-react";

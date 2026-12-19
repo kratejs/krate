@@ -95,6 +95,34 @@ export default function Home() {
         "src/pages/about.tsx",
         "export default function About() {\n  return <p>about</p>;\n}\n",
     );
+    // A Preact island (it renders a React package component) with a server
+    // action form (Go's preactActionFormsJS).
+    write(
+        root,
+        "node_modules/react-ui/package.json",
+        r#"{"name":"react-ui","version":"1.0.0","main":"index.js","peerDependencies":{"react":"^19.0.0"}}"#,
+    );
+    write(
+        root,
+        "node_modules/react-ui/index.js",
+        "import * as React from 'react';\nexport function Note(p) { return React.createElement('small', null, p.children); }\n",
+    );
+    write(
+        root,
+        "src/components/IslandForm.tsx",
+        r#"'use client';
+import { Note } from 'react-ui';
+import { save } from '../actions/todo';
+export default function IslandForm() {
+  return <form data-testid="island-save" action={save}><Note>island</Note><input name="text" /><button>Save</button></form>;
+}
+"#,
+    );
+    write(
+        root,
+        "src/pages/island-form.tsx",
+        "import IslandForm from '../components/IslandForm';\nexport default function Page() { return <main><IslandForm /></main>; }\n",
+    );
     write(
         root,
         "src/pages/404.tsx",
@@ -137,6 +165,15 @@ fn fixture() -> &'static Path {
         std::fs::create_dir_all(dst.parent().unwrap()).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(repo().join("packages/runtime"), &dst).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(
+            repo()
+                .join("examples/node_modules/preact")
+                .canonicalize()
+                .unwrap(),
+            root.join("node_modules/preact"),
+        )
+        .unwrap();
         let report = krate_build::Builder::for_project(&root, config(&root))
             .build(&krate_build::BuildOptions::default())
             .unwrap_or_else(|f| panic!("build failed: {:?}", f.diagnostics));
@@ -204,6 +241,20 @@ fn the_build_renders_action_forms_and_keeps_action_code_on_the_server() {
     assert!(
         save.contains("data-krate-action") && save.contains("method=\"post\""),
         "{save}"
+    );
+    // A form in a Preact island renders the same (its server render), so
+    // it posts without JavaScript.
+    let island = std::fs::read_to_string(root.join("dist/island-form/index.html")).unwrap();
+    let form = island
+        .match_indices("<form")
+        .map(|(i, _)| &island[i..i + island[i..].find('>').unwrap()])
+        .find(|f| f.contains("island-save"))
+        .unwrap_or_else(|| panic!("{island}"));
+    assert!(
+        form.contains(&format!("action=\"/__krate/action/{}\"", id("save")))
+            && form.contains("method=\"post\"")
+            && form.contains("data-krate-action"),
+        "{form}"
     );
     let manifest: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(root.join("dist/.krate/actions/manifest.json")).unwrap(),

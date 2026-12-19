@@ -200,8 +200,9 @@ pub(crate) fn server_request(
         );
         return;
     };
-    let mut preact = String::from(
-        "import { h } from \"preact\";\nimport render from \"preact-render-to-string\";\nexport const renderers = {\n",
+    let mut preact = format!(
+        "import {{ h }} from \"preact\";\nimport render from \"preact-render-to-string\";\nimport {:?};\nexport const renderers = {{\n",
+        crate::app::PREACT_ACTION_FORMS
     );
     let mut react = format!(
         "import {{ renderToString }} from \"react-dom/server\";\nimport {{ islandTree }} from {:?};\nexport const renderers = {{\n",
@@ -288,6 +289,10 @@ pub(crate) fn server_request(
             "preact-render-to-string".into(),
             crate::ssr::RENDER_TO_STRING.into(),
         );
+        req.virtual_modules.insert(
+            crate::app::PREACT_ACTION_FORMS.into(),
+            include_str!("js/preact-action-forms.js").into(),
+        );
         req.virtual_modules
             .extend(crate::app::preact_compat_modules(&cfg.runtime_dist));
     }
@@ -339,7 +344,10 @@ fn alias_in(list: &[(String, String)], spec: &str) -> Option<String> {
 
 impl crate::bundler::ImportContexts for ServerIslandContexts {
     fn context_of_virtual(&self, id: &str) -> Option<String> {
-        if self.preact.contains(id) || id == "krate:island-renderers-preact" {
+        if self.preact.contains(id)
+            || id == "krate:island-renderers-preact"
+            || id == crate::app::PREACT_ACTION_FORMS
+        {
             Some("preact".into())
         } else if self.react.contains(id)
             || id == "krate:island-renderers-react"

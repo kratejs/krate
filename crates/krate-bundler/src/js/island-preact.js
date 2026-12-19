@@ -2,6 +2,7 @@
 // island entries of every page.
 
 import { Component, h, hydrate, render } from 'preact';
+import 'krate:preact-action-forms';
 
 class Boundary extends Component {
   constructor(props) {

@@ -108,8 +108,13 @@ pub fn render_islands(
     req.define = vec![("process.env.NODE_ENV".into(), "\"production\"".into())];
     req.virtual_modules
         .insert("preact-render-to-string".into(), RENDER_TO_STRING.into());
-    let mut driver = String::from(
-        "import { h } from \"preact\";\nimport render from \"preact-render-to-string\";\n",
+    req.virtual_modules.insert(
+        crate::app::PREACT_ACTION_FORMS.into(),
+        include_str!("js/preact-action-forms.js").into(),
+    );
+    let mut driver = format!(
+        "import {{ h }} from \"preact\";\nimport render from \"preact-render-to-string\";\nimport {:?};\n",
+        crate::app::PREACT_ACTION_FORMS
     );
     let mut ids: Vec<&str> = Vec::new();
     for (u, _, _, _) in &jobs {
