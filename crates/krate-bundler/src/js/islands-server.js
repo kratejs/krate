@@ -85,8 +85,13 @@ function ordinal(id) {
   return n;
 }
 
-/** An island rendered by a server component. */
-export function island(id, tier, props, schedule) {
+// The server children of a Krate island stay in its host, in a slot the
+// island renders where its children go (see slot in islands.js).
+const SLOT_OPEN = '><krate-children style="display:contents">';
+const SLOT_CLOSE = '</krate-children></krate-island>';
+
+/** An island rendered by a server component, with its server children. */
+export function island(id, tier, props, schedule, children) {
   const cap = props();
   // The root's props by their names, the bindings the island reads by theirs.
   for (const k of Object.keys(cap)) check(cap[k], k === '__props' ? '' : k);
@@ -95,7 +100,10 @@ export function island(id, tier, props, schedule) {
   const safe = String(id).replace(/[^0-9a-f]/g, '');
   const open = `<krate-island data-island="${safe}" style="display:contents" data-krate-cap="${attrJSON(head)}"`;
   const render = renderers && renderers[id];
-  if (!render) return { __raw: open + '></krate-island>' };
+  if (!render) {
+    if (!children) return { __raw: open + '></krate-island>' };
+    return [{ __raw: open + SLOT_OPEN }, children(), { __raw: SLOT_CLOSE }];
+  }
   const n = ordinal(id);
   const host = (r) => {
     if (!r || typeof r.html !== 'string') return { __raw: open + '></krate-island>' };

@@ -230,11 +230,13 @@ fn async_page_islands_get_awaited_props_and_server_markup() {
     assert!(!body.contains("<script"), "{body}");
     let caps = caps(body);
     let tiers: Vec<&str> = caps.iter().map(|c| c["t"].as_str().unwrap()).collect();
-    // The layout's two islands, then the page's, in document order.
+    // The layout's two islands, then the page's, in document order. The
+    // Preact island in the counter's children is server code's: a host of
+    // its own in the counter's slot.
     assert_eq!(
         tiers,
         [
-            "preact", "krate", "krate", "preact", "preact", "react", "preact", "krate"
+            "preact", "krate", "krate", "preact", "preact", "preact", "react", "preact", "krate"
         ],
         "{body}"
     );
@@ -247,12 +249,17 @@ fn async_page_islands_get_awaited_props_and_server_markup() {
         r#"{"__proto__":{"polluted":true},"ok":1}"#
     );
     assert_eq!(
-        caps[5]["c"]["__props"]["tags"],
+        caps[6]["c"]["__props"]["tags"],
         serde_json::json!(["a", "b"])
     );
-    assert_eq!(caps[6]["s"], "idle");
-    assert_eq!(caps[7]["s"], "visible");
-    assert_eq!(caps[7]["c"]["__props"]["name"], "far-a");
+    assert_eq!(caps[3]["c"]["__props"]["label"], "child b");
+    assert!(
+        body.contains("<krate-children style=\"display:contents\"><krate-island data-island=\""),
+        "{body}"
+    );
+    assert_eq!(caps[7]["s"], "idle");
+    assert_eq!(caps[8]["s"], "visible");
+    assert_eq!(caps[8]["c"]["__props"]["name"], "far-a");
 
     // Server markup: the server component's own HTML, the Krate island
     // rendered with its props (and the Preact island inside it), the
@@ -335,7 +342,7 @@ fn async_page_islands_get_awaited_props_and_server_markup() {
         String::from_utf8_lossy(&run.stderr)
     );
     let live = String::from_utf8_lossy(&run.stdout);
-    assert_eq!(self::caps(&live).len(), 8, "{live}");
+    assert_eq!(self::caps(&live).len(), 9, "{live}");
     assert!(!live.contains("Hi </script>"), "{live}");
     // Rendered per request, the Preact and React islands come with their
     // server markup (the bundle carries them and their renderers), so the
@@ -348,9 +355,10 @@ fn async_page_islands_get_awaited_props_and_server_markup() {
     ] {
         assert!(live.contains(want), "{want}: {live}");
     }
-    // Krate islands (and the islands in their children) still mount in the
-    // browser: their server markup comes from krate-ir at build time only.
-    assert_eq!(live.matches(" data-ssr=\"\"").count(), 5, "{live}");
+    // Krate islands still mount in the browser: their server markup comes
+    // from krate-ir at build time only. The Preact island in a Krate
+    // island's server children is rendered with them.
+    assert_eq!(live.matches(" data-ssr=\"\"").count(), 6, "{live}");
     // The React island names the identifierPrefix it rendered with.
     assert!(live.contains("data-id-prefix=\""), "{live}");
     // Krate code reached by the server render stays the server renderer's:
@@ -509,4 +517,63 @@ fn async_page_islands_hydrate_in_the_browser() {
         ]}]),
     );
     assert_clean(&r);
+}
+
+/// Go accepts an async server component, and one declared in the page
+/// module, in a Krate island's children: they render on the server, in
+/// the island's slot, with the islands in them as hosts of their own.
+#[test]
+fn server_children_of_a_krate_island_render_on_the_server() {
+    if !ready() {
+        return;
+    }
+    let (root, cfg) = site("async-islands-slot");
+    std::fs::remove_file(root.join("src/pages/_layout.tsx")).unwrap();
+    write(
+        &root,
+        "src/components/Frame.tsx",
+        r#"import { createSignal } from '@krate/runtime';
+export function Frame({ children }: { children?: unknown }) {
+  const [open, setOpen] = createSignal(true);
+  return <section><button id="frame" onClick={() => setOpen(!open())}>frame</button>{open() ? <div id="body">{children}</div> : null}</section>;
+}
+"#,
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        r#"import { Frame } from '../components/Frame';
+import { Badge } from 'ui-lib';
+async function Late({ n }: { n: number }) {
+  const v = await Promise.resolve(n * 2);
+  return <p id="late">late {v}</p>;
+}
+function Local() { return <em id="local">local</em>; }
+export default async function Page() {
+  const n = await Promise.resolve(21);
+  return <main><Frame><Late n={n} /><Local /><Badge id="in-slot" label={'n' + n} /></Frame></main>;
+}
+"#,
+    );
+    let out = build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    assert!(
+        !out.diagnostics.iter().any(|d| !d.is_warning()),
+        "{:#?}",
+        out.diagnostics
+    );
+    let html = read(&cfg.out_dir, "index.html");
+    let body = root_html(&html);
+    assert!(
+        body.contains("<div id=\"body\"><krate-children style=\"display:contents\"><p id=\"late\">late 42</p><em id=\"local\">local</em><krate-island data-island=\""),
+        "{body}"
+    );
+    assert!(
+        body.contains("<span id=\"in-slot\" class=\"badge\">n21</span>"),
+        "{body}"
+    );
+    let tiers: Vec<String> = caps(body)
+        .iter()
+        .map(|c| c["t"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(tiers, ["krate", "preact"], "{body}");
 }

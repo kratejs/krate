@@ -6,7 +6,7 @@
 // into it when loaded. Props are a getter: it runs in an effect, so the
 // island re-renders with new props when the signals it reads change.
 
-import { createEffect, insertAt, krateGetOwner, krateSetOwner, krateTrackNode, untrack } from 'krate:runtime';
+import { createEffect, disposeNode, insertAt, krateGetOwner, krateSetOwner, krateTrackNode, untrack } from 'krate:runtime';
 
 let entries = {};
 
@@ -110,3 +110,55 @@ export function startHost(id, tier, props, node, schedule) {
   start(id, tier, props, node, schedule);
 }
 
+
+/**
+ * The server children of a Krate island's host (the <krate-children> its
+ * server component wrote), or null: what the island places where its
+ * children go. It is one node, moved and never rebuilt, so what is in it
+ * (server markup and islands) keeps its state when the island hides and
+ * shows it. Bindings do not dispose inside it; the islands in it start
+ * here and end with the host.
+ */
+export function slot(host) {
+  let el = null;
+  for (const c of host.querySelectorAll('krate-children')) {
+    if (c.parentElement && c.parentElement.closest('krate-island') === host) {
+      el = c;
+      break;
+    }
+  }
+  if (!el) return null;
+  Object.defineProperty(el, 'childNodes', { configurable: true, get: () => [] });
+  krateTrackNode(host, () => {
+    delete el.childNodes;
+    disposeNode(el);
+  });
+  const prev = krateSetOwner(null);
+  try {
+    for (const h of el.querySelectorAll('krate-island[data-krate-cap]')) {
+      if (h.parentElement.closest('krate-island, krate-children') !== el) continue;
+      const d = JSON.parse(h.getAttribute('data-krate-cap'));
+      start(h.getAttribute('data-island'), d.t, () => (d.t === 'krate' ? d : d.c), h, d.s);
+    }
+  } finally {
+    krateSetOwner(prev);
+  }
+  const place = () => {
+    el.removeAttribute('hidden');
+    return el;
+  };
+  return {
+    __ka: 1,
+    mount() {
+      return place();
+    },
+    adopt(c) {
+      if (c.next === el) {
+        c.next = el.nextSibling;
+        place();
+        return;
+      }
+      insertAt(c, place());
+    },
+  };
+}

@@ -102,20 +102,12 @@ fn markers_site(name: &str) -> Option<(AppConfig, String)> {
         name,
         &[
             ("src/components/parts.tsx", MARKER_PARTS),
-            // Go's Server is async and declared in the page module. The Rust
-            // build rejects both for a component in an island's children
-            // (an async server child fails to compile, one in the page's
-            // module cannot cross into the island), so it is a plain
-            // component of its own module here.
-            (
-                "src/components/server.tsx",
-                r#"import { Inner } from "./parts";
-export function Server() { return <Inner />; }"#,
-            ),
+            // As in Go: Server is async and declared in the page module; it
+            // renders on the server, in the island's server children.
             (
                 "src/pages/index.tsx",
-                r#"import { Card, Multi, Text, Outer } from "../components/parts";
-import { Server } from "../components/server";
+                r#"import { Card, Multi, Text, Outer, Inner } from "../components/parts";
+async function Server() { await Promise.resolve(); return <Inner />; }
 export default async function Home() {
   await Promise.resolve();
   return <main>
@@ -170,10 +162,8 @@ fn islands_with_fragment_and_text_roots_update_in_place() {
 
 /// The rest of Go's TestBrowserIslandMarkers: an island in another
 /// island's server children keeps its nodes and state when the outer
-/// island hides and shows them again. In the Rust build it comes back in
-/// its initial state ("inner 0").
+/// island hides and shows them again.
 #[test]
-#[ignore = "known gap: a nested island in an island's server children is remounted after a hide and show"]
 fn a_nested_island_keeps_its_state_across_a_hide_and_show() {
     let Some((cfg, browser)) = markers_site("island-markers-keep") else {
         return;

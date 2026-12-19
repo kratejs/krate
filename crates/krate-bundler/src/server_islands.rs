@@ -57,6 +57,9 @@ const ISLANDS_SERVER_JS: &str = include_str!("js/islands-server.js");
 const HOST_OPEN: &str = "<krate-island data-island=\"";
 const HOST_CAP: &str = "\" style=\"display:contents\" data-krate-cap=\"";
 const HOST_CLOSE: &str = "\"></krate-island>";
+/// A host with server children: the props attribute ends here instead.
+const HOST_SLOT: &str = "\"><krate-children style=\"display:contents\">";
+const SLOT_CLOSE: &str = "</krate-children></krate-island>";
 
 /// What an async page's islands need through the build.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -360,7 +363,7 @@ pub(crate) fn client_entry(
     spa: bool,
 ) -> String {
     let mut out = String::from(
-        "import { hydrateRoot, krateHydrateIds } from \"krate:client\";\nimport { setIslandEntries, startHost } from \"krate:islands\";\n",
+        "import { hydrateRoot, krateHydrateIds } from \"krate:client\";\nimport { setIslandEntries, slot, startHost } from \"krate:islands\";\n",
     );
     let mut table = Vec::new();
     if let Some(a) = &c.server_islands {
@@ -370,7 +373,7 @@ pub(crate) fn client_entry(
         }
     }
     out.push_str(&format!(
-        "const krate = {{ {} }};\nconst krateTier = {{ mount(id, host, cap) {{\n  const run = () => hydrateRoot(krate[id], cap.c, host);\n  if (cap.i) krateHydrateIds(cap.i, run); else run();\n  return {{ update() {{}}, unmount() {{}} }};\n}} }};\n",
+        "const krate = {{ {} }};\nconst krateTier = {{ mount(id, host, cap) {{\n  const props = {{ ...cap.c, __slot: slot(host) }};\n  const run = () => hydrateRoot(krate[id], props, host);\n  if (cap.i) krateHydrateIds(cap.i, run); else run();\n  return {{ update() {{}}, unmount() {{}} }};\n}} }};\n",
         table.join(", ")
     ));
     let mut loaders: Vec<String> = island_entries
@@ -758,24 +761,43 @@ impl PagePrerender<'_> {
     /// The body with each host the server stub wrote replaced by the
     /// placeholder of the island's use.
     fn place(&mut self, html: &str) -> String {
+        self.place_until(html, false).0
+    }
+
+    /// [`Self::place`] up to the end of the slot it is in (`in_slot`): the
+    /// markup and the length it took, past the slot's end.
+    fn place_until(&mut self, html: &str, in_slot: bool) -> (String, usize) {
         let mut out = String::with_capacity(html.len());
-        let mut rest = html;
-        while let Some(i) = rest.find(HOST_OPEN) {
-            out.push_str(&rest[..i]);
-            let after = &rest[i + HOST_OPEN.len()..];
-            match self.island_at(after) {
-                Some((len, text)) => {
-                    out.push_str(&text);
-                    rest = &after[len..];
+        let mut at = 0;
+        loop {
+            let rest = &html[at..];
+            let host = rest.find(HOST_OPEN);
+            let end = if in_slot { rest.find(SLOT_CLOSE) } else { None };
+            match (host, end) {
+                (_, Some(e)) if host.is_none_or(|h| e < h) => {
+                    out.push_str(&rest[..e]);
+                    return (out, at + e + SLOT_CLOSE.len());
                 }
-                None => {
-                    out.push_str(HOST_OPEN);
-                    rest = after;
+                (Some(i), _) => {
+                    out.push_str(&rest[..i]);
+                    let after = &rest[i + HOST_OPEN.len()..];
+                    match self.island_at(after) {
+                        Some((len, text)) => {
+                            out.push_str(&text);
+                            at += i + HOST_OPEN.len() + len;
+                        }
+                        None => {
+                            out.push_str(HOST_OPEN);
+                            at += i + HOST_OPEN.len();
+                        }
+                    }
+                }
+                _ => {
+                    out.push_str(rest);
+                    return (out, html.len());
                 }
             }
         }
-        out.push_str(rest);
-        out
     }
 
     /// The island whose host starts `s` (after `HOST_OPEN`): the length
@@ -784,17 +806,55 @@ impl PagePrerender<'_> {
         let q = s.find('"')?;
         let id = &s[..q];
         let cap_at = s[q..].strip_prefix(HOST_CAP)?;
-        let end = cap_at.find(HOST_CLOSE)?;
+        let close = cap_at.find(HOST_CLOSE);
+        let slot = cap_at.find(HOST_SLOT);
+        let (end, slotted) = match (close, slot) {
+            (Some(c), Some(o)) if o < c => (o, true),
+            (Some(c), _) => (c, false),
+            (None, Some(o)) => (o, true),
+            (None, None) => return None,
+        };
         // The stub escapes '"' and nothing else in the attribute.
         let head: Value = serde_json::from_str(&cap_at[..end].replace("&quot;", "\"")).ok()?;
-        let len = q + HOST_CAP.len() + end + HOST_CLOSE.len();
         let island = self.islands.iter().find(|i| i.id == id)?.clone();
-        let tier = head.get("t").and_then(Value::as_str)?;
-        if tier != island.tier.as_str() {
+        if head.get("t").and_then(Value::as_str) != Some(island.tier.as_str()) {
             return None;
         }
-        let cap = head.get("c").cloned().unwrap_or(Value::Null);
+        let mut len = q + HOST_CAP.len() + end;
         let key = format!("{}-s{}", self.index, self.uses.len());
+        let at = self.uses.len();
+        // The use comes before the islands in its server children.
+        self.uses.push(IslandUse {
+            island: island.clone(),
+            react_key: None,
+            key: key.clone(),
+            props: None,
+            cap: None,
+        });
+        let children = if slotted {
+            let body = &cap_at[end + HOST_SLOT.len()..];
+            let (html, used) = self.place_until(body, true);
+            len += HOST_SLOT.len() + used;
+            Some(html)
+        } else {
+            len += HOST_CLOSE.len();
+            None
+        };
+        Some((len, self.place_island(island, &head, key, at, children)))
+    }
+
+    /// Records the island use `at` (`key`) with its props, and renders a
+    /// Krate island; its server children go into its slot.
+    fn place_island(
+        &mut self,
+        island: Island,
+        head: &Value,
+        key: String,
+        at: usize,
+        children: Option<String>,
+    ) -> String {
+        let tier = island.tier.as_str();
+        let cap = head.get("c").cloned().unwrap_or(Value::Null);
         let mut out = serde_json::Map::new();
         out.insert("t".into(), Value::String(tier.to_owned()));
         out.insert("c".into(), cap.clone());
@@ -803,16 +863,12 @@ impl PagePrerender<'_> {
         {
             out.insert("s".into(), Value::String(s.to_owned()));
         }
-        let at = self.uses.len();
-        self.uses.push(IslandUse {
-            island: island.clone(),
-            react_key: None,
-            key: key.clone(),
-            props: Some(js_literal(&cap)),
-            cap: None,
+        self.uses[at].props = Some(js_literal(&cap));
+        let slot = children.map(|html| {
+            format!("<krate-children style=\"display:contents\">{html}</krate-children>")
         });
         if island.tier == Tier::Krate {
-            match self.render_krate(&island, &cap, &key) {
+            match self.render_krate(&island, &cap, &key, slot.as_deref()) {
                 Ok((html, ids)) => {
                     if let Some(ids) = ids {
                         out.insert(
@@ -823,7 +879,14 @@ impl PagePrerender<'_> {
                     self.html.insert(key.clone(), html);
                 }
                 Err(msg) => {
-                    // The browser renders it instead.
+                    // The browser renders it instead; its server children
+                    // wait in the host for it.
+                    if let Some(slot) = &slot {
+                        self.html.insert(
+                            key.clone(),
+                            slot.replacen("<krate-children ", "<krate-children hidden ", 1),
+                        );
+                    }
                     self.diagnostics.push(
                         Diagnostic::error(format!(
                             "island {} is rendered in the browser only: {msg}",
@@ -837,7 +900,7 @@ impl PagePrerender<'_> {
             }
         }
         self.uses[at].cap = Some(script_json(&Value::Object(out)));
-        Some((len, format!("<!--krate:island:{key}-->")))
+        format!("<!--krate:island:{key}-->")
     }
 
     /// The server markup of a Krate island with its props, from krate-ir,
@@ -848,6 +911,7 @@ impl PagePrerender<'_> {
         island: &Island,
         cap: &Value,
         key: &str,
+        slot: Option<&str>,
     ) -> Result<(String, Option<Vec<String>>), String> {
         let path = island_module_path(island);
         let map = cap.as_object().ok_or("its props are not an object")?;
@@ -874,6 +938,17 @@ impl PagePrerender<'_> {
                 return Err(format!("binding {k:?} is not an identifier"));
             }
             attrs.push_str(&format!(" {k}={{{}}}", js_literal(v)));
+        }
+        if let Some(html) = slot {
+            // The slot's markup, placed as is (its islands are placeholders).
+            let inner = html
+                .strip_prefix("<krate-children style=\"display:contents\">")
+                .and_then(|h| h.strip_suffix("</krate-children>"))
+                .unwrap_or(html);
+            attrs.push_str(&format!(
+                " __slot={{<krate-children style=\"display:contents\" dangerouslySetInnerHTML={{{{ __html: {} }}}} />}}",
+                script_json(&Value::String(inner.to_owned()))
+            ));
         }
         src.push_str(&format!(
             "\nexport default function KrateIslandRender() {{ return <KrateIsland{attrs} />; }}\n"

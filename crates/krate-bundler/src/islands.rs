@@ -60,6 +60,11 @@ pub struct Island {
     /// `client:fallback` text.
     pub fallback: Option<String>,
     pub deferred: bool,
+    /// A Krate island of a server component with children: they stay
+    /// server code, rendered into a `<krate-children>` slot the island
+    /// module receives as `__slot` (see `js/islands.js` slot).
+    #[serde(default)]
+    pub slot: bool,
 }
 
 /// A module after extraction.
@@ -205,18 +210,31 @@ pub fn extract_with(
     finder.visit_program(&program);
     let mut found = finder.found;
     found.sort_by_key(|(s, _)| (s.start, std::cmp::Reverse(s.end)));
-    // Outermost elements only; an inner tag raises the outer island's tier.
+    // Outermost elements, and those in the server children of a Krate
+    // island; an inner tag raises the outer island's tier.
     let mut outer: Vec<(Span, Tier)> = Vec::new();
+    let mut slots: Vec<Option<Span>> = Vec::new();
     for (span, tier) in found {
-        match outer
-            .iter_mut()
-            .find(|(o, _)| o.start <= span.start && span.end <= o.end)
-        {
+        let within = outer
+            .iter()
+            .enumerate()
+            .filter(|(_, (o, _))| o.start <= span.start && span.end <= o.end)
+            .max_by_key(|(_, (o, _))| o.start)
+            .map(|(i, _)| i);
+        match within {
+            // In a Krate island's server children: an island of its own.
+            Some(i) if slots[i].is_some_and(|s| s.start <= span.start && span.end <= s.end) => {
+                outer.push((span, tier));
+                slots.push(server_children(&semantic, span, tier));
+            }
             // A Krate island keeps its tier: its island module is Krate
             // code, whose own islands the client compiler extracts.
-            Some((_, t)) if *t == Tier::Krate => {}
-            Some((_, t)) => *t = (*t).max(tier),
-            None => outer.push((span, tier)),
+            Some(i) if outer[i].1 == Tier::Krate => {}
+            Some(i) => outer[i].1 = outer[i].1.max(tier),
+            None => {
+                outer.push((span, tier));
+                slots.push(server_children(&semantic, span, tier));
+            }
         }
     }
     let mut out = Extracted::default();
@@ -270,7 +288,15 @@ pub fn extract_with(
     }
 
     let mut edits: Vec<(Span, String)> = Vec::new();
-    for (span, tier) in outer {
+    // Inner islands first: the server children an outer island keeps
+    // carry their getters.
+    let mut order: Vec<(Span, Tier, Option<Span>)> = outer
+        .into_iter()
+        .zip(slots)
+        .map(|((span, tier), slot)| (span, tier, slot))
+        .collect();
+    order.sort_by_key(|(s, _, _)| std::cmp::Reverse(s.start));
+    for (span, tier, slot) in order {
         let Some(el) = element_at(&semantic, span) else {
             continue;
         };
@@ -375,6 +401,7 @@ pub fn extract_with(
             scoping,
             span,
             skip: moved.clone(),
+            slot,
             refs: Vec::new(),
             tags: Vec::new(),
             in_handler: 0,
@@ -418,20 +445,39 @@ pub fn extract_with(
             let name_end = el.opening_element.name.span().end;
             text_edits.push((Span::new(name_end, name_end), " {...__props}".to_owned()));
         }
+        // Server children: rendered where the getter is, with the islands
+        // in them already replaced.
+        let children = slot.map(|s| {
+            text_edits.push((s, "{__slot}".to_owned()));
+            let inner: Vec<(Span, String)> = edits
+                .iter()
+                .filter(|(e, _)| s.start <= e.start && e.end <= s.end)
+                .cloned()
+                .collect();
+            format!(", () => (<>{}</>)", apply_edits(source, s, &inner))
+        });
         let subtree = apply_edits(source, span, &text_edits);
         let mut names = vec!["__props".to_owned()];
+        if slot.is_some() {
+            names.push("__slot".to_owned());
+        }
         names.extend(captures.iter().cloned());
         let module_source = format!(
             "{}\nexport default function KrateIsland(__cap: any) {{\n  const {{ {} }} = __cap;\n  return (\n{subtree}\n  );\n}}\n",
             island_imports.join("\n"),
             names.join(", ")
         );
+        let schedule = match (&children, schedule) {
+            (Some(_), "") => ", undefined",
+            _ => schedule,
+        };
         let getter = format!(
-            "__krateIsland({id:?}, {:?}, () => ({{ __props: {{ {} }}{}{} }}){schedule})",
+            "__krateIsland({id:?}, {:?}, () => ({{ __props: {{ {} }}{}{} }}){schedule}{})",
             tier.as_str(),
             props.join(", "),
             if captures.is_empty() { "" } else { ", " },
-            captures.join(", ")
+            captures.join(", "),
+            children.as_deref().unwrap_or("")
         );
         let in_jsx = matches!(
             semantic.nodes().parent_kind(el_node_id(&semantic, span)),
@@ -460,9 +506,11 @@ pub fn extract_with(
                 .collect(),
             captures,
             fallback,
-            deferred: !schedule.is_empty(),
+            deferred: !schedule.is_empty() && schedule != ", undefined",
+            slot: slot.is_some(),
         });
     }
+    out.islands.sort_by_key(|i| i.start);
     let body = apply_edits(source, Span::new(0, source.len() as u32), &edits);
     let body = prune_imports(&body, st, &imports);
     out.code = Some(format!("{ISLAND_IMPORT}{body}"));
@@ -602,12 +650,31 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
     }
 }
 
+/// The children of a Krate island element that stay server code (see
+/// [`Island::slot`]): from the first child to the last, when one is more
+/// than whitespace.
+fn server_children(semantic: &oxc_semantic::Semantic<'_>, span: Span, tier: Tier) -> Option<Span> {
+    if tier != Tier::Krate {
+        return None;
+    }
+    let el = element_at(semantic, span)?;
+    let blank = |c: &JSXChild<'_>| matches!(c, JSXChild::Text(t) if t.value.trim().is_empty());
+    if el.children.iter().all(blank) {
+        return None;
+    }
+    let first = el.children.first()?.span();
+    let last = el.children.last()?.span();
+    Some(Span::new(first.start, last.end))
+}
+
 /// The identifiers a subtree reads that are declared outside it.
 struct FreeRefs<'s> {
     scoping: &'s Scoping,
     span: Span,
     /// Parts evaluated by the page (moved attributes).
     skip: Vec<Span>,
+    /// Server children (they stay with the page).
+    slot: Option<Span>,
     refs: Vec<(String, SymbolId)>,
     /// Tags among them (components).
     tags: Vec<(String, SymbolId)>,
@@ -631,6 +698,16 @@ impl FreeRefs<'_> {
 }
 
 impl<'a> Visit<'a> for FreeRefs<'_> {
+    fn visit_jsx_child(&mut self, child: &JSXChild<'a>) {
+        if self
+            .slot
+            .is_some_and(|s| s.contains_inclusive(child.span()))
+        {
+            return;
+        }
+        walk::walk_jsx_child(self, child);
+    }
+
     fn visit_jsx_attribute_item(&mut self, item: &JSXAttributeItem<'a>) {
         let span = match item {
             JSXAttributeItem::Attribute(a) => a.span,
