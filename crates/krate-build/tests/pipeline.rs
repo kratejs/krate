@@ -1401,3 +1401,215 @@ export default { hooks: { AfterParse(ctx) {
         err.diagnostics
     );
 }
+
+/// Copies a fixture under tests/fixtures into a fresh project directory.
+fn fixture_project(fixture: &str, name: &str) -> PathBuf {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                copy(&p, &to.join(e.file_name()));
+            } else {
+                std::fs::copy(&p, to.join(e.file_name())).unwrap();
+            }
+        }
+    }
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("krate-build-pipeline")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(fixture),
+        &root,
+    );
+    root
+}
+
+fn png_at(root: &Path, rel: &str) -> image::RgbaImage {
+    let bytes = std::fs::read(root.join("dist").join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"));
+    image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+        .unwrap_or_else(|e| panic!("{rel} is not a PNG: {e}"))
+        .to_rgba8()
+}
+
+/// Go's TestMetadataRouteFilesBuild: sitemap.ts, robots.ts, manifest.ts
+/// and the image files build to real files, with og:image and
+/// twitter:image in the heads.
+#[test]
+fn metadata_route_files_build() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = fixture_project("metaroutes/app", "metaroutes-app");
+    link_runtime(&root);
+    let mut cfg = krate_config::Config::default_for(&root);
+    cfg.seo.base_url = "https://plugin.example".into();
+    let report = Builder::for_project(&root, cfg)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.code.as_str() == "KR7133"),
+        "the sitemap file replaces the sitemap the base URL asks for: {:#?}",
+        report.diagnostics
+    );
+    let sitemap = read(&root, "dist/sitemap.xml");
+    for want in [
+        "<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" xmlns:xhtml=\"http://www.w3.org/1999/xhtml\">",
+        "<loc>https://convention.example/</loc>",
+        "<lastmod>2026-01-02T00:00:00.000Z</lastmod>",
+        "<changefreq>weekly</changefreq>",
+        "<priority>1</priority>",
+        "<xhtml:link rel=\"alternate\" hreflang=\"de\" href=\"https://convention.example/de/blog/a/\" />",
+    ] {
+        assert!(
+            sitemap.contains(want),
+            "sitemap.xml lacks {want:?}:\n{sitemap}"
+        );
+    }
+    assert!(!sitemap.contains("plugin.example"), "{sitemap}");
+    let robots = read(&root, "dist/robots.txt");
+    for want in [
+        "User-Agent: *\nAllow: /\nDisallow: /private/\n",
+        "User-Agent: BadBot\nDisallow: /\n",
+        "Sitemap: https://convention.example/sitemap.xml\n",
+    ] {
+        assert!(
+            robots.contains(want),
+            "robots.txt lacks {want:?}:\n{robots}"
+        );
+    }
+    let manifest = read(&root, "dist/manifest.webmanifest");
+    assert!(
+        manifest.contains("\"short_name\": \"Conv\"")
+            && manifest.contains("\"display\": \"standalone\""),
+        "{manifest}"
+    );
+
+    // A real PNG of the declared size, drawn from the JSX.
+    let og = png_at(&root, "opengraph-image.png");
+    assert_eq!((og.width(), og.height()), (1200, 630));
+    assert_eq!(og.get_pixel(5, 5).0, [0x0b, 0x3d, 0x91, 255]);
+    let light = (200..430)
+        .flat_map(|y| (100..1100).map(move |x| (x, y)))
+        .filter(|&(x, y)| og.get_pixel(x, y).0[..3].iter().all(|c| *c > 220))
+        .count();
+    assert!(light >= 3000, "the headline draws white text ({light})");
+    let tw = png_at(&root, "twitter-image.png");
+    assert_eq!((tw.width(), tw.height()), (1200, 600));
+    let (left, right) = (tw.get_pixel(5, 300).0, tw.get_pixel(1190, 300).0);
+    assert!(
+        left[0] >= 200 && left[1] <= 120 && right[1] >= 120,
+        "a red to amber gradient: {left:?} {right:?}"
+    );
+    // One image per generateStaticParams entry, from its own params.
+    let (alpha, beta) = (
+        png_at(&root, "blog/alpha/opengraph-image.png"),
+        png_at(&root, "blog/beta/opengraph-image.png"),
+    );
+    assert_ne!(alpha.get_pixel(5, 5), beta.get_pixel(5, 5));
+
+    // og:image and twitter:image are in the heads.
+    let home = read(&root, "dist/index.html");
+    for want in [
+        "<meta property=\"og:image\" content=\"https://site.example/opengraph-image.png\">",
+        "<meta property=\"og:image:width\" content=\"1200\">",
+        "<meta property=\"og:image:height\" content=\"630\">",
+        "<meta property=\"og:image:alt\" content=\"The home card\">",
+        "<meta name=\"twitter:image\" content=\"https://site.example/twitter-image.png\">",
+        "<meta name=\"twitter:card\" content=\"summary_large_image\">",
+    ] {
+        assert!(home.contains(want), "the home head lacks {want:?}:\n{home}");
+    }
+    let post = read(&root, "dist/blog/alpha/index.html");
+    assert!(
+        post.contains("og:image\" content=\"/blog/alpha/opengraph-image.png\""),
+        "{post}"
+    );
+    assert!(
+        !post.contains("/blog/beta/") && post.contains("twitter:image"),
+        "the post inherits the root twitter image and not another post's: {post}"
+    );
+    // A metadata file is not a page.
+    assert!(!root.join("dist/sitemap/index.html").exists());
+}
+
+/// Go's TestOpenGraphImageFileFeedsTwitter: a ready-made opengraph-image
+/// with no twitter-image also feeds the twitter tags.
+#[test]
+fn opengraph_image_file_feeds_twitter() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = fixture_project("metaroutes/ogfile", "metaroutes-ogfile");
+    link_runtime(&root);
+    let cfg = krate_config::Config::default_for(&root);
+    Builder::for_project(&root, cfg)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let home = read(&root, "dist/index.html");
+    for want in [
+        "<meta property=\"og:image\" content=\"https://cards.example/opengraph-image.png\">",
+        "<meta name=\"twitter:card\" content=\"summary_large_image\">",
+        "<meta name=\"twitter:title\" content=\"Card demo\">",
+        "<meta name=\"twitter:image\" content=\"https://cards.example/opengraph-image.png\">",
+    ] {
+        assert!(home.contains(want), "the head lacks {want:?}:\n{home}");
+    }
+    assert!(root.join("dist/opengraph-image.png").is_file());
+}
+
+/// icon and apple-icon files (Next.js conventions) become `<link>` tags
+/// with their type and size, and metadata route modules read the
+/// project's environment.
+#[test]
+fn icon_files_and_route_env() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = fixture_project("metaroutes/ogfile", "metaroutes-icons");
+    link_runtime(&root);
+    std::fs::copy(
+        root.join("src/pages/opengraph-image.png"),
+        root.join("src/pages/apple-icon.png"),
+    )
+    .unwrap();
+    write(
+        &root,
+        "src/pages/icon.tsx",
+        "import { ImageResponse } from \"@krate/runtime/og\";\nexport const size = { width: 32, height: 32 };\nexport default function Icon() {\n  return new ImageResponse(<div style={{ width: \"100%\", height: \"100%\", display: \"flex\", backgroundColor: \"#111\" }} />, size);\n}\n",
+    );
+    write(
+        &root,
+        "src/pages/sitemap.ts",
+        "export default function sitemap() { return [{ url: \"https://cards.example/\", lastModified: process.env.SITE_LASTMOD }]; }\n",
+    );
+    write(&root, ".env", "SITE_LASTMOD=2026-03-04\n");
+    Builder::for_project(&root, krate_config::Config::default_for(&root))
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let icon = png_at(&root, "icon.png");
+    assert_eq!((icon.width(), icon.height()), (32, 32));
+    let home = read(&root, "dist/index.html");
+    assert!(
+        home.contains("<link rel=\"icon\" href=\"/icon.png\" type=\"image/png\" sizes=\"32x32\">"),
+        "{home}"
+    );
+    assert!(
+        home.contains("<link rel=\"apple-touch-icon\" href=\"/apple-icon.png\""),
+        "{home}"
+    );
+    let sitemap = read(&root, "dist/sitemap.xml");
+    assert!(
+        sitemap.contains("<lastmod>2026-03-04</lastmod>"),
+        "{sitemap}"
+    );
+}

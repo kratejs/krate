@@ -82,17 +82,6 @@ pub struct Scan {
 
 const SCRIPT_EXTENSIONS: &[&str] = &["tsx", "jsx", "ts", "js"];
 const LAYOUT_NAMES: &[&str] = &["_layout.tsx", "_layout.ts", "_layout.jsx", "_layout.js"];
-/// Metadata routes (`sitemap.ts`, `opengraph-image.tsx`, ...).
-const METADATA_BASES: &[&str] = &[
-    "sitemap",
-    "robots",
-    "manifest",
-    "opengraph-image",
-    "twitter-image",
-    "icon",
-    "apple-icon",
-];
-
 fn status_of(base: &str) -> Option<u16> {
     Some(match base {
         "404" | "not-found" => 404,
@@ -149,7 +138,7 @@ pub fn scan(pages_dir: &Path) -> Scan {
                 .push((f.clone(), "route handlers are not pages"));
             continue;
         }
-        if METADATA_BASES.contains(&stem) {
+        if crate::metaroutes::classify(&file_name).is_some() {
             out.skipped
                 .push((f.clone(), "metadata routes are not pages"));
             continue;

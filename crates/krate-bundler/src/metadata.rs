@@ -1,277 +1,1275 @@
-//! Page metadata: `export const metadata` and `generateMetadata` of the
-//! page and its layouts, merged as Next.js (and Go) merge them and written
-//! as head tags.
+//! Page metadata: `export const metadata`, `generateMetadata` and
+//! `export const viewport` of the page and its layouts, plus what the
+//! metadata route files of each URL directory contribute (opengraph-image,
+//! twitter-image and icon images), merged and written as head tags with
+//! the rules of the runtime's `metadata.ts` (which Go runs at build time).
 //!
 //! Each module's object is evaluated at build time (see
 //! [`crate::params::Evaluation`]) and merged from the root layout to the
-//! page, a later key replacing an earlier one. A string `title` takes the
-//! `title.template` of the nearest layout above it; `title.default` is the
-//! title of a segment's own page when it sets none; `title.absolute`
-//! skips the templates. The tags form a head part ranked below the page's
-//! own `<Head>`, so the document's title template, deduplication and
-//! social defaults apply to them as to any head tag.
+//! page: a later key replaces an earlier one, a string `title` takes the
+//! nearest `title.template` above it, `title.absolute` skips templates.
+//! The tags form a head part ranked below the page's own `<Head>`.
 
-use std::fmt::Write as _;
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
+use crate::app::Page;
 use crate::client::ClientCompiler;
 use crate::params::{Evaluation, ScriptEnv};
 use crate::tiers::TierAnalyzer;
 
-/// The head tags of a page's metadata (layouts first, then the page), or
-/// None when none of them exports any. `params` are the route's params.
+/// What the metadata route files of each URL directory contribute to the
+/// metadata of the pages at and below it.
+#[derive(Debug, Clone, Default)]
+pub struct MetaFiles {
+    pub pages_dir: PathBuf,
+    /// By URL directory ("" for the root, "blog/[slug]"): a Metadata
+    /// object with `openGraph.images`, `twitter.images` or `icons`, whose
+    /// URLs may hold `[param]` placeholders.
+    pub by_dir: BTreeMap<String, Map<String, Value>>,
+}
+
+/// One level of a page's metadata chain.
+struct Segment<'a> {
+    module: Option<&'a Path>,
+    files: Option<&'a Map<String, Value>>,
+}
+
+/// The URL directory of a directory under the pages directory: route
+/// groups left out.
+pub fn url_dir(pages_dir: &Path, dir: &Path) -> String {
+    let rel = dir.strip_prefix(pages_dir).unwrap_or(Path::new(""));
+    rel.components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .filter(|s| !(s.len() > 2 && s.starts_with('(') && s.ends_with(')')))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The chain of a page, outermost first: each layout and the page, with
+/// the files of each URL directory placed at their level.
+fn segments<'a>(page: &'a Page, files: Option<&'a MetaFiles>) -> Vec<Segment<'a>> {
+    let modules: Vec<&Path> = page
+        .layouts
+        .iter()
+        .map(PathBuf::as_path)
+        .chain(std::iter::once(page.source.as_path()))
+        .collect();
+    let Some(files) = files.filter(|f| !f.by_dir.is_empty()) else {
+        return modules
+            .into_iter()
+            .map(|m| Segment {
+                module: Some(m),
+                files: None,
+            })
+            .collect();
+    };
+    let pattern = if page.is_status_page() {
+        String::new()
+    } else {
+        page.pattern
+            .as_deref()
+            .unwrap_or(&page.route)
+            .trim_matches('/')
+            .to_owned()
+    };
+    let mut levels = vec![String::new()];
+    let mut acc = String::new();
+    for part in pattern.split('/').filter(|p| !p.is_empty()) {
+        if !acc.is_empty() {
+            acc.push('/');
+        }
+        acc.push_str(part);
+        levels.push(acc.clone());
+    }
+    let last = levels.len() - 1;
+    let level_of = |m: &Path| -> usize {
+        if m == page.source {
+            return last;
+        }
+        let dir = url_dir(&files.pages_dir, m.parent().unwrap_or(Path::new("")));
+        levels.iter().position(|l| *l == dir).unwrap_or(0)
+    };
+    let mut out = Vec::new();
+    for (i, level) in levels.iter().enumerate() {
+        let mut level_files = files.by_dir.get(level);
+        for m in modules.iter().filter(|m| level_of(m) == i) {
+            out.push(Segment {
+                module: Some(m),
+                files: level_files.take(),
+            });
+        }
+        if let Some(f) = level_files {
+            out.push(Segment {
+                module: None,
+                files: Some(f),
+            });
+        }
+    }
+    out
+}
+
+/// The head tags of a page's metadata, or None when nothing in its chain
+/// has any. `params` are the route's params.
 pub(crate) fn head_part(
-    chain: &[&Path],
+    page: &Page,
     params: &Value,
+    files: Option<&MetaFiles>,
     tiers: &TierAnalyzer,
     compiler: &ClientCompiler,
     hosts: Option<&dyn crate::sources::HostProvider>,
+    env: &BTreeMap<String, String>,
 ) -> Option<String> {
     let script = ScriptEnv {
         resolver: Some(std::sync::Arc::new(tiers.resolver().clone())),
-        ..Default::default()
+        env: env.clone().into_iter().collect(),
     };
-    let args = format!(
-        "{{ params: {}, searchParams: {{}} }}",
-        serde_json::to_string(params).unwrap_or_else(|_| "{}".into())
-    );
-    let mut objects = Vec::new();
-    for path in chain {
-        let Ok(source) = compiler.read(&path.to_string_lossy()) else {
-            continue;
-        };
-        let (name, args) = if source.contains("generateMetadata") {
-            ("generateMetadata", Some(args.as_str()))
-        } else if source.contains("metadata") {
-            ("metadata", None)
-        } else {
-            continue;
-        };
-        let key = path.to_string_lossy().into_owned();
-        if args.is_none()
-            && let Some(cached) = compiler.metadata.lock().expect("metadata").get(&key)
-        {
-            objects.extend(cached.clone());
-            continue;
+    let mut acc = Merged::default();
+    let mut any = false;
+    for seg in segments(page, files) {
+        let mut own = None;
+        if let Some(path) = seg.module {
+            let (m, viewport) = evaluate(path, params, &acc.md, tiers, compiler, hosts, &script);
+            if let Some(m) = &m {
+                acc.merge(m);
+                any = true;
+            }
+            if let Some(v) = viewport {
+                acc.merge_viewport(&v);
+                any = true;
+            }
+            own = m;
         }
-        let ev = Evaluation {
-            page: path,
-            tiers,
-            compiler,
-            hosts,
-            script: &script,
-        };
-        let value = match ev.export(name, args, &|v| v.is_object()) {
-            Ok(Value::Object(m)) => Some(m),
-            _ => None,
-        };
-        if args.is_none() {
-            compiler
-                .metadata
-                .lock()
-                .expect("metadata")
-                .insert(key, value.clone());
+        if let Some(f) = seg.files {
+            acc.merge_files(&fill_params(f, params), own.as_ref());
+            any = true;
         }
-        objects.extend(value);
     }
-    if objects.is_empty() {
+    if !any {
         return None;
     }
-    Some(render(&merge(&objects)))
+    acc.feed_twitter();
+    let pathname = &page.route;
+    Some(render(&acc.md, &acc.templates(), Some(pathname)))
 }
 
-/// Merges the metadata objects of a page's segments (root first).
-pub(crate) fn merge(objects: &[Map<String, Value>]) -> Map<String, Value> {
-    let mut out = Map::new();
-    let mut template: Option<String> = None;
-    for m in objects {
-        let parent = template.clone();
-        for (k, v) in m {
-            if k == "title" {
-                if let Some(t) = resolve_title(v, parent.as_deref()) {
-                    out.insert("title".into(), Value::String(t));
-                }
-                if let Some(t) = v.get("template").and_then(Value::as_str) {
-                    template = Some(t.to_owned());
-                }
-            } else {
-                out.insert(k.clone(), v.clone());
-            }
-        }
-    }
-    out
-}
-
-fn resolve_title(v: &Value, template: Option<&str>) -> Option<String> {
-    let apply = |t: &str| match template {
-        Some(tpl) if tpl.contains("%s") => tpl.replace("%s", t),
-        _ => t.to_owned(),
+/// A module's metadata (its `metadata`, or what `generateMetadata`
+/// returns given the params and its parents' merged metadata) and its
+/// static `viewport`.
+fn evaluate(
+    path: &Path,
+    params: &Value,
+    parent: &Map<String, Value>,
+    tiers: &TierAnalyzer,
+    compiler: &ClientCompiler,
+    hosts: Option<&dyn crate::sources::HostProvider>,
+    script: &ScriptEnv,
+) -> (Option<Map<String, Value>>, Option<Map<String, Value>>) {
+    let Ok(source) = compiler.read(&path.to_string_lossy()) else {
+        return (None, None);
     };
-    match v {
-        Value::String(s) => Some(apply(s)),
-        Value::Object(o) => {
-            if let Some(a) = o.get("absolute").and_then(Value::as_str) {
-                Some(a.to_owned())
-            } else {
-                o.get("default").and_then(Value::as_str).map(apply)
-            }
-        }
+    let ev = Evaluation {
+        page: path,
+        tiers,
+        compiler,
+        hosts,
+        script,
+    };
+    let object = |name: &str, args: Option<&str>| match ev.export(name, args, &|v| v.is_object()) {
+        Ok(Value::Object(m)) => Some(m),
         _ => None,
-    }
-}
-
-/// The head tags of merged metadata.
-pub(crate) fn render(m: &Map<String, Value>) -> String {
-    let mut out = String::new();
-    let text = |v: Option<&Value>| -> Option<String> {
-        match v? {
-            Value::String(s) if !s.is_empty() => Some(s.clone()),
-            Value::Array(a) => {
-                let parts: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
-                (!parts.is_empty()).then(|| parts.join(", "))
-            }
-            _ => None,
-        }
     };
-    if let Some(t) = text(m.get("title")) {
-        let _ = writeln!(out, "<title>{}</title>", krate_diag::escape::html(&t));
-    }
-    let mut meta = |attr: &str, key: &str, value: Option<String>| {
-        if let Some(v) = value {
-            let _ = writeln!(
-                out,
-                "<meta {attr}=\"{key}\" content=\"{}\">",
-                krate_diag::escape::html_attr(&v)
-            );
+    let cached = |name: &str| {
+        let key = format!("{}\0{name}", path.to_string_lossy());
+        if let Some(c) = compiler.metadata.lock().expect("metadata").get(&key) {
+            return c.clone();
         }
+        let v = object(name, None);
+        compiler
+            .metadata
+            .lock()
+            .expect("metadata")
+            .insert(key, v.clone());
+        v
     };
-    meta("name", "description", text(m.get("description")));
-    meta("name", "keywords", text(m.get("keywords")));
-    meta("name", "robots", robots(m.get("robots")));
-    if let Some(Value::Object(og)) = m.get("openGraph") {
-        meta("property", "og:title", text(og.get("title")));
-        meta("property", "og:description", text(og.get("description")));
-        meta("property", "og:url", text(og.get("url")));
-        meta("property", "og:site_name", text(og.get("siteName")));
-        meta("property", "og:type", text(og.get("type")));
-        for url in image_urls(og.get("images")) {
-            meta("property", "og:image", Some(url));
-        }
-    }
-    if let Some(Value::Object(tw)) = m.get("twitter") {
-        meta("name", "twitter:card", text(tw.get("card")));
-        meta("name", "twitter:title", text(tw.get("title")));
-        meta("name", "twitter:description", text(tw.get("description")));
-        for url in image_urls(tw.get("images")) {
-            meta("name", "twitter:image", Some(url));
-        }
-    }
-    if let Some(c) = m
-        .get("alternates")
-        .and_then(|a| a.get("canonical"))
-        .and_then(Value::as_str)
-    {
-        let _ = writeln!(
-            out,
-            "<link rel=\"canonical\" href=\"{}\">",
-            krate_diag::escape::html_attr(c)
+    let metadata = if source.contains("generateMetadata") {
+        let args = format!(
+            "{{ params: {}, searchParams: {{}} }}, Promise.resolve({})",
+            serde_json::to_string(params).unwrap_or_else(|_| "{}".into()),
+            serde_json::to_string(parent).unwrap_or_else(|_| "{}".into())
         );
+        object("generateMetadata", Some(&args))
+    } else if source.contains("metadata") {
+        cached("metadata")
+    } else {
+        None
+    };
+    let viewport = source
+        .contains("viewport")
+        .then(|| cached("viewport"))
+        .flatten();
+    (metadata, viewport)
+}
+
+/// The keys a segment's metadata sets, in the runtime's order.
+const MERGE_KEYS: &[&str] = &[
+    "title",
+    "description",
+    "applicationName",
+    "authors",
+    "generator",
+    "keywords",
+    "referrer",
+    "creator",
+    "publisher",
+    "robots",
+    "alternates",
+    "openGraph",
+    "twitter",
+    "icons",
+    "manifest",
+    "themeColor",
+    "viewport",
+    "colorScheme",
+    "verification",
+    "appleWebApp",
+    "formatDetection",
+    "category",
+    "itunes",
+    "appLinks",
+    "archives",
+    "assets",
+    "bookmarks",
+    "other",
+];
+
+/// The title templates of `openGraph.title` and `twitter.title`.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Templates {
+    open_graph: Option<String>,
+    twitter: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct Merged {
+    md: Map<String, Value>,
+    title_template: Option<String>,
+    og_template: Option<String>,
+    tw_template: Option<String>,
+    /// The openGraph.images an opengraph-image file set, which feed
+    /// twitter when nothing else does.
+    og_file_images: Option<Value>,
+}
+
+fn template_of(v: &Value) -> Option<String> {
+    v.get("title")?.get("template")?.as_str().map(str::to_owned)
+}
+
+impl Merged {
+    fn templates(&self) -> Templates {
+        Templates {
+            open_graph: self.og_template.clone(),
+            twitter: self.tw_template.clone(),
+        }
+    }
+
+    fn merge(&mut self, next: &Map<String, Value>) {
+        if let Some(base) = next.get("metadataBase") {
+            self.md.insert("metadataBase".into(), base.clone());
+        }
+        for key in MERGE_KEYS {
+            let Some(value) = next.get(*key) else {
+                continue;
+            };
+            match *key {
+                "title" => match value {
+                    Value::String(t) => {
+                        let t = match &self.title_template {
+                            Some(tpl) => tpl.replacen("%s", t, 1),
+                            None => t.clone(),
+                        };
+                        self.md.insert("title".into(), Value::String(t));
+                    }
+                    Value::Object(o) => {
+                        if let Some(tpl) = o.get("template").and_then(Value::as_str) {
+                            self.title_template = Some(tpl.to_owned());
+                        }
+                        if let Some(t) = o.get("absolute").or_else(|| o.get("default")) {
+                            self.md.insert("title".into(), t.clone());
+                        }
+                    }
+                    other => {
+                        self.md.insert("title".into(), other.clone());
+                    }
+                },
+                k => {
+                    if let Some(tpl) = template_of(value) {
+                        if k == "openGraph" {
+                            self.og_template = Some(tpl);
+                        } else if k == "twitter" {
+                            self.tw_template = Some(tpl);
+                        }
+                    }
+                    self.md.insert(k.into(), value.clone());
+                }
+            }
+        }
+    }
+
+    /// A static `viewport` export: it sets only the keys it names over the
+    /// parents' viewport and the defaults; themeColor and colorScheme
+    /// become their own keys.
+    fn merge_viewport(&mut self, v: &Map<String, Value>) {
+        let mut rest = v.clone();
+        let theme = rest.remove("themeColor");
+        let scheme = rest.remove("colorScheme");
+        let mut next = Map::new();
+        if !rest.is_empty() {
+            let mut merged = match self.md.get("viewport") {
+                Some(Value::Object(prev)) => prev.clone(),
+                _ => serde_json::json!({"width": "device-width", "initialScale": 1})
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            };
+            merged.extend(rest);
+            next.insert("viewport".into(), Value::Object(merged));
+        }
+        if let Some(t) = theme {
+            next.insert("themeColor".into(), t);
+        }
+        if let Some(c) = scheme {
+            next.insert("colorScheme".into(), c);
+        }
+        self.merge(&next);
+    }
+
+    /// A file convention fills the fields the segment's own metadata left
+    /// out.
+    fn merge_files(&mut self, files: &Map<String, Value>, own: Option<&Map<String, Value>>) {
+        let own_has = |k: &str, sub: Option<&str>| {
+            own.and_then(|o| o.get(k)).is_some_and(|v| match sub {
+                Some(s) => v.get(s).is_some(),
+                None => true,
+            })
+        };
+        if let Some(images) = files.get("openGraph").and_then(|o| o.get("images"))
+            && !own_has("openGraph", Some("images"))
+        {
+            let mut og = match self.md.get("openGraph") {
+                Some(Value::Object(o)) => o.clone(),
+                _ => Map::new(),
+            };
+            og.insert("images".into(), images.clone());
+            self.md.insert("openGraph".into(), Value::Object(og));
+            self.og_file_images = Some(images.clone());
+        }
+        if let Some(images) = files.get("twitter").and_then(|o| o.get("images"))
+            && !own_has("twitter", Some("images"))
+        {
+            let mut tw = Map::new();
+            tw.insert("card".into(), "summary_large_image".into());
+            if let Some(Value::Object(o)) = self.md.get("twitter") {
+                tw.extend(o.clone());
+            }
+            tw.insert("images".into(), images.clone());
+            self.md.insert("twitter".into(), Value::Object(tw));
+        }
+        for k in ["icons", "manifest"] {
+            if let Some(v) = files.get(k)
+                && !own_has(k, None)
+            {
+                self.md.insert(k.into(), v.clone());
+            }
+        }
+    }
+
+    /// An opengraph-image file with no twitter image anywhere also feeds
+    /// twitter: a large card with the same image.
+    fn feed_twitter(&mut self) {
+        let Some(images) = &self.og_file_images else {
+            return;
+        };
+        let og_is_file = self.md.get("openGraph").and_then(|o| o.get("images")) == Some(images);
+        let tw = self.md.get("twitter");
+        if !og_is_file || tw.and_then(|t| t.get("images")).is_some() {
+            return;
+        }
+        let mut out = Map::new();
+        out.insert("card".into(), "summary_large_image".into());
+        if let Some(Value::Object(o)) = tw {
+            out.extend(o.clone());
+        }
+        out.insert("images".into(), images.clone());
+        self.md.insert("twitter".into(), Value::Object(out));
+    }
+}
+
+/// Fills `[param]`, `[...param]` and `[[...param]]` placeholders in the
+/// image URLs of a file convention's metadata.
+fn fill_params(files: &Map<String, Value>, params: &Value) -> Map<String, Value> {
+    let fill = |url: &str| -> String {
+        let mut out = String::new();
+        let mut rest = url;
+        while let Some(open) = rest.find('[') {
+            let Some(close) = rest[open..].find(']').map(|c| open + c) else {
+                break;
+            };
+            let mut end = close + 1;
+            if rest[open..].starts_with("[[") && rest[end..].starts_with(']') {
+                end += 1;
+            }
+            let name = rest[open..end]
+                .trim_matches(['[', ']'])
+                .trim_start_matches("...");
+            let head = &rest[..open];
+            out.push_str(head.strip_suffix('/').unwrap_or(head));
+            match params.get(name) {
+                Some(Value::String(v)) if !v.is_empty() => {
+                    out.push('/');
+                    out.push_str(v);
+                }
+                Some(Value::Array(a)) if !a.is_empty() => {
+                    let parts: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
+                    out.push('/');
+                    out.push_str(&parts.join("/"));
+                }
+                _ => {}
+            }
+            rest = &rest[end..];
+        }
+        out.push_str(rest);
+        out
+    };
+    let fix = |images: &Value| -> Value {
+        match images {
+            Value::Array(a) => Value::Array(
+                a.iter()
+                    .map(|i| match i.get("url").and_then(Value::as_str) {
+                        Some(u) => {
+                            let mut o = i.as_object().cloned().unwrap_or_default();
+                            o.insert("url".into(), Value::String(fill(u)));
+                            Value::Object(o)
+                        }
+                        None => i.clone(),
+                    })
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    };
+    let mut out = files.clone();
+    for k in ["openGraph", "twitter"] {
+        if let Some(Value::Object(o)) = files.get(k) {
+            let mut o = o.clone();
+            if let Some(images) = o.get("images").map(fix) {
+                o.insert("images".into(), images);
+            }
+            out.insert(k.into(), Value::Object(o));
+        }
     }
     out
 }
 
-fn robots(v: Option<&Value>) -> Option<String> {
-    match v? {
-        Value::String(s) if !s.is_empty() => Some(s.clone()),
-        Value::Object(o) => {
-            let flag = |k: &str, yes: &str, no: &str| match o.get(k).and_then(Value::as_bool) {
-                Some(true) => Some(yes.to_owned()),
-                Some(false) => Some(no.to_owned()),
-                None => None,
-            };
-            let parts: Vec<String> = [
-                flag("index", "index", "noindex"),
-                flag("follow", "follow", "nofollow"),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            (!parts.is_empty()).then(|| parts.join(", "))
+// Rendering
+
+/// `String(value)` of JavaScript for a JSON value; None for null.
+fn js_string(v: &Value) -> Option<String> {
+    Some(match v {
+        Value::Null => return None,
+        Value::String(s) => s.clone(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => match n.as_f64() {
+            Some(f) if f.fract() == 0.0 && f.abs() < 1e21 && !n.is_i64() && !n.is_u64() => {
+                format!("{}", f as i64)
+            }
+            _ => n.to_string(),
+        },
+        Value::Array(a) => a
+            .iter()
+            .map(|x| js_string(x).unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".into(),
+    })
+}
+
+fn esc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            c => out.push(c),
         }
-        _ => None,
+    }
+    out
+}
+
+fn to_array(v: Option<&Value>) -> Vec<&Value> {
+    match v {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(a)) => a.iter().collect(),
+        Some(v) => vec![v],
     }
 }
 
-fn image_urls(v: Option<&Value>) -> Vec<String> {
-    let one = |v: &Value| match v {
-        Value::String(s) => Some(s.clone()),
-        Value::Object(o) => o.get("url").and_then(Value::as_str).map(str::to_owned),
-        _ => None,
+fn str_of(v: Option<&Value>) -> Option<&str> {
+    v.and_then(Value::as_str)
+}
+
+/// What relative URLs resolve against: metadataBase and the page's path.
+struct UrlBase<'a> {
+    base: Option<String>,
+    pathname: Option<&'a str>,
+}
+
+/// Resolves "./x" against a page path, as path.posix.resolve does.
+fn join_pathname(pathname: Option<&str>, rel: &str) -> String {
+    let p = pathname.unwrap_or("/");
+    let p = p.split(['?', '#']).next().unwrap_or("");
+    let mut out: Vec<&str> = Vec::new();
+    for seg in p.split('/').chain(rel.split('/')) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            s => out.push(s),
+        }
+    }
+    format!("/{}", out.join("/"))
+}
+
+/// The origin and path of an absolute URL.
+fn split_url(u: &str) -> Option<(&str, &str)> {
+    let scheme_end = u.find("://")?;
+    let after = &u[scheme_end + 3..];
+    let host_end = after.find(['/', '?', '#']).unwrap_or(after.len());
+    if after[..host_end].is_empty() {
+        return None;
+    }
+    let origin = &u[..scheme_end + 3 + host_end];
+    let path = after[host_end..].split(['?', '#']).next().unwrap_or("");
+    Some((origin, if path.is_empty() { "/" } else { path }))
+}
+
+fn has_scheme(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && s.find(':').is_some_and(|i| {
+            s[1..i]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+        })
+}
+
+/// Resolves a URL field against metadataBase (its path is a prefix).
+/// Absolute URLs stay as they are.
+fn resolve_url(v: Option<&Value>, ctx: &UrlBase<'_>) -> String {
+    let Some(mut s) = v.and_then(js_string).filter(|s| !s.is_empty()) else {
+        return String::new();
     };
-    match v {
-        Some(Value::Array(a)) => a.iter().filter_map(one).collect(),
-        Some(v) => one(v).into_iter().collect(),
-        None => Vec::new(),
+    if s.starts_with("./") {
+        s = join_pathname(ctx.pathname, &s);
+    }
+    let Some(base) = ctx.base.as_deref() else {
+        return s;
+    };
+    if has_scheme(&s) || s.starts_with("//") {
+        return s;
+    }
+    let Some((origin, path)) = split_url(base) else {
+        return s;
+    };
+    let prefix = path.trim_end_matches('/');
+    let path = if s.starts_with('/') {
+        s
+    } else {
+        format!("/{s}")
+    };
+    // A convention image URL already carries the site base path.
+    if !prefix.is_empty() && (path == prefix || path.starts_with(&format!("{prefix}/"))) {
+        return format!("{origin}{path}");
+    }
+    format!("{origin}{prefix}{path}")
+}
+
+struct Tags(Vec<String>);
+
+impl Tags {
+    fn meta(&mut self, attr: &str, key: &str, content: Option<&Value>) {
+        if let Some(c) = content.and_then(js_string).filter(|c| !c.is_empty()) {
+            self.0.push(format!(
+                "<meta {attr}=\"{}\" content=\"{}\">",
+                esc(key),
+                esc(&c)
+            ));
+        }
+    }
+
+    fn meta_str(&mut self, attr: &str, key: &str, content: &str) {
+        self.meta(attr, key, Some(&Value::String(content.to_owned())));
+    }
+
+    fn link(&mut self, attrs: &[(&str, Option<String>)]) {
+        let parts: Vec<String> = attrs
+            .iter()
+            .filter_map(|(k, v)| {
+                v.as_deref()
+                    .filter(|v| !v.is_empty())
+                    .map(|v| format!("{k}=\"{}\"", esc(v)))
+            })
+            .collect();
+        self.0.push(format!("<link {}>", parts.join(" ")));
+    }
+}
+
+fn viewport_string(v: &Map<String, Value>) -> String {
+    let mut parts = Vec::new();
+    let mut add = |k: &str, val: Option<&Value>| {
+        if let Some(s) = val.and_then(js_string).filter(|s| !s.is_empty()) {
+            parts.push(format!("{k}={s}"));
+        }
+    };
+    add("width", v.get("width"));
+    add("height", v.get("height"));
+    add("initial-scale", v.get("initialScale"));
+    add("minimum-scale", v.get("minimumScale"));
+    add("maximum-scale", v.get("maximumScale"));
+    if let Some(u) = v.get("userScalable").and_then(Value::as_bool) {
+        parts.push(format!("user-scalable={}", if u { "yes" } else { "no" }));
+    }
+    let mut add = |k: &str, val: Option<&Value>| {
+        if let Some(s) = val.and_then(js_string).filter(|s| !s.is_empty()) {
+            parts.push(format!("{k}={s}"));
+        }
+    };
+    add("viewport-fit", v.get("viewportFit"));
+    add("interactive-widget", v.get("interactiveWidget"));
+    parts.join(", ")
+}
+
+/// Robots directives after index and follow, in Next.js's order.
+const ROBOTS_KEYS: &[&str] = &[
+    "noarchive",
+    "nosnippet",
+    "noimageindex",
+    "nocache",
+    "notranslate",
+    "indexifembedded",
+    "nositelinksearchbox",
+    "unavailable_after",
+    "max-video-preview",
+    "max-image-preview",
+    "max-snippet",
+];
+
+fn robots_string(r: &Value) -> String {
+    let Some(o) = r.as_object() else {
+        return js_string(r).unwrap_or_default();
+    };
+    let mut o = o.clone();
+    for (alias, key) in [
+        ("maxSnippet", "max-snippet"),
+        ("maxImagePreview", "max-image-preview"),
+        ("maxVideoPreview", "max-video-preview"),
+    ] {
+        if o.get(key).is_none_or(Value::is_null)
+            && let Some(v) = o.get(alias).cloned()
+        {
+            o.insert(key.into(), v);
+        }
+    }
+    let mut out = Vec::new();
+    let truthy = |v: Option<&Value>| match v {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Null) | None => false,
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
+        Some(_) => true,
+    };
+    for (k, yes, no) in [
+        ("index", "index", "noindex"),
+        ("follow", "follow", "nofollow"),
+    ] {
+        if truthy(o.get(k)) {
+            out.push(yes.to_owned());
+        } else if o.get(k).is_some_and(Value::is_boolean) {
+            out.push(no.to_owned());
+        }
+    }
+    for key in ROBOTS_KEYS {
+        match o.get(*key) {
+            None | Some(Value::Null) | Some(Value::Bool(false)) => {}
+            Some(Value::Bool(true)) => out.push((*key).to_owned()),
+            Some(v) => out.push(format!("{key}:{}", js_string(v).unwrap_or_default())),
+        }
+    }
+    out.join(", ")
+}
+
+/// Image objects with their URLs resolved.
+fn image_list(images: Option<&Value>, base: &UrlBase<'_>) -> Vec<Map<String, Value>> {
+    to_array(images)
+        .into_iter()
+        .map(|img| {
+            let mut o = match img {
+                Value::Object(o) => o.clone(),
+                other => {
+                    let mut m = Map::new();
+                    m.insert("url".into(), other.clone());
+                    m
+                }
+            };
+            let url = resolve_url(o.get("url"), base);
+            o.insert("url".into(), Value::String(url));
+            if o.get("secureUrl")
+                .and_then(js_string)
+                .is_some_and(|s| !s.is_empty())
+            {
+                let s = resolve_url(o.get("secureUrl"), base);
+                o.insert("secureUrl".into(), Value::String(s));
+            }
+            o
+        })
+        .collect()
+}
+
+fn title_of(t: Option<&Value>, template: Option<&str>) -> String {
+    match t {
+        Some(Value::String(s)) => match template {
+            Some(tpl) => tpl.replacen("%s", s, 1),
+            None => s.clone(),
+        },
+        Some(Value::Object(o)) => o
+            .get("absolute")
+            .or_else(|| o.get("default"))
+            .and_then(js_string)
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// The head tags of resolved metadata, one per line (the runtime's
+/// renderMetadataTags).
+pub(crate) fn render(
+    md: &Map<String, Value>,
+    templates: &Templates,
+    pathname: Option<&str>,
+) -> String {
+    let base = UrlBase {
+        base: md
+            .get("metadataBase")
+            .and_then(js_string)
+            .filter(|s| !s.is_empty()),
+        pathname,
+    };
+    let mut t = Tags(Vec::new());
+    if let Some(title) = str_of(md.get("title")).filter(|s| !s.is_empty()) {
+        let text = esc(title).replace("&quot;", "\"");
+        t.0.push(format!("<title>{text}</title>"));
+    }
+    t.meta("name", "description", md.get("description"));
+    t.meta("name", "application-name", md.get("applicationName"));
+    for a in to_array(md.get("authors")) {
+        if let Some(name) = a
+            .get("name")
+            .filter(|n| js_string(n).is_some_and(|s| !s.is_empty()))
+        {
+            t.meta("name", "author", Some(name));
+        }
+        if a.get("url")
+            .and_then(js_string)
+            .is_some_and(|s| !s.is_empty())
+        {
+            t.link(&[
+                ("rel", Some("author".into())),
+                ("href", Some(resolve_url(a.get("url"), &base))),
+            ]);
+        }
+    }
+    t.meta("name", "generator", md.get("generator"));
+    if md.get("keywords").is_some_and(|k| !k.is_null()) {
+        let words: Vec<String> = to_array(md.get("keywords"))
+            .into_iter()
+            .map(|k| js_string(k).unwrap_or_default())
+            .collect();
+        t.meta_str("name", "keywords", &words.join(","));
+    }
+    t.meta("name", "referrer", md.get("referrer"));
+    match md.get("themeColor") {
+        Some(Value::String(c)) => t.meta_str("name", "theme-color", c),
+        Some(Value::Array(list)) => {
+            for c in list {
+                let color = c.get("color").and_then(js_string).unwrap_or_default();
+                let media = c
+                    .get("media")
+                    .and_then(js_string)
+                    .filter(|m| !m.is_empty())
+                    .map(|m| format!(" media=\"{}\"", esc(&m)))
+                    .unwrap_or_default();
+                t.0.push(format!(
+                    "<meta name=\"theme-color\" content=\"{}\"{media}>",
+                    esc(&color)
+                ));
+            }
+        }
+        _ => {}
+    }
+    t.meta("name", "color-scheme", md.get("colorScheme"));
+    match md.get("viewport") {
+        Some(Value::Object(v)) => t.meta_str("name", "viewport", &viewport_string(v)),
+        Some(v @ Value::String(_)) => t.meta("name", "viewport", Some(v)),
+        _ => {}
+    }
+    t.meta("name", "creator", md.get("creator"));
+    t.meta("name", "publisher", md.get("publisher"));
+    if let Some(r) = md
+        .get("robots")
+        .filter(|r| !r.is_null() && r.as_str() != Some(""))
+    {
+        t.meta_str("name", "robots", &robots_string(r));
+        if let Some(g) = r.get("googleBot").filter(|g| !g.is_null()) {
+            t.meta_str("name", "googlebot", &robots_string(g));
+        }
+    }
+    if md
+        .get("manifest")
+        .and_then(js_string)
+        .is_some_and(|s| !s.is_empty())
+    {
+        t.link(&[
+            ("rel", Some("manifest".into())),
+            ("href", Some(resolve_url(md.get("manifest"), &base))),
+        ]);
+    }
+    if let Some(Value::Object(a)) = md.get("alternates") {
+        if a.get("canonical")
+            .and_then(js_string)
+            .is_some_and(|s| !s.is_empty())
+        {
+            t.link(&[
+                ("rel", Some("canonical".into())),
+                ("href", Some(resolve_url(a.get("canonical"), &base))),
+            ]);
+        }
+        for (field, attr) in [
+            ("languages", "hreflang"),
+            ("media", "media"),
+            ("types", "type"),
+        ] {
+            if let Some(Value::Object(m)) = a.get(field) {
+                for (k, url) in m {
+                    if js_string(url).is_some_and(|s| !s.is_empty()) {
+                        t.link(&[
+                            ("rel", Some("alternate".into())),
+                            (attr, Some(k.clone())),
+                            ("href", Some(resolve_url(Some(url), &base))),
+                        ]);
+                    }
+                }
+            }
+        }
+    }
+    for rel in ["archives", "assets", "bookmarks"] {
+        for u in to_array(md.get(rel)) {
+            t.link(&[
+                ("rel", Some(rel.into())),
+                ("href", Some(resolve_url(Some(u), &base))),
+            ]);
+        }
+    }
+    t.meta("name", "category", md.get("category"));
+    if let Some(Value::Object(it)) = md.get("itunes") {
+        let id = it.get("appId").and_then(js_string).unwrap_or_default();
+        let arg = it
+            .get("appArgument")
+            .and_then(js_string)
+            .filter(|a| !a.is_empty())
+            .map(|a| format!(", app-argument={a}"))
+            .unwrap_or_default();
+        t.meta_str("name", "apple-itunes-app", &format!("app-id={id}{arg}"));
+    }
+    if let Some(icons) = md.get("icons").filter(|i| !i.is_null()) {
+        render_icons(icons, &mut t);
+    }
+    if let Some(Value::Object(v)) = md.get("verification") {
+        for (k, name) in [
+            ("google", "google-site-verification"),
+            ("yahoo", "y_key"),
+            ("yandex", "yandex-verification"),
+            ("me", "me"),
+        ] {
+            for x in to_array(v.get(k)) {
+                t.meta("name", name, Some(x));
+            }
+        }
+        if let Some(Value::Object(other)) = v.get("other") {
+            for (k, vals) in other {
+                for x in to_array(Some(vals)) {
+                    t.meta("name", k, Some(x));
+                }
+            }
+        }
+    }
+    match md.get("appleWebApp") {
+        Some(Value::Bool(true)) => t.meta_str("name", "mobile-web-app-capable", "yes"),
+        Some(Value::Object(w)) => {
+            if w.get("capable") != Some(&Value::Bool(false)) {
+                t.meta_str("name", "mobile-web-app-capable", "yes");
+            }
+            t.meta("name", "apple-mobile-web-app-title", w.get("title"));
+            t.meta(
+                "name",
+                "apple-mobile-web-app-status-bar-style",
+                w.get("statusBarStyle"),
+            );
+            for img in to_array(w.get("startupImage")) {
+                t.link(&[
+                    ("rel", Some("apple-touch-startup-image".into())),
+                    ("href", Some(resolve_url(Some(img), &base))),
+                ]);
+            }
+        }
+        _ => {}
+    }
+    if let Some(Value::Object(f)) = md.get("formatDetection") {
+        let parts: Vec<String> = ["telephone", "date", "address", "email", "url"]
+            .iter()
+            .filter(|k| f.get(**k) == Some(&Value::Bool(false)))
+            .map(|k| format!("{k}=no"))
+            .collect();
+        if !parts.is_empty() {
+            t.meta_str("name", "format-detection", &parts.join(", "));
+        }
+    }
+    // An openGraph or twitter object without its own title takes the
+    // resolved top-level title; twitter takes openGraph's title and
+    // description first.
+    let top_title = str_of(md.get("title")).unwrap_or("").to_owned();
+    let mut og_title = String::new();
+    if let Some(Value::Object(og)) = md.get("openGraph") {
+        og_title = title_of(og.get("title"), templates.open_graph.as_deref());
+        if og_title.is_empty() {
+            og_title = top_title.clone();
+        }
+        render_open_graph(og, &base, &og_title, &mut t);
+    }
+    if let Some(Value::Object(tw)) = md.get("twitter") {
+        let mut title = title_of(tw.get("title"), templates.twitter.as_deref());
+        if title.is_empty() {
+            title = if og_title.is_empty() {
+                top_title.clone()
+            } else {
+                og_title.clone()
+            };
+        }
+        let description = tw
+            .get("description")
+            .filter(|d| js_string(d).is_some_and(|s| !s.is_empty()))
+            .or_else(|| md.get("openGraph").and_then(|o| o.get("description")));
+        render_twitter(tw, &base, &title, description, &mut t);
+    }
+    if let Some(Value::Object(links)) = md.get("appLinks") {
+        for (platform, entries) in links {
+            for entry in to_array(Some(entries)) {
+                if let Value::Object(e) = entry {
+                    for (k, v) in e {
+                        t.meta("property", &format!("al:{platform}:{k}"), Some(v));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(Value::Object(other)) = md.get("other") {
+        for (k, vals) in other {
+            for x in to_array(Some(vals)) {
+                t.meta("name", k, Some(x));
+            }
+        }
+    }
+    t.0.join("\n")
+}
+
+fn render_icons(icons: &Value, t: &mut Tags) {
+    let emit = |t: &mut Tags, list: Option<&Value>, rel: &str| {
+        for i in to_array(list) {
+            let (url, d) = match i {
+                Value::Object(o) => (o.get("url"), Some(o)),
+                other => (Some(other), None),
+            };
+            let field = |k: &str| d.and_then(|o| o.get(k)).and_then(js_string);
+            t.link(&[
+                (
+                    "rel",
+                    Some(field("rel").filter(|r| !r.is_empty()).unwrap_or(rel.into())),
+                ),
+                ("href", url.and_then(js_string)),
+                ("type", field("type")),
+                ("sizes", field("sizes")),
+                ("media", field("media")),
+                ("color", field("color")),
+                ("fetchpriority", field("fetchPriority")),
+            ]);
+        }
+    };
+    match icons {
+        Value::Object(o) if o.contains_key("url") && !o.contains_key("icon") => {
+            emit(t, Some(icons), "icon");
+        }
+        Value::Object(o) => {
+            emit(t, o.get("icon"), "icon");
+            emit(t, o.get("shortcut"), "shortcut icon");
+            emit(t, o.get("apple"), "apple-touch-icon");
+            emit(t, o.get("other"), "icon");
+        }
+        other => emit(t, Some(other), "icon"),
+    }
+}
+
+fn render_open_graph(og: &Map<String, Value>, base: &UrlBase<'_>, title: &str, t: &mut Tags) {
+    t.meta_str("property", "og:title", title);
+    t.meta("property", "og:description", og.get("description"));
+    t.meta_str("property", "og:url", &resolve_url(og.get("url"), base));
+    t.meta("property", "og:site_name", og.get("siteName"));
+    t.meta("property", "og:locale", og.get("locale"));
+    for l in to_array(og.get("alternateLocale")) {
+        t.meta("property", "og:locale:alternate", Some(l));
+    }
+    t.meta("property", "og:determiner", og.get("determiner"));
+    for img in image_list(og.get("images"), base) {
+        t.meta("property", "og:image", img.get("url"));
+        t.meta("property", "og:image:secure_url", img.get("secureUrl"));
+        t.meta("property", "og:image:type", img.get("type"));
+        t.meta("property", "og:image:width", img.get("width"));
+        t.meta("property", "og:image:height", img.get("height"));
+        t.meta("property", "og:image:alt", img.get("alt"));
+    }
+    for v in to_array(og.get("videos")) {
+        t.meta_str("property", "og:video", &resolve_url(v.get("url"), base));
+        t.meta("property", "og:video:type", v.get("type"));
+        t.meta("property", "og:video:width", v.get("width"));
+        t.meta("property", "og:video:height", v.get("height"));
+    }
+    for a in to_array(og.get("audio")) {
+        t.meta_str("property", "og:audio", &resolve_url(a.get("url"), base));
+        t.meta("property", "og:audio:type", a.get("type"));
+    }
+    t.meta("property", "og:type", og.get("type"));
+    match str_of(og.get("type")) {
+        Some("article") => {
+            t.meta(
+                "property",
+                "article:published_time",
+                og.get("publishedTime"),
+            );
+            t.meta("property", "article:modified_time", og.get("modifiedTime"));
+            t.meta(
+                "property",
+                "article:expiration_time",
+                og.get("expirationTime"),
+            );
+            for a in to_array(og.get("authors")) {
+                t.meta("property", "article:author", Some(a));
+            }
+            t.meta("property", "article:section", og.get("section"));
+            for tag in to_array(og.get("tags")) {
+                t.meta("property", "article:tag", Some(tag));
+            }
+        }
+        Some("profile") => {
+            t.meta("property", "profile:first_name", og.get("firstName"));
+            t.meta("property", "profile:last_name", og.get("lastName"));
+            t.meta("property", "profile:username", og.get("username"));
+            t.meta("property", "profile:gender", og.get("gender"));
+        }
+        _ => {}
+    }
+}
+
+fn render_twitter(
+    tw: &Map<String, Value>,
+    base: &UrlBase<'_>,
+    title: &str,
+    description: Option<&Value>,
+    t: &mut Tags,
+) {
+    let images = image_list(tw.get("images"), base);
+    let card = str_of(tw.get("card"))
+        .filter(|c| !c.is_empty())
+        .unwrap_or(if images.is_empty() {
+            "summary"
+        } else {
+            "summary_large_image"
+        });
+    t.meta_str("name", "twitter:card", card);
+    t.meta("name", "twitter:site", tw.get("site"));
+    t.meta("name", "twitter:site:id", tw.get("siteId"));
+    t.meta("name", "twitter:creator", tw.get("creator"));
+    t.meta("name", "twitter:creator:id", tw.get("creatorId"));
+    t.meta_str("name", "twitter:title", title);
+    t.meta("name", "twitter:description", description);
+    for img in &images {
+        t.meta("name", "twitter:image", img.get("url"));
+        t.meta("name", "twitter:image:alt", img.get("alt"));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn obj(v: Value) -> Map<String, Value> {
         v.as_object().unwrap().clone()
     }
 
-    #[test]
-    fn titles_take_the_nearest_layout_template() {
-        let root = obj(
-            serde_json::json!({"title": {"default": "Home", "template": "%s - Site"}, "description": "root"}),
-        );
-        let docs = obj(serde_json::json!({"title": {"template": "%s | Docs"}}));
-        let page = obj(serde_json::json!({"title": "Intro", "openGraph": {"title": "OG"}}));
-        let m = merge(&[root.clone(), docs, page]);
-        assert_eq!(m["title"], "Intro | Docs");
-        assert_eq!(m["description"], "root");
-        let m = merge(&[root.clone(), obj(serde_json::json!({"title": "About"}))]);
-        assert_eq!(m["title"], "About - Site");
-        let m = merge(std::slice::from_ref(&root));
-        assert_eq!(m["title"], "Home");
-        let m = merge(&[
-            root,
-            obj(serde_json::json!({"title": {"absolute": "Alone"}})),
-        ]);
-        assert_eq!(m["title"], "Alone");
+    fn resolve(chain: &[Value]) -> Merged {
+        let mut m = Merged::default();
+        for v in chain {
+            m.merge(&obj(v.clone()));
+        }
+        m
     }
 
     #[test]
-    fn renders_head_tags() {
-        let html = render(&obj(serde_json::json!({
+    fn titles_take_the_nearest_layout_template() {
+        let root =
+            json!({"title": {"default": "Home", "template": "%s - Site"}, "description": "root"});
+        let docs = json!({"title": {"template": "%s | Docs"}});
+        let page = json!({"title": "Intro", "openGraph": {"title": "OG"}});
+        let m = resolve(&[root.clone(), docs, page]);
+        assert_eq!(m.md["title"], "Intro | Docs");
+        assert_eq!(m.md["description"], "root");
+        assert_eq!(
+            resolve(&[root.clone(), json!({"title": "About"})]).md["title"],
+            "About - Site"
+        );
+        assert_eq!(resolve(std::slice::from_ref(&root)).md["title"], "Home");
+        let alone = resolve(&[root, json!({"title": {"absolute": "Alone"}})]);
+        assert_eq!(alone.md["title"], "Alone");
+    }
+
+    /// The tags of the runtime's renderMetadataTags, in its order.
+    #[test]
+    fn renders_every_key_as_the_runtime_does() {
+        let md = obj(json!({
+            "metadataBase": "https://example.com/docs",
             "title": "A & B",
             "description": "d",
+            "applicationName": "App",
+            "authors": [{"name": "Ann", "url": "/ann"}],
             "keywords": ["x", "y"],
-            "robots": {"index": false, "follow": true},
-            "openGraph": {"title": "OG", "images": [{"url": "/a.png"}, "/b.png"]},
-            "alternates": {"canonical": "https://example.com/a"}
-        })));
-        assert!(html.contains("<title>A &amp; B</title>"), "{html}");
-        assert!(
-            html.contains("<meta name=\"keywords\" content=\"x, y\">"),
-            "{html}"
+            "themeColor": [{"media": "(prefers-color-scheme: dark)", "color": "#000"}],
+            "viewport": {"width": "device-width", "initialScale": 1},
+            "robots": {"index": false, "follow": true, "googleBot": {"index": true, "max-snippet": -1}},
+            "manifest": "/manifest.webmanifest",
+            "alternates": {"canonical": "./", "languages": {"de": "/de"}},
+            "icons": {"icon": [{"url": "/icon.png", "sizes": "32x32"}], "apple": "/apple.png"},
+            "verification": {"google": "g", "other": {"me": ["a", "b"]}},
+            "appleWebApp": {"title": "T", "statusBarStyle": "black"},
+            "formatDetection": {"telephone": false},
+            "openGraph": {"images": [{"url": "/og.png", "width": 1200, "alt": "Card"}]},
+            "twitter": {"site": "@s"},
+            "other": {"custom": 1}
+        }));
+        let html = render(&md, &Templates::default(), Some("/guide/"));
+        let lines: Vec<&str> = html.lines().collect();
+        assert_eq!(lines[0], "<title>A &amp; B</title>");
+        for want in [
+            "<meta name=\"application-name\" content=\"App\">",
+            "<meta name=\"author\" content=\"Ann\">",
+            "<link rel=\"author\" href=\"https://example.com/docs/ann\">",
+            "<meta name=\"keywords\" content=\"x,y\">",
+            "<meta name=\"theme-color\" content=\"#000\" media=\"(prefers-color-scheme: dark)\">",
+            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
+            "<meta name=\"robots\" content=\"noindex, follow\">",
+            "<meta name=\"googlebot\" content=\"index, max-snippet:-1\">",
+            "<link rel=\"manifest\" href=\"https://example.com/docs/manifest.webmanifest\">",
+            "<link rel=\"canonical\" href=\"https://example.com/docs/guide\">",
+            "<link rel=\"alternate\" hreflang=\"de\" href=\"https://example.com/docs/de\">",
+            "<link rel=\"icon\" href=\"/icon.png\" sizes=\"32x32\">",
+            "<link rel=\"apple-touch-icon\" href=\"/apple.png\">",
+            "<meta name=\"google-site-verification\" content=\"g\">",
+            "<meta name=\"me\" content=\"b\">",
+            "<meta name=\"mobile-web-app-capable\" content=\"yes\">",
+            "<meta name=\"apple-mobile-web-app-status-bar-style\" content=\"black\">",
+            "<meta name=\"format-detection\" content=\"telephone=no\">",
+            "<meta property=\"og:title\" content=\"A &amp; B\">",
+            "<meta property=\"og:image\" content=\"https://example.com/docs/og.png\">",
+            "<meta property=\"og:image:width\" content=\"1200\">",
+            "<meta property=\"og:image:alt\" content=\"Card\">",
+            "<meta name=\"twitter:card\" content=\"summary\">",
+            "<meta name=\"twitter:title\" content=\"A &amp; B\">",
+            "<meta name=\"custom\" content=\"1\">",
+        ] {
+            assert!(lines.contains(&want), "{want}\n{html}");
+        }
+        let pos = |s: &str| lines.iter().position(|l| l.contains(s)).unwrap();
+        assert!(pos("description") < pos("keywords"));
+        assert!(pos("og:title") < pos("twitter:card"));
+    }
+
+    #[test]
+    fn convention_images_fill_params_and_feed_twitter() {
+        let files = obj(json!({
+            "openGraph": {"images": [{"url": "/blog/[slug]/opengraph-image.png", "width": 1200}]}
+        }));
+        let filled = fill_params(&files, &json!({"slug": "alpha"}));
+        assert_eq!(
+            filled["openGraph"]["images"][0]["url"],
+            "/blog/alpha/opengraph-image.png"
         );
-        assert!(
-            html.contains("<meta name=\"robots\" content=\"noindex, follow\">"),
-            "{html}"
+        let mut m = resolve(&[json!({"title": "Post"})]);
+        m.merge_files(&filled, None);
+        m.feed_twitter();
+        assert_eq!(m.md["twitter"]["card"], "summary_large_image");
+        assert_eq!(
+            m.md["twitter"]["images"][0]["url"],
+            "/blog/alpha/opengraph-image.png"
         );
-        assert!(
-            html.contains("<meta property=\"og:image\" content=\"/b.png\">"),
-            "{html}"
-        );
-        assert!(
-            html.contains("<link rel=\"canonical\" href=\"https://example.com/a\">"),
-            "{html}"
-        );
+        // A segment's own images win over its files.
+        let own = obj(json!({"openGraph": {"images": "/own.png"}}));
+        let mut m = Merged::default();
+        m.merge(&own);
+        m.merge_files(&filled, Some(&own));
+        assert_eq!(m.md["openGraph"]["images"], "/own.png");
+    }
+
+    #[test]
+    fn segments_put_files_at_their_level() {
+        let pages = PathBuf::from("/p/src/pages");
+        let mut files = MetaFiles {
+            pages_dir: pages.clone(),
+            by_dir: BTreeMap::new(),
+        };
+        files.by_dir.insert("".into(), obj(json!({"a": 1})));
+        files
+            .by_dir
+            .insert("blog/[slug]".into(), obj(json!({"b": 1})));
+        let page = Page {
+            route: "/blog/alpha/".into(),
+            slug: "x".into(),
+            source: pages.join("blog/[slug].tsx"),
+            layouts: vec![
+                pages.join("_layout.tsx"),
+                pages.join("(g)/blog/_layout.tsx"),
+            ],
+            html_file: "blog/alpha/index.html".into(),
+            props: None,
+            pattern: Some("/blog/[slug]".into()),
+        };
+        let segs = segments(&page, Some(&files));
+        let shape: Vec<(bool, bool)> = segs
+            .iter()
+            .map(|s| (s.module.is_some(), s.files.is_some()))
+            .collect();
+        assert_eq!(shape, [(true, true), (true, false), (true, true)]);
+        assert_eq!(url_dir(&pages, &pages.join("(g)/blog")), "blog");
     }
 }

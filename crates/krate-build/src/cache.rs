@@ -93,6 +93,9 @@ pub struct DiskCache {
     markdown: Arc<MarkdownEnv>,
     builtin_inputs: Mutex<BTreeMap<String, BTreeSet<String>>>,
     stats: Mutex<Stats>,
+    /// Build state outside the page's inputs that its record depends on
+    /// (what metadata route images contribute to heads).
+    page_salt: Mutex<String>,
 }
 
 /// The digest of a file's contents (None when it cannot be read).
@@ -164,6 +167,7 @@ impl DiskCache {
             markdown,
             builtin_inputs: Mutex::default(),
             stats: Mutex::default(),
+            page_salt: Mutex::default(),
         }
     }
 
@@ -226,10 +230,16 @@ impl DiskCache {
 
     fn page_key(&self, page: &Page) -> String {
         digest_str(&format!(
-            "{}\n{}",
+            "{}\n{}\n{}",
             self.compiler,
+            self.page_salt.lock().expect("page salt"),
             serde_json::to_string(page).unwrap_or_default()
         ))
+    }
+
+    /// Sets the build state every page record depends on.
+    pub fn set_page_salt(&self, salt: String) {
+        *self.page_salt.lock().expect("page salt") = salt;
     }
 
     fn content_digest(&self, reads: &Reads) -> String {

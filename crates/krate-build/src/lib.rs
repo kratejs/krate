@@ -35,7 +35,9 @@ pub mod goapi;
 pub mod icons;
 pub mod images;
 pub mod markdown;
+pub mod metaroutes;
 pub mod net;
+pub mod ogimage;
 pub mod pagefind;
 pub mod plugins;
 pub mod precompress;
@@ -583,6 +585,18 @@ impl Builder {
             body_end: BTreeMap::new(),
             plugins: plugin_run.clone(),
         });
+        // Metadata routes, before the pages: their heads take the images.
+        let t = Instant::now();
+        let meta = self.metadata_routes(&planned, &app);
+        diagnostics.extend(meta.diagnostics);
+        write_plugin_files(&staging, meta.files)?;
+        if !meta.meta.by_dir.is_empty() {
+            if let Some(c) = &build_cache {
+                c.set_page_salt(serde_json::to_string(&meta.meta.by_dir).unwrap_or_default());
+            }
+            app.meta_files = Some(Arc::new(meta.meta));
+        }
+        timings.push(("metadata-routes", t.elapsed()));
         if let Some(run) = plugin_run.as_ref().filter(|r| r.host.has("AfterParse")) {
             let t = Instant::now();
             after_parse(run, &planned, &mut app);
@@ -1500,6 +1514,96 @@ impl Builder {
         out
     }
 
+    /// The metadata routes of the pages directory, built into the staged
+    /// output; the param sets of dynamic pages come from the plan.
+    fn metadata_routes(&self, planned: &[PlannedPage], app: &AppConfig) -> metaroutes::Built {
+        let mut page_params: BTreeMap<String, Vec<serde_json::Map<String, serde_json::Value>>> =
+            BTreeMap::new();
+        for p in planned {
+            let (Some(pattern), Some(props)) = (&p.page.pattern, &p.page.props) else {
+                continue;
+            };
+            let Some(params) = serde_json::from_str::<serde_json::Value>(props)
+                .ok()
+                .and_then(|v| v.get("params").and_then(|p| p.as_object().cloned()))
+            else {
+                continue;
+            };
+            // The fallback template's placeholder params are not a set.
+            if p.rank != 1 {
+                continue;
+            }
+            page_params
+                .entry(pattern.trim_matches('/').to_owned())
+                .or_default()
+                .push(params);
+        }
+        metaroutes::build(&metaroutes::Context {
+            root: &self.root,
+            pages_dir: &app.pages_dir,
+            runtime_dist: &app.runtime_dist,
+            base_path: &app.base_path,
+            env: &app.script_env,
+            app,
+            page_params: &page_params,
+        })
+    }
+
+    /// Whether a sitemap.ts or robots.ts at the site root (Go's
+    /// conventionFile: the pages directory or a root route group) writes
+    /// the file, so the sitemap or robots plugin and config do not. Says
+    /// so (KR7133) when the plugin or config would have.
+    fn metadata_file_wins(
+        &self,
+        kind: metaroutes::Kind,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> bool {
+        let Some(file) = metaroutes::find(&self.pages_dir())
+            .into_iter()
+            .find(|f| f.kind == kind && f.url_dir.is_empty())
+        else {
+            return false;
+        };
+        let cfg = &self.config;
+        let has_plugin = |n: &str| cfg.plugins.iter().any(|p| p.name == n);
+        let (would_run, out, source) = match kind {
+            metaroutes::Kind::Sitemap => (
+                !cfg.seo.base_url.is_empty() || has_plugin("sitemap"),
+                "sitemap.xml",
+                "the sitemap plugin",
+            ),
+            _ => (
+                has_plugin("robots")
+                    || !cfg.robots.allow.is_empty()
+                    || !cfg.robots.disallow.is_empty()
+                    || !cfg.robots.sitemap.is_empty()
+                    || !cfg.seo.base_url.is_empty(),
+                "robots.txt",
+                "the robots plugin and the robots config",
+            ),
+        };
+        if would_run {
+            let name = file
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "{name} defines {out}, so {source} did not write it"
+                ))
+                .with_code("KR7133")
+                .with_severity(Severity::Warning)
+                .with_span(self.rel(&file.path), 0, 0)
+                .with_hint(format!(
+                    "remove {name} or the plugin/config to silence this"
+                )),
+            );
+        }
+        true
+    }
+
     fn write_site_files(
         &self,
         out: &Path,
@@ -1528,7 +1632,9 @@ impl Builder {
             })
             .collect();
         // A file in public/ is the site's own and wins.
-        if !public_files.iter().any(|f| f == "sitemap.xml") {
+        if !public_files.iter().any(|f| f == "sitemap.xml")
+            && !self.metadata_file_wins(metaroutes::Kind::Sitemap, diagnostics)
+        {
             match site::sitemap(&self.config, &site_routes, &today) {
                 Ok(Some(xml)) => write("sitemap.xml", &xml)?,
                 Ok(None) => {}
@@ -1536,6 +1642,7 @@ impl Builder {
             }
         }
         if !public_files.iter().any(|f| f == "robots.txt")
+            && !self.metadata_file_wins(metaroutes::Kind::Robots, diagnostics)
             && let Some(txt) = site::robots(&self.config)
         {
             write("robots.txt", &txt)?;

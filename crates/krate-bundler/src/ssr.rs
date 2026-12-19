@@ -270,9 +270,20 @@ pub(crate) fn run_node(
 /// kills the group when the command exits or at the deadline, and waits
 /// for its stderr a bounded time.
 pub(crate) fn run_bounded(
+    cmd: Command,
+    cwd: &std::path::Path,
+    limit: Duration,
+) -> Result<(), String> {
+    run_bounded_env(cmd, cwd, limit, &BTreeMap::new())
+}
+
+/// [`run_bounded`] with `env` added to the minimal environment (the
+/// project's `process.env` for build-time module evaluation).
+pub(crate) fn run_bounded_env(
     mut cmd: Command,
     cwd: &std::path::Path,
     limit: Duration,
+    env: &BTreeMap<String, String>,
 ) -> Result<(), String> {
     cmd.current_dir(cwd)
         .env_clear()
@@ -285,6 +296,7 @@ pub(crate) fn run_bounded(
             cmd.env(k, v);
         }
     }
+    cmd.envs(env);
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd.spawn().map_err(|e| format!("node: {e}"))?;

@@ -116,6 +116,9 @@ pub struct AppConfig {
     /// The `process.env` of build-time JavaScript (generateStaticParams):
     /// the shell overlaid with the project's .env values, the shell winning.
     pub script_env: BTreeMap<String, String>,
+    /// What metadata route files (opengraph-image, twitter-image)
+    /// contribute to the metadata of the pages below them.
+    pub meta_files: Option<Arc<crate::metadata::MetaFiles>>,
 }
 
 impl AppConfig {
@@ -152,6 +155,7 @@ impl AppConfig {
             pages: None,
             env_defines: Default::default(),
             script_env: Default::default(),
+            meta_files: None,
             hooks: None,
             publish: true,
             base_path: String::new(),
@@ -705,8 +709,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                 &ctx,
                 &tiers,
                 &compiler,
-                cfg.hooks.as_deref(),
-                cfg.hosts.as_deref(),
+                cfg,
                 loading_module(&p.source, &cfg.pages_dir).as_deref(),
             );
             if let Some(cache) = &cfg.cache
@@ -1427,10 +1430,11 @@ fn compile_page(
     ctx: &IrContext,
     tiers: &TierAnalyzer,
     compiler: &ClientCompiler,
-    hooks: Option<&dyn PageHooks>,
-    hosts: Option<&dyn crate::sources::HostProvider>,
+    cfg: &AppConfig,
     loading: Option<&Path>,
 ) -> CompiledPage {
+    let hooks = cfg.hooks.as_deref();
+    let hosts = cfg.hosts.as_deref();
     let mut diagnostics = Vec::new();
     let host_modules = hosts.map(|h| h.for_page(&page.html_file));
     let is_host = |spec: &str| hosts.is_some_and(|h| h.specifiers().contains(&spec));
@@ -1890,19 +1894,21 @@ fn compile_page(
     let _ = island_id;
     // The metadata of the layouts and the page: below the page's own
     // <Head>, above its layouts'.
-    let chain: Vec<&Path> = page
-        .layouts
-        .iter()
-        .map(PathBuf::as_path)
-        .chain(std::iter::once(page.source.as_path()))
-        .collect();
     let params = page
         .props
         .as_deref()
         .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
         .and_then(|p| p.get("params").cloned())
         .unwrap_or_else(|| serde_json::json!({}));
-    if let Some(meta) = crate::metadata::head_part(&chain, &params, tiers, compiler, hosts) {
+    if let Some(meta) = crate::metadata::head_part(
+        page,
+        &params,
+        cfg.meta_files.as_deref(),
+        tiers,
+        compiler,
+        hosts,
+        &cfg.script_env,
+    ) {
         heads.insert(heads.len().min(1), meta);
         head = heads.concat();
     }
