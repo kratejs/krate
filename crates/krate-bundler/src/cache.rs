@@ -46,7 +46,7 @@ pub trait BuildCache: Send + Sync + Debug {
 /// the same code for every build of one compiler.
 pub fn request_key(req: &BundleRequest) -> String {
     let text = format!(
-        "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{}\n{}\n{}\n{}{}{}{:?}\n{}",
+        "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{}\n{}\n{}\n{}{}{}{:?}\n{}\n{}",
         req.entries
             .iter()
             .map(|e| (&e.name, &e.module))
@@ -69,10 +69,27 @@ pub fn request_key(req: &BundleRequest) -> String {
         req.contexts.is_some(),
         req.served,
         req.transform_key,
+        req.single_file,
     );
     use sha2::Digest as _;
     sha2::Sha256::digest(text.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A one-file bundle (the portable server) and a code-split one of the
+    /// same request are different outputs.
+    #[test]
+    fn single_file_is_part_of_the_key() {
+        let mut req =
+            BundleRequest::new(crate::bundler::Platform::Node, std::path::Path::new("/p"));
+        let split = request_key(&req);
+        req.single_file = true;
+        assert_ne!(request_key(&req), split);
+    }
 }
