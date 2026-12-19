@@ -1823,7 +1823,7 @@ Method:
   - Lost events still drop every page; a new Go API route (none before)
     restarts the dev server to start the host.
 
-### Stage 11: Plugins (JS + WASM), Quality Checks, Deploy & Media (Met but scene3d)
+### Stage 11: Plugins (JS + WASM), Quality Checks, Deploy & Media (Met)
 - **Crates and layout:** `krate-build` (`plugins/`, `check/`, `deploy/`),
   `krate-jseval` (`Session`), `krate-tools` (`fix/`), `krate-cli`
   (`check`, `fix`, `deploy`). Plugins, checks and deploy sit in
@@ -1976,12 +1976,33 @@ Method:
     bytes; see scripts/semantic-compare.mjs): Go against krate-rs passes
     12/12 with Rust smaller on every stage. It found that pages loading
     no script kept hydration markers (now dropped).
-  - Not ported: scene3d (Go's internal/scene3d with its matc material
-    compiler, about 3,400 lines without tests: a build-time optimisation
-    of `@krate/3d` scenes; without it the runtime Canvas renders them).
-    Approach: run the analysis on the AST document (encode, rewrite each
-    `<Canvas>`, astprint) where the client compiler prepares a module
-    that mentions `@krate/3d`.
+  - scene3d (done 2026-12-19, `krate-bundler/src/scene3d`): both of Go's
+    passes run where the client compiler prepares a project module that
+    mentions `@krate/3d` or `@krate/three` (`ClientCompiler::prepare`).
+    They work on the oxc AST with semantic symbols (a module const folds
+    only where the reference resolves to it, so shadowing is exact rather
+    than Go's name-based guess) and edit the source text, keeping every
+    line where it was. `@krate/3d`: a fully understood `<Canvas>` becomes
+    `<K3dCanvas setup={...}/>` (folded world matrices, instancing,
+    effects for reactive props, calibrated lights, controls); the rest
+    stays on the runtime path with KR8701; a missing or mismatched
+    `filament` package is KR8702. `@krate/three`: static parts become
+    `<K3CompiledScene build={...}/>`. `<shaderMaterial>` sources go to
+    Filament's matc (`scene3d::matc`: `KRATE_FILAMENT_MATC`, the cached
+    `~/.krate/tools/filament/<version>/bin/matc`, else a download by
+    `krate_build::filament` unless `KRATE_OFFLINE=1`) into
+    `.krate/cache/3d/<version>`; engine files and `.filamat`s publish
+    under `/assets/3d` as Go. Modules that mention a 3D package skip the
+    module cache (they register assets and warnings while preparing).
+    Checks: 52 unit tests (Go's scene3d, three and shader cases, plus
+    output parse and line-count checks, matc resolve/compile, runtime
+    calibration and color table), the tar extractor test; Go and
+    krate-rs on Go's scene3d fixture produce the same setup calls, the
+    same asset set and the same custom `.filamat` hash (identical `.mat`
+    bytes), one KR8701 on the fallback page; Go's Chromium scenario
+    (browser_scene3d.mjs, noshader) passes on krate-rs output: engine
+    loads from /assets/3d, renders, picks the sphere, the signal rotates
+    it. The real-matc shader page was not run (no matc here).
 - **Dependencies added:** `scraper` (already a dev-dependency; now the
   checks' HTML5 parser), `krate-jseval` and `oxc_resolver` in krate-build.
   `ab_glyph` (with `ab_glyph_rasterizer`, `owned_ttf_parser` and
@@ -2172,7 +2193,7 @@ Method:
      internal/ogimage (Stage 11).
   4. Done (2026-12-18, Stage 9 portable server): serverless deploy
      output and Go's portable Node `server.mjs`.
-  5. scene3d (Stage 11, not ported; approach recorded there).
+  5. Done (2026-12-19): scene3d (Stage 11).
   6. Plugins in dev builds; the CLI's types, typecheck and upgrade
      commands (the MCP tools exist). Done (2026-12-19): inspect's
      dependency lists and the info/doctor/inspect/init differences.
