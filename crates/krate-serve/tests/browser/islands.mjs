@@ -29,6 +29,18 @@ try {
   out.stepper = await page.textContent('#stepper');
   out.kept = await page.evaluate(() => ['#stepper', '#badge'].every((s) => document.querySelector(s)?.__kServer === 1));
   out.badge = await page.textContent('#badge');
+  // The Krate island hydrates its server markup; its server children keep
+  // their nodes and the island in them its state across a fold.
+  await page.click('#count');
+  await page.waitForFunction(() => document.querySelector('#count')?.textContent === 'count 8', null, { timeout: 5000 }).catch(() => {});
+  out.count = await page.textContent('#count');
+  await page.click('#inner');
+  await page.click('#inner');
+  await page.click('#fold');
+  await page.click('#fold');
+  await page.waitForSelector('#inner');
+  out.inner = await page.textContent('#inner');
+  out.kept = out.kept && (await page.evaluate(() => ['#count', '#note', '#inner'].every((s) => document.querySelector(s)?.__kServer === 1)));
 } finally {
   await browser.close();
 }

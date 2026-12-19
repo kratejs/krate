@@ -1,5 +1,5 @@
 //! Islands of an async page rendered per request: the server bundle
-//! carries the Preact islands and their renderer, so each request's
+//! carries the Krate and Preact islands and their renderers, so each request's
 //! hosts come with server markup (`data-ssr`), and in a browser
 //! (`KRATE_BROWSER`) the islands hydrate that markup.
 
@@ -35,14 +35,32 @@ export function Stepper({ id, start }) {
     );
     write(
         root,
+        "src/components/Counter.tsx",
+        r#"import { createSignal } from '@krate/runtime';
+export function Counter({ start, children }: { start: number; children?: unknown }) {
+  const [n, setN] = createSignal(start);
+  const [open, setOpen] = createSignal(true);
+  return <section>
+    <button id="count" onClick={() => setN(n() + 1)}>{'count ' + n()}</button>
+    <button id="fold" onClick={() => setOpen(!open())}>fold</button>
+    {open() ? <div id="kids">{children}</div> : null}
+  </section>;
+}
+"#,
+    );
+    write(
+        root,
         "src/pages/live.tsx",
         r#"import { Badge, Stepper } from 'ui-lib';
+import { Counter } from '../components/Counter';
 import { headers } from '@krate/runtime/server';
 export const dynamic = 'force-dynamic';
+async function Note({ n }: { n: number }) { await Promise.resolve(); return <p id="note">note {n}</p>; }
 export default async function Live() {
   const h = await headers();
   const n = Number(h.get('x-start') || '7');
-  return <main><h1>Live</h1><Badge id="badge" label={'start ' + n} /><Stepper id="stepper" start={n} /></main>;
+  return <main><h1>Live</h1><Badge id="badge" label={'start ' + n} /><Stepper id="stepper" start={n} />
+    <Counter start={n}><Note n={n} /><Stepper id="inner" start={n} /></Counter></main>;
 }
 "#,
     );
@@ -80,6 +98,16 @@ async fn request_time_islands_render_on_the_server_and_hydrate() {
         "{t}"
     );
     assert!(t.contains("<button id=\"stepper\">step 41</button>"), "{t}");
+    // The Krate island is rendered per request too, its server children in
+    // its slot with the Preact island in them.
+    assert!(t.contains("<button id=\"count\">count 41</button>"), "{t}");
+    assert!(
+        t.contains(
+            "<div id=\"kids\"><krate-children style=\"display:contents\"><p id=\"note\">note 41</p>"
+        ),
+        "{t}"
+    );
+    assert!(t.contains("<button id=\"inner\">step 41</button>"), "{t}");
 
     if let Ok(engines) = std::env::var("KRATE_BROWSER") {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/islands.mjs");
@@ -98,7 +126,9 @@ async fn request_time_islands_render_on_the_server_and_hydrate() {
             );
             let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
             assert_eq!(v["errors"], serde_json::json!([]), "{v}");
-            assert_eq!(v["ssr"], 2, "{v}");
+            assert_eq!(v["ssr"], 4, "{v}");
+            assert_eq!(v["count"], "count 8", "{v}");
+            assert_eq!(v["inner"], "step 9", "{v}");
             assert_eq!(v["badge"], "start 7", "{v}");
             assert_eq!(v["stepper"], "step 8", "{v}");
             assert_eq!(v["kept"], true, "{v}");

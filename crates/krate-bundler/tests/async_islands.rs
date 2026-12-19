@@ -344,7 +344,7 @@ fn async_page_islands_get_awaited_props_and_server_markup() {
     let live = String::from_utf8_lossy(&run.stdout);
     assert_eq!(self::caps(&live).len(), 9, "{live}");
     assert!(!live.contains("Hi </script>"), "{live}");
-    // Rendered per request, the Preact and React islands come with their
+    // Rendered per request, the islands come with their
     // server markup (the bundle carries them and their renderers), so the
     // browser hydrates them as on a prerendered page.
     for want in [
@@ -355,10 +355,10 @@ fn async_page_islands_get_awaited_props_and_server_markup() {
     ] {
         assert!(live.contains(want), "{want}: {live}");
     }
-    // Krate islands still mount in the browser: their server markup comes
-    // from krate-ir at build time only. The Preact island in a Krate
-    // island's server children is rendered with them.
-    assert_eq!(live.matches(" data-ssr=\"\"").count(), 6, "{live}");
+    // Krate islands are rendered per request too (the server runtime,
+    // their server children in their slot), so every host has markup.
+    assert_eq!(live.matches(" data-ssr=\"\"").count(), 9, "{live}");
+    assert!(live.contains("<output id=\"count\">n=3</output><krate-children style=\"display:contents\"><krate-island"), "{live}");
     // The React island names the identifierPrefix it rendered with.
     assert!(live.contains("data-id-prefix=\""), "{live}");
     // Krate code reached by the server render stays the server renderer's:

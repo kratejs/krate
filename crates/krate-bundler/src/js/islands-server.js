@@ -99,14 +99,14 @@ export function island(id, tier, props, schedule, children) {
   if (schedule) head.s = schedule;
   const safe = String(id).replace(/[^0-9a-f]/g, '');
   const open = `<krate-island data-island="${safe}" style="display:contents" data-krate-cap="${attrJSON(head)}"`;
+  // Without server markup the children still go in the host, for the
+  // island to place in the browser.
+  const bare = () => (children ? [{ __raw: open + SLOT_OPEN }, children(), { __raw: SLOT_CLOSE }] : { __raw: open + '></krate-island>' });
   const render = renderers && renderers[id];
-  if (!render) {
-    if (!children) return { __raw: open + '></krate-island>' };
-    return [{ __raw: open + SLOT_OPEN }, children(), { __raw: SLOT_CLOSE }];
-  }
+  if (!render) return bare();
   const n = ordinal(id);
   const host = (r) => {
-    if (!r || typeof r.html !== 'string') return { __raw: open + '></krate-island>' };
+    if (!r || typeof r.html !== 'string') return bare();
     const prefix = r.prefix ? ` data-id-prefix="${String(r.prefix).replace(/[^0-9a-zA-Z_-]/g, '')}"` : '';
     return { __raw: `${open} data-ssr=""${prefix}>${r.html}</krate-island>` };
   };
@@ -115,7 +115,7 @@ export function island(id, tier, props, schedule, children) {
     return host(null);
   };
   try {
-    const r = render(cap, n);
+    const r = render(cap, n, children);
     return r && typeof r.then === 'function' ? r.then(host, fail) : host(r);
   } catch (e) {
     return fail(e);

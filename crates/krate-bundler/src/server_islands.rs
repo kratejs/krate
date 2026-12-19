@@ -180,9 +180,7 @@ pub(crate) fn server_request(
                 req.virtual_modules.insert(path.clone(), code.clone());
             }
             for i in &a.islands {
-                if matches!(i.tier, Tier::Preact | Tier::React) {
-                    islands.entry(i.id.clone()).or_insert(i);
-                }
+                islands.entry(i.id.clone()).or_insert(i);
             }
         }
     }
@@ -205,6 +203,12 @@ pub(crate) fn server_request(
         "import {{ renderToString }} from \"react-dom/server\";\nimport {{ islandTree }} from {:?};\nexport const renderers = {{\n",
         crate::react_ssr::TREE_SPECIFIER
     );
+    // Krate islands render with the server runtime, in the page's context;
+    // their server children come first, into the slot.
+    let mut krate = String::from(
+        "import { jsx, renderToStringAsync } from \"@krate/runtime/server\";\nconst SLOT = '<krate-children style=\"display:contents\">';\nasync function render(K, props, children) {\n  const slot = children ? SLOT + (await renderToStringAsync(children())) + '</krate-children>' : null;\n  let html = await renderToStringAsync(jsx(K, { ...props, __slot: slot && { __raw: slot } }));\n  if (slot && !html.includes(slot)) html += slot.replace('<krate-children ', '<krate-children hidden ');\n  return { html };\n}\nexport const renderers = {\n",
+    );
+    let mut imports_k = String::new();
     let mut imports_p = String::new();
     let mut imports_r = String::new();
     let mut ids = ServerIslandContexts {
@@ -217,7 +221,12 @@ pub(crate) fn server_request(
         let module = format!("krate:island/{id}.tsx");
         req.virtual_modules
             .insert(module.clone(), island.source.clone());
-        if island.tier == Tier::Preact {
+        if island.tier == Tier::Krate {
+            imports_k.push_str(&format!("import I{n} from {module:?};\n"));
+            krate.push_str(&format!(
+                "  {id:?}: (props, n, children) => render(I{n}, props, children),\n"
+            ));
+        } else if island.tier == Tier::Preact {
             imports_p.push_str(&format!("import I{n} from {module:?};\n"));
             // Preact's useId mask: the island id and the use's ordinal, as
             // the client derives it (data-id-prefix past the first use).
@@ -239,11 +248,20 @@ pub(crate) fn server_request(
             ids.react.insert(module);
         }
     }
+    krate.push_str("};\n");
     preact.push_str("};\n");
     react.push_str("};\n");
     req.virtual_modules.insert(
         "krate:island-renderers".into(),
-        "import { renderers as P } from \"krate:island-renderers-preact\";\nimport { renderers as R } from \"krate:island-renderers-react\";\nexport const renderers = { ...P, ...R };\n".into(),
+        "import { renderers as K } from \"krate:island-renderers-krate\";\nimport { renderers as P } from \"krate:island-renderers-preact\";\nimport { renderers as R } from \"krate:island-renderers-react\";\nexport const renderers = { ...K, ...P, ...R };\n".into(),
+    );
+    req.virtual_modules.insert(
+        "krate:island-renderers-krate".into(),
+        if imports_k.is_empty() {
+            "export const renderers = {};\n".into()
+        } else {
+            format!("{imports_k}{krate}")
+        },
     );
     req.virtual_modules.insert(
         "krate:island-renderers-preact".into(),
@@ -869,7 +887,18 @@ impl PagePrerender<'_> {
         });
         if island.tier == Tier::Krate {
             match self.render_krate(&island, &cap, &key, slot.as_deref()) {
-                Ok((html, ids)) => {
+                Ok((mut html, ids)) => {
+                    // Server children the island does not show yet wait,
+                    // hidden, in its host.
+                    if let Some(slot) = &slot
+                        && !html.contains("<krate-children ")
+                    {
+                        html.push_str(&slot.replacen(
+                            "<krate-children ",
+                            "<krate-children hidden ",
+                            1,
+                        ));
+                    }
                     if let Some(ids) = ids {
                         out.insert(
                             "i".into(),
