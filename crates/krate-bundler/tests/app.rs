@@ -808,6 +808,12 @@ export default function P() {
             .collect::<Vec<_>>()
     };
     assert_eq!(shipped("lean-counter", counter), Vec::<&str>::new());
+    // Comments and strings that name the features change nothing.
+    let wordy = counter.replace(
+        "return <main>",
+        "// a ref, the value, checked, persist it, onChange, useRef\n  const note = 'value ref checked persist onChange defaultValue';\n  return <main title={note}>",
+    );
+    assert_eq!(shipped("lean-wordy", &wordy), Vec::<&str>::new());
     let with_ref = counter.replace("<p id=\"n\">", "<p id=\"n\" ref={(e) => console.log(e)}>");
     assert_eq!(shipped("lean-ref", &with_ref), ["refs"]);
     let with_field = counter.replace(

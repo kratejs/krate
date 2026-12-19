@@ -67,66 +67,185 @@ impl Feature {
         }
     }
 
-    /// Whether code may use the feature (conservative: a word that names
-    /// it anywhere counts).
-    fn used_by(self, text: &str) -> bool {
+    /// Whether code that has these names may use the feature. Only names
+    /// of the parsed code count (property keys, JSX attribute and member
+    /// names, identifiers), never comments or string contents.
+    fn used_by_names(self, n: &Names) -> bool {
+        let ident = |f: &dyn Fn(&str) -> bool| n.idents.iter().any(|s| f(s));
+        let key = |f: &dyn Fn(&str) -> bool| n.keys.iter().any(|s| f(s));
+        let named = |f: &dyn Fn(&str) -> bool| ident(f) || key(f);
         match self {
-            Feature::Persist => text.contains("persist") || text.contains("Persist"),
+            Feature::Persist => {
+                named(&|s| s.contains("persist") || s.contains("Persist"))
+                    || ident(&|s| self.exports().contains(&s))
+            }
             Feature::Refs => {
-                has_word(text, "ref")
-                    || has_word(text, "refs")
-                    || ends_word(text, "Ref")
-                    || text.contains("withStatus")
-                    || text.contains("krateSpread")
-                    || text.contains("imperativeHandle")
+                key(&|s| s == "ref" || s == "refs")
+                    || named(&|s| s.ends_with("Ref"))
+                    || ident(&|s| {
+                        self.exports().contains(&s)
+                            || matches!(s, "withStatus" | "imperativeHandle" | "krateSpread")
+                    })
             }
             Feature::Controls => {
-                [
-                    "value",
-                    "checked",
-                    "selected",
-                    "defaultValue",
-                    "defaultChecked",
-                ]
-                .iter()
-                .any(|w| has_word(text, w))
-                    || text.contains("Change")
-                    || text.contains("BeforeInput")
-                    || text.contains("krateControl")
-                    || text.contains("krateSetControl")
+                key(&|s| {
+                    matches!(
+                        s,
+                        "value" | "checked" | "selected" | "defaultValue" | "defaultChecked"
+                    )
+                }) || named(&|s| s.contains("Change") || s.contains("BeforeInput"))
+                    || ident(&|s| self.exports().contains(&s))
             }
         }
     }
 }
 
-fn is_ident(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+/// The names a module's code uses (see [`Feature::used_by_names`]).
+#[derive(Default)]
+struct Names {
+    /// Property keys, JSX attribute names and member property names.
+    keys: BTreeSet<String>,
+    /// Identifier references and imported names.
+    idents: BTreeSet<String>,
 }
 
-fn has_word(text: &str, word: &str) -> bool {
-    let b = text.as_bytes();
-    text.match_indices(word).any(|(i, _)| {
-        let end = i + word.len();
-        (i == 0 || !is_ident(b[i - 1])) && (end == b.len() || !is_ident(b[end]))
-    })
-}
-
-/// A word that ends with `suffix` (`useRef`, `nodeRef`).
-fn ends_word(text: &str, suffix: &str) -> bool {
-    let b = text.as_bytes();
-    text.match_indices(suffix).any(|(i, _)| {
-        let end = i + suffix.len();
-        end == b.len() || !is_ident(b[end])
-    })
-}
-
-/// The features code uses: the words that name them, and props or
-/// options the build cannot read (see [`dynamic_uses`]).
-pub fn used_by(text: &str) -> BTreeSet<Feature> {
-    let mut out: BTreeSet<Feature> = ALL.into_iter().filter(|f| f.used_by(text)).collect();
-    if out.len() < ALL.len() {
-        out.extend(dynamic_uses(text));
+/// An object literal whose keys are all written out (null and undefined
+/// are no props).
+fn static_object(e: &oxc_ast::ast::Expression<'_>) -> bool {
+    use oxc_ast::ast::{Expression, ObjectPropertyKind};
+    match e.without_parentheses() {
+        Expression::ObjectExpression(o) => o.properties.iter().all(|p| match p {
+            ObjectPropertyKind::ObjectProperty(p) => p.key.static_name().is_some(),
+            ObjectPropertyKind::MethodProperty(p) => p.key.static_name().is_some(),
+            ObjectPropertyKind::SpreadProperty(_) => false,
+        }),
+        Expression::NullLiteral(_) => true,
+        Expression::Identifier(id) => id.name == "undefined",
+        _ => false,
     }
+}
+
+fn callee_name<'a>(e: &'a oxc_ast::ast::Expression<'a>) -> Option<&'a str> {
+    use oxc_ast::ast::Expression;
+    match e.without_parentheses() {
+        Expression::Identifier(id) => Some(id.name.as_str()),
+        Expression::StaticMemberExpression(m) => Some(m.property.name.as_str()),
+        _ => None,
+    }
+}
+
+fn is_element_call(name: &str) -> bool {
+    let base = name.trim_start_matches('$').trim_start_matches('_');
+    matches!(
+        base,
+        "h" | "jsx" | "jsxs" | "jsxDEV" | "createElement" | "field" | "applyProps"
+    )
+}
+
+/// Collects the names of a module and the features its calls reach
+/// through props or options the build cannot read.
+struct Scan {
+    names: Names,
+    dynamic: BTreeSet<Feature>,
+}
+
+impl<'a> oxc_ast_visit::Visit<'a> for Scan {
+    fn visit_property_key(&mut self, k: &oxc_ast::ast::PropertyKey<'a>) {
+        if let Some(n) = k.static_name().as_ref().and_then(|n| n.as_str()) {
+            self.names.keys.insert(n.to_owned());
+        }
+        oxc_ast_visit::walk::walk_property_key(self, k);
+    }
+
+    fn visit_jsx_attribute_name(&mut self, n: &oxc_ast::ast::JSXAttributeName<'a>) {
+        let name = match n {
+            oxc_ast::ast::JSXAttributeName::Identifier(i) => i.name.to_string(),
+            oxc_ast::ast::JSXAttributeName::NamespacedName(n) => n.name.name.to_string(),
+        };
+        self.names.keys.insert(name);
+    }
+
+    fn visit_static_member_expression(&mut self, m: &oxc_ast::ast::StaticMemberExpression<'a>) {
+        self.names.keys.insert(m.property.name.to_string());
+        oxc_ast_visit::walk::walk_static_member_expression(self, m);
+    }
+
+    fn visit_computed_member_expression(&mut self, m: &oxc_ast::ast::ComputedMemberExpression<'a>) {
+        if let Some(n) = m.static_property_name().and_then(|n| n.as_str()) {
+            self.names.keys.insert(n.to_owned());
+        }
+        oxc_ast_visit::walk::walk_computed_member_expression(self, m);
+    }
+
+    fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+        self.names.idents.insert(id.name.to_string());
+    }
+
+    fn visit_import_specifier(&mut self, s: &oxc_ast::ast::ImportSpecifier<'a>) {
+        self.names.idents.insert(s.imported.name().to_string());
+        self.names.idents.insert(s.local.name.to_string());
+    }
+
+    fn visit_call_expression(&mut self, c: &oxc_ast::ast::CallExpression<'a>) {
+        use oxc_ast::ast::{Argument, Expression};
+        if let Some(name) = callee_name(&c.callee) {
+            let base = name.trim_start_matches('$');
+            let arg = |i: usize| c.arguments.get(i).and_then(Argument::as_expression);
+            if is_element_call(name) && c.arguments.len() >= 2 {
+                // A component's props are its own business: only an
+                // element (a tag name, or a tag not known here) counts.
+                let component = matches!(
+                    arg(0).map(Expression::without_parentheses),
+                    Some(Expression::Identifier(id)) if id.name.starts_with(|ch: char| ch.is_ascii_uppercase())
+                );
+                if !component && arg(1).is_none_or(|p| !static_object(p)) {
+                    self.dynamic.insert(Feature::Refs);
+                    self.dynamic.insert(Feature::Controls);
+                }
+            }
+            if base == "createSignal"
+                && c.arguments.len() >= 2
+                && arg(1).is_none_or(|o| !static_object(o))
+            {
+                self.dynamic.insert(Feature::Persist);
+            }
+        }
+        oxc_ast_visit::walk::walk_call_expression(self, c);
+    }
+}
+
+/// Parses `text` (as a module, else as TSX) and scans it; None when it
+/// does not parse.
+fn scan(text: &str) -> Option<Scan> {
+    use oxc_ast_visit::Visit;
+    let alloc = oxc_allocator::Allocator::default();
+    for st in [oxc_span::SourceType::mjs(), oxc_span::SourceType::tsx()] {
+        let ret = oxc_parser::Parser::new(&alloc, text, st).parse();
+        if ret.diagnostics.has_errors() {
+            continue;
+        }
+        let mut s = Scan {
+            names: Names::default(),
+            dynamic: BTreeSet::new(),
+        };
+        s.visit_program(&ret.program);
+        return Some(s);
+    }
+    None
+}
+
+/// The features code uses: the names of its parsed code that name them,
+/// and props or options the build cannot read (see [`dynamic_uses`]).
+/// Code that does not parse is taken to use every feature.
+pub fn used_by(text: &str) -> BTreeSet<Feature> {
+    let Some(s) = scan(text) else {
+        return ALL.into_iter().collect();
+    };
+    let mut out: BTreeSet<Feature> = ALL
+        .into_iter()
+        .filter(|f| f.used_by_names(&s.names))
+        .collect();
+    out.extend(s.dynamic);
     out
 }
 
@@ -136,87 +255,10 @@ pub fn used_by(text: &str) -> BTreeSet<Feature> {
 /// signal's options may ask for persistence. Code that does not parse as
 /// JavaScript is taken to use every feature.
 pub fn dynamic_uses(text: &str) -> BTreeSet<Feature> {
-    use oxc_ast::ast::{Argument, Expression, ObjectPropertyKind};
-    use oxc_ast_visit::{Visit, walk};
-    if !(text.contains('(')) {
-        return BTreeSet::new();
+    match scan(text) {
+        Some(s) => s.dynamic,
+        None => ALL.into_iter().collect(),
     }
-    struct Scan {
-        out: BTreeSet<Feature>,
-    }
-    /// An object literal whose keys are all written out.
-    fn static_object(e: &Expression<'_>) -> bool {
-        match e.without_parentheses() {
-            Expression::ObjectExpression(o) => o.properties.iter().all(|p| match p {
-                ObjectPropertyKind::ObjectProperty(p) => p.key.static_name().is_some(),
-                ObjectPropertyKind::MethodProperty(p) => p.key.static_name().is_some(),
-                ObjectPropertyKind::SpreadProperty(_) => false,
-            }),
-            Expression::NullLiteral(_) => true,
-            Expression::Identifier(id) => id.name == "undefined",
-            _ => false,
-        }
-    }
-    fn callee_name<'a>(e: &'a Expression<'a>) -> Option<&'a str> {
-        match e.without_parentheses() {
-            Expression::Identifier(id) => Some(id.name.as_str()),
-            Expression::StaticMemberExpression(m) => Some(m.property.name.as_str()),
-            _ => None,
-        }
-    }
-    fn is_element_call(name: &str) -> bool {
-        let base = name.trim_start_matches('$').trim_start_matches('_');
-        matches!(
-            base,
-            "h" | "jsx" | "jsxs" | "jsxDEV" | "createElement" | "field" | "applyProps"
-        )
-    }
-    impl<'a> Visit<'a> for Scan {
-        fn visit_call_expression(&mut self, c: &oxc_ast::ast::CallExpression<'a>) {
-            if let Some(name) = callee_name(&c.callee) {
-                let base = name.trim_start_matches('$');
-                let arg = |i: usize| c.arguments.get(i).and_then(Argument::as_expression);
-                if is_element_call(name) && c.arguments.len() >= 2 {
-                    // A component's props are its own business: only an
-                    // element (a tag name, or a tag not known here) counts.
-                    let component = matches!(
-                        arg(0).map(Expression::without_parentheses),
-                        Some(Expression::Identifier(id)) if id.name.starts_with(|ch: char| ch.is_ascii_uppercase())
-                    );
-                    let props = arg(1).is_none_or(|p| !static_object(p));
-                    if props && !component {
-                        self.out.insert(Feature::Refs);
-                        self.out.insert(Feature::Controls);
-                    }
-                }
-                if base == "createSignal"
-                    && c.arguments.len() >= 2
-                    && arg(1).is_none_or(|o| !static_object(o))
-                {
-                    self.out.insert(Feature::Persist);
-                }
-            }
-            walk::walk_call_expression(self, c);
-        }
-    }
-    let alloc = oxc_allocator::Allocator::default();
-    let ret = oxc_parser::Parser::new(&alloc, text, oxc_span::SourceType::mjs()).parse();
-    if ret.diagnostics.has_errors() {
-        let ret = oxc_parser::Parser::new(&alloc, text, oxc_span::SourceType::tsx()).parse();
-        if ret.diagnostics.has_errors() {
-            return ALL.into_iter().collect();
-        }
-        let mut s = Scan {
-            out: BTreeSet::new(),
-        };
-        s.visit_program(&ret.program);
-        return s.out;
-    }
-    let mut s = Scan {
-        out: BTreeSet::new(),
-    };
-    s.visit_program(&ret.program);
-    s.out
 }
 
 /// The features runtime names use.
@@ -257,9 +299,23 @@ pub fn used_by_runtime_module(file: &str, text: &str) -> BTreeSet<Feature> {
     ) {
         return BTreeSet::new();
     }
+    let Some(s) = scan(text) else {
+        return ALL.into_iter().collect();
+    };
     ALL.into_iter()
-        .filter(|f| f.exports().iter().any(|e| has_word(text, e)))
+        .filter(|f| f.exports().iter().any(|e| s.names.idents.contains(*e)))
         .collect()
+}
+
+/// Whether the runtime's own source has `word` as a whole word (a check
+/// that a runtime file still has the layout a stand-in is cut from).
+fn has_word(text: &str, word: &str) -> bool {
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    let b = text.as_bytes();
+    text.match_indices(word).any(|(i, _)| {
+        let end = i + word.len();
+        (i == 0 || !ident(b[i - 1])) && (end == b.len() || !ident(b[end]))
+    })
 }
 
 fn stand_in(f: Feature, original: &str) -> Option<String> {
@@ -356,11 +412,65 @@ mod tests {
             BTreeSet::from([Feature::Controls])
         );
         assert_eq!(
-            used_by("{ onChange: f }"),
+            used_by("({ onChange: f })"),
             BTreeSet::from([Feature::Controls])
         );
         assert!(used_by("const values = 1").is_empty());
         assert!(used_by("new AbortController()").is_empty());
+    }
+
+    /// Only the parsed code counts: comments and the contents of strings
+    /// that name a feature do not keep it; real uses do.
+    #[test]
+    fn comments_and_strings_do_not_count() {
+        let quiet = r#"// the value of a ref, checked and persisted: onChange
+/* defaultValue, selected, useRef, BeforeInput, persist */
+const label = "set a ref, a value, persist it, onChange";
+h("p", { title: "value checked ref persist onChange" }, label);"#;
+        assert!(used_by(quiet).is_empty(), "{:?}", used_by(quiet));
+        // Template text too.
+        assert!(used_by("h('p', null, `value ${1} ref`)").is_empty());
+        // The same names as code are uses.
+        assert_eq!(
+            used_by("h('input', { value: v })"),
+            BTreeSet::from([Feature::Controls])
+        );
+        assert_eq!(
+            used_by("h('input', { checked: c })"),
+            BTreeSet::from([Feature::Controls])
+        );
+        assert_eq!(
+            used_by("h('div', { ref: r })"),
+            BTreeSet::from([Feature::Refs])
+        );
+        assert_eq!(
+            used_by("const box = useRef(null)"),
+            BTreeSet::from([Feature::Refs])
+        );
+        assert_eq!(
+            used_by("el.onChange = f"),
+            BTreeSet::from([Feature::Controls])
+        );
+        assert_eq!(
+            used_by("<input value={v} />"),
+            BTreeSet::from([Feature::Controls])
+        );
+        assert_eq!(used_by("<div ref={r} />"), BTreeSet::from([Feature::Refs]));
+        assert_eq!(
+            used_by("createSignal(0, { persist: 'k' })"),
+            BTreeSet::from([Feature::Persist])
+        );
+        assert_eq!(
+            used_by("import { readPersisted } from 'x'; readPersisted('k')"),
+            BTreeSet::from([Feature::Persist])
+        );
+        // A computed key that is a written-out string is a name too.
+        assert_eq!(
+            used_by("h('input', { ['value']: v })"),
+            BTreeSet::from([Feature::Controls])
+        );
+        // Code that does not parse keeps everything.
+        assert_eq!(used_by("h('input', {"), BTreeSet::from(ALL));
     }
 
     /// Props and options the build cannot read count as using what they
