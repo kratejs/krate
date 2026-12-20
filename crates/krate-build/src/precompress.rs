@@ -53,9 +53,15 @@ const EXTENSIONS: &[&str] = &[
 const BROTLI_SCRIPT_QUALITY: u32 = 8;
 /// Brotli quality for markup and data.
 const BROTLI_QUALITY: u32 = 6;
-/// Window size (log2). 22 is brotli's default and covers files up to 4 MiB
-/// with full back references.
+/// Window size (log2) upper bound. 22 is brotli's default and covers files
+/// up to 4 MiB with full back references; smaller files use a tighter window
+/// so each compressor does not allocate a 4 MiB ring buffer unnecessarily.
 const BROTLI_LGWIN: u32 = 22;
+const BROTLI_MIN_LGWIN: u32 = 10;
+/// Default cap on concurrent precompress workers: Brotli quality-8 hash
+/// tables are ~25-32 MiB per thread, so capping at 2 threads keeps the
+/// end-of-build RSS spike minimal while still compressing in parallel.
+const DEFAULT_MAX_PRECOMPRESS_THREADS: usize = 2;
 /// gzip level: the best compression zlib offers.
 const GZIP_LEVEL: u32 = 9;
 
@@ -99,9 +105,11 @@ impl Encoding {
     }
 
     /// The cache tag: the encoder and every setting its output depends on.
-    fn tag(self, path: &Path) -> String {
+    fn tag(self, path: &Path, len: usize) -> String {
         match self {
-            Encoding::Brotli => format!("br{}w{BROTLI_LGWIN}", brotli_quality(path)),
+            Encoding::Brotli => {
+                format!("br{}w{}", brotli_quality(path), brotli_lgwin(len))
+            }
             Encoding::Gzip => format!("gz{GZIP_LEVEL}"),
         }
     }
@@ -109,9 +117,10 @@ impl Encoding {
     pub fn encode(self, path: &Path, data: &[u8]) -> io::Result<Vec<u8>> {
         match self {
             Encoding::Brotli => {
+                let lgwin = brotli_lgwin(data.len());
                 let params = brotli::enc::BrotliEncoderParams {
                     quality: brotli_quality(path) as i32,
-                    lgwin: BROTLI_LGWIN as i32,
+                    lgwin: lgwin as i32,
                     size_hint: data.len(),
                     ..Default::default()
                 };
@@ -138,6 +147,25 @@ fn brotli_quality(path: &Path) -> u32 {
         Some("js" | "mjs" | "cjs" | "css") => BROTLI_SCRIPT_QUALITY,
         _ => BROTLI_QUALITY,
     }
+}
+
+/// Smallest Brotli window covering `len` bytes, clamped to `[10, BROTLI_LGWIN]`.
+fn brotli_lgwin(len: usize) -> u32 {
+    let needed = len.saturating_add(16).next_power_of_two().trailing_zeros();
+    needed.clamp(BROTLI_MIN_LGWIN, BROTLI_LGWIN)
+}
+
+fn precompress_threads(file_count: usize) -> usize {
+    let configured = std::env::var("KRATE_PRECOMPRESS_THREADS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism().map_or(DEFAULT_MAX_PRECOMPRESS_THREADS, |n| {
+                n.get().min(DEFAULT_MAX_PRECOMPRESS_THREADS)
+            })
+        });
+    configured.min(file_count.max(1)).max(1)
 }
 
 fn extension(path: &Path) -> Option<String> {
@@ -174,48 +202,71 @@ pub fn precompress_dir(out_dir: &Path, opts: &Options) -> io::Result<Report> {
     let written = AtomicUsize::new(0);
     let hits = AtomicUsize::new(0);
     let encoded = AtomicUsize::new(0);
-    files
-        .par_iter()
-        .try_for_each(|(path, _)| -> io::Result<()> {
-            let data = std::fs::read(path)?;
-            for &enc in &encodings {
-                let tag = enc.tag(path);
-                let sibling = sibling_path(path, enc);
-                let out = match cache.as_ref().and_then(|c| c.get(&data, &tag, &sibling)) {
-                    Some(hit) => {
-                        hits.fetch_add(1, Ordering::Relaxed);
-                        match hit {
-                            Hit::Linked => continue,
-                            Hit::Bytes(bytes) => Some(bytes),
-                            Hit::NoShrink => None,
+    let work = || -> io::Result<()> {
+        files
+            .par_iter()
+            .try_for_each(|(path, _)| -> io::Result<()> {
+                let data = std::fs::read(path)?;
+                let hash = cache.as_ref().map(|_| blake3::hash(&data).to_hex());
+                for &enc in &encodings {
+                    let tag = enc.tag(path, data.len());
+                    let sibling = sibling_path(path, enc);
+                    let out = match (&cache, &hash) {
+                        (Some(c), Some(h)) => match c.get_by_hash(h.as_str(), &tag, &sibling) {
+                            Some(hit) => {
+                                hits.fetch_add(1, Ordering::Relaxed);
+                                match hit {
+                                    Hit::Linked => continue,
+                                    Hit::Bytes(bytes) => Some(bytes),
+                                    Hit::NoShrink => None,
+                                }
+                            }
+                            None => {
+                                encoded.fetch_add(1, Ordering::Relaxed);
+                                let out = enc.encode(path, &data)?;
+                                let out = (out.len() < data.len()).then_some(out);
+                                c.put_by_hash(h.as_str(), &tag, out.as_deref());
+                                out
+                            }
+                        },
+                        _ => {
+                            encoded.fetch_add(1, Ordering::Relaxed);
+                            let out = enc.encode(path, &data)?;
+                            (out.len() < data.len()).then_some(out)
                         }
-                    }
-                    None => {
-                        encoded.fetch_add(1, Ordering::Relaxed);
-                        let out = enc.encode(path, &data)?;
-                        let out = (out.len() < data.len()).then_some(out);
-                        if let Some(c) = &cache {
-                            c.put(&data, &tag, out.as_deref());
+                    };
+                    match out {
+                        Some(bytes) => {
+                            let same = sibling.exists()
+                                && std::fs::read(&sibling).ok().as_deref() == Some(&bytes[..]);
+                            if !same {
+                                write_atomic(&sibling, &bytes)?;
+                                written.fetch_add(1, Ordering::Relaxed);
+                            }
                         }
-                        out
+                        None => match std::fs::remove_file(&sibling) {
+                            Ok(()) => {}
+                            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                            Err(e) => return Err(e),
+                        },
                     }
-                };
-                match out {
-                    Some(bytes) => {
-                        if std::fs::read(&sibling).ok().as_deref() != Some(&bytes[..]) {
-                            write_atomic(&sibling, &bytes)?;
-                            written.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                    None => match std::fs::remove_file(&sibling) {
-                        Ok(()) => {}
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                        Err(e) => return Err(e),
-                    },
                 }
-            }
-            Ok(())
-        })?;
+                Ok(())
+            })
+    };
+    if rayon::current_thread_index().is_some() {
+        work()?;
+    } else {
+        let threads = precompress_threads(files.len());
+        match rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("krate-precompress-{i}"))
+            .build()
+        {
+            Ok(pool) => pool.install(work)?,
+            Err(_) => work()?,
+        }
+    }
     if let Some(c) = &cache {
         c.prune();
     }
@@ -300,16 +351,16 @@ impl Cache {
         }
     }
 
-    fn entry(&self, data: &[u8], tag: &str) -> (String, PathBuf) {
-        let name = format!("{}.{tag}", blake3::hash(data).to_hex());
+    fn entry_by_hash(&self, hex_hash: &str, tag: &str) -> (String, PathBuf) {
+        let name = format!("{hex_hash}.{tag}");
         let path = self.dir.join(&name[..2]).join(&name);
         (name, path)
     }
 
     /// A published hard link may have been edited in place. Verify the
     /// encoded bytes before reusing them, including the no-shrink marker.
-    fn get(&self, data: &[u8], tag: &str, dest: &Path) -> Option<Hit> {
-        let (name, path) = self.entry(data, tag);
+    fn get_by_hash(&self, hex_hash: &str, tag: &str, dest: &Path) -> Option<Hit> {
+        let (name, path) = self.entry_by_hash(hex_hash, tag);
         let expected = self.checksums.get(&name)?;
         let bytes = std::fs::read(&path).ok()?;
         if blake3::hash(&bytes).to_hex().as_str() != expected {
@@ -346,8 +397,8 @@ impl Cache {
         true
     }
 
-    fn put(&self, data: &[u8], tag: &str, out: Option<&[u8]>) {
-        let (name, path) = self.entry(data, tag);
+    fn put_by_hash(&self, hex_hash: &str, tag: &str, out: Option<&[u8]>) {
+        let (name, path) = self.entry_by_hash(hex_hash, tag);
         // A cache that cannot be written only costs the next build time.
         let bytes = out.unwrap_or(NO_SHRINK);
         if write_atomic(&path, bytes).is_ok() {
@@ -386,5 +437,32 @@ impl Cache {
                 let _ = std::fs::remove_dir(d.path());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brotli_lgwin_scales_with_input_size() {
+        assert_eq!(brotli_lgwin(0), BROTLI_MIN_LGWIN);
+        assert_eq!(brotli_lgwin(512), BROTLI_MIN_LGWIN);
+        assert_eq!(brotli_lgwin(1024), 11);
+        assert_eq!(brotli_lgwin(10_000), 14);
+        assert_eq!(brotli_lgwin(100_000), 17);
+        assert_eq!(brotli_lgwin(10_000_000), BROTLI_LGWIN);
+        // Every window covers the full input length.
+        for len in [1, 1008, 1009, 1024, 16_368, 16_384, 65_536, 1_000_000] {
+            let lgwin = brotli_lgwin(len);
+            assert!((1usize << lgwin) - 16 >= len, "len={len} lgwin={lgwin}");
+        }
+    }
+
+    #[test]
+    fn precompress_threads_bounded_by_files() {
+        assert_eq!(precompress_threads(0), 1);
+        assert_eq!(precompress_threads(1), 1);
+        assert!(precompress_threads(2) <= 2);
     }
 }

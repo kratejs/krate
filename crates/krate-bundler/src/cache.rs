@@ -45,37 +45,87 @@ pub trait BuildCache: Send + Sync + Debug {
 /// What identifies a bundle request: everything but the hooks, which are
 /// the same code for every build of one compiler.
 pub fn request_key(req: &BundleRequest) -> String {
-    let text = format!(
-        "{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{}\n{:?}\n{}\n{}\n{}\n{}{}{}{:?}\n{}\n{}",
-        req.entries
-            .iter()
-            .map(|e| (&e.name, &e.module))
-            .collect::<Vec<_>>(),
-        req.virtual_modules,
-        req.alias,
-        req.self_resolve,
-        req.external_packages,
-        req.jsx_import_source,
-        req.define,
-        req.external,
-        req.platform,
-        req.minify,
-        req.cwd,
-        req.entry_names,
-        req.chunk_names,
-        req.asset_names,
-        req.transform.is_some(),
-        req.resolve_hook.is_some(),
-        req.contexts.is_some(),
-        req.served,
-        req.transform_key,
-        req.single_file,
-    );
     use sha2::Digest as _;
-    sha2::Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    fn feed_str(h: &mut sha2::Sha256, s: &str) {
+        h.update((s.len() as u64).to_le_bytes());
+        h.update(s.as_bytes());
+    }
+    let mut h = sha2::Sha256::new();
+    h.update((req.entries.len() as u64).to_le_bytes());
+    for e in &req.entries {
+        feed_str(&mut h, &e.name);
+        feed_str(&mut h, &e.module);
+    }
+    h.update((req.virtual_modules.len() as u64).to_le_bytes());
+    for (k, v) in &req.virtual_modules {
+        feed_str(&mut h, k);
+        feed_str(&mut h, v);
+    }
+    h.update((req.alias.len() as u64).to_le_bytes());
+    for (a, b) in &req.alias {
+        feed_str(&mut h, a);
+        feed_str(&mut h, b);
+    }
+    h.update((req.self_resolve.len() as u64).to_le_bytes());
+    for (a, b) in &req.self_resolve {
+        feed_str(&mut h, a);
+        feed_str(&mut h, &b.to_string_lossy());
+    }
+    match &req.external_packages {
+        None => h.update([0u8]),
+        Some(list) => {
+            h.update([1u8]);
+            h.update((list.len() as u64).to_le_bytes());
+            for p in list {
+                feed_str(&mut h, p);
+            }
+        }
+    }
+    match &req.jsx_import_source {
+        None => h.update([0u8]),
+        Some(s) => {
+            h.update([1u8]);
+            feed_str(&mut h, s);
+        }
+    }
+    h.update((req.define.len() as u64).to_le_bytes());
+    for (k, v) in &req.define {
+        feed_str(&mut h, k);
+        feed_str(&mut h, v);
+    }
+    h.update((req.external.len() as u64).to_le_bytes());
+    for e in &req.external {
+        feed_str(&mut h, e);
+    }
+    h.update([match req.platform {
+        crate::bundler::Platform::Browser => 0,
+        crate::bundler::Platform::Node => 1,
+        crate::bundler::Platform::Worker => 2,
+    }]);
+    h.update([
+        u8::from(req.minify),
+        u8::from(req.transform.is_some()),
+        u8::from(req.resolve_hook.is_some()),
+        u8::from(req.contexts.is_some()),
+        u8::from(req.single_file),
+    ]);
+    feed_str(&mut h, &req.cwd.to_string_lossy());
+    feed_str(&mut h, &req.entry_names);
+    feed_str(&mut h, &req.chunk_names);
+    feed_str(&mut h, &req.asset_names);
+    h.update((req.served.len() as u64).to_le_bytes());
+    for (p, u) in &req.served {
+        feed_str(&mut h, &p.to_string_lossy());
+        feed_str(&mut h, u);
+    }
+    feed_str(&mut h, &req.transform_key);
+    let digest = h.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
 }
 
 #[cfg(test)]

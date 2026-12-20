@@ -75,25 +75,70 @@ impl Bundler for RolldownThreads {
     }
 }
 
+fn idle_pools()
+-> &'static std::sync::Mutex<std::collections::HashMap<usize, Vec<rayon::ThreadPool>>> {
+    static IDLE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<usize, Vec<rayon::ThreadPool>>>,
+    > = std::sync::OnceLock::new();
+    IDLE.get_or_init(std::sync::Mutex::default)
+}
+
+struct PooledRayon {
+    threads: usize,
+    pool: Option<rayon::ThreadPool>,
+}
+
+impl PooledRayon {
+    fn checkout(threads: usize) -> Result<Self, Vec<Diagnostic>> {
+        if let Some(pool) = idle_pools()
+            .lock()
+            .expect("bundler pools")
+            .get_mut(&threads)
+            .and_then(Vec::pop)
+        {
+            return Ok(Self {
+                threads,
+                pool: Some(pool),
+            });
+        }
+        // One more worker than the parallelism asked for: the worker that
+        // `install` runs `run` on blocks in the runtime until the bundle is
+        // done, and Rolldown's parallel stages need the others (with one
+        // worker in all, a bundle never finished).
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads + 1)
+            .thread_name(|i| format!("krate-bundler-{i}"))
+            .build()
+            .map_err(|e| vec![Diagnostic::error(format!("bundler threads: {e}"))])?;
+        Ok(Self {
+            threads,
+            pool: Some(pool),
+        })
+    }
+}
+
+impl Drop for PooledRayon {
+    fn drop(&mut self) {
+        if let Some(pool) = self.pool.take() {
+            let mut guard = idle_pools().lock().expect("bundler pools");
+            let slot = guard.entry(self.threads).or_default();
+            // Keep at most 2 idle pools per thread count to bound idle thread memory.
+            if slot.len() < 2 {
+                slot.push(pool);
+            }
+        }
+    }
+}
+
 fn bundle_on(threads: usize, req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
+    let pooled = PooledRayon::checkout(threads)?;
     let req = req.clone();
     // A plain thread, not a worker of any pool: it blocks on the
     // dedicated pool without stealing the caller's pool's jobs.
     std::thread::scope(|s| {
-        s.spawn(move || {
-            // One more worker than the parallelism asked for: the
-            // worker that `install` runs `run` on blocks in the runtime
-            // until the bundle is done, and Rolldown's parallel stages need
-            // the others (with one worker in all, a bundle never finished).
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads + 1)
-                .thread_name(|i| format!("krate-bundler-{i}"))
-                .build()
-                .map_err(|e| vec![Diagnostic::error(format!("bundler threads: {e}"))])?;
-            pool.install(|| run(req))
-        })
-        .join()
-        .unwrap_or_else(|_| Err(vec![Diagnostic::error("the bundler panicked")]))
+        s.spawn(move || pooled.pool.as_ref().expect("pool").install(|| run(req)))
+            .join()
+            .unwrap_or_else(|_| Err(vec![Diagnostic::error("the bundler panicked")]))
     })
 }
 

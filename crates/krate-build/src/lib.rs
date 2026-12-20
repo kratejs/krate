@@ -35,6 +35,7 @@ pub mod filament;
 pub mod goapi;
 pub mod icons;
 pub mod images;
+mod island_resolver;
 pub mod markdown;
 pub mod metaroutes;
 pub mod net;
@@ -45,6 +46,7 @@ pub mod precompress;
 pub mod public;
 pub mod routes;
 pub mod site;
+mod static_params;
 pub mod summary;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,11 +54,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use krate_bundler::{AppConfig, AppOutput, Document, Page, PageHooks, RolldownBundler, build_app};
+use krate_bundler::{AppConfig, AppOutput, Document, Page, PageHooks, RolldownBundler};
 use krate_config::Config;
 use krate_diag::{Diagnostic, Severity};
 
 use crate::document::{PageInfo, Shell};
+use crate::island_resolver::build_app;
 use crate::routes::{PageKind, RouteFile};
 
 /// How to build.
@@ -710,10 +713,19 @@ impl Builder {
         app.hooks = Some(hooks.clone());
 
         let t = Instant::now();
-        let output = match opts.bundler_threads {
-            Some(n) => build_app(&app, &RolldownBundler::with_threads(n))?,
-            None => build_app(&app, &RolldownBundler)?,
-        };
+        let bundler_threads = default_bundler_threads(opts.bundler_threads);
+        let bundler = RolldownBundler::with_threads(bundler_threads);
+        let mut output = run_bounded_build(planned.len(), || build_app(&app, &bundler))?;
+        // Bundle files are already written to staging; release their raw byte
+        // buffers before site generation and precompression to lower peak RSS.
+        for f in &mut output.client.files {
+            f.contents = Vec::new();
+        }
+        if let Some(islands) = &mut output.islands {
+            for f in &mut islands.files {
+                f.contents = Vec::new();
+            }
+        }
         let (report_hits, report_misses) = (output.cache_hits, output.cache_misses);
         timings.push(("pages", t.elapsed()));
         timings.extend(output.timings.iter().map(|(n, d)| (*n, *d)));
@@ -724,6 +736,7 @@ impl Builder {
             }
             d
         }));
+        drop(app);
         if let (Some(h), Some(run)) = (&plugin_host, &plugin_run) {
             diagnostics.extend(run.take_diagnostics());
             let mut files = h.take_files();
@@ -882,6 +895,24 @@ impl Builder {
         if errors > 0 && !opts.keep_going {
             return Err(diagnostics.into());
         }
+
+        // Release intermediate build structures (docs HTML, content
+        // collections, markdown/image/icon caches, page plans, plugin state)
+        // before precompression allocates Brotli/Gzip encoder buffers.
+        drop(heads);
+        drop(docs_site);
+        drop(content);
+        drop(provider);
+        drop(md_env);
+        drop(hooks);
+        drop(images);
+        drop(icons);
+        drop(highlighter);
+        drop(planned);
+        drop(route_files);
+        drop(public_files);
+        drop(plugin_run);
+        drop(plugin_host);
 
         let t = Instant::now();
         let compress = &self.config.compress;
@@ -1507,7 +1538,7 @@ impl Builder {
             // template when other params are served too.
             let mut listed = 0;
             if info.has_static_params {
-                match krate_bundler::params::static_params_for(app, &r.source) {
+                match crate::static_params::evaluate(app, &r.source) {
                     Ok(sets) => {
                         for params in sets {
                             let path =
@@ -1725,24 +1756,26 @@ impl Builder {
             precompress::write_atomic(&out.join(rel), text.as_bytes())
                 .map_err(|e| vec![Diagnostic::error(format!("writing {rel}: {e}"))].into())
         };
-        let today = build_day();
-        let lastmods = git_lastmods(&self.root, &self.pages_dir());
-        let site_routes: Vec<site::SiteRoute> = routes
-            .iter()
-            .map(|r| site::SiteRoute {
-                path: r.path.clone(),
-                source: r.source.clone(),
-                mode: r.mode.clone(),
-                error_page: matches!(r.kind, PageKind::Status(_)),
-                template: r.template,
-                head: heads.get(&r.html_file).cloned().unwrap_or_default(),
-                lastmod: lastmods.get(&r.source).cloned(),
-            })
-            .collect();
         // A file in public/ is the site's own and wins.
-        if !public_files.iter().any(|f| f == "sitemap.xml")
-            && !self.metadata_file_wins(metaroutes::Kind::Sitemap, diagnostics)
-        {
+        let wants_sitemap = !public_files.iter().any(|f| f == "sitemap.xml")
+            && !self.metadata_file_wins(metaroutes::Kind::Sitemap, diagnostics);
+        let has_sitemap_config = !self.config.seo.base_url.trim().is_empty()
+            || site::plugin_options(&self.config, "sitemap").is_some();
+        if wants_sitemap && has_sitemap_config {
+            let today = build_day();
+            let lastmods = git_lastmods(&self.root, &self.pages_dir());
+            let site_routes: Vec<site::SiteRoute> = routes
+                .iter()
+                .map(|r| site::SiteRoute {
+                    path: r.path.clone(),
+                    source: r.source.clone(),
+                    mode: r.mode.clone(),
+                    error_page: matches!(r.kind, PageKind::Status(_)),
+                    template: r.template,
+                    head: heads.get(&r.html_file).cloned().unwrap_or_default(),
+                    lastmod: lastmods.get(&r.source).cloned(),
+                })
+                .collect();
             match site::sitemap(&self.config, &site_routes, &today) {
                 Ok(Some(xml)) => write("sitemap.xml", &xml)?,
                 Ok(None) => {}
@@ -2578,6 +2611,62 @@ fn plain_images(html: &str, markdown: &str) -> String {
     out
 }
 
+/// Default upper bound on parallel page-compilation and bundler threads.
+/// Each page worker holds its own oxc allocator, semantic model and IR;
+/// capping concurrency at 6 keeps peak RSS well bounded on high-core hosts
+/// while reducing lock and allocator contention.
+const DEFAULT_MAX_BUILD_THREADS: usize = 6;
+
+fn default_build_threads(pages: usize) -> usize {
+    let configured = std::env::var("KRATE_BUILD_THREADS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism().map_or(DEFAULT_MAX_BUILD_THREADS, |n| {
+                n.get().min(DEFAULT_MAX_BUILD_THREADS)
+            })
+        });
+    configured.min(pages.max(1)).max(1)
+}
+
+fn default_bundler_threads(explicit: Option<usize>) -> usize {
+    if let Some(n) = explicit {
+        return n.max(1);
+    }
+    std::env::var("KRATE_BUNDLER_THREADS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism().map_or(DEFAULT_MAX_BUILD_THREADS, |n| {
+                n.get().min(DEFAULT_MAX_BUILD_THREADS)
+            })
+        })
+        .max(1)
+}
+
+/// Runs `f` inside a bounded Rayon thread pool when called outside an
+/// existing Rayon worker, so `pages.par_iter()` does not spin up the
+/// unbounded global pool across all logical cores.
+fn run_bounded_build<T: Send>(
+    pages: usize,
+    f: impl FnOnce() -> Result<T, Vec<Diagnostic>> + Send,
+) -> Result<T, Vec<Diagnostic>> {
+    if rayon::current_thread_index().is_some() {
+        return f();
+    }
+    let threads = default_build_threads(pages);
+    match rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(|i| format!("krate-page-{i}"))
+        .build()
+    {
+        Ok(pool) => pool.install(f),
+        Err(_) => f(),
+    }
+}
+
 #[cfg(test)]
 mod llms_tests {
     #[test]
@@ -2587,5 +2676,14 @@ mod llms_tests {
             super::plain_images(html, "a ![Local](./local.png) b"),
             r#"<p>a <img src="./local.png" alt="Local"> b</p>"#
         );
+    }
+
+    #[test]
+    fn bounded_build_threads_respects_page_count_and_explicit_bundler_threads() {
+        assert_eq!(super::default_build_threads(0), 1);
+        assert_eq!(super::default_build_threads(1), 1);
+        assert!(super::default_build_threads(3) <= 3);
+        assert_eq!(super::default_bundler_threads(Some(2)), 2);
+        assert_eq!(super::default_bundler_threads(Some(0)), 1);
     }
 }

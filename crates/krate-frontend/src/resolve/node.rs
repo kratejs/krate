@@ -4,7 +4,7 @@
 //! extension and index probing, and the memoized filesystem probes.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
 
 use krate_config::json::{self, Json};
@@ -79,18 +79,18 @@ pub struct Stat {
 #[derive(Debug)]
 pub struct ResolutionContext {
     pub(super) enabled: bool,
-    stat: Mutex<HashMap<String, Stat>>,
-    pkg: Mutex<HashMap<String, Arc<PkgJson>>>,
-    pub(super) imports: Mutex<HashMap<String, String>>,
+    stat: RwLock<HashMap<String, Stat>>,
+    pkg: RwLock<HashMap<String, Arc<PkgJson>>>,
+    pub(super) imports: RwLock<HashMap<String, String>>,
 }
 
 impl Default for ResolutionContext {
     fn default() -> Self {
         Self {
             enabled: cache_enabled(),
-            stat: Mutex::default(),
-            pkg: Mutex::default(),
-            imports: Mutex::default(),
+            stat: RwLock::default(),
+            pkg: RwLock::default(),
+            imports: RwLock::default(),
         }
     }
 }
@@ -479,11 +479,11 @@ impl ResolutionContext {
         if !self.enabled {
             return stat_now(path);
         }
-        if let Some(s) = self.stat.lock().unwrap().get(path) {
+        if let Some(s) = self.stat.read().unwrap().get(path) {
             return *s;
         }
         let s = stat_now(path);
-        self.stat.lock().unwrap().insert(path.to_string(), s);
+        self.stat.write().unwrap().insert(path.to_string(), s);
         s
     }
 
@@ -540,7 +540,7 @@ impl ResolutionContext {
     pub fn read_pkg_json(&self, pkg_dir: &str) -> Arc<PkgJson> {
         let p = fpath::join2(pkg_dir, "package.json");
         if self.enabled
-            && let Some(c) = self.pkg.lock().unwrap().get(&p)
+            && let Some(c) = self.pkg.read().unwrap().get(&p)
         {
             return c.clone();
         }
@@ -549,7 +549,7 @@ impl ResolutionContext {
             Err(_) => PkgJson::default(),
         });
         if self.enabled {
-            self.pkg.lock().unwrap().insert(p, pkg.clone());
+            self.pkg.write().unwrap().insert(p, pkg.clone());
         }
         pkg
     }

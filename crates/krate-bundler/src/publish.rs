@@ -212,7 +212,9 @@ impl Generation {
         mut self,
         finish: impl FnOnce(&Path) -> io::Result<()>,
     ) -> Result<Published, Vec<Diagnostic>> {
-        let missing = missing_references_under(&self.staging, &self.opts.base_path);
+        let mut new_files = list_files(&self.staging)
+            .map_err(|e| err(format!("reading {}: {e}", self.staging.display())))?;
+        let missing = missing_references_in_set(&self.staging, &new_files, &self.opts.base_path);
         if !missing.is_empty() {
             return Err(missing
                 .into_iter()
@@ -223,8 +225,6 @@ impl Generation {
                 })
                 .collect());
         }
-        let mut new_files = list_files(&self.staging)
-            .map_err(|e| err(format!("reading {}: {e}", self.staging.display())))?;
         write_marker(&self.staging, &new_files)
             .map_err(|e| err(format!("writing the output marker: {e}")))?;
         finish(&self.staging).map_err(|e| err(format!("finishing the output: {e}")))?;
@@ -681,41 +681,51 @@ pub fn missing_references(dir: &Path) -> Vec<(String, String)> {
     missing_references_under(dir, "")
 }
 
-/// [`missing_references`] for pages served under a base path ("/docs"):
-/// `/docs/assets/x.js` is the file `assets/x.js`.
-pub fn missing_references_under(dir: &Path, base_path: &str) -> Vec<(String, String)> {
+/// [`missing_references`] using an already-collected set of staged files:
+/// avoids walking the output directory twice and replaces per-reference
+/// `stat()` syscalls with in-memory set lookups.
+fn missing_references_in_set(
+    dir: &Path,
+    files: &BTreeSet<String>,
+    base_path: &str,
+) -> Vec<(String, String)> {
     let base = base_path.trim_end_matches('/');
-    let mut pages = Vec::new();
-    collect_html(dir, &mut pages);
-    pages.sort();
-    let mut out = Vec::new();
-    for page in pages {
-        let Ok(html) = std::fs::read_to_string(&page) else {
-            continue;
+    let html_files: Vec<&String> = files
+        .iter()
+        .filter(|rel| !rel.starts_with(".krate/") && rel.ends_with(".html"))
+        .collect();
+    let check_one = |rel: &String| -> Vec<(String, String)> {
+        let Ok(html) = std::fs::read_to_string(dir.join(rel)) else {
+            return Vec::new();
         };
-        let rel = rel(dir, &page);
+        let mut missing = Vec::new();
         for url in local_asset_urls(&html, base) {
             let path = url.split(['?', '#']).next().unwrap_or("");
             let path = path.strip_prefix(base).unwrap_or(path);
-            if !dir.join(path.trim_start_matches('/')).is_file() {
-                out.push((rel.clone(), url));
+            let target = path.trim_start_matches('/');
+            if !files.contains(target) {
+                missing.push((rel.clone(), url));
             }
         }
+        missing
+    };
+    if html_files.len() < 16 || rayon::current_thread_index().is_none() {
+        html_files.into_iter().flat_map(check_one).collect()
+    } else {
+        use rayon::prelude::*;
+        let per_page: Vec<Vec<(String, String)>> =
+            html_files.par_iter().map(|rel| check_one(rel)).collect();
+        per_page.into_iter().flatten().collect()
     }
-    out
 }
 
-fn collect_html(dir: &Path, out: &mut Vec<PathBuf>) {
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            if e.file_name() != ".krate" {
-                collect_html(&p, out);
-            }
-        } else if p.extension().is_some_and(|x| x == "html") {
-            out.push(p);
-        }
-    }
+/// [`missing_references`] for pages served under a base path ("/docs"):
+/// `/docs/assets/x.js` is the file `assets/x.js`.
+pub fn missing_references_under(dir: &Path, base_path: &str) -> Vec<(String, String)> {
+    let Ok(files) = list_files(dir) else {
+        return Vec::new();
+    };
+    missing_references_in_set(dir, &files, base_path)
 }
 
 /// `src`/`href` values of a page that name a `.js`, `.mjs` or `.css` file

@@ -14,7 +14,7 @@ pub mod fpath;
 mod node;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, RwLock};
 
 pub use node::{
     Conditions, INDEX_FILES, PkgJson, ResolutionContext, SOURCE_EXTENSIONS, Stat, cache_enabled,
@@ -67,7 +67,7 @@ pub struct Resolver {
     pub virtual_modules: HashMap<String, String>,
     /// Dev builds use the "development" export condition.
     pub dev: bool,
-    memo: Mutex<HashMap<String, String>>,
+    memo: Arc<RwLock<HashMap<String, String>>>,
 }
 
 impl Clone for Resolver {
@@ -79,7 +79,7 @@ impl Clone for Resolver {
             base_url: self.base_url.clone(),
             virtual_modules: self.virtual_modules.clone(),
             dev: self.dev,
-            memo: Mutex::new(HashMap::new()),
+            memo: self.memo.clone(),
         }
     }
 }
@@ -116,7 +116,7 @@ impl Resolver {
 
     /// Drops memoized results (Go resets its build cache per build).
     pub fn clear_memo(&mut self) {
-        self.memo.get_mut().unwrap().clear();
+        self.memo = Arc::default();
         self.context = Arc::default();
     }
 
@@ -138,11 +138,11 @@ impl Resolver {
             return self.resolve_uncached(importer, spec);
         }
         let key = format!("{}\x00{spec}", fpath::dir(importer));
-        if let Some(v) = self.memo.lock().unwrap().get(&key) {
+        if let Some(v) = self.memo.read().unwrap().get(&key) {
             return v.clone();
         }
         let v = self.resolve_uncached(importer, spec);
-        self.memo.lock().unwrap().insert(key, v.clone());
+        self.memo.write().unwrap().insert(key, v.clone());
         v
     }
 
@@ -275,11 +275,11 @@ impl ImportResolver {
             return self.context.resolve_import_with(importer, imp, None);
         }
         let key = format!("{}\x00{imp}", fpath::dir(importer));
-        if let Some(v) = self.context.imports.lock().unwrap().get(&key) {
+        if let Some(v) = self.context.imports.read().unwrap().get(&key) {
             return v.clone();
         }
         let v = self.context.resolve_import_with(importer, imp, None);
-        self.context.imports.lock().unwrap().insert(key, v.clone());
+        self.context.imports.write().unwrap().insert(key, v.clone());
         v
     }
 }
@@ -523,5 +523,25 @@ impl ResolutionContext {
             dir = parent;
         }
         String::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clone_shares_memo_and_clear_memo_detaches() {
+        let mut a = Resolver::new();
+        a.virtual_modules
+            .insert("virtual:mod".into(), "/abs/virtual.ts".into());
+        let b = a.clone();
+        assert_eq!(a.resolve("/app/src/a.ts", "virtual:mod"), "/abs/virtual.ts");
+        assert_eq!(b.memo.read().unwrap().len(), 1);
+
+        let mut c = a.clone();
+        c.clear_memo();
+        assert_eq!(c.memo.read().unwrap().len(), 0);
+        assert_eq!(a.memo.read().unwrap().len(), 1);
     }
 }

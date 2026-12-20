@@ -259,7 +259,8 @@ pub fn sitemap(cfg: &Config, routes: &[SiteRoute], today: &str) -> Result<Option
         })
         .unwrap_or_default();
     let style = UrlStyle::from_config(cfg);
-    let mut entries: Vec<(String, String)> = Vec::new();
+    let mut seen_locs = std::collections::HashSet::with_capacity(routes.len());
+    let mut entries: Vec<(String, String)> = Vec::with_capacity(routes.len());
     for r in routes {
         if r.error_page || r.template || r.path.contains(['[', ']']) || noindex(&r.head) {
             continue;
@@ -269,7 +270,7 @@ pub fn sitemap(cfg: &Config, routes: &[SiteRoute], today: &str) -> Result<Option
             continue;
         }
         let loc = style.canonical(&base, &r.path);
-        if entries.iter().any(|(l, _)| *l == loc) {
+        if !seen_locs.insert(loc.clone()) {
             continue;
         }
         entries.push((loc, r.lastmod.clone().unwrap_or_else(|| today.to_owned())));

@@ -281,15 +281,15 @@ fn local_icon_edit_invalidates_its_page() {
 
 #[test]
 fn cached_forwarded_icon_is_available_to_the_client() {
-    fn check(report: &BuildReport) {
-        assert!(
-            report
-                .app
-                .client
-                .files
-                .iter()
-                .any(|file| { String::from_utf8_lossy(&file.contents).contains("M11 12L13 14") })
-        );
+    fn check(root: &Path, report: &BuildReport) {
+        assert!(report.app.client.files.iter().any(|file| {
+            let text = if file.contents.is_empty() {
+                read(root, &format!("dist/{}", file.path))
+            } else {
+                String::from_utf8_lossy(&file.contents).into_owned()
+            };
+            text.contains("M11 12L13 14")
+        }));
     }
     warm_build(
         |root| {
@@ -306,9 +306,9 @@ fn cached_forwarded_icon_is_available_to_the_client() {
                 export default function Page(){return <div><Badge symbol="mark"/><button onClick={() => {}}>b</button></div>}"#,
             );
         },
-        |_, first| check(first),
+        |root, first| check(root, first),
         2,
-        |_, warm| check(&warm),
+        |root, warm| check(root, &warm),
     );
 }
 
