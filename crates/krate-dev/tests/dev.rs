@@ -1215,9 +1215,21 @@ async fn the_route_panel_lists_islands_and_budgets() {
         .into(),
     ));
     let dev = Dev::start_with(dir.path(), |o| o.config.checks = checks).await;
+    let cold = get(dev.addr, "/__krate/dev/route?path=/", &[]).await;
+    assert_eq!(cold.status, 404);
+    assert_eq!(dev.builds().await, 0);
     let r = dev.get("/").await;
     assert_eq!(r.status, 200, "{}", r.body);
     let info = get(dev.addr, "/__krate/dev/route?path=/", &[]).await;
+    assert_eq!(info.status, 200, "{}", info.body);
+    // Reproduce the window between invalidating the page and the background
+    // refresh finishing. A route-panel request must join the refresh.
+    dev.site
+        .inner()
+        .invalidate_keys(vec!["index.html".into()], Vec::new())
+        .await;
+    let info = get(dev.addr, "/__krate/dev/route?path=/", &[]).await;
+    assert_eq!(info.status, 200, "{}", info.body);
     let v: serde_json::Value = serde_json::from_str(&info.body).unwrap();
     let islands = v["islands"].as_array().unwrap();
     assert_eq!(islands.len(), 1, "{v}");

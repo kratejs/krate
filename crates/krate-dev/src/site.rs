@@ -493,6 +493,26 @@ impl Inner {
         Some((*t, ready))
     }
 
+    /// A panel can arrive between invalidation and the background refresh.
+    /// Join that build for a previously requested path, without warming
+    /// arbitrary routes just because a panel queried them.
+    pub(crate) async fn panel_for_path(
+        self: &Arc<Self>,
+        path: &str,
+    ) -> Option<(Target, Arc<Ready>)> {
+        let Resolution::Page(t) = self.session.resolve(path) else {
+            return None;
+        };
+        if let Some(ready) = self.ready(&t.key) {
+            return Some((*t, ready));
+        }
+        if self.key_for(path).as_deref() != Some(t.key.as_str()) {
+            return None;
+        }
+        let ready = self.ensure((*t).clone(), MID).await.ok()?;
+        Some((*t, ready))
+    }
+
     /// The ready builds (the overlay's route list).
     pub(crate) fn ready_builds(&self) -> Vec<Arc<Ready>> {
         self.entries
@@ -574,11 +594,13 @@ impl Inner {
         if rescan {
             paths.extend(self.rescan_digests());
         }
+        // Build completion takes entries before changes. Do not take the
+        // entries lock while holding changes on the watcher thread.
+        let oldest = self.oldest_flight().unwrap_or(seq);
         {
             let mut c = self.changes.lock().expect("changes");
             c.push((seq, paths.clone()));
             // Builds older than the oldest one running do not need these.
-            let oldest = self.oldest_flight().unwrap_or(seq);
             c.retain(|(s, _)| *s >= oldest);
         }
         let list: Vec<PathBuf> = paths.iter().cloned().collect();
