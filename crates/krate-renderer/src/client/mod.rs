@@ -572,6 +572,32 @@ mod invalid_output_tests {
         let d = super::invalid_output("a.tsx")(&oxc_diagnostics::OxcDiagnostic::error("bad"));
         assert!(d.code.is_empty());
         assert_eq!(d.message, "a.tsx: invalid generated module: bad");
-        assert!(d.hint.starts_with("this is an internal compiler limitation"));
+        assert!(
+            d.hint
+                .starts_with("this is an internal compiler limitation")
+        );
+    }
+
+    #[test]
+    fn preserves_krate_package_side_effect_css_imports() {
+        let src = r#"
+import "react";
+import "@krate/components/src/select/select.css";
+export function Demo() {
+    return <div>hi</div>;
+}
+"#;
+        let out = super::compile_module("demo.tsx", src).expect("compile");
+        assert!(
+            out.code
+                .contains(r#"import "@krate/components/src/select/select.css";"#),
+            "expected side-effect CSS import from @krate/components to be preserved, got:\n{}",
+            out.code
+        );
+        assert!(
+            !out.code.contains(r#"import "react";"#),
+            "expected bare runtime API side-effect import to be stripped, got:\n{}",
+            out.code
+        );
     }
 }

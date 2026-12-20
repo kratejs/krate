@@ -1220,7 +1220,7 @@ impl<'a> VisitMut<'a> for Lower<'a, '_> {
         program.body.retain_mut(|s| match s {
             Statement::ImportDeclaration(d) => {
                 let src = d.source.value.as_str().unwrap_or("");
-                if !super::api::is_api_source(src) {
+                if !super::api::is_runtime_api_source(src) || src.ends_with(".css") {
                     return true;
                 }
                 let Some(specs) = &mut d.specifiers else {

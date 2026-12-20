@@ -148,7 +148,7 @@ pub fn is_api_source(source: &str) -> bool {
 
 /// Whether the names a module imports from `source` are the runtime's
 /// API: React and Preact, `krate` and `@krate/runtime` (with subpaths).
-fn is_runtime_api_source(source: &str) -> bool {
+pub(super) fn is_runtime_api_source(source: &str) -> bool {
     is_api_source(source)
         && (!source.starts_with("@krate/")
             || source == "@krate/runtime"
