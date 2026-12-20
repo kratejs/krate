@@ -95,30 +95,34 @@ pub(crate) fn hash_inventory(
     mut known: BTreeMap<String, blake3::Hash>,
 ) -> io::Result<BTreeMap<String, String>> {
     use rayon::prelude::*;
-    let mut iter = files.iter().filter(|s| s.as_str() != FILE);
+    let mut iter = files.iter().filter(|s| s.as_str() != FILE).peekable();
     let mut current = BTreeMap::new();
     loop {
         // Consume hashes as we build the final map. The two complete
         // inventories must not coexist at the end of a large build.
-        let batch: Vec<_> = iter
-            .by_ref()
-            .take(8192)
-            .map(|rel| (rel, known.remove(rel)))
-            .collect();
-        if batch.is_empty() {
+        let mut pending = Vec::new();
+        for rel in iter.by_ref().take(8192) {
+            if let Some(hash) = known.remove(rel) {
+                current.insert(format!("{out_rel}/{rel}"), hash.to_hex().to_string());
+            } else {
+                pending.push(rel);
+            }
+        }
+        // Avoid starting the global Rayon pool just to hash two metadata
+        // files. Deferred pages already supplied their own digests.
+        let read = |rel: &String| -> io::Result<_> {
+            let hash = blake3::hash(&std::fs::read(staging.join(rel))?);
+            Ok((format!("{out_rel}/{rel}"), hash.to_hex().to_string()))
+        };
+        let hashes: io::Result<Vec<_>> = if pending.len() < 16 {
+            pending.into_iter().map(read).collect()
+        } else {
+            pending.into_par_iter().map(read).collect()
+        };
+        current.extend(hashes?);
+        if iter.peek().is_none() {
             return Ok(current);
         }
-        let hashes: io::Result<Vec<_>> = batch
-            .into_par_iter()
-            .map(|(rel, hash)| {
-                let hash = match hash {
-                    Some(hash) => hash,
-                    None => blake3::hash(&std::fs::read(staging.join(rel))?),
-                };
-                Ok((format!("{out_rel}/{rel}"), hash.to_hex().to_string()))
-            })
-            .collect();
-        current.extend(hashes?);
     }
 }
 

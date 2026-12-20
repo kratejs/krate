@@ -764,6 +764,25 @@ impl Builder {
         let mut result: Option<AppOutput> = None;
         let count = planned.len();
         let mut routes = Vec::with_capacity(count);
+        // Share a bounded page pool across every batch. Drop it before
+        // the writer starts, so the two stages do not accumulate workers.
+        let pool = if rayon::current_thread_index().is_none() {
+            let jobs = size.min(count);
+            let threads = if batched {
+                static_threads("KRATE_BUILD_THREADS", jobs)
+            } else {
+                default_build_threads(jobs)
+            };
+            Some(
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .thread_name(|i| format!("krate-page-{i}"))
+                    .build()
+                    .map_err(|e| vec![Diagnostic::error(format!("creating page workers: {e}"))])?,
+            )
+        } else {
+            None
+        };
         let mut remaining = planned.into_iter();
         while remaining.len() > 0 {
             let batch: Vec<_> = remaining.by_ref().take(size).collect();
@@ -784,7 +803,11 @@ impl Builder {
             });
             app.pages = Some(batch.iter().map(|p| p.page.clone()).collect());
             app.hooks = Some(hooks.clone());
-            let mut part = run_bounded_build(batch.len(), || build_app(&app, bundler))?;
+            let build = || build_app(&app, bundler);
+            let mut part = match &pool {
+                Some(pool) => pool.install(build),
+                None => build(),
+            }?;
             app.pages = None;
             app.hooks = None;
             // A client or server bundle needs a whole-program linking pass.
@@ -851,6 +874,7 @@ impl Builder {
             }
         }
         drop(remaining);
+        drop(pool);
         let mut output = result.expect("nonempty page plan");
         // Bundle files are already written to staging; release their raw byte
         // buffers before site generation and precompression to lower peak RSS.
@@ -2845,29 +2869,33 @@ fn default_bundler_threads(explicit: Option<usize>) -> usize {
         .max(1)
 }
 
-/// Runs `f` inside a bounded Rayon thread pool when called outside an
-/// existing Rayon worker, so `pages.par_iter()` does not spin up the
-/// unbounded global pool across all logical cores.
-fn run_bounded_build<T: Send>(
-    pages: usize,
-    f: impl FnOnce() -> Result<T, Vec<Diagnostic>> + Send,
-) -> Result<T, Vec<Diagnostic>> {
-    if rayon::current_thread_index().is_some() {
-        return f();
-    }
-    let threads = default_build_threads(pages);
-    match rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .thread_name(|i| format!("krate-page-{i}"))
-        .build()
-    {
-        Ok(pool) => pool.install(f),
-        Err(_) => f(),
-    }
+/// Static batches have a bounded working set. Leave the normal build and
+/// large-file compression caps unchanged. Worker overrides are per stage.
+fn static_threads(variable: &str, jobs: usize) -> usize {
+    let available = std::thread::available_parallelism().map_or(1, usize::from);
+    let requested = std::env::var(variable)
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0);
+    static_worker_count(available, jobs, requested)
+}
+
+fn static_worker_count(available: usize, jobs: usize, requested: Option<usize>) -> usize {
+    requested.unwrap_or(available.min(16)).min(jobs).max(1)
 }
 
 #[cfg(test)]
 mod llms_tests {
+    #[test]
+    fn batch_workers_follow_host_work_and_overrides() {
+        for cores in [1, 2, 4, 8, 12, 16, 32, 64] {
+            assert_eq!(super::static_worker_count(cores, 8192, None), cores.min(16));
+        }
+        assert_eq!(super::static_worker_count(18, 3, None), 3);
+        assert_eq!(super::static_worker_count(18, 40, Some(2)), 2);
+        assert_eq!(super::static_worker_count(18, 3, Some(8)), 3);
+    }
+
     #[test]
     fn pictures_become_plain_images() {
         let html = r#"<p>a <picture><source type="image/webp" srcset="/_krate/images/x_64.webp 64w"/><img src="/assets/local-1.png" alt="Local" style="background-image:url(data:image/png;base64,AAAA)" width="64"/></picture> b</p>"#;

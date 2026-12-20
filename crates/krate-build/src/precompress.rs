@@ -225,6 +225,9 @@ fn encode_dir(out_dir: &Path, opts: &Options, staged: bool) -> io::Result<Report
     }
     let mut files = Vec::new();
     collect(out_dir, &mut files)?;
+    if files.is_empty() && opts.cache_dir.is_none() {
+        return Ok(Report::default());
+    }
     // Largest first, so the slowest encodes do not trail at the end.
     files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let total_bytes: u64 = files.iter().map(|(_, len)| *len).sum();
