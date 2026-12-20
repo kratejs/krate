@@ -44,6 +44,9 @@ pub trait ServeHooks: Send + Sync {
     fn serve_response(&self, ctx: serde_json::Value) -> Result<serde_json::Value, String>;
 }
 
+/// Renders a JSON `ImageResponse` spec to PNG bytes (wired from `krate-build::ogimage`).
+pub type ImageRenderer = Arc<dyn Fn(&[u8]) -> Result<Vec<u8>, String> + Send + Sync>;
+
 /// How a server is set up.
 pub struct ServeOptions {
     /// The project root (the sidecar's working directory).
@@ -58,6 +61,8 @@ pub struct ServeOptions {
     pub dev: bool,
     /// Plugin serve hooks; they run on the blocking pool.
     pub hooks: Option<Arc<dyn ServeHooks>>,
+    /// Internal `ImageResponse` PNG renderer (`POST /__krate/internal/image`).
+    pub image_renderer: Option<ImageRenderer>,
 }
 
 /// `trailingSlash`.
@@ -93,6 +98,7 @@ pub struct App {
     log: bool,
     seq: AtomicU64,
     hooks: Option<Arc<dyn ServeHooks>>,
+    pub image_renderer: Option<ImageRenderer>,
     pub internal_secret: String,
     /// The key flash cookies are sealed with.
     flash_secret: String,
@@ -236,6 +242,10 @@ impl Server {
                 ),
                 ("KRATE_INTERNAL_SECRET".to_owned(), internal_secret.clone()),
                 (
+                    "KRATE_ROOT".to_owned(),
+                    opts.root.to_string_lossy().into_owned(),
+                ),
+                (
                     "KRATE_PARENT_PID".to_owned(),
                     std::process::id().to_string(),
                 ),
@@ -354,6 +364,7 @@ impl Server {
             log: opts.log_requests,
             seq: AtomicU64::new(0),
             hooks: opts.hooks.clone(),
+            image_renderer: opts.image_renderer.clone(),
             flash_secret: crate::actions::flash_secret(&internal_secret),
             cors: crate::cors::Cors::new(&cfg.cors),
             trust_proxy: cfg.server.trust_proxy,

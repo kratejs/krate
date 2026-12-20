@@ -41,7 +41,8 @@ fn secret_ok(got: Option<&str>, want: &str) -> bool {
 }
 
 pub async fn handle(app: &App, req: Request<Incoming>) -> Response {
-    if req.uri().path() != "/__krate/internal/revalidate" {
+    let path = req.uri().path().to_owned();
+    if path != "/__krate/internal/revalidate" && path != "/__krate/internal/image" {
         return body::status(StatusCode::NOT_FOUND);
     }
     let auth = req
@@ -56,6 +57,36 @@ pub async fn handle(app: &App, req: Request<Incoming>) -> Response {
             StatusCode::METHOD_NOT_ALLOWED,
             &json!({ "error": "method not allowed" }),
         );
+    }
+    if path == "/__krate/internal/image" {
+        let Some(renderer) = app.image_renderer.clone() else {
+            return body::status(StatusCode::NOT_IMPLEMENTED);
+        };
+        let bytes = match http_body_util::Limited::new(req.into_body(), 16 << 20)
+            .collect()
+            .await
+        {
+            Ok(c) => c.to_bytes(),
+            Err(_) => {
+                return body::text(
+                    StatusCode::BAD_REQUEST,
+                    "image spec too large or unreadable",
+                );
+            }
+        };
+        return match tokio::task::spawn_blocking(move || renderer(&bytes)).await {
+            Ok(Ok(png)) => hyper::Response::builder()
+                .status(StatusCode::OK)
+                .header(hyper::header::CONTENT_TYPE, "image/png")
+                .header(hyper::header::CACHE_CONTROL, "no-store")
+                .body(body::Body::full(png))
+                .unwrap_or_else(|_| body::status(StatusCode::INTERNAL_SERVER_ERROR)),
+            Ok(Err(msg)) => body::text(StatusCode::BAD_REQUEST, &msg),
+            Err(e) => body::text(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &format!("image renderer panicked: {e}"),
+            ),
+        };
     }
     let bytes = match http_body_util::Limited::new(req.into_body(), 1 << 20)
         .collect()

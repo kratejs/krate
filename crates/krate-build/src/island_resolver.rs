@@ -24,7 +24,13 @@ pub(crate) fn build_app(
     })
     .collect();
     let hints = app.runtime_dist.join("hints.js");
-    let middleware = metadata_middleware(app);
+    // Dev page builds (`!app.publish`) pass empty `server_routes` so they do
+    // not overwrite `.krate/dev-out/.krate/server` (built by `build_server_routes`).
+    let middleware = if app.publish {
+        metadata_middleware(app)
+    } else {
+        None
+    };
     let mut config = app.clone();
     if middleware.is_some() {
         config.server_routes.middleware = Some("krate:metadata-middleware".into());

@@ -204,6 +204,15 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
         .clone()
         .unwrap_or_else(|| krate_build::dev::dev_out_dir(&root));
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    // Clean stale temp directories left in `.krate` by killed runs.
+    if let Ok(rd) = std::fs::read_dir(root.join(".krate")) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with("prerender-") || name.starts_with("island-ssr-") {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
     let mut builder = Builder::for_project(&root, opts.config.clone());
     builder.dev_mode = true;
     let session = Arc::new(
@@ -344,6 +353,11 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
     };
     let mut port = opts.port;
     let hooks = plugin_serve_hooks(&root, &opts.config)?;
+    let image_renderer: krate_serve::server::ImageRenderer = Arc::new(|body| {
+        let s = std::str::from_utf8(body).map_err(|e| e.to_string())?;
+        let spec = krate_build::ogimage::parse_spec(s)?;
+        krate_build::ogimage::render(&spec).map_err(|e| e.to_string())
+    });
     let srv = loop {
         let o = ServeOptions {
             root: root.clone(),
@@ -353,6 +367,7 @@ pub async fn run(mut opts: DevOptions, shutdown: impl Future<Output = ()>) -> Re
             log_requests: opts.verbose,
             dev: true,
             hooks: hooks.clone(),
+            image_renderer: Some(image_renderer.clone()),
         };
         match Server::bind(o, Arc::new(site.clone())).await {
             Ok(s) => break s,

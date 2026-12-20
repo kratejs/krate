@@ -29,7 +29,7 @@ pub fn safe_join(root: &Path, url_path: &str) -> Option<PathBuf> {
         if seg.is_empty() || seg == "." {
             continue;
         }
-        if seg == ".." || seg.starts_with('.') {
+        if seg == ".." || (seg.starts_with('.') && seg != ".well-known") {
             return None;
         }
         let mut comps = Path::new(seg).components();
@@ -41,11 +41,12 @@ pub fn safe_join(root: &Path, url_path: &str) -> Option<PathBuf> {
     Some(out)
 }
 
-/// Whether any segment of the path is hidden (starts with a dot).
+/// Whether any segment of the path is hidden (starts with a dot, except
+/// RFC 8615 `.well-known`).
 pub fn has_hidden_segment(url_path: &str) -> bool {
     url_path
         .split('/')
-        .any(|s| s.starts_with('.') && s != "." && !s.is_empty())
+        .any(|s| s.starts_with('.') && s != "." && s != ".well-known" && !s.is_empty())
 }
 
 /// The content type for a file name.

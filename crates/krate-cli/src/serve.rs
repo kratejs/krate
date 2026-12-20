@@ -173,6 +173,11 @@ pub fn run(argv: &[String]) -> ExitCode {
     let result: Result<(), String> = rt.block_on(async move {
         let site = Arc::new(BuiltSite::open(&out)?);
         let hooks = krate_dev::plugin_serve_hooks(&root, &config)?;
+        let image_renderer: krate_serve::server::ImageRenderer = Arc::new(|body| {
+            let s = std::str::from_utf8(body).map_err(|e| e.to_string())?;
+            let spec = krate_build::ogimage::parse_spec(s)?;
+            krate_build::ogimage::render(&spec).map_err(|e| e.to_string())
+        });
         let server = Server::bind(
             ServeOptions {
                 root,
@@ -182,6 +187,7 @@ pub fn run(argv: &[String]) -> ExitCode {
                 log_requests: verbose,
                 dev: false,
                 hooks,
+                image_renderer: Some(image_renderer),
             },
             site,
         )

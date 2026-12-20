@@ -92,6 +92,7 @@ async fn plugin_serve_hooks_answer_rewrite_and_rewrite_responses() {
             log_requests: false,
             dev: false,
             hooks: Some(hooks),
+            image_renderer: None,
         },
         site,
     )

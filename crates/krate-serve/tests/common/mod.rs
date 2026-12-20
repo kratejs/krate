@@ -315,6 +315,7 @@ impl Running {
                 log_requests: false,
                 dev: false,
                 hooks: None,
+                image_renderer: None,
             },
             site,
         )

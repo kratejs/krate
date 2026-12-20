@@ -64,7 +64,10 @@ pub fn sibling(root: &Path, url_path: &str, kind: &str) -> Option<PathBuf> {
             url_path.strip_suffix(".html")?.trim_start_matches('/')
         )
     };
-    if rel.split('/').any(|s| s == ".." || s.starts_with('.')) {
+    if rel
+        .split('/')
+        .any(|s| s == ".." || (s.starts_with('.') && s != ".well-known"))
+    {
         return None;
     }
     let p = root.join(rel);
