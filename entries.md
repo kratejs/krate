@@ -33,6 +33,29 @@ The runtime checks passed in Chromium with the Go compiler. Its separate
 React comparison matched 173 of 181 fixtures with eight P2 differences
 and no P0 or P1 differences.
 
+## Rust serving and standalone builds · 20 December 2026
+
+The W5 Next Starter root and SaaS dashboard each returned 307 with one
+Location on both binaries, pointing to /en and /sign-in respectively.
+Rust now skips the sidecar's second copy of the redirect target while
+forwarding both cookies in the middleware regression.
+
+On Tailwind Blog, Go (W4 fixture) and debug Rust (W5 fixture) served
+identical homepage CSP values and Chromium logged the same rejection of
+https://cloud.umami.is/script.js. The two krate.config.ts files match.
+Their script-src allows analytics.umami.is and omits cloud.umami.is.
+The framework leaves the application's policy intact.
+
+On invalid collections the standalone Rust build retires a fully managed
+output under the publication lock. Live builds, symlink targets and
+directories with unlisted files retain the previous site. The pipeline
+test checks retention, cleanup, generated types and recovery.
+Go and Rust each passed 12/12 strict stages against themselves. The
+Go-to-Rust semantic control passed 12/12. Strict cross-compiler comparison
+passed all candidate clean checks, then failed on the first static stage.
+The HTML, CSS path, manifest, publication marker, change report and
+krate-env.d.ts differ. The CSS bytes match.
+
 ## Rust warm builds and publication · 17 December 2026
 
 The pipeline tests build twice with one cache, assert the hit count and

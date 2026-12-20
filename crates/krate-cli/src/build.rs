@@ -52,6 +52,7 @@ pub fn run(argv: &[String]) -> ExitCode {
     let result = builder.build(&BuildOptions {
         keep_going,
         replace_out_dir,
+        clear_invalid_content: true,
         ..Default::default()
     });
     let mut stderr = std::io::stderr().lock();
@@ -112,10 +113,7 @@ pub fn run(argv: &[String]) -> ExitCode {
                 "{}",
                 krate_diag::format_diagnostics(&failure.diagnostics)
             );
-            let _ = writeln!(
-                stderr,
-                "{C_RED}Build error:{C_RESET} the build failed; the previous output was kept"
-            );
+            let _ = writeln!(stderr, "{C_RED}Build error:{C_RESET} the build failed");
             ExitCode::FAILURE
         }
     }

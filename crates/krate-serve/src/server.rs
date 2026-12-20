@@ -1429,7 +1429,10 @@ async fn run_middleware(
                 .unwrap_or(StatusCode::TEMPORARY_REDIRECT);
             let mut r = body::redirect(code, v["location"].as_str().unwrap_or("/"));
             for (k, val) in headers {
-                r.headers_mut().append(k, val);
+                // The sidecar also includes the redirect target in headers.
+                if k != hyper::header::LOCATION {
+                    r.headers_mut().append(k, val);
+                }
             }
             Some(r)
         }

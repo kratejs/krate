@@ -244,6 +244,9 @@ export function POST() {
         "src/middleware.ts",
         r#"export function middleware(req: Request) {
   const path = new URL(req.url).pathname;
+  if (path === '/mw-block/redirect/') return new Response(null, {
+    status: 307, headers: [['Location', '/about/'], ['Set-Cookie', 'a=1'], ['Set-Cookie', 'b=2']]
+  });
   if (path.startsWith('/mw-block')) return new Response('blocked', { status: 403 });
   return new Response(null, { headers: { 'x-middleware-next': '1', 'x-mw': 'yes' } });
 }

@@ -77,6 +77,9 @@ pub struct BuildOptions {
     /// Leave out the quality gates of `checks` (`krate check` runs them
     /// itself over the published output).
     pub skip_checks: bool,
+    /// Match the standalone Go CLI on invalid collections. Live builds
+    /// keep serving the previous generation.
+    pub clear_invalid_content: bool,
 }
 
 /// The quality gates a build ran (`checks` in the config).
@@ -495,7 +498,7 @@ impl Builder {
     }
 
     /// Builds the site into the output directory. On failure the previous
-    /// output is left as it was.
+    /// output is retained unless clear_invalid_content is requested.
     pub fn build(&self, opts: &BuildOptions) -> Result<BuildReport, BuildFailure> {
         // Builds of one project share its caches (precompressed and image
         // variants, island renders): they run one at a time, so a cache
@@ -545,10 +548,12 @@ impl Builder {
             );
         }
         let collections = content::collections(&self.config);
+        let mut invalid_content = false;
         let content = if collections.is_empty() {
             None
         } else {
             let (c, d) = content::Content::load(&self.root, &collections, &md_env);
+            invalid_content = error_count(&d) > 0;
             diagnostics.extend(d);
             Some(Arc::new(c))
         };
@@ -650,6 +655,16 @@ impl Builder {
         }
         timings.push(("routes", t.elapsed()));
         if !opts.keep_going && error_count(&diagnostics) > 0 {
+            if invalid_content
+                && opts.clear_invalid_content
+                && !self.dev_mode
+                && let Err(errors) = krate_bundler::publish::Generation::clear_owned(
+                    &app.out_dir,
+                    &self.publish_options(opts),
+                )
+            {
+                diagnostics.extend(errors);
+            }
             return Err(diagnostics.into());
         }
 

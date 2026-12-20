@@ -330,6 +330,20 @@ async fn streaming_flushes_the_shell_before_slow_holes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn middleware_redirect_has_one_location() {
+    if !prerequisites() {
+        return;
+    }
+    let s = Running::start(fixture()).await;
+    let r = get(&s.url("/mw-block/redirect/"), &[]).await;
+    assert_eq!(r.status, StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(r.headers.get_all("location").iter().count(), 1);
+    assert_eq!(r.header("location"), "/about/");
+    assert_eq!(r.headers.get_all("set-cookie").iter().count(), 2);
+    s.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn api_routes_and_middleware() {
     if !prerequisites() {
         return;

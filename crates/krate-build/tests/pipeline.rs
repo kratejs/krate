@@ -897,15 +897,10 @@ export default function Item(props: { params: { id: string } }) {
     assert!(scripts < 20, "{scripts} scripts");
 }
 
-#[test]
-fn the_env_bridge_references_the_content_module_once() {
-    if !runtime_built() {
-        require_e2e();
-        return;
-    }
+fn content_project(name: &str) -> (PathBuf, Builder) {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("krate-build-pipeline")
-        .join("content-bridge");
+        .join(name);
     let _ = std::fs::remove_dir_all(&root);
     write(
         &root,
@@ -931,7 +926,56 @@ fn the_env_bridge_references_the_content_module_once() {
     let cfg = krate_config::load_with(&root.to_string_lossy(), &opts)
         .0
         .expect("config");
-    Builder::for_project(&root, cfg)
+    let builder = Builder::for_project(&root, cfg);
+    (root, builder)
+}
+
+#[test]
+fn invalid_collection_clears_only_standalone_managed_output() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let (root, builder) = content_project("invalid-collection");
+    let opts = BuildOptions {
+        clear_invalid_content: true,
+        ..Default::default()
+    };
+    let dist = root.join("dist");
+    builder.build(&opts).unwrap();
+    let before = snapshot(&dist);
+    assert!(dist.join("index.html").exists());
+    let doc = "src/content/docs/one.md";
+    write(&root, doc, "---\nother: invalid\n---\nBody");
+    builder.build(&BuildOptions::default()).unwrap_err();
+    assert!(snapshot(&dist) == before);
+    write(&root, "dist/manual.txt", "keep");
+    builder.build(&opts).unwrap_err();
+    assert_eq!(read(&root, "dist/manual.txt"), "keep");
+    std::fs::remove_file(dist.join("manual.txt")).unwrap();
+    let failure = builder.build(&opts).unwrap_err();
+    assert!(
+        failure
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("missing required field"))
+    );
+    assert!(snapshot(&dist).is_empty());
+    assert!(root.join("src/krate-content.d.ts").exists());
+    assert!(root.join("src/krate-env.d.ts").exists());
+    write(&root, doc, "---\ntitle: Recovered\n---\nBody");
+    builder.build(&opts).unwrap();
+    assert!(read(&root, "dist/index.html").contains("Recovered"));
+}
+
+#[test]
+fn the_env_bridge_references_the_content_module_once() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let (root, builder) = content_project("content-bridge");
+    builder
         .build(&BuildOptions::default())
         .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
     let ambient = read(&root, "src/krate-content.d.ts");

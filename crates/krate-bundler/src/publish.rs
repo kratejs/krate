@@ -189,6 +189,28 @@ impl Generation {
         })
     }
 
+    /// Retire a wholly managed output under the publication lock. Leave
+    /// mixed directories and symlink targets alone so a later build can
+    /// still identify and preserve files the user added.
+    pub fn clear_owned(target: &Path, opts: &PublishOptions) -> Result<(), Vec<Diagnostic>> {
+        let generation = Self::begin(target, opts)?;
+        let Previous::Directory {
+            listed: Some(listed),
+            symlink: false,
+        } = check_previous(&generation.target, opts)?
+        else {
+            return Ok(());
+        };
+        let files = list_files(&generation.target)
+            .map_err(|e| err(format!("reading {}: {e}", target.display())))?;
+        if files.is_subset(&listed) {
+            // Drop removes the old tree after the exchange.
+            swap(&generation.staging, &generation.target)
+                .ok_or_else(|| err(format!("cannot clear {}", target.display())))?;
+        }
+        Ok(())
+    }
+
     /// Where the build writes.
     pub fn dir(&self) -> &Path {
         &self.staging
