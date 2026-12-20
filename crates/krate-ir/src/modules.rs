@@ -56,8 +56,24 @@ pub struct ModuleSet<'a> {
     pub errors: Vec<(String, Vec<ParseError>)>,
 }
 
-/// Modules a page may load at most (a guard against runaway graphs).
-const MAX_MODULES: usize = 4096;
+/// Bound the graph even for a loader that never runs out of paths. Keep
+/// the existing budget for ordinary modules, but charge small forwarding
+/// files less: they add an edge without any local code to evaluate.
+const MODULE_BUDGET: usize = 4096 * 32;
+
+fn module_cost(module: &Module<'_>) -> usize {
+    use oxc_ast::ast::Statement;
+    if module.source.len() <= 1024
+        && matches!(
+            module.program.body.as_slice(),
+            [Statement::ExportFromDeclaration(_) | Statement::ExportAllDeclaration(_)]
+        )
+    {
+        1
+    } else {
+        32
+    }
+}
 
 impl Default for ModuleSet<'_> {
     fn default() -> Self {
@@ -108,6 +124,7 @@ impl<'a> ModuleSet<'a> {
         loader: &dyn SourceLoader,
     ) {
         let mut queue: VecDeque<usize> = (0..self.modules.len()).collect();
+        let mut cost = self.modules.iter().map(module_cost).sum::<usize>();
         let mut failed: FxHashSet<String> = FxHashSet::default();
         let mut linked: FxHashSet<(usize, String)> = FxHashSet::default();
         while let Some(i) = queue.pop_front() {
@@ -142,14 +159,19 @@ impl<'a> ModuleSet<'a> {
                 let to = match self.by_path.get(target.as_str()) {
                     Some(&to) => to,
                     None => {
-                        if self.modules.len() >= MAX_MODULES {
-                            continue;
-                        }
                         let Some(src) = loader.load(&target) else {
                             continue;
                         };
                         match Module::parse(alloc, &target, &src, tiers) {
                             Ok(m) => {
+                                cost += module_cost(&m);
+                                if cost > MODULE_BUDGET {
+                                    self.errors.push((target, vec![ParseError {
+                                        message: "Page module budget exceeded. Split the import graph into smaller pages.".into(),
+                                        span: Default::default(),
+                                    }]));
+                                    return;
+                                }
                                 let to = self.push(m);
                                 queue.push_back(to);
                                 to

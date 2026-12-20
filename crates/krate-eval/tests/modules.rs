@@ -343,3 +343,32 @@ fn typescript_enums_namespaces_and_private_fields() {
         r#"["red",2,3,"B","6.283","3.14","item-3,item-1,item-2",42,2,[]]"#
     );
 }
+
+#[test]
+fn deep_forwarding_and_star_cycles_resolve_the_same_binding() {
+    let alloc = Allocator::default();
+    let (page, semantic) = parse(&alloc, "import {x} from './next'; x");
+    let chain: Vec<_> = (0..1024)
+        .map(|i| {
+            let src = match i {
+                1023 => "export const x=42;",
+                500 => "export * from './back'; export * from './next';",
+                _ if i % 2 == 0 => "export {x} from './next';",
+                _ => "export * from './next';",
+            };
+            parse(&alloc, src)
+        })
+        .collect();
+    let context = ctx();
+    let mut ev = Evaluator::new(&context, &semantic);
+    for (i, (_, sem)) in chain.iter().enumerate() {
+        let to = ev.add_module(sem);
+        ev.link(ModuleId(i as u32), "./next", to);
+    }
+    ev.link(ModuleId(501), "./back", ModuleId(1));
+    ev.set_module(ModuleId(0));
+    assert!(matches!(
+        ev.eval_expression(last_expr(page)),
+        Outcome::Value(Value::Number(42.0))
+    ));
+}

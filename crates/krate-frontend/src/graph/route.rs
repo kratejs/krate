@@ -663,7 +663,8 @@ fn route_export_values(ctx: &Ctx<'_>, program: &Program<'_>) -> Vec<RouteExport>
     let mut out = Vec::new();
     let known = |n: &str| ROUTE_EXPORT_NAMES.contains(&n);
     for stmt in &program.body {
-        let line = ctx.line(stmt_span_start(stmt));
+        // Only map offsets for recognized route exports, not every declaration.
+        let line = || ctx.line(stmt_span_start(stmt));
         match stmt {
             Statement::ExportDeclaration(d) => match &d.declaration {
                 Declaration::VariableDeclaration(v) if !v.declare => {
@@ -678,7 +679,7 @@ fn route_export_values(ctx: &Ctx<'_>, program: &Program<'_>) -> Vec<RouteExport>
                                 .unwrap_or(StaticValue::Dynamic);
                             out.push(RouteExport {
                                 name: name.to_string(),
-                                line,
+                                line: line(),
                                 value,
                             });
                         }
@@ -690,7 +691,7 @@ fn route_export_values(ctx: &Ctx<'_>, program: &Program<'_>) -> Vec<RouteExport>
                     {
                         out.push(RouteExport {
                             name: id.name.to_string(),
-                            line,
+                            line: line(),
                             value: StaticValue::Function,
                         });
                     }
@@ -703,7 +704,7 @@ fn route_export_values(ctx: &Ctx<'_>, program: &Program<'_>) -> Vec<RouteExport>
                     if known(&name) {
                         out.push(RouteExport {
                             name: name.to_string(),
-                            line,
+                            line: line(),
                             value: StaticValue::Dynamic,
                         });
                     }
