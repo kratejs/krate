@@ -419,7 +419,7 @@ impl Shell {
             out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, viewport-fit=cover\">\n");
         }
         if self.view_transitions {
-            out.push_str("<style>@view-transition{navigation:auto}@media (prefers-reduced-motion: reduce){::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important}}</style>\n");
+            out.push_str("<style data-krate-boot>@view-transition{navigation:auto}@media (prefers-reduced-motion: reduce){::view-transition-group(*),::view-transition-old(*),::view-transition-new(*){animation:none!important}}</style>\n");
         }
         if let Some(block) = self.runtime_config() {
             out.push_str(&block);

@@ -277,6 +277,29 @@ function setStatus(next) {
   }
 }
 
+function runMutation(mutate, animate) {
+  if (!animate || typeof document.startViewTransition !== 'function' || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    mutate();
+    return Promise.resolve();
+  }
+  let ran = false;
+  const once = () => {
+    if (ran) return;
+    ran = true;
+    mutate();
+  };
+  try {
+    const vt = document.startViewTransition(once);
+    if (vt?.finished?.catch) vt.finished.catch(() => {});
+    if (vt?.ready?.catch) vt.ready.catch(() => {});
+    if (vt?.updateCallbackDone?.then) {
+      return vt.updateCallbackDone.then(() => once(), () => once());
+    }
+  } catch { /* fall through */ }
+  once();
+  return Promise.resolve();
+}
+
 async function navigate(url, push, key, opts = {}) {
   const origin = location.href;
   pending?.abort();
@@ -307,15 +330,19 @@ async function navigate(url, push, key, opts = {}) {
     }
     mounted = push ? pushEntry(url, opts.replace) : key;
     if (!push && url.href !== asked) history.replaceState(history.state, '', url);
-    document.title = doc.title;
-    syncHead(doc);
-    syncLoading(doc);
-    endLoading();
-    const active = swap(next, current.pathname !== url.pathname);
-    styles.drop();
-    runBoot(doc);
-    current = url;
-    dispose = entry ? entry.mount() : () => {};
+    let active;
+    const animate = opts.animate !== false && current.pathname !== url.pathname;
+    await runMutation(() => {
+      document.title = doc.title;
+      syncHead(doc);
+      syncLoading(doc);
+      endLoading();
+      active = swap(next, current.pathname !== url.pathname);
+      styles.drop();
+      runBoot(doc);
+      current = url;
+      dispose = entry ? entry.mount() : () => {};
+    }, animate);
     restoreFocus(active);
     if (opts.scroll === false && !url.hash) positions.delete(mounted);
     else restore(url, mounted);

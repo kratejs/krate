@@ -108,19 +108,25 @@ export function Race() {
     seen.observe(root!);
     // three.js is large next to the rest of this page, so the globe is a
     // separate chunk, fetched once the race is close to the viewport.
+    let alive = true;
+    let disposeGlobe: (() => void) | undefined;
     const near = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) {
           near.disconnect();
-          import("./globe-entry").then((m) =>
-            m.mountGlobe(slot!, { cityId: () => cityId(), running: () => running(), calm, onPick: (id: string) => pickCity(id) }),
-          );
+          import("./globe-entry").then((m) => {
+            if (!alive || !slot?.isConnected) return;
+            disposeGlobe = m.mountGlobe(slot, { cityId: () => cityId(), running: () => running(), calm, onPick: (id: string) => pickCity(id) });
+          });
         }
       },
       { rootMargin: "200px" },
     );
     near.observe(root!);
     onCleanup(() => {
+      alive = false;
+      disposeGlobe?.();
+      disposeGlobe = undefined;
       near.disconnect();
       seen.disconnect();
       stop();

@@ -172,7 +172,8 @@ export function Globe(props: { cityId: string; running: boolean; calm: boolean; 
   onMount(() => {
     // The scene takes its colours from the page's theme tokens.
     const read = () => {
-      const style = getComputedStyle(wrap!);
+      if (!wrap || !wrap.isConnected) return;
+      const style = getComputedStyle(wrap);
       const token = (name: keyof Palette) => style.getPropertyValue("--wy-globe-" + name).trim() || LIGHT[name];
       setPalette({ sea: token("sea"), rim: token("rim"), dot: token("dot"), city: token("city"), server: token("server"), accent: token("accent") });
     };

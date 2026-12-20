@@ -3191,11 +3191,12 @@ fn write_page(
         body = body.replacen(&placeholder, &host, 1);
     }
 
+    let root_url = |s: &str| cfg.url(&format!("/{}", s.trim_start_matches('/')));
     let urls_of = |sheets: &[String]| -> Vec<String> {
         sheets
             .iter()
             .chain(&c.plugin_styles)
-            .map(|s| cfg.url(&format!("/{s}")))
+            .map(|s| root_url(s))
             .collect()
     };
     let style_urls = urls_of(&stylesheets);
@@ -3203,10 +3204,10 @@ fn write_page(
         .iter()
         .skip(1)
         .chain(&eager)
-        .map(|s| cfg.url(&format!("/{s}")))
+        .map(|s| root_url(s))
         .collect();
     let script = entry.map_or_else(String::new, |e| {
-        let src = |path: &str| krate_diag::escape::html_attr(&cfg.url(&format!("/{path}")));
+        let src = |path: &str| krate_diag::escape::html_attr(&root_url(path));
         if let Some(boot) = boot {
             format!(
                 "<script type=\"module\" src=\"{}\" data-krate-page=\"{}\"></script>\n",

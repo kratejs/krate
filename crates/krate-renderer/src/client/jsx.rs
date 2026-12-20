@@ -707,9 +707,9 @@ impl<'a> Lower<'a, '_> {
                 .as_expression_mut()
                 .map(|x| x.take_in(&self.g))
                 .unwrap_or_else(|| self.g.undefined()),
-            Some(JSXAttributeValue::StringLiteral(sl)) => {
-                self.g.str(&decode_entities(sl.value.as_str().unwrap_or("")))
-            }
+            Some(JSXAttributeValue::StringLiteral(sl)) => self
+                .g
+                .str(&decode_entities(sl.value.as_str().unwrap_or(""))),
             Some(other) => self.attr_value_child(other),
             None => self.g.undefined(),
         };
@@ -743,10 +743,9 @@ impl<'a> Lower<'a, '_> {
         mut children: oxc_allocator::ArenaVec<'a, JSXChild<'a>>,
     ) -> Expression<'a> {
         let each = match self.take_attr(&mut attrs, "each") {
-            Some(JSXAttributeValue::ExpressionContainer(mut c)) => c
-                .expression
-                .as_expression_mut()
-                .map(|x| x.take_in(&self.g)),
+            Some(JSXAttributeValue::ExpressionContainer(mut c)) => {
+                c.expression.as_expression_mut().map(|x| x.take_in(&self.g))
+            }
             _ => None,
         };
         let (Some(each), Some(render)) = (each, self.function_child(&mut children)) else {
@@ -760,9 +759,7 @@ impl<'a> Lower<'a, '_> {
             self.g.array(vec![]),
             &self.g,
         );
-        let call = self
-            .g
-            .call(self.g.member(items, "map"), vec![render]);
+        let call = self.g.call(self.g.member(items, "map"), vec![render]);
         let Expression::CallExpression(c) = call else {
             unreachable!()
         };
@@ -928,8 +925,10 @@ impl<'a> Lower<'a, '_> {
                     if name == "ref"
                         && (renderer || self.renderer_depth > 0)
                         && let Some(JSXAttributeValue::ExpressionContainer(c)) = &value
-                        && let Some(Expression::Identifier(id)) =
-                            c.expression.as_expression().map(Expression::without_parentheses)
+                        && let Some(Expression::Identifier(id)) = c
+                            .expression
+                            .as_expression()
+                            .map(Expression::without_parentheses)
                         && self
                             .symbol_of(id)
                             .is_some_and(|s| self.fns.mutable_locals.contains(&s))
@@ -1615,6 +1614,13 @@ impl<'a> Lower<'a, '_> {
                 }
             }
         }
+        let is_icon = match &els[0].opening_element.name {
+            JSXElementName::IdentifierReference(id) => matches!(
+                self.symbol_of(id).and_then(|sym| self.imports.kind(sym)),
+                Some(super::api::ImportKind::Api(Api::Icon))
+            ),
+            _ => false,
+        };
         let tests: Vec<Expression<'a>> = tests.iter().map(|t| self.clone_expr(t)).collect();
         let mut props: Vec<ObjectPropertyKind<'a>> = Vec::new();
         for name in &names {
@@ -1660,6 +1666,11 @@ impl<'a> Lower<'a, '_> {
                     self.g.undefined()
                 })
                 .collect();
+            if is_icon && name == "name" {
+                for v in &values {
+                    self.collect_icons(v);
+                }
+            }
             let v = self.pick(&tests, values);
             props.push(self.g.getter(name, v));
         }

@@ -96,7 +96,19 @@ impl<'a> Walk<'_, 'a> {
             {
                 continue;
             }
-            if let Some(path) = self.tiers.resolve(m.path, &r.specifier)
+            let resolved_css = self.tiers.resolve(m.path, &r.specifier).or_else(|| {
+                let is_plain_css = r.specifier.to_ascii_lowercase().ends_with(".css")
+                    && !r.specifier.to_ascii_lowercase().ends_with(".module.css");
+                if !is_plain_css {
+                    return None;
+                }
+                let from_dir = std::path::Path::new(m.path)
+                    .parent()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                crate::client::resolve_css_specifier(self.tiers, &r.specifier, &from_dir)
+            });
+            if let Some(path) = resolved_css
                 && path.ends_with(".css")
                 && !path.ends_with(".module.css")
             {

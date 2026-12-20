@@ -1548,7 +1548,11 @@ fn linked_package_roots(root: &Path) -> Vec<String> {
 /// A bare `@import` specifier (`pkg/dist/x.css`, `@scope/pkg`) as a file:
 /// a subpath through the module resolver when it names a stylesheet, a
 /// package name through its package.json `style` field.
-fn resolve_css_specifier(tiers: &TierAnalyzer, spec: &str, from_dir: &str) -> Option<String> {
+pub(crate) fn resolve_css_specifier(
+    tiers: &TierAnalyzer,
+    spec: &str,
+    from_dir: &str,
+) -> Option<String> {
     let importer = Path::new(from_dir).join("index.css");
     let importer = importer.to_string_lossy();
     if let Some(p) = tiers.resolve(&importer, spec)
