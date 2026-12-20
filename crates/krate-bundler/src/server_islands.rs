@@ -130,6 +130,8 @@ pub(crate) fn analyze(
     let is_client =
         |target: &str, name: &str| client.contains(&(target.to_owned(), name.to_owned()));
     let mut out = AsyncIslands::default();
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut extra_queue: Vec<String> = Vec::new();
     for (i, m) in set.modules().iter().enumerate() {
         if Some(i) == skip
             || m.path.ends_with(".css")
@@ -138,6 +140,7 @@ pub(crate) fn analyze(
         {
             continue;
         }
+        visited.insert(m.path.to_owned());
         // The page itself has no parent JSX tag to extract. Give it a
         // host so its package hooks run in the correct renderer.
         if i == entry
@@ -159,17 +162,23 @@ pub(crate) fn analyze(
             });
             continue;
         }
-        let Ok(source) = std::fs::read_to_string(m.path) else {
+        extra_queue.push(m.path.to_owned());
+    }
+    let mut idx = 0;
+    while idx < extra_queue.len() {
+        let mod_path = extra_queue[idx].clone();
+        idx += 1;
+        let Ok(source) = std::fs::read_to_string(&mod_path) else {
             continue;
         };
         // The server form seals what inline actions capture.
         let source = tiers
-            .inline_actions(m.path, &source, crate::tiers::InlineReader::Server)
+            .inline_actions(&mod_path, &source, crate::tiers::InlineReader::Server)
             .unwrap_or(source);
-        let x = crate::islands::extract_with(m.path, &source, tiers, &is_client);
+        let x = crate::islands::extract_with(&mod_path, &source, tiers, &is_client);
         diagnostics.extend(x.diagnostics);
         if let Some(code) = x.code {
-            out.sources.insert(m.path.to_owned(), code);
+            out.sources.insert(mod_path.clone(), code);
         }
         for island in x.islands {
             if island.tier == Tier::Krate {
@@ -179,6 +188,24 @@ pub(crate) fn analyze(
                     .insert(island.id.clone(), compiled.client.code.clone());
             }
             out.islands.push(island);
+        }
+        // Also walk local non-'use client' modules imported by this server
+        // module (e.g. a server component that imports lucide-react icons
+        // alongside 'use client' Radix components and was kept on the server),
+        // so its own 'use client' children are still extracted as islands.
+        for target in tiers.import_targets(&mod_path) {
+            if visited.contains(&target)
+                || krate_frontend::resolve::in_node_modules(&target)
+                || !krate_ir::modules::is_source_path(&target)
+            {
+                continue;
+            }
+            if let Ok(tsrc) = tiers.read_module(&target)
+                && crate::islands::is_server_only_module(&target, &tsrc)
+                && visited.insert(target.clone())
+            {
+                extra_queue.push(target);
+            }
         }
     }
     let m = set.get(entry);

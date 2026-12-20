@@ -300,12 +300,9 @@ fn resolve_reexport(tiers: &TierAnalyzer, start: &str, imported: &str) -> (Strin
 }
 
 /// Reports whether a local module without `'use client'` is a pure server
-/// component (no React/Krate hook calls, no DOM event handlers, no browser
-/// globals) that only got `Tier::Preact` from importing icon/UI packages.
-fn is_server_only_component(path: &str, source: &str, name: &str) -> bool {
-    if async_export(path, source, name) {
-        return true;
-    }
+/// module (no React/Preact/Motion/Krate hook imports) that only got
+/// `Tier::Preact` from importing icon/UI packages.
+pub(crate) fn is_server_only_module(path: &str, source: &str) -> bool {
     if source.contains("use client") {
         return false;
     }
@@ -369,6 +366,10 @@ fn is_server_only_component(path: &str, source: &str, name: &str) -> bool {
         }
     }
     true
+}
+
+fn is_server_only_component(path: &str, source: &str, name: &str) -> bool {
+    async_export(path, source, name) || is_server_only_module(path, source)
 }
 
 // An async server component may import package components for its view.
