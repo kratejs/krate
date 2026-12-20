@@ -660,22 +660,76 @@ export function bindRef(get) {
   };
 }
 
+function applySpread(el, view) {
+  const restore = fieldEdit(el);
+  krateSpread(el, () => {
+    const out = Object.create(null);
+    for (const key of Object.keys(view)) {
+      const value = view[key];
+      out[key] = typeof value === 'function' && !/^on[a-z]/i.test(key) && key !== 'ref' ? value() : value;
+    }
+    return out;
+  });
+  if (restore) restore();
+}
+
+function nextElement(c) {
+  let n = c.next;
+  while (n && n !== c.end && n.nodeType === 8) {
+    if (n.nodeValue === 'krate:plugin') {
+      n = n.nextSibling;
+      while (n && n !== c.end && !(n.nodeType === 8 && n.nodeValue === '/krate:plugin')) n = n.nextSibling;
+      n = n && n !== c.end ? n.nextSibling : n;
+    } else {
+      n = n.nextSibling;
+    }
+  }
+  return n;
+}
+
 /** A spread that can change, applied to the element. */
 export function spreadRef(...parts) {
   const view = spread(...parts);
   return (el) => {
     if (!el) return;
     // Live spread bindings attach at ref commit, after element adoption.
-    const restore = fieldEdit(el);
-    krateSpread(el, () => {
-      const out = Object.create(null);
-      for (const key of Object.keys(view)) {
-        const value = view[key];
-        out[key] = typeof value === 'function' && !/^on[a-z]/i.test(key) && key !== 'ref' ? value() : value;
+    applySpread(el, view);
+  };
+}
+
+/**
+ * An intrinsic element with a live spread: attributes apply synchronously
+ * during mount or adoption so sibling inline scripts and DOM queries see
+ * them before krateRefsCommit runs. Any ref inside the spread still goes
+ * through krateAttachRef and commits with the batch.
+ */
+export function spreadEl(parts, tag, props, ...children) {
+  const view = spread(...parts);
+  const owner = krateGetOwner();
+  const v = h(tag, props, ...children);
+  if (v.__kv !== 1) {
+    if (v && v.nodeType === 1) withOwner(owner, () => applySpread(v, view));
+    return v;
+  }
+  const mount = () => {
+    const el = withOwner(owner, () => withDOM(() => h(tag, props, ...children)));
+    if (el && el.nodeType === 1) withOwner(owner, () => applySpread(el, view));
+    return el;
+  };
+  return {
+    __ka: 1,
+    mount,
+    adopt(c) {
+      const el = nextElement(c);
+      if (!el || el === c.end || el.nodeType !== 1 || el.localName.toLowerCase() !== v.tag.toLowerCase()) {
+        insertAt(c, mount());
+        return;
       }
-      return out;
-    });
-    if (restore) restore();
+      const restore = fieldEdit(el);
+      adoptValue(v, c);
+      withOwner(owner, () => applySpread(el, view));
+      if (restore) restore();
+    },
   };
 }
 

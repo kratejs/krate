@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use krate_diag::Diagnostic;
-use krate_frontend::resolve::in_node_modules;
+use krate_frontend::resolve::{fpath, in_node_modules, is_vendor_path, read_pkg_json};
 use krate_renderer::client::{self, ClientModule};
 use krate_renderer::runtime::{RuntimeManifest, RuntimeUsage, prelude_imports};
 
@@ -148,6 +148,43 @@ pub fn package_name(spec: &str) -> &str {
     }
 }
 
+/// Whether `path` falls under `pkg_root`'s declared `krate.vendor` prefixes.
+fn is_vendor_in_package(pkg_root: &Path, path: &str) -> bool {
+    let Ok(rel) = Path::new(path).strip_prefix(pkg_root) else {
+        return false;
+    };
+    let rel = fpath::to_slash(&rel.to_string_lossy());
+    if rel.is_empty() {
+        return false;
+    }
+    let pkg = read_pkg_json(&pkg_root.to_string_lossy());
+    is_vendor_path(pkg.krate.as_ref(), &rel)
+}
+
+/// Whether `path` falls under its enclosing package's declared `krate.vendor`
+/// directory (works for both `node_modules` and workspace-linked packages).
+pub fn is_vendor_file(path: &str) -> bool {
+    let mut dir = Path::new(path).parent();
+    while let Some(d) = dir {
+        if d.file_name().is_some_and(|n| n == "node_modules") {
+            return false;
+        }
+        if d.join("package.json").is_file() {
+            let pkg = read_pkg_json(&d.to_string_lossy());
+            if pkg.krate.is_some() && is_vendor_in_package(d, path) {
+                return true;
+            }
+            // Stop at the nearest named package root; subpath package.json
+            // files (e.g. `{"type":"module"}`) have no name.
+            if !pkg.name.is_empty() {
+                return false;
+            }
+        }
+        dir = d.parent();
+    }
+    false
+}
+
 /// Whether an installed file is source of a Krate source package.
 pub fn is_krate_package_source(tiers: &TierAnalyzer, path: &str) -> bool {
     (path.ends_with(".tsx") || path.ends_with(".ts") || path.ends_with(".jsx"))
@@ -155,9 +192,9 @@ pub fn is_krate_package_source(tiers: &TierAnalyzer, path: &str) -> bool {
         && !Path::new(path)
             .components()
             .any(|c| c.as_os_str() == "dist")
-        && tiers
-            .package_of(path)
-            .is_some_and(|p| is_krate_source_package(&p.name))
+        && tiers.package_of(path).is_some_and(|p| {
+            is_krate_source_package(&p.name) && !is_vendor_in_package(&p.root, path)
+        })
 }
 
 /// Whether a resolved import is an asset file.
@@ -341,6 +378,8 @@ pub struct ClientCompiler {
     reactive_exports: Mutex<BTreeMap<String, Arc<BTreeSet<String>>>>,
     /// Exported renderer components of a module (see `renderer_exports_of`).
     renderer_exports: Mutex<BTreeMap<String, Arc<BTreeSet<String>>>>,
+    /// Runtime globals (`globalThis.<name>`) read transitively by each `krate.vendor` file.
+    vendor_globals: Mutex<BTreeMap<String, Arc<BTreeSet<String>>>>,
     /// The evaluated `export const metadata` of each module (None when it
     /// has none or it could not be evaluated).
     pub(crate) metadata:
@@ -363,6 +402,8 @@ pub struct ClientCompiler {
     shaders: Option<Arc<dyn crate::scene3d::ShaderCompiler>>,
     /// The scene passes' diagnostics, by module (the last preparation).
     scene_diags: Mutex<BTreeMap<String, Vec<Diagnostic>>>,
+    /// Cached `krate_frontend::graph::module_info` by module path.
+    module_infos: Mutex<BTreeMap<String, Arc<krate_frontend::graph::ModuleInfo>>>,
 }
 
 impl ClientCompiler {
@@ -394,6 +435,7 @@ impl ClientCompiler {
             package_roots: Default::default(),
             reactive_exports: Default::default(),
             renderer_exports: Default::default(),
+            vendor_globals: Default::default(),
             metadata: Default::default(),
             tailwind: None,
             css_import_roots: Vec::new(),
@@ -402,6 +444,7 @@ impl ClientCompiler {
             asset_index: None,
             shaders: None,
             scene_diags: Mutex::default(),
+            module_infos: Mutex::default(),
         }
     }
 
@@ -799,6 +842,112 @@ impl ClientCompiler {
         names
     }
 
+    /// Runtime globals (`globalThis.<name>`) read by `krate.vendor` modules
+    /// imported from `path` (transitively within vendor code).
+    fn vendor_globals(&self, path: &str, source: &str) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        if !source.contains("import") && !source.contains("export") {
+            return out;
+        }
+        let alloc = oxc_allocator::Allocator::default();
+        let st =
+            oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+        let ret = oxc_parser::Parser::new(&alloc, source, st).parse();
+        if ret.diagnostics.has_errors() {
+            return out;
+        }
+        let info = krate_frontend::graph::module_info(&ret.program, source, path);
+        for r in &info.imports {
+            if r.type_only {
+                continue;
+            }
+            let Some(target) = self.tiers.resolve(path, &r.specifier) else {
+                continue;
+            };
+            if is_vendor_file(&target) {
+                out.extend(self.vendor_file_globals(&target).iter().cloned());
+            }
+        }
+        out
+    }
+
+    fn vendor_file_globals(&self, entry: &str) -> Arc<BTreeSet<String>> {
+        if let Some(cached) = self
+            .vendor_globals
+            .lock()
+            .expect("vendor globals")
+            .get(entry)
+        {
+            return cached.clone();
+        }
+        let mut out = BTreeSet::new();
+        let mut queue = vec![entry.to_owned()];
+        let mut seen = BTreeSet::new();
+        seen.insert(entry.to_owned());
+        while let Some(file) = queue.pop() {
+            let Ok(source) = self.read(&file) else {
+                continue;
+            };
+            out.extend(client::scan_global_reads(&file, &source));
+            if !source.contains("import") && !source.contains("export") {
+                continue;
+            }
+            let alloc = oxc_allocator::Allocator::default();
+            let st = oxc_span::SourceType::from_path(&file)
+                .unwrap_or_else(|_| oxc_span::SourceType::tsx());
+            let ret = oxc_parser::Parser::new(&alloc, &source, st).parse();
+            if ret.diagnostics.has_errors() {
+                continue;
+            }
+            let info = krate_frontend::graph::module_info(&ret.program, &source, &file);
+            for r in &info.imports {
+                if r.type_only {
+                    continue;
+                }
+                let Some(target) = self.tiers.resolve(&file, &r.specifier) else {
+                    continue;
+                };
+                if is_vendor_file(&target) && seen.insert(target.clone()) {
+                    queue.push(target);
+                }
+            }
+        }
+        let out = Arc::new(out);
+        self.vendor_globals
+            .lock()
+            .expect("vendor globals")
+            .insert(entry.to_owned(), out.clone());
+        out
+    }
+
+    /// Fast path: returns the already-compiled module for `path` without
+    /// reading `path` from disk, falling back to `read` + `compile`.
+    pub fn compile_path(&self, path: &str) -> Arc<CompiledModule> {
+        if let Some(m) = self.modules.lock().expect("modules").get(path) {
+            return m.clone();
+        }
+        let source = self.read(path).unwrap_or_default();
+        self.compile(path, &source)
+    }
+
+    /// Cached [`krate_frontend::graph::module_info`] for `path`.
+    pub fn module_info(
+        &self,
+        program: &oxc_ast::ast::Program<'_>,
+        source: &str,
+        path: &str,
+    ) -> Arc<krate_frontend::graph::ModuleInfo> {
+        if let Some(info) = self.module_infos.lock().expect("module_infos").get(path) {
+            return info.clone();
+        }
+        let info = Arc::new(krate_frontend::graph::module_info(program, source, path));
+        self.module_infos
+            .lock()
+            .expect("module_infos")
+            .insert(path.to_owned(), info.clone());
+        info
+    }
+
     /// The compiled form of a project module (cached).
     pub fn compile(&self, path: &str, source: &str) -> Arc<CompiledModule> {
         if let Some(m) = self.modules.lock().expect("modules").get(path) {
@@ -880,7 +1029,7 @@ impl ClientCompiler {
         let code = code.unwrap_or(blanked);
         let code = with_builtin_imports(path, &code).unwrap_or(code);
         let renderers = self.renderer_imports(path, source);
-        let client =
+        let mut client =
             match client::compile_module_full(&self.root, path, &code, &reactive, &renderers) {
                 Ok(mut m) => {
                     if let Some(manifest) = &self.manifest {
@@ -903,6 +1052,7 @@ impl ClientCompiler {
                     ClientModule::default()
                 }
             };
+        client.globals.extend(self.vendor_globals(path, source));
         diagnostics.extend(client.diagnostics.iter().cloned().map(|d| {
             if d.file.is_empty() {
                 d.with_span(path, 0, 0)
@@ -1674,6 +1824,7 @@ impl SourceTransform for KrateTransform {
             return Some(Ok(stylesheet_module(&sheet)));
         }
         if (in_node_modules(path) && !is_krate_package_source(&self.compiler.tiers, path))
+            || is_vendor_file(path)
             || !is_script(path)
             || path.ends_with(".d.ts")
         {
@@ -1930,6 +2081,93 @@ mod tests {
         let roots = AssetRoots::for_project(&solo);
         assert!(roots.check(&outside.to_string_lossy()).is_err());
         assert!(roots.check(&in_ws.to_string_lossy()).is_err());
+    }
+
+    #[test]
+    fn w4b_vendor_dir_files_are_not_krate_package_source() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let pkg_json = r#"{"name":"@krate/three","krate":{"vendor":["src/engine/"]}}"#;
+
+        // Installed under node_modules/@krate/three
+        let nm_pkg = root.join("node_modules/@krate/three");
+        std::fs::create_dir_all(nm_pkg.join("src/engine")).unwrap();
+        std::fs::write(nm_pkg.join("package.json"), pkg_json).unwrap();
+        let nm_vendor = nm_pkg.join("src/engine/hooks.ts");
+        let nm_source = nm_pkg.join("src/index.ts");
+        std::fs::write(
+            &nm_vendor,
+            "export function useStore() { return { getState() {} }; }",
+        )
+        .unwrap();
+        std::fs::write(&nm_source, "export { useStore } from './engine/hooks.ts';").unwrap();
+
+        let tiers = TierAnalyzer::new(krate_frontend::Resolver::default(), vec![]);
+        let nm_vendor_s = nm_vendor.to_string_lossy().into_owned();
+        let nm_source_s = nm_source.to_string_lossy().into_owned();
+        assert!(is_vendor_file(&nm_vendor_s));
+        assert!(!is_vendor_file(&nm_source_s));
+        assert!(!is_krate_package_source(&tiers, &nm_vendor_s));
+        assert!(is_krate_package_source(&tiers, &nm_source_s));
+
+        // Workspace-linked package outside node_modules
+        let ws_pkg = root.join("packages/three");
+        std::fs::create_dir_all(ws_pkg.join("src/engine")).unwrap();
+        std::fs::write(ws_pkg.join("package.json"), pkg_json).unwrap();
+        let ws_vendor = ws_pkg.join("src/engine/hooks.ts");
+        let ws_source = ws_pkg.join("src/index.ts");
+        std::fs::write(
+            &ws_vendor,
+            "export function useStore() { return { getState() {} }; }",
+        )
+        .unwrap();
+        std::fs::write(&ws_source, "export { useStore } from './engine/hooks.ts';").unwrap();
+
+        assert!(is_vendor_file(&ws_vendor.to_string_lossy()));
+        assert!(!is_vendor_file(&ws_source.to_string_lossy()));
+    }
+
+    #[test]
+    fn w4b_vendor_globals_collected_for_runtime_facade() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let pkg = root.join("node_modules/@krate/three");
+        std::fs::create_dir_all(pkg.join("src/engine")).unwrap();
+        std::fs::write(
+            pkg.join("package.json"),
+            r#"{"name":"@krate/three","krate":{"vendor":["src/engine/"]},"exports":{".":"./src/index.ts","./engine":"./src/engine/index.ts"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("src/engine/runtime.ts"),
+            "export const rt = () => ({ createSignal: globalThis.createSignal, createEffect: globalThis.createEffect });",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg.join("src/engine/index.ts"),
+            "export { rt } from './runtime.ts';",
+        )
+        .unwrap();
+        let index = pkg.join("src/index.ts");
+        let index_src = "import { rt } from './engine/index.ts'; export const run = () => rt();";
+        std::fs::write(&index, index_src).unwrap();
+
+        let tiers = Arc::new(TierAnalyzer::new(
+            krate_frontend::Resolver::default(),
+            vec![],
+        ));
+        let compiler = ClientCompiler::new(tiers, BTreeSet::new(), None);
+        let compiled = compiler.compile(&index.to_string_lossy(), index_src);
+        assert!(
+            compiled.client.globals.contains("createSignal"),
+            "expected createSignal in globals: {:?}",
+            compiled.client.globals
+        );
+        assert!(
+            compiled.client.globals.contains("createEffect"),
+            "expected createEffect in globals: {:?}",
+            compiled.client.globals
+        );
     }
 }
 

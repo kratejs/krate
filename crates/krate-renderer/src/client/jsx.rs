@@ -155,7 +155,10 @@ impl<'a> Lower<'a, '_> {
                                 || name == "select" && Self::attr_name(&a.name) == "defaultValue"
                         }
                     });
-                let (props, k, text) = self.intrinsic_props(&name, attrs);
+                let use_spread_el =
+                    self.renderer_depth == 0 && !self.fns.module_elements.contains(&el.span.start);
+                let (props, spread_parts, k, text) =
+                    self.intrinsic_props(&name, attrs, use_spread_el);
                 key = k;
                 let hoisted = self.in_render()
                     && !self.fns.foreign_metadata.contains(&el.span.start)
@@ -163,18 +166,25 @@ impl<'a> Lower<'a, '_> {
                 let mut args = vec![self.g.str(&name), props];
                 args.extend(self.children(children));
                 args.extend(text);
-                let h = if self.renderer_depth > 0 {
-                    // A scene element: the renderer's `h` while it
-                    // evaluates the children.
-                    self.cl("sceneH")
-                } else if self.fns.module_elements.contains(&el.span.start) {
-                    self.cl("moduleElement")
-                } else if control {
-                    self.cl("field")
+                let el = if let Some(parts) = spread_parts {
+                    let mut sargs = vec![self.g.array(parts)];
+                    sargs.extend(args);
+                    let f = self.cl("spreadEl");
+                    self.g.call(f, sargs)
                 } else {
-                    self.rt("h")
+                    let h = if self.renderer_depth > 0 {
+                        // A scene element: the renderer's `h` while it
+                        // evaluates the children.
+                        self.cl("sceneH")
+                    } else if self.fns.module_elements.contains(&el.span.start) {
+                        self.cl("moduleElement")
+                    } else if control {
+                        self.cl("field")
+                    } else {
+                        self.rt("h")
+                    };
+                    self.g.call(h, args)
                 };
-                let el = self.g.call(h, args);
                 if hoisted {
                     let f = self.cl("hoist");
                     self.g.call(f, vec![self.thunk(el)])
@@ -341,8 +351,10 @@ impl<'a> Lower<'a, '_> {
         &mut self,
         tag: &str,
         attrs: oxc_allocator::ArenaVec<'a, JSXAttributeItem<'a>>,
+        use_spread_el: bool,
     ) -> (
         Expression<'a>,
+        Option<Vec<Expression<'a>>>,
         Option<Expression<'a>>,
         Option<Expression<'a>>,
     ) {
@@ -594,12 +606,17 @@ impl<'a> Lower<'a, '_> {
             };
             props.push(self.g.prop(&attr, value));
         }
+        let mut spread_parts = None;
         if live_spread {
             if !props.is_empty() {
                 parts.push(self.g.object(std::mem::take(&mut props)));
             }
-            let f = self.cl("spreadRef");
-            refs.insert(0, self.g.call(f, std::mem::take(&mut parts)));
+            if use_spread_el {
+                spread_parts = Some(std::mem::take(&mut parts));
+            } else {
+                let f = self.cl("spreadRef");
+                refs.insert(0, self.g.call(f, std::mem::take(&mut parts)));
+            }
         }
         let r = match refs.len() {
             0 => None,
@@ -615,15 +632,15 @@ impl<'a> Lower<'a, '_> {
         }
         if parts.is_empty() {
             if props.is_empty() {
-                return (self.g.null(), key, text_child);
+                return (self.g.null(), spread_parts, key, text_child);
             }
-            return (self.g.object(props), key, text_child);
+            return (self.g.object(props), spread_parts, key, text_child);
         }
         if !props.is_empty() {
             parts.push(self.g.object(props));
         }
         let f = self.cl("spread");
-        (self.g.call(f, parts), key, text_child)
+        (self.g.call(f, parts), spread_parts, key, text_child)
     }
 
     /// The value of a named attribute, taken out of `attrs`.

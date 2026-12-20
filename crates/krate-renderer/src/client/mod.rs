@@ -104,6 +104,22 @@ fn global_reads(program: &Program<'_>, semantic: &oxc_semantic::Semantic<'_>) ->
     v.out
 }
 
+/// Scans `source` for unshadowed `globalThis.<name>` reads without running the
+/// client transform. Used for `krate.vendor` modules that read runtime globals.
+pub fn scan_global_reads(path: &str, source: &str) -> BTreeSet<String> {
+    if !source.contains("globalThis") {
+        return BTreeSet::new();
+    }
+    let alloc = Allocator::default();
+    let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+    let ret = Parser::new(&alloc, source, st).parse();
+    if ret.diagnostics.has_errors() {
+        return BTreeSet::new();
+    }
+    let semantic = SemanticBuilder::new().build(&ret.program).semantic;
+    global_reads(&ret.program, &semantic)
+}
+
 impl ClientModule {
     pub fn has_errors(&self) -> bool {
         self.diagnostics.iter().any(|d| !d.is_warning())
