@@ -174,6 +174,55 @@ fn boundary_tier(tiers: &TierAnalyzer, path: &str) -> Tier {
     dependency
 }
 
+// An async server component may import package components for its view.
+// Those imports do not make the component itself safe to ship.
+pub(crate) fn async_export(path: &str, source: &str, name: &str) -> bool {
+    if !source.contains("async") {
+        return false;
+    }
+    let alloc = Allocator::default();
+    let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+    let program = Parser::new(&alloc, source, st).parse().program;
+    if program
+        .directives
+        .iter()
+        .any(|d| d.directive == "use client")
+    {
+        return false;
+    }
+    program.body.iter().any(|stmt| match stmt {
+        Statement::ExportDefaultDeclaration(e) if name == "default" => match &e.declaration {
+            ExportDefaultDeclarationKind::FunctionDeclaration(f) => f.r#async,
+            ExportDefaultDeclarationKind::ArrowFunctionExpression(a) => a.r#async,
+            _ => false,
+        },
+        Statement::ExportDeclaration(e) => match &e.declaration {
+            Declaration::FunctionDeclaration(f) => {
+                f.r#async && f.id.as_ref().is_some_and(|id| id.name == name)
+            }
+            Declaration::VariableDeclaration(v) => v.declarations.iter().any(|d| {
+                d.id.get_binding_identifier()
+                    .is_some_and(|id| id.name == name)
+                    && matches!(&d.init, Some(Expression::ArrowFunctionExpression(a)) if a.r#async)
+            }),
+            _ => false,
+        },
+        _ => false,
+    })
+}
+
+#[test]
+fn w5a_async_server_exports() {
+    let source = "export default async function Cards() {} export function Card() {}";
+    assert!(async_export("cards.tsx", source, "default"));
+    assert!(!async_export("cards.tsx", source, "Card"));
+    assert!(!async_export(
+        "cards.tsx",
+        "'use client'; export default async () => null",
+        "default"
+    ));
+}
+
 /// Extracts the islands of a module (see the module docs).
 pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
     extract_in(path, source, tiers, &|_, _| false, false)
@@ -242,6 +291,19 @@ fn extract_in(
             if kind_type {
                 continue;
             }
+            let tier = if server
+                && tier != Tier::Krate
+                && target.as_deref().is_some_and(|path| {
+                    !krate_frontend::resolve::in_node_modules(path)
+                        && crate::tiers::is_script(path)
+                        && tiers
+                            .read_module(path)
+                            .is_ok_and(|src| async_export(path, &src, imported))
+                }) {
+                Tier::Krate
+            } else {
+                tier
+            };
             let local = spec.local();
             if let Some(symbol) = local.symbol_id.get() {
                 imports.push(ImportBinding {
@@ -393,7 +455,13 @@ fn extract_in(
             .then(|| server_children(&semantic, span))
             .flatten();
         let pieces: Vec<Span> = parts.iter().copied().filter(|p| Some(*p) != slot).collect();
-        let id = island_id(path, span.start);
+        // A shared layout may have both a client wrapper and a server
+        // wrapper taking extracted slots. They have different bindings.
+        let id = if server && !pieces.is_empty() {
+            island_id(&format!("{path}#server-slots"), span.start)
+        } else {
+            island_id(path, span.start)
+        };
         // The root's attributes without JSX in them are evaluated by the
         // page, in a getter: the island gets their live values (signal
         // reads re-render it) and functions by reference. The rest of the
@@ -609,6 +677,14 @@ fn extract_in(
             island_imports.join("\n"),
             names.join(", ")
         );
+        // The extracted module bypasses the file transform. Its own JSX
+        // needs the island runtime's built-in tags, just like a source file.
+        let module_source = if tier == Tier::Preact {
+            crate::client::with_builtin_imports("island.tsx", &module_source)
+                .unwrap_or(module_source)
+        } else {
+            module_source
+        };
         let schedule = match (&children, schedule) {
             (Some(_), "") => ", undefined",
             _ => schedule,
@@ -1076,4 +1152,32 @@ impl<'a> Visit<'a> for FreeRefs<'_> {
 
     fn visit_ts_type_annotation(&mut self, _: &TSTypeAnnotation<'a>) {}
     fn visit_ts_type_reference(&mut self, _: &TSTypeReference<'a>) {}
+}
+
+#[test]
+fn w5a_shared_layout_distinguishes_server_slots() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("node_modules/provider");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(
+        pkg.join("package.json"),
+        r#"{"name":"provider","main":"index.js","peerDependencies":{"react":"*"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("index.js"),
+        "export default function Provider(p) {return p.children}",
+    )
+    .unwrap();
+    let path = dir.path().join("_layout.tsx");
+    let path = path.to_string_lossy();
+    let source = "import Provider from 'provider'; function Frame(p) {return <main>{p.children}</main>} export default function Layout({children}) {return <Provider><Frame>{children}</Frame></Provider>}";
+    let tiers = TierAnalyzer::new(Default::default(), vec![]);
+    let client = extract(&path, source, &tiers);
+    let server = extract_with(&path, source, &tiers, &|_, _| false);
+    let link = source.replace("<Frame>{children}</Frame>", "<Link href='/' />");
+    let linked = extract_with(&path, &link, &tiers, &|_, _| false);
+    assert!(linked.islands[0].source.contains("import { Link }"));
+    assert_ne!(client.islands[0].id, server.islands[0].id);
+    assert!(server.islands[0].source.contains("__s0"));
 }

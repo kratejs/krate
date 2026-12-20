@@ -34,6 +34,7 @@ pub(crate) fn build_app(
         &IslandResolver {
             bundler,
             middleware,
+            root: app.root.clone(),
             resolver: app.resolver.clone(),
             entries,
             hints: hints
@@ -46,6 +47,7 @@ pub(crate) fn build_app(
 type Entry = (&'static str, &'static str);
 struct IslandResolver<'a> {
     bundler: &'a dyn Bundler,
+    root: std::path::PathBuf,
     entries: Vec<Entry>,
     middleware: Option<String>,
     resolver: krate_frontend::Resolver,
@@ -69,12 +71,26 @@ impl Bundler for IslandResolver<'_> {
                     .iter()
                     .map(|(from, to)| (format!("{from}$"), to.to_string())),
             );
-        } else if req.platform == Platform::Node {
-            request = req.clone();
         } else {
-            return self.bundler.bundle(req);
+            request = req.clone();
+        }
+        // Migrated packages can still import the Next navigation hooks.
+        for spec in ["next/navigation", "next/navigation.js"] {
+            request
+                .virtual_modules
+                .insert(spec.into(), "export * from '@krate/runtime';".into());
+        }
+        if req.platform == Platform::Browser {
+            request.transform = Some(Arc::new(krate_bundler::client::BrowserImports(
+                request.transform.take(),
+            )));
         }
         if req.platform == Platform::Node {
+            for (id, source) in &mut request.virtual_modules {
+                if id.starts_with("krate:server/") {
+                    *source = layout_params(source);
+                }
+            }
             if let Some(code) = &self.middleware {
                 request
                     .virtual_modules
@@ -83,8 +99,16 @@ impl Bundler for IslandResolver<'_> {
             request
                 .virtual_modules
                 .insert("krate:server-only".into(), "export {};".into());
+            // Keep private workspace dependencies external, including native
+            // addons. The resolver maps their Node entries to file URLs.
+            request.served.push((
+                self.root.join(".krate/private-node"),
+                "file://localhost".into(),
+            ));
             request.resolve_hook = Some(Arc::new(ServerPackages {
+                node: node_resolver(),
                 inner: req.resolve_hook.clone(),
+                root: self.root.clone(),
                 entries: self.entries.clone(),
                 resolver: self.resolver.clone(),
             }));
@@ -130,7 +154,36 @@ impl ImportContexts for RendererContexts {
     }
 }
 
+fn layout_params(source: &str) -> String {
+    source.replace(
+        ", { children: jsx(",
+        ", { params: props.params, children: jsx(",
+    )
+}
+
+#[test]
+fn w5a_layout_params() {
+    let source = "jsx(L0, { children: jsx(L1, { children: jsx(Page, props) }) })";
+    assert_eq!(
+        layout_params(source)
+            .matches("params: props.params")
+            .count(),
+        2
+    );
+}
+
+fn node_resolver() -> oxc_resolver::Resolver {
+    oxc_resolver::Resolver::new(oxc_resolver::ResolveOptions {
+        condition_names: vec!["node".into(), "import".into(), "default".into()],
+        main_fields: vec!["main".into()],
+        symlinks: false,
+        ..Default::default()
+    })
+}
+
 struct ServerPackages {
+    node: oxc_resolver::Resolver,
+    root: std::path::PathBuf,
     entries: Vec<Entry>,
     inner: Option<Arc<dyn krate_bundler::bundler::ResolveHook>>,
     resolver: krate_frontend::Resolver,
@@ -150,6 +203,44 @@ impl krate_bundler::bundler::ResolveHook for ServerPackages {
             || !krate_frontend::resolve::is_bare_specifier(spec)
         {
             return None;
+        }
+        // An external import must resolve from the emitted server bundle.
+        // Workspace sources may depend on packages private to their package.
+        if !krate_frontend::resolve::is_node_builtin(spec)
+            && !krate_frontend::resolve::in_node_modules(importer)
+            && !std::path::Path::new(importer).starts_with(&self.root)
+            && self
+                .resolver
+                .try_resolve(&self.root.join("package.json").to_string_lossy(), spec)
+                .is_none()
+        {
+            let resolved = self
+                .node
+                .resolve(std::path::Path::new(importer).parent()?, spec)
+                .ok()?
+                .full_path()
+                .to_string_lossy()
+                .into_owned();
+            if resolved.is_empty() {
+                return None;
+            }
+            if resolved.ends_with(".js") || resolved.ends_with(".cjs") || resolved.ends_with(".mjs")
+            {
+                let escaped = resolved
+                    .replace('\\', "/")
+                    .replace('%', "%25")
+                    .replace('#', "%23")
+                    .replace('?', "%3F")
+                    .replace(' ', "%20");
+                return Some(
+                    self.root
+                        .join(".krate/private-node")
+                        .join(escaped.trim_start_matches('/'))
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+            return Some(resolved);
         }
         self.resolver.try_resolve(importer, spec).filter(|path| {
             (path.ends_with(".ts") || path.ends_with(".tsx")) && !path.ends_with(".d.ts")
@@ -219,4 +310,46 @@ export async function middleware(request, event) {{
     {fallback}
 }}"#
     ))
+}
+
+#[test]
+fn w5a_workspace_private_server_dependency() {
+    use krate_bundler::bundler::ResolveHook;
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("storage/node_modules/sdk");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(
+        pkg.join("package.json"),
+        r#"{"name":"sdk","main":"index.js","module":"esm.js"}"#,
+    )
+    .unwrap();
+    std::fs::write(pkg.join("index.js"), "export const test = true").unwrap();
+    std::fs::write(pkg.join("esm.js"), "export const test = false").unwrap();
+    let resolver = ServerPackages {
+        node: node_resolver(),
+        root: dir.path().join("app"),
+        entries: vec![],
+        inner: None,
+        resolver: Default::default(),
+    };
+    let importer = dir.path().join("storage/index.ts");
+    assert_eq!(
+        resolver.resolve(&importer.to_string_lossy(), "sdk"),
+        Some(
+            resolver
+                .root
+                .join(".krate/private-node")
+                .join(
+                    pkg.join("index.js")
+                        .to_string_lossy()
+                        .trim_start_matches('/')
+                )
+                .to_string_lossy()
+                .into_owned()
+        )
+    );
+    assert_eq!(
+        resolver.resolve(&importer.to_string_lossy(), "node:fs"),
+        None
+    );
 }

@@ -128,7 +128,12 @@ pub fn scan(pages_dir: &Path) -> Scan {
             continue;
         }
         // `feed.xml.ts`, `page.server.tsx`: endpoints and tier variants.
-        if stem.contains('.') {
+        if stem.contains('.')
+            && !matches!(
+                segment_param(stem),
+                Some((_, ParamKind::CatchAll | ParamKind::OptionalCatchAll))
+            )
+        {
             out.skipped
                 .push((f.clone(), "endpoints and tier variants are not pages"));
             continue;
@@ -422,6 +427,17 @@ mod tests {
             page_params("/docs/[...slug]", "/docs/a/b"),
             params(serde_json::json!({"slug": "a/b"}))
         );
+    }
+
+    #[test]
+    fn w5a_scan_catch_all_files() {
+        let dir = tempfile::tempdir().unwrap();
+        for file in ["[...slug].tsx", "[[...path]].tsx", "page.server.tsx"] {
+            std::fs::write(dir.path().join(file), "").unwrap();
+        }
+        let result = scan(dir.path());
+        assert_eq!(result.routes.len(), 2);
+        assert_eq!(result.skipped.len(), 1);
     }
 
     #[test]

@@ -15,6 +15,96 @@ use crate::bundler::SourceTransform;
 use crate::islands::{Extracted, Island, extract};
 use crate::tiers::{Tier, TierAnalyzer, is_script};
 
+fn request_layout(path: &str, mut source: String, tiers: &TierAnalyzer) -> String {
+    use oxc_ast::ast::{ExportDefaultDeclarationKind, ImportDeclarationSpecifier, Statement};
+    let alloc = oxc_allocator::Allocator::default();
+    let st = oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+    let program = oxc_parser::Parser::new(&alloc, &source, st).parse().program;
+    if program
+        .directives
+        .iter()
+        .any(|d| d.directive == "use client")
+    {
+        return source;
+    }
+    let Some(layout) = program.body.iter().find_map(|stmt| match stmt {
+        Statement::ExportDefaultDeclaration(e) => match &e.declaration {
+            ExportDefaultDeclarationKind::FunctionDeclaration(f) if !f.r#async => Some(f.span),
+            _ => None,
+        },
+        _ => None,
+    }) else {
+        return source;
+    };
+    let semantic = oxc_semantic::SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(&program)
+        .semantic;
+    let calls: BTreeSet<_> = semantic
+        .nodes()
+        .iter()
+        .filter_map(|node| {
+            let oxc_ast::AstKind::CallExpression(call) = node.kind() else {
+                return None;
+            };
+            if !layout.contains_inclusive(call.span) {
+                return None;
+            }
+            let oxc_ast::ast::Expression::Identifier(id) = call.callee.without_parentheses() else {
+                return None;
+            };
+            semantic
+                .scoping()
+                .get_reference(id.reference_id.get()?)
+                .symbol_id()
+        })
+        .collect();
+    if calls.is_empty() {
+        return source;
+    }
+    for stmt in &program.body {
+        let Statement::ImportDeclaration(d) = stmt else {
+            continue;
+        };
+        if d.import_kind.is_type() {
+            continue;
+        }
+        let Some(target) = d
+            .source
+            .value
+            .as_str()
+            .and_then(|spec| tiers.resolve(path, spec))
+        else {
+            continue;
+        };
+        if in_node_modules(&target) || !is_script(&target) {
+            continue;
+        }
+        let Ok(module) = tiers.read_module(&target) else {
+            continue;
+        };
+        if !module.contains("@krate/runtime/server") {
+            continue;
+        }
+        if d.specifiers.iter().flatten().any(|spec| {
+            let ImportDeclarationSpecifier::ImportSpecifier(binding) = spec else {
+                return false;
+            };
+            !binding.import_kind.is_type()
+                && binding
+                    .local
+                    .symbol_id
+                    .get()
+                    .is_some_and(|id| calls.contains(&id))
+                && crate::islands::async_export(&target, &module, binding.imported.name().as_str())
+        }) {
+            source.insert_str(layout.start as usize, "async ");
+            break;
+        }
+    }
+    source
+}
+
 /// The island host helpers (`krate:islands`).
 pub const ISLANDS_JS: &str = include_str!("js/islands.js");
 /// What islands.js imports from the runtime.
@@ -631,6 +721,13 @@ impl ClientCompiler {
     }
 
     pub(crate) fn prepare(&self, path: &str, source: String) -> String {
+        // A synchronous layout can pass pending request data to a provider.
+        // Mark it for the same server analysis as a layout that awaits it.
+        let source = if Path::new(path).file_stem().is_some_and(|s| s == "_layout") {
+            request_layout(path, source, &self.tiers)
+        } else {
+            source
+        };
         // Checked on the source as written, for its positions.
         if !in_node_modules(path) {
             let errors = crate::signals::check(path, &source);
@@ -1657,7 +1754,7 @@ const TAG_ALIAS: &str = "__krateTag_";
 /// first line (line numbers are kept). None when it uses none. A module
 /// that also reads the name as a value (`new Image()` is the DOM
 /// constructor) gets the tag under an alias, its tags renamed to it.
-fn with_builtin_imports(path: &str, source: &str) -> Option<String> {
+pub(crate) fn with_builtin_imports(path: &str, source: &str) -> Option<String> {
     use oxc_ast::ast::{IdentifierReference, JSXElementName};
     use oxc_ast_visit::Visit;
     struct Globals<'s> {
@@ -2256,4 +2353,75 @@ impl crate::scene3d::Env for ClientCompiler {
         })?;
         Ok(format!("{}{url}", self.base_path))
     }
+}
+
+#[test]
+fn w5a_sync_layout_reads_request_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("_layout.tsx");
+    let path = path.to_string_lossy();
+    std::fs::write(dir.path().join("queries.ts"),
+        "import { cookies } from '@krate/runtime/server'; export async function user() { return cookies() }").unwrap();
+    let tiers = TierAnalyzer::new(Default::default(), vec![]);
+    let source = "import { user } from './queries'; export default function Layout() { return <Provider value={user()}/> }";
+    assert!(request_layout(&path, source.into(), &tiers).contains("default async function"));
+    let shadowed = source.replace("Layout()", "Layout(user)");
+    assert_eq!(request_layout(&path, shadowed.clone(), &tiers), shadowed);
+    let client = format!("'use client'; {source}");
+    assert_eq!(request_layout(&path, client.clone(), &tiers), client);
+}
+
+/// Keep a default Web Crypto binding in a shared browser module without
+/// retaining a Node import after its server exports are tree-shaken.
+pub struct BrowserImports(pub Option<Arc<dyn SourceTransform>>);
+
+impl SourceTransform for BrowserImports {
+    fn transform(&self, path: &str, source: &str) -> Option<Result<String, Vec<Diagnostic>>> {
+        use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
+        let out = self.0.as_ref().and_then(|t| t.transform(path, source));
+        let code = match &out {
+            Some(Ok(s)) => s.as_str(),
+            Some(Err(_)) => return out,
+            None => source,
+        };
+        if !code.contains("crypto") || in_node_modules(path) || !is_script(path) {
+            return out;
+        }
+        let alloc = oxc_allocator::Allocator::default();
+        let st =
+            oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
+        let program = oxc_parser::Parser::new(&alloc, code, st).parse().program;
+        let mut result = None;
+        for stmt in program.body.iter().rev() {
+            if let Statement::ImportDeclaration(d) = stmt
+                && d.source.value == "crypto"
+                && !d.import_kind.is_type()
+                && let Some([ImportDeclarationSpecifier::ImportDefaultSpecifier(spec)]) =
+                    d.specifiers.as_ref().map(|s| s.as_slice())
+            {
+                result.get_or_insert_with(|| code.to_owned()).replace_range(
+                    d.span.start as usize..d.span.end as usize,
+                    &format!("const {} = globalThis.crypto;", spec.local.name),
+                );
+            }
+        }
+        result.map(Ok).or(out)
+    }
+}
+
+#[test]
+fn w5a_shared_crypto_import() {
+    let t = BrowserImports(None);
+    let code = t
+        .transform(
+            "user.ts",
+            "import c from 'crypto'; export const id = () => c.randomUUID()",
+        )
+        .unwrap()
+        .unwrap();
+    assert!(code.contains("const c = globalThis.crypto;"));
+    assert!(
+        t.transform("server.ts", "import { createHash } from 'crypto'")
+            .is_none()
+    );
 }

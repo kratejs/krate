@@ -190,6 +190,18 @@ const partOpen = (name) => `<krate-children style="display:contents" data-krate-
  */
 export function island(id, tier, props, schedule, children, parts) {
   const cap = typeof props === "function" ? props() : props;
+  // SWR allows pending fallback records. Resolve them in this request,
+  // then run the normal plain-data checks on the settled values.
+  const value = cap.__props?.value;
+  const fallback = value?.fallback;
+  if (fallback && Object.getPrototypeOf(fallback) === Object.prototype &&
+      Object.values(fallback).some(record => record instanceof Promise)) {
+    return jsx(async function ResolveFallback() {
+      const entries = await Promise.all(Object.entries(fallback).map(async ([k, v]) => [k, await v]));
+      const settled = { ...value, fallback: Object.fromEntries(entries) };
+      return island(id, tier, { ...cap, __props: { ...cap.__props, value: settled } }, schedule, children, parts);
+    }, {});
+  }
   // The root's key names the host, for the router to pair it by.
   const key = cap.__key;
   delete cap.__key;

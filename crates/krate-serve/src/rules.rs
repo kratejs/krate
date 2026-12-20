@@ -13,6 +13,7 @@ use regex::Regex;
 #[derive(Debug)]
 pub struct Pattern {
     re: Regex,
+    excluded: Option<Regex>,
     /// Group name in the regex, parameter name, whether it repeats.
     params: Vec<(String, String, bool)>,
 }
@@ -22,6 +23,18 @@ const DEFAULT_PARAM: &str = "[^/#?]+?";
 impl Pattern {
     /// Compiles a source; `None` for forms config validation rejects.
     pub fn compile(src: &str) -> Option<Pattern> {
+        // Rust regex has no lookahead. Next middleware commonly excludes
+        // a set of prefixes before matching the rest of the path.
+        if let Some(inner) = src
+            .strip_prefix("/((?!")
+            .and_then(|s| s.strip_suffix(").*)"))
+        {
+            return Some(Pattern {
+                re: Regex::new("^/.*$").ok()?,
+                excluded: Some(Regex::new(&format!("(?i)^/(?:{inner})")).ok()?),
+                params: Vec::new(),
+            });
+        }
         let chars: Vec<char> = src.chars().collect();
         let mut re = String::from("(?i)^");
         let mut params = Vec::new();
@@ -57,12 +70,16 @@ impl Pattern {
         re.push_str("/?$");
         Some(Pattern {
             re: Regex::new(&re).ok()?,
+            excluded: None,
             params,
         })
     }
 
     /// The parameters of a matching path.
     pub fn matches(&self, path: &str) -> Option<BTreeMap<String, String>> {
+        if self.excluded.as_ref().is_some_and(|re| re.is_match(path)) {
+            return None;
+        }
         let caps = self.re.captures(path)?;
         let mut out = BTreeMap::new();
         for (group, name, _) in &self.params {
@@ -414,5 +431,16 @@ mod tests {
         assert_eq!(substitute("/news/:slug", &p), "/news/hi");
         assert_eq!(substitute("https://x.dev/:slug*", &p), "https://x.dev/hi");
         assert_eq!(substitute("/keep/:other", &p), "/keep/:other");
+    }
+}
+
+#[test]
+fn w5a_middleware_exclusions() {
+    let pattern = Pattern::compile(r"/((?!api|_next/static|.*\.png$).*)").unwrap();
+    for path in ["/", "/dashboard", "/dashboard/invoices/create"] {
+        assert!(pattern.matches(path).is_some());
+    }
+    for path in ["/api/user", "/_next/static/script.js", "/img/logo.png"] {
+        assert!(pattern.matches(path).is_none());
     }
 }

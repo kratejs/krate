@@ -330,10 +330,24 @@ function ScopeRoot(p) {
   return p.children;
 }
 
+// A client layout can pass a Krate element through a package provider.
+// Materialize it once under the current owner and let Slot place its nodes.
+const clientSlots = new WeakMap();
+
 /** Props with each slot reference made a slot vnode. */
 function revive(v) {
   if (Array.isArray(v)) return v.map(revive);
   if (v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype) {
+    if (v.__ka === 1 && typeof v.mount === 'function') {
+      hooks();
+      let slot = clientSlots.get(v);
+      if (!slot) {
+        const node = v.mount();
+        slot = { nodes: node.nodeType === 11 ? Array.from(node.childNodes) : [node] };
+        clientSlots.set(v, slot);
+      }
+      return h(Slot, { slot, scope: { ctx: null, vals: [], subs: [] } });
+    }
     if (typeof v.__krateSlotRef === 'string') {
       hooks();
       return h(Slot, { slot: pool && pool[v.__krateSlotRef], scope: { ctx: null, vals: [], subs: [] } });

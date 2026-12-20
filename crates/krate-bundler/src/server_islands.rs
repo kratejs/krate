@@ -238,6 +238,12 @@ fn server_request_in(
     render: Option<(&AppConfig, &std::sync::Arc<TierAnalyzer>, bool)>,
     slots_only: bool,
 ) {
+    // Client modules can initialize context at module scope even when
+    // their component is replaced by a server host.
+    req.virtual_modules.insert("krate:server-react".into(),
+        "export { default, use as useContext } from '@krate/runtime/react-server'; export * from '@krate/runtime/react-server'; export { createContext } from '@krate/runtime';".into());
+    req.alias
+        .insert(0, ("react$".into(), "krate:server-react".into()));
     if let Some(tags) = req.virtual_modules.get_mut("krate:runtime-server-tags") {
         tags.push_str("\nexport { onMount } from \"@krate/runtime/server\";\n");
     }
@@ -294,12 +300,17 @@ fn server_request_in(
     let mut imports_k = String::new();
     let mut imports_p = String::new();
     let mut imports_r = String::new();
+    // The DOM runtime's tags cannot render in Node. Use the same Preact
+    // tags and navigation hooks as the browser and the static renderer.
+    let shim = crate::app::island_runtime_modules(cfg);
     let mut ids = ServerIslandContexts {
+        runtime_shim: !shim.is_empty(),
         default_alias: req.alias.clone(),
         tiers: tiers.clone(),
         preact: BTreeSet::new(),
         react: BTreeSet::new(),
     };
+    req.virtual_modules.extend(shim);
     for (n, (id, island)) in islands.iter().enumerate() {
         let module = format!("krate:island/{id}.tsx");
         req.virtual_modules
@@ -399,6 +410,16 @@ fn server_request_in(
         if let Some(a) = &page.server_islands {
             for path in a.sources.keys() {
                 if let Some(source) = req.virtual_modules.remove(path) {
+                    // Rolldown resolves symlinked workspace roots before
+                    // looking up the tagged module.
+                    if let Ok(real) = std::fs::canonicalize(path)
+                        && real != Path::new(path)
+                    {
+                        req.virtual_modules.insert(
+                            format!("{}?krate-ctx={SERVER_CONTEXT}", real.to_string_lossy()),
+                            source.clone(),
+                        );
+                    }
                     req.virtual_modules
                         .insert(format!("{path}?krate-ctx={SERVER_CONTEXT}"), source);
                 }
@@ -414,6 +435,7 @@ fn server_request_in(
 /// compat layer, JSX Preact's, and the packages they reach are bundled so
 /// those aliases apply), real React islands in `react`.
 struct ServerIslandContexts {
+    runtime_shim: bool,
     /// The server request's own aliases (the default context's).
     default_alias: Vec<(String, String)>,
     tiers: std::sync::Arc<TierAnalyzer>,
@@ -456,6 +478,8 @@ impl crate::bundler::ImportContexts for ServerIslandContexts {
             Some(SERVER_CONTEXT.into())
         } else if self.preact.contains(id)
             || id == "krate:island-renderers-preact"
+            || id == crate::app::ISLAND_RUNTIME
+            || id == "krate:island-tags"
             || id == PREACT_SSR
             || id == crate::app::PREACT_ACTION_FORMS
         {
@@ -474,6 +498,9 @@ impl crate::bundler::ImportContexts for ServerIslandContexts {
     fn alias(&self, ctx: Option<&str>, spec: &str) -> Option<String> {
         match ctx {
             None | Some(SERVER_CONTEXT) => alias_in(&self.default_alias, spec),
+            Some("preact") if self.runtime_shim && spec == "@krate/runtime" => {
+                Some(crate::app::ISLAND_RUNTIME.into())
+            }
             Some("preact") if spec == SERVER_JSX => Some("preact/jsx-runtime".into()),
             Some("preact") => alias_in(&crate::app::preact_alias(), spec),
             Some(_) if spec == SERVER_JSX => Some("react/jsx-runtime".into()),
@@ -487,7 +514,10 @@ impl crate::bundler::ImportContexts for ServerIslandContexts {
         // the packages it imports: the default context would leave those
         // to Node, which cannot find a dependency of a bundled package.
         if ctx == SERVER_CONTEXT {
-            return !krate_frontend::resolve::in_node_modules(path)
+            return (!krate_frontend::resolve::in_node_modules(path)
+                || path
+                    .replace('\\', "/")
+                    .contains("/node_modules/lucide-react/"))
                 && crate::tiers::is_script(path);
         }
         ctx == "preact"
@@ -496,6 +526,11 @@ impl crate::bundler::ImportContexts for ServerIslandContexts {
     }
 
     fn external(&self, ctx: &str, spec: &str) -> Option<bool> {
+        // An icon selected from a data record (e.g. <step.icon />) is
+        // rendered by the page. Its context hook needs the server shim.
+        if ctx == SERVER_CONTEXT && spec == "lucide-react" {
+            return Some(false);
+        }
         if ctx != "preact" || krate_frontend::resolve::is_node_builtin(spec) {
             return None;
         }
@@ -1527,4 +1562,59 @@ mod tests {
             "ab"
         );
     }
+}
+
+#[test]
+fn w5a_pending_fallback_is_checked_after_resolution() {
+    if !node_available() {
+        return;
+    }
+    let script = ISLANDS_SERVER_JS.replace(
+        "import { jsx } from '@krate/runtime/server';",
+        "const jsx = (type, props) => ({type, props});",
+    );
+    let test = r#"
+        const render = v => island('abc', 'preact', {__props: {value: {fallback: {user: Promise.resolve(v)}}}});
+        const settled = await render('Ada').type();
+        const host = settled.props.children(null);
+        if (!host.__raw.includes('&quot;user&quot;:&quot;Ada&quot;')) throw Error('missing data');
+        try { await render(() => {}).type(); throw Error('accepted function'); }
+        catch (e) { if (!e.message.includes('KR8018')) throw e; }
+    "#;
+    assert!(
+        std::process::Command::new("node")
+            .args(["--input-type=module", "-e", &format!("{script}\n{test}")])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
+fn w5a_client_element_is_placed_once_in_preact_slot() {
+    if !node_available() {
+        return;
+    }
+    let source = include_str!("js/island-preact.js");
+    let start = source.find("const clientSlots").unwrap();
+    let end = source[start..].find("export function mountWith").unwrap() + start;
+    let script = format!(
+        r#"
+        const hooks = () => {{}}, Slot = {{}}, h = (type, props) => props;
+        {}
+        let mounts = 0;
+        const child = {{ __ka: 1, mount() {{ mounts++; return {{nodeType: 11, childNodes: [1, 2]}} }} }};
+        const first = revive({{ children: child }}).children;
+        const next = revive({{ children: child }}).children;
+        if (mounts !== 1 || first.slot !== next.slot || first.slot.nodes.join() !== '1,2') throw Error('lost child');
+        "#,
+        &source[start..end]
+    );
+    assert!(
+        std::process::Command::new("node")
+            .args(["-e", &script])
+            .status()
+            .unwrap()
+            .success()
+    );
 }
