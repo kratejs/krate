@@ -723,6 +723,7 @@ export function spreadEl(parts, tag, props, ...children) {
     adopt(c) {
       const el = nextElement(c);
       if (!el || el === c.end || el.nodeType !== 1 || el.localName.toLowerCase() !== v.tag.toLowerCase()) {
+        if (c.next && c.next.parentNode !== c.parent) c.next = null;
         insertAt(c, mount());
         return;
       }

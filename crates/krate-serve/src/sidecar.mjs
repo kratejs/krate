@@ -180,8 +180,15 @@ function classify(e) {
 
 function requestContext(body) {
   const headers = new Headers(body.headers || []);
+  let urlPath = body.url || '/';
+  if (/^https?:\/\//i.test(urlPath)) {
+    try {
+      const u = new URL(urlPath);
+      urlPath = u.pathname + u.search;
+    } catch {}
+  }
   return {
-    url: body.url,
+    url: urlPath,
     method: body.method || 'GET',
     headers,
     cookies: parseCookies(headers.get('cookie')),

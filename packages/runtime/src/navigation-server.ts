@@ -12,7 +12,11 @@ type ParamValue = string | string[];
 function requestPath(): { path: string; route: string; params: Record<string, string> } {
   const ctx = getRequestContext();
   if (!ctx) return { path: '/', route: '', params: {} };
-  const route = ctx.url.split('?')[0] || '/';
+  let raw = ctx.url || '/';
+  if (/^https?:\/\//i.test(raw)) {
+    try { raw = new URL(raw).pathname; } catch {}
+  }
+  const route = raw.split('?')[0] || '/';
   const params = ctx.params || {};
   const parts: string[] = [];
   for (const seg of route.split('/').filter(Boolean)) {

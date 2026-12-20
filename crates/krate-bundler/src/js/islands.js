@@ -340,6 +340,7 @@ export function slot(host, part) {
         place();
         return;
       }
+      if (c.next && c.next.parentNode !== c.parent) c.next = null;
       insertAt(c, place());
     },
   };

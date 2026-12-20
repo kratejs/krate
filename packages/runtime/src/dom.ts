@@ -806,7 +806,9 @@ function skipComments(c: AdoptCursor): void {
 
 /** Insert a node at the cursor (before the next unclaimed node). */
 export function insertAt(c: AdoptCursor, node: Node): void {
-  c.parent.insertBefore(node, c.next);
+  const before = c.next && c.next.parentNode === c.parent ? c.next : null;
+  if (before !== c.next) c.next = null;
+  c.parent.insertBefore(node, before);
 }
 
 function claimText(c: AdoptCursor, s: string): Text {
