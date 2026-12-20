@@ -206,6 +206,11 @@ function fragment(nodes) {
  * between them. On adoption the first fill binds server nodes at the
  * cursor; on mount it builds DOM.
  */
+function safeInsertAt(c, node) {
+  if (c.next && c.next.parentNode !== c.parent) c.next = null;
+  insertAt(c, node);
+}
+
 function ranged(fill) {
   return {
     __ka: 1,
@@ -218,12 +223,12 @@ function ranged(fill) {
     adopt(c) {
       dropStale(c);
       const [s, e] = markers();
-      insertAt(c, s);
+      safeInsertAt(c, s);
       const inner = { parent: c.parent, next: c.next, end: c.end };
       krateRefsBatch(() => fill(s, e, inner));
       // The retry threw again. Keep the fallback inside the updating region.
       if (c.retryOwner?.inError) inner.next = c.end;
-      insertAt(inner, e);
+      safeInsertAt(inner, e);
       c.next = e.nextSibling;
     },
   };
@@ -723,8 +728,7 @@ export function spreadEl(parts, tag, props, ...children) {
     adopt(c) {
       const el = nextElement(c);
       if (!el || el === c.end || el.nodeType !== 1 || el.localName.toLowerCase() !== v.tag.toLowerCase()) {
-        if (c.next && c.next.parentNode !== c.parent) c.next = null;
-        insertAt(c, mount());
+        safeInsertAt(c, mount());
         return;
       }
       const restore = fieldEdit(el);
@@ -920,7 +924,7 @@ export function portal(build, target) {
         adoptServer(t);
         return;
       }
-      insertAt(c, krateRefsBatch(mount));
+      safeInsertAt(c, krateRefsBatch(mount));
     },
   };
 }
@@ -992,7 +996,7 @@ export function hoist(build) {
         c.next = n.nextSibling;
         n.parentNode.removeChild(n);
       }
-      insertAt(c, krateRefsBatch(() => mount(c.parent)));
+      safeInsertAt(c, krateRefsBatch(() => mount(c.parent)));
     },
   };
 }
@@ -1086,8 +1090,8 @@ export function suspense(fallback, content) {
         }
       }
       const [s, e] = markers();
-      insertAt(c, s);
-      insertAt(c, e);
+      safeInsertAt(c, s);
+      safeInsertAt(c, e);
       krateRefsBatch(() => start(s, e));
     },
   };

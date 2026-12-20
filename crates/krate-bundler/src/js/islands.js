@@ -216,6 +216,7 @@ export function island(id, tier, props, schedule) {
         return;
       }
       const h = host(id);
+      if (c.next && c.next.parentNode !== c.parent) c.next = null;
       insertAt(c, h);
       start(id, tier, props, h, schedule);
     },
