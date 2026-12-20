@@ -750,6 +750,26 @@ impl Plugin for KratePlugin {
                     && is_bare(spec)
                     && !keep.iter().any(|k| matches_pkg(spec, k))
                 {
+                    // Workspace packages whose entrypoints are raw TypeScript
+                    // or JSX (e.g. `@dd/db` exporting `./src/index.ts` with
+                    // extensionless relative imports) cannot be loaded raw by
+                    // Node; bundle them instead of marking them external.
+                    let from = importer_path.unwrap_or(&self.importer).to_owned();
+                    let opts = rolldown::plugin::PluginContextResolveOptions {
+                        import_kind: args.kind,
+                        skip_self: true,
+                        ..Default::default()
+                    };
+                    if let Ok(Ok(r)) = ctx.resolve(spec, Some(&from), Some(opts)).await
+                        && !r.external.is_external()
+                        && is_ts_or_jsx_path(r.id.as_str())
+                    {
+                        let path = r.id.to_string();
+                        if let Some(out) = self.served(&path) {
+                            return Ok(Some(out));
+                        }
+                        return Ok(Some(HookResolveIdOutput::from_resolved_id(r)));
+                    }
                     return Ok(Some(external(spec)));
                 }
             }
@@ -865,6 +885,21 @@ impl Plugin for KratePlugin {
             Some(Err(diags)) => Err(self.record_transform_errors(path, diags)),
         }
     }
+}
+
+fn is_ts_or_jsx_path(path: &str) -> bool {
+    let clean = path.split(['?', '#']).next().unwrap_or(path);
+    if clean.ends_with(".d.ts") || clean.ends_with(".d.mts") || clean.ends_with(".d.cts") {
+        return false;
+    }
+    matches!(
+        std::path::Path::new(clean)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("ts" | "tsx" | "mts" | "cts" | "jsx")
+    )
 }
 
 fn is_binary_asset_ext(path: &str) -> bool {

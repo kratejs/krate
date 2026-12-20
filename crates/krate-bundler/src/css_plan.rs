@@ -228,6 +228,13 @@ pub(crate) fn plan_and_write_all(
             .unwrap_or_default();
 
         let mut sheets: Vec<String> = Vec::new();
+        if entry.is_none() || c.server_only || c.server_islands.is_some() {
+            for s in &c.stylesheets {
+                if !sheets.contains(s) {
+                    sheets.push(s.clone());
+                }
+            }
+        }
         let mut add_css = |out: &BundleOutput, files: &[String]| {
             for f in files {
                 if let Some(file) = out.file(f) {
@@ -244,13 +251,6 @@ pub(crate) fn plan_and_write_all(
             let Some(out) = islands else { break };
             if let Some(f) = out.entry(&format!("islands-{}-{}", tier.as_str(), c.page.slug)) {
                 add_css(out, &out.static_closure(&f.path));
-            }
-        }
-        if entry.is_none() {
-            for s in &c.stylesheets {
-                if !sheets.contains(s) {
-                    sheets.push(s.clone());
-                }
             }
         }
 

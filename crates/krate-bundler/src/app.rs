@@ -2169,6 +2169,7 @@ fn compile_page(
     if client_static && uses.is_empty() && holes.is_empty() && !request_time {
         body = strip_hydration_markers(&body);
     }
+    let has_server_islands = server_islands.is_some();
     CompiledPage {
         inputs,
         reached: reached
@@ -2198,7 +2199,7 @@ fn compile_page(
         client_static,
         loading_html,
         plugin_styles,
-        stylesheets: if client_static {
+        stylesheets: if client_static || server_only || has_server_islands {
             reached.stylesheets
         } else {
             Vec::new()

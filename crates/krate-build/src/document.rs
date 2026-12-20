@@ -404,18 +404,29 @@ impl Shell {
         info: &PageInfo<'_>,
         doc: &krate_bundler::Document<'_>,
     ) -> String {
+        let (head, head_html_attrs, head_body_attrs) = split_doc_tags(head, false);
         let mut out = String::with_capacity(head.len() + doc.body.len() + 1024);
-        let lang = info.lang.unwrap_or(&self.lang);
+        let lang = info
+            .lang
+            .or_else(|| head_html_attrs.get("lang").map(String::as_str))
+            .unwrap_or(&self.lang);
         let _ = write!(
             out,
             "<!DOCTYPE html>\n<html lang=\"{}\"",
             escape::html_attr(lang)
         );
-        for (k, v) in &self.html_attrs {
+        let mut merged_html: std::collections::BTreeMap<String, String> =
+            self.html_attrs.iter().cloned().collect();
+        for (k, v) in head_html_attrs {
+            if k != "lang" {
+                merged_html.insert(k, v);
+            }
+        }
+        for (k, v) in &merged_html {
             attr_always(&mut out, k, v);
         }
         out.push_str(">\n<head>\n<meta charset=\"UTF-8\">\n");
-        if !has_attr(head, "name", "viewport") {
+        if !has_attr(&head, "name", "viewport") {
             out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, viewport-fit=cover\">\n");
         }
         if self.view_transitions {
@@ -424,7 +435,7 @@ impl Shell {
         if let Some(block) = self.runtime_config() {
             out.push_str(&block);
         }
-        out.push_str(&self.prefix_head_urls(head));
+        out.push_str(&self.prefix_head_urls(&head));
         for s in doc.stylesheets {
             let _ = writeln!(
                 out,
@@ -440,7 +451,12 @@ impl Shell {
             );
         }
         out.push_str("</head>\n<body");
-        for (k, v) in &self.body_attrs {
+        let mut merged_body: std::collections::BTreeMap<String, String> =
+            self.body_attrs.iter().cloned().collect();
+        for (k, v) in head_body_attrs {
+            merged_body.insert(k, v);
+        }
+        for (k, v) in &merged_body {
             attr_always(&mut out, k, v);
         }
         let _ = write!(
@@ -525,6 +541,162 @@ fn unescape(s: &str) -> String {
         .replace("&#x27;", "'")
         .replace("&#39;", "'")
         .replace("&amp;", "&")
+}
+
+/// Removes `<html>` and `<body>` elements from `<Head>` markup and returns
+/// their attributes (matching Go's `splitDocTags`). When `last` is true, later
+/// elements override earlier ones attribute by attribute; otherwise earlier
+/// ones win.
+fn split_doc_tags(
+    head: &str,
+    last: bool,
+) -> (
+    String,
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeMap<String, String>,
+) {
+    let mut html_attrs = std::collections::BTreeMap::new();
+    let mut body_attrs = std::collections::BTreeMap::new();
+    let lower = head.to_ascii_lowercase();
+    if !lower.contains("<html") && !lower.contains("<body") {
+        return (head.to_owned(), html_attrs, body_attrs);
+    }
+    let bytes = head.as_bytes();
+    let mut out = String::with_capacity(head.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(rel) = head[i..].find('<') else {
+            out.push_str(&head[i..]);
+            break;
+        };
+        let start = i + rel;
+        out.push_str(&head[i..start]);
+        let end = find_tag_end(head, start);
+        let tag = &head[start..end];
+        let tag_lower = tag.to_ascii_lowercase();
+        if let Some(name) = doc_tag_name(&tag_lower) {
+            let parsed = parse_start_tag_attrs(tag);
+            let target = if name == "html" {
+                &mut html_attrs
+            } else {
+                &mut body_attrs
+            };
+            for (k, v) in parsed {
+                if last || !target.contains_key(&k) {
+                    target.insert(k, v);
+                }
+            }
+        } else if tag_lower.starts_with("</html") || tag_lower.starts_with("</body") {
+            // Drop matching close tags from <Head>.
+        } else {
+            out.push_str(tag);
+        }
+        i = end;
+    }
+    (out, html_attrs, body_attrs)
+}
+
+fn doc_tag_name(tag_lower: &str) -> Option<&'static str> {
+    for name in ["html", "body"] {
+        if let Some(rest) = tag_lower
+            .strip_prefix('<')
+            .and_then(|s| s.strip_prefix(name))
+            && rest
+                .as_bytes()
+                .first()
+                .is_some_and(|b| matches!(b, b' ' | b'>' | b'/' | b'\t' | b'\n' | b'\r'))
+        {
+            return Some(name);
+        }
+    }
+    None
+}
+
+fn find_tag_end(s: &str, start: usize) -> usize {
+    let bytes = s.as_bytes();
+    let mut i = start + 1;
+    let mut quote = 0u8;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = b;
+        } else if b == b'>' {
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn parse_start_tag_attrs(tag: &str) -> Vec<(String, String)> {
+    let bytes = tag.as_bytes();
+    let mut i = 1;
+    while i < bytes.len() && !matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | b'>' | b'/') {
+        i += 1;
+    }
+    let mut out = Vec::new();
+    while i < bytes.len() {
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | b'/') {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] == b'>' {
+            break;
+        }
+        let name_start = i;
+        while i < bytes.len()
+            && !matches!(bytes[i], b'=' | b' ' | b'\t' | b'\n' | b'\r' | b'>' | b'/')
+        {
+            i += 1;
+        }
+        let name = tag[name_start..i].to_ascii_lowercase();
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r') {
+            i += 1;
+        }
+        let value = if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r') {
+                i += 1;
+            }
+            if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let q = bytes[i];
+                i += 1;
+                let v_start = i;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                let v = unescape(&tag[v_start..i]);
+                if i < bytes.len() {
+                    i += 1;
+                }
+                v
+            } else {
+                let v_start = i;
+                while i < bytes.len() && !matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | b'>') {
+                    i += 1;
+                }
+                unescape(&tag[v_start..i])
+            }
+        } else {
+            String::new()
+        };
+        if is_valid_attr_name(&name) {
+            out.push((name, value));
+        }
+    }
+    out
+}
+
+fn is_valid_attr_name(name: &str) -> bool {
+    let mut chars = name.bytes();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_' || first == b':')
+        && chars.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
 }
 
 /// A tag of head markup and its identity.

@@ -306,12 +306,15 @@ async fn assemble(
     let mut meta = Meta::default();
     let text = shell.text();
     let mut page_body = None;
+    let mut body_attrs = std::collections::BTreeMap::new();
     let mut skip_to = 0;
     if let Some(f) = page {
         meta.add(f);
         let (split, body) = shell::take_head(&f.html);
         page_body = Some(body);
         if let Some(h) = shell.head_end() {
+            let (_, _, b_attrs) = shell::split_doc_tags(&split.head);
+            body_attrs = b_attrs;
             if !out.write(&shell::merge_head(&text[..h], &split)).await {
                 return meta;
             }
@@ -330,7 +333,15 @@ async fn assemble(
             Part::Text(r) => {
                 let start = r.start.max(skip_to);
                 let end = r.end.min(scripts_at);
-                start >= end || out.write(&text[start..end]).await
+                if start >= end {
+                    true
+                } else if !body_attrs.is_empty() {
+                    let chunk = shell::set_start_tag_attrs(&text[start..end], "body", &body_attrs);
+                    body_attrs.clear();
+                    out.write(&chunk).await
+                } else {
+                    out.write(&text[start..end]).await
+                }
             }
             Part::Hole {
                 id,

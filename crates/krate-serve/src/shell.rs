@@ -309,13 +309,14 @@ fn take_titles(html: &str) -> (Option<String>, String) {
     (title, out)
 }
 
-/// Keeps only head content (meta, link, base, script, style, noscript).
+/// Keeps only head content (meta, link, base, script, style, noscript, plus
+/// html/body whose attributes are hoisted onto the document tags).
 fn keep_head_tags(html: &str) -> String {
     let mut out = String::new();
     for (tag, start, end) in elements(html) {
         if matches!(
             tag.as_str(),
-            "meta" | "link" | "base" | "script" | "style" | "noscript"
+            "meta" | "link" | "base" | "script" | "style" | "noscript" | "html" | "body"
         ) {
             out.push_str(&html[start..end]);
         }
@@ -421,15 +422,22 @@ pub fn merge_head(head_section: &str, split: &HeadSplit) -> String {
     if split.title.is_none() && split.head.is_empty() {
         return head_section.to_owned();
     }
-    let new_tags = elements(&split.head);
+    let (clean_head, html_attrs, _body_attrs) = split_doc_tags(&split.head);
+    let head_section = if html_attrs.is_empty() {
+        head_section.to_owned()
+    } else {
+        set_start_tag_attrs(head_section, "html", &html_attrs)
+    };
+    let head_section = head_section.as_str();
+    let new_tags = elements(&clean_head);
     // Keys the page sets: the last of a repeated non-multi key wins.
     let mut page_keys = std::collections::HashMap::new();
     for (i, (tag, s, e)) in new_tags.iter().enumerate() {
-        if let Some((k, multi)) = head_key(tag, &split.head[*s..*e]) {
+        if let Some((k, multi)) = head_key(tag, &clean_head[*s..*e]) {
             page_keys.insert(k, (i, multi));
         }
     }
-    let mut out = String::with_capacity(head_section.len() + split.head.len());
+    let mut out = String::with_capacity(head_section.len() + clean_head.len());
     let head_open =
         find_ci(head_section, "<head").and_then(|h| head_section[h..].find('>').map(|r| h + r + 1));
     let Some(body_start) = head_open else {
@@ -464,7 +472,7 @@ pub fn merge_head(head_section: &str, split: &HeadSplit) -> String {
         out.push_str(&format!("<title>{t}</title>\n"));
     }
     for (idx, (tag, s, e)) in new_tags.iter().enumerate() {
-        let html = &split.head[*s..*e];
+        let html = &clean_head[*s..*e];
         if let Some((k, multi)) = head_key(tag, html)
             && !multi
             && page_keys.get(&k).is_some_and(|(last, _)| *last != idx)
@@ -478,6 +486,234 @@ pub fn merge_head(head_section: &str, split: &HeadSplit) -> String {
         out.push('\n');
     }
     out
+}
+
+/// Removes `<html>` and `<body>` elements from request-time `<Head>` markup
+/// and returns their attributes (later elements override earlier ones).
+pub fn split_doc_tags(
+    head: &str,
+) -> (
+    String,
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeMap<String, String>,
+) {
+    let mut html_attrs = std::collections::BTreeMap::new();
+    let mut body_attrs = std::collections::BTreeMap::new();
+    let lower = head.to_ascii_lowercase();
+    if !lower.contains("<html") && !lower.contains("<body") {
+        return (head.to_owned(), html_attrs, body_attrs);
+    }
+    let bytes = head.as_bytes();
+    let mut out = String::with_capacity(head.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(rel) = head[i..].find('<') else {
+            out.push_str(&head[i..]);
+            break;
+        };
+        let start = i + rel;
+        out.push_str(&head[i..start]);
+        let end = find_tag_end(head, start);
+        let tag = &head[start..end];
+        let tag_lower = tag.to_ascii_lowercase();
+        if let Some(name) = doc_tag_name(&tag_lower) {
+            let parsed = parse_start_tag_attrs(tag);
+            let target = if name == "html" {
+                &mut html_attrs
+            } else {
+                &mut body_attrs
+            };
+            for (k, v) in parsed {
+                target.insert(k, v);
+            }
+        } else if tag_lower.starts_with("</html") || tag_lower.starts_with("</body") {
+            // Drop matching close tags from <Head>.
+        } else {
+            out.push_str(tag);
+        }
+        i = end;
+    }
+    (out, html_attrs, body_attrs)
+}
+
+/// Sets `attrs` on the first `<tag_name ...>` start tag in `doc`, preserving
+/// any existing attributes not mentioned in `attrs`.
+pub fn set_start_tag_attrs(
+    doc: &str,
+    tag_name: &str,
+    attrs: &std::collections::BTreeMap<String, String>,
+) -> String {
+    if attrs.is_empty() {
+        return doc.to_owned();
+    }
+    let lower = doc.to_ascii_lowercase();
+    let needle = format!("<{tag_name}");
+    let mut search_from = 0;
+    let at = loop {
+        let Some(rel) = lower[search_from..].find(&needle) else {
+            return doc.to_owned();
+        };
+        let pos = search_from + rel;
+        let after = pos + needle.len();
+        if doc
+            .as_bytes()
+            .get(after)
+            .is_some_and(|b| matches!(b, b' ' | b'>' | b'/' | b'\t' | b'\n' | b'\r'))
+        {
+            break pos;
+        }
+        search_from = pos + 1;
+    };
+    let end = find_tag_end(doc, at);
+    let mut merged: std::collections::BTreeMap<String, String> =
+        parse_start_tag_attrs(&doc[at..end]).into_iter().collect();
+    for (k, v) in attrs {
+        merged.insert(k.clone(), v.clone());
+    }
+    let mut rendered = String::with_capacity(end - at + 64);
+    rendered.push('<');
+    rendered.push_str(tag_name);
+    for (k, v) in &merged {
+        rendered.push(' ');
+        rendered.push_str(k);
+        if !v.is_empty() {
+            rendered.push_str("=\"");
+            rendered.push_str(&escape_html_attr(v));
+            rendered.push('"');
+        }
+    }
+    rendered.push('>');
+    let mut out = String::with_capacity(doc.len() + rendered.len());
+    out.push_str(&doc[..at]);
+    out.push_str(&rendered);
+    out.push_str(&doc[end..]);
+    out
+}
+
+fn doc_tag_name(tag_lower: &str) -> Option<&'static str> {
+    for name in ["html", "body"] {
+        if let Some(rest) = tag_lower
+            .strip_prefix('<')
+            .and_then(|s| s.strip_prefix(name))
+            && rest
+                .as_bytes()
+                .first()
+                .is_some_and(|b| matches!(b, b' ' | b'>' | b'/' | b'\t' | b'\n' | b'\r'))
+        {
+            return Some(name);
+        }
+    }
+    None
+}
+
+fn find_tag_end(s: &str, start: usize) -> usize {
+    let bytes = s.as_bytes();
+    let mut i = start + 1;
+    let mut quote = 0u8;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == quote {
+                quote = 0;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = b;
+        } else if b == b'>' {
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn unescape_attr(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#x27;", "'")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+}
+
+fn escape_html_attr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn parse_start_tag_attrs(tag: &str) -> Vec<(String, String)> {
+    let bytes = tag.as_bytes();
+    let mut i = 1;
+    while i < bytes.len() && !matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | b'>' | b'/') {
+        i += 1;
+    }
+    let mut out = Vec::new();
+    while i < bytes.len() {
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | b'/') {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] == b'>' {
+            break;
+        }
+        let name_start = i;
+        while i < bytes.len()
+            && !matches!(bytes[i], b'=' | b' ' | b'\t' | b'\n' | b'\r' | b'>' | b'/')
+        {
+            i += 1;
+        }
+        let name = tag[name_start..i].to_ascii_lowercase();
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r') {
+            i += 1;
+        }
+        let value = if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r') {
+                i += 1;
+            }
+            if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let q = bytes[i];
+                i += 1;
+                let v_start = i;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                let v = unescape_attr(&tag[v_start..i]);
+                if i < bytes.len() {
+                    i += 1;
+                }
+                v
+            } else {
+                let v_start = i;
+                while i < bytes.len() && !matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | b'>') {
+                    i += 1;
+                }
+                unescape_attr(&tag[v_start..i])
+            }
+        } else {
+            String::new()
+        };
+        if is_valid_attr_name(&name) {
+            out.push((name, value));
+        }
+    }
+    out
+}
+
+fn is_valid_attr_name(name: &str) -> bool {
+    let mut chars = name.bytes();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_' || first == b':')
+        && chars.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
 }
 
 #[cfg(test)]
@@ -528,5 +764,32 @@ mod tests {
         let (split, body) = take_head("<svg><title>icon</title></svg><title>Page</title>");
         assert_eq!(split.title.as_deref(), Some("Page"));
         assert_eq!(body, "<svg><title>icon</title></svg>");
+    }
+
+    #[test]
+    fn head_hoists_html_and_body_attrs() {
+        let (split, body) = take_head(
+            "<!--krate-head--><html lang=\"en\" class=\"dark font-var\"></html><body class=\"min-h-dvh font-sans\"></body><meta name=\"theme-color\" content=\"#070b0c\"><!--/krate-head--><main>hi</main>",
+        );
+        assert_eq!(body, "<main>hi</main>");
+        let merged = merge_head(
+            "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"UTF-8\">\n",
+            &split,
+        );
+        assert!(
+            merged.contains("<html class=\"dark font-var\" lang=\"en\">"),
+            "expected hoisted html attrs, got:\n{merged}"
+        );
+        assert!(
+            !merged.contains("<body") && !merged.contains("</html>"),
+            "doc tags should be stripped from <head>, got:\n{merged}"
+        );
+        let (_, _, body_attrs) = split_doc_tags(&split.head);
+        let body_tag =
+            set_start_tag_attrs("</head>\n<body>\n<div id=\"root\">", "body", &body_attrs);
+        assert!(
+            body_tag.contains("<body class=\"min-h-dvh font-sans\">"),
+            "expected hoisted body attrs, got:\n{body_tag}"
+        );
     }
 }

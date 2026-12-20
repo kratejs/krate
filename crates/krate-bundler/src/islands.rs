@@ -582,6 +582,12 @@ fn extract_in(
         // The bindings the rest of the subtree reads from outside it.
         let mut skip = moved.clone();
         skip.extend(pieces.iter().copied());
+        let server_exprs = if server {
+            hoistable_server_exprs(el, scoping, &imports, span, &skip, slot)
+        } else {
+            Vec::new()
+        };
+        skip.extend(server_exprs.iter().copied());
         let mut refs = FreeRefs {
             scoping,
             span,
@@ -665,12 +671,22 @@ fn extract_in(
                 .collect();
             piece_props.push(format!("{name}: ({})", apply_edits(source, *p, &inner)));
         }
+        let mut expr_props: Vec<String> = Vec::new();
+        for (n, e) in server_exprs.iter().enumerate() {
+            let name = format!("__e{n}");
+            text_edits.push((*e, name.clone()));
+            expr_props.push(format!(
+                "{name}: ({})",
+                &source[e.start as usize..e.end as usize]
+            ));
+        }
         let subtree = apply_edits(source, span, &text_edits);
         let mut names = vec!["__props".to_owned()];
         if slot.is_some() {
             names.push("__slot".to_owned());
         }
         names.extend((0..pieces.len()).map(|n| format!("__s{n}")));
+        names.extend((0..expr_props.len()).map(|n| format!("__e{n}")));
         names.extend(captures.iter().cloned());
         let module_source = format!(
             "{}\nexport default function KrateIsland(__cap: any) {{\n  const {{ {} }} = __cap;\n  return (\n{subtree}\n  );\n}}\n",
@@ -714,6 +730,7 @@ fn extract_in(
         } else {
             bindings = piece_props;
         }
+        bindings.extend(expr_props);
         bindings.extend(captures.iter().cloned());
         let schedule = if !krate_parts.is_empty() && schedule.is_empty() {
             ", undefined"
@@ -1118,6 +1135,17 @@ impl<'a> Visit<'a> for FreeRefs<'_> {
         self.in_handler -= usize::from(handler);
     }
 
+    fn visit_jsx_expression_container(&mut self, c: &JSXExpressionContainer<'a>) {
+        if self.skip.contains(&c.span)
+            || c.expression
+                .as_expression()
+                .is_some_and(|e| self.skip.contains(&e.span()))
+        {
+            return;
+        }
+        walk::walk_jsx_expression_container(self, c);
+    }
+
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
         if let Some(sym) = id
             .reference_id
@@ -1154,6 +1182,148 @@ impl<'a> Visit<'a> for FreeRefs<'_> {
     fn visit_ts_type_reference(&mut self, _: &TSTypeReference<'a>) {}
 }
 
+/// Unconditionally evaluated JSX expressions inside a server component's
+/// island that only depend on server-side bindings (e.g. `{initials(d.name)}`).
+/// Evaluating them on the server passes their plain result (`__e0`) instead of
+/// capturing local helper functions into `data-krate-cap` (KR8018).
+fn hoistable_server_exprs<'a>(
+    el: &JSXElement<'a>,
+    scoping: &Scoping,
+    imports: &[ImportBinding<'a>],
+    span: Span,
+    skip: &[Span],
+    slot: Option<Span>,
+) -> Vec<Span> {
+    struct ExprCheck<'s, 'a> {
+        scoping: &'s Scoping,
+        imports: &'s [ImportBinding<'a>],
+        span: Span,
+        has_outer: bool,
+        disallowed: bool,
+    }
+    impl<'a> Visit<'a> for ExprCheck<'_, 'a> {
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            let Some(sym) = id
+                .reference_id
+                .get()
+                .and_then(|r| self.scoping.get_reference(r).symbol_id())
+            else {
+                return;
+            };
+            if self
+                .scoping
+                .symbol_flags(sym)
+                .contains(SymbolFlags::TypeImport)
+            {
+                return;
+            }
+            let d = self.scoping.symbol_span(sym);
+            let outside = !(d.start >= self.span.start && d.end <= self.span.end);
+            if !outside {
+                self.disallowed = true;
+                return;
+            }
+            if self
+                .imports
+                .iter()
+                .any(|i| i.symbol == sym && i.island_tier().is_some())
+            {
+                self.disallowed = true;
+                return;
+            }
+            self.has_outer = true;
+        }
+        fn visit_ts_type_annotation(&mut self, _: &TSTypeAnnotation<'a>) {}
+        fn visit_ts_type_reference(&mut self, _: &TSTypeReference<'a>) {}
+    }
+
+    struct Collector<'s, 'a> {
+        scoping: &'s Scoping,
+        imports: &'s [ImportBinding<'a>],
+        span: Span,
+        skip: &'s [Span],
+        slot: Option<Span>,
+        out: Vec<Span>,
+    }
+    impl<'a> Visit<'a> for Collector<'_, 'a> {
+        fn visit_jsx_child(&mut self, child: &JSXChild<'a>) {
+            if self
+                .slot
+                .is_some_and(|s| s.contains_inclusive(child.span()))
+            {
+                return;
+            }
+            walk::walk_jsx_child(self, child);
+        }
+
+        fn visit_jsx_element(&mut self, el: &JSXElement<'a>) {
+            if self.skip.contains(&el.span) {
+                return;
+            }
+            walk::walk_jsx_element(self, el);
+        }
+
+        fn visit_jsx_attribute_item(&mut self, item: &JSXAttributeItem<'a>) {
+            let s = match item {
+                JSXAttributeItem::Attribute(a) => a.span,
+                JSXAttributeItem::SpreadAttribute(sp) => sp.span,
+            };
+            if self.skip.contains(&s) {
+                return;
+            }
+            if matches!(item, JSXAttributeItem::Attribute(a)
+                if matches!(&a.name, JSXAttributeName::Identifier(n)
+                    if crate::app::is_server_noop(n.name.as_str())))
+            {
+                return;
+            }
+            walk::walk_jsx_attribute_item(self, item);
+        }
+
+        fn visit_conditional_expression(&mut self, _: &ConditionalExpression<'a>) {}
+        fn visit_logical_expression(&mut self, _: &LogicalExpression<'a>) {}
+        fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+
+        fn visit_jsx_expression_container(&mut self, c: &JSXExpressionContainer<'a>) {
+            let Some(e) = c.expression.as_expression() else {
+                return;
+            };
+            if has_jsx(e)
+                || matches!(
+                    e.without_parentheses(),
+                    Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_)
+                )
+            {
+                walk::walk_jsx_expression_container(self, c);
+                return;
+            }
+            let mut check = ExprCheck {
+                scoping: self.scoping,
+                imports: self.imports,
+                span: self.span,
+                has_outer: false,
+                disallowed: false,
+            };
+            check.visit_expression(e);
+            if check.has_outer && !check.disallowed {
+                self.out.push(e.span());
+            }
+        }
+    }
+
+    let mut c = Collector {
+        scoping,
+        imports,
+        span,
+        skip,
+        slot,
+        out: Vec::new(),
+    };
+    c.visit_jsx_element(el);
+    c.out
+}
+
 #[test]
 fn w5a_shared_layout_distinguishes_server_slots() {
     let dir = tempfile::tempdir().unwrap();
@@ -1180,4 +1350,42 @@ fn w5a_shared_layout_distinguishes_server_slots() {
     assert!(linked.islands[0].source.contains("import { Link }"));
     assert_ne!(client.islands[0].id, server.islands[0].id);
     assert!(server.islands[0].source.contains("__s0"));
+}
+
+#[test]
+fn server_island_hoists_helper_call_expressions() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("node_modules/avatar-ui");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(
+        pkg.join("package.json"),
+        r#"{"name":"avatar-ui","main":"index.js","peerDependencies":{"react":"*"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("index.js"),
+        "export function Avatar(p) {return p.children}\nexport function AvatarFallback(p) {return p.children}",
+    )
+    .unwrap();
+    let path = dir.path().join("featured.tsx");
+    let path = path.to_string_lossy();
+    let source = "import { Avatar, AvatarFallback } from 'avatar-ui';\nconst initials = (name: string) => name.slice(0, 2);\nexport function Featured({ d }: { d: { name: string } }) {\n  return <Avatar><AvatarFallback>{initials(d.name)}</AvatarFallback></Avatar>;\n}\n";
+    let tiers = TierAnalyzer::new(Default::default(), vec![]);
+    let out = extract_with(&path, source, &tiers, &|_, _| false);
+    assert_eq!(out.islands.len(), 1);
+    let rewritten = out.code.expect("rewritten");
+    assert!(
+        rewritten.contains("__e0: (initials(d.name))"),
+        "expected hoisted helper call in rewritten server code, got:\n{rewritten}"
+    );
+    assert!(
+        !out.islands[0].captures.iter().any(|c| c == "initials"),
+        "local helper function should not be captured: {:?}",
+        out.islands[0].captures
+    );
+    assert!(
+        out.islands[0].source.contains("{__e0}"),
+        "island should read __e0, got:\n{}",
+        out.islands[0].source
+    );
 }
