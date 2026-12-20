@@ -1190,6 +1190,27 @@ fn client_server_parts(
             }
             walk::walk_jsx_element(self, el);
         }
+
+        fn visit_conditional_expression(&mut self, e: &ConditionalExpression<'a>) {
+            let before = self.out.len();
+            walk::walk_conditional_expression(self, e);
+            if self.out.len() > before {
+                // Keep the guard with the server element so a falsy condition
+                // (e.g. `user ? <AccountMenu user={user} /> : null`) does not
+                // eagerly evaluate the guarded branch on the server.
+                self.out.truncate(before);
+                self.out.push(e.span);
+            }
+        }
+
+        fn visit_logical_expression(&mut self, e: &LogicalExpression<'a>) {
+            let before = self.out.len();
+            walk::walk_logical_expression(self, e);
+            if self.out.len() > before {
+                self.out.truncate(before);
+                self.out.push(e.span);
+            }
+        }
     }
     let Some(el) = element_at(semantic, span) else {
         return Vec::new();
