@@ -1259,7 +1259,15 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             if css.trim().is_empty() {
                 None
             } else {
-                let css = prefix_css_urls(cfg, &css);
+                let mut css = prefix_css_urls(cfg, &css);
+                if any_islands || server_islands {
+                    // Forward sibling spacing (`space-y-*` / `space-x-*`)
+                    // margins across `display:contents` island wrappers without
+                    // overriding explicit utility or author margins.
+                    css.push_str(
+                        "\n@layer components{:where(krate-island>:first-child){margin-block-start:inherit;margin-inline-start:inherit}:where(krate-island>:last-child){margin-block-end:inherit;margin-inline-end:inherit}}\n",
+                    );
+                }
                 let name = format!("assets/styles-{}.css", &full_hash(css.as_bytes())[..16]);
                 write_file(&cfg.out_dir.join(&name), css.as_bytes())?;
                 Some(name)
