@@ -201,7 +201,7 @@ pub(crate) fn analyze(
                 continue;
             }
             if let Ok(tsrc) = tiers.read_module(&target)
-                && crate::islands::is_server_only_module(&target, &tsrc)
+                && crate::islands::is_server_only_module(tiers, &target, &tsrc)
                 && visited.insert(target.clone())
             {
                 extra_queue.push(target);

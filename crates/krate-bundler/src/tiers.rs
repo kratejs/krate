@@ -110,6 +110,7 @@ pub struct TierAnalyzer {
     tiers: Mutex<BTreeMap<String, Tier>>,
     reaches: Mutex<BTreeMap<String, bool>>,
     package_reaches: Mutex<BTreeMap<String, bool>>,
+    server_only: Mutex<BTreeMap<String, bool>>,
     /// Modules that are not read as they are (Markdown).
     sources: Option<Arc<dyn crate::sources::ModuleSource>>,
     /// Server action modules and the runtime module their proxies import.
@@ -134,6 +135,7 @@ impl TierAnalyzer {
             tiers: Mutex::default(),
             reaches: Mutex::default(),
             package_reaches: Mutex::default(),
+            server_only: Mutex::default(),
         }
     }
 
@@ -152,6 +154,7 @@ impl TierAnalyzer {
         drop(mods);
         self.tiers.lock().expect("tiers").clear();
         self.reaches.lock().expect("reaches").clear();
+        self.server_only.lock().expect("server_only").clear();
     }
 
     /// Clears every cached entry (e.g. after lockfile or action registry changes).
@@ -164,6 +167,39 @@ impl TierAnalyzer {
             .lock()
             .expect("package reaches")
             .clear();
+        self.server_only.lock().expect("server_only").clear();
+    }
+
+    /// Reports whether a local module transitively imports `server-only`,
+    /// a `node:*` / Node server builtin, or a server-only DB driver, meaning
+    /// it cannot be bundled into a browser client island.
+    pub fn reaches_server_only(&self, path: &str) -> bool {
+        if let Some(&cached) = self.server_only.lock().expect("server_only").get(path) {
+            return cached;
+        }
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![path.to_owned()];
+        let mut found = false;
+        while let Some(file) = pending.pop() {
+            if !seen.insert(file.clone()) || in_node_modules(&file) || !is_script(&file) {
+                continue;
+            }
+            let imports = self.imports_of(&file);
+            if imports.specifiers.iter().any(|s| is_server_only_specifier(s)) {
+                found = true;
+                break;
+            }
+            for target in &imports.targets {
+                if !in_node_modules(target) && is_script(target) && !seen.contains(target) {
+                    pending.push(target.clone());
+                }
+            }
+        }
+        self.server_only
+            .lock()
+            .expect("server_only")
+            .insert(path.to_owned(), found);
+        found
     }
 
     /// Reads modules the embedder compiles (Markdown) through `sources`.
@@ -572,6 +608,32 @@ impl TierAnalyzer {
             .extend(ids.into_iter().map(|(p, id)| (p, graph[id])));
         graph[start]
     }
+}
+
+/// Specifiers that only work on Node / the server and can never run in a browser.
+fn is_server_only_specifier(spec: &str) -> bool {
+    spec == "server-only"
+        || spec.starts_with("node:")
+        || matches!(
+            spec,
+            "fs" | "fs/promises"
+                | "os"
+                | "net"
+                | "tls"
+                | "dns"
+                | "dgram"
+                | "http"
+                | "https"
+                | "http2"
+                | "child_process"
+                | "worker_threads"
+                | "async_hooks"
+                | "perf_hooks"
+                | "postgres"
+                | "pg"
+                | "mysql2"
+                | "better-sqlite3"
+        )
 }
 
 /// `useX`.

@@ -299,77 +299,28 @@ fn resolve_reexport(tiers: &TierAnalyzer, start: &str, imported: &str) -> (Strin
     (path, name)
 }
 
-/// Reports whether a local module without `'use client'` is a pure server
-/// module (no React/Preact/Motion/Krate hook imports) that only got
-/// `Tier::Preact` from importing icon/UI packages.
-pub(crate) fn is_server_only_module(path: &str, source: &str) -> bool {
+/// Reports whether a local module without `'use client'` reaches server-only
+/// dependencies (`server-only`, `node:*`, Node server builtins, DB drivers)
+/// and therefore must stay on the server rather than becoming a client island.
+pub(crate) fn is_server_only_module(tiers: &TierAnalyzer, path: &str, source: &str) -> bool {
     if source.contains("use client") {
-        return false;
-    }
-    let alloc = Allocator::default();
-    let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
-    let ret = Parser::new(&alloc, source, st).parse();
-    if ret.diagnostics.has_errors() {
-        return false;
-    }
-    if ret
-        .program
-        .directives
-        .iter()
-        .any(|d| d.directive == "use client")
-    {
-        return false;
-    }
-    // Check if the module imports hooks from react/preact or Krate signals.
-    for stmt in &ret.program.body {
-        let Statement::ImportDeclaration(d) = stmt else {
-            continue;
-        };
-        if d.import_kind.is_type() {
-            continue;
-        }
-        let Some(spec) = d.source.value.as_str() else {
-            continue;
-        };
-        if matches!(
-            spec,
-            "react"
-                | "react-dom"
-                | "preact"
-                | "preact/hooks"
-                | "preact/compat"
-                | "motion/react"
-                | "framer-motion"
-        ) {
+        let alloc = Allocator::default();
+        let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+        let ret = Parser::new(&alloc, source, st).parse();
+        if ret
+            .program
+            .directives
+            .iter()
+            .any(|d| d.directive == "use client")
+        {
             return false;
         }
-        for s in d.specifiers.iter().flatten() {
-            let imported = match s {
-                ImportDeclarationSpecifier::ImportSpecifier(sp) if !sp.import_kind.is_type() => {
-                    sp.imported.name().as_str()
-                }
-                _ => continue,
-            };
-            if crate::tiers::is_hook_name(imported)
-                || matches!(
-                    imported,
-                    "createSignal"
-                        | "createEffect"
-                        | "createMemo"
-                        | "onMount"
-                        | "onCleanup"
-                        | "createContext"
-                )
-            {
-                return false;
-            }
-        }
     }
-    true
+    tiers.reaches_server_only(path)
 }
 
-fn is_server_only_component(path: &str, source: &str, name: &str) -> bool {
-    async_export(path, source, name) || is_server_only_module(path, source)
+fn is_server_only_component(tiers: &TierAnalyzer, path: &str, source: &str, name: &str) -> bool {
+    async_export(path, source, name) || is_server_only_module(tiers, path, source)
 }
 
 // An async server component may import package components for its view.
@@ -499,7 +450,7 @@ fn extract_in(
                         && crate::tiers::is_script(p)
                         && tiers
                             .read_module(p)
-                            .is_ok_and(|src| is_server_only_component(p, &src, def_name))
+                            .is_ok_and(|src| is_server_only_component(tiers, p, &src, def_name))
                 })
             {
                 tier = Tier::Krate;
