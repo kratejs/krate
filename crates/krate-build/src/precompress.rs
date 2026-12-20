@@ -155,7 +155,7 @@ fn brotli_lgwin(len: usize) -> u32 {
     needed.clamp(BROTLI_MIN_LGWIN, BROTLI_LGWIN)
 }
 
-fn precompress_threads(file_count: usize) -> usize {
+pub(crate) fn precompress_threads(file_count: usize) -> usize {
     let configured = std::env::var("KRATE_PRECOMPRESS_THREADS")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
