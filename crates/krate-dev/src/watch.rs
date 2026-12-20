@@ -30,6 +30,45 @@ pub struct Batch {
 
 const MAX_WAIT_FACTOR: u32 = 8;
 
+// FSEvents can deliver the same atomic replacement across two windows.
+// Compare only adjacent small batches of regular source files. A rename
+// changes the inode, and a same-size edit with a restored mtime still
+// changes the digest. Never suppress rescans or missing files.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct Recent(std::collections::HashMap<PathBuf, (u64, i64, i64, blake3::Hash)>);
+
+#[cfg(target_os = "macos")]
+impl Recent {
+    fn filter(&mut self, batch: &mut Batch) {
+        use std::os::unix::fs::MetadataExt;
+        let last = std::mem::take(&mut self.0);
+        if batch.rescan || batch.paths.len() > 64 {
+            return;
+        }
+        batch.paths.retain(|p| {
+            if !matches!(
+                p.extension().and_then(|s| s.to_str()),
+                Some("tsx" | "jsx" | "ts" | "js")
+            ) {
+                return true;
+            }
+            let Ok(m) = std::fs::symlink_metadata(p) else {
+                return true;
+            };
+            if !m.is_file() || m.len() > 256 * 1024 {
+                return true;
+            }
+            let Ok(data) = std::fs::read(p) else {
+                return true;
+            };
+            let stamp = (m.ino(), m.ctime(), m.ctime_nsec(), blake3::hash(&data));
+            self.0.insert(p.clone(), stamp);
+            last.get(p) != Some(&stamp)
+        });
+    }
+}
+
 /// A running watcher; dropping it stops watching.
 pub struct Watcher {
     _inner: Arc<Mutex<notify::RecommendedWatcher>>,
@@ -116,6 +155,8 @@ pub fn start(
                                 || n.starts_with(".krate-")
                         })
             };
+            #[cfg(target_os = "macos")]
+            let mut recent = Recent::default();
             loop {
                 let Ok(first) = rx.recv() else { return };
                 let mut batch = Batch::default();
@@ -157,6 +198,8 @@ pub fn start(
                         Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     }
                 }
+                #[cfg(target_os = "macos")]
+                recent.filter(&mut batch);
                 if (batch.paths.is_empty() && !batch.rescan) || send(batch) {
                     continue;
                 }
@@ -170,6 +213,30 @@ pub fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn duplicate_notifications_do_not_hide_edits_or_deletes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("card.tsx");
+        let mut recent = Recent::default();
+        let mut delivered = |rescan| {
+            let mut b = Batch {
+                paths: BTreeSet::from([path.clone()]),
+                rescan,
+            };
+            recent.filter(&mut b);
+            b.paths.contains(&path)
+        };
+        std::fs::write(&path, "one").unwrap();
+        assert!(delivered(false));
+        assert!(!delivered(false));
+        std::fs::write(&path, "two").unwrap();
+        assert!(delivered(false));
+        assert!(delivered(true));
+        std::fs::remove_file(&path).unwrap();
+        assert!(delivered(false));
+    }
 
     #[test]
     fn edits_arrive_debounced_and_ignored_dirs_stay_quiet() {

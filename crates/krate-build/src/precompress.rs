@@ -203,6 +203,16 @@ pub fn is_compressible(path: &Path) -> bool {
 /// Directories named `.krate` (internal artifacts, never served) are
 /// skipped.
 pub fn precompress_dir(out_dir: &Path, opts: &Options) -> io::Result<Report> {
+    encode_dir(out_dir, opts, false)
+}
+
+/// A new staging tree has no readers until the generation is published.
+/// Avoid a temporary file and rename for each newly created sibling.
+pub(crate) fn precompress_staged(out_dir: &Path, opts: &Options) -> io::Result<Report> {
+    encode_dir(out_dir, opts, true)
+}
+
+fn encode_dir(out_dir: &Path, opts: &Options, staged: bool) -> io::Result<Report> {
     let mut encodings = Vec::new();
     if opts.brotli {
         encodings.push(Encoding::Brotli);
@@ -229,7 +239,7 @@ pub fn precompress_dir(out_dir: &Path, opts: &Options) -> io::Result<Report> {
             let tag = enc.tag(path, data.len());
             let sibling = sibling_path(path, enc);
             let out = match (&cache, &hash) {
-                (Some(c), Some(h)) => match c.get_by_hash(h.as_str(), &tag, &sibling) {
+                (Some(c), Some(h)) => match c.get_by_hash(h.as_str(), &tag, &sibling, staged) {
                     Some(hit) => {
                         hits.fetch_add(1, Ordering::Relaxed);
                         match hit {
@@ -254,6 +264,17 @@ pub fn precompress_dir(out_dir: &Path, opts: &Options) -> io::Result<Report> {
             };
             match out {
                 Some(bytes) => {
+                    if staged {
+                        match std::fs::File::create_new(&sibling) {
+                            Ok(mut f) => {
+                                f.write_all(&bytes)?;
+                                written.fetch_add(1, Ordering::Relaxed);
+                                continue;
+                            }
+                            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+                            Err(e) => return Err(e),
+                        }
+                    }
                     let same = sibling.exists()
                         && std::fs::read(&sibling).ok().as_deref() == Some(&bytes[..]);
                     if !same {
@@ -380,7 +401,7 @@ impl Cache {
 
     /// A published hard link may have been edited in place. Verify the
     /// encoded bytes before reusing them, including the no-shrink marker.
-    fn get_by_hash(&self, hex_hash: &str, tag: &str, dest: &Path) -> Option<Hit> {
+    fn get_by_hash(&self, hex_hash: &str, tag: &str, dest: &Path, staged: bool) -> Option<Hit> {
         let (name, path) = self.entry_by_hash(hex_hash, tag);
         let expected = self.checksums.get(&name)?;
         let bytes = std::fs::read(&path).ok()?;
@@ -393,6 +414,10 @@ impl Cache {
             .insert(name, expected.clone());
         Some(if bytes == NO_SHRINK {
             Hit::NoShrink
+        } else if staged && cfg!(target_os = "macos") {
+            // APFS hard links add expensive metadata work on creation and
+            // deletion. We already have the verified bytes in memory.
+            Hit::Bytes(bytes)
         } else if Self::link(&path, dest) {
             Hit::Linked
         } else {
@@ -401,6 +426,9 @@ impl Cache {
     }
 
     fn link(path: &Path, dest: &Path) -> bool {
+        if std::fs::hard_link(path, dest).is_ok() {
+            return true;
+        }
         // Linked beside the destination and renamed over it, so a reader
         // sees the old sibling or the new one, never neither.
         let Some(dir) = dest.parent() else {

@@ -127,6 +127,7 @@ struct Inner {
     /// Bumped to stop the running process; the supervisor starts it again.
     restart: watch::Sender<u64>,
     client: Client<HttpConnector, Body>,
+    dispatch: tokio::sync::Semaphore,
     _dir: tempfile::TempDir,
     script: PathBuf,
 }
@@ -186,6 +187,7 @@ impl Sidecar {
             stop,
             restart,
             client,
+            dispatch: tokio::sync::Semaphore::new(96),
             _dir: dir,
             script,
         }));
@@ -382,6 +384,14 @@ impl Sidecar {
         path: &str,
         mut req: Request<Body>,
     ) -> Result<hyper::Response<Incoming>, SidecarError> {
+        // Smooth cold bursts before opening hundreds of loopback connections.
+        // Release at response headers, never hold a permit for a stream. A
+        // nested fetch can depend on a request already holding a permit, so
+        // bound the wait and allow progress even if every slot is occupied.
+        // In particular, never retry a POST after a transport error.
+        let _slot = tokio::time::timeout(Duration::from_millis(200), self.0.dispatch.acquire())
+            .await
+            .ok();
         let port = self.port().await?;
         let uri: hyper::Uri = format!("http://127.0.0.1:{port}{path}")
             .parse()

@@ -52,6 +52,12 @@ pub(crate) fn reach(set: &ModuleSet<'_>, roots: &[usize], tiers: &TierAnalyzer) 
     w.out
 }
 
+enum Step {
+    Include(usize),
+    Provide(usize, Vec<String>),
+    Style(String),
+}
+
 struct Walk<'s, 'a> {
     set: &'s ModuleSet<'a>,
     tiers: &'s TierAnalyzer,
@@ -83,6 +89,25 @@ impl<'a> Walk<'_, 'a> {
 
     /// The module runs: its imports run too, in source order.
     fn include(&mut self, i: usize) {
+        // Use heap frames for arbitrarily long forwarding chains. Reverse
+        // each new batch so imports and CSS still run depth-first in order.
+        let mut stack = vec![Step::Include(i)];
+        while let Some(step) = stack.pop() {
+            let start = stack.len();
+            match step {
+                Step::Include(m) => self.imports(m, &mut stack),
+                Step::Provide(m, names) => self.provide(m, &names, &mut stack),
+                Step::Style(path) => {
+                    if !self.out.stylesheets.contains(&path) {
+                        self.out.stylesheets.push(path);
+                    }
+                }
+            }
+            stack[start..].reverse();
+        }
+    }
+
+    fn imports(&mut self, i: usize, stack: &mut Vec<Step>) {
         if !self.out.modules.insert(i) {
             return;
         }
@@ -114,14 +139,12 @@ impl<'a> Walk<'_, 'a> {
             {
                 let path =
                     std::fs::canonicalize(&path).map_or(path, |p| p.to_string_lossy().into_owned());
-                if !self.out.stylesheets.contains(&path) {
-                    self.out.stylesheets.push(path);
-                }
+                stack.push(Step::Style(path));
                 continue;
             }
             let Some(t) = self.target(i, r) else { continue };
             if r.kind == ImportKind::SideEffect || has_side_effects(self.set.get(t).path) {
-                self.include(t);
+                stack.push(Step::Include(t));
             }
             if r.kind != ImportKind::Static {
                 continue;
@@ -140,12 +163,12 @@ impl<'a> Walk<'_, 'a> {
                     _ => b.imported.clone(),
                 })
                 .collect();
-            self.provide(t, &used);
+            stack.push(Step::Provide(t, used));
         }
     }
 
     /// Something reads `names` from module `i` ("*": its namespace).
-    fn provide(&mut self, i: usize, names: &[String]) {
+    fn provide(&mut self, i: usize, names: &[String], stack: &mut Vec<Step>) {
         let names: Vec<&String> = names
             .iter()
             .filter(|n| self.provided.insert((i, (*n).clone())))
@@ -153,7 +176,7 @@ impl<'a> Walk<'_, 'a> {
         if names.is_empty() {
             return;
         }
-        self.include(i);
+        stack.push(Step::Include(i));
         let all = names.iter().any(|n| *n == "*");
         let info = self.info(i);
         // Re-exports in source order, so stylesheets keep the order the
@@ -171,7 +194,7 @@ impl<'a> Walk<'_, 'a> {
                         .filter(|b| !b.type_only && (all || names.iter().any(|n| **n == b.local)))
                         .map(|b| b.imported.clone())
                         .collect();
-                    self.provide(t, &wanted);
+                    stack.push(Step::Provide(t, wanted));
                 }
                 ImportKind::ReexportAll if !r.bindings.is_empty() => {
                     // `export * as ns from`: the whole namespace.
@@ -180,12 +203,12 @@ impl<'a> Walk<'_, 'a> {
                             .iter()
                             .any(|n| r.bindings.iter().any(|b| b.local == **n))
                     {
-                        self.provide(t, &["*".to_owned()]);
+                        stack.push(Step::Provide(t, vec!["*".to_owned()]));
                     }
                 }
                 ImportKind::ReexportAll => {
                     if all {
-                        self.provide(t, &["*".to_owned()]);
+                        stack.push(Step::Provide(t, vec!["*".to_owned()]));
                         continue;
                     }
                     let own: HashSet<&str> =
@@ -197,7 +220,7 @@ impl<'a> Walk<'_, 'a> {
                         .filter(|n| exported.contains(n.as_str()))
                         .map(|n| (*n).clone())
                         .collect();
-                    self.provide(t, &wanted);
+                    stack.push(Step::Provide(t, wanted));
                 }
                 _ => {}
             }
@@ -206,33 +229,52 @@ impl<'a> Walk<'_, 'a> {
 
     /// The names module `i` exports, through `export *` too.
     fn exports_of(&mut self, i: usize) -> Arc<HashSet<String>> {
-        if let Some(e) = self.exports.get(&i) {
-            return e.clone();
-        }
-        // Cycles of `export *` end with what is known so far.
-        self.exports.insert(i, Arc::new(HashSet::new()));
-        let info = self.info(i);
-        let mut names: HashSet<String> = info.exports.names.iter().cloned().collect();
-        for r in &info.imports {
-            if r.type_only {
+        // Postorder evaluation. A placeholder terminates star cycles,
+        // just as in a recursive walk.
+        let mut stack = vec![(i, false)];
+        while let Some((m, finish)) = stack.pop() {
+            if !finish && self.exports.contains_key(&m) {
                 continue;
             }
-            match r.kind {
-                ImportKind::ReexportNamed | ImportKind::ReexportAll if !r.bindings.is_empty() => {
-                    names.extend(r.bindings.iter().map(|b| b.local.clone()));
-                }
-                ImportKind::ReexportAll => {
-                    if let Some(t) = self.target(i, r) {
-                        let inner = self.exports_of(t);
-                        names.extend(inner.iter().filter(|n| *n != "default").cloned());
+            let info = self.info(m);
+            if !finish {
+                self.exports.insert(m, Arc::new(HashSet::new()));
+                stack.push((m, true));
+                for r in info.imports.iter().rev() {
+                    if !r.type_only
+                        && r.kind == ImportKind::ReexportAll
+                        && r.bindings.is_empty()
+                        && let Some(t) = self.target(m, r)
+                    {
+                        stack.push((t, false));
                     }
                 }
-                _ => {}
+                continue;
             }
+            let mut names: HashSet<String> = info.exports.names.iter().cloned().collect();
+            for r in &info.imports {
+                if r.type_only {
+                    continue;
+                }
+                match r.kind {
+                    ImportKind::ReexportNamed | ImportKind::ReexportAll
+                        if !r.bindings.is_empty() =>
+                    {
+                        names.extend(r.bindings.iter().map(|b| b.local.clone()));
+                    }
+                    ImportKind::ReexportAll => {
+                        if let Some(t) = self.target(m, r) {
+                            names.extend(
+                                self.exports[&t].iter().filter(|n| *n != "default").cloned(),
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            self.exports.insert(m, Arc::new(names));
         }
-        let names = Arc::new(names);
-        self.exports.insert(i, names.clone());
-        names
+        self.exports[&i].clone()
     }
 }
 
@@ -367,5 +409,43 @@ mod tests {
         assert!(!m("./src/polyfill.js", "lib/src/polyfill.js"));
         assert!(m("src/**/*.ts", "src/a/b/c.ts"));
         assert!(m("src/**/*.ts", "src/c.ts"));
+    }
+}
+
+#[cfg(test)]
+mod deep_graph {
+    use super::*;
+
+    #[test]
+    fn long_forwarding_chain_preserves_reachability() {
+        struct Chain;
+        impl krate_ir::SourceLoader for Chain {
+            fn resolve(&self, _: &str, spec: &str) -> Option<String> {
+                Some(spec.to_owned())
+            }
+            fn load(&self, path: &str) -> Option<String> {
+                let n = path.trim_end_matches(".ts").parse::<usize>().unwrap();
+                Some(if n == 20000 {
+                    "export const x = 1;".to_owned()
+                } else {
+                    format!("export {{x}} from '{}.ts';", n + 1)
+                })
+            }
+        }
+        let alloc = oxc_allocator::Allocator::default();
+        let mut set = ModuleSet::new();
+        let cfg = Default::default();
+        let page = set
+            .add_entry(
+                &alloc,
+                "page.ts",
+                "import {x} from '1.ts'; console.log(x);",
+                &cfg,
+            )
+            .unwrap();
+        set.load_imports(&alloc, &cfg, &Chain);
+        assert!(set.errors.is_empty());
+        let tiers = TierAnalyzer::new(krate_frontend::Resolver::new(), vec![]);
+        assert_eq!(reach(&set, &[page], &tiers).modules.len(), 20001);
     }
 }

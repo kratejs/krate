@@ -20,6 +20,12 @@ pub trait HostFunction<'a> {
     /// The function's `name`, for diagnostics.
     fn name(&self) -> &str;
 
+    /// Whether a comparator may read this accessor once per element.
+    /// The result must be stable and reads must have no observable effects.
+    fn is_stable_getter(&self) -> bool {
+        false
+    }
+
     /// Runs the function. Returning `Err(Abort::Decline(..))` makes the
     /// enclosing evaluation decline.
     fn call(

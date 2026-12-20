@@ -20,7 +20,7 @@ krate-diag.workspace = true
 krate-serve.workspace = true
 krate-tools.workspace = true
 rayon = "1"
-notify = { version = "9", default-features = false }
+notify = "9"
 serde.workspace = true
 serde_json.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "signal"] }

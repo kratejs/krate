@@ -182,19 +182,19 @@ impl<'a> Value<'a> {
 
     /// True when the value, or anything reachable from it, is unknown.
     pub fn contains_unknown(&self) -> bool {
-        let mut seen = Vec::new();
+        let mut seen = rustc_hash::FxHashSet::default();
         self.contains_unknown_in(&mut seen)
     }
 
-    fn contains_unknown_in(&self, seen: &mut Vec<*const ()>) -> bool {
+    fn contains_unknown_in(&self, seen: &mut rustc_hash::FxHashSet<*const ()>) -> bool {
         match self {
             Value::Unknown => true,
             Value::Object(o) => {
-                let p = o.ptr();
-                if seen.contains(&p) {
+                // Shared objects and cycles need one visit, even in a
+                // collection with hundreds of thousands of distinct rows.
+                if !seen.insert(o.ptr()) {
                     return false;
                 }
-                seen.push(p);
                 let d = o.borrow();
                 let in_props = d.props.values().any(|p| match &p.slot {
                     Slot::Data(v) => v.contains_unknown_in(seen),
@@ -261,6 +261,30 @@ impl<'a> Value<'a> {
 /// A shared, mutable JavaScript object.
 #[derive(Clone)]
 pub struct Obj<'a>(Rc<RefCell<ObjectData<'a>>>);
+
+/// Ordinary functions and their prototypes refer to each other. Page
+/// lowering owns a private realm, so once it finishes we can sever the
+/// back edges without changing constructor identity during evaluation.
+#[derive(Default)]
+pub(crate) struct PagePrototypes<'a>(Vec<std::rc::Weak<RefCell<ObjectData<'a>>>>);
+
+impl<'a> PagePrototypes<'a> {
+    pub(crate) fn track(&mut self, prototype: &Obj<'a>) {
+        self.0.push(Rc::downgrade(&prototype.0));
+    }
+}
+
+impl Drop for PagePrototypes<'_> {
+    fn drop(&mut self) {
+        for weak in &self.0 {
+            if let Some(proto) = weak.upgrade()
+                && let Ok(mut data) = proto.try_borrow_mut()
+            {
+                data.props.swap_remove(&JsStr::Borrowed("constructor"));
+            }
+        }
+    }
+}
 
 impl fmt::Debug for Obj<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -901,4 +925,28 @@ impl<'a> Scope<'a> {
         }
         None
     }
+}
+
+#[test]
+fn page_releases_function_prototype_cycle_after_lowering() {
+    use crate::{BuildClock, EvalContext, EvalLimits, Evaluator};
+    use oxc_ast::ast::Statement;
+    let arena = oxc_allocator::Allocator::default();
+    let parsed =
+        oxc_parser::Parser::new(&arena, "function Page() {}", oxc_span::SourceType::tsx()).parse();
+    let program = arena.alloc(parsed.program);
+    let semantic = oxc_semantic::SemanticBuilder::new().build(program).semantic;
+    let Statement::FunctionDeclaration(f) = &program.body[0] else {
+        panic!("expected function");
+    };
+    let ctx = EvalContext::new(BuildClock::fixed(0.0), EvalLimits::default());
+    let mut evaluator = Evaluator::for_page(&ctx, &semantic);
+    let Value::Object(function) = evaluator.function_value(f) else {
+        panic!("expected callable");
+    };
+    let weak = Rc::downgrade(&function.0);
+    drop(function);
+    assert!(weak.upgrade().is_some());
+    drop(evaluator);
+    assert!(weak.upgrade().is_none());
 }

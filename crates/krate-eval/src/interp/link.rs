@@ -318,47 +318,49 @@ impl<'a> Evaluator<'a, '_> {
         seen: &mut FxHashSet<(ModuleId, &'a str)>,
     ) -> Resolution {
         use Resolution::*;
-        let Some(name) = name else {
-            return Found((m, Binding::Namespace));
-        };
-        if !seen.insert((m, name)) {
-            return Missing;
-        }
-        if seen.len() > 256 {
-            return Unknown;
-        }
-        let exports = self.exports_of(m);
-        match exports.get(name) {
-            Some(ExportTarget::Local(sym)) => match self.imported(m, sym) {
-                Some((to, n)) => self.resolve(to, n, seen),
-                None => Found((m, Binding::Local(sym))),
-            },
-            Some(ExportTarget::Reexport { source, name }) => {
-                match self.module_rec(m).links.get(source).copied() {
-                    Some(to) => self.resolve(to, name, seen),
-                    None => Unknown,
+        // Depth-first ResolveExport without using the native stack. Named
+        // forwarding follows a single edge. Star exports contribute all
+        // matching cells, and two paths to the same cell are unambiguous.
+        let mut pending = vec![(Some(m), name)];
+        let mut result = Missing;
+        while let Some((module, name)) = pending.pop() {
+            let Some(m) = module else { return Unknown };
+            let cell = if let Some(name) = name {
+                if !seen.insert((m, name)) {
+                    continue;
                 }
-            }
-            Some(_) => Found((m, Binding::Default)),
-            None if name == "default" => Missing,
-            None => {
-                let mut result = Missing;
-                for star in &exports.stars {
-                    let Some(&to) = self.module_rec(m).links.get(*star) else {
-                        return Unknown;
-                    };
-                    match self.resolve(to, Some(name), seen) {
-                        Missing => (),
-                        Found(cell) if result == Missing || result == Found(cell) => {
-                            result = Found(cell)
+                let exports = self.exports_of(m);
+                match exports.get(name) {
+                    Some(ExportTarget::Local(sym)) => {
+                        if let Some((to, n)) = self.imported(m, sym) {
+                            pending.push((Some(to), n));
+                            continue;
                         }
-                        Found(_) | Ambiguous => return Ambiguous,
-                        Unknown => return Unknown,
+                        (m, Binding::Local(sym))
+                    }
+                    Some(ExportTarget::Reexport { source, name }) => {
+                        pending.push((self.module_rec(m).links.get(source).copied(), name));
+                        continue;
+                    }
+                    Some(_) => (m, Binding::Default),
+                    None if name == "default" => continue,
+                    None => {
+                        let links = &self.module_rec(m).links;
+                        for star in exports.stars.iter().rev() {
+                            pending.push((links.get(*star).copied(), Some(name)));
+                        }
+                        continue;
                     }
                 }
-                result
+            } else {
+                (m, Binding::Namespace)
+            };
+            if result != Missing && result != Found(cell) {
+                return Ambiguous;
             }
+            result = Found(cell);
         }
+        result
     }
 
     fn names(&mut self, m: ModuleId) -> Option<Vec<&'a str>> {
@@ -466,10 +468,25 @@ impl<'a> Evaluator<'a, '_> {
                 continue;
             }
             for &(name, target) in &self.exports_of(m).names {
-                if matches!(target, ExportTarget::Reexport { .. })
-                    && self.resolve(m, Some(name), &mut FxHashSet::default())
-                        == Resolution::Ambiguous
+                let ExportTarget::Reexport {
+                    source,
+                    name: Some(imported),
+                } = target
+                else {
+                    continue;
+                };
+                // A direct forwarding chain can only be ambiguous at its
+                // far end. Each module is checked here, so avoid re-walking
+                // every suffix of the chain.
+                if let Some(&to) = self.module_rec(m).links.get(source)
+                    && matches!(
+                        self.exports_of(to).get(imported),
+                        Some(ExportTarget::Reexport { .. })
+                    )
                 {
+                    continue;
+                }
+                if self.resolve(m, Some(name), &mut FxHashSet::default()) == Resolution::Ambiguous {
                     return Err(format!("ambiguous export {name}"));
                 }
             }

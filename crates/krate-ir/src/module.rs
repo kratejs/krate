@@ -35,6 +35,7 @@ pub struct Module<'a> {
     reactivity: Reactivity<'a>,
     /// Start offsets of call expressions outside any function.
     module_calls: FxHashSet<u32>,
+    newlines: std::sync::OnceLock<Vec<u32>>,
 }
 
 impl<'a> Module<'a> {
@@ -92,6 +93,7 @@ impl<'a> Module<'a> {
             components,
             reactivity: Reactivity::default(),
             module_calls,
+            newlines: Default::default(),
         })
     }
 
@@ -125,12 +127,15 @@ impl<'a> Module<'a> {
 
     /// 1-based line of an offset.
     pub fn line_of(&self, offset: u32) -> usize {
-        let end = (offset as usize).min(self.source.len());
-        self.source.as_bytes()[..end]
-            .iter()
-            .filter(|b| **b == b'\n')
-            .count()
-            + 1
+        // Many component locations can refer to one large source file.
+        // Index LF bytes once, preserving offsets at the newline itself.
+        let lines = self.newlines.get_or_init(|| {
+            self.source
+                .match_indices('\n')
+                .map(|(i, _)| i as u32)
+                .collect()
+        });
+        lines.partition_point(|&i| i < offset) + 1
     }
 }
 

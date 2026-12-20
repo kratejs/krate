@@ -50,6 +50,9 @@ impl<'a> Evaluator<'a, '_> {
         let o = self.new_function_object(node, env, kind, name, length);
         if plain {
             let proto = self.plain_object();
+            if let Some(prototypes) = &mut self.page_prototypes {
+                prototypes.track(&proto);
+            }
             proto.borrow_mut().props.insert(
                 builtins::key("constructor"),
                 Prop::hidden(Value::Object(o.clone())),

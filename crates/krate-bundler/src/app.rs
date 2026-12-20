@@ -740,7 +740,14 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             .with_asset_index(cfg.asset_index.clone())
             .with_scenes(cfg.scenes.clone()),
     );
+    // A mapped collection spends steps on the callback, field access and
+    // JSX for every row. Keep ordinary projects at the default and cap
+    // the allowance independently of the number of collection reads.
+    let rows = cfg.hosts.as_ref().map_or(0, |h| h.largest_collection());
+    let mut limits = krate_eval::EvalLimits::default();
+    limits.max_steps = limits.max_steps.max(32 * rows.min(250_000) as u64);
     let ctx = IrContext {
+        eval: krate_eval::EvalContext::new(krate_eval::BuildClock::from_env(), limits),
         root: cfg.root.clone(),
         ..Default::default()
     };

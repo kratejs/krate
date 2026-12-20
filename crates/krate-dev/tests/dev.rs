@@ -1369,12 +1369,14 @@ async fn a_docs_edit_drops_only_the_pages_it_changes() {
     );
     assert!(
         eventually(WAIT, || async {
-            !ready(dev.state().await)
-                .iter()
-                .any(|k| k.starts_with("docs/a"))
+            // An open page can finish rebuilding between polls. Check the
+            // fresh body and exact build count below in either case.
+            let state = dev.state().await;
+            state["builds"].as_u64().unwrap() > builds
+                || !ready(state).iter().any(|k| k.starts_with("docs/a"))
         })
         .await,
-        "the edited page is dropped"
+        "the edited page is invalidated or rebuilt"
     );
     let keys = ready(dev.state().await);
     assert!(keys.iter().any(|k| k.starts_with("docs/b")), "{keys:?}");

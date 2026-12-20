@@ -497,3 +497,58 @@ async fn a_failing_runtime_component_keeps_its_build_time_markup() {
     );
     s.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sidecar_burst_keeps_each_render_bound_to_its_request() {
+    if !prerequisites() {
+        return;
+    }
+    let s = Running::start(fixture()).await;
+    let mut tasks = tokio::task::JoinSet::new();
+    // Establish the sockets before releasing all 192 requests together.
+    // The host's TCP accept backlog can be smaller than the render burst.
+    use http_body_util::{BodyExt, Empty};
+    use hyper::body::Bytes;
+    use hyper_util::rt::TokioIo;
+    let mut clients = Vec::new();
+    for _ in 0..192 {
+        let stream = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::net::TcpStream::connect(s.addr),
+        )
+        .await
+        .expect("connect timed out")
+        .expect("connect failed");
+        let (client, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        clients.push(client);
+    }
+    let gate = std::sync::Arc::new(tokio::sync::Barrier::new(clients.len()));
+    for (i, mut client) in clients.into_iter().enumerate() {
+        let gate = gate.clone();
+        let host = s.addr;
+        tasks.spawn(async move {
+            let id = format!("burst-{i}");
+            let req = hyper::Request::get("/ssr/")
+                .header("host", host.to_string())
+                .header("x-test", &id)
+                .body(Empty::<Bytes>::new())
+                .unwrap();
+            gate.wait().await;
+            let response = client.send_request(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            assert!(String::from_utf8_lossy(&body).contains(&format!("<p id=\"hdr\">{id}</p>")));
+        });
+    }
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while let Some(result) = tasks.join_next().await {
+            result.unwrap();
+        }
+    })
+    .await
+    .expect("all renders should finish");
+    s.stop().await;
+}
