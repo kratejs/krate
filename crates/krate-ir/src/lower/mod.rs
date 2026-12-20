@@ -110,6 +110,8 @@ pub(crate) struct Lowerer<'a, 'm> {
     evaluator: Evaluator<'a, 'm>,
     /// Imports linked to another module of the set: (module, specifier).
     linked: rustc_hash::FxHashMap<(usize, &'a str), usize>,
+    /// Own and star exports per module (for barrel resolution without depth cap).
+    exports: Vec<ModuleExports<'a>>,
     unknown_regions: Vec<(usize, Span)>,
     host: Shared<'a>,
     frames: Vec<Frame<'a>>,
@@ -297,6 +299,10 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                 krate_eval::ModuleId(l.to as u32),
             );
         }
+        let exports = modules
+            .iter()
+            .map(|m| ModuleExports::scan(m.program, m.semantic.scoping()))
+            .collect();
         let mut lw = Lowerer {
             alloc,
             hosts,
@@ -305,6 +311,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                 .iter()
                 .map(|l| ((l.from, l.specifier), l.to))
                 .collect(),
+            exports,
             unknown_regions: Vec::new(),
             evaluator,
             host,
@@ -341,11 +348,13 @@ impl<'a, 'm> Lowerer<'a, 'm> {
         Ok(lw)
     }
 
-    /// Binds the module's top-level components and API results
-    /// (`createContext`, `createSignal`, `memo(...)`) directly. Their values
-    /// are known without the evaluator's lazy resolution, which gives up on
-    /// object constants in modules that mutate anything.
+    /// Binds the module's top-level components, helper functions, literal
+    /// constants, imported prebound symbols and API results directly. Their
+    /// values are known without the evaluator's lazy resolution, which gives
+    /// up on `var` bindings, >256-star barrels, and modules invalidated by
+    /// compound-component assignments.
     fn prebind(&mut self, m: usize) {
+        self.prebind_imports(m);
         let module = self.mods[m];
         let scoping = module.semantic.scoping();
         for c in module.components.iter() {
@@ -359,8 +368,38 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             };
             self.ev(m).bind(sym, v);
         }
+        // Top-level unmutated function declarations (helpers like `cx`,
+        // `googleFontsHref`, formatters): binding the closure does not run
+        // the body and prevents compound-component invalidation from
+        // poisoning shared utilities.
+        for stmt in &module.program.body {
+            let func = match stmt {
+                Statement::FunctionDeclaration(f) => Some(f.as_ref()),
+                Statement::ExportDeclaration(e) => match &e.declaration {
+                    oxc_ast::ast::Declaration::FunctionDeclaration(f) => Some(f.as_ref()),
+                    _ => None,
+                },
+                Statement::ExportDefaultDeclaration(e) => match &e.declaration {
+                    oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
+                        Some(f.as_ref())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(f) = func
+                && f.body.is_some()
+                && let Some(id) = &f.id
+                && let Some(sym) = id.symbol_id.get()
+                && !scoping.symbol_is_mutated(sym)
+                && self.ev(m).bound_value(sym).is_none()
+            {
+                let v = self.ev(m).function_value(f);
+                self.ev(m).bind(sym, v);
+            }
+        }
         // A compound component stores its parts on the function object.
-        // Resolve both local bindings before linking consumers render JSX.
+        // Resolve both local and imported bindings before consumers render JSX.
         let symbol = |id: &oxc_ast::ast::IdentifierReference<'_>| {
             id.reference_id
                 .get()
@@ -392,34 +431,31 @@ impl<'a, 'm> Lowerer<'a, 'm> {
                 },
                 _ => continue,
             };
-            if decl.kind != oxc_ast::ast::VariableDeclarationKind::Const {
-                continue;
-            }
             for d in &decl.declarations {
                 let Some(init) = &d.init else { continue };
-                // Literal data used only inside components is initialized before
-                // rendering. Later event handlers cannot affect the first read.
-                if matches!(stmt, Statement::VariableDeclaration(_))
-                    && matches!(
-                        jsx::inner(init),
-                        Expression::ArrayExpression(_) | Expression::ObjectExpression(_)
-                    )
-                    && literal_data(jsx::inner(init))
-                    && let BindingPattern::BindingIdentifier(id) = &d.id
+                let inner = jsx::inner(init);
+                // Unmutated literal data (const, let, or var; local or
+                // exported) is initialized before rendering. Exported
+                // arrays/objects are only prebound when no module runs
+                // top-level mutating statements that could modify them.
+                let is_exported = matches!(stmt, Statement::ExportDeclaration(_));
+                if let BindingPattern::BindingIdentifier(id) = &d.id
                     && !scoping.symbol_is_mutated(id.symbol_id())
-                    && scoping.get_resolved_references(id.symbol_id()).all(|r| {
-                        let span = module.semantic.nodes().kind(r.node_id()).span();
-                        module
-                            .components
-                            .iter()
-                            .any(|c| c.function.span().contains_inclusive(span))
-                    })
+                    && self.ev(m).bound_value(id.symbol_id()).is_none()
+                    && literal_data(inner)
+                    && (is_primitive_literal(inner)
+                        || (all_refs_in_functions(module, id.symbol_id())
+                            && !symbol_is_container_mutated(module, id.symbol_id())
+                            && (!is_exported || self.no_top_level_mutations())))
                     && let Some(v) = self.ev(m).eval_expression(init).value()
                 {
                     self.ev(m).bind(id.symbol_id(), v);
                     continue;
                 }
-                let Expression::CallExpression(call) = jsx::inner(init) else {
+                if decl.kind != oxc_ast::ast::VariableDeclarationKind::Const {
+                    continue;
+                }
+                let Expression::CallExpression(call) = inner else {
                     continue;
                 };
                 let api = module.imports.api_of(scoping, &call.callee);
@@ -1082,6 +1118,32 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             None => {}
         }
         self.instances[id.0 as usize].partial = partial;
+        let body_nodes = self.nodes(body);
+        // A component marked interactive solely because of a JSX event prop
+        // (such as `<Button onClick={props.onClick} />`) needs no island
+        // boundary when this call site passes no handler and lowers to
+        // static markup.
+        let boundary = match (boundary, comp) {
+            (Some(b), Some(c))
+                if b.kind == BoundaryKind::Island
+                    && !partial
+                    && recovered.is_none()
+                    && !c.interactivity.state
+                    && !c.interactivity.effects
+                    && !c.interactivity.refs
+                    && !c.interactivity.custom_hooks
+                    && !matches!(
+                        c.tier_source,
+                        crate::analysis::components::TierSource::UseClient
+                            | crate::analysis::components::TierSource::Decorator
+                            | crate::analysis::components::TierSource::BodyDirective
+                    )
+                    && !crate::ir::needs_client(body_nodes) =>
+            {
+                None
+            }
+            (b, _) => b,
+        };
         let inst = Instance {
             recovery: recovered,
             id,
@@ -1090,7 +1152,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             tier,
             props: call.props_ir,
             boundary,
-            body: self.nodes(body),
+            body: body_nodes,
             partial,
             layout: call.layout,
             source,
@@ -1276,12 +1338,393 @@ fn cell_name<'a>(m: &Module<'a>, span: Span) -> &'a str {
     ""
 }
 
+fn is_primitive_literal(expr: &Expression<'_>) -> bool {
+    let expr = jsx::inner(expr);
+    match expr {
+        Expression::StringLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_) => true,
+        Expression::TemplateLiteral(t) => t.expressions.is_empty(),
+        Expression::UnaryExpression(u) => matches!(
+            u.operator,
+            oxc_syntax::operator::UnaryOperator::UnaryNegation
+                | oxc_syntax::operator::UnaryOperator::UnaryPlus
+                | oxc_syntax::operator::UnaryOperator::LogicalNot
+        ) && is_primitive_literal(&u.argument),
+        _ => false,
+    }
+}
+
 fn literal_data(expr: &Expression<'_>) -> bool {
     use oxc_ast::ast::ObjectPropertyKind;
+    let expr = jsx::inner(expr);
+    if is_primitive_literal(expr) {
+        return true;
+    }
     match expr {
-        Expression::StringLiteral(_) | Expression::NumericLiteral(_) | Expression::BooleanLiteral(_) | Expression::NullLiteral(_) => true,
-        Expression::ArrayExpression(a) => a.elements.iter().all(|e| e.as_expression().is_some_and(literal_data)),
-        Expression::ObjectExpression(o) => o.properties.iter().all(|p| matches!(p, ObjectPropertyKind::ObjectProperty(p) if matches!(p.key, PropertyKey::StaticIdentifier(_) | PropertyKey::StringLiteral(_)) && literal_data(&p.value))),
+        Expression::ArrayExpression(a) => a
+            .elements
+            .iter()
+            .all(|e| e.as_expression().is_some_and(literal_data)),
+        Expression::ObjectExpression(o) => o.properties.iter().all(|p| {
+            matches!(
+                p,
+                ObjectPropertyKind::ObjectProperty(p)
+                    if matches!(p.key, PropertyKey::StaticIdentifier(_) | PropertyKey::StringLiteral(_))
+                        && literal_data(&p.value)
+            )
+        }),
         _ => false,
+    }
+}
+
+/// True when any reference to `sym` in `module` mutates a property/element of
+/// it or passes it to a mutating method (`push`, `splice`, `sort`, ...).
+fn symbol_is_container_mutated(module: &Module<'_>, sym: oxc_syntax::symbol::SymbolId) -> bool {
+    const MUTATING_METHODS: &[&str] = &[
+        "push",
+        "pop",
+        "shift",
+        "unshift",
+        "splice",
+        "sort",
+        "reverse",
+        "fill",
+        "copyWithin",
+    ];
+    let nodes = module.semantic.nodes();
+    let scoping = module.semantic.scoping();
+    for r in scoping.get_resolved_references(sym) {
+        for anc in nodes.ancestor_ids(r.node_id()) {
+            match nodes.kind(anc) {
+                oxc_ast::AstKind::StaticMemberExpression(m) => {
+                    let p = nodes.parent_id(anc);
+                    match nodes.kind(p) {
+                        oxc_ast::AstKind::AssignmentExpression(_)
+                        | oxc_ast::AstKind::UpdateExpression(_) => return true,
+                        oxc_ast::AstKind::UnaryExpression(u)
+                            if u.operator == oxc_syntax::operator::UnaryOperator::Delete =>
+                        {
+                            return true;
+                        }
+                        oxc_ast::AstKind::CallExpression(c)
+                            if c.callee.span() == m.span
+                                && MUTATING_METHODS.contains(&m.property.name.as_str()) =>
+                        {
+                            return true;
+                        }
+                        _ => {}
+                    }
+                    break;
+                }
+                oxc_ast::AstKind::ComputedMemberExpression(_) => {
+                    let p = nodes.parent_id(anc);
+                    match nodes.kind(p) {
+                        oxc_ast::AstKind::AssignmentExpression(_)
+                        | oxc_ast::AstKind::UpdateExpression(_) => return true,
+                        oxc_ast::AstKind::UnaryExpression(u)
+                            if u.operator == oxc_syntax::operator::UnaryOperator::Delete =>
+                        {
+                            return true;
+                        }
+                        _ => {}
+                    }
+                    break;
+                }
+                oxc_ast::AstKind::ParenthesizedExpression(_)
+                | oxc_ast::AstKind::TSAsExpression(_)
+                | oxc_ast::AstKind::TSSatisfiesExpression(_)
+                | oxc_ast::AstKind::TSNonNullExpression(_) => {
+                    continue;
+                }
+                _ => {
+                    break;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[derive(Clone, Copy)]
+enum ExportEntry<'a> {
+    Local(oxc_syntax::symbol::SymbolId),
+    Reexport { source: &'a str, name: &'a str },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResolvedExport {
+    Local(oxc_syntax::symbol::SymbolId),
+}
+
+#[derive(Default)]
+struct ModuleExports<'a> {
+    own: rustc_hash::FxHashMap<&'a str, ExportEntry<'a>>,
+    stars: Vec<&'a str>,
+}
+
+impl<'a> ModuleExports<'a> {
+    fn scan(program: &'a oxc_ast::ast::Program<'a>, scoping: &oxc_semantic::Scoping) -> Self {
+        use oxc_ast::ast::{Declaration, ExportDefaultDeclarationKind, ModuleExportName};
+        let export_name = |n: &'a ModuleExportName<'a>| -> Option<&'a str> {
+            match n {
+                ModuleExportName::IdentifierName(n) => Some(n.name.as_str()),
+                ModuleExportName::IdentifierReference(n) => Some(n.name.as_str()),
+                ModuleExportName::StringLiteral(s) => s.value.as_str(),
+            }
+        };
+        let mut out = ModuleExports::default();
+        for stmt in &program.body {
+            match stmt {
+                Statement::ExportDeclaration(e) => match &e.declaration {
+                    Declaration::VariableDeclaration(v) => {
+                        for d in &v.declarations {
+                            if let BindingPattern::BindingIdentifier(id) = &d.id
+                                && let Some(sym) = id.symbol_id.get()
+                            {
+                                out.own.insert(id.name.as_str(), ExportEntry::Local(sym));
+                            }
+                        }
+                    }
+                    Declaration::FunctionDeclaration(f) => {
+                        if let Some(id) = &f.id
+                            && let Some(sym) = id.symbol_id.get()
+                        {
+                            out.own.insert(id.name.as_str(), ExportEntry::Local(sym));
+                        }
+                    }
+                    Declaration::ClassDeclaration(c) => {
+                        if let Some(id) = &c.id
+                            && let Some(sym) = id.symbol_id.get()
+                        {
+                            out.own.insert(id.name.as_str(), ExportEntry::Local(sym));
+                        }
+                    }
+                    _ => {}
+                },
+                Statement::ExportNamedDeclaration(e) if !e.export_kind.is_type() => {
+                    for spec in &e.specifiers {
+                        if spec.export_kind.is_type() {
+                            continue;
+                        }
+                        let ModuleExportName::IdentifierReference(r) = &spec.local else {
+                            continue;
+                        };
+                        let sym = r
+                            .reference_id
+                            .get()
+                            .and_then(|id| scoping.get_reference(id).symbol_id());
+                        if let (Some(name), Some(sym)) = (export_name(&spec.exported), sym) {
+                            out.own.insert(name, ExportEntry::Local(sym));
+                        }
+                    }
+                }
+                Statement::ExportFromDeclaration(e) if !e.export_kind.is_type() => {
+                    let Some(source) = e.source.value.as_str() else {
+                        continue;
+                    };
+                    for spec in &e.specifiers {
+                        if spec.export_kind.is_type() {
+                            continue;
+                        }
+                        if let (Some(exported), Some(local)) =
+                            (export_name(&spec.exported), export_name(&spec.local))
+                        {
+                            out.own.insert(
+                                exported,
+                                ExportEntry::Reexport {
+                                    source,
+                                    name: local,
+                                },
+                            );
+                        }
+                    }
+                }
+                Statement::ExportDefaultDeclaration(e) => match &e.declaration {
+                    ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
+                        if let Some(sym) = f.id.as_ref().and_then(|id| id.symbol_id.get()) {
+                            out.own.insert("default", ExportEntry::Local(sym));
+                        }
+                    }
+                    ExportDefaultDeclarationKind::ClassDeclaration(c) => {
+                        if let Some(sym) = c.id.as_ref().and_then(|id| id.symbol_id.get()) {
+                            out.own.insert("default", ExportEntry::Local(sym));
+                        }
+                    }
+                    ExportDefaultDeclarationKind::Identifier(r) => {
+                        if let Some(sym) = r
+                            .reference_id
+                            .get()
+                            .and_then(|id| scoping.get_reference(id).symbol_id())
+                        {
+                            out.own.insert("default", ExportEntry::Local(sym));
+                        }
+                    }
+                    _ => {}
+                },
+                Statement::ExportAllDeclaration(e) if !e.export_kind.is_type() => {
+                    if e.exported.is_none()
+                        && let Some(source) = e.source.value.as_str()
+                    {
+                        out.stars.push(source);
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+fn all_refs_in_functions(module: &Module<'_>, sym: oxc_syntax::symbol::SymbolId) -> bool {
+    let scoping = module.semantic.scoping();
+    let nodes = module.semantic.nodes();
+    scoping.get_resolved_references(sym).all(|r| {
+        let span = nodes.kind(r.node_id()).span();
+        module.program.body.iter().any(|stmt| match stmt {
+            Statement::FunctionDeclaration(f) => f.span.contains_inclusive(span),
+            Statement::ExportDeclaration(e) => match &e.declaration {
+                oxc_ast::ast::Declaration::FunctionDeclaration(f) => {
+                    f.span.contains_inclusive(span)
+                }
+                _ => false,
+            },
+            Statement::ExportDefaultDeclaration(e) => match &e.declaration {
+                oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(f) => {
+                    f.span.contains_inclusive(span)
+                }
+                _ => false,
+            },
+            _ => false,
+        }) || module
+            .components
+            .iter()
+            .any(|c| c.function.span().contains_inclusive(span))
+    })
+}
+
+impl<'a> Lowerer<'a, '_> {
+    /// True when no module in the page runs arbitrary top-level statements
+    /// (other than compound-component assignments `Foo.Bar = Baz`) that could
+    /// mutate an exported container before render.
+    fn no_top_level_mutations(&self) -> bool {
+        for other in &self.mods {
+            for stmt in &other.program.body {
+                match stmt {
+                    Statement::ImportDeclaration(_)
+                    | Statement::ExportDeclaration(_)
+                    | Statement::ExportNamedDeclaration(_)
+                    | Statement::ExportFromDeclaration(_)
+                    | Statement::ExportDefaultDeclaration(_)
+                    | Statement::ExportAllDeclaration(_)
+                    | Statement::FunctionDeclaration(_)
+                    | Statement::ClassDeclaration(_)
+                    | Statement::VariableDeclaration(_)
+                    | Statement::TSTypeAliasDeclaration(_)
+                    | Statement::TSInterfaceDeclaration(_)
+                    | Statement::TSEnumDeclaration(_)
+                    | Statement::TSNamespaceDeclaration(_)
+                    | Statement::EmptyStatement(_) => {}
+                    Statement::ExpressionStatement(es) => {
+                        let is_compound_assign = matches!(
+                            jsx::inner(&es.expression),
+                            Expression::AssignmentExpression(a)
+                                if a.operator == oxc_syntax::operator::AssignmentOperator::Assign
+                                    && matches!(
+                                        &a.left,
+                                        AssignmentTarget::StaticMemberExpression(mem)
+                                            if matches!(jsx::inner(&mem.object), Expression::Identifier(_))
+                                    )
+                                    && matches!(jsx::inner(&a.right), Expression::Identifier(_))
+                        );
+                        if !is_compound_assign {
+                            return false;
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+        }
+        true
+    }
+
+    fn resolve_export(
+        &self,
+        m: usize,
+        name: &'a str,
+        visited: &mut rustc_hash::FxHashSet<(usize, &'a str)>,
+    ) -> Option<(usize, ResolvedExport)> {
+        if !visited.insert((m, name)) {
+            return None;
+        }
+        if let Some(&entry) = self.exports[m].own.get(name) {
+            return match entry {
+                ExportEntry::Local(sym) => {
+                    if let Some(imp) = self.mods[m].imports.get(sym) {
+                        let &to = self.linked.get(&(m, imp.source))?;
+                        let target_name = match imp.imported {
+                            Imported::Named(n) => n,
+                            Imported::Default => "default",
+                            Imported::Namespace => return None,
+                        };
+                        self.resolve_export(to, target_name, visited)
+                    } else {
+                        Some((m, ResolvedExport::Local(sym)))
+                    }
+                }
+                ExportEntry::Reexport { source, name } => {
+                    let &to = self.linked.get(&(m, source))?;
+                    self.resolve_export(to, name, visited)
+                }
+            };
+        }
+        if name == "default" {
+            return None;
+        }
+        let mut found: Option<(usize, ResolvedExport)> = None;
+        for &star in &self.exports[m].stars {
+            let Some(&to) = self.linked.get(&(m, star)) else {
+                continue;
+            };
+            if let Some(res) = self.resolve_export(to, name, visited) {
+                match found {
+                    None => found = Some(res),
+                    Some(prev) if prev == res => {}
+                    Some(_) => return None,
+                }
+            }
+        }
+        found
+    }
+
+    fn prebind_imports(&mut self, m: usize) {
+        let imports: Vec<(oxc_syntax::symbol::SymbolId, &'a str, Imported<'a>)> = self.mods[m]
+            .imports
+            .iter()
+            .map(|(sym, imp)| (sym, imp.source, imp.imported))
+            .collect();
+        for (sym, source, imported) in imports {
+            if self.ev(m).bound_value(sym).is_some() {
+                continue;
+            }
+            let Some(&to) = self.linked.get(&(m, source)) else {
+                continue;
+            };
+            let name = match imported {
+                Imported::Named(n) => n,
+                Imported::Default => "default",
+                Imported::Namespace => continue,
+            };
+            let mut visited = rustc_hash::FxHashSet::default();
+            let Some((target_m, ResolvedExport::Local(target_sym))) =
+                self.resolve_export(to, name, &mut visited)
+            else {
+                continue;
+            };
+            if let Some(v) = self.ev(target_m).bound_value(target_sym) {
+                self.ev(m).bind(sym, v);
+            }
+        }
     }
 }

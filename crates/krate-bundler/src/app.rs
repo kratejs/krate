@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use krate_diag::{Diagnostic, Severity};
@@ -41,6 +41,11 @@ use crate::client::{
 };
 use crate::islands::{Island, island_id};
 use crate::tiers::{Tier, TierAnalyzer};
+
+#[path = "css_plan.rs"]
+mod css_plan;
+#[path = "lazy_dedup.rs"]
+mod lazy_dedup;
 
 /// What to build.
 #[derive(Clone, Debug)]
@@ -991,10 +996,19 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     let mut req = BundleRequest::new(Platform::Browser, &cfg.root);
     req.minify = cfg.minify;
     crate::actions::add_proxies(&mut req, cfg);
-    req.transform = Some(Arc::new(KrateTransform {
+    let dedup = lazy_dedup::optimize_client_modules(&compiled, &compiled_modules, &names);
+    let inner_transform = KrateTransform {
         compiler: compiler.clone(),
         names: names.clone(),
-    }));
+    };
+    req.transform = if dedup.overrides.is_empty() {
+        Some(Arc::new(inner_transform))
+    } else {
+        Some(Arc::new(lazy_dedup::DedupTransform {
+            inner: inner_transform,
+            overrides: dedup.overrides,
+        }))
+    };
     req.transform_key = names.key();
     req.virtual_modules
         .insert(krate_renderer::client::RUNTIME_SPECIFIER.into(), facade);
@@ -1014,7 +1028,13 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     }
     req.virtual_modules
         .insert("krate:islands".into(), ISLANDS_JS.into());
+    for (id, code) in dedup.shared_modules {
+        req.virtual_modules.insert(id, code);
+    }
     for (id, html) in compiled_modules.values().flat_map(|m| &m.client.lazy_html) {
+        if !dedup.used_lazy_html.contains(id) {
+            continue;
+        }
         req.virtual_modules.insert(
             id.clone(),
             krate_renderer::client::lazy_html_module(&names.apply(html)),
@@ -1215,26 +1235,35 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     if let Some(out) = &island_out {
         write_bundle(&cfg.out_dir, out)?;
     }
+    // Plan and write deduplicated CSS stylesheets across all pages before
+    // writing HTML in parallel.
+    let planned_css = css_plan::plan_and_write_all(
+        cfg,
+        &compiled,
+        &entry_of,
+        &client,
+        island_out.as_ref(),
+        &compiler,
+        global_css.as_deref(),
+        &names,
+    )?;
     let mut built = Vec::new();
     // Pages are written in parallel; the results keep route order.
-    let written_css = WrittenStyles::default();
     let writer = PageWriter {
         cfg,
         client: &client,
         islands: island_out.as_ref(),
         ssr: &ssr,
-        compiler: &compiler,
-        written_css: &written_css,
-        global_css: global_css.as_deref(),
         names: &names,
     };
     let pages: Vec<Result<BuiltPage, Vec<Diagnostic>>> = compiled
         .par_iter()
-        .map(|c| {
+        .zip(planned_css.par_iter())
+        .map(|(c, css_plan)| {
             let entry = entry_of
                 .get(&c.page.slug)
                 .map_or(c.page.slug.as_str(), String::as_str);
-            write_page(&writer, c, entry)
+            write_page(&writer, c, entry, css_plan)
         })
         .collect();
     // The first failing page in route order reports, whatever finished first.
@@ -1536,7 +1565,6 @@ const CLIENT_WORK: &[&str] = &[
     "classInstance",
     "lazy",
     "suspense",
-    "formAction",
     "actionState",
     "optimistic",
     "autoFocus",
@@ -1638,7 +1666,7 @@ fn compile_page(
     // reaches through Krate code.
     let mut islands: BTreeMap<(String, u32), Island> = BTreeMap::new();
     let mut modules = Vec::new();
-    let mut client_work = false;
+    let mut client_work_modules: BTreeSet<String> = BTreeSet::new();
     // Only modules the page keeps can run code in the browser: importing
     // one component from a barrel does not bring in the effects of the
     // others.
@@ -1655,13 +1683,16 @@ fn compile_page(
         {
             continue;
         }
-        let c = compiler.compile(m.path, &compiler.read(m.path).unwrap_or_default());
-        client_work |= reached.modules.contains(&i)
+        let c = compiler.compile_path(m.path);
+        if reached.modules.contains(&i)
             && c.client
                 .runtime
                 .iter()
                 .chain(&c.client.client)
-                .any(|n| CLIENT_WORK.contains(&n.as_str()));
+                .any(|n| CLIENT_WORK.contains(&n.as_str()))
+        {
+            client_work_modules.insert(m.path.to_owned());
+        }
         for i in &c.islands {
             islands.insert((i.module.clone(), i.start), i.clone());
         }
@@ -1670,11 +1701,11 @@ fn compile_page(
     }
     // Go's composition rule: a client or static module cannot import a
     // server or runtime component (it can render one passed as children).
-    'rule: for m in set.modules() {
-        if !matches!(component_class(m.path, m.source), "client" | "static") {
+    'rule: for (i, m) in set.modules().iter().enumerate() {
+        if Some(i) == wrapper || !matches!(component_class(m.path, m.source), "client" | "static") {
             continue;
         }
-        let info = krate_frontend::graph::module_info(m.program, m.source, m.path);
+        let info = compiler.module_info(m.program, m.source, m.path);
         for r in &info.imports {
             if r.type_only {
                 continue;
@@ -1707,7 +1738,7 @@ fn compile_page(
         if Some(i) == wrapper {
             continue;
         }
-        let info = krate_frontend::graph::module_info(m.program, m.source, m.path);
+        let info = compiler.module_info(m.program, m.source, m.path);
         for r in &info.imports {
             if let Some(t) = tiers.resolve(m.path, &r.specifier)
                 && !in_node_modules(&t)
@@ -1832,7 +1863,9 @@ fn compile_page(
         let suspense = !route.render_mode.2
             && uses_suspense(m.program, &{
                 // The source as written: decorators are blanked in m.source.
-                let original = compiler.read(m.path).unwrap_or_else(|_| m.source.to_owned());
+                let original = compiler
+                    .read(m.path)
+                    .unwrap_or_else(|_| m.source.to_owned());
                 compiler.renderer_imports(m.path, &original)
             });
         request_time = per_request || server_only;
@@ -1984,6 +2017,14 @@ fn compile_page(
                         .with_hint("fix the error, or keep the fallback if it is expected; componentDidCatch receives the error when the page hydrates"),
                     );
                 }
+                let client_work = !client_work_modules.is_empty()
+                    && (roots
+                        .iter()
+                        .any(|&r| client_work_modules.contains(set.get(r).path))
+                        || ir
+                            .instances
+                            .iter()
+                            .any(|inst| client_work_modules.contains(inst.module)));
                 client_static = !client_work && !ir.needs_client();
                 if let (Some(h), Some(range)) = (hooks, parts.page_range.clone())
                     && let Some(own) = body.get(range.clone())
@@ -2935,7 +2976,7 @@ pub(crate) fn write_file(path: &Path, contents: &[u8]) -> Result<(), Vec<Diagnos
 /// the site (a generated asset or a file of the public directory) moved
 /// under the base path. Others may belong to another app on the host and
 /// stay as written (Go: prefixCSSURLs).
-fn prefix_css_urls(cfg: &AppConfig, css: &str) -> String {
+pub(crate) fn prefix_css_urls(cfg: &AppConfig, css: &str) -> String {
     if cfg.base_path.is_empty() || !css.contains("url(") {
         return css.to_owned();
     }
@@ -2973,13 +3014,8 @@ pub fn is_site_file(cfg: &AppConfig, url: &str) -> bool {
     !rel.split('/').any(|s| s == "..") && public.join(rel).is_file()
 }
 
-/// Stylesheets written so far, by the full hash of their unminified CSS:
-/// their file name (None when nothing is left), or the error writing them.
-type WrittenStyles =
-    Mutex<BTreeMap<String, Arc<std::sync::OnceLock<Result<Option<String>, Vec<Diagnostic>>>>>>;
-
 /// The SHA-256 of bytes, in hex.
-fn full_hash(bytes: &[u8]) -> String {
+pub(crate) fn full_hash(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -2999,10 +3035,6 @@ struct PageWriter<'a> {
     client: &'a BundleOutput,
     islands: Option<&'a BundleOutput>,
     ssr: &'a BTreeMap<String, String>,
-    compiler: &'a ClientCompiler,
-    written_css: &'a WrittenStyles,
-    /// The shared Tailwind sheet every page links first.
-    global_css: Option<&'a str>,
     names: &'a crate::scope_names::ScopeNames,
 }
 
@@ -3010,15 +3042,13 @@ fn write_page(
     w: &PageWriter<'_>,
     c: &CompiledPage,
     entry_name: &str,
+    css_plan: &css_plan::PlannedPageCss,
 ) -> Result<BuiltPage, Vec<Diagnostic>> {
     let PageWriter {
         cfg,
         client,
         islands,
         ssr,
-        compiler,
-        written_css,
-        global_css,
         names,
     } = *w;
     let entry = if !ships_entry(c) {
@@ -3071,123 +3101,10 @@ fn write_page(
             );
         }
     }
-    // Stylesheets the page's modules and islands import, in order.
-    let mut sheets: Vec<String> = Vec::new();
-    let mut add_css = |out: &BundleOutput, files: &[String]| {
-        for f in files {
-            if let Some(file) = out.file(f) {
-                for m in &file.modules {
-                    if m.ends_with(".css") && !sheets.contains(m) {
-                        sheets.push(m.clone());
-                    }
-                }
-            }
-        }
-    };
-    add_css(client, &scripts);
-    for tier in [Tier::Preact, Tier::React] {
-        let Some(out) = islands else { break };
-        if let Some(f) = out.entry(&format!("islands-{}-{}", tier.as_str(), c.page.slug)) {
-            add_css(out, &out.static_closure(&f.path));
-        }
-    }
-    // A page that ships no entry still links the stylesheets it imports.
-    if entry.is_none() {
-        for s in &c.stylesheets {
-            if !sheets.contains(s) {
-                sheets.push(s.clone());
-            }
-        }
-    }
-    let mut stylesheets: Vec<String> = global_css.iter().map(|s| s.to_string()).collect();
-    let mut css = String::new();
-    // The no-JS reveal rules of the page's CSS signals (legacy, hybrid).
-    let mut nojs = String::new();
-    let mut has_signals = false;
-    {
-        let generated = compiler.signal_css.lock().expect("signal styles");
-        let fallbacks = compiler.signal_nojs.lock().expect("signal styles");
-        let kept = if c.reached.is_empty() {
-            &c.modules
-        } else {
-            &c.reached
-        };
-        for path in kept {
-            if let Some(sheet) = generated.get(path) {
-                css.push_str(sheet);
-                has_signals = true;
-            }
-            if let Some(n) = fallbacks.get(path) {
-                nojs.push_str(n);
-            }
-        }
-    }
-    // Go's UA siblings: a modern-only and a legacy-only document.
-    let ua_variants = cfg.ua_documents && has_signals && c.page.html_file.ends_with("index.html");
-    let mut variant_sheets: Option<(Vec<String>, Vec<String>)> = None;
-    css.push_str(&c.scope_css);
-    let mut css = names.apply(&css).into_owned();
-    // Highlighted code is styled by the code theme.
-    if let Some(code_css) = &cfg.code_css
-        && c.body.contains("class=\"chroma")
-    {
-        css.insert_str(0, code_css);
-    }
-    if !sheets.is_empty() || !css.is_empty() {
-        for s in &sheets {
-            if let Some(sheet) = compiler.stylesheet(s) {
-                css.push_str(&sheet.css);
-                if !css.ends_with('\n') {
-                    css.push('\n');
-                }
-            }
-        }
-        // Pages with the same styles share one file, named by its content;
-        // the first page with them writes it.
-        let write_css = |css: String| -> Result<Option<String>, Vec<Diagnostic>> {
-            let slot = written_css
-                .lock()
-                .expect("stylesheets")
-                .entry(full_hash(css.as_bytes()))
-                .or_default()
-                .clone();
-            slot.get_or_init(|| {
-                let css = if cfg.minify {
-                    krate_css::minify(&css)
-                } else {
-                    css
-                };
-                if css.trim().is_empty() {
-                    return Ok(None);
-                }
-                let css = prefix_css_urls(cfg, &css);
-                let name = format!("assets/styles-{}.css", &full_hash(css.as_bytes())[..16]);
-                write_file(&cfg.out_dir.join(&name), css.as_bytes())?;
-                Ok(Some(name))
-            })
-            .clone()
-        };
-        if ua_variants {
-            // Go's splitVariantCSS: each sibling keeps its half of the
-            // hybrid blocks.
-            use krate_css::compat::{remove_at_rule_block, unwrap_at_rule_block};
-            use krate_css::signals::{COMPAT_LEGACY_PREFIX, COMPAT_MODERN_PREFIX};
-            let modern = unwrap_at_rule_block(
-                &remove_at_rule_block(&css, COMPAT_LEGACY_PREFIX),
-                COMPAT_MODERN_PREFIX,
-            );
-            let legacy = unwrap_at_rule_block(
-                &remove_at_rule_block(&css, COMPAT_MODERN_PREFIX),
-                COMPAT_LEGACY_PREFIX,
-            );
-            let mut m = stylesheets.clone();
-            m.extend(write_css(modern)?);
-            let mut l = stylesheets.clone();
-            l.extend(write_css(legacy)?);
-            variant_sheets = Some((m, l));
-        }
-        stylesheets.extend(write_css(css)?);
-    }
+    let stylesheets = css_plan.files.clone();
+    let nojs = css_plan.nojs.clone();
+    let has_signals = css_plan.has_signals;
+    let variant_sheets = css_plan.variant_sheets.clone();
 
     // Island hosts.
     // An error page is rendered as Go does, at no matching pathname.

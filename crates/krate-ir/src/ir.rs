@@ -789,15 +789,20 @@ impl<'a> PageIr<'a> {
 /// Whether nodes need the browser (see [`PageIr::needs_client`]). A
 /// runtime component's markup is the server's per request: the client
 /// keeps it, so what it rendered at build time does not count.
-fn needs_client(nodes: Nodes<'_>) -> bool {
+pub(crate) fn needs_client(nodes: Nodes<'_>) -> bool {
     let fixed = |r: &Region<'_>| r.deps.is_empty();
     nodes.iter().any(|n| match n {
         Node::Element(e) => {
             !e.bindings.is_empty()
                 || !e.spreads.is_empty()
-                || e.attrs.iter().any(|a| match a.value {
-                    AttrValue::Static(_) => false,
-                    AttrValue::Dynamic(d) => !fixed(&d.region) || d.initial == Initial::Unknown,
+                || e.attrs.iter().any(|a| {
+                    a.name == "data-krate-action"
+                        || match a.value {
+                            AttrValue::Static(_) => false,
+                            AttrValue::Dynamic(d) => {
+                                !fixed(&d.region) || d.initial == Initial::Unknown
+                            }
+                        }
                 })
                 || match e.content {
                     Content::Void => false,
