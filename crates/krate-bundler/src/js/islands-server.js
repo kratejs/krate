@@ -128,7 +128,9 @@ function encode(v, path, seen = new Set()) {
     }
     const out = {};
     for (const k of Object.keys(v)) {
-      out[k] = encode(v[k], path ? `${path}.${k}` : k, seen);
+      const val = encode(v[k], path ? `${path}.${k}` : k, seen);
+      if (k === '__proto__') Object.defineProperty(out, k, { value: val, enumerable: true, writable: true, configurable: true });
+      else out[k] = val;
     }
     if (Object.prototype.hasOwnProperty.call(out, '$k')) {
       return { $k: 'O', v: out };

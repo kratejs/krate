@@ -299,9 +299,11 @@ fn resolve_reexport(tiers: &TierAnalyzer, start: &str, imported: &str) -> (Strin
     (path, name)
 }
 
-/// Reports whether a local module without `'use client'` reaches server-only
-/// dependencies (`server-only`, `node:*`, Node server builtins, DB drivers)
-/// and therefore must stay on the server rather than becoming a client island.
+/// Reports whether a local module without `'use client'` should stay on the
+/// server when imported by a server component: either it reaches server-only
+/// dependencies, or it is a pure presentation module with no `'use client'`
+/// directive and no direct React/client-package imports (other than
+/// `lucide-react`, which server components render directly).
 pub(crate) fn is_server_only_module(tiers: &TierAnalyzer, path: &str, source: &str) -> bool {
     if source.contains("use client") {
         let alloc = Allocator::default();
@@ -316,7 +318,7 @@ pub(crate) fn is_server_only_module(tiers: &TierAnalyzer, path: &str, source: &s
             return false;
         }
     }
-    tiers.reaches_server_only(path)
+    tiers.reaches_server_only(path) || !tiers.has_direct_client_package_import(path)
 }
 
 fn is_server_only_component(tiers: &TierAnalyzer, path: &str, source: &str, name: &str) -> bool {
@@ -749,7 +751,7 @@ fn extract_in(
         } else {
             Vec::new()
         };
-        skip.extend(server_exprs.iter().copied());
+        skip.extend(server_exprs.iter().map(|(s, _)| *s));
         let mut refs = FreeRefs {
             scoping,
             span,
@@ -840,13 +842,27 @@ fn extract_in(
             piece_props.push(format!("{name}: ({})", apply_edits(source, *p, &inner)));
         }
         let mut expr_props: Vec<String> = Vec::new();
-        for (n, e) in server_exprs.iter().enumerate() {
+        for (n, (e, guards)) in server_exprs.iter().enumerate() {
             let name = format!("__e{n}");
             text_edits.push((*e, name.clone()));
-            expr_props.push(format!(
-                "{name}: ({})",
-                &source[e.start as usize..e.end as usize]
-            ));
+            let expr = &source[e.start as usize..e.end as usize];
+            if guards.is_empty() {
+                expr_props.push(format!("{name}: ({expr})"));
+            } else {
+                let cond = guards
+                    .iter()
+                    .map(|(g, truthy)| {
+                        let s = &source[g.start as usize..g.end as usize];
+                        if *truthy {
+                            format!("({s})")
+                        } else {
+                            format!("!({s})")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" && ");
+                expr_props.push(format!("{name}: (({cond}) ? ({expr}) : undefined)"));
+            }
         }
         let subtree = apply_edits(source, span, &text_edits);
         let mut names = vec!["__props".to_owned()];
@@ -1382,7 +1398,7 @@ fn hoistable_server_exprs<'a>(
     span: Span,
     skip: &[Span],
     slot: Option<Span>,
-) -> Vec<Span> {
+) -> Vec<(Span, Vec<(Span, bool)>)> {
     struct ExprCheck<'s, 'a> {
         scoping: &'s Scoping,
         imports: &'s [ImportBinding<'a>],
@@ -1426,15 +1442,26 @@ fn hoistable_server_exprs<'a>(
         fn visit_ts_type_reference(&mut self, _: &TSTypeReference<'a>) {}
     }
 
-    struct Collector<'s, 'a> {
-        scoping: &'s Scoping,
-        imports: &'s [ImportBinding<'a>],
-        span: Span,
+    let is_outer_only = |e: &Expression<'a>| -> (bool, bool) {
+        let mut check = ExprCheck {
+            scoping,
+            imports,
+            span,
+            has_outer: false,
+            disallowed: false,
+        };
+        check.visit_expression(e);
+        (check.has_outer, check.disallowed)
+    };
+
+    struct Collector<'s, F> {
         skip: &'s [Span],
         slot: Option<Span>,
-        out: Vec<Span>,
+        guards: Vec<(Span, bool)>,
+        is_outer_only: F,
+        out: Vec<(Span, Vec<(Span, bool)>)>,
     }
-    impl<'a> Visit<'a> for Collector<'_, 'a> {
+    impl<'a, F: Fn(&Expression<'a>) -> (bool, bool)> Visit<'a> for Collector<'_, F> {
         fn visit_jsx_child(&mut self, child: &JSXChild<'a>) {
             if self
                 .slot
@@ -1469,8 +1496,35 @@ fn hoistable_server_exprs<'a>(
             walk::walk_jsx_attribute_item(self, item);
         }
 
-        fn visit_conditional_expression(&mut self, _: &ConditionalExpression<'a>) {}
-        fn visit_logical_expression(&mut self, _: &LogicalExpression<'a>) {}
+        fn visit_conditional_expression(&mut self, e: &ConditionalExpression<'a>) {
+            if !has_jsx(&e.test) && !(self.is_outer_only)(&e.test).1 {
+                self.guards.push((e.test.span(), true));
+                self.visit_expression(&e.consequent);
+                self.guards.pop();
+                self.guards.push((e.test.span(), false));
+                self.visit_expression(&e.alternate);
+                self.guards.pop();
+            }
+        }
+
+        fn visit_logical_expression(&mut self, e: &LogicalExpression<'a>) {
+            if !has_jsx(&e.left) && !(self.is_outer_only)(&e.left).1 {
+                match e.operator {
+                    oxc_ast::ast::LogicalOperator::And => {
+                        self.guards.push((e.left.span(), true));
+                        self.visit_expression(&e.right);
+                        self.guards.pop();
+                    }
+                    oxc_ast::ast::LogicalOperator::Or => {
+                        self.guards.push((e.left.span(), false));
+                        self.visit_expression(&e.right);
+                        self.guards.pop();
+                    }
+                    oxc_ast::ast::LogicalOperator::Coalesce => {}
+                }
+            }
+        }
+
         fn visit_function(&mut self, _: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {}
         fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
 
@@ -1487,26 +1541,18 @@ fn hoistable_server_exprs<'a>(
                 walk::walk_jsx_expression_container(self, c);
                 return;
             }
-            let mut check = ExprCheck {
-                scoping: self.scoping,
-                imports: self.imports,
-                span: self.span,
-                has_outer: false,
-                disallowed: false,
-            };
-            check.visit_expression(e);
-            if check.has_outer && !check.disallowed {
-                self.out.push(e.span());
+            let (has_outer, disallowed) = (self.is_outer_only)(e);
+            if has_outer && !disallowed {
+                self.out.push((e.span(), self.guards.clone()));
             }
         }
     }
 
     let mut c = Collector {
-        scoping,
-        imports,
-        span,
         skip,
         slot,
+        guards: Vec::new(),
+        is_outer_only,
         out: Vec::new(),
     };
     c.visit_jsx_element(el);
@@ -1576,5 +1622,34 @@ fn server_island_hoists_helper_call_expressions() {
         out.islands[0].source.contains("{__e0}"),
         "island should read __e0, got:\n{}",
         out.islands[0].source
+    );
+}
+
+#[test]
+fn server_island_hoists_guarded_helper_call_expressions() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg = dir.path().join("node_modules/btn-ui");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(
+        pkg.join("package.json"),
+        r#"{"name":"btn-ui","main":"index.js","peerDependencies":{"react":"*"}}"#,
+    )
+    .unwrap();
+    std::fs::write(pkg.join("index.js"), "export function Button(p) {return p.children}").unwrap();
+    let path = dir.path().join("pager.tsx");
+    let path = path.to_string_lossy();
+    let source = "import { Button } from 'btn-ui';\nfunction href(p: number) { return '?page=' + p; }\nexport function Pager({ data }: { data: { page: number } }) {\n  return <Button>{data.page > 1 ? <a href={href(data.page - 1)}>Prev</a> : <span>Prev</span>}</Button>;\n}\n";
+    let tiers = TierAnalyzer::new(Default::default(), vec![]);
+    let out = extract_with(&path, source, &tiers, &|_, _| false);
+    assert_eq!(out.islands.len(), 1);
+    let rewritten = out.code.expect("rewritten");
+    assert!(
+        rewritten.contains("__e0: (((data.page > 1)) ? (href(data.page - 1)) : undefined)"),
+        "expected guarded hoisted helper call in rewritten server code, got:\n{rewritten}"
+    );
+    assert!(
+        !out.islands[0].captures.iter().any(|c| c == "href"),
+        "local helper function should not be captured: {:?}",
+        out.islands[0].captures
     );
 }

@@ -24,7 +24,7 @@ import { provide, scopeOf, scopeSubscribe } from 'krate:context-keys';
 /** The markup of each slot of the host, by id; waiting templates go. */
 function slotMarkup(host) {
   const out = {};
-  const walk = document.createTreeWalker(host, 1, {
+  const walk = (host.ownerDocument || document).createTreeWalker(host, 1, {
     acceptNode: (n) => (n !== host && n.localName === 'krate-island' ? 2 : 1),
   });
   const waiting = [];
@@ -66,7 +66,14 @@ function ScopeRoot(p) {
 }
 
 export function mountWith(Island, host, props) {
-  const slots = slotMarkup(host);
+  let slots = slotMarkup(host);
+  const swaps = (host.__krateSlots ||= {});
+  swaps.__react = {
+    swap(incoming) {
+      slots = slotMarkup(incoming);
+      host.__krateSlotsSwapped = true;
+    },
+  };
   const scope = scopeOf(host);
   const tree = (p) => {
     const node = islandTree(Island, revive(p, slots), host);
@@ -87,6 +94,7 @@ export function mountWith(Island, host, props) {
       root.render(tree(p));
     },
     unmount() {
+      if (host.__krateSlots) delete host.__krateSlots.__react;
       root.unmount();
     },
   };

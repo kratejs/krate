@@ -183,6 +183,9 @@ function morph(live, next, kept, livePath, nextPath) {
         out.push(l);
         continue;
       }
+      morph(n, n, kept, livePath, nextPath);
+      out.push(n);
+      continue;
     }
     out.push(n);
   }

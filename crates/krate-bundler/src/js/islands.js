@@ -167,13 +167,21 @@ function decodeValue(v) {
       }
       case 'O': {
         const out = {};
-        for (const k of Object.keys(v.v)) out[k] = decodeValue(v.v[k]);
+        for (const k of Object.keys(v.v)) {
+          const val = decodeValue(v.v[k]);
+          if (k === '__proto__') Object.defineProperty(out, k, { value: val, enumerable: true, writable: true, configurable: true });
+          else out[k] = val;
+        }
         return out;
       }
     }
   }
   const out = {};
-  for (const k of Object.keys(v)) out[k] = decodeValue(v[k]);
+  for (const k of Object.keys(v)) {
+    const val = decodeValue(v[k]);
+    if (k === '__proto__') Object.defineProperty(out, k, { value: val, enumerable: true, writable: true, configurable: true });
+    else out[k] = val;
+  }
   return out;
 }
 
@@ -192,10 +200,20 @@ export function parseCap(raw) {
 function nested(node) {
   if (!node.isConnected) return;
   for (const h of node.querySelectorAll('krate-island[data-krate-cap]')) {
-    if (h.__krateStarted || h.parentElement.closest('krate-island') !== node) continue;
-    h.__krateStarted = true;
-    const d = parseCap(h.getAttribute('data-krate-cap'));
-    start(h.getAttribute('data-island'), d.t, () => (d.t === 'krate' ? d : d.c), h, d.s);
+    if (h.parentElement.closest('krate-island') !== node) continue;
+    const text = h.getAttribute('data-krate-cap');
+    if (!h.__krateStarted) {
+      h.__krateStarted = true;
+      h.__krateCap = text;
+      const d = parseCap(text);
+      start(h.getAttribute('data-island'), d.t, () => (d.t === 'krate' ? d : d.c), h, d.s);
+    } else if (h.__krateCap !== text || h.__krateSlotsSwapped) {
+      h.__krateSlotsSwapped = false;
+      h.__krateCap = text;
+      const d = parseCap(text);
+      h.__krateHandle?.update(d.t === 'krate' ? d : d.c);
+      if (d.t !== 'krate') Promise.resolve(h.__krateHandle && h.__krateHandle.ready).then(() => nested(h));
+    }
   }
 }
 

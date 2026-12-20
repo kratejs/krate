@@ -398,6 +398,22 @@ impl TierAnalyzer {
         self.imports_of(path).targets.clone()
     }
 
+    /// Reports whether `path` directly imports React/Preact or any `node_modules`
+    /// package with a non-Krate tier other than `lucide-react` (which server
+    /// components render directly).
+    pub fn has_direct_client_package_import(&self, path: &str) -> bool {
+        let imports = self.imports_of(path);
+        if imports.specifiers.iter().any(|s| is_react_specifier(s)) {
+            return true;
+        }
+        imports.targets.iter().any(|target| {
+            in_node_modules(target)
+                && self
+                    .package_of(target)
+                    .is_some_and(|pkg| pkg.tier != Tier::Krate && pkg.name != "lucide-react")
+        })
+    }
+
     fn imports_of(&self, path: &str) -> Arc<ModuleImports> {
         if let Some(m) = self.modules.lock().expect("modules").get(path) {
             return m.clone();

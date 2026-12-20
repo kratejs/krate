@@ -183,7 +183,7 @@ function isIslandHost(n) {
 // did not render. The markers go; the nodes are held.
 function serverSlots(host, hydrating) {
   const out = {};
-  const walk = document.createTreeWalker(host, 129, {
+  const walk = (host.ownerDocument || document).createTreeWalker(host, 129, {
     acceptNode: (n) => (n !== host && isIslandHost(n) ? 2 : 1),
   });
   const opens = [];
@@ -377,7 +377,48 @@ export function mountWith(Island, host, raw) {
     host.getAttribute('data-id-prefix') || host.getAttribute('data-island') + '-0',
     0,
   ]);
-  const slots = serverSlots(host, host.hasAttribute('data-ssr'));
+  let slots = serverSlots(host, host.hasAttribute('data-ssr'));
+  const swaps = (host.__krateSlots ||= {});
+  swaps.__preact = {
+    swap(incoming, morph) {
+      const oldSlots = slots;
+      const nextSlots = serverSlots(incoming, false);
+      const newNodes = new Set();
+      for (const id of Object.keys(nextSlots)) {
+        const entry = nextSlots[id];
+        if (entry.nodes.length) {
+          const src = document.createDocumentFragment();
+          for (const n of entry.nodes) src.appendChild(n);
+          const dst = document.createElement('div');
+          morph(dst, src);
+          entry.nodes = [...dst.childNodes];
+          for (const n of entry.nodes) newNodes.add(n);
+        }
+      }
+      for (const id of Object.keys(oldSlots)) {
+        for (const n of oldSlots[id].nodes) {
+          if (newNodes.has(n)) continue;
+          if (isIslandHost(n)) {
+            if (n.__krateHandle && !n.__krateKeep) {
+              n.__krateHandle.unmount();
+              delete n.__krateHandle;
+              delete n.__krateStarted;
+            }
+          } else if (n.nodeType === 1) {
+            for (const h of n.querySelectorAll('krate-island')) {
+              if (h.__krateHandle && !h.__krateKeep) {
+                h.__krateHandle.unmount();
+                delete h.__krateHandle;
+                delete h.__krateStarted;
+              }
+            }
+          }
+        }
+      }
+      slots = nextSlots;
+      host.__krateSlotsSwapped = true;
+    },
+  };
   const props = (p) => {
     pool = slots;
     try {
@@ -425,6 +466,7 @@ export function mountWith(Island, host, raw) {
       render(tree(p), host);
     },
     unmount() {
+      if (host.__krateSlots) delete host.__krateSlots.__preact;
       render(null, host);
     },
   };
