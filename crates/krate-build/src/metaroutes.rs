@@ -362,7 +362,17 @@ export class ImageResponse {
 }
 "#;
 
+pub(crate) fn per_request(f: &RouteFile) -> bool {
+    !f.kind.is_image()
+        && !f.url_dir.contains('[')
+        && std::fs::read_to_string(&f.path)
+            .is_ok_and(|src| krate_frontend::graph::route::meta_route_schedule(&src) == (true, 0))
+}
+
 fn data_route(cx: &Context<'_>, f: &RouteFile, built: &mut Built) -> Result<(), Box<Diagnostic>> {
+    if per_request(f) {
+        return Ok(());
+    }
     let (render, file) = match f.kind {
         Kind::Sitemap => ("renderSitemapXML", "sitemap.xml"),
         Kind::Robots => ("renderRobotsTXT", "robots.txt"),
@@ -414,7 +424,7 @@ fn param_sets(cx: &Context<'_>, f: &RouteFile) -> Option<Vec<Map<String, Value>>
     if !src.contains("generateStaticParams") {
         return None;
     }
-    krate_bundler::params::static_params_for(cx.app, &f.path)
+    crate::static_params::evaluate(cx.app, &f.path)
         .ok()
         .filter(|s| !s.is_empty())
 }

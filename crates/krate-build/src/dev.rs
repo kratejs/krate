@@ -33,11 +33,12 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use krate_bundler::app::CompiledPage;
-use krate_bundler::{AppConfig, BuildCache, CachedModule, Page, RolldownBundler, build_app};
+use krate_bundler::{AppConfig, BuildCache, CachedModule, Page, RolldownBundler};
 use krate_config::Config;
 use krate_diag::{Diagnostic, Severity};
 
 use crate::document::Shell;
+use crate::island_resolver::build_app;
 use crate::routes::{PageKind, RouteFile};
 use crate::site::{SegmentKind, segment_param};
 use crate::{Builder, Hooks, PlannedPage, content, docs, markdown, page_module_info};
@@ -703,7 +704,7 @@ impl DevSession {
                 .clone()
                 .map(|p| p as Arc<dyn krate_bundler::HostProvider>);
         }
-        let listed = krate_bundler::params::static_params_for(&app, &r.source)
+        let listed = crate::static_params::evaluate(&app, &r.source)
             .ok()
             .map(|sets| {
                 sets.iter()

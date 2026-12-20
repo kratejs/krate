@@ -139,7 +139,10 @@ pub(crate) fn compile(
         .any(|e| e.export_name.is_default());
     let mut program = parsed.program;
 
+    let params_jsx =
+        jsx.import_source.as_deref() == Some("krate-static-params") && source.contains('<');
     let sem = SemanticBuilder::new()
+        .with_build_nodes(params_jsx)
         .with_check_syntax_error(true)
         .with_enum_eval(true)
         .build(&program);
@@ -171,8 +174,24 @@ pub(crate) fn compile(
             class,
         );
     }
+    // The params JSX runtime stores elements as data. Supply inert types
+    // for implicit tags without loading the server renderer into QuickJS.
+    let mut code = String::new();
+    if params_jsx {
+        for name in implicit_jsx_tags(&sem.semantic) {
+            code.push_str(&format!("const {name} = Symbol.for('krate.{name}');\n"));
+        }
+    }
     let scoping = sem.semantic.into_scoping();
-    let code = transform(path, &allocator, &mut program, scoping, jsx, source, class)?;
+    code.push_str(&transform(
+        path,
+        &allocator,
+        &mut program,
+        scoping,
+        jsx,
+        source,
+        class,
+    )?);
     Ok(Compiled {
         code,
         format,
@@ -385,6 +404,37 @@ fn unexport_decorated_classes<'a>(allocator: &'a Allocator, program: &mut Progra
             _ => unreachable!(),
         };
     }
+}
+
+/// Built-in JSX tags without local bindings. The semantic tree must
+/// include nodes so ordinary reads of global names stay untouched.
+pub fn implicit_jsx_tags(
+    semantic: &oxc_semantic::Semantic<'_>,
+) -> std::collections::BTreeSet<&'static str> {
+    const TAGS: &[&str] = &[
+        "Head",
+        "Icon",
+        "Image",
+        "Link",
+        "Script",
+        "Style",
+        "Suspense",
+        "SyntaxHighlight",
+    ];
+    let mut tags = std::collections::BTreeSet::new();
+    for node in semantic.nodes().iter() {
+        if let oxc_ast::AstKind::JSXOpeningElement(el) = node.kind()
+            && let oxc_ast::ast::JSXElementName::IdentifierReference(id) = &el.name
+            && let Some(name) = TAGS.iter().find(|t| **t == id.name.as_str())
+            && id
+                .reference_id
+                .get()
+                .is_some_and(|r| semantic.scoping().get_reference(r).symbol_id().is_none())
+        {
+            tags.insert(*name);
+        }
+    }
+    tags
 }
 
 fn free_names(semantic: &oxc_semantic::Semantic<'_>) -> FreeNames {

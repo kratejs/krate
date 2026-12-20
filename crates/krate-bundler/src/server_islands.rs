@@ -66,6 +66,11 @@ const SLOT_CLOSE: &str = "</krate-children></krate-island>";
 pub struct AsyncIslands {
     /// Rendered at build time (an SSG page): prerendered in Node.
     pub prerender: bool,
+    #[serde(default)]
+    pub(crate) request_default: bool,
+    /// A client page under an async layout runs as one package island.
+    #[serde(default)]
+    client_page: Option<String>,
     /// Every island of the page's server modules, by module and offset.
     pub islands: Vec<Island>,
     /// The server form of the modules that have islands, by path.
@@ -133,6 +138,27 @@ pub(crate) fn analyze(
         {
             continue;
         }
+        // The page itself has no parent JSX tag to extract. Give it a
+        // host so its package hooks run in the correct renderer.
+        if i == entry
+            && m.program
+                .directives
+                .iter()
+                .any(|d| d.directive == "use client")
+            && let tier = tiers.module_tier(m.path)
+            && tier != Tier::Krate
+        {
+            let id = crate::islands::island_id(m.path, 0);
+            out.client_page = Some(id.clone());
+            let module = serde_json::to_string(m.path).unwrap();
+            out.islands.push(Island {
+                id, tier, module: m.path.into(), start: 0,
+                source: format!("import Page from {module};\nexport default function ClientPage({{__props}}) {{ return <Page {{...__props}}/>; }}"),
+                props: vec!["...".into()], captures: vec![], handler_captures: vec![],
+                fallback: None, deferred: false, slot: false, parts: 0,
+            });
+            continue;
+        }
         let Ok(source) = std::fs::read_to_string(m.path) else {
             continue;
         };
@@ -157,10 +183,36 @@ pub(crate) fn analyze(
     }
     let m = set.get(entry);
     let route = krate_frontend::graph::route_exports(m.program, m.source, m.path);
-    // A fallback template of a dynamic route has no params to render with.
+    let pinned = matches!(route.page_config.dynamic.as_str(), "force-static" | "error")
+        || route.page_config.revalidate_forever;
+    // The planner gives fallback templates sentinel props, not real params.
+    out.request_default = match &page.pattern {
+        Some(pattern) => {
+            page.route.trim_matches('/') == pattern.trim_matches('/') || page.props.is_none()
+        }
+        None => !pinned && !route.has_generate_static_params,
+    };
     out.prerender = route.render_mode.0 == krate_frontend::graph::RenderMode::Ssg
         && (page.pattern.is_none() || page.props.is_some());
     out
+}
+
+pub(crate) struct ServerResolver(pub(crate) std::sync::Arc<TierAnalyzer>);
+
+impl crate::bundler::ResolveHook for ServerResolver {
+    fn resolve(&self, importer: &str, spec: &str) -> Option<String> {
+        let resolver = self.0.resolver();
+        // Node cannot load package CSS as an external ES module.
+        if resolver.matches_path_alias(spec).is_some() || spec.ends_with(".css") {
+            return self.0.resolve(importer, spec);
+        }
+        if resolver.base_url.is_empty() || !krate_frontend::resolve::is_bare_specifier(spec) {
+            return None;
+        }
+        self.0
+            .resolve(importer, spec)
+            .filter(|path| !krate_frontend::resolve::in_node_modules(path))
+    }
 }
 
 /// Server bundles of async pages: their modules in server form, and
@@ -186,10 +238,28 @@ fn server_request_in(
     render: Option<(&AppConfig, &std::sync::Arc<TierAnalyzer>, bool)>,
     slots_only: bool,
 ) {
+    if let Some(tags) = req.virtual_modules.get_mut("krate:runtime-server-tags") {
+        tags.push_str("\nexport { onMount } from \"@krate/runtime/server\";\n");
+    }
+    if let Some((_, tiers, _)) = render {
+        req.resolve_hook = Some(std::sync::Arc::new(ServerResolver(tiers.clone())));
+    }
     let with_krate = render.is_some_and(|(_, _, k)| k);
     let mut islands: BTreeMap<String, &Island> = BTreeMap::new();
     for p in pages {
         if let Some(a) = &p.server_islands {
+            if let Some(id) = &a.client_page
+                && let Some(island) = a.islands.iter().find(|i| i.id == *id)
+            {
+                // Only the default server context gets the host. The
+                // island context imports the actual page module.
+                let host = format!("krate:client-page/{id}.js");
+                req.alias
+                    .push((format!("{}$", island.module), host.clone()));
+                req.virtual_modules.insert(host, format!(
+                    "import {{ island }} from 'krate:islands';\nexport default function Page(props) {{ return island({id:?}, {:?}, () => ({{ __props: props }})); }}", island.tier.as_str()
+                ));
+            }
             for (path, code) in &a.sources {
                 req.virtual_modules.insert(path.clone(), code.clone());
             }
@@ -323,6 +393,18 @@ fn server_request_in(
             crate::react_ssr::TREE_JS.into(),
         );
     }
+    // Only the server context sees the extracted source. The same file
+    // imported from a Preact or React island needs its original TSX.
+    for page in pages {
+        if let Some(a) = &page.server_islands {
+            for path in a.sources.keys() {
+                if let Some(source) = req.virtual_modules.remove(path) {
+                    req.virtual_modules
+                        .insert(format!("{path}?krate-ctx={SERVER_CONTEXT}"), source);
+                }
+            }
+        }
+    }
     req.contexts = Some(std::sync::Arc::new(ids));
 }
 
@@ -340,6 +422,8 @@ struct ServerIslandContexts {
     react: BTreeSet<String>,
 }
 
+// The virtual module loader infers syntax from the tagged id's suffix.
+const SERVER_CONTEXT: &str = "server.tsx";
 const SERVER_JSX: &str = "@krate/runtime/server/jsx-runtime";
 /// The server renders of Preact and React islands (`js/island-ssr-*.js`).
 const PREACT_SSR: &str = "krate:island-ssr-preact";
@@ -368,7 +452,9 @@ fn alias_in(list: &[(String, String)], spec: &str) -> Option<String> {
 
 impl crate::bundler::ImportContexts for ServerIslandContexts {
     fn context_of_virtual(&self, id: &str) -> Option<String> {
-        if self.preact.contains(id)
+        if id.starts_with("krate:server/") {
+            Some(SERVER_CONTEXT.into())
+        } else if self.preact.contains(id)
             || id == "krate:island-renderers-preact"
             || id == PREACT_SSR
             || id == crate::app::PREACT_ACTION_FORMS
@@ -387,7 +473,7 @@ impl crate::bundler::ImportContexts for ServerIslandContexts {
 
     fn alias(&self, ctx: Option<&str>, spec: &str) -> Option<String> {
         match ctx {
-            None => alias_in(&self.default_alias, spec),
+            None | Some(SERVER_CONTEXT) => alias_in(&self.default_alias, spec),
             Some("preact") if spec == SERVER_JSX => Some("preact/jsx-runtime".into()),
             Some("preact") => alias_in(&crate::app::preact_alias(), spec),
             Some(_) if spec == SERVER_JSX => Some("react/jsx-runtime".into()),
@@ -400,6 +486,10 @@ impl crate::bundler::ImportContexts for ServerIslandContexts {
         // Preact islands reach is bundled in theirs (see external), with
         // the packages it imports: the default context would leave those
         // to Node, which cannot find a dependency of a bundled package.
+        if ctx == SERVER_CONTEXT {
+            return !krate_frontend::resolve::in_node_modules(path)
+                && crate::tiers::is_script(path);
+        }
         ctx == "preact"
             || !krate_frontend::resolve::in_node_modules(path)
             || self.tiers.reaches_react(path)
@@ -491,6 +581,11 @@ const dynamicErr = (api) => {
 const dynamicReason = (e) => {
   if (!e || typeof e !== "object") return "";
   if (typeof e.__krateDynamicUsage === "string" && e.__krateDynamicUsage) return e.__krateDynamicUsage;
+  const digest = typeof e.digest === "string" ? e.digest : "";
+  if (e.__krateNotFound === true || digest === "NEXT_NOT_FOUND" || e.message === "NEXT_NOT_FOUND" || digest.startsWith("NEXT_HTTP_ERROR_FALLBACK;404")) return "notFound()";
+  if (e.__krateHTTPStatus === 401 || digest === "NEXT_HTTP_ERROR_FALLBACK;401") return "unauthorized()";
+  if (e.__krateHTTPStatus === 403 || digest === "NEXT_HTTP_ERROR_FALLBACK;403") return "forbidden()";
+  if (e.__krateRedirect || digest.startsWith("NEXT_REDIRECT;") || String(e.message || "").startsWith("NEXT_REDIRECT:")) return "redirect()";
   return e.digest === "DYNAMIC_SERVER_USAGE" ? String(e.message || "dynamic server usage") : "";
 };
 const guarded = (p) => typeof p === "string" && p !== "then" && p !== "toJSON" && p !== "constructor";
@@ -560,6 +655,33 @@ pub(crate) fn prerender(
     compiler: &std::sync::Arc<ClientCompiler>,
     ctx: &IrContext,
 ) -> BTreeMap<String, String> {
+    // The route planner supplies expanded pages and fallback templates.
+    // Standalone bundler callers explicitly request a prerender.
+    let inline = cfg
+        .actions
+        .as_ref()
+        .map(|r| r.inline_modules())
+        .unwrap_or_default();
+    for c in compiled.iter_mut() {
+        if let Some(a) = &mut c.server_islands
+            && cfg.pages.is_some()
+            && a.request_default
+            && a.prerender
+        {
+            a.prerender = false;
+            c.per_request = true;
+            c.request_time = true;
+            c.dynamic = true;
+        }
+        if !c.per_request {
+            for m in &inline {
+                let path = cfg.root.join(&m.rel);
+                if c.modules.iter().any(|s| Path::new(s) == path) {
+                    c.diagnostics.extend(m.hoisted.static_errors(&m.rel));
+                }
+            }
+        }
+    }
     let mut html_of = BTreeMap::new();
     let pages: Vec<usize> = compiled
         .iter()
@@ -591,9 +713,7 @@ pub(crate) fn prerender(
     }
     let group: Vec<&CompiledPage> = pages.iter().map(|&i| &compiled[i]).collect();
     let mut req = crate::server::server_request(cfg, compiler);
-    req.resolve_hook = Some(std::sync::Arc::new(crate::app::AliasHook::new(
-        tiers.clone(),
-    )));
+    req.resolve_hook = Some(std::sync::Arc::new(ServerResolver(tiers.clone())));
     // Islands with server parts (or bindings that may hold JSX, such as a
     // layout's children) render in the prerender, with their slots and the
     // islands in them, in the context they provide there.
@@ -683,7 +803,7 @@ pub(crate) fn prerender(
         .and_then(|_| {
             let mut cmd = std::process::Command::new("node");
             cmd.arg(&script).arg(&result_file);
-            crate::ssr::run_bounded(cmd, &cfg.root, prerender_deadline())
+            crate::ssr::run_bounded_env(cmd, &cfg.root, prerender_deadline(), &cfg.script_env)
         })
         .and_then(|_| std::fs::read(&result_file).map_err(|e| e.to_string()))
         .and_then(|bytes| {

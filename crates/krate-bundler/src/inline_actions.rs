@@ -600,25 +600,27 @@ impl Hoisted {
         out
     }
 
-    /// KR7001 for build-time evaluation: an action declared in a "use
-    /// client" module, or one that captures values of a component that is
-    /// not async (nothing seals them per request).
+    /// Module-wide errors are independent of which pages use this file.
     pub fn eval_errors(&self, rel: &str) -> Vec<Diagnostic> {
-        let at = |a: &Action| (a.line as i64, a.col as i64);
         if self.use_client
             && let Some(a) = self.actions.first()
         {
-            let (l, c) = at(a);
+            let (l, c) = (a.line as i64, a.col as i64);
             return vec![Diagnostic::error("inline \"use server\" functions are not allowed in a \"use client\" module")
                 .with_code("KR7001")
                 .with_span(rel, l, c)
                 .with_hint("move the function into a server component, or into a module whose first statement is \"use server\", and import it")];
         }
+        Vec::new()
+    }
+
+    /// Only a static render lacks a request in which to seal captures.
+    pub(crate) fn static_errors(&self, rel: &str) -> Vec<Diagnostic> {
         self.actions
             .iter()
             .filter(|a| !a.captures.is_empty() && !a.enclosing_async)
             .map(|a| {
-                let (l, c) = at(a);
+                let (l, c) = (a.line as i64, a.col as i64);
                 Diagnostic::error(format!(
                     "this inline server action uses {} from a component that renders at build time, so the value cannot be sealed per request",
                     a.captures.join(", ")
@@ -854,7 +856,8 @@ export default async function Project({ params }: any) {
     fn captures_in_a_sync_component_and_use_client_are_kr7001() {
         let sync = "export default function P({ id }: { id: string }) {\n  return <form action={async () => { 'use server'; return id; }} />;\n}\n";
         let h = hoist("/p/a.tsx", "a.tsx", sync).unwrap().unwrap();
-        let e = h.eval_errors("a.tsx");
+        assert!(h.eval_errors("a.tsx").is_empty());
+        let e = h.static_errors("a.tsx");
         assert_eq!(e.len(), 1);
         assert_eq!(e[0].code.as_str(), "KR7001");
         let client = "\"use client\";\nexport default function P() {\n  return <form action={async () => { 'use server'; }} />;\n}\n";

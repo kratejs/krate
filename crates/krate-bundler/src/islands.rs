@@ -131,6 +131,49 @@ impl ImportBinding<'_> {
     }
 }
 
+/// A React client boundary owns its lazy imports and reexports as well
+/// as the hooks it calls. Keep these in the same renderer as the client.
+fn boundary_tier(tiers: &TierAnalyzer, path: &str) -> Tier {
+    let tier = tiers.tier_of_target(path);
+    if tier != Tier::Krate
+        || krate_frontend::resolve::in_node_modules(path)
+        || !crate::tiers::is_script(path)
+    {
+        return tier;
+    }
+    // Lazy package imports stay in their own boundary. Only local
+    // dependencies can leak through the Krate client compiler.
+    let dependency = tiers
+        .import_targets(path)
+        .iter()
+        .filter(|target| {
+            !krate_frontend::resolve::in_node_modules(target) && crate::tiers::is_script(target)
+        })
+        .map(|target| tiers.tier_of_target(target))
+        .max()
+        .unwrap_or(Tier::Krate);
+    if dependency == Tier::Krate {
+        return tier;
+    }
+    let Ok(source) = tiers.read_module(path) else {
+        return tier;
+    };
+    if !source.contains("use client") {
+        return tier;
+    }
+    let alloc = Allocator::default();
+    let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+    let program = Parser::new(&alloc, &source, st).parse().program;
+    if !program
+        .directives
+        .iter()
+        .any(|d| d.directive == "use client")
+    {
+        return tier;
+    }
+    dependency
+}
+
 /// Extracts the islands of a module (see the module docs).
 pub fn extract(path: &str, source: &str, tiers: &TierAnalyzer) -> Extracted {
     extract_in(path, source, tiers, &|_, _| false, false)
@@ -187,7 +230,7 @@ fn extract_in(
         let target = tiers.resolve(path, src);
         let tier = target
             .as_deref()
-            .map_or(Tier::Krate, |t| tiers.tier_of_target(t));
+            .map_or(Tier::Krate, |t| boundary_tier(tiers, t));
         for spec in d.specifiers.iter().flatten() {
             let (imported, kind_type) = match spec {
                 ImportDeclarationSpecifier::ImportSpecifier(s) => {
@@ -601,8 +644,11 @@ fn extract_in(
         } else {
             schedule
         };
+        // Server props are read once. Evaluate them in the surrounding
+        // async function so an awaited attribute stays in its scope.
+        let read = if server { "" } else { "() => " };
         let getter = format!(
-            "__krateIsland({id:?}, {:?}, () => ({{ __props: {{ {} }}{}{}{key_part} }}){schedule}{}{krate_parts})",
+            "__krateIsland({id:?}, {:?}, {read}({{ __props: {{ {} }}{}{}{key_part} }}){schedule}{}{krate_parts})",
             tier.as_str(),
             props.join(", "),
             if bindings.is_empty() { "" } else { ", " },
@@ -644,7 +690,21 @@ fn extract_in(
     out.islands.sort_by_key(|i| i.start);
     let body = apply_edits(source, Span::new(0, source.len() as u32), &edits);
     let body = prune_imports(&body, st, &imports);
-    out.code = Some(format!("{ISLAND_IMPORT}{body}"));
+    // Extracted virtual modules bypass the file transform that supplies
+    // the server runtime's built-in tags.
+    let mut prelude = String::new();
+    if server {
+        let tags = krate_jseval::implicit_jsx_tags(&semantic)
+            .into_iter()
+            .collect::<Vec<_>>();
+        if !tags.is_empty() {
+            prelude = format!(
+                "import {{ {} }} from \"@krate/runtime/server\";\n",
+                tags.join(", ")
+            );
+        }
+    }
+    out.code = Some(format!("{prelude}{ISLAND_IMPORT}{body}"));
     out
 }
 

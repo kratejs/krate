@@ -20,6 +20,7 @@
 //! resolve.go, and the SourceTransform/External/Plugins options.
 
 mod compile;
+pub use compile::implicit_jsx_tags;
 mod error;
 mod host;
 pub use host::read_regular;

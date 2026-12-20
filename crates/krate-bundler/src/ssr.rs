@@ -91,7 +91,7 @@ pub fn render_islands(
     }
     let mut req = BundleRequest::new(Platform::Node, &cfg.root);
     crate::actions::add_proxies(&mut req, cfg);
-    req.resolve_hook = Some(std::sync::Arc::new(crate::app::AliasHook::new(
+    req.resolve_hook = Some(std::sync::Arc::new(crate::server_islands::ServerResolver(
         tiers.clone(),
     )));
     req.minify = false;
@@ -336,7 +336,12 @@ pub(crate) fn run_bounded_env(
     let err = rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
     match status? {
         st if st.success() => Ok(()),
-        _ => Err(err.lines().next().unwrap_or("node failed").to_owned()),
+        _ => Err(err
+            .lines()
+            .find(|line| line.starts_with("Error ") || line.starts_with("Error:"))
+            .or_else(|| err.lines().next())
+            .unwrap_or("node failed")
+            .to_owned()),
     }
 }
 

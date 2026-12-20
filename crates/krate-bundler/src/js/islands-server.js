@@ -189,7 +189,7 @@ const partOpen = (name) => `<krate-children style="display:contents" data-krate-
  * name, each placed in a <krate-children data-krate-part>).
  */
 export function island(id, tier, props, schedule, children, parts) {
-  const cap = props();
+  const cap = typeof props === "function" ? props() : props;
   // The root's key names the host, for the router to pair it by.
   const key = cap.__key;
   delete cap.__key;
