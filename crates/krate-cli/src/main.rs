@@ -44,7 +44,25 @@ const COMMANDS: &[&str] = &[
     "help",
 ];
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[allow(unsafe_code)]
+fn tune_allocator() {
+    // Cap glibc malloc arenas so multi-threaded dev builds (Rayon + Tokio +
+    // Rolldown IO) do not accumulate gigabytes of fragmented per-thread arenas.
+    const M_ARENA_MAX: i32 = -8;
+    unsafe extern "C" {
+        fn mallopt(param: i32, value: i32) -> i32;
+    }
+    unsafe {
+        mallopt(M_ARENA_MAX, 4);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn tune_allocator() {}
+
 fn main() -> ExitCode {
+    tune_allocator();
     let args: Vec<String> = env::args().skip(1).collect();
     let Some(cmd) = args.first().map(String::as_str) else {
         print_help();

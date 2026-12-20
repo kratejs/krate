@@ -164,8 +164,8 @@ impl Drop for PooledRayon {
         if let Some(slot) = self.slot.take() {
             let mut guard = idle_pools().lock().expect("bundler pools");
             let slots = guard.entry(self.threads).or_default();
-            // Keep at most 1 idle pool per thread count to bound idle thread memory.
-            if slots.is_empty() {
+            // Keep at most 1 idle pool per small thread count to bound idle thread memory.
+            if self.threads <= 4 && slots.is_empty() {
                 slots.push(slot);
             } else {
                 drop(guard);

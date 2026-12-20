@@ -872,11 +872,14 @@ impl DevSession {
             .then(|| shared.md_env.theme_css());
         app.server_routes = Default::default();
         // One page: a few bundler threads (other pages build beside it).
-        // Many pages (--eager): all of them.
+        // Many pages (--eager): bound threads like `krate build` so peak RSS
+        // stays bounded across Rolldown + Oxc workers.
         let threads = if targets.len() == 1 {
             self.bundler_threads
         } else {
-            std::thread::available_parallelism().map_or(4, |n| n.get())
+            std::thread::available_parallelism()
+                .map_or(4, |n| n.get())
+                .min(4)
         };
         let output = build_app(&app, &RolldownBundler::with_threads(threads));
         // KRATE_DEV_TIMINGS=1: the bundler's stages of every build.
@@ -986,7 +989,7 @@ impl DevSession {
             .cloned()
             .chain(extra_errors)
             .collect();
-        targets
+        let results: Vec<Result<Built, Failed>> = targets
             .iter()
             .map(|t| {
                 let Some(b) = built.get(t.key.as_str()) else {
@@ -1083,7 +1086,11 @@ impl DevSession {
                     stylesheets: b.stylesheets.clone(),
                 })
             })
-            .collect()
+            .collect();
+        drop(built);
+        drop(output);
+        trim_allocator();
+        results
     }
 
     /// The dev client tags a document gets before `</body>`.
@@ -1552,6 +1559,22 @@ impl BuildCache for Recorder {
         }
     }
 }
+
+/// Returns freed glibc heap pages across thread arenas back to the OS after
+/// each dev build so long-running lazy dev sessions do not grow monotonically.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[allow(unsafe_code)]
+fn trim_allocator() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> i32;
+    }
+    unsafe {
+        malloc_trim(0);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn trim_allocator() {}
 
 #[cfg(test)]
 mod tests {
