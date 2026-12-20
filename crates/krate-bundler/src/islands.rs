@@ -814,10 +814,16 @@ fn extract_in(
         let mut piece_props: Vec<String> = Vec::new();
         for (n, p) in pieces.iter().enumerate() {
             let name = format!("__s{n}");
-            let in_jsx = matches!(
-                semantic.nodes().parent_kind(el_node_id(&semantic, *p)),
-                AstKind::JSXElement(_) | AstKind::JSXFragment(_)
-            );
+            let in_jsx = semantic
+                .nodes()
+                .iter()
+                .find(|node| matches!(node.kind(), AstKind::JSXElement(e) if e.span == *p))
+                .is_some_and(|node| {
+                    matches!(
+                        semantic.nodes().parent_kind(node.id()),
+                        AstKind::JSXElement(_) | AstKind::JSXFragment(_)
+                    )
+                });
             text_edits.push((
                 *p,
                 if in_jsx {
