@@ -17,14 +17,13 @@ use crate::client::ClientCompiler;
 use crate::scope_names::ScopeNames;
 use crate::tiers::Tier;
 
-/// Request overhead in raw CSS bytes (~1 KB gzip at ~4:1 compression).
+/// Request overhead in raw CSS bytes (~256 B gzip over HTTP/2 multiplexing).
 /// Adjacent sources used by different page sets are merged only when
-/// duplicating the smaller source costs less than one extra stylesheet
-/// request across the pages that use both.
-const CSS_REQUEST_COST_RAW: usize = 4096;
+/// duplicating the unshared bytes costs less than one extra stylesheet link.
+const CSS_REQUEST_COST_RAW: usize = 1024;
 
 /// Maximum stylesheets a page links (excluding the site-global Tailwind sheet).
-const MAX_PAGE_SHEETS: usize = 5;
+const MAX_PAGE_SHEETS: usize = 24;
 
 /// Bitset of page indices that use a CSS source.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -66,21 +65,47 @@ fn merge_cost(a: &CssUnit, b: &CssUnit) -> isize {
     let both = a.users.and(&b.users).count();
     let only_a = a.users.count().saturating_sub(both);
     let only_b = b.users.count().saturating_sub(both);
-    (a.size.saturating_mul(only_a) + b.size.saturating_mul(only_b)) as isize
-        - (CSS_REQUEST_COST_RAW.saturating_mul(both)) as isize
+    let dup_a = if a.users.count() > 1 {
+        a.size.saturating_mul(only_a.max(1))
+    } else {
+        0
+    };
+    let dup_b = if b.users.count() > 1 {
+        b.size.saturating_mul(only_b.max(1))
+    } else {
+        0
+    };
+    dup_a.saturating_add(dup_b) as isize - CSS_REQUEST_COST_RAW as isize
 }
 
 /// Groups a page's sources (in cascade order, each with its raw byte size and
 /// the set of pages that use it) into stylesheets and returns the exclusive
 /// end index of each group.
+#[cfg(test)]
 pub(crate) fn plan_css_sheets(sizes: &[usize], users: &[PageSet]) -> Vec<usize> {
+    let always_adj: Vec<bool> = (0..sizes.len().saturating_sub(1))
+        .map(|i| users[i] == users[i + 1])
+        .collect();
+    plan_css_sheets_with_adj(sizes, users, &always_adj)
+}
+
+/// Like [`plan_css_sheets`], but only pre-merges adjacent sources when
+/// `always_adj[i]` is true (meaning every page that uses either source has
+/// `i` immediately followed by `i + 1`, so merging them causes zero
+/// site-wide duplication).
+pub(crate) fn plan_css_sheets_with_adj(
+    sizes: &[usize],
+    users: &[PageSet],
+    always_adj: &[bool],
+) -> Vec<usize> {
     if sizes.is_empty() {
         return Vec::new();
     }
     let mut units: Vec<CssUnit> = Vec::with_capacity(sizes.len());
     for i in 0..sizes.len() {
-        if let Some(last) = units.last_mut()
-            && last.users == users[i]
+        if i > 0
+            && always_adj[i - 1]
+            && let Some(last) = units.last_mut()
         {
             last.end = i + 1;
             last.size = last.size.saturating_add(sizes[i]);
@@ -229,7 +254,7 @@ pub(crate) fn plan_and_write_all(
             }
         }
 
-        let mut gen_css = String::new();
+        let mut signal_parts: Vec<String> = Vec::new();
         let mut nojs = String::new();
         let mut has_signals = false;
         let kept = if c.reached.is_empty() {
@@ -239,7 +264,7 @@ pub(crate) fn plan_and_write_all(
         };
         for path in kept {
             if let Some(sheet) = generated_map.get(path) {
-                gen_css.push_str(sheet);
+                signal_parts.push(names.apply(sheet).into_owned());
                 has_signals = true;
             }
             if let Some(n) = fallback_map.get(path) {
@@ -248,8 +273,7 @@ pub(crate) fn plan_and_write_all(
         }
         let ua_variants =
             cfg.ua_documents && has_signals && c.page.html_file.ends_with("index.html");
-        gen_css.push_str(&c.scope_css);
-        let gen_css = names.apply(&gen_css).into_owned();
+        let scope_css = names.apply(&c.scope_css).into_owned();
 
         let mut part_ids: Vec<usize> = Vec::new();
         // Cascade order matches write_page: code_css, generated (signals + scope), imported sheets.
@@ -259,7 +283,12 @@ pub(crate) fn plan_and_write_all(
         {
             part_ids.push(id);
         }
-        if let Some(id) = intern_part(gen_css) {
+        for sp in signal_parts {
+            if let Some(id) = intern_part(sp) {
+                part_ids.push(id);
+            }
+        }
+        if let Some(id) = intern_part(scope_css) {
             part_ids.push(id);
         }
         for s in &sheets {
@@ -280,6 +309,35 @@ pub(crate) fn plan_and_write_all(
     for (page_idx, input) in page_inputs.iter().enumerate() {
         for &id in &input.part_ids {
             parts[id].users.add(page_idx);
+        }
+    }
+
+    // Track whether every page containing `a` has `b` immediately after `a`
+    // (and every page containing `b` has `a` immediately before `b`). Only
+    // such pairs can be pre-merged with zero site-wide duplication.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Neighbor {
+        Unseen,
+        Unique(Option<usize>),
+        Mixed,
+    }
+    let mut unique_next = vec![Neighbor::Unseen; parts.len()];
+    let mut unique_prev = vec![Neighbor::Unseen; parts.len()];
+    for input in &page_inputs {
+        let ids = &input.part_ids;
+        for (pos, &id) in ids.iter().enumerate() {
+            let next = ids.get(pos + 1).copied();
+            unique_next[id] = match unique_next[id] {
+                Neighbor::Unseen => Neighbor::Unique(next),
+                Neighbor::Unique(prev) if prev == next => Neighbor::Unique(next),
+                _ => Neighbor::Mixed,
+            };
+            let prev = pos.checked_sub(1).and_then(|p| ids.get(p).copied());
+            unique_prev[id] = match unique_prev[id] {
+                Neighbor::Unseen => Neighbor::Unique(prev),
+                Neighbor::Unique(old) if old == prev => Neighbor::Unique(prev),
+                _ => Neighbor::Mixed,
+            };
         }
     }
 
@@ -333,7 +391,17 @@ pub(crate) fn plan_and_write_all(
                     .iter()
                     .map(|&id| parts[id].users.clone())
                     .collect();
-                let ends = plan_css_sheets(&sizes, &users);
+                let always_adj: Vec<bool> = input
+                    .part_ids
+                    .windows(2)
+                    .map(|w| {
+                        let (a, b) = (w[0], w[1]);
+                        parts[a].users == parts[b].users
+                            && unique_next[a] == Neighbor::Unique(Some(b))
+                            && unique_prev[b] == Neighbor::Unique(Some(a))
+                    })
+                    .collect();
+                let ends = plan_css_sheets_with_adj(&sizes, &users, &always_adj);
                 let mut start = 0usize;
                 for end in ends {
                     let group = &input.part_ids[start..end];
@@ -437,10 +505,40 @@ mod w4c_tests {
 
     #[test]
     fn w4c_caps_at_max_page_sheets() {
-        let sizes = vec![20_000; 8];
-        let users: Vec<PageSet> = (0..8).map(|i| set(&[0, i + 1])).collect();
+        let sizes = vec![20_000; MAX_PAGE_SHEETS + 4];
+        let users: Vec<PageSet> = (0..MAX_PAGE_SHEETS + 4).map(|i| set(&[0, i + 1])).collect();
         let ends = plan_css_sheets(&sizes, &users);
         assert!(ends.len() <= MAX_PAGE_SHEETS);
-        assert_eq!(*ends.last().unwrap(), 8);
+        assert_eq!(*ends.last().unwrap(), MAX_PAGE_SHEETS + 4);
+    }
+
+    #[test]
+    fn w5b_non_always_adjacent_shared_sheets_stay_split() {
+        // Three sheets all used by all 15 pages, where sheet 0 (64 KB) is
+        // always followed by sheet 1 (646 B), but sheet 2 (4 KB) is separated
+        // by a page-specific sheet on other pages.
+        let all: Vec<usize> = (0..15).collect();
+        let sizes = vec![63_761, 646, 4_002];
+        let users = vec![set(&all), set(&all), set(&all)];
+        let always_adj = vec![true, false];
+        let ends = plan_css_sheets_with_adj(&sizes, &users, &always_adj);
+        assert_eq!(
+            ends,
+            vec![2, 3],
+            "only always-adjacent shared sheets pre-merge; sheet 2 stays separate"
+        );
+    }
+
+    #[test]
+    fn w5b_large_shared_sheet_not_merged_with_narrower_subset() {
+        // 64 KB base theme used by 20 pages next to a 653 B component sheet
+        // used by 19 pages must not merge (would duplicate 64 KB on disk).
+        let all: Vec<usize> = (0..20).collect();
+        let almost_all: Vec<usize> = (0..19).collect();
+        let sizes = vec![63_761, 653];
+        let users = vec![set(&all), set(&almost_all)];
+        let always_adj = vec![false];
+        let ends = plan_css_sheets_with_adj(&sizes, &users, &always_adj);
+        assert_eq!(ends, vec![1, 2]);
     }
 }

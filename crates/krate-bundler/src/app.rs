@@ -1570,6 +1570,28 @@ const CLIENT_WORK: &[&str] = &[
     "autoFocus",
 ];
 
+/// Returns true when a compiled module uses a runtime/client helper that
+/// performs real browser-side work after render. `krate-renderer` synthesizes
+/// `createEffect` around pure imperative statements (`if`/`for`) in component
+/// bodies so dynamic re-renders re-run them; when the source itself never
+/// invokes an effect API and the page IR evaluates statically, that
+/// compiler-synthesized `createEffect` does not require shipping client JS.
+pub(crate) fn module_has_client_work(source: &str, c: &crate::client::CompiledModule) -> bool {
+    c.client.runtime.iter().chain(&c.client.client).any(|n| {
+        let name = n.as_str();
+        if !CLIENT_WORK.contains(&name) {
+            return false;
+        }
+        if name == "createEffect" {
+            return source.contains("createEffect")
+                || source.contains("useEffect")
+                || source.contains("useLayoutEffect")
+                || source.contains("useInsertionEffect");
+        }
+        true
+    })
+}
+
 fn compile_page(
     page: &Page,
     ctx: &IrContext,
@@ -1684,13 +1706,7 @@ fn compile_page(
             continue;
         }
         let c = compiler.compile_path(m.path);
-        if reached.modules.contains(&i)
-            && c.client
-                .runtime
-                .iter()
-                .chain(&c.client.client)
-                .any(|n| CLIENT_WORK.contains(&n.as_str()))
-        {
+        if reached.modules.contains(&i) && module_has_client_work(m.source, &c) {
             client_work_modules.insert(m.path.to_owned());
         }
         for i in &c.islands {
@@ -3415,5 +3431,44 @@ mod tests {
         ] {
             assert!(!is_event_handler(no), "{no}");
         }
+    }
+
+    #[test]
+    fn w5b_synthesized_create_effect_is_not_client_work() {
+        let pure_src = r#"
+export function Sparkline(props) {
+  var hi = props.max || 1;
+  if (hi === 0) hi = 1;
+  var line = "";
+  for (var i = 0; i < 3; i++) line += String(i);
+  return <svg viewBox={`0 0 ${hi} 10`} data-line={line} />;
+}
+"#;
+        let mut pure_compiled =
+            krate_renderer::client::compile_module("sparkline.tsx", pure_src).unwrap();
+        pure_compiled.runtime.insert("createEffect".into());
+        let pure_mod = crate::client::CompiledModule {
+            client: pure_compiled,
+            islands: Vec::new(),
+            diagnostics: Vec::new(),
+        };
+        assert!(!module_has_client_work(pure_src, &pure_mod));
+
+        let effect_src = r#"
+import { useEffect } from 'react';
+export function Tracker() {
+  useEffect(() => { console.log(1); }, []);
+  return <div />;
+}
+"#;
+        let mut effect_compiled =
+            krate_renderer::client::compile_module("tracker.tsx", effect_src).unwrap();
+        effect_compiled.runtime.insert("createEffect".into());
+        let effect_mod = crate::client::CompiledModule {
+            client: effect_compiled,
+            islands: Vec::new(),
+            diagnostics: Vec::new(),
+        };
+        assert!(module_has_client_work(effect_src, &effect_mod));
     }
 }

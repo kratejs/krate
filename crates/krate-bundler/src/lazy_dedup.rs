@@ -14,9 +14,7 @@ use std::sync::Arc;
 
 use krate_diag::Diagnostic;
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{
-    Expression, ObjectPropertyKind, PropertyKey, Statement, VariableDeclarationKind,
-};
+use oxc_ast::ast::{Expression, ObjectPropertyKind, Statement, VariableDeclarationKind};
 use oxc_ast_visit::Visit;
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
@@ -29,7 +27,7 @@ use crate::scope_names::ScopeNames;
 
 /// Minimum serialized byte length for a repeated literal config property to be
 /// hoisted into a shared virtual module.
-const SHARED_LITERAL_MIN_BYTES: usize = 96;
+const SHARED_LITERAL_MIN_BYTES: usize = 48;
 
 /// Result of optimizing compiled client modules prior to bundling.
 pub(crate) struct DedupPlan {
@@ -65,7 +63,7 @@ pub(crate) fn optimize_client_modules(
     names: &ScopeNames,
 ) -> DedupPlan {
     // Pages whose server HTML already renders their static markdown prose.
-    let mut static_html_pages: FxHashSet<String> = FxHashSet::default();
+    let mut static_html_pages: FxHashMap<String, String> = FxHashMap::default();
     for c in compiled {
         if !c.body.is_empty()
             && !c.request_time
@@ -73,7 +71,7 @@ pub(crate) fn optimize_client_modules(
             && (c.page.slug.starts_with("krate-docs-")
                 || crate::sources::is_markdown(&c.page.source.to_string_lossy()))
         {
-            static_html_pages.insert(c.page.source.to_string_lossy().into_owned());
+            static_html_pages.insert(c.page.source.to_string_lossy().into_owned(), c.body.clone());
         }
     }
 
@@ -105,10 +103,14 @@ pub(crate) fn optimize_client_modules(
 
     for (path, m) in compiled_modules {
         let code = names.apply(&m.client.code).into_owned();
-        let is_static_html = static_html_pages.contains(path);
+        let static_body = static_html_pages.get(path);
+        let is_static_html = static_body.is_some();
         let has_sidebar = code.contains("sidebarItems");
         let has_lazy_html = is_static_html
-            && (code.contains("krate:html-") || code.contains("dangerouslySetInnerHTML"));
+            && (code.contains("krate:html-")
+                || code.contains("dangerouslySetInnerHTML")
+                || code.contains("Head")
+                || code.contains("@krate/components/code"));
 
         if !has_sidebar && !has_lazy_html {
             continue;
@@ -122,9 +124,20 @@ pub(crate) fn optimize_client_modules(
 
         let mut mod_edits: Vec<PendingEdit> = Vec::new();
         if has_lazy_html {
-            let lazy_fn_name = find_lazy_html_import(&ret.program);
+            let lazy_fn_name = find_client_import(&ret.program, "lazyHTML");
+            let comp_fn_name = find_client_import(&ret.program, "el");
+            let head_ident = find_named_import(
+                &ret.program,
+                krate_renderer::client::RUNTIME_SPECIFIER,
+                "Head",
+            );
+            let code_ident = find_named_import(&ret.program, "@krate/components/code", "Code");
             let mut collector = StaticHtmlPruner {
                 lazy_fn: lazy_fn_name.as_deref(),
+                comp_fn: comp_fn_name.as_deref(),
+                head_ident: head_ident.as_deref(),
+                code_ident: code_ident.as_deref(),
+                page_body: static_body.map(String::as_str).unwrap_or(""),
                 edits: Vec::new(),
             };
             collector.visit_program(&ret.program);
@@ -314,16 +327,25 @@ export function withActive(items, urls, expanded) {{\n\
     }
 }
 
-/// Finds the local identifier imported for `lazyHTML` from `krate:client`.
-fn find_lazy_html_import(program: &oxc_ast::ast::Program<'_>) -> Option<String> {
+/// Finds the local identifier imported for `name` from `krate:client`.
+fn find_client_import(program: &oxc_ast::ast::Program<'_>, name: &str) -> Option<String> {
+    find_named_import(program, krate_renderer::client::CLIENT_SPECIFIER, name)
+}
+
+/// Finds the local identifier imported for `name` from `specifier`.
+fn find_named_import(
+    program: &oxc_ast::ast::Program<'_>,
+    specifier: &str,
+    name: &str,
+) -> Option<String> {
     for stmt in &program.body {
         if let Statement::ImportDeclaration(imp) = stmt
-            && imp.source.value.as_str() == Some(krate_renderer::client::CLIENT_SPECIFIER)
+            && imp.source.value.as_str() == Some(specifier)
             && let Some(specs) = &imp.specifiers
         {
             for spec in specs {
                 if let oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(s) = spec
-                    && s.imported.name() == "lazyHTML"
+                    && s.imported.name() == name
                 {
                     return Some(s.local.name.to_string());
                 }
@@ -333,25 +355,88 @@ fn find_lazy_html_import(program: &oxc_ast::ast::Program<'_>) -> Option<String> 
     None
 }
 
-/// Prunes `lazyHTML(() => import("krate:html-..."))` and inline static
-/// `dangerouslySetInnerHTML: { __html: "..." }` in server-rendered docs pages.
+/// Returns true when every `<code class="language-{lang}">` in `body` contains
+/// at least one syntax-highlighted `<span` child before `</code>`, guaranteeing
+/// `code.childElementCount > 0` during client hydration.
+fn lang_is_highlighted_in_body(body: &str, lang: &str) -> bool {
+    if lang.is_empty() {
+        return false;
+    }
+    let needle = format!("<code class=\"language-{lang}\">");
+    let mut rest = body;
+    let mut found = false;
+    while let Some(idx) = rest.find(&needle) {
+        found = true;
+        let after = &rest[idx + needle.len()..];
+        let Some(end) = after.find("</code>") else {
+            return false;
+        };
+        if !after[..end].contains("<span") {
+            return false;
+        }
+        rest = &after[end + 7..];
+    }
+    found
+}
+
+/// Extracts the span of a static string literal or zero-expression template
+/// literal from a `get children() { return $slot(..., () => "..."); }` getter
+/// function body.
+fn getter_children_literal_span(f: &oxc_ast::ast::Function<'_>) -> Option<Span> {
+    let body = f.body.as_ref()?;
+    let [Statement::ReturnStatement(ret)] = body.statements.as_slice() else {
+        return None;
+    };
+    let arg = ret.argument.as_ref()?;
+    // Either `() => "..."` directly or `$slot(this, "children", () => "...")`.
+    let inner = match arg {
+        Expression::CallExpression(call) if call.arguments.len() >= 3 => {
+            call.arguments[2].as_expression()?
+        }
+        other => other,
+    };
+    let expr = match inner {
+        Expression::ArrowFunctionExpression(arrow) => arrow.get_expression()?,
+        other => other,
+    };
+    match expr.without_parentheses() {
+        Expression::StringLiteral(s) if !s.value.is_empty() => Some(s.span),
+        Expression::TemplateLiteral(t) if t.expressions.is_empty() => Some(t.span),
+        _ => None,
+    }
+}
+
+/// Extracts the span of a static string literal or zero-expression template
+/// literal from a `children: "..."` object property.
+fn static_children_literal_span(prop: &oxc_ast::ast::ObjectProperty<'_>) -> Option<Span> {
+    match prop.value.without_parentheses() {
+        Expression::StringLiteral(s) if !s.value.is_empty() => Some(s.span),
+        Expression::TemplateLiteral(t) if t.expressions.is_empty() => Some(t.span),
+        Expression::FunctionExpression(f) => getter_children_literal_span(f),
+        _ => None,
+    }
+}
+
+/// Prunes `lazyHTML(() => import("krate:html-..."))`, inline static
+/// `dangerouslySetInnerHTML: { __html: "..." }`, dead `<Head>` client trees,
+/// and already-highlighted `<Code>` source strings in server-rendered docs pages.
 struct StaticHtmlPruner<'a> {
     lazy_fn: Option<&'a str>,
+    comp_fn: Option<&'a str>,
+    head_ident: Option<&'a str>,
+    code_ident: Option<&'a str>,
+    page_body: &'a str,
     edits: Vec<(Span, String)>,
 }
 
 impl<'a> Visit<'a> for StaticHtmlPruner<'_> {
     fn visit_object_property(&mut self, prop: &oxc_ast::ast::ObjectProperty<'a>) {
-        let key_name = match &prop.key {
-            PropertyKey::StaticIdentifier(id) => Some(id.name.as_str()),
-            PropertyKey::StringLiteral(s) => s.value.as_str(),
-            _ => None,
-        };
-        if key_name == Some("dangerouslySetInnerHTML")
+        let key_name = prop.key.static_name();
+        if key_name.as_ref().and_then(|n| n.as_str()) == Some("dangerouslySetInnerHTML")
             && let Expression::ObjectExpression(obj) = &prop.value
             && obj.properties.len() == 1
             && let ObjectPropertyKind::ObjectProperty(inner) = &obj.properties[0]
-            && matches!(&inner.key, PropertyKey::StaticIdentifier(id) if id.name == "__html")
+            && inner.key.static_name().as_ref().and_then(|n| n.as_str()) == Some("__html")
             && (matches!(&inner.value, Expression::StringLiteral(_))
                 || matches!(&inner.value, Expression::TemplateLiteral(t) if t.expressions.is_empty()))
         {
@@ -376,6 +461,62 @@ impl<'a> Visit<'a> for StaticHtmlPruner<'_> {
         {
             self.edits.push((call.span, "void 0".to_owned()));
             return;
+        }
+        // Built-in `Head` from `krate:runtime` is a build-time no-op (`() => null`)
+        // on the client; drop its static children tree on server-rendered pages.
+        if let (Some(comp_fn), Some(head_id)) = (self.comp_fn, self.head_ident)
+            && let Expression::Identifier(callee) = &call.callee
+            && callee.name == comp_fn
+            && call.arguments.len() >= 2
+            && let Some(Expression::Identifier(first)) = call.arguments[0].as_expression()
+            && first.name == head_id
+        {
+            self.edits.push((call.span, "null".to_owned()));
+            return;
+        }
+        // Highlighted `<Code lang="...">...</Code>` blocks already have their
+        // tokenized `<span>` markup in the server HTML and Copy reads from DOM.
+        if let (Some(comp_fn), Some(code_id)) = (self.comp_fn, self.code_ident)
+            && let Expression::Identifier(callee) = &call.callee
+            && callee.name == comp_fn
+            && call.arguments.len() >= 2
+            && let Some(Expression::Identifier(first)) = call.arguments[0].as_expression()
+            && first.name == code_id
+            && let Some(Expression::ObjectExpression(props)) = call.arguments[1].as_expression()
+        {
+            let mut lang: Option<&str> = None;
+            let mut child_span: Option<Span> = None;
+            for p in &props.properties {
+                match p {
+                    ObjectPropertyKind::ObjectProperty(prop) => {
+                        let k = prop.key.static_name();
+                        match k.as_ref().and_then(|n| n.as_str()) {
+                            Some("lang") => {
+                                if let Expression::StringLiteral(s) = &prop.value {
+                                    lang = s.value.as_str();
+                                }
+                            }
+                            Some("children") => {
+                                child_span = static_children_literal_span(prop);
+                            }
+                            _ => {}
+                        }
+                    }
+                    ObjectPropertyKind::MethodProperty(m) => {
+                        if m.key.static_name().as_ref().and_then(|n| n.as_str()) == Some("children")
+                        {
+                            child_span = getter_children_literal_span(&m.value);
+                        }
+                    }
+                    ObjectPropertyKind::SpreadProperty(_) => {}
+                }
+            }
+            if let (Some(lang), Some(span)) = (lang, child_span)
+                && lang_is_highlighted_in_body(self.page_body, lang)
+            {
+                self.edits.push((span, "\"\"".to_owned()));
+                return;
+            }
         }
         oxc_ast_visit::walk::walk_call_expression(self, call);
     }
@@ -410,7 +551,7 @@ impl<'a> Visit<'a> for DocsPropsFinder {
             matches!(
                 p,
                 ObjectPropertyKind::ObjectProperty(prop)
-                    if matches!(&prop.key, PropertyKey::StaticIdentifier(id) if id.name == "sidebarItems")
+                    if prop.key.static_name().as_ref().and_then(|n| n.as_str()) == Some("sidebarItems")
             )
         });
         if has_sidebar {
@@ -428,12 +569,10 @@ impl DocsPropsFinder {
             let ObjectPropertyKind::ObjectProperty(prop) = p else {
                 continue;
             };
-            let key = match &prop.key {
-                PropertyKey::StaticIdentifier(id) => Some(id.name.as_str()),
-                PropertyKey::StringLiteral(s) => s.value.as_str(),
-                _ => None,
+            let key_name = prop.key.static_name();
+            let Some(key) = key_name.as_ref().and_then(|n| n.as_str()) else {
+                continue;
             };
-            let Some(key) = key else { continue };
             if key == "sidebarItems" {
                 if let Some(val) = expr_to_json(&prop.value) {
                     self.sidebars.push((prop.value.span(), val));
@@ -489,11 +628,7 @@ fn expr_to_json(expr: &Expression<'_>) -> Option<serde_json::Value> {
                 let ObjectPropertyKind::ObjectProperty(prop) = p else {
                     return None;
                 };
-                let k = match &prop.key {
-                    PropertyKey::StaticIdentifier(id) => id.name.to_string(),
-                    PropertyKey::StringLiteral(s) => s.value.as_str()?.to_owned(),
-                    _ => return None,
-                };
+                let k = prop.key.static_name()?.as_str()?.to_owned();
                 map.insert(k, expr_to_json(&prop.value)?);
             }
             Some(serde_json::Value::Object(map))
@@ -576,15 +711,90 @@ export default function DocPage() {
         let alloc = Allocator::default();
         let ret = Parser::new(&alloc, code, SourceType::mjs()).parse();
         assert!(!ret.diagnostics.has_errors());
-        let lazy_fn = find_lazy_html_import(&ret.program);
+        let lazy_fn = find_client_import(&ret.program, "lazyHTML");
         assert_eq!(lazy_fn.as_deref(), Some("_l"));
         let mut pruner = StaticHtmlPruner {
             lazy_fn: lazy_fn.as_deref(),
+            comp_fn: None,
+            head_ident: None,
+            code_ident: None,
+            page_body: "",
             edits: Vec::new(),
         };
         pruner.visit_program(&ret.program);
         assert_eq!(pruner.edits.len(), 2);
         assert!(pruner.edits.iter().any(|(_, r)| r == "void 0"));
         assert!(pruner.edits.iter().any(|(_, r)| r == "{}"));
+    }
+
+    #[test]
+    fn w5b_docs_props_finder_handles_json_quoted_keys() {
+        let code = r#"
+export default function DocPage() {
+  const docsProps = {
+    search: { "hotkey": "mod+k", "placeholder": "Search the docs" },
+    sidebarItems: [
+      { "title": "Overview", "url": "/docs/", "active": false },
+      { "title": "Guide", "url": "", "active": false, "expanded": true, "children": [
+        { "title": "Intro", "url": "/docs/intro/", "active": true }
+      ] }
+    ],
+    socialLinks: [{ "icon": "lucide:github", "url": "https://github.com/kratejs/krate", "name": "GitHub" }],
+    colorMode: { "default": "system", "prePaint": true, "storageKey": "theme" },
+    options: { "feedback": { "label": "Was this page helpful?", "repo": "kratejs/krate" } }
+  };
+  return docsProps;
+}
+"#;
+        let alloc = Allocator::default();
+        let ret = Parser::new(&alloc, code, SourceType::mjs()).parse();
+        assert!(!ret.diagnostics.has_errors());
+        let mut finder = DocsPropsFinder::default();
+        finder.visit_program(&ret.program);
+        assert_eq!(finder.sidebars.len(), 1);
+        assert_eq!(finder.literals.len(), 4);
+    }
+
+    #[test]
+    fn w5b_pruner_drops_static_head_and_highlighted_code_keeps_plain_code() {
+        let code = r#"
+import { el as _el } from "krate:client";
+import { Head } from "krate:runtime";
+import { Code } from "@krate/components/code";
+export default function DocPage() {
+  return [
+    _el(Head, { get children() { return [1, 2, 3]; } }),
+    _el(Code, { lang: "typescript", get children() { return $slot(this, "children", () => `const x = 1;`); } }),
+    _el(Code, { lang: "text", get children() { return $slot(this, "children", () => `plain text`); } }),
+  ];
+}
+"#;
+        let body = r#"<pre class="chroma"><code class="language-typescript"><span class="kd">const</span> x = 1;</code></pre><pre class="chroma"><code class="language-text">plain text</code></pre>"#;
+        let alloc = Allocator::default();
+        let ret = Parser::new(&alloc, code, SourceType::mjs()).parse();
+        assert!(!ret.diagnostics.has_errors());
+        let comp_fn = find_client_import(&ret.program, "el");
+        let head_id = find_named_import(
+            &ret.program,
+            krate_renderer::client::RUNTIME_SPECIFIER,
+            "Head",
+        );
+        let code_id = find_named_import(&ret.program, "@krate/components/code", "Code");
+        let mut pruner = StaticHtmlPruner {
+            lazy_fn: None,
+            comp_fn: comp_fn.as_deref(),
+            head_ident: head_id.as_deref(),
+            code_ident: code_id.as_deref(),
+            page_body: body,
+            edits: Vec::new(),
+        };
+        pruner.visit_program(&ret.program);
+        assert_eq!(
+            pruner.edits.len(),
+            2,
+            "Head and highlighted ts Code pruned, plain text kept"
+        );
+        assert!(pruner.edits.iter().any(|(_, r)| r == "null"));
+        assert!(pruner.edits.iter().any(|(_, r)| r == "\"\""));
     }
 }
