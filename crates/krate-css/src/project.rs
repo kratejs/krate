@@ -3,7 +3,9 @@
 //! sheet of utilities the project's sources use.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::tailwind::config::{
@@ -37,6 +39,8 @@ pub struct TailwindProject {
     /// pages it built.
     sources: Mutex<BTreeSet<String>>,
     sheets: Mutex<BTreeMap<String, SheetInfo>>,
+    sheets_rev: AtomicU64,
+    last_global: Mutex<Option<(u64, GlobalSheet)>>,
     warnings: Mutex<BTreeSet<String>>,
     /// The first directive found while Tailwind is off.
     off_use: Mutex<Option<(String, String)>>,
@@ -59,6 +63,8 @@ impl TailwindProject {
             scanned: Mutex::default(),
             sources: Mutex::default(),
             sheets: Mutex::default(),
+            sheets_rev: AtomicU64::new(0),
+            last_global: Mutex::default(),
             warnings: Mutex::default(),
             off_use: Mutex::default(),
         }
@@ -163,9 +169,14 @@ impl TailwindProject {
         };
         let mut sheets = self.sheets.lock().expect("sheets");
         if info.dirs.is_none() && info.extras.is_empty() {
-            sheets.remove(file);
+            if sheets.remove(file).is_some() && file != "\0tailwind" {
+                self.sheets_rev.fetch_add(1, Ordering::Relaxed);
+            }
         } else {
             sheets.insert(file.to_owned(), info);
+            if file != "\0tailwind" {
+                self.sheets_rev.fetch_add(1, Ordering::Relaxed);
+            }
         }
         out
     }
@@ -194,6 +205,29 @@ impl TailwindProject {
             // Sources deleted since stop counting.
             seen.retain(|f| Path::new(f).is_file());
             opts.source_files = seen.iter().cloned().collect();
+        }
+        let fingerprint = {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.sheets_rev.load(Ordering::Relaxed).hash(&mut h);
+            opts.source_files.len().hash(&mut h);
+            for f in &opts.source_files {
+                f.hash(&mut h);
+                if let Ok(meta) = std::fs::metadata(f) {
+                    meta.len().hash(&mut h);
+                    if let Ok(mtime) = meta.modified()
+                        && let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH)
+                    {
+                        dur.as_secs().hash(&mut h);
+                        dur.subsec_nanos().hash(&mut h);
+                    }
+                }
+            }
+            h.finish()
+        };
+        if let Some((prev, cached)) = self.last_global.lock().expect("tailwind cache").as_ref()
+            && *prev == fingerprint
+        {
+            return cached.clone();
         }
         let mut d = TailwindDirectives::new(&self.root);
         let mut extras = Vec::new();
@@ -228,6 +262,7 @@ impl TailwindProject {
         out.css = self.process("\0tailwind", &sheet);
         self.sheets.lock().expect("sheets").remove("\0tailwind");
         out.warnings.extend(self.warnings());
+        *self.last_global.lock().expect("tailwind cache") = Some((fingerprint, out.clone()));
         out
     }
 }

@@ -1710,11 +1710,35 @@ impl Site for DevSite {
     }
 
     fn page(&self, path: &str) -> Option<(Arc<Page>, Params)> {
-        let key = self.0.key_for(path)?;
-        let r = self.0.ready(&key)?;
-        let page = r.page.clone()?;
-        let params = page.pattern.matches(path)?;
-        Some((page, params))
+        if let Some(key) = self.0.key_for(path)
+            && let Some(r) = self.0.ready(&key)
+            && let Some(page) = r.page.clone()
+            && let Some(params) = page.pattern.matches(path)
+        {
+            return Some((page, params));
+        }
+        // Fallback: match any ready request-time template page by pattern
+        // (e.g. dynamic routes built by `--eager` before a concrete path was
+        // recorded in `resolved`).
+        let e = self.0.entries.lock().expect("entries");
+        let mut best: Option<(Arc<Page>, Params)> = None;
+        for entry in e.map.values() {
+            let State::Ready(r) = &entry.state else {
+                continue;
+            };
+            let Some(page) = &r.page else {
+                continue;
+            };
+            if let Some(params) = page.pattern.matches(path) {
+                let replace = best
+                    .as_ref()
+                    .is_none_or(|(b, _)| page.pattern.key() < b.pattern.key());
+                if replace {
+                    best = Some((page.clone(), params));
+                }
+            }
+        }
+        best
     }
 
     fn shell(&self, page: &Page) -> std::io::Result<Arc<Shell>> {

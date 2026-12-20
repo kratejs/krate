@@ -160,9 +160,14 @@ impl Sidecar {
     /// Writes the script and starts the supervisor (on the current tokio
     /// runtime).
     pub fn start(cfg: SidecarConfig) -> std::io::Result<Sidecar> {
-        let dir = tempfile::Builder::new()
-            .prefix("krate-sidecar-")
-            .tempdir()?;
+        let base = cfg.cwd.join(".krate/sidecar");
+        let dir = if !cfg.cwd.as_os_str().is_empty() && std::fs::create_dir_all(&base).is_ok() {
+            tempfile::Builder::new().prefix("run-").tempdir_in(&base)?
+        } else {
+            tempfile::Builder::new()
+                .prefix("krate-sidecar-")
+                .tempdir()?
+        };
         let script = dir.path().join("sidecar.mjs");
         std::fs::write(&script, SCRIPT)?;
         let mut http = HttpConnector::new();

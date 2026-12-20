@@ -85,11 +85,23 @@ pub fn build_server_bundles(
         // Krate islands whose modules the server runtime cannot bundle
         // (React's createContext has no server form there) render in the
         // browser only.
-        let out = match bundler.bundle(&request(true)) {
-            Ok(o) => o,
-            Err(_) if group[0].server_islands.is_some() => bundler.bundle(&request(false))?,
-            Err(e) => return Err(e),
+        let cache_name = if group[0].server_islands.is_some() {
+            "server-islands"
+        } else {
+            "server-plain"
         };
+        let out =
+            match crate::app::bundle_cached(cfg, cache_name, &request(true), bundler, compiler) {
+                Ok(o) => o,
+                Err(_) if group[0].server_islands.is_some() => crate::app::bundle_cached(
+                    cfg,
+                    "server-islands-fallback",
+                    &request(false),
+                    bundler,
+                    compiler,
+                )?,
+                Err(e) => return Err(e),
+            };
         outs.push((out, group));
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -192,10 +204,16 @@ pub fn build_server_routes(
     crate::actions::build_action_bundles(cfg, compiler, bundler, tiers)?;
     let routes = &cfg.server_routes;
     let dir = cfg.out_dir.join(SERVER_ROUTES_DIR);
-    let _ = std::fs::remove_dir_all(&dir);
     if routes.api.is_empty() && routes.middleware.is_none() {
+        // Dev page builds pass empty server_routes while dev-out/.krate/server
+        // already holds the API/middleware bundles built at startup; only
+        // clear stale server routes on a full published build.
+        if cfg.publish {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
         return Ok(BuiltServerRoutes::default());
     }
+    let _ = std::fs::remove_dir_all(&dir);
     let mut req = server_request(cfg, compiler);
     req.resolve_hook = Some(Arc::new(crate::app::AliasHook::new(tiers.clone())));
     req.entry_names = "[name].mjs".into();
@@ -225,7 +243,7 @@ pub fn build_server_routes(
             module: m.to_string_lossy().into_owned(),
         });
     }
-    let out = bundler.bundle(&req)?;
+    let out = crate::app::bundle_cached(cfg, "server-routes", &req, bundler, compiler)?;
     for f in &out.files {
         write_file(&dir.join(&f.path), &f.contents)?;
     }

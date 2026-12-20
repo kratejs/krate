@@ -711,10 +711,13 @@ pub fn build_action_bundles(
 ) -> Result<Vec<ManifestEntry>, Vec<krate_diag::Diagnostic>> {
     use krate_diag::Diagnostic;
     let dir = cfg.out_dir.join(ACTIONS_DIR);
-    let _ = std::fs::remove_dir_all(&dir);
     let Some(reg) = cfg.actions.as_ref().filter(|r| !r.is_empty()) else {
+        if cfg.publish {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
         return Ok(Vec::new());
     };
+    let _ = std::fs::remove_dir_all(&dir);
     let mods = reg.modules();
     let mut req = crate::server::server_request(cfg, compiler);
     req.resolve_hook = Some(std::sync::Arc::new(crate::app::AliasHook::new(
@@ -758,7 +761,7 @@ pub fn build_action_bundles(
             module: m.module_id.clone(),
         });
     }
-    let out = bundler.bundle(&req)?;
+    let out = crate::app::bundle_cached(cfg, "server-actions", &req, bundler, compiler)?;
     for f in &out.files {
         crate::app::write_file(&dir.join(&f.path), &f.contents)?;
     }

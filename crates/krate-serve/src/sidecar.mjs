@@ -107,16 +107,17 @@ function authorized(req) {
 
 const modules = new Map();
 function load(file) {
+  const abs = path.resolve(file);
   if (HOT) {
     let v = 0;
-    try { v = fs.statSync(file).mtimeMs; } catch {}
-    return import(pathToFileURL(file).href + '?v=' + v);
+    try { v = fs.statSync(abs).mtimeMs; } catch {}
+    return import(pathToFileURL(abs).href + '?v=' + v);
   }
-  let m = modules.get(file);
+  let m = modules.get(abs);
   if (!m) {
-    m = import(pathToFileURL(file).href);
-    m.catch(() => modules.delete(file));
-    modules.set(file, m);
+    m = import(pathToFileURL(abs).href);
+    m.catch(() => modules.delete(abs));
+    modules.set(abs, m);
   }
   return m;
 }

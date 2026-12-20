@@ -1877,7 +1877,7 @@ fn collect_api_routes(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in rd.flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with('_') || name.starts_with('.') {
+        if name.starts_with('_') || (name.starts_with('.') && name != ".well-known") {
             continue;
         }
         if p.is_dir() {

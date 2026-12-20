@@ -108,11 +108,12 @@ pub fn start(
                         .and_then(|r| r.components().next())
                         .is_some_and(|c| {
                             let n = c.as_os_str().to_string_lossy();
-                            // Top-level dotfiles (.env) count; hidden
-                            // directories and node_modules do not.
-                            (n == "node_modules" || n == ".git" || n == ".krate")
-                                && p.strip_prefix(&root)
-                                    .is_ok_and(|r| r.components().count() > 1)
+                            // Top-level dotfiles (.env) count; hidden build
+                            // directories, lockfiles and node_modules do not.
+                            n == "node_modules"
+                                || n == ".git"
+                                || n == ".krate"
+                                || n.starts_with(".krate-")
                         })
             };
             loop {

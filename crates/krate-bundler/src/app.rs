@@ -1376,7 +1376,7 @@ fn global_runtime(
     out
 }
 
-fn bundle_cached(
+pub(crate) fn bundle_cached(
     cfg: &AppConfig,
     name: &str,
     req: &BundleRequest,
@@ -2121,7 +2121,8 @@ fn compile_page(
         let cls = component_class(m.path, m.source);
         if m.path.contains("/node_modules/")
             || !matches!(cls, "client" | "static")
-            || ((server_only || request_time) && (cls != "client" || !reached.modules.contains(&i)))
+            || ((server_only || request_time || server_islands.is_some())
+                && (cls != "client" || !reached.modules.contains(&i)))
             || m.source.contains("\"server-only\"")
             || m.source.contains("'server-only'")
         {
