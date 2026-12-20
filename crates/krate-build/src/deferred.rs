@@ -78,9 +78,26 @@ impl Queue {
         if count == 0 {
             return Ok(BTreeMap::new());
         }
-        let threads = precompress::precompress_threads(count);
+        let jobs = pending
+            .blocks
+            .iter()
+            .map(|b| b.pages.len())
+            .max()
+            .unwrap_or(1);
+        // The small HTML encoder uses a tight Brotli window. For larger
+        // files retain the conservative compression memory policy.
+        let small = pending
+            .blocks
+            .iter()
+            .all(|b| b.pages.iter().all(|(_, range)| range.len() <= 16 * 1024));
+        let threads = if small {
+            crate::static_threads("KRATE_PRECOMPRESS_THREADS", jobs)
+        } else {
+            precompress::precompress_threads(jobs, pending.blocks.iter().map(|b| b.text.len() as u64).sum())
+        };
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
+            .thread_name(|i| format!("krate-write-{i}"))
             .build()
             .map_err(io::Error::other)?;
         let mut known = BTreeMap::new();
