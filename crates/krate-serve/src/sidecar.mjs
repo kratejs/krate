@@ -178,13 +178,33 @@ function classify(e) {
 }
 
 function requestContext(body) {
+  const headers = new Headers(body.headers || []);
   return {
     url: body.url,
     method: body.method || 'GET',
-    headers: new Headers(body.headers || []),
-    cookies: parseCookies((body.headers || []).find(([k]) => k.toLowerCase() === 'cookie')?.[1]),
+    headers,
+    cookies: parseCookies(headers.get('cookie')),
     params: body.params || {},
     searchParams: body.searchParams || {},
+  };
+}
+
+function makeNextUrl(href) {
+  const u = new URL(href);
+  u.basePath = '';
+  u.clone = () => makeNextUrl(u.href);
+  return u;
+}
+
+function makeRequestCookies(header) {
+  const jar = parseCookies(header);
+  return {
+    get: (name) => {
+      const v = jar.get(name);
+      return v === undefined ? undefined : { name, value: v };
+    },
+    has: (name) => jar.has(name),
+    getAll: () => [...jar].map(([name, value]) => ({ name, value })),
   };
 }
 
@@ -438,20 +458,52 @@ async function handleAPI(req, res) {
     duplex: hasBody ? 'half' : undefined,
     signal: ac.signal,
   });
+  request.nextUrl = makeNextUrl(url.href);
+  request.cookies = makeRequestCookies(headers.get('cookie'));
+  const apiActionCtx = actionContext(request, '', url.pathname);
   const ctx = {
     url: url.href,
     method,
     headers,
-    cookies: parseCookies(req.headers.cookie),
+    cookies: parseCookies(headers.get('cookie')),
     params,
     searchParams: Object.fromEntries(url.searchParams),
   };
-  let response = await revalidateStore.run(scope, () => requestStore.run(ctx, () => fn(request, { params: thenable(params) })));
+  let response;
+  try {
+    response = await ACTION_STORE.run(apiActionCtx, () =>
+      revalidateStore.run(scope, () =>
+        requestStore.run(ctx, () => fn(request, { params: thenable(params) })),
+      ),
+    );
+  } catch (e) {
+    const c = classify(e);
+    if (c.status === 307 || c.status === 308) {
+      const h = new Headers({ location: c.location || '/', 'cache-control': 'no-store' });
+      for (const sc of apiActionCtx.setCookies) h.append('set-cookie', sc);
+      response = new Response(null, { status: c.status, headers: h });
+    } else if (c.status === 404 || c.status === 403 || c.status === 401) {
+      const h = new Headers({ 'cache-control': 'no-store' });
+      for (const sc of apiActionCtx.setCookies) h.append('set-cookie', sc);
+      response = new Response(FALLBACK_LABEL[c.status] || '', { status: c.status, headers: h });
+    } else {
+      throw e;
+    }
+  }
   await flushRevalidate(scope);
   if (!(response instanceof Response)) {
     response = response === undefined || response === null
       ? new Response(null, { status: 204 })
       : Response.json(response);
+  }
+  if (apiActionCtx.setCookies.length > 0) {
+    const merged = new Headers(response.headers);
+    for (const sc of apiActionCtx.setCookies) merged.append('set-cookie', sc);
+    response = new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: merged,
+    });
   }
   await sendResponse(res, response, method === 'HEAD');
   for (const task of scope.after) {
@@ -474,12 +526,8 @@ async function handleMiddleware(req, res) {
   const fn = typeof mod.middleware === 'function' ? mod.middleware : typeof mod.default === 'function' ? mod.default : null;
   if (!fn) return sendJSON(res, 200, { action: 'error', error: 'the middleware module exports no middleware function' });
   const request = new Request(body.url, { method: body.method || 'GET', headers: new Headers(body.headers || []) });
-  request.nextUrl = new URL(body.url);
-  request.cookies = {
-    get: (name) => { const v = parseCookies(request.headers.get('cookie')).get(name); return v === undefined ? undefined : { name, value: v }; },
-    has: (name) => parseCookies(request.headers.get('cookie')).has(name),
-    getAll: () => [...parseCookies(request.headers.get('cookie'))].map(([name, value]) => ({ name, value })),
-  };
+  request.nextUrl = makeNextUrl(body.url);
+  request.cookies = makeRequestCookies(request.headers.get('cookie'));
   let result;
   try {
     result = await fn(request, { waitUntil() {} });
@@ -688,7 +736,22 @@ function decodeSealedValue(v) {
     if (typeof v.$ === 'string') {
       if (v.$ === 'u') return undefined;
       if (v.$ === 'n') return BigInt(v.v);
-      if (v.$ === 'd') return new Date(v.v);
+      if (v.$ === 'd') return v.v === null ? new Date(NaN) : new Date(v.v);
+      if (v.$ === 'r') return new RegExp(v.s, v.f);
+      if (v.$ === 'url') return new URL(v.v);
+      if (v.$ === 'sp') return new URLSearchParams(v.v);
+      if (v.$ === 'm') return new Map(v.v.map(([ek, ev]) => [decodeSealedValue(ek), decodeSealedValue(ev)]));
+      if (v.$ === 's') return new Set(v.v.map(decodeSealedValue));
+      if (v.$ === 'e') {
+        const err = new Error(v.m || '');
+        if (v.n) err.name = v.n;
+        if (v.p) for (const k of Object.keys(v.p)) err[k] = decodeSealedValue(v.p[k]);
+        return err;
+      }
+      if (v.$ === 'tm') {
+        const T = globalThis.Temporal && globalThis.Temporal[v.t];
+        return T && typeof T.from === 'function' ? T.from(v.v) : v.v;
+      }
       if (v.$ === 'o') {
         const out = {};
         for (const k of Object.keys(v.v)) out[k] = decodeSealedValue(v.v[k]);

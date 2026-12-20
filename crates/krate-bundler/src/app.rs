@@ -2116,11 +2116,14 @@ fn compile_page(
     let _ = island_id;
     // Environment reads the defines left (KR8310), in the client and
     // static modules that reach the browser or the static HTML. On a page
-    // rendered per request only the modules its client code reaches do.
+    // rendered per request only `"client"` modules reach the browser.
     for (i, m) in set.modules().iter().enumerate() {
+        let cls = component_class(m.path, m.source);
         if m.path.contains("/node_modules/")
-            || !matches!(component_class(m.path, m.source), "client" | "static")
-            || ((server_only || request_time) && !reached.modules.contains(&i))
+            || !matches!(cls, "client" | "static")
+            || ((server_only || request_time) && (cls != "client" || !reached.modules.contains(&i)))
+            || m.source.contains("\"server-only\"")
+            || m.source.contains("'server-only'")
         {
             continue;
         }

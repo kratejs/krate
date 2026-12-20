@@ -237,6 +237,7 @@ async fn generate(req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> 
             a
         },
         importer: req.cwd.join("package.json").to_string_lossy().into_owned(),
+        platform: req.platform,
         self_resolve: req.self_resolve.clone(),
         external_packages: req.external_packages.clone(),
     };
@@ -565,6 +566,7 @@ struct KratePlugin {
     external_packages: Option<Vec<String>>,
     /// Where aliased packages resolve from.
     importer: String,
+    platform: Platform,
     errors: Arc<std::sync::Mutex<Vec<Diagnostic>>>,
     virtual_modules: BTreeMap<String, ArcStr>,
     transform: Option<Arc<dyn SourceTransform>>,
@@ -722,6 +724,16 @@ impl Plugin for KratePlugin {
         if self.virtual_modules.contains_key(spec) {
             return Ok(Some(HookResolveIdOutput::from_id(spec)));
         }
+        // Marker packages in Node server/API/prerender bundles: Go treats
+        // `server-only` (and `client-only`) as empty no-op modules on the
+        // server so unbundled Node loads without `--conditions=react-server`
+        // do not throw "This module cannot be imported from a Client Component".
+        if self.platform == Platform::Node && matches!(spec, "server-only" | "client-only") {
+            return Ok(Some(HookResolveIdOutput::from_id("\0krate:empty-marker")));
+        }
+        if self.platform == Platform::Node && krate_frontend::resolve::is_node_builtin(spec) {
+            return Ok(Some(external(spec)));
+        }
         if std::path::Path::new(spec).is_absolute() && aliased.is_some() {
             return Ok(Some(self.tag(context.as_deref(), spec.to_owned())));
         }
@@ -755,20 +767,35 @@ impl Plugin for KratePlugin {
                     // extensionless relative imports) cannot be loaded raw by
                     // Node; bundle them instead of marking them external.
                     let from = importer_path.unwrap_or(&self.importer).to_owned();
-                    let opts = rolldown::plugin::PluginContextResolveOptions {
+                    let make_opts = || rolldown::plugin::PluginContextResolveOptions {
                         import_kind: args.kind,
                         skip_self: true,
                         ..Default::default()
                     };
-                    if let Ok(Ok(r)) = ctx.resolve(spec, Some(&from), Some(opts)).await
+                    if let Ok(Ok(r)) = ctx.resolve(spec, Some(&from), Some(make_opts())).await
                         && !r.external.is_external()
-                        && is_ts_or_jsx_path(r.id.as_str())
                     {
                         let path = r.id.to_string();
-                        if let Some(out) = self.served(&path) {
-                            return Ok(Some(out));
+                        if is_ts_or_jsx_path(&path) {
+                            if let Some(out) = self.served(&path) {
+                                return Ok(Some(out));
+                            }
+                            return Ok(Some(HookResolveIdOutput::from_resolved_id(r)));
                         }
-                        return Ok(Some(HookResolveIdOutput::from_resolved_id(r)));
+                        // Non-hoisted pnpm transitive dependencies of bundled
+                        // workspace packages (e.g. `@aws-sdk/client-s3` or
+                        // `@fastpkg/image` inside `packages/storage`) cannot be
+                        // resolved from the app's output directory at runtime.
+                        // Emit their resolved file:// URL so Node loads them
+                        // directly from their store path (preserving native addons).
+                        if importer_path.is_some_and(|imp| imp != self.importer)
+                            && ctx
+                                .resolve(spec, Some(&self.importer), Some(make_opts()))
+                                .await
+                                .is_ok_and(|res| res.is_err())
+                        {
+                            return Ok(Some(external(&path_to_file_url(&path))));
+                        }
                     }
                     return Ok(Some(external(spec)));
                 }
@@ -818,6 +845,13 @@ impl Plugin for KratePlugin {
     }
 
     async fn load(&self, _ctx: SharedLoadPluginContext, args: &HookLoadArgs<'_>) -> HookLoadReturn {
+        if args.id == "\0krate:empty-marker" {
+            return Ok(Some(HookLoadOutput {
+                code: ArcStr::from("export {};\n"),
+                module_type: Some(ModuleType::Js),
+                ..Default::default()
+            }));
+        }
         if let Some(code) = self
             .virtual_modules
             .get(args.id)
@@ -885,6 +919,34 @@ impl Plugin for KratePlugin {
             Some(Err(diags)) => Err(self.record_transform_errors(path, diags)),
         }
     }
+}
+
+fn path_to_file_url(path: &str) -> String {
+    let clean = path.split(['?', '#']).next().unwrap_or(path);
+    let mut out = String::from("file://");
+    let normalized = clean.replace('\\', "/");
+    if !normalized.starts_with('/') {
+        out.push('/');
+    }
+    for b in normalized.bytes() {
+        match b {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'/'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'~'
+            | b':'
+            | b'@' => out.push(b as char),
+            _ => {
+                use std::fmt::Write;
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+    }
+    out
 }
 
 fn is_ts_or_jsx_path(path: &str) -> bool {

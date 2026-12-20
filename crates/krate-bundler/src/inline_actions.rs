@@ -686,14 +686,32 @@ function encode(v, where, seen) {
   }
   if (v === undefined) return { $: "u" };
   if (typeof v === "bigint") return { $: "n", v: v.toString() };
-  if (v instanceof Date) return { $: "d", v: v.toISOString() };
+  if (v instanceof Date) return { $: "d", v: Number.isNaN(v.getTime()) ? null : v.toISOString() };
+  if (v instanceof RegExp) return { $: "r", s: v.source, f: v.flags };
+  if (v instanceof URL) return { $: "url", v: v.href };
+  if (v instanceof URLSearchParams) return { $: "sp", v: v.toString() };
+  if (v instanceof String || v instanceof Number || v instanceof Boolean) return encode(v.valueOf(), where, seen);
   if (typeof v === "function" || typeof v === "symbol") throw new TypeError(where + ", which is " + describe(v));
   if (seen.has(v)) throw new TypeError(where + ", which is circular");
   seen.add(v);
   try {
+    if (v instanceof Error) {
+      const p = {};
+      for (const k of Object.keys(v)) p[k] = encode(v[k], where + "." + k, seen);
+      return { $: "e", n: v.name || "Error", m: v.message || "", p };
+    }
+    if (v instanceof Map) return { $: "m", v: [...v.entries()].map(([ek, ev], i) => [encode(ek, where + ".key[" + i + "]", seen), encode(ev, where + ".val[" + i + "]", seen)]) };
+    if (v instanceof Set) return { $: "s", v: [...v.values()].map((x, i) => encode(x, where + "[" + i + "]", seen)) };
+    const tag = v[Symbol.toStringTag];
+    if (typeof tag === "string" && tag.startsWith("Temporal.") && typeof v.toString === "function") {
+      return { $: "tm", t: tag.slice(9), v: v.toString() };
+    }
     if (Array.isArray(v)) return v.map((x, i) => encode(x, where + "[" + i + "]", seen));
     const proto = Object.getPrototypeOf(v);
-    if (proto !== Object.prototype && proto !== null) throw new TypeError(where + ", which is " + describe(v));
+    if (proto !== Object.prototype && proto !== null) {
+      if (typeof v.toJSON === "function") return encode(v.toJSON(), where, seen);
+      throw new TypeError(where + ", which is " + describe(v));
+    }
     const out = {};
     for (const k of Object.keys(v)) out[k] = encode(v[k], where + "." + k, seen);
     return Object.prototype.hasOwnProperty.call(out, "$") ? { $: "o", v: out } : out;

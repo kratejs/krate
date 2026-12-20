@@ -1285,10 +1285,18 @@ async fn proxy_api(
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("localhost");
+    let scheme = ctx
+        .headers
+        .get("x-forwarded-proto")
+        .and_then(|h| h.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .map(str::trim)
+        .filter(|s| s.eq_ignore_ascii_case("https"))
+        .map_or("http", |_| "https");
     let url = if ctx.query.is_empty() {
-        format!("http://{host}{}", ctx.path)
+        format!("{scheme}://{host}{}", ctx.path)
     } else {
-        format!("http://{host}{}?{}", ctx.path, ctx.query)
+        format!("{scheme}://{host}{}?{}", ctx.path, ctx.query)
     };
     let params: serde_json::Map<String, serde_json::Value> =
         params.into_iter().map(|(k, v)| (k, v.into())).collect();

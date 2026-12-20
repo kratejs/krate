@@ -21,15 +21,26 @@ function refuse(path, what, hint) {
   return new Error(`[KR8018] ${what} cannot be passed from a server component to a client island${where}. ${hint}`);
 }
 
-function check(v, path, seen = new Set()) {
-  if (v === null || v === undefined) return;
+const TYPED_ARRAYS = new Set([
+  'Int8Array', 'Uint8Array', 'Uint8ClampedArray',
+  'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array',
+  'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array',
+  'Float16Array',
+]);
+
+function encode(v, path, seen = new Set()) {
+  if (v === null || v === undefined) return v;
   switch (typeof v) {
     case 'string':
     case 'boolean':
-      return;
+      return v;
     case 'number':
-      if (!Number.isFinite(v)) throw refuse(path, String(v), 'Pass a finite number, or a string.');
-      return;
+      if (Number.isNaN(v)) return { $k: 'N', v: 'NaN' };
+      if (!Number.isFinite(v)) return { $k: 'N', v: v > 0 ? 'Infinity' : '-Infinity' };
+      if (Object.is(v, -0)) return { $k: 'N', v: '-0' };
+      return v;
+    case 'bigint':
+      return { $k: 'B', v: v.toString() };
     case 'function':
       throw refuse(path, 'A function', 'Event handlers and callbacks belong to client components: define them inside the island.');
     case 'object':
@@ -37,20 +48,87 @@ function check(v, path, seen = new Set()) {
     default:
       throw refuse(path, `A ${typeof v}`, 'Pass plain data: strings, numbers, booleans, null, arrays and plain objects.');
   }
+  if (v instanceof Date) {
+    return { $k: 'D', v: Number.isNaN(v.getTime()) ? null : v.toISOString() };
+  }
+  if (v instanceof RegExp) {
+    return { $k: 'R', s: v.source, f: v.flags };
+  }
+  if (v instanceof URL) {
+    return { $k: 'U', v: v.href };
+  }
+  if (v instanceof URLSearchParams) {
+    return { $k: 'P', v: v.toString() };
+  }
+  if (v instanceof String || v instanceof Number || v instanceof Boolean) {
+    return encode(v.valueOf(), path, seen);
+  }
   if (seen.has(v)) throw refuse(path, 'A circular structure', 'Pass a tree of plain data.');
   seen.add(v);
-  if (Array.isArray(v)) {
-    for (let i = 0; i < v.length; i++) check(v[i], `${path}[${i}]`, seen);
+  try {
+    if (v instanceof Error) {
+      const props = {};
+      for (const k of Object.keys(v)) {
+        props[k] = encode(v[k], path ? `${path}.${k}` : k, seen);
+      }
+      const out = { $k: 'E', n: v.name || 'Error', m: v.message || '' };
+      if (Object.keys(props).length) out.p = props;
+      if (v.cause !== undefined) out.c = encode(v.cause, path ? `${path}.cause` : 'cause', seen);
+      return out;
+    }
+    if (v instanceof Map) {
+      const entries = [];
+      let i = 0;
+      for (const [ek, ev] of v.entries()) {
+        entries.push([encode(ek, `${path}.key[${i}]`, seen), encode(ev, `${path}.val[${i}]`, seen)]);
+        i++;
+      }
+      return { $k: 'M', v: entries };
+    }
+    if (v instanceof Set) {
+      const vals = [];
+      let i = 0;
+      for (const sv of v.values()) {
+        vals.push(encode(sv, `${path}[${i}]`, seen));
+        i++;
+      }
+      return { $k: 'S', v: vals };
+    }
+    if (ArrayBuffer.isView(v)) {
+      const ctor = v.constructor && v.constructor.name;
+      if (ctor && TYPED_ARRAYS.has(ctor)) {
+        const arr = ctor === 'BigInt64Array' || ctor === 'BigUint64Array'
+          ? Array.from(v, (x) => x.toString())
+          : Array.from(v);
+        return { $k: 'T', t: ctor, v: arr };
+      }
+    }
+    const tag = v[Symbol.toStringTag];
+    if (typeof tag === 'string' && tag.startsWith('Temporal.') && typeof v.toString === 'function') {
+      return { $k: 'Tm', t: tag.slice('Temporal.'.length), v: v.toString() };
+    }
+    if (Array.isArray(v)) {
+      return v.map((item, i) => encode(item, `${path}[${i}]`, seen));
+    }
+    const proto = Object.getPrototypeOf(v);
+    if (proto !== Object.prototype && proto !== null) {
+      if (typeof v.toJSON === 'function') {
+        return encode(v.toJSON(), path, seen);
+      }
+      const name = (proto && proto.constructor && proto.constructor.name) || 'An object with a prototype';
+      throw refuse(path, name, 'Pass plain data: convert it to a string, number or plain object first.');
+    }
+    const out = {};
+    for (const k of Object.keys(v)) {
+      out[k] = encode(v[k], path ? `${path}.${k}` : k, seen);
+    }
+    if (Object.prototype.hasOwnProperty.call(out, '$k')) {
+      return { $k: 'O', v: out };
+    }
+    return out;
+  } finally {
     seen.delete(v);
-    return;
   }
-  const proto = Object.getPrototypeOf(v);
-  if (proto !== Object.prototype && proto !== null) {
-    const name = (proto && proto.constructor && proto.constructor.name) || 'An object with a prototype';
-    throw refuse(path, name, 'Pass plain data: convert it to a string, number or plain object first.');
-  }
-  for (const k of Object.keys(v)) check(v[k], path ? `${path}.${k}` : k, seen);
-  seen.delete(v);
 }
 
 /** JSON for a quoted attribute: "<", ">", "&" and line separators as \u escapes, '"' as &quot;. */
@@ -208,8 +286,9 @@ export function island(id, tier, props, schedule, children, parts) {
   const slots = [];
   if (tier !== 'krate') takeSlots(cap, slots);
   // The root's props by their names, the bindings the island reads by theirs.
-  for (const k of Object.keys(cap)) check(cap[k], k === '__props' ? '' : k);
-  const head = { t: tier, c: cap };
+  const encodedCap = {};
+  for (const k of Object.keys(cap)) encodedCap[k] = encode(cap[k], k === '__props' ? '' : k);
+  const head = { t: tier, c: encodedCap };
   if (schedule) head.s = schedule;
   const safe = String(id).replace(/[^0-9a-f]/g, '');
   const keyAttr = key == null ? '' : ` data-key="${String(key).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')}"`;

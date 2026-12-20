@@ -549,7 +549,7 @@ pub(crate) fn client_entry(
     spa: bool,
 ) -> String {
     let mut out = String::from(
-        "import { createSignal, el, hydrateRoot, krateHydrateIds, provide } from \"krate:client\";\nimport { krateProps, setIslandEntries, startHost } from \"krate:islands\";\nimport { krateContext, scopeOf } from \"krate:context-keys\";\n",
+        "import { createSignal, el, hydrateRoot, krateHydrateIds, provide } from \"krate:client\";\nimport { krateProps, parseCap, setIslandEntries, startHost } from \"krate:islands\";\nimport { krateContext, scopeOf } from \"krate:context-keys\";\n",
     );
     // A Krate island in a slot of a Preact island gets the context the
     // Preact tree provides there, as its own keyed contexts, following it.
@@ -578,7 +578,7 @@ pub(crate) fn client_entry(
         "{\n"
     });
     out.push_str(&format!(
-        "setIslandEntries({{ {} }});\nfor (const host of document.querySelectorAll('krate-island[data-krate-cap]')) {{\n  if (host.parentElement && host.parentElement.closest('krate-island')) continue;\n  const d = JSON.parse(host.getAttribute('data-krate-cap'));\n  startHost(host.getAttribute('data-island'), d.t, () => (d.t === 'krate' ? d : d.c), host, d.s);\n}}\n",
+        "setIslandEntries({{ {} }});\nfor (const host of document.querySelectorAll('krate-island[data-krate-cap]')) {{\n  if (host.parentElement && host.parentElement.closest('krate-island')) continue;\n  const d = parseCap(host.getAttribute('data-krate-cap'));\n  startHost(host.getAttribute('data-island'), d.t, () => (d.t === 'krate' ? d : d.c), host, d.s);\n}}\n",
         loaders.join(", ")
     ));
     if spa {
@@ -1613,6 +1613,83 @@ fn w5a_client_element_is_placed_once_in_preact_slot() {
     assert!(
         std::process::Command::new("node")
             .args(["-e", &script])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+#[test]
+fn island_cap_round_trips_rich_js_types() {
+    if !node_available() {
+        return;
+    }
+    let server = include_str!("js/islands-server.js").replace(
+        "import { jsx } from '@krate/runtime/server';",
+        "const jsx = (type, props) => ({type, props});",
+    );
+    let client = include_str!("js/islands.js");
+    let dec_start = client.find("const ERR_CTORS").unwrap();
+    let dec_end = client[dec_start..].find("function nested(").unwrap() + dec_start;
+    let decoder =
+        client[dec_start..dec_end].replace("export function parseCap", "function parseCap");
+    let test = r#"
+        class BotsApiError extends Error {
+          constructor(msg, status) {
+            super(msg);
+            this.name = 'BotsApiError';
+            this.status = status;
+          }
+        }
+        class CustomDTO {
+          toJSON() { return { ok: true }; }
+        }
+        const fakeTemporal = { [Symbol.toStringTag]: 'Temporal.PlainDate', toString: () => '2026-12-20' };
+        const payload = {
+          onboardedAt: new Date('2026-01-02T03:04:05.000Z'),
+          invalidDate: new Date(NaN),
+          error: new BotsApiError('upstream down', 503),
+          re: /foo\d+/gi,
+          url: new URL('https://bygenesis.xyz/templates?a=1'),
+          sp: new URLSearchParams('x=1&y=2'),
+          map: new Map([['k', new Date('2025-05-06T00:00:00.000Z')]]),
+          set: new Set([1, 'two']),
+          big: 12345678901234567890n,
+          bytes: new Uint8Array([1, 2, 255]),
+          boxedStr: new String('hello'),
+          specialNum: NaN,
+          dto: new CustomDTO(),
+          temporal: fakeTemporal,
+          escaped: { $k: 'D', v: 'literal' },
+        };
+        const host = island('abc', 'preact', { __props: payload }).props.children(null);
+        const m = host.__raw.match(/data-krate-cap="([^"]+)"/);
+        if (!m) throw Error('missing cap attr');
+        const raw = m[1].replace(/&quot;/g, '"');
+        const out = parseCap(raw).c.__props;
+        if (!(out.onboardedAt instanceof Date) || out.onboardedAt.toISOString() !== '2026-01-02T03:04:05.000Z') throw Error('Date');
+        if (!(out.invalidDate instanceof Date) || !Number.isNaN(out.invalidDate.getTime())) throw Error('invalid Date');
+        if (!(out.error instanceof Error) || out.error.name !== 'BotsApiError' || out.error.message !== 'upstream down' || out.error.status !== 503) throw Error('Error subclass');
+        if (!(out.re instanceof RegExp) || out.re.source !== 'foo\\d+' || out.re.flags !== 'gi') throw Error('RegExp');
+        if (!(out.url instanceof URL) || out.url.href !== 'https://bygenesis.xyz/templates?a=1') throw Error('URL');
+        if (!(out.sp instanceof URLSearchParams) || out.sp.get('y') !== '2') throw Error('URLSearchParams');
+        if (!(out.map instanceof Map) || !(out.map.get('k') instanceof Date)) throw Error('Map');
+        if (!(out.set instanceof Set) || !out.set.has('two')) throw Error('Set');
+        if (out.big !== 12345678901234567890n) throw Error('BigInt');
+        if (!(out.bytes instanceof Uint8Array) || out.bytes[2] !== 255) throw Error('Uint8Array');
+        if (out.boxedStr !== 'hello') throw Error('boxed String');
+        if (!Number.isNaN(out.specialNum)) throw Error('NaN');
+        if (out.dto.ok !== true) throw Error('toJSON');
+        if (out.temporal !== '2026-12-20' && String(out.temporal) !== '2026-12-20') throw Error('Temporal');
+        if (out.escaped.$k !== 'D' || out.escaped.v !== 'literal') throw Error('$k escape');
+    "#;
+    assert!(
+        std::process::Command::new("node")
+            .args([
+                "--input-type=module",
+                "-e",
+                &format!("{server}\n{decoder}\n{test}")
+            ])
             .status()
             .unwrap()
             .success()

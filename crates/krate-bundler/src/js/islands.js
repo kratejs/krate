@@ -86,6 +86,69 @@ function start(id, tier, props, node, schedule) {
   } else mount();
 }
 
+const ERR_CTORS = {
+  Error,
+  EvalError,
+  RangeError,
+  ReferenceError,
+  SyntaxError,
+  TypeError,
+  URIError,
+};
+
+function decodeValue(v) {
+  if (v === null || typeof v !== 'object') return v;
+  if (Array.isArray(v)) return v.map(decodeValue);
+  if (typeof v.$k === 'string') {
+    switch (v.$k) {
+      case 'D': return v.v === null ? new Date(NaN) : new Date(v.v);
+      case 'N': return v.v === 'NaN' ? NaN : v.v === 'Infinity' ? Infinity : v.v === '-Infinity' ? -Infinity : -0;
+      case 'B': return BigInt(v.v);
+      case 'R': return new RegExp(v.s, v.f);
+      case 'U': return new URL(v.v);
+      case 'P': return new URLSearchParams(v.v);
+      case 'M': return new Map(v.v.map(([ek, ev]) => [decodeValue(ek), decodeValue(ev)]));
+      case 'S': return new Set(v.v.map(decodeValue));
+      case 'E': {
+        const Ctor = ERR_CTORS[v.n] || Error;
+        const err = new Ctor(v.m);
+        if (v.n) err.name = v.n;
+        if (v.p) {
+          for (const k of Object.keys(v.p)) err[k] = decodeValue(v.p[k]);
+        }
+        if ('c' in v) err.cause = decodeValue(v.c);
+        return err;
+      }
+      case 'T': {
+        const Ctor = globalThis[v.t];
+        if (typeof Ctor === 'function') {
+          return new Ctor(v.t === 'BigInt64Array' || v.t === 'BigUint64Array' ? v.v.map(BigInt) : v.v);
+        }
+        return v.v;
+      }
+      case 'Tm': {
+        const T = globalThis.Temporal && globalThis.Temporal[v.t];
+        return T && typeof T.from === 'function' ? T.from(v.v) : v.v;
+      }
+      case 'O': {
+        const out = {};
+        for (const k of Object.keys(v.v)) out[k] = decodeValue(v.v[k]);
+        return out;
+      }
+    }
+  }
+  const out = {};
+  for (const k of Object.keys(v)) out[k] = decodeValue(v[k]);
+  return out;
+}
+
+/** Parses a `data-krate-cap` attribute, reviving Dates, Errors, Maps, etc. */
+export function parseCap(raw) {
+  const d = JSON.parse(raw);
+  if (d && typeof d === 'object' && 'c' in d) d.c = decodeValue(d.c);
+  return d;
+}
+
 /**
  * Starts the islands in the slots of a Preact or React island host (the
  * server parts of a server component's client island), once it mounted:
@@ -96,7 +159,7 @@ function nested(node) {
   for (const h of node.querySelectorAll('krate-island[data-krate-cap]')) {
     if (h.__krateStarted || h.parentElement.closest('krate-island') !== node) continue;
     h.__krateStarted = true;
-    const d = JSON.parse(h.getAttribute('data-krate-cap'));
+    const d = parseCap(h.getAttribute('data-krate-cap'));
     start(h.getAttribute('data-island'), d.t, () => (d.t === 'krate' ? d : d.c), h, d.s);
   }
 }
@@ -182,7 +245,7 @@ export function slot(host, part) {
       for (const h of el.querySelectorAll('krate-island[data-krate-cap]')) {
         if (h.parentElement.closest('krate-island, krate-children') !== el) continue;
         const text = h.getAttribute('data-krate-cap');
-        const d = JSON.parse(text);
+        const d = parseCap(text);
         const props = d.t === 'krate' ? d : d.c;
         if (!mine.has(h)) {
           mine.add(h);

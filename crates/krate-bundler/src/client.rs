@@ -744,6 +744,7 @@ impl ClientCompiler {
             .unwrap_or(source);
         let source = crate::defines::apply(path, &source, &self.defines).unwrap_or(source);
         let source = with_global_imports(path, &source, &self.host_globals).unwrap_or(source);
+        let source = strip_tier_decorators(path, &source).unwrap_or(source);
         let source = self.scenes(path, &source).unwrap_or(source);
         let source = crate::decorators::lower(path, &source).unwrap_or(source);
         let source = if let Some((lowered, css, nojs)) =
@@ -2014,8 +2015,10 @@ impl StyleTransform {
         }
         if !path.ends_with(".css") {
             if !Self::is_source(path) {
-                return None;
+                return strip_tier_decorators(path, source).map(Ok);
             }
+            let stripped = strip_tier_decorators(path, source);
+            let source = stripped.as_deref().unwrap_or(source);
             // Inline server actions are the runtime's proxies in islands;
             // one that captures component values cannot be sealed there.
             if let Some(reg) = self.compiler.tiers.actions() {
@@ -2034,7 +2037,7 @@ impl StyleTransform {
             // as the client compile provides them.
             return match with_builtin_imports(path, code) {
                 Some(out) => Some(Ok(out)),
-                None => proxied.map(Ok),
+                None => proxied.or(stripped).map(Ok),
             };
         }
         let sheet = self.compiler.stylesheet(path)?;
@@ -2074,7 +2077,8 @@ impl SourceTransform for ServerTransform {
         if path.split(['/', '\\']).any(|c| c == "node_modules")
             || !krate_ir::modules::is_source_path(path)
         {
-            return style.keyed(path, source, None);
+            let stripped = strip_tier_decorators(path, source);
+            return style.keyed(path, source, stripped.map(Ok));
         }
         let defined = crate::defines::apply(path, source, &self.compiler.defines);
         let code = defined.as_deref().unwrap_or(source);
@@ -2084,6 +2088,14 @@ impl SourceTransform for ServerTransform {
         };
         style.keyed(path, sealed.as_deref().unwrap_or(original), out)
     }
+}
+
+fn strip_tier_decorators(path: &str, source: &str) -> Option<String> {
+    if !source.contains('@') || !krate_ir::modules::is_source_path(path) {
+        return None;
+    }
+    let scan = krate_jseval::tiers::scan_tiers(Path::new(path), source)?;
+    (scan.source != source).then_some(scan.source)
 }
 
 /// The runtime names a set of compiled modules needs, with the helpers'.

@@ -1615,10 +1615,15 @@ impl Drop for Refresh {
 fn request_time_page(out: &Path, b: &Built) -> Option<Arc<Page>> {
     let mode = Mode::parse(&b.mode)?;
     let bundle = b.server_bundle.as_ref()?;
-    let route = if b.path == "/" {
+    let raw = if b.template || b.pattern.contains('[') {
+        b.pattern.as_str()
+    } else {
+        b.path.as_str()
+    };
+    let route = if raw == "/" {
         "/".to_owned()
     } else {
-        format!("{}/", b.path.trim_end_matches('/'))
+        format!("{}/", raw.trim_end_matches('/'))
     };
     Some(Arc::new(Page {
         pattern: RoutePattern::parse(&route),

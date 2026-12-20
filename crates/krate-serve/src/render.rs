@@ -75,10 +75,17 @@ impl PageRequest {
             .get(header::HOST)
             .and_then(|h| h.to_str().ok())
             .unwrap_or("localhost");
+        let scheme = headers
+            .get("x-forwarded-proto")
+            .and_then(|h| h.to_str().ok())
+            .and_then(|v| v.split(',').next())
+            .map(str::trim)
+            .filter(|s| s.eq_ignore_ascii_case("https"))
+            .map_or("http", |_| "https");
         let url = if query.is_empty() {
-            format!("http://{host}{path}")
+            format!("{scheme}://{host}{path}")
         } else {
-            format!("http://{host}{path}?{query}")
+            format!("{scheme}://{host}{path}?{query}")
         };
         PageRequest {
             method: method.clone(),

@@ -224,7 +224,11 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         let path = e.path();
         if path.is_dir() {
             // Parallel route slots (@name) render inside their layout.
-            if name.starts_with('@') || name.starts_with('.') || name == "node_modules" {
+            // Keep `.well-known` for RFC 8615 routes (e.g. security.txt).
+            if name.starts_with('@')
+                || (name.starts_with('.') && name != ".well-known")
+                || name == "node_modules"
+            {
                 continue;
             }
             walk(&path, out);
