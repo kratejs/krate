@@ -109,6 +109,41 @@ function decodeValue(v) {
       case 'P': return new URLSearchParams(v.v);
       case 'M': return new Map(v.v.map(([ek, ev]) => [decodeValue(ek), decodeValue(ev)]));
       case 'S': return new Set(v.v.map(decodeValue));
+      case 'A': {
+        const bound = Array.isArray(v.b) ? v.b : [];
+        const base = v.u ? v.u.split('?')[0] : `/__krate/action/${v.id}`;
+        const fn = async (...args) => {
+          const all = [...bound, ...args];
+          const last = all.length ? all[all.length - 1] : null;
+          let res;
+          if (typeof FormData !== 'undefined' && last instanceof FormData) {
+            const fd = new FormData();
+            last.forEach((val, key) => fd.append(key, val));
+            if (all.length > 1) fd.append('__krate_args', JSON.stringify(all.slice(0, -1)));
+            res = await fetch(base, { method: 'POST', body: fd, headers: { 'x-krate-action': '1' } });
+          } else {
+            res = await fetch(base, {
+              method: 'POST',
+              body: JSON.stringify({ args: all }),
+              headers: { 'content-type': 'application/json', 'x-krate-action': '1' },
+            });
+          }
+          const env = await res.json();
+          if (env && env.redirect) {
+            window.location.assign(env.redirect);
+            return;
+          }
+          if (!env || !env.ok) {
+            throw new Error((env && env.error && (env.error.message || env.error)) || `Action failed (${res.status})`);
+          }
+          return env.result;
+        };
+        fn.actionUrl = v.u || base;
+        fn.$$krateAction = v.id;
+        fn.$$krateBound = bound;
+        fn.$$krateFormURL = fn.actionUrl;
+        return fn;
+      }
       case 'E': {
         const Ctor = ERR_CTORS[v.n] || Error;
         const err = new Ctor(v.m);

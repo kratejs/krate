@@ -604,8 +604,9 @@ impl DevSession {
         let routes = self.routes();
         for r in routes.iter().filter(|r| r.kind == PageKind::Status(code)) {
             let dir = r.pattern.trim_end_matches('/');
-            let inside = dir.is_empty() || norm == dir || norm.starts_with(&format!("{dir}/"));
-            if inside && best.is_none_or(|b| b.pattern.len() < r.pattern.len()) {
+            if status_dir_matches(dir, &norm)
+                && best.is_none_or(|b| b.pattern.len() < r.pattern.len())
+            {
                 best = Some(r);
             }
         }
@@ -1521,6 +1522,32 @@ pub fn match_pattern(pattern: &str, path: &str) -> Option<crate::routes::Params>
         }
     }
     (parts.len() == segs.len()).then(|| crate::routes::page_params(pattern, path))
+}
+
+/// Reports whether a status-page directory pattern (e.g. `""`, `"/templates"`,
+/// `"/showcase/[id]"`) covers `path` (e.g. `"/showcase/x"`).
+fn status_dir_matches(dir: &str, path: &str) -> bool {
+    let dir = dir.trim_matches('/');
+    if dir.is_empty() {
+        return true;
+    }
+    let d_segs: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
+    let p_segs: Vec<&str> = path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    if p_segs.len() < d_segs.len() {
+        return false;
+    }
+    for (d, p) in d_segs.iter().zip(p_segs.iter()) {
+        if d.starts_with("[...") && d.ends_with(']') {
+            return true;
+        }
+        if d.starts_with('[') && d.ends_with(']') {
+            continue;
+        }
+        if d != p {
+            return false;
+        }
+    }
+    true
 }
 
 /// A bundle name for a page: its source and, for a param page, its path.

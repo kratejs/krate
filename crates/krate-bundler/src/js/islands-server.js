@@ -42,6 +42,14 @@ function encode(v, path, seen = new Set()) {
     case 'bigint':
       return { $k: 'B', v: v.toString() };
     case 'function':
+      if (typeof v.$$krateAction === 'string' && v.$$krateAction) {
+        return {
+          $k: 'A',
+          id: v.$$krateAction,
+          u: typeof v.actionUrl === 'string' ? v.actionUrl : '',
+          b: Array.isArray(v.$$krateBound) ? v.$$krateBound : [],
+        };
+      }
       throw refuse(path, 'A function', 'Event handlers and callbacks belong to client components: define them inside the island.');
     case 'object':
       break;

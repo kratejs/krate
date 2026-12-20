@@ -491,10 +491,7 @@ impl Site for BuiltSite {
         self.status
             .iter()
             .filter(|(c, _, _)| *c == code)
-            .find(|(_, dir, _)| {
-                let d = dir.trim_end_matches('/');
-                d.is_empty() || path == d || path.starts_with(&format!("{d}/"))
-            })
+            .find(|(_, dir, _)| status_dir_matches(dir.trim_end_matches('/'), path))
             .map(|(_, _, f)| f.clone())
             .or_else(|| {
                 let f = self.out.join(format!("{code}.html"));
@@ -518,6 +515,32 @@ impl Site for BuiltSite {
     fn doc_root(&self) -> Option<&Path> {
         Some(&self.out)
     }
+}
+
+/// Reports whether a status-page directory pattern (e.g. `""`, `"/templates"`,
+/// `"/showcase/[id]"`) covers `path` (e.g. `"/showcase/x"`).
+fn status_dir_matches(dir: &str, path: &str) -> bool {
+    let dir = dir.trim_matches('/');
+    if dir.is_empty() {
+        return true;
+    }
+    let d_segs: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
+    let p_segs: Vec<&str> = path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    if p_segs.len() < d_segs.len() {
+        return false;
+    }
+    for (d, p) in d_segs.iter().zip(p_segs.iter()) {
+        if d.starts_with("[...") && d.ends_with(']') {
+            return true;
+        }
+        if d.starts_with('[') && d.ends_with(']') {
+            continue;
+        }
+        if d != p {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]

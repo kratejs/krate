@@ -1899,12 +1899,17 @@ fn collect_api_routes(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The bundler's route for a URL path ("/" or "/about/").
+/// The bundler's route for a URL path ("/" or "/about/"). Status pages get
+/// a dedicated `__<code>` suffix so their server bundles never collide with
+/// normal pages at the same directory (e.g. `templates/index.tsx` vs
+/// `templates/404.tsx`, or `index.tsx` vs `404.tsx`).
 fn route_path(path: &str, kind: PageKind) -> String {
     let p = path.trim_matches('/');
     match (p.is_empty(), kind) {
-        (true, _) => "/".into(),
-        (false, _) => format!("/{p}/"),
+        (true, PageKind::Page) => "/".into(),
+        (false, PageKind::Page) => format!("/{p}/"),
+        (true, PageKind::Status(code)) => format!("/__{code}/"),
+        (false, PageKind::Status(code)) => format!("/{p}/__{code}/"),
     }
 }
 
