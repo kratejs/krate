@@ -1531,8 +1531,12 @@ impl Builder {
                 format!("{clean}-{n}")
             }
         };
-        for r in routes {
-            let info = page_module_info(&r.source);
+        use rayon::prelude::*;
+        let infos: Vec<_> = routes
+            .par_iter()
+            .map(|r| page_module_info(&r.source))
+            .collect();
+        for (r, info) in routes.iter().zip(infos) {
             let page =
                 |path: &str, slug: String, props: Option<String>, pattern: Option<String>| Page {
                     route: route_path(path, r.kind),

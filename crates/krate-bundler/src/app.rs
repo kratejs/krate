@@ -727,33 +727,20 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     };
 
     // Pages, in parallel; results in route order. A page whose inputs are
-    // unchanged comes from the cache, with its modules compiled again
-    // (from the module cache) for the client bundle.
+    // unchanged comes from the cache; unique modules across cache hits are
+    // precompiled once afterwards instead of repeating shared layout graphs
+    // per page.
     let hits = std::sync::atomic::AtomicUsize::new(0);
-    let mut compiled: Vec<CompiledPage> = pages
+    let mut hit_flags: Vec<bool> = Vec::with_capacity(pages.len());
+    let mut compiled: Vec<CompiledPage> = Vec::with_capacity(pages.len());
+    for (c, is_hit) in pages
         .par_iter()
         .map(|p| {
             if let Some(cache) = &cfg.cache
                 && let Some(c) = cache.page(p)
             {
-                for m in &c.modules {
-                    if let Ok(src) = compiler.read(m) {
-                        compiler.compile(m, &src);
-                    }
-                }
-                if let Some(server) = &c.server_islands {
-                    for island in &server.islands {
-                        if island.tier == Tier::Krate {
-                            compiler.compile(
-                                &crate::server_islands::island_module_path(island),
-                                &island.source,
-                            );
-                        }
-                    }
-                }
-                precompile_imports(&c.modules, &tiers, &compiler);
                 hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                return c;
+                return (c, true);
             }
             let c = compile_page(
                 p,
@@ -768,9 +755,43 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             {
                 cache.store_page(p, &c, &c.inputs.iter().cloned().collect());
             }
-            c
+            (c, false)
         })
-        .collect();
+        .collect::<Vec<_>>()
+    {
+        compiled.push(c);
+        hit_flags.push(is_hit);
+    }
+    let mut hit_modules: BTreeSet<String> = BTreeSet::new();
+    let mut hit_krate_islands: BTreeMap<String, String> = BTreeMap::new();
+    for (c, is_hit) in compiled.iter().zip(&hit_flags) {
+        if !*is_hit {
+            continue;
+        }
+        hit_modules.extend(c.modules.iter().cloned());
+        if let Some(server) = &c.server_islands {
+            for island in &server.islands {
+                if island.tier == Tier::Krate {
+                    hit_krate_islands
+                        .entry(crate::server_islands::island_module_path(island))
+                        .or_insert_with(|| island.source.clone());
+                }
+            }
+        }
+    }
+    if !hit_modules.is_empty() || !hit_krate_islands.is_empty() {
+        let mods: Vec<String> = hit_modules.into_iter().collect();
+        mods.par_iter().for_each(|m| {
+            if let Ok(src) = compiler.read(m) {
+                compiler.compile(m, &src);
+            }
+        });
+        let islands: Vec<(String, String)> = hit_krate_islands.into_iter().collect();
+        islands.par_iter().for_each(|(path, src)| {
+            compiler.compile(path, src);
+        });
+        precompile_imports(&mods, &tiers, &compiler);
+    }
     let cache_hits = hits.into_inner();
     let cache_misses = compiled.len() - cache_hits;
     // Async pages rendered at build time, with their islands' props.

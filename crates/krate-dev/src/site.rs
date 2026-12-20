@@ -1426,6 +1426,8 @@ impl Inner {
         let targets = tokio::task::spawn_blocking(move || session.all_targets())
             .await
             .unwrap_or_default();
+        let total = targets.len();
+        let mut built_count = 0usize;
         for chunk in targets.chunks(32) {
             loop {
                 let idle = self.last_request.lock().expect("last request").elapsed()
@@ -1444,8 +1446,11 @@ impl Inner {
                     .collect()
             };
             if pending.is_empty() {
+                built_count += chunk.len();
                 continue;
             }
+            let t0 = Instant::now();
+            let batch_len = pending.len();
             let session = self.session.clone();
             let (built_targets, results, digests) = tokio::task::spawn_blocking(move || {
                 let results = session.build_set(&pending);
@@ -1466,6 +1471,7 @@ impl Inner {
             })
             .await
             .unwrap_or_default();
+            let mut ok = 0usize;
             let mut e = self.entries.lock().expect("entries");
             for (t, r) in built_targets.into_iter().zip(results) {
                 if e.map.contains_key(&t.key) {
@@ -1473,6 +1479,7 @@ impl Inner {
                 }
                 let state = match r {
                     Ok(built) => {
+                        ok += 1;
                         let digests = built
                             .inputs
                             .iter()
@@ -1500,6 +1507,12 @@ impl Inner {
                     },
                 );
             }
+            drop(e);
+            built_count += batch_len;
+            println!(
+                "  warmed {ok}/{batch_len} pages ({built_count}/{total}) in {:.1?}",
+                t0.elapsed()
+            );
         }
     }
 
@@ -1788,6 +1801,9 @@ impl Site for DevSite {
         let e = self.0.entries.lock().expect("entries");
         let mut best: Option<(Arc<Page>, Params)> = None;
         for entry in e.map.values() {
+            if entry.target.route.kind != PageKind::Page {
+                continue;
+            }
             let State::Ready(r) = &entry.state else {
                 continue;
             };
