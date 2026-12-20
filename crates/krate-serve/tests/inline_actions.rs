@@ -296,7 +296,7 @@ fn captures_in_a_react_package_island_module_are_kr7001() {
         &root,
         "src/components/Card.tsx",
         r#"import { Note } from 'react-ui';
-export async function Card({ id }: { id: string }) {
+export function Card({ id }: { id: string }) {
   return <form action={async () => { 'use server'; return id; }}><Note>{id}</Note><button>go</button></form>;
 }
 "#,
