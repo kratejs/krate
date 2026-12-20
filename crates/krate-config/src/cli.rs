@@ -183,6 +183,13 @@ fn load_config(
     let arg = args.get(1).map_or(".", String::as_str);
     let root = paths::abs_from(&inv.cwd, arg);
     check_project_dir(&root).map_err(|e| LoadFail::Config(ConfigError::msg(e)))?;
+    // Match the physical module identities returned by the resolver before
+    // resolving config paths. Windows canonical paths use a verbatim prefix.
+    #[cfg(unix)]
+    let root = std::fs::canonicalize(&root)
+        .ok()
+        .and_then(|p| p.into_os_string().into_string().ok())
+        .unwrap_or(root);
     let command = args.first().cloned().unwrap_or_default();
     let default_mode = if command == "dev" {
         "development"

@@ -346,3 +346,57 @@ export default function P() {
     );
     assert_eq!(html, "<p>12940|13 KB</p>");
 }
+
+#[test]
+fn small_forwarders_can_cross_the_ordinary_module_budget() {
+    let mut files = vec![(
+        "page.tsx".to_string(),
+        "import {x} from './m0';export default function Page(){return <p>{x}</p>}".to_string(),
+    )];
+    for i in 0..4200 {
+        files.push((
+            format!("m{i}.ts"),
+            format!("export {{x}} from './m{}';", i + 1),
+        ));
+    }
+    files.push(("m4200.ts".into(), "export const x='resolved';".into()));
+    let sources: Vec<_> = files
+        .iter()
+        .map(|(p, s)| (p.as_str(), s.as_str()))
+        .collect();
+    let (html, _) = build(&sources, "page.tsx");
+    assert!(html.contains("<p>resolved</p>"), "{html}");
+}
+
+#[test]
+fn oversized_graph_reports_the_missing_edge() {
+    struct Endless;
+    impl SourceLoader for Endless {
+        fn resolve(&self, _: &str, spec: &str) -> Option<String> {
+            Some(spec.to_owned())
+        }
+        fn load(&self, path: &str) -> Option<String> {
+            let n = path.trim_end_matches(".ts").parse::<usize>().unwrap();
+            Some(format!("import '{}.ts'; export const x = 1;", n + 1))
+        }
+    }
+    let alloc = Allocator::default();
+    let mut set = ModuleSet::new();
+    let tiers = Default::default();
+    set.add_entry(&alloc, "page.ts", "import '1.ts';", &tiers)
+        .unwrap();
+    set.load_imports(&alloc, &tiers, &Endless);
+    assert_eq!(set.modules().len(), 4096);
+    assert!(set.errors[0].1[0].message.contains("module budget"));
+}
+
+#[test]
+fn component_line_index_counts_only_preceding_lf_bytes() {
+    let alloc = Allocator::default();
+    let source = "// π\r\n\nexport const x = 1;\n";
+    let module = krate_ir::Module::parse(&alloc, "x.ts", source, &Default::default()).unwrap();
+    for offset in 0..=source.len() + 1 {
+        let expected = 1 + source.bytes().take(offset).filter(|&b| b == b'\n').count();
+        assert_eq!(module.line_of(offset as u32), expected);
+    }
+}

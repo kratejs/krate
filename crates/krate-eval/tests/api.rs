@@ -477,3 +477,46 @@ fn host_constructors() {
     let tag = made.and_then(|o| ev.get_property(&o, "tag").known());
     assert!(matches!(tag, Some(Value::Number(n)) if n == 7.0));
 }
+
+#[test]
+fn large_sorts_use_only_verified_keys() {
+    let rows = (0..300)
+        .map(|i| format!("{{data:{{date:'D{i:03}'}},n:{},i:{i}}}", i % 2))
+        .collect::<Vec<_>>()
+        .join(",");
+    let sorted = |compare: &str| eval(&format!("[{rows}].sort({compare}).slice(0,3).map(x=>x.i)"));
+    assert_eq!(sorted("(a,b)=>a.n-b.n"), "[0,2,4]");
+    assert_eq!(sorted("(a,b)=>b.n-a.n"), "[1,3,5]");
+    assert_eq!(
+        sorted("(a,b)=>a.data.date < b.data.date ? 1 : -1"),
+        "[299,298,297]"
+    );
+    for cmp in [
+        "(a,b)=>a.n < b.n ? 1 : -1", // ties make this inconsistent
+        "(a,b)=>a.n-b.i",
+        "(a,b)=>a.n-(b.n++)",
+        "async (a,b)=>a.i-b.i",
+        "(a,b)=>a.data.date-b.data.date",
+    ] {
+        assert!(sorted(cmp).starts_with("<declined:"), "{cmp}");
+    }
+}
+
+#[test]
+fn unknown_walk_handles_cycles_and_shared_rows() {
+    let alloc = Allocator::default();
+    let ctx = ctx();
+    for (tail, unknown) in [("1", false), ("user", true)] {
+        let page = parse(
+            &alloc,
+            &format!("let user; (()=>{{const a=[];a.push(a);return [a,a,{tail}]}})()"),
+        );
+        let mut ev = Evaluator::new(&ctx, &page.semantic);
+        ev.mark_unknown(symbol(&page, "user"));
+        let value = ev
+            .eval_expression(last_expr(&page))
+            .value()
+            .expect("cyclic result");
+        assert_eq!(value.contains_unknown(), unknown);
+    }
+}

@@ -64,6 +64,152 @@ fn num<'a>(n: usize) -> Value<'a> {
     Value::Number(n as f64)
 }
 
+/// Recognize a key comparison instead of constructing a quadratic proof
+/// table. Only simple parameters and identical, own data-property paths are
+/// allowed, including stable host fields. Never run user getters or execute
+/// JavaScript comparisons inside the Rust sort.
+fn large_sort<'a>(
+    ev: &mut Evaluator<'a, '_>,
+    values: &mut [Value<'a>],
+    cmp: &Value<'a>,
+) -> R<'a, ()> {
+    use crate::value::{FuncNode, Slot};
+    use oxc_ast::ast::{BindingPattern, Expression, FormalParameter};
+    use oxc_syntax::operator::{BinaryOperator, UnaryOperator};
+
+    fn param<'a>(p: &'a FormalParameter<'a>) -> Option<&'a str> {
+        let BindingPattern::BindingIdentifier(id) = &p.pattern else {
+            return None;
+        };
+        p.initializer.is_none().then_some(id.name.as_str())
+    }
+    fn path<'a>(mut e: &'a Expression<'a>) -> Option<(&'a str, Vec<&'a str>)> {
+        let mut keys = Vec::new();
+        loop {
+            match e.get_inner_expression() {
+                Expression::Identifier(id) => return Some((id.name.as_str(), keys)),
+                Expression::StaticMemberExpression(m) if !m.optional => {
+                    keys.push(m.property.name.as_str());
+                    e = &m.object;
+                }
+                _ => return None,
+            }
+        }
+    }
+    fn sign(e: &Expression<'_>) -> Option<bool> {
+        match e.get_inner_expression() {
+            Expression::NumericLiteral(n) if n.value == 1.0 => Some(true),
+            Expression::UnaryExpression(u)
+                if u.operator == UnaryOperator::UnaryNegation
+                    && matches!(u.argument.get_inner_expression(), Expression::NumericLiteral(n) if n.value == 1.0) =>
+            {
+                Some(false)
+            }
+            _ => None,
+        }
+    }
+
+    let decline = "comparator sort too large to verify";
+    let Some(FuncNode::Arrow(f)) = cmp.as_object().and_then(|o| o.function_node()) else {
+        return Err(ev.decline(decline));
+    };
+    let [a, b] = f.params.items.as_slice() else {
+        return Err(ev.decline(decline));
+    };
+    if f.r#async || f.params.rest.is_some() {
+        return Err(ev.decline(decline));
+    }
+    let (left, right, numeric, reverse) =
+        match f.get_expression().map(Expression::get_inner_expression) {
+            Some(Expression::BinaryExpression(e)) if e.operator == BinaryOperator::Subtraction => {
+                (&e.left, &e.right, true, false)
+            }
+            Some(Expression::ConditionalExpression(e)) => {
+                let Expression::BinaryExpression(test) = e.test.get_inner_expression() else {
+                    return Err(ev.decline(decline));
+                };
+                let Some(positive) = sign(&e.consequent) else {
+                    return Err(ev.decline(decline));
+                };
+                if sign(&e.alternate) != Some(!positive) {
+                    return Err(ev.decline(decline));
+                }
+                let rev = match test.operator {
+                    BinaryOperator::LessThan => positive,
+                    BinaryOperator::GreaterThan => !positive,
+                    _ => return Err(ev.decline(decline)),
+                };
+                (&test.left, &test.right, false, rev)
+            }
+            _ => return Err(ev.decline(decline)),
+        };
+    let (l, keys) = path(left).ok_or_else(|| ev.decline(decline))?;
+    let (r, other) = path(right).ok_or_else(|| ev.decline(decline))?;
+    if l == r || keys != other {
+        return Err(ev.decline(decline));
+    }
+    let reversed_args = match (param(a), param(b)) {
+        (Some(x), Some(y)) if x == l && y == r => false,
+        (Some(x), Some(y)) if x == r && y == l => true,
+        _ => return Err(ev.decline(decline)),
+    };
+    ev.tick(values.len() as u64 * (values.len().ilog2() as u64 + 1 + keys.len() as u64))?;
+    let mut order = Vec::with_capacity(values.len());
+    for (i, value) in values.iter().enumerate() {
+        let mut v = value.clone();
+        for &key in keys.iter().rev() {
+            let Value::Object(o) = v else {
+                return Err(ev.decline(decline));
+            };
+            v = match ev.own_lookup(&o, &JsStr::Borrowed(key))? {
+                Some(Slot::Data(next)) => next,
+                Some(Slot::Accessor { get: Some(get), .. })
+                    if get
+                        .as_object()
+                        .and_then(|g| g.host_function())
+                        .is_some_and(|h| h.0.is_stable_getter()) =>
+                {
+                    ev.call(&get, Value::Object(o), &[])?
+                }
+                _ => return Err(ev.decline(decline)),
+            };
+        }
+        match &v {
+            Value::Number(n) if n.is_finite() => (),
+            Value::String(_) if !numeric => (),
+            _ => return Err(ev.decline(decline)),
+        }
+        if let Some((_, first)) = order.first()
+            && std::mem::discriminant(first) != std::mem::discriminant(&v)
+        {
+            return Err(ev.decline(decline));
+        }
+        order.push((i, v));
+    }
+    let compare = |a: &Value<'a>, b: &Value<'a>| match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.partial_cmp(b).expect("finite keys"),
+        (Value::String(a), Value::String(b)) => cmp_utf16(a, b),
+        _ => unreachable!("homogeneous keys"),
+    };
+    order.sort_by(|(_, a), (_, b)| {
+        let ord = compare(a, b);
+        if reverse ^ reversed_args {
+            ord.reverse()
+        } else {
+            ord
+        }
+    });
+    // A two-branch comparator returning +/-1 is inconsistent on ties.
+    if !numeric && order.windows(2).any(|w| compare(&w[0].1, &w[1].1).is_eq()) {
+        return Err(ev.decline("inconsistent comparator"));
+    }
+    let original = values.to_vec();
+    for (v, (i, _)) in values.iter_mut().zip(order) {
+        *v = original[i].clone();
+    }
+    Ok(())
+}
+
 /// The default sort order and SortCompare with a comparator.
 fn sort_values<'a>(
     ev: &mut Evaluator<'a, '_>,
@@ -88,7 +234,9 @@ fn sort_values<'a>(
         // pure and consistent; then any stable sort yields the result
         // every engine does.
         if n > 256 {
-            return Err(ev.decline("comparator sort too large to verify"));
+            large_sort(ev, &mut defined, cmp)?;
+            defined.extend(undefs);
+            return Ok(defined);
         }
         let prev = ev.begin_pure();
         let result = (|| {

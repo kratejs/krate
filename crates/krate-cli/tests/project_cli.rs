@@ -208,3 +208,80 @@ fn doctor_reports_go_api_routes() {
     }
     assert!(!out.contains("components"), "{out}");
 }
+
+#[cfg(unix)]
+#[test]
+fn static_batches_match_single_build_and_never_publish_partial_pages() {
+    let runtime = repo().join("packages/runtime");
+    if !runtime.join("dist/krate-features.json").is_file() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("node_modules/@krate")).unwrap();
+    std::os::unix::fs::symlink(runtime, root.join("node_modules/@krate/runtime")).unwrap();
+    write(
+        root,
+        "src/pages/index.tsx",
+        "export default function Page(){return <main>Home</main>}",
+    );
+    write(
+        root,
+        "src/pages/row/[id].tsx",
+        r#"export function generateStaticParams(){return Array.from({length:17},(_,i)=>({id:"r"+i}))}
+export default function Page({params}){return <main><b>{params.id}</b><p>{"abc".repeat(500)}</p></main>}"#,
+    );
+    let run = |size: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_krate-rs"));
+        cmd.current_dir(root)
+            .arg("build")
+            .env_remove("KRATE_STATIC_BATCH_SIZE");
+        if !size.is_empty() {
+            cmd.env("KRATE_STATIC_BATCH_SIZE", size);
+        }
+        cmd.output().unwrap()
+    };
+    let single = run("");
+    assert!(single.status.success(), "{single:?}");
+    std::fs::rename(root.join("dist"), root.join("first")).unwrap();
+    let batch = run("4");
+    assert!(batch.status.success(), "{batch:?}");
+    for file in ["index.html", ".krate/manifest.json", ".krate/publish.json"] {
+        assert_eq!(
+            std::fs::read(root.join("first").join(file)).unwrap(),
+            std::fs::read(root.join("dist").join(file)).unwrap()
+        );
+    }
+    for i in 0..17 {
+        for suffix in ["", ".gz", ".br"] {
+            let file = format!("row/r{i}/index.html{suffix}");
+            assert_eq!(
+                std::fs::read(root.join("first").join(&file)).unwrap(),
+                std::fs::read(root.join("dist").join(&file)).unwrap()
+            );
+        }
+    }
+    let snapshot = std::fs::read(root.join("dist/.krate/manifest.json")).unwrap();
+    write(
+        root,
+        "src/pages/index.tsx",
+        "export default function Page(){return <main>changed</main>}",
+    );
+    write(
+        root,
+        "src/pages/zzz.tsx",
+        "export default function Page(){return <main>}",
+    );
+    for size in ["4", "0", "invalid"] {
+        assert!(!run(size).status.success());
+        assert_eq!(
+            snapshot,
+            std::fs::read(root.join("dist/.krate/manifest.json")).unwrap()
+        );
+        assert!(
+            std::fs::read_to_string(root.join("dist/index.html"))
+                .unwrap()
+                .contains("Home")
+        );
+    }
+}

@@ -316,6 +316,7 @@ pub fn discover(root: &Path, out_dir: &Path) -> Result<Vec<ActionModule>, String
         let Ok(src) = std::fs::read_to_string(&abs) else {
             continue;
         };
+        crate::jsx_depth::check(&abs, &src)?;
         if !src.contains("use server") {
             continue;
         }

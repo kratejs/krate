@@ -678,12 +678,13 @@ pub struct TypedRoute {
 /// dynamic route and the route manifest's type, for typed `<Link href>`.
 pub fn route_types(routes: &[TypedRoute]) -> String {
     let mut uniq: Vec<TypedRoute> = Vec::new();
+    let mut seen = std::collections::HashSet::with_capacity(routes.len());
     for r in routes {
         if r.pattern.trim().is_empty() {
             continue;
         }
         let p = normalize_route(&r.pattern);
-        if uniq.iter().any(|u| u.pattern == p) {
+        if !seen.insert(p.clone()) {
             continue;
         }
         uniq.push(TypedRoute {
@@ -691,7 +692,8 @@ pub fn route_types(routes: &[TypedRoute]) -> String {
             ..r.clone()
         });
     }
-    uniq.sort_by(|a, b| a.pattern.cmp(&b.pattern));
+    drop(seen);
+    uniq.sort_unstable_by(|a, b| a.pattern.cmp(&b.pattern));
     let (mut stat, mut dynm, mut params, mut manifest) = (vec![], vec![], vec![], vec![]);
     for r in &uniq {
         let ps = route_params(&r.pattern);
