@@ -7,6 +7,31 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Rust phase 2C · 20 December 2026
+
+Local changes rebased onto `17eb2cc9`. The macOS arm64 release CLI built a
+million generated routes and a homepage in 267.19 s at 4.83 GiB peak RSS with
+`KRATE_JS_MEMORY_MB=512 KRATE_STATIC_BATCH_SIZE=8192 krate-rs build --profile`.
+Full compression, publication and the default size table remained enabled.
+The earlier two iterations took 260.71 s and 254.88 s. All three produced
+identical file digest inventories. Every expected HTML body and both
+compressed copies passed verification. This measures one parameterized
+template on cold output. Large independent modules and million-page
+replacement builds remain unmeasured.
+
+- Eligible batched pages use bounded 8 MiB HTML blocks. The staged writer
+  computes compression, hashes and optional size measurements together.
+  Overflow, asset checks and earlier HTML consumers use regular staging.
+- An empty image list and final hash processing activated extra workers.
+  Static batches now reuse one page pool. Small deferred writes scale up to
+  16 workers by default. Two 12,000-route sweeps from 1 to 18 workers
+  matched every digest. This 18-core host showed little throughput gain
+  past eight workers. Other stages can use separate pools.
+- A dev panel request during a refresh could return 404. It now joins
+  the prior route's refresh. The watcher no longer takes the entry lock
+  while holding the changes lock. The forced race passed ten repeats.
+- Workspace tests passed with 951 successes and five ignored.
+
 ## Rust phase 2B · 19 December 2026
 
 On macOS arm64 the release CLI built one million parameterized static pages
