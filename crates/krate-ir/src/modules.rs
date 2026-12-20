@@ -101,6 +101,11 @@ impl<'a> ModuleSet<'a> {
     /// Loads every module the entries reach through the loader, breadth
     /// first in import order, and links them. Modules that fail to parse
     /// are recorded in `errors` and left unlinked.
+    ///
+    /// Pure re-export barrels (files whose statements are exclusively
+    /// `export ... from ...` / `export * from ...`) are filtered to the
+    /// export names actually requested by their importers, avoiding parsing
+    /// hundreds of unused sibling modules in large component libraries.
     pub fn load_imports(
         &mut self,
         alloc: &'a Allocator,
@@ -108,39 +113,43 @@ impl<'a> ModuleSet<'a> {
         loader: &dyn SourceLoader,
     ) {
         let mut queue: VecDeque<usize> = (0..self.modules.len()).collect();
+        let mut in_queue: FxHashSet<usize> = queue.iter().copied().collect();
+        let mut needed: Vec<Needed> = vec![Needed::All; self.modules.len()];
         let mut failed: FxHashSet<String> = FxHashSet::default();
         let mut linked: FxHashSet<(usize, String)> = FxHashSet::default();
         while let Some(i) = queue.pop_front() {
-            let (path, specs) = {
+            in_queue.remove(&i);
+            let (path, edges) = {
                 let m = &self.modules[i];
-                let info = module_info(m.program, m.source, m.path);
-                let specs: Vec<(String, bool)> = info
-                    .imports
-                    .iter()
-                    .filter(|r| !r.type_only && !r.template)
-                    .filter_map(|r| match r.kind {
-                        ImportKind::Static
-                        | ImportKind::SideEffect
-                        | ImportKind::ReexportAll
-                        | ImportKind::ReexportNamed => Some((r.specifier.clone(), false)),
-                        ImportKind::Dynamic => Some((r.specifier.clone(), true)),
-                        ImportKind::Require => None,
-                    })
-                    .collect();
-                (m.path, specs)
+                let need = needed.get(i).unwrap_or(&Needed::All);
+                (m.path, collect_edges(m, need))
             };
-            for (spec, dynamic) in specs {
-                if !linked.insert((i, spec.clone())) {
+            for edge in edges {
+                if !linked.insert((i, edge.specifier.clone())) {
+                    // Already linked from `i`; still propagate any newly
+                    // needed names to the target if it is already loaded.
+                    if let Some(target) = loader.resolve(path, &edge.specifier)
+                        && let Some(&to) = self.by_path.get(target.as_str())
+                        && merge_needed(&mut needed[to], edge.needed)
+                        && in_queue.insert(to)
+                    {
+                        queue.push_back(to);
+                    }
                     continue;
                 }
-                let Some(target) = loader.resolve(path, &spec) else {
+                let Some(target) = loader.resolve(path, &edge.specifier) else {
                     continue;
                 };
                 if failed.contains(&target) {
                     continue;
                 }
                 let to = match self.by_path.get(target.as_str()) {
-                    Some(&to) => to,
+                    Some(&to) => {
+                        if merge_needed(&mut needed[to], edge.needed) && in_queue.insert(to) {
+                            queue.push_back(to);
+                        }
+                        to
+                    }
                     None => {
                         if self.modules.len() >= MAX_MODULES {
                             continue;
@@ -148,10 +157,23 @@ impl<'a> ModuleSet<'a> {
                         let Some(src) = loader.load(&target) else {
                             continue;
                         };
+                        // For `export *` edges from a pure barrel whose callers
+                        // only need specific named exports, skip parsing files
+                        // that cannot possibly export any of those names.
+                        if edge.star_filter
+                            && let Needed::Names(ref wanted) = edge.needed
+                            && !might_export_any(&src, wanted)
+                        {
+                            linked.remove(&(i, edge.specifier));
+                            continue;
+                        }
                         match Module::parse(alloc, &target, &src, tiers) {
                             Ok(m) => {
                                 let to = self.push(m);
-                                queue.push_back(to);
+                                needed.push(edge.needed);
+                                if in_queue.insert(to) {
+                                    queue.push_back(to);
+                                }
                                 to
                             }
                             Err(e) => {
@@ -162,12 +184,12 @@ impl<'a> ModuleSet<'a> {
                         }
                     }
                 };
-                let specifier = alloc.alloc_str(&spec);
+                let specifier = alloc.alloc_str(&edge.specifier);
                 self.links.push(Link {
                     from: i,
                     specifier,
                     to,
-                    dynamic,
+                    dynamic: edge.dynamic,
                 });
             }
         }
@@ -220,5 +242,343 @@ impl SourceLoader for FsLoader {
 
     fn load(&self, path: &str) -> Option<String> {
         std::fs::read_to_string(path).ok()
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Needed {
+    All,
+    Names(FxHashSet<String>),
+}
+
+struct Edge {
+    specifier: String,
+    dynamic: bool,
+    needed: Needed,
+    star_filter: bool,
+}
+
+fn merge_needed(dst: &mut Needed, incoming: Needed) -> bool {
+    match (dst, incoming) {
+        (Needed::All, _) => false,
+        (d @ Needed::Names(_), Needed::All) => {
+            *d = Needed::All;
+            true
+        }
+        (Needed::Names(existing), Needed::Names(more)) => {
+            let mut changed = false;
+            for n in more {
+                if existing.insert(n) {
+                    changed = true;
+                }
+            }
+            changed
+        }
+    }
+}
+
+fn is_pure_barrel(program: &oxc_ast::ast::Program<'_>) -> bool {
+    use oxc_ast::ast::Statement;
+    !program.body.is_empty()
+        && program.body.iter().all(|stmt| {
+            matches!(
+                stmt,
+                Statement::ExportAllDeclaration(_) | Statement::ExportFromDeclaration(_)
+            )
+        })
+}
+
+fn has_star_reexport(src: &str) -> bool {
+    let mut rest = src;
+    while let Some(i) = rest.find("export") {
+        let after = rest[i + "export".len()..].trim_start();
+        if after.starts_with('*') {
+            return true;
+        }
+        rest = &rest[i + "export".len()..];
+    }
+    false
+}
+
+fn might_export_any(src: &str, wanted: &FxHashSet<String>) -> bool {
+    if has_star_reexport(src) {
+        return true;
+    }
+    wanted.iter().any(|name| src.contains(name.as_str()))
+}
+
+fn collect_edges(m: &Module<'_>, need: &Needed) -> Vec<Edge> {
+    use oxc_ast::ast::{ImportDeclarationSpecifier, Statement};
+
+    if let Needed::Names(wanted) = need
+        && is_pure_barrel(m.program)
+    {
+        let mut by_spec: Vec<(String, Needed, bool)> = Vec::new();
+        let mut push_edge = |spec: String, incoming: Needed, star_filter: bool| {
+            if let Some((_, existing, sf)) = by_spec.iter_mut().find(|(s, _, _)| *s == spec) {
+                merge_needed(existing, incoming);
+                *sf &= star_filter;
+            } else {
+                by_spec.push((spec, incoming, star_filter));
+            }
+        };
+        for stmt in &m.program.body {
+            match stmt {
+                Statement::ExportFromDeclaration(d) => {
+                    if d.export_kind.is_type() {
+                        continue;
+                    }
+                    let Some(src) = d.source.value.as_str() else {
+                        continue;
+                    };
+                    let mut locals = FxHashSet::default();
+                    for spec in &d.specifiers {
+                        if spec.export_kind.is_type() {
+                            continue;
+                        }
+                        if wanted.contains(spec.exported.name().as_str()) {
+                            locals.insert(spec.local.name().to_string());
+                        }
+                    }
+                    if !locals.is_empty() {
+                        push_edge(src.to_owned(), Needed::Names(locals), false);
+                    }
+                }
+                Statement::ExportAllDeclaration(d) => {
+                    if d.export_kind.is_type() {
+                        continue;
+                    }
+                    let Some(src) = d.source.value.as_str() else {
+                        continue;
+                    };
+                    if let Some(ns) = &d.exported {
+                        if wanted.contains(ns.name().as_str()) {
+                            push_edge(src.to_owned(), Needed::All, false);
+                        }
+                    } else {
+                        push_edge(src.to_owned(), Needed::Names(wanted.clone()), true);
+                    }
+                }
+                _ => {}
+            }
+        }
+        return by_spec
+            .into_iter()
+            .map(|(specifier, needed, star_filter)| Edge {
+                specifier,
+                dynamic: false,
+                needed,
+                star_filter,
+            })
+            .collect();
+    }
+
+    // Collect per-specifier requested names from top-level static imports so
+    // downstream pure barrels only load the symbols this module actually uses.
+    let mut import_needs: FxHashMap<String, Needed> = FxHashMap::default();
+    for stmt in &m.program.body {
+        let Statement::ImportDeclaration(d) = stmt else {
+            continue;
+        };
+        if d.import_kind.is_type() {
+            continue;
+        }
+        let Some(src) = d.source.value.as_str() else {
+            continue;
+        };
+        let entry = import_needs
+            .entry(src.to_owned())
+            .or_insert_with(|| Needed::Names(FxHashSet::default()));
+        let Some(specs) = &d.specifiers else {
+            *entry = Needed::All;
+            continue;
+        };
+        if specs.is_empty() {
+            *entry = Needed::All;
+            continue;
+        }
+        let mut names = FxHashSet::default();
+        let mut all = false;
+        for s in specs {
+            match s {
+                ImportDeclarationSpecifier::ImportSpecifier(sp) => {
+                    if !sp.import_kind.is_type() {
+                        names.insert(sp.imported.name().to_string());
+                    }
+                }
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => {
+                    names.insert("default".to_owned());
+                }
+                ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => {
+                    all = true;
+                }
+            }
+        }
+        merge_needed(
+            entry,
+            if all {
+                Needed::All
+            } else {
+                Needed::Names(names)
+            },
+        );
+    }
+
+    let info = module_info(m.program, m.source, m.path);
+    let mut edges: Vec<Edge> = Vec::new();
+    for r in &info.imports {
+        if r.type_only || r.template {
+            continue;
+        }
+        let (dynamic, edge_need) = match r.kind {
+            ImportKind::Static => (
+                false,
+                import_needs
+                    .get(&r.specifier)
+                    .cloned()
+                    .unwrap_or(Needed::All),
+            ),
+            ImportKind::SideEffect | ImportKind::ReexportAll | ImportKind::ReexportNamed => {
+                (false, Needed::All)
+            }
+            ImportKind::Dynamic => (true, Needed::All),
+            ImportKind::Require => continue,
+        };
+        if let Some(existing) = edges
+            .iter_mut()
+            .find(|e| e.specifier == r.specifier && e.dynamic == dynamic)
+        {
+            merge_needed(&mut existing.needed, edge_need);
+        } else {
+            edges.push(Edge {
+                specifier: r.specifier.clone(),
+                dynamic,
+                needed: edge_need,
+                star_filter: false,
+            });
+        }
+    }
+    edges
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    struct MapLoader {
+        files: FxHashMap<String, String>,
+        loaded: RefCell<Vec<String>>,
+    }
+
+    impl SourceLoader for MapLoader {
+        fn resolve(&self, _importer: &str, specifier: &str) -> Option<String> {
+            let key = format!("{}.tsx", specifier.trim_start_matches("./"));
+            self.files.contains_key(&key).then_some(key)
+        }
+
+        fn load(&self, path: &str) -> Option<String> {
+            self.loaded.borrow_mut().push(path.to_owned());
+            self.files.get(path).cloned()
+        }
+    }
+
+    #[test]
+    fn selective_barrel_loading_skips_unused_star_and_named_reexports() {
+        let mut files = FxHashMap::default();
+        files.insert(
+            "barrel.tsx".into(),
+            "export * from './used';\nexport * from './unused';\nexport { NamedUsed } from './named_used';\nexport { NamedUnused } from './named_unused';\n".into(),
+        );
+        files.insert(
+            "used.tsx".into(),
+            "export function Used() { return <div/>; }".into(),
+        );
+        files.insert(
+            "unused.tsx".into(),
+            "export function Unused() { return <span/>; }".into(),
+        );
+        files.insert(
+            "named_used.tsx".into(),
+            "export function NamedUsed() { return <p/>; }".into(),
+        );
+        files.insert(
+            "named_unused.tsx".into(),
+            "export function NamedUnused() { return <b/>; }".into(),
+        );
+
+        let loader = MapLoader {
+            files,
+            loaded: RefCell::new(Vec::new()),
+        };
+        let alloc = Allocator::default();
+        let tiers = TierConfig::default();
+        let mut set = ModuleSet::new();
+        set.add_entry(
+            &alloc,
+            "entry.tsx",
+            "import { Used, NamedUsed } from './barrel'; export default function Page() { return <><Used/><NamedUsed/></>; }",
+            &tiers,
+        )
+        .unwrap();
+        set.load_imports(&alloc, &tiers, &loader);
+
+        assert!(set.index_of("used.tsx").is_some());
+        assert!(set.index_of("named_used.tsx").is_some());
+        assert!(set.index_of("unused.tsx").is_none());
+        assert!(set.index_of("named_unused.tsx").is_none());
+        // named_unused.tsx was not even read from the loader.
+        assert!(
+            !loader
+                .loaded
+                .borrow()
+                .iter()
+                .any(|p| p == "named_unused.tsx")
+        );
+    }
+
+    #[test]
+    fn selective_barrel_requeues_when_second_caller_needs_new_name() {
+        let mut files = FxHashMap::default();
+        files.insert(
+            "barrel.tsx".into(),
+            "export * from './a';\nexport * from './b';\nexport * from './c';\n".into(),
+        );
+        files.insert(
+            "a.tsx".into(),
+            "export function A() { return <div/>; }".into(),
+        );
+        files.insert(
+            "b.tsx".into(),
+            "export function B() { return <div/>; }".into(),
+        );
+        files.insert(
+            "c.tsx".into(),
+            "export function C() { return <div/>; }".into(),
+        );
+        files.insert(
+            "helper.tsx".into(),
+            "import { B } from './barrel'; export function Helper() { return <B/>; }".into(),
+        );
+
+        let loader = MapLoader {
+            files,
+            loaded: RefCell::new(Vec::new()),
+        };
+        let alloc = Allocator::default();
+        let tiers = TierConfig::default();
+        let mut set = ModuleSet::new();
+        set.add_entry(
+            &alloc,
+            "entry.tsx",
+            "import { A } from './barrel'; import { Helper } from './helper'; export default function Page() { return <><A/><Helper/></>; }",
+            &tiers,
+        )
+        .unwrap();
+        set.load_imports(&alloc, &tiers, &loader);
+
+        assert!(set.index_of("a.tsx").is_some());
+        assert!(set.index_of("b.tsx").is_some());
+        assert!(set.index_of("c.tsx").is_none());
     }
 }

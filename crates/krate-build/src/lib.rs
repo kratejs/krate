@@ -713,9 +713,14 @@ impl Builder {
         app.hooks = Some(hooks.clone());
 
         let t = Instant::now();
-        let bundler_threads = default_bundler_threads(opts.bundler_threads);
-        let bundler = RolldownBundler::with_threads(bundler_threads);
-        let mut output = run_bounded_build(planned.len(), || build_app(&app, &bundler))?;
+        let mut output = if let Some(exact) = explicit_bundler_threads(opts.bundler_threads) {
+            let bundler = RolldownBundler::with_threads(exact);
+            run_bounded_build(planned.len(), || build_app(&app, &bundler))?
+        } else {
+            let max_bundler = default_bundler_threads(None);
+            let bundler = RolldownBundler::with_adaptive_threads(max_bundler);
+            run_bounded_build(planned.len(), || build_app(&app, &bundler))?
+        };
         // Bundle files are already written to staging; release their raw byte
         // buffers before site generation and precompression to lower peak RSS.
         for f in &mut output.client.files {
@@ -2611,37 +2616,61 @@ fn plain_images(html: &str, markdown: &str) -> String {
     out
 }
 
-/// Default upper bound on parallel page-compilation and bundler threads.
+/// Default upper bound on parallel page-compilation threads.
 /// Each page worker holds its own oxc allocator, semantic model and IR;
-/// capping concurrency at 6 keeps peak RSS well bounded on high-core hosts
-/// while reducing lock and allocator contention.
+/// benchmarks across 7..145-page sites show contention and RSS rising past 6
+/// threads, while smaller sites perform best with fewer workers.
 const DEFAULT_MAX_BUILD_THREADS: usize = 6;
 
+/// Default upper bound on adaptive Rolldown bundler worker threads.
+/// Individual bundles scale from 1 (tiny single-entry) up to 4 (large
+/// multi-entry sites) via `RolldownBundler::with_adaptive_threads`.
+const DEFAULT_MAX_BUNDLER_THREADS: usize = 4;
+
+fn adaptive_build_target(pages: usize) -> usize {
+    if pages <= 1 {
+        1
+    } else if pages <= 4 {
+        2
+    } else if pages <= 12 {
+        pages.div_ceil(2).min(4)
+    } else {
+        DEFAULT_MAX_BUILD_THREADS
+    }
+}
+
 fn default_build_threads(pages: usize) -> usize {
-    let configured = std::env::var("KRATE_BUILD_THREADS")
+    let cap = pages.max(1);
+    if let Some(configured) = std::env::var("KRATE_BUILD_THREADS")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|&n| n > 0)
-        .unwrap_or_else(|| {
-            std::thread::available_parallelism().map_or(DEFAULT_MAX_BUILD_THREADS, |n| {
-                n.get().min(DEFAULT_MAX_BUILD_THREADS)
-            })
-        });
-    configured.min(pages.max(1)).max(1)
+    {
+        return configured.min(cap).max(1);
+    }
+    let avail = std::thread::available_parallelism()
+        .map_or(DEFAULT_MAX_BUILD_THREADS, |n| n.get())
+        .min(DEFAULT_MAX_BUILD_THREADS);
+    adaptive_build_target(pages).min(avail).min(cap).max(1)
 }
 
-fn default_bundler_threads(explicit: Option<usize>) -> usize {
+fn explicit_bundler_threads(explicit: Option<usize>) -> Option<usize> {
     if let Some(n) = explicit {
-        return n.max(1);
+        return Some(n.max(1));
     }
     std::env::var("KRATE_BUNDLER_THREADS")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|&n| n > 0)
-        .unwrap_or_else(|| {
-            std::thread::available_parallelism().map_or(DEFAULT_MAX_BUILD_THREADS, |n| {
-                n.get().min(DEFAULT_MAX_BUILD_THREADS)
-            })
+}
+
+fn default_bundler_threads(explicit: Option<usize>) -> usize {
+    if let Some(n) = explicit_bundler_threads(explicit) {
+        return n;
+    }
+    std::thread::available_parallelism()
+        .map_or(DEFAULT_MAX_BUNDLER_THREADS, |n| {
+            n.get().min(DEFAULT_MAX_BUNDLER_THREADS)
         })
         .max(1)
 }
@@ -2682,7 +2711,12 @@ mod llms_tests {
     fn bounded_build_threads_respects_page_count_and_explicit_bundler_threads() {
         assert_eq!(super::default_build_threads(0), 1);
         assert_eq!(super::default_build_threads(1), 1);
-        assert!(super::default_build_threads(3) <= 3);
+        assert!(super::default_build_threads(3) <= 2);
+        assert_eq!(super::adaptive_build_target(1), 1);
+        assert_eq!(super::adaptive_build_target(4), 2);
+        assert_eq!(super::adaptive_build_target(7), 4);
+        assert_eq!(super::adaptive_build_target(21), 6);
+        assert_eq!(super::adaptive_build_target(145), 6);
         assert_eq!(super::default_bundler_threads(Some(2)), 2);
         assert_eq!(super::default_bundler_threads(Some(0)), 1);
     }

@@ -548,9 +548,14 @@ pub fn is_use_server_value(v: &str) -> bool {
 /// Go's bodyDirectiveTier on the first statement's string value.
 pub fn body_directive_tier_value(v: &str) -> &'static str {
     let val = trim_space(v);
-    for t in ["static", "server", "runtime", "client"] {
-        if val.contains(&format!("@{t}")) {
-            return t;
+    for (needle, tier) in [
+        ("@static", "static"),
+        ("@server", "server"),
+        ("@runtime", "runtime"),
+        ("@client", "client"),
+    ] {
+        if val.contains(needle) {
+            return tier;
         }
     }
     ""

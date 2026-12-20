@@ -33,6 +33,7 @@
 //! Identifiers keep their spans. A renamed shorthand property is written out
 //! (`{ a }` becomes `{ a: a2 }`), and exported names stay as they were.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use oxc_allocator::{Allocator, TakeIn};
@@ -87,7 +88,7 @@ pub fn rename_shadowed<'a>(alloc: &'a Allocator, program: &mut Program<'a>) -> R
 }
 
 // Words that may never be identifiers, plus those reserved in strict code
-// (Go: reservedWords and strictReserved).
+// (Go: reservedWords and strictReserved). Sorted for binary search.
 const RESERVED: &[&str] = &[
     "break",
     "case",
@@ -108,12 +109,20 @@ const RESERVED: &[&str] = &[
     "for",
     "function",
     "if",
+    "implements",
     "import",
     "in",
     "instanceof",
+    "interface",
+    "let",
     "new",
     "null",
+    "package",
+    "private",
+    "protected",
+    "public",
     "return",
+    "static",
     "super",
     "switch",
     "this",
@@ -125,31 +134,28 @@ const RESERVED: &[&str] = &[
     "void",
     "while",
     "with",
-    "implements",
-    "interface",
-    "let",
-    "package",
-    "private",
-    "protected",
-    "public",
-    "static",
     "yield",
 ];
 
+#[inline]
+fn is_reserved(name: &str) -> bool {
+    RESERVED.binary_search(&name).is_ok()
+}
+
 #[derive(Default)]
-struct Scope {
+struct Scope<'a> {
     parent: Option<usize>,
     /// A function body or parameter list, or the module: `var` stops here.
     function: bool,
     /// On a function body scope: its parameter scope.
     params: Option<usize>,
-    names: HashMap<String, usize>,
+    names: HashMap<&'a str, usize>,
     members: Vec<usize>,
     children: Vec<usize>,
 }
 
-struct Sym {
-    name: String,
+struct Sym<'a> {
+    name: &'a str,
     renamed: Option<String>,
 }
 
@@ -162,10 +168,17 @@ enum RefKind {
     ExportDefaultType,
 }
 
-struct RefSite {
+#[derive(Clone, Copy)]
+enum RefSpans {
+    None,
+    One(Span),
+    Two(Span, Span),
+}
+
+struct RefSite<'a> {
     scope: usize,
-    name: String,
-    spans: Vec<Span>,
+    name: &'a str,
+    spans: RefSpans,
     kind: RefKind,
 }
 
@@ -174,28 +187,28 @@ struct Plan {
     closures: Vec<(Span, String)>,
 }
 
-struct Collector {
-    scopes: Vec<Scope>,
-    syms: Vec<Sym>,
+struct Collector<'a> {
+    scopes: Vec<Scope<'a>>,
+    syms: Vec<Sym<'a>>,
     decls: Vec<(usize, Option<Span>)>,
-    refs: Vec<RefSite>,
+    refs: Vec<RefSite<'a>>,
     cur: usize,
     /// Set while walking a binding pattern: whether it hoists (`var`).
     bind: Option<bool>,
     bail: Option<&'static str>,
     /// Exported variables of the enclosing namespace bodies, which Go turns
     /// into members of the namespace object, with the body scope.
-    ns_exports: Vec<(usize, HashSet<String>)>,
+    ns_exports: Vec<(usize, HashSet<&'a str>)>,
     /// Member names of the enum whose initializers are being walked.
-    enum_members: Vec<HashSet<String>>,
+    enum_members: Vec<HashSet<&'a str>>,
     /// Module level names declared as types.
-    type_names: HashSet<String>,
+    type_names: HashSet<&'a str>,
     /// Names re-exported from other modules, in source order.
-    reexports: Vec<String>,
+    reexports: Vec<Cow<'a, str>>,
     closures: Vec<(Span, usize)>,
 }
 
-impl Collector {
+impl<'a> Collector<'a> {
     fn new() -> Self {
         let root = Scope {
             function: true,
@@ -229,22 +242,22 @@ impl Collector {
         id
     }
 
-    fn own(&mut self, scope: usize, name: &str) -> usize {
+    fn own(&mut self, scope: usize, name: &'a str) -> usize {
         if let Some(&s) = self.scopes[scope].names.get(name) {
             return s;
         }
         let id = self.syms.len();
         self.syms.push(Sym {
-            name: name.to_string(),
+            name,
             renamed: None,
         });
         let sc = &mut self.scopes[scope];
-        sc.names.insert(name.to_string(), id);
+        sc.names.insert(name, id);
         sc.members.push(id);
         id
     }
 
-    fn declare(&mut self, scope: usize, name: &str, hoist: bool, span: Option<Span>) {
+    fn declare(&mut self, scope: usize, name: &'a str, hoist: bool, span: Option<Span>) {
         if name.is_empty() {
             return;
         }
@@ -273,11 +286,11 @@ impl Collector {
         self.decls.push((sym, span));
     }
 
-    fn declare_id(&mut self, id: &BindingIdentifier<'_>, hoist: bool) {
+    fn declare_id(&mut self, id: &BindingIdentifier<'a>, hoist: bool) {
         self.declare(self.cur, id.name.as_str(), hoist, Some(id.span));
     }
 
-    fn add_ref(&mut self, name: &str, spans: Vec<Span>, kind: RefKind) {
+    fn add_ref(&mut self, name: &'a str, spans: RefSpans, kind: RefKind) {
         if name.is_empty() {
             return;
         }
@@ -316,7 +329,7 @@ impl Collector {
         }
         self.refs.push(RefSite {
             scope,
-            name: name.to_string(),
+            name,
             spans,
             kind,
         });
@@ -328,7 +341,7 @@ impl Collector {
         }
     }
 
-    fn collect_type_names(&mut self, program: &Program<'_>) {
+    fn collect_type_names(&mut self, program: &Program<'a>) {
         for st in &program.body {
             let decl = match st {
                 Statement::ExportDeclaration(e) => &e.declaration,
@@ -339,10 +352,10 @@ impl Collector {
             };
             match decl {
                 Declaration::TSTypeAliasDeclaration(t) => {
-                    self.type_names.insert(t.id.name.to_string());
+                    self.type_names.insert(t.id.name.as_str());
                 }
                 Declaration::TSInterfaceDeclaration(t) => {
-                    self.type_names.insert(t.id.name.to_string());
+                    self.type_names.insert(t.id.name.as_str());
                 }
                 _ => {}
             }
@@ -353,8 +366,8 @@ impl Collector {
     /// in another. `self_name` is a function expression's own name.
     fn function_scopes(
         &mut self,
-        self_name: Option<&BindingIdentifier<'_>>,
-        params: Option<&FormalParameters<'_>>,
+        self_name: Option<&BindingIdentifier<'a>>,
+        params: Option<&FormalParameters<'a>>,
         body: impl FnOnce(&mut Self),
     ) {
         let outer = self.cur;
@@ -388,7 +401,7 @@ impl Collector {
 
     /// The closure Go lowers an enum or namespace into: its parameter repeats
     /// the name, and `body` runs in the closure body.
-    fn closure(&mut self, decl: Span, name: &str, body: impl FnOnce(&mut Self, usize)) {
+    fn closure(&mut self, decl: Span, name: &'a str, body: impl FnOnce(&mut Self, usize)) {
         let outer = self.cur;
         let saved_bind = self.bind.take();
         let args = self.new_scope(outer, true, None);
@@ -401,14 +414,14 @@ impl Collector {
         self.bind = saved_bind;
     }
 
-    fn pattern(&mut self, p: &BindingPattern<'_>, hoist: Option<bool>) {
+    fn pattern(&mut self, p: &BindingPattern<'a>, hoist: Option<bool>) {
         let saved = self.bind;
         self.bind = hoist;
         self.visit_binding_pattern(p);
         self.bind = saved;
     }
 
-    fn namespace(&mut self, ns: &TSNamespaceDeclaration<'_>) {
+    fn namespace(&mut self, ns: &TSNamespaceDeclaration<'a>) {
         if ns.declare || !namespace_has_values(ns) {
             return;
         }
@@ -424,7 +437,7 @@ impl Collector {
                     {
                         for d in &v.declarations {
                             for id in d.id.get_binding_identifiers() {
-                                exported.insert(id.name.to_string());
+                                exported.insert(id.name.as_str());
                             }
                         }
                     }
@@ -465,14 +478,22 @@ impl Collector {
             closures,
             ..
         } = self;
-        let mut taken: HashMap<String, u32> = RESERVED.iter().map(|w| (w.to_string(), 1)).collect();
+        // Barrel files and module-only files have no nested scopes or closures,
+        // so no binding can shadow an enclosing scope.
+        if scopes.len() == 1 && closures.is_empty() {
+            return Plan {
+                spans: HashMap::new(),
+                closures: Vec::new(),
+            };
+        }
+        let mut taken: HashMap<Cow<'a, str>, u32> = HashMap::with_capacity(scopes[0].members.len());
         let root_names = &scopes[0].names;
         let mut found = Vec::with_capacity(refs.len());
         for r in &refs {
             let dropped = match r.kind {
                 RefKind::Plain => false,
                 RefKind::ExportNamed | RefKind::ExportDefaultType => {
-                    !root_names.contains_key(&r.name)
+                    !root_names.contains_key(r.name)
                 }
             };
             if dropped {
@@ -482,16 +503,16 @@ impl Collector {
             let mut sym = None;
             let mut s = Some(r.scope);
             while let (Some(i), None) = (s, sym) {
-                sym = scopes[i].names.get(&r.name).copied();
+                sym = scopes[i].names.get(r.name).copied();
                 s = scopes[i].parent;
             }
             if sym.is_none() {
-                taken.insert(r.name.clone(), 1);
+                taken.insert(Cow::Borrowed(r.name), 1);
             }
             found.push(sym);
         }
         for &m in &scopes[0].members {
-            taken.insert(syms[m].name.clone(), 1);
+            taken.insert(Cow::Borrowed(syms[m].name), 1);
         }
         let mut names = NameScopes {
             list: vec![NameScope {
@@ -501,8 +522,9 @@ impl Collector {
         };
         // Each name re-exported from another module also takes a name.
         for n in &reexports {
-            names.unused(0, n);
+            names.unused(0, n.clone());
         }
+        let mut any_renamed = false;
         let mut stack: Vec<(usize, usize)> =
             scopes[0].children.iter().rev().map(|&c| (c, 0)).collect();
         while let Some((s, outer)) = stack.pop() {
@@ -510,9 +532,9 @@ impl Collector {
             if !scopes[s].members.is_empty() {
                 here = names.push(outer);
                 for &m in &scopes[s].members {
-                    let name = names.unused(here, &syms[m].name);
-                    if name != syms[m].name {
-                        syms[m].renamed = Some(name);
+                    if let Some(renamed) = names.unused(here, Cow::Borrowed(syms[m].name)) {
+                        syms[m].renamed = Some(renamed);
+                        any_renamed = true;
                     }
                 }
             }
@@ -522,15 +544,24 @@ impl Collector {
         }
 
         let mut spans = HashMap::new();
-        for (sym, span) in decls {
-            if let (Some(name), Some(span)) = (&syms[sym].renamed, span) {
-                spans.insert((span.start, span.end), name.clone());
+        if any_renamed {
+            for (sym, span) in decls {
+                if let (Some(name), Some(span)) = (&syms[sym].renamed, span) {
+                    spans.insert((span.start, span.end), name.clone());
+                }
             }
-        }
-        for (r, sym) in refs.iter().zip(found) {
-            if let Some(name) = sym.and_then(|s| syms[s].renamed.as_ref()) {
-                for sp in &r.spans {
-                    spans.insert((sp.start, sp.end), name.clone());
+            for (r, sym) in refs.iter().zip(found) {
+                if let Some(name) = sym.and_then(|s| syms[s].renamed.as_ref()) {
+                    match r.spans {
+                        RefSpans::None => {}
+                        RefSpans::One(sp) => {
+                            spans.insert((sp.start, sp.end), name.clone());
+                        }
+                        RefSpans::Two(sp1, sp2) => {
+                            spans.insert((sp1.start, sp1.end), name.clone());
+                            spans.insert((sp2.start, sp2.end), name.clone());
+                        }
+                    }
                 }
             }
         }
@@ -540,7 +571,7 @@ impl Collector {
                 let sym = &syms[s];
                 (
                     span,
-                    sym.renamed.clone().unwrap_or_else(|| sym.name.clone()),
+                    sym.renamed.clone().unwrap_or_else(|| sym.name.to_owned()),
                 )
             })
             .collect();
@@ -548,16 +579,16 @@ impl Collector {
     }
 }
 
-struct NameScope {
+struct NameScope<'a> {
     parent: Option<usize>,
-    counts: HashMap<String, u32>,
+    counts: HashMap<Cow<'a, str>, u32>,
 }
 
-struct NameScopes {
-    list: Vec<NameScope>,
+struct NameScopes<'a> {
+    list: Vec<NameScope<'a>>,
 }
 
-impl NameScopes {
+impl<'a> NameScopes<'a> {
     fn push(&mut self, parent: usize) -> usize {
         self.list.push(NameScope {
             parent: Some(parent),
@@ -574,30 +605,41 @@ impl NameScopes {
             }
             s = self.list[i].parent;
         }
+        if is_reserved(name) {
+            return (true, at == 0);
+        }
         (false, false)
     }
 
-    /// Picks name, or name followed by the first free number from 2, and
-    /// marks it taken.
-    fn unused(&mut self, at: usize, name: &str) -> String {
-        let mut out = name.to_string();
-        let (used, here) = self.lookup(at, name);
-        if used {
-            let mut tries = if here { self.list[at].counts[name] } else { 1 };
-            loop {
-                tries += 1;
-                let cand = format!("{name}{tries}");
-                if !self.lookup(at, &cand).0 {
-                    if here {
-                        self.list[at].counts.insert(name.to_string(), tries);
-                    }
-                    out = cand;
-                    break;
-                }
-            }
+    /// Picks `name`, or `name` followed by the first free number from 2, and
+    /// marks it taken. Returns `Some(new_name)` only when renamed.
+    fn unused(&mut self, at: usize, name: Cow<'a, str>) -> Option<String> {
+        let (used, here) = self.lookup(at, &name);
+        if !used {
+            self.list[at].counts.insert(name, 1);
+            return None;
         }
-        self.list[at].counts.insert(out.clone(), 1);
-        out
+        let mut tries = if here {
+            self.list[at]
+                .counts
+                .get(name.as_ref())
+                .copied()
+                .unwrap_or(1)
+        } else {
+            1
+        };
+        let out = loop {
+            tries += 1;
+            let cand = format!("{name}{tries}");
+            if !self.lookup(at, &cand).0 {
+                if here {
+                    self.list[at].counts.insert(name, tries);
+                }
+                break cand;
+            }
+        };
+        self.list[at].counts.insert(Cow::Owned(out.clone()), 1);
+        Some(out)
     }
 }
 
@@ -636,7 +678,7 @@ fn statement_has_values(st: &Statement<'_>) -> bool {
 
 /// The root identifier of a JSX tag that reads a binding, with its span:
 /// `<Item>` or `<ns.item>`, not an HTML or custom element (Go: tag).
-fn jsx_tag_root<'b>(name: &'b JSXElementName<'_>) -> Option<(&'b str, Span)> {
+fn jsx_tag_root<'a>(name: &JSXElementName<'a>) -> Option<(&'a str, Span)> {
     let (root, span, dotted) = match name {
         JSXElementName::Identifier(j) => (j.name.as_str(), j.span, false),
         JSXElementName::IdentifierReference(r) => (r.name.as_str(), r.span, false),
@@ -663,9 +705,9 @@ fn jsx_tag_root<'b>(name: &'b JSXElementName<'_>) -> Option<(&'b str, Span)> {
     Some((root, span))
 }
 
-impl<'a> Visit<'a> for Collector {
+impl<'a> Visit<'a> for Collector<'a> {
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
-        self.add_ref(it.name.as_str(), vec![it.span], RefKind::Plain);
+        self.add_ref(it.name.as_str(), RefSpans::One(it.span), RefKind::Plain);
     }
 
     fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
@@ -868,7 +910,7 @@ impl<'a> Visit<'a> for Collector {
                 continue;
             }
             if let ModuleExportName::IdentifierReference(r) = &s.local {
-                self.add_ref(r.name.as_str(), vec![r.span], RefKind::ExportNamed);
+                self.add_ref(r.name.as_str(), RefSpans::One(r.span), RefKind::ExportNamed);
             }
         }
     }
@@ -879,7 +921,7 @@ impl<'a> Visit<'a> for Collector {
         }
         for s in &it.specifiers {
             if s.export_kind.is_value() {
-                self.reexports.push(s.local.name().to_string());
+                self.reexports.push(Cow::Owned(s.local.name().to_string()));
             }
         }
     }
@@ -888,7 +930,7 @@ impl<'a> Visit<'a> for Collector {
         if it.export_kind.is_value()
             && let Some(name) = &it.exported
         {
-            self.reexports.push(name.name().to_string());
+            self.reexports.push(Cow::Owned(name.name().to_string()));
         }
     }
 
@@ -907,7 +949,7 @@ impl<'a> Visit<'a> for Collector {
                         {
                             self.add_ref(
                                 id.name.as_str(),
-                                vec![id.span],
+                                RefSpans::One(id.span),
                                 RefKind::ExportDefaultType,
                             );
                         }
@@ -921,7 +963,7 @@ impl<'a> Visit<'a> for Collector {
     fn visit_ts_export_assignment(&mut self, it: &TSExportAssignment<'a>) {
         self.visit_expression(&it.expression);
         // Lowered to `module.exports = ...`.
-        self.add_ref("module", Vec::new(), RefKind::Plain);
+        self.add_ref("module", RefSpans::None, RefKind::Plain);
     }
 
     fn visit_ts_import_equals_declaration(&mut self, it: &TSImportEqualsDeclaration<'a>) {
@@ -932,7 +974,7 @@ impl<'a> Visit<'a> for Collector {
         self.declare_id(&it.id, false);
         match &it.module_reference {
             TSModuleReference::ExternalModuleReference(_) => {
-                self.add_ref("require", Vec::new(), RefKind::Plain);
+                self.add_ref("require", RefSpans::None, RefKind::Plain);
             }
             TSModuleReference::IdentifierReference(r) => self.visit_identifier_reference(r),
             TSModuleReference::QualifiedName(q) => {
@@ -956,14 +998,14 @@ impl<'a> Visit<'a> for Collector {
             return;
         }
         self.declare_id(&it.id, false);
-        let members: HashSet<String> = it
+        let members: HashSet<&'a str> = it
             .body
             .members
             .iter()
             .filter_map(|m| match &m.id {
-                TSEnumMemberName::Identifier(n) => Some(n.name.to_string()),
+                TSEnumMemberName::Identifier(n) => Some(n.name.as_str()),
                 TSEnumMemberName::String(s) | TSEnumMemberName::ComputedString(s) => {
-                    s.value.as_str().map(str::to_string)
+                    s.value.as_str()
                 }
                 TSEnumMemberName::ComputedTemplateString(_) => None,
             })
@@ -996,14 +1038,15 @@ impl<'a> Visit<'a> for Collector {
     fn visit_jsx_element(&mut self, it: &JSXElement<'a>) {
         let open = &it.opening_element;
         if let Some((root, span)) = jsx_tag_root(&open.name) {
-            let mut spans = vec![span];
-            if let Some(close) = &it.closing_element
-                && let Some((_, s)) = jsx_tag_root(&close.name)
+            let spans = match it
+                .closing_element
+                .as_ref()
+                .and_then(|close| jsx_tag_root(&close.name))
             {
-                spans.push(s);
-            }
-            let root = root.to_string();
-            self.add_ref(&root, spans, RefKind::Plain);
+                Some((_, s)) => RefSpans::Two(span, s),
+                None => RefSpans::One(span),
+            };
+            self.add_ref(root, spans, RefKind::Plain);
         }
         self.visit_jsx_attribute_items(&open.attributes);
         self.visit_jsx_children(&it.children);

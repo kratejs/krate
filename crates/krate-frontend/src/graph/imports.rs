@@ -264,9 +264,9 @@ fn elide_type_only_imports(program: &Program<'_>, imports: &mut [ImportRecord]) 
     let mut used = value.names;
     if value.jsx {
         // Classic JSX runtimes reference React implicitly.
-        used.insert("React".into());
+        used.insert("React");
     }
-    let mut mentioned: Option<HashSet<String>> = None;
+    let mut mentioned: Option<HashSet<&str>> = None;
     for r in imports.iter_mut() {
         if !has_bindings(r) {
             continue;
@@ -274,11 +274,11 @@ fn elide_type_only_imports(program: &Program<'_>, imports: &mut [ImportRecord]) 
         let before = r.bindings.iter().filter(|b| !b.type_only).count();
         let mut removed = 0;
         for b in r.bindings.iter_mut().filter(|b| !b.type_only) {
-            if b.local.is_empty() || used.contains(&b.local) {
+            if b.local.is_empty() || used.contains(b.local.as_str()) {
                 continue;
             }
             let m = mentioned.get_or_insert_with(|| names::mentioned_names(program));
-            if m.contains(&b.local) {
+            if m.contains(b.local.as_str()) {
                 b.elided = true;
                 removed += 1;
             }

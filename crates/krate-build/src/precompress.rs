@@ -58,10 +58,11 @@ const BROTLI_QUALITY: u32 = 6;
 /// so each compressor does not allocate a 4 MiB ring buffer unnecessarily.
 const BROTLI_LGWIN: u32 = 22;
 const BROTLI_MIN_LGWIN: u32 = 10;
-/// Default cap on concurrent precompress workers: Brotli quality-8 hash
-/// tables are ~25-32 MiB per thread, so capping at 2 threads keeps the
-/// end-of-build RSS spike minimal while still compressing in parallel.
-const DEFAULT_MAX_PRECOMPRESS_THREADS: usize = 2;
+/// Default upper bound on concurrent precompress workers for large sites:
+/// precompress runs after intermediate build structures are dropped and
+/// scales `lgwin` to each file's size, so scaling up to 6 threads on large
+/// outputs keeps RSS below the compile peak while cutting compression time.
+const DEFAULT_MAX_PRECOMPRESS_THREADS: usize = 6;
 /// gzip level: the best compression zlib offers.
 const GZIP_LEVEL: u32 = 9;
 
@@ -155,17 +156,35 @@ fn brotli_lgwin(len: usize) -> u32 {
     needed.clamp(BROTLI_MIN_LGWIN, BROTLI_LGWIN)
 }
 
-fn precompress_threads(file_count: usize) -> usize {
-    let configured = std::env::var("KRATE_PRECOMPRESS_THREADS")
+/// Scales precompression worker count with both file count and total
+/// uncompressed payload size so tiny outputs run inline on 1 thread while
+/// large sites scale out.
+fn precompress_threads(file_count: usize, total_bytes: u64) -> usize {
+    let cap = file_count.max(1);
+    if let Some(configured) = std::env::var("KRATE_PRECOMPRESS_THREADS")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|&n| n > 0)
-        .unwrap_or_else(|| {
-            std::thread::available_parallelism().map_or(DEFAULT_MAX_PRECOMPRESS_THREADS, |n| {
-                n.get().min(DEFAULT_MAX_PRECOMPRESS_THREADS)
-            })
-        });
-    configured.min(file_count.max(1)).max(1)
+    {
+        return configured.min(cap).max(1);
+    }
+    let avail = std::thread::available_parallelism()
+        .map_or(DEFAULT_MAX_PRECOMPRESS_THREADS, |n| n.get())
+        .min(DEFAULT_MAX_PRECOMPRESS_THREADS);
+    let target = adaptive_precompress_target(file_count, total_bytes);
+    target.min(avail).min(cap).max(1)
+}
+
+fn adaptive_precompress_target(file_count: usize, total_bytes: u64) -> usize {
+    if file_count <= 2 || total_bytes < 64 * 1024 {
+        1
+    } else if file_count <= 16 || total_bytes < 512 * 1024 {
+        2
+    } else if total_bytes < 8 * 1024 * 1024 {
+        4
+    } else {
+        DEFAULT_MAX_PRECOMPRESS_THREADS
+    }
 }
 
 fn extension(path: &Path) -> Option<String> {
@@ -198,66 +217,68 @@ pub fn precompress_dir(out_dir: &Path, opts: &Options) -> io::Result<Report> {
     collect(out_dir, &mut files)?;
     // Largest first, so the slowest encodes do not trail at the end.
     files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let total_bytes: u64 = files.iter().map(|(_, len)| *len).sum();
     let cache = opts.cache_dir.as_deref().map(Cache::new);
     let written = AtomicUsize::new(0);
     let hits = AtomicUsize::new(0);
     let encoded = AtomicUsize::new(0);
-    let work = || -> io::Result<()> {
-        files
-            .par_iter()
-            .try_for_each(|(path, _)| -> io::Result<()> {
-                let data = std::fs::read(path)?;
-                let hash = cache.as_ref().map(|_| blake3::hash(&data).to_hex());
-                for &enc in &encodings {
-                    let tag = enc.tag(path, data.len());
-                    let sibling = sibling_path(path, enc);
-                    let out = match (&cache, &hash) {
-                        (Some(c), Some(h)) => match c.get_by_hash(h.as_str(), &tag, &sibling) {
-                            Some(hit) => {
-                                hits.fetch_add(1, Ordering::Relaxed);
-                                match hit {
-                                    Hit::Linked => continue,
-                                    Hit::Bytes(bytes) => Some(bytes),
-                                    Hit::NoShrink => None,
-                                }
-                            }
-                            None => {
-                                encoded.fetch_add(1, Ordering::Relaxed);
-                                let out = enc.encode(path, &data)?;
-                                let out = (out.len() < data.len()).then_some(out);
-                                c.put_by_hash(h.as_str(), &tag, out.as_deref());
-                                out
-                            }
-                        },
-                        _ => {
-                            encoded.fetch_add(1, Ordering::Relaxed);
-                            let out = enc.encode(path, &data)?;
-                            (out.len() < data.len()).then_some(out)
+    let process = |(path, _): &(PathBuf, u64)| -> io::Result<()> {
+        let data = std::fs::read(path)?;
+        let hash = cache.as_ref().map(|_| blake3::hash(&data).to_hex());
+        for &enc in &encodings {
+            let tag = enc.tag(path, data.len());
+            let sibling = sibling_path(path, enc);
+            let out = match (&cache, &hash) {
+                (Some(c), Some(h)) => match c.get_by_hash(h.as_str(), &tag, &sibling) {
+                    Some(hit) => {
+                        hits.fetch_add(1, Ordering::Relaxed);
+                        match hit {
+                            Hit::Linked => continue,
+                            Hit::Bytes(bytes) => Some(bytes),
+                            Hit::NoShrink => None,
                         }
-                    };
-                    match out {
-                        Some(bytes) => {
-                            let same = sibling.exists()
-                                && std::fs::read(&sibling).ok().as_deref() == Some(&bytes[..]);
-                            if !same {
-                                write_atomic(&sibling, &bytes)?;
-                                written.fetch_add(1, Ordering::Relaxed);
-                            }
-                        }
-                        None => match std::fs::remove_file(&sibling) {
-                            Ok(()) => {}
-                            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                            Err(e) => return Err(e),
-                        },
+                    }
+                    None => {
+                        encoded.fetch_add(1, Ordering::Relaxed);
+                        let out = enc.encode(path, &data)?;
+                        let out = (out.len() < data.len()).then_some(out);
+                        c.put_by_hash(h.as_str(), &tag, out.as_deref());
+                        out
+                    }
+                },
+                _ => {
+                    encoded.fetch_add(1, Ordering::Relaxed);
+                    let out = enc.encode(path, &data)?;
+                    (out.len() < data.len()).then_some(out)
+                }
+            };
+            match out {
+                Some(bytes) => {
+                    let same = sibling.exists()
+                        && std::fs::read(&sibling).ok().as_deref() == Some(&bytes[..]);
+                    if !same {
+                        write_atomic(&sibling, &bytes)?;
+                        written.fetch_add(1, Ordering::Relaxed);
                     }
                 }
-                Ok(())
-            })
+                None => match std::fs::remove_file(&sibling) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                },
+            }
+        }
+        Ok(())
     };
-    if rayon::current_thread_index().is_some() {
+    let work = || -> io::Result<()> { files.par_iter().try_for_each(process) };
+    let threads = precompress_threads(files.len(), total_bytes);
+    if threads <= 1 {
+        for item in &files {
+            process(item)?;
+        }
+    } else if rayon::current_thread_index().is_some() {
         work()?;
     } else {
-        let threads = precompress_threads(files.len());
         match rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .thread_name(|i| format!("krate-precompress-{i}"))
@@ -461,8 +482,15 @@ mod tests {
 
     #[test]
     fn precompress_threads_bounded_by_files() {
-        assert_eq!(precompress_threads(0), 1);
-        assert_eq!(precompress_threads(1), 1);
-        assert!(precompress_threads(2) <= 2);
+        assert_eq!(precompress_threads(0, 0), 1);
+        assert_eq!(precompress_threads(1, 1024), 1);
+        assert_eq!(adaptive_precompress_target(2, 500_000), 1);
+        assert_eq!(adaptive_precompress_target(10, 32 * 1024), 1);
+        assert_eq!(adaptive_precompress_target(10, 200 * 1024), 2);
+        assert_eq!(adaptive_precompress_target(40, 2 * 1024 * 1024), 4);
+        assert_eq!(
+            adaptive_precompress_target(200, 16 * 1024 * 1024),
+            DEFAULT_MAX_PRECOMPRESS_THREADS
+        );
     }
 }

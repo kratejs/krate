@@ -57,11 +57,37 @@ impl RolldownBundler {
     pub fn with_threads(threads: usize) -> RolldownThreads {
         RolldownThreads(threads.max(1))
     }
+
+    /// The bundler scaling threads per request from `1` up to `max_threads`
+    /// based on entry and virtual-module count, so small bundles avoid worker
+    /// contention and idle arena overhead while large bundles scale out.
+    pub fn with_adaptive_threads(max_threads: usize) -> RolldownAdaptive {
+        RolldownAdaptive(max_threads.max(1))
+    }
+
+    /// Computes the adaptive worker count for a bundle of `entries` entry
+    /// points and `virtual_modules` virtual modules, bounded by `max_threads`.
+    pub fn adaptive_threads(max_threads: usize, entries: usize, virtual_modules: usize) -> usize {
+        let target = if entries <= 1 && virtual_modules <= 16 {
+            1
+        } else if entries <= 4 && virtual_modules <= 32 {
+            2
+        } else if entries <= 24 {
+            3
+        } else {
+            4
+        };
+        target.min(max_threads.max(1)).max(1)
+    }
 }
 
 /// [`RolldownBundler`] on a fixed number of threads.
 #[derive(Clone, Copy, Debug)]
 pub struct RolldownThreads(pub usize);
+
+/// [`RolldownBundler`] scaling threads per request up to an upper bound.
+#[derive(Clone, Copy, Debug)]
+pub struct RolldownAdaptive(pub usize);
 
 impl Bundler for RolldownBundler {
     fn bundle(&self, req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
@@ -75,22 +101,34 @@ impl Bundler for RolldownThreads {
     }
 }
 
-fn idle_pools()
--> &'static std::sync::Mutex<std::collections::HashMap<usize, Vec<rayon::ThreadPool>>> {
+impl Bundler for RolldownAdaptive {
+    fn bundle(&self, req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
+        let threads =
+            RolldownBundler::adaptive_threads(self.0, req.entries.len(), req.virtual_modules.len());
+        bundle_on(threads, req)
+    }
+}
+
+struct BundlerSlot {
+    pool: rayon::ThreadPool,
+    rt: tokio::runtime::Runtime,
+}
+
+fn idle_pools() -> &'static std::sync::Mutex<std::collections::HashMap<usize, Vec<BundlerSlot>>> {
     static IDLE: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<usize, Vec<rayon::ThreadPool>>>,
+        std::sync::Mutex<std::collections::HashMap<usize, Vec<BundlerSlot>>>,
     > = std::sync::OnceLock::new();
     IDLE.get_or_init(std::sync::Mutex::default)
 }
 
 struct PooledRayon {
     threads: usize,
-    pool: Option<rayon::ThreadPool>,
+    slot: Option<BundlerSlot>,
 }
 
 impl PooledRayon {
     fn checkout(threads: usize) -> Result<Self, Vec<Diagnostic>> {
-        if let Some(pool) = idle_pools()
+        if let Some(slot) = idle_pools()
             .lock()
             .expect("bundler pools")
             .get_mut(&threads)
@@ -98,7 +136,7 @@ impl PooledRayon {
         {
             return Ok(Self {
                 threads,
-                pool: Some(pool),
+                slot: Some(slot),
             });
         }
         // One more worker than the parallelism asked for: the worker that
@@ -110,21 +148,31 @@ impl PooledRayon {
             .thread_name(|i| format!("krate-bundler-{i}"))
             .build()
             .map_err(|e| vec![Diagnostic::error(format!("bundler threads: {e}"))])?;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| vec![Diagnostic::error(format!("bundler runtime: {e}"))])?;
         Ok(Self {
             threads,
-            pool: Some(pool),
+            slot: Some(BundlerSlot { pool, rt }),
         })
     }
 }
 
 impl Drop for PooledRayon {
     fn drop(&mut self) {
-        if let Some(pool) = self.pool.take() {
+        if let Some(slot) = self.slot.take() {
             let mut guard = idle_pools().lock().expect("bundler pools");
-            let slot = guard.entry(self.threads).or_default();
-            // Keep at most 2 idle pools per thread count to bound idle thread memory.
-            if slot.len() < 2 {
-                slot.push(pool);
+            let slots = guard.entry(self.threads).or_default();
+            // Keep at most 1 idle pool per thread count to bound idle thread memory.
+            if slots.is_empty() {
+                slots.push(slot);
+            } else {
+                drop(guard);
+                let BundlerSlot { pool, rt } = slot;
+                // Avoid panicking if dropped from inside an async Tokio runtime.
+                rt.shutdown_background();
+                drop(pool);
             }
         }
     }
@@ -132,25 +180,17 @@ impl Drop for PooledRayon {
 
 fn bundle_on(threads: usize, req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
     let pooled = PooledRayon::checkout(threads)?;
-    let req = req.clone();
+    let slot = pooled.slot.as_ref().expect("pool");
     // A plain thread, not a worker of any pool: it blocks on the
     // dedicated pool without stealing the caller's pool's jobs.
     std::thread::scope(|s| {
-        s.spawn(move || pooled.pool.as_ref().expect("pool").install(|| run(req)))
+        s.spawn(|| slot.pool.install(|| slot.rt.block_on(generate(req))))
             .join()
             .unwrap_or_else(|_| Err(vec![Diagnostic::error("the bundler panicked")]))
     })
 }
 
-fn run(req: BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| vec![Diagnostic::error(format!("bundler runtime: {e}"))])?;
-    rt.block_on(generate(req))
-}
-
-async fn generate(req: BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
+async fn generate(req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
     // KRATE_BUNDLE_DUMP=<dir> writes every request's virtual modules there.
     if let Ok(dir) = std::env::var("KRATE_BUNDLE_DUMP")
         && !dir.is_empty()
@@ -303,12 +343,20 @@ async fn generate(req: BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> {
                         dynamic: c.is_dynamic_entry,
                     }
                 };
+                let path = c.filename.to_string();
+                let imports: Vec<String> = c.imports.iter().map(ToString::to_string).collect();
+                let dynamic_imports: Vec<String> =
+                    c.dynamic_imports.iter().map(ToString::to_string).collect();
+                let contents = match Arc::try_unwrap(c) {
+                    Ok(owned) => owned.code.into_bytes(),
+                    Err(shared) => shared.code.as_bytes().to_vec(),
+                };
                 files.push(OutputFile {
-                    path: c.filename.to_string(),
-                    contents: c.code.clone().into_bytes(),
+                    path,
+                    contents,
                     kind,
-                    imports: c.imports.iter().map(ToString::to_string).collect(),
-                    dynamic_imports: c.dynamic_imports.iter().map(ToString::to_string).collect(),
+                    imports,
+                    dynamic_imports,
                     modules,
                 });
             }
@@ -505,6 +553,11 @@ fn is_bare(spec: &str) -> bool {
         || spec.contains(':'))
 }
 
+#[inline]
+fn matches_pkg(spec: &str, pkg: &str) -> bool {
+    spec == pkg || (spec.starts_with(pkg) && spec.as_bytes().get(pkg.len()) == Some(&b'/'))
+}
+
 /// Krate's virtual modules, transform and externals.
 struct KratePlugin {
     alias: Vec<(String, String)>,
@@ -587,6 +640,23 @@ impl KratePlugin {
         })
     }
 
+    fn record_transform_errors(&self, path: &str, diags: Vec<Diagnostic>) -> anyhow::Error {
+        let msg: Vec<String> = diags
+            .iter()
+            .map(|d| format!("{path}: {}", d.message))
+            .collect();
+        let mut errors = self.errors.lock().expect("errors");
+        for d in diags {
+            let d = if d.file.is_empty() {
+                d.with_span(path, 0, 0)
+            } else {
+                d
+            };
+            errors.push(d);
+        }
+        anyhow::anyhow!(msg.join("\n"))
+    }
+
     fn is_external(&self, spec: &str) -> bool {
         if spec.starts_with('/') && !std::path::Path::new(spec).exists() {
             // A URL of the site (an asset or a chunk of another build).
@@ -598,7 +668,7 @@ impl KratePlugin {
             } else if e.ends_with('/') {
                 spec.starts_with(e.as_str())
             } else {
-                spec == e || spec.starts_with(&format!("{e}/"))
+                matches_pkg(spec, e)
             }
         })
     }
@@ -658,7 +728,7 @@ impl Plugin for KratePlugin {
         if let Some((_, dir)) = self
             .self_resolve
             .iter()
-            .find(|(name, _)| spec == name || spec.starts_with(&format!("{name}/")))
+            .find(|(name, _)| matches_pkg(spec, name))
         {
             let importer = dir.join("package.json").to_string_lossy().into_owned();
             if let Ok(r) = ctx.resolve(spec, Some(&importer), None).await? {
@@ -678,9 +748,7 @@ impl Plugin for KratePlugin {
             None => {
                 if let Some(keep) = &self.external_packages
                     && is_bare(spec)
-                    && !keep
-                        .iter()
-                        .any(|k| spec == k || spec.starts_with(&format!("{k}/")))
+                    && !keep.iter().any(|k| matches_pkg(spec, k))
                 {
                     return Ok(Some(external(spec)));
                 }
@@ -757,14 +825,31 @@ impl Plugin for KratePlugin {
         if !std::path::Path::new(path).is_absolute() {
             return Ok(None);
         }
-        // Binary files (images an asset import names) are read lossily;
-        // the transform of an asset does not look at its text.
+        // Binary asset transforms only inspect the path, not file contents.
+        if is_binary_asset_ext(path) {
+            return match t.transform(path, "") {
+                None => Ok(None),
+                Some(Ok(code)) => Ok(Some(HookLoadOutput {
+                    code: code.into(),
+                    module_type: Some(ModuleType::Js),
+                    ..Default::default()
+                })),
+                Some(Err(diags)) => Err(self.record_transform_errors(path, diags)),
+            };
+        }
         let Ok(bytes) = std::fs::read(path) else {
             return Ok(None);
         };
-        let source = String::from_utf8_lossy(&bytes);
+        let source = match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(e) => String::from_utf8_lossy(&e.into_bytes()).into_owned(),
+        };
         match t.transform(path, &source) {
-            None => Ok(tagged.and_then(|_| load_file(path))),
+            None => Ok(tagged.map(|_| HookLoadOutput {
+                code: source.into(),
+                module_type: Some(source_type_of(path).unwrap_or(ModuleType::Json)),
+                ..Default::default()
+            })),
             Some(Ok(code)) => Ok(Some(HookLoadOutput {
                 code: code.into(),
                 // A transformed source file keeps its syntax (TypeScript,
@@ -777,22 +862,36 @@ impl Plugin for KratePlugin {
                     .then_some(rolldown_common::side_effects::HookSideEffects::NoTreeshake),
                 ..Default::default()
             })),
-            Some(Err(diags)) => {
-                let msg: Vec<String> = diags
-                    .iter()
-                    .map(|d| format!("{path}: {}", d.message))
-                    .collect();
-                let mut errors = self.errors.lock().expect("errors");
-                for d in diags {
-                    let d = if d.file.is_empty() {
-                        d.with_span(path, 0, 0)
-                    } else {
-                        d
-                    };
-                    errors.push(d);
-                }
-                Err(anyhow::anyhow!(msg.join("\n")))
-            }
+            Some(Err(diags)) => Err(self.record_transform_errors(path, diags)),
         }
     }
+}
+
+fn is_binary_asset_ext(path: &str) -> bool {
+    let ext = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "avif"
+            | "ico"
+            | "woff"
+            | "woff2"
+            | "ttf"
+            | "otf"
+            | "eot"
+            | "mp4"
+            | "webm"
+            | "mp3"
+            | "ogg"
+            | "wav"
+            | "pdf"
+            | "wasm"
+    )
 }

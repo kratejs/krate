@@ -11,20 +11,20 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::ScopeFlags;
 
-pub(crate) struct NameSets {
-    pub names: HashSet<String>,
+pub(crate) struct NameSets<'a> {
+    pub names: HashSet<&'a str>,
     pub jsx: bool,
 }
 
 /// Collects name spellings. With `values_only`, type positions and other
 /// TypeScript-only syntax are skipped, as Go's erased tokens are.
-struct Collector {
+struct Collector<'a> {
     values_only: bool,
-    names: HashSet<String>,
+    names: HashSet<&'a str>,
     jsx: bool,
 }
 
-pub(crate) fn mentioned_names(program: &Program<'_>) -> HashSet<String> {
+pub(crate) fn mentioned_names<'a>(program: &Program<'a>) -> HashSet<&'a str> {
     let mut c = Collector {
         values_only: false,
         names: HashSet::new(),
@@ -34,7 +34,7 @@ pub(crate) fn mentioned_names(program: &Program<'_>) -> HashSet<String> {
     c.names
 }
 
-pub(crate) fn value_names(program: &Program<'_>) -> NameSets {
+pub(crate) fn value_names<'a>(program: &Program<'a>) -> NameSets<'a> {
     let mut c = Collector {
         values_only: true,
         names: HashSet::new(),
@@ -47,21 +47,21 @@ pub(crate) fn value_names(program: &Program<'_>) -> NameSets {
     }
 }
 
-impl<'a> Visit<'a> for Collector {
+impl<'a> Visit<'a> for Collector<'a> {
     fn visit_identifier_name(&mut self, it: &IdentifierName<'a>) {
-        self.names.insert(it.name.to_string());
+        self.names.insert(it.name.as_str());
     }
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
-        self.names.insert(it.name.to_string());
+        self.names.insert(it.name.as_str());
     }
     fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
-        self.names.insert(it.name.to_string());
+        self.names.insert(it.name.as_str());
     }
     fn visit_label_identifier(&mut self, it: &LabelIdentifier<'a>) {
-        self.names.insert(it.name.to_string());
+        self.names.insert(it.name.as_str());
     }
     fn visit_jsx_identifier(&mut self, it: &JSXIdentifier<'a>) {
-        self.names.insert(it.name.to_string());
+        self.names.insert(it.name.as_str());
     }
     fn visit_jsx_element(&mut self, it: &JSXElement<'a>) {
         self.jsx = true;

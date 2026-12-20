@@ -4,7 +4,7 @@
 //! extension and index probing, and the memoized filesystem probes.
 
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::SystemTime;
 
 use krate_config::json::{self, Json};
@@ -302,8 +302,40 @@ pub fn package_dir_of(path: &str) -> String {
     fpath::from_slash(&format!("{head}{}", parts[..n].join("/")))
 }
 
+/// Bounded process-wide cache for standalone `read_pkg_json` calls,
+/// validated against `(mtime, size)` so edits on disk are never stale.
+const MAX_PKG_JSON_CACHE: usize = 512;
+
+type PkgCacheEntry = (Option<(Option<SystemTime>, u64)>, Arc<PkgJson>);
+
+fn global_pkg_cache() -> &'static RwLock<HashMap<String, PkgCacheEntry>> {
+    static CACHE: OnceLock<RwLock<HashMap<String, PkgCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(RwLock::default)
+}
+
 pub fn read_pkg_json(pkg_dir: &str) -> Arc<PkgJson> {
-    ResolutionContext::default().read_pkg_json(pkg_dir)
+    if !cache_enabled() {
+        return ResolutionContext::default().read_pkg_json(pkg_dir);
+    }
+    let p = fpath::join2(pkg_dir, "package.json");
+    let stamp = std::fs::metadata(&p)
+        .ok()
+        .map(|m| (m.modified().ok(), m.len()));
+    if let Some((cached_stamp, pkg)) = global_pkg_cache().read().unwrap().get(&p)
+        && *cached_stamp == stamp
+    {
+        return pkg.clone();
+    }
+    let pkg = Arc::new(match std::fs::read(&p) {
+        Ok(data) => PkgJson::parse(&data),
+        Err(_) => PkgJson::default(),
+    });
+    let mut guard = global_pkg_cache().write().unwrap();
+    if guard.len() >= MAX_PKG_JSON_CACHE {
+        guard.clear();
+    }
+    guard.insert(p, (stamp, pkg.clone()));
+    pkg
 }
 
 pub fn package_import(importer_dir: &str, spec: &str, conds: &Conditions) -> String {
@@ -470,7 +502,7 @@ pub fn is_node_builtin(spec: &str) -> bool {
     if let Some(rest) = spec.strip_prefix("node:") {
         return !rest.is_empty();
     }
-    NODE_BUILTINS.contains(&spec)
+    NODE_BUILTINS.binary_search(&spec).is_ok()
 }
 
 impl ResolutionContext {

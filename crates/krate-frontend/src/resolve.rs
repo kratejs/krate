@@ -13,6 +13,7 @@
 pub mod fpath;
 mod node;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
@@ -67,7 +68,7 @@ pub struct Resolver {
     pub virtual_modules: HashMap<String, String>,
     /// Dev builds use the "development" export condition.
     pub dev: bool,
-    memo: Arc<RwLock<HashMap<String, String>>>,
+    memo: Arc<RwLock<HashMap<String, HashMap<String, String>>>>,
 }
 
 impl Clone for Resolver {
@@ -137,12 +138,23 @@ impl Resolver {
         if !self.context.enabled {
             return self.resolve_uncached(importer, spec);
         }
-        let key = format!("{}\x00{spec}", fpath::dir(importer));
-        if let Some(v) = self.memo.read().unwrap().get(&key) {
+        let dir = dir_cow(importer);
+        if let Some(v) = self
+            .memo
+            .read()
+            .unwrap()
+            .get(dir.as_ref())
+            .and_then(|m| m.get(spec))
+        {
             return v.clone();
         }
         let v = self.resolve_uncached(importer, spec);
-        self.memo.write().unwrap().insert(key, v.clone());
+        self.memo
+            .write()
+            .unwrap()
+            .entry(dir.into_owned())
+            .or_default()
+            .insert(spec.to_owned(), v.clone());
         v
     }
 
@@ -282,6 +294,24 @@ impl ImportResolver {
         self.context.imports.write().unwrap().insert(key, v.clone());
         v
     }
+}
+
+/// Fast path for `fpath::dir` that avoids allocation for canonical Unix paths.
+#[inline]
+fn dir_cow(path: &str) -> Cow<'_, str> {
+    #[cfg(not(windows))]
+    {
+        if path.starts_with('/')
+            && !path.ends_with('/')
+            && !path.contains("//")
+            && !path.contains("/.")
+            && let Some(i) = path.rfind('/')
+            && i > 0
+        {
+            return Cow::Borrowed(&path[..i]);
+        }
+    }
+    Cow::Owned(fpath::dir(path))
 }
 
 /// Go's ResolveImport: resolution without path aliases.
