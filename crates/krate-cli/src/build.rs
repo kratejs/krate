@@ -53,6 +53,7 @@ pub fn run(argv: &[String]) -> ExitCode {
         keep_going,
         replace_out_dir,
         clear_invalid_content: true,
+        measure_html: !no_summary,
         ..Default::default()
     });
     let mut stderr = std::io::stderr().lock();

@@ -869,6 +869,7 @@ impl DevSession {
             icons: shared.icons.clone(),
             cache: shared.cache.clone(),
             highlighter: shared.highlighter.clone(),
+            deferred: None,
             heads: Mutex::default(),
             body_end: targets
                 .iter()

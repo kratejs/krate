@@ -13,16 +13,16 @@ fn gzip_len(path: &Path, cache: &mut BTreeMap<String, usize>) -> usize {
     if let Some(n) = cache.get(&key) {
         return *n;
     }
-    let n = std::fs::read(path)
-        .ok()
-        .and_then(|b| {
-            let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-            e.write_all(&b).ok()?;
-            e.finish().ok()
-        })
-        .map_or(0, |v| v.len());
+    let n = std::fs::read(path).ok().map_or(0, |b| gzip_bytes(&b));
     cache.insert(key, n);
     n
+}
+
+pub(crate) fn gzip_bytes(bytes: &[u8]) -> usize {
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    e.write_all(bytes)
+        .and_then(|_| e.finish())
+        .map_or(0, |v| v.len())
 }
 
 fn kb(n: usize) -> String {
@@ -44,7 +44,11 @@ pub fn table(out: &Path, report: &BuildReport) -> String {
         let Some(p) = pages.get(&r.html_file) else {
             continue;
         };
-        let html = gzip_len(&out.join(&r.html_file), &mut cache);
+        let html = report
+            .html_gzip
+            .get(&r.html_file)
+            .copied()
+            .unwrap_or_else(|| gzip_len(&out.join(&r.html_file), &mut cache));
         let js: usize = p
             .scripts
             .iter()
@@ -74,7 +78,13 @@ pub fn table(out: &Path, report: &BuildReport) -> String {
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let total: usize = shipped
         .iter()
-        .map(|f| gzip_len(&out.join(f), &mut cache))
+        .map(|f| {
+            report
+                .html_gzip
+                .get(f)
+                .copied()
+                .unwrap_or_else(|| gzip_len(&out.join(f), &mut cache))
+        })
         .sum();
     let mut s = String::new();
     let _ = writeln!(

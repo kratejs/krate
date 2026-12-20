@@ -92,23 +92,30 @@ pub(crate) fn hash_inventory(
     staging: &Path,
     out_rel: &str,
     files: &std::collections::BTreeSet<String>,
+    mut known: BTreeMap<String, blake3::Hash>,
 ) -> io::Result<BTreeMap<String, String>> {
     use rayon::prelude::*;
     let mut iter = files.iter().filter(|s| s.as_str() != FILE);
     let mut current = BTreeMap::new();
     loop {
-        let batch: Vec<_> = iter.by_ref().take(8192).collect();
+        // Consume hashes as we build the final map. The two complete
+        // inventories must not coexist at the end of a large build.
+        let batch: Vec<_> = iter
+            .by_ref()
+            .take(8192)
+            .map(|rel| (rel, known.remove(rel)))
+            .collect();
         if batch.is_empty() {
             return Ok(current);
         }
         let hashes: io::Result<Vec<_>> = batch
-            .par_iter()
-            .map(|rel| {
-                let bytes = std::fs::read(staging.join(rel))?;
-                Ok((
-                    format!("{out_rel}/{rel}"),
-                    blake3::hash(&bytes).to_hex().to_string(),
-                ))
+            .into_par_iter()
+            .map(|(rel, hash)| {
+                let hash = match hash {
+                    Some(hash) => hash,
+                    None => blake3::hash(&std::fs::read(staging.join(rel))?),
+                };
+                Ok((format!("{out_rel}/{rel}"), hash.to_hex().to_string()))
             })
             .collect();
         current.extend(hashes?);

@@ -239,8 +239,19 @@ impl Generation {
 
     /// As publish_with, sharing the staged inventory with the finalizer.
     pub fn publish_with_files(
-        mut self,
+        self,
         finish: impl FnOnce(&Path, &BTreeSet<String>) -> io::Result<()>,
+    ) -> Result<Published, Vec<Diagnostic>> {
+        self.publish_with_generated(|_, _| Ok(()), |dir, files, ()| finish(dir, files))
+    }
+
+    /// Add final, reference-free documents after inventorying the ordinary
+    /// output. The writer records only successfully created files and can
+    /// pass their digests to the finalizer without rereading them.
+    pub fn publish_with_generated<T>(
+        mut self,
+        generate: impl FnOnce(&Path, &mut BTreeSet<String>) -> io::Result<T>,
+        finish: impl FnOnce(&Path, &BTreeSet<String>, T) -> io::Result<()>,
     ) -> Result<Published, Vec<Diagnostic>> {
         let mut new_files = list_files(&self.staging)
             .map_err(|e| err(format!("reading {}: {e}", self.staging.display())))?;
@@ -255,10 +266,13 @@ impl Generation {
                 })
                 .collect());
         }
+        let generated = generate(&self.staging, &mut new_files)
+            .map_err(|e| err(format!("writing generated pages: {e}")))?;
         new_files.insert(MARKER.to_owned());
         write_marker(&self.staging, &new_files)
             .map_err(|e| err(format!("writing the output marker: {e}")))?;
-        finish(&self.staging, &new_files).map_err(|e| err(format!("finishing the output: {e}")))?;
+        finish(&self.staging, &new_files, generated)
+            .map_err(|e| err(format!("finishing the output: {e}")))?;
         let previous = check_previous(&self.target, &self.opts)?;
         let how = match previous {
             Previous::Missing => {

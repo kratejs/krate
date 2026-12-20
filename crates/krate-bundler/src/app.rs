@@ -257,6 +257,12 @@ pub trait PageHooks: Send + Sync + std::fmt::Debug {
         None
     }
 
+    /// Take responsibility for a final, minified document in this generation.
+    /// Returning false leaves the usual on-disk write in place.
+    fn defer_html(&self, _page: &Page, _html: &str) -> bool {
+        false
+    }
+
     /// The HTML document of a page.
     fn document(&self, page: &Page, doc: &Document<'_>) -> String;
 
@@ -3419,7 +3425,13 @@ fn write_page(
             String::new()
         },
     );
-    write_file(&cfg.out_dir.join(&c.page.html_file), html.as_bytes())?;
+    if !cfg
+        .hooks
+        .as_ref()
+        .is_some_and(|h| h.defer_html(&c.page, &html))
+    {
+        write_file(&cfg.out_dir.join(&c.page.html_file), html.as_bytes())?;
+    }
     if let Some((modern, legacy)) = &variant_sheets {
         let dir = c.page.html_file.trim_end_matches("index.html");
         let modern_html = render(&urls_of(modern), String::new());
