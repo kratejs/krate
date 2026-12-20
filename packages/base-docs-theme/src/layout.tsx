@@ -160,7 +160,11 @@ export default function BaseDocsLayout(props: BaseDocsLayoutProps) {
   const heroTitle = props.hero && props.hero.title ? props.hero.title : pageTitle;
   const heroTagline = props.hero && props.hero.tagline;
   const heroActions = props.hero && props.hero.actions && props.hero.actions.length > 0 ? props.hero.actions : null;
-  const [theme, setTheme] = createSignal("light");
+  const [theme, setTheme] = createSignal(
+    typeof document !== "undefined" && document.documentElement.getAttribute("data-theme") === "dark"
+      ? "dark"
+      : "light"
+  );
   const [sidebarOpen, setSidebarOpen] = createSignal(false);
 
   var themeBtnRef: HTMLElement | null = null;

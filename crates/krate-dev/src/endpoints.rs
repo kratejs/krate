@@ -80,12 +80,18 @@ fn allowed(inner: &Inner, h: &hyper::HeaderMap) -> bool {
     };
     let cfg = inner.session.config();
     let configured = [cfg.dev_server.host.as_str(), cfg.server.host.as_str()];
+    let extra_allowed = std::env::var("KRATE_DEV_ALLOWED_HOSTS").unwrap_or_default();
     let local = host == "localhost"
         || host.ends_with(".localhost")
+        || host.ends_with(".ts.net")
         || host == "::1"
         || host.parse::<std::net::IpAddr>().is_ok()
         || configured
             .iter()
+            .any(|c| !c.is_empty() && c.eq_ignore_ascii_case(&host))
+        || extra_allowed
+            .split(',')
+            .map(str::trim)
             .any(|c| !c.is_empty() && c.eq_ignore_ascii_case(&host));
     if !local {
         return false;

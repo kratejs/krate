@@ -1527,8 +1527,18 @@ impl crate::bundler::ResolveHook for AliasHook {
         if let Some(id) = self.1.get(&(importer.to_owned(), specifier.to_owned())) {
             return Some(id.clone());
         }
-        self.0.resolver().matches_path_alias(specifier)?;
-        self.0.resolve(importer, specifier)
+        if self.0.resolver().matches_path_alias(specifier).is_some() {
+            return self.0.resolve(importer, specifier);
+        }
+        let lower = specifier.to_ascii_lowercase();
+        if lower.ends_with(".css") && !lower.ends_with(".module.css") {
+            let from_dir = std::path::Path::new(importer)
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            return crate::client::resolve_css_specifier(&self.0, specifier, &from_dir);
+        }
+        None
     }
 }
 
