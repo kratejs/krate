@@ -131,6 +131,10 @@ pub struct AppConfig {
     /// component inspector (`data-kd` and the component table, see
     /// krate_renderer::devmarks). Never set for a production build.
     pub dev_inspect: bool,
+    /// Optional shared tier analyzer reused across dev page builds.
+    pub tiers: Option<Arc<TierAnalyzer>>,
+    /// Optional preloaded runtime manifest reused across dev page builds.
+    pub manifest: Option<Arc<RuntimeManifest>>,
 }
 
 impl AppConfig {
@@ -170,6 +174,8 @@ impl AppConfig {
             meta_files: None,
             scenes: Some(Arc::new(crate::scene3d::matc::Matc::from_env())),
             dev_inspect: false,
+            tiers: None,
+            manifest: None,
             hooks: None,
             publish: true,
             base_path: String::new(),
@@ -680,28 +686,41 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             cfg.pages_dir.display()
         ))]);
     }
-    let manifest_text = std::fs::read_to_string(cfg.runtime_dist.join("krate-features.json"))
-        .map_err(|e| {
-            vec![
-                Diagnostic::error(format!(
-                    "the runtime is not built ({}: {e})",
-                    cfg.runtime_dist.display()
-                ))
-                .with_hint("build @krate/runtime (pnpm build) or point runtime_dist at its dist"),
-            ]
-        })?;
-    let manifest =
-        RuntimeManifest::parse(&manifest_text).map_err(|e| vec![Diagnostic::error(e)])?;
-    let manifest = match std::fs::read_to_string(cfg.runtime_dist.join("index.js")) {
-        Ok(index) => manifest.with_index(&index),
-        Err(_) => manifest,
+    let manifest = match &cfg.manifest {
+        Some(m) => m.clone(),
+        None => {
+            let manifest_text = std::fs::read_to_string(
+                cfg.runtime_dist.join("krate-features.json"),
+            )
+            .map_err(|e| {
+                vec![
+                    Diagnostic::error(format!(
+                        "the runtime is not built ({}: {e})",
+                        cfg.runtime_dist.display()
+                    ))
+                    .with_hint(
+                        "build @krate/runtime (pnpm build) or point runtime_dist at its dist",
+                    ),
+                ]
+            })?;
+            let manifest =
+                RuntimeManifest::parse(&manifest_text).map_err(|e| vec![Diagnostic::error(e)])?;
+            let manifest = match std::fs::read_to_string(cfg.runtime_dist.join("index.js")) {
+                Ok(index) => manifest.with_index(&index),
+                Err(_) => manifest,
+            };
+            Arc::new(manifest)
+        }
     };
 
-    let tiers = Arc::new(
-        TierAnalyzer::new(cfg.resolver.clone(), cfg.react_islands.clone())
-            .with_sources(cfg.module_source.clone())
-            .with_actions(cfg.actions.clone(), action_runtime(cfg)),
-    );
+    let tiers = match &cfg.tiers {
+        Some(t) => t.clone(),
+        None => Arc::new(
+            TierAnalyzer::new(cfg.resolver.clone(), cfg.react_islands.clone())
+                .with_sources(cfg.module_source.clone())
+                .with_actions(cfg.actions.clone(), action_runtime(cfg)),
+        ),
+    };
     // Pages and layouts run on the Krate runtime whatever they import.
     let entries: BTreeSet<String> = pages
         .iter()
@@ -709,7 +728,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
     let compiler = Arc::new(
-        ClientCompiler::new(tiers.clone(), entries, Some(Arc::new(manifest.clone())))
+        ClientCompiler::new(tiers.clone(), entries, Some(manifest.clone()))
             .with_root(&cfg.root)
             .with_asset_roots(crate::client::AssetRoots::for_project(&cfg.root))
             .with_base_path(&cfg.base_path)
@@ -2351,51 +2370,71 @@ fn loading_module(page: &Path, pages_dir: &Path) -> Option<PathBuf> {
 /// `start` imports and the Krate client bundle will load (by their real
 /// paths, as the bundler sees them).
 fn precompile_imports(start: &[String], tiers: &TierAnalyzer, compiler: &ClientCompiler) {
-    let mut queue: Vec<String> = start.to_vec();
+    let mut frontier: Vec<String> = start.to_vec();
     let mut seen: BTreeSet<String> = start.iter().cloned().collect();
-    while let Some(path) = queue.pop() {
-        let Ok(source) = compiler.read(&path) else {
-            continue;
-        };
-        let alloc = Allocator::default();
-        let st =
-            oxc_span::SourceType::from_path(&path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
-        let ret = oxc_parser::Parser::new(&alloc, &source, st).parse();
-        if ret.diagnostics.has_errors() {
-            continue;
+    while !frontier.is_empty() {
+        let discovered: Vec<String> = frontier
+            .par_iter()
+            .flat_map_iter(|path| {
+                let mut found = Vec::new();
+                let Ok(source) = compiler.read(path) else {
+                    return found;
+                };
+                let alloc = Allocator::default();
+                let st = oxc_span::SourceType::from_path(path)
+                    .unwrap_or_else(|_| oxc_span::SourceType::tsx());
+                let ret = oxc_parser::Parser::new(&alloc, &source, st).parse();
+                if ret.diagnostics.has_errors() {
+                    return found;
+                }
+                let info = krate_frontend::graph::module_info(&ret.program, &source, path);
+                for r in &info.imports {
+                    if r.type_only
+                        || krate_renderer::client::is_api_source(&r.specifier)
+                            && !crate::client::is_krate_source_package(crate::client::package_name(
+                                &r.specifier,
+                            ))
+                    {
+                        continue;
+                    }
+                    let Some(target) = tiers.resolve(path, &r.specifier) else {
+                        continue;
+                    };
+                    let real = std::fs::canonicalize(&target)
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or(target);
+                    if (in_node_modules(&real)
+                        && !crate::client::is_krate_package_source(tiers, &real))
+                        || !crate::tiers::is_script(&real)
+                        || real.ends_with(".d.ts")
+                        || Path::new(&real)
+                            .components()
+                            .any(|c| c.as_os_str() == "dist")
+                    {
+                        continue;
+                    }
+                    found.push(real);
+                }
+                found
+            })
+            .collect();
+        let mut next: Vec<String> = Vec::new();
+        for real in discovered {
+            if seen.insert(real.clone()) {
+                next.push(real);
+            }
         }
-        let info = krate_frontend::graph::module_info(&ret.program, &source, &path);
-        for r in &info.imports {
-            if r.type_only
-                || krate_renderer::client::is_api_source(&r.specifier)
-                    && !crate::client::is_krate_source_package(crate::client::package_name(
-                        &r.specifier,
-                    ))
-            {
-                continue;
-            }
-            let Some(target) = tiers.resolve(&path, &r.specifier) else {
-                continue;
-            };
-            let real = std::fs::canonicalize(&target)
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or(target);
-            if (in_node_modules(&real) && !crate::client::is_krate_package_source(tiers, &real))
-                || !crate::tiers::is_script(&real)
-                || real.ends_with(".d.ts")
-                || Path::new(&real)
-                    .components()
-                    .any(|c| c.as_os_str() == "dist")
-                || compiler.tier(&real) != Tier::Krate
-                || !seen.insert(real.clone())
-            {
-                continue;
-            }
-            if let Ok(src) = compiler.read(&real) {
+        frontier = next
+            .into_par_iter()
+            .filter_map(|real| {
+                if compiler.tier(&real) != Tier::Krate {
+                    return None;
+                }
+                let src = compiler.read(&real).ok()?;
                 compiler.compile(&real, &src);
-                queue.push(real);
-            }
-        }
+                Some(real)
+            })
+            .collect();
     }
 }
 
@@ -2947,40 +2986,57 @@ pub const PREACT_REACT_DOM: &str = "krate:preact-react-dom";
 /// The virtual modules [`preact_alias`] names, by id, with the additions
 /// from the runtime at `runtime_dist` (a self-contained module).
 pub fn preact_compat_modules(runtime_dist: &Path) -> [(String, String); 2] {
-    let extras = serde_json::to_string(
-        &runtime_dist
-            .join("react-compat.js")
-            .to_string_lossy()
-            .replace('\\', "/"),
-    )
-    .unwrap_or_default();
-    let module = |names: &[&str]| {
+    let extras_path = runtime_dist.join("react-compat.js");
+    let has_discrete =
+        std::fs::read_to_string(&extras_path).is_ok_and(|s| s.contains("installDiscreteEffects"));
+    let extras = serde_json::to_string(&extras_path.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    let module = |names: &[&str], install_discrete: bool| {
         let mut s = format!(
-            "export * from \"preact/compat\";\nexport {{ default }} from \"preact/compat\";\nimport * as __cns from \"preact/compat\";\nimport {{ options as __opts }} from \"preact\";\nimport {{ createReactCompatExtras as __mk }} from {extras};\n",
+            "export * from \"preact/compat\";\nimport __compat from \"preact/compat\";\nimport * as __cns from \"preact/compat\";\nimport {{ options as __opts }} from \"preact\";\nimport {{ createReactCompatExtras as __mk{} }} from {extras};\n",
+            if install_discrete {
+                ", installDiscreteEffects as __ide"
+            } else {
+                ""
+            },
         );
-        for n in names {
-            s.push_str(&format!(
-                "export function {n}(...a) {{ return __mk(__cns, __opts).{n}(...a); }}\n"
-            ));
+        if install_discrete {
+            s.push_str("__ide(__opts);\n");
         }
+        // Run createReactCompatExtras at module load so React 19 ref-as-prop
+        // and form-action hooks on Preact's options.vnode are always installed.
+        s.push_str("const __x = __mk(__cns, __opts);\n");
+        for n in names {
+            s.push_str(&format!("export const {n} = __x.{n};\n"));
+        }
+        s.push_str(&format!(
+            "export default {{ ...__compat, {} }};\n",
+            names.join(", ")
+        ));
         s
     };
     [
         (
             PREACT_REACT.to_owned(),
-            module(&[
-                "useOptimistic",
-                "useActionState",
-                "use",
-                "cache",
-                "useEffectEvent",
-                "startTransition",
-                "useTransition",
-            ]),
+            module(
+                &[
+                    "useOptimistic",
+                    "useActionState",
+                    "use",
+                    "cache",
+                    "useEffectEvent",
+                    "startTransition",
+                    "useTransition",
+                ],
+                has_discrete,
+            ),
         ),
         (
             PREACT_REACT_DOM.to_owned(),
-            module(&["useFormStatus", "useFormState", "requestFormReset"]),
+            module(
+                &["useFormStatus", "useFormState", "requestFormReset"],
+                false,
+            ),
         ),
     ]
 }

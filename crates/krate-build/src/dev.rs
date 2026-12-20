@@ -194,7 +194,13 @@ pub struct DevSession {
     shared: Mutex<Option<Arc<Shared>>>,
     listed: Mutex<HashMap<PathBuf, Arc<Listed>>>,
     seq: AtomicU64,
-    bundler_threads: usize,
+    /// Reused across dev page builds so lazy requests do not spin up a new
+    /// Tokio runtime and thread pool per page.
+    bundler: krate_bundler::RolldownThreads,
+    /// Preloaded runtime manifest reused across dev page builds.
+    manifest: Option<Arc<krate_renderer::runtime::RuntimeManifest>>,
+    /// Shared tier analyzer reused across dev page builds (invalidated on edits).
+    tiers: Mutex<Option<Arc<krate_bundler::tiers::TierAnalyzer>>>,
     bootstrap: serde_json::Value,
     /// Where the runtime's modules are served (below the base path).
     runtime_path: String,
@@ -226,6 +232,17 @@ impl DevSession {
             "basePath": base.base_path,
         });
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let bundler_threads = (threads / 2).clamp(1, 4);
+        let bundler = RolldownBundler::with_threads(bundler_threads);
+        let manifest = std::fs::read_to_string(base.runtime_dist.join("krate-features.json"))
+            .ok()
+            .and_then(|text| krate_renderer::runtime::RuntimeManifest::parse(&text).ok())
+            .map(
+                |m| match std::fs::read_to_string(base.runtime_dist.join("index.js")) {
+                    Ok(index) => Arc::new(m.with_index(&index)),
+                    Err(_) => Arc::new(m),
+                },
+            );
         let session = DevSession {
             staging: out.join(".krate/dev-staging"),
             out,
@@ -236,7 +253,9 @@ impl DevSession {
             shared: Mutex::default(),
             listed: Mutex::default(),
             seq: AtomicU64::new(0),
-            bundler_threads: (threads / 2).max(1),
+            bundler,
+            manifest,
+            tiers: Mutex::default(),
             bootstrap,
             runtime_path,
             builder,
@@ -390,6 +409,9 @@ impl DevSession {
         {
             tw.refresh();
         }
+        if let Some(t) = self.tiers.lock().expect("tiers").as_ref() {
+            t.invalidate(paths);
+        }
         if let Some(s) = self.shared.lock().expect("shared").as_ref()
             && let Some(c) = &s.cache
         {
@@ -403,6 +425,7 @@ impl DevSession {
         if let Some(tw) = &self.base.tailwind {
             tw.refresh();
         }
+        *self.tiers.lock().expect("tiers") = None;
         if let Some(s) = self.shared.lock().expect("shared").as_ref()
             && let Some(c) = &s.cache
         {
@@ -870,18 +893,29 @@ impl DevSession {
             .markdown
             .code_highlight
             .then(|| shared.md_env.theme_css());
-        app.server_routes = Default::default();
-        // One page: a few bundler threads (other pages build beside it).
-        // Many pages (--eager): bound threads like `krate build` so peak RSS
-        // stays bounded across Rolldown + Oxc workers.
-        let threads = if targets.len() == 1 {
-            self.bundler_threads
-        } else {
-            std::thread::available_parallelism()
-                .map_or(4, |n| n.get())
-                .min(4)
+        app.manifest = self.manifest.clone();
+        let tiers = {
+            let mut slot = self.tiers.lock().expect("tiers");
+            slot.get_or_insert_with(|| {
+                let action_rt = app
+                    .runtime_dist
+                    .join("actions.js")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                Arc::new(
+                    krate_bundler::tiers::TierAnalyzer::new(
+                        app.resolver.clone(),
+                        app.react_islands.clone(),
+                    )
+                    .with_sources(app.module_source.clone())
+                    .with_actions(app.actions.clone(), action_rt),
+                )
+            })
+            .clone()
         };
-        let output = build_app(&app, &RolldownBundler::with_threads(threads));
+        app.tiers = Some(tiers);
+        app.server_routes = Default::default();
+        let output = build_app(&app, &self.bundler);
         // KRATE_DEV_TIMINGS=1: the bundler's stages of every build.
         if std::env::var_os("KRATE_DEV_TIMINGS").is_some()
             && let Ok(o) = &output
@@ -1139,10 +1173,7 @@ impl DevSession {
                 .map(|p| p as Arc<dyn krate_bundler::HostProvider>);
             app.cache = s.cache.clone().map(|c| c as Arc<dyn BuildCache>);
         }
-        let built = krate_bundler::build_server_routes(
-            &app,
-            &RolldownBundler::with_threads(self.bundler_threads),
-        );
+        let built = krate_bundler::build_server_routes(&app, &self.bundler);
         let result = built.and_then(|b| {
             publish(&staging, &self.out, &BTreeMap::new())
                 .map_err(|e| vec![Diagnostic::error(format!("publishing the API routes: {e}"))])?;
@@ -1220,6 +1251,9 @@ impl DevSession {
         let mut cur = self.actions.write().expect("actions");
         let changed = ids(&cur) != ids(&reg);
         *cur = reg;
+        if changed {
+            *self.tiers.lock().expect("tiers") = None;
+        }
         Ok(changed)
     }
 

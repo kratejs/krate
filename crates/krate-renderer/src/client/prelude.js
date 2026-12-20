@@ -706,13 +706,14 @@ export function spreadRef(...parts) {
 export function spreadEl(parts, tag, props, ...children) {
   const view = spread(...parts);
   const owner = krateGetOwner();
-  const v = h(tag, props, ...children);
+  const kids = children.length ? children : 'children' in view ? [dyn(() => view.children)] : children;
+  const v = h(tag, props, ...kids);
   if (v.__kv !== 1) {
     if (v && v.nodeType === 1) withOwner(owner, () => applySpread(v, view));
     return v;
   }
   const mount = () => {
-    const el = withOwner(owner, () => withDOM(() => h(tag, props, ...children)));
+    const el = withOwner(owner, () => withDOM(() => h(tag, props, ...kids)));
     if (el && el.nodeType === 1) withOwner(owner, () => applySpread(el, view));
     return el;
   };

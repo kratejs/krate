@@ -512,6 +512,23 @@ struct Ctx {
 impl App {
     /// The status page for `code` closest to `path`, or a plain one.
     pub async fn status_page(&self, code: StatusCode, path: &str) -> Response {
+        self.status_page_for(code, None, path).await
+    }
+
+    /// The status page for `code` closest to `path`, rendering via SSR when
+    /// the status page itself is request-time (e.g. under an async layout).
+    pub async fn status_page_for(
+        &self,
+        code: StatusCode,
+        req: Option<&crate::render::PageRequest>,
+        path: &str,
+    ) -> Response {
+        self.site.prepare_status(code.as_u16(), path).await;
+        if let Some(ssr_page) = self.site.status_ssr_page(code.as_u16(), path)
+            && let Some(res) = crate::render::render_status(self, &ssr_page, code, req, path).await
+        {
+            return res;
+        }
         let page = match self.site.status_page(code.as_u16(), path) {
             Some(f) => crate::files::read_small(&f).await,
             None => None,

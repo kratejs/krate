@@ -24,9 +24,9 @@ pub(crate) fn build_app(
     })
     .collect();
     let hints = app.runtime_dist.join("hints.js");
-    // Dev page builds (`!app.publish`) pass empty `server_routes` so they do
+    // Dev page builds (`app.runtime_url.is_some()`) pass empty `server_routes` so they do
     // not overwrite `.krate/dev-out/.krate/server` (built by `build_server_routes`).
-    let middleware = if app.publish {
+    let middleware = if app.runtime_url.is_none() {
         metadata_middleware(app)
     } else {
         None

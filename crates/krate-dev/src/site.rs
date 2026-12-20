@@ -1494,7 +1494,7 @@ impl Inner {
                     }
                     Err(f) => State::Failed(Arc::new(f)),
                 };
-                if !t.template {
+                if !t.template && t.route.kind == PageKind::Page {
                     let p = t.path.clone();
                     self.remember(&p, Some(t.key.clone()));
                 }
@@ -1578,7 +1578,7 @@ impl Inner {
                     State::Failed(Arc::new(f))
                 }
             };
-            if !t.template {
+            if !t.template && t.route.kind == PageKind::Page {
                 let p = t.path.clone();
                 self.remember(&p, Some(t.key.clone()));
             }
@@ -1865,6 +1865,27 @@ impl Site for DevSite {
         let t = self.0.session.status_target(code, path)?;
         let r = self.0.ready(&t.key)?;
         Some(self.0.out.join(&r.built.html_file))
+    }
+
+    fn status_ssr_page(&self, code: u16, path: &str) -> Option<Arc<Page>> {
+        let t = self.0.session.status_target(code, path)?;
+        let r = self.0.ready(&t.key)?;
+        r.page.clone()
+    }
+
+    fn prepare_status<'a>(&'a self, code: u16, path: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.0.ensure_status(code, path).await;
+            if let Some(t) = self.0.session.status_target(code, path)
+                && t.mode != "ssg"
+            {
+                let why = format!(
+                    "{} renders per request",
+                    self.0.session.rel(&t.route.source)
+                );
+                self.0.start_sidecar(&why);
+            }
+        })
     }
 
     fn pages(&self) -> Vec<Arc<Page>> {

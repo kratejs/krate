@@ -116,6 +116,12 @@ pub struct TierAnalyzer {
     actions: Option<(Arc<crate::actions::ActionRegistry>, String)>,
 }
 
+impl std::fmt::Debug for TierAnalyzer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TierAnalyzer").finish_non_exhaustive()
+    }
+}
+
 impl TierAnalyzer {
     pub fn new(resolver: Resolver, react_islands: Vec<String>) -> Self {
         TierAnalyzer {
@@ -133,6 +139,31 @@ impl TierAnalyzer {
 
     pub fn resolver(&self) -> &Resolver {
         &self.resolver
+    }
+
+    /// Evicts cached module imports for `paths` and clears derived tier maps
+    /// while keeping parsed `node_modules` package metadata warm across dev builds.
+    pub fn invalidate(&self, paths: &[PathBuf]) {
+        let mut mods = self.modules.lock().expect("modules");
+        for p in paths {
+            let s = p.to_string_lossy();
+            mods.remove(s.as_ref());
+        }
+        drop(mods);
+        self.tiers.lock().expect("tiers").clear();
+        self.reaches.lock().expect("reaches").clear();
+    }
+
+    /// Clears every cached entry (e.g. after lockfile or action registry changes).
+    pub fn invalidate_all(&self) {
+        self.packages.lock().expect("packages").clear();
+        self.modules.lock().expect("modules").clear();
+        self.tiers.lock().expect("tiers").clear();
+        self.reaches.lock().expect("reaches").clear();
+        self.package_reaches
+            .lock()
+            .expect("package reaches")
+            .clear();
     }
 
     /// Reads modules the embedder compiles (Markdown) through `sources`.

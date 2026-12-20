@@ -257,7 +257,7 @@ async function renderOne(mod, id, body, deferred) {
     return frame;
   } catch (e) {
     const c = classify(e);
-    if (c.status === 500) console.error(`[krate] render error in ${body.route || '?'} (${id}):`, e);
+    if (c.status === 500) console.error(`[krate] render error in ${body.route || '?'} (${id}):`, e && e.stack ? e.stack : e);
     return { id, ...c, noStore: true };
   }
 }
@@ -268,7 +268,7 @@ async function boundaryFrame(d, route) {
     return { id: d.id, html: String((await d.work) ?? '') };
   } catch (e) {
     const c = classify(e);
-    if (c.status === 500) console.error(`[krate] render error in ${route || '?'} (${d.id}):`, e);
+    if (c.status === 500) console.error(`[krate] render error in ${route || '?'} (${d.id}):`, e && e.stack ? e.stack : e);
     return { id: d.id, ...c, noStore: true };
   }
 }

@@ -473,6 +473,34 @@ async fn render_buffered(
     })
 }
 
+/// Renders an SSR status page (e.g. a 404/500 boundary inside an async
+/// layout) and stamps it with `code`. Returns `None` if rendering fails so
+/// the caller can fall back to the static file or plain text.
+pub async fn render_status(
+    app: &App,
+    page: &Page,
+    code: StatusCode,
+    req: Option<&PageRequest>,
+    path: &str,
+) -> Option<Response> {
+    let shell = app.site.shell(page).ok()?;
+    let owned;
+    let req = match req {
+        Some(r) => r,
+        None => {
+            owned = PageRequest::new(&Method::GET, path, "", &HeaderMap::new());
+            &owned
+        }
+    };
+    let rendered = render_buffered(app, page, &Params::new(), req, &shell)
+        .await
+        .ok()?;
+    if rendered.status != 200 {
+        return None;
+    }
+    Some(html_response(code, "no-store", Body::full(rendered.body)))
+}
+
 fn html_response(status: StatusCode, cache: &str, body: Body) -> Response {
     hyper::Response::builder()
         .status(status)
@@ -511,14 +539,14 @@ async fn status_response(app: &App, r: &Rendered, req: &PageRequest, route: &str
         }
         401 | 403 | 404 => {
             let code = StatusCode::from_u16(r.status).unwrap_or(StatusCode::NOT_FOUND);
-            app.status_page(code, &req.path).await
+            app.status_page_for(code, Some(req), &req.path).await
         }
         _ => {
             for e in &r.meta.errors {
                 eprintln!("  [krate] render error ({route}): {e}");
             }
             let mut res = app
-                .status_page(StatusCode::INTERNAL_SERVER_ERROR, &req.path)
+                .status_page_for(StatusCode::INTERNAL_SERVER_ERROR, Some(req), &req.path)
                 .await;
             res.headers_mut()
                 .insert("x-krate-error", HeaderValue::from_static("render"));

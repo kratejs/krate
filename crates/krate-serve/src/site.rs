@@ -198,6 +198,16 @@ pub trait Site: Send + Sync + 'static {
     /// The status page (404, 500) closest to a path.
     fn status_page(&self, code: u16, path: &str) -> Option<PathBuf>;
 
+    /// The request-time page for a status page when it renders via SSR.
+    fn status_ssr_page(&self, _code: u16, _path: &str) -> Option<Arc<Page>> {
+        None
+    }
+
+    /// Ensures the status page for `code` at `path` is built (dev mode).
+    fn prepare_status<'a>(&'a self, _code: u16, _path: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
     /// Where prerendered documents and their user-agent siblings are.
     fn doc_root(&self) -> Option<&Path> {
         None
@@ -490,6 +500,11 @@ impl Site for BuiltSite {
                 let f = self.out.join(format!("{code}.html"));
                 f.is_file().then_some(f)
             })
+    }
+
+    fn status_ssr_page(&self, code: u16, path: &str) -> Option<Arc<Page>> {
+        let f = self.status_page(code, path)?;
+        self.pages.iter().find(|p| p.shell == f).cloned()
     }
 
     fn pages(&self) -> Vec<Arc<Page>> {

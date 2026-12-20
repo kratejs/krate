@@ -174,6 +174,203 @@ fn boundary_tier(tiers: &TierAnalyzer, path: &str) -> Tier {
     dependency
 }
 
+/// Follows local barrel re-exports (`export { Foo } from './bar'`,
+/// `export { Foo as Bar } from './bar'`, `export * from './bar'`) to find
+/// the module that actually defines `imported`.
+fn resolve_reexport(tiers: &TierAnalyzer, start: &str, imported: &str) -> (String, String) {
+    let mut path = start.to_owned();
+    let mut name = imported.to_owned();
+    if name == "*" {
+        return (path, name);
+    }
+    let mut visited = std::collections::BTreeSet::new();
+    for _ in 0..8 {
+        if !visited.insert(path.clone())
+            || krate_frontend::resolve::in_node_modules(&path)
+            || !crate::tiers::is_script(&path)
+        {
+            break;
+        }
+        let Ok(source) = tiers.read_module(&path) else {
+            break;
+        };
+        if !source.contains("export") {
+            break;
+        }
+        let alloc = Allocator::default();
+        let st = SourceType::from_path(&path).unwrap_or_else(|_| SourceType::tsx());
+        let ret = Parser::new(&alloc, &source, st).parse();
+        if ret.diagnostics.has_errors() {
+            break;
+        }
+        // Check explicit `export { Local as Exported } from './mod'` first.
+        let mut next: Option<(String, String)> = None;
+        let mut star_sources: Vec<String> = Vec::new();
+        let mut defined_locally = false;
+        for stmt in &ret.program.body {
+            match stmt {
+                Statement::ExportFromDeclaration(e) if !e.export_kind.is_type() => {
+                    if let Some(spec) = e.source.value.as_str() {
+                        for s in &e.specifiers {
+                            if !s.export_kind.is_type() && s.exported.name().as_str() == name {
+                                if let Some(t) = tiers.resolve(&path, spec) {
+                                    next = Some((t, s.local.name().as_str().to_owned()));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                Statement::ExportDeclaration(e) => match &e.declaration {
+                    Declaration::FunctionDeclaration(f)
+                        if f.id.as_ref().is_some_and(|id| id.name.as_str() == name) =>
+                    {
+                        defined_locally = true;
+                    }
+                    Declaration::ClassDeclaration(c)
+                        if c.id.as_ref().is_some_and(|id| id.name.as_str() == name) =>
+                    {
+                        defined_locally = true;
+                    }
+                    Declaration::VariableDeclaration(v)
+                        if v.declarations.iter().any(|d| {
+                            d.id.get_binding_identifier()
+                                .is_some_and(|id| id.name.as_str() == name)
+                        }) =>
+                    {
+                        defined_locally = true;
+                    }
+                    _ => {}
+                },
+                Statement::ExportNamedDeclaration(e)
+                    if !e.export_kind.is_type()
+                        && e.specifiers.iter().any(|s| {
+                            !s.export_kind.is_type() && s.exported.name().as_str() == name
+                        }) =>
+                {
+                    defined_locally = true;
+                }
+                Statement::ExportDefaultDeclaration(_) if name == "default" => {
+                    defined_locally = true;
+                }
+                Statement::ExportAllDeclaration(e) if !e.export_kind.is_type() => {
+                    if let Some(spec) = e.source.value.as_str()
+                        && let Some(t) = tiers.resolve(&path, spec)
+                    {
+                        star_sources.push(t);
+                    }
+                }
+                _ => {}
+            }
+            if next.is_some() || defined_locally {
+                break;
+            }
+        }
+        if let Some((np, nn)) = next {
+            path = np;
+            name = nn;
+            continue;
+        }
+        if defined_locally || star_sources.is_empty() {
+            break;
+        }
+        // Search `export * from '...'` targets for one that exports `name`.
+        let mut found_star = None;
+        for star in star_sources {
+            if visited.contains(&star) {
+                continue;
+            }
+            let (rp, rn) = resolve_reexport(tiers, &star, &name);
+            if let Ok(src) = tiers.read_module(&rp)
+                && (src.contains(&format!("function {rn}"))
+                    || src.contains(&format!("const {rn}"))
+                    || src.contains(&format!("class {rn}"))
+                    || src.contains(&format!("export {{ {rn}")))
+            {
+                found_star = Some((rp, rn));
+                break;
+            }
+        }
+        if let Some((np, nn)) = found_star {
+            return (np, nn);
+        }
+        break;
+    }
+    (path, name)
+}
+
+/// Reports whether a local module without `'use client'` is a pure server
+/// component (no React/Krate hook calls, no DOM event handlers, no browser
+/// globals) that only got `Tier::Preact` from importing icon/UI packages.
+fn is_server_only_component(path: &str, source: &str, name: &str) -> bool {
+    if async_export(path, source, name) {
+        return true;
+    }
+    if source.contains("use client") {
+        return false;
+    }
+    let alloc = Allocator::default();
+    let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+    let ret = Parser::new(&alloc, source, st).parse();
+    if ret.diagnostics.has_errors() {
+        return false;
+    }
+    if ret
+        .program
+        .directives
+        .iter()
+        .any(|d| d.directive == "use client")
+    {
+        return false;
+    }
+    // Check if the module imports hooks from react/preact or Krate signals.
+    for stmt in &ret.program.body {
+        let Statement::ImportDeclaration(d) = stmt else {
+            continue;
+        };
+        if d.import_kind.is_type() {
+            continue;
+        }
+        let Some(spec) = d.source.value.as_str() else {
+            continue;
+        };
+        if matches!(
+            spec,
+            "react"
+                | "react-dom"
+                | "preact"
+                | "preact/hooks"
+                | "preact/compat"
+                | "motion/react"
+                | "framer-motion"
+        ) {
+            return false;
+        }
+        for s in d.specifiers.iter().flatten() {
+            let imported = match s {
+                ImportDeclarationSpecifier::ImportSpecifier(sp) if !sp.import_kind.is_type() => {
+                    sp.imported.name().as_str()
+                }
+                _ => continue,
+            };
+            if crate::tiers::is_hook_name(imported)
+                || matches!(
+                    imported,
+                    "createSignal"
+                        | "createEffect"
+                        | "createMemo"
+                        | "onMount"
+                        | "onCleanup"
+                        | "createContext"
+                )
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 // An async server component may import package components for its view.
 // Those imports do not make the component itself safe to ship.
 pub(crate) fn async_export(path: &str, source: &str, name: &str) -> bool {
@@ -277,9 +474,6 @@ fn extract_in(
             continue;
         };
         let target = tiers.resolve(path, src);
-        let tier = target
-            .as_deref()
-            .map_or(Tier::Krate, |t| boundary_tier(tiers, t));
         for spec in d.specifiers.iter().flatten() {
             let (imported, kind_type) = match spec {
                 ImportDeclarationSpecifier::ImportSpecifier(s) => {
@@ -291,19 +485,35 @@ fn extract_in(
             if kind_type {
                 continue;
             }
-            let tier = if server
-                && tier != Tier::Krate
-                && target.as_deref().is_some_and(|path| {
-                    !krate_frontend::resolve::in_node_modules(path)
-                        && crate::tiers::is_script(path)
+            let resolved = target
+                .as_deref()
+                .map(|t| resolve_reexport(tiers, t, imported));
+            let def_path = resolved.as_ref().map(|(p, _)| p.as_str());
+            let def_name = resolved.as_ref().map_or(imported, |(_, n)| n.as_str());
+            let mut tier = def_path.map_or(Tier::Krate, |t| boundary_tier(tiers, t));
+            if server
+                && tier == Tier::Preact
+                && def_path.is_some_and(|p| {
+                    !krate_frontend::resolve::in_node_modules(p)
+                        && crate::tiers::is_script(p)
                         && tiers
-                            .read_module(path)
-                            .is_ok_and(|src| async_export(path, &src, imported))
-                }) {
-                Tier::Krate
-            } else {
-                tier
-            };
+                            .read_module(p)
+                            .is_ok_and(|src| is_server_only_component(p, &src, def_name))
+                })
+            {
+                tier = Tier::Krate;
+            } else if server
+                && tier != Tier::Krate
+                && def_path.is_some_and(|p| {
+                    !krate_frontend::resolve::in_node_modules(p)
+                        && crate::tiers::is_script(p)
+                        && tiers
+                            .read_module(p)
+                            .is_ok_and(|src| async_export(p, &src, def_name))
+                })
+            {
+                tier = Tier::Krate;
+            }
             let local = spec.local();
             if let Some(symbol) = local.symbol_id.get() {
                 imports.push(ImportBinding {
@@ -313,8 +523,8 @@ fn extract_in(
                     imported,
                     tier,
                     client: tier == Tier::Krate
-                        && imported != "*"
-                        && target.as_deref().is_some_and(|t| client(t, imported)),
+                        && def_name != "*"
+                        && def_path.is_some_and(|t| client(t, def_name)),
                 });
             }
         }
