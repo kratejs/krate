@@ -27,6 +27,7 @@ pub mod cache;
 pub mod changes;
 pub mod check;
 pub mod content;
+mod deferred;
 pub mod deploy;
 pub mod dev;
 pub mod docs;
@@ -80,6 +81,8 @@ pub struct BuildOptions {
     /// Match the standalone Go CLI on invalid collections. Live builds
     /// keep serving the previous generation.
     pub clear_invalid_content: bool,
+    /// Measure compressed HTML for the CLI summary while writing it.
+    pub measure_html: bool,
 }
 
 /// The quality gates a build ran (`checks` in the config).
@@ -108,6 +111,8 @@ pub struct BuiltRoute {
 /// What a build did.
 #[derive(Debug, Default)]
 pub struct BuildReport {
+    /// Summary sizes measured while the HTML was still in memory.
+    pub html_gzip: std::collections::HashMap<String, usize>,
     /// The quality gates, when `checks` is configured.
     pub checks: Option<ChecksRun>,
     pub routes: Vec<BuiltRoute>,
@@ -747,6 +752,14 @@ impl Builder {
         {
             return Err(vec![Diagnostic::error("static batching requires static pages without page plugins, fallback templates or keep-going")].into());
         }
+        // Only defer pages when no consumer needs the staged HTML earlier.
+        let deferred = (batched
+            && plugin_host.is_none()
+            && docs_site.is_none()
+            && public_files.is_empty()
+            && self.config.checks.0.is_none()
+            && !self.dev_mode)
+            .then(|| Arc::new(deferred::Queue::default()));
         let mut heads = BTreeMap::new();
         let mut result: Option<AppOutput> = None;
         let count = planned.len();
@@ -764,6 +777,7 @@ impl Builder {
                 icons: icons.clone(),
                 cache: build_cache.clone(),
                 highlighter: highlighter.clone(),
+                deferred: deferred.clone(),
                 heads: Mutex::default(),
                 body_end: BTreeMap::new(),
                 plugins: plugin_run.clone(),
@@ -1011,7 +1025,7 @@ impl Builder {
 
         let t = Instant::now();
         let compress = &self.config.compress;
-        let precompress = if compress.brotli.unwrap_or(true) || compress.gzip.unwrap_or(true) {
+        let mut precompress = if compress.brotli.unwrap_or(true) || compress.gzip.unwrap_or(true) {
             let r = precompress::precompress_staged(
                 &staging,
                 &precompress::Options {
@@ -1037,18 +1051,34 @@ impl Builder {
             .map_err(|e| vec![Diagnostic::error(format!("writing the change report: {e}"))])?;
         let mut published_digests = None;
         let mut change_counts = None;
-        generation.publish_with_files(|dir, files| {
-            let current = changes::hash_inventory(dir, &out_rel, files)?;
-            let report = changes::report(&self.root, &out_rel, &current);
-            change_counts = Some((
-                report.added.len(),
-                report.changed.len(),
-                report.removed.len(),
-            ));
-            precompress::write_atomic(&dir.join(changes::FILE), report.to_json().as_bytes())?;
-            published_digests = Some(current);
-            Ok(())
-        })?;
+        let mut html_gzip = std::collections::HashMap::new();
+        generation.publish_with_generated(
+            |dir, files| {
+                let Some(queue) = deferred else {
+                    return Ok(BTreeMap::new());
+                };
+                queue.flush(
+                    dir,
+                    files,
+                    opts.measure_html.then_some(&mut html_gzip),
+                    &mut precompress,
+                    compress.brotli.unwrap_or(true),
+                    compress.gzip.unwrap_or(true),
+                )
+            },
+            |dir, files, known| {
+                let current = changes::hash_inventory(dir, &out_rel, files, known)?;
+                let report = changes::report(&self.root, &out_rel, &current);
+                change_counts = Some((
+                    report.added.len(),
+                    report.changed.len(),
+                    report.removed.len(),
+                ));
+                precompress::write_atomic(&dir.join(changes::FILE), report.to_json().as_bytes())?;
+                published_digests = Some(current);
+                Ok(())
+            },
+        )?;
         if let Some(d) = published_digests {
             let _ = changes::save(&self.root, &out_rel, d);
         }
@@ -1060,6 +1090,7 @@ impl Builder {
             .sort_by(|a, b| (&a.file, a.line, &a.message).cmp(&(&b.file, b.line, &b.message)));
         diagnostics.dedup();
         Ok(BuildReport {
+            html_gzip,
             checks: checks_run,
             routes,
             app: output,
@@ -2042,6 +2073,7 @@ fn page_module_info(path: &Path) -> ModuleInfo {
 /// The build's hooks: built-in tags and documents, on the page workers.
 #[derive(Debug)]
 struct Hooks {
+    deferred: Option<Arc<deferred::Queue>>,
     shell: Shell,
     pages: BTreeMap<String, PlannedPage>,
     images: Arc<images::Images>,
@@ -2057,6 +2089,12 @@ struct Hooks {
 }
 
 impl PageHooks for Hooks {
+    fn defer_html(&self, page: &Page, html: &str) -> bool {
+        self.deferred
+            .as_ref()
+            .is_some_and(|q| q.push(&page.html_file, html))
+    }
+
     fn rendered(
         &self,
         page: &Page,

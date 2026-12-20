@@ -159,7 +159,7 @@ fn brotli_lgwin(len: usize) -> u32 {
 /// Scales precompression worker count with both file count and total
 /// uncompressed payload size so tiny outputs run inline on 1 thread while
 /// large sites scale out.
-fn precompress_threads(file_count: usize, total_bytes: u64) -> usize {
+pub(crate) fn precompress_threads(file_count: usize, total_bytes: u64) -> usize {
     let cap = file_count.max(1);
     if let Some(configured) = std::env::var("KRATE_PRECOMPRESS_THREADS")
         .ok()
