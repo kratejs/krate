@@ -28,6 +28,7 @@ const CLUSTERED = WORKERS > 1;
 if (CLUSTERED && cluster.isPrimary) {
   cluster.schedulingPolicy = cluster.SCHED_RR;
   let reported = false;
+  const listening = new Set();
   const fork = () => cluster.fork({ KRATE_SIDECAR_SECRET: SECRET.toString('utf8') });
   for (let i = 0; i < WORKERS; i++) fork();
   const broadcasts = new Map();
@@ -40,6 +41,9 @@ if (CLUSTERED && cluster.isPrimary) {
   cluster.on('message', (worker, msg) => {
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'krate:port' && !reported) {
+      // The first burst of requests must have the whole pool available.
+      listening.add(worker.id);
+      if (listening.size < WORKERS) return;
       reported = true;
       process.stdout.write(READY + JSON.stringify({ port: msg.port }) + '\n');
     } else if (msg.type === 'krate:bcast') {
@@ -57,6 +61,7 @@ if (CLUSTERED && cluster.isPrimary) {
   });
   let stopping = false;
   cluster.on('exit', (worker) => {
+    listening.delete(worker.id);
     for (const [id, b] of broadcasts) if (b.remaining.delete(worker.id)) finish(id);
     if (!stopping) fork();
   });

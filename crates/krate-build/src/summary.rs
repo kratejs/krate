@@ -34,8 +34,14 @@ pub fn table(out: &Path, report: &BuildReport) -> String {
     let mut cache = BTreeMap::new();
     let mut rows = Vec::new();
     let mut shipped = std::collections::BTreeSet::new();
+    // A scan per route turns the summary into billions of comparisons
+    // on large static sites. Preserve first-match behavior for aliases.
+    let mut pages = BTreeMap::new();
+    for page in &report.app.pages {
+        pages.entry(&page.html_file).or_insert(page);
+    }
     for r in &report.routes {
-        let Some(p) = report.app.pages.iter().find(|p| p.html_file == r.html_file) else {
+        let Some(p) = pages.get(&r.html_file) else {
             continue;
         };
         let html = gzip_len(&out.join(&r.html_file), &mut cache);

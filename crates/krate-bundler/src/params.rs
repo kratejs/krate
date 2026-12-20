@@ -108,6 +108,13 @@ pub fn static_params(
         param_list(page, v).is_ok()
     }) {
         Ok(value) => param_list(page, &value),
+        // QuickJS may release the failed allocation before the heap check.
+        // A user can also explicitly throw null, so avoid claiming OOM.
+        Err(e) if e == "null" => Err(Box::new(
+            at("generateStaticParams failed with a null exception".into()).with_hint(
+                "check for a thrown null value. Large route lists can exhaust the embedded JavaScript heap. Reduce the route count or set KRATE_JS_MEMORY_MB for this build",
+            ),
+        )),
         Err(e) => Err(Box::new(
             at(format!(
                 "generateStaticParams could not be evaluated at build time: {e}"

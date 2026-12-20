@@ -507,10 +507,12 @@ impl Content {
             h.update(&[0]);
             h.update(field.as_bytes());
             h.update(&[0]);
-            let entry = self
-                .collections
-                .get(coll)
-                .and_then(|c| c.entries.iter().find(|e| e.slug == *slug));
+            // load_dir orders entries by unique slug. Do not scan the
+            // entire collection again for each tracked field.
+            let entry = self.collections.get(coll).and_then(|c| {
+                let index = c.entries.binary_search_by(|e| e.slug.cmp(slug)).ok()?;
+                c.entries.get(index)
+            });
             match entry {
                 None => {
                     h.update(b"\xffmissing");
@@ -929,6 +931,15 @@ impl ContentProvider {
 }
 
 impl krate_bundler::HostProvider for ContentProvider {
+    fn largest_collection(&self) -> usize {
+        self.content
+            .collections
+            .values()
+            .map(|c| c.entries.len())
+            .max()
+            .unwrap_or(0)
+    }
+
     fn specifiers(&self) -> &[&'static str] {
         SPECIFIERS
     }
@@ -1111,6 +1122,12 @@ struct FieldGetter {
 }
 
 impl<'a> HostFunction<'a> for FieldGetter {
+    // The build snapshot is immutable. Reading a field records a dependency
+    // in a set, so repeated reads have the same effect as a single read.
+    fn is_stable_getter(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &str {
         "get"
     }

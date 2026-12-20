@@ -1,11 +1,88 @@
 # Krate JS reliability and performance register
 
-Updated 17 December 2026. The local P0 pass uses `e30d116` as its baseline.
+Updated 19 December 2026. The earlier local P0 pass uses `e30d116` as its baseline.
 Earlier results use the candidate based on `d39e93b`. See
 [AGENTS.md](AGENTS.md) for local checks. Keep the original IDs
 when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
+
+## Rust phase 2B · 19 December 2026
+
+On macOS arm64 the release CLI built one million parameterized static pages
+and a homepage in 695.28 seconds at 3.58 GiB peak RSS. Run from the fixture
+with `KRATE_JS_MEMORY_MB=512 KRATE_STATIC_BATCH_SIZE=4096 krate-rs build --profile`.
+This includes gzip, Brotli, publication and the default route summary.
+Use a fresh output. Replacing an existing million-page build was not measured.
+
+- The first attempts reached the 6,000 MiB stop even with 512-page batches.
+  Temporary evaluators now release ordinary function prototype cycles after
+  page lowering. On 35 generated routes plus home, macOS leaks went from
+  880 leaked allocations to zero. See the new evaluator lifetime test.
+- Static batching releases render inputs per chunk and publishes once.
+  Both caches are disabled. Multi-batch builds reject page hooks, fallback
+  templates, keep-going, client bundles, islands and server rendering.
+  Planning, reporting and publication still scale with output count.
+- All 3,004 output files matched the previous compiler at 1,000 routes.
+  At a million routes the independent verifier checked the route manifest,
+  publication and change lists, each expected HTML body and both decoded
+  siblings. The fixture uses a single parameterized template and short IDs.
+- Renderer cluster readiness waited for only the first worker. Waiting for
+  the full pool passed the original two-worker check 12 times in a row.
+  Workspace tests passed with 920 successes and five ignored.
+
+## Rust overload phases 1 and 2 · 19 December 2026
+
+Local follow-up to the stress fixes on `ae83526c`, Apple M5 Pro, macOS
+arm64. Runs overlapped other local compilation and filesystem work.
+Use these as correctness and capacity observations. Times are single runs.
+
+- A 20,000-module page overflowed the browser reachability stack. The
+  iterative traversal retained the expected static text through 100,000
+  re-exports. A 180 s timeout needed extending to finish that case in 199 s.
+  Oversized graphs now record an error. Ordinary modules still cost more
+  than tiny forwarders.
+- 100,000 distinct components exceeded 240 s before source location
+  indexing. A repeat took 2.78 s. 350,000 components, a million JSX
+  siblings, two million CSS rules and a 256 MiB source payload passed.
+- The 250,000-document archive timed out, then produced empty HTML after
+  field tracking was accelerated. A bounded step allowance for projects
+  with large collections restored all rows. A visited set avoids repeated
+  linear searches for shared values. The release build and edit took 9.45
+  and 6.36 s. Run the separate file-heavy test with
+  `cargo test --locked -p krate-build --test pipeline quarter_million_entries_render_and_refresh -- --ignored`.
+- 250,000 generated pages passed validation. Both 500,000 pages and the
+  million-route run with a raised JS heap reached the local 6 GiB RSS
+  guard. The default million-route attempt failed earlier in params
+  evaluation. The diagnostic now gives a heap hint for a null exception.
+- 100 unchanged warm builds matched, 10,000 seeded source edits across
+  1,000 builds rendered as expected and 500 interrupted builds recovered.
+  macOS filters duplicate source notifications across adjacent batches.
+  The sidecar test synchronizes 192 renders after connecting. A burst of
+  new TCP connections can still exceed the operating system backlog.
+
+## Rust stress fixes · 19 December 2026
+
+Local macOS arm64 release candidate based on `ae83526c`. The baseline
+includes the macOS notify dependency repair. Use Rust 1.98 or newer
+for the locked dependencies. The local run used Rust 1.100.1.
+
+- A 10,000-module named re-export chain retained its static text. Previously
+  the 257-module fixture silently lost it. Graph costs still bound discovery.
+- The Strata overload archive emitted all 1,000 cards in HTML and Chromium
+  retained them. Large static sorts support simple key comparisons only.
+  The regression edits a tracked collection field and checks the new order.
+- 2,000 nested JSX elements and 50,000 siblings passed. The 4,000-level
+  fixture now exits 1 with a 2,048-level diagnostic and preserves the prior
+  generation. This check covers the scanned JSX trees only.
+- At 512 clients the two three-second API and SSR bursts had zero failures
+  in 241,163 requests, down from 55,742 in 291,202. Soft dispatch limiting
+  reduced throughput at 128 clients by 11% for API and 17% for SSR in
+  these samples. Test longer runs and other platforms before tuning further.
+- At 10,000 pages an unchanged build took 7.59 s, down from 15.17 s.
+  Cold took 6.75 s versus 6.17 s with other tests compiling during the
+  patched run. A shared edit took 11.82 s versus 12.13 s. All 20,000
+  compressed files decoded to the edited HTML. These are single runs.
 
 ## Rust hydration · 17 December 2026
 

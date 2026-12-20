@@ -231,8 +231,16 @@ impl Generation {
     /// once its file list (`.krate/publish.json`) is written and before it
     /// is swapped in: the last chance to rewrite a file the list names.
     pub fn publish_with(
-        mut self,
+        self,
         finish: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<Published, Vec<Diagnostic>> {
+        self.publish_with_files(|dir, _| finish(dir))
+    }
+
+    /// As publish_with, sharing the staged inventory with the finalizer.
+    pub fn publish_with_files(
+        mut self,
+        finish: impl FnOnce(&Path, &BTreeSet<String>) -> io::Result<()>,
     ) -> Result<Published, Vec<Diagnostic>> {
         let mut new_files = list_files(&self.staging)
             .map_err(|e| err(format!("reading {}: {e}", self.staging.display())))?;
@@ -247,9 +255,10 @@ impl Generation {
                 })
                 .collect());
         }
+        new_files.insert(MARKER.to_owned());
         write_marker(&self.staging, &new_files)
             .map_err(|e| err(format!("writing the output marker: {e}")))?;
-        finish(&self.staging).map_err(|e| err(format!("finishing the output: {e}")))?;
+        finish(&self.staging, &new_files).map_err(|e| err(format!("finishing the output: {e}")))?;
         let previous = check_previous(&self.target, &self.opts)?;
         let how = match previous {
             Previous::Missing => {
@@ -282,7 +291,6 @@ impl Generation {
                         how
                     }
                     None => {
-                        new_files.insert(MARKER.to_owned());
                         in_place(&self.staging, &self.target, listed.as_ref(), &new_files)
                             .map_err(|e| {
                                 err(format!(
@@ -316,8 +324,14 @@ fn remove_tree(dir: &Path) {
     use rayon::prelude::*;
     let mut files = Vec::new();
     let mut dirs = vec![dir.to_path_buf()];
+    let mut levels = vec![0];
     let mut i = 0;
+    let mut end = 1;
     while i < dirs.len() {
+        if i == end {
+            levels.push(i);
+            end = dirs.len();
+        }
         if let Ok(rd) = std::fs::read_dir(&dirs[i]) {
             for e in rd.flatten() {
                 match e.file_type() {
@@ -331,8 +345,13 @@ fn remove_tree(dir: &Path) {
     files.par_iter().for_each(|f| {
         let _ = std::fs::remove_file(f);
     });
-    for d in dirs.iter().rev() {
-        let _ = std::fs::remove_dir(d);
+    // Siblings can be removed in parallel, but a parent must wait for
+    // every child. The breadth-first walk recorded the start of each level.
+    for start in levels.into_iter().rev() {
+        dirs[start..end].par_iter().for_each(|d| {
+            let _ = std::fs::remove_dir(d);
+        });
+        end = start;
     }
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -494,12 +513,18 @@ fn rel(base: &Path, p: &Path) -> String {
 }
 
 fn write_marker(dir: &Path, files: &BTreeSet<String>) -> io::Result<()> {
-    let mut files = files.clone();
-    files.insert(MARKER.to_owned());
-    let text = serde_json::json!({ "version": 1, "files": files });
+    use std::io::Write;
+    #[derive(serde::Serialize)]
+    struct Marker<'a> {
+        version: u32,
+        files: &'a BTreeSet<String>,
+    }
     let path = dir.join(MARKER);
     std::fs::create_dir_all(path.parent().unwrap_or(dir))?;
-    std::fs::write(path, format!("{text:#}\n"))
+    let mut writer = std::io::BufWriter::new(std::fs::File::create(path)?);
+    serde_json::to_writer_pretty(&mut writer, &Marker { files, version: 1 })?;
+    writer.write_all(b"\n")?;
+    writer.flush()
 }
 
 /// The file list of a published generation.
@@ -590,19 +615,18 @@ fn carry_unlisted(
             continue;
         }
         let to = staging.join(&r);
-        let exists = std::fs::symlink_metadata(&to).is_ok();
         if e.file_type()?.is_dir() {
             let prefix = format!("{r}/");
             let has_listed = listed
                 .range(prefix.clone()..)
                 .next()
                 .is_some_and(|f| f.starts_with(&prefix));
-            if !has_listed && !exists {
+            if !has_listed && std::fs::symlink_metadata(&to).is_err() {
                 stage_kept(&p, &to)?;
             } else {
                 carry_unlisted(base, &p, staging, listed)?;
             }
-        } else if !listed.contains(&r) && !exists {
+        } else if !listed.contains(&r) && std::fs::symlink_metadata(&to).is_err() {
             if let Some(parent) = to.parent() {
                 std::fs::create_dir_all(parent)?;
             }

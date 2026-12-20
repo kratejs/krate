@@ -86,6 +86,35 @@ pub fn hash_output(staging: &Path, out_rel: &str) -> io::Result<BTreeMap<String,
         .collect()
 }
 
+/// Reuse the publication inventory. Limit transient paths and digest
+/// buffers to a batch even when there are millions of compression siblings.
+pub(crate) fn hash_inventory(
+    staging: &Path,
+    out_rel: &str,
+    files: &std::collections::BTreeSet<String>,
+) -> io::Result<BTreeMap<String, String>> {
+    use rayon::prelude::*;
+    let mut iter = files.iter().filter(|s| s.as_str() != FILE);
+    let mut current = BTreeMap::new();
+    loop {
+        let batch: Vec<_> = iter.by_ref().take(8192).collect();
+        if batch.is_empty() {
+            return Ok(current);
+        }
+        let hashes: io::Result<Vec<_>> = batch
+            .par_iter()
+            .map(|rel| {
+                let bytes = std::fs::read(staging.join(rel))?;
+                Ok((
+                    format!("{out_rel}/{rel}"),
+                    blake3::hash(&bytes).to_hex().to_string(),
+                ))
+            })
+            .collect();
+        current.extend(hashes?);
+    }
+}
+
 /// The report for `current` against the project's previous output.
 pub fn report(root: &Path, out_rel: &str, current: &BTreeMap<String, String>) -> Report {
     let previous = std::fs::read(state_path(root))
