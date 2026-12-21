@@ -43,7 +43,14 @@ a shared host; peak is `memory.peak`, which includes page cache.
 
 ## Rust migration and runtime review · 21 December 2026
 
-- Reviewed against `199a0581`. An interrupted apply could remove an
+- Rebased onto `ba8c297c`. Builds without static GET handlers release the
+  compiler before trimming the heap. The server-marker cache now drops
+  entries alongside released page modules. In a 2,304-page Markdown
+  fixture with an index and a static GET, the cold and warm builds agreed
+  on all 6,916 public files. After five edits across compilation windows
+  and an endpoint change, a four-thread rebuild matched a clean eight-thread
+  build byte for byte.
+- An interrupted apply could remove an
   original module when rollback ran before its route tree moved. Only
   remove stubs for trees present in the backup. Preflight links and
   non-file targets, require a fresh backup and stage cross-device copies.
@@ -52,7 +59,9 @@ a shared host; peak is `memory.peak`, which includes page cache.
 - Fixed overlapping document and async provider rewrites, nested index
   titles and re-exported island detection. Exact static GET routes now
   precede dynamic SSR matches. Conditional and byte-range responses use
-  the validators sent to the client.
+  the validators sent to the client. The build rejects static GET files
+  that would collide with a gzip or Brotli sibling and keeps the previous
+  output. A standalone download with either extension is still valid.
 - A late startup notification caused a full reload on the first CSS
   edit once in 18 runs. The dev server now checks a small route script
   before and after compilation and again on notification. The same test
@@ -71,7 +80,7 @@ a shared host; peak is `memory.peak`, which includes page cache.
   output, additions, deletions and decoded gzip and Brotli bytes. These
   checks do not update the earlier million-page timing. The separate
   250,000-file collection test rendered the edited final row on rebuild.
-- Repeated the eleven-site trial before the rebase with matching results.
+- Repeated the eleven-site trial at `8f510c0c` with matching results.
   Each unforced apply refused existing files. The forced runs on
   disposable copies verified all routes and restored all 633 source
   files on rollback. The six time-dependent comparisons below still
