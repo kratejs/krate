@@ -7,6 +7,42 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Rust migration and runtime review · 21 December 2026
+
+- Reviewed against `199a0581`. An interrupted apply could remove an
+  original module when rollback ran before its route tree moved. Only
+  remove stubs for trees present in the backup. Preflight links and
+  non-file targets, require a fresh backup and stage cross-device copies.
+  Tests exercise copy, publication failure and recovery in temporary
+  directories. No physical two-volume move was tested.
+- Fixed overlapping document and async provider rewrites, nested index
+  titles and re-exported island detection. Exact static GET routes now
+  precede dynamic SSR matches. Conditional and byte-range responses use
+  the validators sent to the client.
+- A late startup notification caused a full reload on the first CSS
+  edit once in 18 runs. The dev server now checks a small route script
+  before and after compilation and again on notification. The same test
+  passed 24 consecutive runs. Rescans still invalidate changed inputs.
+- Cross-browser runs exposed a shared fixture directory and five
+  Chromium-only checks that returned early on the other engines.
+  Isolated the fixtures and ran the hydration and island suites on
+  Chromium, Firefox and WebKit. Added runtime tests for deferred hook
+  dependencies, disposal and the order of branch and ordinary effects.
+- Reproduced four stale Go `ownJs` budgets twice on unmodified
+  `199a0581`. Set the baselines to those gzip byte counts. The candidate
+  adds 54 bytes apiece on /docs, /docs/apis, /docs/guide and /react-island.
+  The tolerance and other budgets are unchanged.
+- All 24 incremental checks passed across 10, 1,000 and 10,000 generated
+  pages plus an index. Checked failed edits, repair of missing and damaged
+  output, additions, deletions and decoded gzip and Brotli bytes. These
+  checks do not update the earlier million-page timing. The separate
+  250,000-file collection test rendered the edited final row on rebuild.
+- Repeated the eleven-site trial at `692e3135` with matching results.
+  Each unforced apply refused existing files. The forced runs on
+  disposable copies verified all routes and restored all 633 source
+  files on rollback. The six time-dependent comparisons below still
+  need controlled clock and random inputs.
+
 ## Authentication in the Rust server · 21 December 2026
 
 - The Rust build ignored the `auth` block of krate.config.ts, so its

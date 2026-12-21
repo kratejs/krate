@@ -71,7 +71,7 @@ apply.
 | `a11y/aria-role` | a11y | warning | unknown/invalid ARIA `role` value |
 | `a11y/color-contrast` | a11y | warning | inline text/background contrast below 4.5:1 |
 | `a11y/broken-anchor` | a11y | warning | in-page `#id` link with no matching `id` |
-| `seo/title` | seo | error | missing `<title>` or title over 60 characters |
+| `seo/title` | seo | error or warning | A missing title is an error. A title over 60 characters is a warning in the Rust compiler and an error in the Go compiler. |
 | `seo/description` | seo | warning | missing/over-long meta description |
 | `seo/canonical` | seo | warning | missing `<link rel="canonical">` |
 | `seo/og` | seo | warning | missing Open Graph tags (`og:title`/`og:type`/`og:url`) |
@@ -89,6 +89,9 @@ apply.
 fires when the attribute is absent.
 
 ## Severity & overrides
+
+Set `checks.rules["seo/title"]` to `"error"` in both compilers to
+enforce a limit of 60 characters. The checker leaves the title text unchanged.
 
 Each category accepts `"error"`, `"warning"`, `"off"`, or a boolean
 (`true` = default severity, `false` = off). Tune individual rules and suppress
