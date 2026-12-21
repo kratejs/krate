@@ -679,12 +679,23 @@ async fn mixed_notifications_preserve_css_swaps_only_for_unchanged_scripts() {
         ("src/pages/page.css", "main { color: red }"),
         ("src/pages/about.tsx", page),
     ]);
-    // Supply the two exact notification batches directly.
+    // Supply the exact notification batches directly.
     let dev = Dev::start_with(dir.path(), |opts| opts.debounce = Duration::from_secs(60)).await;
     let doc = dev.get("/about/").await;
     assert_eq!(doc.status, 200);
     let mut tab = Stream::open(dev.addr, "/about/", &doc.revision()).await;
     tab.until("connected", WAIT).await.unwrap();
+    // FSEvents can report the fixture creation as a separate notification
+    // before the actual stylesheet save. It must not send a partial reload.
+    let before = dev.builds().await;
+    dev.site
+        .inner()
+        .changed(
+            [dev.root.join("src/pages/about.tsx")].into_iter().collect(),
+            false,
+        )
+        .await;
+    assert_eq!(dev.builds().await, before);
     for (color, css_only) in [("blue", true), ("green", false)] {
         write(
             &dev.root,
