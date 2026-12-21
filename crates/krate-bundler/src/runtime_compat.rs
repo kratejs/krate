@@ -15,6 +15,8 @@ const SOURCE: &str = include_str!("runtime_compat.js");
 
 /// The runtime exports the helpers use, imported as `__rt_<name>`.
 const NEEDS: &[&str] = &[
+    "createEffect",
+    "createSignal",
     "krateGetOwner",
     "krateUnmount",
     "krateTrackNode",
@@ -26,6 +28,8 @@ const NEEDS: &[&str] = &[
 
 /// The helpers the module provides.
 const PROVIDES: &[&str] = &[
+    "krateBranchEffect",
+    "krateRenderDeps",
     "krateProvide",
     "krateLookup",
     "krateProvideContext",

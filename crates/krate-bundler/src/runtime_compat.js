@@ -111,3 +111,18 @@ export function krateHandleError(thrown, instance, name) {
   if (typeof console !== 'undefined') console.error(thrown);
   return true;
 }
+
+// Older releases schedule all effects in registration order.
+export function krateBranchEffect(fn) {
+  return __rt_createEffect(fn);
+}
+
+// Rendering can precede the declarations used by dependency expressions.
+// With no observer API on older releases, subscribe to a one-shot signal
+// instead. The first update then collects the real dependencies.
+export function krateRenderDeps(read) {
+  const [ready, setReady] = __rt_createSignal(false);
+  const deps = () => (ready() ? read() : []);
+  deps.ready = () => setReady(true);
+  return deps;
+}
