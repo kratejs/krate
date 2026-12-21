@@ -201,7 +201,7 @@ export function parseCap(raw) {
 function nested(node) {
   if (!node.isConnected) return;
   for (const h of node.querySelectorAll('krate-island[data-krate-cap]')) {
-    if (h.parentElement.closest('krate-island') !== node) continue;
+    if (!h.parentElement || h.parentElement.closest('krate-island') !== node) continue;
     const text = h.getAttribute('data-krate-cap');
     if (!h.__krateStarted) {
       h.__krateStarted = true;
@@ -298,7 +298,7 @@ export function slot(host, part) {
     const prev = krateSetOwner(owner);
     try {
       for (const h of el.querySelectorAll('krate-island[data-krate-cap]')) {
-        if (h.parentElement.closest('krate-island, krate-children') !== el) continue;
+        if (!h.parentElement || h.parentElement.closest('krate-island, krate-children') !== el) continue;
         const text = h.getAttribute('data-krate-cap');
         const d = parseCap(text);
         const props = d.t === 'krate' ? d : d.c;
