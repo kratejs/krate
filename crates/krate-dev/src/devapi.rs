@@ -117,7 +117,7 @@ pub(crate) async fn handle(inner: Arc<Inner>, req: Request<hyper::body::Incoming
         _ if !get => method_not_allowed("GET, HEAD"),
         "info" => info(&inner),
         "code" => code(q("code")),
-        "route" => route(&inner, q("path")),
+        "route" => route(&inner, q("path")).await,
         "routes" => json(StatusCode::OK, &routes(&inner)),
         "activity" => json(StatusCode::OK, &inner.hub.activity(inner.building())),
         "logs" => {
@@ -332,9 +332,9 @@ fn params(pattern: &str, path: &str) -> serde_json::Map<String, serde_json::Valu
     out
 }
 
-fn route(inner: &Inner, p: &str) -> Response {
+async fn route(inner: &Arc<Inner>, p: &str) -> Response {
     let path = site_path(inner, p);
-    let Some((t, ready)) = inner.ready_for_path(&path) else {
+    let Some((t, ready)) = inner.panel_for_path(&path).await else {
         return error(
             StatusCode::NOT_FOUND,
             &format!("no built page serves {path}"),

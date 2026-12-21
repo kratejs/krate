@@ -30,6 +30,7 @@ mod nextscript;
 mod packagedeps;
 mod pages;
 mod preflight;
+mod relocated;
 mod shell;
 mod staticroute;
 mod stranded;
@@ -219,6 +220,7 @@ pub fn scan_next_with_options(root: &str, opts: &ScanOptions) -> Result<Report, 
     middleware::inject_middleware_redirects(&abs, &mut rep, &next_cfg.middleware_redirects);
     plan_instrumentation(&abs, &mut rep);
     link_relative_imports(&mut rep);
+    relocated::adjust(&mut rep);
     if has_pages && !has_app {
         pages::mark_pages_router_client_modules(&mut rep);
     }
@@ -2273,9 +2275,12 @@ pub fn unresolved_krate_packages(rep: &Report) -> Vec<String> {
             }
         }
     }
+    // Use the same package exports/main resolution as the build. Workspace
+    // packages commonly put their entry under dist/ or src/.
+    let importer = join(&rep.root, "krate.config.ts");
     let mut missing: Vec<String> = need
         .into_iter()
-        .filter(|p| krate_frontend::resolve::resolve_krate_package(&rep.root, p).is_empty())
+        .filter(|p| krate_frontend::resolve::resolve_import(&importer, p).is_empty())
         .collect();
     missing.sort();
     missing

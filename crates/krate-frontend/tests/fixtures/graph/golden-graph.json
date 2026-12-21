@@ -13519,6 +13519,10 @@
     "default": "",
     "named": [
      [
+      "createRoot",
+      "createRoot"
+     ],
+     [
       "mount",
       "mount"
      ]

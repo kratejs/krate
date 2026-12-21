@@ -114,6 +114,19 @@ fn unresolved_krate_packages_lists_what_does_not_resolve() {
         super::unresolved_krate_packages(&rep),
         vec!["@krate/runtime"]
     );
+    let runtime = dir.path().join("node_modules/@krate/runtime");
+    std::fs::create_dir_all(runtime.join("dist")).unwrap();
+    std::fs::write(
+        runtime.join("package.json"),
+        r#"{"name":"@krate/runtime","exports":{".":{"default":"./dist/index.js"}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        super::unresolved_krate_packages(&rep),
+        vec!["@krate/runtime"]
+    );
+    std::fs::write(runtime.join("dist/index.js"), "export {};").unwrap();
+    assert!(super::unresolved_krate_packages(&rep).is_empty());
 }
 
 /// The middleware probe finds unguarded unsupported globals and skips

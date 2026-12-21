@@ -231,8 +231,27 @@ impl Generation {
     /// once its file list (`.krate/publish.json`) is written and before it
     /// is swapped in: the last chance to rewrite a file the list names.
     pub fn publish_with(
-        mut self,
+        self,
         finish: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<Published, Vec<Diagnostic>> {
+        self.publish_with_files(|dir, _| finish(dir))
+    }
+
+    /// As publish_with, sharing the staged inventory with the finalizer.
+    pub fn publish_with_files(
+        self,
+        finish: impl FnOnce(&Path, &BTreeSet<String>) -> io::Result<()>,
+    ) -> Result<Published, Vec<Diagnostic>> {
+        self.publish_with_generated(|_, _| Ok(()), |dir, files, ()| finish(dir, files))
+    }
+
+    /// Add final, reference-free documents after inventorying the ordinary
+    /// output. The writer records only successfully created files and can
+    /// pass their digests to the finalizer without rereading them.
+    pub fn publish_with_generated<T>(
+        mut self,
+        generate: impl FnOnce(&Path, &mut BTreeSet<String>) -> io::Result<T>,
+        finish: impl FnOnce(&Path, &BTreeSet<String>, T) -> io::Result<()>,
     ) -> Result<Published, Vec<Diagnostic>> {
         let mut new_files = list_files(&self.staging)
             .map_err(|e| err(format!("reading {}: {e}", self.staging.display())))?;
@@ -247,9 +266,13 @@ impl Generation {
                 })
                 .collect());
         }
+        let generated = generate(&self.staging, &mut new_files)
+            .map_err(|e| err(format!("writing generated pages: {e}")))?;
+        new_files.insert(MARKER.to_owned());
         write_marker(&self.staging, &new_files)
             .map_err(|e| err(format!("writing the output marker: {e}")))?;
-        finish(&self.staging).map_err(|e| err(format!("finishing the output: {e}")))?;
+        finish(&self.staging, &new_files, generated)
+            .map_err(|e| err(format!("finishing the output: {e}")))?;
         let previous = check_previous(&self.target, &self.opts)?;
         let how = match previous {
             Previous::Missing => {
@@ -278,11 +301,12 @@ impl Generation {
                 match swapped {
                     Some(how) => {
                         // The staging path now holds the previous output.
+                        drop(listed);
+                        drop(new_files);
                         remove_tree(&self.staging);
                         how
                     }
                     None => {
-                        new_files.insert(MARKER.to_owned());
                         in_place(&self.staging, &self.target, listed.as_ref(), &new_files)
                             .map_err(|e| {
                                 err(format!(
@@ -314,27 +338,92 @@ impl Drop for Generation {
 /// build.
 fn remove_tree(dir: &Path) {
     use rayon::prelude::*;
+    // Do not retain millions of absolute paths while replacing a site.
+    let unlink = |files: &mut Vec<PathBuf>| {
+        let remove = |f: &PathBuf| {
+            let _ = std::fs::remove_file(f);
+        };
+        if files.len() < 32 {
+            files.iter().for_each(remove);
+        } else {
+            files.par_iter().for_each(remove);
+        }
+        files.clear();
+    };
     let mut files = Vec::new();
     let mut dirs = vec![dir.to_path_buf()];
+    let mut levels = vec![0];
     let mut i = 0;
+    let mut end = 1;
     while i < dirs.len() {
+        if i == end {
+            // Keep each small subtree hot while removing its files and
+            // directory together. Avoid contending on one parent from
+            // every logical CPU or retaining all the descendant paths.
+            if dirs.len() - i >= 256 {
+                remove_siblings(&dirs[i..]);
+                break;
+            }
+            levels.push(i);
+            end = dirs.len();
+        }
         if let Ok(rd) = std::fs::read_dir(&dirs[i]) {
             for e in rd.flatten() {
                 match e.file_type() {
                     Ok(t) if t.is_dir() => dirs.push(e.path()),
                     _ => files.push(e.path()),
                 }
+                if files.len() == 8192 {
+                    unlink(&mut files);
+                }
             }
         }
         i += 1;
     }
-    files.par_iter().for_each(|f| {
-        let _ = std::fs::remove_file(f);
-    });
-    for d in dirs.iter().rev() {
-        let _ = std::fs::remove_dir(d);
+    unlink(&mut files);
+    // A parent must wait for
+    // every child. The breadth-first walk recorded the start of each level.
+    for start in levels.into_iter().rev() {
+        for d in &dirs[start..end] {
+            let _ = std::fs::remove_dir(d);
+        }
+        end = start;
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+fn remove_siblings(dirs: &[PathBuf]) {
+    let mut workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(6);
+    for key in ["KRATE_BUILD_THREADS", "RAYON_NUM_THREADS"] {
+        if let Some(n) = std::env::var(key)
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|n| *n > 0)
+        {
+            workers = workers.min(n);
+        }
+    }
+    let clear = |paths: &[PathBuf]| {
+        for path in paths {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    };
+    std::thread::scope(|scope| {
+        let mut chunks = dirs.chunks(dirs.len().div_ceil(workers));
+        let first = chunks.next().unwrap();
+        for chunk in chunks {
+            if std::thread::Builder::new()
+                .name("krate-clean".into())
+                .spawn_scoped(scope, move || clear(chunk))
+                .is_err()
+            {
+                clear(chunk);
+            }
+        }
+        clear(first);
+    });
 }
 
 /// What is at the output path.
@@ -364,11 +453,29 @@ fn check_previous(target: &Path, opts: &PublishOptions) -> Result<Previous, Vec<
             .with_hint("set outDir to a directory the build may own"),
         ]);
     }
-    if let Some(listed) = read_marker(target) {
-        return Ok(Previous::Directory {
-            listed: Some(listed),
-            symlink,
-        });
+    // Current builds write both markers. Only a genuinely absent inventory
+    // permits the legacy fallback, which cannot identify unlisted user files.
+    let marker = target.join(MARKER);
+    let metadata = std::fs::symlink_metadata(&marker);
+    if !matches!(&metadata, Err(e) if e.kind() == io::ErrorKind::NotFound) {
+        if metadata.is_ok_and(|m| m.is_file())
+            && let Some(listed) = read_marker(target)
+        {
+            return Ok(Previous::Directory {
+                listed: Some(listed),
+                symlink,
+            });
+        }
+        if !opts.replace_unmarked {
+            return Err(vec![
+                Diagnostic::error(format!(
+                    "the output inventory {} is invalid or unreadable; the output was left as it is",
+                    marker.display()
+                ))
+                .with_code("KR8020")
+                .with_hint("restore the inventory or choose a new output directory; --replace-out-dir can discard unlisted files"),
+            ]);
+        }
     }
     let empty = std::fs::read_dir(target)
         .map(|mut d| d.next().is_none())
@@ -494,25 +601,36 @@ fn rel(base: &Path, p: &Path) -> String {
 }
 
 fn write_marker(dir: &Path, files: &BTreeSet<String>) -> io::Result<()> {
-    let mut files = files.clone();
-    files.insert(MARKER.to_owned());
-    let text = serde_json::json!({ "version": 1, "files": files });
+    use std::io::Write;
+    #[derive(serde::Serialize)]
+    struct Marker<'a> {
+        version: u32,
+        files: &'a BTreeSet<String>,
+    }
     let path = dir.join(MARKER);
     std::fs::create_dir_all(path.parent().unwrap_or(dir))?;
-    std::fs::write(path, format!("{text:#}\n"))
+    let mut writer = std::io::BufWriter::new(std::fs::File::create(path)?);
+    serde_json::to_writer_pretty(&mut writer, &Marker { files, version: 1 })?;
+    writer.write_all(b"\n")?;
+    writer.flush()
 }
 
 /// The file list of a published generation.
 fn read_marker(dir: &Path) -> Option<BTreeSet<String>> {
+    #[derive(serde::Deserialize)]
+    struct Marker {
+        files: BTreeSet<String>,
+    }
+    // Parse straight into the sorted inventory. A JSON Value plus a
+    // second copy of every path is expensive on large replacements.
     let text = std::fs::read(dir.join(MARKER)).ok()?;
-    let v: serde_json::Value = serde_json::from_slice(&text).ok()?;
-    Some(
-        v.get("files")?
-            .as_array()?
-            .iter()
-            .filter_map(|f| f.as_str().map(str::to_owned))
-            .collect(),
-    )
+    // Derived structs also accept arrays. Only an object can mark an output.
+    if text.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return None;
+    }
+    serde_json::from_slice::<Marker>(&text)
+        .ok()
+        .map(|m| m.files)
 }
 
 /// Keep the original reachable even if staging is discarded or interrupted.
@@ -590,19 +708,18 @@ fn carry_unlisted(
             continue;
         }
         let to = staging.join(&r);
-        let exists = std::fs::symlink_metadata(&to).is_ok();
         if e.file_type()?.is_dir() {
             let prefix = format!("{r}/");
             let has_listed = listed
                 .range(prefix.clone()..)
                 .next()
                 .is_some_and(|f| f.starts_with(&prefix));
-            if !has_listed && !exists {
+            if !has_listed && std::fs::symlink_metadata(&to).is_err() {
                 stage_kept(&p, &to)?;
             } else {
                 carry_unlisted(base, &p, staging, listed)?;
             }
-        } else if !listed.contains(&r) && !exists {
+        } else if !listed.contains(&r) && std::fs::symlink_metadata(&to).is_err() {
             if let Some(parent) = to.parent() {
                 std::fs::create_dir_all(parent)?;
             }
@@ -845,6 +962,61 @@ mod tests {
             assert!(e.is_err());
         }
         assert!(Generation::begin(&root.join("dist"), &opts(root)).is_ok());
+    }
+
+    #[test]
+    fn cleanup_removes_wide_and_nested_siblings() {
+        let t = project();
+        let old = t.path().join("previous");
+        write(&old.join("index.html"), "old");
+        for n in 0..300 {
+            write(&old.join(format!("r/{n}/a/b/index.html")), "old");
+        }
+        write(&t.path().join("other"), "keep");
+        remove_tree(&old);
+        assert!(!old.exists());
+        assert!(t.path().join("other").is_file());
+    }
+
+    #[test]
+    fn malformed_inventory_does_not_authorize_replacement() {
+        let t = project();
+        let out = t.path().join("dist");
+        write(&out.join(LEGACY_MARKER), "{}");
+        write(&out.join("CNAME"), "example.com");
+        let mut o = opts(t.path());
+        assert!(Generation::begin(&out, &o).is_ok());
+        for text in [
+            r#"[["a"]]"#,
+            r#"{"files":["index.html",null]}"#,
+            r#"{"files":{}}"#,
+        ] {
+            write(&out.join(MARKER), text);
+            assert!(read_marker(&out).is_none());
+            let e = Generation::begin(&out, &o).expect_err("invalid inventory");
+            assert_eq!(e[0].code.as_str(), "KR8020");
+        }
+        assert_eq!(
+            std::fs::read_to_string(out.join("CNAME")).unwrap(),
+            "example.com"
+        );
+        o.replace_unmarked = true;
+        assert!(Generation::begin(&out, &o).is_ok());
+        write(&out.join(MARKER), r#" {"version":1,"files":["b","a"]}"#);
+        assert_eq!(
+            read_marker(&out).unwrap().into_iter().collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_inventory_link_does_not_authorize_legacy_replacement() {
+        let t = project();
+        let out = t.path().join("dist");
+        write(&out.join(LEGACY_MARKER), "{}");
+        std::os::unix::fs::symlink("absent", out.join(MARKER)).unwrap();
+        assert!(Generation::begin(&out, &opts(t.path())).is_err());
     }
 
     #[test]

@@ -130,7 +130,7 @@ export function scopeSubscribe(s) {
     s.subs.push(f);
     return () => {
       const i = s.subs.indexOf(f);
-      if (i >= 0) s.subs.splice(i, 1);
+      if (i !== -1) s.subs.splice(i, 1);
     };
   };
 }

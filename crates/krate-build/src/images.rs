@@ -993,10 +993,10 @@ impl Images {
         let dir = out.join("_krate/images");
         if !files.is_empty() {
             std::fs::create_dir_all(&dir)?;
+            files.par_iter().try_for_each(|f| -> io::Result<()> {
+                std::fs::copy(self.cache.join(f), dir.join(f)).map(|_| ())
+            })?;
         }
-        files.par_iter().try_for_each(|f| -> io::Result<()> {
-            std::fs::copy(self.cache.join(f), dir.join(f)).map(|_| ())
-        })?;
         let mut used = files.clone();
         used.extend(self.records.lock().expect("image records").iter().cloned());
         // A cache that cannot be pruned only costs disk.

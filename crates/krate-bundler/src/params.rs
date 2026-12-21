@@ -108,6 +108,13 @@ pub fn static_params(
         param_list(page, v).is_ok()
     }) {
         Ok(value) => param_list(page, &value),
+        // QuickJS may release the failed allocation before the heap check.
+        // A user can also explicitly throw null, so avoid claiming OOM.
+        Err(e) if e == "null" => Err(Box::new(
+            at("generateStaticParams failed with a null exception".into()).with_hint(
+                "check for a thrown null value. Large route lists can exhaust the embedded JavaScript heap. Reduce the route count or set KRATE_JS_MEMORY_MB for this build",
+            ),
+        )),
         Err(e) => Err(Box::new(
             at(format!(
                 "generateStaticParams could not be evaluated at build time: {e}"
@@ -178,19 +185,25 @@ impl Evaluation<'_> {
             ),
             None => js,
         };
+        let root = self
+            .script
+            .node
+            .as_ref()
+            .map(|(root, _)| root.as_path())
+            .or_else(|| self.compiler.project_root());
         let mut js_error = None;
         if let Some(slice) = &slice {
             if let Some(v) = statically(Some(&slice.source)) {
                 return Ok(v);
             }
-            match script_eval(page, Some(slice), &js, self.hosts, self.script) {
+            match script_eval(page, Some(slice), &js, self.hosts, self.script, root) {
                 Ok(v) => return Ok(v),
                 Err(e) => js_error = Some(e),
             }
         } else if let Some(v) = statically(None) {
             return Ok(v);
         }
-        let err = match script_eval(page, None, &js, self.hosts, self.script) {
+        let err = match script_eval(page, None, &js, self.hosts, self.script, root) {
             Ok(v) => return Ok(v),
             Err(e) => js_error.unwrap_or(e),
         };
@@ -306,6 +319,7 @@ fn script_eval(
     expr: &str,
     hosts: Option<&dyn crate::sources::HostProvider>,
     script: &ScriptEnv,
+    root: Option<&Path>,
 ) -> Result<serde_json::Value, String> {
     let dir = page.parent().unwrap_or(Path::new("")).to_path_buf();
     let target = slice.map_or(page, |s| s.path.as_path());
@@ -361,8 +375,15 @@ fn script_eval(
         });
     krate_jseval::eval(&krate_jseval::Options {
         source,
-        resolve_dir: dir,
-        sourcefile: Some("__krate_static_params.ts".into()),
+        // Keep imports next to the entry while process.cwd() and
+        // relative fs reads use the same project root as Node.
+        resolve_dir: root.unwrap_or(&dir).to_path_buf(),
+        sourcefile: Some(
+            std::path::absolute(dir.join("__krate_static_params.ts"))
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .into_owned(),
+        ),
         env: script.env.clone(),
         await_jobs: true,
         node_shims: true,

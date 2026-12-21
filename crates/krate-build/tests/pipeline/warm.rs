@@ -330,3 +330,173 @@ fn newly_available_markdown_image_invalidates_its_page() {
         },
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_project_root_has_one_module_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let physical = dir.path().join("physical");
+    let alias = dir.path().join("alias");
+    std::fs::create_dir(&physical).unwrap();
+    std::os::unix::fs::symlink(&physical, &alias).unwrap();
+    assert_eq!(builder(&alias).root, physical.canonicalize().unwrap());
+}
+
+#[test]
+fn excessive_jsx_preserves_published_output() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    link_runtime(root);
+    let source = "src/pages/index.tsx";
+    write(
+        root,
+        source,
+        "export default function Page(){return <p>original</p>}",
+    );
+    build(root);
+    let before = snapshot(&root.join("dist"));
+    write(
+        root,
+        source,
+        &format!(
+            "export default function Page(){{return {}test{}}}",
+            "<div>".repeat(4000),
+            "</div>".repeat(4000)
+        ),
+    );
+    let failure = builder(root).build(&BuildOptions::default()).unwrap_err();
+    assert!(
+        failure
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("JSX nesting"))
+    );
+    assert_eq!(before, snapshot(&root.join("dist")));
+}
+
+#[test]
+fn large_collection_sort_tracks_the_fields_it_reads() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    link_runtime(root);
+    write(
+        root,
+        "krate.config.json",
+        r#"{"content":{"items":{"dir":"src/content/items","schema":{"rank":"string"}}}}"#,
+    );
+    write(
+        root,
+        "src/pages/index.tsx",
+        r#"import { getCollection } from 'krate/content';
+export default function Page() {
+  const rows = getCollection("items").sort((a,b) => a.data.rank < b.data.rank ? 1 : -1);
+  return <main>{rows.map(r => <i>{r.slug}</i>)}</main>
+}"#,
+    );
+    for i in 0..257 {
+        write(
+            root,
+            &format!("src/content/items/row{i}.md"),
+            &format!("---\nrank: 'r{i:03}'\n---\nBody\n"),
+        );
+    }
+    for expected in ["row256", "row0"] {
+        let (cfg, _) = krate_config::load_with(&root.to_string_lossy(), &Default::default());
+        Builder::for_project(root, cfg.unwrap())
+            .build(&BuildOptions::default())
+            .unwrap();
+        let page = read(root, "dist/index.html");
+        assert_eq!(page.matches("<i>").count(), 257);
+        assert!(page.contains(&format!("<main><i>{expected}</i>")));
+        if expected == "row256" {
+            write(
+                root,
+                "src/content/items/row0.md",
+                "---\nrank: 'r999'\n---\nBody\n",
+            );
+        }
+    }
+}
+
+#[test]
+fn null_params_exception_has_actionable_diagnostic() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    link_runtime(root);
+    write(
+        root,
+        "src/pages/index.tsx",
+        "export default function Home(){return <main>ok</main>}",
+    );
+    build(root);
+    let before = snapshot(&root.join("dist"));
+    write(
+        root,
+        "src/pages/r/[id].tsx",
+        "export function generateStaticParams(){throw null} export default function Page(){return <main/>}",
+    );
+    let err = builder(root)
+        .build(&BuildOptions::default())
+        .expect_err("null exception");
+    assert!(
+        format!("{:?}", err.diagnostics).contains("KRATE_JS_MEMORY_MB"),
+        "{:?}",
+        err.diagnostics
+    );
+    assert_eq!(before, snapshot(&root.join("dist")));
+}
+
+#[test]
+#[ignore = "large-site stress test, writes 250,000 Markdown files"]
+fn quarter_million_entries_render_and_refresh() {
+    assert!(runtime_built(), "build the runtime before this stress test");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    link_runtime(root);
+    write(
+        root,
+        "krate.config.json",
+        r#"{"content":{"items":{"dir":"src/content/items","schema":{"rank":"string"}}}}"#,
+    );
+    write(
+        root,
+        "src/pages/index.tsx",
+        r#"import {getCollection} from 'krate/content';
+export default function Page(){return <main>{getCollection('items').map(r=><i>{r.data.rank}</i>)}</main>}"#,
+    );
+    for i in 0..250_000 {
+        write(
+            root,
+            &format!("src/content/items/row{i}.md"),
+            &format!("---\nrank: 'r{i}'\n---\nBody\n"),
+        );
+    }
+    for expected in ["r249999", "edited"] {
+        if expected == "edited" {
+            write(
+                root,
+                "src/content/items/row249999.md",
+                "---\nrank: 'edited'\n---\nBody\n",
+            );
+        }
+        let (cfg, _) = krate_config::load_with(&root.to_string_lossy(), &Default::default());
+        Builder::for_project(root, cfg.unwrap())
+            .build(&BuildOptions::default())
+            .unwrap_or_else(|f| panic!("{:?}", f.diagnostics));
+        let html = std::fs::read_to_string(root.join("dist/index.html")).unwrap();
+        assert_eq!(html.matches("<i>").count(), 250_000);
+        assert!(html.contains(&format!("<i>{expected}</i>")));
+    }
+}

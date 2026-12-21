@@ -57,7 +57,10 @@ const BROTLI_QUALITY: u32 = 6;
 /// up to 4 MiB with full back references; smaller files use a tighter window
 /// so each compressor does not allocate a 4 MiB ring buffer unnecessarily.
 const BROTLI_LGWIN: u32 = 22;
-const BROTLI_MIN_LGWIN: u32 = 10;
+// Brotli 9 uses a different match finder at lgwin <= 16. On short
+// HTML the allocation and initialization dominate the actual encoding.
+// Window 17 retains full matches without the large default window.
+const BROTLI_MIN_LGWIN: u32 = 17;
 /// Default upper bound on concurrent precompress workers for large sites:
 /// precompress runs after intermediate build structures are dropped and
 /// scales `lgwin` to each file's size, so scaling up to 6 threads on large
@@ -150,7 +153,7 @@ fn brotli_quality(path: &Path) -> u32 {
     }
 }
 
-/// Smallest Brotli window covering `len` bytes, clamped to `[10, BROTLI_LGWIN]`.
+/// Choose a window covering the input within our encoder bounds.
 fn brotli_lgwin(len: usize) -> u32 {
     let needed = len.saturating_add(16).next_power_of_two().trailing_zeros();
     needed.clamp(BROTLI_MIN_LGWIN, BROTLI_LGWIN)
@@ -159,7 +162,7 @@ fn brotli_lgwin(len: usize) -> u32 {
 /// Scales precompression worker count with both file count and total
 /// uncompressed payload size so tiny outputs run inline on 1 thread while
 /// large sites scale out.
-fn precompress_threads(file_count: usize, total_bytes: u64) -> usize {
+pub(crate) fn precompress_threads(file_count: usize, total_bytes: u64) -> usize {
     let cap = file_count.max(1);
     if let Some(configured) = std::env::var("KRATE_PRECOMPRESS_THREADS")
         .ok()
@@ -203,6 +206,16 @@ pub fn is_compressible(path: &Path) -> bool {
 /// Directories named `.krate` (internal artifacts, never served) are
 /// skipped.
 pub fn precompress_dir(out_dir: &Path, opts: &Options) -> io::Result<Report> {
+    encode_dir(out_dir, opts, false)
+}
+
+/// A new staging tree has no readers until the generation is published.
+/// Avoid a temporary file and rename for each newly created sibling.
+pub(crate) fn precompress_staged(out_dir: &Path, opts: &Options) -> io::Result<Report> {
+    encode_dir(out_dir, opts, true)
+}
+
+fn encode_dir(out_dir: &Path, opts: &Options, staged: bool) -> io::Result<Report> {
     let mut encodings = Vec::new();
     if opts.brotli {
         encodings.push(Encoding::Brotli);
@@ -215,6 +228,9 @@ pub fn precompress_dir(out_dir: &Path, opts: &Options) -> io::Result<Report> {
     }
     let mut files = Vec::new();
     collect(out_dir, &mut files)?;
+    if files.is_empty() && opts.cache_dir.is_none() {
+        return Ok(Report::default());
+    }
     // Largest first, so the slowest encodes do not trail at the end.
     files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let total_bytes: u64 = files.iter().map(|(_, len)| *len).sum();
@@ -229,7 +245,7 @@ pub fn precompress_dir(out_dir: &Path, opts: &Options) -> io::Result<Report> {
             let tag = enc.tag(path, data.len());
             let sibling = sibling_path(path, enc);
             let out = match (&cache, &hash) {
-                (Some(c), Some(h)) => match c.get_by_hash(h.as_str(), &tag, &sibling) {
+                (Some(c), Some(h)) => match c.get_by_hash(h.as_str(), &tag, &sibling, staged) {
                     Some(hit) => {
                         hits.fetch_add(1, Ordering::Relaxed);
                         match hit {
@@ -254,6 +270,17 @@ pub fn precompress_dir(out_dir: &Path, opts: &Options) -> io::Result<Report> {
             };
             match out {
                 Some(bytes) => {
+                    if staged {
+                        match std::fs::File::create_new(&sibling) {
+                            Ok(mut f) => {
+                                f.write_all(&bytes)?;
+                                written.fetch_add(1, Ordering::Relaxed);
+                                continue;
+                            }
+                            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+                            Err(e) => return Err(e),
+                        }
+                    }
                     let same = sibling.exists()
                         && std::fs::read(&sibling).ok().as_deref() == Some(&bytes[..]);
                     if !same {
@@ -271,7 +298,20 @@ pub fn precompress_dir(out_dir: &Path, opts: &Options) -> io::Result<Report> {
         Ok(())
     };
     let work = || -> io::Result<()> { files.par_iter().try_for_each(process) };
-    let threads = precompress_threads(files.len(), total_bytes);
+    // Small documents use narrow Brotli windows. Bound ordinary
+    // project workers more conservatively than the static batch path.
+    let threads = if files.len() >= 32
+        && files
+            .iter()
+            .all(|(p, n)| *n <= 16 * 1024 && p.extension().is_some_and(|ext| ext == "html"))
+        && std::env::var_os("KRATE_PRECOMPRESS_THREADS").is_none()
+    {
+        std::thread::available_parallelism()
+            .map_or(1, |n| n.get().min(DEFAULT_MAX_PRECOMPRESS_THREADS))
+    } else {
+        precompress_threads(files.len(), total_bytes)
+    };
+
     if threads <= 1 {
         for item in &files {
             process(item)?;
@@ -380,7 +420,7 @@ impl Cache {
 
     /// A published hard link may have been edited in place. Verify the
     /// encoded bytes before reusing them, including the no-shrink marker.
-    fn get_by_hash(&self, hex_hash: &str, tag: &str, dest: &Path) -> Option<Hit> {
+    fn get_by_hash(&self, hex_hash: &str, tag: &str, dest: &Path, staged: bool) -> Option<Hit> {
         let (name, path) = self.entry_by_hash(hex_hash, tag);
         let expected = self.checksums.get(&name)?;
         let bytes = std::fs::read(&path).ok()?;
@@ -393,6 +433,10 @@ impl Cache {
             .insert(name, expected.clone());
         Some(if bytes == NO_SHRINK {
             Hit::NoShrink
+        } else if staged && cfg!(target_os = "macos") {
+            // APFS hard links add expensive metadata work on creation and
+            // deletion. We already have the verified bytes in memory.
+            Hit::Bytes(bytes)
         } else if Self::link(&path, dest) {
             Hit::Linked
         } else {
@@ -401,6 +445,9 @@ impl Cache {
     }
 
     fn link(path: &Path, dest: &Path) -> bool {
+        if std::fs::hard_link(path, dest).is_ok() {
+            return true;
+        }
         // Linked beside the destination and renamed over it, so a reader
         // sees the old sibling or the new one, never neither.
         let Some(dir) = dest.parent() else {
@@ -469,8 +516,9 @@ mod tests {
     fn brotli_lgwin_scales_with_input_size() {
         assert_eq!(brotli_lgwin(0), BROTLI_MIN_LGWIN);
         assert_eq!(brotli_lgwin(512), BROTLI_MIN_LGWIN);
-        assert_eq!(brotli_lgwin(1024), 11);
-        assert_eq!(brotli_lgwin(10_000), 14);
+        assert_eq!(brotli_lgwin(1024), 17);
+        assert_eq!(brotli_lgwin(10_000), 17);
+        assert_eq!(brotli_lgwin(131_057), 18);
         assert_eq!(brotli_lgwin(100_000), 17);
         assert_eq!(brotli_lgwin(10_000_000), BROTLI_LGWIN);
         // Every window covers the full input length.

@@ -7,7 +7,7 @@ use oxc_ast::AstKind;
 use oxc_ast::ast::Program;
 use oxc_parser::Parser;
 use oxc_semantic::{Semantic, SemanticBuilder};
-use oxc_span::{SourceType, Span};
+use oxc_span::Span;
 use rustc_hash::FxHashSet;
 
 use crate::analysis::components::{DiscoverInput, discover};
@@ -35,6 +35,7 @@ pub struct Module<'a> {
     reactivity: Reactivity<'a>,
     /// Start offsets of call expressions outside any function.
     module_calls: FxHashSet<u32>,
+    newlines: std::sync::OnceLock<Vec<u32>>,
 }
 
 impl<'a> Module<'a> {
@@ -52,7 +53,7 @@ impl<'a> Module<'a> {
         };
         let path = alloc.alloc_str(path);
         let text: &'a str = alloc.alloc_str(&text);
-        let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+        let source_type = krate_frontend::parse::source_type_for_path(Path::new(path));
         let ret = Parser::new(alloc, text, source_type).parse();
         if ret.diagnostics.has_errors() {
             return Err(ret
@@ -92,6 +93,7 @@ impl<'a> Module<'a> {
             components,
             reactivity: Reactivity::default(),
             module_calls,
+            newlines: Default::default(),
         })
     }
 
@@ -125,12 +127,15 @@ impl<'a> Module<'a> {
 
     /// 1-based line of an offset.
     pub fn line_of(&self, offset: u32) -> usize {
-        let end = (offset as usize).min(self.source.len());
-        self.source.as_bytes()[..end]
-            .iter()
-            .filter(|b| **b == b'\n')
-            .count()
-            + 1
+        // Many component locations can refer to one large source file.
+        // Index LF bytes once, preserving offsets at the newline itself.
+        let lines = self.newlines.get_or_init(|| {
+            self.source
+                .match_indices('\n')
+                .map(|(i, _)| i as u32)
+                .collect()
+        });
+        lines.partition_point(|&i| i < offset) + 1
     }
 }
 

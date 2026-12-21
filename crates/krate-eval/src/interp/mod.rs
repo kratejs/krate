@@ -97,6 +97,7 @@ pub(crate) enum Hint {
 /// [`Evaluator::link`] to the exports of the linked module.
 pub struct Evaluator<'a, 's> {
     pub(crate) ctx: &'s EvalContext,
+    page_prototypes: Option<crate::value::PagePrototypes<'a>>,
     instantiated: bool,
     modules: Vec<ModuleRec<'a, 's>>,
     /// The module whose code is running.
@@ -143,6 +144,7 @@ impl<'a, 's> Evaluator<'a, 's> {
     pub fn new(ctx: &'s EvalContext, semantic: &'s Semantic<'a>) -> Self {
         let mut ev = Self {
             ctx,
+            page_prototypes: None,
             instantiated: false,
             modules: Vec::new(),
             cur: ModuleId(0),
@@ -161,6 +163,14 @@ impl<'a, 's> Evaluator<'a, 's> {
         };
         ev.add_module(semantic);
         ev
+    }
+
+    /// A temporary compiler realm. Values from it must not be used after
+    /// lowering, when the evaluator releases function prototype cycles.
+    pub fn for_page(ctx: &'s EvalContext, semantic: &'s Semantic<'a>) -> Self {
+        let mut evaluator = Self::new(ctx, semantic);
+        evaluator.page_prototypes = Some(Default::default());
+        evaluator
     }
 
     /// Adds a module to the realm. Build its `Semantic` with

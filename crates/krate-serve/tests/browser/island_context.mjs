@@ -37,7 +37,7 @@ try {
   for (const id of ["#preact-n", "#real-n"]) {
     try {
       await waitHydrated(page, id);
-    } catch (e) {
+    } catch {
       failures.push(id + " did not hydrate");
     }
   }
@@ -45,7 +45,7 @@ try {
     try {
       await page.hover("#" + id + "-trigger");
       await page.waitForSelector("#" + id + "-content", { state: "visible", timeout: 5000 });
-    } catch (e) {
+    } catch {
       failures.push("the " + id + " tooltip did not open on hover");
     }
     // Dismiss it and wait out Radix's skip-delay window (as a user would), so
@@ -68,7 +68,7 @@ try {
       null,
       { timeout: 5000 },
     );
-  } catch (e) {
+  } catch {
     failures.push("the context update did not reach the nested islands: " + (await counts()).join("|"));
   }
   if (errors.length) failures.push(errors.join("\n"));

@@ -17,7 +17,7 @@ const C_BOLD: &str = "\x1b[1m";
 const C_DIM: &str = "\x1b[90m";
 const C_RESET: &str = "\x1b[0m";
 
-const USAGE: &str = "Usage: krate build [dir] [--config <path>] [--out-dir <path>] [--mode <name>] [--precompress] [--no-summary] [--keep-going] [--replace-out-dir] [--profile]\n\nCompile the project to static output.\n--profile prints the time of each stage, what the build cache reused and what changed in the output.\nPrints a per-route size table (gzip); --no-summary hides it. --keep-going publishes the pages that built when others failed (the build still fails).\nThe output directory is only replaced when a Krate build wrote it; --replace-out-dir allows replacing another directory (its dotfiles are kept).\nFiles in the output that no build wrote (.git, CNAME) are kept.\n";
+const USAGE: &str = "Usage: krate build [dir] [--config <path>] [--out-dir <path>] [--mode <name>] [--precompress] [--no-summary] [--keep-going] [--replace-out-dir] [--profile]\n\nCompile the project to static output.\n--profile prints the time of each stage, what the build cache reused and what changed in the output.\nPrints a per-route size table (gzip); --no-summary hides it. --keep-going publishes the pages that built when others failed (the build still fails).\nThe output directory is only replaced when a Krate build wrote it; --replace-out-dir allows replacing another directory (its dotfiles are kept).\nFiles in the output that no build wrote (.git, CNAME) are kept.\nFor large script-free static sites, set KRATE_STATIC_BATCH_SIZE to a positive page count (e.g. 4096). This disables build and compression caches and keeps publication atomic where supported.\n";
 
 pub fn run(argv: &[String]) -> ExitCode {
     if argv.iter().skip(1).any(|a| a == "--help" || a == "-h") {
@@ -53,6 +53,7 @@ pub fn run(argv: &[String]) -> ExitCode {
         keep_going,
         replace_out_dir,
         clear_invalid_content: true,
+        measure_html: !no_summary,
         ..Default::default()
     });
     let mut stderr = std::io::stderr().lock();
@@ -76,6 +77,9 @@ pub fn run(argv: &[String]) -> ExitCode {
                         "  build cache: {} hit / {} miss ({} modules, {} bundles reused)",
                         c.page_hits, c.page_misses, c.module_hits, c.bundle_hits
                     ),
+                    None if std::env::var_os("KRATE_STATIC_BATCH_SIZE").is_some() => {
+                        println!("  build cache: off (static batches)")
+                    }
                     None => println!("  build cache: off (KRATE_NO_BUILD_CACHE)"),
                 }
                 if let Some((a, c, r)) = report.changes {

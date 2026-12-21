@@ -301,13 +301,15 @@ async fn kept_providers_take_new_server_children() {
     copy_fixture("slotswap", &root);
     #[cfg(unix)]
     {
-        let link = root.join("node_modules/@krate/runtime");
-        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(
-            repo().join("packages/runtime").canonicalize().unwrap(),
-            link,
-        )
-        .unwrap();
+        let oracle = repo().join("packages/react-oracle/node_modules");
+        link_packages(
+            &root,
+            &[
+                ("@krate/runtime", repo().join("packages/runtime")),
+                ("react", oracle.join("react")),
+                ("react-dom", oracle.join("react-dom")),
+            ],
+        );
     }
     let report = krate_build::Builder::for_project(&root, config(&root))
         .build(&krate_build::BuildOptions::default())

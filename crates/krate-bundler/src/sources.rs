@@ -22,6 +22,11 @@ pub fn is_markdown(path: &str) -> bool {
 /// Host modules: their exports at build time, per page, and the module
 /// the browser loads for them.
 pub trait HostProvider: Send + Sync + Debug {
+    /// Largest collection available to a page's static rendering pass.
+    fn largest_collection(&self) -> usize {
+        0
+    }
+
     /// The specifiers the provider implements.
     fn specifiers(&self) -> &[&'static str];
 

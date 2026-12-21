@@ -27,6 +27,7 @@ pub mod cache;
 pub mod changes;
 pub mod check;
 pub mod content;
+mod deferred;
 pub mod deploy;
 pub mod dev;
 pub mod docs;
@@ -47,6 +48,7 @@ pub mod public;
 pub mod routes;
 pub mod site;
 mod static_params;
+mod stream;
 pub mod summary;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -80,6 +82,8 @@ pub struct BuildOptions {
     /// Match the standalone Go CLI on invalid collections. Live builds
     /// keep serving the previous generation.
     pub clear_invalid_content: bool,
+    /// Measure compressed HTML for the CLI summary while writing it.
+    pub measure_html: bool,
 }
 
 /// The quality gates a build ran (`checks` in the config).
@@ -105,9 +109,26 @@ pub struct BuiltRoute {
     pub template: bool,
 }
 
+impl BuiltRoute {
+    /// Public directory served by a status page. The reserved suffix is
+    /// needed only for the internal route identifying its server bundle.
+    pub fn status_dir(&self) -> Option<&str> {
+        let PageKind::Status(code) = self.kind else {
+            return None;
+        };
+        Some(
+            self.path
+                .strip_suffix(&format!("__{code}/"))
+                .unwrap_or(&self.path),
+        )
+    }
+}
+
 /// What a build did.
 #[derive(Debug, Default)]
 pub struct BuildReport {
+    /// Summary sizes measured while the HTML was still in memory.
+    pub html_gzip: std::collections::HashMap<String, usize>,
     /// The quality gates, when `checks` is configured.
     pub checks: Option<ChecksRun>,
     pub routes: Vec<BuiltRoute>,
@@ -170,9 +191,12 @@ impl Builder {
     }
 
     pub fn for_project(root: impl Into<PathBuf>, config: Config) -> Self {
+        let root = root.into();
+        #[cfg(unix)]
+        let root = root.canonicalize().unwrap_or(root);
         Self {
             config,
-            root: root.into(),
+            root,
             dev_mode: false,
             env_mode: None,
         }
@@ -574,7 +598,21 @@ impl Builder {
             .then(|| md_env.theme_css());
         // The page cache cannot replay what per-page plugin hooks do.
         let page_hooks = plugin_host.as_ref().is_some_and(|h| h.has_page_hooks());
-        let build_cache = (!cache::disabled() && !page_hooks).then(|| {
+        // Opt-in for sites whose full set of compiled page bodies would
+        // exceed available memory. All batches share one staging transaction.
+        let batch_size = std::env::var("KRATE_STATIC_BATCH_SIZE")
+            .ok()
+            .map(|v| {
+                v.parse::<std::num::NonZeroUsize>()
+                    .map(|n| n.get())
+                    .map_err(|_| {
+                        vec![Diagnostic::error(
+                            "KRATE_STATIC_BATCH_SIZE must be a positive integer",
+                        )]
+                    })
+            })
+            .transpose()?;
+        let build_cache = (batch_size.is_none() && !cache::disabled() && !page_hooks).then(|| {
             Arc::new(cache::DiskCache::open(
                 &self.root,
                 cache::identity(&self.root, &app.runtime_dist, &self.config),
@@ -691,20 +729,6 @@ impl Builder {
         timings.push(("public", t.elapsed()));
 
         let icons = Arc::new(icons::Icons::new(&self.root));
-        let hooks = Arc::new(Hooks {
-            shell: Shell::from_config(&self.config).with_public_dir(self.public_dir()),
-            pages: planned
-                .iter()
-                .map(|p| (p.page.html_file.clone(), p.clone()))
-                .collect(),
-            images: images.clone(),
-            icons: icons.clone(),
-            cache: build_cache.clone(),
-            highlighter: highlighter.clone(),
-            heads: Mutex::default(),
-            body_end: BTreeMap::new(),
-            plugins: plugin_run.clone(),
-        });
         // Metadata routes, before the pages: their heads take the images.
         let t = Instant::now();
         let meta = self.metadata_routes(&planned, &app);
@@ -724,18 +748,176 @@ impl Builder {
         }
         app.out_dir = staging.clone();
         app.publish = false;
-        app.pages = Some(planned.iter().map(|p| p.page.clone()).collect());
-        app.hooks = Some(hooks.clone());
-
         let t = Instant::now();
-        let mut output = if let Some(exact) = explicit_bundler_threads(opts.bundler_threads) {
-            let bundler = RolldownBundler::with_threads(exact);
-            run_bounded_build(planned.len(), || build_app(&app, &bundler))?
+        let fixed;
+        let adaptive;
+        let bundler: &dyn krate_bundler::Bundler =
+            if let Some(exact) = explicit_bundler_threads(opts.bundler_threads) {
+                fixed = RolldownBundler::with_threads(exact);
+                &fixed
+            } else {
+                adaptive = RolldownBundler::with_adaptive_threads(default_bundler_threads(None));
+                &adaptive
+            };
+        let size = batch_size.unwrap_or(planned.len());
+        let batched = size < planned.len();
+        if batched
+            && (page_hooks
+                || opts.keep_going
+                || planned.iter().any(|p| p.mode != "ssg" || p.rank == 2))
+        {
+            return Err(vec![Diagnostic::error("static batching requires static pages without page plugins, fallback templates or keep-going")].into());
+        }
+        // Only defer pages when no consumer needs the staged HTML earlier.
+        let eligible = batched
+            && plugin_host.is_none()
+            && docs_site.is_none()
+            && public_files.is_empty()
+            && self.config.checks.0.is_none()
+            && !self.dev_mode;
+        let workers = static_threads("KRATE_BUILD_THREADS", size.min(planned.len()));
+        let disk = if eligible
+            && planned.len() >= 4096
+            && workers >= 4
+            && rayon::current_thread_index().is_none()
+            && std::env::var_os("KRATE_PRECOMPRESS_THREADS").is_none()
+        {
+            workers.div_ceil(3).clamp(2, 4)
         } else {
-            let max_bundler = default_bundler_threads(None);
-            let bundler = RolldownBundler::with_adaptive_threads(max_bundler);
-            run_bounded_build(planned.len(), || build_app(&app, &bundler))?
+            0
         };
+        let mut queue = deferred::Queue::default();
+        if disk > 0 {
+            let compress = &self.config.compress;
+            queue.pipeline = Some(
+                stream::Pipeline::new(
+                    &staging,
+                    disk,
+                    [
+                        compress.brotli.unwrap_or(true),
+                        compress.gzip.unwrap_or(true),
+                    ],
+                    opts.measure_html,
+                )
+                .map_err(|e| vec![Diagnostic::error(format!("starting page writers: {e}"))])?,
+            );
+        }
+        let deferred = eligible.then(|| Arc::new(queue));
+        let mut heads = BTreeMap::new();
+        let mut result: Option<AppOutput> = None;
+        let count = planned.len();
+        let mut routes = Vec::with_capacity(count);
+        // The page pool and disk writers share the static worker budget.
+        let pool = if rayon::current_thread_index().is_none() {
+            let jobs = size.min(count);
+            let threads = if batched {
+                workers - disk
+            } else {
+                default_build_threads(jobs)
+            };
+            Some(
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .thread_name(|i| format!("krate-page-{i}"))
+                    .build()
+                    .map_err(|e| vec![Diagnostic::error(format!("creating page workers: {e}"))])?,
+            )
+        } else {
+            None
+        };
+        let mut remaining = planned.into_iter();
+        while remaining.len() > 0 {
+            let batch: Vec<_> = remaining.by_ref().take(size).collect();
+            let hooks = Arc::new(Hooks {
+                shell: Shell::from_config(&self.config).with_public_dir(self.public_dir()),
+                pages: batch
+                    .iter()
+                    .map(|p| (p.page.html_file.clone(), p.clone()))
+                    .collect(),
+                images: images.clone(),
+                icons: icons.clone(),
+                cache: build_cache.clone(),
+                highlighter: highlighter.clone(),
+                deferred: deferred.clone(),
+                heads: Mutex::default(),
+                body_end: BTreeMap::new(),
+                plugins: plugin_run.clone(),
+            });
+            app.pages = Some(batch.iter().map(|p| p.page.clone()).collect());
+            app.hooks = Some(hooks.clone());
+            let build = || build_app(&app, bundler);
+            let mut part = match &pool {
+                Some(pool) => pool.install(build),
+                None => build(),
+            }?;
+            app.pages = None;
+            app.hooks = None;
+            // A client or server bundle needs a whole-program linking pass.
+            // Never publish separate partial bundles over each other.
+            if batched
+                && (!part.client.files.is_empty()
+                    || part.islands.is_some()
+                    || !part.server_bundles.is_empty()
+                    || !part.server_routes.api.is_empty()
+                    || part.server_routes.middleware.is_some()
+                    || part.pages.iter().any(|p| p.streaming || p.dynamic))
+            {
+                return Err(vec![Diagnostic::error("static batching requires script-free pages without islands or server routes. Unset KRATE_STATIC_BATCH_SIZE to build the whole application together")].into());
+            }
+            // Only robots exclusions affect the sitemap. Release the other
+            // document heads and each page's render inputs with its batch.
+            heads.extend(
+                std::mem::take(&mut *hooks.heads.lock().expect("heads"))
+                    .into_iter()
+                    .filter(|(_, head)| site::noindex(head)),
+            );
+            let built: BTreeMap<&str, &krate_bundler::BuiltPage> = part
+                .pages
+                .iter()
+                .map(|p| (p.html_file.as_str(), p))
+                .collect();
+            routes.extend(
+                batch
+                    .into_iter()
+                    .filter(|p| built.contains_key(p.page.html_file.as_str()))
+                    .map(|p| BuiltRoute {
+                        path: p.path,
+                        source: self.rel(&p.page.source),
+                        mode: match built.get(p.page.html_file.as_str()) {
+                            Some(b) if p.mode == "ssg" && b.streaming => "streaming".into(),
+                            // Its build-time render read a request API.
+                            Some(b) if p.mode == "ssg" && b.dynamic => "ssr".into(),
+                            _ => p.mode,
+                        },
+                        html_file: p.page.html_file,
+                        kind: p.kind,
+                        template: p.rank == 2,
+                    }),
+            );
+
+            if let Some(out) = &mut result {
+                out.pages.append(&mut part.pages);
+                out.cache_hits += part.cache_hits;
+                out.cache_misses += part.cache_misses;
+                out.diagnostics.append(&mut part.diagnostics);
+                for (label, elapsed) in part.timings {
+                    if let Some((_, total)) = out.timings.iter_mut().find(|(k, _)| *k == label) {
+                        *total += elapsed;
+                    } else {
+                        out.timings.push((label, elapsed));
+                    }
+                }
+            } else {
+                if batched {
+                    part.pages
+                        .reserve_exact(count.saturating_sub(part.pages.len()));
+                }
+                result = Some(part);
+            }
+        }
+        drop(remaining);
+        drop(pool);
+        let mut output = result.expect("nonempty page plan");
         // Bundle files are already written to staging; release their raw byte
         // buffers before site generation and precompression to lower peak RSS.
         for f in &mut output.client.files {
@@ -746,6 +928,7 @@ impl Builder {
                 f.contents = Vec::new();
             }
         }
+
         let (report_hits, report_misses) = (output.cache_hits, output.cache_misses);
         timings.push(("pages", t.elapsed()));
         timings.extend(output.timings.iter().map(|(n, d)| (*n, *d)));
@@ -767,15 +950,7 @@ impl Builder {
             );
             write_plugin_files(&staging, files)?;
         }
-        let built: BTreeMap<&str, &krate_bundler::BuiltPage> = output
-            .pages
-            .iter()
-            .map(|p| (p.html_file.as_str(), p))
-            .collect();
-        let failed = planned
-            .iter()
-            .filter(|p| !built.contains_key(p.page.html_file.as_str()))
-            .count();
+        let failed = count - routes.len();
         if failed > 0 && !opts.keep_going {
             diagnostics.push(Diagnostic::error(format!(
                 "{failed} page(s) failed to build; nothing was published"
@@ -801,26 +976,8 @@ impl Builder {
         }
         timings.push(("images", t.elapsed()));
 
-        let routes: Vec<BuiltRoute> = planned
-            .iter()
-            .filter(|p| built.contains_key(p.page.html_file.as_str()))
-            .map(|p| BuiltRoute {
-                path: p.path.clone(),
-                html_file: p.page.html_file.clone(),
-                source: self.rel(&p.page.source),
-                mode: match built.get(p.page.html_file.as_str()) {
-                    Some(b) if p.mode == "ssg" && b.streaming => "streaming".into(),
-                    // Its build-time render read a request API.
-                    Some(b) if p.mode == "ssg" && b.dynamic => "ssr".into(),
-                    _ => p.mode.clone(),
-                },
-                kind: p.kind,
-                template: p.rank == 2,
-            })
-            .collect();
-
         let t = Instant::now();
-        let heads = hooks.heads.lock().expect("heads").clone();
+
         if let Some((site, search_js)) = &docs_site {
             let write = |rel: &str, text: &str| -> Result<(), BuildFailure> {
                 precompress::write_atomic(&staging.join(rel), text.as_bytes())
@@ -924,11 +1081,9 @@ impl Builder {
         drop(content);
         drop(provider);
         drop(md_env);
-        drop(hooks);
         drop(images);
         drop(icons);
         drop(highlighter);
-        drop(planned);
         drop(route_files);
         drop(public_files);
         drop(plugin_run);
@@ -936,13 +1091,15 @@ impl Builder {
 
         let t = Instant::now();
         let compress = &self.config.compress;
-        let precompress = if compress.brotli.unwrap_or(true) || compress.gzip.unwrap_or(true) {
-            let r = precompress::precompress_dir(
+        let mut precompress = if compress.brotli.unwrap_or(true) || compress.gzip.unwrap_or(true) {
+            let r = precompress::precompress_staged(
                 &staging,
                 &precompress::Options {
                     brotli: compress.brotli.unwrap_or(true),
                     gzip: compress.gzip.unwrap_or(true),
-                    cache_dir: Some(self.root.join(".krate/cache/precompress")),
+                    cache_dir: batch_size
+                        .is_none()
+                        .then(|| self.root.join(".krate/cache/precompress")),
                 },
             )
             .map_err(|e| vec![Diagnostic::error(format!("precompressing: {e}"))])?;
@@ -960,18 +1117,45 @@ impl Builder {
             .map_err(|e| vec![Diagnostic::error(format!("writing the change report: {e}"))])?;
         let mut published_digests = None;
         let mut change_counts = None;
-        generation.publish_with(|dir| {
-            let current = changes::hash_output(dir, &out_rel)?;
-            let report = changes::report(&self.root, &out_rel, &current);
-            change_counts = Some((
-                report.added.len(),
-                report.changed.len(),
-                report.removed.len(),
-            ));
-            precompress::write_atomic(&dir.join(changes::FILE), report.to_json().as_bytes())?;
-            published_digests = Some(current);
-            Ok(())
-        })?;
+        let mut html_gzip = std::collections::HashMap::new();
+        generation.publish_with_generated(
+            |dir, files| {
+                let Some(queue) = deferred else {
+                    return Ok(BTreeMap::new());
+                };
+                let mut queue = Arc::into_inner(queue).expect("page hooks released");
+                let mut known = queue.flush(
+                    dir,
+                    files,
+                    opts.measure_html.then_some(&mut html_gzip),
+                    &mut precompress,
+                    compress.brotli.unwrap_or(true),
+                    compress.gzip.unwrap_or(true),
+                )?;
+                if let Some(pipe) = queue.pipeline.take() {
+                    pipe.finish(
+                        dir,
+                        files,
+                        opts.measure_html.then_some(&mut html_gzip),
+                        &mut precompress,
+                        &mut known,
+                    )?;
+                }
+                Ok(known)
+            },
+            |dir, files, known| {
+                let current = changes::hash_inventory(dir, &out_rel, files, known)?;
+                let report = changes::report(&self.root, &out_rel, &current);
+                change_counts = Some((
+                    report.added.len(),
+                    report.changed.len(),
+                    report.removed.len(),
+                ));
+                precompress::write_atomic(&dir.join(changes::FILE), report.to_json().as_bytes())?;
+                published_digests = Some(current);
+                Ok(())
+            },
+        )?;
         if let Some(d) = published_digests {
             let _ = changes::save(&self.root, &out_rel, d);
         }
@@ -983,6 +1167,7 @@ impl Builder {
             .sort_by(|a, b| (&a.file, a.line, &a.message).cmp(&(&b.file, b.line, &b.message)));
         diagnostics.dedup();
         Ok(BuildReport {
+            html_gzip,
             checks: checks_run,
             routes,
             app: output,
@@ -1532,10 +1717,19 @@ impl Builder {
             }
         };
         use rayon::prelude::*;
-        let infos: Vec<_> = routes
-            .par_iter()
-            .map(|r| page_module_info(&r.source))
-            .collect();
+        // Size planning by source files, not generated routes. Avoid
+        // creating a global Rayon pool that outlives the planning pass.
+        let inspect = |r: &RouteFile| page_module_info(&r.source);
+        let workers = default_build_threads(routes.len());
+        let infos: Vec<_> = if routes.len() <= 4 || workers == 1 {
+            routes.iter().map(inspect).collect()
+        } else if rayon::current_thread_index().is_some() {
+            routes.par_iter().map(inspect).collect()
+        } else if let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(workers).build() {
+            pool.install(|| routes.par_iter().map(inspect).collect())
+        } else {
+            routes.iter().map(inspect).collect()
+        };
         for (r, info) in routes.iter().zip(infos) {
             let page =
                 |path: &str, slug: String, props: Option<String>, pattern: Option<String>| Page {
@@ -1640,13 +1834,23 @@ impl Builder {
         // Two pages for one file: the more specific one wins (a static
         // route over a listed param set, as in Next.js); two equally
         // specific ones are a conflict.
-        let mut by_file: BTreeMap<String, Vec<PlannedPage>> = BTreeMap::new();
-        for p in out {
-            by_file.entry(p.page.html_file.clone()).or_default().push(p);
+        drop(slugs);
+        // Sort once, keeping declaration order among equal priorities.
+        out.sort_by(|a, b| (&a.page.html_file, a.rank).cmp(&(&b.page.html_file, b.rank)));
+        if !out
+            .windows(2)
+            .any(|w| w[0].page.html_file == w[1].page.html_file)
+        {
+            return out;
         }
-        let mut out = Vec::with_capacity(by_file.len());
-        for (file, mut candidates) in by_file {
-            candidates.sort_by_key(|p| p.rank);
+        let mut plans = out.into_iter().peekable();
+        let mut out = Vec::new();
+        while let Some(first) = plans.next() {
+            let file = first.page.html_file.clone();
+            let mut candidates = vec![first];
+            while plans.peek().is_some_and(|p| p.page.html_file == file) {
+                candidates.push(plans.next().unwrap());
+            }
             let best = candidates[0].rank;
             let same: Vec<&PlannedPage> = candidates.iter().filter(|p| p.rank == best).collect();
             if same.len() > 1 {
@@ -1673,7 +1877,6 @@ impl Builder {
             }
             out.push(candidates.swap_remove(0));
         }
-        out.sort_by(|a, b| a.page.html_file.cmp(&b.page.html_file));
         out
     }
 
@@ -1682,7 +1885,8 @@ impl Builder {
     fn metadata_routes(&self, planned: &[PlannedPage], app: &AppConfig) -> metaroutes::Built {
         let mut page_params: BTreeMap<String, Vec<serde_json::Map<String, serde_json::Value>>> =
             BTreeMap::new();
-        for p in planned {
+        let need_params = !metaroutes::find(&app.pages_dir).is_empty();
+        for p in planned.iter().filter(|_| need_params) {
             let (Some(pattern), Some(props)) = (&p.page.pattern, &p.page.props) else {
                 continue;
             };
@@ -1955,6 +2159,7 @@ fn page_module_info(path: &Path) -> ModuleInfo {
 /// The build's hooks: built-in tags and documents, on the page workers.
 #[derive(Debug)]
 struct Hooks {
+    deferred: Option<Arc<deferred::Queue>>,
     shell: Shell,
     pages: BTreeMap<String, PlannedPage>,
     images: Arc<images::Images>,
@@ -1970,6 +2175,12 @@ struct Hooks {
 }
 
 impl PageHooks for Hooks {
+    fn defer_html(&self, page: &Page, html: &str) -> bool {
+        self.deferred
+            .as_ref()
+            .is_some_and(|q| q.push(&page.html_file, html))
+    }
+
     fn rendered(
         &self,
         page: &Page,
@@ -2201,23 +2412,40 @@ fn write_manifest(
     app: &AppOutput,
     static_only: &[String],
 ) -> Result<(), BuildFailure> {
-    let mut pages = Vec::new();
+    // Borrow the route strings instead of allocating a JSON object per page.
+    #[derive(serde::Serialize)]
+    struct Entry<'a> {
+        path: &'a str,
+        file: &'a str,
+        source: &'a str,
+        mode: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        revalidate: Option<i64>,
+    }
+    #[derive(serde::Serialize)]
+    struct Manifest<'a> {
+        version: u8,
+        pages: Vec<Entry<'a>>,
+        templates: Vec<Entry<'a>>,
+        #[serde(flatten)]
+        extra: serde_json::Value,
+    }
+    let mut pages = Vec::with_capacity(routes.len());
     let mut templates = Vec::new();
     let mut status = Vec::new();
     for r in routes {
-        let mut entry = serde_json::json!({
-            "path": r.path,
-            "file": r.html_file,
-            "source": r.source,
-            "mode": r.mode,
-        });
-        if r.mode == "isr" {
-            entry["revalidate"] = page_module_info(&root.join(&r.source)).revalidate.into();
-        }
+        let entry = Entry {
+            path: &r.path,
+            file: &r.html_file,
+            source: &r.source,
+            mode: &r.mode,
+            revalidate: (r.mode == "isr")
+                .then(|| page_module_info(&root.join(&r.source)).revalidate),
+        };
         match (r.kind, r.template) {
             (PageKind::Status(code), _) => status.push(serde_json::json!({
                 "status": code,
-                "dir": r.path,
+                "dir": r.status_dir(),
                 "file": r.html_file,
             })),
             (_, true) => templates.push(entry),
@@ -2230,13 +2458,11 @@ fn write_manifest(
         .map(|b| serde_json::json!({ "route": b.route, "file": b.file }))
         .collect();
     let mut manifest = serde_json::json!({
-        "version": 1,
-        "pages": pages,
-        "templates": templates,
         "statusPages": status,
         "serverBundles": server,
         "staticOnlyRoutes": static_only,
     });
+
     let routes = &app.server_routes;
     if !routes.api.is_empty() {
         manifest["apiRoutes"] = routes
@@ -2254,7 +2480,13 @@ fn write_manifest(
     if let Some(m) = &routes.middleware {
         manifest["middleware"] = m.clone().into();
     }
-    let mut text = serde_json::to_string_pretty(&manifest).unwrap_or_default();
+    let manifest = Manifest {
+        version: 1,
+        pages,
+        templates,
+        extra: manifest,
+    };
+    let mut text = serde_json::to_string_pretty(&manifest).expect("serializable manifest");
     text.push('\n');
     precompress::write_atomic(&out.join(".krate/manifest.json"), text.as_bytes())
         .map_err(|e| vec![Diagnostic::error(format!("writing the manifest: {e}"))].into())
@@ -2699,29 +2931,33 @@ fn default_bundler_threads(explicit: Option<usize>) -> usize {
         .max(1)
 }
 
-/// Runs `f` inside a bounded Rayon thread pool when called outside an
-/// existing Rayon worker, so `pages.par_iter()` does not spin up the
-/// unbounded global pool across all logical cores.
-fn run_bounded_build<T: Send>(
-    pages: usize,
-    f: impl FnOnce() -> Result<T, Vec<Diagnostic>> + Send,
-) -> Result<T, Vec<Diagnostic>> {
-    if rayon::current_thread_index().is_some() {
-        return f();
-    }
-    let threads = default_build_threads(pages);
-    match rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .thread_name(|i| format!("krate-page-{i}"))
-        .build()
-    {
-        Ok(pool) => pool.install(f),
-        Err(_) => f(),
-    }
+/// Static batches have a bounded working set. Leave the normal build and
+/// large-file compression caps unchanged. Worker overrides are per stage.
+fn static_threads(variable: &str, jobs: usize) -> usize {
+    let available = std::thread::available_parallelism().map_or(1, usize::from);
+    let requested = std::env::var(variable)
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|&n| n > 0);
+    static_worker_count(available, jobs, requested)
+}
+
+fn static_worker_count(available: usize, jobs: usize, requested: Option<usize>) -> usize {
+    requested.unwrap_or(available.min(16)).min(jobs).max(1)
 }
 
 #[cfg(test)]
 mod llms_tests {
+    #[test]
+    fn batch_workers_follow_host_work_and_overrides() {
+        for cores in [1, 2, 4, 8, 12, 16, 32, 64] {
+            assert_eq!(super::static_worker_count(cores, 8192, None), cores.min(16));
+        }
+        assert_eq!(super::static_worker_count(18, 3, None), 3);
+        assert_eq!(super::static_worker_count(18, 40, Some(2)), 2);
+        assert_eq!(super::static_worker_count(18, 3, Some(8)), 3);
+    }
+
     #[test]
     fn pictures_become_plain_images() {
         let html = r#"<p>a <picture><source type="image/webp" srcset="/_krate/images/x_64.webp 64w"/><img src="/assets/local-1.png" alt="Local" style="background-image:url(data:image/png;base64,AAAA)" width="64"/></picture> b</p>"#;

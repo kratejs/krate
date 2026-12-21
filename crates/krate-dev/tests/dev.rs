@@ -666,6 +666,55 @@ async fn tailwind_in_dev_matches_the_build_and_follows_edits() {
     dev.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mixed_notifications_preserve_css_swaps_only_for_unchanged_scripts() {
+    if !prerequisites() {
+        return;
+    }
+    let page = "import './page.css'; export default function About(){return <main>original</main>}";
+    let dir = project(&[
+        ("src/pages/page.css", "main { color: red }"),
+        ("src/pages/about.tsx", page),
+    ]);
+    // Supply the two exact notification batches directly.
+    let dev = Dev::start_with(dir.path(), |opts| opts.debounce = Duration::from_secs(60)).await;
+    let doc = dev.get("/about/").await;
+    assert_eq!(doc.status, 200);
+    let mut tab = Stream::open(dev.addr, "/about/", &doc.revision()).await;
+    tab.until("connected", WAIT).await.unwrap();
+    for (color, css_only) in [("blue", true), ("green", false)] {
+        write(
+            &dev.root,
+            "src/pages/page.css",
+            &format!("main {{ color: {color} }}"),
+        );
+        if !css_only {
+            write(
+                &dev.root,
+                "src/pages/about.tsx",
+                &page.replace("original", "modified"),
+            );
+        }
+        dev.site
+            .inner()
+            .changed(
+                [
+                    dev.root.join("src/pages/page.css"),
+                    dev.root.join("src/pages/about.tsx"),
+                ]
+                .into_iter()
+                .collect(),
+                false,
+            )
+            .await;
+        let (reload, _) = tab.until("reload", WAIT).await.unwrap();
+        assert_eq!(reload.data["cssOnly"], css_only);
+        let html = dev.get("/about/").await.body;
+        assert!(html.contains(if css_only { "original" } else { "modified" }));
+    }
+    dev.stop().await;
+}
+
 /// A stylesheet edit reloads open tabs as `cssOnly` (the dev client swaps
 /// the sheets), and a text-only edit to a static page carries the text
 /// edits (`textPatch`) the dev client applies in place, as Go does.
@@ -1215,9 +1264,21 @@ async fn the_route_panel_lists_islands_and_budgets() {
         .into(),
     ));
     let dev = Dev::start_with(dir.path(), |o| o.config.checks = checks).await;
+    let cold = get(dev.addr, "/__krate/dev/route?path=/", &[]).await;
+    assert_eq!(cold.status, 404);
+    assert_eq!(dev.builds().await, 0);
     let r = dev.get("/").await;
     assert_eq!(r.status, 200, "{}", r.body);
     let info = get(dev.addr, "/__krate/dev/route?path=/", &[]).await;
+    assert_eq!(info.status, 200, "{}", info.body);
+    // Reproduce the window between invalidating the page and the background
+    // refresh finishing. A route-panel request must join the refresh.
+    dev.site
+        .inner()
+        .invalidate_keys(vec!["index.html".into()], Vec::new())
+        .await;
+    let info = get(dev.addr, "/__krate/dev/route?path=/", &[]).await;
+    assert_eq!(info.status, 200, "{}", info.body);
     let v: serde_json::Value = serde_json::from_str(&info.body).unwrap();
     let islands = v["islands"].as_array().unwrap();
     assert_eq!(islands.len(), 1, "{v}");
@@ -1369,12 +1430,14 @@ async fn a_docs_edit_drops_only_the_pages_it_changes() {
     );
     assert!(
         eventually(WAIT, || async {
-            !ready(dev.state().await)
-                .iter()
-                .any(|k| k.starts_with("docs/a"))
+            // An open page can finish rebuilding between polls. Check the
+            // fresh body and exact build count below in either case.
+            let state = dev.state().await;
+            state["builds"].as_u64().unwrap() > builds
+                || !ready(state).iter().any(|k| k.starts_with("docs/a"))
         })
         .await,
-        "the edited page is dropped"
+        "the edited page is invalidated or rebuilt"
     );
     let keys = ready(dev.state().await);
     assert!(keys.iter().any(|k| k.starts_with("docs/b")), "{keys:?}");

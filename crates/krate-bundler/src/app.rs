@@ -257,6 +257,12 @@ pub trait PageHooks: Send + Sync + std::fmt::Debug {
         None
     }
 
+    /// Take responsibility for a final, minified document in this generation.
+    /// Returning false leaves the usual on-disk write in place.
+    fn defer_html(&self, _page: &Page, _html: &str) -> bool {
+        false
+    }
+
     /// The HTML document of a page.
     fn document(&self, page: &Page, doc: &Document<'_>) -> String;
 
@@ -740,7 +746,14 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             .with_asset_index(cfg.asset_index.clone())
             .with_scenes(cfg.scenes.clone()),
     );
+    // A mapped collection spends steps on the callback, field access and
+    // JSX for every row. Keep ordinary projects at the default and cap
+    // the allowance independently of the number of collection reads.
+    let rows = cfg.hosts.as_ref().map_or(0, |h| h.largest_collection());
+    let mut limits = krate_eval::EvalLimits::default();
+    limits.max_steps = limits.max_steps.max(32 * rows.min(250_000) as u64);
     let ctx = IrContext {
+        eval: krate_eval::EvalContext::new(krate_eval::BuildClock::from_env(), limits),
         root: cfg.root.clone(),
         ..Default::default()
     };
@@ -1469,8 +1482,11 @@ fn bundle_lean(
     }
     for (id, code) in &req.virtual_modules {
         // The facade and the helpers are covered by the names above.
+        // The built-in island host uses "value" in property descriptors,
+        // not as a controlled field. User island entries are still scanned.
         if id != krate_renderer::client::RUNTIME_SPECIFIER
             && id != krate_renderer::client::CLIENT_SPECIFIER
+            && !(id == "krate:islands" && code == ISLANDS_JS)
         {
             used.extend(lean::used_by(code));
         }
@@ -3412,7 +3428,13 @@ fn write_page(
             String::new()
         },
     );
-    write_file(&cfg.out_dir.join(&c.page.html_file), html.as_bytes())?;
+    if !cfg
+        .hooks
+        .as_ref()
+        .is_some_and(|h| h.defer_html(&c.page, &html))
+    {
+        write_file(&cfg.out_dir.join(&c.page.html_file), html.as_bytes())?;
+    }
     if let Some((modern, legacy)) = &variant_sheets {
         let dir = c.page.html_file.trim_end_matches("index.html");
         let modern_html = render(&urls_of(modern), String::new());

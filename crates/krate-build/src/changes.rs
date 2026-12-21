@@ -86,13 +86,57 @@ pub fn hash_output(staging: &Path, out_rel: &str) -> io::Result<BTreeMap<String,
         .collect()
 }
 
+/// Reuse the publication inventory. Limit transient paths and digest
+/// buffers to a batch even when there are millions of compression siblings.
+pub(crate) fn hash_inventory(
+    staging: &Path,
+    out_rel: &str,
+    files: &std::collections::BTreeSet<String>,
+    mut known: BTreeMap<String, blake3::Hash>,
+) -> io::Result<BTreeMap<String, String>> {
+    use rayon::prelude::*;
+    let mut iter = files.iter().filter(|s| s.as_str() != FILE).peekable();
+    let mut current = BTreeMap::new();
+    loop {
+        // Consume hashes as we build the final map. The two complete
+        // inventories must not coexist at the end of a large build.
+        let mut pending = Vec::new();
+        for rel in iter.by_ref().take(8192) {
+            if let Some(hash) = known.remove(rel) {
+                current.insert(format!("{out_rel}/{rel}"), hash.to_hex().to_string());
+            } else {
+                pending.push(rel);
+            }
+        }
+        // Avoid starting the global Rayon pool just to hash two metadata
+        // files. Deferred pages already supplied their own digests.
+        let read = |rel: &String| -> io::Result<_> {
+            let hash = blake3::hash(&std::fs::read(staging.join(rel))?);
+            Ok((format!("{out_rel}/{rel}"), hash.to_hex().to_string()))
+        };
+        let hashes: io::Result<Vec<_>> = if pending.len() < 16 {
+            pending.into_iter().map(read).collect()
+        } else {
+            pending.into_par_iter().map(read).collect()
+        };
+        current.extend(hashes?);
+        if iter.peek().is_none() {
+            return Ok(current);
+        }
+    }
+}
+
+// A replacement build already holds the new digest map. Stream the
+// previous one so its entire JSON representation never coexists with it.
+fn read_state(path: &Path) -> Option<State> {
+    let file = std::fs::File::open(path).ok()?;
+    let state: State = serde_json::from_reader(io::BufReader::new(file)).ok()?;
+    (state.version == 1).then_some(state)
+}
+
 /// The report for `current` against the project's previous output.
 pub fn report(root: &Path, out_rel: &str, current: &BTreeMap<String, String>) -> Report {
-    let previous = std::fs::read(state_path(root))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<State>(&b).ok())
-        .filter(|s| s.version == 1)
-        .and_then(|mut s| s.outputs.remove(out_rel));
+    let previous = read_state(&state_path(root)).and_then(|mut s| s.outputs.remove(out_rel));
     let baseline = previous.is_none();
     let previous = previous.unwrap_or_default();
     let (mut added, mut changed, mut removed) = (Vec::new(), Vec::new(), Vec::new());
@@ -146,11 +190,7 @@ impl Report {
 /// Remembers the published output for the next report.
 pub fn save(root: &Path, out_rel: &str, current: BTreeMap<String, String>) -> io::Result<()> {
     let path = state_path(root);
-    let mut state = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<State>(&b).ok())
-        .filter(|s| s.version == 1)
-        .unwrap_or_default();
+    let mut state = read_state(&path).unwrap_or_default();
     state.version = 1;
     state.outputs.insert(out_rel.to_owned(), current);
     if let Some(dir) = path.parent() {
