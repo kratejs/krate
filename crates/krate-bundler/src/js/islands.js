@@ -45,7 +45,7 @@ function start(id, tier, props, node, schedule) {
       delete node.__krateHandle;
     }
   });
-  const mount = () => load().then((m) => {
+  const run = (m) => {
     if (gone) return;
     const p = krateSetOwner(owner);
     try {
@@ -60,7 +60,8 @@ function start(id, tier, props, node, schedule) {
     } finally {
       krateSetOwner(p);
     }
-  });
+  };
+  const mount = () => (handle ? run() : load().then(run));
   if (handle) mount();
   else if (schedule === 'idle' && window.requestIdleCallback) {
     const task = requestIdleCallback(mount, { timeout: 2000 });

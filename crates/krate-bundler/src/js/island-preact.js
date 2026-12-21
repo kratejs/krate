@@ -309,9 +309,12 @@ function Slot(p, map) {
   const kept = s.vals.filter((e) => keep[e.k]);
   if (kept.length !== s.vals.length) scopeSet(s, kept);
   if (c.__krateFor !== p.slot) {
-    c.__krateSet = take(p);
+    const prev = c.__krateSet;
+    const next = take(p);
+    const same = prev && prev.length === next.length && next.every((n, i) => n === prev[i] && n.isConnected);
+    c.__krateSet = next;
     c.__krateFor = p.slot;
-    c.__krateGen = (c.__krateGen || 0) + 1;
+    if (!same) c.__krateGen = (c.__krateGen || 0) + 1;
   }
   c.__krateSlotScope = s;
   // The text is not empty: Preact reads empty old props as none.

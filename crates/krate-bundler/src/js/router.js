@@ -152,9 +152,13 @@ function identity(host) {
 }
 
 // The server props of a host: a server component's props (on prerendered
-// and per-request pages alike), else their hash.
+// and per-request pages alike), else their hash. Per-render slot ref IDs
+// are normalized so layout islands with server slots are kept across
+// route changes (their slots are swapped in place by keepHost).
 function serverProps(host) {
-  return host.getAttribute('data-krate-cap') ?? host.dataset.props;
+  const raw = host.getAttribute('data-krate-cap');
+  if (raw != null) return raw.replace(/"__krateSlotRef":"[^"]*"/g, '"__krateSlotRef":""');
+  return host.dataset.props;
 }
 
 // Puts `next`'s children into `live` and returns the live nodes it drops.
