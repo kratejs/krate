@@ -1,0 +1,1 @@
+{"steps":[{"op":"click","sel":"#open"},{"op":"click","sel":"#first strong"},{"op":"click","sel":"#second strong"}]}

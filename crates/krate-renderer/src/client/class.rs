@@ -268,7 +268,7 @@ impl<'a> Lower<'a, '_> {
             props: Some(props),
             getters: vec![state, context],
             render: render_fn,
-            uses_render: false,
+            first_trigger: None,
             form_status: None,
         });
         if let Some(cx) = self.class_this.as_mut() {
@@ -283,7 +283,7 @@ impl<'a> Lower<'a, '_> {
             self.class_depth -= 1;
         }
         let frame = self.frames.pop().expect("frame");
-        if frame.uses_render {
+        if frame.first_trigger.is_some() {
             let items = vec![
                 self.g.call(self.g.id(state.as_str()), vec![]),
                 self.g.call(self.g.id(context.as_str()), vec![]),

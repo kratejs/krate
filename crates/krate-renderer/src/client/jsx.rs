@@ -1233,15 +1233,75 @@ impl<'a> Lower<'a, '_> {
             }
             other => {
                 if self.is_dynamic(&other) {
+                    let locals = self.method_child_locals(&other);
                     let x = self.lowered(other);
                     let f = self.cl("dyn");
                     let t = self.thunk(x);
+                    let t = if locals.is_empty() {
+                        t
+                    } else {
+                        let args = locals.iter().map(|n| self.g.id(n)).collect();
+                        self.g.call(self.g.arrow(&locals, t), args)
+                    };
                     self.g.call(f, vec![t])
                 } else {
                     self.lowered(other)
                 }
             }
         }
+    }
+
+    // A helper can accumulate JSX in a loop before the children mount.
+    // Keep the method call reactive, but capture reassigned local arguments
+    // at the point of construction: (i, item) => () => text.slice(i, item.at).
+    fn method_child_locals(&self, e: &Expression<'a>) -> Vec<&'a str> {
+        let mut names = Vec::new();
+        let Expression::CallExpression(call) = e else {
+            return names;
+        };
+        let Expression::StaticMemberExpression(method) = &call.callee else {
+            return names;
+        };
+        if self.in_render() || !matches!(method.object, Expression::Identifier(_)) {
+            return names;
+        }
+        for arg in &call.arguments {
+            let id = match arg.as_expression().map(Expression::without_parentheses) {
+                Some(Expression::Identifier(id)) => id,
+                Some(Expression::StaticMemberExpression(m)) => {
+                    let Expression::Identifier(id) = &m.object else {
+                        return Vec::new();
+                    };
+                    id
+                }
+                _ => return Vec::new(),
+            };
+            let Some(sym) = self.symbol_of(id) else {
+                continue;
+            };
+            if !self.fns.mutable_locals.contains(&sym)
+                || self.binds.contains_key(&sym)
+                || !self.scoping.symbol_is_mutated(sym)
+                || names.contains(&id.name.as_str())
+            {
+                continue;
+            }
+            let Some(reference) = id.reference_id.get() else {
+                continue;
+            };
+            let scope = self.scoping.get_reference(reference).scope_id();
+            let function = |s| {
+                self.scoping
+                    .scope_ancestors(s)
+                    .find(|&scope| self.scoping.scope_flags(scope).is_function())
+            };
+            if let Some(owner) = function(self.scoping.symbol_scope_id(sym))
+                && function(scope) == Some(owner)
+            {
+                names.push(id.name.as_str());
+            }
+        }
+        names
     }
 
     fn is_map_call(&self, c: &CallExpression<'a>) -> bool {
@@ -1398,7 +1458,7 @@ impl<'a> Lower<'a, '_> {
                             props: None,
                             getters: params.clone(),
                             render,
-                            uses_render: false,
+                            first_trigger: None,
                             form_status: None,
                         });
                         let stmts: Vec<Statement<'a>> =
@@ -1408,7 +1468,7 @@ impl<'a> Lower<'a, '_> {
                         self.render_body(super::scan::RenderKind::Component, stmts, &mut out);
                         self.row_key_pending = false;
                         let frame = self.frames.pop().expect("frame");
-                        if frame.uses_render {
+                        if frame.first_trigger.is_some() {
                             let reads: Vec<Expression<'a>> = params
                                 .iter()
                                 .map(|n| self.g.call(self.g.id(n.as_str()), vec![]))
