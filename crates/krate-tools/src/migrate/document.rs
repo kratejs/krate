@@ -2,7 +2,7 @@
 //! the original _app as a separate component so its providers and bindings
 //! stay inside the document, and let the regular import pass relocate it.
 
-use super::{FileKind, PlannedFile, Report, file_exists, fp, join};
+use super::{FileKind, PlannedFile, Report, fp, join};
 use oxc_ast::ast::{
     ExportDefaultDeclarationKind, Expression, ImportDeclarationSpecifier, JSXChild, JSXElement,
     JSXElementName, Statement,
@@ -11,13 +11,7 @@ use oxc_ast::ast::{
 pub(super) fn plan(root: &str, prefix: &str, source: &str, rep: &mut Report) -> Option<()> {
     let ext = fp::ext(source);
     if source != format!("{prefix}/_document{ext}")
-        || rep
-            .files
-            .iter()
-            .any(|f| f.target.starts_with("src/pages/_krate_app."))
-        || [".js", ".jsx", ".ts", ".tsx"]
-            .iter()
-            .any(|suffix| file_exists(join(root, &format!("src/pages/_krate_app{suffix}"))))
+        || super::relocated::helper_path_taken(rep, "src/pages/_krate_app")
     {
         return None;
     }
@@ -209,6 +203,11 @@ mod tests {
                 .any(|f| f.target == "src/pages/_krate_app.jsx"
                     && f.text().contains("<section>{children}</section>"))
         );
+        let existing = dir.path().join("src/pages/_krate_app.mts");
+        std::fs::create_dir_all(existing.parent().unwrap()).unwrap();
+        std::fs::write(&existing, "export default 1;").unwrap();
+        assert!(scan().manual.iter().any(|m| m.reason.contains("_document")));
+        std::fs::remove_file(existing).unwrap();
         std::fs::write(
             pages.join("_krate_app.tsx"),
             "export default function Page(){ return null }",

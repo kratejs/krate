@@ -202,6 +202,7 @@ pub(super) fn adjust(rep: &mut Report) {
     }
     let mut mixed = HashSet::new();
     let mut entries = BTreeMap::new();
+    let mut directives = Vec::new();
     for (i, name, span) in candidates {
         let mut seen = HashSet::new();
         let mut routes = Vec::new();
@@ -256,14 +257,8 @@ pub(super) fn adjust(rep: &mut Report) {
             continue;
         }
         mixed.extend(seen.into_iter().map(|(k, _)| k).filter(|k| *k != i));
-        let f = &mut rep.files[i];
-        let mut src = f.text();
-        src.replace_range(
-            span.start as usize..span.end as usize,
-            "import 'server-only';",
-        );
-        f.set_text(src);
-        f.rewrites.push(
+        directives.push((i, span));
+        rep.files[i].rewrites.push(
             "kept the async JSX component on the server without registering it as an action".into(),
         );
         for (index, pos) in routes {
@@ -326,6 +321,15 @@ pub(super) fn adjust(rep: &mut Report) {
             "split imports through a barrel that re-exports both server and client components"
                 .into(),
         );
+    }
+    // The provider itself can import its client through the same barrel.
+    // Apply the directive last, so it cannot shift a later import's span.
+    for (i, span) in directives {
+        edits.entry(i).or_default().push((
+            span.start as usize,
+            span.end as usize,
+            "import 'server-only';".to_owned(),
+        ));
     }
     for (index, offset) in entries {
         edits
@@ -461,6 +465,18 @@ export default function Layout({children}) {return <Locale><Client>{children}</C
         assert!(
             button.contains("import { useLocale } from \"../lang/client\";"),
             "{button}"
+        );
+    }
+
+    #[test]
+    fn provider_can_import_its_client_through_the_same_barrel() {
+        let provider = PROVIDER.replace("from './client'", "from '@/lang'");
+        let rep = migrate(&provider, LAYOUT);
+        assert_eq!(
+            rep.files[0].text(),
+            PROVIDER
+                .replace("'use server';", "import 'server-only';")
+                .replace("'./client'", "\"./client\"")
         );
     }
 

@@ -3,11 +3,6 @@
 
 use super::util::{go_re, quote_meta, re};
 
-re!(
-    SUPPRESS_HYDRATION,
-    r"\s+suppressHydrationWarning(?:=\{\s*(?:true|false)\s*\})?"
-);
-
 /// Whether src parses as a TSX module (Go's parser accepts TS and JSX in
 /// every file).
 pub(crate) fn parses(src: &str) -> bool {
@@ -21,7 +16,10 @@ pub(crate) fn parses(src: &str) -> bool {
 pub(crate) fn strip_document_shell(src: &str) -> Option<String> {
     use oxc_ast::{
         AstKind,
-        ast::{JSXChild, JSXElement, JSXElementName},
+        ast::{
+            Expression, JSXAttributeItem, JSXAttributeName, JSXAttributeValue, JSXChild,
+            JSXElement, JSXElementName,
+        },
     };
     if !src.contains("<html") {
         return None;
@@ -47,14 +45,31 @@ pub(crate) fn strip_document_shell(src: &str) -> Option<String> {
     let mut attrs = String::new();
     let mut collect = |el: &JSXElement<'_>, name: &str| {
         let start = el.opening_element.span;
-        let text = &src[start.start as usize + 1 + name.len()..start.end as usize - 1];
-        let text = SUPPRESS_HYDRATION.replace_all(text, "");
+        let offset = start.start as usize + 1 + name.len();
+        let mut text = src[offset..start.end as usize - 1].to_owned();
+        for item in el.opening_element.attributes.iter().rev() {
+            if let JSXAttributeItem::Attribute(attr) = item
+                && matches!(&attr.name, JSXAttributeName::Identifier(id) if id.name == "suppressHydrationWarning")
+            {
+                // Do not remove a dynamic expression with potential side effects.
+                if attr.value.is_some()
+                    && !matches!(&attr.value, Some(JSXAttributeValue::ExpressionContainer(c)) if matches!(c.expression.as_expression(), Some(Expression::BooleanLiteral(_))))
+                {
+                    return None;
+                }
+                text.replace_range(
+                    attr.span.start as usize - offset..attr.span.end as usize - offset,
+                    "",
+                );
+            }
+        }
         if !text.trim().is_empty() {
             attrs.push_str(&format!("<{name} {} />", text.trim()));
         }
+        Some(())
     };
     let mut edits = Vec::new();
-    collect(root, "html");
+    collect(root, "html")?;
     let mut body = false;
     for child in &root.children {
         let JSXChild::Element(el) = child else {
@@ -65,7 +80,7 @@ pub(crate) fn strip_document_shell(src: &str) -> Option<String> {
                 return None;
             }
             body = true;
-            collect(el, "body");
+            collect(el, "body")?;
             edits.push((el.opening_element.span, String::new()));
             edits.push((el.closing_element.as_ref()?.span, String::new()));
         } else if named(el, "head") {
@@ -112,6 +127,15 @@ export default function Layout({children}) {
     .unwrap();
     assert!(head.contains("<Head><title>Hello</title></Head>{page}"));
     assert!(strip_document_shell("const sample = '<html></html>';").is_none());
+    let out = strip_document_shell(r#"const layout = <html title="a suppressHydrationWarning example"><body suppressHydrationWarning={false}>{page}</body></html>"#).unwrap();
+    assert!(out.contains(r#"title="a suppressHydrationWarning example""#));
+    assert!(!out.contains("{false}"));
+    assert!(
+        strip_document_shell(
+            "const x = <html><body suppressHydrationWarning={run()}>{page}</body></html>"
+        )
+        .is_none()
+    );
 }
 
 re!(CATCH_ALL_SEGMENT, r"\[\[?\.\.\.([A-Za-z_$][\w$]*)\]\]?");
