@@ -179,7 +179,7 @@ function morph(live, next, kept, livePath, nextPath) {
     }
     if (n.nodeType === 1 && nextPath.has(n)) {
       const i = pool.findIndex((l) => l.localName === n.localName && !kept.has(l));
-      if (i >= 0) {
+      if (i !== -1) {
         const l = pool.splice(i, 1)[0];
         for (const a of [...l.attributes]) if (!n.hasAttribute(a.name)) l.removeAttribute(a.name);
         for (const { name, nodeValue: text } of [...n.attributes]) if (l.getAttribute(name) !== text) l.setAttribute(name, text);
