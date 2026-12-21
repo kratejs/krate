@@ -256,7 +256,28 @@ fn compare(
     let mut failures = Vec::new();
     for (rel, want) in golden {
         let abs = base.join(rel).to_string_lossy().into_owned();
-        let src = std::fs::read_to_string(&abs).unwrap();
+        // The Go corpus used generated declarations, including the combined
+        // env + content form. An unbuilt checkout has none and running a
+        // different compiler locally can replace them. Pin these inputs.
+        let src = match rel.as_str() {
+            "examples/src/krate-content.d.ts" => {
+                include_str!("fixtures/graph/generated/examples.txt").to_owned()
+            }
+            "packages/web/src/krate-content.d.ts" => {
+                include_str!("fixtures/graph/generated/web.txt").to_owned()
+            }
+            "examples/src/krate-env.d.ts" => concat!(
+                include_str!("fixtures/graph/generated/env.txt"),
+                include_str!("fixtures/graph/generated/examples.txt")
+            )
+            .to_owned(),
+            "packages/web/src/krate-env.d.ts" => concat!(
+                include_str!("fixtures/graph/generated/env.txt"),
+                include_str!("fixtures/graph/generated/web.txt")
+            )
+            .to_owned(),
+            _ => std::fs::read_to_string(&abs).unwrap(),
+        };
         let parsed = graph::parse_module(&abs, &src);
         if GO_PARSE_GAPS.contains(&rel.as_str()) {
             assert_eq!(want.get("parseError"), Some(&json!(true)), "{rel}");
