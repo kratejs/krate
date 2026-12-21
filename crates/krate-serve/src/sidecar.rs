@@ -157,10 +157,42 @@ pub fn random_secret() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// Removes the Windows verbatim prefix (`\\?\` / `\\?\UNC\`) from a path string.
+#[cfg(any(windows, test))]
+pub(crate) fn strip_verbatim_str(s: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return std::borrow::Cow::Owned(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        return std::borrow::Cow::Borrowed(rest);
+    }
+    std::borrow::Cow::Borrowed(s)
+}
+
+/// Removes the Windows verbatim prefix (`\\?\` / `\\?\UNC\`) that
+/// `std::fs::canonicalize` adds. Passing `\\?\C:\...` to Node.js fails on
+/// Windows with `EISDIR: illegal operation on a directory, lstat 'C:'`.
+pub(crate) fn strip_verbatim(p: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(s) = p.to_str() {
+            if let std::borrow::Cow::Owned(owned) = strip_verbatim_str(s) {
+                return PathBuf::from(owned);
+            }
+            let stripped = strip_verbatim_str(s);
+            if stripped.len() != s.len() {
+                return PathBuf::from(stripped.as_ref());
+            }
+        }
+    }
+    p
+}
+
 impl Sidecar {
     /// Writes the script and starts the supervisor (on the current tokio
     /// runtime).
-    pub fn start(cfg: SidecarConfig) -> std::io::Result<Sidecar> {
+    pub fn start(mut cfg: SidecarConfig) -> std::io::Result<Sidecar> {
+        cfg.cwd = strip_verbatim(cfg.cwd);
         let base = cfg.cwd.join(".krate/sidecar");
         let dir = if !cfg.cwd.as_os_str().is_empty() && std::fs::create_dir_all(&base).is_ok() {
             tempfile::Builder::new().prefix("run-").tempdir_in(&base)?
@@ -169,7 +201,7 @@ impl Sidecar {
                 .prefix("krate-sidecar-")
                 .tempdir()?
         };
-        let script = dir.path().join("sidecar.mjs");
+        let script = strip_verbatim(dir.path().join("sidecar.mjs"));
         std::fs::write(&script, SCRIPT)?;
         let mut http = HttpConnector::new();
         http.set_nodelay(true);
@@ -516,5 +548,26 @@ impl Frames {
                 None => self.done = true,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_verbatim_str;
+
+    #[test]
+    fn strip_verbatim_removes_windows_prefixes() {
+        assert_eq!(
+            strip_verbatim_str(r"\\?\C:\Users\dev\app\.krate\sidecar\sidecar.mjs"),
+            r"C:\Users\dev\app\.krate\sidecar\sidecar.mjs"
+        );
+        assert_eq!(
+            strip_verbatim_str(r"\\?\UNC\server\share\app\sidecar.mjs"),
+            r"\\server\share\app\sidecar.mjs"
+        );
+        assert_eq!(
+            strip_verbatim_str("/home/dev/app/sidecar.mjs"),
+            "/home/dev/app/sidecar.mjs"
+        );
     }
 }

@@ -342,9 +342,10 @@ impl BuiltSite {
     /// files only; a corrupt one is an error (it would silently drop every
     /// request-time page).
     pub fn open(out: &Path) -> Result<BuiltSite, String> {
-        let out = out
-            .canonicalize()
-            .map_err(|e| format!("{}: {e}", out.display()))?;
+        let out = crate::sidecar::strip_verbatim(
+            out.canonicalize()
+                .map_err(|e| format!("{}: {e}", out.display()))?,
+        );
         let path = out.join(".krate/manifest.json");
         let manifest: Manifest = match std::fs::read(&path) {
             Ok(b) => serde_json::from_slice(&b)

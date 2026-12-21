@@ -16,8 +16,32 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+fn strip_verbatim_str(s: &str) -> Cow<'_, str> {
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return Cow::Owned(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        return Cow::Borrowed(rest);
+    }
+    Cow::Borrowed(s)
+}
+
+fn strip_verbatim(p: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(s) = p.to_str() {
+            match strip_verbatim_str(s) {
+                Cow::Owned(owned) => return PathBuf::from(owned),
+                Cow::Borrowed(b) if b.len() != s.len() => return PathBuf::from(b),
+                Cow::Borrowed(_) => {}
+            }
+        }
+    }
+    p
+}
 
 use arcstr::ArcStr;
 use krate_diag::Diagnostic;
@@ -226,8 +250,8 @@ async fn generate(req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> 
             .served
             .iter()
             .flat_map(|(dir, url)| {
-                let real = dir.canonicalize().unwrap_or_else(|_| dir.clone());
-                [(dir.clone(), url.clone()), (real, url.clone())]
+                let real = strip_verbatim(dir.canonicalize().unwrap_or_else(|_| dir.clone()));
+                [(strip_verbatim(dir.clone()), url.clone()), (real, url.clone())]
             })
             .collect(),
         alias: {
@@ -236,24 +260,28 @@ async fn generate(req: &BundleRequest) -> Result<BundleOutput, Vec<Diagnostic>> 
             a.sort_by(|x, y| y.0.len().cmp(&x.0.len()).then(x.0.cmp(&y.0)));
             a
         },
-        importer: req.cwd.join("package.json").to_string_lossy().into_owned(),
+        importer: strip_verbatim(req.cwd.clone())
+            .join("package.json")
+            .to_string_lossy()
+            .into_owned(),
         platform: req.platform,
         self_resolve: req.self_resolve.clone(),
         external_packages: req.external_packages.clone(),
     };
     let define: rolldown_utils::indexmap::FxIndexMap<String, String> =
         req.define.iter().cloned().collect();
+    let cwd = strip_verbatim(req.cwd.clone());
     let options = BundlerOptions {
         input: Some(
             req.entries
                 .iter()
                 .map(|e| InputItem {
                     name: Some(e.name.clone()),
-                    import: e.module.clone(),
+                    import: strip_verbatim_str(&e.module).into_owned(),
                 })
                 .collect(),
         ),
-        cwd: Some(req.cwd.clone()),
+        cwd: Some(cwd),
         platform: Some(match req.platform {
             Platform::Browser => rolldown::Platform::Browser,
             Platform::Node => rolldown::Platform::Node,
