@@ -24,6 +24,17 @@ const probe = `<script>(() => {
   window.__log = [];
   const root = document.getElementById("root");
   for (const el of root.querySelectorAll("*")) el.__kServer = 1;
+  // Portal templates are inert envelopes. Keep the original element references
+  // so replacing their contents with identical markup still fails adoption.
+  const portals = new Map();
+  for (const t of root.querySelectorAll("template[data-krate-portal]")) {
+    const container = document.querySelector(t.getAttribute("data-krate-portal-target") || "body");
+    const elements = Array.from(t.content.querySelectorAll("*"), (el) => {
+      el.__kServer = 1;
+      return [el, el.parentElement || container];
+    });
+    portals.set(t, { parent: t.parentNode, elements });
+  }
   const rec = { created: [], removed: [], attrs: [] };
   const inputs = new Map();
   for (const input of root.querySelectorAll('[data-preserve],input:not([type]),input[type=text],input[type=search],textarea,select:not([multiple])')) {
@@ -44,17 +55,35 @@ const probe = `<script>(() => {
         continue;
       }
       for (const n of m.addedNodes) if (n.nodeType === 1 && !n.__kServer) rec.created.push(name(n));
-      for (const n of m.removedNodes) if (n.nodeType === 1) rec.removed.push(name(n) + (n.localName === "li" ? n.textContent : ""));
+      for (const n of m.removedNodes) {
+        if (n.nodeType !== 1) continue;
+        const portal = portals.get(n);
+        if (portal && !portal.anchor && m.target === portal.parent && m.removedNodes.length === 1 &&
+            m.addedNodes.length === 1 && m.addedNodes[0].nodeType === Node.COMMENT_NODE) {
+          portal.anchor = m.addedNodes[0];
+          continue;
+        }
+        rec.removed.push(name(n) + (n.localName === "li" ? n.textContent : ""));
+      }
     }
   };
   const observer = new MutationObserver(record);
   const options = { subtree: true, childList: true, attributes: true, attributeOldValue: true };
   observer.observe(root, options);
   observer.observe(document.head, options);
+  for (const t of portals.keys()) {
+    for (const el of t.content.children) observer.observe(el, options);
+  }
   window.__kAdoption = (settled = false) => {
     record(observer.takeRecords());
     if (settled) observer.disconnect();
     const snapshot = { created: [...rec.created], removed: [...rec.removed], attrs: [] };
+    for (const [t, portal] of portals) {
+      if (t.isConnected || portal.anchor?.parentNode !== portal.parent) snapshot.attrs.push("lost portal anchor");
+      for (const [el, parent] of portal.elements) {
+        if (!el.isConnected || el.parentNode !== parent) snapshot.attrs.push("lost portal " + name(el) + " identity or parent");
+      }
+    }
     for (const [input, value] of inputs) {
       if (!root.contains(input) || input.value !== value) snapshot.attrs.push("lost " + name(input) + " identity or value");
     }
