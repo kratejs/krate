@@ -21,8 +21,22 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  rust-check:
+    name: Rust check (workspace + tests compile)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check workspace and test targets
+        run: cargo check --workspace --tests
+
   rust-matrix:
-    name: Rust (${{ matrix.os }})
+    name: Rust unit tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -46,3 +60,111 @@ jobs:
 
       - name: Run workspace unit tests
         run: cargo test --workspace --lib
+
+  rust-integration:
+    name: Rust integration & site builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore the icon cache
+        uses: ./.github/actions/icon-cache-restore
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Enable pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+          run_install: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build JS packages
+        run: pnpm -r --filter '!@krate/web' --filter '!@krate/benchmark' build
+
+      - name: Sync framework docs
+        run: node scripts/sync-krate-docs.mjs
+
+      - name: Build krate-rs CLI
+        run: cargo build -p krate-cli
+
+      - name: Run integration tests (bundler, build, serve, cli)
+        run: |
+          cargo test -p krate-bundler --test async_islands --test island_ssr
+          cargo test -p krate-cli
+          cargo test -p krate-serve --test serve
+        env:
+          KRATE_REQUIRE_E2E: "1"
+
+      - name: Smoke build examples and krate.js.org docs
+        run: |
+          ./target/debug/krate-rs build examples
+          ./target/debug/krate-rs build packages/web
+
+      - name: Save the icon cache
+        if: always()
+        uses: ./.github/actions/icon-cache-save
+
+  rust-browser:
+    name: Rust browser conformance (chromium)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore the icon cache
+        uses: ./.github/actions/icon-cache-restore
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Enable pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+          run_install: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build JS packages
+        run: pnpm -r --filter '!@krate/web' --filter '!@krate/benchmark' build
+
+      - name: Cache Playwright Chromium
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-chromium-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run browser tests
+        run: |
+          cargo test -p krate-bundler --test island_browser
+          cargo test -p krate-build --test hydration
+        env:
+          KRATE_BROWSER: chromium
+          KRATE_REQUIRE_E2E: "1"
+
+      - name: Save the icon cache
+        if: always()
+        uses: ./.github/actions/icon-cache-save

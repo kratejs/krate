@@ -348,6 +348,7 @@ fn w5a_workspace_private_server_dependency() {
                 .join(
                     pkg.join("index.js")
                         .to_string_lossy()
+                        .replace('\\', "/")
                         .trim_start_matches('/')
                 )
                 .to_string_lossy()

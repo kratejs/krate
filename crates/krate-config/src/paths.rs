@@ -3,9 +3,14 @@
 
 pub const SEP: char = '/';
 
-/// filepath.IsAbs.
+/// filepath.IsAbs (Unix and Windows).
 pub fn is_abs(p: &str) -> bool {
     p.starts_with('/')
+        || p.starts_with('\\')
+        || (p.len() >= 3
+            && p.as_bytes()[0].is_ascii_alphabetic()
+            && p.as_bytes()[1] == b':'
+            && matches!(p.as_bytes()[2], b'/' | b'\\'))
 }
 
 /// filepath.Clean.

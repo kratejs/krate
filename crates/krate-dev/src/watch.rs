@@ -245,7 +245,7 @@ mod tests {
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::create_dir_all(root.join("node_modules/x")).unwrap();
         let (tx, rx) = mpsc::channel();
-        let _w = start(&root, &[], vec![], Duration::from_millis(50), move |b| {
+        let _w = start(&root, &[], vec![], Duration::from_millis(150), move |b| {
             tx.send(b).is_ok()
         })
         .unwrap();

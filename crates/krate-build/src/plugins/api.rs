@@ -251,12 +251,12 @@ mod tests {
             root.join("node_modules/pkg/styles/x.css")
         );
         assert_eq!(
-            resolve(&root, "pkg").unwrap(),
-            root.join("node_modules/pkg/index.js")
+            std::fs::canonicalize(resolve(&root, "pkg").unwrap()).unwrap(),
+            std::fs::canonicalize(root.join("node_modules/pkg/index.js")).unwrap()
         );
         assert_eq!(
-            resolve(&root, "@scope/theme").unwrap(),
-            root.join("node_modules/@scope/theme/index.ts")
+            std::fs::canonicalize(resolve(&root, "@scope/theme").unwrap()).unwrap(),
+            std::fs::canonicalize(root.join("node_modules/@scope/theme/index.ts")).unwrap()
         );
         assert_eq!(read_file(&root, "./src/foo.txt").unwrap(), "foo content");
         assert_eq!(resolve(&root, "").unwrap_err(), "empty path");

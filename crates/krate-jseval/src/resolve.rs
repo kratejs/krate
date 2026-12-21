@@ -170,10 +170,18 @@ impl ModuleResolver {
         hook: Option<&ResolveHook>,
     ) -> Result<(Resolved, bool), String> {
         let dir = importer.parent().unwrap_or(Path::new("/"));
+        let stripped = spec
+            .strip_prefix(r"\\?\UNC\")
+            .map(|u| format!(r"\\{u}"))
+            .or_else(|| spec.strip_prefix(r"\\?\").map(str::to_owned));
+        let spec = stripped.as_deref().unwrap_or(spec);
         if Path::new(spec).is_absolute() {
             let p = clean(Path::new(spec));
             if virtual_files.contains_key(&p) {
                 return Ok((Resolved::File(p), false));
+            }
+            if p.is_file() {
+                return Ok((Resolved::File(p), true));
             }
         }
         if let Some(name) = builtin_name(spec) {
