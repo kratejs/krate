@@ -374,6 +374,11 @@ impl Config {
     /// tsBaseDir and the compiler options. Problems become warnings.
     pub fn load_tsconfig_paths(&mut self, root: &str, warnings: &mut Vec<String>) {
         let tsconfig_path = paths::join2(root, "tsconfig.json");
+        let tsconfig_path = if matches!(std::fs::exists(&tsconfig_path), Ok(false)) {
+            paths::join2(root, "jsconfig.json")
+        } else {
+            tsconfig_path
+        };
         if std::fs::metadata(&tsconfig_path).is_err() {
             return;
         }

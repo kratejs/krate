@@ -7,7 +7,7 @@ use oxc_ast::AstKind;
 use oxc_ast::ast::Program;
 use oxc_parser::Parser;
 use oxc_semantic::{Semantic, SemanticBuilder};
-use oxc_span::{SourceType, Span};
+use oxc_span::Span;
 use rustc_hash::FxHashSet;
 
 use crate::analysis::components::{DiscoverInput, discover};
@@ -53,7 +53,7 @@ impl<'a> Module<'a> {
         };
         let path = alloc.alloc_str(path);
         let text: &'a str = alloc.alloc_str(&text);
-        let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+        let source_type = krate_frontend::parse::source_type_for_path(Path::new(path));
         let ret = Parser::new(alloc, text, source_type).parse();
         if ret.diagnostics.has_errors() {
             return Err(ret

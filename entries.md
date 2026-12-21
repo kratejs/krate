@@ -7,6 +7,28 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Rust Next.js migration trial · 21 December 2026
+
+Four pinned GitHub projects ran on disposable copies after source and
+dependency scans. The local debug CLI used preinstalled packages. The
+final migrate nextjs --apply --verify pass needed no edits to generated
+code. Nextly and Formline passed. Their 26 desktop routes matched visible
+text and ordered links after JavaScript, and FAQ and cart actions worked
+at both screen sizes. Nextfolio matched three of six routes. Verification
+now rejects the browser import of fs. Two MDX bodies were lost, which
+still requires browser testing. Carbon Neutral Website stops at KR7124
+in React packages. Its Pages Router providers and API remain open.
+Ten of 32 generated pages delivered no body text in HTML. Live services,
+fresh manifest installs and visual parity remain unverified.
+
+Changes cover preflight package entry points, JSX in JS, jsconfig paths,
+extensionless JSON imports, build-time working directories, Tailwind
+source directories and static cva helper extraction from component modules.
+ScriptEnv now takes an optional project root. Verification parses the
+published client and island bundles for static Node imports and re-exports.
+The locked workspace suite passed 992 tests with five ignored. The Phase 2D
+measurements below predate these changes.
+
 ## Rust phase 2D · 21 December 2026
 
 Rebased the local stack onto `cc7e9bbe`. On an 18-core M5 Pro with APFS,

@@ -27,6 +27,7 @@ pub(crate) fn evaluate(
         .with_defines(app.env_defines.clone());
     // Keep the tier resolver for the Node pass as well as the embedded pass.
     let script = ScriptEnv {
+        root: Some(app.root.clone()),
         env: app.script_env.clone().into_iter().collect(),
         resolver: Some(Arc::new(app.resolver.clone())),
         node: None,

@@ -160,6 +160,33 @@ pub fn verify_migration(root: &str, expected: &[Route]) -> Result<MigrationVerif
     }
     ver.missing_routes.sort();
     ver.extra_routes.sort();
+    // A page can have valid HTML and still fail before hydration. Inspect
+    // emitted browser modules only, after tree shaking and alias resolution.
+    for file in report
+        .app
+        .client
+        .files
+        .iter()
+        .chain(report.app.islands.iter().flat_map(|b| &b.files))
+    {
+        if file.path.ends_with(".js") || file.path.ends_with(".mjs") {
+            // The build drops its byte buffers before precompression.
+            let source = match std::fs::read_to_string(builder.out_dir().join(&file.path)) {
+                Ok(s) => s,
+                Err(e) => {
+                    ver.check_error = format!("cannot verify browser module {}: {e}", file.path);
+                    return Ok(ver);
+                }
+            };
+            if let Some(spec) = browser_node_import(&source) {
+                ver.check_error = format!(
+                    "{} imports Node module {spec:?} in browser code. Move the dependency to a server module or a build-time data step.",
+                    file.path
+                );
+                return Ok(ver);
+            }
+        }
+    }
     let mut ccfg =
         check::site::config(&cfg, std::path::Path::new(&abs), true).map_err(|e| e.to_string())?;
     if !ccfg.active {
@@ -189,6 +216,38 @@ pub fn verify_migration(root: &str, expected: &[Route]) -> Result<MigrationVerif
     }
     ver.check_ok = true;
     Ok(ver)
+}
+
+fn browser_node_import(source: &str) -> Option<String> {
+    use oxc_ast::ast::Statement;
+    let alloc = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&alloc, source, oxc_span::SourceType::mjs()).parse();
+    for statement in &parsed.program.body {
+        let spec = match statement {
+            Statement::ImportDeclaration(d) => &d.source,
+            Statement::ExportFromDeclaration(d) => &d.source,
+            Statement::ExportAllDeclaration(d) => &d.source,
+            _ => continue,
+        };
+        if let Some(name) = spec
+            .value
+            .as_str()
+            .filter(|s| krate_frontend::resolve::is_node_builtin(s))
+        {
+            return Some(name.to_owned());
+        }
+    }
+    None
+}
+
+#[test]
+fn browser_node_import_checks_emitted_static_dependencies() {
+    assert_eq!(
+        browser_node_import(r#"import f from"fs";"#).as_deref(),
+        Some("fs")
+    );
+    assert!(browser_node_import("export * from 'node:fs/promises'").is_some());
+    assert!(browser_node_import(r#"import './fs.js'; const text = "import 'fs'";"#).is_none());
 }
 
 fn first_error(diags: &[krate_diag::Diagnostic]) -> String {

@@ -256,6 +256,8 @@ impl Evaluation<'_> {
 /// imports resolve (path aliases).
 #[derive(Clone, Default)]
 pub struct ScriptEnv {
+    /// Project working directory for embedded filesystem reads.
+    pub root: Option<std::path::PathBuf>,
     pub env: std::collections::HashMap<String, String>,
     pub resolver: Option<std::sync::Arc<krate_frontend::Resolver>>,
     /// The project root and runtime, for a module the embedded engine
@@ -368,8 +370,15 @@ fn script_eval(
         });
     krate_jseval::eval(&krate_jseval::Options {
         source,
-        resolve_dir: dir,
-        sourcefile: Some("__krate_static_params.ts".into()),
+        // Keep imports next to the entry while process.cwd() and
+        // relative fs reads use the same project root as Node.
+        resolve_dir: script.root.clone().unwrap_or_else(|| dir.clone()),
+        sourcefile: Some(
+            std::path::absolute(dir.join("__krate_static_params.ts"))
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .into_owned(),
+        ),
         env: script.env.clone(),
         await_jobs: true,
         node_shims: true,
@@ -436,6 +445,7 @@ pub fn static_params_for(
         .with_host_globals(cfg.hosts.as_ref().map_or(&[][..], |h| h.globals()))
         .with_defines(cfg.env_defines.clone());
     let script = ScriptEnv {
+        root: Some(cfg.root.clone()),
         env: cfg.script_env.clone().into_iter().collect(),
         resolver: Some(std::sync::Arc::new(cfg.resolver.clone())),
         node: Some((cfg.root.clone(), cfg.runtime_dist.clone())),
