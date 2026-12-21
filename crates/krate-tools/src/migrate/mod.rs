@@ -30,6 +30,7 @@ mod nextscript;
 mod packagedeps;
 mod pages;
 mod preflight;
+mod relocated;
 mod shell;
 mod staticroute;
 mod stranded;
@@ -37,7 +38,6 @@ mod tsconfig;
 mod types;
 pub(crate) mod util;
 pub mod verify;
-mod relocated;
 
 #[cfg(test)]
 mod tests;

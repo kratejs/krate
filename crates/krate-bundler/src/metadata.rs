@@ -124,7 +124,6 @@ pub(crate) fn head_part(
     node: Option<(PathBuf, PathBuf)>,
 ) -> Option<String> {
     let script = ScriptEnv {
-        root: node.as_ref().map(|(root, _)| root.clone()),
         resolver: Some(std::sync::Arc::new(tiers.resolver().clone())),
         env: env.clone().into_iter().collect(),
         node,

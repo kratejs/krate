@@ -76,16 +76,29 @@ fn candidate(text: &str) -> Option<(String, Span)> {
     let mut has_cva = false;
     let mut found = None;
     let mut exports = Vec::new();
+    // A route importing only the helper will no longer load the component.
+    // Leave its imports and top-level execution intact if splitting could
+    // discard a stylesheet, registration or other module initialization.
     for stmt in &parsed.program.body {
         match stmt {
-            Statement::ImportDeclaration(d)
-                if d.source.value.as_str() == Some("class-variance-authority")
-                    && d.import_kind.is_value() =>
-            {
-                has_cva = d.specifiers.iter().flatten().any(|s| {
-                    matches!(s, ImportDeclarationSpecifier::ImportSpecifier(_))
-                        && s.span().source_text(text) == "cva"
-                });
+            Statement::ImportDeclaration(d) => {
+                let specifiers = d.specifiers.as_ref()?;
+                let source = d.source.value.as_str()?;
+                let path = source.split(['?', '#']).next()?;
+                if specifiers.is_empty()
+                    || matches!(
+                        fp::ext(path).to_ascii_lowercase().as_str(),
+                        ".css" | ".pcss" | ".scss" | ".sass" | ".less" | ".styl"
+                    )
+                {
+                    return None;
+                }
+                if source == "class-variance-authority" && d.import_kind.is_value() {
+                    has_cva |= specifiers.iter().any(|s| {
+                        matches!(s, ImportDeclarationSpecifier::ImportSpecifier(_))
+                            && s.span().source_text(text) == "cva"
+                    });
+                }
             }
             Statement::ExportNamedDeclaration(d)
                 if d.export_kind.is_value() && d.specifiers.len() > 1 =>
@@ -97,30 +110,54 @@ fn candidate(text: &str) -> Option<(String, Span)> {
             {
                 let decl = &d.declarations[0];
                 let name = decl.id.span().source_text(text);
-                if !name.ends_with("Variants") || decl.type_annotation.is_some() {
-                    continue;
+                if found.is_some() || !name.ends_with("Variants") || decl.type_annotation.is_some()
+                {
+                    return None;
                 }
                 let Some(Expression::CallExpression(call)) = &decl.init else {
-                    continue;
+                    return None;
                 };
                 if call.callee.span().source_text(text) != "cva" || call.type_arguments.is_some() {
-                    continue;
+                    return None;
                 }
-                if let [Argument::StringLiteral(_), Argument::ObjectExpression(opts)] =
+                let [Argument::StringLiteral(_), Argument::ObjectExpression(opts)] =
                     call.arguments.as_slice()
-                    && literal_tree(opts)
-                {
-                    if found.is_some() {
-                        return None;
-                    }
-                    found = Some((name.to_owned(), d.span));
+                else {
+                    return None;
+                };
+                if !literal_tree(opts) {
+                    return None;
                 }
+                found = Some((name.to_owned(), d.span));
             }
-            _ => {}
+            Statement::FunctionDeclaration(_)
+            | Statement::EmptyStatement(_)
+            | Statement::TSTypeAliasDeclaration(_)
+            | Statement::TSInterfaceDeclaration(_) => {}
+            _ => return None,
         }
     }
     let (name, span) = found?;
     (has_cva && exports.contains(&name.as_str())).then_some((name, span))
+}
+
+// The new import is extensionless. Check all the frontend's candidates,
+// including a directory at the stem and files created by this same plan.
+fn helper_path_taken(rep: &Report, stem: &str) -> bool {
+    use krate_frontend::resolve::SOURCE_EXTENSIONS;
+    let occupied = |path: &str| {
+        !matches!(std::fs::symlink_metadata(join(&rep.root, path)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    };
+    occupied(stem)
+        || SOURCE_EXTENSIONS
+            .iter()
+            .any(|ext| occupied(&format!("{stem}{ext}")))
+        || rep.files.iter().any(|p| {
+            p.target.strip_prefix(stem).is_some_and(|suffix| {
+                suffix.is_empty() || suffix.starts_with('/') || SOURCE_EXTENSIONS.contains(&suffix)
+            })
+        })
 }
 
 pub(super) fn adjust(rep: &mut Report) {
@@ -139,21 +176,20 @@ pub(super) fn adjust(rep: &mut Report) {
     }
     let mut helpers = HashMap::new();
     for (i, f) in rep.files.iter().enumerate() {
-        if f.kind != FileKind::Module
-            || !f.target.ends_with(".tsx")
-            || !f.text().contains("class-variance-authority")
-        {
+        let Some(base) = f.target.strip_suffix(".tsx") else {
+            continue;
+        };
+        if f.kind != FileKind::Module || !f.text().contains("class-variance-authority") {
             continue;
         }
         let Some((name, span)) = candidate(&f.text()) else {
             continue;
         };
-        let target = format!("{}.variants.ts", f.target.trim_end_matches(".tsx"));
-        if std::fs::symlink_metadata(join(&rep.root, &target)).is_ok()
-            || rep.files.iter().any(|p| p.target == target)
-        {
+        let stem = format!("{base}.variants");
+        if helper_path_taken(rep, &stem) {
             continue;
         }
+        let target = format!("{stem}.ts");
         helpers.insert(f.target.clone(), (i, name, span, target));
     }
     if helpers.is_empty() {
@@ -246,10 +282,22 @@ pub(super) fn adjust(rep: &mut Report) {
 
 #[test]
 fn only_closed_named_variants_are_extractable() {
-    let s = r#"import {cva} from "class-variance-authority"; const tagVariants=cva("a",{variant:{x:"b"}}); function Tag(){} export {Tag,tagVariants}"#;
+    let s = r#"import {Tag as Primitive} from "ui/tag"; import {cva, type VariantProps} from "class-variance-authority"; const tagVariants=cva("a",{variant:{x:"b"}}); function Tag(){return <Primitive/>} export {Tag,tagVariants}"#;
     assert!(candidate(s).is_some());
     for expr in ["captured", "...values", "fn()", "{[key]:'x'}", "{...opts}"] {
         assert!(candidate(&s.replace("\"b\"", expr)).is_none());
+    }
+    for effect in [
+        "import './tag.css';",
+        "import styles from './tag.module.css?inline';",
+        "import './setup';",
+        "import {} from './setup';",
+        "register(Tag);",
+        "const subscription = subscribe();",
+        "globalThis.Tag = Tag;",
+        "class Init { static { register(Tag); } }",
+    ] {
+        assert!(candidate(&format!("{s}\n{effect}")).is_none(), "{effect}");
     }
 }
 
@@ -294,11 +342,24 @@ fn extract_only_unambiguous_imports_and_keep_existing_files() {
                 .with_content(import.to_owned()),
         );
     }
-    let variants = tmp.path().join("tag.variants.ts");
-    std::fs::write(&variants, "existing").unwrap();
+    for ext in ["ts", "tsx", "js", "cjs", "json"] {
+        let variants = tmp.path().join(format!("tag.variants.{ext}"));
+        std::fs::write(&variants, "existing").unwrap();
+        adjust(&mut rep);
+        assert_eq!(rep.files.len(), 3);
+        std::fs::remove_file(variants).unwrap();
+    }
+    let dir = tmp.path().join("tag.variants");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("index.ts"), "existing").unwrap();
     adjust(&mut rep);
     assert_eq!(rep.files.len(), 3);
-    std::fs::remove_file(variants).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    rep.files
+        .push(PlannedFile::new(FileKind::Module, "", "tag.variants.tsx"));
+    adjust(&mut rep);
+    assert_eq!(rep.files.len(), 4);
+    rep.files.pop();
     adjust(&mut rep);
     assert_eq!(rep.files.len(), 4);
     assert!(rep.files[0].text().contains("./tag.variants"));

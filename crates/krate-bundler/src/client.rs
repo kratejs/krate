@@ -684,7 +684,12 @@ impl ClientCompiler {
         self
     }
 
-    pub(crate) fn with_root(mut self, root: &Path) -> Self {
+    pub(crate) fn project_root(&self) -> Option<&Path> {
+        (!self.root.as_os_str().is_empty()).then_some(&self.root)
+    }
+
+    /// Set the project root for module compilation and build-time scripts.
+    pub fn with_root(mut self, root: &Path) -> Self {
         self.root = root.to_path_buf();
         self
     }

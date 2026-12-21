@@ -185,19 +185,25 @@ impl Evaluation<'_> {
             ),
             None => js,
         };
+        let root = self
+            .script
+            .node
+            .as_ref()
+            .map(|(root, _)| root.as_path())
+            .or_else(|| self.compiler.project_root());
         let mut js_error = None;
         if let Some(slice) = &slice {
             if let Some(v) = statically(Some(&slice.source)) {
                 return Ok(v);
             }
-            match script_eval(page, Some(slice), &js, self.hosts, self.script) {
+            match script_eval(page, Some(slice), &js, self.hosts, self.script, root) {
                 Ok(v) => return Ok(v),
                 Err(e) => js_error = Some(e),
             }
         } else if let Some(v) = statically(None) {
             return Ok(v);
         }
-        let err = match script_eval(page, None, &js, self.hosts, self.script) {
+        let err = match script_eval(page, None, &js, self.hosts, self.script, root) {
             Ok(v) => return Ok(v),
             Err(e) => js_error.unwrap_or(e),
         };
@@ -256,8 +262,6 @@ impl Evaluation<'_> {
 /// imports resolve (path aliases).
 #[derive(Clone, Default)]
 pub struct ScriptEnv {
-    /// Project working directory for embedded filesystem reads.
-    pub root: Option<std::path::PathBuf>,
     pub env: std::collections::HashMap<String, String>,
     pub resolver: Option<std::sync::Arc<krate_frontend::Resolver>>,
     /// The project root and runtime, for a module the embedded engine
@@ -315,6 +319,7 @@ fn script_eval(
     expr: &str,
     hosts: Option<&dyn crate::sources::HostProvider>,
     script: &ScriptEnv,
+    root: Option<&Path>,
 ) -> Result<serde_json::Value, String> {
     let dir = page.parent().unwrap_or(Path::new("")).to_path_buf();
     let target = slice.map_or(page, |s| s.path.as_path());
@@ -372,7 +377,7 @@ fn script_eval(
         source,
         // Keep imports next to the entry while process.cwd() and
         // relative fs reads use the same project root as Node.
-        resolve_dir: script.root.clone().unwrap_or_else(|| dir.clone()),
+        resolve_dir: root.unwrap_or(&dir).to_path_buf(),
         sourcefile: Some(
             std::path::absolute(dir.join("__krate_static_params.ts"))
                 .map_err(|e| e.to_string())?
@@ -445,7 +450,6 @@ pub fn static_params_for(
         .with_host_globals(cfg.hosts.as_ref().map_or(&[][..], |h| h.globals()))
         .with_defines(cfg.env_defines.clone());
     let script = ScriptEnv {
-        root: Some(cfg.root.clone()),
         env: cfg.script_env.clone().into_iter().collect(),
         resolver: Some(std::sync::Arc::new(cfg.resolver.clone())),
         node: Some((cfg.root.clone(), cfg.runtime_dist.clone())),

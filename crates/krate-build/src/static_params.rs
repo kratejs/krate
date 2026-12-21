@@ -22,12 +22,12 @@ pub(crate) fn evaluate(
     );
     let entries = std::iter::once(page.to_string_lossy().into_owned()).collect();
     let compiler = ClientCompiler::new(tiers.clone(), entries, None)
+        .with_root(&app.root)
         .with_asset_roots(AssetRoots::for_project(&app.root))
         .with_host_globals(app.hosts.as_ref().map_or(&[][..], |h| h.globals()))
         .with_defines(app.env_defines.clone());
     // Keep the tier resolver for the Node pass as well as the embedded pass.
     let script = ScriptEnv {
-        root: Some(app.root.clone()),
         env: app.script_env.clone().into_iter().collect(),
         resolver: Some(Arc::new(app.resolver.clone())),
         node: None,
