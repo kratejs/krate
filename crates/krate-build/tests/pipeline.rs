@@ -1998,3 +1998,52 @@ export default function Note(){return <main><Label /></main>}"#,
     assert!(read(&root, "dist/sitemap.xml").contains("https://example.org/first"));
     assert!(read(&root, "dist/notes/first/index.html").contains("Local JSX"));
 }
+
+#[test]
+fn static_get_protects_compressed_siblings_in_both_directions() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    for suffix in ["gz", "br"] {
+        for compressed_handler in [true, false] {
+            let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+            let root = tmp.path();
+            link_runtime(root);
+            write(
+                root,
+                "src/pages/index.tsx",
+                "export default function Home(){return <p>Home</p>}",
+            );
+            let encoded = format!("feed.json.{suffix}");
+            let (handler, public) = if compressed_handler {
+                (encoded.as_str(), "feed.json")
+            } else {
+                ("feed.json", encoded.as_str())
+            };
+            write(
+                root,
+                &format!("src/pages/{handler}/route.ts"),
+                "export const dynamic = 'force-static'; export function GET(){ return new Response('data'.repeat(500)) }",
+            );
+            // A standalone download is valid, even if it ends in .gz or .br.
+            let build = builder(root);
+            build.build(&BuildOptions::default()).unwrap();
+            let dist = root.join("dist");
+            let previous = snapshot(&dist);
+            assert_eq!(read(&dist, handler), "data".repeat(500));
+            write(root, &format!("public/{public}"), &"public".repeat(500));
+            let failure = build.build(&BuildOptions::default()).unwrap_err();
+            assert!(
+                failure
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.message.contains(&encoded)
+                        && d.message.contains("compressed sibling of /feed.json")),
+                "{:?}",
+                failure.diagnostics
+            );
+            assert_eq!(snapshot(&dist), previous);
+        }
+    }
+}

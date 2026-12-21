@@ -12,7 +12,11 @@ use krate_diag::Diagnostic;
 use krate_frontend::graph::{ImportKind, RenderMode, parse_module};
 use serde::{Deserialize, Serialize};
 
-use crate::{precompress::write_atomic, routes, site::UrlStyle};
+use crate::{
+    precompress::{Encoding, sibling_path, write_atomic},
+    routes,
+    site::UrlStyle,
+};
 
 #[derive(Deserialize)]
 struct Response {
@@ -49,6 +53,30 @@ pub(crate) fn build(
                     0,
                 ),
             ]);
+        }
+    }
+    // Check the completed tree so two handlers conflict in either order.
+    // The server treats .gz and .br beside a file as encodings of that
+    // file even if compression is disabled. A standalone archive is fine.
+    for entry in &entries {
+        let path = app.out_dir.join(&entry.file[1..]);
+        for enc in [Encoding::Gzip, Encoding::Brotli] {
+            let suffix = enc.extension();
+            let base = if sibling_path(&path, enc).is_file() {
+                entry.file.as_str()
+            } else if let Some((base, ext)) = entry.file.rsplit_once('.')
+                && ext.eq_ignore_ascii_case(suffix)
+                && path.with_extension("").is_file()
+                && sibling_path(&path.with_extension(""), enc).is_file()
+            {
+                base
+            } else {
+                continue;
+            };
+            return Err(vec![Diagnostic::error(format!(
+                "static GET {} conflicts with another build output: {base}.{suffix} is the compressed sibling of {base}",
+                entry.url
+            ))]);
         }
     }
     if !entries.is_empty() {
