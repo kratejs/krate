@@ -7,6 +7,48 @@ when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
 
+## Rust PR verification · 21 December 2026
+
+- Release CLI checks covered eight operations each at 10, 1,000 and 10,000
+  routes, including an invalid edit, damaged output repair, changing a
+  shared template and adding and removing a route. All 24 passed. The
+  10,000-route case used 2,048-page batches and eight build workers.
+  Invalid current output inventories now stop publication even when a
+  legacy manifest exists. Explicit replacement remains destructive.
+- On macOS an unchanged TSX file joined a CSS edit in 19 of 20 isolated
+  runs. Rebuild the affected pages and compare small modules with recorded
+  digests before classifying the reload. All 20 repeats passed. A separate
+  test verifies a real script change still reaches the tab.
+- The Chromium examples fixture now resolves its sibling Go compiler.
+  The slot-swap fixture links React and react-dom. Portal adoption checks
+  retain the original server elements and verify their destination after
+  the inert template becomes a comment. The graph parity suite uses pinned
+  declaration inputs so local code generation cannot change the oracle.
+
+## Rust Next.js migration trial · 21 December 2026
+
+Four pinned GitHub projects ran on disposable copies after source and
+dependency scans. The local debug CLI used preinstalled packages. The
+final migrate nextjs --apply --verify pass needed no edits to generated
+code. Nextly and Formline passed. Their 26 desktop routes matched visible
+text and ordered links after JavaScript, and FAQ and cart actions worked
+at both screen sizes. Nextfolio matched three of six routes. Verification
+now rejects the browser import of fs. Two MDX bodies were lost, which
+still requires browser testing. Carbon Neutral Website stops at KR7124
+in React packages. Its Pages Router providers and API remain open.
+Ten of 32 generated pages delivered no body text in HTML. Live services,
+fresh manifest installs and visual parity remain unverified.
+
+Changes cover preflight package entry points, JSX in JS, jsconfig paths,
+extensionless JSON imports, build-time working directories, Tailwind
+source directories and static cva helper extraction from component modules.
+The compiler supplies the project root without changing ScriptEnv literals.
+Verification parses published client and island bundles for static Node
+imports and re-exports. The four projects reproduced these results after
+restricting helper extraction to avoid side effects and filename collisions.
+A separate apply and rollback restored all 364 tracked files byte for byte.
+The Phase 2D measurements below predate the migration changes.
+
 ## Rust phase 2D · 21 December 2026
 
 Rebased the local stack onto `cc7e9bbe`. On an 18-core M5 Pro with APFS,
