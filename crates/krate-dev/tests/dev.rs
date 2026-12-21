@@ -443,6 +443,9 @@ async fn ready_pages_stay_within_the_lru_limits() {
         }
     })
     .await;
+    // Let delayed fixture-creation events drain before the LRU sequence.
+    // An unrelated watcher rebuild would count as a second cache miss.
+    settled_builds(&dev).await;
     dev.get("/").await;
     dev.get("/about/").await;
     // "/" was used last: /about is the least recently used.
