@@ -805,7 +805,10 @@ pub fn inspect(argv: &[String]) -> ExitCode {
                 401 => "unauthorized",
                 _ => continue,
             };
-            let dir = format!("/{}", r.path.trim_matches('/'));
+            let dir = format!(
+                "/{}",
+                r.status_dir().expect("status page").trim_matches('/')
+            );
             segments.entry(dir).or_default().insert(key, rel(&r.source));
         }
     }

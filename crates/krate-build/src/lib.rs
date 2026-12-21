@@ -109,6 +109,21 @@ pub struct BuiltRoute {
     pub template: bool,
 }
 
+impl BuiltRoute {
+    /// Public directory served by a status page. The reserved suffix is
+    /// needed only for the internal route identifying its server bundle.
+    pub fn status_dir(&self) -> Option<&str> {
+        let PageKind::Status(code) = self.kind else {
+            return None;
+        };
+        Some(
+            self.path
+                .strip_suffix(&format!("__{code}/"))
+                .unwrap_or(&self.path),
+        )
+    }
+}
+
 /// What a build did.
 #[derive(Debug, Default)]
 pub struct BuildReport {
@@ -1702,10 +1717,19 @@ impl Builder {
             }
         };
         use rayon::prelude::*;
-        let infos: Vec<_> = routes
-            .par_iter()
-            .map(|r| page_module_info(&r.source))
-            .collect();
+        // Size planning by source files, not generated routes. Avoid
+        // creating a global Rayon pool that outlives the planning pass.
+        let inspect = |r: &RouteFile| page_module_info(&r.source);
+        let workers = default_build_threads(routes.len());
+        let infos: Vec<_> = if routes.len() <= 4 || workers == 1 {
+            routes.iter().map(inspect).collect()
+        } else if rayon::current_thread_index().is_some() {
+            routes.par_iter().map(inspect).collect()
+        } else if let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(workers).build() {
+            pool.install(|| routes.par_iter().map(inspect).collect())
+        } else {
+            routes.iter().map(inspect).collect()
+        };
         for (r, info) in routes.iter().zip(infos) {
             let page =
                 |path: &str, slug: String, props: Option<String>, pattern: Option<String>| Page {
@@ -2421,7 +2445,7 @@ fn write_manifest(
         match (r.kind, r.template) {
             (PageKind::Status(code), _) => status.push(serde_json::json!({
                 "status": code,
-                "dir": r.path,
+                "dir": r.status_dir(),
                 "file": r.html_file,
             })),
             (_, true) => templates.push(entry),

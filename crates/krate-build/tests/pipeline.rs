@@ -207,6 +207,7 @@ fn builds_routes_documents_and_site_files() {
         serde_json::from_str(&read(&root, "dist/.krate/manifest.json")).unwrap();
     assert_eq!(manifest["templates"][0]["path"], "/posts/[slug]/");
     assert_eq!(manifest["statusPages"][0]["status"], 404);
+    assert_eq!(manifest["statusPages"][0]["dir"], "/");
 }
 
 #[test]

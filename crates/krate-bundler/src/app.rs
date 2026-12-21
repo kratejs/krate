@@ -1482,8 +1482,11 @@ fn bundle_lean(
     }
     for (id, code) in &req.virtual_modules {
         // The facade and the helpers are covered by the names above.
+        // The built-in island host uses "value" in property descriptors,
+        // not as a controlled field. User island entries are still scanned.
         if id != krate_renderer::client::RUNTIME_SPECIFIER
             && id != krate_renderer::client::CLIENT_SPECIFIER
+            && !(id == "krate:islands" && code == ISLANDS_JS)
         {
             used.extend(lean::used_by(code));
         }
