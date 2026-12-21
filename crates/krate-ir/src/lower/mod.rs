@@ -226,7 +226,7 @@ pub fn compile_page_routed<'a, 'm>(
         chain.push((l, entry_of(set.get(l))?));
     }
     chain.push((page, entry_of(set.get(page))?));
-    let modules: Vec<&Module<'a>> = set.modules().iter().collect();
+    let modules: Vec<&Module<'a>> = set.modules().iter().map(|m| m.as_ref()).collect();
     // A lazy chunk's own imports cannot mutate data during the initial render.
     let mut edges = vec![Vec::new(); modules.len()];
     for link in set.links() {

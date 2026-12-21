@@ -8,6 +8,7 @@
 //! (`Node::External`).
 
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use krate_frontend::graph::{ImportKind, module_info};
 use oxc_allocator::Allocator;
@@ -47,9 +48,49 @@ pub struct Link<'a> {
     pub dynamic: bool,
 }
 
+/// Per-worker cache of parsed and analyzed modules backed by a shared
+/// arena (`'a`). Layouts and imported modules are parsed once per worker
+/// thread instead of once per page.
+pub struct ModuleCache<'a> {
+    modules: FxHashMap<String, Result<Rc<Module<'a>>, Vec<ParseError>>>,
+}
+
+impl Default for ModuleCache<'_> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<'a> ModuleCache<'a> {
+    pub fn new() -> Self {
+        ModuleCache {
+            modules: FxHashMap::default(),
+        }
+    }
+
+    pub fn get(&self, path: &str) -> Option<&Result<Rc<Module<'a>>, Vec<ParseError>>> {
+        self.modules.get(path)
+    }
+
+    pub fn get_or_parse(
+        &mut self,
+        alloc: &'a Allocator,
+        path: &str,
+        source: &str,
+        tiers: &TierConfig,
+    ) -> Result<Rc<Module<'a>>, Vec<ParseError>> {
+        if let Some(cached) = self.modules.get(path) {
+            return cached.clone();
+        }
+        let parsed = Module::parse(alloc, path, source, tiers).map(Rc::new);
+        self.modules.insert(path.to_owned(), parsed.clone());
+        parsed
+    }
+}
+
 /// A page's modules.
 pub struct ModuleSet<'a> {
-    modules: Vec<Module<'a>>,
+    modules: Vec<Rc<Module<'a>>>,
     by_path: FxHashMap<&'a str, usize>,
     links: Vec<Link<'a>>,
     /// Modules that could not be parsed, with their errors.
@@ -104,10 +145,27 @@ impl<'a> ModuleSet<'a> {
             return Ok(i);
         }
         let module = Module::parse(alloc, path, source, tiers)?;
+        Ok(self.push(Rc::new(module)))
+    }
+
+    /// Like [`Self::add_entry`], but reuses a parsed module from `cache`
+    /// when already present (used for shared layouts).
+    pub fn add_cached_entry(
+        &mut self,
+        alloc: &'a Allocator,
+        cache: &mut ModuleCache<'a>,
+        path: &str,
+        source: &str,
+        tiers: &TierConfig,
+    ) -> Result<usize, Vec<ParseError>> {
+        if let Some(&i) = self.by_path.get(path) {
+            return Ok(i);
+        }
+        let module = cache.get_or_parse(alloc, path, source, tiers)?;
         Ok(self.push(module))
     }
 
-    fn push(&mut self, module: Module<'a>) -> usize {
+    fn push(&mut self, module: Rc<Module<'a>>) -> usize {
         let i = self.modules.len();
         self.by_path.insert(module.path, i);
         self.modules.push(module);
@@ -128,10 +186,31 @@ impl<'a> ModuleSet<'a> {
         tiers: &TierConfig,
         loader: &dyn SourceLoader,
     ) {
+        self.load_imports_inner(alloc, None, tiers, loader);
+    }
+
+    /// Like [`Self::load_imports`], reusing parsed modules from `cache`.
+    pub fn load_imports_cached(
+        &mut self,
+        alloc: &'a Allocator,
+        cache: &mut ModuleCache<'a>,
+        tiers: &TierConfig,
+        loader: &dyn SourceLoader,
+    ) {
+        self.load_imports_inner(alloc, Some(cache), tiers, loader);
+    }
+
+    fn load_imports_inner(
+        &mut self,
+        alloc: &'a Allocator,
+        mut cache: Option<&mut ModuleCache<'a>>,
+        tiers: &TierConfig,
+        loader: &dyn SourceLoader,
+    ) {
         let mut queue: VecDeque<usize> = (0..self.modules.len()).collect();
         let mut in_queue: FxHashSet<usize> = queue.iter().copied().collect();
         let mut needed: Vec<Needed> = vec![Needed::All; self.modules.len()];
-        let mut cost = self.modules.iter().map(module_cost).sum::<usize>();
+        let mut cost = self.modules.iter().map(|m| module_cost(m)).sum::<usize>();
         let mut failed: FxHashSet<String> = FxHashSet::default();
         let mut linked: FxHashSet<(usize, String)> = FxHashSet::default();
         while let Some(i) = queue.pop_front() {
@@ -168,20 +247,39 @@ impl<'a> ModuleSet<'a> {
                         to
                     }
                     None => {
-                        let Some(src) = loader.load(&target) else {
-                            continue;
-                        };
-                        // For `export *` edges from a pure barrel whose callers
-                        // only need specific named exports, skip parsing files
-                        // that cannot possibly export any of those names.
-                        if edge.star_filter
-                            && let Needed::Names(ref wanted) = edge.needed
-                            && !might_export_any(&src, wanted)
+                        let parsed = if let Some(cached) =
+                            cache.as_deref().and_then(|c| c.get(&target))
                         {
-                            linked.remove(&(i, edge.specifier));
-                            continue;
-                        }
-                        match Module::parse(alloc, &target, &src, tiers) {
+                            if let Ok(m) = cached
+                                && edge.star_filter
+                                && let Needed::Names(ref wanted) = edge.needed
+                                && !might_export_any(m.source, wanted)
+                            {
+                                linked.remove(&(i, edge.specifier));
+                                continue;
+                            }
+                            cached.clone()
+                        } else {
+                            let Some(src) = loader.load(&target) else {
+                                continue;
+                            };
+                            // For `export *` edges from a pure barrel whose callers
+                            // only need specific named exports, skip parsing files
+                            // that cannot possibly export any of those names.
+                            if edge.star_filter
+                                && let Needed::Names(ref wanted) = edge.needed
+                                && !might_export_any(&src, wanted)
+                            {
+                                linked.remove(&(i, edge.specifier));
+                                continue;
+                            }
+                            if let Some(c) = cache.as_deref_mut() {
+                                c.get_or_parse(alloc, &target, &src, tiers)
+                            } else {
+                                Module::parse(alloc, &target, &src, tiers).map(Rc::new)
+                            }
+                        };
+                        match parsed {
                             Ok(m) => {
                                 cost += module_cost(&m);
                                 if cost > MODULE_BUDGET {
@@ -217,7 +315,7 @@ impl<'a> ModuleSet<'a> {
         }
     }
 
-    pub fn modules(&self) -> &[Module<'a>] {
+    pub fn modules(&self) -> &[Rc<Module<'a>>] {
         &self.modules
     }
 

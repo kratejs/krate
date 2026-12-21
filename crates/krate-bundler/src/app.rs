@@ -758,39 +758,73 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         ..Default::default()
     };
 
-    // Pages, in parallel; results in route order. A page whose inputs are
-    // unchanged comes from the cache; unique modules across cache hits are
-    // precompiled once afterwards instead of repeating shared layout graphs
-    // per page.
+    // Pages, in parallel; results in route order. Each Rayon worker keeps a
+    // bounded per-worker `ModuleCache` + `Allocator` (capped at 24 MiB) so
+    // shared layouts and imported modules are parsed and analyzed once per
+    // worker instead of once per page, and every worker drops its arena
+    // immediately when page compilation finishes (before Rolldown bundling).
+    const MAX_WORKER_ARENA_BYTES: usize = 24 * 1024 * 1024;
     let hits = std::sync::atomic::AtomicUsize::new(0);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<std::sync::Mutex<Option<(CompiledPage, bool)>>> = (0..pages.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
+    rayon::broadcast(|_| {
+        let mut alloc = Allocator::default();
+        loop {
+            let mut done = false;
+            {
+                let mut cache = krate_ir::modules::ModuleCache::new();
+                loop {
+                    let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if idx >= pages.len() {
+                        done = true;
+                        break;
+                    }
+                    let p = &pages[idx];
+                    let item = if let Some(cache_hit) = cfg.cache.as_ref().and_then(|c| c.page(p))
+                    {
+                        hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        (cache_hit, true)
+                    } else {
+                        let c = compile_page_in(
+                            &alloc,
+                            Some(&mut cache),
+                            p,
+                            &ctx,
+                            &tiers,
+                            &compiler,
+                            cfg,
+                            loading_module(&p.source, &cfg.pages_dir).as_deref(),
+                        );
+                        if let Some(bc) = &cfg.cache
+                            && !c.diagnostics.iter().any(|d| d.severity == Severity::Error)
+                        {
+                            bc.store_page(p, &c, &c.inputs.iter().cloned().collect());
+                        }
+                        (c, false)
+                    };
+                    *slots[idx].lock().expect("page result slot") = Some(item);
+                    if alloc.capacity() > MAX_WORKER_ARENA_BYTES {
+                        break;
+                    }
+                }
+            }
+            if done {
+                break;
+            }
+            // Drop the overgrown arena so slabs return to the allocator
+            // instead of staying pinned at the high-water mark.
+            alloc = Allocator::default();
+        }
+    });
     let mut hit_flags: Vec<bool> = Vec::with_capacity(pages.len());
     let mut compiled: Vec<CompiledPage> = Vec::with_capacity(pages.len());
-    for (c, is_hit) in pages
-        .par_iter()
-        .map(|p| {
-            if let Some(cache) = &cfg.cache
-                && let Some(c) = cache.page(p)
-            {
-                hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                return (c, true);
-            }
-            let c = compile_page(
-                p,
-                &ctx,
-                &tiers,
-                &compiler,
-                cfg,
-                loading_module(&p.source, &cfg.pages_dir).as_deref(),
-            );
-            if let Some(cache) = &cfg.cache
-                && !c.diagnostics.iter().any(|d| d.severity == Severity::Error)
-            {
-                cache.store_page(p, &c, &c.inputs.iter().cloned().collect());
-            }
-            (c, false)
-        })
-        .collect::<Vec<_>>()
-    {
+    for slot in slots {
+        let (c, is_hit) = slot
+            .into_inner()
+            .expect("page result slot")
+            .expect("every page compiled");
         compiled.push(c);
         hit_flags.push(is_hit);
     }
@@ -1716,21 +1750,9 @@ pub(crate) fn module_has_client_work(source: &str, c: &crate::client::CompiledMo
     })
 }
 
-fn compile_page(
-    page: &Page,
-    ctx: &IrContext,
-    tiers: &TierAnalyzer,
-    compiler: &ClientCompiler,
-    cfg: &AppConfig,
-    loading: Option<&Path>,
-) -> CompiledPage {
-    krate_frontend::with_allocator(|alloc| {
-        compile_page_in(alloc, page, ctx, tiers, compiler, cfg, loading)
-    })
-}
-
-fn compile_page_in(
-    alloc: &Allocator,
+fn compile_page_in<'a>(
+    alloc: &'a Allocator,
+    mut cache: Option<&mut krate_ir::modules::ModuleCache<'a>>,
     page: &Page,
     ctx: &IrContext,
     tiers: &TierAnalyzer,
@@ -1753,16 +1775,35 @@ fn compile_page_in(
         .enumerate()
     {
         let p = path.to_string_lossy().into_owned();
-        let src = match compiler.read(&p) {
-            Ok(s) => s,
-            Err(d) => {
-                diagnostics.extend(d);
-                continue;
+        let is_layout = i < page.layouts.len();
+        let added = if is_layout
+            && let Some(c) = cache.as_deref_mut()
+            && let Some(cached) = c.get(&p)
+        {
+            match cached.clone() {
+                Ok(_) => {
+                    // Already parsed in worker cache; reuse without re-reading.
+                    set.add_cached_entry(alloc, c, &p, "", &ctx.tiers)
+                }
+                Err(e) => Err(e),
+            }
+        } else {
+            let src = match compiler.read(&p) {
+                Ok(s) => s,
+                Err(d) => {
+                    diagnostics.extend(d);
+                    continue;
+                }
+            };
+            let src = compiler.prepare(&p, src);
+            if is_layout && let Some(c) = cache.as_deref_mut() {
+                set.add_cached_entry(alloc, c, &p, &src, &ctx.tiers)
+            } else {
+                set.add_entry(alloc, &p, &src, &ctx.tiers)
             }
         };
-        let src = compiler.prepare(&p, src);
-        match set.add_entry(alloc, &p, &src, &ctx.tiers) {
-            Ok(id) if i < page.layouts.len() => layout_ids.push(id),
+        match added {
+            Ok(id) if is_layout => layout_ids.push(id),
             Ok(id) => entry = Some(id),
             // The client compiler reports syntax errors with positions.
             Err(_) => {}
@@ -1772,9 +1813,18 @@ fn compile_page_in(
     // from this page is pending.
     let loading_id = loading.and_then(|path| {
         let p = path.to_string_lossy().into_owned();
+        if let Some(c) = cache.as_deref_mut()
+            && c.get(&p).is_some()
+        {
+            return set.add_cached_entry(alloc, c, &p, "", &ctx.tiers).ok();
+        }
         let src = compiler.read(&p).ok()?;
         let src = compiler.prepare(&p, src);
-        set.add_entry(alloc, &p, &src, &ctx.tiers).ok()
+        if let Some(c) = cache.as_deref_mut() {
+            set.add_cached_entry(alloc, c, &p, &src, &ctx.tiers).ok()
+        } else {
+            set.add_entry(alloc, &p, &src, &ctx.tiers).ok()
+        }
     });
     // A page with props renders through a wrapper module that passes
     // them, so the page is evaluated as it is called in the browser.
@@ -1788,7 +1838,11 @@ fn compile_page_in(
         },
         _ => None,
     };
-    set.load_imports(alloc, &ctx.tiers, &KrateLoader { tiers, compiler });
+    if let Some(c) = cache {
+        set.load_imports_cached(alloc, c, &ctx.tiers, &KrateLoader { tiers, compiler });
+    } else {
+        set.load_imports(alloc, &ctx.tiers, &KrateLoader { tiers, compiler });
+    }
     // An async page is a server component: it renders on the server and
     // ships no hydration code of its own. So does a page under an async
     // layout (`await` in a layout), whose layout runs on the server only.
