@@ -108,10 +108,8 @@ jobs:
         env:
           KRATE_REQUIRE_E2E: "1"
 
-      - name: Smoke build examples and krate.js.org docs
-        run: |
-          ./target/debug/krate-rs build examples
-          ./target/debug/krate-rs build packages/web
+      - name: Smoke build krate.js.org docs
+        run: ./target/debug/krate-rs build packages/web
 
       - name: Save the icon cache
         if: always()

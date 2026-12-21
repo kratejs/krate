@@ -731,6 +731,12 @@ impl Plugin for KratePlugin {
         if self.platform == Platform::Node && matches!(spec, "server-only" | "client-only") {
             return Ok(Some(HookResolveIdOutput::from_id("\0krate:empty-marker")));
         }
+        if self.platform == Platform::Node && spec == "cloudflare:workers" {
+            return Ok(Some(external("@krate/runtime/cloudflare-workers")));
+        }
+        if self.platform == Platform::Node && spec.starts_with("cloudflare:") {
+            return Ok(Some(external(spec)));
+        }
         if self.platform == Platform::Node && krate_frontend::resolve::is_node_builtin(spec) {
             return Ok(Some(external(spec)));
         }

@@ -465,8 +465,13 @@ async fn render_buffered(
     }
     let mut buf = Buffer(Vec::with_capacity(shell.text().len() + 4096));
     let meta = assemble(shell, &mut pending, page_frame.as_ref(), &mut buf).await;
+    let status = if page_frame.is_some() && !meta.errors.is_empty() {
+        500
+    } else {
+        200
+    };
     Ok(Rendered {
-        status: 200,
+        status,
         location: None,
         body: Bytes::from(buf.0),
         meta,
@@ -854,9 +859,10 @@ async fn serve_isr(
     }
     match isr_render(app, &page, &params, &req, &shell, &key).await {
         Err(e) => unavailable(&e, &page.route),
-        // A render that failed keeps the build-time page, uncached (Go and
-        // the portable server keep the baked body).
-        Ok((r, _)) if r.status >= 500 => {
+        // A render that failed keeps the build-time page when it has one
+        // (PPR holes or a baked ISR page); an async page with no baked
+        // fallback falls through to the 500 status response below.
+        Ok((r, _)) if r.status >= 500 && shell.has_baked_page() => {
             for e in &r.meta.errors {
                 eprintln!("  [krate] render error ({}): {e}", page.route);
             }

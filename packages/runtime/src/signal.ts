@@ -1501,11 +1501,14 @@ function flushMounts(): void {
     const run = (): void => {
       if (!owner) {
         const prev = routeScope;
+        const prevComp = currentOwner;
         routeScope = scope;
+        currentOwner = component;
         try {
           fn();
         } finally {
           routeScope = prev;
+          currentOwner = prevComp;
         }
         return;
       }

@@ -121,6 +121,30 @@ impl Shell {
         self.holes().next().is_some()
     }
 
+    /// Whether the shell has non-empty build-time fallback markup inside its
+    /// `page` hole (or has no `page` hole at all). An async page whose
+    /// `page` hole fallback is empty (or contains only HTML comments/markers)
+    /// has no baked body to fall back to on a 500 render error.
+    pub fn has_baked_page(&self) -> bool {
+        let Some(fallback) = self.parts.iter().find_map(|p| match p {
+            Part::Hole { id, fallback, .. } if id == "page" => Some(&self.text[fallback.clone()]),
+            _ => None,
+        }) else {
+            return true;
+        };
+        let mut s = fallback;
+        while let Some(i) = s.find("<!--") {
+            if !s[..i].trim().is_empty() {
+                return true;
+            }
+            match s[i + 4..].find("-->") {
+                Some(end) => s = &s[i + 4 + end + 3..],
+                None => return true,
+            }
+        }
+        !s.trim().is_empty()
+    }
+
     /// Offset of `</head>`, when it comes before every hole.
     pub fn head_end(&self) -> Option<usize> {
         let first_hole = self.parts.iter().find_map(|p| match p {

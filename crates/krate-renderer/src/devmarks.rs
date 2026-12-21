@@ -348,7 +348,9 @@ pub fn finish_document(html: &str, root: &std::path::Path) -> String {
     let rel = |file: &str| -> String {
         let p = std::path::Path::new(file);
         match p.strip_prefix(root) {
-            Ok(r) if p.is_absolute() => r.to_string_lossy().replace('\\', "/"),
+            Ok(r) if p.is_absolute() || file.starts_with('/') => {
+                r.to_string_lossy().replace('\\', "/")
+            }
             _ => file.replace('\\', "/"),
         }
     };

@@ -309,7 +309,8 @@ impl Server {
                 let matcher = middleware_matcher(sc, m).await;
                 Some((m.clone(), matcher))
             }
-            _ => None,
+            (Some(m), None) => Some((m.clone(), None)),
+            (None, _) => None,
         };
         let max_entries = if cfg.ssr.max_cache_size > 0 {
             cfg.ssr.max_cache_size as usize
@@ -1381,12 +1382,17 @@ async fn proxy_api(
 }
 
 /// Runs the middleware; a response when it answers the request itself.
+/// Fails closed (5xx) whenever middleware is configured and cannot execute,
+/// so auth/gate middleware is never silently bypassed.
 async fn run_middleware(
     app: &Arc<App>,
     bundle: &std::path::Path,
     ctx: &mut Ctx,
 ) -> Option<Response> {
-    let sc = app.sidecar.get()?;
+    let Some(sc) = app.sidecar.get() else {
+        eprintln!("  [krate] middleware unavailable: sidecar not running");
+        return Some(body::status(StatusCode::SERVICE_UNAVAILABLE));
+    };
     let host = ctx
         .headers
         .get(header::HOST)
@@ -1417,7 +1423,19 @@ async fn run_middleware(
             return Some(body::status(StatusCode::SERVICE_UNAVAILABLE));
         }
     };
-    let v = read_json(res.into_body()).await?;
+    let status = res.status();
+    let Some(v) = read_json(res.into_body()).await else {
+        eprintln!("  [krate] middleware returned invalid response (HTTP {status})");
+        return Some(body::status(StatusCode::INTERNAL_SERVER_ERROR));
+    };
+    if !status.is_success() || v["error"].is_string() {
+        let msg = v["error"].as_str().unwrap_or("middleware failed");
+        eprintln!("  [krate] middleware error (HTTP {status}): {msg}");
+        return Some(
+            app.status_page(StatusCode::INTERNAL_SERVER_ERROR, &ctx.path)
+                .await,
+        );
+    }
     let pairs = |key: &str| -> Vec<(HeaderName, HeaderValue)> {
         v[key]
             .as_array()
@@ -1436,12 +1454,12 @@ async fn run_middleware(
     for (k, val) in pairs("requestHeaders") {
         ctx.headers.insert(k, val);
     }
-    match v["action"].as_str().unwrap_or("next") {
-        "next" => {
+    match v["action"].as_str() {
+        Some("next") => {
             ctx.extra.extend(headers);
             None
         }
-        "rewrite" => {
+        Some("rewrite") => {
             ctx.extra.extend(headers);
             let dest = v["url"].as_str().unwrap_or("");
             let target = hyper::Uri::try_from(dest).ok();
@@ -1460,7 +1478,7 @@ async fn run_middleware(
             }
             None
         }
-        "redirect" => {
+        Some("redirect") => {
             let code = StatusCode::from_u16(v["status"].as_u64().unwrap_or(307) as u16)
                 .unwrap_or(StatusCode::TEMPORARY_REDIRECT);
             let mut r = body::redirect(code, v["location"].as_str().unwrap_or("/"));
@@ -1472,7 +1490,7 @@ async fn run_middleware(
             }
             Some(r)
         }
-        "respond" => {
+        Some("respond") => {
             let code = StatusCode::from_u16(v["status"].as_u64().unwrap_or(200) as u16)
                 .unwrap_or(StatusCode::OK);
             let data = {

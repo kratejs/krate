@@ -2309,14 +2309,15 @@ impl krate_bundler::ModuleSource for EditedSources {
 
 /// A page's name in plugin contexts, as Go's pageToOutput gives it: the
 /// URL path without slashes ("." for the root, "__404" for a status page).
+/// `planned.path` and `page.route` already include any `__<code>` suffix
+/// from `route_path`.
 fn out_name(planned: Option<&PlannedPage>, page: &Page) -> String {
     let path = planned.map_or(page.route.as_str(), |p| p.path.as_str());
     let dir = path.trim_matches('/');
-    match planned.map(|p| p.kind) {
-        Some(PageKind::Status(code)) if dir.is_empty() => format!("__{code}"),
-        Some(PageKind::Status(code)) => format!("{dir}/__{code}"),
-        _ if dir.is_empty() => ".".into(),
-        _ => dir.to_owned(),
+    if dir.is_empty() {
+        ".".into()
+    } else {
+        dir.to_owned()
     }
 }
 

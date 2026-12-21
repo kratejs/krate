@@ -621,13 +621,6 @@ fn extract_in(
             .then(|| server_children(&semantic, span))
             .flatten();
         let pieces: Vec<Span> = parts.iter().copied().filter(|p| Some(*p) != slot).collect();
-        // A shared layout may have both a client wrapper and a server
-        // wrapper taking extracted slots. They have different bindings.
-        let id = if server && !pieces.is_empty() {
-            island_id(&format!("{path}#server-slots"), span.start)
-        } else {
-            island_id(path, span.start)
-        };
         // The root's attributes without JSX in them are evaluated by the
         // page, in a getter: the island gets their live values (signal
         // reads re-render it) and functions by reference. The rest of the
@@ -752,6 +745,15 @@ fn extract_in(
             hoistable_server_exprs(el, scoping, &imports, span, &skip, slot)
         } else {
             Vec::new()
+        };
+        // A shared layout may have both a client wrapper and a server
+        // wrapper taking extracted slots (`__s*`) or hoisted server
+        // expressions (`__e*`). They have different bindings, so give the
+        // server variant a distinct island ID.
+        let id = if server && (!pieces.is_empty() || !server_exprs.is_empty()) {
+            island_id(&format!("{path}#server-slots"), span.start)
+        } else {
+            island_id(path, span.start)
         };
         skip.extend(server_exprs.iter().map(|(s, _)| *s));
         let mut refs = FreeRefs {

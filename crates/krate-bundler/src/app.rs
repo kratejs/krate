@@ -1245,6 +1245,11 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                     .flat_map(|c| c.page.layouts.iter().chain(std::iter::once(&c.page.source)))
                     .map(|p| p.to_string_lossy().into_owned()),
             );
+            for out in std::iter::once(&client).chain(island_out.as_ref()) {
+                for f in &out.files {
+                    sources.extend(f.modules.iter().cloned());
+                }
+            }
             let sheet = tw.global_sheet(&sources);
             for w in sheet.warnings {
                 let d = Diagnostic::error(w).with_severity(Severity::Warning);
