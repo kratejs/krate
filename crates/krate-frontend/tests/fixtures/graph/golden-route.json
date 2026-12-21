@@ -5397,7 +5397,7 @@
    0,
    null
   ],
-  "mayExportMetadata": false,
+  "mayExportMetadata": true,
   "metaRouteSchedule": [
    false,
    0
