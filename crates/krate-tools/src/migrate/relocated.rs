@@ -143,7 +143,7 @@ fn candidate(text: &str) -> Option<(String, Span)> {
 
 // The new import is extensionless. Check all the frontend's candidates,
 // including a directory at the stem and files created by this same plan.
-fn helper_path_taken(rep: &Report, stem: &str) -> bool {
+pub(super) fn helper_path_taken(rep: &Report, stem: &str) -> bool {
     use krate_frontend::resolve::SOURCE_EXTENSIONS;
     let occupied = |path: &str| {
         !matches!(std::fs::symlink_metadata(join(&rep.root, path)),
