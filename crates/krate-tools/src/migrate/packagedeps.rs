@@ -754,6 +754,20 @@ pub(crate) fn package_plan(
     Some(f)
 }
 
+/// Use the same generated imports for verification and package planning.
+pub(super) fn planned_krate_imports(rep: &Report) -> BTreeSet<String> {
+    let mut needed = BTreeSet::new();
+    for pf in &rep.files {
+        if pf.kind.is(&[FileKind::Package, FileKind::Public]) || pf.content.is_empty() {
+            continue;
+        }
+        for m in KRATE_IMPORT_PACKAGE.captures_iter(&pf.text()) {
+            needed.insert(m[1].to_string());
+        }
+    }
+    needed
+}
+
 /// Completes the planned package.json once every other pass has run.
 pub(crate) fn finish_package(rep: &mut Report, root: &str) {
     let Some(idx) = rep.files.iter().rposition(|f| f.kind == FileKind::Package) else {
@@ -767,15 +781,7 @@ pub(crate) fn finish_package(rep: &mut Report, root: &str) {
         _ => gojson::empty_object(),
     };
     let (mut added, mut removed) = (Vec::new(), Vec::new());
-    let mut needed = BTreeSet::new();
-    for pf in &rep.files {
-        if pf.kind.is(&[FileKind::Package, FileKind::Public]) || pf.content.is_empty() {
-            continue;
-        }
-        for m in KRATE_IMPORT_PACKAGE.captures_iter(&pf.text()) {
-            needed.insert(m[1].to_string());
-        }
-    }
+    let needed = planned_krate_imports(rep);
     let specs = rep.specs.clone();
     for n in &needed {
         if krate_release_for(n).is_none() || has_dependency(&pkg, n) {

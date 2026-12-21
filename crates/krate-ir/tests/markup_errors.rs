@@ -56,6 +56,28 @@ fn invalid_element_name() {
 }
 
 #[test]
+fn server_action_used_as_a_tag_names_the_binding() {
+    let e = errors(
+        r#"const LocaleProvider = "/app/__krate/action/a123456789012345678";
+export default function Page(){ return <LocaleProvider><p>Home</p></LocaleProvider>; }"#,
+    );
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert!(
+        e[0].contains("<LocaleProvider> resolves to a server action"),
+        "{e:?}"
+    );
+    assert!(e[0].contains(".server.tsx"));
+    assert!(!e[0].contains("__krate/action") && !e[0].contains("a123456789012345678"));
+    assert!(
+        errors(
+            r#"const save = "/app/__krate/action/a123456789012345678";
+export default function Page(){ return <form action={save}><button>Save</button></form>; }"#
+        )
+        .is_empty()
+    );
+}
+
+#[test]
 fn object_child() {
     let e = errors("export default function Page(){ const user = { name: \"a\" }; return <p>{user}</p>; }");
     assert_eq!(
