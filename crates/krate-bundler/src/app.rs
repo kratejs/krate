@@ -823,8 +823,10 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             compiler.compile(path, src);
         });
     }
+    let t_pages_done = t0.elapsed();
     // Precompile transitive imports once across all unique page modules
     // rather than repeating the walk per page.
+    let t_pre = Instant::now();
     let all_modules: Vec<String> = compiled
         .iter()
         .flat_map(|c| c.modules.iter().cloned())
@@ -834,11 +836,19 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     if !all_modules.is_empty() {
         precompile_imports(&all_modules, &tiers, &compiler);
     }
+    let t_pre_elapsed = t_pre.elapsed();
     let cache_hits = hits.into_inner();
     let cache_misses = compiled.len() - cache_hits;
     // Async pages rendered at build time, with their islands' props.
+    let t_prerender = Instant::now();
     let krate_islands =
         crate::server_islands::prerender(cfg, &mut compiled, bundler, &tiers, &compiler, &ctx);
+    let t_prerender_elapsed = t_prerender.elapsed();
+    if std::env::var("KRATE_PROFILE_COMPILE").is_ok_and(|v| !v.is_empty()) {
+        eprintln!(
+            "  [compile breakdown] pages={t_pages_done:.1?} precompile={t_pre_elapsed:.1?} prerender={t_prerender_elapsed:.1?}"
+        );
+    }
     timings.push(("compile", t0.elapsed()));
     // An asset that may not be published fails the build.
     let refused = compiler.asset_errors();
@@ -863,9 +873,26 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         return Err(diagnostics);
     }
 
-    // Island bundle: both tiers in one, so modules without React are
-    // shared by both kinds of island.
-    let t1 = Instant::now();
+    // Server bundles and API/middleware routes only depend on `compiled`,
+    // `compiler`, and `tiers`; run them in parallel with the browser
+    // islands, client bundle, Tailwind sheet, and HTML writes.
+    let (built, client, island_out, client_only_islands, server_bundles, server_routes) =
+        std::thread::scope(|scope| {
+            let t_srv = Instant::now();
+            let srv_bundles_handle = scope.spawn(|| {
+                if cfg.server_bundles {
+                    crate::server::build_server_bundles(cfg, &compiled, &compiler, bundler, &tiers)
+                } else {
+                    Ok(Vec::new())
+                }
+            });
+            let srv_routes_handle = scope.spawn(|| {
+                crate::server::build_server_routes(cfg, &compiler, bundler, &tiers)
+            });
+
+            // Island bundle: both tiers in one, so modules without React are
+            // shared by both kinds of island.
+            let t1 = Instant::now();
     let users: Vec<&CompiledPage> = compiled
         .iter()
         .filter(|c| c.islands.iter().any(|u| u.island.tier != Tier::Krate))
@@ -1355,14 +1382,22 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     }
     timings.push(("write", t3.elapsed()));
 
-    let t4 = Instant::now();
-    let server_bundles = if cfg.server_bundles {
-        crate::server::build_server_bundles(cfg, &compiled, &compiler, bundler, &tiers)?
-    } else {
-        Vec::new()
-    };
-    let server_routes = crate::server::build_server_routes(cfg, &compiler, bundler, &tiers)?;
-    timings.push(("server", t4.elapsed()));
+    let server_bundles = srv_bundles_handle
+        .join()
+        .expect("server bundles thread panicked")?;
+    let server_routes = srv_routes_handle
+        .join()
+        .expect("server routes thread panicked")?;
+    timings.push(("server", t_srv.elapsed()));
+    Ok::<_, Vec<Diagnostic>>((
+        built,
+        client,
+        island_out,
+        client_only_islands,
+        server_bundles,
+        server_routes,
+    ))
+    })?;
     diagnostics.sort_by(|a, b| {
         (&a.file, a.line, a.col, &a.message).cmp(&(&b.file, b.line, b.col, &b.message))
     });

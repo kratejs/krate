@@ -48,10 +48,11 @@ fn replay(name: &str, version: &str) -> (Value, Value) {
     let want = serde_json::to_string(&d["report"])
         .unwrap()
         .replace(&go_base, base_escaped);
-    (
-        serde_json::from_str(&want).unwrap(),
-        serde_json::to_value(&rep).unwrap(),
-    )
+    let mut want: Value = serde_json::from_str(&want).unwrap();
+    if want.get("root").is_some() {
+        want["root"] = Value::String(root.to_string_lossy().into_owned());
+    }
+    (want, serde_json::to_value(&rep).unwrap())
 }
 
 /// Go's TestMigratedImportsGetTheirOwnPackageVersions: each @krate package

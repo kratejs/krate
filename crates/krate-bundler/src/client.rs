@@ -493,11 +493,12 @@ pub struct ClientCompiler {
     /// The scene passes' diagnostics, by module (the last preparation).
     scene_diags: Mutex<BTreeMap<String, Vec<Diagnostic>>>,
     /// Cached `krate_frontend::graph::module_info` by module path.
-    module_infos: Mutex<BTreeMap<String, Arc<krate_frontend::graph::ModuleInfo>>>,
+    module_infos: std::sync::RwLock<rustc_hash::FxHashMap<String, Arc<krate_frontend::graph::ModuleInfo>>>,
     /// Cached `prepare(path, source)` results keyed by `(path, source_hash, source_len)`.
-    prepared: Mutex<BTreeMap<(String, u64, usize), String>>,
+    prepared: std::sync::RwLock<rustc_hash::FxHashMap<(String, u64, usize), String>>,
     /// Cached `server_islands::analyze` extractions keyed by `(path, client_key_hash)`.
-    pub(crate) server_island_extract: Mutex<BTreeMap<(String, u64), Arc<crate::islands::Extracted>>>,
+    pub(crate) server_island_extract:
+        std::sync::RwLock<rustc_hash::FxHashMap<(String, u64), Arc<crate::islands::Extracted>>>,
 }
 
 impl ClientCompiler {
@@ -538,9 +539,9 @@ impl ClientCompiler {
             asset_index: None,
             shaders: None,
             scene_diags: Mutex::default(),
-            module_infos: Mutex::default(),
-            prepared: Mutex::default(),
-            server_island_extract: Mutex::default(),
+            module_infos: std::sync::RwLock::default(),
+            prepared: std::sync::RwLock::default(),
+            server_island_extract: std::sync::RwLock::default(),
         }
     }
 
@@ -738,12 +739,12 @@ impl ClientCompiler {
             source.hash(&mut h);
             (path.to_owned(), h.finish(), source.len())
         };
-        if let Some(cached) = self.prepared.lock().expect("prepared").get(&key) {
+        if let Some(cached) = self.prepared.read().expect("prepared").get(&key) {
             return cached.clone();
         }
         let result = self.prepare_uncached(path, source);
         self.prepared
-            .lock()
+            .write()
             .expect("prepared")
             .insert(key, result.clone());
         result
@@ -1060,7 +1061,7 @@ impl ClientCompiler {
     /// Returns cached `module_info` for `path`, if already computed.
     pub fn cached_module_info(&self, path: &str) -> Option<Arc<krate_frontend::graph::ModuleInfo>> {
         self.module_infos
-            .lock()
+            .read()
             .expect("module_infos")
             .get(path)
             .cloned()
@@ -1073,12 +1074,12 @@ impl ClientCompiler {
         source: &str,
         path: &str,
     ) -> Arc<krate_frontend::graph::ModuleInfo> {
-        if let Some(info) = self.module_infos.lock().expect("module_infos").get(path) {
+        if let Some(info) = self.module_infos.read().expect("module_infos").get(path) {
             return info.clone();
         }
         let info = Arc::new(krate_frontend::graph::module_info(program, source, path));
         self.module_infos
-            .lock()
+            .write()
             .expect("module_infos")
             .insert(path.to_owned(), info.clone());
         info

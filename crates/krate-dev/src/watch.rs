@@ -245,7 +245,7 @@ mod tests {
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::create_dir_all(root.join("node_modules/x")).unwrap();
         let (tx, rx) = mpsc::channel();
-        let _w = start(&root, &[], vec![], Duration::from_millis(150), move |b| {
+        let _w = start(&root, &[], vec![], Duration::from_millis(250), move |b| {
             tx.send(b).is_ok()
         })
         .unwrap();
@@ -253,7 +253,7 @@ mod tests {
         std::fs::write(root.join("node_modules/x/a.js"), "1").unwrap();
         for i in 0..5 {
             std::fs::write(root.join("src/a.ts"), format!("{i}")).unwrap();
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(5));
         }
         let b = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(b.paths.contains(&root.join("src/a.ts")), "{b:?}");

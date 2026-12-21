@@ -24,13 +24,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, RwLock};
 
 use krate_frontend::Resolver;
 use krate_frontend::graph::{BindingKind, ImportKind, module_info};
 use krate_frontend::resolve::in_node_modules;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
+use rustc_hash::FxHashMap;
 
 /// A runtime tier.
 #[derive(
@@ -104,14 +105,14 @@ pub struct TierAnalyzer {
     resolver: Resolver,
     /// Packages listed in `react.islands`.
     react_islands: Vec<String>,
-    packages: Mutex<BTreeMap<PathBuf, Option<Arc<PackageInfo>>>>,
-    modules: Mutex<BTreeMap<String, Arc<ModuleImports>>>,
-    tiers: Mutex<BTreeMap<String, Tier>>,
-    reaches: Mutex<BTreeMap<String, bool>>,
-    package_reaches: Mutex<BTreeMap<String, bool>>,
-    server_only: Mutex<BTreeMap<String, bool>>,
-    server_only_module: Mutex<BTreeMap<String, bool>>,
-    file_cache: Mutex<BTreeMap<String, Arc<String>>>,
+    packages: RwLock<FxHashMap<PathBuf, Option<Arc<PackageInfo>>>>,
+    modules: RwLock<FxHashMap<String, Arc<ModuleImports>>>,
+    tiers: RwLock<FxHashMap<String, Tier>>,
+    reaches: RwLock<FxHashMap<String, bool>>,
+    package_reaches: RwLock<FxHashMap<String, bool>>,
+    server_only: RwLock<FxHashMap<String, bool>>,
+    server_only_module: RwLock<FxHashMap<String, bool>>,
+    file_cache: RwLock<FxHashMap<String, Arc<String>>>,
     /// Modules that are not read as they are (Markdown).
     sources: Option<Arc<dyn crate::sources::ModuleSource>>,
     /// Server action modules and the runtime module their proxies import.
@@ -131,14 +132,14 @@ impl TierAnalyzer {
             actions: None,
             resolver,
             react_islands,
-            packages: Mutex::default(),
-            modules: Mutex::default(),
-            tiers: Mutex::default(),
-            reaches: Mutex::default(),
-            package_reaches: Mutex::default(),
-            server_only: Mutex::default(),
-            server_only_module: Mutex::default(),
-            file_cache: Mutex::default(),
+            packages: RwLock::default(),
+            modules: RwLock::default(),
+            tiers: RwLock::default(),
+            reaches: RwLock::default(),
+            package_reaches: RwLock::default(),
+            server_only: RwLock::default(),
+            server_only_module: RwLock::default(),
+            file_cache: RwLock::default(),
         }
     }
 
@@ -149,35 +150,47 @@ impl TierAnalyzer {
     /// Evicts cached module imports for `paths` and clears derived tier maps
     /// while keeping parsed `node_modules` package metadata warm across dev builds.
     pub fn invalidate(&self, paths: &[PathBuf]) {
-        let mut mods = self.modules.lock().expect("modules");
+        let mut mods = self.modules.write().expect("modules");
+        let mut files = self.file_cache.write().expect("file_cache");
         for p in paths {
             let s = p.to_string_lossy();
             mods.remove(s.as_ref());
+            files.remove(s.as_ref());
         }
+        drop(files);
         drop(mods);
-        self.tiers.lock().expect("tiers").clear();
-        self.reaches.lock().expect("reaches").clear();
-        self.server_only.lock().expect("server_only").clear();
+        self.tiers.write().expect("tiers").clear();
+        self.reaches.write().expect("reaches").clear();
+        self.server_only.write().expect("server_only").clear();
+        self.server_only_module
+            .write()
+            .expect("server_only_module")
+            .clear();
     }
 
     /// Clears every cached entry (e.g. after lockfile or action registry changes).
     pub fn invalidate_all(&self) {
-        self.packages.lock().expect("packages").clear();
-        self.modules.lock().expect("modules").clear();
-        self.tiers.lock().expect("tiers").clear();
-        self.reaches.lock().expect("reaches").clear();
+        self.packages.write().expect("packages").clear();
+        self.modules.write().expect("modules").clear();
+        self.tiers.write().expect("tiers").clear();
+        self.reaches.write().expect("reaches").clear();
         self.package_reaches
-            .lock()
+            .write()
             .expect("package reaches")
             .clear();
-        self.server_only.lock().expect("server_only").clear();
+        self.server_only.write().expect("server_only").clear();
+        self.server_only_module
+            .write()
+            .expect("server_only_module")
+            .clear();
+        self.file_cache.write().expect("file_cache").clear();
     }
 
     /// Reports whether a local module transitively imports `server-only`,
     /// a `node:*` / Node server builtin, or a server-only DB driver, meaning
     /// it cannot be bundled into a browser client island.
     pub fn reaches_server_only(&self, path: &str) -> bool {
-        if let Some(&cached) = self.server_only.lock().expect("server_only").get(path) {
+        if let Some(&cached) = self.server_only.read().expect("server_only").get(path) {
             return cached;
         }
         let mut seen = BTreeSet::new();
@@ -199,7 +212,7 @@ impl TierAnalyzer {
             }
         }
         self.server_only
-            .lock()
+            .write()
             .expect("server_only")
             .insert(path.to_owned(), found);
         found
@@ -249,7 +262,7 @@ impl TierAnalyzer {
     pub(crate) fn is_server_only_module(&self, path: &str, source: &str) -> bool {
         if let Some(&cached) = self
             .server_only_module
-            .lock()
+            .read()
             .expect("server_only_module")
             .get(path)
         {
@@ -257,7 +270,7 @@ impl TierAnalyzer {
         }
         let v = crate::islands::is_server_only_module(self, path, source);
         self.server_only_module
-            .lock()
+            .write()
             .expect("server_only_module")
             .insert(path.to_owned(), v);
         v
@@ -265,7 +278,7 @@ impl TierAnalyzer {
 
     /// Reads a file from disk with per-build in-memory caching (bypasses action proxies).
     pub(crate) fn read_raw_file(&self, path: &str) -> Result<String, Vec<krate_diag::Diagnostic>> {
-        if let Some(cached) = self.file_cache.lock().expect("file_cache").get(path) {
+        if let Some(cached) = self.file_cache.read().expect("file_cache").get(path) {
             return Ok((**cached).clone());
         }
         let text = std::fs::read_to_string(path).map_err(|e| {
@@ -274,7 +287,7 @@ impl TierAnalyzer {
             ))]
         })?;
         self.file_cache
-            .lock()
+            .write()
             .expect("file_cache")
             .insert(path.to_owned(), Arc::new(text.clone()));
         Ok(text)
@@ -324,7 +337,7 @@ impl TierAnalyzer {
     fn package_uses_react(&self, path: &str, root: &Path) -> bool {
         if let Some(&cached) = self
             .package_reaches
-            .lock()
+            .read()
             .expect("package reachability")
             .get(path)
         {
@@ -332,7 +345,7 @@ impl TierAnalyzer {
         }
         let reaches = self.scan_package(path, root);
         self.package_reaches
-            .lock()
+            .write()
             .expect("package reachability")
             .insert(path.to_owned(), reaches);
         reaches
@@ -371,7 +384,7 @@ impl TierAnalyzer {
             }
             let pj = d.join("package.json");
             if pj.is_file() {
-                if let Some(cached) = self.packages.lock().expect("packages").get(d) {
+                if let Some(cached) = self.packages.read().expect("packages").get(d) {
                     return cached.clone();
                 }
                 let info = self.read_package(d, &pj).map(Arc::new);
@@ -382,7 +395,7 @@ impl TierAnalyzer {
                     continue;
                 }
                 self.packages
-                    .lock()
+                    .write()
                     .expect("packages")
                     .insert(d.to_path_buf(), info.clone());
                 return info;
@@ -451,7 +464,7 @@ impl TierAnalyzer {
     }
 
     fn imports_of(&self, path: &str) -> Arc<ModuleImports> {
-        if let Some(m) = self.modules.lock().expect("modules").get(path) {
+        if let Some(m) = self.modules.read().expect("modules").get(path) {
             return m.clone();
         }
         let mut out = ModuleImports::default();
@@ -506,7 +519,7 @@ impl TierAnalyzer {
         }
         let out = Arc::new(out);
         self.modules
-            .lock()
+            .write()
             .expect("modules")
             .insert(path.to_owned(), out.clone());
         out
@@ -525,7 +538,7 @@ impl TierAnalyzer {
             if !seen.insert(p.clone()) {
                 continue;
             }
-            if let Some(r) = self.reaches.lock().expect("reaches").get(&p) {
+            if let Some(r) = self.reaches.read().expect("reaches").get(&p) {
                 if *r {
                     return true;
                 }
@@ -533,13 +546,13 @@ impl TierAnalyzer {
             }
             let imports = self.imports_of(&p);
             if imports.specifiers.iter().any(|s| is_react_specifier(s)) {
-                self.reaches.lock().expect("reaches").insert(p, true);
+                self.reaches.write().expect("reaches").insert(p, true);
                 return true;
             }
             order.push(p);
             stack.extend(imports.targets.iter().cloned());
         }
-        let mut reaches = self.reaches.lock().expect("reaches");
+        let mut reaches = self.reaches.write().expect("reaches");
         for p in order {
             reaches.insert(p, false);
         }
@@ -613,7 +626,7 @@ impl TierAnalyzer {
     /// The tier of a local (non-entry) module.
     pub fn module_tier(&self, path: &str) -> Tier {
         use petgraph::{algo::kosaraju_scc, graph::DiGraph, visit::EdgeRef};
-        if let Some(t) = self.tiers.lock().expect("tiers").get(path) {
+        if let Some(t) = self.tiers.read().expect("tiers").get(path) {
             return *t;
         }
         let mut graph = DiGraph::new();
@@ -656,7 +669,7 @@ impl TierAnalyzer {
             }
         }
         self.tiers
-            .lock()
+            .write()
             .expect("tiers")
             .extend(ids.into_iter().map(|(p, id)| (p, graph[id])));
         graph[start]

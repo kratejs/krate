@@ -185,7 +185,7 @@ pub(crate) fn analyze(
         };
         let x = if let Some(cached) = compiler
             .server_island_extract
-            .lock()
+            .read()
             .expect("server_island_extract")
             .get(&extract_key)
         {
@@ -203,7 +203,7 @@ pub(crate) fn analyze(
             ));
             compiler
                 .server_island_extract
-                .lock()
+                .write()
                 .expect("server_island_extract")
                 .insert(extract_key, extracted.clone());
             extracted
