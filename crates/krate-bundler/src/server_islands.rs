@@ -768,15 +768,15 @@ pub(crate) fn prerender(
         .map(|r| r.inline_modules())
         .unwrap_or_default();
     for c in compiled.iter_mut() {
-        if let Some(a) = &mut c.server_islands
-            && cfg.pages.is_some()
-            && a.request_default
-            && a.prerender
-        {
-            a.prerender = false;
-            c.per_request = true;
-            c.request_time = true;
-            c.dynamic = true;
+        if let Some(a) = &mut c.server_islands {
+            if c.per_request {
+                a.prerender = false;
+            } else if cfg.pages.is_some() && a.request_default && a.prerender {
+                a.prerender = false;
+                c.per_request = true;
+                c.request_time = true;
+                c.dynamic = true;
+            }
         }
         if !c.per_request {
             for m in &inline {

@@ -2165,7 +2165,7 @@ fn compile_page_in<'a>(
                 // Runtime components make a prerendered page a streaming one:
                 // only they render per request, unless one cannot be
                 // rendered on its own (then the whole page does).
-                if !parts.holes.is_empty() && !per_request && !server_only {
+                if !parts.holes.is_empty() && !per_request && !has_async {
                     per_request = true;
                     request_time = true;
                     streaming = true;
@@ -2176,7 +2176,7 @@ fn compile_page_in<'a>(
                     {
                         holes = parts.holes.clone();
                     }
-                } else if suspense && !per_request && !server_only {
+                } else if suspense && !per_request && !has_async {
                     // Without runtime holes the page renders per request:
                     // fallbacks go out first, boundaries as they finish.
                     per_request = true;

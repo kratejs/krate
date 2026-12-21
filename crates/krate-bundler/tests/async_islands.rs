@@ -506,10 +506,10 @@ fn async_page_islands_hydrate_in_the_browser() {
             // to be seen.
             { "eval": "!!document.querySelector('#idle krate-island').__krateHandle", "is": false },
             { "eval": "window.releaseIdle()", "is": true },
-            { "eval": "new Promise(r => setTimeout(() => r(!!document.querySelector('#idle krate-island').__krateHandle), 100))", "is": true },
+            { "until": "!!document.querySelector('#idle krate-island').__krateHandle" },
             { "eval": "!!document.querySelector('#far krate-island').__krateHandle", "is": false },
             { "eval": "document.querySelector('#far').scrollIntoView(), true", "is": true },
-            { "eval": "new Promise(r => setTimeout(() => r(!!document.querySelector('#far krate-island').__krateHandle), 200))", "is": true },
+            { "until": "!!document.querySelector('#far krate-island').__krateHandle" },
             { "click": "#far-a" },
             { "text": "#far-a", "is": "far-a on" },
             { "eval": kept, "is": [] },

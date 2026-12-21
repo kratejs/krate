@@ -69,10 +69,13 @@ jobs:
   platforms:
     name: Platform package (${{ matrix.pkg }})
     runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
     env:
       npm_config_frozen_lockfile: "false"
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         include:
           - pkg: core-linux-x64
