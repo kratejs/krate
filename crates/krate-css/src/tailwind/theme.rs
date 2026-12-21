@@ -390,7 +390,7 @@ pub fn parse_at_theme(css_text: &str) -> AtTheme {
     at
 }
 
-fn parse_nested_at_rule(text: &str) -> Option<CssAtRule> {
+fn parse_nested_at_rule(text: &str) -> Option<CssAtRule<'_>> {
     if !text.starts_with('@') {
         return None;
     }
@@ -408,9 +408,9 @@ const UNSUPPORTED_THEME_NAMESPACES: &[&str] = &[
 ];
 
 impl AtTheme {
-    pub(crate) fn add_block(&mut self, r: &CssAtRule) {
+    pub(crate) fn add_block(&mut self, r: &CssAtRule<'_>) {
         let (mut reference, mut inline) = (false, false);
-        for m in fields(&r.prelude) {
+        for m in fields(r.prelude) {
             match m {
                 "reference" => reference = true,
                 "inline" => inline = true,
@@ -420,7 +420,7 @@ impl AtTheme {
                 )),
             }
         }
-        let (decls, nested) = split_css_body(&r.body);
+        let (decls, nested) = split_css_body(r.body);
         for d in decls {
             if !d.name.starts_with("--") {
                 self.warnings.push(format!(
@@ -431,20 +431,20 @@ impl AtTheme {
             }
             self.vars.push(ThemeVar {
                 name: d.name[2..].to_string(),
-                value: d.value,
+                value: d.value.to_string(),
                 reference,
                 inline,
             });
         }
         for n in nested {
-            if let Some(sub) = parse_nested_at_rule(&n)
+            if let Some(sub) = parse_nested_at_rule(n)
                 && sub.name == "keyframes"
             {
                 self.keyframes
-                    .insert(sub.prelude.clone(), fields(&sub.body).join(" "));
+                    .insert(sub.prelude.to_string(), fields(sub.body).join(" "));
                 continue;
             }
-            let mut first = n.as_str();
+            let mut first = n;
             if let Some(i) = first.find(['{', ';'])
                 && i > 0
             {
@@ -571,12 +571,14 @@ pub fn set_decl(block: &str, prop: &str, val: &str) -> String {
     let (decls, _) = split_css_body(block);
     let mut parts = Vec::new();
     let mut found = false;
-    for mut d in decls {
-        if d.name == prop {
-            d.value = val.to_string();
+    for d in decls {
+        let v = if d.name == prop {
             found = true;
-        }
-        parts.push(format!("{}: {};", d.name, d.value));
+            val
+        } else {
+            d.value
+        };
+        parts.push(format!("{}: {v};", d.name));
     }
     if !found {
         parts.push(format!("{prop}: {val};"));
@@ -734,7 +736,7 @@ fn mapped_theme_var(theme: &TailwindTheme, name: &str) -> Option<String> {
         let (decls, _) = split_css_body(&block);
         for d in &decls {
             if d.name == prop {
-                return Some(d.value.clone());
+                return Some(d.value.to_string());
             }
         }
         if prop == "font-size" && decls.is_empty() {

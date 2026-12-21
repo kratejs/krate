@@ -1,5 +1,7 @@
 //! Go tailwind_cssparse.go: top-level at-rules and block bodies.
 
+use std::borrow::Cow;
+
 use crate::scan;
 
 /// skipCSSString on a str, clamped to the length (Go would panic past it).
@@ -34,18 +36,18 @@ pub fn is_css_space(c: u8) -> bool {
 
 /// A top-level at-rule found by [`top_level_at_rules`].
 #[derive(Clone, Debug, Default)]
-pub struct CssAtRule {
+pub struct CssAtRule<'a> {
     /// Without "@", lower-case.
-    pub name: String,
-    pub prelude: String,
-    pub body: String,
+    pub name: Cow<'a, str>,
+    pub prelude: &'a str,
+    pub body: &'a str,
     pub has_body: bool,
     pub start: usize,
     pub end: usize,
 }
 
 /// topLevelAtRules lists the at-rules that sit at brace depth 0.
-pub fn top_level_at_rules(s: &str) -> Vec<CssAtRule> {
+pub fn top_level_at_rules(s: &str) -> Vec<CssAtRule<'_>> {
     let b = s.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -81,7 +83,7 @@ pub fn top_level_at_rules(s: &str) -> Vec<CssAtRule> {
 }
 
 /// readAtRule.
-pub fn read_at_rule(s: &str, at: usize) -> Option<CssAtRule> {
+pub fn read_at_rule(s: &str, at: usize) -> Option<CssAtRule<'_>> {
     let b = s.as_bytes();
     let mut j = at + 1;
     while j < b.len() && (b[j] == b'-' || b[j] == b'_' || b[j].is_ascii_alphanumeric()) {
@@ -90,8 +92,14 @@ pub fn read_at_rule(s: &str, at: usize) -> Option<CssAtRule> {
     if j == at + 1 {
         return None;
     }
+    let raw_name = &s[at + 1..j];
+    let name = if raw_name.bytes().any(|c| c.is_ascii_uppercase()) {
+        Cow::Owned(raw_name.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(raw_name)
+    };
     let mut r = CssAtRule {
-        name: s[at + 1..j].to_ascii_lowercase(),
+        name,
         start: at,
         ..Default::default()
     };
@@ -117,7 +125,7 @@ pub fn read_at_rule(s: &str, at: usize) -> Option<CssAtRule> {
         }
         k += 1;
     }
-    r.prelude = s[j..k.min(b.len())].trim().to_string();
+    r.prelude = s[j..k.min(b.len())].trim();
     if k >= b.len() {
         r.end = b.len();
         return Some(r);
@@ -128,12 +136,12 @@ pub fn read_at_rule(s: &str, at: usize) -> Option<CssAtRule> {
     }
     match match_css_block(s, k) {
         None => {
-            r.body = s[k + 1..].to_string();
+            r.body = &s[k + 1..];
             r.has_body = true;
             r.end = b.len();
         }
         Some(end) => {
-            r.body = s[k + 1..end].to_string();
+            r.body = &s[k + 1..end];
             r.has_body = true;
             r.end = end + 1;
         }
@@ -142,14 +150,14 @@ pub fn read_at_rule(s: &str, at: usize) -> Option<CssAtRule> {
 }
 
 /// A "name: value" declaration.
-#[derive(Clone, Debug, Default)]
-pub struct CssDecl {
-    pub name: String,
-    pub value: String,
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CssDecl<'a> {
+    pub name: &'a str,
+    pub value: &'a str,
 }
 
 /// splitCSSBody splits a block body into declarations and nested blocks.
-pub fn split_css_body(body: &str) -> (Vec<CssDecl>, Vec<String>) {
+pub fn split_css_body(body: &str) -> (Vec<CssDecl<'_>>, Vec<&str>) {
     let mut decls = Vec::new();
     let mut nested = Vec::new();
     for n in split_css_nodes(body) {
@@ -159,8 +167,8 @@ pub fn split_css_body(body: &str) -> (Vec<CssDecl>, Vec<String>) {
         }
         match n.text.find(':') {
             Some(c) if c > 0 => decls.push(CssDecl {
-                name: n.text[..c].trim().to_string(),
-                value: n.text[c + 1..].trim().to_string(),
+                name: n.text[..c].trim(),
+                value: n.text[c + 1..].trim(),
             }),
             _ => {
                 if !n.text.is_empty() {
@@ -173,17 +181,17 @@ pub fn split_css_body(body: &str) -> (Vec<CssDecl>, Vec<String>) {
 }
 
 /// One top-level entry of a block body, in source order.
-#[derive(Clone, Debug, Default)]
-pub struct CssNode {
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CssNode<'a> {
     pub block: bool,
-    pub text: String,
-    pub prelude: String,
-    pub body: String,
+    pub text: &'a str,
+    pub prelude: &'a str,
+    pub body: &'a str,
 }
 
 /// splitCSSNodes splits a block body into its declarations, statements and
 /// nested blocks without losing their relative order.
-pub fn split_css_nodes(body: &str) -> Vec<CssNode> {
+pub fn split_css_nodes(body: &str) -> Vec<CssNode<'_>> {
     let b = body.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -224,9 +232,9 @@ pub fn split_css_nodes(body: &str) -> Vec<CssNode> {
             let inner = if end > i { &body[i + 1..end] } else { "" };
             out.push(CssNode {
                 block: true,
-                text: body[start..end + 1].trim().to_string(),
-                prelude: body[start..i].trim().to_string(),
-                body: inner.to_string(),
+                text: body[start..end + 1].trim(),
+                prelude: body[start..i].trim(),
+                body: inner,
             });
             i = end + 1;
             continue;
@@ -234,7 +242,7 @@ pub fn split_css_nodes(body: &str) -> Vec<CssNode> {
         let text = body[start..i.min(b.len())].trim();
         if !text.is_empty() {
             out.push(CssNode {
-                text: text.to_string(),
+                text,
                 ..Default::default()
             });
         }

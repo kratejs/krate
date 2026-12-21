@@ -241,11 +241,11 @@ impl<'a> UtilityCtx<'a> {
         serialize_out(&nodes)
     }
 
-    fn build(&mut self, nodes: &[CssNode]) -> Vec<OutNode> {
+    fn build(&mut self, nodes: &[CssNode<'_>]) -> Vec<OutNode> {
         let mut out = Vec::new();
         for n in nodes {
             if !n.block && n.text.starts_with('@') {
-                out.extend(self.statement(&n.text));
+                out.extend(self.statement(n.text));
             } else if !n.block {
                 let Some((name, val)) = n.text.split_once(':') else {
                     continue;
@@ -261,15 +261,15 @@ impl<'a> UtilityCtx<'a> {
                 && (n.prelude.len() == "@variant".len()
                     || n.prelude.as_bytes()["@variant".len()] == b' ')
             {
-                let names = n.prelude["@variant".len()..].trim().to_string();
-                out.extend(self.variant_block(&names, &n.body));
+                let names = n.prelude["@variant".len()..].trim();
+                out.extend(self.variant_block(names, n.body));
             } else if n.prelude == "&" {
-                out.extend(self.build(&split_css_nodes(&n.body)));
+                out.extend(self.build(&split_css_nodes(n.body)));
             } else {
-                let kids = self.build(&split_css_nodes(&n.body));
+                let kids = self.build(&split_css_nodes(n.body));
                 if !kids.is_empty() {
                     out.push(OutNode {
-                        prelude: fields(&n.prelude).join(" "),
+                        prelude: fields(n.prelude).join(" "),
                         kids,
                         ..Default::default()
                     });

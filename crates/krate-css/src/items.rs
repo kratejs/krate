@@ -3,6 +3,8 @@
 
 // Mirrors the Go control flow case by case, so nested ifs stay as in Go.
 #![allow(clippy::collapsible_match, clippy::collapsible_if)]
+use std::borrow::Cow;
+
 use crate::goutil::{eq_fold, to_lower, trim_space};
 use crate::scan::{css_skip_string, skip_css_comment};
 
@@ -195,11 +197,11 @@ pub fn parse_decl(s: &[u8]) -> (&[u8], &[u8], bool) {
 }
 
 /// declKey: standard properties are case-insensitive, custom ones are not.
-pub fn decl_key(prop: &[u8]) -> Vec<u8> {
+pub fn decl_key(prop: &[u8]) -> Cow<'_, [u8]> {
     if prop.starts_with(b"--") {
-        return prop.to_vec();
+        return Cow::Borrowed(prop);
     }
-    to_lower(prop).into_owned()
+    to_lower(prop)
 }
 
 /// splitImportant strips a trailing `!important`.

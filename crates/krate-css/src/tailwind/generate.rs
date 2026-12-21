@@ -68,7 +68,8 @@ impl<'a> Gen<'a> {
             return String::new();
         }
         rules.sort();
-        let mut b = String::new();
+        let total: usize = rules.iter().map(|(_, t)| t.len() + 1).sum();
+        let mut b = String::with_capacity(total);
         for (_, t) in rules {
             b.push_str(&t);
             b.push('\n');
@@ -88,18 +89,23 @@ impl<'a> Gen<'a> {
         let mut seen = HashSet::new();
         let mut pending: Vec<Vec<String>> = Vec::new();
         let mut i = 0;
+        let mut copy_start = 0;
         while i < b.len() {
             let c = b[i];
             if c == b'/' && i + 1 < b.len() && b[i + 1] == b'*' {
+                out.push_str(&s[copy_start..i]);
                 let end = skip_css_comment(s, i);
                 out.push_str(&s[i..end]);
                 i = end;
+                copy_start = i;
                 continue;
             }
             if c == b'"' || c == b'\'' {
+                out.push_str(&s[copy_start..i]);
                 let end = skip_css_string(s, i);
                 out.push_str(&s[i..end]);
                 i = end;
+                copy_start = i;
                 continue;
             }
             if c == b'@'
@@ -107,6 +113,7 @@ impl<'a> Gen<'a> {
                 && i + 6 < b.len()
                 && is_css_space(b[i + 6])
             {
+                out.push_str(&s[copy_start..i]);
                 let end = apply_end(s, i);
                 let body = &s[i + "@apply".len()..end];
                 let utils: Vec<String> = fields(body).into_iter().map(str::to_string).collect();
@@ -129,6 +136,7 @@ impl<'a> Gen<'a> {
                 if i < b.len() && b[i] == b';' {
                     i += 1;
                 }
+                copy_start = i;
                 continue;
             }
             if c == b'{' {
@@ -136,6 +144,7 @@ impl<'a> Gen<'a> {
             } else if c == b'}' && !pending.is_empty() {
                 let rules = pending.pop().unwrap_or_default();
                 if !rules.is_empty() {
+                    out.push_str(&s[copy_start..i]);
                     let t = out.trim_end_matches([' ', '\t', '\r', '\n']);
                     if let Some(&l) = t.as_bytes().last()
                         && !b";{}".contains(&l)
@@ -145,13 +154,12 @@ impl<'a> Gen<'a> {
                     out.push(' ');
                     out.push_str(&rules.join(" "));
                     out.push(' ');
+                    copy_start = i;
                 }
             }
-            // Copy one whole character.
-            let ch_len = utf8_len(c);
-            out.push_str(&s[i..(i + ch_len).min(b.len())]);
-            i += ch_len;
+            i += utf8_len(c);
         }
+        out.push_str(&s[copy_start..]);
         (out, unresolved)
     }
 

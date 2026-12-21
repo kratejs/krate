@@ -1411,7 +1411,7 @@ fn canon_css(text: &str, theme: &TailwindTheme) -> String {
 }
 
 fn canon_walk(
-    nodes: &[CssNode],
+    nodes: &[CssNode<'_>],
     parent: &str,
     ats: &[String],
     theme: &TailwindTheme,

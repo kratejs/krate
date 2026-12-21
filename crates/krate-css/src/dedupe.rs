@@ -3,6 +3,7 @@
 
 // Mirrors the Go control flow case by case, so nested ifs stay as in Go.
 #![allow(clippy::collapsible_match, clippy::collapsible_if)]
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::goutil::{contains, find_byte, to_lower, trim_left_set, trim_set, trim_space};
@@ -23,7 +24,7 @@ pub struct MinCtx {
 
 /// childCtx.
 pub fn child_ctx(mut ctx: MinCtx, head: &[u8]) -> MinCtx {
-    match prelude_at_name(head).as_slice() {
+    match prelude_at_name(head).as_ref() {
         b"keyframes" => ctx.keyframes = true,
         b"property" => ctx.property = true,
         _ => {}
@@ -33,17 +34,27 @@ pub fn child_ctx(mut ctx: MinCtx, head: &[u8]) -> MinCtx {
 
 /// preludeAtName: the lowercase, vendor-unprefixed at-rule name of head, or
 /// empty when head is not an at-rule prelude.
-pub fn prelude_at_name(head: &[u8]) -> Vec<u8> {
+pub fn prelude_at_name(head: &[u8]) -> Cow<'_, [u8]> {
     let h = trim_space(head);
     if !h.starts_with(b"@") {
-        return Vec::new();
+        return Cow::Borrowed(b"");
     }
     let h = &h[1..];
     let mut end = 0;
     while end < h.len() && (is_ident_byte(h[end]) || h[end] == b'-') {
         end += 1;
     }
-    strip_vendor_prefix(&to_lower(&h[..end])).to_vec()
+    match to_lower(&h[..end]) {
+        Cow::Borrowed(b) => Cow::Borrowed(strip_vendor_prefix(b)),
+        Cow::Owned(v) => {
+            let stripped = strip_vendor_prefix(&v);
+            if stripped.len() == v.len() {
+                Cow::Owned(v)
+            } else {
+                Cow::Owned(stripped.to_vec())
+            }
+        }
+    }
 }
 
 /// stripVendorPrefix.
@@ -58,18 +69,41 @@ pub fn strip_vendor_prefix(s: &[u8]) -> &[u8] {
 
 /// declInfo: one declaration for the dedupe planner.
 #[derive(Clone, Debug)]
-pub struct DeclInfo {
-    pub key: Vec<u8>,
-    pub val: Vec<u8>,
+pub struct DeclInfo<'a> {
+    pub key: Cow<'a, [u8]>,
+    pub val: Cow<'a, [u8]>,
+}
+
+/// Fast check for whether any two declarations share a key.
+pub fn has_duplicate_keys(decls: &[DeclInfo<'_>]) -> bool {
+    let n = decls.len();
+    if n <= 1 {
+        return false;
+    }
+    if n <= 8 {
+        for i in 0..n {
+            let ki = decls[i].key.as_ref();
+            for j in i + 1..n {
+                if ki == decls[j].key.as_ref() {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    true
 }
 
 /// planDrops decides which declarations of one rule body are redundant.
-pub fn plan_drops(decls: &[DeclInfo], ctx: MinCtx) -> Vec<bool> {
+pub fn plan_drops(decls: &[DeclInfo<'_>], ctx: MinCtx) -> Vec<bool> {
     let mut drop = vec![false; decls.len()];
+    if !has_duplicate_keys(decls) {
+        return drop;
+    }
     let mut last: HashMap<&[u8], usize> = HashMap::with_capacity(decls.len());
     for (j, d) in decls.iter().enumerate() {
-        let Some(&i) = last.get(d.key.as_slice()) else {
-            last.insert(&d.key, j);
+        let Some(&i) = last.get(d.key.as_ref()) else {
+            last.insert(d.key.as_ref(), j);
             continue;
         };
         let (prev_core, mut prev_imp) = split_important(&decls[i].val);
@@ -83,16 +117,16 @@ pub fn plan_drops(decls: &[DeclInfo], ctx: MinCtx) -> Vec<bool> {
             continue;
         }
         if !values_foldable(&d.key, prev_core, core) || related_between(decls, &drop, i, j) {
-            last.insert(&d.key, j);
+            last.insert(d.key.as_ref(), j);
             continue;
         }
         drop[i] = true;
-        last.insert(&d.key, j);
+        last.insert(d.key.as_ref(), j);
     }
     drop
 }
 
-fn related_between(decls: &[DeclInfo], drop: &[bool], i: usize, j: usize) -> bool {
+fn related_between(decls: &[DeclInfo<'_>], drop: &[bool], i: usize, j: usize) -> bool {
     (i + 1..j).any(|k| !drop[k] && props_related(&decls[k].key, &decls[j].key))
 }
 
@@ -168,8 +202,23 @@ fn is_val_sep(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'\n' | b'\r' | b',' | b'/')
 }
 
+#[derive(PartialEq, Eq)]
+enum TokenShape<'a> {
+    Empty,
+    Lit,
+    Hex,
+    Pfx,
+    ColorLegacy,
+    Zero,
+    Num,
+    Len,
+    Kw,
+    Fn(Cow<'a, [u8]>),
+    Dim(Cow<'a, [u8]>),
+}
+
 /// valueShape reduces a value to a signature of its top-level tokens.
-fn value_shape(val: &[u8]) -> (Vec<Vec<u8>>, bool, bool) {
+fn value_shape(val: &[u8]) -> (Vec<TokenShape<'_>>, bool, bool) {
     let mut sig = Vec::new();
     let (mut prefixed, mut has_keyword) = (false, false);
     let n = val.len();
@@ -216,7 +265,7 @@ fn value_shape(val: &[u8]) -> (Vec<Vec<u8>>, bool, bool) {
         if pfx {
             prefixed = true;
         }
-        if kind == b"kw" {
+        if kind == TokenShape::Kw {
             has_keyword = true;
         }
         sig.push(kind);
@@ -224,46 +273,44 @@ fn value_shape(val: &[u8]) -> (Vec<Vec<u8>>, bool, bool) {
     (sig, prefixed, has_keyword)
 }
 
-fn shapes_compatible(a: &[u8], b: &[u8]) -> bool {
+fn shapes_compatible(a: &TokenShape<'_>, b: &TokenShape<'_>) -> bool {
     if a == b {
         return true;
     }
-    if a == b"zero" {
-        return b == b"len" || b == b"num";
+    if *a == TokenShape::Zero {
+        return *b == TokenShape::Len || *b == TokenShape::Num;
     }
-    if b == b"zero" {
-        return a == b"len" || a == b"num";
+    if *b == TokenShape::Zero {
+        return *a == TokenShape::Len || *a == TokenShape::Num;
     }
     false
 }
 
-fn token_shape(tok: &[u8]) -> (Vec<u8>, bool) {
-    let lower = to_lower(tok);
+fn token_shape(tok: &[u8]) -> (TokenShape<'_>, bool) {
     if tok.is_empty() {
-        return (Vec::new(), false);
+        return (TokenShape::Empty, false);
     }
     if tok[0] == 0 || tok[0] == b'"' || tok[0] == b'\'' {
-        return (b"lit".to_vec(), false);
+        return (TokenShape::Lit, false);
     }
     if tok[0] == b'#' {
-        return (b"hex".to_vec(), false);
+        return (TokenShape::Hex, false);
     }
+    let lower = to_lower(tok);
     if lower.starts_with(b"url(") {
-        return (b"lit".to_vec(), false);
+        return (TokenShape::Lit, false);
     }
     if tok.len() > 2 && tok[0] == b'-' && tok[1] != b'-' && strip_vendor_prefix(&lower) != &*lower {
-        return (b"pfx".to_vec(), true);
+        return (TokenShape::Pfx, true);
     }
     if let Some(open) = find_byte(tok, b'(')
         && open > 0
     {
         let name = to_lower(&tok[..open]);
         if matches!(&*name, b"rgb" | b"rgba" | b"hsl" | b"hsla") {
-            return (b"color-legacy".to_vec(), false);
+            return (TokenShape::ColorLegacy, false);
         }
-        let mut k = b"fn:".to_vec();
-        k.extend_from_slice(&name);
-        return (k, false);
+        return (TokenShape::Fn(name), false);
     }
     let mut k = 0;
     if k < tok.len() && (tok[k] == b'+' || tok[k] == b'-') {
@@ -278,18 +325,16 @@ fn token_shape(tok: &[u8]) -> (Vec<u8>, bool) {
         let unit = to_lower(&tok[k..]);
         if unit.is_empty() {
             if trim_set(&lower, b"+-0.").is_empty() {
-                return (b"zero".to_vec(), false);
+                return (TokenShape::Zero, false);
             }
-            return (b"num".to_vec(), false);
+            return (TokenShape::Num, false);
         }
         if LEGACY_LENGTH_UNITS.contains(&&*unit) {
-            return (b"len".to_vec(), false);
+            return (TokenShape::Len, false);
         }
-        let mut k = b"dim:".to_vec();
-        k.extend_from_slice(&unit);
-        return (k, false);
+        return (TokenShape::Dim(unit), false);
     }
-    (b"kw".to_vec(), false)
+    (TokenShape::Kw, false)
 }
 
 const OLD_KEYWORDS: &[&[u8]] = &[
@@ -395,7 +440,7 @@ fn dedupe_leaf_preserving(items: &[CssItem<'_>], ctx: MinCtx, out: &mut Vec<u8>)
         closed: bool,
     }
     let mut segs = Vec::with_capacity(items.len());
-    let mut decls = Vec::new();
+    let mut decls: Vec<DeclInfo<'_>> = Vec::new();
     let mut decl_at = Vec::new();
     for (i, it) in items.iter().enumerate() {
         let (prefix, core) = split_leading_trivia(it.head);
@@ -407,16 +452,40 @@ fn dedupe_leaf_preserving(items: &[CssItem<'_>], ctx: MinCtx, out: &mut Vec<u8>)
         if core.starts_with(b"@") {
             continue;
         }
-        let stripped = strip_css_comments(core);
-        let (prop, val, ok) = parse_decl(&stripped);
-        if !ok || prop.is_empty() {
-            continue;
+        match strip_css_comments(core) {
+            Cow::Borrowed(s) => {
+                let (prop, val, ok) = parse_decl(s);
+                if !ok || prop.is_empty() {
+                    continue;
+                }
+                decls.push(DeclInfo {
+                    key: decl_key(prop),
+                    val: Cow::Borrowed(val),
+                });
+                decl_at.push(i);
+            }
+            Cow::Owned(s) => {
+                let (prop, val, ok) = parse_decl(&s);
+                if !ok || prop.is_empty() {
+                    continue;
+                }
+                decls.push(DeclInfo {
+                    key: Cow::Owned(decl_key(prop).into_owned()),
+                    val: Cow::Owned(val.to_vec()),
+                });
+                decl_at.push(i);
+            }
         }
-        decls.push(DeclInfo {
-            key: decl_key(prop),
-            val: val.to_vec(),
-        });
-        decl_at.push(i);
+    }
+    if !has_duplicate_keys(&decls) {
+        for sg in &segs {
+            out.extend_from_slice(sg.prefix);
+            out.extend_from_slice(sg.core);
+            if sg.closed {
+                out.push(b';');
+            }
+        }
+        return;
     }
     let drop = plan_drops(&decls, ctx);
     let mut dropped = vec![false; segs.len()];

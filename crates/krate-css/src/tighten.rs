@@ -9,10 +9,14 @@ use crate::scan::is_ident_byte;
 
 const SELECTOR_ARG_FUNCS: &[&[u8]] = &[b"is", b"where", b"not", b"has", b"matches", b"any"];
 
-fn trim_out(b: &mut Vec<u8>) {
-    while b.last() == Some(&b' ') {
+fn trim_out_from(b: &mut Vec<u8>, start: usize) {
+    while b.len() > start && b.last() == Some(&b' ') {
         b.pop();
     }
+}
+
+fn trim_out(b: &mut Vec<u8>) {
+    trim_out_from(b, 0);
 }
 
 fn skip_spaces(s: &[u8], mut i: usize) -> usize {
@@ -24,8 +28,15 @@ fn skip_spaces(s: &[u8], mut i: usize) -> usize {
 
 /// tightenSelector removes the optional spaces of a selector list.
 pub fn tighten_selector(sel: &[u8]) -> Vec<u8> {
-    let sel = trim_space(sel);
     let mut b = Vec::with_capacity(sel.len());
+    tighten_selector_into(sel, &mut b);
+    b
+}
+
+/// Appends the tightened selector list into `b`.
+pub fn tighten_selector_into(sel: &[u8], b: &mut Vec<u8>) {
+    let sel = trim_space(sel);
+    let start = b.len();
     let n = sel.len();
     let mut stack: Vec<bool> = Vec::new();
     let mut allow = true;
@@ -61,7 +72,7 @@ pub fn tighten_selector(sel: &[u8]) -> Vec<u8> {
             i = skip_spaces(sel, i + 1);
             pending = b"";
         } else if c == b')' {
-            trim_out(&mut b);
+            trim_out_from(b, start);
             if let Some(a) = stack.pop() {
                 allow = a;
             }
@@ -69,7 +80,7 @@ pub fn tighten_selector(sel: &[u8]) -> Vec<u8> {
             i += 1;
             pending = b"";
         } else if c == b',' || ((c == b'>' || c == b'+' || c == b'~') && allow) {
-            trim_out(&mut b);
+            trim_out_from(b, start);
             b.push(c);
             i = skip_spaces(sel, i + 1);
             pending = b"";
@@ -87,21 +98,31 @@ pub fn tighten_selector(sel: &[u8]) -> Vec<u8> {
             pending = b"";
         }
     }
-    b
 }
 
 /// tightenAtPrelude removes optional spaces from @media, @supports,
 /// @container and @layer preludes.
 pub fn tighten_at_prelude(head: &[u8]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(head.len());
+    tighten_at_prelude_into(head, &mut b);
+    b
+}
+
+/// Appends the tightened at-rule prelude into `b`.
+pub fn tighten_at_prelude_into(head: &[u8], b: &mut Vec<u8>) {
     let head = trim_space(head);
-    match prelude_at_name(head).as_slice() {
+    match prelude_at_name(head).as_ref() {
         b"media" | b"supports" | b"container" | b"layer" => {}
-        _ => return head.to_vec(),
+        _ => {
+            b.extend_from_slice(head);
+            return;
+        }
     }
     if contains(head, b"selector(") || contains(head, b"style(") {
-        return head.to_vec();
+        b.extend_from_slice(head);
+        return;
     }
-    let mut b = Vec::with_capacity(head.len());
+    let start = b.len();
     let n = head.len();
     let mut depth = 0i64;
     let mut i = 0;
@@ -124,17 +145,17 @@ pub fn tighten_at_prelude(head: &[u8]) -> Vec<u8> {
                 if depth > 0 {
                     depth -= 1;
                 }
-                trim_out(&mut b);
+                trim_out_from(b, start);
                 b.push(c);
                 i += 1;
             }
             b',' => {
-                trim_out(&mut b);
+                trim_out_from(b, start);
                 b.push(c);
                 i = skip_spaces(head, i + 1);
             }
             b':' if depth > 0 => {
-                trim_out(&mut b);
+                trim_out_from(b, start);
                 b.push(c);
                 i = skip_spaces(head, i + 1);
             }
@@ -144,7 +165,6 @@ pub fn tighten_at_prelude(head: &[u8]) -> Vec<u8> {
             }
         }
     }
-    b
 }
 
 /// tightenHead minifies an at-rule prelude or a selector list.
@@ -153,6 +173,15 @@ pub fn tighten_head(head: &[u8]) -> Vec<u8> {
         return tighten_at_prelude(head);
     }
     tighten_selector(head)
+}
+
+/// Appends the tightened at-rule prelude or selector list into `b`.
+pub fn tighten_head_into(head: &[u8], b: &mut Vec<u8>) {
+    if trim_space(head).starts_with(b"@") {
+        tighten_at_prelude_into(head, b);
+    } else {
+        tighten_selector_into(head, b);
+    }
 }
 
 /// tightenValueSpaces removes optional spaces from a declaration value.

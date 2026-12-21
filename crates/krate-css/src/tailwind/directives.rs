@@ -88,10 +88,10 @@ impl TailwindDirectives {
         }
     }
 
-    fn handle(&mut self, r: &CssAtRule, base_dir: &str) {
-        match r.name.as_str() {
+    fn handle(&mut self, r: &CssAtRule<'_>, base_dir: &str) {
+        match r.name.as_ref() {
             "import" => {
-                let Some(m) = TAILWIND_IMPORT_RE.captures(&r.prelude) else {
+                let Some(m) = TAILWIND_IMPORT_RE.captures(r.prelude) else {
                     return;
                 };
                 self.imported = true;
@@ -239,7 +239,7 @@ impl TailwindDirectives {
         ));
     }
 
-    fn handle_utility(&mut self, r: &CssAtRule) {
+    fn handle_utility(&mut self, r: &CssAtRule<'_>) {
         let name = r.prelude.trim().to_string();
         if !r.has_body || name.is_empty() {
             self.warn(format!(
@@ -270,7 +270,7 @@ impl TailwindDirectives {
         self.utilities.insert(name, body);
     }
 
-    fn handle_custom_variant(&mut self, r: &CssAtRule) {
+    fn handle_custom_variant(&mut self, r: &CssAtRule<'_>) {
         let pre = r.prelude.trim();
         let (name, sel_part) = match pre.split_once(' ') {
             Some((n, s)) => (n, Some(s)),
@@ -409,19 +409,18 @@ impl TailwindDirectives {
 }
 
 /// topLevelVariantDefines: a top-level `@variant` that defines a variant.
-pub fn top_level_variant_defines(r: &CssAtRule) -> bool {
+pub fn top_level_variant_defines(r: &CssAtRule<'_>) -> bool {
     !r.has_body || r.body.contains("@slot")
 }
 
-fn slot_variant_template(body: &str) -> Option<String> {
+fn slot_variant_template(mut body: &str) -> Option<String> {
     let mut heads: Vec<String> = Vec::new();
-    let mut body = body.to_string();
     loop {
-        let (_, nested) = split_css_body(&body);
+        let (_, nested) = split_css_body(body);
         if nested.len() != 1 {
             return None;
         }
-        let n = &nested[0];
+        let n = nested[0];
         let i = n.find('{')?;
         if i == 0 || !n.ends_with('}') {
             return None;
@@ -435,7 +434,7 @@ fn slot_variant_template(body: &str) -> Option<String> {
             return None;
         }
         heads.push(head);
-        body = n[i + 1..n.len() - 1].trim().to_string();
+        body = n[i + 1..n.len() - 1].trim();
         if body == "@slot;" || body == "@slot" {
             return Some(heads.join(VARIANT_CHAIN_SEP));
         }
@@ -452,10 +451,10 @@ pub fn strip_tailwind_directives(css_text: &str) -> String {
     let mut out = String::with_capacity(css_text.len());
     let mut last = 0;
     for r in top_level_at_rules(&css_text) {
-        let drop = match r.name.as_str() {
+        let drop = match r.name.as_ref() {
             "theme" | "utility" | "custom-variant" | "config" | "plugin" | "source" => true,
             "variant" => top_level_variant_defines(&r),
-            "import" => TAILWIND_IMPORT_RE.is_match(&r.prelude),
+            "import" => TAILWIND_IMPORT_RE.is_match(r.prelude),
             _ => false,
         };
         if !drop {
