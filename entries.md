@@ -59,6 +59,45 @@ a shared host; peak is `memory.peak`, which includes page cache.
   does, and was tested against a stub, not a live Redis. Native and
   JavaScript post-quantum speed has not been measured.
 
+## Rust Next.js migration follow-up on eleven sites · 21 December 2026
+
+- Repeated the seven-site cohort from `582e3153` on macOS arm64 and
+  added a research profile, a loan calculator, an Italian study app
+  and a multilingual recipe site. At `91b3a83c`, the built-in
+  `migrate nextjs . --json --apply --force --verify` passed on 11/11
+  disposable copies. The earlier seven moved from 4/7 to 7/7. The same
+  compiler binary handled all eleven with local Krate dependencies.
+  No hand edits to migrated sites. All eleven dry runs and rollbacks
+  preserved the source file sets and hashes outside the backup directory.
+- The directory site now keeps its server data out of the browser
+  dependency graph and emits two static GET responses. The conference
+  site builds both 1200 × 630 previews and supports motion hooks. The
+  invitation keeps its async provider, lazy locale modules and cookie
+  context. Probed the sidecar in-process with English, Indonesian and
+  English requests. Two suspended islands still need JS for content.
+- The new sample caught forwarded page exports and missing parent
+  parameters, metadata and path context on prerendered pages. A language
+  switch now opens the translated recipe. Three RSS feeds and both
+  directory endpoints matched the Next.js bytes. Static handlers run
+  once per generated path and again on matching development requests.
+- Offline Chromium checked 49 HTML routes at 1366 × 850 and 390 × 850.
+  Status, title, normalized visible text and ordered link destinations
+  matched on 92/98 ordinary comparisons. The other six (TinyTinker home,
+  timestamp and glitch text) matched in separate fixed clock and random
+  runs. Krate passed 42/42 main interactions and four extra wheel checks
+  with no uncaught page errors. Screenshots still differ, particularly
+  with offline fonts and animations. External images and services were
+  blocked. No clean registry installation or live deployment was tested.
+- The checker now treats a title over 60 characters as a warning by
+  default. Missing titles remain errors and explicit rule overrides
+  take priority. The 300 warnings include SEO and accessibility findings.
+  The original timestamp hydration error and the resistor range issue
+  shared by both versions remain outside the migration changes.
+- Rechecked 633 pinned source files and 219,956 dependency files against
+  5,088 YARA rules. No detections. Lifecycle scripts were disabled at
+  installation. Site builds ran with denied networking and restricted
+  file access. Keep external applications and scan data out of this tree.
+
 ## Rust Next.js migrations on seven more sites · 21 December 2026
 
 - Compared seven pinned projects on macOS arm64 with the built-in Next.js
