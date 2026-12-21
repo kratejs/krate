@@ -3,8 +3,6 @@
 
 use super::util::{go_re, quote_meta, re};
 
-re!(HTML_CLOSE, r"(?s)</html\s*>");
-re!(BODY_CLOSE, r"(?s)</body\s*>");
 re!(
     SUPPRESS_HYDRATION,
     r"\s+suppressHydrationWarning(?:=\{\s*(?:true|false)\s*\})?"
@@ -18,74 +16,102 @@ pub(crate) fn parses(src: &str) -> bool {
     !super::util::parse_failed(&ret)
 }
 
-/// Finds the start tag `<name ...>` and returns its bounds and attribute
-/// text. Braces, strings and template literals are skipped.
-pub(crate) fn open_tag(src: &str, name: &str) -> Option<(usize, usize, String)> {
-    let re = go_re(&format!(r"<{name}\b"));
-    let loc = re.find(src)?;
-    let b = src.as_bytes();
-    let mut depth = 0i32;
-    let mut quote = 0u8;
-    let mut i = loc.end();
-    while i < b.len() {
-        let c = b[i];
-        if quote != 0 {
-            if c == b'\\' {
-                i += 1;
-            } else if c == quote {
-                quote = 0;
-            }
-        } else if c == b'"' || c == b'\'' || c == b'`' {
-            quote = c;
-        } else if c == b'{' {
-            depth += 1;
-        } else if c == b'}' {
-            depth -= 1;
-        } else if c == b'>' && depth == 0 {
-            let attrs = src[loc.end()..i].trim();
-            let attrs = attrs.strip_suffix('/').unwrap_or(attrs).trim().to_string();
-            return Some((loc.start(), i + 1, attrs));
-        }
-        i += 1;
-    }
-    None
-}
-
-/// Removes the Next.js root `<html>`/`<body>` wrappers; their attributes move
-/// into the layout's `<Head>` as `<html>` and `<body>` elements.
+/// Only edit JSX tags belonging to the root document. A string or comment
+/// mentioning `<html>` is not part of the shell.
 pub(crate) fn strip_document_shell(src: &str) -> Option<String> {
-    if !src.contains("<html") && !src.contains("<body") {
+    use oxc_ast::{
+        AstKind,
+        ast::{JSXChild, JSXElement, JSXElementName},
+    };
+    if !src.contains("<html") {
         return None;
     }
-    let mut out = src.to_string();
-    let mut attr_tags: Vec<String> = Vec::new();
-    if let Some((bs, be, attrs)) = open_tag(&out, "body") {
-        let attrs = SUPPRESS_HYDRATION
-            .replace_all(&format!(" {attrs}"), "")
-            .trim()
-            .to_string();
-        if !attrs.is_empty() {
-            attr_tags.push(format!("<body {attrs} />"));
+    let alloc = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&alloc, src, oxc_span::SourceType::tsx()).parse();
+    if super::util::parse_failed(&parsed) {
+        return None;
+    }
+    let model = oxc_semantic::SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(&parsed.program)
+        .semantic;
+    let named = |el: &JSXElement<'_>, name: &str| matches!(&el.opening_element.name, JSXElementName::Identifier(id) if id.name == name);
+    let mut roots = model.nodes().iter().filter_map(|node| match node.kind() {
+        AstKind::JSXElement(el) if named(el, "html") => Some(el),
+        _ => None,
+    });
+    let root = roots.next()?;
+    if roots.next().is_some() {
+        return None;
+    }
+    let mut attrs = String::new();
+    let mut collect = |el: &JSXElement<'_>, name: &str| {
+        let start = el.opening_element.span;
+        let text = &src[start.start as usize + 1 + name.len()..start.end as usize - 1];
+        let text = SUPPRESS_HYDRATION.replace_all(text, "");
+        if !text.trim().is_empty() {
+            attrs.push_str(&format!("<{name} {} />", text.trim()));
         }
-        out = format!("{}{}", &out[..bs], &out[be..]);
-        out = BODY_CLOSE.replace_all(&out, "").into_owned();
-    }
-    let (hs, he, hattrs) = open_tag(&out, "html")?;
-    let hattrs = SUPPRESS_HYDRATION
-        .replace_all(&format!(" {hattrs}"), "")
-        .trim()
-        .to_string();
-    if !hattrs.is_empty() {
-        attr_tags.insert(0, format!("<html {hattrs} />"));
-    }
-    let open = if attr_tags.is_empty() {
-        "<>".to_string()
-    } else {
-        format!("<><Head>{}</Head>", attr_tags.concat())
     };
-    out = format!("{}{}{}", &out[..hs], open, &out[he..]);
-    out = HTML_CLOSE.replace_all(&out, "</>").into_owned();
+    let mut edits = Vec::new();
+    collect(root, "html");
+    let mut body = false;
+    for child in &root.children {
+        let JSXChild::Element(el) = child else {
+            continue;
+        };
+        if named(el, "body") {
+            if body {
+                return None;
+            }
+            body = true;
+            collect(el, "body");
+            edits.push((el.opening_element.span, String::new()));
+            edits.push((el.closing_element.as_ref()?.span, String::new()));
+        } else if named(el, "head") {
+            if !el.opening_element.attributes.is_empty() {
+                return None;
+            }
+            if let Some(close) = &el.closing_element {
+                edits.push((el.opening_element.span, "<Head>".into()));
+                edits.push((close.span, "</Head>".into()));
+            } else {
+                edits.push((el.span, String::new()));
+            }
+        }
+    }
+    let open = if attrs.is_empty() {
+        "<>".to_owned()
+    } else {
+        format!("<><Head>{attrs}</Head>")
+    };
+    edits.push((root.opening_element.span, open));
+    edits.push((root.closing_element.as_ref()?.span, "</>".into()));
+    edits.sort_by_key(|(span, _)| std::cmp::Reverse(span.start));
+    let mut out = src.to_owned();
+    for (span, replacement) in edits {
+        out.replace_range(span.start as usize..span.end as usize, &replacement);
+    }
     parses(&out).then_some(out)
+}
+
+#[test]
+fn document_shell_keeps_comments_literals_and_nested_content() {
+    let src = r#"const sample = "<body>sample</body>";
+export default function Layout({children}) {
+    // CSS variables live on <html>
+    return <html lang="en"><head /><body className={main} suppressHydrationWarning>{children}<Script async src="/count.js" /></body></html>;
+}"#;
+    let out = strip_document_shell(src).unwrap();
+    assert!(out.contains(r#""<body>sample</body>""#));
+    assert!(out.contains("// CSS variables live on <html>"));
+    assert!(out.contains(r#"<Head><html lang="en" /><body className={main} /></Head>{children}<Script async src="/count.js" />"#), "{out}");
+    let head = strip_document_shell(
+        "const layout = <html><head><title>Hello</title></head><body>{page}</body></html>",
+    )
+    .unwrap();
+    assert!(head.contains("<Head><title>Hello</title></Head>{page}"));
+    assert!(strip_document_shell("const sample = '<html></html>';").is_none());
 }
 
 re!(CATCH_ALL_SEGMENT, r"\[\[?\.\.\.([A-Za-z_$][\w$]*)\]\]?");
