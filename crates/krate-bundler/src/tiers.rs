@@ -197,6 +197,7 @@ impl TierAnalyzer {
         let mut files = self.file_cache.write().expect("file_cache");
         let mut tiers = self.tiers.write().expect("tiers");
         let mut server_only = self.server_only_module.write().expect("server_only_module");
+        let mut markers = self.server_marker.write().expect("server_marker");
         let mut generated = self
             .generated
             .as_ref()
@@ -206,6 +207,7 @@ impl TierAnalyzer {
             files.remove(p);
             tiers.remove(p);
             server_only.remove(p);
+            markers.remove(p);
             if let Some(g) = &mut generated {
                 g.remove(p);
             }
@@ -865,5 +867,9 @@ fn server_markers_follow_only_static_value_edges_up_to_client_boundaries() {
             expected,
             "{source}"
         );
+        let path = entry.to_str().unwrap();
+        tiers.release(std::iter::once(path));
+        assert!(!tiers.server_marker.read().unwrap().contains_key(path));
+        assert_eq!(tiers.reaches_server_marker(path), expected, "{source}");
     }
 }
