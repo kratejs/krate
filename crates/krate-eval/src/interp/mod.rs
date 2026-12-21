@@ -97,6 +97,7 @@ pub(crate) enum Hint {
 /// [`Evaluator::link`] to the exports of the linked module.
 pub struct Evaluator<'a, 's> {
     pub(crate) ctx: &'s EvalContext,
+    arena: Option<&'a oxc_allocator::Allocator>,
     page_prototypes: Option<crate::value::PagePrototypes<'a>>,
     instantiated: bool,
     modules: Vec<ModuleRec<'a, 's>>,
@@ -144,6 +145,7 @@ impl<'a, 's> Evaluator<'a, 's> {
     pub fn new(ctx: &'s EvalContext, semantic: &'s Semantic<'a>) -> Self {
         let mut ev = Self {
             ctx,
+            arena: None,
             page_prototypes: None,
             instantiated: false,
             modules: Vec::new(),
@@ -171,6 +173,57 @@ impl<'a, 's> Evaluator<'a, 's> {
         let mut evaluator = Self::new(ctx, semantic);
         evaluator.page_prototypes = Some(Default::default());
         evaluator
+    }
+
+    /// A temporary compiler realm backed by the page's oxc bump arena for
+    /// evaluated strings.
+    pub fn for_page_in(
+        ctx: &'s EvalContext,
+        semantic: &'s Semantic<'a>,
+        arena: &'a oxc_allocator::Allocator,
+    ) -> Self {
+        let mut evaluator = Self::for_page(ctx, semantic);
+        evaluator.arena = Some(arena);
+        evaluator
+    }
+
+    #[inline]
+    pub(crate) fn alloc_str(&self, s: &str) -> JsStr<'a> {
+        if s.is_empty() {
+            return JsStr::Borrowed("");
+        }
+        if let Some(a) = self.arena {
+            JsStr::Borrowed(a.alloc_str(s))
+        } else {
+            JsStr::Shared(Rc::from(s))
+        }
+    }
+
+    #[inline]
+    pub(crate) fn alloc_usize(&self, i: usize) -> JsStr<'a> {
+        if let Some(s) = JsStr::small_index(i) {
+            return s;
+        }
+        let mut buf = [0u8; 20];
+        let mut n = i;
+        let mut pos = buf.len();
+        while n > 0 {
+            pos -= 1;
+            buf[pos] = b'0' + (n % 10) as u8;
+            n /= 10;
+        }
+        let s = std::str::from_utf8(&buf[pos..]).unwrap_or("");
+        self.alloc_str(s)
+    }
+
+    #[inline]
+    pub(crate) fn alloc_number_str(&self, n: f64) -> JsStr<'a> {
+        if n.fract() == 0.0 && (0.0..256.0).contains(&n) {
+            if let Some(s) = JsStr::small_index(n as usize) {
+                return s;
+            }
+        }
+        self.alloc_str(&to_js_string(n))
     }
 
     /// Adds a module to the realm. Build its `Semantic` with
@@ -306,7 +359,7 @@ impl<'a, 's> Evaluator<'a, 's> {
     /// The outcome's value is `undefined`.
     pub fn set_property(&mut self, object: &Value<'a>, key: &str, value: Value<'a>) -> Outcome<'a> {
         self.reset();
-        let key = JsStr::from(key.to_owned());
+        let key = self.alloc_str(key);
         Outcome::from_result(self.set(object, &key, value).map(|()| Value::Undefined))
     }
 
@@ -352,7 +405,7 @@ impl<'a, 's> Evaluator<'a, 's> {
     /// Reads a property with full JavaScript semantics (getters run).
     pub fn get_property(&mut self, object: &Value<'a>, key: &str) -> Outcome<'a> {
         self.reset();
-        let key = JsStr::from(key.to_owned());
+        let key = self.alloc_str(key);
         Outcome::from_result(self.get(object, &key))
     }
 
@@ -390,7 +443,8 @@ impl<'a, 's> Evaluator<'a, 's> {
         {
             let mut d = o.borrow_mut();
             for (k, v) in entries {
-                d.props.insert(JsStr::from(k), Prop::data(v));
+                let k = self.alloc_str(&k);
+                d.props.insert(k, Prop::data(v));
             }
         }
         Value::Object(o)
@@ -408,11 +462,13 @@ impl<'a, 's> Evaluator<'a, 's> {
         {
             let mut d = o.borrow_mut();
             for (k, v) in data {
-                d.props.insert(JsStr::from(k), Prop::data(v));
+                let k = self.alloc_str(&k);
+                d.props.insert(k, Prop::data(v));
             }
             for (k, get) in getters {
+                let k = self.alloc_str(&k);
                 d.props.insert(
-                    JsStr::from(k),
+                    k,
                     Prop {
                         slot: crate::value::Slot::Accessor {
                             get: Some(get),
@@ -443,7 +499,8 @@ impl<'a, 's> Evaluator<'a, 's> {
         {
             let mut d = o.borrow_mut();
             for (k, v) in entries {
-                d.props.insert(JsStr::from(k), Prop::data(v));
+                let k = self.alloc_str(&k);
+                d.props.insert(k, Prop::data(v));
             }
         }
         Value::Object(o)
@@ -571,7 +628,7 @@ impl<'a, 's> Evaluator<'a, 's> {
     pub(crate) fn new_string(&mut self, s: String) -> R<'a> {
         self.check_string_len(s.len())?;
         self.charge(s.len())?;
-        Ok(Value::String(JsStr::from(s)))
+        Ok(Value::String(self.alloc_str(&s)))
     }
 
     // Purity tracking for callbacks with implementation-defined call order.
@@ -880,8 +937,8 @@ impl<'a, 's> Evaluator<'a, 's> {
             Value::Null => builtins::key("null"),
             Value::Bool(true) => builtins::key("true"),
             Value::Bool(false) => builtins::key("false"),
-            Value::Number(n) => JsStr::from(to_js_string(*n)),
-            Value::BigInt(b) => JsStr::from(b.to_string()),
+            Value::Number(n) => self.alloc_number_str(*n),
+            Value::BigInt(b) => self.alloc_str(&b.to_string()),
             Value::Unknown => return Err(self.decline("unknown value")),
             _ => {
                 let p = self.to_primitive(v, Hint::String)?;
@@ -893,7 +950,7 @@ impl<'a, 's> Evaluator<'a, 's> {
     pub(crate) fn to_property_key(&mut self, v: &Value<'a>) -> R<'a, JsStr<'a>> {
         match v {
             Value::String(s) => Ok(s.clone()),
-            Value::Number(n) => Ok(JsStr::from(to_js_string(*n))),
+            Value::Number(n) => Ok(self.alloc_number_str(*n)),
             _ => {
                 let p = self.to_primitive(v, Hint::String)?;
                 self.to_string(&p)
@@ -1280,7 +1337,7 @@ impl<'a, 's> Evaluator<'a, 's> {
             ObjectKind::Array(items) => {
                 for (i, it) in items.iter().enumerate() {
                     if it.is_some() {
-                        out.push(JsStr::from(i.to_string()));
+                        out.push(self.alloc_usize(i));
                     }
                 }
             }

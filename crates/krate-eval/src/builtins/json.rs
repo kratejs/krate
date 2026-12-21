@@ -366,7 +366,7 @@ fn serialize_array<'a>(
     };
     let mut parts = Vec::new();
     for i in 0..len {
-        let k = JsStr::from(i.to_string());
+        let k = ev.alloc_usize(i);
         let el = ev.get(v, &k)?;
         if let Some(text) = serialize(ev, st, v, k, el)? {
             parts.push(text);

@@ -22,9 +22,7 @@ fn require_object<'a>(ev: &mut Evaluator<'a, '_>, v: &Value<'a>) -> R<'a, Obj<'a
 fn enumerable_keys<'a>(ev: &mut Evaluator<'a, '_>, v: &Value<'a>) -> R<'a, Vec<JsStr<'a>>> {
     match v {
         Value::Object(o) => ev.own_keys(o, true),
-        Value::String(s) => Ok((0..utf16_len(s))
-            .map(|i| JsStr::from(i.to_string()))
-            .collect()),
+        Value::String(s) => Ok((0..utf16_len(s)).map(|i| ev.alloc_usize(i)).collect()),
         Value::Number(_) | Value::Bool(_) | Value::BigInt(_) => Ok(Vec::new()),
         Value::Undefined | Value::Null => Err(ev.type_error()),
         Value::Unknown => Err(ev.decline("unknown value")),
@@ -247,7 +245,7 @@ pub(crate) fn call<'a>(
                 Value::Object(o) => ev.own_keys(o, false)?,
                 Value::String(s) => {
                     let mut ks: Vec<JsStr<'a>> = (0..utf16_len(s))
-                        .map(|i| JsStr::from(i.to_string()))
+                        .map(|i| ev.alloc_usize(i))
                         .collect();
                     ks.push(key("length"));
                     ks

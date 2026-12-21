@@ -446,7 +446,8 @@ pub(crate) fn call<'a>(
                 }
                 ev.charge(length as usize)?;
                 for i in 0..length as usize {
-                    let v = ev.get(&a0, &JsStr::from(i.to_string()))?;
+                    let k = ev.alloc_usize(i);
+                    let v = ev.get(&a0, &k)?;
                     let v = if matches!(map, Value::Undefined) {
                         v
                     } else {

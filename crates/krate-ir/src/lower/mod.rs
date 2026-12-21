@@ -285,7 +285,7 @@ impl<'a, 'm> Lowerer<'a, 'm> {
             .iter()
             .map(|m| m.module_level_calls().clone())
             .collect();
-        let mut evaluator = Evaluator::for_page(&ctx.eval, &modules[0].semantic);
+        let mut evaluator = Evaluator::for_page_in(&ctx.eval, &modules[0].semantic, alloc);
         for m in &modules[1..] {
             evaluator.add_module(&m.semantic);
         }

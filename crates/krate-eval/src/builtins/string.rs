@@ -425,15 +425,15 @@ fn proto_method<'a>(
             };
             ev.new_string(out)
         }
-        Native::StrTrim => Ok(Value::String(JsStr::from(
-            s.trim_matches(is_js_whitespace).to_owned(),
-        ))),
-        Native::StrTrimStart => Ok(Value::String(JsStr::from(
-            s.trim_start_matches(is_js_whitespace).to_owned(),
-        ))),
-        Native::StrTrimEnd => Ok(Value::String(JsStr::from(
-            s.trim_end_matches(is_js_whitespace).to_owned(),
-        ))),
+        Native::StrTrim => Ok(Value::String(
+            ev.alloc_str(s.trim_matches(is_js_whitespace)),
+        )),
+        Native::StrTrimStart => Ok(Value::String(
+            ev.alloc_str(s.trim_start_matches(is_js_whitespace)),
+        )),
+        Native::StrTrimEnd => Ok(Value::String(
+            ev.alloc_str(s.trim_end_matches(is_js_whitespace)),
+        )),
         _ => Err(ev.decline("unimplemented builtin")),
     }
 }

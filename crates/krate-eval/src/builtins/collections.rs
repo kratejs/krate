@@ -4,7 +4,7 @@ use super::{Intrinsic, Native, arg, key};
 use crate::interp::{Evaluator, R};
 use crate::value::{Collection, IterKind, IterState, KeyRepr, Obj, ObjectKind, Value};
 
-fn key_of<'a>(ev: &mut Evaluator<'a, '_>, v: &Value<'a>) -> R<'a, KeyRepr> {
+fn key_of<'a>(ev: &mut Evaluator<'a, '_>, v: &Value<'a>) -> R<'a, KeyRepr<'a>> {
     match KeyRepr::of(v) {
         Some(k) => Ok(k),
         None => Err(ev.decline("unknown key")),
