@@ -375,11 +375,9 @@ function krateSsrTarget({ id, name, fixture, impl, sidecar }) {
 
 /**
  * SSR page-throughput targets: a streaming page rendering one runtime-tier
- * component, in TSX (Node SSR sidecar, node and bun) vs Go (compiled Go host,
- * no Node renderer).
+ * TSX component on the Node or Bun SSR sidecar.
  */
 export const SSR_FRAMEWORKS = [
   krateSsrTarget({ id: 'krate-ssr-tsx-node', name: 'Krate - runtime TSX / node', fixture: 'krate-ssr-tsx', impl: 'tsx', sidecar: 'node' }),
   krateSsrTarget({ id: 'krate-ssr-tsx-bun', name: 'Krate - runtime TSX / bun', fixture: 'krate-ssr-tsx', impl: 'tsx', sidecar: 'bun' }),
-  krateSsrTarget({ id: 'krate-ssr-go', name: 'Krate - runtime Go (Go host)', fixture: 'krate-ssr-go', impl: 'go', sidecar: null }),
 ];

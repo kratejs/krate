@@ -112,7 +112,7 @@ const loadSentence =
   m.loadAverageStart != null
     ? `The 1-minute load average on the machine was ${m.loadAverageStart} when the run started and ${m.loadAverageEnd ?? "-"} when it ended, on ${m.cpus} CPUs; the machine is shared, so treat small differences as noise.`
     : "";
-const toolchain = [`Node ${m.node}`, `Go ${m.go.replace(/^go/, "")}`, m.bun ? `Bun ${m.bun}` : null].filter(Boolean).join(", ");
+const toolchain = [`Node ${m.node}`, m.rust ? m.rust.replace(/^rustc\s+/, "Rust ").split(" ")[0] + " " + (m.rust.split(" ")[1] ?? "") : null, `Go ${m.go.replace(/^go/, "")}`, m.bun ? `Bun ${m.bun}` : null].filter(Boolean).join(", ");
 
 const page = `---
 title: Framework benchmarks
@@ -197,9 +197,7 @@ ${scriptcNote}- Node \`http\` and Go \`net/http\` are bare servers with no frame
 
 A streaming page whose only dynamic content is one
 [runtime-tier component](/docs/core-concepts/component-tiers/), served by
-\`krate serve\`. TSX components render on the SSR sidecar (Node or Bun, clustered);
-Go components render on the compiled Go host with no JavaScript renderer in the
-path.
+\`krate serve\`. TSX components render on the SSR sidecar (Node or Bun, clustered).
 
 ${ssr}
 
