@@ -2274,10 +2274,15 @@ fn compile_page_in<'a>(
                     per_request = true;
                     request_time = true;
                     streaming = true;
-                    if parts
-                        .holes
-                        .iter()
-                        .all(krate_renderer::html::RuntimeHole::standalone)
+                    // The IR shell inlines client components without their
+                    // island hosts. Stream the server tree in that case so
+                    // the browser has hosts and captured props to hydrate,
+                    // foregoing per-hole caching only on these mixed pages.
+                    if server_islands.as_ref().is_none_or(|a| a.islands.is_empty())
+                        && parts
+                            .holes
+                            .iter()
+                            .all(krate_renderer::html::RuntimeHole::standalone)
                     {
                         holes = parts.holes.clone();
                     }

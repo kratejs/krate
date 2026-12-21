@@ -449,10 +449,10 @@ async fn ppr_caches_runtime_holes() {
         let at = b.find("<p id=\"fast\">").unwrap();
         b[at..at + b[at..].find("</p>").unwrap()].to_owned()
     };
-    let first = get(&s.url("/stream/"), &[]).await.text();
+    let first = get(&s.url("/holes/"), &[]).await.text();
     assert!(first.contains("slow done"));
     let t = std::time::Instant::now();
-    let second = get(&s.url("/stream/"), &[]).await.text();
+    let second = get(&s.url("/holes/"), &[]).await.text();
     // Both holes come from the cache: the same render, without the wait.
     assert_eq!(fast(&first), fast(&second));
     assert!(
