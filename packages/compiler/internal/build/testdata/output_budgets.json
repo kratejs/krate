@@ -14,25 +14,25 @@
   "/docs": {
     "html": 3931,
     "css": 11050,
-    "ownJs": 24016,
+    "ownJs": 25126,
     "js": 35303
   },
   "/docs/apis": {
     "html": 4710,
     "css": 12664,
-    "ownJs": 26831,
+    "ownJs": 28042,
     "js": 38118
   },
   "/docs/guide": {
     "html": 4674,
     "css": 12664,
-    "ownJs": 26758,
+    "ownJs": 27951,
     "js": 38045
   },
   "/react-island": {
     "html": 701,
     "css": 1520,
-    "ownJs": 18708,
+    "ownJs": 19643,
     "js": 29995
   }
 }
