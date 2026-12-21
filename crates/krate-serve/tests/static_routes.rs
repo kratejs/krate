@@ -316,3 +316,66 @@ fn layouts_supply_directory_params_for_index_pages_and_static_descendants() {
     assert!(matches!(dev.resolve("/it"), Resolution::Page(_)));
     assert!(dev.all_targets().iter().any(|t| t.path == "/fr/about"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exact_get_precedes_dynamic_ssr_and_honors_its_response_validators() {
+    if !prerequisites() {
+        return;
+    }
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = dir.path();
+    project(root);
+    write(
+        root,
+        "src/pages/about/[slug].tsx",
+        r#"export const dynamic = 'force-dynamic';
+        export default async function Topic() { return <h1>Other topic</h1> }"#,
+    );
+    write(
+        root,
+        "src/pages/about/feed/route.ts",
+        r#"export const dynamic = 'force-static';
+        export function GET() {
+          return new Response('abcdef', {headers: {
+            'content-type': 'application/x-example', 'x-rule': 'handler',
+            etag: '"fixed"', 'last-modified': 'Sun, 06 Nov 1994 08:49:37 GMT'
+          }});
+        }"#,
+    );
+    Builder::for_project(root, config(root))
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:?}", f.diagnostics));
+    let server = Running::start(root).await;
+    let url = server.url("/about/feed");
+    let feed = get(&url, &[]).await;
+    assert_eq!(feed.text(), "abcdef");
+    assert_eq!(feed.header("content-type"), "application/x-example");
+    assert_eq!(feed.header("x-rule"), "about");
+    assert_eq!(feed.header("etag"), r#""fixed""#);
+    for validator in ["etag", "last-modified"] {
+        let name = if validator == "etag" {
+            "if-none-match"
+        } else {
+            "if-modified-since"
+        };
+        let res = get(&url, &[(name, feed.header(validator))]).await;
+        assert_eq!(res.status, StatusCode::NOT_MODIFIED);
+        assert!(res.body.is_empty());
+        assert_eq!(res.header("etag"), feed.header("etag"));
+    }
+    let partial = get(
+        &url,
+        &[("range", "bytes=1-2"), ("if-range", feed.header("etag"))],
+    )
+    .await;
+    assert_eq!(partial.status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(partial.text(), "bc");
+    assert_eq!(partial.header("content-range"), "bytes 1-2/6");
+    assert!(
+        get(&server.url("/about/other/"), &[])
+            .await
+            .text()
+            .contains("Other topic")
+    );
+    server.stop().await;
+}

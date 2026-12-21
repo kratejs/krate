@@ -262,14 +262,32 @@ pub async fn serve_file(
     file: &Path,
     cache_control: &str,
 ) -> Response {
+    serve_file_with_headers(method, headers, file, cache_control, None).await
+}
+
+pub(crate) async fn serve_file_with_headers(
+    method: &Method,
+    headers: &HeaderMap,
+    file: &Path,
+    cache_control: &str,
+    route_headers: Option<&HeaderMap>,
+) -> Response {
     let Some(meta) = stat_file(file) else {
         return crate::body::status(StatusCode::NOT_FOUND);
     };
     let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let ctype = content_type(name);
     let (chosen, variants) = choose(file, &meta, accepts(headers));
-    let tag = etag(&chosen);
-    let last_mod = chosen.modified.map(httpdate::fmt_http_date);
+    // Evaluate conditional requests against the validators we actually
+    // send. The file server still owns byte ranges and content encoding.
+    let value = |key| route_headers?.get(key)?.to_str().ok();
+    let tag = value(header::ETAG)
+        .map(str::to_owned)
+        .unwrap_or_else(|| etag(&chosen));
+    let modified = value(header::LAST_MODIFIED)
+        .and_then(|v| httpdate::parse_http_date(v).ok())
+        .or(chosen.modified);
+    let last_mod = modified.map(httpdate::fmt_http_date);
 
     let mut b = hyper::Response::builder()
         .header(header::CONTENT_TYPE, ctype)
@@ -277,6 +295,22 @@ pub async fn serve_file(
         .header(header::CACHE_CONTROL, cache_control);
     if let Some(lm) = &last_mod {
         b = b.header(header::LAST_MODIFIED, lm);
+    }
+    if let Some(route) = route_headers {
+        let response = b.headers_mut().expect("valid file headers");
+        for (name, value) in route {
+            if !matches!(
+                *name,
+                header::ETAG
+                    | header::LAST_MODIFIED
+                    | header::CONTENT_LENGTH
+                    | header::CONTENT_ENCODING
+                    | header::CONTENT_RANGE
+                    | header::ACCEPT_RANGES
+            ) {
+                response.insert(name.clone(), value.clone());
+            }
+        }
     }
     if variants {
         b = b.header(header::VARY, "Accept-Encoding");
@@ -296,7 +330,7 @@ pub async fn serve_file(
                 .get(header::IF_MODIFIED_SINCE)
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| httpdate::parse_http_date(v).ok()),
-            chosen.modified,
+            modified,
         ) {
             (Some(since), Some(m)) => trunc_secs(m) <= since,
             _ => false,
@@ -314,7 +348,7 @@ pub async fn serve_file(
     let range = headers
         .get(header::RANGE)
         .and_then(|v| v.to_str().ok())
-        .filter(|_| if_range_ok(headers, &tag, chosen.modified))
+        .filter(|_| if_range_ok(headers, &tag, modified))
         .and_then(|v| parse_range(v, len));
     let (status, start, count) = match range {
         Some(Err(())) => {
@@ -354,7 +388,7 @@ fn if_range_ok(headers: &HeaderMap, tag: &str, modified: Option<SystemTime>) -> 
         return true;
     };
     if v.starts_with('"') || v.starts_with("W/") {
-        // Ranges need a strong validator; ours are weak.
+        // Generated validators are weak. Static responses may supply a strong one.
         return !v.starts_with("W/") && v == tag;
     }
     match (httpdate::parse_http_date(v), modified) {

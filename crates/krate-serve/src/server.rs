@@ -1230,8 +1230,14 @@ async fn dispatch_page(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Res
             return r;
         }
     }
+    // An exact static GET (including an extensionless one) precedes a
+    // dynamic SSR pattern and its page-only trailing-slash redirect.
+    let route_headers = app.static_route_headers.get(path.trim_end_matches('/'));
     let file_like = crate::url::is_file_like(&path);
-    if !file_like && let Some((page, params)) = app.site.page(&path) {
+    if route_headers.is_none()
+        && !file_like
+        && let Some((page, params)) = app.site.page(&path)
+    {
         if let Err(r) = page_method_ok(&ctx.method) {
             return r;
         }
@@ -1269,13 +1275,8 @@ async fn dispatch_page(app: &Arc<App>, ctx: &mut Ctx, incoming: Incoming) -> Res
                 return app.status_page(StatusCode::NOT_FOUND, &path).await;
             }
             let cc = app.cache_control(&path);
-            let mut response = crate::files::serve_file(&ctx.method, &ctx.headers, &f, cc).await;
-            if (response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED)
-                && let Some(headers) = app.static_route_headers.get(&path)
-            {
-                response.headers_mut().extend(headers.clone());
-            }
-            response
+            crate::files::serve_file_with_headers(&ctx.method, &ctx.headers, &f, cc, route_headers)
+                .await
         }
         Some(Resolved::DirIndex(f)) => {
             if let Err(r) = page_method_ok(&ctx.method) {
