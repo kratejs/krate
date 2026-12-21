@@ -298,13 +298,7 @@ fn evaluate(cx: &Context<'_>, f: &RouteFile, body: &str) -> Result<Value, String
         Ok(v) => return Ok(v),
         Err(e) => e.to_string(),
     };
-    // QuickJS lacks Intl. A module initializer reports a ReferenceError
-    // and stack, while the async route driver forwards only its message.
-    let missing_intl = matches!(
-        err.lines().next(),
-        Some("ReferenceError: Intl is not defined" | "Intl is not defined")
-    );
-    if !missing_intl && !krate_bundler::node_eval::needs_node(&err) {
+    if !krate_bundler::node_eval::needs_node(&err) {
         return Err(err);
     }
     let node = krate_bundler::node_eval::NodeEval {

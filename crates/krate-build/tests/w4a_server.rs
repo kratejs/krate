@@ -226,11 +226,13 @@ fn preact_island_renders_motion_elements() {
         root,
         "src/panel.tsx",
         r#"'use client';
-import { useLabel } from 'labels';
-import { motion } from '@krate/motion';
+import { motion, useMotionValue, useTransform } from '@krate/motion';
 export default function Panel() {
-    const label = useLabel();
-    return <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>{label}</motion.div>;
+    const count = useMotionValue(2);
+    const doubled = useTransform(count, value => value * 2);
+    const unsubscribe = doubled.on('change', () => {});
+    unsubscribe();
+    return <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>{doubled.get()}</motion.div>;
 }"#,
     );
     write(
@@ -270,11 +272,7 @@ export default function Badge(){const label = useLabel(); return <div>{label}<Av
         report.diagnostics
     );
     let html = std::fs::read_to_string(root.join("dist/index.html")).unwrap();
-    assert!(
-        html.contains(">Settings</div>"),
-        "{html} {:?}",
-        report.diagnostics
-    );
+    assert!(html.contains(">4</div>"), "{html} {:?}", report.diagnostics);
 }
 
 #[test]
@@ -512,4 +510,57 @@ for (const [path, expected] of [['robots.txt','https://example.test'],['sitemap.
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[test]
+fn async_prerender_islands_receive_each_generated_path() {
+    let Some(dir) = site() else { return };
+    let root = dir.path();
+    let preact = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/node_modules/preact");
+    std::os::unix::fs::symlink(preact, root.join("node_modules/preact")).unwrap();
+    write(
+        root,
+        "src/pages/docs/[slug].tsx",
+        r#"import Nav from '../../Nav';
+import Badge from '../../Badge';
+export function generateStaticParams() { return [{slug:'one'}, {slug:'two'}]; }
+export default async function Page() { return <main><Nav/><Badge/></main>; }"#,
+    );
+    write(
+        root,
+        "src/Nav.tsx",
+        r#"'use client';
+import {usePathname, useParams} from '@krate/runtime';
+export default function Nav() { return <a href={usePathname()}>{useParams().slug}</a>; }"#,
+    );
+    write(
+        root,
+        "node_modules/ui/package.json",
+        r#"{"name":"ui","main":"index.js","peerDependencies":{"react":"*"}}"#,
+    );
+    write(
+        root,
+        "node_modules/ui/index.js",
+        "import {useState} from 'react'; export const useThing = () => useState(1);",
+    );
+    write(
+        root,
+        "src/Badge.tsx",
+        r#"'use client';
+import {useThing} from 'ui';
+import {usePathname} from '@krate/runtime';
+export default function Badge() { useThing(); return <b>{usePathname()}</b>; }"#,
+    );
+    builder(root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|e| panic!("{:?}", e.diagnostics));
+    for slug in ["one", "two"] {
+        let html =
+            std::fs::read_to_string(root.join(format!("dist/docs/{slug}/index.html"))).unwrap();
+        assert!(html.contains(&format!("<b>/docs/{slug}</b>")), "{html}");
+        assert!(
+            html.contains(&format!(r#"href="/docs/{slug}">{slug}</a>"#)),
+            "{html}"
+        );
+    }
 }

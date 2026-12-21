@@ -184,6 +184,12 @@ struct Shared {
 /// The params `generateStaticParams` lists for a route, evaluated once.
 type Listed = Option<BTreeSet<String>>;
 
+/// A static GET response generated on demand in dev.
+pub struct StaticGet {
+    pub headers: BTreeMap<String, String>,
+    pub body: Vec<u8>,
+}
+
 /// The project, served page by page.
 pub struct DevSession {
     builder: Builder,
@@ -193,6 +199,7 @@ pub struct DevSession {
     out: PathBuf,
     staging: PathBuf,
     routes: RwLock<Arc<Vec<RouteFile>>>,
+    handlers: RwLock<Arc<Vec<(PathBuf, String)>>>,
     pub scan_diagnostics: RwLock<Vec<Diagnostic>>,
     shared: Mutex<Option<Arc<Shared>>>,
     listed: Mutex<HashMap<PathBuf, Arc<Listed>>>,
@@ -250,6 +257,7 @@ impl DevSession {
             actions: RwLock::new(base.actions.clone()),
             base,
             routes: RwLock::default(),
+            handlers: RwLock::default(),
             scan_diagnostics: RwLock::default(),
             shared: Mutex::default(),
             listed: Mutex::default(),
@@ -313,10 +321,65 @@ impl DevSession {
     pub fn rescan(&self) {
         let scan = crate::routes::scan(&self.base.pages_dir);
         *self.scan_diagnostics.write().expect("scan") = scan.diagnostics;
+        *self.handlers.write().expect("handlers") = Arc::new(scan.handlers);
         let mut routes = scan.routes;
         sort_routes(&mut routes);
         *self.routes.write().expect("routes") = Arc::new(routes);
         self.listed.lock().expect("listed").clear();
+    }
+
+    /// Avoid a blocking task on ordinary page and asset requests.
+    pub fn matches_handler(&self, path: &str) -> bool {
+        self.handlers
+            .read()
+            .expect("handlers")
+            .iter()
+            .any(|(_, pattern)| {
+                pattern == path || (pattern.contains('[') && match_pattern(pattern, path).is_some())
+            })
+    }
+
+    /// Evaluate the same handlers as a build without publishing stale files
+    /// to the dev output. Read module dependencies afresh on each request.
+    pub fn static_get(&self, path: &str) -> Result<Option<StaticGet>, String> {
+        let handlers = self.handlers.read().expect("handlers").clone();
+        let mut response = None;
+        for (source, pattern) in handlers.iter() {
+            if match_pattern(pattern, path).is_none() {
+                continue;
+            }
+            crate::static_routes::render(
+                &self.base,
+                self.config(),
+                source,
+                pattern,
+                Some(path),
+                |mut entry, body| {
+                    if response.is_some()
+                        || self.public_dir().join(&entry.file[1..]).exists()
+                        || self
+                            .routes
+                            .read()
+                            .expect("routes")
+                            .iter()
+                            .any(|r| r.kind == PageKind::Page && r.pattern == path)
+                    {
+                        return Err(format!("{path} conflicts with another build output"));
+                    }
+                    if !entry.content_type.is_empty() {
+                        entry
+                            .headers
+                            .insert("content-type".into(), entry.content_type);
+                    }
+                    response = Some(StaticGet {
+                        headers: entry.headers,
+                        body,
+                    });
+                    Ok(())
+                },
+            )?;
+        }
+        Ok(response)
     }
 
     /// Forgets what the first build loaded (collections, the docs site,
@@ -401,6 +464,8 @@ impl DevSession {
 
     /// Files changed: the build cache reads them again.
     pub fn forget(&self, paths: &[PathBuf]) {
+        // A params export can read an imported helper or a content directory.
+        self.listed.lock().expect("listed").clear();
         // A stylesheet may hold Tailwind directives (`@theme`, `@utility`).
         if paths
             .iter()
@@ -422,6 +487,7 @@ impl DevSession {
     /// Every file changed (a lockfile or the runtime): the build cache reads
     /// them all again.
     pub fn forget_all(&self) {
+        self.listed.lock().expect("listed").clear();
         if let Some(tw) = &self.base.tailwind {
             tw.refresh();
         }
@@ -641,12 +707,15 @@ impl DevSession {
     }
 
     fn target(&self, r: &RouteFile, path: &str, params: crate::routes::Params) -> Option<Target> {
-        let info = page_module_info(&r.source);
+        let info = crate::route_module_info(r);
         let dynamic = r.is_dynamic();
         let request_time = info.mode != "ssg";
         let mut unlisted = None;
-        if dynamic && !request_time && info.has_static_params {
-            let listed = self.listed(r);
+        if dynamic
+            && !request_time
+            && let Some(source) = &info.params_source
+        {
+            let listed = self.listed(r, source);
             if let Some(set) = listed.as_ref()
                 && !set.contains(path)
             {
@@ -656,10 +725,10 @@ impl DevSession {
                 unlisted = Some(format!(
                     "{} is not listed by generateStaticParams of {}: it renders in dev, but `krate build` does not prerender it",
                     path,
-                    self.builder.rel(&r.source)
+                    self.builder.rel(source)
                 ));
             }
-        } else if dynamic && info.dynamic_params == Some(false) && !info.has_static_params {
+        } else if dynamic && info.dynamic_params == Some(false) && info.params_source.is_none() {
             return None;
         }
         // A request-time dynamic route renders every param per request
@@ -716,7 +785,7 @@ impl DevSession {
 
     /// The URL paths `generateStaticParams` lists for a route, evaluated
     /// once per session (and again after its inputs change).
-    fn listed(&self, r: &RouteFile) -> Arc<Listed> {
+    fn listed(&self, r: &RouteFile, source: &Path) -> Arc<Listed> {
         if let Some(l) = self.listed.lock().expect("listed").get(&r.source) {
             return l.clone();
         }
@@ -729,7 +798,7 @@ impl DevSession {
                 .clone()
                 .map(|p| p as Arc<dyn krate_bundler::HostProvider>);
         }
-        let listed = crate::static_params::evaluate(&app, &r.source)
+        let listed = crate::static_params::evaluate(&app, source)
             .ok()
             .map(|sets| {
                 sets.iter()
@@ -779,7 +848,7 @@ impl DevSession {
                     }
                 }
                 PageKind::Page => {
-                    let info = page_module_info(&r.source);
+                    let info = crate::route_module_info(&r);
                     if info.mode != "ssg" {
                         let params = crate::routes::page_params(&r.pattern, &r.pattern);
                         if let Some(t) = self.target(&r, &r.pattern, params) {
@@ -787,7 +856,9 @@ impl DevSession {
                         }
                         return out;
                     }
-                    if let Some(paths) = self.listed(&r).as_ref() {
+                    if let Some(source) = &info.params_source
+                        && let Some(paths) = self.listed(&r, source).as_ref()
+                    {
                         for p in paths {
                             let params = crate::routes::page_params(&r.pattern, p);
                             if let Some(t) = self.target(&r, p, params) {

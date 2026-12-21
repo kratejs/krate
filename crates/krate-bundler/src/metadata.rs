@@ -606,7 +606,18 @@ fn head_part_with_flags(
                 evaluate(path, flags, params, &acc.md, tiers, compiler, hosts, script)
             };
             if let Some(m) = &m {
-                acc.merge(m);
+                // A layout's title template applies to child segments.
+                // Its sibling index belongs to the layout's own segment.
+                let same_segment = page.source.file_stem().is_some_and(|s| s == "index")
+                    && page.layouts.last().is_some_and(|p| p == path)
+                    && path.parent() == page.source.parent();
+                if same_segment {
+                    let inherited = acc.title_template.take();
+                    acc.merge(m);
+                    acc.title_template = inherited;
+                } else {
+                    acc.merge(m);
+                }
                 any = true;
             }
             if let Some(v) = viewport {

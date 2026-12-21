@@ -260,7 +260,9 @@ impl Evaluation<'_> {
         crate::node_eval::NodeEval {
             root,
             runtime_dist,
-            tiers: None,
+            // The virtual slice still imports the project's modules.
+            // Preserve tsconfig aliases on the Node fallback too.
+            tiers: Some(self.compiler.tiers().clone()),
             env: &env,
             bundler: &SliceBundle(slice),
         }

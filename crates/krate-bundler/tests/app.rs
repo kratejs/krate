@@ -620,6 +620,41 @@ fn linked_css(out_dir: &std::path::Path, html: &str) -> String {
     css
 }
 
+#[test]
+fn hydrated_page_keeps_css_from_inlined_layout_helpers() {
+    if !runtime_built() {
+        eprintln!("skipped: packages/runtime is not built");
+        return;
+    }
+    let root = project("layout-helper-css");
+    write(
+        &root,
+        "src/fonts.css",
+        ".display { --display-font: sans-serif }",
+    );
+    write(
+        &root,
+        "src/fonts.ts",
+        "import './fonts.css'; export const display = 'display';",
+    );
+    write(
+        &root,
+        "src/pages/_layout.tsx",
+        "import {display} from '../fonts'; export default function Layout({children}) { return <main className='display'>{children}</main>; }",
+    );
+    write(
+        &root,
+        "src/pages/index.tsx",
+        "import {useState} from 'react'; export default function Page(){ const [n,setN]=useState(0); return <button onClick={() => setN(n+1)}>{n}</button> }",
+    );
+    let cfg = config(&root);
+    build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
+    let html = read(&cfg.out_dir, "index.html");
+    assert!(html.contains("<script"), "{html}");
+    let css = linked_css(&cfg.out_dir, &html);
+    assert_eq!(css.matches("--display-font").count(), 1, "{css}");
+}
+
 /// Importing components from a barrel keeps only the ones the page uses:
 /// a page that renders static components ships no script, and only their
 /// stylesheets (not those of the components it imports but never uses).
