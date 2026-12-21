@@ -111,11 +111,435 @@ fn segments<'a>(page: &'a Page, files: Option<&'a MetaFiles>) -> Vec<Segment<'a>
     out
 }
 
+/// Records AST metadata export flags for `page.layouts` and `page.source`
+/// from an already-parsed `ModuleSet` so `apply_all` does not re-parse them.
+pub(crate) fn record_flags_from_set(
+    page: &Page,
+    set: &krate_ir::ModuleSet<'_>,
+    compiler: &ClientCompiler,
+    out: &std::sync::Mutex<BTreeMap<PathBuf, MetadataExportFlags>>,
+) {
+    let mut local = Vec::new();
+    for path in page.layouts.iter().chain(std::iter::once(&page.source)) {
+        let path_str = path.to_string_lossy();
+        if let Some(idx) = set.index_of(path_str.as_ref()) {
+            let m = set.get(idx);
+            let info = compiler.module_info(m.program, m.source, m.path);
+            local.push((path.clone(), MetadataExportFlags::from_info(&info)));
+        }
+    }
+    if !local.is_empty() {
+        let mut guard = out.lock().expect("metadata flags");
+        for (p, f) in local {
+            guard.entry(p).or_insert(f);
+        }
+    }
+}
+
+/// Resolves and attaches metadata head tags for all freshly compiled pages.
+/// Static `metadata` / `viewport` exports across all layouts and pages are
+/// first evaluated statically in parallel, and any remaining ones that need
+/// QuickJS are batched into a single `krate_jseval::eval` call so shared
+/// dependencies (such as `zod` or env helpers) load once per build.
+pub(crate) fn apply_all(
+    compiled: &mut [crate::app::CompiledPage],
+    hit_flags: &[bool],
+    flags_map: &BTreeMap<PathBuf, MetadataExportFlags>,
+    cfg: &crate::app::AppConfig,
+    tiers: &TierAnalyzer,
+    compiler: &ClientCompiler,
+) {
+    use rayon::prelude::*;
+
+    let files = cfg.meta_files.as_deref();
+    let hosts = cfg.hosts.as_deref();
+
+    let flags_of = |path: &Path| -> MetadataExportFlags {
+        if let Some(&f) = flags_map.get(path) {
+            return f;
+        }
+        let path_str = path.to_string_lossy();
+        let Ok(source) = compiler.read(path_str.as_ref()) else {
+            return MetadataExportFlags::default();
+        };
+        if !source.contains("generateMetadata")
+            && !source.contains("metadata")
+            && !source.contains("viewport")
+            && !source.contains("export")
+        {
+            return MetadataExportFlags::default();
+        }
+        let prepared = compiler.prepare(path_str.as_ref(), source);
+        krate_frontend::graph::parse_module(path_str.as_ref(), &prepared)
+            .map(|info| MetadataExportFlags::from_info(&info))
+            .unwrap_or_default()
+    };
+
+    // Collect unique static `(path, export_name)` items across all cache-miss
+    // pages whose chain is not skipped by `skip_dynamic_meta`.
+    let mut static_keys: std::collections::BTreeSet<(PathBuf, &'static str)> =
+        std::collections::BTreeSet::new();
+    for (c, &is_hit) in compiled.iter().zip(hit_flags) {
+        if is_hit {
+            continue;
+        }
+        let segs = segments(&c.page, files);
+        let seg_flags: Vec<MetadataExportFlags> = segs
+            .iter()
+            .map(|s| s.module.map(flags_of).unwrap_or_default())
+            .collect();
+        let skip_dynamic_meta = c.per_request || c.page.route.contains('[');
+        if skip_dynamic_meta && seg_flags.iter().any(|f| f.generate_metadata) {
+            continue;
+        }
+        for (seg, f) in segs.into_iter().zip(seg_flags) {
+            let Some(path) = seg.module else { continue };
+            if !f.generate_metadata && f.metadata {
+                static_keys.insert((path.to_path_buf(), "metadata"));
+            }
+            if f.viewport {
+                static_keys.insert((path.to_path_buf(), "viewport"));
+            }
+        }
+    }
+
+    // Step 1: Try pure static evaluation in parallel for all unique keys not
+    // already cached on `compiler.metadata`.
+    let to_eval: Vec<(PathBuf, &'static str)> = static_keys
+        .into_iter()
+        .filter(|(p, name)| {
+            let key = format!("{}\0{name}", p.to_string_lossy());
+            compiler
+                .metadata
+                .lock()
+                .expect("metadata")
+                .get(&key)
+                .and_then(|c| c.get())
+                .is_none()
+        })
+        .collect();
+
+    let store_meta = |path: &Path, name: &str, val: Option<Map<String, Value>>| {
+        let key = format!("{}\0{name}", path.to_string_lossy());
+        let cell = compiler
+            .metadata
+            .lock()
+            .expect("metadata")
+            .entry(key)
+            .or_default()
+            .clone();
+        let _ = cell.set(val);
+    };
+
+    let prof_meta = std::env::var("KRATE_PROFILE_COMPILE").is_ok_and(|v| !v.is_empty());
+    let t_step1 = std::time::Instant::now();
+    let total_to_eval = to_eval.len();
+
+    if !to_eval.is_empty() {
+        let pending_js: Vec<(PathBuf, &'static str, Option<crate::slice::ModuleSlice>)> = to_eval
+            .par_iter()
+            .filter_map(|(path, name)| {
+                match crate::params::try_static_export(path, name, tiers, compiler, hosts, &|v| {
+                    v.is_object()
+                }) {
+                    Ok(crate::params::StaticExportOutcome::Evaluated(Value::Object(m))) => {
+                        store_meta(path, name, Some(m));
+                        None
+                    }
+                    Ok(crate::params::StaticExportOutcome::Evaluated(_)) => {
+                        store_meta(path, name, None);
+                        None
+                    }
+                    Ok(crate::params::StaticExportOutcome::NeedsJs(slice)) => {
+                        Some((path.clone(), *name, slice))
+                    }
+                    Err(_) => {
+                        store_meta(path, name, None);
+                        None
+                    }
+                }
+            })
+            .collect();
+        let d_step1 = t_step1.elapsed();
+        let pending_count = pending_js.len();
+
+        // Step 2: Evaluate all remaining static exports in ONE QuickJS runtime.
+        let t_step2 = std::time::Instant::now();
+        let mut batch_ok = 0usize;
+        let mut batch_err_sample: Option<String> = None;
+        let mut fallback_count = 0usize;
+        let mut d_fallback = std::time::Duration::ZERO;
+        if !pending_js.is_empty() {
+            let script = ScriptEnv {
+                resolver: Some(std::sync::Arc::new(tiers.resolver().clone())),
+                env: cfg.script_env.clone().into_iter().collect(),
+                node: Some((cfg.root.clone(), cfg.runtime_dist.clone())),
+            };
+            let batch_refs: Vec<crate::params::BatchEvalItem<'_>> = pending_js
+                .iter()
+                .map(|(p, n, s)| crate::params::BatchEvalItem {
+                    page: p.as_path(),
+                    name: n,
+                    args: None,
+                    slice: s.as_ref(),
+                })
+                .collect();
+            match crate::params::batch_script_eval(&batch_refs, hosts, &script, &cfg.root) {
+                Ok(results) => {
+                    let mut fallbacks: Vec<(PathBuf, &'static str)> = Vec::new();
+                    for ((path, name, slice), res) in pending_js.into_iter().zip(results) {
+                        match res {
+                            Ok(Value::Object(m)) => {
+                                batch_ok += 1;
+                                store_meta(&path, name, Some(m));
+                            }
+                            Ok(_) => {
+                                batch_ok += 1;
+                                store_meta(&path, name, None);
+                            }
+                            Err(e) if crate::node_eval::needs_node(&e) || slice.is_some() => {
+                                if batch_err_sample.is_none() {
+                                    batch_err_sample =
+                                        Some(format!("{}:{name}: {e}", path.display()));
+                                }
+                                fallbacks.push((path, name));
+                            }
+                            Err(e) => {
+                                if batch_err_sample.is_none() {
+                                    batch_err_sample =
+                                        Some(format!("{}:{name}: {e}", path.display()));
+                                }
+                                store_meta(&path, name, None);
+                            }
+                        }
+                    }
+                    fallback_count = fallbacks.len();
+                    if !fallbacks.is_empty() {
+                        let tf = std::time::Instant::now();
+                        fallbacks.par_iter().for_each(|(path, name)| {
+                            let ev = Evaluation {
+                                page: path,
+                                tiers,
+                                compiler,
+                                hosts,
+                                script: &script,
+                            };
+                            let v = match ev.export(name, None, &|v| v.is_object()) {
+                                Ok(Value::Object(m)) => Some(m),
+                                _ => None,
+                            };
+                            store_meta(path, name, v);
+                        });
+                        d_fallback = tf.elapsed();
+                    }
+                }
+                Err(e) => {
+                    batch_err_sample = Some(format!("BATCH_ERR: {e}"));
+                }
+            }
+        }
+        let d_step2 = t_step2.elapsed();
+        if prof_meta {
+            eprintln!(
+                "  [meta_batch] total={total_to_eval} static_ok={} pending_js={pending_count} (step1={d_step1:.1?}) batch_ok={batch_ok} fallbacks={fallback_count} (step2={d_step2:.1?}, fallback={d_fallback:.1?}) sample_err={:?}",
+                total_to_eval - pending_count,
+                batch_err_sample,
+            );
+        }
+    }
+
+    // Step 2b: Batch SSG `generateMetadata` calls across all cache-miss pages
+    // whose layouts only have static metadata (already populated in Step 1/2).
+    // This evaluates e.g. 20+ `generateStaticParams` routes of one dynamic
+    // page in a single QuickJS runtime instead of 20+ separate runtimes.
+    let t_step2b = std::time::Instant::now();
+    let mut precomputed_gen: BTreeMap<usize, Option<Map<String, Value>>> = BTreeMap::new();
+    {
+        struct GenTask {
+            page_idx: usize,
+            path: PathBuf,
+            args: String,
+        }
+        let mut gen_tasks: Vec<GenTask> = Vec::new();
+        for (page_idx, (c, &is_hit)) in compiled.iter().zip(hit_flags).enumerate() {
+            if is_hit || c.per_request || c.page.route.contains('[') {
+                continue;
+            }
+            let segs = segments(&c.page, files);
+            let seg_flags: Vec<MetadataExportFlags> = segs
+                .iter()
+                .map(|s| s.module.map(flags_of).unwrap_or_default())
+                .collect();
+            // Only batch when the page itself has `generateMetadata` and no
+            // ancestor layout does (layout `generateMetadata` is rare and
+            // handled directly in Step 3).
+            let Some((last_seg, last_flags)) = segs.last().zip(seg_flags.last()) else {
+                continue;
+            };
+            if !last_flags.generate_metadata
+                || seg_flags[..seg_flags.len() - 1]
+                    .iter()
+                    .any(|f| f.generate_metadata)
+            {
+                continue;
+            }
+            let Some(page_path) = last_seg.module else {
+                continue;
+            };
+            let params = c
+                .page
+                .props
+                .as_deref()
+                .and_then(|p| serde_json::from_str::<Value>(p).ok())
+                .and_then(|p| p.get("params").cloned())
+                .unwrap_or_else(|| serde_json::json!({}));
+            // Compute the parent merged metadata from the already-cached layouts.
+            let mut parent_acc = Merged::default();
+            for (seg, f) in segs[..segs.len() - 1].iter().zip(&seg_flags) {
+                let mut own = None;
+                if let Some(p) = seg.module
+                    && f.metadata
+                {
+                    let key = format!("{}\0metadata", p.to_string_lossy());
+                    if let Some(m) = compiler
+                        .metadata
+                        .lock()
+                        .expect("metadata")
+                        .get(&key)
+                        .and_then(|cell| cell.get())
+                        .and_then(|opt| opt.clone())
+                    {
+                        parent_acc.merge(&m);
+                        own = Some(m);
+                    }
+                }
+                if let Some(fl) = seg.files {
+                    parent_acc.merge_files(&fill_params(fl, &params), own.as_ref());
+                }
+            }
+            let args = format!(
+                "{{ params: {}, searchParams: {{}} }}, Promise.resolve({})",
+                serde_json::to_string(&params).unwrap_or_else(|_| "{}".into()),
+                serde_json::to_string(&parent_acc.md).unwrap_or_else(|_| "{}".into())
+            );
+            gen_tasks.push(GenTask {
+                page_idx,
+                path: page_path.to_path_buf(),
+                args,
+            });
+        }
+        if !gen_tasks.is_empty() {
+            // Slice each unique `generateMetadata` file once.
+            let unique_paths: std::collections::BTreeSet<PathBuf> =
+                gen_tasks.iter().map(|t| t.path.clone()).collect();
+            let slices: BTreeMap<PathBuf, Option<crate::slice::ModuleSlice>> = unique_paths
+                .into_iter()
+                .map(|p| {
+                    let s = compiler
+                        .read(&p.to_string_lossy())
+                        .ok()
+                        .map(|src| compiler.prepare(&p.to_string_lossy(), src))
+                        .and_then(|src| {
+                            crate::slice::slice_module(&p, &src, &["generateMetadata"])
+                        });
+                    (p, s)
+                })
+                .collect();
+            let script = ScriptEnv {
+                resolver: Some(std::sync::Arc::new(tiers.resolver().clone())),
+                env: cfg.script_env.clone().into_iter().collect(),
+                node: Some((cfg.root.clone(), cfg.runtime_dist.clone())),
+            };
+            let batch_refs: Vec<crate::params::BatchEvalItem<'_>> = gen_tasks
+                .iter()
+                .map(|t| crate::params::BatchEvalItem {
+                    page: t.path.as_path(),
+                    name: "generateMetadata",
+                    args: Some(t.args.as_str()),
+                    slice: slices.get(&t.path).and_then(|s| s.as_ref()),
+                })
+                .collect();
+            let gen_total = gen_tasks.len();
+            let mut gen_ok = 0usize;
+            if let Ok(results) =
+                crate::params::batch_script_eval(&batch_refs, hosts, &script, &cfg.root)
+            {
+                for (task, res) in gen_tasks.into_iter().zip(results) {
+                    match res {
+                        Ok(Value::Object(m)) => {
+                            gen_ok += 1;
+                            precomputed_gen.insert(task.page_idx, Some(m));
+                        }
+                        Ok(_) => {
+                            gen_ok += 1;
+                            precomputed_gen.insert(task.page_idx, None);
+                        }
+                        Err(e)
+                            if crate::node_eval::needs_node(&e)
+                                || slices.get(&task.path).is_some_and(|s| s.is_some()) =>
+                        {
+                            // Leave absent from `precomputed_gen` so Step 3 falls
+                            // back to single-item `Evaluation::export` (e.g. Node).
+                        }
+                        Err(_) => {
+                            precomputed_gen.insert(task.page_idx, None);
+                        }
+                    }
+                }
+            }
+            if prof_meta {
+                eprintln!(
+                    "  [meta_gen_batch] total={gen_total} ok={gen_ok} ({:.1?})",
+                    t_step2b.elapsed()
+                );
+            }
+        }
+    }
+
+    // Step 3: Merge per-page metadata chains and splice into `heads` / `head`.
+    compiled
+        .par_iter_mut()
+        .enumerate()
+        .zip(hit_flags.par_iter())
+        .for_each(|((page_idx, c), &is_hit)| {
+            if is_hit {
+                return;
+            }
+            let params = c
+                .page
+                .props
+                .as_deref()
+                .and_then(|p| serde_json::from_str::<Value>(p).ok())
+                .and_then(|p| p.get("params").cloned())
+                .unwrap_or_else(|| serde_json::json!({}));
+            if let Some(meta) = head_part_with_flags(
+                &c.page,
+                &flags_of,
+                c.per_request,
+                &params,
+                precomputed_gen.get(&page_idx),
+                files,
+                tiers,
+                compiler,
+                hosts,
+                &cfg.script_env,
+                Some((cfg.root.clone(), cfg.runtime_dist.clone())),
+            ) {
+                c.heads.insert(c.heads.len().min(1), meta);
+                c.head = c.heads.concat();
+            }
+        });
+}
+
 /// The head tags of a page's metadata, or None when nothing in its chain
 /// has any. `params` are the route's params.
-pub(crate) fn head_part(
+#[allow(clippy::too_many_arguments)]
+fn head_part_with_flags(
     page: &Page,
+    flags_of: &dyn Fn(&Path) -> MetadataExportFlags,
+    per_request: bool,
     params: &Value,
+    precomputed_page_gen: Option<&Option<Map<String, Value>>>,
     files: Option<&MetaFiles>,
     tiers: &TierAnalyzer,
     compiler: &ClientCompiler,
@@ -123,17 +547,64 @@ pub(crate) fn head_part(
     env: &BTreeMap<String, String>,
     node: Option<(PathBuf, PathBuf)>,
 ) -> Option<String> {
-    let script = ScriptEnv {
-        resolver: Some(std::sync::Arc::new(tiers.resolver().clone())),
-        env: env.clone().into_iter().collect(),
-        node,
-    };
+    let segs = segments(page, files);
+    let flags_list: Vec<MetadataExportFlags> = segs
+        .iter()
+        .map(|seg| seg.module.map(flags_of).unwrap_or_default())
+        .collect();
+    // Matches Go's pageMetadataHeadFor: a per-request page (SSR/ISR or an
+    // unexpanded dynamic route) whose chain exports `generateMetadata`
+    // resolves its metadata chain per request on the server, not at build time.
+    let skip_dynamic_meta = per_request || page.route.contains('[');
+    if skip_dynamic_meta && flags_list.iter().any(|f| f.generate_metadata) {
+        return None;
+    }
+    let last_idx = segs.len().saturating_sub(1);
+    let mut script: Option<ScriptEnv> = None;
     let mut acc = Merged::default();
     let mut any = false;
-    for seg in segments(page, files) {
+    for (i, (seg, flags)) in segs.into_iter().zip(flags_list).enumerate() {
         let mut own = None;
-        if let Some(path) = seg.module {
-            let (m, viewport) = evaluate(path, params, &acc.md, tiers, compiler, hosts, &script);
+        if let Some(path) = seg.module
+            && flags.any()
+        {
+            let pre_gen = (i == last_idx && flags.generate_metadata)
+                .then_some(precomputed_page_gen)
+                .flatten();
+            let (m, viewport) = if let Some(pre) = pre_gen {
+                let vp = if flags.viewport {
+                    let script = script.get_or_insert_with(|| ScriptEnv {
+                        resolver: Some(std::sync::Arc::new(tiers.resolver().clone())),
+                        env: env.clone().into_iter().collect(),
+                        node: node.clone(),
+                    });
+                    evaluate(
+                        path,
+                        MetadataExportFlags {
+                            generate_metadata: false,
+                            metadata: false,
+                            viewport: true,
+                        },
+                        params,
+                        &acc.md,
+                        tiers,
+                        compiler,
+                        hosts,
+                        script,
+                    )
+                    .1
+                } else {
+                    None
+                };
+                (pre.clone(), vp)
+            } else {
+                let script = script.get_or_insert_with(|| ScriptEnv {
+                    resolver: Some(std::sync::Arc::new(tiers.resolver().clone())),
+                    env: env.clone().into_iter().collect(),
+                    node: node.clone(),
+                });
+                evaluate(path, flags, params, &acc.md, tiers, compiler, hosts, script)
+            };
             if let Some(m) = &m {
                 acc.merge(m);
                 any = true;
@@ -157,11 +628,45 @@ pub(crate) fn head_part(
     Some(render(&acc.md, &acc.templates(), Some(pathname)))
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct MetadataExportFlags {
+    generate_metadata: bool,
+    metadata: bool,
+    viewport: bool,
+}
+
+impl MetadataExportFlags {
+    fn any(self) -> bool {
+        self.generate_metadata || self.metadata || self.viewport
+    }
+
+    fn from_info(info: &krate_frontend::graph::ModuleInfo) -> Self {
+        let reexport_all = info.imports.iter().any(|r| {
+            r.kind == krate_frontend::graph::ImportKind::ReexportAll && !r.type_only && !r.elided
+        });
+        if reexport_all {
+            return Self {
+                generate_metadata: true,
+                metadata: true,
+                viewport: true,
+            };
+        }
+        let has = |name: &str| info.exports.names.iter().any(|n| n == name);
+        Self {
+            generate_metadata: has("generateMetadata"),
+            metadata: has("metadata"),
+            viewport: has("viewport"),
+        }
+    }
+}
+
 /// A module's metadata (its `metadata`, or what `generateMetadata`
 /// returns given the params and its parents' merged metadata) and its
 /// static `viewport`.
+#[allow(clippy::too_many_arguments)]
 fn evaluate(
     path: &Path,
+    flags: MetadataExportFlags,
     params: &Value,
     parent: &Map<String, Value>,
     tiers: &TierAnalyzer,
@@ -169,9 +674,6 @@ fn evaluate(
     hosts: Option<&dyn crate::sources::HostProvider>,
     script: &ScriptEnv,
 ) -> (Option<Map<String, Value>>, Option<Map<String, Value>>) {
-    let Ok(source) = compiler.read(&path.to_string_lossy()) else {
-        return (None, None);
-    };
     let ev = Evaluation {
         page: path,
         tiers,
@@ -185,33 +687,28 @@ fn evaluate(
     };
     let cached = |name: &str| {
         let key = format!("{}\0{name}", path.to_string_lossy());
-        if let Some(c) = compiler.metadata.lock().expect("metadata").get(&key) {
-            return c.clone();
-        }
-        let v = object(name, None);
-        compiler
+        let cell = compiler
             .metadata
             .lock()
             .expect("metadata")
-            .insert(key, v.clone());
-        v
+            .entry(key)
+            .or_default()
+            .clone();
+        cell.get_or_init(|| object(name, None)).clone()
     };
-    let metadata = if source.contains("generateMetadata") {
+    let metadata = if flags.generate_metadata {
         let args = format!(
             "{{ params: {}, searchParams: {{}} }}, Promise.resolve({})",
             serde_json::to_string(params).unwrap_or_else(|_| "{}".into()),
             serde_json::to_string(parent).unwrap_or_else(|_| "{}".into())
         );
         object("generateMetadata", Some(&args))
-    } else if source.contains("metadata") {
+    } else if flags.metadata {
         cached("metadata")
     } else {
         None
     };
-    let viewport = source
-        .contains("viewport")
-        .then(|| cached("viewport"))
-        .flatten();
+    let viewport = flags.viewport.then(|| cached("viewport")).flatten();
     (metadata, viewport)
 }
 
@@ -1273,5 +1770,64 @@ mod tests {
             .collect();
         assert_eq!(shape, [(true, true), (true, false), (true, true)]);
         assert_eq!(url_dir(&pages, &pages.join("(g)/blog")), "blog");
+    }
+
+    #[test]
+    fn metadata_export_flags_ignore_non_export_mentions() {
+        let parse_flags = |src: &str| {
+            let info = krate_frontend::graph::parse_module("page.tsx", src).expect("parse");
+            MetadataExportFlags::from_info(&info)
+        };
+
+        // Mentions of metadata/viewport/generateMetadata in JSX, strings,
+        // comments, and local variables must not trigger metadata evaluation.
+        let non_exports = parse_flags(
+            r#"
+            // export const metadata = { title: 'comment' };
+            const metadata = { title: 'local' };
+            const viewport = 'width=device-width';
+            export default function Page() {
+                return <meta name="viewport" content="generateMetadata" />;
+            }
+            "#,
+        );
+        assert_eq!(non_exports, MetadataExportFlags::default());
+
+        // Real named exports are detected individually.
+        let static_meta = parse_flags(
+            r#"
+            export const metadata = { title: 'Hi' };
+            export default function Page() { return <div />; }
+            "#,
+        );
+        assert_eq!(
+            static_meta,
+            MetadataExportFlags {
+                generate_metadata: false,
+                metadata: true,
+                viewport: false,
+            }
+        );
+
+        let gen_and_vp = parse_flags(
+            r#"
+            export async function generateMetadata() { return { title: 'Dyn' }; }
+            export const viewport = { width: 'device-width' };
+            "#,
+        );
+        assert_eq!(
+            gen_and_vp,
+            MetadataExportFlags {
+                generate_metadata: true,
+                metadata: false,
+                viewport: true,
+            }
+        );
+
+        let reexport_named = parse_flags(r#"export { metadata } from './meta';"#);
+        assert!(reexport_named.metadata && !reexport_named.viewport);
+
+        let reexport_all = parse_flags(r#"export * from './meta';"#);
+        assert!(reexport_all.generate_metadata && reexport_all.metadata && reexport_all.viewport);
     }
 }

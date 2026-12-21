@@ -198,6 +198,16 @@ impl Evaluation<'_> {
             }
             match script_eval(page, Some(slice), &js, self.hosts, self.script, root) {
                 Ok(v) => return Ok(v),
+                Err(e) if crate::node_eval::needs_node(&e) => {
+                    return match &self.script.node {
+                        Some((root, runtime_dist)) => self
+                            .node_eval(root, runtime_dist, Some(slice), &js)
+                            .map_err(|ne| {
+                                format!("{ne} (on Node, after the embedded engine failed: {e})")
+                            }),
+                        None => Err(e),
+                    };
+                }
                 Err(e) => js_error = Some(e),
             }
         } else if let Some(v) = statically(None) {
@@ -352,12 +362,15 @@ fn script_eval(
             }
         }
     }
-    // generateStaticParams renders nothing: JSX in the modules it loads
-    // compiles to a stub instead of the server renderer and its imports.
+    // generateStaticParams / metadata run on the server/build side: JSX
+    // compiles to a stub and `server-only` is a no-op (Go's MarkerPackagesPlugin).
     let jsx = dir.join("__krate_jsx_stub__.js");
     virtual_files.insert(jsx.clone(), JSX_STUB.into());
     host_paths.push((format!("{JSX_STUB_SOURCE}/jsx-runtime"), jsx.clone()));
     host_paths.push((format!("{JSX_STUB_SOURCE}/jsx-dev-runtime"), jsx));
+    let server_only = dir.join("__krate_server_only__.js");
+    virtual_files.insert(server_only.clone(), "export {};\n".into());
+    host_paths.push(("server-only".into(), server_only));
     let resolver = script.resolver.clone();
     let hook: krate_jseval::ResolveHook =
         std::sync::Arc::new(move |importer: &Path, spec: &str| {
@@ -393,6 +406,195 @@ fn script_eval(
         ..Default::default()
     })
     .map_err(|e| e.to_string())
+}
+
+/// Result of attempting static build-time evaluation of a module export.
+pub(crate) enum StaticExportOutcome {
+    Evaluated(serde_json::Value),
+    NeedsJs(Option<crate::slice::ModuleSlice>),
+}
+
+/// Slices `page` for export `name` and attempts pure static evaluation.
+/// Returns `NeedsJs(slice)` when embedded JS evaluation is required.
+pub(crate) fn try_static_export(
+    page: &Path,
+    name: &str,
+    tiers: &TierAnalyzer,
+    compiler: &ClientCompiler,
+    hosts: Option<&dyn crate::sources::HostProvider>,
+    accept: &dyn Fn(&serde_json::Value) -> bool,
+) -> Result<StaticExportOutcome, String> {
+    let page_str = page.to_string_lossy();
+    let source = compiler
+        .read(&page_str)
+        .map(|s| compiler.prepare(&page_str, s))
+        .map_err(|_| format!("cannot read {}", page.display()))?;
+    let slice = crate::slice::slice_module(page, &source, &[name]);
+    let statically = |s: Option<&str>| {
+        static_eval(page, s, name, name, tiers, compiler, hosts)
+            .ok()
+            .filter(|v| accept(v))
+    };
+    if let Some(s) = &slice {
+        if let Some(v) = statically(Some(&s.source)) {
+            return Ok(StaticExportOutcome::Evaluated(v));
+        }
+    } else if let Some(v) = statically(None) {
+        return Ok(StaticExportOutcome::Evaluated(v));
+    }
+    Ok(StaticExportOutcome::NeedsJs(slice))
+}
+
+/// One item for `batch_script_eval`: a module path, export name, optional JS
+/// call arguments (for functions like `generateMetadata`), and optional slice.
+pub(crate) struct BatchEvalItem<'a> {
+    pub page: &'a Path,
+    pub name: &'a str,
+    pub args: Option<&'a str>,
+    pub slice: Option<&'a crate::slice::ModuleSlice>,
+}
+
+/// Evaluates multiple module exports (static values or async functions) in a
+/// single QuickJS runtime so shared dependencies (e.g. `zod`, env/site-url
+/// helpers) and dynamic-route modules are resolved, transpiled, and
+/// initialized once across the entire build.
+pub(crate) fn batch_script_eval(
+    items: &[BatchEvalItem<'_>],
+    hosts: Option<&dyn crate::sources::HostProvider>,
+    script: &ScriptEnv,
+    root: &Path,
+) -> Result<Vec<Result<serde_json::Value, String>>, String> {
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut virtual_files = std::collections::HashMap::new();
+    let mut host_paths: Vec<(String, std::path::PathBuf)> = Vec::new();
+    if let Some(h) = hosts {
+        for spec in h.specifiers() {
+            if let Some(module) = h.eval_module(spec) {
+                let path = root.join(format!(
+                    "__krate_host__{}.js",
+                    spec.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+                ));
+                virtual_files.insert(path.clone(), module);
+                host_paths.push(((*spec).to_owned(), path));
+            }
+        }
+    }
+    let jsx = root.join("__krate_jsx_stub__.js");
+    virtual_files.insert(jsx.clone(), JSX_STUB.into());
+    host_paths.push((format!("{JSX_STUB_SOURCE}/jsx-runtime"), jsx.clone()));
+    host_paths.push((format!("{JSX_STUB_SOURCE}/jsx-dev-runtime"), jsx));
+    let server_only = root.join("__krate_server_only__.js");
+    virtual_files.insert(server_only.clone(), "export {};\n".into());
+    host_paths.push(("server-only".into(), server_only));
+
+    // Deduplicate identical `(page, name)` modules so dynamic routes with many
+    // `generateStaticParams` entries share one imported ESM module in QuickJS.
+    let mut module_specs: std::collections::HashMap<(std::path::PathBuf, String), String> =
+        std::collections::HashMap::new();
+    let mut imports_js = String::from("const __out = {};\nPromise.all([\n");
+    for (idx, item) in items.iter().enumerate() {
+        let key = (item.page.to_path_buf(), item.name.to_owned());
+        let spec = module_specs
+            .entry(key)
+            .or_insert_with(|| {
+                let spec = format!("__krate_batch_{idx}__");
+                let target = if let Some(s) = item.slice {
+                    let base = item
+                        .page
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "mod.tsx".into());
+                    let vpath = item
+                        .page
+                        .with_file_name(format!(".krate-slice-{idx}-{base}"));
+                    virtual_files.insert(vpath.clone(), s.source.clone());
+                    vpath
+                } else {
+                    item.page.to_path_buf()
+                };
+                host_paths.push((spec.clone(), target));
+                spec
+            })
+            .clone();
+        let q = serde_json::to_string(item.name).map_err(|e| e.to_string())?;
+        if let Some(args) = item.args {
+            let not_fn = serde_json::to_string(&format!("{} is not a function", item.name))
+                .map_err(|e| e.to_string())?;
+            imports_js.push_str(&format!(
+                "  import({spec:?}).then((mod) => {{\n    const f = mod[{q}] !== undefined ? mod[{q}] : mod.default && mod.default[{q}];\n    if (typeof f !== \"function\") throw new Error({not_fn});\n    return f({args});\n  }}).then((v) => {{\n    __out[{idx}] = {{ ok: true, value: v === undefined ? null : v }};\n  }}, (e) => {{\n    __out[{idx}] = {{ ok: false, error: String((e && e.message) || e) }};\n  }}),\n"
+            ));
+        } else {
+            imports_js.push_str(&format!(
+                "  import({spec:?}).then((mod) => {{\n    try {{\n      const v = mod[{q}] !== undefined ? mod[{q}] : mod.default && mod.default[{q}];\n      __out[{idx}] = {{ ok: true, value: v === undefined ? null : v }};\n    }} catch (e) {{\n      __out[{idx}] = {{ ok: false, error: String((e && e.message) || e) }};\n    }}\n  }}, (e) => {{\n    __out[{idx}] = {{ ok: false, error: String((e && e.message) || e) }};\n  }}),\n"
+            ));
+        }
+    }
+    imports_js.push_str(&format!(
+        "]).then(() => {{ globalThis.{result} = __out; }}, (e) => {{ globalThis.{error} = String((e && e.message) || e); }});\n",
+        result = krate_jseval::RESULT_GLOBAL,
+        error = krate_jseval::ERROR_GLOBAL,
+    ));
+
+    let resolver = script.resolver.clone();
+    let hook: krate_jseval::ResolveHook =
+        std::sync::Arc::new(move |importer: &Path, spec: &str| {
+            if let Some((_, p)) = host_paths.iter().find(|(s, _)| s == spec) {
+                return Some(p.clone());
+            }
+            if spec.starts_with('.') || spec.starts_with('/') {
+                return None;
+            }
+            let r = resolver
+                .as_ref()?
+                .try_resolve(&importer.to_string_lossy(), spec)?;
+            (!r.contains("/node_modules/")).then(|| r.into())
+        });
+    let val = krate_jseval::eval(&krate_jseval::Options {
+        source: imports_js,
+        resolve_dir: root.to_path_buf(),
+        sourcefile: Some(
+            std::path::absolute(root.join("__krate_meta_batch.ts"))
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        env: script.env.clone(),
+        await_jobs: true,
+        node_shims: true,
+        jsx_import_source: Some(JSX_STUB_SOURCE.into()),
+        virtual_files,
+        resolve_import: Some(hook),
+        ..Default::default()
+    })
+    .map_err(|e| e.to_string())?;
+
+    let map = val
+        .as_object()
+        .ok_or_else(|| "batch metadata evaluation did not return an object".to_owned())?;
+    let mut results = Vec::with_capacity(items.len());
+    for idx in 0..items.len() {
+        let entry = map.get(&idx.to_string()).and_then(|v| v.as_object());
+        match entry {
+            Some(obj) if obj.get("ok").and_then(|v| v.as_bool()) == Some(true) => {
+                results.push(Ok(obj
+                    .get("value")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null)));
+            }
+            Some(obj) => {
+                let err = obj
+                    .get("error")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("batch metadata evaluation failed")
+                    .to_owned();
+                results.push(Err(err));
+            }
+            None => results.push(Err("missing batch metadata result".into())),
+        }
+    }
+    Ok(results)
 }
 
 /// The JSX import source of build-time params evaluation, and its module.

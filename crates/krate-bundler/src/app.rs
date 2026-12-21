@@ -764,6 +764,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     // worker instead of once per page, and every worker drops its arena
     // immediately when page compilation finishes (before Rolldown bundling).
     const MAX_WORKER_ARENA_BYTES: usize = 24 * 1024 * 1024;
+    let meta_flags = std::sync::Mutex::new(BTreeMap::new());
     let hits = std::sync::atomic::AtomicUsize::new(0);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let slots: Vec<std::sync::Mutex<Option<(CompiledPage, bool)>>> = (0..pages.len())
@@ -796,12 +797,8 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
                             &compiler,
                             cfg,
                             loading_module(&p.source, &cfg.pages_dir).as_deref(),
+                            &meta_flags,
                         );
-                        if let Some(bc) = &cfg.cache
-                            && !c.diagnostics.iter().any(|d| d.severity == Severity::Error)
-                        {
-                            bc.store_page(p, &c, &c.inputs.iter().cloned().collect());
-                        }
                         (c, false)
                     };
                     *slots[idx].lock().expect("page result slot") = Some(item);
@@ -827,6 +824,17 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
             .expect("every page compiled");
         compiled.push(c);
         hit_flags.push(is_hit);
+    }
+    let t_meta = Instant::now();
+    let meta_flags = meta_flags.into_inner().expect("metadata flags");
+    crate::metadata::apply_all(&mut compiled, &hit_flags, &meta_flags, cfg, &tiers, &compiler);
+    let t_meta_elapsed = t_meta.elapsed();
+    if let Some(bc) = &cfg.cache {
+        for (c, &is_hit) in compiled.iter().zip(&hit_flags) {
+            if !is_hit && !c.diagnostics.iter().any(|d| d.severity == Severity::Error) {
+                bc.store_page(&c.page, c, &c.inputs.iter().cloned().collect());
+            }
+        }
     }
     let mut hit_modules: BTreeSet<String> = BTreeSet::new();
     let mut hit_krate_islands: BTreeMap<String, String> = BTreeMap::new();
@@ -880,7 +888,7 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
     let t_prerender_elapsed = t_prerender.elapsed();
     if std::env::var("KRATE_PROFILE_COMPILE").is_ok_and(|v| !v.is_empty()) {
         eprintln!(
-            "  [compile breakdown] pages={t_pages_done:.1?} precompile={t_pre_elapsed:.1?} prerender={t_prerender_elapsed:.1?}"
+            "  [compile breakdown] pages={t_pages_done:.1?} meta_batch={t_meta_elapsed:.1?} precompile={t_pre_elapsed:.1?} prerender={t_prerender_elapsed:.1?}"
         );
     }
     timings.push(("compile", t0.elapsed()));
@@ -1750,6 +1758,7 @@ pub(crate) fn module_has_client_work(source: &str, c: &crate::client::CompiledMo
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_page_in<'a>(
     alloc: &'a Allocator,
     mut cache: Option<&mut krate_ir::modules::ModuleCache<'a>>,
@@ -1759,6 +1768,7 @@ fn compile_page_in<'a>(
     compiler: &ClientCompiler,
     cfg: &AppConfig,
     loading: Option<&Path>,
+    meta_flags: &std::sync::Mutex<BTreeMap<PathBuf, crate::metadata::MetadataExportFlags>>,
 ) -> CompiledPage {
     let hooks = cfg.hooks.as_deref();
     let hosts = cfg.hosts.as_deref();
@@ -2314,27 +2324,10 @@ fn compile_page_in<'a>(
             compiler.env_defines(),
         ));
     }
-    // The metadata of the layouts and the page: below the page's own
-    // <Head>, above its layouts'.
-    let params = page
-        .props
-        .as_deref()
-        .and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok())
-        .and_then(|p| p.get("params").cloned())
-        .unwrap_or_else(|| serde_json::json!({}));
-    if let Some(meta) = crate::metadata::head_part(
-        page,
-        &params,
-        cfg.meta_files.as_deref(),
-        tiers,
-        compiler,
-        hosts,
-        &cfg.script_env,
-        Some((cfg.root.clone(), cfg.runtime_dist.clone())),
-    ) {
-        heads.insert(heads.len().min(1), meta);
-        head = heads.concat();
-    }
+    // Record AST metadata export flags from the already-parsed ModuleSet so
+    // `metadata::apply_all` can batch static QuickJS evaluations once across
+    // all pages without re-parsing layouts or pages.
+    crate::metadata::record_flags_from_set(page, &set, compiler, meta_flags);
     let mut inputs: Vec<String> = set
         .modules()
         .iter()

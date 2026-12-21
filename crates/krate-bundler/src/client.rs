@@ -470,10 +470,16 @@ pub struct ClientCompiler {
     renderer_exports: Mutex<BTreeMap<String, Arc<BTreeSet<String>>>>,
     /// Runtime globals (`globalThis.<name>`) read transitively by each `krate.vendor` file.
     vendor_globals: Mutex<BTreeMap<String, Arc<BTreeSet<String>>>>,
-    /// The evaluated `export const metadata` of each module (None when it
-    /// has none or it could not be evaluated).
-    pub(crate) metadata:
-        Mutex<BTreeMap<String, Option<serde_json::Map<String, serde_json::Value>>>>,
+    /// The evaluated `export const metadata` / `viewport` of each module
+    /// (None when it has none or it could not be evaluated). Per-key OnceLock
+    /// deduplicates concurrent Rayon workers evaluating shared layouts.
+    #[allow(clippy::type_complexity)]
+    pub(crate) metadata: Mutex<
+        BTreeMap<
+            String,
+            Arc<std::sync::OnceLock<Option<serde_json::Map<String, serde_json::Value>>>>,
+        >,
+    >,
     /// The project's Tailwind state; stylesheets go through its
     /// directive pass.
     tailwind: Option<Arc<krate_css::TailwindProject>>,
@@ -493,7 +499,8 @@ pub struct ClientCompiler {
     /// The scene passes' diagnostics, by module (the last preparation).
     scene_diags: Mutex<BTreeMap<String, Vec<Diagnostic>>>,
     /// Cached `krate_frontend::graph::module_info` by module path.
-    module_infos: std::sync::RwLock<rustc_hash::FxHashMap<String, Arc<krate_frontend::graph::ModuleInfo>>>,
+    module_infos:
+        std::sync::RwLock<rustc_hash::FxHashMap<String, Arc<krate_frontend::graph::ModuleInfo>>>,
     /// Cached `prepare(path, source)` results keyed by `(path, source_hash, source_len)`.
     prepared: std::sync::RwLock<rustc_hash::FxHashMap<(String, u64, usize), String>>,
     /// Cached `server_islands::analyze` extractions keyed by `(path, client_key_hash)`.
