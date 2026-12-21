@@ -1,0 +1,44 @@
+[package]
+name = "krate-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+oxc_allocator = "0.163"
+krate-css = { path = "../crates/krate-css" }
+krate-ir = { path = "../crates/krate-ir" }
+krate-renderer = { path = "../crates/krate-renderer" }
+krate-markdown = { path = "../crates/krate-markdown" }
+
+[[bin]]
+name = "fuzz_css"
+path = "fuzz_targets/fuzz_css.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_ir"
+path = "fuzz_targets/fuzz_ir.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_renderer"
+path = "fuzz_targets/fuzz_renderer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_markdown"
+path = "fuzz_targets/fuzz_markdown.rs"
+test = false
+doc = false
+bench = false
