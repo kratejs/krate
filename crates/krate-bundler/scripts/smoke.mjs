@@ -140,7 +140,7 @@ for (const pg of plan.pages) {
       if (id >= 1 && id <= q.length) q[id - 1] = null;
     };
     window.releaseIdle = () => {
-      const fns = q.splice(0, q.length);
+      const fns = q.splice(0);
       for (const fn of fns) if (fn) fn();
       return fns.length > 0;
     };
