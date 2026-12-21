@@ -125,7 +125,7 @@ function Earth(props: { cityId: string; running: boolean; calm: boolean; palette
         <sphereGeometry args={[1, 64, 48]} />
         <meshBasicMaterial color={props.palette.sea} />
       </mesh>
-      <instancedMesh ref={(mesh: InstancedMesh) => fillLand(mesh)} args={[undefined, undefined, land.land]}>
+      <instancedMesh ref={(mesh: InstancedMesh | null) => { if (mesh) fillLand(mesh); }} args={[undefined, undefined, land.land]}>
         <circleGeometry args={[0.0105, 8]} />
         <meshBasicMaterial color={props.palette.dot} />
       </instancedMesh>
@@ -135,7 +135,7 @@ function Earth(props: { cityId: string; running: boolean; calm: boolean; palette
         <meshBasicMaterial color={props.palette.accent} />
       </mesh>
       {[0, 1, 2].map((i) => (
-        <mesh key={i} ref={(dot: Mesh) => (packets[i] = dot)} visible={props.running}>
+        <mesh key={i} ref={(dot: Mesh | null) => { if (dot) packets[i] = dot; }} visible={props.running}>
           <sphereGeometry args={[0.02, 12, 8]} />
           <meshBasicMaterial color={props.palette.accent} />
         </mesh>

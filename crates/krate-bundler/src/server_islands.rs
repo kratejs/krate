@@ -84,6 +84,9 @@ pub struct AsyncIslands {
 fn client_components(set: &ModuleSet<'_>) -> BTreeSet<(String, String)> {
     let mut out = BTreeSet::new();
     for m in set.modules() {
+        if crate::app::component_class(m.path, m.source) == "server" {
+            continue;
+        }
         for c in m.components.iter() {
             if c.parent.is_some() || !c.hydrates() || c.function.is_async() {
                 continue;
@@ -117,11 +120,13 @@ pub(crate) fn krate_module_id(id: &str) -> String {
 
 /// Extracts the islands of an async page's server modules: `skip` are the
 /// set's modules that are not the project's (the props wrapper).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn analyze(
     page: &Page,
     set: &ModuleSet<'_>,
     entry: usize,
     skip: Option<usize>,
+    has_async: bool,
     tiers: &TierAnalyzer,
     compiler: &ClientCompiler,
     diagnostics: &mut Vec<Diagnostic>,
@@ -245,11 +250,17 @@ pub(crate) fn analyze(
     let pinned = matches!(route.page_config.dynamic.as_str(), "force-static" | "error")
         || route.page_config.revalidate_forever;
     // The planner gives fallback templates sentinel props, not real params.
-    out.request_default = match &page.pattern {
-        Some(pattern) => {
-            page.route.trim_matches('/') == pattern.trim_matches('/') || page.props.is_none()
+    // Synchronous `// @server` SSG pages render at build time by default;
+    // only async pages default to per-request rendering when unpinned.
+    out.request_default = if !has_async {
+        false
+    } else {
+        match &page.pattern {
+            Some(pattern) => {
+                page.route.trim_matches('/') == pattern.trim_matches('/') || page.props.is_none()
+            }
+            None => !pinned && !route.has_generate_static_params,
         }
-        None => !pinned && !route.has_generate_static_params,
     };
     out.prerender = route.render_mode.0 == krate_frontend::graph::RenderMode::Ssg
         && (page.pattern.is_none() || page.props.is_some());

@@ -878,9 +878,15 @@ impl<'a, 's> Lower<'a, 's> {
                     out.extend(stmt);
                     return;
                 }
-                // `onMount(...)`, `createEffect(...)`: set up once, at mount.
+                // `onMount(...)`, `createEffect(...)`, `@krate/three`'s
+                // `createFrame(...)`, and custom `use*` hook statements:
+                // set up once synchronously during component setup.
                 if let Expression::CallExpression(c) = es.expression.without_parentheses()
-                    && self.imports.is_lifecycle_call(self.scoping, &c.callee)
+                    && (self.imports.is_lifecycle_call(self.scoping, &c.callee)
+                        || matches!(
+                            c.callee.without_parentheses(),
+                            Expression::Identifier(id) if is_hook_name(id.name.as_str())
+                        ))
                 {
                     let mut s = Statement::ExpressionStatement(es);
                     self.visit_statement(&mut s);
@@ -1123,6 +1129,22 @@ fn is_render_control(s: &Statement<'_>) -> bool {
 }
 
 /// Whether an expression can change after it first ran.
+fn root_ident<'a>(mut expr: &'a Expression<'a>) -> Option<&'a IdentifierReference<'a>> {
+    loop {
+        match expr.without_parentheses() {
+            Expression::Identifier(id) => return Some(id),
+            Expression::StaticMemberExpression(m) => expr = &m.object,
+            Expression::ComputedMemberExpression(m) => expr = &m.object,
+            Expression::ChainExpression(c) => match &c.expression {
+                ChainElement::StaticMemberExpression(m) => expr = &m.object,
+                ChainElement::ComputedMemberExpression(m) => expr = &m.object,
+                _ => return None,
+            },
+            _ => return None,
+        }
+    }
+}
+
 struct Dynamic<'l, 'a, 's> {
     lw: &'l Lower<'a, 's>,
     found: bool,
@@ -1142,12 +1164,19 @@ impl<'a> Visit<'a> for Dynamic<'_, 'a, '_> {
         }
     }
     fn visit_call_expression(&mut self, c: &CallExpression<'a>) {
-        if let Expression::Identifier(id) = c.callee.without_parentheses()
+        let callee_root = match c.callee.without_parentheses() {
+            Expression::Identifier(id) => Some(id.as_ref()),
+            Expression::StaticMemberExpression(m) => root_ident(&m.object),
+            Expression::ComputedMemberExpression(m) => root_ident(&m.object),
+            _ => None,
+        };
+        if let Some(id) = callee_root
             && let Some(sym) = self.lw.symbol_of(id)
             && (self.lw.scoping.symbol_scope_id(sym) != self.lw.scoping.root_scope_id()
                 || self.lw.reactive.contains(&sym))
         {
-            // A local function may read state.
+            // A local function or method on a local object/parameter (such as
+            // `state.cityId()`) may read reactive state.
             self.found = true;
             return;
         }

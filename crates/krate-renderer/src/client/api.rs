@@ -236,13 +236,19 @@ impl ApiImports {
                 };
                 if let Some(sym) = local.symbol_id.get() {
                     out.by_symbol.insert(sym, kind);
-                    if runtime
-                        && let ImportDeclarationSpecifier::ImportSpecifier(s) = spec
-                        && LIFECYCLE.contains(&s.imported.name().as_str())
+                    if let ImportDeclarationSpecifier::ImportSpecifier(s) = spec
                         && !src.starts_with("react")
                         && !src.starts_with("preact")
                     {
-                        out.lifecycle.insert(sym);
+                        let imported = s.imported.name().as_str();
+                        let is_krate_pkg_hook = src.starts_with("@krate/")
+                            && !runtime
+                            && (imported == "createFrame"
+                                || imported == "onFrame"
+                                || is_hook_name(imported));
+                        if (runtime && LIFECYCLE.contains(&imported)) || is_krate_pkg_hook {
+                            out.lifecycle.insert(sym);
+                        }
                     }
                     if src == "@krate/runtime"
                         && let ImportDeclarationSpecifier::ImportSpecifier(s) = spec

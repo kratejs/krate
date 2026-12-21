@@ -116,8 +116,12 @@ jobs:
         uses: ./.github/actions/icon-cache-save
 
   rust-browser:
-    name: Rust browser conformance (chromium)
+    name: Rust browser conformance (${{ matrix.browser }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
     steps:
       - uses: actions/checkout@v4
 
@@ -147,14 +151,14 @@ jobs:
       - name: Build JS packages
         run: pnpm -r --filter '!@krate/web' --filter '!@krate/benchmark' build
 
-      - name: Cache Playwright Chromium
+      - name: Cache Playwright ${{ matrix.browser }}
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-chromium-${{ hashFiles('pnpm-lock.yaml') }}
+          key: playwright-${{ runner.os }}-${{ matrix.browser }}-${{ hashFiles('pnpm-lock.yaml') }}
 
-      - name: Install Chromium
-        run: pnpm exec playwright install --with-deps chromium
+      - name: Install ${{ matrix.browser }}
+        run: pnpm exec playwright install --with-deps ${{ matrix.browser }}
 
       - name: Run browser tests
         run: |
@@ -162,7 +166,7 @@ jobs:
           cargo test -p krate-bundler --test island_browser
           cargo test -p krate-build --test hydration
         env:
-          KRATE_BROWSER: chromium
+          KRATE_BROWSER: ${{ matrix.browser }}
           KRATE_REQUIRE_E2E: "1"
 
       - name: Save the icon cache

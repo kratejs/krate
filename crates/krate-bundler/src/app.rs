@@ -1865,12 +1865,17 @@ fn compile_page_in<'a>(
                 krate_ir::analysis::FunctionRef::Arrow(a) => a.r#async,
             })
     };
-    let async_layouts: Vec<usize> = layout_ids
+    let is_server_entry = |i: usize| {
+        let m = set.get(i);
+        is_async(i) || component_class(m.path, m.source) == "server"
+    };
+    let server_layouts: Vec<usize> = layout_ids
         .iter()
         .copied()
-        .filter(|&i| is_async(i))
+        .filter(|&i| is_server_entry(i))
         .collect();
-    let server_only = entry.is_some_and(|e| is_async(e) || !async_layouts.is_empty());
+    let has_async = entry.is_some_and(is_async) || layout_ids.iter().copied().any(is_async);
+    let server_only = entry.is_some_and(|e| is_server_entry(e) || !server_layouts.is_empty());
 
     let server_islands = match entry {
         Some(e) if server_only => Some(crate::server_islands::analyze(
@@ -1878,6 +1883,7 @@ fn compile_page_in<'a>(
             &set,
             e,
             wrapper,
+            has_async,
             tiers,
             compiler,
             &mut diagnostics,
@@ -1900,7 +1906,7 @@ fn compile_page_in<'a>(
             || m.path.ends_with(".json")
             || crate::client::is_asset(m.path)
             || (server_only && Some(i) == entry)
-            || async_layouts.contains(&i)
+            || server_layouts.contains(&i)
             || Some(i) == wrapper
             || Some(i) == loading_id
         {
@@ -2081,7 +2087,7 @@ fn compile_page_in<'a>(
                     .unwrap_or_else(|_| m.source.to_owned());
                 compiler.renderer_imports(m.path, &original)
             });
-        request_time = per_request || server_only;
+        request_time = per_request || has_async;
         match krate_ir::compile_page_routed(
             ctx,
             alloc,
@@ -2410,7 +2416,7 @@ fn strip_hydration_markers(html: &str) -> String {
 /// The component class of a module, as Go classifies it: a `@server`,
 /// `@runtime`, `@static` or `@client` directive, else the file name
 /// (`x.server.tsx`, `x.runtime.tsx`, `x.static.tsx`), else "client".
-fn component_class(path: &str, source: &str) -> &'static str {
+pub(crate) fn component_class(path: &str, source: &str) -> &'static str {
     for class in ["server", "runtime", "static"] {
         if has_directive_comment(source, &format!("@{class}")) {
             return class;
