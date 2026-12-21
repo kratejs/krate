@@ -20,7 +20,7 @@
  */
 import { fileURLToPath } from 'node:url';
 
-export const WORKFLOW = 'ci.yml';
+export const WORKFLOW = process.env.KRATE_CI_WORKFLOW || 'ci.yml';
 const fullEvents = new Set(['push', 'schedule', 'workflow_dispatch']);
 
 // decide looks at the CI runs of one commit and says what the gate does next:

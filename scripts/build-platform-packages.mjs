@@ -19,7 +19,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { packageNotice, platformManifest, platforms } from './platform-package.mjs';
@@ -84,22 +84,32 @@ function reportSizes(target) {
 
 function buildCompiler(target) {
   if (process.env.SKIP_GO) return;
-  const env = {
-    ...process.env,
-    GOOS: target.goos,
-    GOARCH: target.goarch,
-    CGO_ENABLED: '0',
-  };
   const outDir = join(outBase, target.pkg, 'bin');
   mkdirSync(outDir, { recursive: true });
   const outFile = join(outDir, 'krate' + target.ext);
-  const res = spawnSync('go', ['build', `-ldflags=-s -w -X main.version=${version}`, '-o', outFile, './cmd/krate/'], {
-    cwd: compilerDir,
-    env,
-    stdio: 'inherit',
-  });
-  if (res.status !== 0) {
-    process.exit(res.status ?? 1);
+  const prebuilt = process.env.KRATE_COMPILER_BIN;
+  if (prebuilt) {
+    if (!existsSync(prebuilt)) {
+      console.error(`KRATE_COMPILER_BIN does not exist: ${prebuilt}`);
+      process.exit(1);
+    }
+    cpSync(prebuilt, outFile);
+    if (process.platform !== 'win32') chmodSync(outFile, 0o755);
+  } else {
+    const env = {
+      ...process.env,
+      GOOS: target.goos,
+      GOARCH: target.goarch,
+      CGO_ENABLED: '0',
+    };
+    const res = spawnSync('go', ['build', `-ldflags=-s -w -X main.version=${version}`, '-o', outFile, './cmd/krate/'], {
+      cwd: compilerDir,
+      env,
+      stdio: 'inherit',
+    });
+    if (res.status !== 0) {
+      process.exit(res.status ?? 1);
+    }
   }
   buildShell(target, outDir);
 }
@@ -163,5 +173,5 @@ for (const target of platforms.filter((t) => !only || t.pkg === only)) {
   reportSizes(target);
 }
 
-buildLocalDevBinary();
+if (!only) buildLocalDevBinary();
 console.log('Done. Platform packages generated under dist-platform/ (gitignored).');

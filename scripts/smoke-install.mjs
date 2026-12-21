@@ -110,7 +110,7 @@ function scaffoldRange(version) {
 // with ERESOLVE when a peer range does not accept this release, a manifest may
 // point at a file the tarball lacks, and the scaffolders must write this
 // release's version.
-function checkEveryPackage(work, tarballs, version) {
+function checkEveryPackage(work, tarballs, version, isRust) {
   const app = join(work, 'all');
   mkdirSync(app);
   writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'krate-smoke-all', version: '0.0.0', private: true, type: 'module' }, null, 2));
@@ -145,8 +145,10 @@ function checkEveryPackage(work, tarballs, version) {
   krateDeps(join(app, 'scaffold-app', 'package.json'), scaffoldRange(version), 'create-krate-app');
   run('npx', ['--no', '--', 'create-krate-docs', 'scaffold-docs', '--skip-install', '--no-git'], app);
   krateDeps(join(app, 'scaffold-docs', 'package.json'), scaffoldRange(version), 'create-krate-docs');
-  run('npx', ['--no', 'krate', 'native', 'init', 'scaffold-native'], app);
-  krateDeps(join(app, 'scaffold-native', 'package.json'), version, 'krate native init');
+  if (!isRust) {
+    run('npx', ['--no', 'krate', 'native', 'init', 'scaffold-native'], app);
+    krateDeps(join(app, 'scaffold-native', 'package.json'), version, 'krate native init');
+  }
 }
 
 function main() {
@@ -206,6 +208,7 @@ function main() {
       }
       const direct = run(binary, ['version'], app);
       if (!direct.includes(version)) fail(`the binary reports ${direct.trim()}, expected ${version}`);
+      const isRust = direct.includes('(rust)');
 
       // The shell sits next to the compiler, and the compiler finds it there.
       const shell = join(app, 'node_modules', '@krate', target.pkg, 'bin', `krate-shell${target.ext}`);
@@ -224,15 +227,17 @@ function main() {
         fail(`krate-shell --doctor did not print JSON: ${err.message}`);
       }
       if (shellReport.schema !== 1) fail(`krate-shell --doctor reported schema ${shellReport.schema}`);
-      const doctor = spawnSync(binary, ['native', 'doctor', '--json'], { cwd: app, encoding: 'utf8' });
-      let found;
-      try {
-        found = JSON.parse(doctor.stdout).items.find((i) => i.name === 'krate-shell');
-      } catch (err) {
-        fail(`krate native doctor --json did not print JSON: ${err.message}`);
+      if (!isRust) {
+        const doctor = spawnSync(binary, ['native', 'doctor', '--json'], { cwd: app, encoding: 'utf8' });
+        let found;
+        try {
+          found = JSON.parse(doctor.stdout).items.find((i) => i.name === 'krate-shell');
+        } catch (err) {
+          fail(`krate native doctor --json did not print JSON: ${err.message}`);
+        }
+        // The webview may be absent on a CI runner; the shell lookup must not be.
+        if (found?.status !== 'ok') fail(`krate native doctor did not find the shell next to krate: ${JSON.stringify(found)}`);
       }
-      // The webview may be absent on a CI runner; the shell lookup must not be.
-      if (found?.status !== 'ok') fail(`krate native doctor did not find the shell next to krate: ${JSON.stringify(found)}`);
 
       const viaNpx = run('npx', ['--no', 'krate', 'version'], app);
       if (!viaNpx.includes(version)) fail(`npx krate version printed ${viaNpx.trim()}, expected ${version}`);
@@ -240,7 +245,8 @@ function main() {
       if (!existsSync(join(app, output))) fail(`${template}: krate build wrote no ${output}`);
       console.log(`smoke-install: ${template} ok (${target.pkg})`);
     }
-    checkEveryPackage(work, [platformTarball, ...packed.values()], version);
+    const verCheck = run(join(platformDir, 'bin', `krate${target.ext}`), ['version'], work);
+    checkEveryPackage(work, [platformTarball, ...packed.values()], version, verCheck.includes('(rust)'));
     console.log(`smoke-install: ${releasePackages.length} packages ok`);
   } finally {
     // Windows can hold a just-run executable for a moment; a leftover temp

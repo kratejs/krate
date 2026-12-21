@@ -61,28 +61,63 @@ jobs:
         run: node scripts/release-ci-gate.mjs
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          KRATE_CI_WORKFLOW: rust-ci.yml
 
-  # One job per platform package, so the seven cross-compiles run side by side
-  # instead of one after another. The packages are tarred so the executable
-  # bits survive the artifact upload.
+  # One job per platform package, building the Rust `krate` compiler on native
+  # runners alongside the Go `krate-shell` binary. The packages are tarred so
+  # executable bits survive artifact upload.
   platforms:
     name: Platform package (${{ matrix.pkg }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     env:
       npm_config_frozen_lockfile: "false"
     strategy:
       fail-fast: true
       matrix:
-        pkg:
-          - core-win32-x64
-          - core-win32-arm64
-          - core-linux-x64
-          - core-linux-x64-musl
-          - core-linux-arm64
-          - core-darwin-x64
-          - core-darwin-arm64
+        include:
+          - pkg: core-linux-x64
+            runner: ubuntu-latest
+            rust_target: x86_64-unknown-linux-gnu
+            ext: ""
+          - pkg: core-linux-x64-musl
+            runner: ubuntu-latest
+            rust_target: x86_64-unknown-linux-musl
+            ext: ""
+          - pkg: core-linux-arm64
+            runner: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-gnu
+            ext: ""
+          - pkg: core-darwin-x64
+            runner: macos-latest
+            rust_target: x86_64-apple-darwin
+            ext: ""
+          - pkg: core-darwin-arm64
+            runner: macos-latest
+            rust_target: aarch64-apple-darwin
+            ext: ""
+          - pkg: core-win32-x64
+            runner: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            ext: ".exe"
+          - pkg: core-win32-arm64
+            runner: windows-latest
+            rust_target: aarch64-pc-windows-msvc
+            ext: ".exe"
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install musl toolchain
+        if: matrix.pkg == 'core-linux-x64-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.pkg }}
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -115,12 +150,21 @@ jobs:
       - name: Sync framework docs
         run: pnpm sync:docs
 
+      - name: Build Rust krate compiler
+        shell: bash
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: cargo build --release --target "${{ matrix.rust_target }}" -p krate-cli
+
       - name: Generate the platform package
+        shell: bash
         run: node scripts/build-platform-packages.mjs
         env:
           KRATE_ONLY_PLATFORM: ${{ matrix.pkg }}
+          KRATE_COMPILER_BIN: target/${{ matrix.rust_target }}/release/krate-rs${{ matrix.ext }}
 
       - name: Pack the platform package
+        shell: bash
         run: tar -C dist-platform -czf "${{ matrix.pkg }}.tgz" "${{ matrix.pkg }}"
 
       - uses: actions/upload-artifact@v4
