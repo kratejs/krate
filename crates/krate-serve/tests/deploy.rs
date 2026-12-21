@@ -96,14 +96,26 @@ async fn node_target_serves_the_build_with_the_portable_handler() {
 
     // Runtime holes render per request, inside the markers the client
     // adopts: the shell (with the Suspense fallback) first, then each hole
-    // as a swap script in completion order, before the page's scripts.
-    let stream = get(&format!("{base}/stream/"), &[]).await;
+    // as a swap script in completion order.
+    let stream = get(&format!("{base}/holes/"), &[]).await;
     assert_eq!(stream.status, StatusCode::OK);
     let t = stream.text();
     assert!(t.contains("<!--region:rs0--><!--krate:h:rs0-->"), "{t}");
     assert!(t.contains("<p id=\"fallback\">loading</p>"), "{t}");
     let swap = t.find("var id=\"rs2\"").expect("slow hole swap");
     assert!(t[swap..].contains("slow done"), "{t}");
+    assert!(!t.contains("<script type=\"module\""), "{t}");
+
+    // A client island needs a host and its captures in the initial shell.
+    // The slow boundary must still swap before the page's scripts.
+    let stream = get(&format!("{base}/stream/"), &[]).await;
+    assert_eq!(stream.status, StatusCode::OK);
+    let t = stream.text();
+    let swap = t.find("slow done").expect("slow boundary");
+    assert!(t[..swap].contains("<p id=\"fallback\">loading</p>"), "{t}");
+    assert!(t[..swap].contains("<krate-island data-island="), "{t}");
+    assert!(t[..swap].contains("data-krate-cap="), "{t}");
+    assert!(t[..swap].contains("<button id=\"inc\">0</button>"), "{t}");
     let script = t.rfind("<script type=\"module\"").expect("page script");
     assert!(swap < script, "{t}");
 

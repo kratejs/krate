@@ -41,7 +41,9 @@ try {
   out.fastAfter = await page.textContent('#fast');
   out.slowAfter = await page.textContent('#slow');
   out.order = await page.evaluate(() =>
-    [...document.querySelectorAll('main > *')].map((e) => e.id || e.tagName.toLowerCase()),
+    [...document.querySelectorAll('main > *')].map((e) =>
+      e.matches('krate-island[data-krate-cap]') ? e.querySelector(':scope > :only-child')?.id : e.id || e.localName,
+    ),
   );
 
   // Request-time head of an async page.
