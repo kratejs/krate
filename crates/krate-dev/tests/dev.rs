@@ -45,9 +45,9 @@ async fn pages_build_on_demand_once_and_only_open_pages_rebuild() {
     }
     let dir = site();
     let dev = Dev::start(dir.path(), false).await;
-    // Nothing is built at startup.
-    assert_eq!(dev.builds().await, 0);
-
+    // Include the watcher's startup window in the zero-build check so
+    // delayed fixture events cannot race the first request to a page.
+    assert_eq!(settled_builds(&dev).await, 0);
     // Eight concurrent first requests share one build.
     let reqs = (0..8).map(|_| {
         let addr = dev.addr;
