@@ -161,14 +161,15 @@ fn boundary_tier(tiers: &TierAnalyzer, path: &str) -> Tier {
     if !source.contains("use client") {
         return tier;
     }
-    let alloc = Allocator::default();
-    let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
-    let program = Parser::new(&alloc, &source, st).parse().program;
-    if !program
-        .directives
-        .iter()
-        .any(|d| d.directive == "use client")
-    {
+    let has_use_client = krate_frontend::with_allocator(|alloc| {
+        let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+        let program = Parser::new(alloc, &source, st).parse().program;
+        program
+            .directives
+            .iter()
+            .any(|d| d.directive == "use client")
+    });
+    if !has_use_client {
         return tier;
     }
     dependency
@@ -306,15 +307,15 @@ fn resolve_reexport(tiers: &TierAnalyzer, start: &str, imported: &str) -> (Strin
 /// `lucide-react`, which server components render directly).
 pub(crate) fn is_server_only_module(tiers: &TierAnalyzer, path: &str, source: &str) -> bool {
     if source.contains("use client") {
-        let alloc = Allocator::default();
-        let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
-        let ret = Parser::new(&alloc, source, st).parse();
-        if ret
-            .program
-            .directives
-            .iter()
-            .any(|d| d.directive == "use client")
-        {
+        let has_use_client = krate_frontend::with_allocator(|alloc| {
+            let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+            let ret = Parser::new(alloc, source, st).parse();
+            ret.program
+                .directives
+                .iter()
+                .any(|d| d.directive == "use client")
+        });
+        if has_use_client {
             return false;
         }
     }
@@ -331,34 +332,35 @@ pub(crate) fn async_export(path: &str, source: &str, name: &str) -> bool {
     if !source.contains("async") {
         return false;
     }
-    let alloc = Allocator::default();
-    let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
-    let program = Parser::new(&alloc, source, st).parse().program;
-    if program
-        .directives
-        .iter()
-        .any(|d| d.directive == "use client")
-    {
-        return false;
-    }
-    program.body.iter().any(|stmt| match stmt {
-        Statement::ExportDefaultDeclaration(e) if name == "default" => match &e.declaration {
-            ExportDefaultDeclarationKind::FunctionDeclaration(f) => f.r#async,
-            ExportDefaultDeclarationKind::ArrowFunctionExpression(a) => a.r#async,
+    krate_frontend::with_allocator(|alloc| {
+        let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+        let program = Parser::new(alloc, source, st).parse().program;
+        if program
+            .directives
+            .iter()
+            .any(|d| d.directive == "use client")
+        {
+            return false;
+        }
+        program.body.iter().any(|stmt| match stmt {
+            Statement::ExportDefaultDeclaration(e) if name == "default" => match &e.declaration {
+                ExportDefaultDeclarationKind::FunctionDeclaration(f) => f.r#async,
+                ExportDefaultDeclarationKind::ArrowFunctionExpression(a) => a.r#async,
+                _ => false,
+            },
+            Statement::ExportDeclaration(e) => match &e.declaration {
+                Declaration::FunctionDeclaration(f) => {
+                    f.r#async && f.id.as_ref().is_some_and(|id| id.name == name)
+                }
+                Declaration::VariableDeclaration(v) => v.declarations.iter().any(|d| {
+                    d.id.get_binding_identifier()
+                        .is_some_and(|id| id.name == name)
+                        && matches!(&d.init, Some(Expression::ArrowFunctionExpression(a)) if a.r#async)
+                }),
+                _ => false,
+            },
             _ => false,
-        },
-        Statement::ExportDeclaration(e) => match &e.declaration {
-            Declaration::FunctionDeclaration(f) => {
-                f.r#async && f.id.as_ref().is_some_and(|id| id.name == name)
-            }
-            Declaration::VariableDeclaration(v) => v.declarations.iter().any(|d| {
-                d.id.get_binding_identifier()
-                    .is_some_and(|id| id.name == name)
-                    && matches!(&d.init, Some(Expression::ArrowFunctionExpression(a)) if a.r#async)
-            }),
-            _ => false,
-        },
-        _ => false,
+        })
     })
 }
 
@@ -402,9 +404,9 @@ fn extract_in(
     client: &dyn Fn(&str, &str) -> bool,
     server: bool,
 ) -> Extracted {
-    let alloc = Allocator::default();
+    krate_frontend::with_allocator(|alloc| {
     let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
-    let ret = Parser::new(&alloc, source, st).parse();
+    let ret = Parser::new(alloc, source, st).parse();
     if ret.diagnostics.has_errors() {
         // The client compiler reports syntax errors.
         return Extracted::default();
@@ -983,6 +985,7 @@ fn extract_in(
     }
     out.code = Some(format!("{prelude}{ISLAND_IMPORT}{body}"));
     out
+    })
 }
 
 fn prune_imports(source: &str, st: SourceType, imports: &[ImportBinding<'_>]) -> String {

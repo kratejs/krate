@@ -2146,6 +2146,7 @@ dependencies = [
  "insta",
  "krate-diag",
  "krate-eval",
+ "krate-frontend",
  "krate-ir",
  "oxc_allocator",
  "oxc_ast",

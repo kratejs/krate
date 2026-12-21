@@ -29,7 +29,6 @@ use std::sync::{Arc, Mutex};
 use krate_frontend::Resolver;
 use krate_frontend::graph::{BindingKind, ImportKind, module_info};
 use krate_frontend::resolve::in_node_modules;
-use oxc_allocator::Allocator;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 
@@ -420,52 +419,53 @@ impl TierAnalyzer {
         }
         let mut out = ModuleImports::default();
         if let Ok(source) = self.read_module(path) {
-            let alloc = Allocator::default();
-            let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
-            let ret = Parser::new(&alloc, &source, st).parse();
-            if !ret.diagnostics.has_errors() {
-                let info = module_info(&ret.program, &source, path);
-                for r in &info.imports {
-                    // An import only types refer to is erased, never
-                    // resolved (TypeScript's import elision).
-                    if r.elided {
-                        continue;
-                    }
-                    if !r.type_only {
-                        out.specifiers.push(r.specifier.clone());
-                        if !is_react_specifier(&r.specifier)
-                            && let Some(t) = self.resolve(path, &r.specifier)
-                        {
-                            out.targets.push(t);
+            krate_frontend::with_allocator(|alloc| {
+                let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+                let ret = Parser::new(alloc, &source, st).parse();
+                if !ret.diagnostics.has_errors() {
+                    let info = module_info(&ret.program, &source, path);
+                    for r in &info.imports {
+                        // An import only types refer to is erased, never
+                        // resolved (TypeScript's import elision).
+                        if r.elided {
+                            continue;
                         }
+                        if !r.type_only {
+                            out.specifiers.push(r.specifier.clone());
+                            if !is_react_specifier(&r.specifier)
+                                && let Some(t) = self.resolve(path, &r.specifier)
+                            {
+                                out.targets.push(t);
+                            }
+                        }
+                        if r.type_only
+                            || !matches!(
+                                r.kind,
+                                ImportKind::Static
+                                    | ImportKind::ReexportNamed
+                                    | ImportKind::ReexportAll
+                                    | ImportKind::SideEffect
+                            )
+                        {
+                            continue;
+                        }
+                        let Some(target) = self.resolve(path, &r.specifier) else {
+                            continue;
+                        };
+                        let names = r
+                            .bindings
+                            .iter()
+                            .filter(|b| !b.type_only)
+                            .map(|b| match b.kind {
+                                BindingKind::Named => b.imported.clone(),
+                                BindingKind::Default => "default".into(),
+                                BindingKind::Namespace => "*".into(),
+                            })
+                            .collect();
+                        out.imports.push((target, names));
                     }
-                    if r.type_only
-                        || !matches!(
-                            r.kind,
-                            ImportKind::Static
-                                | ImportKind::ReexportNamed
-                                | ImportKind::ReexportAll
-                                | ImportKind::SideEffect
-                        )
-                    {
-                        continue;
-                    }
-                    let Some(target) = self.resolve(path, &r.specifier) else {
-                        continue;
-                    };
-                    let names = r
-                        .bindings
-                        .iter()
-                        .filter(|b| !b.type_only)
-                        .map(|b| match b.kind {
-                            BindingKind::Named => b.imported.clone(),
-                            BindingKind::Default => "default".into(),
-                            BindingKind::Namespace => "*".into(),
-                        })
-                        .collect();
-                    out.imports.push((target, names));
                 }
-            }
+            });
         }
         let out = Arc::new(out);
         self.modules

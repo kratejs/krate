@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use krate_diag::Diagnostic;
-use oxc_allocator::{Allocator, CloneIn};
+use oxc_allocator::CloneIn;
 use oxc_ast::ast::*;
 use oxc_ast_visit::VisitMut;
 use oxc_codegen::Codegen;
@@ -116,14 +116,15 @@ pub fn scan_global_reads(path: &str, source: &str) -> BTreeSet<String> {
     if !source.contains("globalThis") {
         return BTreeSet::new();
     }
-    let alloc = Allocator::default();
-    let st = client_source_type(path);
-    let ret = Parser::new(&alloc, source, st).parse();
-    if ret.diagnostics.has_errors() {
-        return BTreeSet::new();
-    }
-    let semantic = SemanticBuilder::new().build(&ret.program).semantic;
-    global_reads(&ret.program, &semantic)
+    krate_frontend::with_allocator(|alloc| {
+        let st = client_source_type(path);
+        let ret = Parser::new(alloc, source, st).parse();
+        if ret.diagnostics.has_errors() {
+            return BTreeSet::new();
+        }
+        let semantic = SemanticBuilder::new().build(&ret.program).semantic;
+        global_reads(&ret.program, &semantic)
+    })
 }
 
 impl ClientModule {
@@ -221,9 +222,9 @@ pub fn compile_module_full(
     reactive_imports: &BTreeSet<String>,
     renderers: &BTreeSet<String>,
 ) -> Result<ClientModule, Vec<Diagnostic>> {
-    let alloc = Allocator::default();
+    krate_frontend::with_allocator(|alloc| {
     let source_type = client_source_type(path);
-    let ret = Parser::new(&alloc, source, source_type).parse();
+    let ret = Parser::new(alloc, source, source_type).parse();
     if ret.diagnostics.has_errors() {
         return Err(ret
             .diagnostics
@@ -244,7 +245,7 @@ pub fn compile_module_full(
     options.jsx.jsx_plugin = false;
     options.jsx.display_name_plugin = false;
     options.jsx.refresh = None;
-    let tr = Transformer::new(&alloc, Path::new(path), &options)
+    let tr = Transformer::new(alloc, Path::new(path), &options)
         .build_with_scoping(scoping, &mut program);
     if tr.diagnostics.has_errors() {
         return Err(tr
@@ -300,7 +301,7 @@ pub fn compile_module_full(
                 }) {
                     continue;
                 }
-                members.push(member.clone_in_with_semantic_ids(&alloc));
+                members.push(member.clone_in_with_semantic_ids(alloc));
             }
             inherited.insert(class.span.start, members);
         }
@@ -353,17 +354,17 @@ pub fn compile_module_full(
                     f.span,
                     false,
                     None,
-                    f.params.clone_in_with_semantic_ids(&alloc),
+                    f.params.clone_in_with_semantic_ids(alloc),
                     None,
-                    ArrowFunctionBody::FunctionBody(body.clone_in_with_semantic_ids(&alloc)),
-                    &build::Gen::new(&alloc),
+                    ArrowFunctionBody::FunctionBody(body.clone_in_with_semantic_ids(alloc)),
+                    &build::Gen::new(alloc),
                 )
             }
             oxc_ast::AstKind::VariableDeclarator(d) => {
                 let Some(e @ Expression::ArrowFunctionExpression(_)) = d.init.as_ref() else {
                     continue;
                 };
-                e.clone_in_with_semantic_ids(&alloc)
+                e.clone_in_with_semantic_ids(alloc)
             }
             _ => continue,
         };
@@ -372,7 +373,7 @@ pub fn compile_module_full(
     let scoping = semantic.into_scoping();
 
     let mut lw = lower::Lower::new(
-        build::Gen::new(&alloc),
+        build::Gen::new(alloc),
         &scoping,
         &imports,
         &fns,
@@ -436,7 +437,7 @@ pub fn compile_module_full(
     body.extend(program.body.drain(..));
     program.body = body;
     let code = Codegen::new().build(&program).code;
-    let output = Parser::new(&alloc, &code, SourceType::mjs()).parse();
+    let output = Parser::new(alloc, &code, SourceType::mjs()).parse();
     let mut diagnostics_out = output.diagnostics;
     if !diagnostics_out.has_errors() {
         diagnostics_out = SemanticBuilder::new()
@@ -456,6 +457,7 @@ pub fn compile_module_full(
         diagnostics,
         globals,
     })
+    })
 }
 
 /// The hydration entry of a page: hydrates `#root` with the default
@@ -468,8 +470,8 @@ pub fn hydration_entry(page_specifier: &str) -> ClientModule {
 /// `ids` are the server ids in call order ([`krate_ir::PageIr::ids`]), which
 /// the same calls take while hydrating, so the markup keeps them.
 pub fn hydration_entry_with_ids(page_specifier: &str, ids: Option<&[String]>) -> ClientModule {
-    let alloc = Allocator::default();
-    let g = build::Gen::new(&alloc);
+    krate_frontend::with_allocator(|alloc| {
+    let g = build::Gen::new(alloc);
     let page = ImportDeclarationSpecifier::new_import_default_specifier(
         SPAN,
         BindingIdentifier::new(SPAN, g.ident("$Page"), &g),
@@ -527,6 +529,7 @@ pub fn hydration_entry_with_ids(page_specifier: &str, ids: Option<&[String]>) ->
         diagnostics: Vec::new(),
         globals: BTreeSet::new(),
     }
+    })
 }
 
 /// Bindings imported from relative paths (modules compiled the same way)

@@ -433,9 +433,9 @@ pub fn reactive_exports(path: &str, source: &str) -> ReactiveExports {
     if !source.contains("@krate/runtime") && !source.contains("export") {
         return out;
     }
-    let alloc = oxc_allocator::Allocator::default();
+    krate_frontend::with_allocator(|alloc| {
     let st = oxc_span::SourceType::from_path(path).unwrap_or_else(|_| oxc_span::SourceType::tsx());
-    let ret = oxc_parser::Parser::new(&alloc, source, st).parse();
+    let ret = oxc_parser::Parser::new(alloc, source, st).parse();
     if ret.diagnostics.has_errors() {
         return out;
     }
@@ -482,6 +482,7 @@ pub fn reactive_exports(path: &str, source: &str) -> ReactiveExports {
         }
     }
     out
+    })
 }
 
 /// The specifier and imported name of a local import binding.

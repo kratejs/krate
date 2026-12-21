@@ -26,40 +26,41 @@ pub fn apply(path: &str, source: &str, defines: &Defines) -> Option<String> {
     if defines.is_empty() || !(source.contains("import.meta") || source.contains("process")) {
         return None;
     }
-    let alloc = Allocator::default();
-    let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
-    let ret = oxc_parser::Parser::new(&alloc, source, st).parse();
-    if ret.diagnostics.has_errors() {
-        return None;
-    }
-    let semantic = SemanticBuilder::new().build(&ret.program).semantic;
-    let mut finder = Finder {
-        scoping: semantic.scoping(),
-        defines,
-        edits: Vec::new(),
-        writes: 0,
-    };
-    finder.visit_program(&ret.program);
-    if finder.edits.is_empty() {
-        return None;
-    }
-    let mut edits = finder.edits;
-    edits.sort_by_key(|e| e.0);
-    let mut out = String::with_capacity(source.len());
-    let mut at = 0usize;
-    for (start, end, value) in edits {
-        if start < at {
-            continue;
+    krate_frontend::with_allocator(|alloc| {
+        let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
+        let ret = oxc_parser::Parser::new(alloc, source, st).parse();
+        if ret.diagnostics.has_errors() {
+            return None;
         }
-        out.push_str(&source[at..start]);
-        // Parenthesized, so `-x` or an object literal stays one operand.
-        out.push('(');
-        out.push_str(value);
-        out.push(')');
-        at = end;
-    }
-    out.push_str(&source[at..]);
-    Some(out)
+        let semantic = SemanticBuilder::new().build(&ret.program).semantic;
+        let mut finder = Finder {
+            scoping: semantic.scoping(),
+            defines,
+            edits: Vec::new(),
+            writes: 0,
+        };
+        finder.visit_program(&ret.program);
+        if finder.edits.is_empty() {
+            return None;
+        }
+        let mut edits = finder.edits;
+        edits.sort_by_key(|e| e.0);
+        let mut out = String::with_capacity(source.len());
+        let mut at = 0usize;
+        for (start, end, value) in edits {
+            if start < at {
+                continue;
+            }
+            out.push_str(&source[at..start]);
+            // Parenthesized, so `-x` or an object literal stays one operand.
+            out.push('(');
+            out.push_str(value);
+            out.push(')');
+            at = end;
+        }
+        out.push_str(&source[at..]);
+        Some(out)
+    })
 }
 
 struct Finder<'s> {
