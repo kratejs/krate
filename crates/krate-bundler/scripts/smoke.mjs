@@ -131,9 +131,18 @@ const results = {};
 for (const pg of plan.pages) {
   const page = await browser.newPage();
   if (pg.holdIdle) await page.addInitScript(() => {
+    const q = [];
     window.requestIdleCallback = (fn) => {
-      window.releaseIdle = () => { fn(); return true; };
-      return 1;
+      q.push(fn);
+      return q.length;
+    };
+    window.cancelIdleCallback = (id) => {
+      if (id >= 1 && id <= q.length) q[id - 1] = null;
+    };
+    window.releaseIdle = () => {
+      const fns = q.splice(0, q.length);
+      for (const fn of fns) if (fn) fn();
+      return fns.length > 0;
     };
   });
   const rec = { errors: [], failures: [], requests: [] };

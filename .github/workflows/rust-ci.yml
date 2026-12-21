@@ -194,13 +194,13 @@ jobs:
           tool: cargo-fuzz
 
       - name: Fuzz CSS and Tailwind
-        run: cargo +nightly fuzz run fuzz_css -- -max_total_time=30
+        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu fuzz_css -- -max_total_time=30
 
       - name: Fuzz IR and evaluator
-        run: cargo +nightly fuzz run fuzz_ir -- -max_total_time=30
+        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu fuzz_ir -- -max_total_time=30
 
       - name: Fuzz client renderer
-        run: cargo +nightly fuzz run fuzz_renderer -- -max_total_time=30
+        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu fuzz_renderer -- -max_total_time=30
 
       - name: Fuzz Markdown and MDX
-        run: cargo +nightly fuzz run fuzz_markdown -- -max_total_time=30
+        run: cargo +nightly fuzz run --target x86_64-unknown-linux-gnu fuzz_markdown -- -max_total_time=30
