@@ -1,4 +1,4 @@
-import { createSignal, createMemo, onMount, onCleanup } from "@krate/runtime";
+import { createSignal, createMemo, createRoot, onMount, onCleanup } from "@krate/runtime";
 import { cities, sites, server, result, seconds, type Result } from "./data";
 
 // Google's 2016 figure: 53% of mobile visits are abandoned past 3 seconds.
@@ -116,7 +116,10 @@ export function Race() {
           near.disconnect();
           import("./globe-entry").then((m) => {
             if (!alive || !slot?.isConnected) return;
-            disposeGlobe = m.mountGlobe(slot, { cityId: () => cityId(), running: () => running(), calm, onPick: (id: string) => pickCity(id) });
+            disposeGlobe = createRoot((dispose) => {
+              m.mountGlobe(slot!, { cityId: () => cityId(), running: () => running(), calm, onPick: (id: string) => pickCity(id) });
+              return dispose;
+            });
           });
         }
       },

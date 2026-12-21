@@ -13519,10 +13519,6 @@
     "default": "",
     "named": [
      [
-      "createRoot",
-      "createRoot"
-     ],
-     [
       "mount",
       "mount"
      ]
@@ -13711,6 +13707,10 @@
      [
       "createMemo",
       "createMemo"
+     ],
+     [
+      "createRoot",
+      "createRoot"
      ],
      [
       "onMount",

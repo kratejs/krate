@@ -1,4 +1,4 @@
-import { createRoot, mount } from "@krate/runtime";
+import { mount } from "@krate/runtime";
 import { Globe } from "./globe";
 
 // The race loads this module with import() when it nears the viewport, so
@@ -9,8 +9,5 @@ export function mountGlobe(
   state: { cityId: () => string; running: () => boolean; calm: boolean; onPick: (id: string) => void },
 ) {
   slot.textContent = "";
-  return createRoot((dispose) => {
-    mount(() => <Globe cityId={state.cityId()} running={state.running()} calm={state.calm} onPick={state.onPick} />, slot);
-    return dispose;
-  });
+  mount(() => <Globe cityId={state.cityId()} running={state.running()} calm={state.calm} onPick={state.onPick} />, slot);
 }
