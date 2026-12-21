@@ -136,8 +136,12 @@ fn examples_build_and_hydrate_in_chromium() {
                 .is_file(),
         "the runtime or examples/node_modules is missing"
     );
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("krate-build-examples");
-    let _ = std::fs::remove_dir_all(&root);
+    // The copied go.mod resolves the local compiler via ../packages/compiler.
+    let fixture = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = fixture.path().join("examples");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(repo().join("packages"), fixture.path().join("packages"))
+        .expect("link workspace packages");
     copy_dir(&examples, &root);
     #[cfg(unix)]
     std::os::unix::fs::symlink(examples.join("node_modules"), root.join("node_modules"))
