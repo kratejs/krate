@@ -453,11 +453,29 @@ fn check_previous(target: &Path, opts: &PublishOptions) -> Result<Previous, Vec<
             .with_hint("set outDir to a directory the build may own"),
         ]);
     }
-    if let Some(listed) = read_marker(target) {
-        return Ok(Previous::Directory {
-            listed: Some(listed),
-            symlink,
-        });
+    // Current builds write both markers. Only a genuinely absent inventory
+    // permits the legacy fallback, which cannot identify unlisted user files.
+    let marker = target.join(MARKER);
+    let metadata = std::fs::symlink_metadata(&marker);
+    if !matches!(&metadata, Err(e) if e.kind() == io::ErrorKind::NotFound) {
+        if metadata.is_ok_and(|m| m.is_file())
+            && let Some(listed) = read_marker(target)
+        {
+            return Ok(Previous::Directory {
+                listed: Some(listed),
+                symlink,
+            });
+        }
+        if !opts.replace_unmarked {
+            return Err(vec![
+                Diagnostic::error(format!(
+                    "the output inventory {} is invalid or unreadable; the output was left as it is",
+                    marker.display()
+                ))
+                .with_code("KR8020")
+                .with_hint("restore the inventory or choose a new output directory; --replace-out-dir can discard unlisted files"),
+            ]);
+        }
     }
     let empty = std::fs::read_dir(target)
         .map(|mut d| d.next().is_none())
@@ -964,16 +982,41 @@ mod tests {
     fn malformed_inventory_does_not_authorize_replacement() {
         let t = project();
         let out = t.path().join("dist");
-        for text in [r#"[["a"]]"#, r#"{"files":[null]}"#, r#"{"files":{}}"#] {
+        write(&out.join(LEGACY_MARKER), "{}");
+        write(&out.join("CNAME"), "example.com");
+        let mut o = opts(t.path());
+        assert!(Generation::begin(&out, &o).is_ok());
+        for text in [
+            r#"[["a"]]"#,
+            r#"{"files":["index.html",null]}"#,
+            r#"{"files":{}}"#,
+        ] {
             write(&out.join(MARKER), text);
             assert!(read_marker(&out).is_none());
-            assert!(Generation::begin(&out, &opts(t.path())).is_err());
+            let e = Generation::begin(&out, &o).expect_err("invalid inventory");
+            assert_eq!(e[0].code.as_str(), "KR8020");
         }
+        assert_eq!(
+            std::fs::read_to_string(out.join("CNAME")).unwrap(),
+            "example.com"
+        );
+        o.replace_unmarked = true;
+        assert!(Generation::begin(&out, &o).is_ok());
         write(&out.join(MARKER), r#" {"version":1,"files":["b","a"]}"#);
         assert_eq!(
             read_marker(&out).unwrap().into_iter().collect::<Vec<_>>(),
             ["a", "b"]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_inventory_link_does_not_authorize_legacy_replacement() {
+        let t = project();
+        let out = t.path().join("dist");
+        write(&out.join(LEGACY_MARKER), "{}");
+        std::os::unix::fs::symlink("absent", out.join(MARKER)).unwrap();
+        assert!(Generation::begin(&out, &opts(t.path())).is_err());
     }
 
     #[test]

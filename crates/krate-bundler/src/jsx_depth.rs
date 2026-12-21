@@ -39,13 +39,15 @@ impl<'a> Visit<'a> for Depth {
 }
 
 pub(crate) fn check(path: &Path, source: &str) -> Result<(), String> {
-    // A valid chain needs at least this many closing tags, even if the
-    // innermost element closes itself. Count only to decide whether to parse.
-    if source.len() < MAX_DEPTH * 5 || source.match_indices("</").nth(MAX_DEPTH - 1).is_none() {
+    // Every element or fragment starts with '<'. A chain of self-closing
+    // elements nested in attributes can have no closing tags at all.
+    // Only the AST walk below decides depth.
+    if source.len() < MAX_DEPTH * 5 || source.match_indices('<').nth(MAX_DEPTH).is_none() {
         return Ok(());
     }
     let st = SourceType::from_path(path).unwrap_or_else(|_| SourceType::tsx());
-    if !st.is_jsx() && !st.is_javascript() {
+    // Action discovery enables JSX even for .ts and .mts sources.
+    if !st.is_jsx() && !st.is_javascript() && !source.contains("use server") {
         return Ok(());
     }
     let exceeded = std::thread::scope(|scope| {
@@ -75,6 +77,27 @@ pub(crate) fn check(path: &Path, source: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_self_closing_elements_nested_in_attributes() {
+        let nested = |levels: usize| {
+            format!(
+                "const x={} <Leaf/> {}",
+                "<X child={".repeat(levels),
+                "}/>".repeat(levels)
+            )
+        };
+        let page = Path::new("page.tsx");
+        check(page, &nested(MAX_DEPTH - 1)).unwrap();
+        let deep = nested(MAX_DEPTH);
+        assert!(check(page, &deep).unwrap_err().contains("JSX nesting"));
+        let action = format!("'use server'; {deep}");
+        assert!(
+            check(Path::new("action.ts"), &action)
+                .unwrap_err()
+                .contains("JSX nesting")
+        );
+    }
 
     #[test]
     fn rejects_deep_elements_and_fragments_but_allows_siblings_and_text() {
