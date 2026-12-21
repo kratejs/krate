@@ -130,6 +130,16 @@ fn unresolved_krate_packages_lists_what_does_not_resolve() {
     );
     std::fs::write(runtime.join("dist/index.js"), "export {};").unwrap();
     assert!(super::unresolved_krate_packages(&rep).is_empty());
+
+    let mut rep = rep;
+    rep.files.push(
+        PlannedFile::new(FileKind::Module, "src/a.jsx", "src/a.jsx")
+            .with_content("import { motion } from '@krate/motion';"),
+    );
+    assert_eq!(
+        super::unresolved_krate_packages(&rep),
+        vec!["@krate/motion"]
+    );
 }
 
 /// The middleware probe finds unguarded unsupported globals and skips

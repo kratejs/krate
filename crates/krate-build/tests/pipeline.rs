@@ -1480,6 +1480,37 @@ fn png_at(root: &Path, rel: &str) -> image::RgbaImage {
         .to_rgba8()
 }
 
+#[test]
+fn metadata_route_imports_server_only_and_intl() {
+    if !runtime_built() || !krate_bundler::node_eval::available() {
+        require_e2e();
+        return;
+    }
+    let root = project("metadata-server-only");
+    link_runtime(&root);
+    write(
+        &root,
+        "src/lib/site.ts",
+        r#"import 'server-only';
+const names = new Intl.DisplayNames(['en'], { type: 'language' });
+export const sitemap = 'https://example.org/' + names.of('en') + '/sitemap.xml';"#,
+    );
+    write(
+        &root,
+        "src/pages/robots.ts",
+        r#"import { sitemap } from '../lib/site';
+export default function robots() { return { rules: { userAgent: '*', allow: '/' }, sitemap }; }"#,
+    );
+    builder(&root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    let robots = read(&root, "dist/robots.txt");
+    assert!(
+        robots.contains("Sitemap: https://example.org/English/sitemap.xml"),
+        "{robots}"
+    );
+}
+
 /// Go's TestMetadataRouteFilesBuild: sitemap.ts, robots.ts, manifest.ts
 /// and the image files build to real files, with og:image and
 /// twitter:image in the heads.

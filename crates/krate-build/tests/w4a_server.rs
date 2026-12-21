@@ -197,6 +197,61 @@ fn package_hooks_require_a_client_boundary() {
 }
 
 #[test]
+fn preact_island_renders_motion_elements() {
+    let Some(dir) = site() else { return };
+    let root = dir.path();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::os::unix::fs::symlink(
+        repo.join("examples/node_modules/preact"),
+        root.join("node_modules/preact"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        repo.join("packages/motion"),
+        root.join("node_modules/@krate/motion"),
+    )
+    .unwrap();
+    // A hook package with a React peer puts the client boundary on Preact.
+    write(
+        root,
+        "node_modules/labels/package.json",
+        r#"{"name":"labels","main":"index.js","peerDependencies":{"react":"*"}}"#,
+    );
+    write(
+        root,
+        "node_modules/labels/index.js",
+        "import {useState} from 'react'; export function useLabel(){return useState('Settings')[0]}",
+    );
+    write(
+        root,
+        "src/panel.tsx",
+        r#"'use client';
+import { useLabel } from 'labels';
+import { motion } from '@krate/motion';
+export default function Panel() {
+    const label = useLabel();
+    return <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>{label}</motion.div>;
+}"#,
+    );
+    write(
+        root,
+        "src/pages/index.tsx",
+        r#"import Panel from '../panel';
+export const dynamic = 'force-static';
+export default async function Page() { return <main><Panel/></main>; }"#,
+    );
+    let report = builder(root)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|e| panic!("{:?}", e.diagnostics));
+    let html = std::fs::read_to_string(root.join("dist/index.html")).unwrap();
+    assert!(
+        html.contains(">Settings</div>"),
+        "{html} {:?}",
+        report.diagnostics
+    );
+}
+
+#[test]
 fn extracted_server_layout_binds_only_implicit_head() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

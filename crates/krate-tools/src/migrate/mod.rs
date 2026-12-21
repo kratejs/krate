@@ -754,7 +754,8 @@ fn scan_next_pages(root: &str, pages_dir: &str, prefix: &str, rep: &mut Report) 
                     continue;
                 }
                 let mut f = planned(root, &source, &layout_target, FileKind::Layout, rep);
-                match pages::pages_app_to_layout(&f.text()) {
+                match pages::pages_app_to_layout(&f.text(), matches!(ext.as_str(), ".ts" | ".tsx"))
+                {
                     Err(reason) => {
                         let asset_target = format!("src/migrated/pages/{rel}");
                         f.kind = FileKind::Asset;
@@ -2266,22 +2267,13 @@ pub fn applied_json(
 /// The @krate packages verification needs (the config's @krate/core plus
 /// any other a generated file imports) that do not resolve from the project.
 pub fn unresolved_krate_packages(rep: &Report) -> Vec<String> {
-    let mut need = vec!["@krate/core".to_string()];
-    for f in &rep.files {
-        let text = f.text();
-        for pkg in ["@krate/runtime", "@krate/components"] {
-            if text.contains(pkg) && !need.iter().any(|n| n == pkg) {
-                need.push(pkg.into());
-            }
-        }
-    }
+    let mut need = packagedeps::planned_krate_imports(rep);
+    need.insert("@krate/core".to_string());
     // Use the same package exports/main resolution as the build. Workspace
     // packages commonly put their entry under dist/ or src/.
     let importer = join(&rep.root, "krate.config.ts");
-    let mut missing: Vec<String> = need
-        .into_iter()
+    need.into_iter()
+        .filter(|p| packagedeps::krate_release_for(p).is_some())
         .filter(|p| krate_frontend::resolve::resolve_import(&importer, p).is_empty())
-        .collect();
-    missing.sort();
-    missing
+        .collect()
 }
