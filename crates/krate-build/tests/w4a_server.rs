@@ -240,9 +240,35 @@ export default function Panel() {
 export const dynamic = 'force-static';
 export default async function Page() { return <main><Panel/></main>; }"#,
     );
+    // A regular synchronous page has a separate Preact prerender bundle.
+    // A nested module should resolve implicit tags in that bundle too.
+    write(
+        root,
+        "src/avatar.tsx",
+        r#"export default function Avatar(){return <Image src="/avatar.png" alt="Profile" />}"#,
+    );
+    write(
+        root,
+        "src/badge.tsx",
+        r#"'use client';
+import { useLabel } from 'labels';
+import Avatar from './avatar';
+export default function Badge(){const label = useLabel(); return <div>{label}<Avatar /></div>}"#,
+    );
+    write(
+        root,
+        "src/pages/badge.tsx",
+        "import Badge from '../badge'; export default function Page(){return <Badge />}",
+    );
     let report = builder(root)
         .build(&BuildOptions::default())
         .unwrap_or_else(|e| panic!("{:?}", e.diagnostics));
+    let badge = std::fs::read_to_string(root.join("dist/badge/index.html")).unwrap();
+    assert!(
+        badge.contains("Settings<img") && badge.contains(r#"alt="Profile""#),
+        "{badge} {:?}",
+        report.diagnostics
+    );
     let html = std::fs::read_to_string(root.join("dist/index.html")).unwrap();
     assert!(
         html.contains(">Settings</div>"),
