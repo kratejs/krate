@@ -34,6 +34,7 @@ mod page_alias;
 mod pages;
 mod preflight;
 mod relocated;
+mod rename;
 mod server_jsx;
 mod shell;
 mod staticroute;
@@ -1972,7 +1973,7 @@ fn plan_move_aside(abs: &str, trees: &[String], rep: &mut Report) {
 /// Moves a directory, copying when the backup is on another filesystem.
 fn move_tree(src: &str, dst: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(fp::dir(dst))?;
-    match std::fs::rename(src, dst) {
+    match rename::vacant(src.as_ref(), dst.as_ref()) {
         Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
             move_by_copy(std::path::Path::new(src), std::path::Path::new(dst))
         }
@@ -1989,9 +1990,9 @@ fn move_by_copy(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result
     // Retire the original by rename, never by a potentially partial delete.
     let retired = tempfile::tempdir_in(src.parent().unwrap())?;
     let original = retired.path().join("tree");
-    std::fs::rename(src, &original)?;
-    if let Err(e) = std::fs::rename(&copied, dst) {
-        if let Err(restore) = std::fs::rename(&original, src) {
+    rename::vacant(src, &original)?;
+    if let Err(e) = rename::vacant(&copied, dst) {
+        if let Err(restore) = rename::vacant(&original, src) {
             let _ = retired.keep();
             return Err(std::io::Error::other(format!(
                 "{e}; restoring {} failed: {restore}; original retained at {}",

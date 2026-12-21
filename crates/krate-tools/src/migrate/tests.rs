@@ -57,6 +57,43 @@ fn copy_fallback_restores_the_source_if_publication_fails() {
 }
 
 #[test]
+fn directory_moves_never_replace_an_empty_directory() {
+    for copied in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("app");
+        let dst = tmp.path().join("backup");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("index.ts"), "original").unwrap();
+        std::fs::create_dir(&dst).unwrap();
+        let moved = if copied {
+            super::move_by_copy(&src, &dst)
+        } else {
+            super::move_tree(src.to_str().unwrap(), dst.to_str().unwrap())
+        };
+        assert!(moved.is_err());
+        assert_eq!(
+            std::fs::read_to_string(src.join("index.ts")).unwrap(),
+            "original"
+        );
+        assert_eq!(std::fs::read_dir(&dst).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 2);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn moving_a_tree_preserves_a_dangling_link_at_the_destination() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("app");
+    let dst = tmp.path().join("backup");
+    std::fs::create_dir(&src).unwrap();
+    std::os::unix::fs::symlink("missing", &dst).unwrap();
+    assert!(super::move_tree(src.to_str().unwrap(), dst.to_str().unwrap()).is_err());
+    assert!(src.is_dir());
+    assert_eq!(std::fs::read_link(dst).unwrap(), PathBuf::from("missing"));
+}
+
+#[test]
 fn interrupted_apply_before_relocation_keeps_original_stub_target() {
     use super::FileKind;
     let tmp = tempfile::tempdir().unwrap();

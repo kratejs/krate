@@ -43,6 +43,15 @@ a shared host; peak is `memory.peak`, which includes page cache.
 
 ## Rust migration and runtime review · 21 December 2026
 
+- Phase 2E found that a staged directory could replace an occupied file
+  on Windows and an empty directory on macOS. Use exclusive renames for
+  direct moves, staged publication and restoration on Windows, Apple
+  systems, Linux and Android. Other targets check the destination first
+  and still have a race with concurrent writers. The regression with an
+  empty destination failed locally before the change. All 75 tools and
+  CLI tests passed locally afterward, including recovery after a failed
+  publication and preservation of dangling links.
+
 - Rebased onto `ba8c297c`. Builds without static GET handlers release the
   compiler before trimming the heap. The server-marker cache now drops
   entries alongside released page modules. In a 2,304-page Markdown
