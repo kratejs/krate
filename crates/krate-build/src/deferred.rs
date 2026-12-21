@@ -11,7 +11,10 @@ const BLOCK: usize = 8 * 1024 * 1024;
 const LIMIT: usize = 1536 * 1024 * 1024;
 
 #[derive(Debug, Default)]
-pub(crate) struct Queue(Mutex<Pending>);
+pub(crate) struct Queue {
+    pending: Mutex<Pending>,
+    pub(crate) pipeline: Option<crate::stream::Pipeline>,
+}
 
 #[derive(Debug, Default)]
 struct Pending {
@@ -38,7 +41,13 @@ impl Queue {
         {
             return false;
         }
-        let mut pending = self.0.lock().expect("pending pages");
+        if let Some(pipe) = &self.pipeline
+            && html.len() <= 16384
+        {
+            pipe.submit(file, html.as_bytes());
+            return true;
+        }
+        let mut pending = self.pending.lock().expect("pending pages");
         if html.len() > BLOCK {
             return false;
         }
@@ -73,7 +82,7 @@ impl Queue {
         br: bool,
         gz: bool,
     ) -> io::Result<BTreeMap<String, blake3::Hash>> {
-        let pending = std::mem::take(&mut *self.0.lock().expect("pending pages"));
+        let pending = std::mem::take(&mut *self.pending.lock().expect("pending pages"));
         let count: usize = pending.blocks.iter().map(|b| b.pages.len()).sum();
         if count == 0 {
             return Ok(BTreeMap::new());
@@ -93,7 +102,10 @@ impl Queue {
         let threads = if small {
             crate::static_threads("KRATE_PRECOMPRESS_THREADS", jobs)
         } else {
-            precompress::precompress_threads(jobs, pending.blocks.iter().map(|b| b.text.len() as u64).sum())
+            precompress::precompress_threads(
+                jobs,
+                pending.blocks.iter().map(|b| b.text.len() as u64).sum(),
+            )
         };
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
@@ -180,7 +192,7 @@ mod tests {
         ));
         assert!(!q.push("../outside.html", "body"));
         assert!(q.push("p/index.html", "body"));
-        q.0.lock().unwrap().bytes = LIMIT;
+        q.pending.lock().unwrap().bytes = LIMIT;
         assert!(!q.push("second.html", "body"));
     }
 

@@ -301,6 +301,8 @@ impl Generation {
                 match swapped {
                     Some(how) => {
                         // The staging path now holds the previous output.
+                        drop(listed);
+                        drop(new_files);
                         remove_tree(&self.staging);
                         how
                     }
@@ -336,6 +338,18 @@ impl Drop for Generation {
 /// build.
 fn remove_tree(dir: &Path) {
     use rayon::prelude::*;
+    // Do not retain millions of absolute paths while replacing a site.
+    let unlink = |files: &mut Vec<PathBuf>| {
+        let remove = |f: &PathBuf| {
+            let _ = std::fs::remove_file(f);
+        };
+        if files.len() < 32 {
+            files.iter().for_each(remove);
+        } else {
+            files.par_iter().for_each(remove);
+        }
+        files.clear();
+    };
     let mut files = Vec::new();
     let mut dirs = vec![dir.to_path_buf()];
     let mut levels = vec![0];
@@ -343,6 +357,13 @@ fn remove_tree(dir: &Path) {
     let mut end = 1;
     while i < dirs.len() {
         if i == end {
+            // Keep each small subtree hot while removing its files and
+            // directory together. Avoid contending on one parent from
+            // every logical CPU or retaining all the descendant paths.
+            if dirs.len() - i >= 256 {
+                remove_siblings(&dirs[i..]);
+                break;
+            }
             levels.push(i);
             end = dirs.len();
         }
@@ -352,22 +373,57 @@ fn remove_tree(dir: &Path) {
                     Ok(t) if t.is_dir() => dirs.push(e.path()),
                     _ => files.push(e.path()),
                 }
+                if files.len() == 8192 {
+                    unlink(&mut files);
+                }
             }
         }
         i += 1;
     }
-    files.par_iter().for_each(|f| {
-        let _ = std::fs::remove_file(f);
-    });
-    // Siblings can be removed in parallel, but a parent must wait for
+    unlink(&mut files);
+    // A parent must wait for
     // every child. The breadth-first walk recorded the start of each level.
     for start in levels.into_iter().rev() {
-        dirs[start..end].par_iter().for_each(|d| {
+        for d in &dirs[start..end] {
             let _ = std::fs::remove_dir(d);
-        });
+        }
         end = start;
     }
     let _ = std::fs::remove_dir_all(dir);
+}
+
+fn remove_siblings(dirs: &[PathBuf]) {
+    let mut workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(6);
+    for key in ["KRATE_BUILD_THREADS", "RAYON_NUM_THREADS"] {
+        if let Some(n) = std::env::var(key)
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|n| *n > 0)
+        {
+            workers = workers.min(n);
+        }
+    }
+    let clear = |paths: &[PathBuf]| {
+        for path in paths {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    };
+    std::thread::scope(|scope| {
+        let mut chunks = dirs.chunks(dirs.len().div_ceil(workers));
+        let first = chunks.next().unwrap();
+        for chunk in chunks {
+            if std::thread::Builder::new()
+                .name("krate-clean".into())
+                .spawn_scoped(scope, move || clear(chunk))
+                .is_err()
+            {
+                clear(chunk);
+            }
+        }
+        clear(first);
+    });
 }
 
 /// What is at the output path.
@@ -543,15 +599,20 @@ fn write_marker(dir: &Path, files: &BTreeSet<String>) -> io::Result<()> {
 
 /// The file list of a published generation.
 fn read_marker(dir: &Path) -> Option<BTreeSet<String>> {
+    #[derive(serde::Deserialize)]
+    struct Marker {
+        files: BTreeSet<String>,
+    }
+    // Parse straight into the sorted inventory. A JSON Value plus a
+    // second copy of every path is expensive on large replacements.
     let text = std::fs::read(dir.join(MARKER)).ok()?;
-    let v: serde_json::Value = serde_json::from_slice(&text).ok()?;
-    Some(
-        v.get("files")?
-            .as_array()?
-            .iter()
-            .filter_map(|f| f.as_str().map(str::to_owned))
-            .collect(),
-    )
+    // Derived structs also accept arrays. Only an object can mark an output.
+    if text.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return None;
+    }
+    serde_json::from_slice::<Marker>(&text)
+        .ok()
+        .map(|m| m.files)
 }
 
 /// Keep the original reachable even if staging is discarded or interrupted.
@@ -883,6 +944,36 @@ mod tests {
             assert!(e.is_err());
         }
         assert!(Generation::begin(&root.join("dist"), &opts(root)).is_ok());
+    }
+
+    #[test]
+    fn cleanup_removes_wide_and_nested_siblings() {
+        let t = project();
+        let old = t.path().join("previous");
+        write(&old.join("index.html"), "old");
+        for n in 0..300 {
+            write(&old.join(format!("r/{n}/a/b/index.html")), "old");
+        }
+        write(&t.path().join("other"), "keep");
+        remove_tree(&old);
+        assert!(!old.exists());
+        assert!(t.path().join("other").is_file());
+    }
+
+    #[test]
+    fn malformed_inventory_does_not_authorize_replacement() {
+        let t = project();
+        let out = t.path().join("dist");
+        for text in [r#"[["a"]]"#, r#"{"files":[null]}"#, r#"{"files":{}}"#] {
+            write(&out.join(MARKER), text);
+            assert!(read_marker(&out).is_none());
+            assert!(Generation::begin(&out, &opts(t.path())).is_err());
+        }
+        write(&out.join(MARKER), r#" {"version":1,"files":["b","a"]}"#);
+        assert_eq!(
+            read_marker(&out).unwrap().into_iter().collect::<Vec<_>>(),
+            ["a", "b"]
+        );
     }
 
     #[test]

@@ -57,7 +57,10 @@ const BROTLI_QUALITY: u32 = 6;
 /// up to 4 MiB with full back references; smaller files use a tighter window
 /// so each compressor does not allocate a 4 MiB ring buffer unnecessarily.
 const BROTLI_LGWIN: u32 = 22;
-const BROTLI_MIN_LGWIN: u32 = 10;
+// Brotli 9 uses a different match finder at lgwin <= 16. On short
+// HTML the allocation and initialization dominate the actual encoding.
+// Window 17 retains full matches without the large default window.
+const BROTLI_MIN_LGWIN: u32 = 17;
 /// Default upper bound on concurrent precompress workers for large sites:
 /// precompress runs after intermediate build structures are dropped and
 /// scales `lgwin` to each file's size, so scaling up to 6 threads on large
@@ -150,7 +153,7 @@ fn brotli_quality(path: &Path) -> u32 {
     }
 }
 
-/// Smallest Brotli window covering `len` bytes, clamped to `[10, BROTLI_LGWIN]`.
+/// Choose a window covering the input within our encoder bounds.
 fn brotli_lgwin(len: usize) -> u32 {
     let needed = len.saturating_add(16).next_power_of_two().trailing_zeros();
     needed.clamp(BROTLI_MIN_LGWIN, BROTLI_LGWIN)
@@ -295,7 +298,20 @@ fn encode_dir(out_dir: &Path, opts: &Options, staged: bool) -> io::Result<Report
         Ok(())
     };
     let work = || -> io::Result<()> { files.par_iter().try_for_each(process) };
-    let threads = precompress_threads(files.len(), total_bytes);
+    // Small documents use narrow Brotli windows. Bound ordinary
+    // project workers more conservatively than the static batch path.
+    let threads = if files.len() >= 32
+        && files
+            .iter()
+            .all(|(p, n)| *n <= 16 * 1024 && p.extension().is_some_and(|ext| ext == "html"))
+        && std::env::var_os("KRATE_PRECOMPRESS_THREADS").is_none()
+    {
+        std::thread::available_parallelism()
+            .map_or(1, |n| n.get().min(DEFAULT_MAX_PRECOMPRESS_THREADS))
+    } else {
+        precompress_threads(files.len(), total_bytes)
+    };
+
     if threads <= 1 {
         for item in &files {
             process(item)?;
@@ -500,8 +516,9 @@ mod tests {
     fn brotli_lgwin_scales_with_input_size() {
         assert_eq!(brotli_lgwin(0), BROTLI_MIN_LGWIN);
         assert_eq!(brotli_lgwin(512), BROTLI_MIN_LGWIN);
-        assert_eq!(brotli_lgwin(1024), 11);
-        assert_eq!(brotli_lgwin(10_000), 14);
+        assert_eq!(brotli_lgwin(1024), 17);
+        assert_eq!(brotli_lgwin(10_000), 17);
+        assert_eq!(brotli_lgwin(131_057), 18);
         assert_eq!(brotli_lgwin(100_000), 17);
         assert_eq!(brotli_lgwin(10_000_000), BROTLI_LGWIN);
         // Every window covers the full input length.
