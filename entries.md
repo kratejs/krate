@@ -59,6 +59,35 @@ a shared host; peak is `memory.peak`, which includes page cache.
   does, and was tested against a stub, not a live Redis. Native and
   JavaScript post-quantum speed has not been measured.
 
+## Rust Next.js migrations on seven more sites · 21 December 2026
+
+- Compared seven pinned projects on macOS arm64 with the built-in Next.js
+  migrator, before local changes at `92cfbc91` and after rebasing onto
+  `199a0581`. On fresh copies, verification passed on 3 then 4 sites. The
+  later build emitted 36 of 38 original HTML routes. Dry runs and rollback
+  on source copies preserved all 455 tracked files, excluding Krate state.
+- At 1366 and 390 pixels, Chromium matched normalized visible text and
+  ordered link destinations on 28 then 64 of 76 route/width combinations.
+  With clock and random input fixed, six more TinyTinker comparisons
+  matched. This separate control does not measure live output. Across
+  the four verified sites, 22/22 interaction checks passed. Tested edits,
+  filters, conversion tools, repeated navigation UI, wheel history and
+  local persistence. The CV preview needs static page metadata outside
+  its client component and implicit image imports during Preact prerender.
+  It still has color differences. Build the matching runtime for late
+  hook subscriptions. The controls use local dependencies, offline fonts
+  and browser interception. No production services were tested.
+- AI Atlas builds but ships a server marker to the browser and misses
+  two data endpoints. Verification now catches that import. The conference
+  social card uses unsupported image features. A wedding layout's server
+  action cannot be used as a JSX element. No manual edits were made to
+  the migrated apps. The Next.js wedding control needed type annotations.
+- The wider checks also exposed stale generated docs after an edit and
+  missing hydration hosts on streamed pages. Bind module cache lifetime
+  to its Markdown environment. Stream the server tree when runtime holes
+  coexist with client islands. This gives up per-hole caching on those
+  mixed pages. Standalone holes still use the per-hole cache.
+
 ## Rust PR verification · 21 December 2026
 
 - Release CLI checks covered eight operations each at 10, 1,000 and 10,000
