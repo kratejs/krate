@@ -1,11 +1,46 @@
 # Krate JS reliability and performance register
 
-Updated 19 December 2026. The earlier local P0 pass uses `e30d116` as its baseline.
+Updated 21 December 2026. The earlier local P0 pass uses `e30d116` as its baseline.
 Earlier results use the candidate based on `d39e93b`. See
 [AGENTS.md](AGENTS.md) for local checks. Keep the original IDs
 when updating a finding. The K01–K12 findings and the 80 coverage scenarios
 use separate numbering. In particular, scenario K5 concerns images and
 finding K05 concerns navigation.
+
+## Rust phase 2D · 21 December 2026
+
+Rebased the local stack onto `cc7e9bbe`. On an 18-core M5 Pro with APFS,
+release code `50e6abb5` built 1,000,000 routes from one static template
+plus a homepage in **171.55 s at 4.44 GiB peak RSS** using
+`KRATE_JS_MEMORY_MB=512 KRATE_BUILD_THREADS=16 KRATE_STATIC_BATCH_SIZE=4096 krate-rs build --profile`.
+The CLI timer here includes process startup, normal compression, publication,
+digest cache and the size table. Earlier rebased builds with 8,192-page
+batches took 182.79 s and 180.31 s. This is a measured pass with limited
+margin on one host. No claim for arbitrary source trees or SSR.
+
+- Small eligible static pages overlap compilation, compression and private
+  writes, with a bounded queue and at most four disk workers taken from
+  the page budget. Unix resolves file creation from the private directory.
+  The Brotli window floor is 17, with the quality setting unchanged.
+  The size table partitions the heaviest 25 entries and borrows the names.
+- Every expected body and both compressed copies passed, including the
+  upstream boot style attribute. All three rebased builds matched on file
+  hashes, manifest, change report, publication marker and the full CLI
+  size table. Two 12,000-route sweeps agreed on output across 1–18 workers.
+  At 16 workers the mean speedup was 2.71× over one, with no gain at 18.
+- The first replacement hit the RSS guard during digest comparison.
+  Stream the prior state, deserialize the marker into one set, and clean
+  wide trees by subtree. A homepage edit took **479.75 s at 4.93 GiB**.
+  One path changed and 3,000,002 were unchanged. Static batching still
+  rebuilds all pages. Ordinary caching at 1,000 generated routes hit all
+  1,000 on a home edit with one miss. Tests also covered invalid updates,
+  missing HTML, corrupt gzip, template edits, add/remove and kept files.
+- Preserve internal status routes while exposing the proper directory to
+  inspect and deployment. The built-in island descriptor no longer enables
+  form helpers on plain counters. Register new routes before exposing
+  changed actions in dev. Workspace tests passed (987 passed, five ignored).
+  The new-action regression passed 20 consecutive isolated runs. Other
+  platforms and low-memory hosts remain untested.
 
 ## Rust phase 2C · 20 December 2026
 
