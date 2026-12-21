@@ -57,7 +57,7 @@ try {
       stamp: (document.getElementById("stamp") || {}).textContent || "",
     }));
 
-  async function shareFlow(path) {
+  const shareFlow = async (path) => {
     await ready(path, "#share");
     await page.evaluate(() => (window.__btn = document.getElementById("share")));
     const stamp = (await state()).stamp;
@@ -107,9 +107,9 @@ try {
       guards: document.querySelectorAll("[data-radix-focus-guard]").length,
     }));
     return out;
-  }
+  };
 
-  async function searchFlow(path) {
+  const searchFlow = async (path) => {
     await ready(path + "?q=cv", "#search");
     await page.evaluate(() => {
       const input = document.getElementById("search");
@@ -145,7 +145,7 @@ try {
       clearSeen: document.getElementById("seen").textContent,
     }));
     return { ...out, ...cleared };
-  }
+  };
 
   result.preact = await shareFlow("/order/");
   result.real = await shareFlow("/realorder/");

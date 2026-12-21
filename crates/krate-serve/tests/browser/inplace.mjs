@@ -1,3 +1,5 @@
+// Compare rendered text across hydration, excluding scripts, styles and hidden nodes.
+/* oxlint-disable unicorn/prefer-dom-node-text-content */
 // Islands mount in place (Go's browser_island_inplace.mjs, see
 // TestBrowserIslandMountInPlace):
 //   node inplace.mjs <chromium|firefox|webkit> <base URL>
@@ -57,7 +59,7 @@ function watch() {
     new PerformanceObserver((l) => {
       for (const e of l.getEntries()) window.__lcp.push({ t: Math.round(e.startTime), size: e.size, el: e.element ? describe(e.element) : "" });
     }).observe({ type: "largest-contentful-paint", buffered: true });
-  } catch (e) {}
+  } catch {}
 }
 
 // Two frames and a little more, so a paint and its entry are through. The
