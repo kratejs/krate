@@ -101,7 +101,8 @@ jobs:
 
       - name: Run integration tests (bundler, build, serve, cli)
         run: |
-          cargo test -p krate-bundler --test async_islands --test island_ssr
+          cargo test -p krate-bundler --test async_islands -- --skip hydrate_in_the_browser
+          cargo test -p krate-bundler --test island_ssr
           cargo test -p krate-cli
           cargo test -p krate-serve --test serve
         env:
@@ -159,6 +160,7 @@ jobs:
 
       - name: Run browser tests
         run: |
+          cargo test -p krate-bundler --test async_islands hydrate_in_the_browser
           cargo test -p krate-bundler --test island_browser
           cargo test -p krate-build --test hydration
         env:

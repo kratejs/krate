@@ -255,8 +255,22 @@ fn probe_virtual(base: &Path, virtual_files: &HashMap<PathBuf, String>) -> Optio
     None
 }
 
-/// Lexically cleans a path (Go's filepath.Clean, without touching the disk).
+/// Lexically cleans a path (Go's filepath.Clean, without touching the disk),
+/// stripping Windows extended-length verbatim prefixes (`\\?\`, `\\?\UNC\`)
+/// so `canonicalize()` paths match virtual files and `oxc_resolver` lookups.
 pub(crate) fn clean(p: &Path) -> PathBuf {
+    let owned;
+    let p = match p.to_str() {
+        Some(s) if s.starts_with(r"\\?\UNC\") => {
+            owned = PathBuf::from(format!(r"\\{}", &s[8..]));
+            owned.as_path()
+        }
+        Some(s) if s.starts_with(r"\\?\") => {
+            owned = PathBuf::from(&s[4..]);
+            owned.as_path()
+        }
+        _ => p,
+    };
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {

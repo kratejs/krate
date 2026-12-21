@@ -865,8 +865,9 @@ impl Engine {
         let engine = |e: Error| EvalError::Engine {
             message: format!("creating JS runtime: {e}"),
         };
-        let cwd =
-            std::path::absolute(&opts.resolve_dir).unwrap_or_else(|_| opts.resolve_dir.clone());
+        let cwd = resolve::clean(
+            &std::path::absolute(&opts.resolve_dir).unwrap_or_else(|_| opts.resolve_dir.clone()),
+        );
         let sourcefile = opts.sourcefile.as_deref().unwrap_or("__krate_entry.ts");
         let entry = resolve::clean(&cwd.join(sourcefile));
         let mut virtual_files: HashMap<PathBuf, String> = opts
