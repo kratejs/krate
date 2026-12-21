@@ -174,14 +174,12 @@ fn boundary_tier(tiers: &TierAnalyzer, path: &str) -> Tier {
         // A client component can import a package component through a
         // local re-export. Follow the selected binding, not its siblings.
         let mut required = tier;
-        for stmt in &program.body {
-            let Statement::ImportDeclaration(d) = stmt else {
-                continue;
-            };
-            if d.import_kind.is_type() {
+        use krate_frontend::graph::{ImportKind, module_info};
+        for edge in module_info(&program, &source, path).imports {
+            if edge.kind != ImportKind::Static || edge.type_only || edge.elided {
                 continue;
             }
-            let Some(target) = d.source.value.as_str().and_then(|s| tiers.resolve(path, s)) else {
+            let Some(target) = tiers.resolve(path, &edge.specifier) else {
                 continue;
             };
             if krate_frontend::resolve::in_node_modules(&target)
@@ -189,14 +187,8 @@ fn boundary_tier(tiers: &TierAnalyzer, path: &str) -> Tier {
             {
                 continue;
             }
-            for spec in d.specifiers.iter().flatten() {
-                let ImportDeclarationSpecifier::ImportSpecifier(s) = spec else {
-                    continue;
-                };
-                if s.import_kind.is_type() {
-                    continue;
-                }
-                let (resolved, _) = resolve_reexport(tiers, &target, s.imported.name().as_str());
+            for binding in edge.value_bindings() {
+                let (resolved, _) = resolve_reexport(tiers, &target, &binding.imported);
                 if resolved != target {
                     required = required.max(tiers.tier_of_target(&resolved));
                 }
@@ -1671,4 +1663,24 @@ fn client_boundary_through_star_and_default_reexports() {
     );
     assert_eq!(out.islands.len(), 1, "{out:?}");
     assert_eq!(out.islands[0].tier, Tier::Preact);
+
+    // A default import can reach the same button through a default
+    // re-export. A type-only reference must not promote the boundary.
+    std::fs::write(
+        dir.path().join("default.ts"),
+        "export {Button as default} from './button';",
+    )
+    .unwrap();
+    for (name, import, body, expected) in [
+        ("default", "import Button", "<Button/>", Tier::Preact),
+        ("type", "import type Button", "<span/>", Tier::Krate),
+    ] {
+        let path = dir.path().join(format!("{name}-client.tsx"));
+        std::fs::write(
+            &path,
+            format!("'use client'; {import} from './default'; export default function Screen() {{return {body};}}"),
+        )
+        .unwrap();
+        assert_eq!(boundary_tier(&tiers, path.to_str().unwrap()), expected);
+    }
 }

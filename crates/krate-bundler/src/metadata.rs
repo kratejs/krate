@@ -612,7 +612,9 @@ fn head_part_with_flags(
                     && page.layouts.last().is_some_and(|p| p == path)
                     && path.parent() == page.source.parent();
                 if same_segment {
-                    let inherited = acc.title_template.take();
+                    // The enclosing segment still formats this layout's
+                    // own title. Suppress only the newly declared template.
+                    let inherited = acc.title_template.clone();
                     acc.merge(m);
                     acc.title_template = inherited;
                 } else {
