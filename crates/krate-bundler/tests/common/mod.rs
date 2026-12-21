@@ -28,6 +28,15 @@ pub fn runtime_built() -> bool {
     built
 }
 
+/// Browser matrices can run the same test binary concurrently. Retain
+/// its own root until the browser and the smoke reporter have finished.
+pub fn browser_project(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(name)
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .expect("browser project")
+}
+
 /// A fresh project directory under the test target's temp dir.
 pub fn project(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))

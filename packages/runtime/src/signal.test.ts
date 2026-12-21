@@ -2,6 +2,9 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import {
   createSignal,
   createEffect,
+  krateBranchEffect,
+  krateDerived,
+  krateRenderDeps,
   createMemo,
   onCleanup,
   disposeAll,
@@ -97,5 +100,62 @@ describe('route scopes and onMount', () => {
     expect(log).toEqual(['page']);
     disposeAll();
     expect(log).toEqual(['page', 'layout']);
+  });
+});
+
+describe('compiled render dependencies', () => {
+  beforeEach(() => disposeAll());
+
+  it('subscribes a derived reader after setup without re-running its initializer', () => {
+    let runs = 0;
+    const deps = krateRenderDeps(() => [late()]);
+    const value = krateDerived(() => ++runs, deps);
+    expect(value()).toBe(1);
+    const [late, setLate] = createSignal(0);
+    deps.ready();
+    deps.ready();
+    expect(value()).toBe(1);
+    setLate(1);
+    expect(value()).toBe(2);
+  });
+
+  it('does not subscribe a reader disposed before the final hook', () => {
+    let reads = 0;
+    const deps = krateRenderDeps(() => [++reads]);
+    const stop = createEffect(() => { deps(); });
+    stop();
+    deps.ready();
+    expect(reads).toBe(0);
+    expect(deps()).toEqual([1]);
+  });
+
+  it('reconciles an outer guard before a child even after re-subscribing', async () => {
+    const [item, setItem] = createSignal<{ id: string } | null>({ id: 'first' });
+    const [refresh, setRefresh] = createSignal(0);
+    const seen: string[] = [];
+    krateBranchEffect(() => {
+      refresh();
+      if (!item()) stop();
+    });
+    const stop = krateBranchEffect(() => { seen.push(item()!.id); });
+    setRefresh(1);
+    await flush();
+    setItem(null);
+    await flush();
+    expect(seen).toEqual(['first']);
+  });
+
+  it('keeps ordinary observers in queue order when branches also run', async () => {
+    const [a, setA] = createSignal(0);
+    const [b, setB] = createSignal(0);
+    const order: string[] = [];
+    createEffect(() => { a(); order.push('a'); });
+    krateBranchEffect(() => { a(); order.push('branch'); });
+    createEffect(() => { b(); order.push('b'); });
+    order.length = 0;
+    setB(1);
+    setA(1);
+    await flush();
+    expect(order).toEqual(['branch', 'b', 'a']);
   });
 });

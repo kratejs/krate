@@ -18,15 +18,16 @@ use krate_bundler::AppConfig;
 /// A project with Preact, real React and fake-canvas (a react-reconciler
 /// renderer) installed, and the runtime linked, built; None when the
 /// browser checks do not run.
-fn site(name: &str, files: &[(&str, &str)]) -> Option<(AppConfig, String)> {
+fn site(name: &str, files: &[(&str, &str)]) -> Option<(AppConfig, String, tempfile::TempDir)> {
     let browser = react::browser()?;
     assert!(
         runtime_built() && react::which("node"),
         "the runtime and Node are required"
     );
-    let root = project(name);
+    let dir = browser_project(name);
+    let root = dir.path();
     link_package(
-        &root,
+        root,
         "preact",
         &repo()
             .join("examples/node_modules/preact")
@@ -34,13 +35,13 @@ fn site(name: &str, files: &[(&str, &str)]) -> Option<(AppConfig, String)> {
             .unwrap(),
     );
     react::real_react(&root);
-    link_package(&root, "@krate/runtime", &repo().join("packages/runtime"));
+    link_package(root, "@krate/runtime", &repo().join("packages/runtime"));
     for (rel, text) in files {
-        write(&root, rel, text);
+        write(root, rel, text);
     }
-    let cfg = config(&root);
+    let cfg = config(root);
     build(&cfg).unwrap_or_else(|e| panic!("{e:#?}"));
-    Some((cfg, browser))
+    Some((cfg, browser, dir))
 }
 
 /// A step that waits until every island host on the page has mounted
@@ -97,7 +98,7 @@ export function Inner() {
   return <><button id="inner-a" onClick={() => setN(n + 1)}>{"inner " + n}</button>{n > 0 ? <i id="inner-extra">{"extra " + n}</i> : null}</>;
 }"#;
 
-fn markers_site(name: &str) -> Option<(AppConfig, String)> {
+fn markers_site(name: &str) -> Option<(AppConfig, String, tempfile::TempDir)> {
     site(
         name,
         &[
@@ -126,7 +127,7 @@ const WRAP: &str = "Array.from(document.querySelector('#wrap').querySelectorAll(
 /// another island's server children updates in place.
 #[test]
 fn islands_with_fragment_and_text_roots_update_in_place() {
-    let Some((cfg, browser)) = markers_site("island-markers") else {
+    let Some((cfg, browser, _dir)) = markers_site("island-markers") else {
         return;
     };
     // Ids in document order under #stack at any depth (island hosts the
@@ -165,7 +166,7 @@ fn islands_with_fragment_and_text_roots_update_in_place() {
 /// island hides and shows them again.
 #[test]
 fn a_nested_island_keeps_its_state_across_a_hide_and_show() {
-    let Some((cfg, browser)) = markers_site("island-markers-keep") else {
+    let Some((cfg, browser, _dir)) = markers_site("island-markers-keep") else {
         return;
     };
     let r = react::smoke(
@@ -265,7 +266,7 @@ export default function Count() {
 "#,
         ),
     ]);
-    let Some((cfg, browser)) = site("island-cycle", &files) else {
+    let Some((cfg, browser, _dir)) = site("island-cycle", &files) else {
         return;
     };
     let js = js_files(&cfg.out_dir);
@@ -341,7 +342,7 @@ export default function Scene() {{
         ("src/components/Count.tsx", count.as_str()),
         ("src/components/Scene.tsx", scene.as_str()),
     ]);
-    let Some((cfg, browser)) = site("island-dynamic", &files) else {
+    let Some((cfg, browser, _dir)) = site("island-dynamic", &files) else {
         return;
     };
     let js = js_files(&cfg.out_dir);
@@ -410,7 +411,7 @@ export default function Nav() {
             "export default function B() { return <p>b</p>; }",
         ),
     ]);
-    let Some((cfg, browser)) = site("island-pathname", &files) else {
+    let Some((cfg, browser, _dir)) = site("island-pathname", &files) else {
         return;
     };
     let pages: Vec<serde_json::Value> = ["/dash", "/dash/b"]
@@ -453,7 +454,7 @@ export default function Go() { return <p><HomeIcon /><Link id="go" href="/two/">
             "export default function Two() { return <main><h1>two</h1></main>; }\n",
         ),
     ]);
-    let Some((cfg, browser)) = site("island-link", &files) else {
+    let Some((cfg, browser, _dir)) = site("island-link", &files) else {
         return;
     };
     let r = react::smoke(
@@ -499,7 +500,7 @@ export default function Probe() {
             "import Probe from '../ui/Probe';\nexport default function Home() { return <main><Probe /></main>; }\n",
         ),
     ]);
-    let Some((cfg, browser)) = site("island-image-ctor", &files) else {
+    let Some((cfg, browser, _dir)) = site("island-image-ctor", &files) else {
         return;
     };
     let r = react::smoke(
