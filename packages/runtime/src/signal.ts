@@ -1024,6 +1024,36 @@ function notifySubs(subs: Set<EffectState>, reactWrite = false): void {
 const derivedGetters = new WeakSet<object>();
 
 /**
+ * During setup a derived value or effect can request the component's render
+ * dependencies before its last hook has run. Track those readers now and
+ * subscribe them once all the getters exist, without rerunning user code.
+ */
+export function krateRenderDeps(read: () => unknown[]) {
+  let pending: Set<EffectState> | null = new Set();
+  const deps = (): unknown[] => {
+    if (!pending) return read();
+    const observer = currentEffect();
+    if (observer && !observer.disposed) pending.add(observer);
+    return [];
+  };
+  deps.ready = (): void => {
+    const readers = pending;
+    pending = null;
+    if (!readers) return;
+    for (const observer of readers) {
+      if (observer.disposed) continue;
+      context.push(observer);
+      try {
+        read();
+      } finally {
+        context.pop();
+      }
+    }
+  };
+  return deps;
+}
+
+/**
  * A lazily evaluated derived value: the compile target of a React render-body
  * value (`const total = rows.reduce(...)`). The getter recomputes on read when
  * a signal (or another derived value) it read last time has changed since, so

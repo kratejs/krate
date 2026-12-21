@@ -92,6 +92,30 @@ fn hook_keys_are_relative_to_the_project() {
 }
 
 #[test]
+fn nested_use_ids_keep_the_binding_site_and_ordinal() {
+    let sites = |expr: &str| {
+        let source = format!(
+            "import {{useId as nextId}} from 'react'; export default function Field(){{const id={expr}; return <input id={{id}}/>}}"
+        );
+        let code = krate_renderer::client::compile_module("field.tsx", &source)
+            .unwrap()
+            .code;
+        code.split("$$krateUseId(\"")
+            .skip(1)
+            .map(|s| s.split_once('"').unwrap().0.to_owned())
+            .collect::<Vec<_>>()
+    };
+    let direct = sites("nextId()");
+    assert_eq!(direct.len(), 1);
+    let key = direct[0].strip_suffix(".0").unwrap();
+    assert!(!key.is_empty());
+    assert_eq!(
+        sites("String(nextId()) + String(nextId())"),
+        [format!("{key}.0"), format!("{key}.1")]
+    );
+}
+
+#[test]
 fn variable_refs_assign_the_binding() {
     let src = r#"import { onMount } from '@krate/runtime';
 export function Box({ fwd }) {

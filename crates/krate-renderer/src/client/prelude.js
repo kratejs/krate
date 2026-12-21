@@ -458,16 +458,24 @@ export function el(type, props) {
 // and holds the nearest Suspense boundary meanwhile.
 function instantiate(node, virtual) {
   const owner = krateGetOwner();
+  // A previous placement may have read its children in DOM mode. Reading
+  // the same memoized nodes again would move them out of the first parent.
+  // Give the getter a fresh receiver while preserving live prop descriptors.
+  let input = node.props;
+  const children = onceCache.get(input)?.get('children');
+  if (children && (children instanceof Node || (Array.isArray(children) && children.some(c => c instanceof Node)))) {
+    input = Object.create(Object.getPrototypeOf(input), Object.getOwnPropertyDescriptors(input));
+  }
   let attempt;
   const render = () => typeof node.type === 'string'
-    ? h(node.type, node.props, node.props.children)
+    ? h(node.type, input, input.children)
     : h((props) => {
     attempt = krateGetOwner();
     const type = node.type;
     // The instance is named after its component for error messages.
     if (attempt && typeof type === 'function') attempt.__kname = nameOf(type);
     return type(props);
-  }, node.props);
+  }, input);
   try {
     return virtual ? withVNodes(render) : withDOM(render);
   } catch (err) {
