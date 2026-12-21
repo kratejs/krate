@@ -82,7 +82,7 @@ impl LocalGraph {
     }
 
     /// Resolves an extensionless or index import base to a project file.
-    fn find_file(&self, base: &str) -> String {
+    pub(super) fn find_file(&self, base: &str) -> String {
         let base = fp::clean(base);
         if self.is_file(&base) {
             return base;
@@ -96,12 +96,12 @@ impl LocalGraph {
                 }
             }
         }
-        for e in MODULE_EXTS {
+        for e in MODULE_EXTS.into_iter().chain([".json"]) {
             if self.is_file(&format!("{base}{e}")) {
                 return format!("{base}{e}");
             }
         }
-        for e in MODULE_EXTS {
+        for e in MODULE_EXTS.into_iter().chain([".json"]) {
             if self.is_file(&format!("{base}/index{e}")) {
                 return format!("{base}/index{e}");
             }
