@@ -385,13 +385,31 @@ impl<'p> Transaction<'p> {
             }
             let stage = tx_dir.join("stage").join(hash_string(rel));
             let _ = std::fs::remove_file(&abs);
-            if let Err(e) = std::fs::rename(&stage, &abs) {
+            if let Err(e) = rename_retrying(&stage, &abs) {
                 rollback(i + 1);
                 return Err(format!("committing {rel}: {e}"));
             }
         }
         Ok(())
     }
+}
+
+fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut delay = std::time::Duration::from_millis(20);
+        for _ in 0..5 {
+            match std::fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    std::thread::sleep(delay);
+                    delay *= 2;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    std::fs::rename(from, to)
 }
 
 /// `<root>/.krate/mcp/transactions`.

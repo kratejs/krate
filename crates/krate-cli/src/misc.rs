@@ -280,6 +280,15 @@ fn tool_version(name: &str, arg: &str) -> String {
     std::process::Command::new(name)
         .arg(arg)
         .output()
+        .or_else(|e| {
+            if cfg!(windows) && e.kind() == std::io::ErrorKind::NotFound {
+                std::process::Command::new("cmd")
+                    .args(["/C", name, arg])
+                    .output()
+            } else {
+                Err(e)
+            }
+        })
         .ok()
         .filter(|o| o.status.success())
         .map(|o| {
@@ -295,7 +304,10 @@ fn tool_version(name: &str, arg: &str) -> String {
 
 /// `~` for the home directory, so a pasted report carries no user name.
 fn short_path(p: &Path) -> String {
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    if let Some(home) = home
         && let Ok(rel) = p.strip_prefix(&home)
     {
         return format!("~/{}", krate_build::check::site_rel(rel));

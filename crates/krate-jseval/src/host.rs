@@ -46,7 +46,12 @@ pub(crate) fn url_parse(input: &str, base: &str) -> Option<String> {
 pub(crate) fn file_url(path: &Path) -> String {
     Url::from_file_path(path).map_or_else(
         |_| {
-            let p = to_slash(path);
+            let raw = to_slash(path);
+            let p = raw
+                .strip_prefix("//?/UNC/")
+                .map(|u| format!("//{u}"))
+                .or_else(|| raw.strip_prefix("//?/").map(str::to_owned))
+                .unwrap_or(raw);
             if p.starts_with('/') {
                 format!("file://{p}")
             } else {

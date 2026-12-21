@@ -202,7 +202,7 @@ impl LocalGraph {
                     return;
                 };
                 let real = real.to_string_lossy().into_owned();
-                if real.contains("/node_modules/") {
+                if krate_frontend::resolve::in_node_modules(&real) {
                     return;
                 }
                 let files = workspace_next_imports(&real);

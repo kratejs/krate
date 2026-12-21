@@ -237,24 +237,47 @@ fn open(inner: &Inner, query: &str) -> Response {
     let Some(prog) = words.next() else {
         return body::text(StatusCode::BAD_REQUEST, "no editor");
     };
-    let mut cmd = std::process::Command::new(prog);
-    cmd.args(words);
+    let rest: Vec<&str> = words.collect();
     let name = std::path::Path::new(prog)
         .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    if matches!(
-        name.as_str(),
+    let stem = name
+        .strip_suffix(".cmd")
+        .or_else(|| name.strip_suffix(".exe"))
+        .or_else(|| name.strip_suffix(".bat"))
+        .unwrap_or(&name);
+    let goto = matches!(
+        stem,
         "code" | "code-insiders" | "cursor" | "windsurf" | "codium"
-    ) {
-        cmd.arg("-g").arg(format!("{}:{line}", path.display()));
-    } else {
-        cmd.arg(&path);
-    }
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    match cmd.spawn() {
+    );
+    let build_cmd = |via_cmd: bool| {
+        let mut cmd = if via_cmd {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", prog]);
+            c
+        } else {
+            std::process::Command::new(prog)
+        };
+        cmd.args(&rest);
+        if goto {
+            cmd.arg("-g").arg(format!("{}:{line}", path.display()));
+        } else {
+            cmd.arg(&path);
+        }
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        cmd
+    };
+    let spawned = build_cmd(false).spawn().or_else(|e| {
+        if cfg!(windows) && e.kind() == std::io::ErrorKind::NotFound {
+            build_cmd(true).spawn()
+        } else {
+            Err(e)
+        }
+    });
+    match spawned {
         Ok(mut child) => {
             std::thread::spawn(move || {
                 let _ = child.wait();

@@ -454,7 +454,18 @@ fn kill_group(child: &Child) {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn kill_group(child: &Child) {
+    if let Some(pid) = child.id() {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn kill_group(_child: &Child) {}
 
 /// Reads newline-delimited JSON frames from a sidecar body as they arrive.

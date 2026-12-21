@@ -1841,7 +1841,7 @@ fn resolve_transpile(dir: &str, name: &str) -> PkgKind {
         file = node_module_with(dir, name, &server_conditions(false));
     }
     if !file.is_empty() {
-        if file.contains("/node_modules/") && is_compiled_dependency(&file) {
+        if krate_frontend::resolve::in_node_modules(&file) && is_compiled_dependency(&file) {
             return PkgKind::Compiled;
         }
         return PkgKind::Source;

@@ -248,7 +248,7 @@ fn evaluate(cx: &Context<'_>, f: &RouteFile, body: &str) -> Result<Value, String
                 return None;
             }
             let r = resolver.try_resolve(&importer.to_string_lossy(), spec)?;
-            (!r.contains("/node_modules/")).then(|| r.into())
+            (!krate_frontend::resolve::in_node_modules(&r)).then(|| r.into())
         });
     let mut virtual_files = std::collections::HashMap::new();
     let runtime_server = cx.runtime_dist.join("metadata-routes.js");

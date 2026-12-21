@@ -849,7 +849,7 @@ pub(crate) fn prerender(
             driver.push_str(&format!(
                 "  [{:?}, {:?}, JSON.parse({})],\n",
                 p.page.slug,
-                format!("./{}", f.path),
+                format!("./{}", f.path.replace('\\', "/")),
                 script_json(&Value::String(
                     p.page.props.clone().unwrap_or_else(|| "{}".into())
                 ))

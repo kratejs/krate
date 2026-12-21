@@ -956,7 +956,19 @@ pub(super) fn path_to_title(path: &str) -> String {
 }
 
 fn tool_version(name: &str, arg: &str) -> Option<String> {
-    let out = std::process::Command::new(name).arg(arg).output().ok()?;
+    let out = std::process::Command::new(name)
+        .arg(arg)
+        .output()
+        .or_else(|e| {
+            if cfg!(windows) && e.kind() == std::io::ErrorKind::NotFound {
+                std::process::Command::new("cmd")
+                    .args(["/C", name, arg])
+                    .output()
+            } else {
+                Err(e)
+            }
+        })
+        .ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())

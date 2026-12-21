@@ -922,7 +922,22 @@ impl Plugin for KratePlugin {
 }
 
 fn path_to_file_url(path: &str) -> String {
-    let clean = path.split(['?', '#']).next().unwrap_or(path);
+    // Strip Windows extended-length verbatim prefixes (`\\?\C:\...`, `\\?\UNC\...`)
+    // before splitting on query `?`, since `\\?\` contains a literal `?`.
+    let stripped = if let Some(unc) = path
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| path.strip_prefix("//?/UNC/"))
+    {
+        format!("//{unc}")
+    } else if let Some(rest) = path
+        .strip_prefix(r"\\?\")
+        .or_else(|| path.strip_prefix("//?/"))
+    {
+        rest.to_owned()
+    } else {
+        path.to_owned()
+    };
+    let clean = stripped.split(['?', '#']).next().unwrap_or(&stripped);
     let mut out = String::from("file://");
     let normalized = clean.replace('\\', "/");
     if !normalized.starts_with('/') {
@@ -991,4 +1006,29 @@ fn is_binary_asset_ext(path: &str) -> bool {
             | "pdf"
             | "wasm"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path_to_file_url;
+
+    #[test]
+    fn path_to_file_url_handles_windows_and_verbatim_paths() {
+        assert_eq!(
+            path_to_file_url("/home/dev/app/index.mjs"),
+            "file:///home/dev/app/index.mjs"
+        );
+        assert_eq!(
+            path_to_file_url(r"C:\Users\dev\my app\index.mjs"),
+            "file:///C:/Users/dev/my%20app/index.mjs"
+        );
+        assert_eq!(
+            path_to_file_url(r"\\?\C:\Users\dev\app\index.mjs"),
+            "file:///C:/Users/dev/app/index.mjs"
+        );
+        assert_eq!(
+            path_to_file_url(r"\\?\UNC\server\share\app\index.mjs"),
+            "file:////server/share/app/index.mjs"
+        );
+    }
 }

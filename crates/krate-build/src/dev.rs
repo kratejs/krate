@@ -1006,7 +1006,7 @@ impl DevSession {
             .iter()
             .chain(output.islands.iter().flat_map(|o| &o.watch_files))
         {
-            if !f.contains("/node_modules/") && Path::new(f).is_absolute() {
+            if !krate_frontend::resolve::in_node_modules(f) && Path::new(f).is_absolute() {
                 shared_inputs.insert(PathBuf::from(f));
             }
         }
@@ -1186,7 +1186,7 @@ impl DevSession {
                 inputs: b
                     .watch_files
                     .iter()
-                    .filter(|f| !f.contains("/node_modules/"))
+                    .filter(|f| !krate_frontend::resolve::in_node_modules(f))
                     .map(PathBuf::from)
                     .chain(app.server_routes.api.iter().map(|(_, f)| f.clone()))
                     .chain(app.server_routes.middleware.iter().cloned())
@@ -1474,8 +1474,26 @@ fn publish(from: &Path, to: &Path, docs: &BTreeMap<String, String>) -> std::io::
             };
             std::fs::write(f, html)?;
         }
-        std::fs::rename(f, &dest)
+        rename_retrying(f, &dest)
     })
+}
+
+fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut delay = std::time::Duration::from_millis(20);
+        for _ in 0..5 {
+            match std::fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    std::thread::sleep(delay);
+                    delay *= 2;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    std::fs::rename(from, to)
 }
 
 /// A path with one leading slash and none at the end ("/" stays).

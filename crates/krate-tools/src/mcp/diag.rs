@@ -616,7 +616,13 @@ impl Service {
             "check" => self.check(a),
             "test" | "typecheck" => {
                 let pm = self.package_manager();
-                let mut cmd = Command::new(pm);
+                let mut cmd = if cfg!(windows) {
+                    let mut c = Command::new("cmd");
+                    c.args(["/C", pm]);
+                    c
+                } else {
+                    Command::new(pm)
+                };
                 cmd.args(["run", &task]).current_dir(&self.root);
                 let res = super::history::output_with_timeout_combined(
                     &mut cmd,
