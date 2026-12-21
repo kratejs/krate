@@ -666,6 +666,55 @@ async fn tailwind_in_dev_matches_the_build_and_follows_edits() {
     dev.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mixed_notifications_preserve_css_swaps_only_for_unchanged_scripts() {
+    if !prerequisites() {
+        return;
+    }
+    let page = "import './page.css'; export default function About(){return <main>original</main>}";
+    let dir = project(&[
+        ("src/pages/page.css", "main { color: red }"),
+        ("src/pages/about.tsx", page),
+    ]);
+    // Supply the two exact notification batches directly.
+    let dev = Dev::start_with(dir.path(), |opts| opts.debounce = Duration::from_secs(60)).await;
+    let doc = dev.get("/about/").await;
+    assert_eq!(doc.status, 200);
+    let mut tab = Stream::open(dev.addr, "/about/", &doc.revision()).await;
+    tab.until("connected", WAIT).await.unwrap();
+    for (color, css_only) in [("blue", true), ("green", false)] {
+        write(
+            &dev.root,
+            "src/pages/page.css",
+            &format!("main {{ color: {color} }}"),
+        );
+        if !css_only {
+            write(
+                &dev.root,
+                "src/pages/about.tsx",
+                &page.replace("original", "modified"),
+            );
+        }
+        dev.site
+            .inner()
+            .changed(
+                [
+                    dev.root.join("src/pages/page.css"),
+                    dev.root.join("src/pages/about.tsx"),
+                ]
+                .into_iter()
+                .collect(),
+                false,
+            )
+            .await;
+        let (reload, _) = tab.until("reload", WAIT).await.unwrap();
+        assert_eq!(reload.data["cssOnly"], css_only);
+        let html = dev.get("/about/").await.body;
+        assert!(html.contains(if css_only { "original" } else { "modified" }));
+    }
+    dev.stop().await;
+}
+
 /// A stylesheet edit reloads open tabs as `cssOnly` (the dev client swaps
 /// the sheets), and a text-only edit to a static page carries the text
 /// edits (`textPatch`) the dev client applies in place, as Go does.
