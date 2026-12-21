@@ -110,6 +110,8 @@ pub struct TierAnalyzer {
     reaches: Mutex<BTreeMap<String, bool>>,
     package_reaches: Mutex<BTreeMap<String, bool>>,
     server_only: Mutex<BTreeMap<String, bool>>,
+    server_only_module: Mutex<BTreeMap<String, bool>>,
+    file_cache: Mutex<BTreeMap<String, Arc<String>>>,
     /// Modules that are not read as they are (Markdown).
     sources: Option<Arc<dyn crate::sources::ModuleSource>>,
     /// Server action modules and the runtime module their proxies import.
@@ -135,6 +137,8 @@ impl TierAnalyzer {
             reaches: Mutex::default(),
             package_reaches: Mutex::default(),
             server_only: Mutex::default(),
+            server_only_module: Mutex::default(),
+            file_cache: Mutex::default(),
         }
     }
 
@@ -239,6 +243,43 @@ impl TierAnalyzer {
 
     /// The source of a module: the embedder's for the modules it compiles,
     /// else the file. Errors are the module's diagnostics.
+    /// Cached check for whether `path` is a server-only module (no `"use client"`
+    /// directive and either reaches server-only imports or has no direct client
+    /// package import).
+    pub(crate) fn is_server_only_module(&self, path: &str, source: &str) -> bool {
+        if let Some(&cached) = self
+            .server_only_module
+            .lock()
+            .expect("server_only_module")
+            .get(path)
+        {
+            return cached;
+        }
+        let v = crate::islands::is_server_only_module(self, path, source);
+        self.server_only_module
+            .lock()
+            .expect("server_only_module")
+            .insert(path.to_owned(), v);
+        v
+    }
+
+    /// Reads a file from disk with per-build in-memory caching (bypasses action proxies).
+    pub(crate) fn read_raw_file(&self, path: &str) -> Result<String, Vec<krate_diag::Diagnostic>> {
+        if let Some(cached) = self.file_cache.lock().expect("file_cache").get(path) {
+            return Ok((**cached).clone());
+        }
+        let text = std::fs::read_to_string(path).map_err(|e| {
+            vec![krate_diag::Diagnostic::error(format!(
+                "cannot read {path}: {e}"
+            ))]
+        })?;
+        self.file_cache
+            .lock()
+            .expect("file_cache")
+            .insert(path.to_owned(), Arc::new(text.clone()));
+        Ok(text)
+    }
+
     pub fn read_module(&self, path: &str) -> Result<String, Vec<krate_diag::Diagnostic>> {
         if let Some((reg, runtime)) = &self.actions
             && let Some(m) = reg.get(path)
@@ -248,11 +289,7 @@ impl TierAnalyzer {
         if let Some(r) = self.sources.as_ref().and_then(|s| s.load(path)) {
             return r;
         }
-        std::fs::read_to_string(path).map_err(|e| {
-            vec![krate_diag::Diagnostic::error(format!(
-                "cannot read {path}: {e}"
-            ))]
-        })
+        self.read_raw_file(path)
     }
 
     /// Resolves an import to a file path.

@@ -494,6 +494,10 @@ pub struct ClientCompiler {
     scene_diags: Mutex<BTreeMap<String, Vec<Diagnostic>>>,
     /// Cached `krate_frontend::graph::module_info` by module path.
     module_infos: Mutex<BTreeMap<String, Arc<krate_frontend::graph::ModuleInfo>>>,
+    /// Cached `prepare(path, source)` results keyed by `(path, source_hash, source_len)`.
+    prepared: Mutex<BTreeMap<(String, u64, usize), String>>,
+    /// Cached `server_islands::analyze` extractions keyed by `(path, client_key_hash)`.
+    pub(crate) server_island_extract: Mutex<BTreeMap<(String, u64), Arc<crate::islands::Extracted>>>,
 }
 
 impl ClientCompiler {
@@ -535,6 +539,8 @@ impl ClientCompiler {
             shaders: None,
             scene_diags: Mutex::default(),
             module_infos: Mutex::default(),
+            prepared: Mutex::default(),
+            server_island_extract: Mutex::default(),
         }
     }
 
@@ -726,6 +732,24 @@ impl ClientCompiler {
     }
 
     pub(crate) fn prepare(&self, path: &str, source: String) -> String {
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            source.hash(&mut h);
+            (path.to_owned(), h.finish(), source.len())
+        };
+        if let Some(cached) = self.prepared.lock().expect("prepared").get(&key) {
+            return cached.clone();
+        }
+        let result = self.prepare_uncached(path, source);
+        self.prepared
+            .lock()
+            .expect("prepared")
+            .insert(key, result.clone());
+        result
+    }
+
+    fn prepare_uncached(&self, path: &str, source: String) -> String {
         // A synchronous layout can pass pending request data to a provider.
         // Mark it for the same server analysis as a layout that awaits it.
         let source = if Path::new(path).file_stem().is_some_and(|s| s == "_layout") {
@@ -1031,6 +1055,15 @@ impl ClientCompiler {
         }
         let source = self.read(path).unwrap_or_default();
         self.compile(path, &source)
+    }
+
+    /// Returns cached `module_info` for `path`, if already computed.
+    pub fn cached_module_info(&self, path: &str) -> Option<Arc<krate_frontend::graph::ModuleInfo>> {
+        self.module_infos
+            .lock()
+            .expect("module_infos")
+            .get(path)
+            .cloned()
     }
 
     /// Cached [`krate_frontend::graph::module_info`] for `path`.

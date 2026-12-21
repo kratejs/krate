@@ -168,32 +168,64 @@ pub(crate) fn analyze(
     while idx < extra_queue.len() {
         let mod_path = extra_queue[idx].clone();
         idx += 1;
-        let Ok(source) = std::fs::read_to_string(&mod_path) else {
-            continue;
+        let targets = tiers.import_targets(&mod_path);
+        let extract_key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            for target in &targets {
+                for (m, name) in client.range((target.clone(), String::new())..) {
+                    if m != target {
+                        break;
+                    }
+                    m.hash(&mut h);
+                    name.hash(&mut h);
+                }
+            }
+            (mod_path.clone(), h.finish())
         };
-        // The server form seals what inline actions capture.
-        let source = tiers
-            .inline_actions(&mod_path, &source, crate::tiers::InlineReader::Server)
-            .unwrap_or(source);
-        let x = crate::islands::extract_with(&mod_path, &source, tiers, &is_client);
-        diagnostics.extend(x.diagnostics);
-        if let Some(code) = x.code {
-            out.sources.insert(mod_path.clone(), code);
+        let x = if let Some(cached) = compiler
+            .server_island_extract
+            .lock()
+            .expect("server_island_extract")
+            .get(&extract_key)
+        {
+            cached.clone()
+        } else {
+            let Ok(source) = tiers.read_raw_file(&mod_path) else {
+                continue;
+            };
+            // The server form seals what inline actions capture.
+            let source = tiers
+                .inline_actions(&mod_path, &source, crate::tiers::InlineReader::Server)
+                .unwrap_or(source);
+            let extracted = std::sync::Arc::new(crate::islands::extract_with(
+                &mod_path, &source, tiers, &is_client,
+            ));
+            compiler
+                .server_island_extract
+                .lock()
+                .expect("server_island_extract")
+                .insert(extract_key, extracted.clone());
+            extracted
+        };
+        diagnostics.extend(x.diagnostics.iter().cloned());
+        if let Some(code) = &x.code {
+            out.sources.insert(mod_path.clone(), code.clone());
         }
-        for island in x.islands {
+        for island in &x.islands {
             if island.tier == Tier::Krate {
-                let compiled = compiler.compile(&island_module_path(&island), &island.source);
+                let compiled = compiler.compile(&island_module_path(island), &island.source);
                 diagnostics.extend(compiled.diagnostics.iter().cloned());
                 out.krate_modules
                     .insert(island.id.clone(), compiled.client.code.clone());
             }
-            out.islands.push(island);
+            out.islands.push(island.clone());
         }
         // Also walk local non-'use client' modules imported by this server
         // module (e.g. a server component that imports lucide-react icons
         // alongside 'use client' Radix components and was kept on the server),
         // so its own 'use client' children are still extracted as islands.
-        for target in tiers.import_targets(&mod_path) {
+        for target in targets {
             if visited.contains(&target)
                 || krate_frontend::resolve::in_node_modules(&target)
                 || !krate_ir::modules::is_source_path(&target)
@@ -201,7 +233,7 @@ pub(crate) fn analyze(
                 continue;
             }
             if let Ok(tsrc) = tiers.read_module(&target)
-                && crate::islands::is_server_only_module(tiers, &target, &tsrc)
+                && tiers.is_server_only_module(&target, &tsrc)
                 && visited.insert(target.clone())
             {
                 extra_queue.push(target);

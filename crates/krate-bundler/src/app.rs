@@ -822,7 +822,17 @@ fn build_into(cfg: &AppConfig, bundler: &dyn Bundler) -> Result<AppOutput, Vec<D
         islands.par_iter().for_each(|(path, src)| {
             compiler.compile(path, src);
         });
-        precompile_imports(&mods, &tiers, &compiler);
+    }
+    // Precompile transitive imports once across all unique page modules
+    // rather than repeating the walk per page.
+    let all_modules: Vec<String> = compiled
+        .iter()
+        .flat_map(|c| c.modules.iter().cloned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if !all_modules.is_empty() {
+        precompile_imports(&all_modules, &tiers, &compiler);
     }
     let cache_hits = hits.into_inner();
     let cache_misses = compiled.len() - cache_hits;
@@ -1679,12 +1689,25 @@ fn compile_page(
     cfg: &AppConfig,
     loading: Option<&Path>,
 ) -> CompiledPage {
+    krate_frontend::with_allocator(|alloc| {
+        compile_page_in(alloc, page, ctx, tiers, compiler, cfg, loading)
+    })
+}
+
+fn compile_page_in(
+    alloc: &Allocator,
+    page: &Page,
+    ctx: &IrContext,
+    tiers: &TierAnalyzer,
+    compiler: &ClientCompiler,
+    cfg: &AppConfig,
+    loading: Option<&Path>,
+) -> CompiledPage {
     let hooks = cfg.hooks.as_deref();
     let hosts = cfg.hosts.as_deref();
     let mut diagnostics = Vec::new();
     let host_modules = hosts.map(|h| h.for_page(&page.html_file));
     let is_host = |spec: &str| hosts.is_some_and(|h| h.specifiers().contains(&spec));
-    let alloc = Allocator::default();
     let mut set = ModuleSet::new();
     let mut layout_ids = Vec::new();
     let mut entry = None;
@@ -1703,7 +1726,7 @@ fn compile_page(
             }
         };
         let src = compiler.prepare(&p, src);
-        match set.add_entry(&alloc, &p, &src, &ctx.tiers) {
+        match set.add_entry(alloc, &p, &src, &ctx.tiers) {
             Ok(id) if i < page.layouts.len() => layout_ids.push(id),
             Ok(id) => entry = Some(id),
             // The client compiler reports syntax errors with positions.
@@ -1716,13 +1739,13 @@ fn compile_page(
         let p = path.to_string_lossy().into_owned();
         let src = compiler.read(&p).ok()?;
         let src = compiler.prepare(&p, src);
-        set.add_entry(&alloc, &p, &src, &ctx.tiers).ok()
+        set.add_entry(alloc, &p, &src, &ctx.tiers).ok()
     });
     // A page with props renders through a wrapper module that passes
     // them, so the page is evaluated as it is called in the browser.
     let wrapper = match (&page.props, entry) {
         (Some(props), Some(_)) => match crate::params::props_wrapper(&page.source, props) {
-            Ok((path, src)) => set.add_entry(&alloc, &path, &src, &ctx.tiers).ok(),
+            Ok((path, src)) => set.add_entry(alloc, &path, &src, &ctx.tiers).ok(),
             Err(d) => {
                 diagnostics.push(*d);
                 None
@@ -1730,7 +1753,7 @@ fn compile_page(
         },
         _ => None,
     };
-    set.load_imports(&alloc, &ctx.tiers, &KrateLoader { tiers, compiler });
+    set.load_imports(alloc, &ctx.tiers, &KrateLoader { tiers, compiler });
     // An async page is a server component: it renders on the server and
     // ships no hydration code of its own. So does a page under an async
     // layout (`await` in a layout), whose layout runs on the server only.
@@ -1892,11 +1915,7 @@ fn compile_page(
             }
         }
     }
-    // Modules the client bundle reaches beyond the ones the build
-    // evaluates (workspace packages with source, such as
-    // @krate/components): compiled now, so the runtime facade has the
-    // names they use.
-    precompile_imports(&modules, tiers, compiler);
+    // Transitive imports are precompiled once across all pages in build_app.
     for (path, errs) in &set.errors {
         let source = std::fs::read_to_string(path).unwrap_or_default();
         for e in errs {
@@ -1966,7 +1985,7 @@ fn compile_page(
         request_time = per_request || server_only;
         match krate_ir::compile_page_routed(
             ctx,
-            &alloc,
+            alloc,
             &set,
             wrapper.unwrap_or(entry),
             &layout_ids,
@@ -2022,7 +2041,7 @@ fn compile_page(
                 if let Some(l) = loading_id
                     && let Ok(lir) = krate_ir::compile_page_with(
                         ctx,
-                        &alloc,
+                        alloc,
                         &set,
                         l,
                         &[],
@@ -2406,17 +2425,26 @@ fn precompile_imports(start: &[String], tiers: &TierAnalyzer, compiler: &ClientC
             .par_iter()
             .flat_map_iter(|path| {
                 let mut found = Vec::new();
-                let Ok(source) = compiler.read(path) else {
-                    return found;
+                let info = if let Some(cached) = compiler.cached_module_info(path) {
+                    cached
+                } else {
+                    let Ok(source) = compiler.read(path) else {
+                        return found;
+                    };
+                    let parsed = krate_frontend::with_allocator(|alloc| {
+                        let st = oxc_span::SourceType::from_path(path)
+                            .unwrap_or_else(|_| oxc_span::SourceType::tsx());
+                        let ret = oxc_parser::Parser::new(alloc, &source, st).parse();
+                        if ret.diagnostics.has_errors() {
+                            return None;
+                        }
+                        Some(compiler.module_info(&ret.program, &source, path))
+                    });
+                    let Some(info) = parsed else {
+                        return found;
+                    };
+                    info
                 };
-                let alloc = Allocator::default();
-                let st = oxc_span::SourceType::from_path(path)
-                    .unwrap_or_else(|_| oxc_span::SourceType::tsx());
-                let ret = oxc_parser::Parser::new(&alloc, &source, st).parse();
-                if ret.diagnostics.has_errors() {
-                    return found;
-                }
-                let info = krate_frontend::graph::module_info(&ret.program, &source, path);
                 for r in &info.imports {
                     if r.type_only
                         || krate_renderer::client::is_api_source(&r.specifier)

@@ -43,9 +43,11 @@ fn replay(name: &str, version: &str) -> (Value, Value) {
         },
     )
     .unwrap();
+    let base_json = serde_json::to_string(&base.to_string_lossy().into_owned()).unwrap();
+    let base_escaped = &base_json[1..base_json.len() - 1];
     let want = serde_json::to_string(&d["report"])
         .unwrap()
-        .replace(&go_base, &base.to_string_lossy());
+        .replace(&go_base, base_escaped);
     (
         serde_json::from_str(&want).unwrap(),
         serde_json::to_value(&rep).unwrap(),
