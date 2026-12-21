@@ -77,6 +77,11 @@ a shared host; peak is `memory.peak`, which includes page cache.
   It still has color differences. Build the matching runtime for late
   hook subscriptions. The controls use local dependencies, offline fonts
   and browser interception. No production services were tested.
+- Closing the wheel result panel initially left a child reading cleared
+  props, even though history updated correctly. Reconcile enclosing JSX
+  regions in mount order before child bindings. Both views now complete
+  the spin, history and reload checks without uncaught errors. The cost of
+  sorting flushes containing structural updates has not been benchmarked.
 - AI Atlas builds but ships a server marker to the browser and misses
   two data endpoints. Verification now catches that import. The conference
   social card uses unsupported image features. A wedding layout's server
