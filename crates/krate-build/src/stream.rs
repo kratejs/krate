@@ -61,7 +61,7 @@ impl Pipeline {
         };
         for i in 0..n {
             let rx = rx.clone();
-            let root = pipeline.dir.path().to_owned();
+            let root = Writer::new(pipeline.dir.path())?;
             pipeline.workers.push(
                 std::thread::Builder::new()
                     .name(format!("krate-disk-{i}"))
@@ -70,14 +70,14 @@ impl Pipeline {
                         loop {
                             let job = rx.lock().expect("disk queue").recv();
                             let Ok(job) = job else { break };
-                            let path = root.join(&job.name);
-                            std::fs::create_dir_all(path.parent().unwrap())?;
-                            let digest = write(&path, &job.html)?;
+                            let path = Path::new(&job.name);
+                            root.ensure_parent(path)?;
+                            let digest = root.write(path, &job.html)?;
                             let mut siblings = [None; 2];
                             for (i, bytes) in job.compressed.into_iter().enumerate() {
                                 if let Some(data) = bytes {
-                                    siblings[i] = Some(write(
-                                        &precompress::sibling_path(&path, CODECS[i]),
+                                    siblings[i] = Some(root.write(
+                                        &precompress::sibling_path(path, CODECS[i]),
                                         &data,
                                     )?);
                                 }
@@ -173,9 +173,52 @@ impl Drop for Pipeline {
     }
 }
 
-fn write(path: &Path, data: &[u8]) -> io::Result<blake3::Hash> {
-    std::fs::File::create_new(path)?.write_all(data)?;
-    Ok(blake3::hash(data))
+// Queue::push accepts only relative paths without parent components.
+// Resolve them from the private directory once per writer so each file
+// creation avoids a repeated walk from the filesystem root.
+struct Writer {
+    root: std::path::PathBuf,
+    #[cfg(unix)]
+    dir: std::fs::File,
+}
+
+impl Writer {
+    fn new(root: &Path) -> io::Result<Self> {
+        Ok(Self {
+            root: root.to_owned(),
+            #[cfg(unix)]
+            dir: std::fs::File::open(root)?,
+        })
+    }
+
+    fn ensure_parent(&self, path: &Path) -> io::Result<()> {
+        let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) else {
+            return Ok(());
+        };
+        #[cfg(unix)]
+        if rustix::fs::mkdirat(&self.dir, parent, rustix::fs::Mode::from_raw_mode(0o777)).is_ok() {
+            return Ok(());
+        }
+        // Handles the first nested path and races between siblings.
+        std::fs::create_dir_all(self.root.join(parent))
+    }
+
+    fn write(&self, path: &Path, data: &[u8]) -> io::Result<blake3::Hash> {
+        #[cfg(unix)]
+        let mut file = {
+            use rustix::fs::{Mode, OFlags, openat};
+            std::fs::File::from(openat(
+                &self.dir,
+                path,
+                OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
+                Mode::from_raw_mode(0o666),
+            )?)
+        };
+        #[cfg(not(unix))]
+        let mut file = std::fs::File::create_new(self.root.join(path))?;
+        file.write_all(data)?;
+        Ok(blake3::hash(data))
+    }
 }
 
 // Move entire subtrees when possible. A collision must abort this generation.

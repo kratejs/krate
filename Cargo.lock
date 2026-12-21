@@ -1890,6 +1890,7 @@ dependencies = [
  "png",
  "rayon",
  "roxmltree",
+ "rustix",
  "rustls",
  "rustls-native-certs",
  "scraper",
