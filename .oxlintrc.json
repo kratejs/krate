@@ -334,6 +334,20 @@
   "overrides": [
     {
       "files": [
+        "crates/krate-bundler/src/runtime_compat.js"
+      ],
+      "globals": {
+        "__rt_adoptValue": "readonly",
+        "__rt_disposeNode": "readonly",
+        "__rt_handleError": "readonly",
+        "__rt_krateGetOwner": "readonly",
+        "__rt_krateRefsEnter": "readonly",
+        "__rt_krateTrackNode": "readonly",
+        "__rt_krateUnmount": "readonly"
+      }
+    },
+    {
+      "files": [
         "packages/native/jsruntime/apiruntime.js"
       ],
       "globals": {
