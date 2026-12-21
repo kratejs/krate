@@ -42,10 +42,28 @@ pub(crate) struct GradientStop {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Gradient {
-    pub radial: bool,
-    /// Degrees, CSS convention (0 = to top).
-    pub angle: f64,
+    pub kind: GradientKind,
     pub stops: Vec<GradientStop>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum GradientKind {
+    /// Degrees, CSS convention (0 = to top).
+    Linear(f64),
+    Radial {
+        center: [Length; 2],
+        size: RadialSize,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum RadialSize {
+    Radii(Length, Length),
+    Extent {
+        circle: bool,
+        closest: bool,
+        corner: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -499,14 +517,7 @@ impl Parser<'_> {
                     self.st.bg = c;
                 }
             }
-            "background" => match v.as_str() {
-                Some(s) => match parse_color(s) {
-                    Some(c) => self.st.bg = c,
-                    None => self.background_image(prop, s),
-                },
-                None => self.bad_value(prop, v),
-            },
-            "backgroundImage" => match v.as_str() {
+            "background" | "backgroundImage" => match v.as_str() {
                 Some(s) => self.background_image(prop, s),
                 None => self.bad_value(prop, v),
             },
@@ -702,7 +713,15 @@ impl Parser<'_> {
     }
 
     fn background_image(&mut self, prop: &str, s: &str) {
-        for layer in split_args(s) {
+        let mut layers = split_args(s);
+        // Only the last layer of the shorthand may supply a solid colour.
+        if prop == "background"
+            && let Some(c) = layers.last().and_then(|v| parse_color(v))
+        {
+            self.st.bg = c;
+            layers.pop();
+        }
+        for layer in layers {
             match self.gradient(layer) {
                 Some(g) => self.st.bg_images.push(g),
                 None => self.bad(prop, layer),
@@ -710,28 +729,19 @@ impl Parser<'_> {
         }
     }
 
-    fn gradient(&mut self, s: &str) -> Option<Gradient> {
+    fn gradient(&self, s: &str) -> Option<Gradient> {
         let open = s.find('(')?;
         let inner = s.strip_suffix(')')?.get(open + 1..)?;
-        let mut g = Gradient {
-            radial: false,
-            angle: 180.0,
-            stops: Vec::new(),
-        };
-        match s[..open].trim() {
-            "linear-gradient" => {}
-            "radial-gradient" => g.radial = true,
-            _ => return None,
-        }
         let mut args = split_args(inner);
-        if let Some(first) = args.first().map(|a| a.trim()) {
-            if !g.radial && first.ends_with("deg") {
-                if let Ok(a) = first.trim_end_matches("deg").parse() {
-                    g.angle = a;
-                    args.remove(0);
-                }
-            } else if !g.radial && first.starts_with("to ") {
-                g.angle = match first {
+        let first = *args.first()?;
+        let kind = match s[..open].trim() {
+            "linear-gradient" if first.ends_with("deg") => {
+                args.remove(0);
+                GradientKind::Linear(first.strip_suffix("deg")?.parse().ok()?)
+            }
+            "linear-gradient" if first.starts_with("to ") => {
+                args.remove(0);
+                GradientKind::Linear(match first {
                     "to top" => 0.0,
                     "to right" => 90.0,
                     "to bottom" => 180.0,
@@ -741,16 +751,23 @@ impl Parser<'_> {
                     "to bottom left" | "to left bottom" => 225.0,
                     "to top left" | "to left top" => 315.0,
                     _ => return None,
-                };
-                args.remove(0);
-            } else if g.radial
-                && ["circle", "ellipse", "closest", "farthest", "at "]
-                    .iter()
-                    .any(|p| first.starts_with(p))
-            {
-                args.remove(0);
+                })
             }
-        }
+            "linear-gradient" => GradientKind::Linear(180.0),
+            "radial-gradient" => {
+                let geometry = if parse_color(split_spaces(first).first()?).is_some() {
+                    ""
+                } else {
+                    args.remove(0)
+                };
+                self.radial(geometry)?
+            }
+            _ => return None,
+        };
+        let mut g = Gradient {
+            kind,
+            stops: Vec::new(),
+        };
         for a in args {
             let parts = split_spaces(a);
             let c = parse_color(parts.first()?)?;
@@ -773,36 +790,81 @@ impl Parser<'_> {
         (g.stops.len() >= 2).then_some(g)
     }
 
-    /// A stop position: a percentage, or a length (px, em, rem or a
-    /// unitless 0) resolved against the gradient line later.
-    fn stop_position(&self, s: &str, c: Rgba) -> Option<GradientStop> {
-        let s = s.trim();
-        let at_px = |px: f64| GradientStop {
-            c,
-            pos: -1.0,
-            px: Some(px),
+    fn radial(&self, geometry: &str) -> Option<GradientKind> {
+        let mut words: Vec<_> = geometry.split_whitespace().collect();
+        let mut center = [Length::Percent(50.0); 2];
+        if let Some(at) = words.iter().position(|s| *s == "at") {
+            let (x, y) = match &words[at + 1..] {
+                [y @ ("top" | "bottom")] => ("center", *y),
+                [x] => (*x, "center"),
+                [y @ ("top" | "bottom"), x] | [y, x @ ("left" | "right")] => (*x, *y),
+                [x, y] => (*x, *y),
+                _ => return None,
+            };
+            let axis = |s, start, end| match s {
+                "center" => Some(Length::Percent(50.0)),
+                _ if s == start => Some(Length::Percent(0.0)),
+                _ if s == end => Some(Length::Percent(100.0)),
+                _ => self.gradient_length(s),
+            };
+            center = [axis(x, "left", "right")?, axis(y, "top", "bottom")?];
+            words.truncate(at);
+        }
+        let shape = words
+            .iter()
+            .position(|s| matches!(*s, "circle" | "ellipse"))
+            .map(|i| words.remove(i));
+        let radius = |s| {
+            self.gradient_length(s)
+                .filter(|r| r.resolve(100.0).is_some_and(|n| n >= 0.0))
         };
+        let size = match words.as_slice() {
+            [] | ["closest-side" | "closest-corner" | "farthest-side" | "farthest-corner"] => {
+                let extent = words.first().copied().unwrap_or("farthest-corner");
+                RadialSize::Extent {
+                    circle: shape == Some("circle"),
+                    closest: extent.starts_with("closest"),
+                    corner: extent.ends_with("corner"),
+                }
+            }
+            [x, y] if shape != Some("circle") => RadialSize::Radii(radius(x)?, radius(y)?),
+            [r] if shape != Some("ellipse") => {
+                let r @ Length::Px(_) = radius(r)? else {
+                    return None;
+                };
+                RadialSize::Radii(r, r)
+            }
+            _ => return None,
+        };
+        Some(GradientKind::Radial { center, size })
+    }
+
+    fn gradient_length(&self, s: &str) -> Option<Length> {
+        let number = |n: &str| n.parse::<f64>().ok().filter(|n| n.is_finite());
         if let Some(n) = s.strip_suffix('%') {
-            return n.parse::<f64>().ok().map(|f| GradientStop {
-                c,
-                pos: f / 100.0,
-                px: None,
-            });
+            return number(n).map(Length::Percent);
         }
-        if let Some(n) = s.strip_suffix("px") {
-            return n.parse().ok().map(at_px);
-        }
-        if let Some(n) = s.strip_suffix("rem") {
-            return n.parse::<f64>().ok().map(|f| at_px(f * 16.0));
-        }
-        if let Some(n) = s.strip_suffix("em") {
-            return n.parse::<f64>().ok().map(|f| at_px(f * self.st.font_size));
-        }
-        (s == "0").then_some(GradientStop {
-            c,
-            pos: 0.0,
-            px: None,
-        })
+        let px = if let Some(n) = s.strip_suffix("px") {
+            number(n)?
+        } else if let Some(n) = s.strip_suffix("rem") {
+            number(n)? * 16.0
+        } else if let Some(n) = s.strip_suffix("em") {
+            number(n)? * self.st.font_size
+        } else if s == "0" {
+            0.0
+        } else {
+            return None;
+        };
+        px.is_finite().then_some(Length::Px(px))
+    }
+
+    fn stop_position(&self, s: &str, c: Rgba) -> Option<GradientStop> {
+        let (pos, px) = match self.gradient_length(s.trim())? {
+            Length::Percent(n) => (n / 100.0, None),
+            Length::Px(n) => (-1.0, Some(n)),
+            Length::Auto => return None,
+        };
+        Some(GradientStop { c, pos, px })
     }
 
     fn box_shadow(&mut self, v: &Value) {

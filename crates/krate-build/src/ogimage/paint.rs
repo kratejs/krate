@@ -3,7 +3,7 @@
 
 use super::color::Rgba;
 use super::layout::Node;
-use super::style::{Gradient, resolve_stops};
+use super::style::{Gradient, GradientKind, RadialSize, resolve_stops};
 
 /// A premultiplied RGBA canvas.
 pub(crate) struct Canvas {
@@ -133,26 +133,65 @@ fn fill(c: &mut Canvas, r: Rect, radii: &[f64; 4], paint: &dyn Fn(f64, f64) -> R
 }
 
 fn gradient_paint(g: &Gradient, r: Rect) -> impl Fn(f64, f64) -> Rgba {
-    let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-    let rad = g.angle.to_radians();
-    let (dx, dy) = (rad.sin(), -rad.cos());
-    let rx = (r.w / 2.0 * std::f64::consts::SQRT_2).max(1.0);
-    let ry = (r.h / 2.0 * std::f64::consts::SQRT_2).max(1.0);
-    let length = if g.radial {
-        (rx + ry) / 2.0
-    } else {
-        (r.w * dx).abs() + (r.h * dy).abs()
-    }
-    .max(1.0);
-    let stops = resolve_stops(&g.stops, length);
-    let radial = g.radial;
-    move |x, y| {
-        let t = if radial {
-            ((x - cx) / rx).hypot((y - cy) / ry)
-        } else {
-            ((x - cx) * dx + (y - cy) * dy) / length + 0.5
+    let (cx, cy, dx, dy, length) = match g.kind {
+        GradientKind::Linear(angle) => {
+            let rad = angle.to_radians();
+            let (dx, dy) = (rad.sin(), -rad.cos());
+            let length = ((r.w * dx).abs() + (r.h * dy).abs()).max(1.0);
+            (
+                r.x + r.w / 2.0,
+                r.y + r.h / 2.0,
+                dx / length,
+                dy / length,
+                length,
+            )
         }
-        .clamp(0.0, 1.0);
+        GradientKind::Radial { center, size } => {
+            let x = center[0].resolve(r.w).unwrap_or_default();
+            let y = center[1].resolve(r.h).unwrap_or_default();
+            let (rx, ry) = match size {
+                RadialSize::Radii(rx, ry) => (
+                    rx.resolve(r.w).unwrap_or_default(),
+                    ry.resolve(r.h).unwrap_or_default(),
+                ),
+                RadialSize::Extent {
+                    circle,
+                    closest,
+                    corner,
+                } => {
+                    let pick = if closest { f64::min } else { f64::max };
+                    let a = pick(x.abs(), (r.w - x).abs());
+                    let b = pick(y.abs(), (r.h - y).abs());
+                    if circle {
+                        let radius = if corner { a.hypot(b) } else { pick(a, b) };
+                        (radius, radius)
+                    } else if corner {
+                        // Scale the side-touching ellipse through the corner.
+                        (a * std::f64::consts::SQRT_2, b * std::f64::consts::SQRT_2)
+                    } else {
+                        (a, b)
+                    }
+                }
+            };
+            // CSS places length stops along the positive horizontal radius.
+            (
+                r.x + x,
+                r.y + y,
+                1.0 / rx.max(f64::EPSILON),
+                1.0 / ry.max(f64::EPSILON),
+                rx,
+            )
+        }
+    };
+    let stops = resolve_stops(&g.stops, length);
+    let radial = matches!(g.kind, GradientKind::Radial { .. });
+    move |x, y| {
+        let (u, v) = ((x - cx) * dx, (y - cy) * dy);
+        let t = if radial {
+            u.hypot(v)
+        } else {
+            (u + v + 0.5).clamp(0.0, 1.0)
+        };
         if t <= stops[0].pos {
             return stops[0].c;
         }

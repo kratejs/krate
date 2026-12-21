@@ -8,7 +8,7 @@ use std::sync::{LazyLock, Mutex};
 use krate_frontend::resolve::fpath;
 use serde::{Deserialize, Serialize};
 
-use super::config_parse::parse_tailwind_config_static;
+use super::config_parse::{installed_v3_colors, parse_with_theme};
 use super::custom::custom_utility_roots;
 use super::directives::TailwindDirectives;
 use super::generate::TailwindGenerator;
@@ -72,6 +72,9 @@ pub fn load_tailwind_config_with_options(root: &str, opts: &TailwindOptions) -> 
         theme: default_tailwind_theme(),
         ..Default::default()
     };
+    if let Some(colors) = installed_v3_colors(root) {
+        merge_color_shades(&mut cfg.theme.colors, &colors);
+    }
     let config_path = find_tailwind_config(root);
     if config_path.is_empty() {
         if !opts.dark_mode.is_empty() {
@@ -80,7 +83,7 @@ pub fn load_tailwind_config_with_options(root: &str, opts: &TailwindOptions) -> 
         return cfg;
     }
     if !opts.execute_config
-        && let Some(parsed) = parse_tailwind_config_static(&config_path)
+        && let Some(parsed) = parse_with_theme(&config_path, cfg.theme.clone())
     {
         merge_tailwind_config(&mut cfg, Some(&parsed));
         if !opts.dark_mode.is_empty() {
@@ -90,7 +93,7 @@ pub fn load_tailwind_config_with_options(root: &str, opts: &TailwindOptions) -> 
     }
     if let Some(parsed) = execute_tailwind_config(root, &config_path) {
         merge_tailwind_config(&mut cfg, Some(&parsed));
-    } else if let Some(parsed) = parse_tailwind_config_static(&config_path) {
+    } else if let Some(parsed) = parse_with_theme(&config_path, cfg.theme.clone()) {
         merge_tailwind_config(&mut cfg, Some(&parsed));
     }
     if !opts.dark_mode.is_empty() {

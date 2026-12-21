@@ -7,17 +7,21 @@ use regex::Regex;
 
 use super::config::{TailwindConfig, merge_color_shades};
 use super::gostr::{StrMap, contains_any, fields, trim_right_set};
-use super::theme::default_tailwind_theme;
+use super::theme::{TailwindTheme, default_tailwind_theme};
 use super::util::{skip_string, split_top_level_commas};
 
 type Conv = fn(&str) -> Option<String>;
 
 /// ParseTailwindConfigStatic parses a tailwind.config file without running it.
 pub fn parse_tailwind_config_static(path: &str) -> Option<TailwindConfig> {
+    parse_with_theme(path, default_tailwind_theme())
+}
+
+pub(super) fn parse_with_theme(path: &str, theme: TailwindTheme) -> Option<TailwindConfig> {
     let data = std::fs::read(path).ok()?;
     let src = strip_js_comments(&String::from_utf8_lossy(&data));
     let mut cfg = TailwindConfig {
-        theme: default_tailwind_theme(),
+        theme,
         ..Default::default()
     };
     apply_config_scalars(&src, &mut cfg);
@@ -72,6 +76,38 @@ pub fn parse_tailwind_config_static(path: &str) -> Option<TailwindConfig> {
         merge_color_shades(&mut cfg.theme.colors, &colors);
     }
     Some(cfg)
+}
+
+/// Tailwind 3 ships its sRGB palette as a literal in src/public/colors.js.
+/// Read only named numeric shades, never evaluating the module or its getters.
+/// A missing or unrecognized distribution leaves the built-in palette intact.
+pub(super) fn installed_v3_colors(root: &str) -> Option<HashMap<String, StrMap>> {
+    let dir = std::path::Path::new(root).join("node_modules/tailwindcss");
+    let read = |file: &str| {
+        let path = dir.join(file);
+        let meta = path.metadata().ok()?;
+        if !meta.is_file() || meta.len() > 128 * 1024 {
+            return None;
+        }
+        std::fs::read_to_string(path).ok()
+    };
+    let package: serde_json::Value = serde_json::from_str(&read("package.json")?).ok()?;
+    if package["name"] != "tailwindcss" || !package["version"].as_str()?.starts_with("3.") {
+        return None;
+    }
+    let source = strip_js_comments(&read("src/public/colors.js")?);
+    let (_, object) = source.split_once("export default")?;
+    let mut colors = parse_color_map(&format!("colors: {}", object.trim_start()), "colors")?;
+    colors.retain(|name, shades| {
+        shades.retain(|shade, value| {
+            shade.parse::<u16>().is_ok()
+                && value.len() == 7
+                && value.starts_with('#')
+                && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
+        });
+        !shades.is_empty() && name.bytes().all(|b| b.is_ascii_alphabetic())
+    });
+    (!colors.is_empty()).then_some(colors)
 }
 
 /// stripJSComments blanks out `//` and `/* */` comments.

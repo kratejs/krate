@@ -831,6 +831,60 @@ fn extend_colors_merges_default_palette() {
 }
 
 #[test]
+fn installed_v3_colors_apply_before_project_overrides() {
+    let dir = temp_dir();
+    let package = dir.join("node_modules/tailwindcss");
+    let manifest = package.join("package.json");
+    write_file(&manifest, r#"{"name":"tailwindcss","version":"3.1.7"}"#);
+    write_file(
+        &package.join("src/public/colors.js"),
+        r#"throw Error('must not be evaluated');
+        export default {
+            rose: { 500: '#f43f5e', 600: '#e11d48' },
+            blue: { 500: '#3b82f6', 600: 'url(example)' },
+            get alias() { throw new Error() }
+        }"#,
+    );
+    let root = ps(&dir);
+    let defaults = default_tailwind_theme();
+    let cfg = load_tailwind_config(&root);
+    assert_eq!(cfg.theme.colors["rose"]["500"], "#f43f5e");
+    assert_eq!(
+        cfg.theme.colors["blue"]["600"],
+        defaults.colors["blue"]["600"]
+    );
+    write_file(
+        &dir.join("tailwind.config.js"),
+        "module.exports = { theme: { extend: { colors: { rose: { 600: '#deadbe' } } } } }",
+    );
+    for execute_config in [false, true] {
+        let cfg = load_tailwind_config_with_options(
+            &root,
+            &TailwindOptions {
+                execute_config,
+                ..Default::default()
+            },
+        );
+        let mut generator = TailwindGenerator::new();
+        generator.merge_config(Some(&cfg));
+        assert!(generator.generate(["bg-rose-500"]).contains("#f43f5e"));
+        assert!(
+            generator
+                .expand_apply(".link { @apply text-blue-500; }")
+                .0
+                .contains("#3b82f6")
+        );
+        assert_eq!(generator.theme.colors["rose"]["600"], "#deadbe");
+    }
+    write_file(&manifest, r#"{"name":"tailwindcss","version":"4.1.0"}"#);
+    let cfg = load_tailwind_config(&root);
+    assert_eq!(
+        cfg.theme.colors["rose"]["500"],
+        defaults.colors["rose"]["500"]
+    );
+}
+
+#[test]
 fn static_tailwind_config_ignores_comments() {
     let dir = temp_dir();
     let src = "export default {\n  // darkMode: 'class',\n  theme: {\n    extend: {\n      colors: {\n        // The brand's palette differs from the default\n        brand: { 500: '#112233' },\n        /* a block comment, with a quote ' and a \"pair\" */\n        accent: { 500: '#445566' }, // trailing note: don't drop me\n        url: { 500: 'http://example.com/a//b' },\n      },\n    },\n  },\n};\n";
