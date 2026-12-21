@@ -983,6 +983,30 @@ async fn the_overlay_api_answers_like_go() {
     dev.stop().await;
 }
 
+/// Wait for background builds triggered by delayed filesystem events,
+/// including notifications of fixture creation during the first requests.
+async fn settled_builds(dev: &Dev) -> u64 {
+    tokio::time::timeout(WAIT, async {
+        let mut last = dev.builds().await;
+        loop {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let st = dev.state().await;
+            let n = st["builds"].as_u64().unwrap();
+            let idle = st["pages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|p| p["state"] == "ready");
+            if n == last && idle {
+                return n;
+            }
+            last = n;
+        }
+    })
+    .await
+    .expect("background page builds did not settle")
+}
+
 /// A collection entry edit drops only the pages that read what changed
 /// (Stage 8's per-page reads), not every page.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1039,26 +1063,8 @@ async fn collection_edits_drop_only_the_pages_that_read_them() {
         keys.sort();
         keys
     };
+    let b0 = settled_builds(&dev).await;
     assert_eq!(ready().await.len(), 4);
-    let settle = || async {
-        // Background rebuilds of stale pages finish.
-        let mut last = dev.builds().await;
-        loop {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            let n = dev.builds().await;
-            let st = dev.state().await;
-            let idle = st["pages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|p| p["state"] == "ready");
-            if n == last && idle {
-                return n;
-            }
-            last = n;
-        }
-    };
-    let b0 = settle().await;
 
     // One entry's body: only that post's page builds again.
     write(
@@ -1067,7 +1073,7 @@ async fn collection_edits_drop_only_the_pages_that_read_them() {
         &post("Alpha", "alpha edited"),
     );
     assert!(eventually(WAIT, || async { dev.builds().await > b0 }).await);
-    assert_eq!(settle().await, b0 + 1);
+    assert_eq!(settled_builds(&dev).await, b0 + 1);
     assert!(dev.get("/posts/a/").await.body.contains("alpha edited"));
     assert_eq!(dev.builds().await, b0 + 1);
 
@@ -1078,7 +1084,7 @@ async fn collection_edits_drop_only_the_pages_that_read_them() {
         &post("Beta two", "beta body"),
     );
     assert!(eventually(WAIT, || async { dev.builds().await > b0 + 1 }).await);
-    assert_eq!(settle().await, b0 + 2);
+    assert_eq!(settled_builds(&dev).await, b0 + 2);
     assert!(dev.get("/").await.body.contains("Beta two"));
 
     // A new entry: the list and the params change; it renders.
@@ -1420,8 +1426,8 @@ async fn a_docs_edit_drops_only_the_pages_it_changes() {
             .map(|p| p["key"].as_str().unwrap().to_owned())
             .collect()
     };
+    let builds = settled_builds(&dev).await;
     assert_eq!(ready(dev.state().await).len(), 3);
-    let builds = dev.builds().await;
     // A body edit changes one docs page: the others stay built.
     write(
         &dev.root,
