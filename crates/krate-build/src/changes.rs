@@ -126,13 +126,17 @@ pub(crate) fn hash_inventory(
     }
 }
 
+// A replacement build already holds the new digest map. Stream the
+// previous one so its entire JSON representation never coexists with it.
+fn read_state(path: &Path) -> Option<State> {
+    let file = std::fs::File::open(path).ok()?;
+    let state: State = serde_json::from_reader(io::BufReader::new(file)).ok()?;
+    (state.version == 1).then_some(state)
+}
+
 /// The report for `current` against the project's previous output.
 pub fn report(root: &Path, out_rel: &str, current: &BTreeMap<String, String>) -> Report {
-    let previous = std::fs::read(state_path(root))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<State>(&b).ok())
-        .filter(|s| s.version == 1)
-        .and_then(|mut s| s.outputs.remove(out_rel));
+    let previous = read_state(&state_path(root)).and_then(|mut s| s.outputs.remove(out_rel));
     let baseline = previous.is_none();
     let previous = previous.unwrap_or_default();
     let (mut added, mut changed, mut removed) = (Vec::new(), Vec::new(), Vec::new());
@@ -186,11 +190,7 @@ impl Report {
 /// Remembers the published output for the next report.
 pub fn save(root: &Path, out_rel: &str, current: BTreeMap<String, String>) -> io::Result<()> {
     let path = state_path(root);
-    let mut state = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<State>(&b).ok())
-        .filter(|s| s.version == 1)
-        .unwrap_or_default();
+    let mut state = read_state(&path).unwrap_or_default();
     state.version = 1;
     state.outputs.insert(out_rel.to_owned(), current);
     if let Some(dir) = path.parent() {

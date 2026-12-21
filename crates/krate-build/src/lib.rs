@@ -48,6 +48,7 @@ pub mod public;
 pub mod routes;
 pub mod site;
 mod static_params;
+mod stream;
 pub mod summary;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -753,23 +754,49 @@ impl Builder {
             return Err(vec![Diagnostic::error("static batching requires static pages without page plugins, fallback templates or keep-going")].into());
         }
         // Only defer pages when no consumer needs the staged HTML earlier.
-        let deferred = (batched
+        let eligible = batched
             && plugin_host.is_none()
             && docs_site.is_none()
             && public_files.is_empty()
             && self.config.checks.0.is_none()
-            && !self.dev_mode)
-            .then(|| Arc::new(deferred::Queue::default()));
+            && !self.dev_mode;
+        let workers = static_threads("KRATE_BUILD_THREADS", size.min(planned.len()));
+        let disk = if eligible
+            && planned.len() >= 4096
+            && workers >= 4
+            && rayon::current_thread_index().is_none()
+            && std::env::var_os("KRATE_PRECOMPRESS_THREADS").is_none()
+        {
+            workers.div_ceil(3).clamp(2, 4)
+        } else {
+            0
+        };
+        let mut queue = deferred::Queue::default();
+        if disk > 0 {
+            let compress = &self.config.compress;
+            queue.pipeline = Some(
+                stream::Pipeline::new(
+                    &staging,
+                    disk,
+                    [
+                        compress.brotli.unwrap_or(true),
+                        compress.gzip.unwrap_or(true),
+                    ],
+                    opts.measure_html,
+                )
+                .map_err(|e| vec![Diagnostic::error(format!("starting page writers: {e}"))])?,
+            );
+        }
+        let deferred = eligible.then(|| Arc::new(queue));
         let mut heads = BTreeMap::new();
         let mut result: Option<AppOutput> = None;
         let count = planned.len();
         let mut routes = Vec::with_capacity(count);
-        // Share a bounded page pool across every batch. Drop it before
-        // the writer starts, so the two stages do not accumulate workers.
+        // The page pool and disk writers share the static worker budget.
         let pool = if rayon::current_thread_index().is_none() {
             let jobs = size.min(count);
             let threads = if batched {
-                static_threads("KRATE_BUILD_THREADS", jobs)
+                workers - disk
             } else {
                 default_build_threads(jobs)
             };
@@ -1081,14 +1108,25 @@ impl Builder {
                 let Some(queue) = deferred else {
                     return Ok(BTreeMap::new());
                 };
-                queue.flush(
+                let mut queue = Arc::into_inner(queue).expect("page hooks released");
+                let mut known = queue.flush(
                     dir,
                     files,
                     opts.measure_html.then_some(&mut html_gzip),
                     &mut precompress,
                     compress.brotli.unwrap_or(true),
                     compress.gzip.unwrap_or(true),
-                )
+                )?;
+                if let Some(pipe) = queue.pipeline.take() {
+                    pipe.finish(
+                        dir,
+                        files,
+                        opts.measure_html.then_some(&mut html_gzip),
+                        &mut precompress,
+                        &mut known,
+                    )?;
+                }
+                Ok(known)
             },
             |dir, files, known| {
                 let current = changes::hash_inventory(dir, &out_rel, files, known)?;
