@@ -1518,7 +1518,10 @@ export default function Layout({ children }) { return <div>{children}</div>; }"#
         .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
     let html = read(&root, "dist/about/index.html");
     assert!(html.contains("<title>About · Docs</title>"), "{html}");
-    assert!(html.contains("https://example.org/English/sitemap.xml"), "{html}");
+    assert!(
+        html.contains("https://example.org/English/sitemap.xml"),
+        "{html}"
+    );
     let robots = read(&root, "dist/robots.txt");
     assert!(
         robots.contains("Sitemap: https://example.org/English/sitemap.xml"),
