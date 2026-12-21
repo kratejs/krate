@@ -274,8 +274,13 @@ fn evaluate(cx: &Context<'_>, f: &RouteFile, body: &str) -> Result<Value, String
     };
     let quick_result = krate_jseval::eval(&krate_jseval::Options {
         source: quick,
-        resolve_dir: dir.clone(),
-        sourcefile: Some("__krate_meta_route.tsx".into()),
+        resolve_dir: cx.root.to_path_buf(),
+        sourcefile: Some(
+            std::path::absolute(dir.join("__krate_meta_route.tsx"))
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .into_owned(),
+        ),
         env: cx.env.clone().into_iter().collect(),
         await_jobs: true,
         node_shims: true,

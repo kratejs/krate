@@ -1901,3 +1901,51 @@ fn an_older_runtime_release_builds() {
         "the compat helpers are bundled"
     );
 }
+
+#[test]
+fn javascript_jsx_and_static_params_use_project_working_directory() {
+    if !runtime_built() {
+        require_e2e();
+        return;
+    }
+    let root = project("params-working-dir");
+    link_runtime(&root);
+    write(&root, "content/first", "ok");
+    write(
+        &root,
+        "jsconfig.json",
+        r#"{"compilerOptions":{"baseUrl":".","paths":{"@lib/*":["src/lib/*"]}}}"#,
+    );
+    write(
+        &root,
+        "src/pages/sitemap.ts",
+        r#"import fs from 'fs';
+import path from 'path';
+export default function sitemap() {
+    return fs.readdirSync(path.join(process.cwd(), "content")).map(slug => ({ url: "https://example.org/" + slug }));
+}"#,
+    );
+    write(
+        &root,
+        "src/lib/labels.js",
+        "export function Label() { return <span>Local JSX</span>; }",
+    );
+    write(
+        &root,
+        "src/pages/notes/[slug].tsx",
+        r#"import { Label } from '@lib/labels';
+import fs from 'fs';
+import path from 'path';
+export async function generateStaticParams() {
+    return fs.readdirSync(path.join(process.cwd(), "content")).map(slug => ({ slug }));
+}
+export default function Note(){return <main><Label /></main>}"#,
+    );
+    let mut cfg = config(&root);
+    cfg.load_tsconfig_paths(root.to_str().unwrap(), &mut Vec::new());
+    Builder::for_project(&root, cfg)
+        .build(&BuildOptions::default())
+        .unwrap_or_else(|f| panic!("{:#?}", f.diagnostics));
+    assert!(read(&root, "dist/sitemap.xml").contains("https://example.org/first"));
+    assert!(read(&root, "dist/notes/first/index.html").contains("Local JSX"));
+}
