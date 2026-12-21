@@ -200,3 +200,21 @@ fn report_format_matches_go() {
     );
     assert_eq!(summary(1, 2, false), "1 error(s) - 2 warning(s)");
 }
+
+#[test]
+fn title_length_is_advisory_unless_the_project_requires_it() {
+    let mut cfg = CheckConfig::default_config();
+    let title = |cfg: &CheckConfig, text: &str| {
+        let p = page("/", "index.tsx", doc("", &format!("<title>{text}</title>")));
+        page_findings(cfg, &p, &Doc::parse(&p.html))
+            .into_iter()
+            .find(|f| f.rule == "seo/title")
+            .map(|f| f.severity)
+    };
+    assert_eq!(title(&cfg, ""), Some(Severity::Error));
+    assert_eq!(title(&cfg, &"a".repeat(60)), None);
+    let long = "a".repeat(61);
+    assert_eq!(title(&cfg, &long), Some(Severity::Warning));
+    cfg.rules.insert("seo/title".into(), Severity::Error);
+    assert_eq!(title(&cfg, &long), Some(Severity::Error));
+}

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scraper::{ElementRef, Html, Node};
 
-use super::{Finding, Page};
+use super::{Finding, Page, Severity};
 use krate_config::checks::CheckConfig;
 
 /// A parsed page document.
@@ -468,10 +468,14 @@ pub fn title(d: &Doc, _: &Page, _: &CheckConfig) -> Vec<Finding> {
     }
     let n = t.chars().count();
     if n > 60 {
-        return vec![finding(
+        // Keep length advice distinct from a missing title. Explicit
+        // seo/title severity and failOn still take precedence.
+        let mut f = finding(
             format!("<title> is {n} characters (recommended <= 60)"),
             "Shorten the title so it is not truncated in search results.",
-        )];
+        );
+        f.severity = Severity::Warning;
+        return vec![f];
     }
     Vec::new()
 }
