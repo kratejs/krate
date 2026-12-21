@@ -9,6 +9,178 @@ use serde_json::Value;
 use super::packagedeps::test_releases;
 use super::{ScanOptions, scan_next_with_options};
 
+#[cfg(unix)]
+#[test]
+fn copy_fallback_does_not_publish_partial_trees_or_discard_links() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("app");
+    let dst = tmp.path().join("backup");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("a.txt"), "first").unwrap();
+    // Sorted traversal has already copied a.txt when it reaches the link.
+    for target in ["a.txt", "missing"] {
+        std::os::unix::fs::symlink(target, src.join("z-link")).unwrap();
+        let error = super::move_by_copy(&src, &dst).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        assert_eq!(std::fs::read_to_string(src.join("a.txt")).unwrap(), "first");
+        assert_eq!(
+            std::fs::read_link(src.join("z-link")).unwrap(),
+            PathBuf::from(target)
+        );
+        assert!(!dst.exists());
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+        std::fs::remove_file(src.join("z-link")).unwrap();
+    }
+}
+
+#[test]
+fn copy_fallback_restores_the_source_if_publication_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("app");
+    let dst = tmp.path().join("backup");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("index.ts"), "original").unwrap();
+    std::fs::write(&dst, "occupied").unwrap();
+    assert!(super::move_by_copy(&src, &dst).is_err());
+    assert_eq!(
+        std::fs::read_to_string(src.join("index.ts")).unwrap(),
+        "original"
+    );
+    assert_eq!(std::fs::read_to_string(&dst).unwrap(), "occupied");
+    std::fs::remove_file(&dst).unwrap();
+    super::move_by_copy(&src, &dst).unwrap();
+    assert!(!src.exists());
+    assert_eq!(
+        std::fs::read_to_string(dst.join("index.ts")).unwrap(),
+        "original"
+    );
+}
+
+#[test]
+fn interrupted_apply_before_relocation_keeps_original_stub_target() {
+    use super::FileKind;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir(root.join("app")).unwrap();
+    std::fs::write(root.join("app/shared.ts"), "original").unwrap();
+    // The manifest is written before any tree moves. Simulate an
+    // interrupted apply, then retry rollback with the original in place.
+    let backup = root.join("backup");
+    std::fs::create_dir(&backup).unwrap();
+    let manifest = serde_json::json!({
+        "version": 1, "framework": "nextjs", "created": "", "root": root,
+        "moved": ["app"],
+        "files": [{"target": "app/shared.ts", "kind": FileKind::Stub.as_str(), "existed": false}]
+    });
+    std::fs::write(backup.join("manifest.json"), manifest.to_string()).unwrap();
+    super::rollback(&backup.to_string_lossy()).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("app/shared.ts")).unwrap(),
+        "original"
+    );
+}
+
+#[test]
+fn preflight_rejects_a_directory_before_any_rewrites() {
+    use super::{FileKind, PlannedFile, Report};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir(root.join("blocked")).unwrap();
+    std::fs::write(root.join("other.ts"), "original").unwrap();
+    let rep = Report {
+        root: root.to_string_lossy().into_owned(),
+        files: vec![
+            PlannedFile::new(FileKind::Module, "", "blocked"),
+            PlannedFile::new(FileKind::Module, "", "other.ts").with_content("replacement"),
+        ],
+        ..Default::default()
+    };
+    let opts = super::ApplyOptions {
+        force: true,
+        ..Default::default()
+    };
+    let err = super::apply(&rep, &opts).unwrap_err();
+    assert!(err.contains("not a regular file"), "{err}");
+    assert!(!root.join(".krate").exists());
+    assert_eq!(
+        std::fs::read_to_string(root.join("other.ts")).unwrap(),
+        "original"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn default_backup_refuses_a_linked_parent() {
+    use super::{FileKind, PlannedFile, Report};
+    let tmp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), tmp.path().join(".krate")).unwrap();
+    let rep = Report {
+        root: tmp.path().to_string_lossy().into_owned(),
+        files: vec![PlannedFile::new(FileKind::Module, "", "new.ts")],
+        ..Default::default()
+    };
+    let err = super::apply(&rep, &Default::default()).unwrap_err();
+    assert!(err.contains("symbolic link"), "{err}");
+    assert!(!tmp.path().join("new.ts").exists());
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn targets_reject_mixed_separators_and_symlinked_modules() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_string_lossy();
+    assert!(super::target_path(&root, r"src\..\..\shared.ts").is_err());
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), tmp.path().join("src")).unwrap();
+        assert!(super::target_path(&root, "src/module.ts").is_err());
+        std::os::unix::fs::symlink(outside.path().join("missing"), tmp.path().join("entry.ts"))
+            .unwrap();
+        assert!(super::target_path(&root, "entry.ts").is_err());
+    }
+}
+
+#[test]
+fn backup_cannot_be_reused_and_rollback_restores_original_tree() {
+    use super::{ApplyOptions, FileKind, PlannedFile, Report};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir(root.join("app")).unwrap();
+    std::fs::write(root.join("app/shared.ts"), "original").unwrap();
+    std::fs::write(root.join("catalogue.ts"), "before").unwrap();
+    let rep = Report {
+        root: root.to_string_lossy().into_owned(),
+        move_aside: vec!["app".into()],
+        files: vec![
+            PlannedFile::new(FileKind::Module, "catalogue.ts", "catalogue.ts")
+                .with_content("after"),
+            PlannedFile::new(FileKind::Stub, "", "app/shared.ts").with_content("stub"),
+        ],
+        ..Default::default()
+    };
+    let opts = ApplyOptions {
+        force: true,
+        backup_dir: "backup".into(),
+    };
+    let applied = super::apply(&rep, &opts).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("app/shared.ts")).unwrap(),
+        "stub"
+    );
+    assert!(super::apply(&rep, &opts).is_err());
+    super::rollback(&applied.backup_dir).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("app/shared.ts")).unwrap(),
+        "original"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("catalogue.ts")).unwrap(),
+        "before"
+    );
+}
+
 fn b64(s: &str) -> Vec<u8> {
     base64::engine::general_purpose::STANDARD
         .decode(s)
